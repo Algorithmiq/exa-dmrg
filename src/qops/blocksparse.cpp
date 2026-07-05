@@ -1,0 +1,200 @@
+#include "qops/blocksparse.hpp"
+
+#include <algorithm>
+
+#include <map>
+#include <utility>
+
+namespace dmrg {
+
+std::vector<SecRange> sector_ranges(const std::vector<SZ>& qn) {
+    std::vector<SecRange> r;
+    const int n = static_cast<int>(qn.size());
+    int i = 0;
+    while (i < n) {
+        int j = i + 1;
+        while (j < n && qn[j] == qn[i]) ++j;
+        r.push_back({qn[i], i, j - i});
+        i = j;
+    }
+    return r;
+}
+
+DenseMatrix BlockSparseOp::to_dense(const std::vector<SecRange>& braS, int braDim,
+                                    const std::vector<SecRange>& ketS, int ketDim) const {
+    DenseMatrix O(braDim, ketDim, 0.0);
+    for (int b = 0; b < nblocks(); ++b) {
+        const SecRange& br = braS[bra[b]];
+        const SecRange& kt = ketS[ket[b]];
+        const DenseMatrix& m = blk[b];
+        for (int x = 0; x < br.len; ++x)
+            for (int y = 0; y < kt.len; ++y) O(br.start + x, kt.start + y) = m(x, y);
+    }
+    return O;
+}
+
+BlockSparseOp to_blocksparse(const DenseMatrix& O, const std::vector<SecRange>& braS,
+                             const std::vector<SecRange>& ketS,
+                             const std::vector<SZ>& allowed_dq) {
+    // Block-sparse DMRG sparsity is STRUCTURAL — no magnitude tolerance. A (bra-sector,
+    // ket-sector) block exists iff the operator's quantum-number selection rule allows that
+    // transition, i.e. braS.q − ketS.q is one of the operator's QN shifts `allowed_dq`.
+    // Symmetry-forbidden blocks (zero up to GEMM roundoff in the densely-computed operator)
+    // are simply not in the allowed set and are dropped; every allowed block is kept in full,
+    // regardless of magnitude. Multi-Δq operators (e.g. Q) pass several shifts in allowed_dq.
+    BlockSparseOp bs;
+    const int NB = static_cast<int>(braS.size());
+    const int NK = static_cast<int>(ketS.size());
+    for (int bi = 0; bi < NB; ++bi)
+        for (int kj = 0; kj < NK; ++kj) {
+            const SZ dq = braS[bi].q - ketS[kj].q;
+            bool allowed = false;
+            for (const SZ& a : allowed_dq)
+                if (a == dq) { allowed = true; break; }
+            if (!allowed) continue;
+            const SecRange& br = braS[bi];
+            const SecRange& kt = ketS[kj];
+            DenseMatrix m(br.len, kt.len, 0.0);
+            for (int x = 0; x < br.len; ++x)
+                for (int y = 0; y < kt.len; ++y) m(x, y) = O(br.start + x, kt.start + y);
+            bs.bra.push_back(bi);
+            bs.ket.push_back(kj);
+            bs.blk.push_back(std::move(m));
+        }
+    return bs;
+}
+
+void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
+    for (int s = 0; s < src.nblocks(); ++s) {
+        int found = -1;
+        for (int d = 0; d < dst.nblocks(); ++d)
+            if (dst.bra[d] == src.bra[s] && dst.ket[d] == src.ket[s]) { found = d; break; }
+        if (found < 0) {
+            DenseMatrix m = src.blk[s];
+            for (double& x : m.data()) x *= scale;
+            dst.bra.push_back(src.bra[s]);
+            dst.ket.push_back(src.ket[s]);
+            dst.blk.push_back(std::move(m));
+        } else {
+            DenseMatrix& d = dst.blk[found];
+            const DenseMatrix& m = src.blk[s];
+            for (std::size_t n = 0; n < d.data().size(); ++n) d.data()[n] += scale * m.data()[n];
+        }
+    }
+}
+
+void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
+    for (int s = 0; s < src.nblocks(); ++s) {
+        int found = -1;
+        for (int d = 0; d < dst.nblocks(); ++d)
+            if (dst.bra[d] == src.bra[s] && dst.ket[d] == src.ket[s]) { found = d; break; }
+        if (found < 0) {
+            dst.bra.push_back(src.bra[s]);
+            dst.ket.push_back(src.ket[s]);
+            dst.blk.emplace_back(src.blk[s].rows(), src.blk[s].cols(), 0.0);  // zero shell, correct dims
+            found = dst.nblocks() - 1;
+        }
+        if (src.bra[s] == src.ket[s]) {  // diagonal sector → keep the M-diagonal (Davidson preconditioner)
+            DenseMatrix& d = dst.blk[found];
+            const DenseMatrix& m = src.blk[s];
+            const int n = std::min(d.rows(), d.cols());
+            for (int i = 0; i < n; ++i) d(i, i) += scale * m(i, i);
+        }
+    }
+}
+
+BlockSparseOp bs_matmul(const BlockSparseOp& A, const BlockSparseOp& B) {
+    std::map<std::pair<int, int>, DenseMatrix> acc;  // (bra,ket) → block
+    for (int a = 0; a < A.nblocks(); ++a)
+        for (int b = 0; b < B.nblocks(); ++b) {
+            if (A.ket[a] != B.bra[b]) continue;
+            DenseMatrix prod = matmul(A.blk[a], B.blk[b]);
+            const std::pair<int, int> key{A.bra[a], B.ket[b]};
+            auto it = acc.find(key);
+            if (it == acc.end()) {
+                acc.emplace(key, std::move(prod));
+            } else {
+                DenseMatrix& d = it->second;
+                for (std::size_t n = 0; n < d.data().size(); ++n) d.data()[n] += prod.data()[n];
+            }
+        }
+    BlockSparseOp C;
+    for (auto& kv : acc) {
+        C.bra.push_back(kv.first.first);
+        C.ket.push_back(kv.first.second);
+        C.blk.push_back(std::move(kv.second));
+    }
+    return C;
+}
+
+namespace {
+// Diagonal of D's sector-diagonal block whose bra==ket==sector, or nullptr if D has none.
+const DenseMatrix* diag_block(const BlockSparseOp& D, int sector) {
+    for (int d = 0; d < D.nblocks(); ++d)
+        if (D.bra[d] == sector && D.ket[d] == sector) return &D.blk[d];
+    return nullptr;
+}
+}  // namespace
+
+BlockSparseOp bs_diag_mul_right(const BlockSparseOp& O, const BlockSparseOp& D) {
+    BlockSparseOp R;  // O·D, D sector-diagonal: scale column j by D_diag(ket sector)[j]
+    for (int a = 0; a < O.nblocks(); ++a) {
+        const DenseMatrix* db = diag_block(D, O.ket[a]);
+        if (!db) continue;  // no D entry for this ket sector → bs_matmul(O,D) drops this block too
+        DenseMatrix m = O.blk[a];
+        const int rows = m.rows(), cols = m.cols();
+        for (int i = 0; i < rows; ++i)
+            for (int j = 0; j < cols; ++j) m(i, j) *= (*db)(j, j);
+        R.bra.push_back(O.bra[a]);
+        R.ket.push_back(O.ket[a]);
+        R.blk.push_back(std::move(m));
+    }
+    return R;
+}
+
+BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O) {
+    BlockSparseOp R;  // D·O, D sector-diagonal: scale row i by D_diag(bra sector)[i]
+    for (int a = 0; a < O.nblocks(); ++a) {
+        const DenseMatrix* db = diag_block(D, O.bra[a]);
+        if (!db) continue;
+        DenseMatrix m = O.blk[a];
+        const int rows = m.rows(), cols = m.cols();
+        for (int i = 0; i < rows; ++i) {
+            const double s = (*db)(i, i);
+            for (int j = 0; j < cols; ++j) m(i, j) *= s;
+        }
+        R.bra.push_back(O.bra[a]);
+        R.ket.push_back(O.ket[a]);
+        R.blk.push_back(std::move(m));
+    }
+    return R;
+}
+
+BlockSparseOp bs_transpose(const BlockSparseOp& A) {
+    BlockSparseOp T;
+    for (int a = 0; a < A.nblocks(); ++a) {
+        const DenseMatrix& m = A.blk[a];
+        DenseMatrix t(m.cols(), m.rows(), 0.0);
+        for (int i = 0; i < m.rows(); ++i)
+            for (int j = 0; j < m.cols(); ++j) t(j, i) = m(i, j);
+        T.bra.push_back(A.ket[a]);
+        T.ket.push_back(A.bra[a]);
+        T.blk.push_back(std::move(t));
+    }
+    return T;
+}
+
+BlockSparseOp bs_diag(const std::vector<double>& d, const std::vector<SecRange>& secs) {
+    BlockSparseOp D;
+    for (int i = 0; i < static_cast<int>(secs.size()); ++i) {
+        const SecRange& sr = secs[i];
+        DenseMatrix m(sr.len, sr.len, 0.0);
+        for (int x = 0; x < sr.len; ++x) m(x, x) = d[sr.start + x];
+        D.bra.push_back(i);
+        D.ket.push_back(i);
+        D.blk.push_back(std::move(m));
+    }
+    return D;
+}
+
+}  // namespace dmrg

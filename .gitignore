@@ -1,0 +1,32 @@
+# Non-public working files (dev scripts, HPC bundle, docs, tools, benchmarks) — kept locally,
+# excluded from the repo. See local/ for the consolidated set.
+local/
+
+# Claude Code operational files (must live at the repo root; excluded from the repo)
+.claude/
+CLAUDE.md
+
+# Build output
+build/
+*.so
+*.o
+*.a
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Editor / OS
+.vscode/
+.DS_Store
+
+# DMRG / OOC scratch (renormalized operators, temporary dumps, pager pages, Block2 output)
+scratch/
+qops_ooc_*/
+nodex/
+
+# Built Singularity/Apptainer image (multi-GB) — never commit
+*.sif
+
+# Note: FCIDUMP test fixtures under tests/data/ are intentionally tracked; paper.pdf is tracked.

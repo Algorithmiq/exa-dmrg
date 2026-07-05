@@ -1,0 +1,137 @@
+#pragma once
+
+#include <array>
+#include <vector>
+
+#include "common/matrix.hpp"  // BatchGemm (the shared CPU/GPU batched-GEMM spec)
+
+// qops GPU batched-GEMM backend (complementary-operator, arXiv:2311.02854): the generic shape-grouped batched GEMM and
+// the device-resident "Variant 2" executor (operators uploaded once per bond, GEMMs reference them by
+// pointer, weighted reductions on the device). Used only by the qops engine (comp.cpp, dotblocks.cpp);
+// the shared cuda_available() lives in common/cuda_runtime.hpp, the MPO matvec in mpo/cuda_matvec.hpp.
+
+namespace dmrg {
+
+// Free the resident-executor device pool (gpu_resident_batched_gemm's g_res buffers) so the GROW phase
+// (which uses it) and the matvec phase SHARE VRAM. Call at the start of the matvec GPU plan build. No-op
+// without CUDA. (Peak VRAM ≈ max(matvec, grow), not their sum.)
+void gpu_res_release_buffers();
+std::size_t gpu_total_vram_bytes();  // total device memory (bytes), 0 without CUDA (G1 stash-gate bound)
+
+// Resident-executor (the GROW's GPU work) device-time profiling — the analogue of the matvec's [BSGPU].
+// Enable accumulation (driven by DMRG_QOPS_PROF), then read the cumulative seconds [h2d, gemm, kern, d2h]
+// (gemm+kern = GPU compute; h2d+d2h = transfer; host prep = grow-phase wall minus these). No-op w/o CUDA.
+void gpu_res_prof_set_enabled(bool on);
+void gpu_res_prof_seconds(double out[5]);   // [h2d, gemm, kern, d2h, host-prep] cumulative seconds
+void gpu_res_prof_hpsplit(double out[7]);   // host-prep breakdown (op_dptr..out-split), profiling=3 detail
+
+// GPU batched GEMM with the same contract as batched_gemm: a list of row-major BatchGemm specs whose
+// A/B/C are HOST pointers. Operands are uploaded, the GEMMs run grouped by shape via cublasDgemmBatched
+// (the GPU analogue of MKL's cblas_dgemm_batch), and the C results are downloaded.
+//
+// NOTE: unlike the CPU batched_gemm, this does NOT support several GEMMs accumulating (beta=1) into one
+// shared C pointer within a single batch -- each task gets an independent device buffer. The matvec plan
+// does not rely on that (stage GEMMs use beta=0 into per-task scratch; the sum is a separate reduce).
+// Throws std::runtime_error if built without CUDA or no device is available.
+void gpu_batched_gemm(const std::vector<BatchGemm>& batch);
+
+// One GEMM of a DEVICE-RESIDENT batch (the VRAM-minimal complementary-operator model): C = op(A)·op(B) (+= if beta=1),
+// alpha=1. Operands live in TWO resident pools — pool 0 = `op` (the uploaded-once distinct operator
+// blocks, ONE copy each; read-only) and pool 1 = `res` (the result blocks, re-readable as inputs for
+// chained stages). A/B name their block by (pool, index); C writes res[c_idx]. NO per-GEMM operand
+// copy/packing: many GEMMs may point at the SAME resident block → VRAM = Σ distinct op blocks + Σ res
+// blocks, nothing else (per-term coefficients belong in the caller's reduction, not scaled operands).
+// Each resident block is stored row-major as its natural rows×cols (ld = its column count: A's ld =
+// transA?m:k, B's ld = transB?k:n, C's ld = n). GEMMs of the same `color` have pairwise-disjoint C and
+// run as ONE cublasDgemmBatched (pointer arrays); colors run in ascending order so cross-color beta=1
+// accumulation is ordered/safe (≥2 GEMMs into one res block must use distinct colors with beta=1).
+struct ResidentGemm {
+    bool transA = false, transB = false;
+    int m = 0, n = 0, k = 0;
+    int a_pool = 0, a_idx = 0;  // pool: 0 = op (read-only), 1 = res
+    int b_pool = 0, b_idx = 0;
+    int c_idx = 0;              // into res (output pool)
+    double beta = 0.0;          // 0 overwrite, 1 accumulate
+    int color = 0;
+};
+// One weighted reduction: out[dst] += weight · res[src] (element-wise; src/dst blocks same length).
+// Several reds may target the same `out` block (atomicAdd) — this is the complementary-operator ζ-reduction (the per-
+// term coefficients live HERE, so the GEMMs run alpha=1 on the shared resident operands). C†OC's
+// f.coeff·f.dot(a,b) weights, or the matvec ζ.
+struct ResidentRed {
+    int res_src = 0;     // index into the SOURCE pool (src_pool: 0=op, 1=res)
+    int out_idx = 0;     // index into the out pool (the final accumulated block)
+    double weight = 1.0;
+    int src_pool = 1;    // 0 = op pool (read a stored operator directly), 1 = res pool (a GEMM result)
+    bool transpose = false;  // out[r,c] += w·src[c,r] (for the complementary P = Σ w·A^T forming)
+    int rows = 0, cols = 0;  // out block dims — required when transpose (else element-wise over the len)
+};
+// Per-bond device-resident operator context (complementary-operator Fig 1c / Variant 2): the bond's stored qop blocks
+// uploaded ONCE to a resident device buffer, then SHARED by the matvec and the grow (one upload/bond
+// instead of each re-uploading). add() bulk-copies the distinct blocks (deduped by host data ptr) and
+// records host-ptr → device-ptr; gpu_resident_batched_gemm(..., ctx) references a ctx block instead of
+// re-uploading it (blocks not in the ctx — e.g. derived/transformed ones — still upload to the op pool).
+// reset() starts a new bond (the device buffer is pooled/reused). Non-copyable. No-op without CUDA.
+class GpuBondCtx {
+  public:
+    GpuBondCtx();
+    ~GpuBondCtx();
+    GpuBondCtx(const GpuBondCtx&) = delete;
+    GpuBondCtx& operator=(const GpuBondCtx&) = delete;
+    void reset();
+    void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes);
+    void ensure_uploaded() const;  // force the lazy bulk H2D now (so it is timed as transfer, not host-prep)
+    const double* device(const double* host) const;  // device ptr for a cached host block, else nullptr
+
+    // Device-RESIDENT stash mode (Route B — no host concat/H2D): instead of uploading host blocks, the ctx
+    // owns a device buffer that a producer fills IN PLACE (e.g. the grow's fap executor D2D-accumulates the
+    // just-formed A,B outputs into it). alloc_resident sizes+zeros the buffer; stash_buffer() hands it to the
+    // producer; register_resident maps a host block ptr → its offset (doubles) so device() resolves it. This
+    // keeps the formed A,B on the GPU for the complementary P,Q forming instead of the GPU→host→GPU round-trip.
+    void alloc_resident(std::size_t doubles);
+    double* stash_buffer();
+    void register_resident(const double* host, std::size_t offset_doubles);
+
+    // G1 (no grow operator round-trip): chain a PARENT ctx = the predecessor block's resident stash. add()
+    // then skips blocks already resident in the parent (no re-upload) and device() falls back to it, so the
+    // grow's projection REFERENCES the predecessor's device-resident A,B instead of re-staging+re-uploading
+    // them. empty() reports whether this ctx registered any resident block (⇒ a valid source for the next bond).
+    void set_parent(const GpuBondCtx* p);
+    bool empty() const;
+    void release_buffer();  // free the device stash entirely (VRAM back to the pool for the matvec's U/V)
+
+  private:
+    struct Impl;
+    Impl* impl_;
+};
+
+// Upload op_data (distinct blocks, op_size[i] doubles each) ONCE to the resident op pool; allocate the
+// res pool (res_size[j] doubles, zeroed); run `gemms` (pointer arrays into op/res, shape+color grouped
+// → cublasDgemmBatched). Then EITHER (reds empty) download res into `out`; OR run the weighted
+// reductions into an out pool (out_size[j] doubles, zeroed; out[r.out_idx] += r.weight·res[r.res_src])
+// and download THAT into `out`. res_src/out_idx blocks must share length. Throws without CUDA.
+// ctx (optional): for an op_data[i] whose host ptr is in the ctx, reference the ctx's resident device
+// block instead of uploading it (the Variant-2 shared per-bond qops). Blocks not in the ctx upload to
+// the op pool as usual. Bit-identical to ctx=nullptr.
+// pre_reds (optional, the FORM-on-GPU fusion): weighted reductions run BEFORE the GEMMs that write into
+// the RES pool (res[pre.out_idx] += pre.weight·op_or_res[pre.res_src]) — i.e. they FORM intermediate res
+// blocks (e.g. the complementary operators Σ_k coeff_k·src_k) that the GEMMs then consume as inputs
+// (a_pool/b_pool=1), so a formed operator is projected without a host round-trip. Run after the res
+// memset, synced before the GEMMs. The caller must place formed blocks in res indices disjoint from the
+// GEMM outputs. Empty ⇒ unchanged behaviour.
+// keep_dev / keep (optional, Route B): after the final reduction, ACCUMULATE (atomicAdd) selected output
+// blocks into a caller-owned persistent device buffer — keep[i] = {out_idx, offset_doubles}. Lets the grow
+// stash the just-formed A,B outputs device-resident (for the complementary P,Q forming) without a host
+// round-trip; the accumulate is correct even if an output block spans chunks. No-op if keep_dev is null.
+void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
+                               const std::vector<int>& op_size, const std::vector<int>& res_size,
+                               const std::vector<ResidentGemm>& gemms,
+                               std::vector<std::vector<double>>& out,
+                               const std::vector<int>& out_size = {},
+                               const std::vector<ResidentRed>& reds = {},
+                               const GpuBondCtx* ctx = nullptr,
+                               const std::vector<ResidentRed>& pre_reds = {},
+                               double* keep_dev = nullptr,
+                               const std::vector<std::array<long, 2>>& keep = {});
+
+}  // namespace dmrg

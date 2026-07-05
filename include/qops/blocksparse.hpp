@@ -1,0 +1,92 @@
+#pragma once
+
+#include <cstddef>
+#include <vector>
+
+#include "common/matrix.hpp"
+#include "common/quantum_number.hpp"
+
+// Block-sparse operator storage for the qops engine (deviation: operators are currently
+// full DenseMatrix though they are block-sparse in the (N,2Sz) symmetry sectors). The
+// renormalized basis is SECTOR-ORDERED (sector_vecs sorts kept states by quantum number),
+// so each sector is a CONTIGUOUS index range and a block-sparse operator is just the list
+// of its nonzero (bra-sector, ket-sector) dense sub-blocks. This is the storage the GPU
+// port wants (batched GEMM over sector blocks) and the ~d_max/D ≈ 8× memory win that makes
+// large systems reachable. Stage 1+2 of the block-sparse migration (see memory).
+
+namespace dmrg {
+
+// One contiguous (N,2Sz) sector of a sector-ordered basis: q at basis indices [start, start+len).
+struct SecRange {
+    SZ q;
+    int start = 0;
+    int len = 0;
+};
+
+// Contiguous sector ranges of a sector-ordered basis (each distinct qn a single run).
+// For sector_vecs output this is exact; the function groups maximal equal-qn runs.
+std::vector<SecRange> sector_ranges(const std::vector<SZ>& qn);
+
+// A block-sparse operator over a (bra basis, ket basis): only the structurally-nonzero
+// (bra-sector, ket-sector) dense sub-blocks are stored. bra[i]/ket[i] index into the
+// respective SecRange lists; blk[i] is the (braS[bra[i]].len × ketS[ket[i]].len) block.
+struct BlockSparseOp {
+    std::vector<int> bra, ket;
+    std::vector<DenseMatrix> blk;
+
+    int nblocks() const { return static_cast<int>(blk.size()); }
+    std::size_t elems() const {  // stored doubles (memory footprint)
+        std::size_t n = 0;
+        for (const auto& b : blk) n += b.data().size();
+        return n;
+    }
+    DenseMatrix to_dense(const std::vector<SecRange>& braS, int braDim,
+                         const std::vector<SecRange>& ketS, int ketDim) const;
+};
+
+// Build a block-sparse operator from a dense one by QUANTUM-NUMBER SELECTION (complementary-operator /
+// block-sparse DMRG: sparsity is structural, from symmetry — NO magnitude threshold). A
+// (bra-sector, ket-sector) block is kept iff its QN shift braS.q − ketS.q is one of the
+// operator's allowed shifts `allowed_dq`; every such block is kept in full, all others are
+// structural zeros and dropped. An operator may carry several shifts (e.g. Q). braS/ketS are
+// the sector ranges of O's row/column basis. See op_allowed_dq() in qops.hpp for the shifts.
+BlockSparseOp to_blocksparse(const DenseMatrix& O, const std::vector<SecRange>& braS,
+                             const std::vector<SecRange>& ketS,
+                             const std::vector<SZ>& allowed_dq);
+
+// --- Block-sparse arithmetic over a single (bra==ket) sector basis -----------------------
+// Structural (no tolerance): used to build renormalized operators without ever forming the
+// dense M×M matrix. The BlockSparseOps' bra/ket index a shared SecRange list, so a matching
+// inner sector has the same length on both sides.
+
+// dst += scale · src  (matching (bra,ket) blocks summed; new ones appended).
+void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale);
+
+// SHELL: build the block STRUCTURE that repeated bs_axpy(dst, src_k, ·) would, but only accumulate the
+// M-DIAGONAL (dst(i,i) += scale·src(i,i) on the bra==ket sector blocks); the off-diagonal is left zero.
+// The caller fills the off-diagonal another way (Stage 3: the GPU forming reconstructs the full Σ coeff·src
+// in d_op), so the O(K³·M²) host reduction drops to O(K³·M) — while the host copy still carries the correct
+// diagonal for the block-sparse Davidson preconditioner (diagonal_bs reads only the operator diagonals).
+void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale);
+
+// C = A · B   (C(i,j) = Σ_k A(i,k) · B(k,j)).
+BlockSparseOp bs_matmul(const BlockSparseOp& A, const BlockSparseOp& B);
+
+// Multiply by a SECTOR-DIAGONAL operator D (one diagonal block per sector, e.g. the JW parity PX or
+// identity IX built by bs_diag) as a row/column scaling instead of a GEMM. bs_diag_mul_right(O, D) =
+// O·D scales each column j of O by D's diagonal entry for O's ket sector; bs_diag_mul_left(D, O) =
+// D·O scales each row i by D's diagonal for O's bra sector. Both are BIT-IDENTICAL to bs_matmul with
+// D (the off-diagonal D entries are exact zeros that add nothing to the GEMM sum) but O(nnz) instead
+// of a per-block GEMM. The complementary-operator construction multiplies renormalized ops by the
+// diagonal parity PX O(K²–K³) times — all of which are really this scaling, not a GEMM. D MUST be
+// sector-diagonal (each block square with bra==ket); off-diagonal D blocks are ignored.
+BlockSparseOp bs_diag_mul_right(const BlockSparseOp& O, const BlockSparseOp& D);
+BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O);
+
+// C = Aᵀ   ((bra,ket) → (ket,bra), each block transposed).
+BlockSparseOp bs_transpose(const BlockSparseOp& A);
+
+// Diagonal operator diag(d) (d length = basis dim) as block-sparse over `secs`.
+BlockSparseOp bs_diag(const std::vector<double>& d, const std::vector<SecRange>& secs);
+
+}  // namespace dmrg

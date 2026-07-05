@@ -1,0 +1,45 @@
+"""GPU vs CPU timing for the qops engine on the last N2 parameter set (M=30, 20 sweeps).
+
+Same N2 (STO-3G, RHF orbitals) as bench_n2.py; runs run_dmrg_qops once on the CPU and once
+through the device-resident GpuComp path (DMRG_QOPS_GPU), comparing energy and wall time.
+Run inside the container:
+    ./scripts/dev.sh exec 'PYTHONPATH=build python -u examples/qops/bench_n2_gpu.py'
+"""
+
+import os
+import time
+
+import numpy as np
+from pyscf import ao2mo, fci, gto, scf
+
+import _dmrg_qops as q
+
+M, SW = 30, 20
+
+mol = gto.M(atom="N 0 0 0; N 0 0 1.10", basis="sto-3g", spin=0, verbose=0)
+mf = scf.RHF(mol).run()
+norb, nelec, two_sz = mol.nao_nr(), mol.nelectron, 0
+h1e = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
+g2e = ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+ecore = float(mol.energy_nuc())
+e_fci, _ = fci.direct_spin1.FCI().kernel(h1e, g2e, norb, nelec, ecore=ecore)
+print(f"N2: norb={norb} nelec={nelec}  FCI={e_fci:.10f}  (M={M}, {SW} sweeps)", flush=True)
+
+h1 = np.ascontiguousarray(h1e, dtype=float)
+g2 = np.ascontiguousarray(g2e, dtype=float)
+
+
+def run(label):
+    t = time.time()
+    e = q.run_dmrg_qops(h1, g2, ecore, nelec, two_sz, M, SW)
+    dt = time.time() - t
+    print(f"{label:8s}: E={e:.10f}  dE_FCI={e - e_fci:+.3e}  [{dt:.1f}s]", flush=True)
+    return e, dt
+
+
+os.environ.pop("DMRG_QOPS_GPU", None)
+e_cpu, t_cpu = run("CPU")
+os.environ["DMRG_QOPS_GPU"] = "1"
+e_gpu, t_gpu = run("GPU")
+
+print(f"\nΔE(GPU-CPU) = {e_gpu - e_cpu:+.2e}   speedup = {t_cpu / t_gpu:.2f}x", flush=True)

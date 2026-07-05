@@ -1,0 +1,81 @@
+#pragma once
+
+#include <array>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+
+#include "qops/block_pager.hpp"
+#include "qops/qops.hpp"  // RenormBlock
+
+namespace dmrg {
+
+// Async out-of-core engine (complementary-operator paper §3, Fig. 1c: "loading qops from disk to CPU ... can be hidden by
+// the Davidson diagonalization and renormalization steps ... after the renormalized operators are formed,
+// they are copied back to CPU and then stored on disk asynchronously"). A SINGLE background worker thread
+// serves a FIFO queue of block disk I/O, so the sweep's blocking waits (measured ~344 s / 30 % at benzene
+// M=1500) overlap the GPU compute instead of serializing after it.
+//
+//  - save(side, idx, block): enqueue a WRITE-BACK. The block is read by-reference by the worker, so the
+//    caller MUST keep it resident (unmodified) until wait_saved() — the sweep frees it (freeL/R) only after
+//    wait_saved(), which blocks just for the residual not already hidden behind the next bond's compute.
+//  - prefetch(side, idx): enqueue a LOAD into an internal staging slot (fire-and-forget).
+//  - ensure(side, idx): return the block — moved out of the staging slot if it was prefetched (waiting only
+//    for the residual), else a synchronous pager load (fallback when no prefetch was issued).
+//
+// Only the big L/R renorm blocks route through here; the small BlockC/warm-start tags stay synchronous.
+// Bit-faithful: async I/O moves the SAME bytes, only the timing changes; correctness rests on the caller's
+// keep-until-wait_saved contract and the take-on-ensure hand-off (no block is read while being written).
+class AsyncOoc {
+  public:
+    // async=false → fully SYNCHRONOUS fallback (no worker thread; save/ensure call the pager inline,
+    // prefetch/wait_saved are no-ops) = the pre-async OOC behaviour. Gated by DMRG_QOPS_ASYNC_OOC in the
+    // sweep; default OFF while the async path's memory growth is being debugged (it OOM'd at benzene M=1500).
+    explicit AsyncOoc(BlockPager& pager, bool async = true);
+    ~AsyncOoc();
+    AsyncOoc(const AsyncOoc&) = delete;
+    AsyncOoc& operator=(const AsyncOoc&) = delete;
+
+    void save(char side, int idx, const RenormBlock& b);  // enqueue async write-back (b must outlive wait_saved)
+    void wait_saved(char side, int idx);                  // block until (side,idx)'s write finished
+    void prefetch(char side, int idx);                    // enqueue async load into staging
+    RenormBlock ensure(char side, int idx);               // prefetched block (moved out) or a sync load
+
+    double save_wait_s() const { return save_wait_s_; }   // residual save wait not hidden (profiling)
+    double load_wait_s() const { return load_wait_s_; }   // residual load wait not hidden (profiling)
+    // Leak diagnostics: how many prefetched-but-unconsumed blocks / pending-but-unfreed saves are held —
+    // a growing count over bonds pinpoints the accumulation (a prefetch not ensure'd / a save not freed).
+    std::size_t ready_count();      // prefetched blocks awaiting ensure()
+    std::size_t pending_saves();    // enqueued-or-in-flight writes not yet wait_saved
+
+  private:
+    using Key = std::array<int, 2>;  // {side, idx}
+    static Key key(char side, int idx) { return {static_cast<int>(side), idx}; }
+
+    struct Task {
+        enum Kind { kSave, kLoad, kStop } kind;
+        char side;
+        int idx;
+        const RenormBlock* src;  // kSave only (borrowed; alive until wait_saved)
+    };
+
+    void worker_loop();
+
+    BlockPager& pager_;
+    std::thread worker_;
+    std::mutex m_;
+    std::condition_variable cv_;       // signals the worker there is work / stop
+    std::condition_variable done_cv_;  // signals the main thread a save/load finished
+    std::deque<Task> q_;
+    std::set<Key> saving_;             // enqueued-or-in-flight writes
+    std::set<Key> loading_;            // enqueued-or-in-flight prefetch reads
+    std::map<Key, RenormBlock> ready_;  // completed prefetch loads awaiting ensure()
+    bool stop_ = false;
+    bool async_ = true;  // false ⇒ synchronous fallback (no worker; pager calls inline)
+    double save_wait_s_ = 0.0, load_wait_s_ = 0.0;
+};
+
+}  // namespace dmrg

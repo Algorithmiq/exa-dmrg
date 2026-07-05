@@ -1,0 +1,31 @@
+{
+  "name": "gpu-dmrg",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".."
+  },
+  // M1/M2 are CPU-only, so GPU passthrough is intentionally NOT enabled yet:
+  // requiring "--gpus all" before the NVIDIA Container Toolkit is set up would stop
+  // the container from starting. At milestone M3 (GPU port), add:
+  //   "runArgs": ["--gpus", "all"],
+  // and install the NVIDIA Container Toolkit on the host.
+  "workspaceFolder": "/workspaces/gpu-dmrg",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/gpu-dmrg,type=bind",
+  "containerEnv": {
+    "CMAKE_BUILD_PARALLEL_LEVEL": "2",
+    "OMP_NUM_THREADS": "4"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.cpptools",
+        "ms-vscode.cmake-tools",
+        "ms-python.python",
+        "llvm-vs-code-extensions.vscode-clangd"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/opt/venv/bin/python"
+      }
+    }
+  }
+}

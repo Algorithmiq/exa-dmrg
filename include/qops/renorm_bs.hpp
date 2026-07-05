@@ -1,0 +1,53 @@
+#pragma once
+
+#include <array>
+#include <vector>
+
+#include "common/matrix.hpp"
+#include "common/quantum_number.hpp"
+#include "qops/blocksparse.hpp"
+#include "qops/blockvec.hpp"
+
+namespace dmrg {
+
+// Block-sparse truncation matrix C (an MPS tensor), stored as its 4 centre-dot slices so the
+// block-sparse White prediction is a clean sequence of bs_matmuls (no dense 4M×M_kept C, no dense
+// Ψ). The dense C from sector_vecs is [4·M_block × M_kept]; the SYS layout indexes rows as
+// (l*4 + c1), the ENV layout as (c*M_block + r). Slice `a` is block-sparse over (block sector,
+// kept sector): C_sys slice c1 holds C_a(l,m)=C(l*4+c1, m); C_env slice c holds C_a(r,m)=C(c*Dx+r,m).
+struct BlockC {
+    std::array<BlockSparseOp, 4> slice;  // slice[a] over (blockSecs, keptSecs)
+    std::vector<SecRange> blockSecs;     // sectors of the old block basis (M_block)
+    std::vector<SecRange> keptSecs;      // sectors of the kept basis (M_kept)
+    int blockDim = 0, keptDim = 0;
+    bool sysSide = true;
+
+    bool empty() const { return keptDim == 0; }  // lossless (no truncation)
+    DenseMatrix to_dense() const;                // reconstruct the dense [4·blockDim × keptDim] C
+};
+
+// Convert a dense truncation matrix C (sector_vecs output, sector-pure columns) to block-sparse
+// dot-slices. `qn` is the dot-extended QN of the OLD grown-block basis (length 4·blockDim, the rows
+// of C). sys: row = l*4+c1 (block dot least significant); env: row = c*blockDim+r (dot most sig).
+BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int blockDim, bool sysSide);
+
+// Block-sparse decimation: the reduced density matrix ρ = ΨΨᵀ (sys) / ΨᵀΨ (env) is built and
+// diagonalized PER SYMMETRY SECTOR directly from the DotBlockVec — NO dense 4M×4M ρ is formed, and
+// the kept eigenvectors are assembled straight into the BlockC dot-slices, so NO dense 4M×M_kept C
+// is formed either (block-sparse throughout, in the spirit of complementary-operator arXiv:2311.02854). The M largest-weight
+// eigenvectors across all sectors are kept (sector-contiguous, definite QN per kept state — exactly
+// sector_vecs' rule). Bit-identical to blockc_from_dense(sector_vecs(density_sys/env(ψ),qn,M)).
+//   qn = the dot-extended QN of the grown sys/env basis (length 4·M_block; sys row l*4+c1, env c*M_b+r)
+BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M);
+BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M);
+
+// Block-sparse White wavefunction prediction (no dense Ψ). Mirrors predict_forward/backward but on
+// a DotBlockVec, using the BlockC dot-slices:
+//   forward : G_{c1'} = Σ_{c1} Csys_c1ᵀ·Ψ[c1,c1'];  σ[c1',c2'] = G_{c1'}·Cenv_c2'ᵀ
+//   backward: H_{c1}  = Σ_{c2} Ψ[c1,c2]·Cenv_c2;     σ[c1'',c1] = Csys_c1''·H_{c1}
+// Returns the contributed blocks (a SUBSET of the next bond's canonical structure); the caller /
+// davidson_bs canonicalizes. Empty Csys/Cenv (lossless) → empty result (caller falls back).
+DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv);
+DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv);
+
+}  // namespace dmrg

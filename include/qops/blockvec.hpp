@@ -1,0 +1,87 @@
+#pragma once
+
+#include <array>
+#include <vector>
+
+#include "common/matrix.hpp"
+#include "common/quantum_number.hpp"
+#include "qops/blocksparse.hpp"  // SecRange
+
+namespace dmrg {
+
+// Block-sparse two-index vector — the DMRG two-site wavefunction Ψ over a row (sys) basis and a
+// column (env) basis, each partitioned into QN sectors. Only the (row-sector, col-sector) blocks
+// whose QN sum equals the target sector are stored as dense sub-blocks; everything else is
+// structurally zero — a block-sparse Ψ (our realization of the block-sparse formulation in complementary-operator,
+// arXiv:2311.02854): the full dense 4M_L×4M_R Ψ is never materialized. (NB: not a verbatim paper
+// quote — the paper batches dense per-sector-block GEMMs; we additionally avoid the full Ψ.)
+//
+// This is the storage the dense 4M_L×4M_R `DenseMatrix` Ψ should become: only ~S of the S² sector
+// pairs are populated (for each sys sector exactly one env sector couples to the target), so the
+// footprint is ~M²/S instead of dense M². BlockVecs built over the same (rowSecs, colSecs, target)
+// share an identical, ordered block list, so dot/axpy/scal iterate them in lockstep.
+struct BlockVec {
+    struct Blk {
+        int r0, c0;     // start row / col of this block in the dense (nrow×ncol) layout
+        DenseMatrix m;  // dense sub-block, rowSec.len × colSec.len
+    };
+    std::vector<Blk> blocks;
+
+    // Extract the QN-allowed blocks of a dense matrix: block (i,j) is kept iff
+    // rowSecs[i].q + colSecs[j].q == target. (D's forbidden entries are expected to be zero.)
+    static BlockVec from_dense(const DenseMatrix& D, const std::vector<SecRange>& rowSecs,
+                               const std::vector<SecRange>& colSecs, SZ target);
+    // Scatter back to a dense (nrow×ncol) matrix (forbidden entries stay 0).
+    DenseMatrix to_dense(int nrow, int ncol) const;
+
+    // Total stored elements (for footprint comparison vs dense nrow·ncol).
+    long stored() const;
+};
+
+double dot(const BlockVec& a, const BlockVec& b);         // Σ_ij a_ij·b_ij over stored blocks
+void axpy(BlockVec& y, double alpha, const BlockVec& x);  // y += alpha·x  (matching structure)
+void scal(BlockVec& v, double alpha);                     // v *= alpha
+double norm(const BlockVec& v);                           // sqrt(dot(v,v))
+
+// Dot-resolved block-sparse wavefunction: the 16 centre-dot blocks B[c1*4+c2], each a BlockVec
+// over the L-block / R-block QN sectors (the M_L / M_R block bases, NOT the dot-extended 4M
+// bases). This is the representation the complementary-operator matvec operates on: the operator O^L/O^R GEMMs are
+// already per (l-sector, r-sector) block over exactly these sectors. Equivalent to the dense
+// 4M_L×4M_R Ψ (row l*4+c1, col c2*M_R+r), block-sparse — only QN-allowed (l-sec, r-sec) blocks
+// are stored, per dot pair. The Davidson layer (stage C) carries this as the wavefunction.
+struct DotBlockVec {
+    std::array<BlockVec, 16> blk;  // blk[c1*4+c2]
+    bool empty() const {
+        for (const BlockVec& b : blk)
+            if (!b.blocks.empty()) return false;
+        return true;
+    }
+
+    // From a dense 4M_L×4M_R Ψ, given the L-block and R-block sector ranges (over M_L / M_R) and
+    // the target QN: dot pair (c1,c2) keeps (l-sec,j-sec) iff Lsec.q + Rsec.q == target - q_dot(c1)
+    // - q_dot(c2). (For the matvec Ψ is built directly; this conversion is for init/validation.)
+    static DotBlockVec from_dense(const DenseMatrix& Psi, const std::vector<SecRange>& Lsecs,
+                                  const std::vector<SecRange>& Rsecs, SZ target);
+    DenseMatrix to_dense(int fourML, int fourMR) const;
+    long stored() const;
+};
+
+double dot(const DotBlockVec& a, const DotBlockVec& b);
+void axpy(DotBlockVec& y, double alpha, const DotBlockVec& x);
+void scal(DotBlockVec& v, double alpha);
+double norm(const DotBlockVec& v);
+
+// Reorganize `v` onto `ref`'s exact block structure: for each ref block, take v's matching
+// (r0,c0) block or a zero block; drop v's extras. Used to canonicalize a prediction guess (a
+// subset of the canonical structure) so the index-aligned dot/axpy in Davidson stay valid.
+DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref);
+
+// Reduced density matrices built directly from a DotBlockVec — no dense Ψ is formed. Both are
+// block-diagonal in the dot-extended QN; returned dense (the decimation diagonalizes per sector).
+//   density_sys = Ψ Ψᵀ  (4M_L × 4M_L), summing over the env index (c2, r)
+//   density_env = Ψᵀ Ψ  (4M_R × 4M_R), summing over the sys index (l, c1)
+// Bit-exact to matmul(Ψ, Ψᵀ) / matmul(Ψᵀ, Ψ) for Ψ = psi.to_dense(4*ML, 4*MR).
+DenseMatrix density_sys(const DotBlockVec& psi, int ML, int MR);
+DenseMatrix density_env(const DotBlockVec& psi, int ML, int MR);
+
+}  // namespace dmrg

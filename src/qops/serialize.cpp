@@ -1,0 +1,217 @@
+#include "qops/serialize.hpp"
+
+#include <array>
+#include <cstdint>
+#include <istream>
+#include <ostream>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+namespace dmrg {
+
+namespace {
+
+constexpr std::uint32_t kMagic = 0x51425331;  // "QBS1" — block-sparse renorm-block scratch format v1
+
+template <class T>
+void wr(std::ostream& os, const T& v) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    os.write(reinterpret_cast<const char*>(&v), sizeof(T));
+}
+template <class T>
+T rd(std::istream& is) {
+    T v{};
+    is.read(reinterpret_cast<char*>(&v), sizeof(T));
+    return v;
+}
+
+void wr_doubles(std::ostream& os, const std::vector<double>& v) {
+    wr<std::int64_t>(os, static_cast<std::int64_t>(v.size()));
+    if (!v.empty()) os.write(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(double));
+}
+std::vector<double> rd_doubles(std::istream& is) {
+    const auto n = static_cast<std::size_t>(rd<std::int64_t>(is));
+    std::vector<double> v(n);
+    if (n) is.read(reinterpret_cast<char*>(v.data()), n * sizeof(double));
+    return v;
+}
+
+void wr_ints(std::ostream& os, const std::vector<int>& v) {
+    wr<std::int64_t>(os, static_cast<std::int64_t>(v.size()));
+    if (!v.empty()) os.write(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(int));
+}
+std::vector<int> rd_ints(std::istream& is) {
+    const auto n = static_cast<std::size_t>(rd<std::int64_t>(is));
+    std::vector<int> v(n);
+    if (n) is.read(reinterpret_cast<char*>(v.data()), n * sizeof(int));
+    return v;
+}
+
+// DenseMatrix: rows, cols, row-major data.
+void wr_dense(std::ostream& os, const DenseMatrix& m) {
+    wr<std::int32_t>(os, static_cast<std::int32_t>(m.rows()));
+    wr<std::int32_t>(os, static_cast<std::int32_t>(m.cols()));
+    wr_doubles(os, m.data());
+}
+DenseMatrix rd_dense(std::istream& is) {
+    const int r = rd<std::int32_t>(is);
+    const int c = rd<std::int32_t>(is);
+    DenseMatrix m(r, c, 0.0);
+    m.data() = rd_doubles(is);
+    return m;
+}
+
+// OpStore<array<int,N>> map entries only (secs/dim/kind are restored by setbasis() on read).
+template <std::size_t N, class Store>
+void wr_store(std::ostream& os, const Store& store) {
+    wr<std::int64_t>(os, static_cast<std::int64_t>(store.m.size()));
+    for (const auto& kv : store.m) {
+        for (std::size_t i = 0; i < N; ++i) wr<std::int32_t>(os, static_cast<std::int32_t>(kv.first[i]));
+        write_bsop(os, kv.second);
+    }
+}
+template <std::size_t N, class Store>
+void rd_store(std::istream& is, Store& store) {
+    const auto cnt = rd<std::int64_t>(is);
+    for (std::int64_t e = 0; e < cnt; ++e) {
+        std::array<int, N> key{};
+        for (std::size_t i = 0; i < N; ++i) key[i] = rd<std::int32_t>(is);
+        store.set(key, read_bsop(is));  // direct block-sparse set (no dense round-trip)
+    }
+}
+
+void wr_secs(std::ostream& os, const std::vector<SecRange>& s) {
+    wr<std::int64_t>(os, static_cast<std::int64_t>(s.size()));
+    for (const SecRange& r : s) {
+        wr<std::int32_t>(os, r.q.n);
+        wr<std::int32_t>(os, r.q.two_sz);
+        wr<std::int32_t>(os, r.start);
+        wr<std::int32_t>(os, r.len);
+    }
+}
+std::vector<SecRange> rd_secs(std::istream& is) {
+    const auto n = static_cast<std::size_t>(rd<std::int64_t>(is));
+    std::vector<SecRange> s(n);
+    for (SecRange& r : s) {
+        r.q.n = rd<std::int32_t>(is);
+        r.q.two_sz = rd<std::int32_t>(is);
+        r.start = rd<std::int32_t>(is);
+        r.len = rd<std::int32_t>(is);
+    }
+    return s;
+}
+
+}  // namespace
+
+void write_bsop(std::ostream& os, const BlockSparseOp& op) {
+    wr<std::int64_t>(os, static_cast<std::int64_t>(op.nblocks()));
+    wr_ints(os, op.bra);
+    wr_ints(os, op.ket);
+    for (const DenseMatrix& b : op.blk) wr_dense(os, b);
+}
+BlockSparseOp read_bsop(std::istream& is) {
+    BlockSparseOp op;
+    const auto nb = rd<std::int64_t>(is);
+    op.bra = rd_ints(is);
+    op.ket = rd_ints(is);
+    op.blk.reserve(static_cast<std::size_t>(nb));
+    for (std::int64_t i = 0; i < nb; ++i) op.blk.push_back(rd_dense(is));
+    return op;
+}
+
+void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
+    wr<std::uint32_t>(os, kMagic);
+    wr_ints(os, rb.e.orbs);
+    wr<std::int32_t>(os, static_cast<std::int32_t>(rb.e.dim));
+    wr<std::int64_t>(os, static_cast<std::int64_t>(rb.qn.size()));
+    for (const SZ& q : rb.qn) {
+        wr<std::int32_t>(os, static_cast<std::int32_t>(q.n));
+        wr<std::int32_t>(os, static_cast<std::int32_t>(q.two_sz));
+    }
+    wr_store<4>(os, rb.A);
+    wr_store<4>(os, rb.B);
+    wr_store<4>(os, rb.P);
+    wr_store<4>(os, rb.Q);
+    wr_store<2>(os, rb.S);
+    const std::int64_t nl = static_cast<std::int64_t>(rb.cre.size());
+    wr<std::int64_t>(os, nl);
+    for (std::int64_t a = 0; a < nl; ++a)
+        for (int s = 0; s < 2; ++s) write_bsop(os, rb.cre[static_cast<std::size_t>(a)][s]);
+    for (std::int64_t a = 0; a < nl; ++a)
+        for (int s = 0; s < 2; ++s) write_bsop(os, rb.des[static_cast<std::size_t>(a)][s]);
+    write_bsop(os, rb.H);
+}
+
+RenormBlock read_renorm_block(std::istream& is) {
+    RenormBlock rb;
+    if (rd<std::uint32_t>(is) != kMagic) throw std::runtime_error("read_renorm_block: bad magic");
+    rb.e.orbs = rd_ints(is);
+    rb.e.dim = rd<std::int32_t>(is);
+    const auto nq = static_cast<std::size_t>(rd<std::int64_t>(is));
+    rb.qn.resize(nq);
+    for (SZ& q : rb.qn) {
+        q.n = rd<std::int32_t>(is);
+        q.two_sz = rd<std::int32_t>(is);
+    }
+    rb.setbasis();  // rebuild secs + A/B/P/Q/S basis (secs/dim/kind) from qn BEFORE inserting ops
+    rd_store<4>(is, rb.A);
+    rd_store<4>(is, rb.B);
+    rd_store<4>(is, rb.P);
+    rd_store<4>(is, rb.Q);
+    rd_store<2>(is, rb.S);
+    const auto nl = static_cast<std::size_t>(rd<std::int64_t>(is));
+    rb.cre.resize(nl);
+    rb.des.resize(nl);
+    for (std::size_t a = 0; a < nl; ++a)
+        for (int s = 0; s < 2; ++s) rb.cre[a][s] = read_bsop(is);
+    for (std::size_t a = 0; a < nl; ++a)
+        for (int s = 0; s < 2; ++s) rb.des[a][s] = read_bsop(is);
+    rb.H = read_bsop(is);
+    return rb;
+}
+
+void write_blockc(std::ostream& os, const BlockC& c) {
+    for (int a = 0; a < 4; ++a) write_bsop(os, c.slice[a]);
+    wr_secs(os, c.blockSecs);
+    wr_secs(os, c.keptSecs);
+    wr<std::int32_t>(os, static_cast<std::int32_t>(c.blockDim));
+    wr<std::int32_t>(os, static_cast<std::int32_t>(c.keptDim));
+    wr<std::int8_t>(os, c.sysSide ? 1 : 0);
+}
+BlockC read_blockc(std::istream& is) {
+    BlockC c;
+    for (int a = 0; a < 4; ++a) c.slice[a] = read_bsop(is);
+    c.blockSecs = rd_secs(is);
+    c.keptSecs = rd_secs(is);
+    c.blockDim = rd<std::int32_t>(is);
+    c.keptDim = rd<std::int32_t>(is);
+    c.sysSide = rd<std::int8_t>(is) != 0;
+    return c;
+}
+
+void write_dotblockvec(std::ostream& os, const DotBlockVec& v) {
+    for (int cc = 0; cc < 16; ++cc) {
+        wr<std::int64_t>(os, static_cast<std::int64_t>(v.blk[cc].blocks.size()));
+        for (const BlockVec::Blk& b : v.blk[cc].blocks) {
+            wr<std::int32_t>(os, static_cast<std::int32_t>(b.r0));
+            wr<std::int32_t>(os, static_cast<std::int32_t>(b.c0));
+            wr_dense(os, b.m);
+        }
+    }
+}
+DotBlockVec read_dotblockvec(std::istream& is) {
+    DotBlockVec v;
+    for (int cc = 0; cc < 16; ++cc) {
+        const auto nb = static_cast<std::size_t>(rd<std::int64_t>(is));
+        v.blk[cc].blocks.resize(nb);
+        for (BlockVec::Blk& b : v.blk[cc].blocks) {
+            b.r0 = rd<std::int32_t>(is);
+            b.c0 = rd<std::int32_t>(is);
+            b.m = rd_dense(is);
+        }
+    }
+    return v;
+}
+
+}  // namespace dmrg

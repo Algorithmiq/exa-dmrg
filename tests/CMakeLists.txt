@@ -1,0 +1,323 @@
+# C++ smoke test (trivial, no framework).
+add_executable(test_core test_core.cpp)
+target_link_libraries(test_core PRIVATE dmrg_common)
+add_test(NAME core_smoke COMMAND test_core)
+
+# FCIDUMP reader test (hand-written tiny fixture).
+add_executable(test_fcidump test_fcidump.cpp)
+target_link_libraries(test_fcidump PRIVATE dmrg_common)
+add_test(NAME fcidump COMMAND test_fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/tiny.fcidump)
+
+# FCIDUMP reader test against a real PySCF-written file (H2/STO-3G).
+add_executable(test_fcidump_pyscf test_fcidump_pyscf.cpp)
+target_link_libraries(test_fcidump_pyscf PRIVATE dmrg_common)
+add_test(NAME fcidump_pyscf COMMAND test_fcidump_pyscf
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump)
+
+# SZ quantum-number test (header-only type).
+add_executable(test_quantum_number test_quantum_number.cpp)
+target_link_libraries(test_quantum_number PRIVATE dmrg_common)
+add_test(NAME quantum_number COMMAND test_quantum_number)
+
+# Block-sparse tensor layer (DenseMatrix, Basis, BlockMatrix).
+add_executable(test_block_matrix test_block_matrix.cpp)
+target_link_libraries(test_block_matrix PRIVATE dmrg_common)
+add_test(NAME block_matrix COMMAND test_block_matrix)
+
+# Single-site states and second-quantized operators (fermion algebra).
+add_executable(test_site test_site.cpp)
+target_link_libraries(test_site PRIVATE dmrg_common)
+add_test(NAME site COMMAND test_site)
+
+# MPS data structure: product states, quantum-number flow, overlap/norm.
+add_executable(test_mps test_mps.cpp)
+target_link_libraries(test_mps PRIVATE dmrg_mpo)
+add_test(NAME mps COMMAND test_mps)
+
+# Dense symmetric eigensolver (LAPACK wrapper).
+add_executable(test_linalg test_linalg.cpp)
+target_link_libraries(test_linalg PRIVATE dmrg_common)
+add_test(NAME linalg COMMAND test_linalg)
+
+# Full many-body Hamiltonian vs PySCF FCI (validates integrals + fermion signs).
+add_executable(test_full_hamiltonian test_full_hamiltonian.cpp)
+target_link_libraries(test_full_hamiltonian PRIVATE dmrg_common)
+add_test(NAME full_hamiltonian COMMAND test_full_hamiltonian
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump -1.137283834489
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+
+# qops engine Q0: explicit operator construction (JW signs, integrals, block H)
+# vs second quantization + FCI.
+add_executable(test_qops_ops test_qops_ops.cpp)
+target_link_libraries(test_qops_ops PRIVATE dmrg_qops)
+add_test(NAME qops_ops COMMAND test_qops_ops
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+
+# qops engine Q1a: factorized complementary-operator H (NC partition) reconstructs
+# the true many-body H on an L|R split (validates S,P,Q, the µ-enumeration and all
+# fermion signs). Checked on H2 and H4.
+add_executable(test_qops_factorized test_qops_factorized.cpp)
+target_link_libraries(test_qops_factorized PRIVATE dmrg_qops)
+add_test(NAME qops_factorized_h2 COMMAND test_qops_factorized
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump)
+add_test(NAME qops_factorized_h4 COMMAND test_qops_factorized
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# qops engine Q1b: blocking recursion (grow_block) reproduces explicit operators +
+# FCI, validating the tensor-product + Jordan-Wigner step of renormalization.
+add_executable(test_qops_block test_qops_block.cpp)
+target_link_libraries(test_qops_block PRIVATE dmrg_qops)
+add_test(NAME qops_block COMMAND test_qops_block
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+
+# qops engine Q2 (matvec kernel): factorized H_eff·Ψ == H_full·Ψ (the contraction
+# the batched/GPU matvec will run), on H2 and H4.
+add_executable(test_qops_matvec test_qops_matvec.cpp)
+target_link_libraries(test_qops_matvec PRIVATE dmrg_qops)
+add_test(NAME qops_matvec_h2 COMMAND test_qops_matvec
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump -1.137283834489)
+add_test(NAME qops_matvec_h4 COMMAND test_qops_matvec
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+
+# qops engine Q2 (renormalization recursion): complementary P,Q updated from stored
+# block operators + new site (KY09 Eq.27-style) reproduce explicit comp_P/comp_Q
+# (lossless C=I) — validates the recursion term enumeration + signs.
+add_executable(test_qops_renorm test_qops_renorm.cpp)
+target_link_libraries(test_qops_renorm PRIVATE dmrg_qops)
+add_test(NAME qops_renorm COMMAND test_qops_renorm
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# qops engine Q2 (left growth): grow_renorm_left reproduces explicit operators.
+add_executable(test_qops_renorm_left test_qops_renorm_left.cpp)
+target_link_libraries(test_qops_renorm_left PRIVATE dmrg_qops)
+add_test(NAME qops_renorm_left COMMAND test_qops_renorm_left
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# qops engine Q2 (truncated renormalization end-to-end): grow_renorm blocks
+# (lossless + density-matrix-truncated) -> RenormBlock matvec -> Lanczos == FCI.
+add_executable(test_qops_truncate test_qops_truncate.cpp)
+target_link_libraries(test_qops_truncate PRIVATE dmrg_qops)
+add_test(NAME qops_truncate COMMAND test_qops_truncate
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+
+# qops engine Q2 (sweep driver): one-site finite DMRG sweep == FCI (lossless bond).
+add_executable(test_qops_sweep test_qops_sweep.cpp)
+target_link_libraries(test_qops_sweep PRIVATE dmrg_qops)
+add_test(NAME qops_sweep COMMAND test_qops_sweep
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+# Same sweep through the device-resident GpuComp path (DMRG_QOPS_GPU). On a machine without a GPU
+# the gate falls back to the CPU CompBatched, so this stays green everywhere; on a GPU it exercises
+# the wired end-to-end path (H4 = FCI).
+add_test(NAME qops_sweep_gpu COMMAND test_qops_sweep
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu PROPERTIES
+                     ENVIRONMENT "DMRG_QOPS_GPU=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+# Same sweep through the block-sparse Davidson path (DotBlockVec wavefunction, DMRG_QOPS_BS).
+add_test(NAME qops_sweep_bs COMMAND test_qops_sweep
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_bs PROPERTIES
+                     ENVIRONMENT "DMRG_QOPS_BS=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+# Stage D3: the block-sparse matvec on the GPU (GpuCompBs) inside the full sweep. Without a GPU it
+# falls back to the CPU block-sparse path, so this stays green everywhere.
+add_test(NAME qops_sweep_gpu_bs COMMAND test_qops_sweep
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_bs PROPERTIES
+                     ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_QOPS_BS=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+
+# qops engine (block-sparse complementary-operator matvec): CompBatched == apply_heff_dense bit-for-bit
+# on a renormalized bond, including a TRUNCATED left block (the real sweep case).
+add_executable(test_qops_matvec_bs test_qops_matvec_bs.cpp)
+target_link_libraries(test_qops_matvec_bs PRIVATE dmrg_qops)
+add_test(NAME qops_matvec_bs COMMAND test_qops_matvec_bs
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# qops engine (block-sparse migration, stage A): BlockVec block-sparse wavefunction type —
+# round-trip vs dense + sector dot/axpy/norm match dense. No engine behaviour change.
+add_executable(test_qops_blockvec test_qops_blockvec.cpp)
+target_link_libraries(test_qops_blockvec PRIVATE dmrg_qops)
+# H4 lossless: a fully-populated target sector (real ~7x compression). N2: broad multi-sector
+# coverage for the round-trip/ops exactness (capped blocks → thin fill, but the type stays exact).
+add_test(NAME qops_blockvec COMMAND test_qops_blockvec
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+add_test(NAME qops_blockvec_n2 COMMAND test_qops_blockvec
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# qops engine (block-sparse migration, stage B2): block-sparse matvec apply_bs == dense apply.
+add_executable(test_qops_bsmatvec test_qops_bsmatvec.cpp)
+target_link_libraries(test_qops_bsmatvec PRIVATE dmrg_qops)
+add_test(NAME qops_bsmatvec COMMAND test_qops_bsmatvec
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# qops engine (block-sparse migration, stage C2.2): BlockC truncation-matrix round-trip.
+add_executable(test_qops_blockc test_qops_blockc.cpp)
+target_link_libraries(test_qops_blockc PRIVATE dmrg_qops)
+add_test(NAME qops_blockc COMMAND test_qops_blockc
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# qops engine (block-sparse migration, stage C2.3): block-sparse predict == dense predict.
+add_executable(test_qops_predict_bs test_qops_predict_bs.cpp)
+target_link_libraries(test_qops_predict_bs PRIVATE dmrg_qops)
+add_test(NAME qops_predict_bs COMMAND test_qops_predict_bs
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# qops engine (block-sparse migration, stage C3): block-sparse renormalization grow_renorm_bs /
+# grow_renorm_left_bs (Cᵀ O C via bs_matmul, no dense projection) == dense grow_renorm bit-for-bit.
+add_executable(test_qops_grow_bs test_qops_grow_bs.cpp)
+target_link_libraries(test_qops_grow_bs PRIVATE dmrg_qops)
+add_test(NAME qops_grow_bs COMMAND test_qops_grow_bs
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# qops engine (block-sparse migration, stage C3): block-sparse decimation decimate_sys_bs /
+# decimate_env_bs (per-sector ρ + per-sector eigh → BlockC, no dense ρ, no dense C) ==
+# blockc_from_dense(sector_vecs(density_*)) bit-for-bit.
+add_executable(test_qops_decimate_bs test_qops_decimate_bs.cpp)
+target_link_libraries(test_qops_decimate_bs PRIVATE dmrg_qops)
+add_test(NAME qops_decimate_bs COMMAND test_qops_decimate_bs
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# qops engine (out-of-core, stage 1): write_renorm_block / read_renorm_block round-trip a
+# block-sparse renormalized block bit-for-bit through a binary stream (foundation for paging
+# blocks to disk so peak RAM is O(1-2 bonds) instead of O(K bonds)).
+add_executable(test_qops_serialize test_qops_serialize.cpp)
+target_link_libraries(test_qops_serialize PRIVATE dmrg_qops)
+add_test(NAME qops_serialize COMMAND test_qops_serialize
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# qops engine (out-of-core, stage 3): a full DMRG with DMRG_QOPS_OOC=1 (blocks paged to disk,
+# O(1-bond) sliding window) == the in-memory path bit-for-bit, run deterministically.
+add_executable(test_qops_ooc test_qops_ooc.cpp)
+target_link_libraries(test_qops_ooc PRIVATE dmrg_qops)
+add_test(NAME qops_ooc COMMAND test_qops_ooc
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# qops UHF: degenerate UHF (alpha=beta) reproduces the restricted energy bit-for-bit (the spin-aware
+# accessor + threading plumbing). Real spin-pairing is checked vs FCI in examples/qops/uhf_check.py.
+add_executable(test_qops_uhf test_qops_uhf.cpp)
+target_link_libraries(test_qops_uhf PRIVATE dmrg_qops)
+add_test(NAME qops_uhf COMMAND test_qops_uhf
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# qops engine (GPU port, step 4): the device-resident GpuComp executor == CPU CompBatched to FP64
+# roundoff (<1e-10) on real bonds. Skips itself when no CUDA device is present.
+add_executable(test_qops_gpu test_qops_gpu.cpp)
+target_link_libraries(test_qops_gpu PRIVATE dmrg_qops)
+add_test(NAME qops_gpu COMMAND test_qops_gpu
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# complementary-operator 1:1 Stage 1a: GPU renormalization projection (trunc_dot_bs_gpu) == CPU trunc_dot_bs.
+add_executable(test_qops_gpu_renorm test_qops_gpu_renorm.cpp)
+target_link_libraries(test_qops_gpu_renorm PRIVATE dmrg_qops)
+add_test(NAME qops_gpu_renorm COMMAND test_qops_gpu_renorm
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# complementary-operator 1:1 Stage 1a (intermediates): complementary-operator forming form_comp_P/Q (P,Q as a linear
+# combination of the stored A,B — complementary-operator Eqs 22-24) == the recursion-grown X.P/X.Q, sys + env. CPU.
+add_executable(test_qops_form_comp test_qops_form_comp.cpp)
+target_link_libraries(test_qops_form_comp PRIVATE dmrg_qops)
+add_test(NAME qops_form_comp COMMAND test_qops_form_comp
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+
+# qops engine 4-index Stage 3: dot-transfer-block construction (no 4M materialization)
+# reassembles exactly to grow_renorm.
+add_executable(test_qops_dotblocks test_qops_dotblocks.cpp)
+target_link_libraries(test_qops_dotblocks PRIVATE dmrg_qops)
+add_test(NAME qops_dotblocks COMMAND test_qops_dotblocks
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# Block-sparse operator storage: to_blocksparse/to_dense round-trip + sparsity stats.
+add_executable(test_qops_blocksparse test_qops_blocksparse.cpp)
+target_link_libraries(test_qops_blocksparse PRIVATE dmrg_qops)
+add_test(NAME qops_blocksparse COMMAND test_qops_blocksparse
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# QC Hamiltonian MPO: algebra primitives + contraction equals the full H.
+add_executable(test_mpo test_mpo.cpp)
+target_link_libraries(test_mpo PRIVATE dmrg_mpo)
+add_test(NAME mpo COMMAND test_mpo
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# Analytic one-electron fork MPO vs full one-electron Hamiltonian.
+add_executable(test_h1_mpo test_h1_mpo.cpp)
+target_link_libraries(test_h1_mpo PRIVATE dmrg_mpo)
+add_test(NAME h1_mpo COMMAND test_h1_mpo
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# Bipartite max-matching / minimum vertex cover (core of optimal MPO build).
+add_executable(test_bipartite test_bipartite.cpp)
+target_link_libraries(test_bipartite PRIVATE dmrg_mpo)
+add_test(NAME bipartite COMMAND test_bipartite)
+
+# Folded complementary-operator MPO: contraction equals the full H (compact bond).
+add_executable(test_comp_mpo test_comp_mpo.cpp)
+target_link_libraries(test_comp_mpo PRIVATE dmrg_mpo)
+add_test(NAME comp_mpo COMMAND test_comp_mpo
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# QC-MPO carries consistent quantum numbers on its bonds (M3a foundation).
+add_executable(test_mpo_qn test_mpo_qn.cpp)
+target_link_libraries(test_mpo_qn PRIVATE dmrg_mpo)
+add_test(NAME mpo_qn COMMAND test_mpo_qn
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# MPO compression: lossless and bond-dimension reducing.
+add_executable(test_mpo_compress test_mpo_compress.cpp)
+target_link_libraries(test_mpo_compress PRIVATE dmrg_mpo)
+add_test(NAME mpo_compress COMMAND test_mpo_compress
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# Block-sparse engine (M3a): <det|H|det> vs dense full Hamiltonian.
+add_executable(test_dmrg_bs test_dmrg_bs.cpp)
+target_link_libraries(test_dmrg_bs PRIVATE dmrg_mpo)
+add_test(NAME dmrg_bs COMMAND test_dmrg_bs
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# Two-site DMRG ground-state energy vs PySCF FCI (L0).
+add_executable(test_dmrg test_dmrg.cpp)
+target_link_libraries(test_dmrg PRIVATE dmrg_mpo)
+add_test(NAME dmrg COMMAND test_dmrg
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump -1.137283834489
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+
+# GPU batched-GEMM (cublasDgemmBatched) vs CPU cblas_dgemm_batch. Skips when no
+# CUDA device is present, so it is harmless in CPU-only builds.
+add_executable(test_cuda_gemm test_cuda_gemm.cpp)
+target_link_libraries(test_cuda_gemm PRIVATE dmrg_qops)  # gpu_batched_gemm now lives in the qops engine
+add_test(NAME cuda_gemm COMMAND test_cuda_gemm)
+
+# complementary-operator 1:1 device-resident rebuild, S1: gpu_resident_batched_gemm (distinct blocks uploaded once,
+# pointer-referenced, no packing — VRAM-minimal). Skips when no CUDA device is present.
+add_executable(test_cuda_resident test_cuda_resident.cpp)
+target_link_libraries(test_cuda_resident PRIVATE dmrg_qops)  # gpu_resident_batched_gemm now in the qops engine
+add_test(NAME cuda_resident COMMAND test_cuda_resident)
+
+# Python import test: the freshly built _dmrg extension must load and work.
+add_test(
+  NAME python_import
+  COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_import.py)
+set_tests_properties(python_import PROPERTIES
+  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
+
+# End-to-end Python driver test (FCIDUMP and PySCF -> DMRG -> energy).
+add_test(
+  NAME driver
+  COMMAND ${Python_EXECUTABLE} -m pytest -q
+          ${CMAKE_CURRENT_SOURCE_DIR}/test_driver.py)
+set_tests_properties(driver PROPERTIES
+  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
+
+# Pin BLAS to one thread for the qops tests that run the complementary-operator matvec / a sweep. The matvec
+# accumulates with beta=1 into shared C, which is only correct with single-thread BLAS
+# (matrix.hpp); under the devcontainer's OMP_NUM_THREADS=4, MKL would parallelise the batched
+# GEMM's items and intermittently corrupt the result. qops has no OpenMP of its own, so this just
+# removes unwanted MKL threading (it does not touch the container's OMP setting). qops_sweep_gpu is
+# pinned above (with DMRG_QOPS_GPU); qops_bsmatvec/qops_gpu pin in their own main().
+set_tests_properties(
+  qops_matvec_h2 qops_matvec_h4 qops_factorized_h2 qops_factorized_h4
+  qops_truncate qops_sweep qops_matvec_bs qops_dotblocks
+  PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")

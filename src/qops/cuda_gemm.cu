@@ -1,0 +1,647 @@
+#include "qops/cuda_gemm.hpp"
+
+#include "common/cuda_runtime.hpp"  // cuda_available
+#include "common/cuda_util.cuh"
+
+#include <cublas_v2.h>
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
+#include <string>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
+
+namespace dmrg {
+
+// Diagnostic (DMRG_GEMM_PROF): per-call GEMM/group counts + prep(malloc+H2D) vs gemm vs D2H split,
+// to localize whether gpu_batched_gemm is launch/transfer-bound (many tiny GEMMs) or compute-bound.
+namespace {
+bool gemm_prof_on() { static const bool e = std::getenv("DMRG_GEMM_PROF") != nullptr; return e; }
+double gemm_now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Resident-executor (gpu_resident_batched_gemm) device-time split — the GROW's GPU work, the analogue of
+// the matvec's [BSGPU]. Accumulated (cumulative over the run) when enabled by gpu_res_prof_set_enabled
+// (driven by DMRG_QOPS_PROF). [0]=h2d uploads, [1]=cuBLAS GEMMs, [2]=forming+reduction kernels (+memset),
+// [3]=d2h download, [4]=HOST prep (op-pool dedup, staging copy, GEMM ordering, pointer-array build) — the
+// executor's own wall MINUS the four device brackets, so the grow's GPU-vs-host split (and where the host
+// time goes inside the executor) is directly visible. The executor is synchronous, so each bracket ≈ its
+// real cost.
+bool g_res_prof = false;
+double g_res_t[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+// Host-prep sub-brackets (diagnostic, printed as [HPSPLIT] under DMRG_QOPS_PROF): decompose g_res_t[4].
+// [0]=op_dptr dedup loop  [1]=staging concat (RAM→RAM for the bulk H2D)  [2]=GEMM sort  [3]=pointer-array
+// build  [4]=pre_reds host arrays  [5]=reds host arrays  [6]=output split (D2H buffer → per-block out).
+// Localizes WHICH marshalling step dominates the grow host-prep at scale (the split shifts from local
+// BD=200 to A100 M=1000).
+double g_hp[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
+// Persistent grow-only device-buffer pool for gpu_batched_gemm (mirrors the GpuCompBs pool): the
+// batched grow projection is called once per bond with one GpuCompBs alive at a time, so these
+// buffers are reused across calls — killing the per-call cudaMalloc/cudaFree churn (was 6 mallocs per
+// shape group). Each slot grows monotonically to the largest request; freed only at process exit.
+// Slots: 0=A 1=B 2=C (double operands), 3=Ap 4=Bp 5=Cp (device pointer arrays).
+struct BgSlot { void* p = nullptr; std::size_t cap = 0; };
+BgSlot g_bg[6];
+void* bg_get(int slot, std::size_t bytes) {
+    BgSlot& s = g_bg[slot];
+    if (bytes > s.cap) {
+        cudaFree(s.p);  // cudaFree(nullptr) is a no-op
+        check_cuda(cudaMalloc(&s.p, bytes ? bytes : 1), "bg pool cudaMalloc");
+        s.cap = bytes;
+    }
+    return s.p;
+}
+// Resident-batch pool (gpu_resident_batched_gemm): 0=d_op (uploaded-once distinct operator blocks),
+// 1=d_res (GEMM result blocks), 2/3/4 = A/B/C device-pointer arrays, 5=d_out (weighted-reduction
+// output pool), 6/7=red src/dst offsets, 8=red len, 9=red weight, 10=red pool, 11=red transpose,
+// 12=red rows, 13=red cols. Grow-only, reused across calls.
+BgSlot g_res[14];
+// Download the executor result blocks straight from the device pool into their own host vectors — one
+// per-block D2H, parallel over blocks. Replaces the old "one big D2H into a static host buffer, then an
+// OpenMP host split hout->out[j]": that moved the whole output through host memory TWICE (the D2H target
+// write + the split's read/write) and pinned a GB-scale static buffer. Direct per-block D2H drops the
+// intermediate buffer and the extra host pass — out-split was ~40% of the grow host-prep and scales ~M^2
+// ([HPSPLIT] out-split=294.6s / M=2000). Bit-identical: same bytes, same per-block layout. Errors are
+// collected (not thrown) inside the OpenMP region — a throw across an omp for is UB — and checked after.
+void download_blocks(std::vector<std::vector<double>>& out, const std::vector<int>& sizes,
+                     const double* d_src, const std::vector<std::size_t>& offs) {
+    const long n = static_cast<long>(sizes.size());
+    out.assign(sizes.size(), {});
+    cudaError_t err = cudaSuccess;
+#pragma omp parallel for schedule(dynamic, 64) if (n > 128)
+    for (long j = 0; j < n; ++j) {
+        if (!sizes[j]) continue;
+        out[j].resize(sizes[j]);
+        const cudaError_t e = cudaMemcpy(out[j].data(), d_src + offs[j],
+                                         static_cast<std::size_t>(sizes[j]) * sizeof(double),
+                                         cudaMemcpyDeviceToHost);
+        if (e != cudaSuccess)
+#pragma omp critical
+            err = e;
+    }
+    check_cuda(err, "D2H block (download_blocks)");
+}
+
+void* res_get(int slot, std::size_t bytes) {
+    BgSlot& s = g_res[slot];
+    if (bytes > s.cap) {
+        cudaFree(s.p);
+        // Report slot + requested size: slot 1 = d_res (facs+P1+M), 5 = d_out (renorm output),
+        // 2/3/4 = device-pointer arrays — so an OOM says WHICH pool overflowed and HOW big.
+        const cudaError_t e = cudaMalloc(&s.p, bytes ? bytes : 1);
+        if (e != cudaSuccess) {
+            std::size_t fr = 0, tt = 0;
+            cudaMemGetInfo(&fr, &tt);
+            char msg[160];
+            std::snprintf(msg, sizeof(msg),
+                          "res pool cudaMalloc (slot=%d req=%.2fGB free=%.2fGB/%.2fGB)", slot,
+                          bytes / 1073741824.0, fr / 1073741824.0, tt / 1073741824.0);
+            check_cuda(e, msg);
+        }
+        s.cap = bytes;
+    }
+    return s.p;
+}
+}  // namespace
+
+// Free the resident-executor device pool (g_res: op/res/pointer/reduction buffers). Called at the start
+// of the matvec GPU plan build: the GROW (which uses this pool — trunc_dot_facs / form_and_project) is
+// done for the previous bond, and the matvec's pool needs the VRAM. So matvec and grow SHARE device
+// memory (peak ≈ max of the two ≈ operators+U/V, not their sum). Slots re-alloc lazily (res_get reallocs
+// when bytes>cap, cap now 0). No-op without CUDA.
+void gpu_res_release_buffers() {
+    for (BgSlot& s : g_res) {
+        if (s.p) cudaFree(s.p);
+        s.p = nullptr;
+        s.cap = 0;
+    }
+}
+
+// Total device memory (bytes), 0 if no CUDA. Used by the G1 stash gate to bound the resident A,B stash
+// against the total VRAM (leaving room for the following matvec's d_op + U/V) so it auto-backs-off at
+// large bond dimension where VRAM is tight, never crowding the matvec into an OOM.
+std::size_t gpu_total_vram_bytes() {
+    std::size_t fr = 0, tt = 0;
+    if (!cuda_available() || cudaMemGetInfo(&fr, &tt) != cudaSuccess) return 0;
+    return tt;
+}
+
+// Resident-executor (grow GPU) device-time profiling: enable accumulation, then read the cumulative
+// [h2d, gemm, kern, d2h, host-prep] seconds (gemm+kern = GPU compute, h2d+d2h = transfer). PURE getter
+// (no side print) so the caller can snapshot/diff it per sweep. Mirrors the matvec's bsprof_snapshot.
+void gpu_res_prof_set_enabled(bool on) { g_res_prof = on; }
+void gpu_res_prof_seconds(double out[5]) { for (int i = 0; i < 5; ++i) out[i] = g_res_t[i]; }
+// Host-prep decomposition (cumulative): [op_dptr, staging-concat, sort, ptr-build, pre_reds-arrays,
+// reds-arrays, out-split] — the breakdown of g_res_t[4]. For the profiling=3 deep dump.
+void gpu_res_prof_hpsplit(double out[7]) { for (int i = 0; i < 7; ++i) out[i] = g_hp[i]; }
+
+void gpu_batched_gemm(const std::vector<BatchGemm>& batch) {
+    if (batch.empty()) return;
+    if (!cuda_available())
+        throw std::runtime_error("gpu_batched_gemm: no CUDA device available");
+
+    // SHAPE-ONLY batching (the per-GEMM alpha is folded into the packed A: A'=alpha·A, alpha=1) so
+    // same-shape GEMMs with different coefficients batch together into one large cublasDgemmBatched —
+    // the complementary-operator "group by shape → large batchCount" win (Fig 2). Process the batch in BYTE-BOUNDED
+    // CHUNKS (cf. GpuCompBs): sort by shape so equal-shape GEMMs are contiguous, then pack/upload/run/
+    // download one chunk at a time, reusing the pooled device buffers + host staging — so the host and
+    // VRAM transient is O(CHUNK), NOT O(whole batch). DMRG_GEMM_CHUNK overrides the per-operand budget.
+    const int N = static_cast<int>(batch.size());
+    auto shp = [](const BatchGemm& b) {
+        return std::make_tuple(b.transA, b.transB, b.m, b.n, b.k, b.beta);
+    };
+    auto sizes = [](const BatchGemm& b, std::size_t& As, std::size_t& Bs, std::size_t& Cs) {
+        const int Ar = b.transA ? b.k : b.m, Ac = b.transA ? b.m : b.k;
+        const int Br = b.transB ? b.n : b.k, Bc = b.transB ? b.k : b.n;
+        As = static_cast<std::size_t>(Ar) * Ac;
+        Bs = static_cast<std::size_t>(Br) * Bc;
+        Cs = static_cast<std::size_t>(b.m) * b.n;
+    };
+    std::vector<int> ord(N);
+    for (int i = 0; i < N; ++i) ord[i] = i;
+    std::sort(ord.begin(), ord.end(), [&](int a, int b) { return shp(batch[a]) < shp(batch[b]); });
+
+    std::size_t CHUNK = 32u << 20;  // doubles per operand buffer (256 MB) — bounds host + VRAM transient
+    if (const char* e = std::getenv("DMRG_GEMM_CHUNK")) { long v = std::atol(e); if (v > 0) CHUNK = static_cast<std::size_t>(v); }
+
+    const bool prof = gemm_prof_on();
+    double t_prep = 0, t_gemm = 0, t_d2h = 0;
+    std::size_t ngroup_tot = 0;
+    static std::vector<double> hA, hB, hCio;
+    static std::vector<const double*> hAp, hBp;
+    static std::vector<double*> hCp;
+    std::vector<std::size_t> aoff, boff, coff;
+    const double one = 1.0;
+
+    for (int s = 0; s < N;) {
+        // Grow the chunk [s,e) until any operand buffer would exceed CHUNK (but always ≥1 GEMM).
+        std::size_t Atot = 0, Btot = 0, Ctot = 0;
+        bool anyBeta = false;
+        int e = s;
+        aoff.clear(); boff.clear(); coff.clear();
+        for (; e < N; ++e) {
+            std::size_t As, Bs, Cs;
+            sizes(batch[ord[e]], As, Bs, Cs);
+            if (e > s && (Atot + As > CHUNK || Btot + Bs > CHUNK || Ctot + Cs > CHUNK)) break;
+            aoff.push_back(Atot); Atot += As;
+            boff.push_back(Btot); Btot += Bs;
+            coff.push_back(Ctot); Ctot += Cs;
+            if (batch[ord[e]].beta != 0.0) anyBeta = true;
+        }
+        const int cnt = e - s;
+
+        const double tp0 = prof ? gemm_now() : 0;
+        hA.resize(Atot); hB.resize(Btot);
+        if (anyBeta) hCio.resize(Ctot);
+        for (int p = 0; p < cnt; ++p) {  // pack: A scaled by alpha, B/C copied (leading dim = cols)
+            const BatchGemm& b = batch[ord[s + p]];
+            const int Ar = b.transA ? b.k : b.m, Ac = b.transA ? b.m : b.k;
+            const int Br = b.transB ? b.n : b.k, Bc = b.transB ? b.k : b.n;
+            double* da = hA.data() + aoff[p];
+            const double al = b.alpha;
+            for (int r = 0; r < Ar; ++r) {
+                const double* sp = b.A + static_cast<std::size_t>(r) * b.lda;
+                double* d = da + static_cast<std::size_t>(r) * Ac;
+                for (int c = 0; c < Ac; ++c) d[c] = al * sp[c];
+            }
+            double* db = hB.data() + boff[p];
+            for (int r = 0; r < Br; ++r)
+                std::copy(b.B + static_cast<std::size_t>(r) * b.ldb,
+                          b.B + static_cast<std::size_t>(r) * b.ldb + Bc, db + static_cast<std::size_t>(r) * Bc);
+            if (b.beta != 0.0) {
+                double* dc = hCio.data() + coff[p];
+                for (int r = 0; r < b.m; ++r)
+                    std::copy(b.C + static_cast<std::size_t>(r) * b.ldc,
+                              b.C + static_cast<std::size_t>(r) * b.ldc + b.n, dc + static_cast<std::size_t>(r) * b.n);
+            }
+        }
+        double* dA = static_cast<double*>(bg_get(0, Atot * sizeof(double)));
+        double* dB = static_cast<double*>(bg_get(1, Btot * sizeof(double)));
+        double* dC = static_cast<double*>(bg_get(2, Ctot * sizeof(double)));
+        if (Atot) check_cuda(cudaMemcpy(dA, hA.data(), Atot * sizeof(double), cudaMemcpyHostToDevice), "H2D A");
+        if (Btot) check_cuda(cudaMemcpy(dB, hB.data(), Btot * sizeof(double), cudaMemcpyHostToDevice), "H2D B");
+        if (anyBeta && Ctot)
+            check_cuda(cudaMemcpy(dC, hCio.data(), Ctot * sizeof(double), cudaMemcpyHostToDevice), "H2D C");
+
+        hAp.resize(cnt); hBp.resize(cnt); hCp.resize(cnt);
+        for (int p = 0; p < cnt; ++p) { hAp[p] = dA + aoff[p]; hBp[p] = dB + boff[p]; hCp[p] = dC + coff[p]; }
+        const double** dAp = static_cast<const double**>(bg_get(3, cnt * sizeof(double*)));
+        const double** dBp = static_cast<const double**>(bg_get(4, cnt * sizeof(double*)));
+        double** dCp = static_cast<double**>(bg_get(5, cnt * sizeof(double*)));
+        check_cuda(cudaMemcpy(dAp, hAp.data(), cnt * sizeof(double*), cudaMemcpyHostToDevice), "H2D Aptr");
+        check_cuda(cudaMemcpy(dBp, hBp.data(), cnt * sizeof(double*), cudaMemcpyHostToDevice), "H2D Bptr");
+        check_cuda(cudaMemcpy(dCp, hCp.data(), cnt * sizeof(double*), cudaMemcpyHostToDevice), "H2D Cptr");
+        if (prof) { check_cuda(cudaDeviceSynchronize(), "prof prep"); t_prep += gemm_now() - tp0; }
+
+        // cuBLAS is column-major; row-major C(m,n)=op(A)·op(B) is C^T(n,m)=op(B)·op(A) (operands
+        // swapped). Within the (shape-sorted) chunk each maximal equal-shape run is one batched call.
+        const double tg0 = prof ? gemm_now() : 0;
+        for (int r0 = 0; r0 < cnt;) {
+            int r1 = r0 + 1;
+            while (r1 < cnt && shp(batch[ord[s + r1]]) == shp(batch[ord[s + r0]])) ++r1;
+            const BatchGemm& b = batch[ord[s + r0]];
+            const int Ac = b.transA ? b.m : b.k, Bc = b.transB ? b.k : b.n;
+            const cublasOperation_t opA = b.transA ? CUBLAS_OP_T : CUBLAS_OP_N;
+            const cublasOperation_t opB = b.transB ? CUBLAS_OP_T : CUBLAS_OP_N;
+            const double beta = b.beta;
+            check_cublas(
+                cublasDgemmBatched(cublas_handle(), opB, opA, b.n, b.m, b.k, &one, dBp + r0, Bc,
+                                   dAp + r0, Ac, &beta, dCp + r0, b.n, r1 - r0),
+                "cublasDgemmBatched");
+            ++ngroup_tot;
+            r0 = r1;
+        }
+        if (prof) { check_cuda(cudaDeviceSynchronize(), "prof gemm"); t_gemm += gemm_now() - tg0; }
+
+        const double td0 = prof ? gemm_now() : 0;
+        if (Ctot) {  // bulk D2H of the chunk, then scatter row-by-row into each host C (honouring ldc)
+            hCio.resize(Ctot);
+            check_cuda(cudaMemcpy(hCio.data(), dC, Ctot * sizeof(double), cudaMemcpyDeviceToHost), "D2H C");
+            for (int p = 0; p < cnt; ++p) {
+                const BatchGemm& b = batch[ord[s + p]];
+                const double* sc = hCio.data() + coff[p];
+                for (int r = 0; r < b.m; ++r)
+                    std::copy(sc + static_cast<std::size_t>(r) * b.n,
+                              sc + static_cast<std::size_t>(r) * b.n + b.n, b.C + static_cast<std::size_t>(r) * b.ldc);
+            }
+        }
+        if (prof) { check_cuda(cudaDeviceSynchronize(), "prof d2h"); t_d2h += gemm_now() - td0; }
+        s = e;
+    }
+    check_cuda(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
+    if (prof)
+        std::fprintf(stderr, "[GEMMPROF] ngemm=%zu ngroup=%zu prep=%.3fs gemm=%.3fs d2h=%.3fs\n",
+                     batch.size(), ngroup_tot, t_prep, t_gemm, t_d2h);
+}
+
+// Per-bond resident operator context (Variant 2): the bond's stored qop blocks uploaded ONCE, shared
+// by the matvec + grow. add() accumulates distinct blocks (deduped by host ptr) with their offsets; the
+// bulk H2D is lazy (on first device() after the last add) into a grow-only pooled buffer. reset() starts
+// a new bond (buffer kept). device() returns the resident device ptr of a cached block, else nullptr.
+struct GpuBondCtx::Impl {
+    double* d = nullptr;
+    std::size_t cap = 0, total = 0;
+    std::unordered_map<const double*, std::size_t> off;  // block host-ptr → offset in d (O(1) device())
+    std::vector<const double*> hp;
+    std::vector<int> hs;
+    bool uploaded = false;
+    // G1 (no grow operator round-trip): a fallback ctx = the PREDECESSOR block's resident stash. add()
+    // skips blocks already resident there (they are NOT re-uploaded), and device() falls back to it — so
+    // grow(b+1)'s projection REFERENCES grow(b)'s device-resident A,B instead of re-staging+re-uploading
+    // them (the staging-concat the complementary-operator model eliminates by keeping renormalized operators on the GPU).
+    Impl* parent = nullptr;
+    ~Impl() { cudaFree(d); }
+    void reset() { off.clear(); hp.clear(); hs.clear(); total = 0; uploaded = false; }
+    bool has(const double* h) const {  // resident here (own off) or in the parent chain — no finalize
+        return off.count(h) != 0 || (parent && parent->has(h));
+    }
+    void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes) {
+        for (std::size_t i = 0; i < blocks.size(); ++i) {
+            if (off.count(blocks[i])) continue;
+            if (parent && parent->has(blocks[i])) continue;  // resident in the predecessor → reference, no upload
+            off.emplace(blocks[i], total);
+            total += sizes[i];
+            hp.push_back(blocks[i]);
+            hs.push_back(sizes[i]);
+        }
+        uploaded = false;
+    }
+    void finalize() {
+        if (uploaded) return;
+        if (total > cap) {
+            cudaFree(d);
+            check_cuda(cudaMalloc(&d, (total ? total : 1) * sizeof(double)), "ctx cudaMalloc");
+            cap = total;
+        }
+        // Concatenate the blocks into ONE host staging buffer, then a SINGLE bulk H2D. Per-block cudaMemcpy
+        // from pageable memory instead was measured ~6x SLOWER (grow 10->25 s at N2/BD=200) - thousands of
+        // tiny synchronous H2D launches dwarf the concat. So the bulk transfer is the right design.
+        // Timed: concat -> g_hp[1] (host staging), bulk H2D -> g_res_t[0] (transfer), so the operator
+        // upload shows as transfer, not lumped into the caller's op_dptr host bracket.
+        if (total) {
+            const double _tc = g_res_prof ? gemm_now() : 0.0;
+            std::vector<double> stage(total);
+            for (std::size_t k = 0; k < hp.size(); ++k)
+                std::copy(hp[k], hp[k] + hs[k], stage.begin() + off[hp[k]]);
+            if (g_res_prof) g_hp[1] += gemm_now() - _tc;
+            const double _th = g_res_prof ? gemm_now() : 0.0;
+            check_cuda(cudaMemcpy(d, stage.data(), total * sizeof(double), cudaMemcpyHostToDevice),
+                       "ctx H2D");
+            if (g_res_prof) g_res_t[0] += gemm_now() - _th;
+        }
+        uploaded = true;
+    }
+    // Route-B device-resident stash: size+zero the buffer, then a producer fills it in place (D2D) and
+    // register_resident maps host block ptrs to offsets. uploaded=true so device()/finalize() do no H2D.
+    void alloc_resident(std::size_t doubles) {
+        if (doubles > cap) {
+            cudaFree(d);
+            check_cuda(cudaMalloc(&d, (doubles ? doubles : 1) * sizeof(double)), "ctx alloc_resident");
+            cap = doubles;
+        }
+        if (doubles) check_cuda(cudaMemset(d, 0, doubles * sizeof(double)), "ctx zero stash");
+        total = doubles;
+        off.clear(); hp.clear(); hs.clear();
+        uploaded = true;  // filled externally via D2D + register_resident — no host concat / H2D
+    }
+    void register_resident(const double* host, std::size_t o) { off[host] = o; }
+    void release_buffer() { reset(); cudaFree(d); d = nullptr; cap = 0; }  // free the device stash entirely
+    const double* device(const double* host) {
+        finalize();
+        auto it = off.find(host);
+        if (it != off.end()) return d + it->second;
+        return parent ? parent->device(host) : nullptr;  // G1: fall back to the predecessor's resident stash
+    }
+};
+GpuBondCtx::GpuBondCtx() : impl_(new Impl) {}
+GpuBondCtx::~GpuBondCtx() { delete impl_; }
+void GpuBondCtx::reset() { impl_->reset(); }
+void GpuBondCtx::add(const std::vector<const double*>& b, const std::vector<int>& s) { impl_->add(b, s); }
+void GpuBondCtx::ensure_uploaded() const { impl_->finalize(); }
+void GpuBondCtx::alloc_resident(std::size_t doubles) { impl_->alloc_resident(doubles); }
+double* GpuBondCtx::stash_buffer() { return impl_->d; }
+void GpuBondCtx::register_resident(const double* host, std::size_t o) { impl_->register_resident(host, o); }
+void GpuBondCtx::set_parent(const GpuBondCtx* p) { impl_->parent = p ? p->impl_ : nullptr; }
+bool GpuBondCtx::empty() const { return impl_->off.empty(); }
+void GpuBondCtx::release_buffer() { impl_->release_buffer(); }
+const double* GpuBondCtx::device(const double* host) const { return impl_->device(host); }
+
+namespace {
+// Weighted reduction: out[dst[r]] += w[r] · s_ptr[r][·]  (element-wise, OR transposed for the
+// complementary P = Σ w·A^T forming). s_ptr[r] is the source block's DEVICE pointer (the op pool —
+// possibly a per-bond ctx block — or a GEMM result in res). Several reds may hit the same out block →
+// atomicAdd (complementary-operator ζ-reduction; per-term coefficients live here so the GEMMs stay alpha=1). tr ⇒
+// out[rr,cc] += w·src[cc,rr].
+__global__ void resident_red_kernel(const double* const* s_ptr, double* out, const long* d_off,
+                                    const int* len, const double* w, const int* tr, const int* rows,
+                                    const int* cols, int n) {
+    const int r = blockIdx.x;
+    if (r >= n) return;
+    const double wr = w[r];
+    const double* s = s_ptr[r];
+    double* d = out + d_off[r];
+    if (!tr[r]) {
+        for (int e = threadIdx.x; e < len[r]; e += blockDim.x) atomicAdd(&d[e], wr * s[e]);
+    } else {  // out is rows×cols (row-major); src holds its transpose (cols×rows) → d[rr,cc]=w·s[cc,rr]
+        const int rw = rows[r], cl = cols[r];
+        for (int e = threadIdx.x; e < rw * cl; e += blockDim.x) {
+            const int rr = e / cl, cc = e % cl;
+            atomicAdd(&d[e], wr * s[cc * rw + rr]);
+        }
+    }
+}
+}  // namespace
+
+void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
+                               const std::vector<int>& op_size, const std::vector<int>& res_size,
+                               const std::vector<ResidentGemm>& gemms,
+                               std::vector<std::vector<double>>& out, const std::vector<int>& out_size,
+                               const std::vector<ResidentRed>& reds, const GpuBondCtx* ctx,
+                               const std::vector<ResidentRed>& pre_reds, double* keep_dev,
+                               const std::vector<std::array<long, 2>>& keep) {
+    if (!cuda_available())
+        throw std::runtime_error("gpu_resident_batched_gemm: no CUDA device available");
+
+    // Host-prep accounting: wall of THIS call minus the device brackets it adds = the CPU descriptor work
+    // (op-pool dedup, staging concat, GEMM sort, pointer-array build). Accumulated into g_res_t[4] by a
+    // scope guard so BOTH return paths (reds-empty early return and the final one) are covered.
+    const double _tw0 = g_res_prof ? gemm_now() : 0.0;
+    double _dev0 = 0.0;
+    if (g_res_prof) for (int i = 0; i < 4; ++i) _dev0 += g_res_t[i];
+    struct HostPrepGuard {
+        const double t0, dev0;
+        ~HostPrepGuard() {
+            if (!g_res_prof) return;
+            double dev = 0.0;
+            for (int i = 0; i < 4; ++i) dev += g_res_t[i];
+            g_res_t[4] += (gemm_now() - t0) - (dev - dev0);
+        }
+    } _hpg{_tw0, _dev0};
+
+    // Force the ctx's lazy bulk H2D NOW (outside the op_dptr host bracket) so its concat/transfer are
+    // timed as staging/transfer, not lumped into the op_dptr loop's host time.
+    if (ctx) ctx->ensure_uploaded();
+
+    // op_dptr[i] = device ptr of operator block i. Blocks already in the per-bond ctx (Variant 2 shared
+    // qops) are REFERENCED (not re-uploaded); the rest are uploaded ONCE to the op pool (bulk H2D).
+    const double _hp_od = g_res_prof ? gemm_now() : 0.0;
+    std::vector<const double*> op_dptr(op_data.size(), nullptr);
+    std::vector<std::size_t> upoff(op_data.size(), 0);  // d_op offset of the uploaded (non-ctx) blocks
+    std::size_t uptot = 0;
+    for (std::size_t i = 0; i < op_data.size(); ++i) {
+        const double* c = ctx ? ctx->device(op_data[i]) : nullptr;
+        if (c) op_dptr[i] = c;
+        else { upoff[i] = uptot; uptot += op_size[i]; }
+    }
+    std::vector<std::size_t> resoff(res_size.size());
+    std::size_t restot = 0;
+    for (std::size_t j = 0; j < res_size.size(); ++j) { resoff[j] = restot; restot += res_size[j]; }
+    if (g_res_prof) g_hp[0] += gemm_now() - _hp_od;
+
+    double* d_op = static_cast<double*>(res_get(0, uptot * sizeof(double)));
+    double* d_res = static_cast<double*>(res_get(1, restot * sizeof(double)));
+    // Upload the non-ctx blocks ONCE — concatenated into a host staging buffer + ONE bulk H2D (NOT
+    // per-block). The DEVICE copy is single-per-block (VRAM-minimal); ctx blocks aren't re-uploaded.
+    if (uptot) {
+        const double _hp_st = g_res_prof ? gemm_now() : 0.0;
+        static std::vector<double> hop;  // reused across calls (grow-only); bounded by the chunk op pool
+        hop.resize(uptot);
+        // Parallel per-block concat: the hop[upoff[i]..] ranges are disjoint, so this is embarrassingly
+        // parallel. This is the grow's dominant host-prep at scale (serial RAM→RAM before the bulk H2D);
+        // threading turns it from single-memcpy-bound into aggregate-bandwidth-bound. Skip the fork for
+        // small block counts (N2/tests) where the OpenMP overhead would dominate the tiny copy.
+        const long nop = static_cast<long>(op_data.size());
+#pragma omp parallel for schedule(dynamic, 64) if (nop > 128)
+        for (long i = 0; i < nop; ++i)
+            if (!op_dptr[i]) std::copy(op_data[i], op_data[i] + op_size[i], hop.begin() + upoff[i]);
+        if (g_res_prof) g_hp[1] += gemm_now() - _hp_st;
+        const double th = g_res_prof ? gemm_now() : 0.0;
+        check_cuda(cudaMemcpy(d_op, hop.data(), uptot * sizeof(double), cudaMemcpyHostToDevice), "H2D op");
+        if (g_res_prof) g_res_t[0] += gemm_now() - th;  // h2d
+    }
+    for (std::size_t i = 0; i < op_data.size(); ++i)
+        if (!op_dptr[i]) op_dptr[i] = d_op + upoff[i];
+    if (restot) {
+        const double tk = g_res_prof ? gemm_now() : 0.0;
+        check_cuda(cudaMemset(d_res, 0, restot * sizeof(double)), "memset res");
+        if (g_res_prof) g_res_t[2] += gemm_now() - tk;  // kern (memset)
+    }
+
+    // Weighted reduction launcher: out[base + off[rd.out_idx]] += rd.weight·(src), src = op or res block,
+    // optional transpose. Used for BOTH the pre-GEMM forming (base = d_res, off = resoff) and the final
+    // post-GEMM reduction (base = d_out, off = outoff). Uploads the per-red metadata to the pooled slots
+    // 6-13 and launches resident_red_kernel; the two uses are sequenced (pre before GEMMs, final after).
+    auto run_reduction = [&](double* base, const std::vector<std::size_t>& off,
+                             const std::vector<ResidentRed>& rs, int hp_bucket) {
+        const int nr = static_cast<int>(rs.size());
+        if (!nr) return;
+        const double _tk = g_res_prof ? gemm_now() : 0.0;
+        std::vector<const double*> hsptr(nr);
+        std::vector<long> hdst(nr);
+        std::vector<int> hlen(nr), htr(nr), hrows(nr), hcols(nr);
+        std::vector<double> hw(nr);
+        for (int r = 0; r < nr; ++r) {
+            const ResidentRed& rd = rs[r];
+            hsptr[r] = rd.src_pool == 0 ? op_dptr[rd.res_src] : d_res + resoff[rd.res_src];
+            hdst[r] = static_cast<long>(off[rd.out_idx]);
+            hlen[r] = rd.src_pool == 0 ? op_size[rd.res_src] : res_size[rd.res_src];
+            hw[r] = rd.weight;
+            htr[r] = rd.transpose ? 1 : 0;
+            hrows[r] = rd.rows;
+            hcols[r] = rd.cols;
+        }
+        if (g_res_prof) g_hp[hp_bucket] += gemm_now() - _tk;
+        const double** dsptr = static_cast<const double**>(res_get(6, nr * sizeof(double*)));
+        long* ddst = static_cast<long*>(res_get(7, nr * sizeof(long)));
+        int* dlen = static_cast<int*>(res_get(8, nr * sizeof(int)));
+        double* dw = static_cast<double*>(res_get(9, nr * sizeof(double)));
+        int* dtr = static_cast<int*>(res_get(11, nr * sizeof(int)));
+        int* drows = static_cast<int*>(res_get(12, nr * sizeof(int)));
+        int* dcols = static_cast<int*>(res_get(13, nr * sizeof(int)));
+        check_cuda(cudaMemcpy(dsptr, hsptr.data(), nr * sizeof(double*), cudaMemcpyHostToDevice), "H2D rsptr");
+        check_cuda(cudaMemcpy(ddst, hdst.data(), nr * sizeof(long), cudaMemcpyHostToDevice), "H2D rdst");
+        check_cuda(cudaMemcpy(dlen, hlen.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rlen");
+        check_cuda(cudaMemcpy(dw, hw.data(), nr * sizeof(double), cudaMemcpyHostToDevice), "H2D rw");
+        check_cuda(cudaMemcpy(dtr, htr.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rtr");
+        check_cuda(cudaMemcpy(drows, hrows.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rrows");
+        check_cuda(cudaMemcpy(dcols, hcols.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rcols");
+        resident_red_kernel<<<nr, 128>>>(dsptr, base, ddst, dlen, dw, dtr, drows, dcols, nr);
+        check_cuda(cudaGetLastError(), "resident_red_kernel");
+        check_cuda(cudaDeviceSynchronize(), "sync red");
+        if (g_res_prof) g_res_t[2] += gemm_now() - _tk;  // kern (forming + reduction kernels)
+    };
+
+    // FORM-on-GPU fusion: run the pre-GEMM forming reductions into the res pool (src = op blocks), synced
+    // before the GEMMs so the formed res blocks are ready as GEMM inputs (a_pool/b_pool=1). No-op if empty.
+    run_reduction(d_res, resoff, pre_reds, /*hp_bucket=*/4);
+
+    // Order GEMMs by (color, shape) so equal (color, transA, transB, m, n, k, beta) runs are
+    // contiguous AND colors ascend (cross-color beta=1 accumulation is then ordered/safe).
+    const int N = static_cast<int>(gemms.size());
+    auto key = [&](int i) {
+        const ResidentGemm& g = gemms[i];
+        return std::make_tuple(g.color, g.transA, g.transB, g.m, g.n, g.k, g.beta);
+    };
+    std::vector<int> ord(N);
+    for (int i = 0; i < N; ++i) ord[i] = i;
+    const double _hp_so = g_res_prof ? gemm_now() : 0.0;
+    std::sort(ord.begin(), ord.end(), [&](int a, int b) { return key(a) < key(b); });
+    if (g_res_prof) g_hp[2] += gemm_now() - _hp_so;
+
+    // Device pointer arrays (into the resident pools — many GEMMs may point at the same block: NO copy).
+    const double _hp_pb = g_res_prof ? gemm_now() : 0.0;
+    // Reused across calls (grow is called sequentially, one live GpuCompBs at a time — the same
+    // single-threaded reuse model as the `hop` staging buffer above). Avoids re-allocating + value-
+    // initializing these per call; every slot is overwritten below.
+    static std::vector<const double*> hAp, hBp;
+    static std::vector<double*> hCp;
+    hAp.resize(N);
+    hBp.resize(N);
+    hCp.resize(N);
+    auto pool_ptr = [&](int pool, int idx) -> const double* {
+        return pool == 0 ? op_dptr[idx] : d_res + resoff[idx];
+    };
+    for (int pos = 0; pos < N; ++pos) {
+        const ResidentGemm& g = gemms[ord[pos]];
+        hAp[pos] = pool_ptr(g.a_pool, g.a_idx);
+        hBp[pos] = pool_ptr(g.b_pool, g.b_idx);
+        hCp[pos] = d_res + resoff[g.c_idx];
+    }
+    if (g_res_prof) g_hp[3] += gemm_now() - _hp_pb;
+    const double** dAp = static_cast<const double**>(res_get(2, N * sizeof(double*)));
+    const double** dBp = static_cast<const double**>(res_get(3, N * sizeof(double*)));
+    double** dCp = static_cast<double**>(res_get(4, N * sizeof(double*)));
+    if (N) {
+        const double tp = g_res_prof ? gemm_now() : 0.0;
+        check_cuda(cudaMemcpy(dAp, hAp.data(), N * sizeof(double*), cudaMemcpyHostToDevice), "H2D Aptr");
+        check_cuda(cudaMemcpy(dBp, hBp.data(), N * sizeof(double*), cudaMemcpyHostToDevice), "H2D Bptr");
+        check_cuda(cudaMemcpy(dCp, hCp.data(), N * sizeof(double*), cudaMemcpyHostToDevice), "H2D Cptr");
+        if (g_res_prof) g_res_t[0] += gemm_now() - tp;  // h2d (pointer arrays)
+    }
+
+    // One cublasDgemmBatched per (color, shape) run. cuBLAS column-major: row-major C(m,n)=op(A)·op(B)
+    // is C^T(n,m)=op(B)·op(A) (operands swapped); packed ld = column count (A: transA?m:k, B: transB?k:n).
+    const double one = 1.0;
+    const double tg = g_res_prof ? gemm_now() : 0.0;
+    for (int r0 = 0; r0 < N;) {
+        int r1 = r0 + 1;
+        while (r1 < N && key(ord[r1]) == key(ord[r0])) ++r1;
+        const ResidentGemm& g = gemms[ord[r0]];
+        const int Ac = g.transA ? g.m : g.k, Bc = g.transB ? g.k : g.n;
+        const cublasOperation_t opA = g.transA ? CUBLAS_OP_T : CUBLAS_OP_N;
+        const cublasOperation_t opB = g.transB ? CUBLAS_OP_T : CUBLAS_OP_N;
+        const double beta = g.beta;
+        check_cublas(
+            cublasDgemmBatched(cublas_handle(), opB, opA, g.n, g.m, g.k, &one, dBp + r0, Bc, dAp + r0,
+                               Ac, &beta, dCp + r0, g.n, r1 - r0),
+            "cublasDgemmBatched");
+        r0 = r1;
+    }
+    check_cuda(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
+    if (g_res_prof) g_res_t[1] += gemm_now() - tg;  // gemm (cuBLAS batched)
+
+    if (reds.empty()) {  // no reduction: download the res pool directly (S1 behaviour)
+        const double td = g_res_prof ? gemm_now() : 0.0;
+        download_blocks(out, res_size, d_res, resoff);  // direct per-block D2H (no host split, no hres buffer)
+        if (g_res_prof) g_res_t[3] += gemm_now() - td;  // d2h (out-split fused in — [HPSPLIT] out-split→0)
+        return;
+    }
+
+    // Weighted reduction res → out (out[r.out_idx] += r.weight·res[r.res_src]); per-term coefficients
+    // live here (the GEMMs ran alpha=1 on the shared resident operands — VRAM-minimal).
+    std::vector<std::size_t> outoff(out_size.size());
+    std::size_t outtot = 0;
+    for (std::size_t j = 0; j < out_size.size(); ++j) { outoff[j] = outtot; outtot += out_size[j]; }
+    double* d_out = static_cast<double*>(res_get(5, outtot * sizeof(double)));
+    if (outtot) check_cuda(cudaMemset(d_out, 0, outtot * sizeof(double)), "memset out");
+    run_reduction(d_out, outoff, reds, /*hp_bucket=*/5);
+
+    // Route B: ACCUMULATE selected output blocks (device) into the caller's persistent stash — no host
+    // round-trip. keep[i] = {out_idx, keep_dev offset (doubles)}; add d_out[outoff[out_idx]] (out_size
+    // doubles) into keep_dev[offset] via resident_red_kernel (weight 1, atomicAdd → correct across chunks).
+    if (keep_dev && !keep.empty()) {
+        const double _tk = g_res_prof ? gemm_now() : 0.0;
+        const int nk = static_cast<int>(keep.size());
+        std::vector<const double*> ks(nk);
+        std::vector<long> kd(nk);
+        std::vector<int> kl(nk), ktr(nk, 0), kr(nk, 0), kc(nk, 0);
+        std::vector<double> kw(nk, 1.0);
+        for (int i = 0; i < nk; ++i) {
+            ks[i] = d_out + outoff[keep[i][0]];
+            kd[i] = keep[i][1];
+            kl[i] = out_size[keep[i][0]];
+        }
+        const double** dks = static_cast<const double**>(res_get(6, nk * sizeof(double*)));
+        long* dkd = static_cast<long*>(res_get(7, nk * sizeof(long)));
+        int* dkl = static_cast<int*>(res_get(8, nk * sizeof(int)));
+        double* dkw = static_cast<double*>(res_get(9, nk * sizeof(double)));
+        int* dktr = static_cast<int*>(res_get(11, nk * sizeof(int)));
+        int* dkr = static_cast<int*>(res_get(12, nk * sizeof(int)));
+        int* dkc = static_cast<int*>(res_get(13, nk * sizeof(int)));
+        check_cuda(cudaMemcpy(dks, ks.data(), nk * sizeof(double*), cudaMemcpyHostToDevice), "H2D keep sptr");
+        check_cuda(cudaMemcpy(dkd, kd.data(), nk * sizeof(long), cudaMemcpyHostToDevice), "H2D keep dst");
+        check_cuda(cudaMemcpy(dkl, kl.data(), nk * sizeof(int), cudaMemcpyHostToDevice), "H2D keep len");
+        check_cuda(cudaMemcpy(dkw, kw.data(), nk * sizeof(double), cudaMemcpyHostToDevice), "H2D keep w");
+        check_cuda(cudaMemcpy(dktr, ktr.data(), nk * sizeof(int), cudaMemcpyHostToDevice), "H2D keep tr");
+        check_cuda(cudaMemcpy(dkr, kr.data(), nk * sizeof(int), cudaMemcpyHostToDevice), "H2D keep rows");
+        check_cuda(cudaMemcpy(dkc, kc.data(), nk * sizeof(int), cudaMemcpyHostToDevice), "H2D keep cols");
+        resident_red_kernel<<<nk, 128>>>(dks, keep_dev, dkd, dkl, dkw, dktr, dkr, dkc, nk);
+        check_cuda(cudaGetLastError(), "keep resident_red_kernel");
+        check_cuda(cudaDeviceSynchronize(), "sync keep");
+        if (g_res_prof) g_res_t[2] += gemm_now() - _tk;  // kern (device-resident stash accumulate)
+    }
+
+    const double td = g_res_prof ? gemm_now() : 0.0;
+    download_blocks(out, out_size, d_out, outoff);  // direct per-block D2H (no host split, no hout buffer)
+    if (g_res_prof) g_res_t[3] += gemm_now() - td;  // d2h (out-split fused in — [HPSPLIT] out-split→0)
+}
+
+
+}  // namespace dmrg
