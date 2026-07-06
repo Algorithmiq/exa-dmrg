@@ -75,13 +75,24 @@ DenseMatrix apply_heff(const RenormBlock& L, const RenormBlock& R,
             for (double& x : b.data()) x = -x;
             acc(sig, a); acc(sig, b);
         }
+    // Base-only store (M2d): canonical half; (j,i) partner = same A·P term (×2) / B·Q h.c.
+    auto acc2 = [&](DenseMatrix m) {
+        for (double& x : m.data()) x *= 2.0;
+        acc(sig, m);
+    };
     for (int i : L.e.orbs)
         for (int j : L.e.orbs)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
-                    acc(sig, contract(L.A.at({i, j, s, t}), R.P.at({i, j, s, t}), Psi, NL, false));
-                    acc(sig, contract_hc(L.A.at({i, j, s, t}), R.P.at({i, j, s, t}), Psi, NL, false));
+                    const int mi = i * 2 + s, mj = j * 2 + t;
+                    if (mi > mj) continue;
+                    if (mi < mj) {
+                        acc2(contract(L.A.at({i, j, s, t}), R.P.at({i, j, s, t}), Psi, NL, false));
+                        acc2(contract_hc(L.A.at({i, j, s, t}), R.P.at({i, j, s, t}), Psi, NL, false));
+                    }
                     acc(sig, contract(L.B.at({i, j, s, t}), R.Q.at({i, j, s, t}), Psi, NL, false));
+                    if (mi < mj)
+                        acc(sig, contract_hc(L.B.at({i, j, s, t}), R.Q.at({i, j, s, t}), Psi, NL, false));
                 }
     return sig;
 }

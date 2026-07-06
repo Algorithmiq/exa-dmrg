@@ -68,23 +68,42 @@ DenseMatrix apply_heff_dense(const RenormBlock& L, const RenormBlock& R,
     // by the L orbitals → k_L² terms. CN: normal A,B on R, complementary P,Q on L,
     // indexed by the R orbitals → k_R² terms. Both represent the same cross part of H;
     // pick the side with fewer orbitals so the count is min(k_L,k_R)².
+    // Base-only store (M2d): enumerate the canonical half; the (j,i) partner of an ordered
+    // (i,j) term is the SAME term for A·P (A_ji=−A_ji-partner AND P_ji=−P_ji-partner ⇒ ×2) and
+    // the h.c. for B·Q; diagonal-μ A vanishes, diagonal B·Q appears once (self-hermitian).
+    auto acc2 = [&](DenseMatrix m) {
+        for (double& x : m.data()) x *= 2.0;
+        acc(sig, m);
+    };
     if (sys_normal)
         for (int i : L.e.orbs)
             for (int j : L.e.orbs)
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
-                        acc(sig, contract(L.A.at({i, j, s, t}), R.P.at({i, j, s, t}), Psi, NL, false));
-                        acc(sig, contract_hc(L.A.at({i, j, s, t}), R.P.at({i, j, s, t}), Psi, NL, false));
+                        const int mi = i * 2 + s, mj = j * 2 + t;
+                        if (mi > mj) continue;
+                        if (mi < mj) {
+                            acc2(contract(L.A.at({i, j, s, t}), R.P.at({i, j, s, t}), Psi, NL, false));
+                            acc2(contract_hc(L.A.at({i, j, s, t}), R.P.at({i, j, s, t}), Psi, NL, false));
+                        }
                         acc(sig, contract(L.B.at({i, j, s, t}), R.Q.at({i, j, s, t}), Psi, NL, false));
+                        if (mi < mj)
+                            acc(sig, contract_hc(L.B.at({i, j, s, t}), R.Q.at({i, j, s, t}), Psi, NL, false));
                     }
     else
         for (int i : R.e.orbs)
             for (int j : R.e.orbs)
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
-                        acc(sig, contract(L.P.at({i, j, s, t}), R.A.at({i, j, s, t}), Psi, NL, false));
-                        acc(sig, contract_hc(L.P.at({i, j, s, t}), R.A.at({i, j, s, t}), Psi, NL, false));
+                        const int mi = i * 2 + s, mj = j * 2 + t;
+                        if (mi > mj) continue;
+                        if (mi < mj) {
+                            acc2(contract(L.P.at({i, j, s, t}), R.A.at({i, j, s, t}), Psi, NL, false));
+                            acc2(contract_hc(L.P.at({i, j, s, t}), R.A.at({i, j, s, t}), Psi, NL, false));
+                        }
                         acc(sig, contract(L.Q.at({i, j, s, t}), R.B.at({i, j, s, t}), Psi, NL, false));
+                        if (mi < mj)
+                            acc(sig, contract_hc(L.Q.at({i, j, s, t}), R.B.at({i, j, s, t}), Psi, NL, false));
                     }
     return sig;
 }

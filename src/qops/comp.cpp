@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <limits>
 #include <vector>
 
@@ -130,19 +131,30 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
             h.mu.push_back({S, d, nullptr, nullptr, -1.0, false, true});
             h.mu.push_back({S, d, nullptr, nullptr, -1.0, true, true});
         }
-        // A^Lb · comp_P^c1  and  B^Lb · comp_Q^c1  (even, odd=false; A·P h.c. via hc=true)
+        // A^Lb · comp_P^c1  and  B^Lb · comp_Q^c1  (even, odd=false; A·P h.c. via hc=true).
+        // Base-only store (M2d), mirroring the 2-index family emission below: the (q,p) term of
+        // the full ordered sum equals the (p,q) one for A·P (A_qp=−A_pq AND P^c1_qp=−P^c1_pq ⇒ ×2)
+        // and its h.c. for B·Q (B_qp=B_pq^T, Q^c1_qp=Q^c1_pq^T ⇒ the hc=true Quad). Diagonal μ:
+        // A_ii^{ss}=0 (skip); B_ii^{ss}·Q_ii^{ss} appears once (self-hermitian, no hc entry).
         for (int gi : Lb.e.orbs)
             for (int gj : Lb.e.orbs)
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
+                        const int mi = gi * 2 + s, mj = gj * 2 + t;
+                        if (mi > mj) continue;  // canonical half only
                         const std::array<int, 4> k{gi, gj, s, t};
-                        const BlockSparseOp* A = &Lb.A.m.at(k);
-                        h.mu_dots.push_back(comp_P(dpc1, ints, gi, gj, s, t));
-                        const DenseMatrix* Pd = &h.mu_dots.back();
-                        h.mu.push_back({A, Pd, nullptr, nullptr, 1.0, false, false});
-                        h.mu.push_back({A, Pd, nullptr, nullptr, 1.0, true, false});
+                        if (mi < mj) {
+                            const BlockSparseOp* A = &Lb.A.m.at(k);
+                            h.mu_dots.push_back(comp_P(dpc1, ints, gi, gj, s, t));
+                            const DenseMatrix* Pd = &h.mu_dots.back();
+                            h.mu.push_back({A, Pd, nullptr, nullptr, 2.0, false, false});
+                            h.mu.push_back({A, Pd, nullptr, nullptr, 2.0, true, false});
+                        }
+                        const BlockSparseOp* B = &Lb.B.m.at(k);
                         h.mu_dots.push_back(comp_Q(dpc1, ints, gi, gj, s, t));
-                        h.mu.push_back({&Lb.B.m.at(k), &h.mu_dots.back(), nullptr, nullptr, 1.0, false, false});
+                        const DenseMatrix* Qd = &h.mu_dots.back();
+                        h.mu.push_back({B, Qd, nullptr, nullptr, 1.0, false, false});
+                        if (mi < mj) h.mu.push_back({B, Qd, nullptr, nullptr, 1.0, true, false});
                     }
     }
     // env mirror: c2↔Rb internal coupling. O^R reuses Rb's STORED cre/S/A/B (disk-streamable); env is
@@ -166,18 +178,26 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
             h.mu.push_back({nullptr, nullptr, d, S, 1.0, false, false});
             h.mu.push_back({nullptr, nullptr, d, S, 1.0, true, false});
         }
+        // Base-only store (M2d): see the sys coupling above (×2 for A·P, hc partner for B·Q).
         for (int gi : Rb.e.orbs)
             for (int gj : Rb.e.orbs)
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
+                        const int mi = gi * 2 + s, mj = gj * 2 + t;
+                        if (mi > mj) continue;  // canonical half only
                         const std::array<int, 4> k{gi, gj, s, t};
-                        const BlockSparseOp* A = &Rb.A.m.at(k);
-                        h.mu_dots.push_back(comp_P(dpc2, ints, gi, gj, s, t));
-                        const DenseMatrix* Pd = &h.mu_dots.back();
-                        h.mu.push_back({nullptr, nullptr, Pd, A, 1.0, false, false});
-                        h.mu.push_back({nullptr, nullptr, Pd, A, 1.0, true, false});
+                        if (mi < mj) {
+                            const BlockSparseOp* A = &Rb.A.m.at(k);
+                            h.mu_dots.push_back(comp_P(dpc2, ints, gi, gj, s, t));
+                            const DenseMatrix* Pd = &h.mu_dots.back();
+                            h.mu.push_back({nullptr, nullptr, Pd, A, 2.0, false, false});
+                            h.mu.push_back({nullptr, nullptr, Pd, A, 2.0, true, false});
+                        }
+                        const BlockSparseOp* B = &Rb.B.m.at(k);
                         h.mu_dots.push_back(comp_Q(dpc2, ints, gi, gj, s, t));
-                        h.mu.push_back({nullptr, nullptr, &h.mu_dots.back(), &Rb.B.m.at(k), 1.0, false, false});
+                        const DenseMatrix* Qd = &h.mu_dots.back();
+                        h.mu.push_back({nullptr, nullptr, Qd, B, 1.0, false, false});
+                        if (mi < mj) h.mu.push_back({nullptr, nullptr, Qd, B, 1.0, true, false});
                     }
     }
     // a†_i^S · S_i^E + h.c.   (i ∈ sys)
@@ -396,6 +416,18 @@ void CompBatched::ensure_gpu_bs() const {
     }
 }
 
+// Device-Davidson subspace cap: DMRG_QOPS_DAV_MAXDIM (default 40, floor 8). Read once — the
+// U/V budget reserve and davidson_bs_gpu must agree on the same value, and V/W now grow lazily
+// toward it (gpu_davidson_ground), so lowering the knob shrinks both the reserve and the peak.
+static int dav_maxdim_env() {
+    static const int v = [] {
+        const char* e = std::getenv("DMRG_QOPS_DAV_MAXDIM");
+        const int m = e ? std::atoi(e) : 40;
+        return m < 8 ? 8 : m;
+    }();
+    return v;
+}
+
 // Device-resident Davidson entry (P5/RC4): pack the diagonal + guess once, run the whole Krylov
 // loop on the GPU (gpu_davidson_ground), unpack the converged vector. Returns NaN when the device
 // path is unavailable (no GPU mode, kill switch, VRAM too tight, any CUDA error) — the caller
@@ -410,7 +442,7 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, i
         std::vector<double> pdiag = pack_psi(*bsplan_, diag);
         std::vector<double> ppsi = pack_psi(*bsplan_, psi);
         const double e = gpu_davidson_ground(*gpu_bs_, n, pdiag.data(), ppsi.data(), max_it,
-                                             /*maxdim=*/40, /*rtol=*/1e-7);
+                                             dav_maxdim_env(), /*rtol=*/1e-7);
         psi = unpack_sig(*bsplan_, ppsi);
         return e;
     } catch (const std::exception& ex) {
@@ -579,7 +611,11 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         // FAST PATH (checked BEFORE hashing): a formed block never joins a dedup bucket, so do not
         // chash/memcmp its host data at all — the shells are large zero fills, and hashing them was
         // pure waste (they are formed on the device, their host bytes are never meaningful).
-        if (h.comp_forms.count(ptr) != 0) {
+        // Same for CTX-RESIDENT blocks (G1 A/B stash today; ctx-resident block-P/Q next): their
+        // device copy is referenced by ptr in the ctor, so (a) content-dedup onto another block
+        // would DROP the ptr from op_data and forfeit the resident reference, and (b) a future
+        // diag-shell's host bytes are shorter than op_size — the memcmp would read out of bounds.
+        if (h.comp_forms.count(ptr) != 0 || (op_ctx_ && op_ctx_->has(ptr))) {
             const int id = static_cast<int>(p.op_data.size());
             p.op_data.push_back(ptr);
             p.op_size.push_back(size);
@@ -654,6 +690,53 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     // WITHOUT crowding out d_op (the fixed 16M left big GPUs idle and forced needless chunking; the old
     // greedy ~50%-of-free tipped mid-M bonds into slow managed memory). (3) Fixed 16M floor when no
     // device / cudaMemGetInfo fails (CPU-replay, no-CUDA build, tests).
+    // Distinct-operator storage split into UPLOADED stored blocks vs FORMED comp-ops (velems:
+    // compact shells occupy their FULL block, on whichever side they live). Feeds both the
+    // resident-vs-rolling forming decision and the adaptive U/V reserve below.
+    std::size_t up_doubles = 0, formed_doubles = 0;
+    {
+        std::unordered_map<const BlockSparseOp*, char> seen;
+        auto formed_op = [&](const BlockSparseOp* O) {
+            return O->nblocks() && h.comp_forms.count(O->blk[0].data().data()) != 0;
+        };
+        for (const Term& tm : terms) {
+            if (tm.OR && seen.emplace(tm.OR, 0).second)
+                (formed_op(tm.OR) ? formed_doubles : up_doubles) += tm.OR->velems();
+            if (tm.OL && seen.emplace(tm.OL, 0).second)
+                (formed_op(tm.OL) ? formed_doubles : up_doubles) += tm.OL->velems();
+        }
+    }
+    // P5 reserve: the device Davidson holds V/W (2 × maxdim × n) NEXT to d_op + U/V. Without
+    // this the adaptive budget hands all remaining VRAM to U/V and gpu_davidson_ground falls
+    // back to the host at exactly the most expensive mid-chain bonds (measured @M=3000: two
+    // "VRAM too tight" fallbacks with U/V at 16.4 GB while V/W needed 14 GB).
+    const std::size_t dav_reserve =
+        (use_gpu_ && !std::getenv("DMRG_QOPS_HOST_DAVIDSON"))
+            ? 2ul * static_cast<std::size_t>(dav_maxdim_env()) *
+                  static_cast<std::size_t>(p.total_psi)  // V/W columns (davidson_bs_gpu)
+            : 0;
+    // M3a': RESIDENT vs ROLLING forming. The rolling window bounds VRAM but RE-FORMS every
+    // apply — kern-dominated at small/mid M (measured @M=1500: matvec.kern 64 → 1473 s while
+    // VRAM sat at 20/64 GB). So keep the formed set RESIDENT (one forming pass per bond, in
+    // the ctor) whenever it fits the card next to everything else, and roll ONLY when
+    // residency would not fit — that is exactly where the window buys bond dimension.
+    // DMRG_COMP_FORM_RESIDENT=1/0 forces either mode.
+    long fb = 128L << 20;  // rolling window budget (doubles); DMRG_COMP_FORM_CHUNK overrides
+    if (const char* e = std::getenv("DMRG_COMP_FORM_CHUNK")) {
+        const long v = std::atol(e);
+        if (v > 0) fb = v;
+    }
+    bool form_res = true;
+    if (!h.comp_forms.empty()) {
+        const std::size_t cf = gpu_bs_clean_free_bytes();
+        const std::size_t fixed_b =
+            (up_doubles + formed_doubles + dav_reserve + static_cast<std::size_t>(p.total_psi) +
+             p.total_sig + 2ul * (16u << 20)) *
+            sizeof(double);
+        form_res = cf == 0 || fixed_b + cf / 8 <= cf;  // 12.5% margin; no device info → resident
+        if (const char* e = std::getenv("DMRG_COMP_FORM_RESIDENT")) form_res = std::atoi(e) != 0;
+    }
+    p.form_resident = form_res;
     long budget = 16L << 20;
     if (chunk_budget_ > 0) {
         budget = chunk_budget_;  // (1) explicit override from the caller (Python set_chunk_budget)
@@ -661,19 +744,11 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         const long v = std::atol(e);
         if (v > 0) budget = v;  // (2) environment override (legacy / tests)
     } else {
-        // (3) adaptive default. op_doubles = Σ distinct O^L/O^R block storage, dedup'd by operator
-        // pointer (scaledOL + env ops) — a (conservative) estimate of what the ctor concatenates into
-        // d_op. Reserving it keeps the bond on PLAIN device memory whenever d_op fits; the ctor makes
-        // the final plain-vs-managed call on the exact op_tot.
-        std::size_t op_doubles = 0;
-        std::unordered_map<const BlockSparseOp*, char> seen;
-        for (const Term& tm : terms) {
-            // velems, not elems: compact shells (P2-S3) store only their diagonal on the host but
-            // occupy a FULL formed slot in d_op — elems() would understate the reserve and hand the
-            // freed VRAM to U/V (measured: 16.4 GB U/V + a full card at benzene M=3000).
-            if (tm.OR && seen.emplace(tm.OR, 0).second) op_doubles += tm.OR->velems();
-            if (tm.OL && seen.emplace(tm.OL, 0).second) op_doubles += tm.OL->velems();
-        }
+        // (3) adaptive default. Reserve what the ctor will put on the device — the uploaded
+        // stored blocks + (resident formed set | rolling window) — so U/V fills the REST of
+        // the card without crowding d_op; the ctor makes the final plain-vs-managed call.
+        const std::size_t op_doubles =
+            up_doubles + (form_res ? formed_doubles : static_cast<std::size_t>(fb));
         // Reserve the LARGER of this bond's d_op and the grow-only d_op pool slot (the running max over
         // bonds/sweeps): the slot holds the biggest d_op, so the U/V budget must leave room for THAT,
         // not just this bond — else a small-d_op bond hands out big U/V that, with the retained big d_op
@@ -681,14 +756,6 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         // at every bond as d_op grows over the sweeps (the reserve must track the retained MAX d_op
         // slot, else a later high-d_op bond overruns the device).
         const std::size_t op_reserve = std::max(op_doubles, gpu_bs_dop_slot_doubles());
-        // P5 reserve: the device Davidson holds V/W (2 × maxdim × n) NEXT to d_op + U/V. Without
-        // this the adaptive budget hands all remaining VRAM to U/V and gpu_davidson_ground falls
-        // back to the host at exactly the most expensive mid-chain bonds (measured @M=3000: two
-        // "VRAM too tight" fallbacks with U/V at 16.4 GB while V/W needed 14 GB).
-        const std::size_t dav_reserve =
-            (use_gpu_ && !std::getenv("DMRG_QOPS_HOST_DAVIDSON"))
-                ? 2ul * 40 * static_cast<std::size_t>(p.total_psi)  // maxdim 40 (davidson_bs_gpu)
-                : 0;
         const std::size_t reserve =
             op_reserve + dav_reserve + static_cast<std::size_t>(p.total_psi) + p.total_sig;
         const std::size_t adaptive = gpu_adaptive_uv_budget_doubles(reserve);
@@ -704,20 +771,41 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     // are a separate backlog item. Applies to all three budget sources (caller / env / adaptive).
     constexpr long kMaxChunkDoubles = 1L << 30;
     if (budget > kMaxChunkDoubles) budget = kMaxChunkDoubles;
+    // M3a rolling-forming window budget: a chunk also closes when the formed comp-op blocks it
+    // references would exceed this (rolling mode only — resident mode never closes on forming
+    // and builds no window). See the resident-vs-rolling decision above.
+    const long form_budget = form_res ? std::numeric_limits<long>::max() : fb;
+    const bool track_window = !form_res && !h.comp_forms.empty();
     int uoff = 0, voff = 0, g1lo = 0, g2lo = 0, redlo = 0;
     // Running g1/g2/red totals (== p.g1.size() etc. AT batch boundaries). PHASE-2b writes each term's
     // entries at a PRE-COMPUTED offset, so PHASE-2a must track the running totals itself — p.g1 is only
     // grown to g1cnt AFTER 2a computes the batch's offsets — rather than reading the not-yet-grown p.g1.size().
     long g1cnt = 0, g2cnt = 0, redcnt = 0;
+    // Per-chunk formed-window state (M3a): ptr-keyed dedup + (global op id, window offset) pairs.
+    long cw = 0;
+    std::unordered_set<const double*> cseen;
+    std::vector<int> cw_op;
+    std::vector<long> cw_off;
     auto close_chunk = [&] {
-        p.chunks.push_back({g1lo, static_cast<int>(g1cnt), g2lo, static_cast<int>(g2cnt),
-                            redlo, static_cast<int>(redcnt)});
+        GpuCompBsPlan::Chunk ck{g1lo, static_cast<int>(g1cnt), g2lo, static_cast<int>(g2cnt),
+                                redlo, static_cast<int>(redcnt)};
+        ck.win_doubles = cw;
+        ck.w_lo = static_cast<int>(p.cwin_op.size());
+        p.cwin_op.insert(p.cwin_op.end(), cw_op.begin(), cw_op.end());
+        p.cwin_off.insert(p.cwin_off.end(), cw_off.begin(), cw_off.end());
+        ck.w_hi = static_cast<int>(p.cwin_op.size());
+        p.chunks.push_back(ck);
+        p.window_doubles = std::max(p.window_doubles, cw);
         g1lo = static_cast<int>(g1cnt);
         g2lo = static_cast<int>(g2cnt);
         redlo = static_cast<int>(redcnt);
         p.total_U = std::max(p.total_U, uoff);
         p.total_V = std::max(p.total_V, voff);
         uoff = voff = 0;
+        cw = 0;
+        cseen.clear();
+        cw_op.clear();
+        cw_off.clear();
     };
     // Build the per-term descriptors (TP) in BATCHES rather than all nterm at once: the full tps[]
     // is the largest host transient (O(nterm), ~350 MB at M=40/6-31G) and in the merge it coexists
@@ -854,13 +942,31 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         for (int t = t0; t < t1; ++t) {
             const int k = t - t0;
             TP& tp = tps[k];
-            if (uoff > 0 && (uoff + tp.uloc > budget || voff + tp.vloc > budget)) close_chunk();
+            // M3a: this term's NEW formed-window bytes (formed blocks not yet in the chunk window).
+            long newf = 0;
+            if (track_window)
+                for (std::size_t i = 0; i < tp.ops.size(); ++i)
+                    if (!cseen.count(tp.ops[i]) && h.comp_forms.count(tp.ops[i]))
+                        newf += tp.opsz[i];
+            if (uoff > 0 && (uoff + tp.uloc > budget || voff + tp.vloc > budget ||
+                             cw + newf > form_budget))
+                close_chunk();
             baseU[k] = uoff;
             baseV[k] = voff;
             uoff += tp.uloc;
             voff += tp.vloc;
             gmoff[k] = static_cast<long>(gflat.size());
-            for (std::size_t i = 0; i < tp.ops.size(); ++i) gflat.push_back(add_op(tp.ops[i], tp.opsz[i]));
+            for (std::size_t i = 0; i < tp.ops.size(); ++i) {
+                const int gid = add_op(tp.ops[i], tp.opsz[i]);
+                gflat.push_back(gid);
+                // Register formed blocks in the chunk window (first use in this chunk assigns the offset).
+                if (track_window && h.comp_forms.count(tp.ops[i]) &&
+                    cseen.insert(tp.ops[i]).second) {
+                    cw_op.push_back(gid);
+                    cw_off.push_back(cw);
+                    cw += tp.opsz[i];
+                }
+            }
             o1[k] = g1cnt;
             o2[k] = g2cnt;
             orr[k] = redcnt;
@@ -953,11 +1059,31 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             if (ff != op_family.end()) p.op_fam[ff->second] += size;
             return id;
         };
-        // Pass B: emit each formed block's reductions (sources uploaded via add_src).
+        // Pass B: emit each formed block's reductions (sources uploaded via add_src). Record each
+        // formed op's contiguous [lo,hi) range in p.form for the per-chunk slicing below.
+        std::unordered_map<int, std::pair<int, int>> frange;
         for (int i = 0; i < n0; ++i) {
             if (!p.op_formed[i]) continue;
+            const int lo = static_cast<int>(p.form.size());
             for (const CompFormRed& r : h.comp_forms.at(p.op_data[i]))
                 p.form.push_back({i, add_src(r.src, r.rows * r.cols), r.w, r.transpose, r.rows, r.cols});
+            frange.emplace(i, std::make_pair(lo, static_cast<int>(p.form.size())));
+        }
+        // M3a: per-chunk forming entries (ROLLING mode only) — each chunk's formed blocks resolved
+        // to their window offsets. A block used by k chunks is re-formed k times (per apply); term
+        // construction clusters a comp-op's terms, so cross-chunk repetition stays bounded.
+        for (auto& ck : p.chunks) {
+            if (p.form_resident) break;
+            ck.f_lo = static_cast<int>(p.cform.size());
+            for (int w = ck.w_lo; w < ck.w_hi; ++w) {
+                const auto it = frange.find(p.cwin_op[w]);
+                if (it == frange.end()) continue;  // no contributions → the zeroed window slot IS the value
+                for (int j = it->second.first; j < it->second.second; ++j) {
+                    const GpuCompBsPlan::Form& f = p.form[j];
+                    p.cform.push_back({p.cwin_off[w], f.src_op, f.w, f.transpose, f.rows, f.cols});
+                }
+            }
+            ck.f_hi = static_cast<int>(p.cform.size());
         }
     }
     if (prof_level() >= 3)  // plan phase timings — deep debug only
@@ -1170,16 +1296,36 @@ DotBlockVec CompBatched::diagonal_bs() const {
                         bv.blocks.push_back({ls.start, rs.start, DenseMatrix(ls.len, rs.len, 0.0)});
         }
     // Accumulate the diagonal terms straight into the blocks (same arithmetic as diagonal()).
+    // PARALLEL OVER BLOCKS: group the diagonal dot-transition terms per cc and pre-fill the
+    // diag caches sequentially (the maps are not thread-safe; the parallel region then only
+    // find()s), so each block is written by exactly one thread with the per-term accumulation
+    // order unchanged → bit-identical to the sequential loop. This was ~1-2 s/bond of the
+    // unattributed matvec.host "(other)" at M=3000.
+    std::array<std::vector<const Term*>, 16> diag_terms;
     for (const Term& t : terms) {
         if (t.c1 != t.c1p || t.c2 != t.c2p) continue;  // only diagonal dot transitions
-        const std::vector<double>& OL = getL(t.OL, t.hc && t.odd && t.OL);
-        const std::vector<double>& OR = getR(t.OR);
-        for (BlockVec::Blk& blk : dv.blk[t.c1 * 4 + t.c2].blocks)
-            for (int i = 0; i < blk.m.rows(); ++i) {
-                const double wl = t.w * OL[blk.r0 + i];
-                if (wl == 0.0) continue;
-                for (int j = 0; j < blk.m.cols(); ++j) blk.m(i, j) += wl * OR[blk.c0 + j];
+        getL(t.OL, t.hc && t.odd && t.OL);  // pre-fill the caches (sequential)
+        getR(t.OR);
+        diag_terms[t.c1 * 4 + t.c2].push_back(&t);
+    }
+    for (int cc = 0; cc < 16; ++cc) {
+        const std::vector<const Term*>& tl = diag_terms[cc];
+        if (tl.empty()) continue;
+        BlockVec& bv = dv.blk[cc];
+#pragma omp parallel for schedule(dynamic, 1)
+        for (std::size_t bi = 0; bi < bv.blocks.size(); ++bi) {
+            BlockVec::Blk& blk = bv.blocks[bi];
+            for (const Term* tp : tl) {
+                const Term& t = *tp;
+                const std::vector<double>& OL = getL(t.OL, t.hc && t.odd && t.OL);
+                const std::vector<double>& OR = getR(t.OR);
+                for (int i = 0; i < blk.m.rows(); ++i) {
+                    const double wl = t.w * OL[blk.r0 + i];
+                    if (wl == 0.0) continue;
+                    for (int j = 0; j < blk.m.cols(); ++j) blk.m(i, j) += wl * OR[blk.c0 + j];
+                }
             }
+        }
     }
     return dv;
 }

@@ -54,9 +54,14 @@ DenseMatrix heff_diagonal(const RenormBlock& L, const RenormBlock& R) {
         for (int j : L.e.orbs)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
+                    // Base-only store (M2d): the (j,i) partner has the SAME diagonal
+                    // (transposes share the diagonal) → ×2 off-diagonal-μ, ×1 diagonal.
+                    const int mi = i * 2 + s, mj = j * 2 + t;
+                    if (mi > mj) continue;
+                    const double w = mi < mj ? 2.0 : 1.0;
                     const DenseMatrix B = L.B.at({i, j, s, t}), Q = R.Q.at({i, j, s, t});
                     for (int l = 0; l < L.dim(); ++l)
-                        for (int r = 0; r < R.dim(); ++r) d(l, r) += B(l, l) * Q(r, r);
+                        for (int r = 0; r < R.dim(); ++r) d(l, r) += w * B(l, l) * Q(r, r);
                 }
     return d;
 }

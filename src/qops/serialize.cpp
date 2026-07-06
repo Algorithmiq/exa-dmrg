@@ -12,7 +12,7 @@ namespace dmrg {
 
 namespace {
 
-constexpr std::uint32_t kMagic = 0x51425331;  // "QBS1" — block-sparse renorm-block scratch format v1
+constexpr std::uint32_t kMagic = 0x51425332;  // "QBS2" — v2: des is NOT stored (regenerated as cre^T on load)
 
 template <class T>
 void wr(std::ostream& os, const T& v) {
@@ -138,8 +138,9 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
     wr<std::int64_t>(os, nl);
     for (std::int64_t a = 0; a < nl; ++a)
         for (int s = 0; s < 2; ++s) write_bsop(os, rb.cre[static_cast<std::size_t>(a)][s]);
-    for (std::int64_t a = 0; a < nl; ++a)
-        for (int s = 0; s < 2; ++s) write_bsop(os, rb.des[static_cast<std::size_t>(a)][s]);
+    // des is NOT written: des = cre^T is a construction invariant of every block producer
+    // (grow_renorm_*, project_env_dotblocks, truncate_block, make_block), so the reader
+    // regenerates it bit-identically — halves the cre/des share of the OOC scratch + load traffic.
     write_bsop(os, rb.H);
 }
 
@@ -164,9 +165,10 @@ RenormBlock read_renorm_block(std::istream& is) {
     rb.cre.resize(nl);
     rb.des.resize(nl);
     for (std::size_t a = 0; a < nl; ++a)
-        for (int s = 0; s < 2; ++s) rb.cre[a][s] = read_bsop(is);
-    for (std::size_t a = 0; a < nl; ++a)
-        for (int s = 0; s < 2; ++s) rb.des[a][s] = read_bsop(is);
+        for (int s = 0; s < 2; ++s) {
+            rb.cre[a][s] = read_bsop(is);
+            rb.des[a][s] = bs_transpose(rb.cre[a][s]);  // v2: regenerated, not stored (see writer)
+        }
     rb.H = read_bsop(is);
     return rb;
 }

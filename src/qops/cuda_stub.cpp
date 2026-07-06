@@ -21,7 +21,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>&, const std::vec
                                std::vector<std::vector<double>>&, const std::vector<int>&,
                                const std::vector<ResidentRed>&, const GpuBondCtx*,
                                const std::vector<ResidentRed>&, double*,
-                               const std::vector<std::array<long, 2>>&) {
+                               const std::vector<std::array<long, 5>>&, bool) {
     throw std::runtime_error("gpu_resident_batched_gemm: built without CUDA support");
 }
 
@@ -38,6 +38,8 @@ void GpuBondCtx::set_parent(const GpuBondCtx*) {}
 bool GpuBondCtx::empty() const { return true; }
 void GpuBondCtx::release_buffer() {}
 const double* GpuBondCtx::device(const double*) const { return nullptr; }
+bool GpuBondCtx::has(const double*) const { return false; }
+double* GpuBondCtx::resident_base() const { return nullptr; }
 
 struct GpuCompBs::Impl {};
 GpuCompBs::GpuCompBs(const GpuCompBsPlan&, const GpuBondCtx*) : impl_(nullptr) {
@@ -56,6 +58,8 @@ double gpu_davidson_ground(GpuCompBs&, int, const double*, double*, int, int, do
 }
 
 void gpu_res_release_buffers() {}
+std::size_t gpu_free_vram_bytes() { return 0; }
+void gpu_download_diag(const double*, int, int, double*) {}
 std::size_t gpu_total_vram_bytes() { return 0; }
 void gpu_res_prof_set_enabled(bool) {}
 void gpu_res_prof_seconds(double out[5]) { for (int i = 0; i < 5; ++i) out[i] = 0.0; }

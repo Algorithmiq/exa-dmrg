@@ -260,16 +260,18 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints,
     B.setbasis();
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
-            B.A.set({orb, orb, s, t}, matmul(B.e.cre[0][s], B.e.cre[0][t]));
-            B.B.set({orb, orb, s, t}, matmul(B.e.cre[0][s], B.e.des[0][t]));
+            // Base-only store (M2d): same-orbital keys — A canonical iff s<t (A^{ss}_ii = 0), B iff s<=t.
+            if (s < t) B.A.set({orb, orb, s, t}, matmul(B.e.cre[0][s], B.e.cre[0][t]));
+            if (s <= t) B.B.set({orb, orb, s, t}, matmul(B.e.cre[0][s], B.e.des[0][t]));
         }
     for (int i : externals) {
         for (int s = 0; s < 2; ++s) B.S.set({i, s}, comp_S(B.e, ints, i, s));
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
-                    B.P.set({i, j, s, t}, comp_P(B.e, ints, i, j, s, t));
-                    B.Q.set({i, j, s, t}, comp_Q(B.e, ints, i, j, s, t));
+                    // Base-only store (M2d): P antisymmetric like A (strict), Q paired like B.
+                    if (i * 2 + s < j * 2 + t) B.P.set({i, j, s, t}, comp_P(B.e, ints, i, j, s, t));
+                    if (i * 2 + s <= j * 2 + t) B.Q.set({i, j, s, t}, comp_Q(B.e, ints, i, j, s, t));
                 }
     }
     B.H = to_blocksparse(block_hamiltonian(B.e, ints), B.secs, B.secs, {SZ(0, 0)});
@@ -279,7 +281,9 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints,
     for (int i = 0; i < B.e.nloc(); ++i)
         for (int s = 0; s < 2; ++s) {
             B.cre[i][s] = to_blocksparse(B.e.cre[i][s], B.secs, B.secs, {dq_cre(s)});
-            B.des[i][s] = to_blocksparse(B.e.des[i][s], B.secs, B.secs, {dq_des(s)});
+            // des = cre^T invariant (see truncate_block): bit-identical to extracting e.des
+            // (both copy the same dense values), and it lets the serializer skip des.
+            B.des[i][s] = bs_transpose(B.cre[i][s]);
         }
     return B;
 }
@@ -535,7 +539,8 @@ static void register_ops_resident(const RenormBlock& Y,
 // + RAM); batching the projection across the bond's operators is the speed follow-up.
 RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
                                const std::vector<int>& externals, const BlockC& C,
-                               const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx) {
+                               const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
+                               const std::function<void()>& on_sources_done, bool form_pq) {
     if (out_ctx) out_ctx->reset();  // clear stale ping-pong contents FIRST, so even the early-return
                                     // (lossless) path leaves out_ctx empty ⇒ the caller sees no valid stash
     if (C.empty())  // lossless (warm-up): no truncation → dense grow_renorm (CPU, ops stored bs)
@@ -559,6 +564,9 @@ RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& int
     std::map<std::array<int, 7>, std::size_t> ab_layout;
     std::map<std::array<int, 5>, BlockSparseOp> R;
     { CProfScope _t("grow/gpu_proj"); R = form_project_all_sys_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx); }
+    // X's host data is fully consumed by the projection (everything below reads R / Y / abctx);
+    // let the caller free the old block NOW instead of holding it next to the fully-built Y.
+    if (on_sources_done) on_sources_done();
     auto take = [&](std::array<int, 5> k) {
         auto it = R.find(k);
         return it != R.end() ? std::move(it->second) : BlockSparseOp();
@@ -572,8 +580,9 @@ RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& int
         for (int gj : Y.e.orbs)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
-                    Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
-                    Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
+                    // Base-only store (M2d): the recipes emit only the canonical half.
+                    if (gi * 2 + s < gj * 2 + t) Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
+                    if (gi * 2 + s <= gj * 2 + t) Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
                 }
     for (int i : externals)
         for (int s = 0; s < 2; ++s) Y.S.set({i, s}, take({3, i, s, 0, 0}));
@@ -583,9 +592,11 @@ RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& int
     // GEMM on the GPU. The A,B it reads are the device-resident copies (register_ops_resident maps the host
     // Y.A/Y.B blocks to their offsets in abctx) → no GPU→host→GPU round-trip. Bit-identical to the direct
     // Eqs-15-18 projection (gated ~1e-13); P,Q stay STORED qops.
-    register_ops_resident(Y, ab_layout, abctx);
-    { CProfScope _t("grow/gpu_formP"); Y.P = form_comp_P_gpu(Y, ints, externals, &abctx); }
-    { CProfScope _t("grow/gpu_formQ"); Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx); }
+    register_ops_resident(Y, ab_layout, abctx);  // needed by the G1 chain regardless of form_pq
+    if (form_pq) {
+        { CProfScope _t("grow/gpu_formP"); Y.P = form_comp_P_gpu(Y, ints, externals, &abctx); }
+        { CProfScope _t("grow/gpu_formQ"); Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx); }
+    }
     return Y;
 }
 
@@ -642,7 +653,8 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X, int p, const Integrals& in
 // GPU from the facs via trunc_dot_facs_gpu. Bit-faithful to grow_renorm_left_bs.
 RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
                                     const std::vector<int>& externals, const BlockC& C,
-                                    const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx) {
+                                    const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
+                                    const std::function<void()>& on_sources_done, bool form_pq) {
     if (out_ctx) out_ctx->reset();  // clear stale ping-pong contents FIRST (see grow_renorm_bs_gpu)
     if (C.empty()) return grow_renorm_left(X, p, ints, externals, DenseMatrix());
     // complementary-operator 1:1 grow: ALL families (cre/A/B + S + H) formed DIRECTLY from X's stored qops and projected in
@@ -664,6 +676,8 @@ RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals
     std::map<std::array<int, 7>, std::size_t> ab_layout;
     std::map<std::array<int, 5>, BlockSparseOp> R;
     { CProfScope _t("grow/gpu_proj"); R = form_project_all_env_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx); }
+    // X's host data is fully consumed by the projection (see grow_renorm_bs_gpu).
+    if (on_sources_done) on_sources_done();
     auto take = [&](std::array<int, 5> k) {
         auto it = R.find(k);
         return it != R.end() ? std::move(it->second) : BlockSparseOp();
@@ -677,8 +691,9 @@ RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals
         for (int gj : Y.e.orbs)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
-                    Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
-                    Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
+                    // Base-only store (M2d): the recipes emit only the canonical half.
+                    if (gi * 2 + s < gj * 2 + t) Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
+                    if (gi * 2 + s <= gj * 2 + t) Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
                 }
     for (int i : externals)
         for (int s = 0; s < 2; ++s) Y.S.set({i, s}, take({3, i, s, 0, 0}));
@@ -688,9 +703,11 @@ RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals
     // GEMM on the GPU. The A,B it reads are the device-resident copies (register_ops_resident maps the host
     // Y.A/Y.B blocks to their offsets in abctx) → no GPU→host→GPU round-trip. Bit-identical to the direct
     // Eqs-15-18 projection (gated ~1e-13); P,Q stay STORED qops.
-    register_ops_resident(Y, ab_layout, abctx);
-    { CProfScope _t("grow/gpu_formP"); Y.P = form_comp_P_gpu(Y, ints, externals, &abctx); }
-    { CProfScope _t("grow/gpu_formQ"); Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx); }
+    register_ops_resident(Y, ab_layout, abctx);  // needed by the G1 chain regardless of form_pq
+    if (form_pq) {
+        { CProfScope _t("grow/gpu_formP"); Y.P = form_comp_P_gpu(Y, ints, externals, &abctx); }
+        { CProfScope _t("grow/gpu_formQ"); Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx); }
+    }
     return Y;
 }
 
@@ -713,8 +730,11 @@ RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {
     Y.cre.resize(B.e.nloc());
     for (int i = 0; i < B.e.nloc(); ++i)
         for (int s = 0; s < 2; ++s) {
-            Y.des[i][s] = to_blocksparse(trunc(B.desd(i, s), C), Y.secs, Y.secs, {dq_des(s)});
             Y.cre[i][s] = to_blocksparse(trunc(B.cred(i, s), C), Y.secs, Y.secs, {dq_cre(s)});
+            // des = cre^T is a global invariant (every grow/project site constructs it that way);
+            // deriving it here too — instead of independently projecting desd — keeps the invariant
+            // exact so the serializer can regenerate des on load instead of storing it.
+            Y.des[i][s] = bs_transpose(Y.cre[i][s]);
         }
     for (const auto& kv : B.A.m) Y.A.set(kv.first, trunc(B.A.at(kv.first), C));
     for (const auto& kv : B.B.m) Y.B.set(kv.first, trunc(B.B.at(kv.first), C));

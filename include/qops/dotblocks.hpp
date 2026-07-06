@@ -151,10 +151,10 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& i
 // upload amortization. Bit-identical to ctx=nullptr (reference-only). See GpuBondCtx in cuda_gemm.hpp.
 OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integrals& ints,
                                             const std::vector<int>& externals,
-                                            const GpuBondCtx* ctx = nullptr);
+                                            const GpuBondCtx* ctx = nullptr, GpuBondCtx* out_ctx = nullptr);
 OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integrals& ints,
                                             const std::vector<int>& externals,
-                                            const GpuBondCtx* ctx = nullptr);
+                                            const GpuBondCtx* ctx = nullptr, GpuBondCtx* out_ctx = nullptr);
 
 // Stage 3 (device-resident matvec): one forming reduction for a complementary-operator OUTPUT block —
 // out += w · op(src) (transpose ⇒ out[r,c] += w·src[c,r]). GpuCompBs forms the comp-op IN d_op from the

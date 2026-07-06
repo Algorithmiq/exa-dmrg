@@ -69,8 +69,14 @@ struct GpuCompBsPlan {
     // Within a chunk the g1/g2 u_off/v_off are LOCAL to the reused [0,total_U)/[0,total_V) buffers;
     // s_off (into σ) and a_off (into Ψ) stay global. Each Chunk is a contiguous [lo,hi) range into
     // g1/g2/red. A consumer zeroes U/V, runs the chunk's g1→U / g2→V / red(+=ζV→σ), reuses, repeats.
+    // M3a rolling forming: formed comp-op blocks are chunk-local too — win_doubles is the chunk's
+    // window footprint, [w_lo,w_hi) slices cwin_op/cwin_off (this chunk's formed op ids + their
+    // window offsets) and [f_lo,f_hi) slices cform (the forming entries the executor re-runs into
+    // the window right before this chunk's GEMMs, inside EVERY apply).
     struct Chunk {
         int g1_lo, g1_hi, g2_lo, g2_hi, red_lo, red_hi;
+        long win_doubles = 0;
+        int w_lo = 0, w_hi = 0, f_lo = 0, f_hi = 0;
     };
     std::vector<Chunk> chunks;
 
@@ -88,7 +94,26 @@ struct GpuCompBsPlan {
         int rows, cols; // out block dims
     };
     std::vector<Form> form;
-    std::vector<char> op_formed;  // per op_data block: 1 = formed in d_op (not uploaded), 0 = uploaded
+    std::vector<char> op_formed;  // per op_data block: 1 = formed (rolling window), 0 = uploaded
+
+    // M3a': RESIDENT (default whenever it fits) vs ROLLING forming. Resident: formed blocks get
+    // d_op slots and ONE forming pass per bond in the ctor (cwin/cform stay empty). Rolling
+    // (form_resident=false): formed blocks get NO d_op residency — each chunk re-forms the
+    // blocks it references into a reused window buffer (window_doubles = max chunk footprint) as
+    // part of every apply — the paper's "form intermediates" step, run per contraction batch so
+    // the ~O(K²M²) formed comp-ops never sit resident through the Davidson (22.3 GB at M=3000).
+    bool form_resident = true;
+    std::vector<int> cwin_op;    // per-chunk formed op ids (sliced by Chunk.w_lo/w_hi)
+    std::vector<long> cwin_off;  // parallel: the op's offset in the chunk window
+    struct CForm {               // per-chunk forming entries (sliced by Chunk.f_lo/f_hi)
+        long out_off;            // window offset of the formed block (chunk-local)
+        int src_op;              // op_data index of an uploaded source block
+        double w;
+        int transpose;
+        int rows, cols;
+    };
+    std::vector<CForm> cform;
+    long window_doubles = 0;     // window buffer size = max over chunks of win_doubles
 };
 
 // Block-sparse GPU executor: runs a GpuCompBsPlan on the device. Ctor uploads the

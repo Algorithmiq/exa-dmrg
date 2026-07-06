@@ -685,14 +685,15 @@ OpStore<std::array<int, 4>> form_comp_P(const RenormBlock& X, const Integrals& i
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
+                    if (i * 2 + s >= j * 2 + t) continue;  // base-only store (M2d): canonical P only
                     BlockSparseOp acc;  // P's Δq = −Δq_A is carried by the transposed A blocks
                     for (int gk : X.e.orbs)
                         for (int gl : X.e.orbs) {
                             const double v = ints.v(i, gk, j, gl, s, t);  // (ik|jl)^{st}: e1=(i,k)→s, e2=(j,l)→t
                             if (v == 0.0) continue;
-                            const auto it = X.A.m.find({gk, gl, s, t});
-                            if (it == X.A.m.end() || it->second.nblocks() == 0) continue;
-                            bs_axpy(acc, bs_transpose(it->second), 0.5 * v);
+                            const Fetched2 f = fetch_A(X, {gk, gl, s, t});  // base-only store (M2d)
+                            if (!f.op || f.op->nblocks() == 0) continue;
+                            bs_axpy(acc, bs_transpose(*f.op), 0.5 * v * f.sign);
                         }
                     P.set({i, j, s, t}, std::move(acc));
                 }
@@ -707,6 +708,7 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& i
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
+                    if (i * 2 + s > j * 2 + t) continue;  // base-only store (M2d): canonical Q only
                     BlockSparseOp acc;
                     // Coulomb (only s==t): δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  (spin-summed number op)
                     if (s == t)
@@ -716,18 +718,20 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& i
                                     // (ij|kl)^{σλ}: e1=(i,j)→σ=s, e2=(k,l)→ the B^{λλ} spin λ.
                                     const double v = ints.v(i, j, gk, gl, s, lam);
                                     if (v == 0.0) continue;
-                                    const auto it = X.B.m.find({gk, gl, lam, lam});
-                                    if (it == X.B.m.end() || it->second.nblocks() == 0) continue;
-                                    bs_axpy(acc, it->second, v);
+                                    const Fetched2 f = fetch_B(X, {gk, gl, lam, lam});  // base-only (M2d)
+                                    if (!f.op || f.op->nblocks() == 0) continue;
+                                    if (f.tr) bs_axpy(acc, bs_transpose(*f.op), v);
+                                    else bs_axpy(acc, *f.op, v);
                                 }
                     // Exchange: − Σ_kl (il|kj)^{st} B_kl^{ts} (a†_kτ a_lσ): e1=(i,l)→σ=s, e2=(k,j)→τ=t
                     for (int gk : X.e.orbs)
                         for (int gl : X.e.orbs) {
                             const double v = ints.v(i, gl, gk, j, s, t);  // (il|kj)^{st}
                             if (v == 0.0) continue;
-                            const auto it = X.B.m.find({gk, gl, t, s});
-                            if (it == X.B.m.end() || it->second.nblocks() == 0) continue;
-                            bs_axpy(acc, it->second, -v);
+                            const Fetched2 f = fetch_B(X, {gk, gl, t, s});  // base-only (M2d)
+                            if (!f.op || f.op->nblocks() == 0) continue;
+                            if (f.tr) bs_axpy(acc, bs_transpose(*f.op), -v);
+                            else bs_axpy(acc, *f.op, -v);
                         }
                     Q.set({i, j, s, t}, std::move(acc));
                 }
@@ -787,10 +791,18 @@ struct OpPool {
 // grow-host bottleneck at large M — and reduced them via millions of atomicAdds): ~tens of GEMMs instead,
 // far less host work and an efficient GPU contraction. transpose_src: P stacks A^T (source block at the
 // SWAPPED pair (ok,ob) transposes into (ob,ok)).
+// RESIDENT-OUTPUT mode (out_base != nullptr): outputs never touch the host — one strided
+// keep entry per piece accumulates the [nout × rcs] result into the caller's device region at
+// fixed_off[(ob·nsec+ok)] + r0·cols (dst_pitch = rc interleaves the oi rows). atomicAdd makes
+// P's nc-piece partial sums and a second (transpose) batch into the SAME layout correct; the
+// region must be zero-initialized by the caller (alloc_resident). Returns empty ops — the
+// caller builds diag shells over the layout. Classic mode (out_base == nullptr) is untouched.
 static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSparseOp*>& src,
                                               const std::vector<std::vector<double>>& W,
                                               const std::vector<SecRange>& secs, bool transpose_src,
-                                              const GpuBondCtx* ctx = nullptr) {
+                                              const GpuBondCtx* ctx = nullptr,
+                                              double* out_base = nullptr,
+                                              const std::vector<long>* fixed_off = nullptr) {
     const int nout = static_cast<int>(W.size());
     const int nsrc = static_cast<int>(src.size());
     std::vector<BlockSparseOp> out(nout);
@@ -802,22 +814,36 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         int ob, ok;
         std::vector<std::array<int, 2>> cb;  // (source column c, block index bi in src[c])
     };
+    // Single pass over the sources, bucketed by (ob,ok) — the former pair-outer scan was
+    // O(nsec²·nsrc·nblocks) HOST work per call (a multi-second cost per bond at M=3000, run
+    // 16× per bond by the on-demand formPQ). Bit-identical: c ascends (outer loop), only the
+    // FIRST block of a source per pair counts (matches the old inner-loop break; a sector pair
+    // appears at most once per op anyway), and pairs emit in the same ob-major ascending order.
     std::vector<Pair> pairs;
-    for (int ob = 0; ob < nsec; ++ob)
-        for (int ok = 0; ok < nsec; ++ok) {
-            Pair pr;
-            pr.ob = ob;
-            pr.ok = ok;
-            for (int c = 0; c < nsrc; ++c) {
-                const BlockSparseOp& S = *src[c];
-                for (int x = 0; x < S.nblocks(); ++x) {
-                    const bool hit = transpose_src ? (S.bra[x] == ok && S.ket[x] == ob)
-                                                   : (S.bra[x] == ob && S.ket[x] == ok);
-                    if (hit) { pr.cb.push_back({c, x}); break; }
-                }
+    {
+        CProfScope _p1("formPQ/pass1");
+        std::vector<Pair> grid(static_cast<std::size_t>(nsec) * nsec);
+        std::vector<int> last_c(static_cast<std::size_t>(nsec) * nsec, -1);
+        for (int c = 0; c < nsrc; ++c) {
+            const BlockSparseOp& S = *src[c];
+            for (int x = 0; x < S.nblocks(); ++x) {
+                const int ob = transpose_src ? S.ket[x] : S.bra[x];
+                const int ok = transpose_src ? S.bra[x] : S.ket[x];
+                const std::size_t g = static_cast<std::size_t>(ob) * nsec + ok;
+                if (last_c[g] == c) continue;  // first block per (source, pair) only
+                last_c[g] = c;
+                grid[g].cb.push_back({c, x});
             }
-            if (!pr.cb.empty()) pairs.push_back(std::move(pr));
         }
+        for (int ob = 0; ob < nsec; ++ob)
+            for (int ok = 0; ok < nsec; ++ok) {
+                Pair& pr = grid[static_cast<std::size_t>(ob) * nsec + ok];
+                if (pr.cb.empty()) continue;
+                pr.ob = ob;
+                pr.ok = ok;
+                pairs.push_back(std::move(pr));
+            }
+    }
     if (pairs.empty()) return out;
 
     // Pass 2 (DEVICE-RESIDENT, CHUNKED over output pairs): no host element gather/scatter. Per output
@@ -882,6 +908,10 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     auto scatter_pair = [&](int pi, const std::vector<double>& O) {  // O = the FULL nout×rc pair output
         const int ob = pairs[pi].ob, ok = pairs[pi].ok;
         const int rows = secs[ob].len, cols = secs[ok].len, rc = rows * cols;
+        // Parallel over outputs: each oi appends to its OWN out[oi], so there is no shared
+        // state and the per-op block order (pairs sequential outside) is unchanged. The scan +
+        // copy is pure memory traffic (~GBs per bond at M=3000) that was single-threaded.
+#pragma omp parallel for schedule(dynamic, 4)
         for (int oi = 0; oi < nout; ++oi) {
             const double* orow = O.data() + static_cast<std::size_t>(oi) * rc;
             bool nz = false;
@@ -964,6 +994,26 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
             out_size[gi] = nout * rcs;
         }
         std::vector<std::vector<double>> gout;
+        if (out_base) {  // resident outputs: one strided keep entry per piece, no D2H
+            std::vector<std::array<long, 5>> keep(ng);
+            for (int gi = 0; gi < ng; ++gi) {
+                const Piece& pc = pieces[plo + gi];
+                const Pair& pr = pairs[pc.pair];
+                const long cols = secs[pr.ok].len;
+                const long rc = static_cast<long>(secs[pr.ob].len) * cols;
+                const long rcs = static_cast<long>(pc.r1 - pc.r0) * cols;
+                keep[gi] = {gi,
+                            (*fixed_off)[static_cast<long>(pr.ob) * static_cast<long>(nsec) + pr.ok] +
+                                static_cast<long>(pc.r0) * cols,
+                            nout, rcs, rc};
+            }
+            CProfScope _g("grow/wastack_gemm");
+            gpu_resident_batched_gemm(op.data, op.size, res_size, gemms, gout, out_size, reds,
+                                      /*ctx=*/ctx, /*pre_reds=*/pre_reds, /*keep_dev=*/out_base,
+                                      keep, /*keep_only=*/true);
+            plo = phi;
+            continue;
+        }
         { CProfScope _g("grow/wastack_gemm");
           gpu_resident_batched_gemm(op.data, op.size, res_size, gemms, gout, out_size, reds,
                                     /*ctx=*/ctx, /*pre_reds=*/pre_reds); }
@@ -996,88 +1046,235 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
 
 OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integrals& ints,
                                             const std::vector<int>& externals,
-                                            const GpuBondCtx* ctx) {
+                                            const GpuBondCtx* ctx, GpuBondCtx* out_ctx) {
     // P_ij^{st} = ½ Σ_kl (ik|jl) · A_kl^{st T}  (contraction over kl; A^T; i,j external). One W·Astack GEMM
     // batch per (s,t): src[c] = A_kl (column c = a kl pair), W[ij][c] = ½(ik|jl).
+    // RESIDENT mode (out_ctx, D2): outputs stay on the device (union layout in out_ctx,
+    // filled by the wastack's strided keep); the returned store holds DIAG SHELLS whose host
+    // ptrs are registered at their region offsets. P (ΔN=−2) has no diagonal sector blocks,
+    // so the shells carry structure only. Falls back to the classic host path when the
+    // region would not fit free VRAM (or DMRG_FORMPQ_RESIDENT=0).
     OpStore<std::array<int, 4>> P;
     P.setbasis(X.secs, X.dim(), OpKind::P);
     const int ne = static_cast<int>(externals.size());
+    const int nsec = static_cast<int>(X.secs.size());
+    struct STC {
+        std::vector<const BlockSparseOp*> src;
+        std::vector<std::array<int, 2>> kl;
+        std::vector<double> sgn;
+        std::vector<std::array<int, 2>> outs;
+        std::vector<std::vector<double>> W;
+        std::vector<long> off;  // (ob·nsec+ok) → region offset (−1 = absent); resident mode only
+    };
+    std::array<STC, 4> stc;
+    long total = 0;  // union region doubles across all (s,t)
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
-            std::vector<const BlockSparseOp*> src;
-            std::vector<std::array<int, 2>> kl;  // (gk,gl) per source column, for the weight
+            STC& C = stc[s * 2 + t];
             for (int gk : X.e.orbs)
                 for (int gl : X.e.orbs) {
-                    const auto it = X.A.m.find({gk, gl, s, t});
-                    if (it == X.A.m.end() || it->second.nblocks() == 0) continue;
-                    src.push_back(&it->second);
-                    kl.push_back({gk, gl});
+                    const Fetched2 f = fetch_A(X, {gk, gl, s, t});
+                    if (!f.op || f.op->nblocks() == 0) continue;
+                    C.src.push_back(f.op);
+                    C.kl.push_back({gk, gl});
+                    C.sgn.push_back(f.sign);  // folds into the weight row — the stack stays uniform
                 }
-            std::vector<std::vector<double>> W(static_cast<std::size_t>(ne) * ne,
-                                               std::vector<double>(src.size(), 0.0));
-            for (int ii = 0; ii < ne; ++ii)
-                for (int jj = 0; jj < ne; ++jj) {
-                    std::vector<double>& row = W[static_cast<std::size_t>(ii) * ne + jj];
-                    for (std::size_t c = 0; c < src.size(); ++c)
-                        // (ik|jl)^{st}: A_kl^{st}=a†_{k,s}a†_{l,t} ⇒ e1=(i,k) spin s, e2=(j,l) spin t.
-                        row[c] = 0.5 * ints.v(externals[ii], kl[c][0], externals[jj], kl[c][1], s, t);
-                }
-            std::vector<BlockSparseOp> o = wastack_gpu(src, W, X.secs, /*transpose_src=*/true, ctx);
             for (int ii = 0; ii < ne; ++ii)
                 for (int jj = 0; jj < ne; ++jj)
-                    P.set({externals[ii], externals[jj], s, t},
-                          std::move(o[static_cast<std::size_t>(ii) * ne + jj]));
+                    if (externals[ii] * 2 + s < externals[jj] * 2 + t) C.outs.push_back({ii, jj});
+            C.W.assign(C.outs.size(), std::vector<double>(C.src.size(), 0.0));
+            for (std::size_t k = 0; k < C.outs.size(); ++k)
+                for (std::size_t c = 0; c < C.src.size(); ++c)
+                    // (ik|jl)^{st}: A_kl^{st}=a†_{k,s}a†_{l,t} ⇒ e1=(i,k) spin s, e2=(j,l) spin t.
+                    C.W[k][c] = 0.5 * C.sgn[c] *
+                                ints.v(externals[C.outs[k][0]], C.kl[c][0],
+                                       externals[C.outs[k][1]], C.kl[c][1], s, t);
+            if (out_ctx && !C.outs.empty()) {  // union pair layout of this (s,t): (ket,bra) of A^T
+                C.off.assign(static_cast<std::size_t>(nsec) * nsec, -1);
+                for (const BlockSparseOp* S : C.src)
+                    for (int x = 0; x < S->nblocks(); ++x) {
+                        const long g = static_cast<long>(S->ket[x]) * nsec + S->bra[x];
+                        if (C.off[g] >= 0) continue;
+                        C.off[g] = total;
+                        total += static_cast<long>(C.outs.size()) * X.secs[S->ket[x]].len *
+                                 X.secs[S->bra[x]].len;
+                    }
+            }
+        }
+    bool resident = out_ctx && total > 0;
+    if (resident) {  // backoff: the region must fit free VRAM with margin (forced via env)
+        const char* e = std::getenv("DMRG_FORMPQ_RESIDENT");
+        const std::size_t need = static_cast<std::size_t>(total) * sizeof(double);
+        if (e ? std::atoi(e) == 0
+              : gpu_free_vram_bytes() < need + need / 4 + (512u << 20))
+            resident = false;
+    }
+    if (resident) out_ctx->alloc_resident(static_cast<std::size_t>(total));  // zero-initialized
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            STC& C = stc[s * 2 + t];
+            if (C.outs.empty()) continue;
+            if (!resident) {
+                std::vector<BlockSparseOp> o = wastack_gpu(C.src, C.W, X.secs, /*transpose_src=*/true, ctx);
+                for (std::size_t k = 0; k < C.outs.size(); ++k)
+                    P.set({externals[C.outs[k][0]], externals[C.outs[k][1]], s, t}, std::move(o[k]));
+                continue;
+            }
+            wastack_gpu(C.src, C.W, X.secs, /*transpose_src=*/true, ctx,
+                        out_ctx->resident_base(), &C.off);
+            // Diag shells over the layout (Δq-filtered like to_blocksparse; P has no ob==ok).
+            const std::vector<SZ> dq = op_allowed_dq(OpKind::P, s, t);
+            for (std::size_t k = 0; k < C.outs.size(); ++k) {
+                BlockSparseOp sh;
+                for (int ob = 0; ob < nsec; ++ob)
+                    for (int ok = 0; ok < nsec; ++ok) {
+                        const long off = C.off[static_cast<long>(ob) * nsec + ok];
+                        if (off < 0) continue;
+                        bool allowed = false;
+                        for (const SZ& d : dq)
+                            if (X.secs[ok].q + d == X.secs[ob].q) { allowed = true; break; }
+                        if (!allowed) continue;
+                        const int rows = X.secs[ob].len, cols = X.secs[ok].len;
+                        sh.bra.push_back(ob);
+                        sh.ket.push_back(ok);
+                        sh.blk.emplace_back(std::min(rows, cols), 1, 0.0);
+                        sh.vrows.push_back(rows);
+                        sh.vcols.push_back(cols);
+                        out_ctx->register_resident(
+                            sh.blk.back().data().data(),
+                            static_cast<std::size_t>(off + k * static_cast<long>(rows) * cols));
+                    }
+                P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
+                            std::move(sh));
+            }
         }
     return P;
 }
 
 OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integrals& ints,
                                             const std::vector<int>& externals,
-                                            const GpuBondCtx* ctx) {
-    // Q_ij^{st} = δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_kl (il|kj) B_kl^{ts}  (contraction over kl; no
-    // transpose; i,j external). One W·Bstack GEMM batch per (s,t): src columns = the Coulomb B_kl^{λλ} (both
-    // λ, only s==t) and the exchange B_kl^{ts}; W[ij][c] = (ij|kl) or −(il|kj).
+                                            const GpuBondCtx* ctx, GpuBondCtx* out_ctx) {
+    // Q_ij^{st} = δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_kl (il|kj) B_kl^{ts}. Base-only store:
+    // canonical outputs only; non-canonical B sources split into a plain and a transposed
+    // wastack batch. RESIDENT mode (out_ctx, D2): both batches accumulate into ONE union
+    // device layout (strided keep, atomicAdd); the returned store holds DIAG SHELLS (the
+    // ob==ok diagonals are downloaded — the Davidson preconditioner reads them); classic
+    // host path as fallback (VRAM backoff / DMRG_FORMPQ_RESIDENT=0).
     OpStore<std::array<int, 4>> Q;
     Q.setbasis(X.secs, X.dim(), OpKind::Q);
     const int ne = static_cast<int>(externals.size());
+    const int nsec = static_cast<int>(X.secs.size());
+    struct STC {
+        std::vector<const BlockSparseOp*> src[2];  // [0]=plain, [1]=transposed partner
+        std::vector<std::array<int, 4>> tag[2];
+        std::vector<std::array<int, 2>> outs;
+        std::vector<std::vector<double>> W[2];
+        std::vector<long> off;
+    };
+    std::array<STC, 4> stc;
+    long total = 0;
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
-            std::vector<const BlockSparseOp*> src;
-            // (gk, gl, kind, e2spin): kind 0=Coulomb (ij|kl) with B^{λλ} (e2 spin λ), 1=exchange −(il|kj)
-            // with B^{ts}=a†_{k,t}a_{l,s} (e2 spin t). e1 spin is always s (the external Q index).
-            std::vector<std::array<int, 4>> tag;
+            STC& C = stc[s * 2 + t];
+            auto push = [&](std::array<int, 4> key, int kind, int e2) {
+                const Fetched2 f = fetch_B(X, key);
+                if (!f.op || f.op->nblocks() == 0) return;
+                C.src[f.tr ? 1 : 0].push_back(f.op);
+                C.tag[f.tr ? 1 : 0].push_back({key[0], key[1], kind, e2});
+            };
             if (s == t)
                 for (int gk : X.e.orbs)
                     for (int gl : X.e.orbs)
-                        for (int lam = 0; lam < 2; ++lam) {
-                            const auto it = X.B.m.find({gk, gl, lam, lam});
-                            if (it == X.B.m.end() || it->second.nblocks() == 0) continue;
-                            src.push_back(&it->second);
-                            tag.push_back({gk, gl, 0, lam});
-                        }
+                        for (int lam = 0; lam < 2; ++lam) push({gk, gl, lam, lam}, 0, lam);
             for (int gk : X.e.orbs)
-                for (int gl : X.e.orbs) {
-                    const auto it = X.B.m.find({gk, gl, t, s});  // B^{ts}
-                    if (it == X.B.m.end() || it->second.nblocks() == 0) continue;
-                    src.push_back(&it->second);
-                    tag.push_back({gk, gl, 1, t});
-                }
-            std::vector<std::vector<double>> W(static_cast<std::size_t>(ne) * ne,
-                                               std::vector<double>(src.size(), 0.0));
-            for (int ii = 0; ii < ne; ++ii)
-                for (int jj = 0; jj < ne; ++jj) {
-                    std::vector<double>& row = W[static_cast<std::size_t>(ii) * ne + jj];
-                    const int i = externals[ii], j = externals[jj];
-                    for (std::size_t c = 0; c < src.size(); ++c) {
-                        const int gk = tag[c][0], gl = tag[c][1], e2 = tag[c][3];
-                        row[c] = (tag[c][2] == 0) ? ints.v(i, j, gk, gl, s, e2) : -ints.v(i, gl, gk, j, s, e2);
-                    }
-                }
-            std::vector<BlockSparseOp> o = wastack_gpu(src, W, X.secs, /*transpose_src=*/false, ctx);
+                for (int gl : X.e.orbs) push({gk, gl, t, s}, 1, t);  // B^{ts}
             for (int ii = 0; ii < ne; ++ii)
                 for (int jj = 0; jj < ne; ++jj)
-                    Q.set({externals[ii], externals[jj], s, t},
-                          std::move(o[static_cast<std::size_t>(ii) * ne + jj]));
+                    if (externals[ii] * 2 + s <= externals[jj] * 2 + t) C.outs.push_back({ii, jj});
+            for (int b = 0; b < 2; ++b) {
+                C.W[b].assign(C.outs.size(), std::vector<double>(C.src[b].size(), 0.0));
+                for (std::size_t k = 0; k < C.outs.size(); ++k) {
+                    const int i = externals[C.outs[k][0]], j = externals[C.outs[k][1]];
+                    for (std::size_t c = 0; c < C.src[b].size(); ++c) {
+                        const int gk = C.tag[b][c][0], gl = C.tag[b][c][1], e2 = C.tag[b][c][3];
+                        C.W[b][k][c] = (C.tag[b][c][2] == 0) ? ints.v(i, j, gk, gl, s, e2)
+                                                             : -ints.v(i, gl, gk, j, s, e2);
+                    }
+                }
+            }
+            if (out_ctx && !C.outs.empty()) {  // union layout over BOTH batches' pair sets
+                C.off.assign(static_cast<std::size_t>(nsec) * nsec, -1);
+                auto reg = [&](int ob, int ok) {
+                    const long g = static_cast<long>(ob) * nsec + ok;
+                    if (C.off[g] >= 0) return;
+                    C.off[g] = total;
+                    total += static_cast<long>(C.outs.size()) * X.secs[ob].len * X.secs[ok].len;
+                };
+                for (const BlockSparseOp* S : C.src[0])
+                    for (int x = 0; x < S->nblocks(); ++x) reg(S->bra[x], S->ket[x]);
+                for (const BlockSparseOp* S : C.src[1])
+                    for (int x = 0; x < S->nblocks(); ++x) reg(S->ket[x], S->bra[x]);
+            }
+        }
+    bool resident = out_ctx && total > 0;
+    if (resident) {
+        const char* e = std::getenv("DMRG_FORMPQ_RESIDENT");
+        const std::size_t need = static_cast<std::size_t>(total) * sizeof(double);
+        if (e ? std::atoi(e) == 0
+              : gpu_free_vram_bytes() < need + need / 4 + (512u << 20))
+            resident = false;
+    }
+    if (resident) out_ctx->alloc_resident(static_cast<std::size_t>(total));  // zero-initialized
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            STC& C = stc[s * 2 + t];
+            if (C.outs.empty()) continue;
+            if (!resident) {
+                std::vector<BlockSparseOp> o;
+                for (int b = 0; b < 2; ++b) {
+                    if (C.src[b].empty()) continue;
+                    std::vector<BlockSparseOp> ob =
+                        wastack_gpu(C.src[b], C.W[b], X.secs, /*transpose_src=*/b == 1, ctx);
+                    if (o.empty()) o = std::move(ob);
+                    else
+                        for (std::size_t x = 0; x < o.size(); ++x) bs_axpy(o[x], ob[x], 1.0);
+                }
+                if (o.empty()) o.resize(C.outs.size());
+                for (std::size_t k = 0; k < C.outs.size(); ++k)
+                    Q.set({externals[C.outs[k][0]], externals[C.outs[k][1]], s, t}, std::move(o[k]));
+                continue;
+            }
+            for (int b = 0; b < 2; ++b)
+                if (!C.src[b].empty())
+                    wastack_gpu(C.src[b], C.W[b], X.secs, /*transpose_src=*/b == 1, ctx,
+                                out_ctx->resident_base(), &C.off);
+            const std::vector<SZ> dq = op_allowed_dq(OpKind::Q, s, t);
+            for (std::size_t k = 0; k < C.outs.size(); ++k) {
+                BlockSparseOp sh;
+                for (int ob = 0; ob < nsec; ++ob)
+                    for (int ok = 0; ok < nsec; ++ok) {
+                        const long off = C.off[static_cast<long>(ob) * nsec + ok];
+                        if (off < 0) continue;
+                        bool allowed = false;
+                        for (const SZ& d : dq)
+                            if (X.secs[ok].q + d == X.secs[ob].q) { allowed = true; break; }
+                        if (!allowed) continue;
+                        const int rows = X.secs[ob].len, cols = X.secs[ok].len;
+                        sh.bra.push_back(ob);
+                        sh.ket.push_back(ok);
+                        sh.blk.emplace_back(std::min(rows, cols), 1, 0.0);
+                        sh.vrows.push_back(rows);
+                        sh.vcols.push_back(cols);
+                        const long boff = off + k * static_cast<long>(rows) * cols;
+                        out_ctx->register_resident(sh.blk.back().data().data(),
+                                                   static_cast<std::size_t>(boff));
+                        if (ob == ok)  // the preconditioner reads these diagonals on the host
+                            gpu_download_diag(out_ctx->resident_base() + boff, std::min(rows, cols),
+                                              cols, sh.blk.back().data().data());
+                    }
+                Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
+                            std::move(sh));
+            }
         }
     return Q;
 }
@@ -1207,7 +1404,12 @@ void addf_shell(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double
             DenseMatrix& d = dst.blk[found];
             const DenseMatrix& m = src.blk[s];
             const int n = std::min(d.rows(), std::min(r, c));
-            for (int i = 0; i < n; ++i) d(i, 0) += coeff * sign * m(i, i);
+            // Shell SOURCE (ctx-resident block-P/Q): the host block IS the diagonal (len×1) —
+            // read m(i,0); the diagonal is transpose-invariant, so `transpose` needs no swap.
+            if (src.shell())
+                for (int i = 0; i < n; ++i) d(i, 0) += coeff * sign * m(i, 0);
+            else
+                for (int i = 0; i < n; ++i) d(i, 0) += coeff * sign * m(i, i);
         }
     }
 }
@@ -1882,12 +2084,13 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         // the complementary P,Q forming (no host round-trip). If not stashed, keep is empty and the wastack
         // uploads A,B per chunk instead.
         const bool ab_stashed = !ab_off.empty();
-        std::vector<std::array<long, 2>> keep;  // (chunk-local out_idx, ab_ctx offset in doubles)
+        std::vector<std::array<long, 5>> keep;  // {out_idx, ab_ctx offset, 1, 0, 0} (contiguous)
         if (ab_stashed)
             for (const Unp& u : unp) {
                 const int fam = keyList[u.keyidx][0];
                 if (fam == 1 || fam == 2)  // only A,B are stashed (see the ab_off loop above)
-                    keep.push_back({u.outidx, static_cast<long>(ab_off.at({u.keyidx, u.bra, u.ket}))});
+                    keep.push_back({u.outidx, static_cast<long>(ab_off.at({u.keyidx, u.bra, u.ket})),
+                                    1, 0, 0});
             }
 
         // Executor call for this chunk: pre_reds (form facs) → GEMMs (project) → reds (R += dot·M).
@@ -1959,17 +2162,23 @@ void comp_S_recipe_env(const RenormBlock& X, int p, const Integrals& ints,
                 for (int gk : Sorb)
                     for (int gl : Sorb) {  // j=p
                         const double v = ints.v(i, p, gk, gl, s, t);
-                        if (v != 0.0) rec(i, s, X.B.m.at({gk, gl, t, t}), oa[s], v, false);
+                        if (v == 0.0) continue;
+                        const Fetched2 f = fetch_B(X, {gk, gl, t, t});  // base-only store (M2d)
+                        if (f.op) rec(i, s, *f.op, oa[s], v * f.sign, f.tr);
                     }
                 for (int gj : Sorb)
                     for (int gl : Sorb) {  // k=p (X.A^T)
                         const double v = ints.v(i, gj, p, gl, s, t);
-                        if (v != 0.0) rec(i, s, X.A.m.at({gj, gl, s, t}), oc[t], v, true);
+                        if (v == 0.0) continue;
+                        const Fetched2 f = fetch_A(X, {gj, gl, s, t});
+                        if (f.op) rec(i, s, *f.op, oc[t], v * f.sign, !f.tr);
                     }
                 for (int gj : Sorb)
                     for (int gk : Sorb) {  // l=p
                         const double v = ints.v(i, gj, gk, p, s, t);
-                        if (v != 0.0) rec(i, s, X.B.m.at({gk, gj, t, s}), oa[t], -v, false);
+                        if (v == 0.0) continue;
+                        const Fetched2 f = fetch_B(X, {gk, gj, t, s});
+                        if (f.op) rec(i, s, *f.op, oa[t], -v * f.sign, f.tr);
                     }
                 for (int gj : Sorb) {  // {k,l}=p
                     const double v = ints.v(i, gj, p, p, s, t);
@@ -2020,20 +2229,29 @@ void comp_S_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
             const double hip = ints.h(i, p, s);
             if (hip != 0.0) rec(i, s, bx.PX, oa[s], 0.5 * hip, false, false, false);
             for (int t = 0; t < 2; ++t) {
+                // Base-only store (M2d): non-canonical B reads become canonical + transpose; the
+                // par flags anchor to the STORED matrix (M = op_tr(P_pb·S·P_pk)), so a fetched
+                // transpose flips tr AND swaps parBra↔parKet. A partners are a pure sign.
                 for (int gk : Sorb)
                     for (int gl : Sorb) {  // j=p : diag_mul_right(X.B, PX) → parKet
                         const double v = ints.v(i, p, gk, gl, s, t);
-                        if (v != 0.0) rec(i, s, X.B.m.at({gk, gl, t, t}), oa[s], v, false, false, true);
+                        if (v == 0.0) continue;
+                        const Fetched2 f = fetch_B(X, {gk, gl, t, t});
+                        if (f.op) rec(i, s, *f.op, oa[s], v, f.tr, f.tr, !f.tr);
                     }
                 for (int gj : Sorb)
                     for (int gl : Sorb) {  // k=p : diag_mul_left(PX, X.A^T) → transpose + parity(X.A.ket)
                         const double v = ints.v(i, gj, p, gl, s, t);
-                        if (v != 0.0) rec(i, s, X.A.m.at({gj, gl, s, t}), oc[t], v, true, false, true);
+                        if (v == 0.0) continue;
+                        const Fetched2 f = fetch_A(X, {gj, gl, s, t});
+                        if (f.op) rec(i, s, *f.op, oc[t], v * f.sign, true, false, true);
                     }
                 for (int gj : Sorb)
                     for (int gk : Sorb) {  // l=p : diag_mul_left(PX, X.B) → parBra
                         const double v = ints.v(i, gj, gk, p, s, t);
-                        if (v != 0.0) rec(i, s, X.B.m.at({gk, gj, t, s}), oa[t], -v, false, true, false);
+                        if (v == 0.0) continue;
+                        const Fetched2 f = fetch_B(X, {gk, gj, t, s});
+                        if (f.op) rec(i, s, *f.op, oa[t], -v, f.tr, !f.tr, f.tr);
                     }
                 for (int gj : Sorb) {  // {k,l}=p : bx.des, no parity
                     const double v = ints.v(i, gj, p, p, s, t);
@@ -2461,11 +2679,17 @@ void comp_H_recipe_env(const RenormBlock& X, int p, const Integrals& ints, const
         for (int gj : Sorb)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
-                    const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
-                    rec(X.A.m.at({gi, gj, s, t}), Pd, 1.0, false);
-                    rec(X.A.m.at({gi, gj, s, t}), transpose(Pd), 1.0, true);
-                    const DenseMatrix Qd = comp_Q(dp, ints, gi, gj, s, t);
-                    rec(X.B.m.at({gi, gj, s, t}), Qd, 1.0, false);
+                    // Base-only store (M2d): the (gi,gj)↔(gj,gi) full-pair loop still runs — only
+                    // the reads redirect (A partner = sign, B partner = transpose; the B h.c. is
+                    // covered by the swapped-pair iteration, as before).
+                    const Fetched2 fa = fetch_A(X, {gi, gj, s, t});
+                    if (fa.op) {
+                        const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
+                        rec(*fa.op, Pd, fa.sign, false);
+                        rec(*fa.op, transpose(Pd), fa.sign, true);
+                    }
+                    const Fetched2 fb = fetch_B(X, {gi, gj, s, t});
+                    if (fb.op) rec(*fb.op, comp_Q(dp, ints, gi, gj, s, t), 1.0, fb.tr);
                 }
 }
 
@@ -2503,11 +2727,15 @@ void comp_H_recipe_sys(const RenormBlock& X, int p, const Integrals& ints, const
         for (int gj : Sorb)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
-                    const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
-                    rec(X.A.m.at({gi, gj, s, t}), Pd, 1.0, false, false);
-                    rec(X.A.m.at({gi, gj, s, t}), transpose(Pd), 1.0, true, false);
-                    const DenseMatrix Qd = comp_Q(dp, ints, gi, gj, s, t);
-                    rec(X.B.m.at({gi, gj, s, t}), Qd, 1.0, false, false);
+                    // Base-only store (M2d): see comp_H_recipe_env — reads redirect, sum unchanged.
+                    const Fetched2 fa = fetch_A(X, {gi, gj, s, t});
+                    if (fa.op) {
+                        const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
+                        rec(*fa.op, Pd, fa.sign, false, false);
+                        rec(*fa.op, transpose(Pd), fa.sign, true, false);
+                    }
+                    const Fetched2 fb = fetch_B(X, {gi, gj, s, t});
+                    if (fb.op) rec(*fb.op, comp_Q(dp, ints, gi, gj, s, t), 1.0, fb.tr, false);
                 }
 }
 }  // namespace
@@ -2593,23 +2821,27 @@ void comp_normal_recipe_env(const RenormBlock& X, int p, const BSBlock& bx, cons
     for (int s = 0; s < 2; ++s) rec(0, {p, s, 0, 0}, bx.IX, oc[s]);
     for (int i : Sorb)
         for (int s = 0; s < 2; ++s) rec(0, {i, s, 0, 0}, bx.cre[loc(X, i)][s], oP);
-    // --- normal A=a†a†, B=a†a (i,j ∈ {p}∪X), FULL (keep_h_fold ⇒ no base-only dedup) ---
+    // --- normal A=a†a†, B=a†a (i,j ∈ {p}∪X), base-only (M2d phase-b): only the canonical half is
+    // formed/projected/stored (source X.A/X.B at the SAME key is canonical too); consumers
+    // regenerate partners via fetch_A/fetch_B. ---
     for (int gi : orbs)
         for (int gj : orbs)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
+                    const bool wantA = gi * 2 + s < gj * 2 + t, wantB = gi * 2 + s <= gj * 2 + t;
+                    if (!wantB) continue;  // wantA ⊂ wantB
                     const bool ip = (gi == p), jp = (gj == p);
                     if (!ip && !jp) {
-                        rec(1, {gi, gj, s, t}, X.A.m.at({gi, gj, s, t}), oI);
+                        if (wantA) rec(1, {gi, gj, s, t}, X.A.m.at({gi, gj, s, t}), oI);
                         rec(2, {gi, gj, s, t}, X.B.m.at({gi, gj, s, t}), oI);
                     } else if (ip && !jp) {
-                        rec(1, {gi, gj, s, t}, bx.cre[loc(X, gj)][t], matmul(oc[s], oP));
+                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre[loc(X, gj)][t], matmul(oc[s], oP));
                         rec(2, {gi, gj, s, t}, bx.des[loc(X, gj)][t], matmul(oc[s], oP));
                     } else if (!ip && jp) {
-                        rec(1, {gi, gj, s, t}, bx.cre[loc(X, gi)][s], matmul(oP, oc[t]));
+                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre[loc(X, gi)][s], matmul(oP, oc[t]));
                         rec(2, {gi, gj, s, t}, bx.cre[loc(X, gi)][s], matmul(oP, oa[t]));
                     } else {
-                        rec(1, {gi, gj, s, t}, bx.IX, matmul(oc[s], oc[t]));
+                        if (wantA) rec(1, {gi, gj, s, t}, bx.IX, matmul(oc[s], oc[t]));
                         rec(2, {gi, gj, s, t}, bx.IX, matmul(oc[s], oa[t]));
                     }
                 }
@@ -2639,23 +2871,26 @@ void comp_normal_recipe_sys(const RenormBlock& X, int p, const BSBlock& bx, cons
     for (int i : Sorb)
         for (int s = 0; s < 2; ++s) rec(0, {i, s, 0, 0}, bx.cre[loc(X, i)][s], Idot, false, false);
     for (int s = 0; s < 2; ++s) rec(0, {p, s, 0, 0}, bx.PX, oc[s], false, false);
-    // --- normal A,B (FULL); bs_diag_mul_right(·,PX)→parKet, bs_diag_mul_left(PX,·)→parBra ---
+    // --- normal A,B, base-only (M2d phase-b, see the env emitter); bs_diag_mul_right(·,PX)→parKet,
+    // bs_diag_mul_left(PX,·)→parBra ---
     for (int gi : orbs)
         for (int gj : orbs)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
+                    const bool wantA = gi * 2 + s < gj * 2 + t, wantB = gi * 2 + s <= gj * 2 + t;
+                    if (!wantB) continue;  // wantA ⊂ wantB
                     const bool ip = (gi == p), jp = (gj == p);
                     if (!ip && !jp) {
-                        rec(1, {gi, gj, s, t}, X.A.m.at({gi, gj, s, t}), Idot, false, false);
+                        if (wantA) rec(1, {gi, gj, s, t}, X.A.m.at({gi, gj, s, t}), Idot, false, false);
                         rec(2, {gi, gj, s, t}, X.B.m.at({gi, gj, s, t}), Idot, false, false);
                     } else if (!ip && jp) {  // gj=p : diag_mul_right(cre, PX) → parKet
-                        rec(1, {gi, gj, s, t}, bx.cre[loc(X, gi)][s], oc[t], false, true);
+                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre[loc(X, gi)][s], oc[t], false, true);
                         rec(2, {gi, gj, s, t}, bx.cre[loc(X, gi)][s], oa[t], false, true);
                     } else if (ip && !jp) {  // gi=p : diag_mul_left(PX, cre/des) → parBra
-                        rec(1, {gi, gj, s, t}, bx.cre[loc(X, gj)][t], oc[s], true, false);
+                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre[loc(X, gj)][t], oc[s], true, false);
                         rec(2, {gi, gj, s, t}, bx.des[loc(X, gj)][t], oc[s], true, false);
                     } else {  // both p
-                        rec(1, {gi, gj, s, t}, bx.IX, matmul(oc[s], oc[t]), false, false);
+                        if (wantA) rec(1, {gi, gj, s, t}, bx.IX, matmul(oc[s], oc[t]), false, false);
                         rec(2, {gi, gj, s, t}, bx.IX, matmul(oc[s], oa[t]), false, false);
                     }
                 }
@@ -2795,7 +3030,10 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
         // partners are regenerated in build_comp (A_qp⊗P_qp ≡ A_pq⊗P_pq ⇒ ×2; B_qp⊗Q_qp ≡ (B_pq⊗Q_pq)†
         // ⇒ h.c.). NOT in the fused/materialized grow path — the RenormBlock recursion + H-assembly
         // still read non-canonical A/B from the full block.
-        const bool dedup = with_factors && !fuse && !keep_h_fold;  // keep_h_fold ⇒ full A,B,P,Q (grow)
+        // M2d phase-b: base-only storage is now GLOBAL — every consumer regenerates the
+        // partner (fetch_A/fetch_B sign/transpose, the coupling's ×2/h.c. emission, the H
+        // folds' swapped-pair iteration), so the grow/fused paths store canonical-only too.
+        const bool dedup = true;
         auto lt = [&](int gi, int gj, int s, int t) { return (gi * 2 + s) < (gj * 2 + t); };
         auto le = [&](int gi, int gj, int s, int t) { return (gi * 2 + s) <= (gj * 2 + t); };
         for (int gi : Y.orbs)
@@ -2842,7 +3080,10 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
         OpStore<std::array<int, 4>>*pP = fuse ? &projOut->P : nullptr, *pQ = fuse ? &projOut->Q : nullptr;
         // Base-only storage (KY09 §III.A), matvec/factor build only: P is antisymmetric like A
         // (P_ji^τσ=−P_ij^στ, P_ii=0) → μ_i<μ_j; Q is hermitian-paired like B (Q_ji^τσ=Q_ij^στ†) → μ_i≤μ_j.
-        const bool dedup = with_factors && !fuse && !keep_h_fold;  // keep_h_fold ⇒ full A,B,P,Q (grow)
+        // M2d phase-b: base-only storage is now GLOBAL — every consumer regenerates the
+        // partner (fetch_A/fetch_B sign/transpose, the coupling's ×2/h.c. emission, the H
+        // folds' swapped-pair iteration), so the grow/fused paths store canonical-only too.
+        const bool dedup = true;
         auto lt = [&](int i, int j, int s, int t) { return (i * 2 + s) < (j * 2 + t); };
         auto le = [&](int i, int j, int s, int t) { return (i * 2 + s) <= (j * 2 + t); };
         for (int i : externals)
@@ -2932,20 +3173,32 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                 const double hip = ints.h(i, p, s);
                 if (hip != 0.0) addf(O, bx.IX, oa[s], 0.5 * hip);
                 for (int t = 0; t < 2; ++t) {
+                    // Base-only store (M2d): canonical hits keep the plain addf path (byte-identical);
+                    // transpose partners ride adds' tr path (operand-anchored: parity AFTER transpose).
                     for (int gk : Sorb)
                         for (int gl : Sorb) {  // j=p
                             const double v = ints.v(i, p, gk, gl, s, t);
-                            if (v != 0.0) addf(O, X.B.m.at({gk, gl, t, t}), oa[s], v);
+                            if (v == 0.0) continue;
+                            const Fetched2 f = fetch_B(X, {gk, gl, t, t});
+                            if (!f.op) continue;
+                            if (f.tr) adds(O, *f.op, oa[s], v, true, false, false);
+                            else addf(O, *f.op, oa[s], v);
                         }
                     for (int gj : Sorb)
                         for (int gl : Sorb) {  // k=p
                             const double v = ints.v(i, gj, p, gl, s, t);
-                            if (v != 0.0) adds(O, X.A.m.at({gj, gl, s, t}), oc[t], v, true, false, false);
+                            if (v == 0.0) continue;
+                            const Fetched2 f = fetch_A(X, {gj, gl, s, t});
+                            if (f.op) adds(O, *f.op, oc[t], v * f.sign, true, false, false);
                         }
                     for (int gj : Sorb)
                         for (int gk : Sorb) {  // l=p
                             const double v = ints.v(i, gj, gk, p, s, t);
-                            if (v != 0.0) addf(O, X.B.m.at({gk, gj, t, s}), oa[t], -v);
+                            if (v == 0.0) continue;
+                            const Fetched2 f = fetch_B(X, {gk, gj, t, s});
+                            if (!f.op) continue;
+                            if (f.tr) adds(O, *f.op, oa[t], -v, true, false, false);
+                            else addf(O, *f.op, oa[t], -v);
                         }
                     for (int gj : Sorb) {  // {k,l}=p
                         const double v = ints.v(i, gj, p, p, s, t);
@@ -2995,11 +3248,21 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                 for (int gj : Sorb)
                     for (int s = 0; s < 2; ++s)
                         for (int t = 0; t < 2; ++t) {
-                            const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
-                            addf(Y.H, X.A.m.at({gi, gj, s, t}), Pd, 1.0);
-                            addf(Y.H, bs_transpose(X.A.m.at({gi, gj, s, t})), transpose(Pd), 1.0);
-                            const DenseMatrix Qd = comp_Q(dp, ints, gi, gj, s, t);
-                            addf(Y.H, X.B.m.at({gi, gj, s, t}), Qd, 1.0);
+                            // Base-only store (M2d): A partner = sign (same matrix); the B h.c.
+                            // is covered by the swapped-pair iteration; a fetched B-transpose is
+                            // materialized transiently (grow/materialize path, one block at a time).
+                            const Fetched2 fa = fetch_A(X, {gi, gj, s, t});
+                            if (fa.op) {
+                                const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
+                                addf(Y.H, *fa.op, Pd, fa.sign);
+                                addf(Y.H, bs_transpose(*fa.op), transpose(Pd), fa.sign);
+                            }
+                            const Fetched2 fb = fetch_B(X, {gi, gj, s, t});
+                            if (fb.op) {
+                                const DenseMatrix Qd = comp_Q(dp, ints, gi, gj, s, t);
+                                if (fb.tr) addf(Y.H, bs_transpose(*fb.op), Qd, 1.0);
+                                else addf(Y.H, *fb.op, Qd, 1.0);
+                            }
                         }
         }
     }
@@ -3110,7 +3373,10 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
         OpStore<std::array<int, 4>>*pA = fuse ? &projOut->A : nullptr, *pB = fuse ? &projOut->B : nullptr;
         // Base-only storage (KY09 §III.A): see build_env_dotblocks. A antisymmetric → μ_i<μ_j; B
         // hermitian-paired → μ_i≤μ_j. Matvec/factor build only; build_comp regenerates the partners.
-        const bool dedup = with_factors && !fuse && !keep_h_fold;  // keep_h_fold ⇒ full A,B,P,Q (grow)
+        // M2d phase-b: base-only storage is now GLOBAL — every consumer regenerates the
+        // partner (fetch_A/fetch_B sign/transpose, the coupling's ×2/h.c. emission, the H
+        // folds' swapped-pair iteration), so the grow/fused paths store canonical-only too.
+        const bool dedup = true;
         auto lt = [&](int gi, int gj, int s, int t) { return (gi * 2 + s) < (gj * 2 + t); };
         auto le = [&](int gi, int gj, int s, int t) { return (gi * 2 + s) <= (gj * 2 + t); };
         for (int gi : Y.orbs)
@@ -3157,7 +3423,10 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
         OpStore<std::array<int, 4>>*pP = fuse ? &projOut->P : nullptr, *pQ = fuse ? &projOut->Q : nullptr;
         // Base-only storage (KY09 §III.A), matvec/factor build only: P antisymmetric → μ_i<μ_j, Q
         // hermitian-paired → μ_i≤μ_j (see build_env_dotblocks for the algebra).
-        const bool dedup = with_factors && !fuse && !keep_h_fold;  // keep_h_fold ⇒ full A,B,P,Q (grow)
+        // M2d phase-b: base-only storage is now GLOBAL — every consumer regenerates the
+        // partner (fetch_A/fetch_B sign/transpose, the coupling's ×2/h.c. emission, the H
+        // folds' swapped-pair iteration), so the grow/fused paths store canonical-only too.
+        const bool dedup = true;
         auto lt = [&](int i, int j, int s, int t) { return (i * 2 + s) < (j * 2 + t); };
         auto le = [&](int i, int j, int s, int t) { return (i * 2 + s) <= (j * 2 + t); };
         for (int i : externals)
@@ -3244,21 +3513,28 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                 const double hip = ints.h(i, p, s);
                 if (hip != 0.0) addf(O, bx.PX, oa[s], 0.5 * hip);
                 for (int t = 0; t < 2; ++t) {
+                    // Base-only store (M2d): adds is operand-anchored (transpose FIRST, then parity)
+                    // → a fetched B-transpose just XORs tr; parL/parR stay; A partner = sign.
                     for (int gk : Sorb)
                         for (int gl : Sorb) {
                             const double v = ints.v(i, p, gk, gl, s, t);
-                            if (v != 0.0) adds(O, X.B.m.at({gk, gl, t, t}), oa[s], v, false, false, true);
+                            if (v == 0.0) continue;
+                            const Fetched2 f = fetch_B(X, {gk, gl, t, t});
+                            if (f.op) adds(O, *f.op, oa[s], v, f.tr, false, true);
                         }
                     for (int gj : Sorb)
                         for (int gl : Sorb) {
                             const double v = ints.v(i, gj, p, gl, s, t);
-                            if (v != 0.0)
-                                adds(O, X.A.m.at({gj, gl, s, t}), oc[t], v, true, true, false);
+                            if (v == 0.0) continue;
+                            const Fetched2 f = fetch_A(X, {gj, gl, s, t});
+                            if (f.op) adds(O, *f.op, oc[t], v * f.sign, true, true, false);
                         }
                     for (int gj : Sorb)
                         for (int gk : Sorb) {
                             const double v = ints.v(i, gj, gk, p, s, t);
-                            if (v != 0.0) adds(O, X.B.m.at({gk, gj, t, s}), oa[t], -v, false, true, false);
+                            if (v == 0.0) continue;
+                            const Fetched2 f = fetch_B(X, {gk, gj, t, s});
+                            if (f.op) adds(O, *f.op, oa[t], -v, f.tr, true, false);
                         }
                     for (int gj : Sorb) {
                         const double v = ints.v(i, gj, p, p, s, t);
@@ -3311,11 +3587,21 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                 for (int gj : Sorb)
                     for (int s = 0; s < 2; ++s)
                         for (int t = 0; t < 2; ++t) {
-                            const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
-                            addf(Y.H, X.A.m.at({gi, gj, s, t}), Pd, 1.0);
-                            addf(Y.H, bs_transpose(X.A.m.at({gi, gj, s, t})), transpose(Pd), 1.0);
-                            const DenseMatrix Qd = comp_Q(dp, ints, gi, gj, s, t);
-                            addf(Y.H, X.B.m.at({gi, gj, s, t}), Qd, 1.0);
+                            // Base-only store (M2d): A partner = sign (same matrix); the B h.c.
+                            // is covered by the swapped-pair iteration; a fetched B-transpose is
+                            // materialized transiently (grow/materialize path, one block at a time).
+                            const Fetched2 fa = fetch_A(X, {gi, gj, s, t});
+                            if (fa.op) {
+                                const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
+                                addf(Y.H, *fa.op, Pd, fa.sign);
+                                addf(Y.H, bs_transpose(*fa.op), transpose(Pd), fa.sign);
+                            }
+                            const Fetched2 fb = fetch_B(X, {gi, gj, s, t});
+                            if (fb.op) {
+                                const DenseMatrix Qd = comp_Q(dp, ints, gi, gj, s, t);
+                                if (fb.tr) addf(Y.H, bs_transpose(*fb.op), Qd, 1.0);
+                                else addf(Y.H, *fb.op, Qd, 1.0);
+                            }
                         }
         }
     }

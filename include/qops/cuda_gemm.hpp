@@ -16,6 +16,11 @@ namespace dmrg {
 // (which uses it) and the matvec phase SHARE VRAM. Call at the start of the matvec GPU plan build. No-op
 // without CUDA. (Peak VRAM ≈ max(matvec, grow), not their sum.)
 void gpu_res_release_buffers();
+
+// Current free device memory in bytes (0 without CUDA) — resident-forming backoff gate.
+std::size_t gpu_free_vram_bytes();
+// Strided D2H of a square device block's diagonal (len doubles) — the Q diag for the shells.
+void gpu_download_diag(const double* dev_block, int len, int cols, double* host_diag);
 std::size_t gpu_total_vram_bytes();  // total device memory (bytes), 0 without CUDA (G1 stash-gate bound)
 
 // Resident-executor (the GROW's GPU work) device-time profiling — the analogue of the matvec's [BSGPU].
@@ -83,6 +88,8 @@ class GpuBondCtx {
     void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes);
     void ensure_uploaded() const;  // force the lazy bulk H2D now (so it is timed as transfer, not host-prep)
     const double* device(const double* host) const;  // device ptr for a cached host block, else nullptr
+    bool has(const double* host) const;  // resident here or in the parent chain (no finalize/upload)
+    double* resident_base() const;  // raw device buffer (alloc_resident target; keep_dev for the executor)
 
     // Device-RESIDENT stash mode (Route B — no host concat/H2D): instead of uploading host blocks, the ctx
     // owns a device buffer that a producer fills IN PLACE (e.g. the grow's fap executor D2D-accumulates the
@@ -133,6 +140,11 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                const GpuBondCtx* ctx = nullptr,
                                const std::vector<ResidentRed>& pre_reds = {},
                                double* keep_dev = nullptr,
-                               const std::vector<std::array<long, 2>>& keep = {});
+                               // keep entries: {out_idx, dst_off, height, src_pitch, dst_pitch}
+                               // (height=1 ⇒ contiguous copy of the whole out block; height>1 ⇒
+                               // STRIDED placement: row r of width out_size/height goes to
+                               // dst_off + r·dst_pitch — the resident wastack's oi-interleaving)
+                               const std::vector<std::array<long, 5>>& keep = {},
+                               bool keep_only = false);  // true ⇒ resident outputs only (no D2H)
 
 }  // namespace dmrg

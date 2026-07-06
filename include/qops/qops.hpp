@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <utility>
 #include <vector>
@@ -202,6 +203,34 @@ struct RenormBlock {
     }
 };
 
+// Base-only (triangle) access to a stored two-index family (M2d, KY09 §III.A): the store keeps
+// only the canonical half (μ = 2·orb+spin; antisymmetric A/P: μ_i < μ_j; hermitian-paired B/Q:
+// μ_i ≤ μ_j) and the partner is regenerated AT THE READ SITE via
+//   A_ji^{ts} = −A_ij^{st} (pure sign, SAME matrix — no transpose),
+//   B_ji^{ts} = (B_ij^{st})^T (transpose flag).
+// Returns {op, sign, tr}; op == nullptr ⇒ the key is structurally zero / absent (skip the
+// contribution). `tr` composes with a caller's own transpose as XOR; `sign` multiplies the
+// coefficient. During the migration a FULL store also works: canonical keys hit directly and
+// equal-μ antisymmetric keys return the stored (zero) block.
+struct Fetched2 {
+    const BlockSparseOp* op;
+    double sign;
+    bool tr;
+};
+inline Fetched2 fetch2(const OpStore<std::array<int, 4>>& S, std::array<int, 4> k, bool anti) {
+    const int mi = k[0] * 2 + k[2], mj = k[1] * 2 + k[3];
+    if (mi < mj || (!anti && mi == mj) || (anti && mi == mj)) {
+        // canonical (or the anti diagonal, which is a zero op — return the direct hit if stored)
+        const auto it = S.m.find(k);
+        return {it == S.m.end() ? nullptr : &it->second, 1.0, false};
+    }
+    const auto it = S.m.find({k[1], k[0], k[3], k[2]});
+    if (it == S.m.end()) return {nullptr, 1.0, false};
+    return anti ? Fetched2{&it->second, -1.0, false} : Fetched2{&it->second, 1.0, true};
+}
+inline Fetched2 fetch_A(const RenormBlock& X, std::array<int, 4> k) { return fetch2(X.A, k, true); }
+inline Fetched2 fetch_B(const RenormBlock& X, std::array<int, 4> k) { return fetch2(X.B, k, false); }
+
 // Initial single-orbital block (explicit), with complementary operators built for
 // the given external orbitals.
 RenormBlock init_renorm_block(int orb, const Integrals& ints,
@@ -249,12 +278,25 @@ class GpuBondCtx;  // per-bond device-resident operator context (qops/cuda_gemm.
 // G1 (no operator round-trip): out_ctx (if given) KEEPS this block's just-formed A,B device-resident
 // (sweep-owned, persists to the next grow); in_ctx (if given) is the PREDECESSOR block's resident stash,
 // whose A,B this grow's projection REFERENCES instead of re-uploading. Bit-identical either way.
+// on_sources_done (if given) fires right after the projection pass — the moment X's host data has
+// been fully consumed (uploaded/projected) — so the caller can free X's host families mid-grow
+// instead of holding the old block next to the fully-built new one (the X+Y coexistence was the
+// dominant host-RAM peak: 2 × ~39 GB at M=3000). NOT fired on the lossless (C.empty) CPU path.
+// form_pq=false (M3b): do NOT form/store the complementary P,Q into Y — the sweep driver
+// re-forms the COMP side's block-level P,Q on demand at the consuming bond (form_comp_P/Q_gpu
+// from the then-uploaded A,B: pure device GEMM instead of the grow's host-streamed forming),
+// so P,Q never hit the host block, the serializer, or the OOC scratch. Default true keeps the
+// standalone/test behaviour.
 RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
                                const std::vector<int>& externals, const BlockC& C,
-                               const GpuBondCtx* in_ctx = nullptr, GpuBondCtx* out_ctx = nullptr);
+                               const GpuBondCtx* in_ctx = nullptr, GpuBondCtx* out_ctx = nullptr,
+                               const std::function<void()>& on_sources_done = {},
+                               bool form_pq = true);
 RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
                                     const std::vector<int>& externals, const BlockC& C,
-                                    const GpuBondCtx* in_ctx = nullptr, GpuBondCtx* out_ctx = nullptr);
+                                    const GpuBondCtx* in_ctx = nullptr, GpuBondCtx* out_ctx = nullptr,
+                                    const std::function<void()>& on_sources_done = {},
+                                    bool form_pq = true);
 
 // Apply a truncation C (dim x M) to every operator of an already-built block:
 // O -> Cᵀ O C. Used by the warm-up to cap a freshly grown (untruncated) block at M.

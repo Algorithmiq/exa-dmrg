@@ -61,8 +61,11 @@ int main(int argc, char** argv) {
                 dS = std::max(dS, mad(R.S.at({i, s}), comp_S(E, ints, i, s)));
                 for (int j : ext)
                     for (int t = 0; t < 2; ++t) {
-                        dP = std::max(dP, mad(R.P.at({i, j, s, t}), comp_P(E, ints, i, j, s, t)));
-                        dQ = std::max(dQ, mad(R.Q.at({i, j, s, t}), comp_Q(E, ints, i, j, s, t)));
+                        // Base-only store (M2d): only the canonical half is stored.
+                        if (i * 2 + s < j * 2 + t)
+                            dP = std::max(dP, mad(R.P.at({i, j, s, t}), comp_P(E, ints, i, j, s, t)));
+                        if (i * 2 + s <= j * 2 + t)
+                            dQ = std::max(dQ, mad(R.Q.at({i, j, s, t}), comp_Q(E, ints, i, j, s, t)));
                     }
             }
         dH = mad(R.Hd(), block_hamiltonian(E, ints));

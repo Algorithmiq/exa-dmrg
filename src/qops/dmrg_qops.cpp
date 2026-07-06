@@ -393,6 +393,10 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                    std::chrono::steady_clock::now().time_since_epoch()).count();
     };
     double T_warm = 0, T_build = 0, T_mv = 0, T_decimate = 0, T_grow = 0, T_predict = 0;
+    // formPQ executor share (the wastack runs inside gpu_resident_batched_gemm, whose g_res
+    // brackets are GLOBAL — without this capture they pollute the GROW row's GPU/IO split and
+    // formPQ itself has no split). [h2d, gemm, kern, d2h, host-prep] + its GEMM flops.
+    double T_fpq_rg[5] = {0, 0, 0, 0, 0}, T_fpq_flops = 0;
     double T_build_comp = 0, T_build_batched = 0;  // split of T_build (complementary-op build vs specs)
     double T_ooc_save = 0, T_ooc_load = 0;  // out-of-core disk I/O (the wait that async would hide)
     const double t_all0 = prof ? now() : 0;
@@ -521,7 +525,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         double wall = 0, build = 0, mv = 0, dec = 0, grow = 0, pred = 0, os = 0, ol = 0;
         double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
         double mvf = 0, gwf = 0;  // cumulative FP64 GEMM flops: matvec (GpuCompBs) / grow (resident executor)
-        double b_sys = 0, b_env = 0, b_cS = 0, b_cPQ = 0, b_asm = 0;
+        double fpq[5] = {0}, fpqf = 0;  // formPQ's executor share of rg[] / gwf (grow de-pollution)
+        double b_sys = 0, b_env = 0, b_cS = 0, b_cPQ = 0, b_asm = 0, b_fpq = 0, b_fp1 = 0;
         double cs_bs = 0, cs_rec = 0, cs_mat = 0, cq_bs = 0, cq_mat = 0;  // forming sub-splits
         double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0;
         double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0;  // gpu_proj internals
@@ -533,9 +538,13 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         s.ol = use_ooc ? ooc->load_wait_s() : T_ooc_load;
         bsprof_snapshot(s.bs); gpu_res_prof_seconds(s.rg); gpu_res_prof_hpsplit(s.hp);
         s.mvf = gpu_comp_gemm_flops(); s.gwf = gpu_res_gemm_flops();
+        for (int i = 0; i < 5; ++i) s.fpq[i] = T_fpq_rg[i];
+        s.fpqf = T_fpq_flops;
         s.b_sys = cprof_get("build/sys"); s.b_env = cprof_get("build/env");
         s.b_cS = cprof_get("build/compS-form"); s.b_cPQ = cprof_get("build/compPQ-form");
         s.b_asm = cprof_get("build/assembly");
+        s.b_fpq = cprof_get("build/formPQ");
+        s.b_fp1 = cprof_get("formPQ/pass1");
         s.cs_bs = cprof_get("compS/bsblock"); s.cs_rec = cprof_get("compS/recipe");
         s.cs_mat = cprof_get("compS/match");
         s.cq_bs = cprof_get("compPQ/bsblock"); s.cq_mat = cprof_get("compPQ/match");
@@ -592,8 +601,30 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         // build [CPU] — operator construction (build_comp / warm-up dot-blocks)
         const double d_build = dl(a.build, b.build);
         const double b_sys = dl(a.b_sys, b.b_sys), b_env = dl(a.b_env, b.b_env), b_cS = dl(a.b_cS, b.b_cS),
-                     b_cPQ = dl(a.b_cPQ, b.b_cPQ), b_asm = dl(a.b_asm, b.b_asm);
+                     b_cPQ = dl(a.b_cPQ, b.b_cPQ), b_asm = dl(a.b_asm, b.b_asm),
+                     b_fpq = dl(a.b_fpq, b.b_fpq);
         row(0, "build", "[CPU]", d_build, "");
+        // formPQ (M3b on-demand block-P/Q forming): the wastack executor's device brackets are
+        // captured per-scope (T_fpq_rg) so this row gets a real GPU/IO/CPU split — and the grow
+        // row below SUBTRACTS the same share (the executor counters are global).
+        const double f_h2d = dl(a.fpq[0], b.fpq[0]), f_gemm = dl(a.fpq[1], b.fpq[1]),
+                     f_kern = dl(a.fpq[2], b.fpq[2]), f_d2h = dl(a.fpq[3], b.fpq[3]),
+                     f_hp = dl(a.fpq[4], b.fpq[4]), f_fl = dl(a.fpqf, b.fpqf);
+        if (b_fpq > 0.05) {
+            split(sbuf, sizeof(sbuf), f_gemm + f_kern, f_h2d + f_d2h, b_fpq);
+            row(2, "formPQ", "[GPU·CPU·IO]", b_fpq, sbuf);
+        }
+        kid(4, "pass1(host scan)", "[CPU]", dl(a.b_fp1, b.b_fp1));
+        {
+            char tf[32] = "";
+            if (f_gemm > 0.05 && f_fl > 0) std::snprintf(tf, sizeof(tf), "(%.2f TFLOPS)", f_fl / 1e12 / f_gemm);
+            if (f_gemm > 0.05) row(4, "exec-gemm", "[GPU]", f_gemm, tf);
+        }
+        kid(4, "exec-kern", "[GPU]", f_kern);
+        kid(4, "transfer", "[IO]", f_h2d + f_d2h);
+        kid(4, "exec-hostprep", "[CPU]", f_hp);
+        kid(4, "(other)", "[CPU]",
+            b_fpq - f_gemm - f_kern - f_h2d - f_d2h - f_hp - dl(a.b_fp1, b.b_fp1));
         kid(2, "sys", "[CPU]", b_sys); kid(2, "env", "[CPU]", b_env);
         kid(2, "compS-form", "[CPU]", b_cS);
         kid(4, "bsblock", "[CPU]", dl(a.cs_bs, b.cs_bs));
@@ -603,7 +634,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         kid(4, "bsblock", "[CPU]", dl(a.cq_bs, b.cq_bs));
         kid(4, "match", "[CPU]", dl(a.cq_mat, b.cq_mat));
         kid(2, "assembly", "[CPU]", b_asm);
-        kid(2, "(other)", "[CPU]", d_build - b_sys - b_env - b_cS - b_cPQ - b_asm);
+        kid(2, "(other)", "[CPU]", d_build - b_fpq - b_sys - b_env - b_cS - b_cPQ - b_asm);
         // matvec [GPU·CPU·IO] — Davidson; children are the resource split, echoed inline on the header
         const double d_mv = dl(a.mv, b.mv);
         const double mv_gemm = dl(a.bs[2], b.bs[2]), mv_kern = dl(a.bs[3], b.bs[3]),
@@ -619,7 +650,22 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
             if (mv_gemm > 0.05) row(2, "gemm", "[GPU]", mv_gemm, tf);
         }
         kid(2, "kern", "[GPU]", mv_kern);
-        kid(2, "transfer", "[IO]", mv_xfer); kid(2, "host", "[CPU]", d_mv - mv_gemm - mv_kern - mv_xfer);
+        kid(2, "transfer", "[IO]", mv_xfer);
+        // host split from the bsprof buckets (Pack/Unpack/Krylov + the once-per-bond plan/ctor
+        // phases) — the 280 s "host" blob at M=3000 was unattributed without these rows.
+        const double mv_host = d_mv - mv_gemm - mv_kern - mv_xfer;
+        const double h_pack = dl(a.bs[0], b.bs[0]) + dl(a.bs[5], b.bs[5]),
+                     h_kry = dl(a.bs[6], b.bs[6]), h_plan = dl(a.bs[7], b.bs[7]),
+                     h_alloc = dl(a.bs[8], b.bs[8]), h_grp = dl(a.bs[9], b.bs[9]),
+                     h_form = dl(a.bs[10], b.bs[10]);
+        kid(2, "host", "[CPU]", mv_host);
+        kid(4, "pack+unpack", "[CPU]", h_pack);
+        kid(4, "krylov", "[CPU]", h_kry);
+        kid(4, "planEnum", "[CPU]", h_plan);
+        kid(4, "ctorAlloc(upload)", "[CPU·IO]", h_alloc);
+        kid(4, "ctorGroup", "[CPU]", h_grp);
+        kid(4, "ctorForm", "[GPU]", h_form);
+        kid(4, "(other)", "[CPU]", mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form);
         // decimate [CPU] — density matrix + per-sector eigh
         row(0, "decimate", "[CPU]", dl(a.dec, b.dec), "");
         // grow [GPU·CPU·IO] — renormalization; sub-phases as children (gpu_proj's internals nested one deeper),
@@ -627,11 +673,14 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         const double d_grow = dl(a.grow, b.grow);
         const double g_proj = dl(a.g_proj, b.g_proj), g_fq = dl(a.g_fq, b.g_fq),
                      g_fp = dl(a.g_fp, b.g_fp), g_con = dl(a.g_con, b.g_con);
-        const double gr_gpu = dl(a.rg[1], b.rg[1]) + dl(a.rg[2], b.rg[2]),
-                     gr_xfer = dl(a.rg[0], b.rg[0]) + dl(a.rg[3], b.rg[3]);
+        // De-pollute: the executor counters are global — subtract formPQ's captured share so
+        // this row shows the GROW's own device/transfer time only.
+        auto nz = [](double x) { return x > 0.0 ? x : 0.0; };
+        const double gr_gpu = nz(dl(a.rg[1], b.rg[1]) + dl(a.rg[2], b.rg[2]) - f_gemm - f_kern),
+                     gr_xfer = nz(dl(a.rg[0], b.rg[0]) + dl(a.rg[3], b.rg[3]) - f_h2d - f_d2h);
         split(sbuf, sizeof(sbuf), gr_gpu, gr_xfer, d_grow);
         {  // P6: grow GEMM throughput appended to the resource split (rg[1] = the executor's gemm s)
-            const double df = dl(a.gwf, b.gwf), gs = dl(a.rg[1], b.rg[1]);
+            const double df = nz(dl(a.gwf, b.gwf) - f_fl), gs = nz(dl(a.rg[1], b.rg[1]) - f_gemm);
             if (gs > 0.05 && df > 0) {
                 const std::size_t len = std::strlen(sbuf);
                 std::snprintf(sbuf + len, sizeof(sbuf) - len, " · %.2f TFLOPS", df / 1e12 / gs);
@@ -765,6 +814,18 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     // 64 GB A100 the two ~5 GB slots fit under the ~26 GB matvec peak (the adaptive U/V budget sees the
     // reduced free VRAM and sizes down automatically).
     GpuBondCtx g1slot[2];
+    // D1a (formPQ ctx-resident, step 1): the on-demand block-P/Q forming uploads the comp
+    // side's A/B sources and forms P/Q on the device anyway — keep that upload as a PERSISTENT
+    // per-bond ctx and register the freshly formed P/Q blocks in it too, so the matvec ctor
+    // REFERENCES all of them instead of re-uploading ~GBs into d_op (ctorAlloc). Host copies
+    // stay for now (step 2 = diag shells drops them). Released right after each solve.
+    GpuBondCtx formpq_ctx;
+    // D2: the formed block-P/Q live DEVICE-resident in their own ctxs (one each — alloc_resident
+    // would clobber a shared buffer); the host store holds diag shells only. Chain at solve:
+    // qout → pout → formpq_ctx(A/B) → G1 stash. Released after each solve; the stale shells are
+    // CLEARED then (device data gone — a later consumer must re-form).
+    GpuBondCtx formpq_pout, formpq_qout;
+    RenormBlock* formpq_blk = nullptr;
     GpuBondCtx* g1prev = nullptr;
     int g1prevBond = -100, g1fill = 0;
     auto g1_reset = [&] { g1prev = nullptr; g1prevBond = -100; };
@@ -786,6 +847,76 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         const RenormBlock& Lb = (b == 0) ? vac : ensureL(b - 1);   // OOC: load from disk if paged out
         const RenormBlock& Rb = (b == K - 2) ? vac : ensureR(b + 2);  // (load timed into T_ooc_load)
         const double tb0 = prof ? now() : 0;  // start build timing AFTER the OOC loads
+        // M3b: the grow no longer forms/stores the complementary P,Q (they never hit the host
+        // block, the serializer or the OOC scratch — that halves the stored-block bytes again
+        // and removes the grow's host-streamed formP/formQ). Form the COMP side's block-level
+        // P,Q here on demand from its A,B (device GEMM; the normal side never needs them).
+        // Timed INSIDE the build bracket + its own summary row (build/formPQ).
+        {
+            CProfScope _fpq("build/formPQ");
+            double _fpq0[5] = {0, 0, 0, 0, 0}, _fpqf0 = 0;
+            if (prof) { gpu_res_prof_seconds(_fpq0); _fpqf0 = gpu_res_gemm_flops(); }
+            struct FpqCapture {  // scope guard: covers every early path out of the block
+                bool on;
+                double (&acc)[5];
+                double& fl;
+                double (&t0)[5];
+                double f0;
+                ~FpqCapture() {
+                    if (!on) return;
+                    double t1[5];
+                    gpu_res_prof_seconds(t1);
+                    for (int i = 0; i < 5; ++i) acc[i] += t1[i] - t0[i];
+                    fl += gpu_res_gemm_flops() - f0;
+                }
+            } _fpqcap{prof, T_fpq_rg, T_fpq_flops, _fpq0, _fpqf0};
+            auto ensure_pq = [&](RenormBlock& X, std::vector<int> ext) {
+                if (!X.P.m.empty() || !X.Q.m.empty() || X.e.orbs.empty() || ext.empty()) return;
+                if (use_gpu) {
+                    // Upload the A/B sources ONCE, shared by the P and the Q forming — with
+                    // ctx=nullptr each wastack would re-stream them from pageable host memory
+                    // through the res pool (the dominant cost of the old grow-side forming).
+                    // The ctx is the PERSISTENT per-bond one (D1a): after forming, the P/Q
+                    // blocks are added too, and the matvec ctor references everything in it.
+                    formpq_ctx.reset();
+                    std::vector<const double*> cb;
+                    std::vector<int> cs;
+                    auto addops = [&](const OpStore<std::array<int, 4>>& S) {
+                        for (const auto& kv : S.m)
+                            for (int x = 0; x < kv.second.nblocks(); ++x) {
+                                cb.push_back(kv.second.blk[x].data().data());
+                                cs.push_back(static_cast<int>(kv.second.blk[x].data().size()));
+                            }
+                    };
+                    addops(X.A);
+                    addops(X.B);
+                    formpq_ctx.add(cb, cs);
+                    X.P = form_comp_P_gpu(X, ints, ext, &formpq_ctx, &formpq_pout);
+                    X.Q = form_comp_Q_gpu(X, ints, ext, &formpq_ctx, &formpq_qout);
+                    formpq_blk = &X;  // for the stale-shell clear at release
+                    // Classic fallback (VRAM backoff): real host P/Q → D1a references instead.
+                    cb.clear();
+                    cs.clear();
+                    if (formpq_pout.empty()) addops(X.P);
+                    if (formpq_qout.empty()) addops(X.Q);
+                    if (!cb.empty()) formpq_ctx.add(cb, cs);  // incremental finalize uploads the tail
+                } else {
+                    X.P = form_comp_P(X, ints, ext);
+                    X.Q = form_comp_Q(X, ints, ext);
+                }
+            };
+            // The async OOC save reads the block BY REFERENCE — wait out a pending save of
+            // this block before mutating it (wait_saved is a no-op when nothing is pending).
+            if (sys_normal) {
+                if (b != K - 2) {
+                    if (use_ooc) ooc->wait_saved('R', b + 2);
+                    ensure_pq(ensureR(b + 2), complement(b + 2, K - 1));
+                }
+            } else if (b != 0) {
+                if (use_ooc) ooc->wait_saved('L', b - 1);
+                ensure_pq(ensureL(b - 1), complement(0, b - 1));
+            }
+        }
         // comp_shell (see its definition above): on the device path, build the complementary-op facs as
         // shells (structure + diagonal only) — the GPU forms their full values in d_op, so build_comp skips
         // the O(K³·M²) host bs_axpy consolidation. Safe because the device matvec (GpuCompBs) reads the
@@ -827,8 +958,18 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         // ~GBs of A,B per bond. A non-matching stash simply yields no registry hits (harmless);
         // formed (shell) blocks never consult the ctx (is_formed guard). The stash's device
         // buffer stays alive through the Davidson (released only inside the NEXT grow).
-        plan.set_op_ctx((use_gpu && g1prev && (g1prevBond == b - 1 || g1prevBond == b + 2))
-                            ? g1prev : nullptr);
+        const GpuBondCtx* g1ok = (use_gpu && g1prev && (g1prevBond == b - 1 || g1prevBond == b + 2))
+                                     ? g1prev : nullptr;
+        if (use_gpu && (!formpq_ctx.empty() || !formpq_pout.empty() || !formpq_qout.empty())) {
+            // D1a/D2 chain: resident block-Q → block-P → uploaded A/B sources → G1 A,B stash.
+            // Empty heads fall through to their parent in device()/has().
+            formpq_ctx.set_parent(g1ok);
+            formpq_pout.set_parent(&formpq_ctx);
+            formpq_qout.set_parent(&formpq_pout);
+            plan.set_op_ctx(&formpq_qout);
+        } else {
+            plan.set_op_ctx(g1ok);
+        }
         if (prof) {
             const double tnow = now();
             T_build_comp += tbf - tb0;
@@ -909,6 +1050,16 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
             if (!predBv.empty()) psiBv = predBv;  // prediction beats stale guess
             std::vector<SZ> qL, qR;
             best = std::min(best, solve(b, psiBv, qL, qR) + fd.ecore);
+            // D1a/D2: the resident comp A/B+P/Q die with the solve; shells whose device data
+            // is gone are cleared so a later consumer re-forms (the stale-shell trap).
+            if (formpq_blk) {
+                if (!formpq_pout.empty()) formpq_blk->P.m.clear();
+                if (!formpq_qout.empty()) formpq_blk->Q.m.clear();
+                formpq_blk = nullptr;
+            }
+            formpq_ctx.release_buffer();
+            formpq_pout.release_buffer();
+            formpq_qout.release_buffer();
             if (b <= K - 3) freeR(b + 2);  // OOC: env block was only needed during solve()
             if (b >= 1) {
                 double t0 = prof ? now() : 0;
@@ -924,7 +1075,17 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                     // projection source; KEEP Lblk[b]'s A,B resident in the other ping-pong slot.
                     const GpuBondCtx* in = (g1prevBond == b - 1) ? g1prev : nullptr;
                     GpuBondCtx* out = &g1slot[g1fill];
-                    Lblk[b] = grow_renorm_bs_gpu(ensureL(b - 1), b, ints, complement(0, b), CsysBc[b], in, out);
+                    // M2b: the projection pass is X=Lblk[b-1]'s LAST host reader (it is on disk since
+                    // its own saveL and its sources are on the device) — free the ~O(K²M²) host copy
+                    // mid-grow instead of holding old X next to the fully-built Y (the X+Y coexistence
+                    // was the VmHWM: 2 × ~39 GB at M=3000). Release the consumed G1 in-slot at the same
+                    // point so no stale host-ptr keys can false-hit blocks Y allocates at reused addresses.
+                    Lblk[b] = grow_renorm_bs_gpu(ensureL(b - 1), b, ints, complement(0, b), CsysBc[b], in, out,
+                                                 [&] {
+                                                     if (in) g1prev->release_buffer();
+                                                     freeL(b - 1);
+                                                 },
+                                                 /*form_pq=*/false);  // M3b: formed on demand at the consumer
                     if (!out->empty()) {
                         g1prev = out;
                         g1prevBond = b;
@@ -979,6 +1140,14 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
             if (!predBv.empty()) psiBv = predBv;
             std::vector<SZ> qL, qR;
             best = std::min(best, solve(b, psiBv, qL, qR) + fd.ecore);
+            if (formpq_blk) {  // D1a/D2 (see forward)
+                if (!formpq_pout.empty()) formpq_blk->P.m.clear();
+                if (!formpq_qout.empty()) formpq_blk->Q.m.clear();
+                formpq_blk = nullptr;
+            }
+            formpq_ctx.release_buffer();
+            formpq_pout.release_buffer();
+            formpq_qout.release_buffer();
             if (b >= 1) freeL(b - 1);  // OOC: sys block was only needed during solve() (backward grow uses R)
             if (b <= K - 3) {
                 double t0 = prof ? now() : 0;
@@ -993,8 +1162,14 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                     // as the projection source; keep the just-grown Rblk[b+1]'s A,B in the other slot.
                     const GpuBondCtx* in = (g1prevBond == b + 2) ? g1prev : nullptr;
                     GpuBondCtx* out = &g1slot[g1fill];
+                    // M2b: free X=Rblk[b+2]'s host copy right after the projection (see the forward loop).
                     Rblk[b + 1] = grow_renorm_left_bs_gpu(ensureR(b + 2), b + 1, ints,
-                                                          complement(b + 1, K - 1), CenvBc[b + 1], in, out);
+                                                          complement(b + 1, K - 1), CenvBc[b + 1], in, out,
+                                                          [&] {
+                                                              if (in) g1prev->release_buffer();
+                                                              freeR(b + 2);
+                                                          },
+                                                          /*form_pq=*/false);  // M3b (see forward)
                     if (!out->empty()) {
                         g1prev = out;
                         g1prevBond = b + 1;
