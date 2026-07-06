@@ -84,21 +84,28 @@ void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
 }
 
 void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
+    // COMPACT shells (P2-S3): each shell block stores only its diagonal (min(r,c) × 1); the true
+    // dims live in dst.vrows/vcols. This replaces the full-size zero fill that dominated the fh
+    // host bytes once the trivial facs became borrows. dst is shell-only by construction (a shell
+    // fac's block is written exclusively through this function).
     for (int s = 0; s < src.nblocks(); ++s) {
+        const int r = src.brows(s), c = src.bcols(s);
         int found = -1;
         for (int d = 0; d < dst.nblocks(); ++d)
             if (dst.bra[d] == src.bra[s] && dst.ket[d] == src.ket[s]) { found = d; break; }
         if (found < 0) {
             dst.bra.push_back(src.bra[s]);
             dst.ket.push_back(src.ket[s]);
-            dst.blk.emplace_back(src.blk[s].rows(), src.blk[s].cols(), 0.0);  // zero shell, correct dims
+            dst.blk.emplace_back(std::min(r, c), 1, 0.0);  // diagonal-only storage
+            dst.vrows.push_back(r);                        // true (virtual) dims
+            dst.vcols.push_back(c);
             found = dst.nblocks() - 1;
         }
         if (src.bra[s] == src.ket[s]) {  // diagonal sector → keep the M-diagonal (Davidson preconditioner)
             DenseMatrix& d = dst.blk[found];
             const DenseMatrix& m = src.blk[s];
-            const int n = std::min(d.rows(), d.cols());
-            for (int i = 0; i < n; ++i) d(i, i) += scale * m(i, i);
+            const int n = std::min(d.rows(), std::min(r, c));
+            for (int i = 0; i < n; ++i) d(i, 0) += scale * m(i, i);
         }
     }
 }

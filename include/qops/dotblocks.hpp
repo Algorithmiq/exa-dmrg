@@ -2,6 +2,7 @@
 
 #include <array>
 #include <map>
+#include <memory>
 #include <vector>
 
 #include "common/matrix.hpp"
@@ -26,9 +27,20 @@ class GpuBondCtx;  // per-bond device-resident operator context (defined in qops
 // re-deriving the blocking recursion. The block-side / dot-side Jordan-Wigner parity
 // operators are already folded into `block` / `dot`.
 struct Fac {
-    BlockSparseOp block;  // M × M, block-sparse (on the renormalized block L or R)
+    BlockSparseOp block;  // owned M × M block-sparse storage (multi-term reductions, shells)
+    // Borrow-fac (RC1, the complementary-operator storage model): a trivial single-term factor
+    // REFERENCES the stored operator of the renormalized block (X.A/X.B/X.P/X.Q/X.cre/X.H, or the
+    // build's once-owned IX/PX) instead of deep-copying it into `block` — the loaded qops ARE the
+    // GEMM operands (paper Eqs. 9-13). `coeff` then carries the scalar (owned facs fold it into the
+    // data on insert and keep coeff == 1.0; every consumer multiplies by coeff, so both modes read
+    // identically). Lifetime: the source RenormBlock outlives the CompH + plan — both die inside
+    // solve() before the block is OOC-freed. Written by addf_ref; addf_impl materializes a borrow
+    // on a dot-collision merge (never hit by the trivial dots — defensive only).
+    const BlockSparseOp* src = nullptr;
     DenseMatrix dot;      // 4 × 4 (on the centre site)
     double coeff = 1.0;
+    const BlockSparseOp& ref() const { return src ? *src : block; }   // borrow-transparent read
+    const BlockSparseOp* ptr() const { return src ? src : &block; }
 };
 
 // One operator on (block ⊗ dot) as its 16 dot-transfer blocks (most are empty). Each
@@ -67,6 +79,12 @@ struct SysDotOps {
     std::map<std::array<int, 2>, DotOp> cre, S;
     std::map<std::array<int, 4>, DotOp> A, B, P, Q;
     DotOp H;
+    // Identity / JW-parity diagonal on X's basis, owned ONCE per side so borrow-facs can reference
+    // them (the old build deep-copied IX/PX into every fac that used them). HEAP-owned (shared_ptr):
+    // Fac::src stores the OBJECT address, and Sys/EnvDotOps is moved (return-by-value, CompH →
+    // CompBatched::build(std::move)) — a direct member would relocate and dangle every borrow.
+    // Filled only in the factor build (with_factors); null on the grow/materialize paths.
+    std::shared_ptr<const BlockSparseOp> IX, PX;
 };
 
 struct BlockC;  // renorm_bs.hpp — block-sparse truncation matrix (forward decl; pointer/ref only here)
@@ -250,6 +268,8 @@ struct EnvDotOps {
     std::map<std::array<int, 2>, DotOp> cre, S;
     std::map<std::array<int, 4>, DotOp> P, Q, A, B;
     DotOp H;
+    // Identity / JW-parity diagonal on X's basis (see SysDotOps::IX/PX — heap-owned borrow targets).
+    std::shared_ptr<const BlockSparseOp> IX, PX;
 };
 
 // sys_normal as in build_sys_dotblocks, from the SYSTEM's perspective: true builds the

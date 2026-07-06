@@ -15,9 +15,10 @@ namespace dmrg {
 
 // Async out-of-core engine (complementary-operator paper §3, Fig. 1c: "loading qops from disk to CPU ... can be hidden by
 // the Davidson diagonalization and renormalization steps ... after the renormalized operators are formed,
-// they are copied back to CPU and then stored on disk asynchronously"). A SINGLE background worker thread
-// serves a FIFO queue of block disk I/O, so the sweep's blocking waits (measured ~344 s / 30 % at benzene
-// M=1500) overlap the GPU compute instead of serializing after it.
+// they are copied back to CPU and then stored on disk asynchronously"). A SAVE worker and a LOAD worker
+// each serve their own FIFO queue (P1: one shared worker serialized a 15-30 GB write-back AHEAD of the
+// next prefetch — the load then missed its hide window), so the sweep's blocking waits overlap the GPU
+// compute instead of serializing after it, and writes never delay reads.
 //
 //  - save(side, idx, block): enqueue a WRITE-BACK. The block is read by-reference by the worker, so the
 //    caller MUST keep it resident (unmodified) until wait_saved() — the sweep frees it (freeL/R) only after
@@ -62,14 +63,15 @@ class AsyncOoc {
         const RenormBlock* src;  // kSave only (borrowed; alive until wait_saved)
     };
 
-    void worker_loop();
+    void worker_loop(bool saves);  // saves=true → the save queue, else the load queue
 
     BlockPager& pager_;
-    std::thread worker_;
+    std::thread w_save_, w_load_;      // P1: dedicated save / load workers (writes never delay reads)
     std::mutex m_;
-    std::condition_variable cv_;       // signals the worker there is work / stop
+    std::condition_variable cv_save_;  // signals the save worker there is work / stop
+    std::condition_variable cv_load_;  // signals the load worker there is work / stop
     std::condition_variable done_cv_;  // signals the main thread a save/load finished
-    std::deque<Task> q_;
+    std::deque<Task> qs_, ql_;         // save / load FIFO queues
     std::set<Key> saving_;             // enqueued-or-in-flight writes
     std::set<Key> loading_;            // enqueued-or-in-flight prefetch reads
     std::map<Key, RenormBlock> ready_;  // completed prefetch loads awaiting ensure()

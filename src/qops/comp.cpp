@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
+#include <limits>
 #include <vector>
 
 #include "qops/bsprof.hpp"
@@ -82,22 +83,24 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
     h.sysSecs = sector_ranges(lq);
     h.envSecs = sector_ranges(rq);
 
-    // sys⊗env factor product → Quad. contract + optional h.c.
+    // sys⊗env factor product → Quad. contract + optional h.c. Fac::ptr() is borrow-transparent
+    // (RC1): a borrow-fac contributes the STORED operator pointer — the plan's add_op dedups by
+    // host pointer, so every fac sharing a stored block uploads it once.
     auto emit = [&](const std::vector<Fac>& sf, const std::vector<Fac>& ef, double sign,
                     bool odd, bool with_hc) {
         for (const Fac& s : sf)
             for (const Fac& e : ef) {
                 const double c = sign * s.coeff * e.coeff;
-                h.mu.push_back({&s.block, &s.dot, &e.dot, &e.block, c, false, odd});
-                if (with_hc) h.mu.push_back({&s.block, &s.dot, &e.dot, &e.block, c, true, odd});
+                h.mu.push_back({s.ptr(), &s.dot, &e.dot, e.ptr(), c, false, odd});
+                if (with_hc) h.mu.push_back({s.ptr(), &s.dot, &e.dot, e.ptr(), c, true, odd});
             }
     };
 
     // H^S ⊗ 1  and  1 ⊗ H^E (one side identity → null operators)
     for (const Fac& s : h.sys.H.facs)
-        h.mu.push_back({&s.block, &s.dot, nullptr, nullptr, s.coeff, false, false});
+        h.mu.push_back({s.ptr(), &s.dot, nullptr, nullptr, s.coeff, false, false});
     for (const Fac& e : h.env.H.facs)
-        h.mu.push_back({nullptr, nullptr, &e.dot, &e.block, e.coeff, false, false});
+        h.mu.push_back({nullptr, nullptr, &e.dot, e.ptr(), e.coeff, false, false});
 
     // complementary-operator-faithful Lb↔c1 internal coupling (1-index a†·S and S·a†, 2-index A·comp_P and B·comp_Q),
     // relocated out of the folded H (gated off the matvec build in build_sys_dotblocks). Every O^L
@@ -226,7 +229,7 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
             for (const DenseMatrix& m : o.blk) h.op_family[m.data().data()] = fam;
         };
         auto tagdot = [&](const DotOp& d, signed char fam) {
-            for (const Fac& f : d.facs) tagbs(f.block, fam);
+            for (const Fac& f : d.facs) tagbs(f.ref(), fam);  // borrow-transparent (RC1)
         };
         auto tag_sysenv = [&](const auto& X) {
             for (const auto& kv : X.cre) tagdot(kv.second, 0);
@@ -321,56 +324,21 @@ void CompBatched::build(CompH&& src) {
     const std::vector<std::array<int, 2>> sysR = ranges(h.sys.qn, ML, 4);
     const std::vector<std::array<int, 2>> envR = ranges(h.env.qn, MR, 1);
 
-    // Pre-fold the odd h.c. OUTPUT coupling parity into O^L: column-scale by (-1)^{N_L(j)},
-    // i.e. scale each block by the sign of its ket-sector's particle number (constant within a
-    // sector) — block-sparse, a per-block ±1. The c1'-part (-1)^{N_dot(c1')} folds into the weight.
-    scaledOL.clear();
+    // Odd h.c. OUTPUT coupling parity (P2-V6, VRAM): the column scale (-1)^{N_L(ket)} is constant
+    // per O^L KET SECTOR, i.e. constant per stage-2 GEMM operand block — so it rides as the
+    // per-GEMM sign (grouped into the batched-GEMM alpha, the same mechanism as g1's input-parity
+    // sgn) instead of a column-scaled COPY of every distinct odd-h.c. O^L (the old scaledOL: one
+    // extra host copy AND an extra uploaded/formed d_op slot per operator, plus duplicated forming
+    // recipes for the shell case). Terms keep pointing at the ORIGINAL operator; the plan build,
+    // the CPU apply, the plan replayer and diagonal_bs derive the sign from (hc && odd && OL) +
+    // the ket sector's particle-number parity. Only the c1'-dot part folds into the weight here.
+    scaledOL.clear();  // (member retained empty — nothing references it anymore)
     {
-        std::vector<double> secpar(sysR.size());
-        for (std::size_t r = 0; r < sysR.size(); ++r)
-            secpar[r] = (h.sys.qn[sysR[r][0] * 4].n & 1) ? -1.0 : 1.0;
         const double sdot[4] = {1.0, -1.0, -1.0, 1.0};  // (-1)^{N_dot(c)}
-        std::map<const BlockSparseOp*, int> cache;
-        std::vector<int> olidx(nterm, -1);
         for (int t = 0; t < nterm; ++t) {
             Term& tm = terms[t];
-            if (!(tm.hc && tm.odd && tm.OL)) continue;
-            auto it = cache.find(tm.OL);
-            int idx;
-            if (it == cache.end()) {
-                BlockSparseOp s = *tm.OL;  // copy, then negate blocks of odd-N ket sectors
-                for (int i = 0; i < s.nblocks(); ++i)
-                    if (secpar[s.ket[i]] < 0.0)
-                        for (double& x : s.blk[i].data()) x = -x;
-                idx = static_cast<int>(scaledOL.size());
-                scaledOL.push_back(std::move(s));
-                // If O^L is a DEVICE-FORMED comp-op (its blocks are in comp_forms), its host data is a shell
-                // (off-diagonal zero) — the column-scaled COPY above is wrong. Device-form scaledOL too: for
-                // each block, take the O^L block's forming recipe and fold the ket-sector parity into the
-                // weights (the same ±1 the copy applies to the data). The sources are unchanged; only the
-                // weight sign flips on odd-N ket sectors. (Normal materialized O^L blocks are not in
-                // comp_forms → the scaled copy is correct and stays uploaded.) MOVE preserves the block data
-                // ptrs across later scaledOL reallocs, so these comp_forms keys stay valid.
-                if (!h.comp_forms.empty()) {
-                    BlockSparseOp& sc = scaledOL[idx];
-                    for (int i = 0; i < sc.nblocks(); ++i) {
-                        auto fit = h.comp_forms.find(tm.OL->blk[i].data().data());
-                        if (fit == h.comp_forms.end()) continue;
-                        std::vector<CompFormRed> f = fit->second;
-                        if (secpar[sc.ket[i]] < 0.0)
-                            for (CompFormRed& r : f) r.w = -r.w;
-                        h.comp_forms[sc.blk[i].data().data()] = std::move(f);
-                    }
-                }
-                cache.emplace(tm.OL, idx);
-            } else {
-                idx = it->second;
-            }
-            olidx[t] = idx;
-            tm.w *= sdot[tm.c1p];
+            if (tm.hc && tm.odd && tm.OL) tm.w *= sdot[tm.c1p];
         }
-        for (int t = 0; t < nterm; ++t)  // repoint after scaledOL is fully built (stable addrs)
-            if (olidx[t] >= 0) terms[t].OL = &scaledOL[olidx[t]];
     }
 
     // Sort by output dot-block (c1',c2') so the per-output reduction groups are contiguous.
@@ -387,9 +355,11 @@ void CompBatched::set_use_gpu(bool on) {
     if (!on) { gpu_bs_.reset(); bsplan_.reset(); }
 }
 
-DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
-    if (use_gpu_) {  // block-sparse device executor (plan + GpuCompBs built once per bond)
-        const bool prof = bsprof_on();
+// Lazy per-bond device build (plan + GpuCompBs executor + fh release) — shared by apply_bs and
+// the device Davidson (davidson_bs_gpu), whichever runs first.
+void CompBatched::ensure_gpu_bs() const {
+    const bool prof = bsprof_on();
+    {
         if (!gpu_bs_) {
             gpu_res_release_buffers();  // grow done for the prev bond → free its pool so the matvec reuses VRAM
             const double tb = prof ? bsprof_now() : 0.0;
@@ -423,6 +393,36 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
             h.comp_src = {}; h.comp_src.shrink_to_fit();  // into d_op) → dead weight now, free with fh
             if (prof) rss_mark("compb/released", -1);  // fh + plan descriptors freed → steady-state RSS
         }
+    }
+}
+
+// Device-resident Davidson entry (P5/RC4): pack the diagonal + guess once, run the whole Krylov
+// loop on the GPU (gpu_davidson_ground), unpack the converged vector. Returns NaN when the device
+// path is unavailable (no GPU mode, kill switch, VRAM too tight, any CUDA error) — the caller
+// falls back to the host davidson_ground_bs.
+double CompBatched::davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, int max_it) const {
+    if (!use_gpu_ || std::getenv("DMRG_QOPS_HOST_DAVIDSON"))
+        return std::numeric_limits<double>::quiet_NaN();
+    try {
+        ensure_gpu_bs();
+        const int n = bsplan_->total_psi;
+        if (n <= 0 || bsplan_->total_sig != n) return std::numeric_limits<double>::quiet_NaN();
+        std::vector<double> pdiag = pack_psi(*bsplan_, diag);
+        std::vector<double> ppsi = pack_psi(*bsplan_, psi);
+        const double e = gpu_davidson_ground(*gpu_bs_, n, pdiag.data(), ppsi.data(), max_it,
+                                             /*maxdim=*/40, /*rtol=*/1e-7);
+        psi = unpack_sig(*bsplan_, ppsi);
+        return e;
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "[davidson-gpu] host fallback: %s\n", ex.what());
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+}
+
+DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
+    if (use_gpu_) {  // block-sparse device executor (plan + GpuCompBs built once per bond)
+        const bool prof = bsprof_on();
+        ensure_gpu_bs();
         const double t0 = prof ? bsprof_now() : 0.0;
         std::vector<double> ppsi = pack_psi(*bsplan_, psi);
         std::vector<double> psig(bsplan_->total_sig, 0.0);
@@ -487,7 +487,9 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
                     acc(U, {li, O.ket[o]}, scaled(matmul(*mp, O.blk[o]), sgn));
             }
         }
-        // stage 2: V(l'-sec, r'-sec) = op(O^L) on U(l-sec, r'-sec).
+        // stage 2: V(l'-sec, r'-sec) = op(O^L) on U(l-sec, r'-sec). sOL (P2-V6): the odd-h.c.
+        // column parity (-1)^{N_L(ket)} — formerly a scaledOL operator copy — applied per block.
+        const bool sOL = tm.hc && tm.odd && tm.OL;
         BMap V;
         for (const auto& [key, Um] : U) {
             const int li = key.first, rj = key.second;
@@ -496,8 +498,10 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
             for (int o = 0; o < O.nblocks(); ++o) {
                 if (!tm.hc && O.ket[o] == li)  // op = O^L : out l' = bra, contract ket
                     acc(V, {O.bra[o], rj}, matmul(O.blk[o], Um));
-                else if (tm.hc && O.bra[o] == li)  // op = O^Lᵀ : out l' = ket, contract bra
-                    acc(V, {O.ket[o], rj}, matmul(transpose(O.blk[o]), Um));
+                else if (tm.hc && O.bra[o] == li) {  // op = O^Lᵀ : out l' = ket, contract bra
+                    const double s2 = (sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0;
+                    acc(V, {O.ket[o], rj}, scaled(matmul(transpose(O.blk[o]), Um), s2));
+                }
             }
         }
         // reduction (Eq. 13): σ(c1',c2')(l'-sec, r'-sec) += ζ_t · V.
@@ -567,19 +571,30 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     auto add_op = [&](const double* ptr, int size) -> int {
         auto it = opidx.find(ptr);
         if (it != opidx.end()) return it->second;
-        std::vector<int>& bucket = ophash[chash(ptr, size)];
         // A comp-op OUTPUT block (in comp_forms) gets its value from its forming recipe, keyed by THIS ptr —
         // it must NEVER content-dedup (in either direction). Otherwise, when the facs are built as zero shells
         // (comp_shell), all same-dim comp-op blocks are byte-identical (all zeros) and would collapse to one
         // slot, so only one recipe would fire and every other formed fac would read the wrong value. (Ptr-
         // dedup above stays valid: the same block referenced twice is the same slot.)
-        if (h.comp_forms.count(ptr) == 0)
-            for (int cand : bucket)
-                if (h.comp_forms.count(p.op_data[cand]) == 0 && p.op_size[cand] == size &&
-                    std::memcmp(p.op_data[cand], ptr, static_cast<std::size_t>(size) * sizeof(double)) == 0) {
-                    opidx.emplace(ptr, cand);  // byte-identical to an already-uploaded op → reuse it
-                    return cand;
-                }
+        // FAST PATH (checked BEFORE hashing): a formed block never joins a dedup bucket, so do not
+        // chash/memcmp its host data at all — the shells are large zero fills, and hashing them was
+        // pure waste (they are formed on the device, their host bytes are never meaningful).
+        if (h.comp_forms.count(ptr) != 0) {
+            const int id = static_cast<int>(p.op_data.size());
+            p.op_data.push_back(ptr);
+            p.op_size.push_back(size);
+            auto ff = op_family.find(ptr);
+            if (ff != op_family.end()) p.op_fam[ff->second] += size;
+            opidx.emplace(ptr, id);
+            return id;  // intentionally NOT in any hash bucket (never a dedup candidate)
+        }
+        std::vector<int>& bucket = ophash[chash(ptr, size)];
+        for (int cand : bucket)
+            if (h.comp_forms.count(p.op_data[cand]) == 0 && p.op_size[cand] == size &&
+                std::memcmp(p.op_data[cand], ptr, static_cast<std::size_t>(size) * sizeof(double)) == 0) {
+                opidx.emplace(ptr, cand);  // byte-identical to an already-uploaded op → reuse it
+                return cand;
+            }
         const int id = static_cast<int>(p.op_data.size());
         p.op_data.push_back(ptr);
         p.op_size.push_back(size);
@@ -653,8 +668,11 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         std::size_t op_doubles = 0;
         std::unordered_map<const BlockSparseOp*, char> seen;
         for (const Term& tm : terms) {
-            if (tm.OR && seen.emplace(tm.OR, 0).second) op_doubles += tm.OR->elems();
-            if (tm.OL && seen.emplace(tm.OL, 0).second) op_doubles += tm.OL->elems();
+            // velems, not elems: compact shells (P2-S3) store only their diagonal on the host but
+            // occupy a FULL formed slot in d_op — elems() would understate the reserve and hand the
+            // freed VRAM to U/V (measured: 16.4 GB U/V + a full card at benzene M=3000).
+            if (tm.OR && seen.emplace(tm.OR, 0).second) op_doubles += tm.OR->velems();
+            if (tm.OL && seen.emplace(tm.OL, 0).second) op_doubles += tm.OL->velems();
         }
         // Reserve the LARGER of this bond's d_op and the grow-only d_op pool slot (the running max over
         // bonds/sweeps): the slot holds the biggest d_op, so the U/V budget must leave room for THAT,
@@ -663,7 +681,16 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         // at every bond as d_op grows over the sweeps (the reserve must track the retained MAX d_op
         // slot, else a later high-d_op bond overruns the device).
         const std::size_t op_reserve = std::max(op_doubles, gpu_bs_dop_slot_doubles());
-        const std::size_t reserve = op_reserve + static_cast<std::size_t>(p.total_psi) + p.total_sig;
+        // P5 reserve: the device Davidson holds V/W (2 × maxdim × n) NEXT to d_op + U/V. Without
+        // this the adaptive budget hands all remaining VRAM to U/V and gpu_davidson_ground falls
+        // back to the host at exactly the most expensive mid-chain bonds (measured @M=3000: two
+        // "VRAM too tight" fallbacks with U/V at 16.4 GB while V/W needed 14 GB).
+        const std::size_t dav_reserve =
+            (use_gpu_ && !std::getenv("DMRG_QOPS_HOST_DAVIDSON"))
+                ? 2ul * 40 * static_cast<std::size_t>(p.total_psi)  // maxdim 40 (davidson_bs_gpu)
+                : 0;
+        const std::size_t reserve =
+            op_reserve + dav_reserve + static_cast<std::size_t>(p.total_psi) + p.total_sig;
         const std::size_t adaptive = gpu_adaptive_uv_budget_doubles(reserve);
         if (adaptive > 16UL << 20) budget = static_cast<long>(adaptive);  // only ever RAISE above the floor
     }
@@ -726,13 +753,15 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             const int cc = tm.c1 * 4 + tm.c2, ccp = tm.c1p * 4 + tm.c2p;
             const bool negIn = tm.odd && !tm.hc;
             std::unordered_map<const double*, int> lop;  // per-term op dedup → local index
-            auto ladd = [&](const DenseMatrix& blk) -> int {
-                const double* ptr = blk.data().data();
+            // Registers (ptr, VIRTUAL size): for a compact shell (P2-S3) the d_op slot must be the
+            // full brows×bcols block (the GPU forms the values there); the host holds only the diag.
+            auto ladd = [&](const BlockSparseOp& O, int o) -> int {
+                const double* ptr = O.blk[o].data().data();
                 auto it = lop.find(ptr);
                 if (it != lop.end()) return it->second;
                 const int id = static_cast<int>(tp.ops.size());
                 tp.ops.push_back(ptr);
-                tp.opsz.push_back(static_cast<int>(blk.data().size()));
+                tp.opsz.push_back(O.brows(o) * O.bcols(o));
                 lop.emplace(ptr, id);
                 return id;
             };
@@ -761,16 +790,19 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                 for (int o = 0; o < O.nblocks(); ++o) {
                     if (!tm.hc && O.ket[o] == rj) {
                         const int rpr = O.bra[o], Rb = Rs[rpr].len, u = getU(li, rpr, Ll, Rb);
-                        tp.g1.push_back({colorU[u]++, Ll, Rb, Rrj, a_off, Rrj, sgn, ladd(O.blk[o]),
-                                         O.blk[o].cols(), true, u});
+                        tp.g1.push_back({colorU[u]++, Ll, Rb, Rrj, a_off, Rrj, sgn, ladd(O, o),
+                                         O.bcols(o), true, u});
                     } else if (tm.hc && O.bra[o] == rj) {
                         const int rpr = O.ket[o], Rk = Rs[rpr].len, u = getU(li, rpr, Ll, Rk);
-                        tp.g1.push_back({colorU[u]++, Ll, Rk, Rrj, a_off, Rrj, sgn, ladd(O.blk[o]),
-                                         O.blk[o].cols(), false, u});
+                        tp.g1.push_back({colorU[u]++, Ll, Rk, Rrj, a_off, Rrj, sgn, ladd(O, o),
+                                         O.bcols(o), false, u});
                     }
                 }
             }
-            // Stage 2: V(l'-sec, r'-sec) = op(O^L) · U.
+            // Stage 2: V(l'-sec, r'-sec) = op(O^L) · U. sOL (P2-V6): the odd-h.c. column parity
+            // (-1)^{N_L(ket)} — constant per operand block — rides as the per-GEMM sign instead
+            // of the former column-scaled scaledOL copy.
+            const bool sOL = tm.hc && tm.odd && tm.OL;
             for (const auto& [key, u] : uslot) {
                 const int li = key.first, rj2 = key.second, Lli = Ls[li].len, Rc = Rs[rj2].len;
                 if (!tm.OL) {
@@ -782,10 +814,11 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                 for (int o = 0; o < O.nblocks(); ++o) {
                     if (!tm.hc && O.ket[o] == li) {
                         const int lpr = O.bra[o], Lb = Ls[lpr].len, v = getV(lpr, rj2, Lb, Rc);
-                        tp.g2.push_back({colorV[v]++, Lb, Rc, Lli, ladd(O.blk[o]), O.blk[o].cols(), false, u, v});
+                        tp.g2.push_back({colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, u, v});
                     } else if (tm.hc && O.bra[o] == li) {
                         const int lpr = O.ket[o], Lk = Ls[lpr].len, v = getV(lpr, rj2, Lk, Rc);
-                        tp.g2.push_back({colorV[v]++, Lk, Rc, Lli, ladd(O.blk[o]), O.blk[o].cols(), true, u, v});
+                        const double s2 = (sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0;
+                        tp.g2.push_back({colorV[v]++, Lk, Rc, Lli, ladd(O, o), O.bcols(o), true, u, v, s2});
                     }
                 }
             }
@@ -1062,7 +1095,7 @@ DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotB
                     C[i * e.cols + j] += e.sgn * s;
                 }
         }
-        // Stage 2: V[v] = op(A) · U[b].
+        // Stage 2: V[v] = sgn · op(A) · U[b]. (sgn = the P2-V6 odd-h.c. column parity.)
         for (int gi = ck.g2_lo; gi < ck.g2_hi; ++gi) {
             const GpuCompBsPlan::G2& e = plan.g2[gi];
             const double* B = U.data() + e.b_off;
@@ -1077,7 +1110,7 @@ DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotB
                     double s = 0.0;
                     for (int kk = 0; kk < e.k; ++kk)
                         s += (e.transA ? A[kk * e.a_ld + i] : A[i * e.a_ld + kk]) * B[kk * e.cols + j];
-                    C[i * e.cols + j] += s;
+                    C[i * e.cols + j] += e.sgn * s;
                 }
         }
         // ζ-reduction: σ[s] += ζ · V[v].
@@ -1093,8 +1126,10 @@ DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotB
 
 DotBlockVec CompBatched::diagonal_bs() const {
     const SZ kDot[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};
-    // Same per-operator diagonal extraction as diagonal() (cached by pointer).
-    auto bsdiag = [](const BlockSparseOp* p, const std::vector<SecRange>& secs, int dim) {
+    // Same per-operator diagonal extraction as diagonal() (cached by pointer + parity flag).
+    // par (P2-V6): apply the odd-h.c. column parity (-1)^{N(sec)} per diagonal sector — the sign
+    // the former scaledOL copy carried in its data (terms now point at the ORIGINAL operator).
+    auto bsdiag = [](const BlockSparseOp* p, const std::vector<SecRange>& secs, int dim, bool par) {
         std::vector<double> v(dim, 0.0);
         if (!p) {
             std::fill(v.begin(), v.end(), 1.0);  // identity
@@ -1103,18 +1138,23 @@ DotBlockVec CompBatched::diagonal_bs() const {
         for (int i = 0; i < p->nblocks(); ++i)
             if (p->bra[i] == p->ket[i]) {
                 const SecRange& sr = secs[p->bra[i]];
-                for (int x = 0; x < sr.len; ++x) v[sr.start + x] = p->blk[i](x, x);
+                const double sg = (par && (sr.q.n & 1)) ? -1.0 : 1.0;
+                for (int x = 0; x < sr.len; ++x)
+                    v[sr.start + x] =
+                        sg * (p->shell() ? p->blk[i](x, 0) : p->blk[i](x, x));  // compact shell: blk IS the diag
             }
         return v;
     };
-    std::map<const BlockSparseOp*, std::vector<double>> Lc, Rc;
-    auto getL = [&](const BlockSparseOp* p) -> const std::vector<double>& {
-        auto it = Lc.find(p);
-        return it != Lc.end() ? it->second : Lc.emplace(p, bsdiag(p, h.sysSecs, ML)).first->second;
+    std::map<std::pair<const BlockSparseOp*, bool>, std::vector<double>> Lc;
+    std::map<const BlockSparseOp*, std::vector<double>> Rc;
+    auto getL = [&](const BlockSparseOp* p, bool par) -> const std::vector<double>& {
+        auto it = Lc.find({p, par});
+        return it != Lc.end() ? it->second
+                              : Lc.emplace(std::make_pair(p, par), bsdiag(p, h.sysSecs, ML, par)).first->second;
     };
     auto getR = [&](const BlockSparseOp* p) -> const std::vector<double>& {
         auto it = Rc.find(p);
-        return it != Rc.end() ? it->second : Rc.emplace(p, bsdiag(p, h.envSecs, MR)).first->second;
+        return it != Rc.end() ? it->second : Rc.emplace(p, bsdiag(p, h.envSecs, MR, false)).first->second;
     };
 
     // Canonical target structure: per dot pair (c1,c2), the (L-sec,R-sec) blocks with
@@ -1132,7 +1172,7 @@ DotBlockVec CompBatched::diagonal_bs() const {
     // Accumulate the diagonal terms straight into the blocks (same arithmetic as diagonal()).
     for (const Term& t : terms) {
         if (t.c1 != t.c1p || t.c2 != t.c2p) continue;  // only diagonal dot transitions
-        const std::vector<double>& OL = getL(t.OL);
+        const std::vector<double>& OL = getL(t.OL, t.hc && t.odd && t.OL);
         const std::vector<double>& OR = getR(t.OR);
         for (BlockVec::Blk& blk : dv.blk[t.c1 * 4 + t.c2].blocks)
             for (int i = 0; i < blk.m.rows(); ++i) {

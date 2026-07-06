@@ -33,11 +33,29 @@ std::vector<SecRange> sector_ranges(const std::vector<SZ>& qn);
 struct BlockSparseOp {
     std::vector<int> bra, ket;
     std::vector<DenseMatrix> blk;
+    // Compact-shell mode (P2-S3): a comp-op SHELL (comp_shell — its values are formed ON the GPU)
+    // stores each block as its DIAGONAL only (a min(rows,cols) × 1 DenseMatrix) instead of a
+    // full-size zero fill; vrows/vcols carry the block's TRUE dims. Non-empty vrows ⇒ every blk[i]
+    // is compact. Consumers read dims via brows/bcols (== blk dims for normal ops); the GPU plan
+    // sizes the formed d_op slot from the virtual dims and never uploads/reads the host data as a
+    // matrix (formed blocks skip the upload; the diagonal is read by diagonal_bs only). Written
+    // exclusively by bs_axpy_shell.
+    std::vector<int> vrows, vcols;
 
     int nblocks() const { return static_cast<int>(blk.size()); }
+    bool shell() const { return !vrows.empty(); }
+    int brows(int i) const { return vrows.empty() ? blk[i].rows() : vrows[i]; }
+    int bcols(int i) const { return vcols.empty() ? blk[i].cols() : vcols[i]; }
     std::size_t elems() const {  // stored doubles (memory footprint)
         std::size_t n = 0;
         for (const auto& b : blk) n += b.data().size();
+        return n;
+    }
+    std::size_t velems() const {  // VIRTUAL doubles (GEMM / d_op footprint; == elems() unless shell)
+        if (vrows.empty()) return elems();
+        std::size_t n = 0;
+        for (int i = 0; i < nblocks(); ++i)
+            n += static_cast<std::size_t>(vrows[i]) * vcols[i];
         return n;
     }
     DenseMatrix to_dense(const std::vector<SecRange>& braS, int braDim,

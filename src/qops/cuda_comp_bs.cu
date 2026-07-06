@@ -5,6 +5,7 @@
 #include "qops/cuda_gemm.hpp"  // GpuBondCtx (device-resident operator reference, Stage 3)
 #include "common/cuda_runtime.hpp"  // cuda_available()
 #include "common/cuda_util.cuh"
+#include "common/linalg.hpp"  // eigh (the k×k Rayleigh problem of the device Davidson stays on host)
 
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
@@ -281,6 +282,8 @@ struct GpuCompBs::Impl {
     };
     std::vector<CExec> chunks;
 
+    double plan_flops = 0.0;  // Σ 2·m·n·k over the plan's real GEMMs (per apply; P6 TFLOPS counter)
+
     // Buffers are borrowed from g_pool (reused across bonds) — nothing to free here.
     ~Impl() = default;
 };
@@ -292,6 +295,11 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     Impl& im = *impl_;
     im.total_psi = plan.total_psi; im.total_U = plan.total_U;
     im.total_V = plan.total_V; im.total_sig = plan.total_sig;
+    // P6: the plan's FP64 GEMM work per apply (identity copies excluded — they are memcpys).
+    for (const auto& g : plan.g1)
+        if (g.b_op >= 0) im.plan_flops += 2.0 * g.rows * g.cols * g.k;
+    for (const auto& g : plan.g2)
+        if (g.a_op >= 0) im.plan_flops += 2.0 * g.rows * g.cols * g.k;
 
     auto up_i = [](int* d, const std::vector<int>& v) {
         if (!v.empty()) check_cuda(cudaMemcpy(d, v.data(), v.size() * sizeof(int),
@@ -550,7 +558,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 } else {
                     const auto& e = plan.g2[i];
                     if (e.a_op < 0) continue;
-                    by[{e.color, e.transA, e.rows, e.cols, e.k, e.a_ld, 0}].push_back(i);
+                    // P2-V6: the odd-h.c. column parity groups by sign into the batch alpha (as g1).
+                    by[{e.color, e.transA, e.rows, e.cols, e.k, e.a_ld, e.sgn < 0 ? 1 : 0}].push_back(i);
                 }
             }
             const int grp_lo = static_cast<int>(groups.size());
@@ -563,11 +572,11 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     grp.opB = key.trans ? CUBLAS_OP_T : CUBLAS_OP_N;
                     grp.lda = key.k; grp.ldb = key.opld; grp.ldc = key.n;
                     grp.alpha = key.sgnbit ? -1.0 : 1.0;
-                } else {  // C(V) = op(A = O^L) · B(U)
+                } else {  // C(V) = sgn · op(A = O^L) · B(U)
                     grp.opA = key.trans ? CUBLAS_OP_T : CUBLAS_OP_N;
                     grp.opB = CUBLAS_OP_N;
                     grp.lda = key.opld; grp.ldb = key.n; grp.ldc = key.n;
-                    grp.alpha = 1.0;
+                    grp.alpha = key.sgnbit ? -1.0 : 1.0;  // P2-V6 odd-h.c. column parity
                 }
                 for (int i : idxs) {
                     if (!stage2) {
@@ -607,9 +616,17 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
 
 GpuCompBs::~GpuCompBs() { delete impl_; }
 
-void GpuCompBs::apply(const double* psi, double* sig) {
+// Cumulative FP64 GEMM work executed by GpuCompBs::apply (P6): Σ 2·m·n·k over the plan's real
+// GEMMs (identity copies excluded), accumulated per apply. The sweep summary divides the delta by
+// the gemm seconds → achieved TFLOPS (the paper reaches 13-15 on an A100 via FP64 tensor cores).
+namespace { double g_comp_flops = 0.0; }
+double gpu_comp_gemm_flops() { return g_comp_flops; }
+
+// The chunked stage-1/stage-2/ζ pipeline over the internal buffers (im.d_psi → im.d_sig).
+// Shared by apply (host pointers, PCIe in/out) and apply_dev (device pointers, D2D in/out).
+void GpuCompBs::pipeline_() {
     Impl& im = *impl_;
-    if (im.total_sig == 0) return;
+    g_comp_flops += im.plan_flops;
     const double one = 1.0;
 
     // Per-phase timing (DMRG_QOPS_PROF): a sync-then-clock so each region's wall-clock is its real
@@ -621,9 +638,6 @@ void GpuCompBs::apply(const double* psi, double* sig) {
         return prof ? bsprof_now() : 0.0;
     };
     double tp = prof ? bsprof_now() : 0.0;
-
-    check_cuda(cudaMemcpy(im.d_psi, psi, im.total_psi * sizeof(double), cudaMemcpyHostToDevice), "H2D psi");
-    { double t = mark(); if (prof) { bsprof_add(BsPhase::H2D, t - tp); tp = t; } }
 
     // σ accumulates across chunks → zero it once, up front.
     check_cuda(cudaMemset(im.d_sig, 0, im.total_sig * sizeof(double)), "memset sig");
@@ -670,10 +684,159 @@ void GpuCompBs::apply(const double* psi, double* sig) {
         { double t = mark(); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
     }
     check_cuda(cudaGetLastError(), "bs kernel launch");
+}
 
+void GpuCompBs::apply(const double* psi, double* sig) {
+    Impl& im = *impl_;
+    if (im.total_sig == 0) return;
+    const bool prof = bsprof_on();
+    double tp = prof ? bsprof_now() : 0.0;
+    check_cuda(cudaMemcpy(im.d_psi, psi, im.total_psi * sizeof(double), cudaMemcpyHostToDevice), "H2D psi");
+    if (prof) { check_cuda(cudaDeviceSynchronize(), "prof sync"); const double t = bsprof_now();
+                bsprof_add(BsPhase::H2D, t - tp); }
+    pipeline_();
+    tp = prof ? bsprof_now() : 0.0;
     check_cuda(cudaMemcpy(sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToHost), "D2H sig");
     check_cuda(cudaDeviceSynchronize(), "sync");
     if (prof) bsprof_add(BsPhase::D2H, bsprof_now() - tp);
+}
+
+void GpuCompBs::apply_dev(const double* d_psi, double* d_sig) {
+    Impl& im = *impl_;
+    if (im.total_sig == 0) return;
+    check_cuda(cudaMemcpy(im.d_psi, d_psi, im.total_psi * sizeof(double), cudaMemcpyDeviceToDevice),
+               "D2D psi");
+    pipeline_();
+    check_cuda(cudaMemcpy(d_sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToDevice),
+               "D2D sig");
+}
+
+// ---- Device-resident Davidson (P5/RC4) ---------------------------------------------------------
+// Mirrors davidson_ground_bs (dmrg_qops.cpp) with the subspace on the GPU: V, W = H·V as n×k
+// column-major device matrices; Hss = VᵀW via one Dgemm per iteration (k² ≤ 1600 doubles D2H);
+// the k×k eigh on the host; the preconditioner as an elementwise kernel. Differences from the
+// host loop, both tolerance-safe: cuBLAS reductions (dot/nrm2 orders) and CGS2 orthogonalization
+// instead of MGS2.
+
+namespace {
+__global__ void precond_kernel(double* t, const double* r, const double* diag, double lam, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    double den = diag[i] - lam;
+    if (fabs(den) < 1e-6) den = den < 0 ? -1e-6 : 1e-6;
+    t[i] = r[i] / den;
+}
+// RAII device buffer for the Davidson working set (dedicated cudaMalloc — freed before the grow).
+struct DevBufD {
+    double* p = nullptr;
+    explicit DevBufD(std::size_t n) {
+        if (cudaMalloc(&p, n * sizeof(double)) != cudaSuccess) {
+            cudaGetLastError();
+            throw std::runtime_error("gpu_davidson: cudaMalloc failed (VRAM)");
+        }
+    }
+    ~DevBufD() { if (p) cudaFree(p); }
+    DevBufD(const DevBufD&) = delete;
+    DevBufD& operator=(const DevBufD&) = delete;
+};
+}  // namespace
+
+double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h_psi,
+                           int max_it, int maxdim, double rtol) {
+    if (!cuda_available() || n <= 0) throw std::runtime_error("gpu_davidson: no device / empty");
+    cublasHandle_t h = cublas_handle();
+    // Clamp the subspace to the free VRAM: V+W (2·maxdim·n) + diag/x/Hx/r/Hss (~6n) must fit in
+    // half of what is currently free (the other half stays for apply_dev's own U/V traffic).
+    std::size_t free_b = 0, tot_b = 0;
+    cudaMemGetInfo(&free_b, &tot_b);
+    cudaGetLastError();
+    const std::size_t nb = static_cast<std::size_t>(n) * sizeof(double);
+    const long fit = static_cast<long>(((free_b / 2) > 6 * nb ? (free_b / 2) - 6 * nb : 0) / (2 * nb));
+    if (fit < 8) throw std::runtime_error("gpu_davidson: VRAM too tight for the subspace");
+    if (maxdim > fit) maxdim = static_cast<int>(fit);
+
+    DevBufD dV(static_cast<std::size_t>(n) * maxdim), dW(static_cast<std::size_t>(n) * maxdim);
+    DevBufD dDiag(n), dX(n), dHx(n), dR(n), dC(maxdim);
+    DevBufD dHss(static_cast<std::size_t>(maxdim) * maxdim);
+    check_cuda(cudaMemcpy(dDiag.p, h_diag, nb, cudaMemcpyHostToDevice), "H2D diag");
+    check_cuda(cudaMemcpy(dV.p, h_psi, nb, cudaMemcpyHostToDevice), "H2D guess");
+
+    const double one = 1.0, zero = 0.0, mone = -1.0;
+    auto nrm2 = [&](const double* v) {
+        double r = 0.0;
+        check_cublas(cublasDnrm2(h, n, v, 1, &r), "dnrm2");
+        return r;
+    };
+    double nr = nrm2(dV.p);
+    if (nr < 1e-300) {  // stale/empty guess → the host path's xorshift randomize, then upload
+        std::vector<double> tmp(n);
+        unsigned long sd = 12345;
+        for (double& x : tmp) {
+            sd ^= sd << 13; sd ^= sd >> 7; sd ^= sd << 17;
+            x = (sd % 20001) / 10000.0 - 1.0;
+        }
+        check_cuda(cudaMemcpy(dV.p, tmp.data(), nb, cudaMemcpyHostToDevice), "H2D rand");
+        nr = nrm2(dV.p);
+    }
+    if (nr < 1e-300) return 1e18;  // empty in-sector (no blocks) — mirror the host path
+    { const double s = 1.0 / nr; check_cublas(cublasDscal(h, n, &s, dV.p, 1), "dscal v0"); }
+
+    double lam = 0.0;
+    int k = 0;
+    bool have_x = false;
+    for (int it = 0; it < max_it; ++it) {
+        // W_k = H · V_k (device-resident matvec; the pack layout is shared: total_psi == total_sig).
+        hx.apply_dev(dV.p + static_cast<std::size_t>(k) * n, dW.p + static_cast<std::size_t>(k) * n);
+        ++k;
+        // Hss = Vᵀ·W (k×k, column-major) — one GEMM; only k² doubles cross PCIe. Same matrix the
+        // host loop builds from k² block-sparse dots (dot(V_i, W_j)).
+        check_cublas(cublasDgemm(h, CUBLAS_OP_T, CUBLAS_OP_N, k, k, n, &one, dV.p, n, dW.p, n, &zero,
+                                 dHss.p, k), "hss gemm");
+        std::vector<double> hss(static_cast<std::size_t>(k) * k);
+        check_cuda(cudaMemcpy(hss.data(), dHss.p, hss.size() * sizeof(double), cudaMemcpyDeviceToHost),
+                   "D2H hss");
+        DenseMatrix A(k, k, 0.0);
+        for (int i = 0; i < k; ++i)
+            for (int j = 0; j < k; ++j) A(i, j) = hss[static_cast<std::size_t>(j) * k + i];
+        std::vector<double> ev;
+        DenseMatrix S;
+        eigh(A, ev, &S);
+        lam = ev[0];
+        std::vector<double> s0(k);
+        for (int i = 0; i < k; ++i) s0[i] = S(i, 0);
+        check_cuda(cudaMemcpy(dC.p, s0.data(), k * sizeof(double), cudaMemcpyHostToDevice), "H2D s0");
+        // x = V·s0 ; Hx = W·s0 ; r = Hx − λ·x
+        check_cublas(cublasDgemv(h, CUBLAS_OP_N, n, k, &one, dV.p, n, dC.p, 1, &zero, dX.p, 1), "x=Vs");
+        check_cublas(cublasDgemv(h, CUBLAS_OP_N, n, k, &one, dW.p, n, dC.p, 1, &zero, dHx.p, 1), "Hx=Ws");
+        have_x = true;
+        check_cublas(cublasDcopy(h, n, dHx.p, 1, dR.p, 1), "r=Hx");
+        { const double nl = -lam; check_cublas(cublasDaxpy(h, n, &nl, dX.p, 1, dR.p, 1), "r-=lx"); }
+        const double rn = nrm2(dR.p);
+        // Converge on the true residual only (see davidson_ground_bs — |Δλ| early-stop false-plateaus).
+        if (rn < rtol) break;
+        // Diagonal preconditioner t = r / (diag − λ), in place on dR.
+        precond_kernel<<<(n + 255) / 256, 256>>>(dR.p, dR.p, dDiag.p, lam, n);
+        check_cuda(cudaGetLastError(), "precond");
+        if (k >= maxdim) {  // restart: V = {x}, W = {Hx}
+            check_cublas(cublasDcopy(h, n, dX.p, 1, dV.p, 1), "restart V");
+            check_cublas(cublasDcopy(h, n, dHx.p, 1, dW.p, 1), "restart W");
+            k = 1;
+        }
+        // Orthogonalize t against V: classical Gram-Schmidt, twice (CGS2) — two GEMVs per pass.
+        for (int pass = 0; pass < 2; ++pass) {
+            check_cublas(cublasDgemv(h, CUBLAS_OP_T, n, k, &one, dV.p, n, dR.p, 1, &zero, dC.p, 1),
+                         "gs c=V't");
+            check_cublas(cublasDgemv(h, CUBLAS_OP_N, n, k, &mone, dV.p, n, dC.p, 1, &one, dR.p, 1),
+                         "gs t-=Vc");
+        }
+        const double tn = nrm2(dR.p);
+        if (tn < 1e-12) break;
+        { const double s = 1.0 / tn; check_cublas(cublasDscal(h, n, &s, dR.p, 1), "dscal t"); }
+        check_cublas(cublasDcopy(h, n, dR.p, 1, dV.p + static_cast<std::size_t>(k) * n, 1), "append v");
+    }
+    if (!have_x) throw std::runtime_error("gpu_davidson: no iteration completed");
+    check_cuda(cudaMemcpy(h_psi, dX.p, nb, cudaMemcpyDeviceToHost), "D2H x");
+    return lam;
 }
 
 }  // namespace dmrg

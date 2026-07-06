@@ -47,11 +47,20 @@ GpuCompBs::~GpuCompBs() = default;
 void GpuCompBs::apply(const double*, double*) {
     throw std::runtime_error("GpuCompBs: built without CUDA support");
 }
+void GpuCompBs::apply_dev(const double*, double*) {
+    throw std::runtime_error("GpuCompBs: built without CUDA support");
+}
+void GpuCompBs::pipeline_() {}
+double gpu_davidson_ground(GpuCompBs&, int, const double*, double*, int, int, double) {
+    throw std::runtime_error("gpu_davidson_ground: built without CUDA support");
+}
 
 void gpu_res_release_buffers() {}
 std::size_t gpu_total_vram_bytes() { return 0; }
 void gpu_res_prof_set_enabled(bool) {}
 void gpu_res_prof_seconds(double out[5]) { for (int i = 0; i < 5; ++i) out[i] = 0.0; }
+double gpu_res_gemm_flops() { return 0.0; }
+double gpu_comp_gemm_flops() { return 0.0; }
 void gpu_res_prof_hpsplit(double out[7]) { for (int i = 0; i < 7; ++i) out[i] = 0.0; }
 void gpu_bs_release_matvec_buffers() {}
 std::size_t gpu_bs_pool_peak_bytes() { return 0; }

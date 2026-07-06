@@ -119,6 +119,14 @@ struct CompBatched {
     // (the L/R block sectors the operators index into).
     DotBlockVec apply_bs(const DotBlockVec& psi) const;
 
+    // Device-resident Davidson (P5/RC4): the whole Krylov loop runs on the GPU via
+    // gpu_davidson_ground (V/W device-resident; only the k×k Rayleigh matrix crosses PCIe).
+    // psi = guess in / converged vector out. Returns NaN when the device path is unavailable
+    // (CPU mode, DMRG_QOPS_HOST_DAVIDSON, VRAM too tight, any CUDA failure) — the caller then
+    // falls back to the host davidson_ground_bs. Same convergence policy as the host loop
+    // (residual-only stop, rtol 1e-7, maxdim 40 clamped to VRAM).
+    double davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, int max_it = 120) const;
+
     // Export the block-sparse matvec (apply_bs) as a GpuCompBsPlan — Ψ/σ/U/V packed
     // per (sector,sector) block (VRAM ~S× smaller than the flat plan). apply_bs_via_plan replays
     // it on the CPU (validates the plan == apply_bs; also the GPU executor's reference).
@@ -140,6 +148,10 @@ struct CompBatched {
     // instead of re-uploading them (op_ctx->device(host_ptr) resolves the resident device address) —
     // complementary-operator keeps renormalized operators on the GPU across the bond boundary. nullptr → upload all.
     void set_op_ctx(const GpuBondCtx* c) { op_ctx_ = c; }
+
+    // Lazy per-bond device build (plan + executor + fh release) — shared by apply_bs and
+    // davidson_bs_gpu, whichever runs first.
+    void ensure_gpu_bs() const;
 
     bool use_gpu_ = false;
     const GpuBondCtx* op_ctx_ = nullptr;  // borrowed; owned by the sweep, valid for this bond's Davidson

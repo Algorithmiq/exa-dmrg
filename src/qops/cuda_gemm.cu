@@ -138,6 +138,9 @@ std::size_t gpu_total_vram_bytes() {
 // (no side print) so the caller can snapshot/diff it per sweep. Mirrors the matvec's bsprof_snapshot.
 void gpu_res_prof_set_enabled(bool on) { g_res_prof = on; }
 void gpu_res_prof_seconds(double out[5]) { for (int i = 0; i < 5; ++i) out[i] = g_res_t[i]; }
+// Cumulative FP64 GEMM work of the resident executor (grow forming/projection; P6 TFLOPS counter).
+double g_res_flops = 0.0;
+double gpu_res_gemm_flops() { return g_res_flops; }
 // Host-prep decomposition (cumulative): [op_dptr, staging-concat, sort, ptr-build, pre_reds-arrays,
 // reds-arrays, out-split] — the breakdown of g_res_t[4]. For the profiling=3 deep dump.
 void gpu_res_prof_hpsplit(double out[7]) { for (int i = 0; i < 7; ++i) out[i] = g_hp[i]; }
@@ -408,6 +411,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                const std::vector<std::array<long, 2>>& keep) {
     if (!cuda_available())
         throw std::runtime_error("gpu_resident_batched_gemm: no CUDA device available");
+    for (const ResidentGemm& g : gemms) g_res_flops += 2.0 * g.m * g.n * g.k;  // P6 TFLOPS counter
 
     // Host-prep accounting: wall of THIS call minus the device brackets it adds = the CPU descriptor work
     // (op-pool dedup, staging concat, GEMM sort, pointer-array build). Accumulated into g_res_t[4] by a

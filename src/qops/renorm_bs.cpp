@@ -110,11 +110,14 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const st
     struct Pick { double val; int sec, col; };
     std::vector<Pick> picks;
     std::vector<DenseMatrix> Vs(g.sq.size());
-    for (int s = 0; s < (int)g.sq.size(); ++s) {
-        std::vector<double> w;
-        eigh(rhoB[s], w, &Vs[s]);  // ascending
-        for (int k = 0; k < (int)w.size(); ++k) picks.push_back({w[k], s, k});
-    }
+    // Per-sector eigh, parallel over sectors (P3/RC5): sectors are independent, each eigh runs
+    // single-threaded (BLAS is pinned to 1 thread during sweeps) — deterministic per sector, and
+    // picks are assembled sequentially below in the original (s, k) order → bit-identical.
+    std::vector<std::vector<double>> ws(g.sq.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int s = 0; s < (int)g.sq.size(); ++s) eigh(rhoB[s], ws[s], &Vs[s]);  // ascending
+    for (int s = 0; s < (int)g.sq.size(); ++s)
+        for (int k = 0; k < (int)ws[s].size(); ++k) picks.push_back({ws[s][k], s, k});
     std::sort(picks.begin(), picks.end(),
               [](const Pick& a, const Pick& b) { return a.val > b.val; });  // largest weight
     const int keep = std::min(M, n);
@@ -174,6 +177,13 @@ BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
         rhoB[s] = DenseMatrix((int)g.idx[s].size(), (int)g.idx[s].size(), 0.0);
     // ρ_sys((l,c1),(l',c1')) = Σ_{c2,r} Ψ Ψ, contracting the env index — routed into per-sector
     // blocks (block-diagonal in qn). Same arithmetic as density_sys, no dense 4M_L×4M_L matrix.
+    // P3/RC5 parallel ρ build: every (c1,c1p,ba,bb) task writes EXACTLY ONE sector s (an L-sector
+    // × fixed c1 has one extended QN, and block-diagonality forces col-sector == row-sector), so
+    // tasks grouped by sector run concurrently with NO races; within a sector the tasks keep the
+    // original enumeration order → per-element FP accumulation order is unchanged → bit-identical.
+    // The GEMMs (the D³ part) run inside the sector-parallel loop; BLAS stays 1-thread per call.
+    struct Task { const BlockVec::Blk *ba, *bb; int c1, c1p; };
+    std::vector<std::vector<Task>> bySec(g.sq.size());
     for (int c2 = 0; c2 < 4; ++c2)
         for (int c1 = 0; c1 < 4; ++c1)
             for (int c1p = 0; c1p < 4; ++c1p) {
@@ -182,17 +192,21 @@ BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
                 for (const BlockVec::Blk& ba : A.blocks)
                     for (const BlockVec::Blk& bb : B.blocks) {
                         if (ba.c0 != bb.c0) continue;  // same R-block sector (contracted r)
-                        const DenseMatrix P = matmul(ba.m, transpose(bb.m));  // L_a × L_b
-                        for (int a = 0; a < P.rows(); ++a)
-                            for (int b = 0; b < P.cols(); ++b) {
-                                const int row = (ba.r0 + a) * 4 + c1;
-                                const int col = (bb.r0 + b) * 4 + c1p;
-                                const int s = g.sec_of[row];
-                                if (s != g.sec_of[col]) continue;  // block-diagonal (always true)
-                                rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
-                            }
+                        bySec[g.sec_of[ba.r0 * 4 + c1]].push_back({&ba, &bb, c1, c1p});
                     }
             }
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int s = 0; s < (int)g.sq.size(); ++s)
+        for (const Task& t : bySec[s]) {
+            const DenseMatrix P = matmul(t.ba->m, transpose(t.bb->m));  // L_a × L_b
+            for (int a = 0; a < P.rows(); ++a)
+                for (int b = 0; b < P.cols(); ++b) {
+                    const int row = (t.ba->r0 + a) * 4 + t.c1;
+                    const int col = (t.bb->r0 + b) * 4 + t.c1p;
+                    if (s != g.sec_of[col]) continue;  // block-diagonal (always true)
+                    rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
+                }
+        }
     return decimate_core(rhoB, g, qn, ML, /*sysSide=*/true, M);
 }
 
@@ -203,6 +217,9 @@ BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
     for (int s = 0; s < (int)g.sq.size(); ++s)
         rhoB[s] = DenseMatrix((int)g.idx[s].size(), (int)g.idx[s].size(), 0.0);
     // ρ_env((c2,r),(c2',r')) = Σ_{l,c1} Ψ Ψ, contracting the sys index — per-sector blocks.
+    // P3/RC5 parallel ρ build, sector-grouped tasks (see decimate_sys_bs — bit-identical order).
+    struct Task { const BlockVec::Blk *ba, *bb; int c2, c2p; };
+    std::vector<std::vector<Task>> bySec(g.sq.size());
     for (int c1 = 0; c1 < 4; ++c1)
         for (int c2 = 0; c2 < 4; ++c2)
             for (int c2p = 0; c2p < 4; ++c2p) {
@@ -211,17 +228,21 @@ BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
                 for (const BlockVec::Blk& ba : A.blocks)
                     for (const BlockVec::Blk& bb : B.blocks) {
                         if (ba.r0 != bb.r0) continue;  // same L-block sector (contracted l)
-                        const DenseMatrix P = matmul(transpose(ba.m), bb.m);  // R_a × R_b
-                        for (int a = 0; a < P.rows(); ++a)
-                            for (int b = 0; b < P.cols(); ++b) {
-                                const int row = c2 * MR + ba.c0 + a;
-                                const int col = c2p * MR + bb.c0 + b;
-                                const int s = g.sec_of[row];
-                                if (s != g.sec_of[col]) continue;
-                                rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
-                            }
+                        bySec[g.sec_of[c2 * MR + ba.c0]].push_back({&ba, &bb, c2, c2p});
                     }
             }
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int s = 0; s < (int)g.sq.size(); ++s)
+        for (const Task& t : bySec[s]) {
+            const DenseMatrix P = matmul(transpose(t.ba->m), t.bb->m);  // R_a × R_b
+            for (int a = 0; a < P.rows(); ++a)
+                for (int b = 0; b < P.cols(); ++b) {
+                    const int row = t.c2 * MR + t.ba->c0 + a;
+                    const int col = t.c2p * MR + t.bb->c0 + b;
+                    if (s != g.sec_of[col]) continue;
+                    rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
+                }
+        }
     return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M);
 }
 

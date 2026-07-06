@@ -288,9 +288,9 @@ BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs, const BlockC& C) 
             for (int b = 0; b < 4; ++b) {
                 if (f.coeff * f.dot(a, b) == 0.0) continue;
                 const BlockSparseOp& Cb = C.slice[b];
-                for (int i = 0; i < f.block.nblocks(); ++i)
+                for (int i = 0; i < f.ref().nblocks(); ++i)
                     for (int j = 0; j < Cb.nblocks(); ++j)
-                        if (f.block.ket[i] == Cb.bra[j]) ++nA;
+                        if (f.ref().ket[i] == Cb.bra[j]) ++nA;
             }
     std::vector<DenseMatrix> outA;
     outA.reserve(nA);
@@ -304,12 +304,12 @@ BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs, const BlockC& C) 
                 const double w = f.coeff * f.dot(a, b);
                 if (w == 0.0) continue;
                 const BlockSparseOp& Cb = C.slice[b];
-                for (int i = 0; i < f.block.nblocks(); ++i)
+                for (int i = 0; i < f.ref().nblocks(); ++i)
                     for (int j = 0; j < Cb.nblocks(); ++j) {
-                        if (f.block.ket[i] != Cb.bra[j]) continue;
-                        outA.emplace_back(f.block.blk[i].rows(), Cb.blk[j].cols(), 0.0);
-                        push_gemm(batchA, w, f.block.blk[i], Cb.blk[j], outA.back());
-                        tagA.push_back({a, f.block.bra[i], Cb.ket[j]});
+                        if (f.ref().ket[i] != Cb.bra[j]) continue;
+                        outA.emplace_back(f.ref().blk[i].rows(), Cb.blk[j].cols(), 0.0);
+                        push_gemm(batchA, w, f.ref().blk[i], Cb.blk[j], outA.back());
+                        tagA.push_back({a, f.ref().bra[i], Cb.ket[j]});
                     }
             }
     { CProfScope _g("gpu/batched_gemm"); if (!batchA.empty()) gpu_batched_gemm(batchA); }
@@ -395,9 +395,9 @@ std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std:
                 for (int b = 0; b < 4; ++b) {
                     if (f.coeff * f.dot(a, b) == 0.0) continue;
                     const BlockSparseOp& Cb = C.slice[b];
-                    for (int i = 0; i < f.block.nblocks(); ++i)
+                    for (int i = 0; i < f.ref().nblocks(); ++i)
                         for (int j = 0; j < Cb.nblocks(); ++j)
-                            if (f.block.ket[i] == Cb.bra[j]) ++nA;
+                            if (f.ref().ket[i] == Cb.bra[j]) ++nA;
                 }
     std::vector<DenseMatrix> outA;
     outA.reserve(nA);
@@ -412,12 +412,12 @@ std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std:
                     const double w = f.coeff * f.dot(a, b);
                     if (w == 0.0) continue;
                     const BlockSparseOp& Cb = C.slice[b];
-                    for (int i = 0; i < f.block.nblocks(); ++i)
+                    for (int i = 0; i < f.ref().nblocks(); ++i)
                         for (int j = 0; j < Cb.nblocks(); ++j) {
-                            if (f.block.ket[i] != Cb.bra[j]) continue;
-                            outA.emplace_back(f.block.blk[i].rows(), Cb.blk[j].cols(), 0.0);
-                            push_gemm(batchA, w, f.block.blk[i], Cb.blk[j], outA.back());
-                            tagA.push_back({oi, a, f.block.bra[i], Cb.ket[j]});
+                            if (f.ref().ket[i] != Cb.bra[j]) continue;
+                            outA.emplace_back(f.ref().blk[i].rows(), Cb.blk[j].cols(), 0.0);
+                            push_gemm(batchA, w, f.ref().blk[i], Cb.blk[j], outA.back());
+                            tagA.push_back({oi, a, f.ref().bra[i], Cb.ket[j]});
                         }
                 }
     { CProfScope _g("gpu/batched_gemm"); if (!batchA.empty()) gpu_batched_gemm(batchA); }
@@ -552,25 +552,25 @@ std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const
                         if (f.coeff * f.dot(a, b) != 0.0) { need = true; break; }
                     if (!need) continue;
                     const BlockSparseOp& Cb = C.slice[b];
-                    for (int i = 0; i < f.block.nblocks(); ++i)
+                    for (int i = 0; i < f.ref().nblocks(); ++i)
                         for (int j = 0; j < Cb.nblocks(); ++j) {
-                            if (f.block.ket[i] != Cb.bra[j]) continue;
-                            const std::array<int, 5> key{oi, fid, b, f.block.bra[i], Cb.ket[j]};
+                            if (f.ref().ket[i] != Cb.bra[j]) continue;
+                            const std::array<int, 5> key{oi, fid, b, f.ref().bra[i], Cb.ket[j]};
                             auto it = p1map.find(key);
                             int ridx;
                             if (it == p1map.end()) {
-                                ridx = add_res(f.block.blk[i].rows(), Cb.blk[j].cols());
+                                ridx = add_res(f.ref().blk[i].rows(), Cb.blk[j].cols());
                                 p1map.emplace(key, ridx);
-                                p1_by_fb[{oi, fid, b}].push_back({f.block.bra[i], Cb.ket[j], ridx});
+                                p1_by_fb[{oi, fid, b}].push_back({f.ref().bra[i], Cb.ket[j], ridx});
                             } else {
                                 ridx = it->second;
                             }
                             const int o = occ[ridx]++;
                             ResidentGemm g;
-                            g.m = f.block.blk[i].rows();
-                            g.k = f.block.blk[i].cols();
+                            g.m = f.ref().blk[i].rows();
+                            g.k = f.ref().blk[i].cols();
                             g.n = Cb.blk[j].cols();
-                            g.a_pool = 0; g.a_idx = add_op(f.block.blk[i]);
+                            g.a_pool = 0; g.a_idx = add_op(f.ref().blk[i]);
                             g.b_pool = 0; g.b_idx = add_op(Cb.blk[j]);
                             g.c_idx = ridx;
                             g.beta = o == 0 ? 0.0 : 1.0;
@@ -1119,6 +1119,15 @@ void addf_impl(DotOp& O, BlockT&& B, const DenseMatrix& D, double coeff, bool re
         // map write would race; the single-threaded region scopes attribute this cost.)
         for (Fac& f : O.facs)
             if (dot_eq(f.dot, D)) {
+                if (f.src) {
+                    // Dot collision with a borrow-fac (addf_ref): never hit by construction — the
+                    // trivial dots (Idot/oP) are disjoint from every reduction dot. Defensive:
+                    // materialize the borrow (full data, NOT shell — a materialized fac is an
+                    // upload, no forming recipe targets it), then accumulate as usual.
+                    bs_axpy(f.block, *f.src, f.coeff);
+                    f.src = nullptr;
+                    f.coeff = 1.0;
+                }
                 if (O.shell_mode) bs_axpy_shell(f.block, B, coeff);  // shape + diagonal; GPU forms the rest
                 else bs_axpy(f.block, B, coeff);
                 return;
@@ -1137,6 +1146,70 @@ void addf_impl(DotOp& O, BlockT&& B, const DenseMatrix& D, double coeff, bool re
             if (d == 0.0) continue;
             bs_axpy(O.blk[a * 4 + b], B, coeff * d);
         }
+}
+
+// Borrow-fac insert (RC1; factor mode only): the fac REFERENCES the stored operator instead of
+// bs_axpy-copying it — the trivial single-term facs (identity/dot-extensions of stored qops) were
+// the bulk of the per-bond fh bytes AND the build/sys+env host time. The consumers read through
+// Fac::ref()/ptr() and multiply by Fac::coeff, so a borrow is value-identical to the old copy.
+// B must outlive the CompH/plan (stored RenormBlock ops, or the build's Y.IX/Y.PX).
+void addf_ref(DotOp& O, const BlockSparseOp& B, const DenseMatrix& D, double coeff,
+              const std::vector<SecRange>& secs, int M) {
+    if (O.secs.empty()) { O.secs = secs; O.M = M; }
+    Fac nf;
+    nf.src = &B;
+    nf.dot = D;
+    nf.coeff = coeff;
+    O.facs.push_back(std::move(nf));
+}
+
+// Shell contribution WITHOUT materializing the operand (P2-S4). In shell mode a fac keeps only
+// the block STRUCTURE + the diagonal, but the call sites materialized full bs_diag_mul_* /
+// bs_transpose products as the addf operand — O(K³) block copies whose data the shell throws
+// away (the surviving ~550 s of build.sys at benzene M=3000). This inserts the contribution
+// straight from the STORED source block: structure = src's (bra,ket), swapped when transposed;
+// diagonal += coeff · sign(sector) · diag(src). The JW parity PX is ±1 per sector, so on a
+// diagonal (bra==ket) block a left/right parity product contributes one constant sign — and a
+// left+right pair squares to +1 (netpar = parL XOR parR). diag(srcᵀ) == diag(src). Values and
+// accumulation order are identical to bs_axpy_shell(materialized product) → bit-identical.
+void addf_shell(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double coeff,
+                bool transpose, bool netpar, const std::vector<SecRange>& secs, int M) {
+    if (O.secs.empty()) { O.secs = secs; O.M = M; }
+    Fac* tgt = nullptr;
+    for (Fac& f : O.facs)
+        if (!f.src && dot_eq(f.dot, D)) { tgt = &f; break; }
+    if (!tgt) {
+        Fac nf;
+        nf.dot = D;
+        nf.coeff = 1.0;
+        O.facs.push_back(std::move(nf));
+        tgt = &O.facs.back();
+    }
+    BlockSparseOp& dst = tgt->block;
+    for (int s = 0; s < src.nblocks(); ++s) {
+        const int bra = transpose ? src.ket[s] : src.bra[s];
+        const int ket = transpose ? src.bra[s] : src.ket[s];
+        const int r = transpose ? src.bcols(s) : src.brows(s);
+        const int c = transpose ? src.brows(s) : src.bcols(s);
+        int found = -1;
+        for (int d = 0; d < dst.nblocks(); ++d)
+            if (dst.bra[d] == bra && dst.ket[d] == ket) { found = d; break; }
+        if (found < 0) {
+            dst.bra.push_back(bra);
+            dst.ket.push_back(ket);
+            dst.blk.emplace_back(std::min(r, c), 1, 0.0);  // compact shell (diagonal-only)
+            dst.vrows.push_back(r);
+            dst.vcols.push_back(c);
+            found = dst.nblocks() - 1;
+        }
+        if (bra == ket) {  // diagonal sector → accumulate the signed diagonal (preconditioner)
+            const double sign = netpar ? ((secs[bra].q.n & 1) ? -1.0 : 1.0) : 1.0;
+            DenseMatrix& d = dst.blk[found];
+            const DenseMatrix& m = src.blk[s];
+            const int n = std::min(d.rows(), std::min(r, c));
+            for (int i = 0; i < n; ++i) d(i, 0) += coeff * sign * m(i, i);
+        }
+    }
 }
 
 int loc(const RenormBlock& X, int g) {
@@ -2068,40 +2141,67 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_S_forming(
     // at M=1500). The O(1) lookups remove both; unordered_map for the forms accumulation (O(1) push). At
     // N2 the scans are tiny so this is ~neutral; at benzene it is the fix.
     auto bkkey = [](int b, int k) { return (static_cast<long long>(b) << 20) | k; };
-    std::map<std::array<int, 3>, std::pair<const BlockSparseOp*, std::unordered_map<long long, int>>> cache;
-    std::unordered_map<const double*, std::vector<CompFormRed>> forms;
-    for (const SContrib& c : recipe) {
-        const std::array<int, 3> ck{c.key[0], c.key[1], c.did};
-        auto cit = cache.find(ck);
-        if (cit == cache.end()) {
-            const BlockSparseOp* outbs = nullptr;
-            auto sit = hostS.find({c.key[0], c.key[1]});
-            if (sit != hostS.end())
-                for (const Fac& f : sit->second.facs)
-                    if (dot_eq(f.dot, dots[c.did])) { outbs = &f.block; break; }
-            std::unordered_map<long long, int> bk;
-            if (outbs)
-                for (int y = 0; y < outbs->nblocks(); ++y) bk[bkkey(outbs->bra[y], outbs->ket[y])] = y;
-            cit = cache.emplace(ck, std::make_pair(outbs, std::move(bk))).first;
-        }
-        const BlockSparseOp* outbs = cit->second.first;
-        if (!outbs) continue;
-        const std::unordered_map<long long, int>& bk = cit->second.second;
-        const BlockSparseOp& src = *c.src;
-        for (int x = 0; x < src.nblocks(); ++x) {
-            double w = c.w;
-            if (c.parBra) w *= parity(src.bra[x]);
-            if (c.parKet) w *= parity(src.ket[x]);
-            const int ob = c.tr ? src.ket[x] : src.bra[x];
-            const int ok = c.tr ? src.bra[x] : src.ket[x];
-            auto bit = bk.find(bkkey(ob, ok));
-            if (bit == bk.end()) continue;  // host block must exist (recipe reproduces it)
-            const DenseMatrix& outblk = outbs->blk[bit->second];
-            forms[outblk.data().data()].push_back(
-                {src_ptr(src.blk[x]), w, c.tr ? 1 : 0, outblk.rows(), outblk.cols()});
+    // PARALLEL match (P2-R3; the measured 85% of compS-form): contribs grouped by output key
+    // (i,s) — each output fac belongs to exactly ONE group, so groups emit into private forms
+    // fragments concurrently and merge losslessly (every out-ptr appears in one fragment; the
+    // per-output CompFormRed order is the original order — contribs keep their relative order
+    // inside a group). src_ptr is made READ-ONLY for the parallel phase by pre-translating every
+    // source block once, sequentially (recipes reference only stored ops + bx.* elementaries).
+    {
+        std::unordered_set<const BlockSparseOp*> srcs;
+        for (const SContrib& c : recipe) srcs.insert(c.src);
+        for (const BlockSparseOp* s : srcs)
+            for (const DenseMatrix& b : s->blk) (void)src_ptr(b);
+    }
+    std::map<std::array<int, 2>, std::vector<int>> groups;  // (i,s) → contrib indices, in order
+    for (int ci = 0; ci < static_cast<int>(recipe.size()); ++ci)
+        groups[{recipe[ci].key[0], recipe[ci].key[1]}].push_back(ci);
+    std::vector<const std::vector<int>*> tasks;
+    tasks.reserve(groups.size());
+    for (auto& kv : groups) tasks.push_back(&kv.second);
+    std::vector<std::unordered_map<const double*, std::vector<CompFormRed>>> tforms(tasks.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int ti = 0; ti < static_cast<int>(tasks.size()); ++ti) {
+        // Per-task (output key, dot) memo — outputs are task-local, so the cache is too.
+        std::map<int, std::pair<const BlockSparseOp*, std::unordered_map<long long, int>>> cache;
+        auto& forms = tforms[ti];
+        for (const int ci : *tasks[ti]) {
+            const SContrib& c = recipe[ci];
+            auto cit = cache.find(c.did);
+            if (cit == cache.end()) {
+                const BlockSparseOp* outbs = nullptr;
+                auto sit = hostS.find({c.key[0], c.key[1]});
+                if (sit != hostS.end())
+                    for (const Fac& f : sit->second.facs)
+                        if (!f.src && dot_eq(f.dot, dots[c.did])) { outbs = &f.block; break; }  // borrows are uploads, never forming targets
+                std::unordered_map<long long, int> bk;
+                if (outbs)
+                    for (int y = 0; y < outbs->nblocks(); ++y) bk[bkkey(outbs->bra[y], outbs->ket[y])] = y;
+                cit = cache.emplace(c.did, std::make_pair(outbs, std::move(bk))).first;
+            }
+            const BlockSparseOp* outbs = cit->second.first;
+            if (!outbs) continue;
+            const std::unordered_map<long long, int>& bk = cit->second.second;
+            const BlockSparseOp& src = *c.src;
+            for (int x = 0; x < src.nblocks(); ++x) {
+                double w = c.w;
+                if (c.parBra) w *= parity(src.bra[x]);
+                if (c.parKet) w *= parity(src.ket[x]);
+                const int ob = c.tr ? src.ket[x] : src.bra[x];
+                const int ok = c.tr ? src.bra[x] : src.ket[x];
+                auto bit = bk.find(bkkey(ob, ok));
+                if (bit == bk.end()) continue;  // host block must exist (recipe reproduces it)
+                const int obi = bit->second;
+                const DenseMatrix& outblk = outbs->blk[obi];
+                forms[outblk.data().data()].push_back(
+                    {src_ptr(src.blk[x]), w, c.tr ? 1 : 0, outbs->brows(obi), outbs->bcols(obi)});
+            }
         }
     }
-    return {forms.begin(), forms.end()};
+    std::map<const double*, std::vector<CompFormRed>> out;
+    for (auto& f : tforms)
+        for (auto& kv : f) out[kv.first] = std::move(kv.second);
+    return out;
 }
 
 std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
@@ -2156,44 +2256,64 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
             }
 
     auto bkkey = [](int b, int k) { return (static_cast<long long>(b) << 20) | k; };
-    std::unordered_map<const BlockSparseOp*, std::unordered_map<long long, int>> bkcache;  // outbs → (bra,ket)→idx
-    std::unordered_map<const double*, std::vector<CompFormRed>> forms;
-    // emit: a (block ⊗ dot, coeff) contribution → the host fac carrying `dot` (dot_eq) → per output sector
-    // block a reduction out += coeff·src. bs_axpy (the host consolidation) adds sector (bra,ket) 1:1, so the
-    // forming is a pure element-wise reduction (transpose=0) with the source block matched by (bra,ket).
-    // The per-outbs (bra,ket)→index map is cached (bkcache) so the block lookup is O(1) not O(nblocks) — the
-    // linear scan is the benzene cost (many sector blocks at M=1500; compPQ/match).
-    auto emit = [&](const std::map<std::array<int, 4>, DotOp>& host, const std::array<int, 4>& key,
-                    const DenseMatrix& dot, const BlockSparseOp& B, double coeff) {
-        auto it = host.find(key);
-        if (it == host.end()) return;
-        const BlockSparseOp* outbs = nullptr;
-        for (const Fac& f : it->second.facs)
-            if (dot_eq(f.dot, dot)) { outbs = &f.block; break; }
-        if (!outbs) return;
-        auto bcit = bkcache.find(outbs);
-        if (bcit == bkcache.end()) {
-            std::unordered_map<long long, int> bk;
-            for (int y = 0; y < outbs->nblocks(); ++y) bk[bkkey(outbs->bra[y], outbs->ket[y])] = y;
-            bcit = bkcache.emplace(outbs, std::move(bk)).first;
-        }
-        const std::unordered_map<long long, int>& bk = bcit->second;
-        for (int x = 0; x < B.nblocks(); ++x) {
-            auto bit = bk.find(bkkey(B.bra[x], B.ket[x]));
-            if (bit == bk.end()) continue;  // host fac block must exist (the reduction reproduces it)
-            const DenseMatrix& ob = outbs->blk[bit->second];
-            forms[ob.data().data()].push_back({src_ptr(B.blk[x]), coeff, 0, ob.rows(), ob.cols()});
-        }
-    };
-
+    // PARALLEL emit (P2-R3; the measured 80% of compPQ-form): each (i,j,s,t) iteration writes only
+    // its own hostP/hostQ output facs → iterations emit into private forms fragments concurrently
+    // and merge losslessly. src_ptr is made READ-ONLY for the parallel phase by pre-translating
+    // every possible source block once, sequentially (bx elementaries + the PX-folded caches).
+    {
+        auto pump = [&](const BlockSparseOp& o) { for (const DenseMatrix& b : o.blk) (void)src_ptr(b); };
+        pump(bx.IX);
+        for (int a = 0; a < nl; ++a)
+            for (int sp = 0; sp < 2; ++sp) {
+                pump(bx.cre[a][sp]);
+                pump(bx.des[a][sp]);
+                if (sys) { pump(PXdesL[a][sp]); pump(desPXR[a][sp]); pump(crePXR[a][sp]); }
+            }
+    }
     // Mirror the P/Q dot-block build (build_{sys,env}_dotblocks, with_factors=true): same dedup half-storage
     // (P antisymmetric μ_i<μ_j, Q hermitian-paired μ_i≤μ_j), same integral weights, same (block,dot) split.
     auto lt = [&](int i, int j, int s, int t) { return (i * 2 + s) < (j * 2 + t); };
     auto le = [&](int i, int j, int s, int t) { return (i * 2 + s) <= (j * 2 + t); };
+    struct PQT { int i, j, s, t; };
+    std::vector<PQT> tasks;  // original loop order
     for (int i : externals)
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
-                for (int t = 0; t < 2; ++t) {
+                for (int t = 0; t < 2; ++t)
+                    if (lt(i, j, s, t) || le(i, j, s, t)) tasks.push_back({i, j, s, t});
+    std::vector<std::unordered_map<const double*, std::vector<CompFormRed>>> tforms(tasks.size());
+#pragma omp parallel for schedule(dynamic, 4)
+    for (int ti = 0; ti < static_cast<int>(tasks.size()); ++ti) {
+        const int i = tasks[ti].i, j = tasks[ti].j, s = tasks[ti].s, t = tasks[ti].t;
+        auto& forms = tforms[ti];
+        std::unordered_map<const BlockSparseOp*, std::unordered_map<long long, int>> bkcache;
+        // emit: a (block ⊗ dot, coeff) contribution → the host fac carrying `dot` (dot_eq) → per
+        // output sector block a reduction out += coeff·src, matched by (bra,ket) via the O(1) map.
+        auto emit = [&](const std::map<std::array<int, 4>, DotOp>& host, const std::array<int, 4>& key,
+                        const DenseMatrix& dot, const BlockSparseOp& B, double coeff) {
+            auto it = host.find(key);
+            if (it == host.end()) return;
+            const BlockSparseOp* outbs = nullptr;
+            for (const Fac& f : it->second.facs)
+                if (!f.src && dot_eq(f.dot, dot)) { outbs = &f.block; break; }  // borrows are uploads, never forming targets
+            if (!outbs) return;
+            auto bcit = bkcache.find(outbs);
+            if (bcit == bkcache.end()) {
+                std::unordered_map<long long, int> bk;
+                for (int y = 0; y < outbs->nblocks(); ++y) bk[bkkey(outbs->bra[y], outbs->ket[y])] = y;
+                bcit = bkcache.emplace(outbs, std::move(bk)).first;
+            }
+            const std::unordered_map<long long, int>& bk = bcit->second;
+            for (int x = 0; x < B.nblocks(); ++x) {
+                auto bit = bk.find(bkkey(B.bra[x], B.ket[x]));
+                if (bit == bk.end()) continue;  // host fac block must exist (the reduction reproduces it)
+                const int obi = bit->second;
+                const DenseMatrix& ob = outbs->blk[obi];
+                forms[ob.data().data()].push_back(
+                    {src_ptr(B.blk[x]), coeff, 0, outbs->brows(obi), outbs->bcols(obi)});
+            }
+        };
+        {
                     const std::array<int, 4> k{i, j, s, t};
                     if (lt(i, j, s, t)) {  // P (strict off-diagonal only)
                         // NB: the "oI" fac is the trivial identity-extension = 1·stored X.P block. Forming it
@@ -2253,8 +2373,14 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
                             if (v2 != 0.0) emit(hostQ, k, matmul(oc[t], oa[s]), bx.IX, -v2);
                         }
                     }
-                }
-    return {forms.begin(), forms.end()};
+        }
+    }
+    // Merge the per-task fragments (out-ptrs are disjoint across tasks — each output fac belongs
+    // to exactly one (i,j,s,t)); the std::map result orders by pointer, as before.
+    std::map<const double*, std::vector<CompFormRed>> out;
+    for (auto& f : tforms)
+        for (auto& kv : f) out[kv.first] = std::move(kv.second);
+    return out;
 }
 
 // FUSED form+project of the complementary S (complementary-operator Eqs 15-18, one device-resident pass — no round-trip):
@@ -2579,8 +2705,29 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                               bool skip_h, bool comp_shell) {
     const BSBlock bx = bs_block(X);
     const bool fuse = projC != nullptr;  // project+free each operator on build (no full 4M-dim set)
+    const bool borrow = with_factors && !fuse;  // factor (matvec) build → borrow-facs (RC1)
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
         addf_impl(O, std::forward<decltype(B)>(B), D, c, with_factors, bx.secs, bx.M);
+    };
+    // Borrow variant for the trivial single-term facs: B must be a STORED operator of X (or Y.IX/PX
+    // below) — NOT a bx.* local or a computed product. Falls back to the copying addf outside the
+    // factor build so the grow/materialize (blk[16]) paths are untouched.
+    auto addr = [&](DotOp& O, const BlockSparseOp& B, const DenseMatrix& D, double c) {
+        if (borrow) addf_ref(O, B, D, c, bx.secs, bx.M);
+        else addf_impl(O, B, D, c, with_factors, bx.secs, bx.M);
+    };
+    // Product contribution (P2-S4, see build_sys_dotblocks): shell mode skips the product
+    // materialization entirely (env order needs only the transpose case — parity sits in the dot).
+    auto adds = [&](DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double c,
+                    bool tr, bool parL, bool parR) {
+        if (O.shell_mode) {
+            addf_shell(O, src, D, c, tr, parL != parR, bx.secs, bx.M);
+            return;
+        }
+        BlockSparseOp B = tr ? bs_transpose(src) : src;
+        if (parL) B = bs_diag_mul_left(bx.PX, B);
+        if (parR) B = bs_diag_mul_right(B, bx.PX);
+        addf_impl(O, std::move(B), D, c, with_factors, bx.secs, bx.M);
     };
     // Finalize a freshly built keyed dot-operator: fused → project Cᵀ·O·C into the pre-created
     // *projOut slot (block-sparse, M-dim) and let the local 4M-dim O die; else move it into the
@@ -2616,16 +2763,24 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
     Y.qn.resize(4 * M);
     for (int c = 0; c < 4; ++c)
         for (int r = 0; r < M; ++r) Y.qn[c * M + r] = sq[c] + X.qn[r];
+    // Heap-owned once (ADDRESS-STABLE across the Y/CompH moves — a direct member would relocate
+    // on return-by-value/move and dangle every borrow); borrow-fac targets.
+    if (borrow) { Y.IX = std::make_shared<BlockSparseOp>(bx.IX); Y.PX = std::make_shared<BlockSparseOp>(bx.PX); }
+    // Borrow-safe operand refs: in the factor build point at storage that outlives the CompH
+    // (X's stored ops — bx.cre/des/H are verbatim copies of them — and *Y.IX). Outside it, bx.
+    const BlockSparseOp& rIX = borrow ? *Y.IX : bx.IX;
+    auto rcre = [&](int a, int s) -> const BlockSparseOp& { return borrow ? X.cre[a][s] : bx.cre[a][s]; };
+    auto rdes = [&](int a, int s) -> const BlockSparseOp& { return borrow ? X.des[a][s] : bx.des[a][s]; };
 
     // only_h builds just the block Hamiltonian below (for the warm-up's truncation C) — skip the
     // cre/A/B/P/Q/S families entirely. (H uses bx.cre and X's operators, not Y's families, so this
     // is safe.) cre is still built for the full path because H's projection does not need it.
     // --- normal a† (cre): a†_p = I_X ⊗ a†_p ; a†_i = o_P ⊗ a†_i^X (p-parity left) ---
     if (!only_h) {
-        for (int s = 0; s < 2; ++s) addf(Y.cre[{p, s}], bx.IX, oc[s], 1.0);
+        for (int s = 0; s < 2; ++s) addr(Y.cre[{p, s}], rIX, oc[s], 1.0);
         for (int i : Sorb)
             for (int s = 0; s < 2; ++s)
-                addf(Y.cre[{i, s}], bx.cre[loc(X, i)][s], oP, 1.0);
+                addr(Y.cre[{i, s}], rcre(loc(X, i), s), oP, 1.0);
     }
 
     // --- normal A=a†a†, B=a†a (i,j ∈ {p}∪X). Only when env is the SHORTER (normal) block. ---
@@ -2660,18 +2815,18 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                         const bool wantA = !dedup || lt(gi, gj, s, t);
                         const bool wantB = !dedup || le(gi, gj, s, t);
                         DotOp A, B;  // local — projected+freed (fuse) or moved into the map below
-                        if (!ip && !jp) {
-                            if (wantA) addf(A, X.A.m.at({gi, gj, s, t}), oI, 1.0);
-                            if (wantB) addf(B, X.B.m.at({gi, gj, s, t}), oI, 1.0);
+                        if (!ip && !jp) {  // env order: parity in the DOT → all pure borrows
+                            if (wantA) addr(A, X.A.m.at({gi, gj, s, t}), oI, 1.0);
+                            if (wantB) addr(B, X.B.m.at({gi, gj, s, t}), oI, 1.0);
                         } else if (ip && !jp) {
-                            if (wantA) addf(A, bx.cre[loc(X, gj)][t], matmul(oc[s], oP), 1.0);
-                            if (wantB) addf(B, bx.des[loc(X, gj)][t], matmul(oc[s], oP), 1.0);
+                            if (wantA) addr(A, rcre(loc(X, gj), t), matmul(oc[s], oP), 1.0);
+                            if (wantB) addr(B, rdes(loc(X, gj), t), matmul(oc[s], oP), 1.0);
                         } else if (!ip && jp) {
-                            if (wantA) addf(A, bx.cre[loc(X, gi)][s], matmul(oP, oc[t]), 1.0);
-                            if (wantB) addf(B, bx.cre[loc(X, gi)][s], matmul(oP, oa[t]), 1.0);
+                            if (wantA) addr(A, rcre(loc(X, gi), s), matmul(oP, oc[t]), 1.0);
+                            if (wantB) addr(B, rcre(loc(X, gi), s), matmul(oP, oa[t]), 1.0);
                         } else {
-                            if (wantA) addf(A, bx.IX, matmul(oc[s], oc[t]), 1.0);
-                            if (wantB) addf(B, bx.IX, matmul(oc[s], oa[t]), 1.0);
+                            if (wantA) addr(A, rIX, matmul(oc[s], oc[t]), 1.0);
+                            if (wantB) addr(B, rIX, matmul(oc[s], oa[t]), 1.0);
                         }
                         if (wantA) put4(Y.A, pA, {gi, gj, s, t}, std::move(A));
                         if (wantB) put4(Y.B, pB, {gi, gj, s, t}, std::move(B));
@@ -2708,7 +2863,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                         if (!wantP && !wantQ) continue;
                         DotOp P;  // local — projected+freed (fuse) or moved into the map below
                         if (wantP) {
-                            addf(P, X.P.m.at({i, j, s, t}), oI, 1.0);  // trivial (materialized, uploaded)
+                            addr(P, X.P.m.at({i, j, s, t}), oI, 1.0);  // trivial (borrowed, uploaded)
                             P.shell_mode = comp_shell;  // the reductions below are GPU-formed → shell them
                             for (int l : Sorb) {  // k=p
                                 const double v = ints.v(i, p, j, l, s, t);
@@ -2724,7 +2879,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
 
                         DotOp Q;  // local — projected+freed (fuse) or moved into the map below
                         if (wantQ) {
-                            addf(Q, X.Q.m.at({i, j, s, t}), oI, 1.0);  // trivial (materialized, uploaded)
+                            addr(Q, X.Q.m.at({i, j, s, t}), oI, 1.0);  // trivial (borrowed, uploaded)
                             Q.shell_mode = comp_shell;  // the reductions below are GPU-formed → shell them
                             if (s == t)
                                 for (int lam = 0; lam < 2; ++lam) {
@@ -2785,7 +2940,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                     for (int gj : Sorb)
                         for (int gl : Sorb) {  // k=p
                             const double v = ints.v(i, gj, p, gl, s, t);
-                            if (v != 0.0) addf(O, bs_transpose(X.A.m.at({gj, gl, s, t})), oc[t], v);
+                            if (v != 0.0) adds(O, X.A.m.at({gj, gl, s, t}), oc[t], v, true, false, false);
                         }
                     for (int gj : Sorb)
                         for (int gk : Sorb) {  // l=p
@@ -2818,8 +2973,8 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
     // skip_h ⇒ formed on the GPU by the caller (build_comp_H_facs_env_gpu, complementary-operator step 1). ---
     if (!skip_h) {
         const ExplicitBlock dp = build_explicit_block({p});
-        addf(Y.H, bx.IX, block_hamiltonian(dp, ints), 1.0);  // h_c2 (centre-site Hamiltonian)
-        addf(Y.H, bx.H, oI, 1.0);                             // H^Rb (single renormalized matrix)
+        addr(Y.H, rIX, block_hamiltonian(dp, ints), 1.0);        // h_c2 (centre-site Hamiltonian)
+        addr(Y.H, borrow ? X.H : bx.H, oI, 1.0);                 // H^Rb (single renormalized matrix)
         // c2<->Rb internal coupling (cre.S, S_p, A.comp_P, B.comp_Q) — env mirror of the sys relocation.
         // In the MATVEC build (with_factors && !fuse) it is NOT folded into Y.H; build_comp emits it as
         // explicit Quads reusing Rb's STORED cre/S/A/B as O^R (disk-streamable). Fused-grow / dense
@@ -2878,8 +3033,29 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                               bool skip_h, bool comp_shell) {
     const BSBlock bx = bs_block(X);
     const bool fuse = projC != nullptr;  // project+free each operator on build (see build_env_dotblocks)
+    const bool borrow = with_factors && !fuse;  // factor (matvec) build → borrow-facs (RC1)
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
         addf_impl(O, std::forward<decltype(B)>(B), D, c, with_factors, bx.secs, bx.M);
+    };
+    // Borrow variant for the trivial single-term facs (see build_env_dotblocks).
+    auto addr = [&](DotOp& O, const BlockSparseOp& B, const DenseMatrix& D, double c) {
+        if (borrow) addf_ref(O, B, D, c, bx.secs, bx.M);
+        else addf_impl(O, B, D, c, with_factors, bx.secs, bx.M);
+    };
+    // Product contribution (P2-S4): src transformed by transpose/left-parity/right-parity. In shell
+    // mode the product is NEVER materialized (addf_shell reads structure + signed diagonal straight
+    // from src — the O(K³) product copies were the surviving build.sys cost); otherwise (CPU oracle,
+    // grow) build the same product the old sites built, in the same operation order.
+    auto adds = [&](DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double c,
+                    bool tr, bool parL, bool parR) {
+        if (O.shell_mode) {
+            addf_shell(O, src, D, c, tr, parL != parR, bx.secs, bx.M);
+            return;
+        }
+        BlockSparseOp B = tr ? bs_transpose(src) : src;
+        if (parL) B = bs_diag_mul_left(bx.PX, B);
+        if (parR) B = bs_diag_mul_right(B, bx.PX);
+        addf_impl(O, std::move(B), D, c, with_factors, bx.secs, bx.M);
     };
     auto put4 = [&](std::map<std::array<int, 4>, DotOp>& raw, OpStore<std::array<int, 4>>* proj,
                     const std::array<int, 4>& k, DotOp&& O) {
@@ -2910,13 +3086,19 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
     Y.qn.resize(4 * M);
     for (int x = 0; x < M; ++x)
         for (int d = 0; d < 4; ++d) Y.qn[x * 4 + d] = X.qn[x] + sq[d];
+    // Heap-owned once (address-stable across Y/CompH moves; see build_env_dotblocks).
+    if (borrow) { Y.IX = std::make_shared<BlockSparseOp>(bx.IX); Y.PX = std::make_shared<BlockSparseOp>(bx.PX); }
+    // Borrow-safe operand refs (see build_env_dotblocks): X's stored ops / *Y.IX / *Y.PX.
+    const BlockSparseOp& rIX = borrow ? *Y.IX : bx.IX;
+    const BlockSparseOp& rPX = borrow ? *Y.PX : bx.PX;
+    auto rcre = [&](int a, int s) -> const BlockSparseOp& { return borrow ? X.cre[a][s] : bx.cre[a][s]; };
 
     // --- normal a† (cre): a†_i^X ⊗ I (i∈X) ; P^X ⊗ a†_p (new site, block parity) ---
     for (int i : Sorb)
         for (int s = 0; s < 2; ++s)
-            addf(Y.cre[{i, s}], bx.cre[loc(X, i)][s], Idot, 1.0);
+            addr(Y.cre[{i, s}], rcre(loc(X, i), s), Idot, 1.0);
     for (int s = 0; s < 2; ++s)
-        addf(Y.cre[{p, s}], bx.PX, oc[s], 1.0);
+        addr(Y.cre[{p, s}], rPX, oc[s], 1.0);
 
     // --- normal A=a†a†, B=a†a (i,j ∈ X ∪ {p}) — only when sys is the normal block ---
     // Pre-create the map entries (serial), then fill them in parallel: each (gi,gj,s,t) writes its
@@ -2948,18 +3130,18 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                         const bool wantA = !dedup || lt(gi, gj, s, t);
                         const bool wantB = !dedup || le(gi, gj, s, t);
                         DotOp A, B;  // local — projected+freed (fuse) or moved into the map below
-                        if (!ip && !jp) {
-                            if (wantA) addf(A, X.A.m.at({gi, gj, s, t}), Idot, 1.0);
-                            if (wantB) addf(B, X.B.m.at({gi, gj, s, t}), Idot, 1.0);
-                        } else if (!ip && jp) {
+                        if (!ip && !jp) {  // pure stored-op extensions → borrows
+                            if (wantA) addr(A, X.A.m.at({gi, gj, s, t}), Idot, 1.0);
+                            if (wantB) addr(B, X.B.m.at({gi, gj, s, t}), Idot, 1.0);
+                        } else if (!ip && jp) {  // PX-scaled products (sys JW in the block) — owned (S2 target)
                             if (wantA) addf(A, bs_diag_mul_right(bx.cre[loc(X, gi)][s], bx.PX), oc[t], 1.0);
                             if (wantB) addf(B, bs_diag_mul_right(bx.cre[loc(X, gi)][s], bx.PX), oa[t], 1.0);
                         } else if (ip && !jp) {
                             if (wantA) addf(A, bs_diag_mul_left(bx.PX, bx.cre[loc(X, gj)][t]), oc[s], 1.0);
                             if (wantB) addf(B, bs_diag_mul_left(bx.PX, bx.des[loc(X, gj)][t]), oc[s], 1.0);
                         } else {
-                            if (wantA) addf(A, bx.IX, matmul(oc[s], oc[t]), 1.0);
-                            if (wantB) addf(B, bx.IX, matmul(oc[s], oa[t]), 1.0);
+                            if (wantA) addr(A, rIX, matmul(oc[s], oc[t]), 1.0);
+                            if (wantB) addr(B, rIX, matmul(oc[s], oa[t]), 1.0);
                         }
                         if (wantA) put4(Y.A, pA, {gi, gj, s, t}, std::move(A));
                         if (wantB) put4(Y.B, pB, {gi, gj, s, t}, std::move(B));
@@ -2996,15 +3178,15 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                         if (!wantP && !wantQ) continue;
                         DotOp P;  // local — projected+freed (fuse) or moved into the map below
                         if (wantP) {
-                            addf(P, X.P.m.at({i, j, s, t}), Idot, 1.0);  // trivial (materialized, uploaded)
+                            addr(P, X.P.m.at({i, j, s, t}), Idot, 1.0);  // trivial (borrowed, uploaded)
                             P.shell_mode = comp_shell;  // the reductions below are GPU-formed → shell them
                             for (int gk : Sorb) {  // l=p
                                 const double v = ints.v(i, gk, j, p, s, t);
-                                if (v != 0.0) addf(P, bs_diag_mul_left(bx.PX, bx.des[loc(X, gk)][s]), oa[t], 0.5 * v);
+                                if (v != 0.0) adds(P, bx.des[loc(X, gk)][s], oa[t], 0.5 * v, false, true, false);
                             }
                             for (int gl : Sorb) {  // k=p
                                 const double v = ints.v(i, p, j, gl, s, t);
-                                if (v != 0.0) addf(P, bs_diag_mul_right(bx.des[loc(X, gl)][t], bx.PX), oa[s], 0.5 * v);
+                                if (v != 0.0) adds(P, bx.des[loc(X, gl)][t], oa[s], 0.5 * v, false, false, true);
                             }
                             const double v = ints.v(i, p, j, p, s, t);
                             if (v != 0.0) addf(P, bx.IX, matmul(oa[t], oa[s]), 0.5 * v);
@@ -3012,28 +3194,28 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
 
                         DotOp Q;  // local — projected+freed (fuse) or moved into the map below
                         if (wantQ) {
-                            addf(Q, X.Q.m.at({i, j, s, t}), Idot, 1.0);  // trivial (materialized, uploaded)
+                            addr(Q, X.Q.m.at({i, j, s, t}), Idot, 1.0);  // trivial (borrowed, uploaded)
                             Q.shell_mode = comp_shell;  // the reductions below are GPU-formed → shell them
                             if (s == t)
                                 for (int lam = 0; lam < 2; ++lam) {
                                     for (int gl : Sorb) {  // k=p
                                         const double v = ints.v(i, j, p, gl, s, lam);
-                                        if (v != 0.0) addf(Q, bs_diag_mul_left(bx.PX, bx.des[loc(X, gl)][lam]), oc[lam], v);
+                                        if (v != 0.0) adds(Q, bx.des[loc(X, gl)][lam], oc[lam], v, false, true, false);
                                     }
                                     for (int gk : Sorb) {  // l=p
                                         const double v = ints.v(i, j, gk, p, s, lam);
-                                        if (v != 0.0) addf(Q, bs_diag_mul_right(bx.cre[loc(X, gk)][lam], bx.PX), oa[lam], v);
+                                        if (v != 0.0) adds(Q, bx.cre[loc(X, gk)][lam], oa[lam], v, false, false, true);
                                     }
                                     const double vpp = ints.v(i, j, p, p, s, lam);
                                     if (vpp != 0.0) addf(Q, bx.IX, matmul(oc[lam], oa[lam]), vpp);
                                 }
                             for (int gl : Sorb) {  // exchange k=p
                                 const double v = ints.v(i, gl, p, j, s, t);
-                                if (v != 0.0) addf(Q, bs_diag_mul_left(bx.PX, bx.des[loc(X, gl)][s]), oc[t], -v);
+                                if (v != 0.0) adds(Q, bx.des[loc(X, gl)][s], oc[t], -v, false, true, false);
                             }
                             for (int gk : Sorb) {  // exchange l=p
                                 const double v = ints.v(i, p, gk, j, s, t);
-                                if (v != 0.0) addf(Q, bs_diag_mul_right(bx.cre[loc(X, gk)][t], bx.PX), oa[s], -v);
+                                if (v != 0.0) adds(Q, bx.cre[loc(X, gk)][t], oa[s], -v, false, false, true);
                             }
                             const double v2 = ints.v(i, p, p, j, s, t);
                             if (v2 != 0.0) addf(Q, bx.IX, matmul(oc[t], oa[s]), -v2);
@@ -3065,18 +3247,18 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                     for (int gk : Sorb)
                         for (int gl : Sorb) {
                             const double v = ints.v(i, p, gk, gl, s, t);
-                            if (v != 0.0) addf(O, bs_diag_mul_right(X.B.m.at({gk, gl, t, t}), bx.PX), oa[s], v);
+                            if (v != 0.0) adds(O, X.B.m.at({gk, gl, t, t}), oa[s], v, false, false, true);
                         }
                     for (int gj : Sorb)
                         for (int gl : Sorb) {
                             const double v = ints.v(i, gj, p, gl, s, t);
                             if (v != 0.0)
-                                addf(O, bs_diag_mul_left(bx.PX, bs_transpose(X.A.m.at({gj, gl, s, t}))), oc[t], v);
+                                adds(O, X.A.m.at({gj, gl, s, t}), oc[t], v, true, true, false);
                         }
                     for (int gj : Sorb)
                         for (int gk : Sorb) {
                             const double v = ints.v(i, gj, gk, p, s, t);
-                            if (v != 0.0) addf(O, bs_diag_mul_left(bx.PX, X.B.m.at({gk, gj, t, s})), oa[t], -v);
+                            if (v != 0.0) adds(O, X.B.m.at({gk, gj, t, s}), oa[t], -v, false, true, false);
                         }
                     for (int gj : Sorb) {
                         const double v = ints.v(i, gj, p, p, s, t);
@@ -3085,8 +3267,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                     for (int gl : Sorb) {
                         const double v = ints.v(i, p, p, gl, s, t);
                         if (v != 0.0)
-                            addf(O, bs_diag_mul_right(bs_diag_mul_left(bx.PX, bx.des[loc(X, gl)][t]), bx.PX),
-                                 matmul(oc[t], oa[s]), v);
+                            adds(O, bx.des[loc(X, gl)][t], matmul(oc[t], oa[s]), v, false, true, true);
                     }
                     for (int gk : Sorb) {
                         const double v = ints.v(i, p, gk, p, s, t);
@@ -3104,8 +3285,8 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
     // skip_h ⇒ formed on the GPU by the caller (build_comp_H_facs_sys_gpu, complementary-operator step 1). ---
     if (!skip_h) {
         const ExplicitBlock dp = build_explicit_block({p});
-        addf(Y.H, bx.H, Idot, 1.0);                          // H^Lb (single renormalized matrix)
-        addf(Y.H, bx.IX, block_hamiltonian(dp, ints), 1.0);  // h_c1 (centre-site Hamiltonian)
+        addr(Y.H, borrow ? X.H : bx.H, Idot, 1.0);               // H^Lb (single renormalized matrix)
+        addr(Y.H, rIX, block_hamiltonian(dp, ints), 1.0);        // h_c1 (centre-site Hamiltonian)
         // Lb<->c1 internal coupling (cre.S, S_p, A.comp_P, B.comp_Q). complementary-operator-faithful relocation: in the
         // MATVEC build (with_factors && !fuse) it is NOT folded into Y.H — build_comp emits it as explicit
         // Quads that REUSE Lb's STORED cre/S/A/B as O^L (disk-streamable; no copy/transpose/parity-scale)

@@ -6,7 +6,10 @@
 namespace dmrg {
 
 AsyncOoc::AsyncOoc(BlockPager& pager, bool async) : pager_(pager), async_(async) {
-    if (async_) worker_ = std::thread([this] { worker_loop(); });
+    if (async_) {
+        w_save_ = std::thread([this] { worker_loop(true); });
+        w_load_ = std::thread([this] { worker_loop(false); });
+    }
 }
 
 AsyncOoc::~AsyncOoc() {
@@ -14,25 +17,30 @@ AsyncOoc::~AsyncOoc() {
     {
         std::lock_guard<std::mutex> lk(m_);
         stop_ = true;
-        q_.push_back({Task::kStop, 0, 0, nullptr});
     }
-    cv_.notify_all();
-    if (worker_.joinable()) worker_.join();
+    cv_save_.notify_all();
+    cv_load_.notify_all();
+    if (w_save_.joinable()) w_save_.join();  // drains its queue first (pending saves reach disk)
+    if (w_load_.joinable()) w_load_.join();
 }
 
-// Worker: pop a task under the lock, then do the (slow) disk I/O WITHOUT the lock so it overlaps the main
-// thread's compute + enqueues, then re-lock to publish completion. Serial FIFO — I/O is disk-bound, so the
-// win is overlapping I/O with COMPUTE, not I/O with I/O.
-void AsyncOoc::worker_loop() {
+// Workers: pop a task under the lock, then do the (slow) disk I/O WITHOUT the lock so it overlaps the
+// main thread's compute + enqueues, then re-lock to publish completion. P1: SEPARATE save and load
+// workers — with one shared FIFO a 15-30 GB write-back queued ahead of the next prefetch delayed the
+// load past its hide window (the measured residual load wait). Each queue stays FIFO; on stop a worker
+// drains its remaining tasks (saves must reach disk) before exiting.
+void AsyncOoc::worker_loop(bool saves) {
+    std::deque<Task>& q = saves ? qs_ : ql_;
+    std::condition_variable& cv = saves ? cv_save_ : cv_load_;
     for (;;) {
         Task t;
         {
             std::unique_lock<std::mutex> lk(m_);
-            cv_.wait(lk, [this] { return !q_.empty(); });
-            t = q_.front();
-            q_.pop_front();
+            cv.wait(lk, [&] { return stop_ || !q.empty(); });
+            if (q.empty()) return;  // stop requested and the queue is drained
+            t = q.front();
+            q.pop_front();
         }
-        if (t.kind == Task::kStop) return;
         if (t.kind == Task::kSave) {
             pager_.save(t.side, t.idx, *t.src);  // read the borrowed block → disk (no lock held)
             {
@@ -41,6 +49,13 @@ void AsyncOoc::worker_loop() {
             }
             done_cv_.notify_all();
         } else {  // kLoad
+            {
+                // Cross-queue ordering: a pending save of the SAME key must reach disk before the
+                // load reads the file (the old single FIFO serialized this implicitly; two workers
+                // would race a half-written file). Saves never wait on loads → no cycle.
+                std::unique_lock<std::mutex> lk(m_);
+                done_cv_.wait(lk, [&] { return saving_.find(key(t.side, t.idx)) == saving_.end(); });
+            }
             RenormBlock b = pager_.load(t.side, t.idx);  // disk → block (no lock held)
             {
                 std::lock_guard<std::mutex> lk(m_);
@@ -61,9 +76,9 @@ void AsyncOoc::save(char side, int idx, const RenormBlock& b) {
         // so this is a no-op in practice — but it guarantees ensure() can never hand back a stale version).
         ready_.erase(key(side, idx));
         saving_.insert(key(side, idx));
-        q_.push_back({Task::kSave, side, idx, &b});
+        qs_.push_back({Task::kSave, side, idx, &b});
     }
-    cv_.notify_all();
+    cv_save_.notify_all();
 }
 
 void AsyncOoc::wait_saved(char side, int idx) {
@@ -80,8 +95,8 @@ void AsyncOoc::prefetch(char side, int idx) {
     const Key k = key(side, idx);
     if (loading_.count(k) || ready_.count(k)) return;  // already prefetched (in flight or done)
     loading_.insert(k);
-    q_.push_back({Task::kLoad, side, idx, nullptr});
-    cv_.notify_all();
+    ql_.push_back({Task::kLoad, side, idx, nullptr});
+    cv_load_.notify_all();
 }
 
 RenormBlock AsyncOoc::ensure(char side, int idx) {

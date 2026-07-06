@@ -44,13 +44,16 @@ struct GpuCompBsPlan {
     };
     std::vector<G1> g1;
 
-    // Stage-2: V[v_off] (rows×cols, ld=cols) = op(A) · B. A = op_data[a_op] (a_ld-wide), transA;
-    // B = U[b_off] (k×cols, ld=cols). a_op < 0 → identity copy (V = U).
+    // Stage-2: V[v_off] (rows×cols, ld=cols) = sgn · op(A) · B. A = op_data[a_op] (a_ld-wide),
+    // transA; B = U[b_off] (k×cols, ld=cols). a_op < 0 → identity copy (V = U). sgn (P2-V6)
+    // carries the odd-h.c. column parity (-1)^{N_L(ket)} — constant per operand block — as the
+    // batched-GEMM group alpha instead of a column-scaled operator copy (the former scaledOL).
     struct G2 {
         int color, rows, cols, k;
         int a_op, a_ld;
         bool transA;
         int b_off, v_off;
+        double sgn = 1.0;
     };
     std::vector<G2> g2;
 
@@ -107,17 +110,33 @@ class GpuCompBs {
     // psi = packed input (plan.total_psi doubles, canonical order); sig = packed output
     // (plan.total_sig doubles). The caller packs/unpacks the DotBlockVec (CompBatched helpers).
     void apply(const double* psi, double* sig);
+    // Device-pointer variant (P5 device-Davidson): d_psi/d_sig are DEVICE buffers; no PCIe
+    // transfer. The ctor's pointer arrays bake in the internal buffers, so this D2D-copies
+    // in/out of them — negligible next to the GEMMs.
+    void apply_dev(const double* d_psi, double* d_sig);
 
   private:
+    void pipeline_();  // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
     struct Impl;
     Impl* impl_;
 };
+
+// Device-resident Davidson (P5/RC4): the Krylov subspace (V and W = H·V, up to maxdim columns)
+// lives on the GPU; per iteration only the k×k Rayleigh matrix and scalars cross PCIe — the
+// σ-vector never round-trips to the host. The k×k eigh stays on the host. h_diag/h_psi are the
+// PACKED preconditioner diagonal and guess (h_psi receives the converged vector). maxdim is
+// clamped to the free VRAM; THROWS when CUDA/VRAM cannot support the run (the caller falls back
+// to the host Davidson). Gram-Schmidt is classical-twice (CGS2) vs the host's modified-twice —
+// equally robust, last-digit numeric differences (the GPU path is tolerance-gated anyway).
+double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h_psi,
+                           int max_it, int maxdim, double rtol);
 
 // Peak device memory observed this process (0 on the CPU-only stub). pool = Σ data-buffer slots
 // (isolates the chunking effect); vram = peak (total−free) via cudaMemGetInfo (incl. CUDA/cuBLAS
 // context — the true VRAM, WSL2-reliable unlike the nvidia-smi CLI). Both in bytes.
 std::size_t gpu_bs_pool_peak_bytes();
 std::size_t gpu_bs_vram_peak_bytes();
+double gpu_comp_gemm_flops();  // cumulative 2mnk executed by GpuCompBs::apply (P6 TFLOPS counter)
 std::size_t gpu_bs_op_peak_bytes();  // running max d_op (resident operator pool) — the meaningful
                                      // operator VRAM (total VRAM is dominated by the dynamic U/V budget)
 std::size_t gpu_bs_clean_free_bytes();  // free VRAM baseline captured before the pool grew (0 = no device)

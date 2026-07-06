@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -518,7 +520,9 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     struct ProfSnap {
         double wall = 0, build = 0, mv = 0, dec = 0, grow = 0, pred = 0, os = 0, ol = 0;
         double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
+        double mvf = 0, gwf = 0;  // cumulative FP64 GEMM flops: matvec (GpuCompBs) / grow (resident executor)
         double b_sys = 0, b_env = 0, b_cS = 0, b_cPQ = 0, b_asm = 0;
+        double cs_bs = 0, cs_rec = 0, cs_mat = 0, cq_bs = 0, cq_mat = 0;  // forming sub-splits
         double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0;
         double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0;  // gpu_proj internals
     };
@@ -528,9 +532,13 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         s.os = use_ooc ? ooc->save_wait_s() : T_ooc_save;
         s.ol = use_ooc ? ooc->load_wait_s() : T_ooc_load;
         bsprof_snapshot(s.bs); gpu_res_prof_seconds(s.rg); gpu_res_prof_hpsplit(s.hp);
+        s.mvf = gpu_comp_gemm_flops(); s.gwf = gpu_res_gemm_flops();
         s.b_sys = cprof_get("build/sys"); s.b_env = cprof_get("build/env");
         s.b_cS = cprof_get("build/compS-form"); s.b_cPQ = cprof_get("build/compPQ-form");
         s.b_asm = cprof_get("build/assembly");
+        s.cs_bs = cprof_get("compS/bsblock"); s.cs_rec = cprof_get("compS/recipe");
+        s.cs_mat = cprof_get("compS/match");
+        s.cq_bs = cprof_get("compPQ/bsblock"); s.cq_mat = cprof_get("compPQ/match");
         s.g_proj = cprof_get("grow/gpu_proj"); s.g_fq = cprof_get("grow/gpu_formQ");
         s.g_fp = cprof_get("grow/gpu_formP"); s.g_con = cprof_get("grow/construct");
         s.g_recipe = cprof_get("grow/recipe"); s.g_fexec = cprof_get("grow/fap_exec");
@@ -587,7 +595,13 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                      b_cPQ = dl(a.b_cPQ, b.b_cPQ), b_asm = dl(a.b_asm, b.b_asm);
         row(0, "build", "[CPU]", d_build, "");
         kid(2, "sys", "[CPU]", b_sys); kid(2, "env", "[CPU]", b_env);
-        kid(2, "compS-form", "[CPU]", b_cS); kid(2, "compPQ-form", "[CPU]", b_cPQ);
+        kid(2, "compS-form", "[CPU]", b_cS);
+        kid(4, "bsblock", "[CPU]", dl(a.cs_bs, b.cs_bs));
+        kid(4, "recipe", "[CPU]", dl(a.cs_rec, b.cs_rec));
+        kid(4, "match", "[CPU]", dl(a.cs_mat, b.cs_mat));
+        kid(2, "compPQ-form", "[CPU]", b_cPQ);
+        kid(4, "bsblock", "[CPU]", dl(a.cq_bs, b.cq_bs));
+        kid(4, "match", "[CPU]", dl(a.cq_mat, b.cq_mat));
         kid(2, "assembly", "[CPU]", b_asm);
         kid(2, "(other)", "[CPU]", d_build - b_sys - b_env - b_cS - b_cPQ - b_asm);
         // matvec [GPU·CPU·IO] — Davidson; children are the resource split, echoed inline on the header
@@ -596,7 +610,15 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                      mv_xfer = dl(a.bs[1], b.bs[1]) + dl(a.bs[4], b.bs[4]);
         split(sbuf, sizeof(sbuf), mv_gemm + mv_kern, mv_xfer, d_mv);
         row(0, "matvec", "[GPU·CPU·IO]", d_mv, sbuf);
-        kid(2, "gemm", "[GPU]", mv_gemm); kid(2, "kern", "[GPU]", mv_kern);
+        // gemm row with achieved FP64 throughput (P6): delta flops / gemm seconds. Paper reference:
+        // 13-15 TFLOPS on an A100 (FP64 tensor cores) — if we sit far below, chase math mode/batching.
+        {
+            char tf[32] = "";
+            const double df = dl(a.mvf, b.mvf);
+            if (mv_gemm > 0.05 && df > 0) std::snprintf(tf, sizeof(tf), "(%.2f TFLOPS)", df / 1e12 / mv_gemm);
+            if (mv_gemm > 0.05) row(2, "gemm", "[GPU]", mv_gemm, tf);
+        }
+        kid(2, "kern", "[GPU]", mv_kern);
         kid(2, "transfer", "[IO]", mv_xfer); kid(2, "host", "[CPU]", d_mv - mv_gemm - mv_kern - mv_xfer);
         // decimate [CPU] — density matrix + per-sector eigh
         row(0, "decimate", "[CPU]", dl(a.dec, b.dec), "");
@@ -608,6 +630,13 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         const double gr_gpu = dl(a.rg[1], b.rg[1]) + dl(a.rg[2], b.rg[2]),
                      gr_xfer = dl(a.rg[0], b.rg[0]) + dl(a.rg[3], b.rg[3]);
         split(sbuf, sizeof(sbuf), gr_gpu, gr_xfer, d_grow);
+        {  // P6: grow GEMM throughput appended to the resource split (rg[1] = the executor's gemm s)
+            const double df = dl(a.gwf, b.gwf), gs = dl(a.rg[1], b.rg[1]);
+            if (gs > 0.05 && df > 0) {
+                const std::size_t len = std::strlen(sbuf);
+                std::snprintf(sbuf + len, sizeof(sbuf) - len, " · %.2f TFLOPS", df / 1e12 / gs);
+            }
+        }
         row(0, "grow", "[GPU·CPU·IO]", d_grow, sbuf);
         row(2, "gpu_proj (project)", "[GPU·CPU·IO]", g_proj, "");
         kid(4, "recipe", "[CPU]", dl(a.g_recipe, b.g_recipe));
@@ -726,6 +755,24 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     // kernel). Complementary ops for every orbital (a superset of what any edge bond requests).
     const RenormBlock vac = init_vacuum_block(complement(-1, -1));
 
+    // G1 (no grow operator round-trip): a 2-slot device-resident ping-pong. Each GPU grow KEEPS its output
+    // block's A,B resident in one slot; the NEXT grow REFERENCES it as the projection source instead of
+    // re-staging+re-uploading them (the staging-concat the complementary-operator model eliminates by keeping renormalized
+    // operators on the GPU). g1prev = the slot holding the last-grown block; g1prevBond = its block index
+    // (a valid source only for the immediately-adjacent grow in the chain — reset at each sweep-half
+    // boundary where the chain breaks, and whenever a stash did not fit the VRAM budget). Buffers persist
+    // across sweeps (reused). The idle stash sits resident through the intervening Davidson; at M=1500 on a
+    // 64 GB A100 the two ~5 GB slots fit under the ~26 GB matvec peak (the adaptive U/V budget sees the
+    // reduced free VRAM and sizes down automatically).
+    GpuBondCtx g1slot[2];
+    GpuBondCtx* g1prev = nullptr;
+    int g1prevBond = -100, g1fill = 0;
+    auto g1_reset = [&] { g1prev = nullptr; g1prevBond = -100; };
+    // (P4) The intervening bond MATVEC also references the stash: its borrow-facs point at the
+    // same stored host blocks the stash registered — set_op_ctx below. Declared BEFORE solve so
+    // the lambda captures them.
+
+
     // Solve the two-site problem at bond b → fills psiBv (the block-sparse two-site wavefunction)
     // and the superblock qn vectors. Edge bonds use the vacuum boundary block, so EVERY bond runs
     // through the same complementary-operator dot-block path (no separate edge kernel).
@@ -771,6 +818,17 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         plan.set_use_gpu(use_gpu);
         plan.set_chunk_budget(opts.gpu_chunk_doubles);  // <=0 → env/adaptive (handled in comp.cpp)
         plan.set_plan_batch(opts.plan_batch);
+        // P4 increment 1: reference the G1 stash in the MATVEC too. The stash holds the
+        // predecessor grow's output A,B — which IS this bond's stored Lb/Rb A,B (forward bond b
+        // reads Lblk[b-1], stashed by grow(b-1) ⇒ g1prevBond == b-1; backward bond b reads
+        // Rblk[b+2], stashed by the previous backward grow ⇒ g1prevBond == b+2). The borrow-facs
+        // (S1) make the plan's operand pointers the stored blocks' host pointers = the stash's
+        // registry keys, so GpuCompBs references the resident device copies instead of uploading
+        // ~GBs of A,B per bond. A non-matching stash simply yields no registry hits (harmless);
+        // formed (shell) blocks never consult the ctx (is_formed guard). The stash's device
+        // buffer stays alive through the Davidson (released only inside the NEXT grow).
+        plan.set_op_ctx((use_gpu && g1prev && (g1prevBond == b - 1 || g1prevBond == b + 2))
+                            ? g1prev : nullptr);
         if (prof) {
             const double tnow = now();
             T_build_comp += tbf - tb0;
@@ -790,7 +848,12 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         // guess lives in a different basis and must be dropped, not mis-shaped.
         psiBv = match_structure(psiBv, dvDiag);
         const auto mvbs = [&](const DotBlockVec& v) { return plan.apply_bs(v); };
-        const double e = davidson_ground_bs(mvbs, dvDiag, psiBv);
+        // P5/RC4: on the GPU run the WHOLE Davidson on the device (V/W resident, σ never
+        // round-trips, no per-iteration pack/unpack). NaN ⇒ device path unavailable (VRAM/kill
+        // switch/CPU build) → the host loop below, unchanged.
+        double e = use_gpu ? plan.davidson_bs_gpu(dvDiag, psiBv)
+                           : std::numeric_limits<double>::quiet_NaN();
+        if (std::isnan(e)) e = davidson_ground_bs(mvbs, dvDiag, psiBv);
         if (prof) { T_mv += now() - tm0; rss_mark("matvec/davidson", b); }
         return e;
     };
@@ -825,19 +888,6 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         guessBbv[b] = DotBlockVec();
     };
     sweep_phase = true;  // from here, OOC disk I/O is the recurring (async-hidable) sweep traffic
-    // G1 (no grow operator round-trip): a 2-slot device-resident ping-pong. Each GPU grow KEEPS its output
-    // block's A,B resident in one slot; the NEXT grow REFERENCES it as the projection source instead of
-    // re-staging+re-uploading them (the staging-concat the complementary-operator model eliminates by keeping renormalized
-    // operators on the GPU). g1prev = the slot holding the last-grown block; g1prevBond = its block index
-    // (a valid source only for the immediately-adjacent grow in the chain — reset at each sweep-half
-    // boundary where the chain breaks, and whenever a stash did not fit the VRAM budget). Buffers persist
-    // across sweeps (reused). The idle stash sits resident through the intervening Davidson; at M=1500 on a
-    // 64 GB A100 the two ~5 GB slots fit under the ~26 GB matvec peak (the adaptive U/V budget sees the
-    // reduced free VRAM and sizes down automatically).
-    GpuBondCtx g1slot[2];
-    GpuBondCtx* g1prev = nullptr;
-    int g1prevBond = -100, g1fill = 0;
-    auto g1_reset = [&] { g1prev = nullptr; g1prevBond = -100; };
     for (int sweep = 0; sweep < n_sweeps; ++sweep) {
         // Per-sweep summary: snapshot every accumulator at the sweep top; the delta at the bottom
         // (emit_summary) is THIS sweep's cost. Reads are cheap (once/sweep) — no perf impact.
@@ -851,14 +901,15 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         g1_reset();  // G1: the L-block chain starts fresh (Lblk[0] is the warm-up block, not GPU-grown)
         for (int b = 0; b <= K - 2; ++b) {
             loadGf(b);  // OOC: reload this bond's cross-sweep warm-start from disk
+            // P1: prefetch the NEXT bond's env block BEFORE this bond's solve — the load overlaps
+            // the FULL bond (build + Davidson + decimate + grow), not just decimate/grow/predict.
+            // This bond's own ensureR(b+2) was queued at bond b-1, so FIFO keeps it first.
+            if (use_ooc && b <= K - 4) ooc->prefetch('R', b + 3);
             DotBlockVec& psiBv = guessFbv[b];
             if (!predBv.empty()) psiBv = predBv;  // prediction beats stale guess
             std::vector<SZ> qL, qR;
             best = std::min(best, solve(b, psiBv, qL, qR) + fd.ecore);
             if (b <= K - 3) freeR(b + 2);  // OOC: env block was only needed during solve()
-            // Async prefetch (complementary-operator §3): the NEXT forward bond (b+1) reads ensureR(b+3) — load it in the
-            // background NOW (this bond's ensureR(b+2) already resolved), overlapping decimate/grow/predict.
-            if (use_ooc && b <= K - 4) ooc->prefetch('R', b + 3);
             if (b >= 1) {
                 double t0 = prof ? now() : 0;
                 // Decimation: per-sector ρ_sys = Ψ Ψᵀ → BlockC (no dense ρ, no dense C). On CPU, as in
@@ -902,6 +953,13 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
             if (prof) T_predict += now() - tp0;
             if (b >= 1) saveFreeCs(b);  // OOC: persist CsysBc[b] (backward predict reloads it), free RAM
             saveFreeGf(b);              // OOC: persist this bond's converged warm-start, free RAM
+            // Per-bond trim (VmHWM): the bond's freed transients (OOC deserialization, fap
+            // downloads, plan build) are RETAINED by the glibc arena and accumulated the 34 GB
+            // (M=1500) / 135 GB (M=3000) host peak — while the live set is now tiny (measured
+            // in-use 124 MB vs retained 28.4 GB after the fh kill; the old "per-bond trim does
+            // not help" note predates it, when 35 GB of live fh fragmented the arena). Cheap
+            // (one madvise walk per bond) and returns the churn before it stacks.
+            malloc_trim(0);
         }
         // backward (b = K-2 .. 0): grow the right block R[b+1] (b ≤ K-3).
         // OOC: free the last forward system block (Lblk[K-2], a full ~M block). Forward saved it to
@@ -909,17 +967,19 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         // would otherwise sit resident+unused for the whole backward half. Freeing it here also avoids
         // the forward→backward "two full L blocks at once" spike (it dies before backward loads K-3).
         freeL(K - 2);
+        // P1: the first backward bond (K-2) reads ensureL(K-3) — start that load now.
+        if (use_ooc && K - 3 >= 0) ooc->prefetch('L', K - 3);
         predBv = DotBlockVec();
         g1_reset();  // G1: the R-block chain starts fresh for the backward half (chain broke at the turn)
         for (int b = K - 2; b >= 0; --b) {
             loadGb(b);  // OOC: reload this bond's cross-sweep warm-start from disk
+            // P1: prefetch the NEXT backward bond's sys block BEFORE this bond's solve (see forward).
+            if (use_ooc && b >= 2) ooc->prefetch('L', b - 2);
             DotBlockVec& psiBv = guessBbv[b];
             if (!predBv.empty()) psiBv = predBv;
             std::vector<SZ> qL, qR;
             best = std::min(best, solve(b, psiBv, qL, qR) + fd.ecore);
             if (b >= 1) freeL(b - 1);  // OOC: sys block was only needed during solve() (backward grow uses R)
-            // Async prefetch: the NEXT backward bond (b-1) reads ensureL(b-2) — load it in the background now.
-            if (use_ooc && b >= 2) ooc->prefetch('L', b - 2);
             if (b <= K - 3) {
                 double t0 = prof ? now() : 0;
                 // Decimation: per-sector ρ_env = Ψᵀ Ψ → BlockC (no dense ρ, no dense C). On CPU (paper §3).
@@ -967,6 +1027,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
             if (prof) T_predict += now() - tp0;
             if (b <= K - 3) saveFreeCe(b + 1);  // OOC: persist CenvBc[b+1] (forward predict reloads it)
             saveFreeGb(b);                      // OOC: persist this bond's converged warm-start, free RAM
+            malloc_trim(0);                     // per-bond trim (see the forward loop)
         }
         // OOC: free the last backward env block (Rblk[1], grown at b=0, a full ~M block). The NEXT forward
         // half only ever loads Rblk[b+2] (b ≥ 0 → index ≥ 2) via ensureR, so Rblk[1] would otherwise sit
@@ -975,6 +1036,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         // (saveR(1)), so a hypothetical later reader still resolves via ensureR (OOC reload); freeing only
         // drops the resident copy.
         freeR(1);
+        // P1: the next sweep's first forward bond (0) reads ensureR(2) — start that load now.
+        if (use_ooc && sweep + 1 < n_sweeps && K - 1 >= 2) ooc->prefetch('R', 2);
         if (prof) {  // per-sweep summary: mem/VRAM + this-sweep timing tree (deltas since sw_a)
             char label[24];
             std::snprintf(label, sizeof(label), "Sweep %d/%d", sweep + 1, n_sweeps);

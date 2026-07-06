@@ -106,7 +106,7 @@ double cmp_facs(const DotOp& a, const DotOp& b) {
     auto nonempty = [](const DotOp& o) {
         std::vector<const Fac*> v;
         for (const Fac& f : o.facs)
-            if (f.block.nblocks() > 0) v.push_back(&f);
+            if (f.ref().nblocks() > 0) v.push_back(&f);
         return v;
     };
     const std::vector<const Fac*> fa = nonempty(a), fb = nonempty(b);
@@ -117,8 +117,8 @@ double cmp_facs(const DotOp& a, const DotOp& b) {
         for (const Fac* p : fb)
             if (maxdiff(pa->dot, p->dot) == 0.0) { pb = p; break; }
         if (!pb) return -1.0;
-        d = std::max(d, maxdiff(pa->block.to_dense(a.secs, a.M, a.secs, a.M),
-                                pb->block.to_dense(b.secs, b.M, b.secs, b.M)));
+        d = std::max(d, maxdiff(pa->ref().to_dense(a.secs, a.M, a.secs, a.M),
+                                pb->ref().to_dense(b.secs, b.M, b.secs, b.M)));
     }
     return d;
 }
@@ -262,8 +262,8 @@ int main(int argc, char** argv) {
             const auto forms = build_comp_S_forming(blk, c, ints, ext, sys, hostS, dstore);
             for (const auto& kv : hostS)
                 for (const Fac& f : kv.second.facs)
-                    for (int x = 0; x < f.block.nblocks(); ++x) {
-                        const DenseMatrix& B = f.block.blk[x];
+                    for (int x = 0; x < f.ref().nblocks(); ++x) {
+                        const DenseMatrix& B = f.ref().blk[x];
                         const int rows = B.rows(), cols = B.cols();
                         DenseMatrix R(rows, cols, 0.0);
                         auto it = forms.find(B.data().data());
