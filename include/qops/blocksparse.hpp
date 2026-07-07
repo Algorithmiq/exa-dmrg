@@ -6,13 +6,11 @@
 #include "common/matrix.hpp"
 #include "common/quantum_number.hpp"
 
-// Block-sparse operator storage for the qops engine (deviation: operators are currently
-// full DenseMatrix though they are block-sparse in the (N,2Sz) symmetry sectors). The
-// renormalized basis is SECTOR-ORDERED (sector_vecs sorts kept states by quantum number),
-// so each sector is a CONTIGUOUS index range and a block-sparse operator is just the list
-// of its nonzero (bra-sector, ket-sector) dense sub-blocks. This is the storage the GPU
-// port wants (batched GEMM over sector blocks) and the ~d_max/D ≈ 8× memory win that makes
-// large systems reachable. Stage 1+2 of the block-sparse migration (see memory).
+// Block-sparse operator storage for the qops engine. The renormalized basis is SECTOR-ORDERED
+// (kept states sorted by (N,2Sz) quantum number), so each symmetry sector is a CONTIGUOUS index
+// range and a block-sparse operator is just the list of its structurally-nonzero
+// (bra-sector, ket-sector) dense sub-blocks. This is the storage the GPU executor batches its
+// GEMMs over, and the ~M²/S memory footprint (vs dense M²) that makes large systems reachable.
 
 namespace dmrg {
 
@@ -27,13 +25,18 @@ struct SecRange {
 // For sector_vecs output this is exact; the function groups maximal equal-qn runs.
 std::vector<SecRange> sector_ranges(const std::vector<SZ>& qn);
 
+// The four centre-site (dot) states |0>, |↑>, |↓>, |↑↓>: quantum number and particle count of
+// each. Shared by every layer that resolves a dot index (wavefunction, decimation, term builds).
+inline const SZ kSiteQN[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};
+inline constexpr int kSiteN[4] = {0, 1, 1, 2};
+
 // A block-sparse operator over a (bra basis, ket basis): only the structurally-nonzero
 // (bra-sector, ket-sector) dense sub-blocks are stored. bra[i]/ket[i] index into the
 // respective SecRange lists; blk[i] is the (braS[bra[i]].len × ketS[ket[i]].len) block.
 struct BlockSparseOp {
     std::vector<int> bra, ket;
     std::vector<DenseMatrix> blk;
-    // Compact-shell mode (P2-S3): a comp-op SHELL (comp_shell — its values are formed ON the GPU)
+    // Compact-shell mode: a comp-op SHELL (comp_shell — its values are formed ON the GPU)
     // stores each block as its DIAGONAL only (a min(rows,cols) × 1 DenseMatrix) instead of a
     // full-size zero fill; vrows/vcols carry the block's TRUE dims. Non-empty vrows ⇒ every blk[i]
     // is compact. Consumers read dims via brows/bcols (== blk dims for normal ops); the GPU plan
@@ -62,8 +65,8 @@ struct BlockSparseOp {
                          const std::vector<SecRange>& ketS, int ketDim) const;
 };
 
-// Build a block-sparse operator from a dense one by QUANTUM-NUMBER SELECTION (complementary-operator /
-// block-sparse DMRG: sparsity is structural, from symmetry — NO magnitude threshold). A
+// Build a block-sparse operator from a dense one by QUANTUM-NUMBER SELECTION (block-sparse
+// DMRG: sparsity is structural, from symmetry — NO magnitude threshold). A
 // (bra-sector, ket-sector) block is kept iff its QN shift braS.q − ketS.q is one of the
 // operator's allowed shifts `allowed_dq`; every such block is kept in full, all others are
 // structural zeros and dropped. An operator may carry several shifts (e.g. Q). braS/ketS are
@@ -82,7 +85,7 @@ void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale);
 
 // SHELL: build the block STRUCTURE that repeated bs_axpy(dst, src_k, ·) would, but only accumulate the
 // M-DIAGONAL (dst(i,i) += scale·src(i,i) on the bra==ket sector blocks); the off-diagonal is left zero.
-// The caller fills the off-diagonal another way (Stage 3: the GPU forming reconstructs the full Σ coeff·src
+// The caller fills the off-diagonal another way (the GPU forming reconstructs the full Σ coeff·src
 // in d_op), so the O(K³·M²) host reduction drops to O(K³·M) — while the host copy still carries the correct
 // diagonal for the block-sparse Davidson preconditioner (diagonal_bs reads only the operator diagonals).
 void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale);

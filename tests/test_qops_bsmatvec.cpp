@@ -16,7 +16,7 @@
 #include "common/matrix.hpp"
 #include "qops/blockvec.hpp"
 #include "qops/comp.hpp"
-#include "qops/matvec.hpp"  // apply_heff_dense (dense reference oracle)
+#include "heff_dense_oracle.hpp"  // apply_heff_dense (dense reference oracle)
 #include "qops/qops.hpp"
 
 using namespace dmrg;

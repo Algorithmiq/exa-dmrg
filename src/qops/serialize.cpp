@@ -12,7 +12,7 @@ namespace dmrg {
 
 namespace {
 
-constexpr std::uint32_t kMagic = 0x51425332;  // "QBS2" — v2: des is NOT stored (regenerated as cre^T on load)
+constexpr std::uint32_t kMagic = 0x51425332;  // "QBS2"; des is NOT stored (regenerated as cre^T on load)
 
 template <class T>
 void wr(std::ostream& os, const T& v) {
@@ -26,25 +26,18 @@ T rd(std::istream& is) {
     return v;
 }
 
-void wr_doubles(std::ostream& os, const std::vector<double>& v) {
+// Vector I/O: int64 count + raw payload.
+template <class T>
+void wr_vec(std::ostream& os, const std::vector<T>& v) {
+    static_assert(std::is_trivially_copyable_v<T>);
     wr<std::int64_t>(os, static_cast<std::int64_t>(v.size()));
-    if (!v.empty()) os.write(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(double));
+    if (!v.empty()) os.write(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(T));
 }
-std::vector<double> rd_doubles(std::istream& is) {
+template <class T>
+std::vector<T> rd_vec(std::istream& is) {
     const auto n = static_cast<std::size_t>(rd<std::int64_t>(is));
-    std::vector<double> v(n);
-    if (n) is.read(reinterpret_cast<char*>(v.data()), n * sizeof(double));
-    return v;
-}
-
-void wr_ints(std::ostream& os, const std::vector<int>& v) {
-    wr<std::int64_t>(os, static_cast<std::int64_t>(v.size()));
-    if (!v.empty()) os.write(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(int));
-}
-std::vector<int> rd_ints(std::istream& is) {
-    const auto n = static_cast<std::size_t>(rd<std::int64_t>(is));
-    std::vector<int> v(n);
-    if (n) is.read(reinterpret_cast<char*>(v.data()), n * sizeof(int));
+    std::vector<T> v(n);
+    if (n) is.read(reinterpret_cast<char*>(v.data()), n * sizeof(T));
     return v;
 }
 
@@ -52,13 +45,13 @@ std::vector<int> rd_ints(std::istream& is) {
 void wr_dense(std::ostream& os, const DenseMatrix& m) {
     wr<std::int32_t>(os, static_cast<std::int32_t>(m.rows()));
     wr<std::int32_t>(os, static_cast<std::int32_t>(m.cols()));
-    wr_doubles(os, m.data());
+    wr_vec<double>(os, m.data());
 }
 DenseMatrix rd_dense(std::istream& is) {
     const int r = rd<std::int32_t>(is);
     const int c = rd<std::int32_t>(is);
     DenseMatrix m(r, c, 0.0);
-    m.data() = rd_doubles(is);
+    m.data() = rd_vec<double>(is);
     return m;
 }
 
@@ -105,16 +98,19 @@ std::vector<SecRange> rd_secs(std::istream& is) {
 }  // namespace
 
 void write_bsop(std::ostream& os, const BlockSparseOp& op) {
+    // The format has no vrows/vcols fields — silently writing a compact shell would round-trip
+    // it as a (wrong) full operator. Shells never reach the pager; enforce that.
+    if (op.shell()) throw std::runtime_error("write_bsop: compact-shell operators are not serializable");
     wr<std::int64_t>(os, static_cast<std::int64_t>(op.nblocks()));
-    wr_ints(os, op.bra);
-    wr_ints(os, op.ket);
+    wr_vec<int>(os, op.bra);
+    wr_vec<int>(os, op.ket);
     for (const DenseMatrix& b : op.blk) wr_dense(os, b);
 }
 BlockSparseOp read_bsop(std::istream& is) {
     BlockSparseOp op;
     const auto nb = rd<std::int64_t>(is);
-    op.bra = rd_ints(is);
-    op.ket = rd_ints(is);
+    op.bra = rd_vec<int>(is);
+    op.ket = rd_vec<int>(is);
     op.blk.reserve(static_cast<std::size_t>(nb));
     for (std::int64_t i = 0; i < nb; ++i) op.blk.push_back(rd_dense(is));
     return op;
@@ -122,7 +118,7 @@ BlockSparseOp read_bsop(std::istream& is) {
 
 void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
     wr<std::uint32_t>(os, kMagic);
-    wr_ints(os, rb.e.orbs);
+    wr_vec<int>(os, rb.e.orbs);
     wr<std::int32_t>(os, static_cast<std::int32_t>(rb.e.dim));
     wr<std::int64_t>(os, static_cast<std::int64_t>(rb.qn.size()));
     for (const SZ& q : rb.qn) {
@@ -139,15 +135,15 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
     for (std::int64_t a = 0; a < nl; ++a)
         for (int s = 0; s < 2; ++s) write_bsop(os, rb.cre[static_cast<std::size_t>(a)][s]);
     // des is NOT written: des = cre^T is a construction invariant of every block producer
-    // (grow_renorm_*, project_env_dotblocks, truncate_block, make_block), so the reader
-    // regenerates it bit-identically — halves the cre/des share of the OOC scratch + load traffic.
+    // (grow_renorm_*, project_env_dotblocks, truncate_block), so the reader regenerates it
+    // bit-identically instead of paying scratch space and load traffic for it.
     write_bsop(os, rb.H);
 }
 
 RenormBlock read_renorm_block(std::istream& is) {
     RenormBlock rb;
     if (rd<std::uint32_t>(is) != kMagic) throw std::runtime_error("read_renorm_block: bad magic");
-    rb.e.orbs = rd_ints(is);
+    rb.e.orbs = rd_vec<int>(is);
     rb.e.dim = rd<std::int32_t>(is);
     const auto nq = static_cast<std::size_t>(rd<std::int64_t>(is));
     rb.qn.resize(nq);
@@ -167,7 +163,7 @@ RenormBlock read_renorm_block(std::istream& is) {
     for (std::size_t a = 0; a < nl; ++a)
         for (int s = 0; s < 2; ++s) {
             rb.cre[a][s] = read_bsop(is);
-            rb.des[a][s] = bs_transpose(rb.cre[a][s]);  // v2: regenerated, not stored (see writer)
+            rb.des[a][s] = bs_transpose(rb.cre[a][s]);  // regenerated, not stored (see writer)
         }
     rb.H = read_bsop(is);
     return rb;

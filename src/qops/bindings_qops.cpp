@@ -15,9 +15,31 @@
 namespace nb = nanobind;
 using namespace dmrg;
 
+namespace {
+// Engine options for the integral entry points: environment baseline (QopsOptions::from_env,
+// so env-driven scripts keep working) overridden by any explicitly-passed kwarg.
+QopsOptions make_options(const std::optional<bool>& gpu, const std::optional<bool>& ooc,
+                         const std::optional<int>& profiling,
+                         const std::optional<long>& gpu_chunk_doubles,
+                         const std::optional<int>& plan_batch, const std::optional<int>& n_threads,
+                         const std::optional<int>& warmup_bond,
+                         const std::optional<std::string>& scratch_dir) {
+    QopsOptions o = QopsOptions::from_env();
+    if (gpu) o.gpu = *gpu;
+    if (ooc) o.ooc = *ooc;
+    if (profiling) o.profiling = *profiling;
+    if (gpu_chunk_doubles) o.gpu_chunk_doubles = *gpu_chunk_doubles;
+    if (plan_batch) o.plan_batch = *plan_batch;
+    if (n_threads) o.n_threads = *n_threads;
+    if (warmup_bond) o.warmup_bond = *warmup_bond;
+    if (scratch_dir) o.scratch_dir = *scratch_dir;
+    return o;
+}
+}  // namespace
+
 NB_MODULE(_dmrg_qops, m) {
-    m.doc() = "gpu-dmrg qops engine: complementary-operator-like complementary-operator DMRG "
-              "(two-site, SZ sector; CPU now, GPU-oriented)";
+    m.doc() = "gpu-dmrg qops engine: complementary-operator DMRG (arXiv:2311.02854) — two-site,\n"
+              "SZ sector, block-sparse throughout, device-resident matvec/renormalization on gpu=True";
     m.def("version", &dmrg::version, "Return the library version string.");
 
     // Run the qops DMRG from an FCIDUMP file. n_elec < 0 uses the file's NELEC.
@@ -64,16 +86,9 @@ NB_MODULE(_dmrg_qops, m) {
             for (std::size_t i = 0; i < n2; ++i) fd.h1e[i] = hp[i];
             const double* gp = g2e.data();
             for (std::size_t i = 0; i < n2 * n2; ++i) fd.h2e[i] = gp[i];
-            QopsOptions o = QopsOptions::from_env();  // env baseline; explicit kwargs override below
-            if (gpu) o.gpu = *gpu;
-            if (ooc) o.ooc = *ooc;
-            if (profiling) o.profiling = *profiling;
-            if (gpu_chunk_doubles) o.gpu_chunk_doubles = *gpu_chunk_doubles;
-            if (plan_batch) o.plan_batch = *plan_batch;
-            if (n_threads) o.n_threads = *n_threads;
-            if (warmup_bond) o.warmup_bond = *warmup_bond;
-            if (scratch_dir) o.scratch_dir = *scratch_dir;
-            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps, o);
+            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps,
+                                 make_options(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
+                                              n_threads, warmup_bond, scratch_dir));
         },
         nb::arg("h1e"), nb::arg("g2e"), nb::arg("ecore"), nb::arg("n_elec"),
         nb::arg("two_sz") = 0, nb::arg("max_bond") = 200, nb::arg("n_sweeps") = 8,
@@ -120,16 +135,9 @@ NB_MODULE(_dmrg_qops, m) {
             const double* gab = g2e_ab.data();
             const double* gbb = g2e_bb.data();
             for (std::size_t i = 0; i < n4; ++i) { fd.h2e[i] = gaa[i]; fd.h2ab[i] = gab[i]; fd.h2bb[i] = gbb[i]; }
-            QopsOptions o = QopsOptions::from_env();
-            if (gpu) o.gpu = *gpu;
-            if (ooc) o.ooc = *ooc;
-            if (profiling) o.profiling = *profiling;
-            if (gpu_chunk_doubles) o.gpu_chunk_doubles = *gpu_chunk_doubles;
-            if (plan_batch) o.plan_batch = *plan_batch;
-            if (n_threads) o.n_threads = *n_threads;
-            if (warmup_bond) o.warmup_bond = *warmup_bond;
-            if (scratch_dir) o.scratch_dir = *scratch_dir;
-            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps, o);
+            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps,
+                                 make_options(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
+                                              n_threads, warmup_bond, scratch_dir));
         },
         nb::arg("h1e_a"), nb::arg("h1e_b"), nb::arg("g2e_aa"), nb::arg("g2e_ab"), nb::arg("g2e_bb"),
         nb::arg("ecore"), nb::arg("n_elec"), nb::arg("two_sz") = 0, nb::arg("max_bond") = 200,

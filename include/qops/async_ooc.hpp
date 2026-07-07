@@ -13,12 +13,12 @@
 
 namespace dmrg {
 
-// Async out-of-core engine (complementary-operator paper §3, Fig. 1c: "loading qops from disk to CPU ... can be hidden by
-// the Davidson diagonalization and renormalization steps ... after the renormalized operators are formed,
-// they are copied back to CPU and then stored on disk asynchronously"). A SAVE worker and a LOAD worker
-// each serve their own FIFO queue (P1: one shared worker serialized a 15-30 GB write-back AHEAD of the
-// next prefetch — the load then missed its hide window), so the sweep's blocking waits overlap the GPU
-// compute instead of serializing after it, and writes never delay reads.
+// Async out-of-core engine (arXiv:2311.02854 §3, Fig. 1c: "loading qops from disk to CPU ... can be
+// hidden by the Davidson diagonalization and renormalization steps ... after the renormalized operators
+// are formed, they are copied back to CPU and then stored on disk asynchronously"). A SAVE worker and a
+// LOAD worker each serve their own FIFO queue — with a single shared queue a multi-GB write-back queued
+// ahead of the next prefetch would delay the load past its hide window. So the sweep's blocking waits
+// overlap the compute instead of serializing after it, and writes never delay reads.
 //
 //  - save(side, idx, block): enqueue a WRITE-BACK. The block is read by-reference by the worker, so the
 //    caller MUST keep it resident (unmodified) until wait_saved() — the sweep frees it (freeL/R) only after
@@ -33,8 +33,7 @@ namespace dmrg {
 class AsyncOoc {
   public:
     // async=false → fully SYNCHRONOUS fallback (no worker thread; save/ensure call the pager inline,
-    // prefetch/wait_saved are no-ops) = the pre-async OOC behaviour. Gated by DMRG_QOPS_ASYNC_OOC in the
-    // sweep; default OFF while the async path's memory growth is being debugged (it OOM'd at benzene M=1500).
+    // prefetch/wait_saved are no-ops). The sweep selects the mode via DMRG_QOPS_ASYNC_OOC.
     explicit AsyncOoc(BlockPager& pager, bool async = true);
     ~AsyncOoc();
     AsyncOoc(const AsyncOoc&) = delete;
@@ -57,7 +56,7 @@ class AsyncOoc {
     static Key key(char side, int idx) { return {static_cast<int>(side), idx}; }
 
     struct Task {
-        enum Kind { kSave, kLoad, kStop } kind;
+        enum Kind { kSave, kLoad } kind;
         char side;
         int idx;
         const RenormBlock* src;  // kSave only (borrowed; alive until wait_saved)
@@ -66,7 +65,7 @@ class AsyncOoc {
     void worker_loop(bool saves);  // saves=true → the save queue, else the load queue
 
     BlockPager& pager_;
-    std::thread w_save_, w_load_;      // P1: dedicated save / load workers (writes never delay reads)
+    std::thread w_save_, w_load_;      // dedicated save / load workers (writes never delay reads)
     std::mutex m_;
     std::condition_variable cv_save_;  // signals the save worker there is work / stop
     std::condition_variable cv_load_;  // signals the load worker there is work / stop

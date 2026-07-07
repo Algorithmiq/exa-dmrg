@@ -1,0 +1,172 @@
+// Internals shared by the dot-block translation units (dotblocks_build / dotblocks_project /
+// comp_pq_forming / grow_gpu / comp_forming_match). Not installed — private to src/qops.
+#pragma once
+
+#include <array>
+#include <unordered_map>
+#include <vector>
+
+#include "common/site.hpp"  // SiteOperators (recipe signatures)
+#include "qops/dotblocks.hpp"
+
+namespace dmrg {
+
+// --- shared primitives (defined in dotblocks_build.cpp) --------------------------------------
+
+// Block-sparse building blocks of a renormalized block X for the dot-block recursion:
+// sector ranges, identity, parity diag, and the elementary site ops a†/a as block-sparse.
+struct BSBlock {
+    std::vector<SecRange> secs;
+    int M = 0;
+    BlockSparseOp IX, PX, H;                             // identity, diag((-1)^N), block H
+    std::vector<std::array<BlockSparseOp, 2>> cre, des;  // [loc][spin]
+};
+BSBlock bs_block(const RenormBlock& X);
+
+// Local index of global orbital g in X (-1 if absent).
+int loc(const RenormBlock& X, int g);
+
+// Exact value-equality of two dot matrices. The dots within one operator's factor list are
+// produced by identical matmul()/site-op calls, so factors that share a dot are BIT-identical
+// — exact equality is the correct, robust merge key (no tolerance needed).
+bool dot_eq(const DenseMatrix& a, const DenseMatrix& b);
+
+// Borrow-fac insert (factor mode only): the fac REFERENCES the stored operator instead of
+// copying it. B must outlive the CompH/plan (stored RenormBlock ops, or the build's Y.IX/Y.PX).
+void addf_ref(DotOp& O, const BlockSparseOp& B, const DenseMatrix& D, double coeff,
+              const std::vector<SecRange>& secs, int M);
+
+// Shell contribution WITHOUT materializing the operand: structure = src's (bra,ket) (swapped
+// when transposed); diagonal += coeff · sign(sector) · diag(src). See dotblocks_build.cpp.
+void addf_shell(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double coeff,
+                bool transpose, bool netpar, const std::vector<SecRange>& secs, int M);
+
+// O += coeff · kron(block, dot) in dot-transfer-block form: O_{ab} += coeff·dot(a,b)·block,
+// accumulated BLOCK-SPARSE (no dense M×M ever formed). Optionally (rec) records the (block,dot)
+// factor for the four-operator term list instead of filling blk[16] — see the body.
+template <class BlockT>
+void addf_impl(DotOp& O, BlockT&& B, const DenseMatrix& D, double coeff, bool rec,
+               const std::vector<SecRange>& secs, int M) {
+    if (O.secs.empty()) { O.secs = secs; O.M = M; }
+    if (rec) {
+        // Factor mode (build_comp → the matvec): the σ-vector consumes ONLY .facs (the
+        // (block,dot) factor list, via h.mu / Terms). The materialized dot-transfer blocks
+        // blk[16] are never read on this path, so skip the bs_axpy that fills them — it is
+        // the bulk of build_comp and also the bulk of its host RAM. blk[16] is built only in
+        // block mode (rec=false: grow_renorm/project + the warm-up materialize path).
+        //
+        // CONSOLIDATE ON INSERT: merge into the existing factor that shares this dot —
+        // O_{·} = (Σ_k c_k·B_k) ⊗ D — instead of appending a fresh factor per term. The
+        // complementary P/Q accumulate ~k factors and S accumulates ~k² that differ ONLY in the
+        // block while sharing the dot; collapsing on insert keeps .facs at O(distinct dots)=O(K²)
+        // throughout, so an inflated O(K³) pre-consolidation factor list is never materialized
+        // (freed-but-allocator-retained transients of that size would dominate the per-bond host
+        // RAM). Bit-exactness: factors arrive in a fixed order (each operator is filled by a
+        // single thread), so the first-seen-dot ordering and per-dot accumulation are stable.
+        // coeff is folded into the block (stored coeff stays 1.0).
+        // (No CProfScope here — addf runs inside the OpenMP-parallel construction loops, so a
+        // cprof map write would race; the single-threaded region scopes attribute this cost.)
+        for (Fac& f : O.facs)
+            if (dot_eq(f.dot, D)) {
+                if (f.src) {
+                    // Dot collision with a borrow-fac (addf_ref): never hit by construction — the
+                    // trivial dots (Idot/oP) are disjoint from every reduction dot. Defensive:
+                    // materialize the borrow (full data, NOT shell — a materialized fac is an
+                    // upload, no forming recipe targets it), then accumulate as usual.
+                    bs_axpy(f.block, *f.src, f.coeff);
+                    f.src = nullptr;
+                    f.coeff = 1.0;
+                }
+                if (O.shell_mode) bs_axpy_shell(f.block, B, coeff);  // shape + diagonal; GPU forms the rest
+                else bs_axpy(f.block, B, coeff);
+                return;
+            }
+        Fac nf;
+        nf.dot = D;
+        nf.coeff = 1.0;
+        if (O.shell_mode) bs_axpy_shell(nf.block, B, coeff);
+        else bs_axpy(nf.block, B, coeff);  // nf.block = coeff·B (accumulates into the empty block)
+        O.facs.push_back(std::move(nf));
+        return;
+    }
+    for (int a = 0; a < 4; ++a)
+        for (int b = 0; b < 4; ++b) {
+            const double d = D(a, b);
+            if (d == 0.0) continue;
+            bs_axpy(O.blk[a * 4 + b], B, coeff * d);
+        }
+}
+
+// --- GPU-forming shared helpers ---------------------------------------------------------------
+
+// FNV-1a hash for small int arrays — lets the per-block dedup tables in the GPU forming/
+// projection path use unordered_map (O(1)) instead of std::map (O(log n) tree, a dominant grow
+// host cost at large K). Pure lookup tables: the assigned indices depend only on first-seen
+// (insertion) order, which the unchanged loops fix → bit-identical to a std::map version
+// (the same GEMM/reduction arrays reach the GPU).
+struct ArrayHash {
+    template <std::size_t N>
+    std::size_t operator()(const std::array<int, N>& a) const {
+        std::size_t h = 1469598103934665603ull;  // FNV offset basis
+        for (int v : a) {
+            h ^= static_cast<std::size_t>(static_cast<unsigned int>(v));
+            h *= 1099511628211ull;  // FNV prime
+        }
+        return h;
+    }
+};
+
+// Dedup operator blocks by data ptr into a resident op pool (single copy each).
+struct OpPool {
+    std::unordered_map<const double*, int> idx;
+    std::vector<const double*> data;
+    std::vector<int> size;
+    int add(const DenseMatrix& m) { return add_ptr(m.data().data(), static_cast<int>(m.data().size())); }
+    // Register a raw (sub-)pointer + length — for gathering a contiguous ROW SLICE of a source block
+    // (the wastack row-chunking) without materializing the slice. Deduped by pointer like add(); a
+    // full-block slice (offset 0, full length) yields the block's own pointer, so it still matches a
+    // ctx-resident copy.
+    int add_ptr(const double* p, int sz) {
+        auto it = idx.find(p);
+        if (it != idx.end()) return it->second;
+        const int i = static_cast<int>(data.size());
+        idx.emplace(p, i);
+        data.push_back(p);
+        size.push_back(sz);
+        return i;
+    }
+};
+
+// --- forming recipes (defined in grow_gpu.cpp; consumed there + by comp_forming_match.cpp) ----
+
+// One recorded factor contribution for a family operator (cre/A/B/S/H): reduce `src` (transposed
+// for an A^T term) into the output operator `key` — the family key: {i,s,0,0} for cre/S,
+// {i,j,s,t} for A/B, {0,0,0,0} for the single H — at dot-id `did`, with weight w. parBra/parKet
+// fold the SYS-order block parity (bx.PX = diag((-1)^N), sector-constant) into the weight per
+// sector block: bs_diag_mul_left(PX,·) scales rows by parity(src.bra), _right(·,PX) scales cols
+// by parity(src.ket); with a transpose the post-transpose bra is src.ket. ENV order needs neither
+// flag. src is a stored block-sparse op (alive through the reduction).
+struct SContrib {
+    std::array<int, 4> key;
+    int did;
+    const BlockSparseOp* src;
+    double w;
+    bool tr, parBra, parKet;
+    int family = 0;  // operator family (cre=0, A=1, B=2, S=3, H=4) — disambiguates keys in the
+                     // UNIFIED fused call (S {i,s,0,0} would collide with A {i,0,0,0}); ignored by
+                     // reduce_facs_gpu (single-family).
+};
+
+// The complementary-S forming recipe (Eq. 24), env/sys dot order. Env order: the JW parity lives
+// in the 4×4 dot → pure reduction (one transpose flag for X.A^T). Sys order: the dot folds the JW
+// block parity via bs_diag_mul(PX,·) — sector-constant ±1 folded into the weight (parBra/parKet).
+// Both mirror the S loop of the corresponding build_*_dotblocks term-for-term. `bx` must outlive
+// the recipe (it holds the srcs).
+void comp_S_recipe_env(const RenormBlock& X, int p, const Integrals& ints,
+                       const std::vector<int>& externals, const BSBlock& bx, const SiteOperators& so,
+                       std::vector<SContrib>& recipe, std::vector<DenseMatrix>& dots);
+void comp_S_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
+                       const std::vector<int>& externals, const BSBlock& bx, const SiteOperators& so,
+                       std::vector<SContrib>& recipe, std::vector<DenseMatrix>& dots);
+
+}  // namespace dmrg

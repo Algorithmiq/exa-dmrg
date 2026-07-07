@@ -2,10 +2,9 @@
 
 #include "common/cprof.hpp"  // prof_level() — gate the per-bond [BSMEM] VRAM line at profiling>=2
 #include "qops/bsprof.hpp"
-#include "qops/cuda_gemm.hpp"  // GpuBondCtx (device-resident operator reference, Stage 3)
+#include "qops/cuda_gemm.hpp"  // GpuBondCtx (device-resident operator reference)
 #include "common/cuda_runtime.hpp"  // cuda_available()
 #include "common/cuda_util.cuh"
-#include "common/linalg.hpp"  // eigh (the k×k Rayleigh problem of the device Davidson stays on host)
 
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
@@ -70,11 +69,11 @@ __global__ void zero_kernel(double* const* slot, const int* len, int n) {
     for (int e = threadIdx.x; e < len[b]; e += blockDim.x) p[e] = 0.0;
 }
 
-// Device forming (Stage 3), GROUPED: one OUTPUT block per grid.x (element tiles over grid.y), sequential register
-// accumulation over its [clo,chi) contributions, then ONE write — replaces the per-contribution
-// atomicAdd kernel: a comp-op can have ~K² contributions hitting the SAME elements, and the
-// atomics serialized exactly there (measured @M=1500 once forming ran per apply: matvec.kern
-// 64 → 1473 s). Write semantics: entry-carrying outputs need no pre-zeroing; zero-contribution
+// Device forming, GROUPED: one OUTPUT block per grid.x (element tiles over grid.y), sequential
+// register accumulation over its [clo,chi) contributions, then ONE write. A per-contribution
+// atomicAdd kernel would serialize exactly where a comp-op's ~K² contributions hit the SAME
+// elements — with per-apply (rolling) forming that serialization dominates the kernel time.
+// Write semantics: entry-carrying outputs need no pre-zeroing; zero-contribution
 // outputs are covered by zero_kernel (resident) / the window memset (rolling).
 // tr[j] ⇒ the output is rows×cols row-major and src[j] holds its transpose (cols×rows).
 __global__ void form_grouped_kernel(double* const* dst, const int* elems, const int* rows,
@@ -102,20 +101,19 @@ struct Group {
 
 // Grow-only device-buffer pool. In the sweep exactly one GpuCompBs is alive at a time, so it can
 // reuse a process-global set of buffers across bonds — killing the per-bond cudaMalloc/cudaFree
-// churn (the dominant build cost). Each slot grows monotonically to the largest size requested;
-// the GpuCompBs::Impl borrows the pointers and frees nothing. Process-lifetime peak == the largest
-// bond (same as before, which freed/realloc'd every bond). 29 slots (see GpuCompBs ctor):
-// 0-21 = the original d_op/psi/U/V/sig/descriptor/GEMM-ptr slots, 22 = the M3a rolling forming
-// window, 23-28 = the per-chunk forming descriptor arrays (re-run inside every apply).
+// churn (a dominant build cost). Each slot grows monotonically to the largest size requested;
+// the GpuCompBs::Impl borrows the pointers and frees nothing. Process-lifetime peak == the
+// largest bond. 29 slots (see the GpuCompBs ctor): 0-21 = d_op/psi/U/V/sig/descriptor/GEMM-ptr
+// slots, 22 = the rolling forming window, 23-28 = the per-chunk forming descriptor arrays
+// (re-run inside every apply in rolling mode).
 struct PoolSlot {
     void* p = nullptr;
     std::size_t cap = 0;
 };
 PoolSlot g_pool[29];
 // Persistent PINNED staging pair for the d_op upload (process lifetime, like the pool): fill
-// one buffer while the other's async H2D is in flight — the upload was fill→sync-copy
-// serialized through one pageable buffer (ctorAlloc ~110 s at M=3000, ~half of it the host
-// gather). Falls back to the pageable path when cudaHostAlloc is unavailable.
+// one buffer while the other's async H2D is in flight, instead of fill→sync-copy serialized
+// through one pageable buffer. Falls back to the pageable path when cudaHostAlloc is unavailable.
 struct PinnedPair {
     double* p[2] = {nullptr, nullptr};
     std::size_t cap = 0;  // doubles per buffer
@@ -175,7 +173,7 @@ void* pool_get(int slot, std::size_t bytes) {  // GROW-ONLY: d_op (slot 0), Ψ/�
 // EXACT-FIT (grows AND shrinks): for the U/V stage buffers only. They must track the per-bond
 // reserve-aware budget, NOT retain a peak — the budget reserves the (grow-only) d_op slot, so as d_op
 // grows over the sweeps the U/V budget shrinks and these buffers must shrink with it to keep
-// d_op + U + V ≤ VRAM. A retained U/V peak from an early low-d_op bond was what OOM'd benzene M=3000.
+// d_op + U + V ≤ VRAM (a retained U/V peak from an early low-d_op bond would overrun the card).
 // Reallocs only when the size actually changes (cheap: 2 slots; stable once the basis converges).
 void* pool_get_shrink(int slot, std::size_t bytes) {
     PoolSlot& s = g_pool[slot];
@@ -194,13 +192,13 @@ void* pool_get_shrink(int slot, std::size_t bytes) {
 
 // Managed (Unified Memory) buffer for the operator block data (d_op), used ONLY when the bond would
 // not fit VRAM as plain device allocations (see the GpuCompBs ctor). The renormalized operators are
-// the dominant per-bond VRAM consumer and grow ∝M²; at high bond dimension they exceed a single GPU's
-// VRAM (e.g. ~24 GB+ at benzene M=3000 on a 64 GB A100 — the [pool cudaMalloc: out of memory]). Held
+// the dominant per-bond VRAM consumer and grow ∝M²; at high bond dimension they exceed a single
+// GPU's VRAM. Held
 // as managed memory the driver keeps them resident while they fit (no migration → as fast as a plain
 // device buffer) and only pages them in/out when over-subscribed (graceful degradation, not an OOM).
 // The operators are READ-ONLY during the matvec and re-used across the bond's ~40 Davidson applies, so
 // ReadMostly + a device preferred-location keep them device-side without write-back. A dedicated grow-
-// only buffer (the 22 g_pool slots are all in use); cudaFree handles managed memory too.
+// only buffer (the g_pool slots are all in use); cudaFree handles managed memory too.
 void* g_managed_op = nullptr;
 std::size_t g_managed_op_cap = 0;
 void* pool_get_managed_op(std::size_t bytes) {
@@ -286,7 +284,6 @@ std::size_t gpu_adaptive_uv_budget_doubles(std::size_t reserve_doubles) {
 
 struct GpuCompBs::Impl {
     int total_psi = 0, total_U = 0, total_V = 0, total_sig = 0;
-    int nidR = 0, nidL = 0, nred = 0;
 
     double* d_op = nullptr;
     double* d_psi = nullptr;
@@ -311,7 +308,7 @@ struct GpuCompBs::Impl {
     double** d_C2 = nullptr;
     std::vector<Group> g1, g2;
 
-    // M3a forming descriptors: contribution arrays (src/w/tr) + output-grouped arrays for
+    // Forming descriptors: contribution arrays (src/w/tr) + output-grouped arrays for
     // form_grouped_kernel. RESIDENT mode: one launch in the ctor over all groups (dst = d_op
     // slots). ROLLING mode: per-chunk slices (fg_lo/fg_hi) launched inside every apply
     // (dst = window offsets).
@@ -339,7 +336,7 @@ struct GpuCompBs::Impl {
     };
     std::vector<CExec> chunks;
 
-    double plan_flops = 0.0;  // Σ 2·m·n·k over the plan's real GEMMs (per apply; P6 TFLOPS counter)
+    double plan_flops = 0.0;  // Σ 2·m·n·k over the plan's real GEMMs (per apply; TFLOPS counter)
 
     // Buffers are borrowed from g_pool (reused across bonds) — nothing to free here.
     ~Impl() = default;
@@ -352,7 +349,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     Impl& im = *impl_;
     im.total_psi = plan.total_psi; im.total_U = plan.total_U;
     im.total_V = plan.total_V; im.total_sig = plan.total_sig;
-    // P6: the plan's FP64 GEMM work per apply (identity copies excluded — they are memcpys).
+    // The plan's FP64 GEMM work per apply (identity copies excluded — they are memcpys).
     for (const auto& g : plan.g1)
         if (g.b_op >= 0) im.plan_flops += 2.0 * g.rows * g.cols * g.k;
     for (const auto& g : plan.g2)
@@ -371,19 +368,18 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
 
     // Operator blocks: upload via a BOUNDED host staging buffer (one memcpy per filled span), not a
     // full op_tot host duplicate. A single big memcpy needs a host copy as large as d_op (op_tot
-    // doubles ≈ GBs at large M — this was the dominant per-bond HOST RSS spike, ~870 MB at N2 M=120
-    // and far worse at benzene scale); one memcpy per block avoids the copy but is ~1e5 tiny H2D
-    // calls (the original per-bond build cost). Chunked staging keeps both wins: O(STAGE) host
+    // doubles ≈ GBs at large M — a dominant per-bond HOST RSS spike); one memcpy per block avoids
+    // the copy but is ~1e5 tiny H2D calls. Chunked staging keeps both wins: O(STAGE) host
     // transient and only ~op_tot/STAGE memcpys. Blocks are concatenated in op_data order, so a run
     // of consecutive blocks maps to the contiguous device span [opoff[span_blk], opoff[span_blk]+filled).
-    // 64-bit offsets into d_op: op_tot is the total operator doubles, which exceeds INT_MAX (2^31,
-    // ~17 GB) around benzene BD≈2270 (base-only) and reaches ~53 GB at BD=4000. opoff[i]/op_tot must
+    // 64-bit offsets into d_op: op_tot is the total operator doubles, which exceeds INT_MAX
+    // (2^31 doubles ≈ 17 GB) at large bond dimension. opoff[i]/op_tot must
     // be size_t so the d_op pointer arithmetic below (im.d_op + opoff[...]) stays correct. Individual
     // op_size[i] (one sector block) is small and stays int.
-    // Stage 3: a block whose host ptr is in op_ctx is REFERENCED at its resident device address (no d_op
-    // space, no upload); the rest are concatenated into d_op as before. op_ctxptr[i] = the ctx device ptr
+    // A block whose host ptr is in op_ctx is REFERENCED at its resident device address (no d_op
+    // space, no upload); the rest are concatenated into d_op. op_ctxptr[i] = the ctx device ptr
     // or null; opoff[i] is the d_op offset of the non-ctx blocks only.
-    // A block is: FORMED in d_op (Stage 3 — op_formed[i]; gets d_op space, filled by the forming pass,
+    // A block is: FORMED in d_op (op_formed[i]; gets d_op space, filled by the forming pass,
     // not uploaded), or REFERENCED from op_ctx (no d_op space), or UPLOADED (default). Forming inputs are
     // ordinary uploaded blocks. Formed blocks are never ctx-referenced (they live in this bond's d_op).
     auto is_formed = [&](std::size_t i) {
@@ -394,8 +390,9 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     std::size_t op_tot = 0;
     for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
         if (is_formed(i)) {
-            if (!plan.form_resident) continue;  // rolling: formed blocks live in the window, NOT d_op
-            opoff[i] = op_tot;                  // resident: a d_op slot, filled by the ctor forming pass
+            if (!plan.form_resident && plan.op_formed[i] != 2)
+                continue;  // rolling-window block: lives in the reused window, NOT d_op
+            opoff[i] = op_tot;  // ctor-formed: a d_op slot, filled by the ctor forming pass below
             op_tot += static_cast<std::size_t>(plan.op_size[i]);
             continue;
         }
@@ -421,16 +418,21 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     bool managed_op = clean_free && (fixed + clean_free / 16 > clean_free);  // can't fit even plain
     if (const char* e = std::getenv("DMRG_QOPS_GPU_MANAGED")) managed_op = (std::atoi(e) != 0);
     if (prof_level() >= 2) {  // per-bond VRAM line (profiling>=2)
+        std::size_t form_res_b = 0;  // ctor-formed (promoted) share of op_bytes in rolling mode
+        if (!plan.form_resident)
+            for (std::size_t i = 0; i < plan.op_formed.size(); ++i)
+                if (plan.op_formed[i] == 2)
+                    form_res_b += static_cast<std::size_t>(plan.op_size[i]) * sizeof(double);
         std::size_t cf = 0, ct = 0;
         cudaMemGetInfo(&cf, &ct);  // current free (reveals pool occupancy vs the clean baseline)
         cudaGetLastError();
         const double fmb = sizeof(double) / 1048576.0;  // doubles → MB
         std::fprintf(stderr, "  [vram] op %.0fMB[a%.0f A%.0f B%.0f S%.0f P%.0f Q%.0f H%.0f] · win %.0fMB · "
-                     "U/V %.0fMB · psi/sig %.0fMB · pool-peak %.0fMB · free %.0f→%.0f/%.0fMB [%s]\n",
+                     "formRes %.0fMB · U/V %.0fMB · psi/sig %.0fMB · pool-peak %.0fMB · free %.0f→%.0f/%.0fMB [%s]\n",
                      op_bytes / 1048576.0,
                      plan.op_fam[0] * fmb, plan.op_fam[1] * fmb, plan.op_fam[2] * fmb, plan.op_fam[3] * fmb,
                      plan.op_fam[4] * fmb, plan.op_fam[5] * fmb, plan.op_fam[6] * fmb,
-                     win_bytes / 1048576.0,
+                     win_bytes / 1048576.0, form_res_b / 1048576.0,
                      (static_cast<std::size_t>(im.total_U) + im.total_V) * sizeof(double) / 1048576.0,
                      (static_cast<std::size_t>(im.total_psi) + im.total_sig) * sizeof(double) / 1048576.0,
                      g_pool_peak / 1048576.0, clean_free / 1048576.0, cf / 1048576.0, ct / 1048576.0,
@@ -492,15 +494,15 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         }
     }
 
-    // Device pointer of each operator block: the resident ctx address (Stage 3 reference) or its d_op slot.
+    // Device pointer of each operator block: the resident ctx address or its d_op slot.
     // The GEMM pointer arrays below index this instead of (im.d_op + opoff[...]) so ctx and d_op blocks mix.
     std::vector<const double*> op_dev(plan.op_data.size());
     for (std::size_t i = 0; i < plan.op_data.size(); ++i)
         op_dev[i] = op_ctxptr[i] ? op_ctxptr[i] : (im.d_op + opoff[i]);
 
-    // Stage 3 forming — two modes (plan.form_resident, decided in the plan build):
+    // Device forming — two modes (plan.form_resident, decided in the plan build):
     //   RESIDENT: formed blocks own d_op slots; ONE zero_kernel + ONE grouped forming launch here
-    //             in the ctor; every apply just reads them (the pre-M3a behaviour, kern-cheap).
+    //             in the ctor; every apply just reads them (kern-cheap).
     //   ROLLING:  formed blocks live in the reused window (slot 22); the ctor bakes per-chunk
     //             GROUP descriptor slices and pipeline_ re-forms each chunk inside every apply.
     // Both use form_grouped_kernel (register accumulation — no atomics). Sources are uploaded/ctx
@@ -513,9 +515,11 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                                                            * sizeof(double)))
                    : nullptr;
     {
-        // Contribution + output-group descriptors from whichever list is active: plan.form
-        // (resident; entries contiguous per out_op, dst = d_op slot) or plan.cform (rolling;
-        // entries contiguous per out_off within each chunk, dst = window offset).
+        // Contribution + output-group descriptors. CTOR-FORMED groups come first (dst = a d_op
+        // slot; formed ONCE below): every formed block in resident mode, or the promoted
+        // op_formed == 2 subset in rolling mode. The rolling per-chunk groups follow (dst = a
+        // window offset; re-formed inside every apply) — their chunk ranges start after the
+        // ctor groups, which pipeline_ never touches.
         std::vector<const double*> hs;
         std::vector<double> hw;
         std::vector<int> htr;
@@ -534,15 +538,17 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             glo.push_back(static_cast<int>(hs.size()));
             ghi.push_back(0);  // patched on close
         };
-        if (plan.form_resident) {
-            for (std::size_t j = 0; j < plan.form.size(); ++j) {
-                const auto& f = plan.form[j];
-                if (j == 0 || plan.form[j - 1].out_op != f.out_op)
-                    open_group(im.d_op + opoff[f.out_op], f.rows, f.cols);
-                add_entry(op_dev[f.src_op], f.w, f.transpose);
-                ghi.back() = static_cast<int>(hs.size());
-            }
-        } else {
+        int prev_out = -1;
+        for (std::size_t j = 0; j < plan.form.size(); ++j) {
+            const auto& f = plan.form[j];  // entries are contiguous per out_op (plan Pass B)
+            if (!plan.form_resident && plan.op_formed[f.out_op] != 2) continue;
+            if (f.out_op != prev_out) open_group(im.d_op + opoff[f.out_op], f.rows, f.cols);
+            prev_out = f.out_op;
+            add_entry(op_dev[f.src_op], f.w, f.transpose);
+            ghi.back() = static_cast<int>(hs.size());
+        }
+        const int ng_ctor = static_cast<int>(gd.size());
+        if (!plan.form_resident) {
             for (std::size_t c = 0; c < plan.chunks.size(); ++c) {
                 im.chunks_fg.push_back(static_cast<int>(gd.size()));
                 for (int j = plan.chunks[c].f_lo; j < plan.chunks[c].f_hi; ++j) {
@@ -577,12 +583,15 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             up_i(im.d_fg_clo, glo);
             up_i(im.d_fg_chi, ghi);
         }
-        if (plan.form_resident && !plan.op_formed.empty()) {
-            // Zero ALL formed slots once (covers zero-contribution outputs), then form.
+        if (!plan.op_formed.empty()) {
+            // Zero all CTOR-FORMED slots once (covers zero-contribution outputs), then form them.
             std::vector<double*> zo;
             std::vector<int> zn;
             for (std::size_t i = 0; i < plan.op_data.size(); ++i)
-                if (is_formed(i)) { zo.push_back(im.d_op + opoff[i]); zn.push_back(plan.op_size[i]); }
+                if (is_formed(i) && (plan.form_resident || plan.op_formed[i] == 2)) {
+                    zo.push_back(im.d_op + opoff[i]);
+                    zn.push_back(plan.op_size[i]);
+                }
             if (!zo.empty()) {
                 double** dzo = static_cast<double**>(pool_get(28, zo.size() * sizeof(double*) +
                                                                       zo.size() * sizeof(int)));
@@ -594,10 +603,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 zero_kernel<<<static_cast<int>(zo.size()), 128>>>(dzo, dzn, static_cast<int>(zo.size()));
                 check_cuda(cudaGetLastError(), "zero_kernel");
             }
-            if (ng) {
-                form_grouped_kernel<<<dim3(ng, 32), 128>>>(im.d_fg_dst, im.d_fg_elems, im.d_fg_rows,
-                                                           im.d_fg_cols, im.d_fg_clo, im.d_fg_chi,
-                                                           im.d_cf_src, im.d_cf_w, im.d_cf_tr, ng);
+            if (ng_ctor) {
+                form_grouped_kernel<<<dim3(ng_ctor, 32), 128>>>(
+                    im.d_fg_dst, im.d_fg_elems, im.d_fg_rows, im.d_fg_cols, im.d_fg_clo,
+                    im.d_fg_chi, im.d_cf_src, im.d_cf_w, im.d_cf_tr, ng_ctor);
                 check_cuda(cudaGetLastError(), "form_grouped ctor");
                 check_cuda(cudaDeviceSynchronize(), "sync form");
             }
@@ -614,7 +623,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     im.d_sig = pd(4, im.total_sig);
 
     im.chunks.resize(plan.chunks.size());
-    for (std::size_t c = 0; c < plan.chunks.size(); ++c) {  // M3a per-chunk forming GROUP ranges
+    for (std::size_t c = 0; c < plan.chunks.size(); ++c) {  // per-chunk forming GROUP ranges
         if (im.chunks_fg.size() == 2 * plan.chunks.size()) {
             im.chunks[c].fg_lo = im.chunks_fg[2 * c];
             im.chunks[c].fg_hi = im.chunks_fg[2 * c + 1];
@@ -635,7 +644,6 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             }
             im.chunks[c].idR_hi = static_cast<int>(src.size());
         }
-        im.nidR = static_cast<int>(src.size());
         im.d_idR_src = pii(5, src.size()); im.d_idR_dst = pii(6, src.size());
         im.d_idR_len = pii(7, src.size()); im.d_idR_sgn = pd(8, sgn.size());
         up_i(im.d_idR_src, src); up_i(im.d_idR_dst, dst); up_i(im.d_idR_len, len); up_d(im.d_idR_sgn, sgn);
@@ -652,7 +660,6 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             }
             im.chunks[c].idL_hi = static_cast<int>(src.size());
         }
-        im.nidL = static_cast<int>(src.size());
         im.d_idL_src = pii(9, src.size()); im.d_idL_dst = pii(10, src.size()); im.d_idL_len = pii(11, src.size());
         up_i(im.d_idL_src, src); up_i(im.d_idL_dst, dst); up_i(im.d_idL_len, len);
     }
@@ -667,7 +674,6 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             im.chunks[c].red_lo = plan.chunks[c].red_lo;
             im.chunks[c].red_hi = plan.chunks[c].red_hi;
         }
-        im.nred = static_cast<int>(voff.size());
         im.d_red_voff = pii(12, voff.size()); im.d_red_soff = pii(13, voff.size());
         im.d_red_len = pii(14, voff.size()); im.d_red_zeta = pd(15, zeta.size());
         up_i(im.d_red_voff, voff); up_i(im.d_red_soff, soff); up_i(im.d_red_len, len); up_d(im.d_red_zeta, zeta);
@@ -698,19 +704,21 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         for (std::size_t c = 0; c < plan.chunks.size(); ++c) {
             const int glo = stage2 ? plan.chunks[c].g2_lo : plan.chunks[c].g1_lo;
             const int ghi = stage2 ? plan.chunks[c].g2_hi : plan.chunks[c].g1_hi;
-            // M3a: ROLLING formed op ids resolve to THIS chunk's window offsets; RESIDENT formed
+            // ROLLING formed op ids resolve to THIS chunk's window offsets; RESIDENT formed
             // blocks own d_op slots, so op_dev already points at them.
             std::unordered_map<int, const double*> wmap;
             if (!plan.form_resident)
                 for (int w = plan.chunks[c].w_lo; w < plan.chunks[c].w_hi; ++w)
                     wmap.emplace(plan.cwin_op[w], im.d_win + plan.cwin_off[w]);
             auto opres = [&](int id) -> const double* {
-                if (!plan.form_resident && is_formed(static_cast<std::size_t>(id))) return wmap.at(id);
-                return op_dev[id];
+                if (!plan.form_resident && static_cast<std::size_t>(id) < plan.op_formed.size() &&
+                    plan.op_formed[static_cast<std::size_t>(id)] == 1)
+                    return wmap.at(id);  // rolling-window block → this chunk's window offset
+                return op_dev[id];       // uploaded, ctx-resident or ctor-formed (d_op slot)
             };
-            // Sort-based grouping (bit-identical to the former std::map: ascending Key order,
-            // entries within a key in original i order via stable_sort) — the map's per-entry
-            // node allocations dominated the ctor host time at millions of g1/g2 entries.
+            // Sort-based grouping (ascending Key order, entries within a key in original i order
+            // via stable_sort — the same order a std::map would give, without the per-entry node
+            // allocations that dominate the host time at millions of g1/g2 entries).
             std::vector<std::pair<Key, int>> ent;
             ent.reserve(static_cast<std::size_t>(ghi - glo));
             for (int i = glo; i < ghi; ++i) {
@@ -721,7 +729,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 } else {
                     const auto& e = plan.g2[i];
                     if (e.a_op < 0) continue;
-                    // P2-V6: the odd-h.c. column parity groups by sign into the batch alpha (as g1).
+                    // The odd-h.c. column parity groups by sign into the batch alpha (as g1).
                     ent.push_back({{e.color, e.transA, e.rows, e.cols, e.k, e.a_ld, e.sgn < 0 ? 1 : 0}, i});
                 }
             }
@@ -744,7 +752,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     grp.opA = key.trans ? CUBLAS_OP_T : CUBLAS_OP_N;
                     grp.opB = CUBLAS_OP_N;
                     grp.lda = key.opld; grp.ldb = key.n; grp.ldc = key.n;
-                    grp.alpha = key.sgnbit ? -1.0 : 1.0;  // P2-V6 odd-h.c. column parity
+                    grp.alpha = key.sgnbit ? -1.0 : 1.0;  // odd-h.c. column parity
                 }
                 for (std::size_t r = r0; r < r1; ++r) {
                     const int i = ent[r].second;
@@ -786,7 +794,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
 
 GpuCompBs::~GpuCompBs() { delete impl_; }
 
-// Cumulative FP64 GEMM work executed by GpuCompBs::apply (P6): Σ 2·m·n·k over the plan's real
+// Cumulative FP64 GEMM work executed by GpuCompBs::apply: Σ 2·m·n·k over the plan's real
 // GEMMs (identity copies excluded), accumulated per apply. The sweep summary divides the delta by
 // the gemm seconds → achieved TFLOPS (the paper reaches 13-15 on an A100 via FP64 tensor cores).
 namespace { double g_comp_flops = 0.0; }
@@ -816,7 +824,7 @@ void GpuCompBs::pipeline_() {
     // U/V, run the chunk's identity copies + colored GEMMs (stage 1 → U, stage 2 → V), then
     // accumulate ζ·V into σ. Equivalent to the old all-terms pass, but VRAM ~ one chunk, not nterm.
     for (const Impl::CExec& c : im.chunks) {
-        // M3a rolling forming (resident mode: win_doubles == 0 and fg ranges empty → no-ops):
+        // Rolling forming (resident mode: win_doubles == 0 and fg ranges empty → no-ops):
         // zero the chunk's window prefix (covers zero-contribution outputs), then re-form this
         // chunk's comp-op blocks (grouped kernel, register accumulation). Runs inside EVERY
         // apply, same stream ⇒ ordered before the GEMMs that read the window.
@@ -893,180 +901,6 @@ void GpuCompBs::apply_dev(const double* d_psi, double* d_sig) {
     pipeline_();
     check_cuda(cudaMemcpy(d_sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToDevice),
                "D2D sig");
-}
-
-// ---- Device-resident Davidson (P5/RC4) ---------------------------------------------------------
-// Mirrors davidson_ground_bs (dmrg_qops.cpp) with the subspace on the GPU: V, W = H·V as n×k
-// column-major device matrices; Hss = VᵀW via one Dgemm per iteration (k² ≤ 1600 doubles D2H);
-// the k×k eigh on the host; the preconditioner as an elementwise kernel. Differences from the
-// host loop, both tolerance-safe: cuBLAS reductions (dot/nrm2 orders) and CGS2 orthogonalization
-// instead of MGS2.
-
-namespace {
-__global__ void precond_kernel(double* t, const double* r, const double* diag, double lam, int n) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    double den = diag[i] - lam;
-    if (fabs(den) < 1e-6) den = den < 0 ? -1e-6 : 1e-6;
-    t[i] = r[i] / den;
-}
-// RAII device buffer for the Davidson working set (dedicated cudaMalloc — freed before the grow).
-struct DevBufD {
-    double* p = nullptr;
-    explicit DevBufD(std::size_t n) {
-        if (cudaMalloc(&p, n * sizeof(double)) != cudaSuccess) {
-            cudaGetLastError();
-            throw std::runtime_error("gpu_davidson: cudaMalloc failed (VRAM)");
-        }
-    }
-    ~DevBufD() { if (p) cudaFree(p); }
-    DevBufD(const DevBufD&) = delete;
-    DevBufD& operator=(const DevBufD&) = delete;
-};
-// Growable column-major (n rows) device matrix for the Krylov basis V/W. A warm-started solve
-// converges in far fewer than maxdim iterations, so committing 2·maxdim·n upfront wastes the
-// peak; instead start at a few columns and double on demand (D2D move). A failed grow is NOT
-// fatal — the caller restarts the subspace from the current Ritz vector and keeps iterating.
-struct DevGrowBufD {
-    double* p = nullptr;
-    std::size_t rows = 0, cap = 0;  // capacity in columns
-    DevGrowBufD(std::size_t n, std::size_t cols0) : rows(n) {
-        if (cudaMalloc(&p, rows * cols0 * sizeof(double)) != cudaSuccess) {
-            cudaGetLastError();
-            throw std::runtime_error("gpu_davidson: cudaMalloc failed (VRAM)");
-        }
-        cap = cols0;
-    }
-    ~DevGrowBufD() { if (p) cudaFree(p); }
-    DevGrowBufD(const DevGrowBufD&) = delete;
-    DevGrowBufD& operator=(const DevGrowBufD&) = delete;
-    // Make room for `cols` columns preserving the first `live`; false on VRAM exhaustion
-    // (the old buffer stays valid so the caller can restart instead of dying).
-    bool ensure(std::size_t cols, std::size_t live) {
-        if (cols <= cap) return true;
-        std::size_t want = cap * 2 > cols ? cap * 2 : cols;
-        double* np = nullptr;
-        while (cudaMalloc(&np, rows * want * sizeof(double)) != cudaSuccess) {
-            cudaGetLastError();
-            if (want == cols) return false;
-            want = want / 2 > cols ? want / 2 : cols;
-        }
-        if (live && cudaMemcpy(np, p, rows * live * sizeof(double), cudaMemcpyDeviceToDevice) !=
-                        cudaSuccess) {
-            cudaGetLastError();
-            cudaFree(np);
-            return false;
-        }
-        cudaFree(p);
-        p = np;
-        cap = want;
-        return true;
-    }
-};
-}  // namespace
-
-double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h_psi,
-                           int max_it, int maxdim, double rtol) {
-    if (!cuda_available() || n <= 0) throw std::runtime_error("gpu_davidson: no device / empty");
-    cublasHandle_t h = cublas_handle();
-    // Clamp the subspace to the free VRAM: V+W (2·maxdim·n) + diag/x/Hx/r/Hss (~6n) must fit in
-    // half of what is currently free (the other half stays for apply_dev's own U/V traffic).
-    std::size_t free_b = 0, tot_b = 0;
-    cudaMemGetInfo(&free_b, &tot_b);
-    cudaGetLastError();
-    const std::size_t nb = static_cast<std::size_t>(n) * sizeof(double);
-    const long fit = static_cast<long>(((free_b / 2) > 6 * nb ? (free_b / 2) - 6 * nb : 0) / (2 * nb));
-    if (fit < 8) throw std::runtime_error("gpu_davidson: VRAM too tight for the subspace");
-    if (maxdim > fit) maxdim = static_cast<int>(fit);
-
-    // Lazy Krylov basis: commit 8 columns, grow on demand (a VRAM-exhausted grow restarts the
-    // subspace below instead of falling back to the host).
-    const std::size_t cols0 = static_cast<std::size_t>(maxdim < 8 ? maxdim : 8);
-    DevGrowBufD dV(static_cast<std::size_t>(n), cols0), dW(static_cast<std::size_t>(n), cols0);
-    DevBufD dDiag(n), dX(n), dHx(n), dR(n), dC(maxdim);
-    DevBufD dHss(static_cast<std::size_t>(maxdim) * maxdim);
-    check_cuda(cudaMemcpy(dDiag.p, h_diag, nb, cudaMemcpyHostToDevice), "H2D diag");
-    check_cuda(cudaMemcpy(dV.p, h_psi, nb, cudaMemcpyHostToDevice), "H2D guess");
-
-    const double one = 1.0, zero = 0.0, mone = -1.0;
-    auto nrm2 = [&](const double* v) {
-        double r = 0.0;
-        check_cublas(cublasDnrm2(h, n, v, 1, &r), "dnrm2");
-        return r;
-    };
-    double nr = nrm2(dV.p);
-    if (nr < 1e-300) {  // stale/empty guess → the host path's xorshift randomize, then upload
-        std::vector<double> tmp(n);
-        unsigned long sd = 12345;
-        for (double& x : tmp) {
-            sd ^= sd << 13; sd ^= sd >> 7; sd ^= sd << 17;
-            x = (sd % 20001) / 10000.0 - 1.0;
-        }
-        check_cuda(cudaMemcpy(dV.p, tmp.data(), nb, cudaMemcpyHostToDevice), "H2D rand");
-        nr = nrm2(dV.p);
-    }
-    if (nr < 1e-300) return 1e18;  // empty in-sector (no blocks) — mirror the host path
-    { const double s = 1.0 / nr; check_cublas(cublasDscal(h, n, &s, dV.p, 1), "dscal v0"); }
-
-    double lam = 0.0;
-    int k = 0;
-    bool have_x = false;
-    for (int it = 0; it < max_it; ++it) {
-        // W_k = H · V_k (device-resident matvec; the pack layout is shared: total_psi == total_sig).
-        hx.apply_dev(dV.p + static_cast<std::size_t>(k) * n, dW.p + static_cast<std::size_t>(k) * n);
-        ++k;
-        // Hss = Vᵀ·W (k×k, column-major) — one GEMM; only k² doubles cross PCIe. Same matrix the
-        // host loop builds from k² block-sparse dots (dot(V_i, W_j)).
-        check_cublas(cublasDgemm(h, CUBLAS_OP_T, CUBLAS_OP_N, k, k, n, &one, dV.p, n, dW.p, n, &zero,
-                                 dHss.p, k), "hss gemm");
-        std::vector<double> hss(static_cast<std::size_t>(k) * k);
-        check_cuda(cudaMemcpy(hss.data(), dHss.p, hss.size() * sizeof(double), cudaMemcpyDeviceToHost),
-                   "D2H hss");
-        DenseMatrix A(k, k, 0.0);
-        for (int i = 0; i < k; ++i)
-            for (int j = 0; j < k; ++j) A(i, j) = hss[static_cast<std::size_t>(j) * k + i];
-        std::vector<double> ev;
-        DenseMatrix S;
-        eigh(A, ev, &S);
-        lam = ev[0];
-        std::vector<double> s0(k);
-        for (int i = 0; i < k; ++i) s0[i] = S(i, 0);
-        check_cuda(cudaMemcpy(dC.p, s0.data(), k * sizeof(double), cudaMemcpyHostToDevice), "H2D s0");
-        // x = V·s0 ; Hx = W·s0 ; r = Hx − λ·x
-        check_cublas(cublasDgemv(h, CUBLAS_OP_N, n, k, &one, dV.p, n, dC.p, 1, &zero, dX.p, 1), "x=Vs");
-        check_cublas(cublasDgemv(h, CUBLAS_OP_N, n, k, &one, dW.p, n, dC.p, 1, &zero, dHx.p, 1), "Hx=Ws");
-        have_x = true;
-        check_cublas(cublasDcopy(h, n, dHx.p, 1, dR.p, 1), "r=Hx");
-        { const double nl = -lam; check_cublas(cublasDaxpy(h, n, &nl, dX.p, 1, dR.p, 1), "r-=lx"); }
-        const double rn = nrm2(dR.p);
-        // Converge on the true residual only (see davidson_ground_bs — |Δλ| early-stop false-plateaus).
-        if (rn < rtol) break;
-        // Diagonal preconditioner t = r / (diag − λ), in place on dR.
-        precond_kernel<<<(n + 255) / 256, 256>>>(dR.p, dR.p, dDiag.p, lam, n);
-        check_cuda(cudaGetLastError(), "precond");
-        // Restart when the subspace hits maxdim OR the lazy basis cannot grow (VRAM exhausted
-        // mid-solve — degrade to a restart, never die): V = {x}, W = {Hx}.
-        const std::size_t knext = static_cast<std::size_t>(k) + 1;
-        if (k >= maxdim || !dV.ensure(knext, k) || !dW.ensure(knext, k)) {
-            check_cublas(cublasDcopy(h, n, dX.p, 1, dV.p, 1), "restart V");
-            check_cublas(cublasDcopy(h, n, dHx.p, 1, dW.p, 1), "restart W");
-            k = 1;
-        }
-        // Orthogonalize t against V: classical Gram-Schmidt, twice (CGS2) — two GEMVs per pass.
-        for (int pass = 0; pass < 2; ++pass) {
-            check_cublas(cublasDgemv(h, CUBLAS_OP_T, n, k, &one, dV.p, n, dR.p, 1, &zero, dC.p, 1),
-                         "gs c=V't");
-            check_cublas(cublasDgemv(h, CUBLAS_OP_N, n, k, &mone, dV.p, n, dC.p, 1, &one, dR.p, 1),
-                         "gs t-=Vc");
-        }
-        const double tn = nrm2(dR.p);
-        if (tn < 1e-12) break;
-        { const double s = 1.0 / tn; check_cublas(cublasDscal(h, n, &s, dR.p, 1), "dscal t"); }
-        check_cublas(cublasDcopy(h, n, dR.p, 1, dV.p + static_cast<std::size_t>(k) * n, 1), "append v");
-    }
-    if (!have_x) throw std::runtime_error("gpu_davidson: no iteration completed");
-    check_cuda(cudaMemcpy(h_psi, dX.p, nb, cudaMemcpyDeviceToHost), "D2H x");
-    return lam;
 }
 
 }  // namespace dmrg

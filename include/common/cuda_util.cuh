@@ -1,9 +1,9 @@
 #pragma once
 
-// Internal CUDA helpers shared by the common/ device kernels (cuda_gemm.cu, cuda_comp.cu):
-// error checks, the process-wide cuBLAS handle, and RAII device buffers. Header-only with
-// inline definitions so both translation units share ONE cuBLAS handle (the inline function's
-// local static is merged across TUs). Not a public API — included relatively from src/common/.
+// Internal CUDA helpers shared by the engine .cu files (qops: cuda_gemm/cuda_comp_bs/
+// cuda_davidson; mpo: cuda_matvec): error checks and the process-wide cuBLAS handle.
+// Header-only with inline definitions so all translation units share ONE cuBLAS handle
+// (the inline function's local static is merged across TUs). Not a public API.
 
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
@@ -35,28 +35,5 @@ inline cublasHandle_t cublas_handle() {
     return h;
 }
 
-// RAII device buffers.
-struct DevBuf {
-    double* p = nullptr;
-    explicit DevBuf(std::size_t n) {
-        if (n) check_cuda(cudaMalloc(&p, n * sizeof(double)), "cudaMalloc");
-    }
-    ~DevBuf() {
-        if (p) cudaFree(p);
-    }
-    DevBuf(const DevBuf&) = delete;
-    DevBuf& operator=(const DevBuf&) = delete;
-};
-struct DevPtrBuf {
-    double** p = nullptr;
-    explicit DevPtrBuf(std::size_t n) {
-        if (n) check_cuda(cudaMalloc(&p, n * sizeof(double*)), "cudaMalloc ptr");
-    }
-    ~DevPtrBuf() {
-        if (p) cudaFree(p);
-    }
-    DevPtrBuf(const DevPtrBuf&) = delete;
-    DevPtrBuf& operator=(const DevPtrBuf&) = delete;
-};
 
 }  // namespace dmrg

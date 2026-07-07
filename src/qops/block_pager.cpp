@@ -34,8 +34,7 @@ BlockPager::~BlockPager() {
 }
 
 std::string BlockPager::path(char side, int idx) const {
-    return (fs::path(dir_) / (std::string("blk_") + side + "_" + std::to_string(idx) + ".bin"))
-        .string();
+    return path(std::string("blk_") + side, idx);
 }
 
 std::string BlockPager::path(const std::string& tag, int idx) const {
@@ -47,47 +46,42 @@ bool BlockPager::has(const std::string& tag, int idx) const {
     return fs::exists(path(tag, idx), ec);
 }
 
-void BlockPager::save(char side, int idx, const RenormBlock& b) const {
-    const std::string p = path(side, idx);
+namespace {
+// Shared open/write/throw and open/read boilerplate of the typed save/load pairs below.
+template <class Writer>
+void save_file(const std::string& p, const char* what, Writer&& write) {
     std::ofstream os(p, std::ios::binary | std::ios::trunc);
-    if (!os) throw std::runtime_error("BlockPager::save: cannot open '" + p + "'");
-    write_renorm_block(os, b);
-    if (!os) throw std::runtime_error("BlockPager::save: write failed for '" + p + "'");
+    if (!os) throw std::runtime_error(std::string(what) + ": cannot open '" + p + "'");
+    write(os);
+    if (!os) throw std::runtime_error(std::string(what) + ": write failed for '" + p + "'");
 }
-
-RenormBlock BlockPager::load(char side, int idx) const {
-    const std::string p = path(side, idx);
+template <class Reader>
+auto load_file(const std::string& p, const char* what, Reader&& read) {
     std::ifstream is(p, std::ios::binary);
-    if (!is) throw std::runtime_error("BlockPager::load: cannot open '" + p + "'");
-    return read_renorm_block(is);
+    if (!is) throw std::runtime_error(std::string(what) + ": cannot open '" + p + "'");
+    return read(is);
+}
+}  // namespace
+
+void BlockPager::save(char side, int idx, const RenormBlock& b) const {
+    save_file(path(side, idx), "BlockPager::save", [&](std::ostream& os) { write_renorm_block(os, b); });
+}
+RenormBlock BlockPager::load(char side, int idx) const {
+    return load_file(path(side, idx), "BlockPager::load", [](std::istream& is) { return read_renorm_block(is); });
 }
 
 void BlockPager::save_blockc(const std::string& tag, int idx, const BlockC& c) const {
-    const std::string p = path(tag, idx);
-    std::ofstream os(p, std::ios::binary | std::ios::trunc);
-    if (!os) throw std::runtime_error("BlockPager::save_blockc: cannot open '" + p + "'");
-    write_blockc(os, c);
-    if (!os) throw std::runtime_error("BlockPager::save_blockc: write failed for '" + p + "'");
+    save_file(path(tag, idx), "BlockPager::save_blockc", [&](std::ostream& os) { write_blockc(os, c); });
 }
 BlockC BlockPager::load_blockc(const std::string& tag, int idx) const {
-    const std::string p = path(tag, idx);
-    std::ifstream is(p, std::ios::binary);
-    if (!is) throw std::runtime_error("BlockPager::load_blockc: cannot open '" + p + "'");
-    return read_blockc(is);
+    return load_file(path(tag, idx), "BlockPager::load_blockc", [](std::istream& is) { return read_blockc(is); });
 }
 
 void BlockPager::save_dotvec(const std::string& tag, int idx, const DotBlockVec& v) const {
-    const std::string p = path(tag, idx);
-    std::ofstream os(p, std::ios::binary | std::ios::trunc);
-    if (!os) throw std::runtime_error("BlockPager::save_dotvec: cannot open '" + p + "'");
-    write_dotblockvec(os, v);
-    if (!os) throw std::runtime_error("BlockPager::save_dotvec: write failed for '" + p + "'");
+    save_file(path(tag, idx), "BlockPager::save_dotvec", [&](std::ostream& os) { write_dotblockvec(os, v); });
 }
 DotBlockVec BlockPager::load_dotvec(const std::string& tag, int idx) const {
-    const std::string p = path(tag, idx);
-    std::ifstream is(p, std::ios::binary);
-    if (!is) throw std::runtime_error("BlockPager::load_dotvec: cannot open '" + p + "'");
-    return read_dotblockvec(is);
+    return load_file(path(tag, idx), "BlockPager::load_dotvec", [](std::istream& is) { return read_dotblockvec(is); });
 }
 
 }  // namespace dmrg

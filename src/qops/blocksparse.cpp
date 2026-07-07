@@ -64,11 +64,18 @@ BlockSparseOp to_blocksparse(const DenseMatrix& O, const std::vector<SecRange>& 
     return bs;
 }
 
+namespace {
+// Index of dst's (bra,ket) block, or -1 if absent. Linear scan — nblocks is O(#sectors).
+int find_block(const BlockSparseOp& dst, int bra, int ket) {
+    for (int d = 0; d < dst.nblocks(); ++d)
+        if (dst.bra[d] == bra && dst.ket[d] == ket) return d;
+    return -1;
+}
+}  // namespace
+
 void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
     for (int s = 0; s < src.nblocks(); ++s) {
-        int found = -1;
-        for (int d = 0; d < dst.nblocks(); ++d)
-            if (dst.bra[d] == src.bra[s] && dst.ket[d] == src.ket[s]) { found = d; break; }
+        const int found = find_block(dst, src.bra[s], src.ket[s]);
         if (found < 0) {
             DenseMatrix m = src.blk[s];
             for (double& x : m.data()) x *= scale;
@@ -84,15 +91,12 @@ void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
 }
 
 void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
-    // COMPACT shells (P2-S3): each shell block stores only its diagonal (min(r,c) × 1); the true
-    // dims live in dst.vrows/vcols. This replaces the full-size zero fill that dominated the fh
-    // host bytes once the trivial facs became borrows. dst is shell-only by construction (a shell
-    // fac's block is written exclusively through this function).
+    // COMPACT shells: each shell block stores only its diagonal (min(r,c) × 1); the true dims
+    // live in dst.vrows/vcols — no full-size zero fill. dst is shell-only by construction
+    // (a shell fac's block is written exclusively through this function).
     for (int s = 0; s < src.nblocks(); ++s) {
         const int r = src.brows(s), c = src.bcols(s);
-        int found = -1;
-        for (int d = 0; d < dst.nblocks(); ++d)
-            if (dst.bra[d] == src.bra[s] && dst.ket[d] == src.ket[s]) { found = d; break; }
+        int found = find_block(dst, src.bra[s], src.ket[s]);
         if (found < 0) {
             dst.bra.push_back(src.bra[s]);
             dst.ket.push_back(src.ket[s]);

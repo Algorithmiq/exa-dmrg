@@ -1,0 +1,82 @@
+// Profiling support for the sweep driver (run_dmrg_qops): host-memory accounting helpers, the
+// per-sweep accumulator/snapshot types and the summary printer. Pure observation — nothing here
+// affects the computation. Private to src/qops (not installed).
+#pragma once
+
+#include <cstddef>
+
+#include "qops/blockvec.hpp"
+#include "qops/dotblocks.hpp"
+#include "qops/qops.hpp"
+
+namespace dmrg {
+
+// --- Host-memory accounting: STORED doubles (block-sparse footprint) of the dominant host
+// structures; ×8 = bytes. Answers whether the host footprint is per-bond (fh + Davidson
+// subspace → OOC-friendly) or per-all-bonds (resident operators that OOC must page).
+
+// Per-family stored doubles of a persistent renormalized block (OOC-paged across bonds).
+struct RbB {
+    std::size_t cd = 0, A = 0, B = 0, P = 0, Q = 0, S = 0, H = 0;
+    std::size_t total() const { return cd + A + B + P + Q + S + H; }
+};
+RbB renorm_doubles(const RenormBlock& X);
+
+// Stored doubles of one dot-extended operator (16 block-sparse dot-blocks + factors).
+std::size_t dotop_doubles(const DotOp& o);
+
+// Stored doubles of a whole SysDotOps/EnvDotOps set (they share field names → one template).
+template <class DotOps>
+std::size_t dotops_doubles(const DotOps& s) {
+    std::size_t n = dotop_doubles(s.H);
+    for (const auto& kv : s.cre) n += dotop_doubles(kv.second);
+    for (const auto& kv : s.S) n += dotop_doubles(kv.second);
+    for (const auto& kv : s.A) n += dotop_doubles(kv.second);
+    for (const auto& kv : s.B) n += dotop_doubles(kv.second);
+    for (const auto& kv : s.P) n += dotop_doubles(kv.second);
+    for (const auto& kv : s.Q) n += dotop_doubles(kv.second);
+    return n;
+}
+
+// Stored doubles of a DotBlockVec (Davidson-subspace footprint tracking).
+std::size_t dbv_doubles(const DotBlockVec& v);
+
+// --- Per-sweep timing ---------------------------------------------------------------------
+
+// The driver's own cumulative phase accumulators (wall seconds since run start). The global
+// profiling counters (cprof buckets, bsprof phases, GPU executor brackets, GEMM flops) are read
+// directly by prof_take_snap.
+struct SweepTimers {
+    double build = 0, mv = 0, decimate = 0, grow = 0, predict = 0;
+    // The on-demand P/Q forming runs inside gpu_resident_batched_gemm, whose device brackets are
+    // GLOBAL — this captured share gives the formPQ row its own GPU/IO/CPU split, and the grow
+    // row subtracts it (de-pollution). [h2d, gemm, kern, d2h, host-prep] + its GEMM flops.
+    double fpq_rg[5] = {0, 0, 0, 0, 0}, fpq_flops = 0;
+    double ooc_save = 0, ooc_load = 0;  // sync-OOC disk I/O (async runs report residual waits instead)
+};
+
+// Capture of every cumulative profiling accumulator at a point in time; the summary prints the
+// DELTA between two snapshots, so each block shows only that sweep's (or the warm-up's) cost.
+struct ProfSnap {
+    double wall = 0, build = 0, mv = 0, dec = 0, grow = 0, pred = 0, os = 0, ol = 0;
+    double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
+    double mvf = 0, gwf = 0;  // cumulative FP64 GEMM flops: matvec (GpuCompBs) / grow (resident executor)
+    double fpq[5] = {0}, fpqf = 0;  // formPQ's executor share of rg[] / gwf (grow de-pollution)
+    double b_sys = 0, b_env = 0, b_cS = 0, b_cPQ = 0, b_asm = 0, b_fpq = 0, b_fp1 = 0;
+    double cs_bs = 0, cs_rec = 0, cs_mat = 0, cq_bs = 0, cq_mat = 0;  // forming sub-splits
+    double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0;
+    double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0;  // gpu_proj internals
+};
+
+// Fill `s` from the timers + the global counters. ooc_save_wait/ooc_load_wait are the values to
+// report as the "ooc" row (the async residual waits, or the sync-path timers).
+void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, double ooc_load_wait);
+
+// Print one summary block (mem/VRAM + the per-phase timing tree) for the delta b − a.
+// resident_ops_mb / fh_peak_mb / dav_peak_mb / ooc_scratch_mb are computed by the caller
+// (they need the sweep's block arrays / pager). deep adds the profiling=3 diagnostics.
+void prof_emit_summary(const char* label, double energy, const ProfSnap& a, const ProfSnap& b,
+                       double resident_ops_mb, double fh_peak_mb, double dav_peak_mb,
+                       double ooc_scratch_mb, bool use_ooc, bool deep);
+
+}  // namespace dmrg

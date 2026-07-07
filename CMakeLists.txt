@@ -64,12 +64,17 @@ add_library(dmrg_mpo STATIC
 target_link_libraries(dmrg_mpo PUBLIC dmrg_common)
 set_target_properties(dmrg_mpo PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-# New engine: complementary operators (complementary-operator-like, GPU-oriented).
+# New engine: complementary operators (block-sparse, GPU-oriented).
 add_library(dmrg_qops STATIC
   src/qops/qops.cpp
-  src/qops/matvec.cpp
-  src/qops/dotblocks.cpp
+  src/qops/dotblocks_build.cpp
+  src/qops/dotblocks_project.cpp
+  src/qops/comp_pq_forming.cpp
+  src/qops/grow_gpu.cpp
+  src/qops/comp_forming_match.cpp
   src/qops/comp.cpp
+  src/qops/comp_build.cpp
+  src/qops/comp_plan.cpp
   src/qops/blocksparse.cpp
   src/qops/blockvec.cpp
   src/qops/renorm_bs.cpp
@@ -78,6 +83,7 @@ add_library(dmrg_qops STATIC
   src/qops/async_ooc.cpp
   src/qops/bsprof.cpp
   src/qops/dmrg_qops.cpp
+  src/qops/sweep_prof.cpp
 )
 target_link_libraries(dmrg_qops PUBLIC dmrg_common)
 set_target_properties(dmrg_qops PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -102,7 +108,7 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   target_link_libraries(dmrg_common PUBLIC CUDA::cudart)
   target_compile_definitions(dmrg_common PUBLIC DMRG_USE_CUDA)
   # qops complementary-operator GPU backend.
-  target_sources(dmrg_qops PRIVATE src/qops/cuda_gemm.cu src/qops/cuda_comp_bs.cu)
+  target_sources(dmrg_qops PRIVATE src/qops/cuda_gemm.cu src/qops/cuda_comp_bs.cu src/qops/cuda_davidson.cu)
   target_link_libraries(dmrg_qops PUBLIC CUDA::cublas CUDA::cudart)
   target_compile_definitions(dmrg_qops PUBLIC DMRG_USE_CUDA)
   set_target_properties(dmrg_qops PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")

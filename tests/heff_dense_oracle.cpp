@@ -1,4 +1,4 @@
-#include "qops/matvec.hpp"
+#include "heff_dense_oracle.hpp"
 
 #include <cstddef>
 #include <vector>
@@ -16,8 +16,7 @@ int locb(const RenormBlock& B, int g) {
     return -1;
 }
 
-// T·Ψ for kron_parity(OL,OR,NL,odd): negate Ψ rows by the left ket parity (if odd),
-// then OL·Ψ·ORᵀ.
+// Left-parity contraction: negate Ψ rows by the left ket parity (if odd), then OL·Ψ·ORᵀ.
 DenseMatrix contract(const DenseMatrix& OL, const DenseMatrix& OR,
                      const DenseMatrix& Psi, const std::vector<int>& NL, bool odd) {
     DenseMatrix Ps = Psi;
@@ -68,7 +67,7 @@ DenseMatrix apply_heff_dense(const RenormBlock& L, const RenormBlock& R,
     // by the L orbitals → k_L² terms. CN: normal A,B on R, complementary P,Q on L,
     // indexed by the R orbitals → k_R² terms. Both represent the same cross part of H;
     // pick the side with fewer orbitals so the count is min(k_L,k_R)².
-    // Base-only store (M2d): enumerate the canonical half; the (j,i) partner of an ordered
+    // Base-only store (KY09 §III.A): enumerate the canonical half; the (j,i) partner of an ordered
     // (i,j) term is the SAME term for A·P (A_ji=−A_ji-partner AND P_ji=−P_ji-partner ⇒ ×2) and
     // the h.c. for B·Q; diagonal-μ A vanishes, diagonal B·Q appears once (self-hermitian).
     auto acc2 = [&](DenseMatrix m) {

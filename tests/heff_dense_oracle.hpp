@@ -3,10 +3,10 @@
 #include "common/matrix.hpp"
 #include "qops/qops.hpp"
 
-// Dense per-µ effective-Hamiltonian matvec for the qops engine. This is the REFERENCE
-// (oracle) kernel: clear, materialized, validated against FCI. The production engine uses
-// the block-sparse complementary-operator matvec (CompBatched, see comp.hpp); apply_heff_dense is kept as
-// the bit-exact gate the tests compare that kernel against.
+// Dense per-µ effective-Hamiltonian matvec — the TEST ORACLE: clear, materialized, validated
+// against FCI. The production engine uses the block-sparse matvec (CompBatched, comp.hpp);
+// apply_heff_dense is the bit-exact reference the tests compare that kernel against. Compiled
+// only into the test binaries (not the library).
 
 namespace dmrg {
 

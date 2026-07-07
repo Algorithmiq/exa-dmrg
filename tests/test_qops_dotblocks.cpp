@@ -11,7 +11,7 @@
 #include "common/fcidump.hpp"
 #include "common/matrix.hpp"
 #include "qops/dotblocks.hpp"
-#include "qops/matvec.hpp"
+#include "heff_dense_oracle.hpp"
 #include "qops/qops.hpp"
 
 using namespace dmrg;

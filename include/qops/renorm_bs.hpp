@@ -34,9 +34,9 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
 // Block-sparse decimation: the reduced density matrix ρ = ΨΨᵀ (sys) / ΨᵀΨ (env) is built and
 // diagonalized PER SYMMETRY SECTOR directly from the DotBlockVec — NO dense 4M×4M ρ is formed, and
 // the kept eigenvectors are assembled straight into the BlockC dot-slices, so NO dense 4M×M_kept C
-// is formed either (block-sparse throughout, in the spirit of complementary-operator arXiv:2311.02854). The M largest-weight
-// eigenvectors across all sectors are kept (sector-contiguous, definite QN per kept state — exactly
-// sector_vecs' rule). Bit-identical to blockc_from_dense(sector_vecs(density_sys/env(ψ),qn,M)).
+// is formed either (block-sparse throughout). The M largest-weight eigenvectors across all sectors
+// are kept (sector-contiguous, definite QN per kept state — exactly sector_vecs' rule).
+// Bit-identical to blockc_from_dense(sector_vecs(density_sys/env(ψ),qn,M)).
 //   qn = the dot-extended QN of the grown sys/env basis (length 4·M_block; sys row l*4+c1, env c*M_b+r)
 BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M);
 BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M);

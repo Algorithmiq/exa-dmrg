@@ -7,7 +7,7 @@
 
 #include "common/cprof.hpp"
 #include "common/site.hpp"
-#include "qops/cuda_gemm.hpp"  // GpuBondCtx (per-bond resident A,B for the complementary P,Q forming)
+#include "qops/cuda_gemm.hpp"  // GpuBondCtx (per-bond device-resident A,B for the P,Q forming)
 #include "qops/dotblocks.hpp"
 
 namespace dmrg {
@@ -143,26 +143,16 @@ DenseMatrix block_hamiltonian(const ExplicitBlock& blk, const Integrals& ints) {
 }
 
 std::vector<int> block_particle_numbers(const ExplicitBlock& blk) {
-    static const int Nof[4] = {0, 1, 1, 2};
     const int m = blk.nloc();
     std::vector<int> N(blk.dim, 0);
     for (int idx = 0; idx < blk.dim; ++idx) {
         int n = 0;
         for (int j = 0; j < m; ++j)
-            n += Nof[(idx >> (2 * (m - 1 - j))) & 3];
+            n += kSiteN[(idx >> (2 * (m - 1 - j))) & 3];
         N[idx] = n;
     }
     return N;
 }
-
-namespace {
-// Local index of a global orbital in the block, or -1 if absent.
-int loc(const ExplicitBlock& X, int global) {
-    for (int a = 0; a < X.nloc(); ++a)
-        if (X.orbs[a] == global) return a;
-    return -1;
-}
-}  // namespace
 
 DenseMatrix comp_S(const ExplicitBlock& X, const Integrals& ints, int i,
                    int sigma) {
@@ -231,22 +221,25 @@ DenseMatrix comp_Q(const ExplicitBlock& X, const Integrals& ints, int i, int j,
 
 namespace {
 
-std::array<SZ, 4> site_quanta() {
-    // Site basis order: |0>,|up>,|dn>,|updn>  →  (N, 2Sz).
-    return {SZ(0, 0), SZ(1, 1), SZ(1, -1), SZ(2, 0)};
-}
-
-DenseMatrix parity_diag(const std::vector<SZ>& qn) {
-    DenseMatrix P(static_cast<int>(qn.size()), static_cast<int>(qn.size()), 0.0);
-    for (int i = 0; i < static_cast<int>(qn.size()); ++i)
-        P(i, i) = (qn[i].n & 1) ? -1.0 : 1.0;
-    return P;
-}
-
 // O' = Cᵀ O C  (truncate). Empty C (rows==0) → keep O unchanged (lossless).
 DenseMatrix trunc(const DenseMatrix& O, const DenseMatrix& C) {
     if (C.rows() == 0) return O;
     return matmul(matmul(transpose(C), O), C);
+}
+
+// Kept-state quantum numbers of a truncation C: column m gets the QN of its dominant
+// (largest |C(r,m)|) raw component r. rowQn holds one QN per row of C. Valid because the
+// kept columns are sector-pure (sector_vecs / decimate output).
+std::vector<SZ> dominant_qn(const DenseMatrix& C, const std::vector<SZ>& rowQn) {
+    std::vector<SZ> qn(C.cols());
+    for (int m = 0; m < C.cols(); ++m) {
+        int best = 0;
+        double bw = -1.0;
+        for (int r = 0; r < C.rows(); ++r)
+            if (std::fabs(C(r, m)) > bw) { bw = std::fabs(C(r, m)); best = r; }
+        qn[m] = rowQn[best];
+    }
+    return qn;
 }
 
 }  // namespace
@@ -255,12 +248,12 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints,
                               const std::vector<int>& externals) {
     RenormBlock B;
     B.e = build_explicit_block({orb});
-    const auto sq = site_quanta();
-    B.qn = {sq[0], sq[1], sq[2], sq[3]};
+    B.qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
     B.setbasis();
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
-            // Base-only store (M2d): same-orbital keys — A canonical iff s<t (A^{ss}_ii = 0), B iff s<=t.
+            // Base-only store (KY09 §III.A): same-orbital keys — A canonical iff s<t
+            // (A^{ss}_ii = 0), B iff s<=t.
             if (s < t) B.A.set({orb, orb, s, t}, matmul(B.e.cre[0][s], B.e.cre[0][t]));
             if (s <= t) B.B.set({orb, orb, s, t}, matmul(B.e.cre[0][s], B.e.des[0][t]));
         }
@@ -269,7 +262,7 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints,
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
-                    // Base-only store (M2d): P antisymmetric like A (strict), Q paired like B.
+                    // Base-only store: P antisymmetric like A (strict), Q paired like B.
                     if (i * 2 + s < j * 2 + t) B.P.set({i, j, s, t}, comp_P(B.e, ints, i, j, s, t));
                     if (i * 2 + s <= j * 2 + t) B.Q.set({i, j, s, t}, comp_Q(B.e, ints, i, j, s, t));
                 }
@@ -281,7 +274,7 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints,
     for (int i = 0; i < B.e.nloc(); ++i)
         for (int s = 0; s < 2; ++s) {
             B.cre[i][s] = to_blocksparse(B.e.cre[i][s], B.secs, B.secs, {dq_cre(s)});
-            // des = cre^T invariant (see truncate_block): bit-identical to extracting e.des
+            // des = cre^T invariant (see RenormBlock): bit-identical to extracting e.des
             // (both copy the same dense values), and it lets the serializer skip des.
             B.des[i][s] = bs_transpose(B.cre[i][s]);
         }
@@ -290,8 +283,8 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints,
 
 // Empty (vacuum) block: dimension 1, the |0> state, no orbitals. Used as the boundary
 // "L block" of bond 0 (sys = vacuum ⊗ dot c1) and "R block" of bond K-2 (env = dot c2 ⊗
-// vacuum), so the edge bonds become regular build_sys/env_dotblocks calls and the complementary-operator
-// matvec covers every bond uniformly. All block operators vanish (empty orbital sums): H=0,
+// vacuum), so the edge bonds become regular build_sys/env_dotblocks calls and the matvec
+// covers every bond uniformly. All block operators vanish (empty orbital sums): H=0,
 // and the complementary S/P/Q are 1×1 zeros for every external orbital (no a,A,B — the block
 // has no orbitals). build_sys/env_dotblocks then add only the dot-site contributions.
 RenormBlock init_vacuum_block(const std::vector<int>& externals) {
@@ -314,32 +307,29 @@ RenormBlock init_vacuum_block(const std::vector<int>& externals) {
     return B;
 }
 
-// Renormalize a block by adding orbital p to the RIGHT (system grow). Builds the (X ⊗ p)
-// superblock operators in dot-transfer-block form (dim-sized, NO 4·dim materialization) via
-// build_sys_dotblocks, then renormalizes each by the factored truncation
-//     O_Y = Σ_{a,b} C_aᵀ O_{ab} C_b ,   C_a[x,m] = C[x*4 + a, m]   (dot = least significant)
-// which equals Cᵀ·(4·dim operator)·C bit-for-bit but never forms it. `both=true` builds the
-// full operator set (normal A,B AND complementary P,Q) the block must carry for either NC/CN
-// at the next bond. ~10-18× faster than the old 4·dim raw build; verified to converge to the
-// same energy (M=30 identical, M=40 sub-mEh); the dot-block construction is validated
-// bit-exact vs the explicit recursion by test_qops_dotblocks.
-RenormBlock grow_renorm(const RenormBlock& X, int p, const Integrals& ints,
-                        const std::vector<int>& externals, const DenseMatrix& C) {
-    const SysDotOps S = build_sys_dotblocks(X, p, ints, externals, /*with_factors=*/false,
-                                            /*sys_normal=*/true, /*both=*/true);
-    const int Dx = X.dim();
+namespace {
+
+// Shared body of the dense grow_renorm / grow_renorm_left (see qops.hpp for the algebra).
+// S is the dot-extended operator set (SysDotOps / EnvDotOps — identical member layout);
+// sysSide selects the C dot-slice row formula (sys: x*4+a, dot least significant; env:
+// a*Dx+x, dot most significant) and the lossless materialization.
+template <class DotOpsT>
+RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, bool sysSide) {
     const bool lossless = (C.rows() == 0);
     const int Mnew = lossless ? 4 * Dx : C.cols();
 
-    std::array<DenseMatrix, 4> Ca;  // dot-slices of C: Ca[a](x,m) = C(x*4+a, m)
+    std::array<DenseMatrix, 4> Ca;  // dot-slices of C (see above)
     if (!lossless)
         for (int a = 0; a < 4; ++a) {
             Ca[a] = DenseMatrix(Dx, Mnew, 0.0);
             for (int x = 0; x < Dx; ++x)
-                for (int m = 0; m < Mnew; ++m) Ca[a](x, m) = C(x * 4 + a, m);
+                for (int m = 0; m < Mnew; ++m)
+                    Ca[a](x, m) = C(sysSide ? x * 4 + a : a * Dx + x, m);
         }
+    // Factored truncation O_Y = Σ_{a,b} C_aᵀ O_{ab} C_b — equals Cᵀ·(4·dim operator)·C
+    // bit-for-bit but never materializes the 4·dim operator.
     auto trunc_dot = [&](const DotOp& O) -> DenseMatrix {
-        if (lossless) return materialize(O);
+        if (lossless) return sysSide ? materialize(O) : materialize_env(O);
         DenseMatrix R(Mnew, Mnew, 0.0);
         for (int a = 0; a < 4; ++a)
             for (int b = 0; b < 4; ++b) {
@@ -353,19 +343,7 @@ RenormBlock grow_renorm(const RenormBlock& X, int p, const Integrals& ints,
     RenormBlock Y;
     Y.e.orbs = S.orbs;
     Y.e.dim = Mnew;
-
-    if (lossless) {
-        Y.qn = S.qn;  // superblock (X ⊗ site) quanta
-    } else {
-        Y.qn.resize(Mnew);  // kept-state qn = dominant raw component of each column of C
-        for (int m = 0; m < Mnew; ++m) {
-            int best = 0;
-            double bw = -1.0;
-            for (int r = 0; r < C.rows(); ++r)
-                if (std::fabs(C(r, m)) > bw) { bw = std::fabs(C(r, m)); best = r; }
-            Y.qn[m] = S.qn[best];
-        }
-    }
+    Y.qn = lossless ? S.qn : dominant_qn(C, S.qn);  // lossless: superblock (X ⊗ site) quanta
     Y.setbasis();  // sector ranges of the renormalized basis (set before storing ops)
 
     const int nloc = static_cast<int>(S.orbs.size());
@@ -387,76 +365,25 @@ RenormBlock grow_renorm(const RenormBlock& X, int p, const Integrals& ints,
     return Y;
 }
 
-// Mirror of grow_renorm for adding orbital p to the LEFT (environment grow). The env dot is
-// the MOST significant factor (materialize_env: index = c*dim + r), so the C dot-slices are
-// CONTIGUOUS row blocks: C_c[r,m] = C[c*dim + r, m], and O_Y = Σ_{c,d} C_cᵀ O_{cd} C_d.
+}  // namespace
+
+RenormBlock grow_renorm(const RenormBlock& X, int p, const Integrals& ints,
+                        const std::vector<int>& externals, const DenseMatrix& C) {
+    const SysDotOps S = build_sys_dotblocks(X, p, ints, externals, /*with_factors=*/false,
+                                            /*sys_normal=*/true, /*both=*/true);
+    return grow_renorm_project(S, X.dim(), C, /*sysSide=*/true);
+}
+
 RenormBlock grow_renorm_left(const RenormBlock& X, int p, const Integrals& ints,
                              const std::vector<int>& externals, const DenseMatrix& C) {
     const EnvDotOps S = build_env_dotblocks(X, p, ints, externals, /*with_factors=*/false,
                                             /*sys_normal=*/true, /*both=*/true);
-    const int Dx = X.dim();
-    const bool lossless = (C.rows() == 0);
-    const int Mnew = lossless ? 4 * Dx : C.cols();
-
-    std::array<DenseMatrix, 4> Cc;  // dot-slices of C: Cc[c](r,m) = C(c*Dx+r, m)
-    if (!lossless)
-        for (int c = 0; c < 4; ++c) {
-            Cc[c] = DenseMatrix(Dx, Mnew, 0.0);
-            for (int r = 0; r < Dx; ++r)
-                for (int m = 0; m < Mnew; ++m) Cc[c](r, m) = C(c * Dx + r, m);
-        }
-    auto trunc_dot = [&](const DotOp& O) -> DenseMatrix {
-        if (lossless) return materialize_env(O);
-        DenseMatrix R(Mnew, Mnew, 0.0);
-        for (int c = 0; c < 4; ++c)
-            for (int d = 0; d < 4; ++d) {
-                if (!O.has(c, d)) continue;
-                const DenseMatrix blk = O.dense(c, d);
-                add_scaled(R, matmul(transpose(Cc[c]), matmul(blk, Cc[d])), 1.0);
-            }
-        return R;
-    };
-
-    RenormBlock Y;
-    Y.e.orbs = S.orbs;
-    Y.e.dim = Mnew;
-
-    if (lossless) {
-        Y.qn = S.qn;
-    } else {
-        Y.qn.resize(Mnew);
-        for (int m = 0; m < Mnew; ++m) {
-            int best = 0;
-            double bw = -1.0;
-            for (int r = 0; r < C.rows(); ++r)
-                if (std::fabs(C(r, m)) > bw) { bw = std::fabs(C(r, m)); best = r; }
-            Y.qn[m] = S.qn[best];
-        }
-    }
-    Y.setbasis();  // sector ranges of the renormalized basis (set before storing ops)
-
-    const int nloc = static_cast<int>(S.orbs.size());
-    Y.cre.resize(nloc);  // block-sparse renormalized site ops (e.cre/des stay empty: no dense store)
-    Y.des.resize(nloc);
-    for (int a = 0; a < nloc; ++a) {
-        const int g = S.orbs[a];
-        for (int s = 0; s < 2; ++s) {
-            Y.cre[a][s] = to_blocksparse(trunc_dot(S.cre.at({g, s})), Y.secs, Y.secs, {dq_cre(s)});
-            Y.des[a][s] = bs_transpose(Y.cre[a][s]);
-        }
-    }
-    for (const auto& kv : S.A) Y.A.set(kv.first, trunc_dot(kv.second));
-    for (const auto& kv : S.B) Y.B.set(kv.first, trunc_dot(kv.second));
-    for (const auto& kv : S.P) Y.P.set(kv.first, trunc_dot(kv.second));
-    for (const auto& kv : S.Q) Y.Q.set(kv.first, trunc_dot(kv.second));
-    for (const auto& kv : S.S) Y.S.set(kv.first, trunc_dot(kv.second));
-    Y.H = to_blocksparse(trunc_dot(S.H), Y.secs, Y.secs, {SZ(0, 0)});
-    return Y;
+    return grow_renorm_project(S, X.dim(), C, /*sysSide=*/false);
 }
 
 namespace {
-// trunc_dot_bs (block-sparse Cᵀ·O·C projection of a dot-operator) now lives in dotblocks.cpp so the
-// fused-grow build path can call it per operator; declared in dotblocks.hpp.
+// (The block-sparse per-operator projection trunc_dot_bs is declared in dotblocks.hpp and
+// defined in dotblocks.cpp, next to the fused-grow build path that calls it per operator.)
 
 // Project ALL entries of a SysDotOps/EnvDotOps operator map (key -> DotOp) through C in parallel,
 // then insert the block-sparse results serially (std::map insertion is not thread-safe). The
@@ -488,10 +415,11 @@ RenormBlock grow_renorm_bs(const RenormBlock& X, int p, const Integrals& ints,
                            const std::vector<int>& externals, const BlockC& C) {
     if (C.empty())  // lossless (warm-up, block dim ≤ max_bond): dense grow_renorm, ops stored bs
         return grow_renorm(X, p, ints, externals, DenseMatrix());
-    // FUSED build+project (no full 4·M dot-extended operator set ever materialized — that was the
-    // dominant per-bond host transient at large M): set up Y's kept basis, then build_sys_dotblocks
-    // projects each operator into Y the moment it is built. Y.orbs = X.orbs ∪ {p} (sys dot p last),
-    // matching build_sys_dotblocks's internal orb order so the cre/des index alignment is correct.
+    // FUSED build+project (the full 4·M dot-extended operator set is never materialized — it is
+    // the dominant per-bond host transient at large M): set up Y's kept basis, then
+    // build_sys_dotblocks projects each operator into Y the moment it is built. Y.orbs =
+    // X.orbs ∪ {p} (sys dot p last), matching build_sys_dotblocks's internal orb order so the
+    // cre/des index alignment is correct.
     RenormBlock Y;
     Y.e.orbs = X.e.orbs;
     Y.e.orbs.push_back(p);
@@ -504,18 +432,33 @@ RenormBlock grow_renorm_bs(const RenormBlock& X, int p, const Integrals& ints,
     return Y;
 }
 
-// Route B (no A,B round-trip): the fap projection already left the just-formed A,B DEVICE-resident in
-// `ctx` (D2D-accumulated), keyed by {family,k0..3,bra,ket}→offset in `layout`. Map each host A,B block
-// (Y.A/Y.B, same bytes as the device copy) to its device offset, so the 8 complementary W·Astack calls
-// (P,Q × s,t) REFERENCE the resident A,B — no host concat, no re-upload. complementary-operator Fig 1c: formed
-// intermediates stay on the GPU. Bit-identical to the host path (the device copy == the host download).
-static void register_ops_resident(const RenormBlock& Y,
-                                  const std::map<std::array<int, 7>, std::size_t>& layout,
-                                  GpuBondCtx& ctx) {
-    // Map each host A,B block of Y to its device offset in the resident stash (from the fap keep-loop, keyed
-    // {family,k0..3,bra,ket} in `layout`), so the next grow REFERENCES the predecessor's A,B (G1) and this
-    // bond's wastack references its own A,B (Route B) — no re-upload. Only A,B are stashed: extending to
-    // cre/S/H was measured net-negative (the residual staging-concat is C.slice, not cre/S/H).
+RenormBlock grow_renorm_left_bs(const RenormBlock& X, int p, const Integrals& ints,
+                                const std::vector<int>& externals, const BlockC& C) {
+    if (C.empty()) return grow_renorm_left(X, p, ints, externals, DenseMatrix());
+    // FUSED build+project (see grow_renorm_bs): Y.orbs = {p} ∪ X.orbs (env dot p first), matching
+    // build_env_dotblocks's internal orb order for cre/des index alignment.
+    RenormBlock Y;
+    Y.e.orbs = X.e.orbs;
+    Y.e.orbs.insert(Y.e.orbs.begin(), p);
+    Y.e.dim = C.keptDim;
+    Y.qn = qn_from_secs(C.keptSecs, C.keptDim);
+    Y.setbasis();
+    CProfScope _c("grow/construct");  // build + per-operator project, fused
+    build_env_dotblocks(X, p, ints, externals, /*with_factors=*/false,
+                        /*sys_normal=*/true, /*both=*/true, /*only_h=*/false, &C, &Y);
+    return Y;
+}
+
+namespace {
+
+// Map each host A,B block of Y to its device offset in the resident stash (filled by the GPU
+// projection's keep-loop, keyed {family,k0..3,bra,ket} in `layout`), so (a) this bond's P,Q
+// forming and (b) the NEXT grow's projection REFERENCE the device-resident A,B instead of
+// re-uploading them. Only A,B are stashed — they are the P,Q forming inputs and the bulk of
+// the re-upload traffic. Bit-identical to uploading from the host (same bytes).
+void register_ops_resident(const RenormBlock& Y,
+                           const std::map<std::array<int, 7>, std::size_t>& layout,
+                           GpuBondCtx& ctx) {
     auto reg = [&](int fam, const OpStore<std::array<int, 4>>& S) {
         for (const auto& kv : S.m) {
             const std::array<int, 4>& k = kv.first;
@@ -530,40 +473,44 @@ static void register_ops_resident(const RenormBlock& Y,
     reg(2, Y.B);
 }
 
-// GPU renormalization (complementary-operator 1:1, Stage 1c/2): same result as grow_renorm_bs, but built in FACTOR
-// form (with_factors=true → no blk[16] materialization) with the FULL folded H (keep_h_fold=true,
-// since the factor build otherwise de-folds H for the matvec), then projected on the GPU straight
-// from the facs via trunc_dot_facs_gpu — the dot-transfer blocks are never materialized. Bit-faithful
-// to grow_renorm_bs up to GPU dgemm roundoff. The block-parts referenced by the facs are the stored
-// operators (streaming model preserved); no chunking. NOTE: projects per-operator for now (correctness
-// + RAM); batching the projection across the bond's operators is the speed follow-up.
-RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
-                               const std::vector<int>& externals, const BlockC& C,
-                               const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
-                               const std::function<void()>& on_sources_done, bool form_pq) {
+// Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in qops.hpp):
+// device projection of ALL families directly from X's stored qops, take-out into the
+// RenormBlock, A,B residency registration, optional on-device P,Q forming.
+RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
+                            const std::vector<int>& externals, const BlockC& C,
+                            const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
+                            const std::function<void()>& on_sources_done, bool form_pq,
+                            bool sysSide) {
     if (out_ctx) out_ctx->reset();  // clear stale ping-pong contents FIRST, so even the early-return
                                     // (lossless) path leaves out_ctx empty ⇒ the caller sees no valid stash
-    if (C.empty())  // lossless (warm-up): no truncation → dense grow_renorm (CPU, ops stored bs)
-        return grow_renorm(X, p, ints, externals, DenseMatrix());
-    // complementary-operator 1:1 grow: ALL families (cre/A/B + S + H) are formed DIRECTLY from X's stored qops and projected
-    // in ONE chunked device-resident pass — NO host build_*_dotblocks (no dot-recursion / bs_axpy copies).
+    if (C.empty())  // lossless (warm-up): no truncation → dense grow (CPU, ops stored bs)
+        return sysSide ? grow_renorm(X, p, ints, externals, DenseMatrix())
+                       : grow_renorm_left(X, p, ints, externals, DenseMatrix());
     RenormBlock Y;
     Y.e.orbs = X.e.orbs;
-    Y.e.orbs.push_back(p);  // sys dot p last: X.orbs ∪ {p}
+    if (sysSide)
+        Y.e.orbs.push_back(p);  // sys dot p last: X.orbs ∪ {p}
+    else
+        Y.e.orbs.insert(Y.e.orbs.begin(), p);  // env dot p first: {p} ∪ X.orbs
     Y.e.dim = C.keptDim;
     Y.qn = qn_from_secs(C.keptSecs, C.keptDim);
     Y.setbasis();
     const int nloc = static_cast<int>(Y.e.orbs.size());
     Y.cre.resize(nloc);
     Y.des.resize(nloc);
-    // Route B: keep the just-projected A,B DEVICE-resident (in abctx) for the P,Q forming — no round-trip.
-    // G1: abctx is the caller's out_ctx (persists to the next grow) when given, else a local (dies here). The
-    // projection REFERENCES in_ctx (the predecessor block's resident A,B) instead of re-uploading them.
+    // The projection leaves the just-formed A,B DEVICE-resident in abctx (for the P,Q forming
+    // and the next grow); it READS in_ctx (the predecessor block's resident A,B) instead of
+    // re-uploading them. abctx is the caller's out_ctx (persists to the next grow) when given,
+    // else a local (dies here).
     GpuBondCtx local_abctx;
-    GpuBondCtx& abctx = out_ctx ? *out_ctx : local_abctx;  // reset above; refilled by the projection below
+    GpuBondCtx& abctx = out_ctx ? *out_ctx : local_abctx;  // reset above; refilled by the projection
     std::map<std::array<int, 7>, std::size_t> ab_layout;
     std::map<std::array<int, 5>, BlockSparseOp> R;
-    { CProfScope _t("grow/gpu_proj"); R = form_project_all_sys_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx); }
+    {
+        CProfScope _t("grow/gpu_proj");
+        R = sysSide ? form_project_all_sys_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx)
+                    : form_project_all_env_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx);
+    }
     // X's host data is fully consumed by the projection (everything below reads R / Y / abctx);
     // let the caller free the old block NOW instead of holding it next to the fully-built Y.
     if (on_sources_done) on_sources_done();
@@ -580,24 +527,42 @@ RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& int
         for (int gj : Y.e.orbs)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
-                    // Base-only store (M2d): the recipes emit only the canonical half.
+                    // Base-only store (KY09 §III.A): the recipes emit only the canonical half.
                     if (gi * 2 + s < gj * 2 + t) Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
                     if (gi * 2 + s <= gj * 2 + t) Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
                 }
     for (int i : externals)
         for (int s = 0; s < 2; ++s) Y.S.set({i, s}, take({3, i, s, 0, 0}));
     Y.H = take({4, 0, 0, 0, 0});
-    // Renormalize the stored complementary qops P,Q (Eq 19). P,Q are LINEAR in A,B (Eqs 22-23), so
-    // renormalizing them (Eqs 15-18) equals forming them from the already-renormalized A,B — the W·Astack
-    // GEMM on the GPU. The A,B it reads are the device-resident copies (register_ops_resident maps the host
-    // Y.A/Y.B blocks to their offsets in abctx) → no GPU→host→GPU round-trip. Bit-identical to the direct
-    // Eqs-15-18 projection (gated ~1e-13); P,Q stay STORED qops.
-    register_ops_resident(Y, ab_layout, abctx);  // needed by the G1 chain regardless of form_pq
+    // Renormalize the stored complementary qops P,Q (Eq. 19). P,Q are LINEAR in A,B (Eqs. 22-23),
+    // so renormalizing them (Eqs. 15-18) equals forming them from the already-renormalized A,B —
+    // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies
+    // (register_ops_resident) → no GPU→host→GPU round-trip. Bit-identical to the direct
+    // Eqs.-15-18 projection; P,Q stay STORED qops.
+    register_ops_resident(Y, ab_layout, abctx);  // needed by the resident chain regardless of form_pq
     if (form_pq) {
         { CProfScope _t("grow/gpu_formP"); Y.P = form_comp_P_gpu(Y, ints, externals, &abctx); }
         { CProfScope _t("grow/gpu_formQ"); Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx); }
     }
     return Y;
+}
+
+}  // namespace
+
+RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
+                               const std::vector<int>& externals, const BlockC& C,
+                               const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
+                               const std::function<void()>& on_sources_done, bool form_pq) {
+    return grow_renorm_gpu(X, p, ints, externals, C, in_ctx, out_ctx, on_sources_done, form_pq,
+                           /*sysSide=*/true);
+}
+
+RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
+                                    const std::vector<int>& externals, const BlockC& C,
+                                    const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
+                                    const std::function<void()>& on_sources_done, bool form_pq) {
+    return grow_renorm_gpu(X, p, ints, externals, C, in_ctx, out_ctx, on_sources_done, form_pq,
+                           /*sysSide=*/false);
 }
 
 // Project a pre-built EnvDotOps through C → the renormalized (truncated) block. Shared by the sweep
@@ -631,99 +596,12 @@ RenormBlock project_env_dotblocks(const EnvDotOps& S, const BlockC& C) {
     return Y;
 }
 
-RenormBlock grow_renorm_left_bs(const RenormBlock& X, int p, const Integrals& ints,
-                                const std::vector<int>& externals, const BlockC& C) {
-    if (C.empty()) return grow_renorm_left(X, p, ints, externals, DenseMatrix());
-    // FUSED build+project (see grow_renorm_bs): Y.orbs = {p} ∪ X.orbs (env dot p first), matching
-    // build_env_dotblocks's internal orb order for cre/des index alignment.
-    RenormBlock Y;
-    Y.e.orbs = X.e.orbs;
-    Y.e.orbs.insert(Y.e.orbs.begin(), p);
-    Y.e.dim = C.keptDim;
-    Y.qn = qn_from_secs(C.keptSecs, C.keptDim);
-    Y.setbasis();
-    CProfScope _c("grow/construct");  // build + per-operator project, fused
-    build_env_dotblocks(X, p, ints, externals, /*with_factors=*/false,
-                        /*sys_normal=*/true, /*both=*/true, /*only_h=*/false, &C, &Y);
-    return Y;
-}
-
-// GPU env renormalization (complementary-operator 1:1, Stage 1c/2) — env mirror of grow_renorm_bs_gpu. Full-factor
-// build (keep_h_fold: full folded H + full A,B,P,Q) with no blk[16] materialization, projected on the
-// GPU from the facs via trunc_dot_facs_gpu. Bit-faithful to grow_renorm_left_bs.
-RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
-                                    const std::vector<int>& externals, const BlockC& C,
-                                    const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
-                                    const std::function<void()>& on_sources_done, bool form_pq) {
-    if (out_ctx) out_ctx->reset();  // clear stale ping-pong contents FIRST (see grow_renorm_bs_gpu)
-    if (C.empty()) return grow_renorm_left(X, p, ints, externals, DenseMatrix());
-    // complementary-operator 1:1 grow: ALL families (cre/A/B + S + H) formed DIRECTLY from X's stored qops and projected in
-    // ONE chunked device-resident pass — NO host build_*_dotblocks (no dot-recursion / bs_axpy copies).
-    RenormBlock Y;
-    Y.e.orbs = {p};  // env dot p first: {p} ∪ X.orbs
-    Y.e.orbs.insert(Y.e.orbs.end(), X.e.orbs.begin(), X.e.orbs.end());
-    Y.e.dim = C.keptDim;
-    Y.qn = qn_from_secs(C.keptSecs, C.keptDim);
-    Y.setbasis();
-    const int nloc = static_cast<int>(Y.e.orbs.size());
-    Y.cre.resize(nloc);
-    Y.des.resize(nloc);
-    // Route B: keep the just-projected A,B DEVICE-resident (in abctx) for the P,Q forming — no round-trip.
-    // G1: abctx is the caller's out_ctx (persists) when given; the projection REFERENCES in_ctx (the
-    // predecessor block's resident A,B) instead of re-uploading them. See grow_renorm_bs_gpu.
-    GpuBondCtx local_abctx;
-    GpuBondCtx& abctx = out_ctx ? *out_ctx : local_abctx;  // reset above; refilled by the projection below
-    std::map<std::array<int, 7>, std::size_t> ab_layout;
-    std::map<std::array<int, 5>, BlockSparseOp> R;
-    { CProfScope _t("grow/gpu_proj"); R = form_project_all_env_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx); }
-    // X's host data is fully consumed by the projection (see grow_renorm_bs_gpu).
-    if (on_sources_done) on_sources_done();
-    auto take = [&](std::array<int, 5> k) {
-        auto it = R.find(k);
-        return it != R.end() ? std::move(it->second) : BlockSparseOp();
-    };
-    for (int a = 0; a < nloc; ++a)
-        for (int s = 0; s < 2; ++s) {
-            Y.cre[a][s] = take({0, Y.e.orbs[a], s, 0, 0});
-            Y.des[a][s] = bs_transpose(Y.cre[a][s]);
-        }
-    for (int gi : Y.e.orbs)
-        for (int gj : Y.e.orbs)
-            for (int s = 0; s < 2; ++s)
-                for (int t = 0; t < 2; ++t) {
-                    // Base-only store (M2d): the recipes emit only the canonical half.
-                    if (gi * 2 + s < gj * 2 + t) Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
-                    if (gi * 2 + s <= gj * 2 + t) Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
-                }
-    for (int i : externals)
-        for (int s = 0; s < 2; ++s) Y.S.set({i, s}, take({3, i, s, 0, 0}));
-    Y.H = take({4, 0, 0, 0, 0});
-    // Renormalize the stored complementary qops P,Q (Eq 19). P,Q are LINEAR in A,B (Eqs 22-23), so
-    // renormalizing them (Eqs 15-18) equals forming them from the already-renormalized A,B — the W·Astack
-    // GEMM on the GPU. The A,B it reads are the device-resident copies (register_ops_resident maps the host
-    // Y.A/Y.B blocks to their offsets in abctx) → no GPU→host→GPU round-trip. Bit-identical to the direct
-    // Eqs-15-18 projection (gated ~1e-13); P,Q stay STORED qops.
-    register_ops_resident(Y, ab_layout, abctx);  // needed by the G1 chain regardless of form_pq
-    if (form_pq) {
-        { CProfScope _t("grow/gpu_formP"); Y.P = form_comp_P_gpu(Y, ints, externals, &abctx); }
-        { CProfScope _t("grow/gpu_formQ"); Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx); }
-    }
-    return Y;
-}
-
 RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {
     if (C.rows() == 0) return B;  // lossless
     RenormBlock Y;
     Y.e.orbs = B.e.orbs;
     Y.e.dim = C.cols();
-    // kept-state quantum numbers: dominant component of each kept column.
-    Y.qn.resize(C.cols());
-    for (int m = 0; m < C.cols(); ++m) {
-        int best = 0; double bw = -1.0;
-        for (int r = 0; r < C.rows(); ++r)
-            if (std::fabs(C(r, m)) > bw) { bw = std::fabs(C(r, m)); best = r; }
-        Y.qn[m] = B.qn[best];
-    }
+    Y.qn = dominant_qn(C, B.qn);  // kept-state QN: dominant component of each kept column
     Y.setbasis();  // sector ranges of the truncated basis (set before storing ops)
     // Project the block-sparse site ops via dense Cᵀ O C (densify B's ops on read), store block-sparse.
     Y.des.resize(B.e.nloc());
@@ -731,9 +609,9 @@ RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {
     for (int i = 0; i < B.e.nloc(); ++i)
         for (int s = 0; s < 2; ++s) {
             Y.cre[i][s] = to_blocksparse(trunc(B.cred(i, s), C), Y.secs, Y.secs, {dq_cre(s)});
-            // des = cre^T is a global invariant (every grow/project site constructs it that way);
-            // deriving it here too — instead of independently projecting desd — keeps the invariant
-            // exact so the serializer can regenerate des on load instead of storing it.
+            // des = cre^T is a global invariant (every producer constructs it that way);
+            // deriving it here too — instead of independently projecting desd — keeps the
+            // invariant exact so the serializer can regenerate des on load.
             Y.des[i][s] = bs_transpose(Y.cre[i][s]);
         }
     for (const auto& kv : B.A.m) Y.A.set(kv.first, trunc(B.A.at(kv.first), C));

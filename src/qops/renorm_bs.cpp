@@ -10,8 +10,6 @@
 namespace dmrg {
 
 namespace {
-const SZ kDot[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};  // dot-state QN
-
 using BMap = std::map<std::pair<int, int>, DenseMatrix>;  // (row-start, col-start) → dense block
 void acc_block(BMap& M, std::pair<int, int> key, const DenseMatrix& P) {
     auto it = M.find(key);
@@ -55,10 +53,10 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
     bc.blockSecs = sector_ranges(blockQN);
     bc.keptSecs = sector_ranges(keptQN);
 
-    // Slice a couples block sector q to kept sector q + kDot[a] → shift braS.q − ketS.q = −kDot[a].
+    // Slice a couples block sector q to kept sector q + q_dot(a) → shift braS.q − ketS.q = −q_dot(a).
     for (int a = 0; a < 4; ++a)
         bc.slice[a] = to_blocksparse(dense_slice(C, a, blockDim, sysSide), bc.blockSecs,
-                                     bc.keptSecs, {SZ{0, 0} - kDot[a]});
+                                     bc.keptSecs, {SZ{0, 0} - kSiteQN[a]});
     return bc;
 }
 
@@ -105,12 +103,11 @@ QnGroups group_by_qn(const std::vector<SZ>& qn) {
 // assembled directly into the dot-slices (no dense C). Mirrors sector_vecs' keep/sort rule exactly.
 BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const std::vector<SZ>& qn,
                      int blockDim, bool sysSide, int M) {
-    const SZ kDotL[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};
     const int n = static_cast<int>(qn.size());
     struct Pick { double val; int sec, col; };
     std::vector<Pick> picks;
     std::vector<DenseMatrix> Vs(g.sq.size());
-    // Per-sector eigh, parallel over sectors (P3/RC5): sectors are independent, each eigh runs
+    // Per-sector eigh, parallel over sectors: sectors are independent, each eigh runs
     // single-threaded (BLAS is pinned to 1 thread during sweeps) — deterministic per sector, and
     // picks are assembled sequentially below in the original (s, k) order → bit-identical.
     std::vector<std::vector<double>> ws(g.sq.size());
@@ -140,7 +137,7 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const st
     bc.sysSide = sysSide;
     bc.blockSecs = sector_ranges(blockQN);
     bc.keptSecs = sector_ranges(keptQN);
-    // Slice a couples block sector q to kept sector q + kDot[a]. Build each (block-sec, kept-sec)
+    // Slice a couples block sector q to kept sector q + q_dot(a). Build each (block-sec, kept-sec)
     // block directly from the sector eigenvectors: row x → 4M-index (sys: (l)*4+a, env: a*M_b+r),
     // whose intra-sector position indexes V[sector]. No dense 4M×M_kept C ever exists.
     for (int a = 0; a < 4; ++a) {
@@ -150,7 +147,7 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const st
             const int s = colSec[ks.start];  // qL-sector of this kept-sec (all its cols share it)
             for (int pi = 0; pi < (int)bc.blockSecs.size(); ++pi) {
                 const SecRange& ps = bc.blockSecs[pi];
-                if (!(ps.q + kDotL[a] == ks.q)) continue;  // QN selection (= to_blocksparse {-kDot[a]})
+                if (!(ps.q + kSiteQN[a] == ks.q)) continue;  // QN selection (= to_blocksparse rule)
                 DenseMatrix blk(ps.len, ks.len, 0.0);
                 for (int x = 0; x < ps.len; ++x) {
                     const int i4 = sysSide ? (ps.start + x) * 4 + a : a * blockDim + (ps.start + x);
@@ -177,7 +174,7 @@ BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
         rhoB[s] = DenseMatrix((int)g.idx[s].size(), (int)g.idx[s].size(), 0.0);
     // ρ_sys((l,c1),(l',c1')) = Σ_{c2,r} Ψ Ψ, contracting the env index — routed into per-sector
     // blocks (block-diagonal in qn). Same arithmetic as density_sys, no dense 4M_L×4M_L matrix.
-    // P3/RC5 parallel ρ build: every (c1,c1p,ba,bb) task writes EXACTLY ONE sector s (an L-sector
+    // Parallel ρ build: every (c1,c1p,ba,bb) task writes EXACTLY ONE sector s (an L-sector
     // × fixed c1 has one extended QN, and block-diagonality forces col-sector == row-sector), so
     // tasks grouped by sector run concurrently with NO races; within a sector the tasks keep the
     // original enumeration order → per-element FP accumulation order is unchanged → bit-identical.
@@ -217,7 +214,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
     for (int s = 0; s < (int)g.sq.size(); ++s)
         rhoB[s] = DenseMatrix((int)g.idx[s].size(), (int)g.idx[s].size(), 0.0);
     // ρ_env((c2,r),(c2',r')) = Σ_{l,c1} Ψ Ψ, contracting the sys index — per-sector blocks.
-    // P3/RC5 parallel ρ build, sector-grouped tasks (see decimate_sys_bs — bit-identical order).
+    // Parallel ρ build, sector-grouped tasks (see decimate_sys_bs — bit-identical order).
     struct Task { const BlockVec::Blk *ba, *bb; int c2, c2p; };
     std::vector<std::vector<Task>> bySec(g.sq.size());
     for (int c1 = 0; c1 < 4; ++c1)

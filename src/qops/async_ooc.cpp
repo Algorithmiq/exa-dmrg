@@ -25,10 +25,10 @@ AsyncOoc::~AsyncOoc() {
 }
 
 // Workers: pop a task under the lock, then do the (slow) disk I/O WITHOUT the lock so it overlaps the
-// main thread's compute + enqueues, then re-lock to publish completion. P1: SEPARATE save and load
-// workers — with one shared FIFO a 15-30 GB write-back queued ahead of the next prefetch delayed the
-// load past its hide window (the measured residual load wait). Each queue stays FIFO; on stop a worker
-// drains its remaining tasks (saves must reach disk) before exiting.
+// main thread's compute + enqueues, then re-lock to publish completion. SEPARATE save and load
+// workers — with one shared FIFO a multi-GB write-back queued ahead of the next prefetch would delay
+// the load past its hide window. Each queue stays FIFO; on stop a worker drains its remaining tasks
+// (saves must reach disk) before exiting.
 void AsyncOoc::worker_loop(bool saves) {
     std::deque<Task>& q = saves ? qs_ : ql_;
     std::condition_variable& cv = saves ? cv_save_ : cv_load_;

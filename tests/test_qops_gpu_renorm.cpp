@@ -281,24 +281,24 @@ int main(int argc, char** argv) {
 
         // B-S4: the FOLDED block Hamiltonian H formed on the GPU == the CPU folded H (keep_h_fold=true),
         // fac-for-fac. Ef (env) is already keep_h_fold=true; build a keep_h_fold=true sys reference too.
-        const double dHe = cmp_facs(Ef.H, build_comp_H_facs_env_gpu(Rb, b + 1, ints, extE));
+        const double dHe = cmp_facs(Ef.H, build_comp_H_facs_env_gpu(Rb, b + 1, ints));
         const SysDotOps Sfh = build_sys_dotblocks(L, b, ints, complement(K, 0, b), /*with_factors=*/true,
                                                   /*sys_normal=*/true, /*both=*/true, /*projC=*/nullptr,
                                                   /*projOut=*/nullptr, /*keep_h_fold=*/true);
-        const double dHs = cmp_facs(Sfh.H, build_comp_H_facs_sys_gpu(L, b, ints, complement(K, 0, b)));
+        const double dHs = cmp_facs(Sfh.H, build_comp_H_facs_sys_gpu(L, b, ints));
 
         // Fusion: form+project H in ONE device-resident pass (form_project_H) == form (build_comp_H) THEN
         // project (trunc_dot_facs) — bit-identical, validating the fused form_and_project_facs_gpu core.
-        DotOp He = build_comp_H_facs_env_gpu(Rb, b + 1, ints, extE);
+        DotOp He = build_comp_H_facs_env_gpu(Rb, b + 1, ints);
         std::vector<const std::vector<Fac>*> hope = {&He.facs};
         const BlockSparseOp RnfE = trunc_dot_facs_resident_batch(hope, bce)[0];
-        const BlockSparseOp RfE = form_project_H_env_gpu(Rb, b + 1, ints, extE, bce);
+        const BlockSparseOp RfE = form_project_H_env_gpu(Rb, b + 1, ints, bce);
         const double dFHe = maxdiff(RnfE.to_dense(bce.keptSecs, bce.keptDim, bce.keptSecs, bce.keptDim),
                                     RfE.to_dense(bce.keptSecs, bce.keptDim, bce.keptSecs, bce.keptDim));
-        DotOp Hs = build_comp_H_facs_sys_gpu(L, b, ints, complement(K, 0, b));
+        DotOp Hs = build_comp_H_facs_sys_gpu(L, b, ints);
         std::vector<const std::vector<Fac>*> hops = {&Hs.facs};
         const BlockSparseOp RnfS = trunc_dot_facs_resident_batch(hops, bcs)[0];
-        const BlockSparseOp RfS = form_project_H_sys_gpu(L, b, ints, complement(K, 0, b), bcs);
+        const BlockSparseOp RfS = form_project_H_sys_gpu(L, b, ints, bcs);
         const double dFHs = maxdiff(dense_of(RnfS), dense_of(RfS));
 
         std::printf("bond %d: batched=%.1e | facs(no-H)=%.1e | resident=%.1e | grow_sys=%.1e | "

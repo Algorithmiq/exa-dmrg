@@ -1,4 +1,4 @@
-// Gate (out-of-core qops, stage 3): a full block-sparse DMRG with DMRG_QOPS_OOC=1 — renormalized
+// Gate (out-of-core qops): a full block-sparse DMRG with DMRG_QOPS_OOC=1 — renormalized
 // blocks paged to disk, only an O(1-bond) sliding window resident — yields the EXACT same energy as
 // the in-memory path. Run deterministically (single-thread, CPU matvec) so the two must agree
 // bit-for-bit: this catches any staleness / wrong-eviction bug in the sliding-window paging that a
@@ -26,7 +26,6 @@ int main(int argc, char** argv) {
     }
     const FCIDUMP fd = read_fcidump(argv[1]);
     omp_set_num_threads(1);          // deterministic reductions (no thread-order FP variation)
-    setenv("DMRG_QOPS_BS", "1", 1);  // block-sparse path (out-of-core requires it)
     unsetenv("DMRG_QOPS_GPU");       // CPU matvec — deterministic
     const int M = 20, sweeps = 3;
 

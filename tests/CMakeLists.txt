@@ -101,7 +101,7 @@ target_link_libraries(test_qops_truncate PRIVATE dmrg_qops)
 add_test(NAME qops_truncate COMMAND test_qops_truncate
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 
-# qops engine Q2 (sweep driver): one-site finite DMRG sweep == FCI (lossless bond).
+# qops engine (sweep driver): two-site finite DMRG sweep == FCI (lossless bond).
 add_executable(test_qops_sweep test_qops_sweep.cpp)
 target_link_libraries(test_qops_sweep PRIVATE dmrg_qops)
 add_test(NAME qops_sweep COMMAND test_qops_sweep
@@ -113,25 +113,6 @@ add_test(NAME qops_sweep_gpu COMMAND test_qops_sweep
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_gpu PROPERTIES
                      ENVIRONMENT "DMRG_QOPS_GPU=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
-# Same sweep through the block-sparse Davidson path (DotBlockVec wavefunction, DMRG_QOPS_BS).
-add_test(NAME qops_sweep_bs COMMAND test_qops_sweep
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
-set_tests_properties(qops_sweep_bs PROPERTIES
-                     ENVIRONMENT "DMRG_QOPS_BS=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
-# Stage D3: the block-sparse matvec on the GPU (GpuCompBs) inside the full sweep. Without a GPU it
-# falls back to the CPU block-sparse path, so this stays green everywhere.
-add_test(NAME qops_sweep_gpu_bs COMMAND test_qops_sweep
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
-set_tests_properties(qops_sweep_gpu_bs PROPERTIES
-                     ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_QOPS_BS=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
-
-# qops engine (block-sparse complementary-operator matvec): CompBatched == apply_heff_dense bit-for-bit
-# on a renormalized bond, including a TRUNCATED left block (the real sweep case).
-add_executable(test_qops_matvec_bs test_qops_matvec_bs.cpp)
-target_link_libraries(test_qops_matvec_bs PRIVATE dmrg_qops)
-add_test(NAME qops_matvec_bs COMMAND test_qops_matvec_bs
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
-
 # qops engine (block-sparse migration, stage A): BlockVec block-sparse wavefunction type —
 # round-trip vs dense + sector dot/axpy/norm match dense. No engine behaviour change.
 add_executable(test_qops_blockvec test_qops_blockvec.cpp)
@@ -144,10 +125,12 @@ add_test(NAME qops_blockvec_n2 COMMAND test_qops_blockvec
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 
 # qops engine (block-sparse migration, stage B2): block-sparse matvec apply_bs == dense apply.
-add_executable(test_qops_bsmatvec test_qops_bsmatvec.cpp)
+add_executable(test_qops_bsmatvec test_qops_bsmatvec.cpp heff_dense_oracle.cpp)
 target_link_libraries(test_qops_bsmatvec PRIVATE dmrg_qops)
 add_test(NAME qops_bsmatvec COMMAND test_qops_bsmatvec
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+add_test(NAME qops_bsmatvec_h4 COMMAND test_qops_bsmatvec
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
 
 # qops engine (block-sparse migration, stage C2.2): BlockC truncation-matrix round-trip.
 add_executable(test_qops_blockc test_qops_blockc.cpp)
@@ -220,7 +203,7 @@ add_test(NAME qops_form_comp COMMAND test_qops_form_comp
 
 # qops engine 4-index Stage 3: dot-transfer-block construction (no 4M materialization)
 # reassembles exactly to grow_renorm.
-add_executable(test_qops_dotblocks test_qops_dotblocks.cpp)
+add_executable(test_qops_dotblocks test_qops_dotblocks.cpp heff_dense_oracle.cpp)
 target_link_libraries(test_qops_dotblocks PRIVATE dmrg_qops)
 add_test(NAME qops_dotblocks COMMAND test_qops_dotblocks
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
@@ -319,5 +302,5 @@ set_tests_properties(driver PROPERTIES
 # pinned above (with DMRG_QOPS_GPU); qops_bsmatvec/qops_gpu pin in their own main().
 set_tests_properties(
   qops_matvec_h2 qops_matvec_h4 qops_factorized_h2 qops_factorized_h4
-  qops_truncate qops_sweep qops_matvec_bs qops_dotblocks
+  qops_truncate qops_sweep qops_bsmatvec_h4 qops_dotblocks
   PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")

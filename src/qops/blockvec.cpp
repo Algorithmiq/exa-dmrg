@@ -64,11 +64,6 @@ double norm(const BlockVec& v) { return std::sqrt(dot(v, v)); }
 
 // ----------------------------- DotBlockVec -----------------------------
 
-namespace {
-// QN of each centre-site dot state c = 0..3 (empty, up, down, up-down).
-const SZ kDot[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};
-}  // namespace
-
 DotBlockVec DotBlockVec::from_dense(const DenseMatrix& Psi, const std::vector<SecRange>& Lsecs,
                                     const std::vector<SecRange>& Rsecs, SZ target) {
     const int ML = Psi.rows() / 4, MR = Psi.cols() / 4;
@@ -79,7 +74,7 @@ DotBlockVec DotBlockVec::from_dense(const DenseMatrix& Psi, const std::vector<Se
             for (int l = 0; l < ML; ++l)
                 for (int r = 0; r < MR; ++r) D(l, r) = Psi(l * 4 + c1, c2 * MR + r);
             v.blk[c1 * 4 + c2] =
-                BlockVec::from_dense(D, Lsecs, Rsecs, target - kDot[c1] - kDot[c2]);
+                BlockVec::from_dense(D, Lsecs, Rsecs, target - kSiteQN[c1] - kSiteQN[c2]);
         }
     return v;
 }

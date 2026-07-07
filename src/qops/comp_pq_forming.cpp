@@ -1,0 +1,577 @@
+// Complementary P,Q forming from the stored A,B (paper Eqs. 22-24): the CPU reference
+// (form_comp_P/Q — the oracle and no-CUDA fallback), the W·Astack batched-GEMM executor
+// (wastack_gpu) and its GPU entry points (form_comp_P/Q_gpu, incl. the device-resident
+// output mode). Consumers: the sweep driver (on-demand P/Q at the consuming bond) and the
+// GPU grow (qops.cpp, form_pq=true).
+#include "qops/dotblocks.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <map>
+#include <vector>
+
+#include "common/cprof.hpp"
+#include "dotblocks_internal.hpp"
+#include "qops/cuda_gemm.hpp"
+
+namespace dmrg {
+
+// =====================  Complementary-operator FORMING (P,Q are linear in A,B — Eqs. 22-23)  =====================
+// The complementary P,Q are LINEAR in the stored normal A,B blocks (Eqs. 22-24), so they
+// need NOT be stored or recursed — the engine forms them on the fly "to reduce memory cost". From the
+// algebra (verified bit-exact against comp_P/comp_Q and the recursion-grown X.P/X.Q):
+//   P_ij^{st} = ½ Σ_{kl∈X.orbs} (ik|jl) · A_kl^{st,T}      (A_kl^{st}=a†_kσ a†_lτ ⇒ A^T = a_lτ a_kσ)
+//   Q_ij^{st} = δ_st Σ_{kl} (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_{kl} (il|kj) · B_kl^{ts}  (B_kl^{λμ}=a†_kλ a_lμ)
+// i,j ∈ externals; k,l ∈ X.orbs. This CPU reference (a weighted block-sparse sum, bs_axpy of the
+// transposed/plain stored blocks) is the obviously-correct oracle the GPU W·Astack GEMM
+// (form_comp_*_gpu) is gated against, and the no-CUDA fallback. Because P,Q renormalize exactly as
+// A,B do (Cᵀ·O·C) and are LINEAR in them, forming from the renormalized A,B reproduces the
+// recursion-grown X.P/X.Q bit-for-bit (up to FP summation order).
+OpStore<std::array<int, 4>> form_comp_P(const RenormBlock& X, const Integrals& ints,
+                                        const std::vector<int>& externals) {
+    OpStore<std::array<int, 4>> P;
+    P.setbasis(X.secs, X.dim(), OpKind::P);
+    for (int i : externals)
+        for (int j : externals)
+            for (int s = 0; s < 2; ++s)
+                for (int t = 0; t < 2; ++t) {
+                    if (i * 2 + s >= j * 2 + t) continue;  // base-only store (KY09 §III.A): canonical P only
+                    BlockSparseOp acc;  // P's Δq = −Δq_A is carried by the transposed A blocks
+                    for (int gk : X.e.orbs)
+                        for (int gl : X.e.orbs) {
+                            const double v = ints.v(i, gk, j, gl, s, t);  // (ik|jl)^{st}: e1=(i,k)→s, e2=(j,l)→t
+                            if (v == 0.0) continue;
+                            const Fetched2 f = fetch_A(X, {gk, gl, s, t});  // base-only store (KY09 §III.A)
+                            if (!f.op || f.op->nblocks() == 0) continue;
+                            bs_axpy(acc, bs_transpose(*f.op), 0.5 * v * f.sign);
+                        }
+                    P.set({i, j, s, t}, std::move(acc));
+                }
+    return P;
+}
+
+OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& ints,
+                                        const std::vector<int>& externals) {
+    OpStore<std::array<int, 4>> Q;
+    Q.setbasis(X.secs, X.dim(), OpKind::Q);
+    for (int i : externals)
+        for (int j : externals)
+            for (int s = 0; s < 2; ++s)
+                for (int t = 0; t < 2; ++t) {
+                    if (i * 2 + s > j * 2 + t) continue;  // base-only store (KY09 §III.A): canonical Q only
+                    BlockSparseOp acc;
+                    // Coulomb (only s==t): δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  (spin-summed number op)
+                    if (s == t)
+                        for (int gk : X.e.orbs)
+                            for (int gl : X.e.orbs)
+                                for (int lam = 0; lam < 2; ++lam) {
+                                    // (ij|kl)^{σλ}: e1=(i,j)→σ=s, e2=(k,l)→ the B^{λλ} spin λ.
+                                    const double v = ints.v(i, j, gk, gl, s, lam);
+                                    if (v == 0.0) continue;
+                                    const Fetched2 f = fetch_B(X, {gk, gl, lam, lam});  // base-only (KY09 §III.A)
+                                    if (!f.op || f.op->nblocks() == 0) continue;
+                                    if (f.tr) bs_axpy(acc, bs_transpose(*f.op), v);
+                                    else bs_axpy(acc, *f.op, v);
+                                }
+                    // Exchange: − Σ_kl (il|kj)^{st} B_kl^{ts} (a†_kτ a_lσ): e1=(i,l)→σ=s, e2=(k,j)→τ=t
+                    for (int gk : X.e.orbs)
+                        for (int gl : X.e.orbs) {
+                            const double v = ints.v(i, gl, gk, j, s, t);  // (il|kj)^{st}
+                            if (v == 0.0) continue;
+                            const Fetched2 f = fetch_B(X, {gk, gl, t, s});  // base-only (KY09 §III.A)
+                            if (!f.op || f.op->nblocks() == 0) continue;
+                            if (f.tr) bs_axpy(acc, bs_transpose(*f.op), -v);
+                            else bs_axpy(acc, *f.op, -v);
+                        }
+                    Q.set({i, j, s, t}, std::move(acc));
+                }
+    return Q;
+}
+
+// ---- GPU forming (device-resident, VRAM-minimal): the complementary P,Q are weighted SUMS of the
+// stored A,B blocks (P_ij=½Σ(ik|jl)A_kl^T, Q_ij=δ_st Σ(ij|kl)Σ_λ B_kl^λλ − Σ(il|kj)B_kl^ts) — NO matrix
+// product, so NO Astack gather/packing. The A/B blocks are uploaded ONCE (resident, single copy) and
+// the weighted sum is a REDUCTION read directly from the op pool (transpose for P's A^T) via
+// gpu_resident_batched_gemm (no GEMMs). VRAM = A,B + P,Q (operator size); the ½(ik|jl)/(ij|kl)/(il|kj)
+// integral weights live in the reduction (no integrals on the GPU). Bit-faithful to form_comp_P/Q.
+
+namespace {
+// Resident-output backoff: the union output region must fit free VRAM with margin.
+// DMRG_FORMPQ_RESIDENT=1/0 forces resident/host mode.
+bool resident_fits(long total_doubles) {
+    if (const char* e = std::getenv("DMRG_FORMPQ_RESIDENT")) return std::atoi(e) != 0;
+    const std::size_t need = static_cast<std::size_t>(total_doubles) * sizeof(double);
+    return gpu_free_vram_bytes() >= need + need / 4 + (512u << 20);
+}
+
+// Diag shells for output k over the union layout `off` ((ob·nsec+ok) → region offset, −1 absent),
+// Δq-filtered like to_blocksparse: each shell block (diagonal-only storage, virtual dims) is
+// registered at its region offset so the plan references the device-resident data. download_diag:
+// copy the ob==ok diagonals back to the host — the Davidson preconditioner reads them (Q only;
+// P has no diagonal sectors, ΔN=−2).
+BlockSparseOp make_diag_shell(const std::vector<SecRange>& secs, const std::vector<SZ>& dq,
+                              const std::vector<long>& off, std::size_t k, GpuBondCtx* out_ctx,
+                              bool download_diag) {
+    const int nsec = static_cast<int>(secs.size());
+    BlockSparseOp sh;
+    for (int ob = 0; ob < nsec; ++ob)
+        for (int ok = 0; ok < nsec; ++ok) {
+            const long o = off[static_cast<long>(ob) * nsec + ok];
+            if (o < 0) continue;
+            bool allowed = false;
+            for (const SZ& d : dq)
+                if (secs[ok].q + d == secs[ob].q) { allowed = true; break; }
+            if (!allowed) continue;
+            const int rows = secs[ob].len, cols = secs[ok].len;
+            sh.bra.push_back(ob);
+            sh.ket.push_back(ok);
+            sh.blk.emplace_back(std::min(rows, cols), 1, 0.0);
+            sh.vrows.push_back(rows);
+            sh.vcols.push_back(cols);
+            const long boff = o + static_cast<long>(k) * rows * cols;
+            out_ctx->register_resident(sh.blk.back().data().data(), static_cast<std::size_t>(boff));
+            if (download_diag && ob == ok)  // the preconditioner reads these diagonals on the host
+                gpu_download_diag(out_ctx->resident_base() + boff, std::min(rows, cols), cols,
+                                  sh.blk.back().data().data());
+        }
+    return sh;
+}
+}  // namespace
+
+// W·Astack batched GEMM — the complementary P,Q forming (Eqs 22-23) done as the CONTRACTION it actually
+// is: Q_ij = Σ_kl W_{(ij),(kl)}·B_kl is a matrix product (W = integrals). For each output sector pair
+// (ob,ok), stack the source blocks over the contracted index kl into Astack[nc × rows·cols] and GEMM the
+// weight matrix Wsub[nout × nc] against it → Out[nout × rows·cols] — ONE GEMM per (s,t, sector pair). This
+// replaces the weighted REDUCTION (which built O(externals²·orbs²·blocks) scalar reds on the host — the
+// grow-host bottleneck at large M — and reduced them via millions of atomicAdds): ~tens of GEMMs instead,
+// far less host work and an efficient GPU contraction. transpose_src: P stacks A^T (source block at the
+// SWAPPED pair (ok,ob) transposes into (ob,ok)).
+// RESIDENT-OUTPUT mode (out_base != nullptr): outputs never touch the host — one strided
+// keep entry per piece accumulates the [nout × rcs] result into the caller's device region at
+// fixed_off[(ob·nsec+ok)] + r0·cols (dst_pitch = rc interleaves the oi rows). atomicAdd makes
+// P's nc-piece partial sums and a second (transpose) batch into the SAME layout correct; the
+// region must be zero-initialized by the caller (alloc_resident). Returns empty ops — the
+// caller builds diag shells over the layout. Classic mode (out_base == nullptr) is untouched.
+static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSparseOp*>& src,
+                                              const std::vector<std::vector<double>>& W,
+                                              const std::vector<SecRange>& secs, bool transpose_src,
+                                              const GpuBondCtx* ctx = nullptr,
+                                              double* out_base = nullptr,
+                                              const std::vector<long>* fixed_off = nullptr) {
+    const int nout = static_cast<int>(W.size());
+    const int nsrc = static_cast<int>(src.size());
+    std::vector<BlockSparseOp> out(nout);
+    if (nsrc == 0 || nout == 0) return out;
+    const int nsec = static_cast<int>(secs.size());
+
+    // Pass 1: per output sector pair (ob,ok), the source columns (and block index) that map to it.
+    struct Pair {
+        int ob, ok;
+        std::vector<std::array<int, 2>> cb;  // (source column c, block index bi in src[c])
+    };
+    // Single pass over the sources, bucketed by (ob,ok) — a pair-outer scan would be
+    // O(nsec²·nsrc·nblocks) HOST work per call (and this runs many times per bond in the
+    // on-demand P/Q forming). Only the FIRST block of a source per pair counts (a sector pair
+    // appears at most once per op anyway); pairs emit in ob-major ascending order.
+    std::vector<Pair> pairs;
+    {
+        CProfScope _p1("formPQ/pass1");
+        std::vector<Pair> grid(static_cast<std::size_t>(nsec) * nsec);
+        std::vector<int> last_c(static_cast<std::size_t>(nsec) * nsec, -1);
+        for (int c = 0; c < nsrc; ++c) {
+            const BlockSparseOp& S = *src[c];
+            for (int x = 0; x < S.nblocks(); ++x) {
+                const int ob = transpose_src ? S.ket[x] : S.bra[x];
+                const int ok = transpose_src ? S.bra[x] : S.ket[x];
+                const std::size_t g = static_cast<std::size_t>(ob) * nsec + ok;
+                if (last_c[g] == c) continue;  // first block per (source, pair) only
+                last_c[g] = c;
+                grid[g].cb.push_back({c, x});
+            }
+        }
+        for (int ob = 0; ob < nsec; ++ob)
+            for (int ok = 0; ok < nsec; ++ok) {
+                Pair& pr = grid[static_cast<std::size_t>(ob) * nsec + ok];
+                if (pr.cb.empty()) continue;
+                pr.ob = ob;
+                pr.ok = ok;
+                pairs.push_back(std::move(pr));
+            }
+    }
+    if (pairs.empty()) return out;
+
+    // Pass 2 (DEVICE-RESIDENT, CHUNKED over output pairs): no host element gather/scatter. Per output
+    // sector-pair (ob,ok), the Astack[nc×rc] gather (each source block → a stacked row, TRANSPOSED for P)
+    // is a resident_red_kernel copy on the GPU (pre_reds, weight 1) reading the resident operand blocks;
+    // the W·Astack GEMM (Wsub[nout×nc]·Astack → Out[nout×rc]) runs pointer-referenced on the device; a
+    // reduction brings only the per-pair Out back. Host builds descriptors only. Layout: per pair, nc
+    // consecutive res row-blocks (rc each) ARE the [nc×rc] Astack, then a res Out block (nout·rc). The
+    // resident_red_kernel transpose (out[a,b]=src[b,a]) matches the host gather.
+    //
+    // The pairs are INDEPENDENT outputs (disjoint (ob,ok) blocks), so we process them in GROUPS bounded by
+    // a VRAM budget on the per-group res pool (Astack + Out) and scatter each group immediately — bounding
+    // BOTH the device res pool AND the host output transient at ANY M. A,B source blocks are referenced from `ctx` (device-resident, the "fits" / Route-B case) or
+    // uploaded per group by the executor (bounded to the group). Bit-identical to one call: each pair's
+    // GEMM is beta=0 into its own Out (no cross-pair/cross-group accumulation).
+    std::size_t BUDGET = 256u << 20;  // doubles (2 GB) — per-group res pool cap; DMRG_WASTACK_CHUNK overrides
+    if (const char* e = std::getenv("DMRG_WASTACK_CHUNK")) {
+        const long v = std::atol(e);
+        if (v > 0) BUDGET = static_cast<std::size_t>(v);
+    }
+    // A single output pair's Astack is nc×rc (nc = contributing source blocks). At a far grow this is a
+    // multi-GB gather that must be chunked — but chunked so the W·Astack GEMM stays
+    // EFFICIENT. A naive split of the CONTRACTION dim (nc) degenerates to rank-1 GEMMs the moment the Out
+    // block (nout·rc) alone exceeds BUDGET (memory-bound rank-1 GEMMs — a ~M^5 blowup). So:
+    //   - non-transpose (Q): chunk the OUTPUT ROWS. Each piece keeps the FULL contraction nc over a row
+    //     range [r0,r1); the source rows are a contiguous slice (pointer offset, no materialization) and the
+    //     GEMM is nout×nc·(rch·cols) — full-depth, efficient at ANY chunk size. BIT-EXACT: each output
+    //     element is one full nc contraction, placed by row (no reduction reorder).
+    //   - transpose (P): chunk the sources (nc) — a transposed row slice is a strided source read (would need
+    //     a kernel offset). P's nc is small (A-operator matches, ΔN=-2) so pieces stay wide with no rank-1
+    //     blowup; a multi-piece pair SUMS its pieces' partial Outs (host accumulation, associative, <1e-10).
+    // A pair that fits in one piece is scattered directly — bit-identical to the un-split path (and a
+    // single non-transpose piece uses the block's own pointer, so a ctx-resident source still matches).
+    struct Piece { int pair, c0, c1, r0, r1; };  // sources [c0,c1) × out-rows [r0,r1)
+    std::vector<Piece> pieces;
+    std::vector<int> pair_npiece(pairs.size(), 0);
+    for (int pi = 0; pi < static_cast<int>(pairs.size()); ++pi) {
+        const Pair& pr = pairs[pi];
+        const int rows = secs[pr.ob].len, cols = secs[pr.ok].len;
+        const std::size_t rc = static_cast<std::size_t>(rows) * cols;
+        const int nc = static_cast<int>(pr.cb.size());
+        if (!transpose_src) {  // Q: row-chunk (full nc). (nc+nout)·rpc·cols ≤ BUDGET, ≥1 row.
+            const std::size_t denom = static_cast<std::size_t>(nc + nout) * cols;
+            const int rpc = denom ? static_cast<int>(std::max<std::size_t>(1, BUDGET / denom)) : rows;
+            for (int r0 = 0; r0 < rows; r0 += rpc) {
+                pieces.push_back({pi, 0, nc, r0, std::min(rows, r0 + rpc)});
+                ++pair_npiece[pi];
+            }
+        } else {  // P: nc-chunk (full rows). (spp+nout)·rc ≤ BUDGET, ≥1 source.
+            const std::size_t room = (rc && BUDGET > static_cast<std::size_t>(nout) * rc)
+                                          ? (BUDGET - static_cast<std::size_t>(nout) * rc) / rc : 1;
+            const int spp = static_cast<int>(std::max<std::size_t>(1, room));
+            for (int c0 = 0; c0 < nc; c0 += spp) {
+                pieces.push_back({pi, c0, std::min(nc, c0 + spp), 0, rows});
+                ++pair_npiece[pi];
+            }
+        }
+    }
+
+    auto scatter_pair = [&](int pi, const std::vector<double>& O) {  // O = the FULL nout×rc pair output
+        const int ob = pairs[pi].ob, ok = pairs[pi].ok;
+        const int rows = secs[ob].len, cols = secs[ok].len, rc = rows * cols;
+        // Parallel over outputs: each oi appends to its OWN out[oi], so there is no shared
+        // state and the per-op block order (pairs sequential outside) is unchanged. The scan +
+        // copy is pure memory traffic (~GBs per bond at large M).
+#pragma omp parallel for schedule(dynamic, 4)
+        for (int oi = 0; oi < nout; ++oi) {
+            const double* orow = O.data() + static_cast<std::size_t>(oi) * rc;
+            bool nz = false;
+            for (int e = 0; e < rc; ++e) if (orow[e] != 0.0) { nz = true; break; }
+            if (!nz) continue;
+            DenseMatrix blk(rows, cols, 0.0);
+            for (int e = 0; e < rc; ++e) blk.data()[e] = orow[e];
+            out[oi].bra.push_back(ob);
+            out[oi].ket.push_back(ok);
+            out[oi].blk.push_back(std::move(blk));
+        }
+    };
+    std::map<int, std::vector<double>> buf;  // multi-piece pair → assembled nout·rc output (row-placed / summed)
+    std::vector<int> pair_left = pair_npiece;
+
+    std::size_t plo = 0;
+    while (plo < pieces.size()) {
+        // Grow the group [plo, phi) until the res pool (Astack + Out per piece) would exceed BUDGET (≥1 piece;
+        // each piece is ≤ BUDGET by construction).
+        std::size_t phi = plo, res_acc = 0;
+        while (phi < pieces.size()) {
+            const Piece& pc = pieces[phi];
+            const std::size_t rcs = static_cast<std::size_t>(pc.r1 - pc.r0) * secs[pairs[pc.pair].ok].len;
+            const std::size_t need = (static_cast<std::size_t>(pc.c1 - pc.c0) + static_cast<std::size_t>(nout)) * rcs;
+            if (phi > plo && res_acc + need > BUDGET) break;
+            res_acc += need;
+            ++phi;
+        }
+        const int ng = static_cast<int>(phi - plo);
+        OpPool op;
+        std::vector<DenseMatrix> Wmats;
+        Wmats.reserve(ng);
+        std::vector<int> res_size, out_size(ng);
+        std::vector<int> astack0(ng), outres(ng);
+        std::vector<ResidentRed> pre_reds, reds;
+        std::vector<ResidentGemm> gemms;
+        for (int gi = 0; gi < ng; ++gi) {
+            const Piece& pc = pieces[plo + gi];
+            const Pair& pr = pairs[pc.pair];
+            const int rows = secs[pr.ob].len, cols = secs[pr.ok].len;
+            const int rch = pc.r1 - pc.r0, rcs = rch * cols;  // rows in this chunk, rc_sub
+            const int nc = pc.c1 - pc.c0;
+            astack0[gi] = static_cast<int>(res_size.size());
+            for (int r = 0; r < nc; ++r) {
+                res_size.push_back(rcs);
+                const DenseMatrix& sblk = src[pr.cb[pc.c0 + r][0]]->blk[pr.cb[pc.c0 + r][1]];
+                ResidentRed g;
+                if (!transpose_src) {  // gather the contiguous source-row slice [r0,r1) (r0=0 ⇒ block's own ptr)
+                    g.res_src = op.add_ptr(sblk.data().data() + static_cast<std::size_t>(pc.r0) * cols, rcs);
+                    g.transpose = false;
+                    g.rows = rch; g.cols = cols;
+                } else {  // full block, transposed (r0=0, r1=rows)
+                    g.res_src = op.add(sblk);
+                    g.transpose = true;
+                    g.rows = rows; g.cols = cols;
+                }
+                g.out_idx = astack0[gi] + r;
+                g.weight = 1.0; g.src_pool = 0;
+                pre_reds.push_back(g);
+            }
+            outres[gi] = static_cast<int>(res_size.size());
+            res_size.push_back(nout * rcs);
+            DenseMatrix Wsub(nout, nc, 0.0);
+            for (int oi = 0; oi < nout; ++oi)
+                for (int r = 0; r < nc; ++r) Wsub(oi, r) = W[oi][pr.cb[pc.c0 + r][0]];
+            Wmats.push_back(std::move(Wsub));
+            ResidentGemm g;
+            g.transA = g.transB = false;
+            g.m = nout; g.n = rcs; g.k = nc;
+            g.a_pool = 0; g.a_idx = op.add(Wmats.back());
+            g.b_pool = 1; g.b_idx = astack0[gi];
+            g.c_idx = outres[gi];
+            g.beta = 0.0; g.color = 0;
+            gemms.push_back(g);
+            ResidentRed o;
+            o.res_src = outres[gi]; o.out_idx = gi;
+            o.weight = 1.0; o.src_pool = 1; o.transpose = false;
+            o.rows = nout; o.cols = rcs;
+            reds.push_back(o);
+            out_size[gi] = nout * rcs;
+        }
+        std::vector<std::vector<double>> gout;
+        if (out_base) {  // resident outputs: one strided keep entry per piece, no D2H
+            std::vector<std::array<long, 5>> keep(ng);
+            for (int gi = 0; gi < ng; ++gi) {
+                const Piece& pc = pieces[plo + gi];
+                const Pair& pr = pairs[pc.pair];
+                const long cols = secs[pr.ok].len;
+                const long rc = static_cast<long>(secs[pr.ob].len) * cols;
+                const long rcs = static_cast<long>(pc.r1 - pc.r0) * cols;
+                keep[gi] = {gi,
+                            (*fixed_off)[static_cast<long>(pr.ob) * static_cast<long>(nsec) + pr.ok] +
+                                static_cast<long>(pc.r0) * cols,
+                            nout, rcs, rc};
+            }
+            CProfScope _g("grow/wastack_gemm");
+            gpu_resident_batched_gemm(op.data, op.size, res_size, gemms, gout, out_size, reds,
+                                      /*ctx=*/ctx, /*pre_reds=*/pre_reds, /*keep_dev=*/out_base,
+                                      keep, /*keep_only=*/true);
+            plo = phi;
+            continue;
+        }
+        { CProfScope _g("grow/wastack_gemm");
+          gpu_resident_batched_gemm(op.data, op.size, res_size, gemms, gout, out_size, reds,
+                                    /*ctx=*/ctx, /*pre_reds=*/pre_reds); }
+
+        // A single-piece pair scatters directly (bit-identical). A multi-piece pair assembles in `buf`:
+        // non-transpose PLACES each row-chunk's rows [r0,r1) (bit-exact); transpose SUMS its source-chunks.
+        for (int gi = 0; gi < ng; ++gi) {
+            const Piece& pc = pieces[plo + gi];
+            const int pi = pc.pair;
+            const Pair& pr = pairs[pi];
+            const int rows = secs[pr.ob].len, cols = secs[pr.ok].len, rc = rows * cols;
+            const int rcs = (pc.r1 - pc.r0) * cols;
+            if (pair_npiece[pi] == 1) { scatter_pair(pi, gout[gi]); continue; }
+            std::vector<double>& b = buf[pi];
+            if (b.empty()) b.assign(static_cast<std::size_t>(nout) * rc, 0.0);
+            const std::vector<double>& g = gout[gi];
+            if (!transpose_src)
+                for (int oi = 0; oi < nout; ++oi)
+                    std::copy(g.begin() + static_cast<std::size_t>(oi) * rcs,
+                              g.begin() + static_cast<std::size_t>(oi + 1) * rcs,
+                              b.begin() + static_cast<std::size_t>(oi) * rc + static_cast<std::size_t>(pc.r0) * cols);
+            else
+                for (std::size_t e = 0; e < b.size(); ++e) b[e] += g[e];
+            if (--pair_left[pi] == 0) { scatter_pair(pi, b); buf.erase(pi); }
+        }
+        plo = phi;
+    }
+    return out;
+}
+
+OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integrals& ints,
+                                            const std::vector<int>& externals,
+                                            const GpuBondCtx* ctx, GpuBondCtx* out_ctx) {
+    // P_ij^{st} = ½ Σ_kl (ik|jl) · A_kl^{st T}  (contraction over kl; A^T; i,j external). One W·Astack GEMM
+    // batch per (s,t): src[c] = A_kl (column c = a kl pair), W[ij][c] = ½(ik|jl).
+    // RESIDENT mode (out_ctx): outputs stay on the device (union layout in out_ctx,
+    // filled by the wastack's strided keep); the returned store holds DIAG SHELLS whose host
+    // ptrs are registered at their region offsets. P (ΔN=−2) has no diagonal sector blocks,
+    // so the shells carry structure only. Falls back to the classic host path when the
+    // region would not fit free VRAM (or DMRG_FORMPQ_RESIDENT=0).
+    OpStore<std::array<int, 4>> P;
+    P.setbasis(X.secs, X.dim(), OpKind::P);
+    const int ne = static_cast<int>(externals.size());
+    const int nsec = static_cast<int>(X.secs.size());
+    struct STC {
+        std::vector<const BlockSparseOp*> src;
+        std::vector<std::array<int, 2>> kl;
+        std::vector<double> sgn;
+        std::vector<std::array<int, 2>> outs;
+        std::vector<std::vector<double>> W;
+        std::vector<long> off;  // (ob·nsec+ok) → region offset (−1 = absent); resident mode only
+    };
+    std::array<STC, 4> stc;
+    long total = 0;  // union region doubles across all (s,t)
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            STC& C = stc[s * 2 + t];
+            for (int gk : X.e.orbs)
+                for (int gl : X.e.orbs) {
+                    const Fetched2 f = fetch_A(X, {gk, gl, s, t});
+                    if (!f.op || f.op->nblocks() == 0) continue;
+                    C.src.push_back(f.op);
+                    C.kl.push_back({gk, gl});
+                    C.sgn.push_back(f.sign);  // folds into the weight row — the stack stays uniform
+                }
+            for (int ii = 0; ii < ne; ++ii)
+                for (int jj = 0; jj < ne; ++jj)
+                    if (externals[ii] * 2 + s < externals[jj] * 2 + t) C.outs.push_back({ii, jj});
+            C.W.assign(C.outs.size(), std::vector<double>(C.src.size(), 0.0));
+            for (std::size_t k = 0; k < C.outs.size(); ++k)
+                for (std::size_t c = 0; c < C.src.size(); ++c)
+                    // (ik|jl)^{st}: A_kl^{st}=a†_{k,s}a†_{l,t} ⇒ e1=(i,k) spin s, e2=(j,l) spin t.
+                    C.W[k][c] = 0.5 * C.sgn[c] *
+                                ints.v(externals[C.outs[k][0]], C.kl[c][0],
+                                       externals[C.outs[k][1]], C.kl[c][1], s, t);
+            if (out_ctx && !C.outs.empty()) {  // union pair layout of this (s,t): (ket,bra) of A^T
+                C.off.assign(static_cast<std::size_t>(nsec) * nsec, -1);
+                for (const BlockSparseOp* S : C.src)
+                    for (int x = 0; x < S->nblocks(); ++x) {
+                        const long g = static_cast<long>(S->ket[x]) * nsec + S->bra[x];
+                        if (C.off[g] >= 0) continue;
+                        C.off[g] = total;
+                        total += static_cast<long>(C.outs.size()) * X.secs[S->ket[x]].len *
+                                 X.secs[S->bra[x]].len;
+                    }
+            }
+        }
+    const bool resident = out_ctx && total > 0 && resident_fits(total);
+    if (resident) out_ctx->alloc_resident(static_cast<std::size_t>(total));  // zero-initialized
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            STC& C = stc[s * 2 + t];
+            if (C.outs.empty()) continue;
+            if (!resident) {
+                std::vector<BlockSparseOp> o = wastack_gpu(C.src, C.W, X.secs, /*transpose_src=*/true, ctx);
+                for (std::size_t k = 0; k < C.outs.size(); ++k)
+                    P.set({externals[C.outs[k][0]], externals[C.outs[k][1]], s, t}, std::move(o[k]));
+                continue;
+            }
+            wastack_gpu(C.src, C.W, X.secs, /*transpose_src=*/true, ctx,
+                        out_ctx->resident_base(), &C.off);
+            const std::vector<SZ> dq = op_allowed_dq(OpKind::P, s, t);
+            for (std::size_t k = 0; k < C.outs.size(); ++k)
+                P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
+                            make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/false));
+        }
+    return P;
+}
+
+OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integrals& ints,
+                                            const std::vector<int>& externals,
+                                            const GpuBondCtx* ctx, GpuBondCtx* out_ctx) {
+    // Q_ij^{st} = δ_st Σ_kl (ij|kl) Σ_λ B_kl^{λλ}  −  Σ_kl (il|kj) B_kl^{ts}. Base-only store:
+    // canonical outputs only; non-canonical B sources split into a plain and a transposed
+    // wastack batch. RESIDENT mode (out_ctx): both batches accumulate into ONE union
+    // device layout (strided keep, atomicAdd); the returned store holds DIAG SHELLS (the
+    // ob==ok diagonals are downloaded — the Davidson preconditioner reads them); classic
+    // host path as fallback (VRAM backoff / DMRG_FORMPQ_RESIDENT=0).
+    OpStore<std::array<int, 4>> Q;
+    Q.setbasis(X.secs, X.dim(), OpKind::Q);
+    const int ne = static_cast<int>(externals.size());
+    const int nsec = static_cast<int>(X.secs.size());
+    struct STC {
+        std::vector<const BlockSparseOp*> src[2];  // [0]=plain, [1]=transposed partner
+        std::vector<std::array<int, 4>> tag[2];
+        std::vector<std::array<int, 2>> outs;
+        std::vector<std::vector<double>> W[2];
+        std::vector<long> off;
+    };
+    std::array<STC, 4> stc;
+    long total = 0;
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            STC& C = stc[s * 2 + t];
+            auto push = [&](std::array<int, 4> key, int kind, int e2) {
+                const Fetched2 f = fetch_B(X, key);
+                if (!f.op || f.op->nblocks() == 0) return;
+                C.src[f.tr ? 1 : 0].push_back(f.op);
+                C.tag[f.tr ? 1 : 0].push_back({key[0], key[1], kind, e2});
+            };
+            if (s == t)
+                for (int gk : X.e.orbs)
+                    for (int gl : X.e.orbs)
+                        for (int lam = 0; lam < 2; ++lam) push({gk, gl, lam, lam}, 0, lam);
+            for (int gk : X.e.orbs)
+                for (int gl : X.e.orbs) push({gk, gl, t, s}, 1, t);  // B^{ts}
+            for (int ii = 0; ii < ne; ++ii)
+                for (int jj = 0; jj < ne; ++jj)
+                    if (externals[ii] * 2 + s <= externals[jj] * 2 + t) C.outs.push_back({ii, jj});
+            for (int b = 0; b < 2; ++b) {
+                C.W[b].assign(C.outs.size(), std::vector<double>(C.src[b].size(), 0.0));
+                for (std::size_t k = 0; k < C.outs.size(); ++k) {
+                    const int i = externals[C.outs[k][0]], j = externals[C.outs[k][1]];
+                    for (std::size_t c = 0; c < C.src[b].size(); ++c) {
+                        const int gk = C.tag[b][c][0], gl = C.tag[b][c][1], e2 = C.tag[b][c][3];
+                        C.W[b][k][c] = (C.tag[b][c][2] == 0) ? ints.v(i, j, gk, gl, s, e2)
+                                                             : -ints.v(i, gl, gk, j, s, e2);
+                    }
+                }
+            }
+            if (out_ctx && !C.outs.empty()) {  // union layout over BOTH batches' pair sets
+                C.off.assign(static_cast<std::size_t>(nsec) * nsec, -1);
+                auto reg = [&](int ob, int ok) {
+                    const long g = static_cast<long>(ob) * nsec + ok;
+                    if (C.off[g] >= 0) return;
+                    C.off[g] = total;
+                    total += static_cast<long>(C.outs.size()) * X.secs[ob].len * X.secs[ok].len;
+                };
+                for (const BlockSparseOp* S : C.src[0])
+                    for (int x = 0; x < S->nblocks(); ++x) reg(S->bra[x], S->ket[x]);
+                for (const BlockSparseOp* S : C.src[1])
+                    for (int x = 0; x < S->nblocks(); ++x) reg(S->ket[x], S->bra[x]);
+            }
+        }
+    const bool resident = out_ctx && total > 0 && resident_fits(total);
+    if (resident) out_ctx->alloc_resident(static_cast<std::size_t>(total));  // zero-initialized
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            STC& C = stc[s * 2 + t];
+            if (C.outs.empty()) continue;
+            if (!resident) {
+                std::vector<BlockSparseOp> o;
+                for (int b = 0; b < 2; ++b) {
+                    if (C.src[b].empty()) continue;
+                    std::vector<BlockSparseOp> ob =
+                        wastack_gpu(C.src[b], C.W[b], X.secs, /*transpose_src=*/b == 1, ctx);
+                    if (o.empty()) o = std::move(ob);
+                    else
+                        for (std::size_t x = 0; x < o.size(); ++x) bs_axpy(o[x], ob[x], 1.0);
+                }
+                if (o.empty()) o.resize(C.outs.size());
+                for (std::size_t k = 0; k < C.outs.size(); ++k)
+                    Q.set({externals[C.outs[k][0]], externals[C.outs[k][1]], s, t}, std::move(o[k]));
+                continue;
+            }
+            for (int b = 0; b < 2; ++b)
+                if (!C.src[b].empty())
+                    wastack_gpu(C.src[b], C.W[b], X.secs, /*transpose_src=*/b == 1, ctx,
+                                out_ctx->resident_base(), &C.off);
+            const std::vector<SZ> dq = op_allowed_dq(OpKind::Q, s, t);
+            for (std::size_t k = 0; k < C.outs.size(); ++k)
+                Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
+                            make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/true));
+        }
+    return Q;
+}
+
+}  // namespace dmrg

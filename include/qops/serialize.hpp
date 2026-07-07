@@ -19,13 +19,15 @@ namespace dmrg {
 void write_renorm_block(std::ostream& os, const RenormBlock& rb);
 RenormBlock read_renorm_block(std::istream& is);
 
-// Lower-level block-sparse operator I/O (building block; reused for BlockC slices later).
+// Lower-level block-sparse operator I/O (the building block; also used for BlockC slices).
+// Compact-shell operators (vrows/vcols set) are NOT serializable and are rejected with a throw —
+// shells exist only in per-bond transients, never in paged blocks.
 void write_bsop(std::ostream& os, const BlockSparseOp& op);
 BlockSparseOp read_bsop(std::istream& is);
 
-// The MPS/renormalization side of out-of-core (complementary-operator streams the operator/MPS abstraction, SPEC):
-// the truncation matrices (BlockC) and the warm-start wavefunctions (DotBlockVec) so the sweep
-// holds only an O(1-bond) window of them in RAM (alongside the renormalized blocks).
+// The MPS/renormalization side of out-of-core: the truncation matrices (BlockC) and the
+// warm-start wavefunctions (DotBlockVec) so the sweep holds only an O(1-bond) window of them
+// in RAM (alongside the renormalized blocks).
 void write_blockc(std::ostream& os, const BlockC& c);
 BlockC read_blockc(std::istream& is);
 void write_dotblockvec(std::ostream& os, const DotBlockVec& v);
