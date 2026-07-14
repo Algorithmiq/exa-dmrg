@@ -2,14 +2,20 @@
 
 #include "common/cuda_runtime.hpp"  // cuda_available
 #include "common/cuda_util.cuh"
+#include "qops/config.hpp"          // qops_cfg — gemm_prof / gemm_chunk_doubles
+#include "qops/mpi.hpp"             // qops_allreduce_sum / cuda-aware — gpu_allreduce_region
 
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
+#ifdef QOPS_USE_NCCL
+#include <nccl.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -21,7 +27,7 @@ namespace dmrg {
 // Diagnostic (DMRG_GEMM_PROF): per-call GEMM/group counts + prep(malloc+H2D) vs gemm vs D2H split,
 // to localize whether gpu_batched_gemm is launch/transfer-bound (many tiny GEMMs) or compute-bound.
 namespace {
-bool gemm_prof_on() { static const bool e = std::getenv("DMRG_GEMM_PROF") != nullptr; return e; }
+bool gemm_prof_on() { return qops_cfg().gemm_prof; }
 double gemm_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -121,6 +127,207 @@ void gpu_res_release_buffers() {
     }
 }
 
+// Contract in cuda_gemm.hpp: strided D2D gather (owned-output compaction of the P/Q forming).
+void gpu_region_copy(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs) {
+    for (const std::array<long, 3>& s : segs)
+        if (s[2] > 0)
+            check_cuda(cudaMemcpy(dst + s[0], src + s[1], static_cast<std::size_t>(s[2]) * sizeof(double),
+                                  cudaMemcpyDeviceToDevice),
+                       "region compact D2D");
+}
+
+// ---- NCCL device-collective transport (MPI.md §4.1 Stufe 1) --------------------------------------
+#ifdef QOPS_USE_NCCL
+static_assert(NCCL_UNIQUE_ID_BYTES == kQopsNcclIdBytes, "ncclUniqueId size drift");
+namespace {
+ncclComm_t g_nccl = nullptr;  // per-process comm over the qops MPI communicator (one rank ↔ one GPU)
+void check_nccl(ncclResult_t r, const char* what) {
+    if (r != ncclSuccess) throw std::runtime_error(std::string("NCCL: ") + what + ": " + ncclGetErrorString(r));
+}
+}  // namespace
+void qops_nccl_gen_unique_id(char* out) {
+    std::memset(out, 0, kQopsNcclIdBytes);
+    ncclGetUniqueId(reinterpret_cast<ncclUniqueId*>(out));  // best-effort; a bad id fails init → fallback
+}
+// GRACEFUL: NCCL init can fail on a cluster (container blocks CUDA IPC/P2P, topology, /dev/shm, …).
+// A failure is NOT fatal — it leaves g_nccl null so gpu_allreduce_region falls back to CUDA-aware
+// MPI / host staging. The caller (qops_nccl_bootstrap) makes the disable COLLECTIVE. No throw here.
+void qops_nccl_comm_init(int rank, int size, const char* id128) {
+    if (size <= 1 || !cuda_available()) return;  // single rank / no device → stay on the host path
+    ncclUniqueId id;
+    std::memcpy(&id, id128, sizeof id);
+    if (ncclCommInitRank(&g_nccl, size, id, rank) != ncclSuccess) g_nccl = nullptr;
+}
+bool qops_nccl_available() { return g_nccl != nullptr; }
+void qops_nccl_finalize() {
+    // ncclCommAbort (not Destroy): a NON-collective teardown — safe both at clean process exit and
+    // in the collective-fallback path where init failed on some ranks (Destroy would block waiting
+    // for peers that never entered it). Nulls the handle so qops_nccl_available() flips off.
+    if (g_nccl) { ncclCommAbort(g_nccl); g_nccl = nullptr; }
+}
+#else
+void qops_nccl_gen_unique_id(char* out) { std::memset(out, 0, kQopsNcclIdBytes); }
+void qops_nccl_comm_init(int, int, const char*) {}
+bool qops_nccl_available() { return false; }
+void qops_nccl_finalize() {}
+#endif
+
+// Contract in cuda_gemm.hpp: rank-sum of the forming's partial union region (identical layout on
+// every rank). Transport: NCCL (NVLink/GPUDirect) → CUDA-aware MPI (device-direct) → host staging.
+void gpu_allreduce_region(double* d_region, std::size_t n) {
+    if (qops_mpi().size <= 1 || n == 0) return;
+#ifdef QOPS_USE_NCCL
+    if (qops_nccl_available()) {
+        // NCCL counts are size_t; a single all-reduce (well under any practical limit). Default
+        // stream — the rest of the pipeline is stream-0 too, so the sync serialises correctly.
+        check_nccl(ncclAllReduce(d_region, d_region, n, ncclDouble, ncclSum, g_nccl, 0), "AllReduce");
+        check_cuda(cudaStreamSynchronize(0), "sync nccl region");
+        return;
+    }
+#endif
+    if (qops_mpi_cuda_aware()) {
+        check_cuda(cudaDeviceSynchronize(), "sync region");
+        qops_allreduce_sum(d_region, n);
+        return;
+    }
+    std::vector<double> h(n);
+    check_cuda(cudaMemcpy(h.data(), d_region, n * sizeof(double), cudaMemcpyDeviceToHost),
+               "D2H region");
+    qops_allreduce_sum(h.data(), n);
+    check_cuda(cudaMemcpy(d_region, h.data(), n * sizeof(double), cudaMemcpyHostToDevice),
+               "H2D region");
+}
+
+namespace {
+// Persistent staging for gpu_allreduce_host_region (process lifetime, like the executor pools):
+// one device chunk buffer + one PINNED host bounce. Measured on Leonardo (BD=3000 np=4): the naive
+// per-call cudaMalloc/cudaFree + pageable cudaMemcpy REGRESSED the reduceSH merge vs the host
+// MPI_Allreduce (21.2 → 27.5 s) — cudaFree device-syncs on every merge and pageable copies run
+// ~6 GB/s. Cached buffers + pinned DMA (~20+ GB/s) + OpenMP-parallel host<->pin copies fix both.
+// 64 Mi doubles (512 MiB) per side: large enough to amortize latency, small enough to hold for
+// the process lifetime without denting the U/V VRAM budget.
+constexpr std::size_t kHrChunk = std::size_t{64} << 20;  // doubles
+double* g_hr_dev = nullptr;      // device chunk
+double* g_hr_pin = nullptr;      // pinned host bounce (nullptr → pageable fallback)
+std::size_t g_hr_cap = 0;        // doubles allocated (min(n, kHrChunk) grow-only)
+void hr_ensure(std::size_t doubles) {
+    const std::size_t want = std::min(doubles, kHrChunk);
+    if (want <= g_hr_cap) return;
+    if (g_hr_dev) check_cuda(cudaFree(g_hr_dev), "free host-region dev staging");
+    if (g_hr_pin) { cudaFreeHost(g_hr_pin); g_hr_pin = nullptr; }
+    check_cuda(cudaMalloc(&g_hr_dev, want * sizeof(double)), "alloc host-region dev staging");
+    if (cudaMallocHost(&g_hr_pin, want * sizeof(double)) != cudaSuccess) {
+        cudaGetLastError();  // pinned unavailable → copy straight from the caller's pageable buffer
+        g_hr_pin = nullptr;
+    }
+    g_hr_cap = want;
+}
+// Threaded memcpy: a single-thread memcpy tops out well below the pinned-DMA rate, so it would
+// gate the bounce. Slices of 8 MiB keep the parallel overhead negligible.
+void hr_copy(double* dst, const double* src, std::size_t doubles) {
+    const std::size_t slice = std::size_t{1} << 20;  // doubles (8 MiB)
+    const long nslice = static_cast<long>((doubles + slice - 1) / slice);
+#pragma omp parallel for schedule(static)
+    for (long i = 0; i < nslice; ++i) {
+        const std::size_t off = static_cast<std::size_t>(i) * slice;
+        std::memcpy(dst + off, src + off, std::min(slice, doubles - off) * sizeof(double));
+    }
+}
+}  // namespace
+
+// Contract in cuda_gemm.hpp: rank-sum a HOST buffer through the device collective. Chunked staging
+// bounds the VRAM footprint at any operator size; the chunk count derives from `n`, which is
+// rank-uniform (the caller's flat layout hashed equal on every rank), so the collective call
+// sequence stays aligned.
+void gpu_allreduce_host_region(double* h_region, std::size_t n) {
+    if (qops_mpi().size <= 1 || n == 0) return;
+    hr_ensure(n);
+    for (std::size_t off = 0; off < n; off += g_hr_cap) {
+        const std::size_t m = std::min(g_hr_cap, n - off);
+        const double* up = h_region + off;
+        if (g_hr_pin) { hr_copy(g_hr_pin, up, m); up = g_hr_pin; }
+        check_cuda(cudaMemcpy(g_hr_dev, up, m * sizeof(double), cudaMemcpyHostToDevice),
+                   "H2D host-region");
+        gpu_allreduce_region(g_hr_dev, m);
+        if (g_hr_pin) {
+            check_cuda(cudaMemcpy(g_hr_pin, g_hr_dev, m * sizeof(double), cudaMemcpyDeviceToHost),
+                       "D2H host-region");
+            hr_copy(h_region + off, g_hr_pin, m);
+        } else {
+            check_cuda(cudaMemcpy(h_region + off, g_hr_dev, m * sizeof(double), cudaMemcpyDeviceToHost),
+                       "D2H host-region");
+        }
+    }
+}
+
+// Contract in cuda_gemm.hpp: broadcast a device region from root. NCCL → CUDA-aware MPI → host stage.
+void gpu_bcast_region(double* d_region, std::size_t n, int root) {
+    if (qops_mpi().size <= 1 || n == 0) return;
+#ifdef QOPS_USE_NCCL
+    if (qops_nccl_available()) {
+        check_nccl(ncclBroadcast(d_region, d_region, n, ncclDouble, root, g_nccl, 0), "Broadcast");
+        check_cuda(cudaStreamSynchronize(0), "sync nccl bcast");
+        return;
+    }
+#endif
+    if (qops_mpi_cuda_aware()) {
+        check_cuda(cudaDeviceSynchronize(), "sync bcast");
+        qops_bcast_bytes(d_region, n * sizeof(double), root);
+        return;
+    }
+    std::vector<double> h(n);
+    check_cuda(cudaMemcpy(h.data(), d_region, n * sizeof(double), cudaMemcpyDeviceToHost), "D2H bcast");
+    qops_bcast_bytes(h.data(), n * sizeof(double), root);
+    check_cuda(cudaMemcpy(d_region, h.data(), n * sizeof(double), cudaMemcpyHostToDevice), "H2D bcast");
+}
+
+// Contract in cuda_gemm.hpp: cached zeroed device scratch (the per-bond matvec-S region — a fresh
+// cudaMalloc/cudaFree pair per bond cost tens of ms each; now one cudaMemset).
+namespace { double* g_region_scratch = nullptr; std::size_t g_region_scratch_cap = 0; }
+double* gpu_region_scratch(std::size_t n) {
+    if (n > g_region_scratch_cap) {
+        if (g_region_scratch) check_cuda(cudaFree(g_region_scratch), "free region scratch");
+        check_cuda(cudaMalloc(&g_region_scratch, (n ? n : 1) * sizeof(double)), "alloc region scratch");
+        g_region_scratch_cap = n;
+    }
+    if (n) check_cuda(cudaMemset(g_region_scratch, 0, n * sizeof(double)), "zero region scratch");
+    return g_region_scratch;
+}
+std::size_t gpu_region_scratch_bytes() { return g_region_scratch_cap * sizeof(double); }
+std::size_t gpu_hr_staging_bytes() { return g_hr_cap * sizeof(double); }
+
+// Contract in cuda_gemm.hpp: D2H of a device region (matvec-S device-region reduce download).
+// Bounced through the cached pinned buffer when available: a pageable cudaMemcpy runs ~6 GB/s
+// (internally staged), pinned DMA + threaded copy-out roughly doubles that — this download is the
+// bulk of the region path's unpack bracket.
+void gpu_region_download(double* host, const double* dev, std::size_t n) {
+    if (n == 0) return;
+    hr_ensure(n);
+    if (!g_hr_pin) {
+        check_cuda(cudaMemcpy(host, dev, n * sizeof(double), cudaMemcpyDeviceToHost),
+                   "D2H region download");
+        return;
+    }
+    for (std::size_t off = 0; off < n; off += g_hr_cap) {
+        const std::size_t m = std::min(g_hr_cap, n - off);
+        check_cuda(cudaMemcpy(g_hr_pin, dev + off, m * sizeof(double), cudaMemcpyDeviceToHost),
+                   "D2H region download");
+        hr_copy(host + off, g_hr_pin, m);
+    }
+}
+
+// Contract in cuda_gemm.hpp: must precede the first CUDA call (the cuBLAS handle static and the
+// device pools pin the then-current device).
+bool gpu_set_device(int device) {
+    return cuda_available() && cudaSetDevice(device) == cudaSuccess;
+}
+
+int gpu_current_device() {
+    int d = -1;
+    if (cuda_available() && cudaGetDevice(&d) != cudaSuccess) d = -1;
+    return d;
+}
+
 // Current FREE device memory (bytes), 0 if no CUDA — the resident-forming backoff gate.
 std::size_t gpu_free_vram_bytes() {
     std::size_t fr = 0, tt = 0;
@@ -203,7 +410,7 @@ void gpu_batched_gemm(const std::vector<BatchGemm>& batch) {
     std::sort(ord.begin(), ord.end(), [&](int a, int b) { return shp(batch[a]) < shp(batch[b]); });
 
     std::size_t CHUNK = 32u << 20;  // doubles per operand buffer (256 MB) — bounds host + VRAM transient
-    if (const char* e = std::getenv("DMRG_GEMM_CHUNK")) { long v = std::atol(e); if (v > 0) CHUNK = static_cast<std::size_t>(v); }
+    if (qops_cfg().gemm_chunk_doubles > 0) CHUNK = static_cast<std::size_t>(qops_cfg().gemm_chunk_doubles);
 
     const bool prof = gemm_prof_on();
     double t_prep = 0, t_gemm = 0, t_d2h = 0;
@@ -440,6 +647,7 @@ void GpuBondCtx::release_buffer() { impl_->release_buffer(); }
 const double* GpuBondCtx::device(const double* host) const { return impl_->device(host); }
 bool GpuBondCtx::has(const double* host) const { return impl_->has(host); }
 double* GpuBondCtx::resident_base() const { return impl_->d; }
+std::size_t GpuBondCtx::resident_bytes() const { return impl_->cap * sizeof(double); }
 
 namespace {
 // Weighted reduction: out[dst[r]] += w[r] · s_ptr[r][·]  (element-wise, OR transposed for the

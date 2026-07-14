@@ -113,6 +113,15 @@ add_test(NAME qops_sweep_gpu COMMAND test_qops_sweep
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_gpu PROPERTIES
                      ENVIRONMENT "DMRG_QOPS_GPU=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+# Same GPU sweep with ROLLING forming FORCED (DMRG_COMP_FORM_RESIDENT=0) — small systems always
+# fit resident, so without this the rolling-mode plan machinery (the per-chunk cform build + its
+# parallel scatter) is never exercised locally. Bit-identical energy to resident mode (rolling only
+# changes the forming schedule/VRAM, not the math). OMP threads left free so the parallel cform
+# scatter runs multi-threaded here.
+add_test(NAME qops_sweep_gpu_rolling COMMAND test_qops_sweep
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_rolling PROPERTIES
+                     ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_COMP_FORM_RESIDENT=0")
 # qops engine (block-sparse migration, stage A): BlockVec block-sparse wavefunction type —
 # round-trip vs dense + sector dot/axpy/norm match dense. No engine behaviour change.
 add_executable(test_qops_blockvec test_qops_blockvec.cpp)
@@ -293,6 +302,59 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/test_driver.py)
 set_tests_properties(driver PROPERTIES
   ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
+
+# --- MPI gates: the same sweep/OOC binaries distributed over 2 ranks. The µ-terms are
+# rank-sliced with a σ-Allreduce per Davidson iteration, so the energies must still hit their
+# references on EVERY rank (mpirun propagates any rank's failure). CPU-deterministic settings;
+# the GPU variant falls back to the CPU executor on machines without a device. The root-as-user
+# overrides are inert outside root containers; --bind-to none keeps OpenMP off a single core.
+set(QOPS_MPI_ENV
+    "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+add_test(NAME qops_sweep_mpi2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 $<TARGET_FILE:test_qops_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
+add_test(NAME qops_sweep_gpu_mpi2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 $<TARGET_FILE:test_qops_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_mpi2 PROPERTIES ENVIRONMENT "DMRG_QOPS_GPU=1;${QOPS_MPI_ENV}")
+# Same, but forcing the §4.1-2 comp-S DEVICE-REGION reduce (build_comp_S_facs_*_gpu_reduced +
+# gpu_allreduce_region) on top of a non-CUDA-aware MPI (host-staged) — exercises the device-region
+# forming/layout/reduce path in CI. In production the path is gated on qops_mpi_cuda_aware().
+add_test(NAME qops_sweep_gpu_devred_mpi2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 $<TARGET_FILE:test_qops_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_devred_mpi2 PROPERTIES
+    ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_QOPS_S_DEVICE_REDUCE=1;${QOPS_MPI_ENV}")
+# OOC under MPI: every rank pages its own replica into its own (host_pid_token) scratch dir; the
+# in-memory and OOC energies must stay bit-identical per rank.
+add_test(NAME qops_ooc_mpi2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 $<TARGET_FILE:test_qops_ooc> ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(qops_ooc_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
+
+# Mode A (stored P/Q, DMRG_QOPS_PQ_STORED=1): the GPU grow renormalizes P/Q recursively instead
+# of forming them on demand. Gate the mode serially and distributed (H4 = FCI either way).
+add_test(NAME qops_sweep_gpu_modeA COMMAND test_qops_sweep
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_modeA PROPERTIES
+    ENVIRONMENT "DMRG_QOPS_PQ_STORED=1;DMRG_QOPS_GPU=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+add_test(NAME qops_sweep_gpu_modeA_mpi2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 $<TARGET_FILE:test_qops_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_modeA_mpi2 PROPERTIES
+    ENVIRONMENT "DMRG_QOPS_PQ_STORED=1;DMRG_QOPS_GPU=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+
+# Mode-A OOC round-trip: the recursively-grown P/Q are serialized/paged with the block —
+# in-memory and OOC energies must stay bit-identical (CPU, deterministic).
+add_test(NAME qops_ooc_modeA COMMAND test_qops_ooc
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(qops_ooc_modeA PROPERTIES
+    ENVIRONMENT "DMRG_QOPS_PQ_STORED=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 
 # Pin BLAS to one thread for the qops tests that run the complementary-operator matvec / a sweep. The matvec
 # accumulates with beta=1 into shared C, which is only correct with single-thread BLAS

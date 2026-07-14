@@ -37,6 +37,7 @@ RUN pip install --no-cache-dir --upgrade pip wheel \
         pyscf \
         block2 \
         nanobind \
+        mpi4py \
         pytest
 
 # BLAS/LAPACK for our engines is OpenBLAS (libopenblas-dev, apt'd above): portable LP64,

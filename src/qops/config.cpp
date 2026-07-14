@@ -1,0 +1,69 @@
+#include "qops/config.hpp"
+
+#include <cstdlib>
+
+namespace dmrg {
+
+namespace {
+
+// Presence-only boolean: set (any value) → true.
+bool env_flag(const char* name) { return std::getenv(name) != nullptr; }
+
+// "0"/"1"-style boolean with an "unset" sentinel: -1 unset, else atoi(value) != 0.
+int env_tristate(const char* name) {
+    const char* e = std::getenv(name);
+    return e ? (std::atoi(e) != 0 ? 1 : 0) : -1;
+}
+
+// Integer knob: unset → fallback.
+int env_int(const char* name, int fallback) {
+    const char* e = std::getenv(name);
+    return e ? std::atoi(e) : fallback;
+}
+
+// Doubles-count knob: unset → fallback (the consumer resolves the sentinel to its default).
+long env_long(const char* name, long fallback) {
+    const char* e = std::getenv(name);
+    return e ? std::atol(e) : fallback;
+}
+
+QopsConfig& mutable_cfg() {
+    // Lazy env default so direct library calls (unit tests bypassing run_dmrg_qops) behave like
+    // the legacy scattered getenv reads. The driver overwrites this at every run entry.
+    static QopsConfig c = QopsConfig::from_env();
+    return c;
+}
+
+}  // namespace
+
+QopsConfig QopsConfig::from_env() {
+    QopsConfig c;
+    c.debug = env_flag("DMRG_QOPS_DEBUG");
+    c.gemm_prof = env_flag("DMRG_GEMM_PROF");
+    c.dav_maxdim = env_int("DMRG_QOPS_DAV_MAXDIM", c.dav_maxdim);
+    c.host_davidson = env_flag("DMRG_QOPS_HOST_DAVIDSON");
+    c.form_chunk_doubles = env_long("DMRG_COMP_FORM_CHUNK", c.form_chunk_doubles);
+    c.form_resident = env_tristate("DMRG_COMP_FORM_RESIDENT");
+    c.form_persist_doubles = env_long("DMRG_COMP_FORM_PERSIST", c.form_persist_doubles);
+    c.no_compshell = env_flag("DMRG_COMP_NO_COMPSHELL");
+    c.gpu_chunk_doubles = env_long("DMRG_COMP_GPU_CHUNK", c.gpu_chunk_doubles);
+    c.plan_batch = env_int("DMRG_COMP_PLAN_BATCH", c.plan_batch);
+    c.gpu_managed = env_tristate("DMRG_QOPS_GPU_MANAGED");
+    c.gemm_chunk_doubles = env_long("DMRG_GEMM_CHUNK", c.gemm_chunk_doubles);
+    c.resident_chunk_doubles = env_long("DMRG_RESIDENT_CHUNK", c.resident_chunk_doubles);
+    c.formpq_resident = env_tristate("DMRG_FORMPQ_RESIDENT");
+    c.wastack_chunk_doubles = env_long("DMRG_WASTACK_CHUNK", c.wastack_chunk_doubles);
+    c.grow_res_chunk_doubles = env_long("DMRG_GROW_RES_CHUNK", c.grow_res_chunk_doubles);
+    c.ab_stash_doubles = env_long("DMRG_AB_STASH", c.ab_stash_doubles);
+    c.pq_stored = env_int("DMRG_QOPS_PQ_STORED", c.pq_stored);
+    c.device_mpi = env_tristate("DMRG_QOPS_DEVICE_MPI");
+    c.s_device_reduce = env_flag("DMRG_QOPS_S_DEVICE_REDUCE");
+    c.async_ooc = env_flag("DMRG_QOPS_ASYNC_OOC");
+    return c;
+}
+
+const QopsConfig& qops_cfg() { return mutable_cfg(); }
+
+void qops_cfg_set(const QopsConfig& c) { mutable_cfg() = c; }
+
+}  // namespace dmrg

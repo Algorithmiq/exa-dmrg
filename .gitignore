@@ -6,8 +6,9 @@ local/
 .claude/
 CLAUDE.md
 
-# Build output
+# Build output (build-nocuda: the USE_CUDA=OFF link-check tree)
 build/
+build-nocuda/
 *.so
 *.o
 *.a

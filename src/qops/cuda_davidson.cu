@@ -4,14 +4,18 @@
 // the host; the preconditioner as an elementwise kernel. Differences from the host loop, both
 // tolerance-safe: cuBLAS reductions (dot/nrm2 orders) and CGS2 orthogonalization instead of MGS2.
 #include "qops/cuda_comp.hpp"
+#include "qops/cuda_gemm.hpp"  // gpu_allreduce_region / gpu_bcast_region — device-collective transport
 
 #include "common/cuda_runtime.hpp"  // cuda_available()
 #include "common/cuda_util.cuh"
 #include "common/linalg.hpp"  // eigh (the k×k Rayleigh problem stays on the host)
+#include "qops/mpi.hpp"       // σ-Allreduce + rank-synchronized stop/restart decisions
 
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
+#include <climits>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -83,26 +87,57 @@ struct DevGrowBufD {
 double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h_psi,
                            int max_it, int maxdim, double rtol) {
     if (!cuda_available() || n <= 0) throw std::runtime_error("gpu_davidson: no device / empty");
+    const int nranks = qops_mpi().size;
     cublasHandle_t h = cublas_handle();
     // Clamp the subspace to the free VRAM: V+W (2·maxdim·n) + diag/x/Hx/r/Hss (~6n) must fit in
     // half of what is currently free (the other half stays for apply_dev's own U/V traffic).
+    // COLLECTIVE: per-rank free VRAM differs (e.g. ranks sharing a device), so all ranks agree
+    // on the MINIMUM fit — restart points stay in lockstep, and a too-tight rank bails out ALL
+    // ranks together (GpuDavidsonFallback → synchronized host fallback).
     std::size_t free_b = 0, tot_b = 0;
     cudaMemGetInfo(&free_b, &tot_b);
     cudaGetLastError();
     const std::size_t nb = static_cast<std::size_t>(n) * sizeof(double);
     const long fit = static_cast<long>(((free_b / 2) > 6 * nb ? (free_b / 2) - 6 * nb : 0) / (2 * nb));
-    if (fit < 8) throw std::runtime_error("gpu_davidson: VRAM too tight for the subspace");
-    if (maxdim > fit) maxdim = static_cast<int>(fit);
+    int fitI = static_cast<int>(fit > INT_MAX ? INT_MAX : fit);
+    qops_allreduce_min(fitI);
+    if (fitI < 8) throw GpuDavidsonFallback("gpu_davidson: VRAM too tight for the subspace");
+    if (maxdim > fitI) maxdim = fitI;
 
     // Lazy Krylov basis: commit 8 columns, grow on demand (a VRAM-exhausted grow restarts the
-    // subspace below instead of falling back to the host).
+    // subspace below instead of falling back to the host). Allocation failures are VOTED: if any
+    // rank cannot allocate, every rank throws GpuDavidsonFallback — never one rank alone.
     const std::size_t cols0 = static_cast<std::size_t>(maxdim < 8 ? maxdim : 8);
-    DevGrowBufD dV(static_cast<std::size_t>(n), cols0), dW(static_cast<std::size_t>(n), cols0);
-    DevBufD dDiag(n), dX(n), dHx(n), dR(n), dC(maxdim);
-    DevBufD dHss(static_cast<std::size_t>(maxdim) * maxdim);
+    std::unique_ptr<DevGrowBufD> dVp, dWp;
+    std::unique_ptr<DevBufD> dDiagp, dXp, dHxp, dRp, dCp, dHssp;
+    int alloc_ok = 1;
+    try {
+        dVp = std::make_unique<DevGrowBufD>(static_cast<std::size_t>(n), cols0);
+        dWp = std::make_unique<DevGrowBufD>(static_cast<std::size_t>(n), cols0);
+        dDiagp = std::make_unique<DevBufD>(static_cast<std::size_t>(n));
+        dXp = std::make_unique<DevBufD>(static_cast<std::size_t>(n));
+        dHxp = std::make_unique<DevBufD>(static_cast<std::size_t>(n));
+        dRp = std::make_unique<DevBufD>(static_cast<std::size_t>(n));
+        dCp = std::make_unique<DevBufD>(static_cast<std::size_t>(maxdim));
+        dHssp = std::make_unique<DevBufD>(static_cast<std::size_t>(maxdim) * maxdim);
+    } catch (const std::exception&) {
+        alloc_ok = 0;
+    }
+    qops_allreduce_min(alloc_ok);
+    if (!alloc_ok) throw GpuDavidsonFallback("gpu_davidson: subspace allocation failed (VRAM)");
+    DevGrowBufD& dV = *dVp;
+    DevGrowBufD& dW = *dWp;
+    DevBufD& dDiag = *dDiagp;
+    DevBufD& dX = *dXp;
+    DevBufD& dHx = *dHxp;
+    DevBufD& dR = *dRp;
+    DevBufD& dC = *dCp;
+    DevBufD& dHss = *dHssp;
     check_cuda(cudaMemcpy(dDiag.p, h_diag, nb, cudaMemcpyHostToDevice), "H2D diag");
     check_cuda(cudaMemcpy(dV.p, h_psi, nb, cudaMemcpyHostToDevice), "H2D guess");
-
+    // Multi-rank per-iteration vector collectives (σ all-reduce + Krylov broadcast) go through the
+    // unified device-region helpers (gpu_allreduce_region / gpu_bcast_region): NCCL over NVLink when
+    // bootstrapped, else CUDA-aware MPI device-direct, else host-staged — same routing as comp-S/P/Q.
     const double one = 1.0, zero = 0.0, mone = -1.0;
     auto nrm2 = [&](const double* v) {
         double r = 0.0;
@@ -129,6 +164,10 @@ double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h
     for (int it = 0; it < max_it; ++it) {
         // W_k = H · V_k (device-resident matvec; the pack layout is shared: total_psi == total_sig).
         hx.apply_dev(dV.p + static_cast<std::size_t>(k) * n, dW.p + static_cast<std::size_t>(k) * n);
+        // Multi-rank: the µ-terms are rank-distributed, so this W column is a PARTIAL σ — sum it
+        // across ranks. Every rank then holds the same full σ and the subspace stays in lockstep.
+        if (nranks > 1)
+            gpu_allreduce_region(dW.p + static_cast<std::size_t>(k) * n, static_cast<std::size_t>(n));
         ++k;
         // Hss = Vᵀ·W (k×k, column-major) — one GEMM; only k² doubles cross PCIe. Same matrix the
         // host loop builds from k² block-sparse dots (dot(V_i, W_j)).
@@ -153,16 +192,22 @@ double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h
         have_x = true;
         check_cublas(cublasDcopy(h, n, dHx.p, 1, dR.p, 1), "r=Hx");
         { const double nl = -lam; check_cublas(cublasDaxpy(h, n, &nl, dX.p, 1, dR.p, 1), "r-=lx"); }
-        const double rn = nrm2(dR.p);
-        // Converge on the true residual only (see davidson_ground_bs — |Δλ| early-stop false-plateaus).
+        double rn = nrm2(dR.p);
+        // Converge on the true residual only (see davidson_ground_bs — |Δλ| early-stop
+        // false-plateaus). Rank 0's value decides for everyone (identical in exact lockstep;
+        // the broadcast guards against last-digit cross-rank drift desynchronizing the loop).
+        qops_bcast_double(rn);
         if (rn < rtol) break;
         // Diagonal preconditioner t = r / (diag − λ), in place on dR.
         precond_kernel<<<(n + 255) / 256, 256>>>(dR.p, dR.p, dDiag.p, lam, n);
         check_cuda(cudaGetLastError(), "precond");
         // Restart when the subspace hits maxdim OR the lazy basis cannot grow (VRAM exhausted
-        // mid-solve — degrade to a restart, never die): V = {x}, W = {Hx}.
+        // mid-solve — degrade to a restart, never die): V = {x}, W = {Hx}. VOTED across ranks:
+        // one rank's exhausted grow restarts everyone, keeping k identical on all ranks.
         const std::size_t knext = static_cast<std::size_t>(k) + 1;
-        if (k >= maxdim || !dV.ensure(knext, k) || !dW.ensure(knext, k)) {
+        int restart = (k >= maxdim || !dV.ensure(knext, k) || !dW.ensure(knext, k)) ? 1 : 0;
+        qops_allreduce_max(restart);
+        if (restart) {
             check_cublas(cublasDcopy(h, n, dX.p, 1, dV.p, 1), "restart V");
             check_cublas(cublasDcopy(h, n, dHx.p, 1, dW.p, 1), "restart W");
             k = 1;
@@ -174,9 +219,16 @@ double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h
             check_cublas(cublasDgemv(h, CUBLAS_OP_N, n, k, &mone, dV.p, n, dC.p, 1, &one, dR.p, 1),
                          "gs t-=Vc");
         }
-        const double tn = nrm2(dR.p);
+        double tn = nrm2(dR.p);
+        qops_bcast_double(tn);  // rank-synchronized breakdown decision (see rn above)
         if (tn < 1e-12) break;
         { const double s = 1.0 / tn; check_cublas(cublasDscal(h, n, &s, dR.p, 1), "dscal t"); }
+        // Multi-rank: pin the NEW Krylov vector to rank 0's bits. The preconditioner diagonal
+        // (formed on the device with atomic reductions) differs across ranks at the last digit,
+        // so without this the ranks' subspaces drift apart — and the Allreduced σ then mixes
+        // matvecs of DIFFERENT vectors, a feedback that amplifies the drift exponentially until
+        // the Rayleigh problem is garbage. One Bcast per iteration keeps V bit-identical.
+        if (nranks > 1) gpu_bcast_region(dR.p, static_cast<std::size_t>(n), 0);
         check_cublas(cublasDcopy(h, n, dR.p, 1, dV.p + static_cast<std::size_t>(k) * n, 1), "append v");
     }
     if (!have_x) throw std::runtime_error("gpu_davidson: no iteration completed");

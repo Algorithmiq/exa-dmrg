@@ -2,6 +2,7 @@
 
 #include "common/cprof.hpp"  // prof_level() — gate the per-bond [BSMEM] VRAM line at profiling>=2
 #include "qops/bsprof.hpp"
+#include "qops/config.hpp"   // qops_cfg — gpu_managed override
 #include "qops/cuda_gemm.hpp"  // GpuBondCtx (device-resident operator reference)
 #include "common/cuda_runtime.hpp"  // cuda_available()
 #include "common/cuda_util.cuh"
@@ -416,7 +417,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                               (static_cast<std::size_t>(im.total_psi) + im.total_sig)
                                   * sizeof(double) + floor_uv;
     bool managed_op = clean_free && (fixed + clean_free / 16 > clean_free);  // can't fit even plain
-    if (const char* e = std::getenv("DMRG_QOPS_GPU_MANAGED")) managed_op = (std::atoi(e) != 0);
+    if (qops_cfg().gpu_managed >= 0) managed_op = qops_cfg().gpu_managed != 0;
     if (prof_level() >= 2) {  // per-bond VRAM line (profiling>=2)
         std::size_t form_res_b = 0;  // ctor-formed (promoted) share of op_bytes in rolling mode
         if (!plan.form_resident)
@@ -700,8 +701,22 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         hA.reserve(nres);
         hB.reserve(nres);
         hC.reserve(nres);
-        int pos = 0;
-        for (std::size_t c = 0; c < plan.chunks.size(); ++c) {
+        // Per-chunk grouping is INDEPENDENT (chunks reuse the same U/V offsets → never grouped
+        // across chunks), so build each chunk's groups + pointer fragments in PARALLEL into local
+        // buffers, then concat in chunk order. The per-chunk stable_sort of the g1/g2 entries was
+        // the ctorGroup host cost at large K; parallel over chunks cuts it in the rolling/multi-
+        // chunk regime. Bit-identical: same chunk order, same stable_sort within a chunk, same
+        // within-group pointer order — only the sort/fill moves off the serial path.
+        const int nck = static_cast<int>(plan.chunks.size());
+        struct Local {
+            std::vector<Group> g;
+            std::vector<const double*> A, B;
+            std::vector<double*> C;
+        };
+        std::vector<Local> loc(nck);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int c = 0; c < nck; ++c) {
+            Local& L = loc[c];
             const int glo = stage2 ? plan.chunks[c].g2_lo : plan.chunks[c].g1_lo;
             const int ghi = stage2 ? plan.chunks[c].g2_hi : plan.chunks[c].g1_hi;
             // ROLLING formed op ids resolve to THIS chunk's window offsets; RESIDENT formed
@@ -735,14 +750,14 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             }
             std::stable_sort(ent.begin(), ent.end(),
                              [](const auto& x, const auto& y) { return x.first < y.first; });
-            const int grp_lo = static_cast<int>(groups.size());
+            int lpos = 0;  // pointer offset LOCAL to this chunk's fragment (rebased in the merge)
             for (std::size_t r0 = 0; r0 < ent.size();) {
                 std::size_t r1 = r0;
                 while (r1 < ent.size() && !(ent[r0].first < ent[r1].first)) ++r1;  // equal-key run
                 const Key& key = ent[r0].first;
                 Group grp;
                 grp.m = key.m; grp.n = key.n; grp.k = key.k;
-                grp.off = pos; grp.cnt = static_cast<int>(r1 - r0);
+                grp.off = lpos; grp.cnt = static_cast<int>(r1 - r0);
                 if (!stage2) {  // C(U) = sgn · A(psi) · op(B = O^R)
                     grp.opA = CUBLAS_OP_N;
                     grp.opB = key.trans ? CUBLAS_OP_T : CUBLAS_OP_N;
@@ -758,20 +773,32 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     const int i = ent[r].second;
                     if (!stage2) {
                         const auto& e = plan.g1[i];
-                        hA.push_back(im.d_psi + e.a_off);
-                        hB.push_back(opres(e.b_op));
-                        hC.push_back(im.d_U + e.u_off);
+                        L.A.push_back(im.d_psi + e.a_off);
+                        L.B.push_back(opres(e.b_op));
+                        L.C.push_back(im.d_U + e.u_off);
                     } else {
                         const auto& e = plan.g2[i];
-                        hA.push_back(opres(e.a_op));
-                        hB.push_back(im.d_U + e.b_off);
-                        hC.push_back(im.d_V + e.v_off);
+                        L.A.push_back(opres(e.a_op));
+                        L.B.push_back(im.d_U + e.b_off);
+                        L.C.push_back(im.d_V + e.v_off);
                     }
                 }
-                pos += grp.cnt;
-                groups.push_back(grp);
+                lpos += grp.cnt;
+                L.g.push_back(grp);
                 r0 = r1;
             }
+        }
+        // Serial concat in chunk order: rebase each chunk's group pointer-offsets onto the global
+        // hA/hB/hC arrays (base = running pointer count == the original serial `pos`) and record
+        // the chunk's global group range. im.chunks[c] is written ONLY here (no parallel race).
+        for (int c = 0; c < nck; ++c) {
+            Local& L = loc[c];
+            const int base = static_cast<int>(hA.size());
+            const int grp_lo = static_cast<int>(groups.size());
+            for (Group g : L.g) { g.off += base; groups.push_back(g); }
+            hA.insert(hA.end(), L.A.begin(), L.A.end());
+            hB.insert(hB.end(), L.B.begin(), L.B.end());
+            hC.insert(hC.end(), L.C.begin(), L.C.end());
             if (!stage2) { im.chunks[c].g1g_lo = grp_lo; im.chunks[c].g1g_hi = (int)groups.size(); }
             else { im.chunks[c].g2g_lo = grp_lo; im.chunks[c].g2g_hi = (int)groups.size(); }
         }

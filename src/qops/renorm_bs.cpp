@@ -1,11 +1,16 @@
 #include "qops/renorm_bs.hpp"
 
+#include <omp.h>
+
 #include <algorithm>
 #include <cmath>
 #include <map>
 #include <utility>
 
+#include "common/cprof.hpp"    // dec/rho|eigh|share|assemble — the decimate sub-splits
 #include "common/linalg.hpp"  // eigh (per-sector density-matrix diagonalization)
+#include "qops/cuda_gemm.hpp"  // qops_nccl_available / gpu_allreduce_host_region — (ws,Vs) share
+#include "qops/mpi.hpp"       // MPI: distribute the per-sector density build + eigh (F3)
 
 namespace dmrg {
 
@@ -99,21 +104,107 @@ QnGroups group_by_qn(const std::vector<SZ>& qn) {
     return g;
 }
 
+// Deterministic sector→rank assignment for the distributed decimation (F3): largest sectors
+// first (cost ∝ eigh's d³), each to the least-loaded rank, ties by sector index — identical on
+// every rank (the dims come from the replicated Ψ/qn). All-rank-0 at np=1.
+std::vector<int> decimate_owners(const QnGroups& g) {
+    const int np = qops_mpi().size;
+    const int nsec = static_cast<int>(g.sq.size());
+    std::vector<int> owner(nsec, 0);
+    if (np <= 1) return owner;
+    std::vector<int> order(nsec);
+    for (int s = 0; s < nsec; ++s) order[s] = s;
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        if (g.idx[a].size() != g.idx[b].size()) return g.idx[a].size() > g.idx[b].size();
+        return a < b;
+    });
+    std::vector<long long> load(np, 0);
+    for (int s : order) {
+        int best = 0;
+        for (int r = 1; r < np; ++r)
+            if (load[r] < load[best]) best = r;
+        owner[s] = best;
+        const long long d = static_cast<long long>(g.idx[s].size());
+        load[best] += d * d * d;
+    }
+    return owner;
+}
+
 // Per-sector eigh of the (block-diagonal) ρ blocks → BlockC of the M largest-weight eigenvectors,
 // assembled directly into the dot-slices (no dense C). Mirrors sector_vecs' keep/sort rule exactly.
 BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const std::vector<SZ>& qn,
-                     int blockDim, bool sysSide, int M) {
+                     int blockDim, bool sysSide, int M, const std::vector<int>& owner) {
     const int n = static_cast<int>(qn.size());
+    const int nsec = static_cast<int>(g.sq.size());
+    const int rank = qops_mpi().rank, np = qops_mpi().size;
     struct Pick { double val; int sec, col; };
     std::vector<Pick> picks;
-    std::vector<DenseMatrix> Vs(g.sq.size());
+    std::vector<DenseMatrix> Vs(nsec);
     // Per-sector eigh, parallel over sectors: sectors are independent, each eigh runs
     // single-threaded (BLAS is pinned to 1 thread during sweeps) — deterministic per sector, and
     // picks are assembled sequentially below in the original (s, k) order → bit-identical.
-    std::vector<std::vector<double>> ws(g.sq.size());
+    // MPI (F3): each rank eighs only its OWNED sectors (owner[]); the flat Allreduce below then
+    // shares every sector's (ws, Vs) so the selection + assembly stay replicated and identical
+    // (each sector computed by exactly one rank → no cross-rank eigenbasis ambiguity).
+    std::vector<std::vector<double>> ws(nsec);
+    { CProfScope _e("dec/eigh");
+      // Two tiers (measured @BD=3000 np=4: dec/eigh 74 s ≈ ONE dominant sector — a d³ owner split
+      // cannot divide a single dsyev, and BLAS is pinned to 1 thread): the LARGE sectors run
+      // sequentially with the process's full thread count inside LAPACK, the many small ones keep
+      // the sector-parallel loop over 1-thread eighs. Deterministic for a fixed thread count; the
+      // 512 threshold is where threaded dsyev clearly beats the parallel-loop slot it would occupy.
+      constexpr int kBigDim = 512;
+      std::vector<int> small;
+      blas_set_threads(omp_get_max_threads());
+      for (int s = 0; s < nsec; ++s) {
+          if (owner[s] != rank) continue;
+          if (static_cast<int>(g.idx[s].size()) >= kBigDim) eigh(rhoB[s], ws[s], &Vs[s]);  // ascending
+          else small.push_back(s);
+      }
+      blas_set_threads(1);
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int s = 0; s < (int)g.sq.size(); ++s) eigh(rhoB[s], ws[s], &Vs[s]);  // ascending
-    for (int s = 0; s < (int)g.sq.size(); ++s)
+      for (int k = 0; k < static_cast<int>(small.size()); ++k) {
+          const int s = small[k];
+          eigh(rhoB[s], ws[s], &Vs[s]);  // ascending
+      }
+    }
+    if (np > 1) {
+        // Share (ws, Vs) via flat Allreduce: the per-sector dims are rank-uniform (replicated
+        // Ψ/qn), so a rank fills its owned sectors' slots, zeros the rest, and one sum completes
+        // both arrays on every rank. Sizes are the eigh square (d²), below the distributed cube.
+        // This bracket is also the F3 rendezvous: dec/share ≈ transfer + wait on the slowest
+        // rank's ρ+eigh (the owner split balances d³, not the d²·M density share).
+        CProfScope _s("dec/share");
+        std::vector<std::size_t> woff(nsec + 1, 0), voff(nsec + 1, 0);
+        for (int s = 0; s < nsec; ++s) {
+            const std::size_t d = g.idx[s].size();
+            woff[s + 1] = woff[s] + d;
+            voff[s + 1] = voff[s] + d * d;
+        }
+        std::vector<double> wbuf(woff[nsec], 0.0), vbuf(voff[nsec], 0.0);
+        for (int s = 0; s < nsec; ++s)
+            if (owner[s] == rank) {
+                std::copy(ws[s].begin(), ws[s].end(), wbuf.begin() + woff[s]);
+                std::copy(Vs[s].data().begin(), Vs[s].data().end(), vbuf.begin() + voff[s]);
+            }
+        // Same transport gate as qops_allreduce_bsops: NVLink beats the containerized host MPI.
+        if (qops_nccl_available()) {
+            gpu_allreduce_host_region(wbuf.data(), wbuf.size());
+            gpu_allreduce_host_region(vbuf.data(), vbuf.size());
+        } else {
+            qops_allreduce_sum(wbuf.data(), wbuf.size());
+            qops_allreduce_sum(vbuf.data(), vbuf.size());
+        }
+        for (int s = 0; s < nsec; ++s)
+            if (owner[s] != rank) {  // fill the sectors this rank did not compute
+                const int d = static_cast<int>(g.idx[s].size());
+                ws[s].assign(wbuf.begin() + woff[s], wbuf.begin() + woff[s + 1]);
+                Vs[s] = DenseMatrix(d, d, 0.0);
+                std::copy(vbuf.begin() + voff[s], vbuf.begin() + voff[s + 1], Vs[s].data().begin());
+            }
+    }
+    CProfScope _a("dec/assemble");  // replicated: selection + BlockC slices (to fn end)
+    for (int s = 0; s < nsec; ++s)
         for (int k = 0; k < (int)ws[s].size(); ++k) picks.push_back({ws[s][k], s, k});
     std::sort(picks.begin(), picks.end(),
               [](const Pick& a, const Pick& b) { return a.val > b.val; });  // largest weight
@@ -169,6 +260,8 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const st
 BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M) {
     (void)MR;
     const QnGroups g = group_by_qn(qn);  // over the 4*ML dot-extended sys basis
+    const std::vector<int> owner = decimate_owners(g);  // F3: sector→rank (all 0 at np=1)
+    const int rank = qops_mpi().rank;
     std::vector<DenseMatrix> rhoB(g.sq.size());
     for (int s = 0; s < (int)g.sq.size(); ++s)
         rhoB[s] = DenseMatrix((int)g.idx[s].size(), (int)g.idx[s].size(), 0.0);
@@ -181,35 +274,41 @@ BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
     // The GEMMs (the D³ part) run inside the sector-parallel loop; BLAS stays 1-thread per call.
     struct Task { const BlockVec::Blk *ba, *bb; int c1, c1p; };
     std::vector<std::vector<Task>> bySec(g.sq.size());
-    for (int c2 = 0; c2 < 4; ++c2)
-        for (int c1 = 0; c1 < 4; ++c1)
-            for (int c1p = 0; c1p < 4; ++c1p) {
-                const BlockVec& A = psi.blk[c1 * 4 + c2];
-                const BlockVec& B = psi.blk[c1p * 4 + c2];
-                for (const BlockVec::Blk& ba : A.blocks)
-                    for (const BlockVec::Blk& bb : B.blocks) {
-                        if (ba.c0 != bb.c0) continue;  // same R-block sector (contracted r)
-                        bySec[g.sec_of[ba.r0 * 4 + c1]].push_back({&ba, &bb, c1, c1p});
-                    }
-            }
+    { CProfScope _r("dec/rho");
+      for (int c2 = 0; c2 < 4; ++c2)
+          for (int c1 = 0; c1 < 4; ++c1)
+              for (int c1p = 0; c1p < 4; ++c1p) {
+                  const BlockVec& A = psi.blk[c1 * 4 + c2];
+                  const BlockVec& B = psi.blk[c1p * 4 + c2];
+                  for (const BlockVec::Blk& ba : A.blocks)
+                      for (const BlockVec::Blk& bb : B.blocks) {
+                          if (ba.c0 != bb.c0) continue;  // same R-block sector (contracted r)
+                          bySec[g.sec_of[ba.r0 * 4 + c1]].push_back({&ba, &bb, c1, c1p});
+                      }
+              }
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int s = 0; s < (int)g.sq.size(); ++s)
-        for (const Task& t : bySec[s]) {
-            const DenseMatrix P = matmul(t.ba->m, transpose(t.bb->m));  // L_a × L_b
-            for (int a = 0; a < P.rows(); ++a)
-                for (int b = 0; b < P.cols(); ++b) {
-                    const int row = (t.ba->r0 + a) * 4 + t.c1;
-                    const int col = (t.bb->r0 + b) * 4 + t.c1p;
-                    if (s != g.sec_of[col]) continue;  // block-diagonal (always true)
-                    rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
-                }
-        }
-    return decimate_core(rhoB, g, qn, ML, /*sysSide=*/true, M);
+      for (int s = 0; s < (int)g.sq.size(); ++s) {
+          if (owner[s] != rank) continue;  // F3: build only this rank's sectors' ρ (eigh'd here too)
+          for (const Task& t : bySec[s]) {
+              const DenseMatrix P = matmul(t.ba->m, transpose(t.bb->m));  // L_a × L_b
+              for (int a = 0; a < P.rows(); ++a)
+                  for (int b = 0; b < P.cols(); ++b) {
+                      const int row = (t.ba->r0 + a) * 4 + t.c1;
+                      const int col = (t.bb->r0 + b) * 4 + t.c1p;
+                      if (s != g.sec_of[col]) continue;  // block-diagonal (always true)
+                      rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
+                  }
+          }
+      }
+    }
+    return decimate_core(rhoB, g, qn, ML, /*sysSide=*/true, M, owner);
 }
 
 BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M) {
     (void)ML;
     const QnGroups g = group_by_qn(qn);  // over the 4*MR dot-extended env basis
+    const std::vector<int> owner = decimate_owners(g);  // F3: sector→rank (all 0 at np=1)
+    const int rank = qops_mpi().rank;
     std::vector<DenseMatrix> rhoB(g.sq.size());
     for (int s = 0; s < (int)g.sq.size(); ++s)
         rhoB[s] = DenseMatrix((int)g.idx[s].size(), (int)g.idx[s].size(), 0.0);
@@ -217,30 +316,34 @@ BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
     // Parallel ρ build, sector-grouped tasks (see decimate_sys_bs — bit-identical order).
     struct Task { const BlockVec::Blk *ba, *bb; int c2, c2p; };
     std::vector<std::vector<Task>> bySec(g.sq.size());
-    for (int c1 = 0; c1 < 4; ++c1)
-        for (int c2 = 0; c2 < 4; ++c2)
-            for (int c2p = 0; c2p < 4; ++c2p) {
-                const BlockVec& A = psi.blk[c1 * 4 + c2];
-                const BlockVec& B = psi.blk[c1 * 4 + c2p];
-                for (const BlockVec::Blk& ba : A.blocks)
-                    for (const BlockVec::Blk& bb : B.blocks) {
-                        if (ba.r0 != bb.r0) continue;  // same L-block sector (contracted l)
-                        bySec[g.sec_of[c2 * MR + ba.c0]].push_back({&ba, &bb, c2, c2p});
-                    }
-            }
+    { CProfScope _r("dec/rho");
+      for (int c1 = 0; c1 < 4; ++c1)
+          for (int c2 = 0; c2 < 4; ++c2)
+              for (int c2p = 0; c2p < 4; ++c2p) {
+                  const BlockVec& A = psi.blk[c1 * 4 + c2];
+                  const BlockVec& B = psi.blk[c1 * 4 + c2p];
+                  for (const BlockVec::Blk& ba : A.blocks)
+                      for (const BlockVec::Blk& bb : B.blocks) {
+                          if (ba.r0 != bb.r0) continue;  // same L-block sector (contracted l)
+                          bySec[g.sec_of[c2 * MR + ba.c0]].push_back({&ba, &bb, c2, c2p});
+                      }
+              }
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int s = 0; s < (int)g.sq.size(); ++s)
-        for (const Task& t : bySec[s]) {
-            const DenseMatrix P = matmul(transpose(t.ba->m), t.bb->m);  // R_a × R_b
-            for (int a = 0; a < P.rows(); ++a)
-                for (int b = 0; b < P.cols(); ++b) {
-                    const int row = t.c2 * MR + t.ba->c0 + a;
-                    const int col = t.c2p * MR + t.bb->c0 + b;
-                    if (s != g.sec_of[col]) continue;
-                    rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
-                }
-        }
-    return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M);
+      for (int s = 0; s < (int)g.sq.size(); ++s) {
+          if (owner[s] != rank) continue;  // F3: build only this rank's sectors' ρ
+          for (const Task& t : bySec[s]) {
+              const DenseMatrix P = matmul(transpose(t.ba->m), t.bb->m);  // R_a × R_b
+              for (int a = 0; a < P.rows(); ++a)
+                  for (int b = 0; b < P.cols(); ++b) {
+                      const int row = t.c2 * MR + t.ba->c0 + a;
+                      const int col = t.c2p * MR + t.bb->c0 + b;
+                      if (s != g.sec_of[col]) continue;
+                      rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
+                  }
+          }
+      }
+    }
+    return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M, owner);
 }
 
 DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {

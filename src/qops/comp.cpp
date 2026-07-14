@@ -11,7 +11,9 @@
 #include <map>
 #include <vector>
 
+#include "common/cprof.hpp"  // prof_level — per-bond [COMPB] term-count line at profiling>=2
 #include "qops/bsprof.hpp"
+#include "qops/mpi.hpp"      // qops_mpi — the per-rank term slice
 #include "comp_internal.hpp"
 
 namespace dmrg {
@@ -74,6 +76,7 @@ void CompBatched::build(CompH&& src) {
                 t.OR = q.ORr;  // M_R×M_R block-sparse (nullptr = identity on r)
                 t.hc = q.hc;
                 t.odd = q.odd;
+                t.owner = q.owner;
                 terms.push_back(t);
             }
     }
@@ -97,7 +100,21 @@ void CompBatched::build(CompH&& src) {
     std::stable_sort(terms.begin(), terms.end(), [](const Term& a, const Term& b) {
         return a.c1p * 4 + a.c2p < b.c1p * 4 + b.c2p;
     });
-    if (std::getenv("DMRG_QOPS_PROF"))
+    // MPI term slice: group the (identical-on-every-rank) term list by OWNER (assigned in
+    // build_comp: 2-index terms follow qops_pair_owner — the same map that splits the P/Q
+    // forming and the grow, so a rank's terms only touch operators it owns/forms/stashes) and
+    // take this rank's contiguous owner range. stable_sort preserves the output-block order
+    // within each owner. Single rank ⇒ untouched list, [0, nterm) — bit-identical serial path.
+    const MpiCtx& mpi = qops_mpi();
+    if (mpi.size > 1)
+        std::stable_sort(terms.begin(), terms.end(),
+                         [](const Term& a, const Term& b) { return a.owner < b.owner; });
+    t_lo = t_hi = 0;
+    for (int t = 0; t < nterm; ++t) {
+        if (terms[t].owner < mpi.rank) t_lo = t + 1;
+        if (terms[t].owner <= mpi.rank) t_hi = t + 1;
+    }
+    if (prof_level() >= 2)  // per-bond term-count diagnostic (with the other per-bond blocks)
         std::fprintf(stderr, "[COMPB] ML=%d MR=%d mu=%zu nterm=%d\n", ML, MR, h.mu.size(), nterm);
 }
 
@@ -135,7 +152,9 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
     };
     std::array<BMap, 16> out;
 
-    for (int t = 0; t < nterm; ++t) {
+    // This rank's term slice only (see build): under MPI the result is a PARTIAL σ that the
+    // caller Allreduces; with a 1-rank communicator the slice is the full list.
+    for (int t = t_lo; t < t_hi; ++t) {
         const Term& tm = terms[t];
         const int cc = tm.c1 * 4 + tm.c2, ccp = tm.c1p * 4 + tm.c2p;
         const bool negIn = tm.odd && !tm.hc;  // input sys-coupling parity (else on the output side)
@@ -326,8 +345,11 @@ DotBlockVec CompBatched::diagonal_bs() const {
     // are not thread-safe; the parallel region then only find()s), so each block is written by
     // exactly one thread with the per-term accumulation order unchanged → bit-identical to the
     // sequential loop.
+    // This rank's term slice only (each diagonal contribution counted exactly once across
+    // ranks; the driver Allreduces the partial diagonal — full list at 1 rank, no-op reduce).
     std::array<std::vector<const Term*>, 16> diag_terms;
-    for (const Term& t : terms) {
+    for (int ti = t_lo; ti < t_hi; ++ti) {
+        const Term& t = terms[ti];
         if (t.c1 != t.c1p || t.c2 != t.c2p) continue;  // only diagonal dot transitions
         getL(t.OL, t.hc && t.odd && t.OL);  // pre-fill the caches (sequential)
         getR(t.OR);

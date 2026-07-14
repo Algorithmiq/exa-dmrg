@@ -1,6 +1,7 @@
 #include "qops/cuda_comp.hpp"
 #include "qops/cuda_gemm.hpp"
 
+#include <array>
 #include <cstddef>
 #include <stdexcept>
 #include <vector>
@@ -11,6 +12,27 @@
 // block-sparse path). Metrics return 0.
 
 namespace dmrg {
+
+bool gpu_set_device(int) { return false; }
+int gpu_current_device() { return -1; }
+
+void gpu_allreduce_region(double*, std::size_t) {}  // GPU regions never exist without CUDA
+void gpu_allreduce_host_region(double*, std::size_t) {
+    // Unreachable by contract (callers gate on qops_nccl_available() == false here).
+    throw std::runtime_error("gpu_allreduce_host_region: built without CUDA support");
+}
+void gpu_bcast_region(double*, std::size_t, int) {}
+void gpu_region_copy(double*, const double*, const std::vector<std::array<long, 3>>&) {}
+void gpu_region_download(double*, const double*, std::size_t) {}
+std::size_t gpu_region_scratch_bytes() { return 0; }
+std::size_t gpu_hr_staging_bytes() { return 0; }
+double* gpu_region_scratch(std::size_t) {
+    throw std::runtime_error("gpu_region_scratch: built without CUDA support");
+}
+void qops_nccl_gen_unique_id(char* out) { for (int i = 0; i < kQopsNcclIdBytes; ++i) out[i] = 0; }
+void qops_nccl_comm_init(int, int, const char*) {}
+bool qops_nccl_available() { return false; }
+void qops_nccl_finalize() {}
 
 void gpu_batched_gemm(const std::vector<BatchGemm>&) {
     throw std::runtime_error("gpu_batched_gemm: built without CUDA support (configure with USE_CUDA)");
@@ -40,6 +62,7 @@ void GpuBondCtx::release_buffer() {}
 const double* GpuBondCtx::device(const double*) const { return nullptr; }
 bool GpuBondCtx::has(const double*) const { return false; }
 double* GpuBondCtx::resident_base() const { return nullptr; }
+std::size_t GpuBondCtx::resident_bytes() const { return 0; }
 
 struct GpuCompBs::Impl {};
 GpuCompBs::GpuCompBs(const GpuCompBsPlan&, const GpuBondCtx*) : impl_(nullptr) {

@@ -44,11 +44,37 @@ void addf_shell(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double
 // O += coeff · kron(block, dot) in dot-transfer-block form: O_{ab} += coeff·dot(a,b)·block,
 // accumulated BLOCK-SPARSE (no dense M×M ever formed). Optionally (rec) records the (block,dot)
 // factor for the four-operator term list instead of filling blk[16] — see the body.
+// Structure-only factor insert (MPI zero-weight fast path, factor/rec mode): find-or-create the
+// fac for dot D and add src's (tr-mapped) block STRUCTURE as zeros — the blocks a zero-weight
+// bs_axpy would create, but without the O(M²) transpose/parity/axpy. Byte-for-byte the fac
+// layout addf_impl(coeff=0) / adds(coeff=0) would leave, so the fac stays rank-uniform for the
+// flat cross-rank merge while a non-owned S contribution costs ~nothing. Non-shell only (the
+// distributed S is materialized at np>1; shell ops keep the shell path).
+inline void addf_struct(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, bool tr,
+                        const std::vector<SecRange>& secs, int M) {
+    if (O.secs.empty()) { O.secs = secs; O.M = M; }
+    for (Fac& f : O.facs)
+        if (dot_eq(f.dot, D)) {
+            if (f.src) { bs_axpy(f.block, *f.src, f.coeff); f.src = nullptr; f.coeff = 1.0; }
+            bs_axpy_structure(f.block, src, tr);
+            return;
+        }
+    Fac nf;
+    nf.dot = D;
+    nf.coeff = 1.0;
+    bs_axpy_structure(nf.block, src, tr);
+    O.facs.push_back(std::move(nf));
+}
+
 template <class BlockT>
 void addf_impl(DotOp& O, BlockT&& B, const DenseMatrix& D, double coeff, bool rec,
                const std::vector<SecRange>& secs, int M) {
     if (O.secs.empty()) { O.secs = secs; O.M = M; }
     if (rec) {
+        // MPI zero-weight fast path: a non-owned contribution (weight folded to 0 by shwp/shw0)
+        // only needs to preserve structure — create the blocks, skip the axpy. Equivalent to
+        // bs_axpy(f.block, B, 0.0) but O(nblocks) not O(M²). Shell ops keep their own path.
+        if (coeff == 0.0 && !O.shell_mode) { addf_struct(O, B, D, /*tr=*/false, secs, M); return; }
         // Factor mode (build_comp → the matvec): the σ-vector consumes ONLY .facs (the
         // (block,dot) factor list, via h.mu / Terms). The materialized dot-transfer blocks
         // blk[16] are never read on this path, so skip the bs_axpy that fills them — it is
@@ -168,5 +194,19 @@ void comp_S_recipe_env(const RenormBlock& X, int p, const Integrals& ints,
 void comp_S_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
                        const std::vector<int>& externals, const BSBlock& bx, const SiteOperators& so,
                        std::vector<SContrib>& recipe, std::vector<DenseMatrix>& dots);
+
+// Multi-rank owner filter for the S/H (family 3/4) recipe: a 2-index (A/B)-sourced contribution
+// belongs to its pair's OWNER rank, a replicated-sourced one to rank 0 — so every contribution is
+// summed exactly once across ranks and the device forming produces a per-rank PARTIAL S/H
+// (completed by a rank merge / device reduce). No-op at 1 rank. Sources matched by ADDRESS against
+// X's stored A/B.
+//   zero_weight=false (grow): DROP the non-owned contributions. Valid where the result is PROJECTED
+//     (Cᵀ·S·C — C is rank-identical), which uniformizes the block structure regardless of which
+//     partial blocks each rank formed.
+//   zero_weight=true (matvec): KEEP every contribution but ZERO the non-owned weights. The raw
+//     (unprojected) comp-S needs a rank-uniform block structure for the FLAT merge — the replicated
+//     X.S base term (kept, w=0 off rank 0) lays down the full structure on every rank, values stay
+//     owner-partial (mirrors the host materialization's shw0/shwp + addf_struct).
+void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight = false);
 
 }  // namespace dmrg

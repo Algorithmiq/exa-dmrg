@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "common/cprof.hpp"
+#include "qops/config.hpp"      // qops_cfg — resident_chunk_doubles
 #include "qops/cuda_gemm.hpp"   // gpu_batched_gemm / gpu_resident_batched_gemm
 #include "qops/renorm_bs.hpp"   // BlockC
 
@@ -444,10 +445,8 @@ std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const
     // are keyed by oi), so a chunk is a contiguous operator range; the executor's pools are reused across
     // chunks. BUDGET bounds the stage-1 P1 doubles (stage-2 M ~doubles it). DMRG_RESIDENT_CHUNK overrides.
     std::size_t BUDGET = 8u << 20;
-    if (const char* e = std::getenv("DMRG_RESIDENT_CHUNK")) {
-        const long v = std::atol(e);
-        if (v > 0) BUDGET = static_cast<std::size_t>(v);
-    }
+    if (qops_cfg().resident_chunk_doubles > 0)
+        BUDGET = static_cast<std::size_t>(qops_cfg().resident_chunk_doubles);
 
     for (int lo = 0; lo < nop;) {
         std::map<const double*, int> opmap;  // op pool: distinct operand blocks, deduped by data ptr

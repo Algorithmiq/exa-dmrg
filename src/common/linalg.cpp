@@ -4,9 +4,10 @@
 #include <stdexcept>
 
 // LAPACK (Fortran) symmetric eigensolver and SVD.
-extern "C" void dsyev_(const char* jobz, const char* uplo, const int* n,
-                       double* a, const int* lda, double* w, double* work,
-                       const int* lwork, int* info);
+extern "C" void dsyevd_(const char* jobz, const char* uplo, const int* n,
+                        double* a, const int* lda, double* w, double* work,
+                        const int* lwork, int* iwork, const int* liwork,
+                        int* info);
 extern "C" void dgesdd_(const char* jobz, const int* m, const int* n, double* a,
                         const int* lda, double* s, double* u, const int* ldu,
                         double* vt, const int* ldvt, double* work,
@@ -24,23 +25,29 @@ void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs) 
     }
 
     // A is symmetric, so its row-major storage equals the column-major storage
-    // LAPACK expects. dsyev overwrites the buffer with eigenvectors (columns).
+    // LAPACK expects. dsyevd overwrites the buffer with eigenvectors (columns).
+    // Divide & conquer (dsyevd), NOT QR (dsyev): for the large decimation sectors D&C is several
+    // times faster with eigenvectors AND its GEMM-heavy merge phase threads (the tridiagonal QR
+    // iteration is inherently sequential — measured: a threaded dsyev barely beat 1 thread).
+    // Costs the larger 1+6n+2n² workspace; deterministic for a fixed thread count.
     std::vector<double> a(A.data().begin(), A.data().end());
     const char jobz = evecs ? 'V' : 'N';
     const char uplo = 'U';
     int info = 0;
 
-    // Workspace query.
-    int lwork = -1;
+    // Workspace query (work + iwork).
+    int lwork = -1, liwork = -1, iwq = 0;
     double wq = 0.0;
-    dsyev_(&jobz, &uplo, &n, a.data(), &n, evals.data(), &wq, &lwork, &info);
-    if (info != 0) throw std::runtime_error("dsyev workspace query failed");
+    dsyevd_(&jobz, &uplo, &n, a.data(), &n, evals.data(), &wq, &lwork, &iwq, &liwork, &info);
+    if (info != 0) throw std::runtime_error("dsyevd workspace query failed");
 
     lwork = static_cast<int>(wq);
+    liwork = iwq;
     std::vector<double> work(lwork > 0 ? lwork : 1);
-    dsyev_(&jobz, &uplo, &n, a.data(), &n, evals.data(), work.data(), &lwork,
-           &info);
-    if (info != 0) throw std::runtime_error("dsyev failed");
+    std::vector<int> iwork(liwork > 0 ? liwork : 1);
+    dsyevd_(&jobz, &uplo, &n, a.data(), &n, evals.data(), work.data(), &lwork, iwork.data(),
+            &liwork, &info);
+    if (info != 0) throw std::runtime_error("dsyevd failed");
 
     if (evecs) {
         DenseMatrix V(n, n, 0.0);

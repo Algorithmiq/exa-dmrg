@@ -9,10 +9,14 @@
 #include <array>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <vector>
 
 #include "common/cprof.hpp"
 #include "dotblocks_internal.hpp"
+#include "qops/config.hpp"     // qops_cfg — formpq_resident / wastack_chunk_doubles
+#include "qops/mpi.hpp"        // qops_pair_owner — the per-rank source split
+#include "qops/mpi_ops.hpp"    // qops_allreduce_bsops — rank merge of the host partials
 #include "qops/cuda_gemm.hpp"
 
 namespace dmrg {
@@ -40,6 +44,9 @@ OpStore<std::array<int, 4>> form_comp_P(const RenormBlock& X, const Integrals& i
                     BlockSparseOp acc;  // P's Δq = −Δq_A is carried by the transposed A blocks
                     for (int gk : X.e.orbs)
                         for (int gl : X.e.orbs) {
+                            // Multi-rank: sum the OWNED source pairs only → a per-rank PARTIAL
+                            // for every output pair; the rank merge below completes it.
+                            if (qops_pair_owner(gk * 2 + s, gl * 2 + t) != qops_mpi().rank) continue;
                             const double v = ints.v(i, gk, j, gl, s, t);  // (ik|jl)^{st}: e1=(i,k)→s, e2=(j,l)→t
                             if (v == 0.0) continue;
                             const Fetched2 f = fetch_A(X, {gk, gl, s, t});  // base-only store (KY09 §III.A)
@@ -48,6 +55,11 @@ OpStore<std::array<int, 4>> form_comp_P(const RenormBlock& X, const Integrals& i
                         }
                     P.set({i, j, s, t}, std::move(acc));
                 }
+    if (qops_mpi().size > 1) {  // complete the partials (rank-ordered union merge)
+        std::vector<BlockSparseOp*> ops;
+        for (auto& kv : P.m) ops.push_back(&kv.second);
+        qops_allreduce_bsops(ops);
+    }
     return P;
 }
 
@@ -67,6 +79,9 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& i
                             for (int gl : X.e.orbs)
                                 for (int lam = 0; lam < 2; ++lam) {
                                     // (ij|kl)^{σλ}: e1=(i,j)→σ=s, e2=(k,l)→ the B^{λλ} spin λ.
+                                    if (qops_pair_owner(gk * 2 + lam, gl * 2 + lam) !=
+                                        qops_mpi().rank)
+                                        continue;  // owned sources only (see form_comp_P)
                                     const double v = ints.v(i, j, gk, gl, s, lam);
                                     if (v == 0.0) continue;
                                     const Fetched2 f = fetch_B(X, {gk, gl, lam, lam});  // base-only (KY09 §III.A)
@@ -77,6 +92,8 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& i
                     // Exchange: − Σ_kl (il|kj)^{st} B_kl^{ts} (a†_kτ a_lσ): e1=(i,l)→σ=s, e2=(k,j)→τ=t
                     for (int gk : X.e.orbs)
                         for (int gl : X.e.orbs) {
+                            if (qops_pair_owner(gk * 2 + t, gl * 2 + s) != qops_mpi().rank)
+                                continue;  // owned sources only (see form_comp_P)
                             const double v = ints.v(i, gl, gk, j, s, t);  // (il|kj)^{st}
                             if (v == 0.0) continue;
                             const Fetched2 f = fetch_B(X, {gk, gl, t, s});  // base-only (KY09 §III.A)
@@ -86,6 +103,11 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& i
                         }
                     Q.set({i, j, s, t}, std::move(acc));
                 }
+    if (qops_mpi().size > 1) {  // complete the partials (rank-ordered union merge)
+        std::vector<BlockSparseOp*> ops;
+        for (auto& kv : Q.m) ops.push_back(&kv.second);
+        qops_allreduce_bsops(ops);
+    }
     return Q;
 }
 
@@ -100,7 +122,7 @@ namespace {
 // Resident-output backoff: the union output region must fit free VRAM with margin.
 // DMRG_FORMPQ_RESIDENT=1/0 forces resident/host mode.
 bool resident_fits(long total_doubles) {
-    if (const char* e = std::getenv("DMRG_FORMPQ_RESIDENT")) return std::atoi(e) != 0;
+    if (qops_cfg().formpq_resident >= 0) return qops_cfg().formpq_resident != 0;
     const std::size_t need = static_cast<std::size_t>(total_doubles) * sizeof(double);
     return gpu_free_vram_bytes() >= need + need / 4 + (512u << 20);
 }
@@ -136,6 +158,37 @@ BlockSparseOp make_diag_shell(const std::vector<SecRange>& secs, const std::vect
                                   sh.blk.back().data().data());
         }
     return sh;
+}
+
+// F2 owned-output compaction plan for ONE (s,t) forming group. `outs` is already owner-ordered,
+// so this rank's owned outputs are the contiguous range [lo,hi). Builds `coff` (compact slab
+// offsets, same (ob·nsec+ok) indexing as the full `off`) and appends the D2D copy segments
+// {dst, src, len} that gather this rank's owned output blocks out of the full reduced region
+// into the compact one. Advances `ctotal` (running compact size). Owns none ⇒ lo=hi=0.
+void compact_group_plan(const std::vector<std::array<int, 2>>& outs, const std::vector<int>& externals,
+                        int s, int t, const std::vector<long>& off, const std::vector<SecRange>& secs,
+                        long& ctotal, std::vector<long>& coff,
+                        std::vector<std::array<long, 3>>& segs, int& lo, int& hi) {
+    const int rank = qops_mpi().rank, nsec = static_cast<int>(secs.size());
+    lo = static_cast<int>(outs.size());
+    hi = 0;
+    for (int k = 0; k < static_cast<int>(outs.size()); ++k)
+        if (qops_pair_owner(externals[outs[k][0]] * 2 + s, externals[outs[k][1]] * 2 + t) == rank) {
+            if (k < lo) lo = k;
+            hi = k + 1;
+        }
+    if (hi <= lo) { lo = 0; hi = 0; }
+    const long nown = hi - lo;
+    coff.assign(static_cast<std::size_t>(nsec) * nsec, -1);
+    for (int ob = 0; ob < nsec; ++ob)
+        for (int ok = 0; ok < nsec; ++ok) {
+            const long g = static_cast<long>(ob) * nsec + ok;
+            if (off[g] < 0) continue;
+            const long bs = static_cast<long>(secs[ob].len) * secs[ok].len;
+            coff[g] = ctotal;
+            if (nown > 0) segs.push_back({ctotal, off[g] + static_cast<long>(lo) * bs, nown * bs});
+            ctotal += nown * bs;
+        }
 }
 }  // namespace
 
@@ -215,10 +268,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     // uploaded per group by the executor (bounded to the group). Bit-identical to one call: each pair's
     // GEMM is beta=0 into its own Out (no cross-pair/cross-group accumulation).
     std::size_t BUDGET = 256u << 20;  // doubles (2 GB) — per-group res pool cap; DMRG_WASTACK_CHUNK overrides
-    if (const char* e = std::getenv("DMRG_WASTACK_CHUNK")) {
-        const long v = std::atol(e);
-        if (v > 0) BUDGET = static_cast<std::size_t>(v);
-    }
+    if (qops_cfg().wastack_chunk_doubles > 0)
+        BUDGET = static_cast<std::size_t>(qops_cfg().wastack_chunk_doubles);
     // A single output pair's Astack is nc×rc (nc = contributing source blocks). At a far grow this is a
     // multi-GB gather that must be chunked — but chunked so the W·Astack GEMM stays
     // EFFICIENT. A naive split of the CONTRACTION dim (nc) degenerates to rank-1 GEMMs the moment the Out
@@ -301,6 +352,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         std::vector<int> astack0(ng), outres(ng);
         std::vector<ResidentRed> pre_reds, reds;
         std::vector<ResidentGemm> gemms;
+        std::unique_ptr<CProfScope> _wd(new CProfScope("formPQ/wdesc"));  // host descriptors + Wsub copies
         for (int gi = 0; gi < ng; ++gi) {
             const Piece& pc = pieces[plo + gi];
             const Pair& pr = pairs[pc.pair];
@@ -346,6 +398,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
             reds.push_back(o);
             out_size[gi] = nout * rcs;
         }
+        _wd.reset();
         std::vector<std::vector<double>> gout;
         if (out_base) {  // resident outputs: one strided keep entry per piece, no D2H
             std::vector<std::array<long, 5>> keep(ng);
@@ -412,15 +465,20 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
     const int ne = static_cast<int>(externals.size());
     const int nsec = static_cast<int>(X.secs.size());
     struct STC {
-        std::vector<const BlockSparseOp*> src;
+        std::vector<const BlockSparseOp*> src;      // STACKED sources: this rank's OWNED A pairs
         std::vector<std::array<int, 2>> kl;
         std::vector<double> sgn;
-        std::vector<std::array<int, 2>> outs;
+        std::vector<const BlockSparseOp*> src_all;  // layout metadata: ALL sources (rank-uniform)
+        std::vector<std::array<int, 2>> outs;       // ALL canonical output pairs
         std::vector<std::vector<double>> W;
+        std::vector<BlockSparseOp> host;            // classic-mode partial outputs
         std::vector<long> off;  // (ob·nsec+ok) → region offset (−1 = absent); resident mode only
+        std::vector<long> coff; // compact slab offsets (F2 owned-only residency); mpi resident only
+        int lo = 0, hi = 0;     // this rank's owned output range in `outs` (owner-ordered)
     };
     std::array<STC, 4> stc;
     long total = 0;  // union region doubles across all (s,t)
+    std::unique_ptr<CProfScope> _prep(new CProfScope("formPQ/prep"));  // sources+outs+W+layout
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
             STC& C = stc[s * 2 + t];
@@ -428,6 +486,11 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
                 for (int gl : X.e.orbs) {
                     const Fetched2 f = fetch_A(X, {gk, gl, s, t});
                     if (!f.op || f.op->nblocks() == 0) continue;
+                    // Layout metadata covers EVERY source (identical region on every rank — the
+                    // flat reduction below relies on it); the stack takes the OWNED pairs only,
+                    // so this rank's GEMMs produce a PARTIAL sum for every output pair.
+                    C.src_all.push_back(f.op);
+                    if (qops_pair_owner(gk * 2 + s, gl * 2 + t) != qops_mpi().rank) continue;
                     C.src.push_back(f.op);
                     C.kl.push_back({gk, gl});
                     C.sgn.push_back(f.sign);  // folds into the weight row — the stack stays uniform
@@ -435,6 +498,16 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
             for (int ii = 0; ii < ne; ++ii)
                 for (int jj = 0; jj < ne; ++jj)
                     if (externals[ii] * 2 + s < externals[jj] * 2 + t) C.outs.push_back({ii, jj});
+            // F2: owner-order the outputs so this rank's owned ones form a contiguous range per
+            // slab (one D2D copy per slab in the owned-only compaction). Deterministic (owner +
+            // stable) → identical order on every rank, so the region layout + reduction stay
+            // aligned. Identity at np=1 (all owner 0).
+            if (qops_mpi().size > 1)
+                std::stable_sort(C.outs.begin(), C.outs.end(),
+                                 [&](const std::array<int, 2>& a, const std::array<int, 2>& b) {
+                                     return qops_pair_owner(externals[a[0]] * 2 + s, externals[a[1]] * 2 + t) <
+                                            qops_pair_owner(externals[b[0]] * 2 + s, externals[b[1]] * 2 + t);
+                                 });
             C.W.assign(C.outs.size(), std::vector<double>(C.src.size(), 0.0));
             for (std::size_t k = 0; k < C.outs.size(); ++k)
                 for (std::size_t c = 0; c < C.src.size(); ++c)
@@ -443,36 +516,110 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
                                 ints.v(externals[C.outs[k][0]], C.kl[c][0],
                                        externals[C.outs[k][1]], C.kl[c][1], s, t);
             if (out_ctx && !C.outs.empty()) {  // union pair layout of this (s,t): (ket,bra) of A^T
+                // RANK-UNIFORM layout: enumerate every Δq-ALLOWED (ket,bra) sector pair of the
+                // A^{st} sources instead of the union of blocks PRESENT in the local store —
+                // under owned-share stores the present set differs per rank, and the flat
+                // rank reduction of the region requires identical layouts. Never-written pairs
+                // stay zero (harmless). Deterministic order; 1-rank results are unchanged
+                // (same values, only the packing order differs).
                 C.off.assign(static_cast<std::size_t>(nsec) * nsec, -1);
-                for (const BlockSparseOp* S : C.src)
-                    for (int x = 0; x < S->nblocks(); ++x) {
-                        const long g = static_cast<long>(S->ket[x]) * nsec + S->bra[x];
-                        if (C.off[g] >= 0) continue;
+                const SZ dqA(2, 2 - 2 * s - 2 * t);  // A^{st} = a†_s a†_t
+                for (int kb = 0; kb < nsec; ++kb)
+                    for (int bb = 0; bb < nsec; ++bb) {
+                        if (!(X.secs[bb].q == X.secs[kb].q + dqA)) continue;
+                        const long g = static_cast<long>(kb) * nsec + bb;
                         C.off[g] = total;
-                        total += static_cast<long>(C.outs.size()) * X.secs[S->ket[x]].len *
-                                 X.secs[S->bra[x]].len;
+                        total += static_cast<long>(C.outs.size()) * X.secs[kb].len * X.secs[bb].len;
                     }
             }
         }
-    const bool resident = out_ctx && total > 0 && resident_fits(total);
-    if (resident) out_ctx->alloc_resident(static_cast<std::size_t>(total));  // zero-initialized
+    _prep.reset();
+    // COLLECTIVE resident decision: the two modes complete their partials with DIFFERENT
+    // collectives (device-region Allreduce vs allgather merge) — diverging ranks would deadlock.
+    int res_vote = (out_ctx && total > 0 && resident_fits(total)) ? 1 : 0;
+    qops_allreduce_min(res_vote);
+    const bool resident = res_vote != 0;
+    const bool mpi = qops_mpi().size > 1;
+    // F2 owned-only residency (mpi resident): form + reduce the FULL region in a TRANSIENT ctx
+    // (needed — each rank contributes to every output from its owned sources), then compact only
+    // this rank's OWNED outputs into out_ctx. The full region lives only through the forming
+    // (before the matvec's U/V alloc); the PERSISTENT residency that coexists with U/V is
+    // owned-only (~1/np). Serial / np=1: form straight into out_ctx (owned == all, no compaction).
+    // MPI: the transient full-region buffer is the cached scratch (one cudaMemset per call) —
+    // a per-bond GpuBondCtx cost cudaMalloc+cudaFree(sync) each time, same churn as the comp-S
+    // region before gpu_region_scratch. np=1 keeps forming straight into the PERSISTENT out_ctx.
+    double* form_base = nullptr;
+    if (resident) {
+        if (mpi) form_base = gpu_region_scratch(static_cast<std::size_t>(total));
+        else { out_ctx->alloc_resident(static_cast<std::size_t>(total)); form_base = out_ctx->resident_base(); }
+    }
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
             STC& C = stc[s * 2 + t];
             if (C.outs.empty()) continue;
             if (!resident) {
-                std::vector<BlockSparseOp> o = wastack_gpu(C.src, C.W, X.secs, /*transpose_src=*/true, ctx);
-                for (std::size_t k = 0; k < C.outs.size(); ++k)
-                    P.set({externals[C.outs[k][0]], externals[C.outs[k][1]], s, t}, std::move(o[k]));
+                if (!C.src.empty())
+                    C.host = wastack_gpu(C.src, C.W, X.secs, /*transpose_src=*/true, ctx);
+                else
+                    C.host.resize(C.outs.size());  // no owned sources → all-zero partials
                 continue;
             }
-            wastack_gpu(C.src, C.W, X.secs, /*transpose_src=*/true, ctx,
-                        out_ctx->resident_base(), &C.off);
-            const std::vector<SZ> dq = op_allowed_dq(OpKind::P, s, t);
-            for (std::size_t k = 0; k < C.outs.size(); ++k)
-                P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
-                            make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/false));
+            if (!C.src.empty())
+                wastack_gpu(C.src, C.W, X.secs, /*transpose_src=*/true, ctx, form_base, &C.off);
         }
+    // Multi-rank: complete the partial sums BEFORE any shell/diag reads the values.
+    if (mpi) {
+        CProfScope _c("formPQ/complete");
+        if (resident) {
+            gpu_allreduce_region(form_base, static_cast<std::size_t>(total));
+        } else {
+            std::vector<BlockSparseOp*> ops;
+            for (STC& C : stc)
+                for (BlockSparseOp& o : C.host) ops.push_back(&o);
+            qops_allreduce_bsops(ops);
+        }
+    }
+    // Compact this rank's owned outputs out of the transient full region into out_ctx.
+    if (resident && mpi) {
+        long ctotal = 0;
+        std::vector<std::array<long, 3>> segs;
+        for (int st = 0; st < 4; ++st)
+            if (!stc[st].outs.empty())
+                compact_group_plan(stc[st].outs, externals, st / 2, st % 2, stc[st].off, X.secs,
+                                   ctotal, stc[st].coff, segs, stc[st].lo, stc[st].hi);
+        out_ctx->alloc_resident(static_cast<std::size_t>(ctotal));
+        gpu_region_copy(out_ctx->resident_base(), form_base, segs);
+    }
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            STC& C = stc[s * 2 + t];
+            if (C.outs.empty()) continue;
+            if (!resident) {
+                for (std::size_t k = 0; k < C.outs.size(); ++k)
+                    P.set({externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
+                          std::move(C.host[k]));
+                continue;
+            }
+            const std::vector<SZ> dq = op_allowed_dq(OpKind::P, s, t);
+            if (mpi)  // owned outputs only, into the compact region (F2)
+                for (int k = C.lo; k < C.hi; ++k)
+                    P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
+                                make_diag_shell(X.secs, dq, C.coff, k - C.lo, out_ctx, /*download_diag=*/false));
+            else  // np=1: all outputs, full region
+                for (std::size_t k = 0; k < C.outs.size(); ++k)
+                    P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
+                                make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/false));
+        }
+    // Multi-rank: EMPTY entries for the non-owned pairs — F2 keeps only owned outputs resident,
+    // so foreign pairs are absent; the downstream .at() (build_*_dotblocks) reads every canonical
+    // key. The data lives on the owners; foreign terms are sliced out of this rank's matvec.
+    if (qops_mpi().size > 1)
+        for (int s = 0; s < 2; ++s)
+            for (int t = 0; t < 2; ++t)
+                for (int i : externals)
+                    for (int j : externals)
+                        if (i * 2 + s < j * 2 + t && !P.m.count({i, j, s, t}))
+                            P.set({i, j, s, t}, BlockSparseOp());
     return P;
 }
 
@@ -490,22 +637,31 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
     const int ne = static_cast<int>(externals.size());
     const int nsec = static_cast<int>(X.secs.size());
     struct STC {
-        std::vector<const BlockSparseOp*> src[2];  // [0]=plain, [1]=transposed partner
+        std::vector<const BlockSparseOp*> src[2];  // OWNED sources: [0]=plain, [1]=transposed
         std::vector<std::array<int, 4>> tag[2];
-        std::vector<std::array<int, 2>> outs;
+        std::vector<const BlockSparseOp*> src_all[2];  // layout metadata: ALL sources (uniform)
+        std::vector<std::array<int, 2>> outs;          // ALL canonical output pairs
         std::vector<std::vector<double>> W[2];
+        std::vector<BlockSparseOp> host;               // classic-mode partial outputs
         std::vector<long> off;
+        std::vector<long> coff;  // compact slab offsets (F2 owned-only residency); mpi resident
+        int lo = 0, hi = 0;      // this rank's owned output range in `outs` (owner-ordered)
     };
     std::array<STC, 4> stc;
     long total = 0;
+    std::unique_ptr<CProfScope> _prep(new CProfScope("formPQ/prep"));  // sources+outs+W+layout
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
             STC& C = stc[s * 2 + t];
             auto push = [&](std::array<int, 4> key, int kind, int e2) {
                 const Fetched2 f = fetch_B(X, key);
                 if (!f.op || f.op->nblocks() == 0) return;
-                C.src[f.tr ? 1 : 0].push_back(f.op);
-                C.tag[f.tr ? 1 : 0].push_back({key[0], key[1], kind, e2});
+                const int b = f.tr ? 1 : 0;
+                C.src_all[b].push_back(f.op);  // layout covers every source (see form_comp_P_gpu)
+                if (qops_pair_owner(key[0] * 2 + key[2], key[1] * 2 + key[3]) != qops_mpi().rank)
+                    return;  // stack the OWNED pairs only → partial outputs
+                C.src[b].push_back(f.op);
+                C.tag[b].push_back({key[0], key[1], kind, e2});
             };
             if (s == t)
                 for (int gk : X.e.orbs)
@@ -516,6 +672,13 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
             for (int ii = 0; ii < ne; ++ii)
                 for (int jj = 0; jj < ne; ++jj)
                     if (externals[ii] * 2 + s <= externals[jj] * 2 + t) C.outs.push_back({ii, jj});
+            // F2 owner-ordering (see form_comp_P_gpu): owned outputs contiguous per slab.
+            if (qops_mpi().size > 1)
+                std::stable_sort(C.outs.begin(), C.outs.end(),
+                                 [&](const std::array<int, 2>& a, const std::array<int, 2>& b) {
+                                     return qops_pair_owner(externals[a[0]] * 2 + s, externals[a[1]] * 2 + t) <
+                                            qops_pair_owner(externals[b[0]] * 2 + s, externals[b[1]] * 2 + t);
+                                 });
             for (int b = 0; b < 2; ++b) {
                 C.W[b].assign(C.outs.size(), std::vector<double>(C.src[b].size(), 0.0));
                 for (std::size_t k = 0; k < C.outs.size(); ++k) {
@@ -528,21 +691,38 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
                 }
             }
             if (out_ctx && !C.outs.empty()) {  // union layout over BOTH batches' pair sets
+                // RANK-UNIFORM layout over the Δq-ALLOWED (ob,ok) pairs (see form_comp_P_gpu):
+                // sources are B^{λλ} (Δq 0, only s==t) and B^{ts} plain/transposed (Δq ±2(s−t)).
                 C.off.assign(static_cast<std::size_t>(nsec) * nsec, -1);
-                auto reg = [&](int ob, int ok) {
-                    const long g = static_cast<long>(ob) * nsec + ok;
-                    if (C.off[g] >= 0) return;
-                    C.off[g] = total;
-                    total += static_cast<long>(C.outs.size()) * X.secs[ob].len * X.secs[ok].len;
-                };
-                for (const BlockSparseOp* S : C.src[0])
-                    for (int x = 0; x < S->nblocks(); ++x) reg(S->bra[x], S->ket[x]);
-                for (const BlockSparseOp* S : C.src[1])
-                    for (int x = 0; x < S->nblocks(); ++x) reg(S->ket[x], S->bra[x]);
+                const SZ dq0(0, 0), dqp(0, 2 * (s - t)), dqm(0, 2 * (t - s));
+                for (int ob = 0; ob < nsec; ++ob)
+                    for (int ok = 0; ok < nsec; ++ok) {
+                        const bool a0 = s == t && X.secs[ob].q == X.secs[ok].q + dq0;
+                        const bool ap = X.secs[ob].q == X.secs[ok].q + dqp;
+                        const bool am = X.secs[ob].q == X.secs[ok].q + dqm;
+                        if (!a0 && !ap && !am) continue;
+                        const long g = static_cast<long>(ob) * nsec + ok;
+                        C.off[g] = total;
+                        total += static_cast<long>(C.outs.size()) * X.secs[ob].len * X.secs[ok].len;
+                    }
             }
         }
-    const bool resident = out_ctx && total > 0 && resident_fits(total);
-    if (resident) out_ctx->alloc_resident(static_cast<std::size_t>(total));  // zero-initialized
+    _prep.reset();
+    // COLLECTIVE resident decision (see form_comp_P_gpu).
+    int res_vote = (out_ctx && total > 0 && resident_fits(total)) ? 1 : 0;
+    qops_allreduce_min(res_vote);
+    const bool resident = res_vote != 0;
+    const bool mpi = qops_mpi().size > 1;
+    // F2 owned-only residency: form + reduce the full region in a transient ctx, compact owned
+    // into out_ctx (see form_comp_P_gpu). Serial/np=1: straight into out_ctx.
+    // MPI: the transient full-region buffer is the cached scratch (one cudaMemset per call) —
+    // a per-bond GpuBondCtx cost cudaMalloc+cudaFree(sync) each time, same churn as the comp-S
+    // region before gpu_region_scratch. np=1 keeps forming straight into the PERSISTENT out_ctx.
+    double* form_base = nullptr;
+    if (resident) {
+        if (mpi) form_base = gpu_region_scratch(static_cast<std::size_t>(total));
+        else { out_ctx->alloc_resident(static_cast<std::size_t>(total)); form_base = out_ctx->resident_base(); }
+    }
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
             STC& C = stc[s * 2 + t];
@@ -558,19 +738,63 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
                         for (std::size_t x = 0; x < o.size(); ++x) bs_axpy(o[x], ob[x], 1.0);
                 }
                 if (o.empty()) o.resize(C.outs.size());
-                for (std::size_t k = 0; k < C.outs.size(); ++k)
-                    Q.set({externals[C.outs[k][0]], externals[C.outs[k][1]], s, t}, std::move(o[k]));
+                C.host = std::move(o);
                 continue;
             }
             for (int b = 0; b < 2; ++b)
                 if (!C.src[b].empty())
-                    wastack_gpu(C.src[b], C.W[b], X.secs, /*transpose_src=*/b == 1, ctx,
-                                out_ctx->resident_base(), &C.off);
-            const std::vector<SZ> dq = op_allowed_dq(OpKind::Q, s, t);
-            for (std::size_t k = 0; k < C.outs.size(); ++k)
-                Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
-                            make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/true));
+                    wastack_gpu(C.src[b], C.W[b], X.secs, /*transpose_src=*/b == 1, ctx, form_base, &C.off);
         }
+    // Multi-rank: complete the partial sums BEFORE the shells download their diagonals.
+    if (mpi) {
+        CProfScope _c("formPQ/complete");
+        if (resident) {
+            gpu_allreduce_region(form_base, static_cast<std::size_t>(total));
+        } else {
+            std::vector<BlockSparseOp*> ops;
+            for (STC& C : stc)
+                for (BlockSparseOp& o : C.host) ops.push_back(&o);
+            qops_allreduce_bsops(ops);
+        }
+    }
+    if (resident && mpi) {  // compact this rank's owned outputs into out_ctx (F2)
+        long ctotal = 0;
+        std::vector<std::array<long, 3>> segs;
+        for (int st = 0; st < 4; ++st)
+            if (!stc[st].outs.empty())
+                compact_group_plan(stc[st].outs, externals, st / 2, st % 2, stc[st].off, X.secs,
+                                   ctotal, stc[st].coff, segs, stc[st].lo, stc[st].hi);
+        out_ctx->alloc_resident(static_cast<std::size_t>(ctotal));
+        gpu_region_copy(out_ctx->resident_base(), form_base, segs);
+    }
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            STC& C = stc[s * 2 + t];
+            if (C.outs.empty()) continue;
+            if (!resident) {
+                for (std::size_t k = 0; k < C.outs.size(); ++k)
+                    Q.set({externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
+                          std::move(C.host[k]));
+                continue;
+            }
+            const std::vector<SZ> dq = op_allowed_dq(OpKind::Q, s, t);
+            if (mpi)  // owned outputs only, compact region (F2)
+                for (int k = C.lo; k < C.hi; ++k)
+                    Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
+                                make_diag_shell(X.secs, dq, C.coff, k - C.lo, out_ctx, /*download_diag=*/true));
+            else
+                for (std::size_t k = 0; k < C.outs.size(); ++k)
+                    Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
+                                make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/true));
+        }
+    // Multi-rank: EMPTY entries for the non-owned pairs (see form_comp_P_gpu).
+    if (qops_mpi().size > 1)
+        for (int s = 0; s < 2; ++s)
+            for (int t = 0; t < 2; ++t)
+                for (int i : externals)
+                    for (int j : externals)
+                        if (i * 2 + s <= j * 2 + t && !Q.m.count({i, j, s, t}))
+                            Q.set({i, j, s, t}, BlockSparseOp());
     return Q;
 }
 

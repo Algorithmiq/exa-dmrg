@@ -1,10 +1,12 @@
 #include "qops/block_pager.hpp"
 
-#include <unistd.h>  // getpid
+#include <unistd.h>  // getpid, gethostname
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <stdexcept>
 
 #include "qops/serialize.hpp"
@@ -19,8 +21,27 @@ std::string ooc_scratch_root() {
     return ".";
 }
 
+namespace {
+// Unique per-instance scratch suffix "<host>_<pid>_<token>". pid alone is unique per NODE only —
+// two processes on different nodes sharing a scratch root (e.g. MPI ranks with a shared-FS
+// TMPDIR) would land in the same directory, and ~BlockPager's remove_all would delete the other
+// process's live scratch. The hostname separates nodes; the random token separates this run from
+// a crashed run's leftovers under a recycled pid (which has() would otherwise trust as
+// well-formed warm-starts).
+std::string unique_scratch_suffix() {
+    char host[64] = {};
+    if (gethostname(host, sizeof(host) - 1) != 0 || host[0] == '\0') std::snprintf(host, sizeof(host), "localhost");
+    for (char* c = host; *c; ++c)
+        if (*c == '/' || *c == '\\' || *c == ':') *c = '_';  // keep the suffix path-safe
+    std::random_device rd;  // non-deterministic; independent of the run's (seeded) RNG use
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "%s_%ld_%08x", host, static_cast<long>(getpid()), rd());
+    return buf;
+}
+}  // namespace
+
 BlockPager::BlockPager(const std::string& scratch_root) {
-    dir_ = (fs::path(scratch_root) / ("qops_ooc_" + std::to_string(getpid()))).string();
+    dir_ = (fs::path(scratch_root) / ("qops_ooc_" + unique_scratch_suffix())).string();
     std::error_code ec;
     fs::create_directories(dir_, ec);
     if (ec)

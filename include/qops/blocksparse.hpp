@@ -83,6 +83,12 @@ BlockSparseOp to_blocksparse(const DenseMatrix& O, const std::vector<SecRange>& 
 // dst += scale · src  (matching (bra,ket) blocks summed; new ones appended).
 void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale);
 
+// Create the block STRUCTURE (absent (bra,ket) appended zero-filled, in src order; tr swaps
+// bra/ket like bs_transpose) that a bs_axpy of (tr?srcᵀ:src) would leave, WITHOUT any element
+// arithmetic. Used by the MPI S build to keep the block set rank-uniform for the flat merge
+// while skipping the O(M²) work of a zero-weight (non-owned) contribution.
+void bs_axpy_structure(BlockSparseOp& dst, const BlockSparseOp& src, bool tr);
+
 // SHELL: build the block STRUCTURE that repeated bs_axpy(dst, src_k, ·) would, but only accumulate the
 // M-DIAGONAL (dst(i,i) += scale·src(i,i) on the bra==ket sector blocks); the off-diagonal is left zero.
 // The caller fills the off-diagonal another way (the GPU forming reconstructs the full Σ coeff·src

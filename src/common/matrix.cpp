@@ -21,6 +21,16 @@ extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 }();
 }  // namespace
 
+namespace dmrg {
+// Scoped BLAS-thread override (contract in linalg.hpp): the single-thread pin above is right for
+// the sweep's own OpenMP parallelism, but a single LARGE LAPACK call on otherwise idle cores (the
+// dominant decimation-sector eigh) wants them all. Callers must restore 1 afterwards. No-op when
+// the weak symbol is absent (a non-OpenBLAS build keeps its own threading).
+void blas_set_threads(int n) {
+    if (openblas_set_num_threads) openblas_set_num_threads(n > 0 ? n : 1);
+}
+}  // namespace dmrg
+
 // BLAS (Fortran, column-major) general matrix multiply.
 extern "C" void dgemm_(const char* transa, const char* transb, const int* m,
                        const int* n, const int* k, const double* alpha,

@@ -13,6 +13,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # --- Dependencies ------------------------------------------------------------
 find_package(OpenMP REQUIRED)  # shared-memory task parallelism for the sweep
 
+# MPI is a hard dependency of the qops engine (distributed µ-term matvec with σ-Allreduce).
+# Only the C API is used (mpi.h, encapsulated in src/qops/mpi.cpp, which defines
+# OMPI_SKIP_MPICXX); a run without mpirun is a 1-rank world and behaves like a serial build.
+find_package(MPI REQUIRED COMPONENTS CXX)
+
 # BLAS/LAPACK: OpenBLAS (apt libopenblas-dev). Chosen over Intel MKL for maximum
 # portability across CPUs/HPC sites; it exports the standard LP64 Fortran symbols we
 # call (dgemm_, dsyev_, dgesdd_) plus cblas_dgemm. We pin BLAS to a single thread and
@@ -82,10 +87,13 @@ add_library(dmrg_qops STATIC
   src/qops/block_pager.cpp
   src/qops/async_ooc.cpp
   src/qops/bsprof.cpp
+  src/qops/config.cpp
+  src/qops/mpi.cpp
+  src/qops/mpi_ops.cpp
   src/qops/dmrg_qops.cpp
   src/qops/sweep_prof.cpp
 )
-target_link_libraries(dmrg_qops PUBLIC dmrg_common)
+target_link_libraries(dmrg_qops PUBLIC dmrg_common MPI::MPI_CXX)
 set_target_properties(dmrg_qops PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # --- GPU (cuBLAS) backend, optional ------------------------------------------
@@ -112,6 +120,20 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   target_link_libraries(dmrg_qops PUBLIC CUDA::cublas CUDA::cudart)
   target_compile_definitions(dmrg_qops PUBLIC DMRG_USE_CUDA)
   set_target_properties(dmrg_qops PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
+  # NCCL (optional): NVLink/GPUDirect GPU collectives, INDEPENDENT of the MPI's CUDA-awareness — the
+  # transport for the device-region S/σ reductions (MPI.md §4.1 Stufe 1). Auto-detected; the code
+  # falls back to CUDA-aware MPI / host-staging when absent. -DUSE_NCCL=OFF to force it off.
+  option(USE_NCCL "Use NCCL for the device GPU collectives (falls back to MPI when off/absent)" ON)
+  find_library(NCCL_LIB NAMES nccl HINTS ${CUDAToolkit_LIBRARY_DIR})
+  find_path(NCCL_INCLUDE NAMES nccl.h HINTS ${CUDAToolkit_INCLUDE_DIRS})
+  if(USE_NCCL AND NCCL_LIB AND NCCL_INCLUDE)
+    target_link_libraries(dmrg_qops PUBLIC ${NCCL_LIB})
+    target_include_directories(dmrg_qops PRIVATE ${NCCL_INCLUDE})
+    target_compile_definitions(dmrg_qops PRIVATE QOPS_USE_NCCL)
+    message(STATUS "NCCL: ON (${NCCL_LIB})")
+  else()
+    message(STATUS "NCCL: OFF (device collectives via CUDA-aware MPI / host staging)")
+  endif()
   # The grow's host-side marshalling in cuda_gemm.cu (staging-concat before the bulk H2D, output-split
   # after the D2H) is embarrassingly parallel per operator block and dominates the grow host-prep at
   # scale. Forward -fopenmp to nvcc's HOST compiler so those `#pragma omp` loops thread: the

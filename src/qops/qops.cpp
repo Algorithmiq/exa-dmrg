@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 
@@ -9,6 +11,10 @@
 #include "common/site.hpp"
 #include "qops/cuda_gemm.hpp"  // GpuBondCtx (per-bond device-resident A,B for the P,Q forming)
 #include "qops/dotblocks.hpp"
+#include "qops/mpi.hpp"        // qops_pair_owner / allgather — distributed-grow A/B replication
+#include "qops/serialize.hpp"  // write_bsop/read_bsop — the A/B allgather wire format
+#include "qops/mpi_ops.hpp"    // qops_allreduce_bsops — S/H partial completion
+#include "qops/config.hpp"     // qops_cfg — pq_stored (mode-A recursive P/Q)
 
 namespace dmrg {
 
@@ -309,6 +315,18 @@ RenormBlock init_vacuum_block(const std::vector<int>& externals) {
 
 namespace {
 
+// Multi-rank completion of the grow's PARTIAL S/H: the grow paths assemble S/H from owned
+// contribution subsets only (the CPU/dense builders via zero-weighted off-owner calls, the GPU
+// grow via filter_sh_recipe); the rank-ordered union merge completes every S_p and H
+// identically on every rank (the paper's "communication of Ŝp and Ĥ"). No-op at 1 rank.
+void allreduce_grow_sh(RenormBlock& Y) {
+    if (qops_mpi().size <= 1) return;
+    std::vector<BlockSparseOp*> ops;
+    for (auto& kv : Y.S.m) ops.push_back(&kv.second);
+    ops.push_back(&Y.H);
+    qops_allreduce_bsops(ops);
+}
+
 // Shared body of the dense grow_renorm / grow_renorm_left (see qops.hpp for the algebra).
 // S is the dot-extended operator set (SysDotOps / EnvDotOps — identical member layout);
 // sysSide selects the C dot-slice row formula (sys: x*4+a, dot least significant; env:
@@ -362,6 +380,7 @@ RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, 
     for (const auto& kv : S.Q) Y.Q.set(kv.first, trunc_dot(kv.second));
     for (const auto& kv : S.S) Y.S.set(kv.first, trunc_dot(kv.second));
     Y.H = to_blocksparse(trunc_dot(S.H), Y.secs, Y.secs, {SZ(0, 0)});
+    { CProfScope _t("grow/mpi_reduceSH"); allreduce_grow_sh(Y); }  // MPI S/H completion (no-op serially)
     return Y;
 }
 
@@ -426,9 +445,12 @@ RenormBlock grow_renorm_bs(const RenormBlock& X, int p, const Integrals& ints,
     Y.e.dim = C.keptDim;
     Y.qn = qn_from_secs(C.keptSecs, C.keptDim);  // sector_ranges(Y.qn) == C.keptSecs
     Y.setbasis();
-    CProfScope _c("grow/construct");  // build + per-operator project, fused
-    build_sys_dotblocks(X, p, ints, externals, /*with_factors=*/false,
-                        /*sys_normal=*/true, /*both=*/true, &C, &Y);
+    {
+        CProfScope _c("grow/construct");  // build + per-operator project, fused
+        build_sys_dotblocks(X, p, ints, externals, /*with_factors=*/false,
+                            /*sys_normal=*/true, /*both=*/true, &C, &Y);
+    }
+    { CProfScope _t("grow/mpi_reduceSH"); allreduce_grow_sh(Y); }  // MPI S/H completion (no-op serially)
     return Y;
 }
 
@@ -443,9 +465,12 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X, int p, const Integrals& in
     Y.e.dim = C.keptDim;
     Y.qn = qn_from_secs(C.keptSecs, C.keptDim);
     Y.setbasis();
-    CProfScope _c("grow/construct");  // build + per-operator project, fused
-    build_env_dotblocks(X, p, ints, externals, /*with_factors=*/false,
-                        /*sys_normal=*/true, /*both=*/true, /*only_h=*/false, &C, &Y);
+    {
+        CProfScope _c("grow/construct");  // build + per-operator project, fused
+        build_env_dotblocks(X, p, ints, externals, /*with_factors=*/false,
+                            /*sys_normal=*/true, /*both=*/true, /*only_h=*/false, &C, &Y);
+    }
+    { CProfScope _t("grow/mpi_reduceSH"); allreduce_grow_sh(Y); }  // MPI S/H completion (no-op serially)
     return Y;
 }
 
@@ -471,6 +496,10 @@ void register_ops_resident(const RenormBlock& Y,
     };
     reg(1, Y.A);
     reg(2, Y.B);
+    if (qops_cfg().pq_stored) {  // mode A: the recursive P/Q are stashed too (matvec operands)
+        reg(5, Y.P);
+        reg(6, Y.Q);
+    }
 }
 
 // Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in qops.hpp):
@@ -534,6 +563,14 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
     for (int i : externals)
         for (int s = 0; s < 2; ++s) Y.S.set({i, s}, take({3, i, s, 0, 0}));
     Y.H = take({4, 0, 0, 0, 0});
+    if (qops_cfg().pq_stored)  // mode A: the recursive P/Q outputs (families 5/6), owned share
+        for (int gi : externals)
+            for (int gj : externals)
+                for (int s = 0; s < 2; ++s)
+                    for (int t = 0; t < 2; ++t) {
+                        if (gi * 2 + s < gj * 2 + t) Y.P.set({gi, gj, s, t}, take({5, gi, gj, s, t}));
+                        if (gi * 2 + s <= gj * 2 + t) Y.Q.set({gi, gj, s, t}, take({6, gi, gj, s, t}));
+                    }
     // Renormalize the stored complementary qops P,Q (Eq. 19). P,Q are LINEAR in A,B (Eqs. 22-23),
     // so renormalizing them (Eqs. 15-18) equals forming them from the already-renormalized A,B —
     // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies
@@ -544,6 +581,10 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
         { CProfScope _t("grow/gpu_formP"); Y.P = form_comp_P_gpu(Y, ints, externals, &abctx); }
         { CProfScope _t("grow/gpu_formQ"); Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx); }
     }
+    // Multi-rank: complete the partial S/H (contribution-distributed). The A/B stores stay
+    // OWNED-SHARE — every consumer is ownership-aligned (terms, forming sources, the next
+    // grow's same-pair inputs); foreign pairs keep their empty entries.
+    { CProfScope _t("grow/mpi_reduceSH"); allreduce_grow_sh(Y); }
     return Y;
 }
 
@@ -593,6 +634,7 @@ RenormBlock project_env_dotblocks(const EnvDotOps& S, const BlockC& C) {
     project_map_bs(S.Q, Y.Q, C);
     project_map_bs(S.S, Y.S, C);
     Y.H = trunc_dot_bs(S.H, C);
+    { CProfScope _t("grow/mpi_reduceSH"); allreduce_grow_sh(Y); }  // MPI S/H completion (no-op serially)
     return Y;
 }
 

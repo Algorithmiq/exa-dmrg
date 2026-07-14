@@ -63,6 +63,9 @@ class AsyncOoc {
     };
 
     void worker_loop(bool saves);  // saves=true → the save queue, else the load queue
+    // Move `k`'s still-queued save to the queue front (caller holds m_): waiters on a SPECIFIC
+    // key must not sit behind every unrelated write in the FIFO. No-op if absent or running.
+    void bump_save(const Key& k);
 
     BlockPager& pager_;
     std::thread w_save_, w_load_;      // dedicated save / load workers (writes never delay reads)

@@ -11,13 +11,16 @@ namespace dmrg {
 // Disk-backed store for renormalized blocks (out-of-core qops): pages RenormBlocks to a scratch
 // directory so the sweep holds only O(1-2) blocks in RAM instead of all K. One file per
 // (side, bond index); side is 'L' (system, {0..b}) or 'R' (environment, {b..K-1}). The scratch
-// subdirectory is pid-suffixed — unique per NODE only: two processes on different nodes sharing
-// a scratch root can collide (and remove_all each other's files on teardown); give each process
-// its own DMRG_QOPS_SCRATCH in that case. The directory is removed on destruction. Block
-// (de)serialization is write_renorm_block / read_renorm_block.
+// subdirectory name folds in hostname, pid and a random per-instance token, so concurrent
+// processes are safe even when they share a scratch root across nodes (e.g. MPI ranks on a
+// shared filesystem), and a crashed run's leftovers are never mistaken for this run's files.
+// The directory is removed on destruction (a crashed run leaves its directory behind — clean
+// the scratch root externally). Block (de)serialization is write_renorm_block /
+// read_renorm_block; the format is same-host scratch, NOT a cross-process wire format.
 class BlockPager {
   public:
-    // Creates "<scratch_root>/qops_ooc_<pid>/". Throws if the directory cannot be created.
+    // Creates "<scratch_root>/qops_ooc_<host>_<pid>_<token>/". Throws if the directory cannot
+    // be created.
     explicit BlockPager(const std::string& scratch_root);
     ~BlockPager();
     BlockPager(const BlockPager&) = delete;

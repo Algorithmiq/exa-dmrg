@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <stdexcept>
 #include <vector>
 
 namespace dmrg {
@@ -159,13 +160,25 @@ class GpuCompBs {
     Impl* impl_;
 };
 
+// Collective-safe device-Davidson bail-out: gpu_davidson_ground throws THIS type only at points
+// where all MPI ranks throw together (the resource votes at subspace setup), so the caller can
+// fall back to the host loop in lockstep. Any other exception from the device loop is
+// rank-local and must not be swallowed under MPI (the other ranks sit in collectives).
+struct GpuDavidsonFallback : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 // Device-resident Davidson: the Krylov subspace (V and W = H·V, up to maxdim columns) lives on
 // the GPU; per iteration only the k×k Rayleigh matrix and scalars cross PCIe — the σ-vector
-// never round-trips to the host. The k×k eigh stays on the host. h_diag/h_psi are the PACKED
-// preconditioner diagonal and guess (h_psi receives the converged vector). maxdim is clamped to
-// the free VRAM; THROWS when CUDA/VRAM cannot support the run (the caller falls back to the
-// host Davidson). Gram-Schmidt is classical-twice (CGS2) vs the host's modified-twice — equally
-// robust, last-digit numeric differences (the GPU path is tolerance-gated anyway).
+// round-trips to the host only for the multi-rank Allreduce (the µ-terms are rank-distributed,
+// so each rank's matvec yields a partial σ that is summed before the subspace update). The k×k
+// eigh stays on the host. h_diag/h_psi are the PACKED preconditioner diagonal and guess (h_psi
+// receives the converged vector). maxdim is clamped to the free VRAM (collectively — all ranks
+// agree on the minimum); resource exhaustion at setup throws GpuDavidsonFallback on ALL ranks
+// (the caller falls back to the host Davidson in lockstep). Convergence/restart decisions are
+// rank-synchronized (rank 0's residual norms, restart by all-rank vote). Gram-Schmidt is
+// classical-twice (CGS2) vs the host's modified-twice — equally robust, last-digit numeric
+// differences (the GPU path is tolerance-gated anyway).
 double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h_psi,
                            int max_it, int maxdim, double rtol);
 

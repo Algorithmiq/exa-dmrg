@@ -20,6 +20,8 @@
 #include "common/cprof.hpp"     // prof_level (deep-debug prints)
 #include "common/rssmark.hpp"   // RSS peak marks (memory attribution of the fh+plan transient)
 #include "qops/bsprof.hpp"
+#include "qops/config.hpp"      // qops_cfg — plan/chunking tuning knobs
+#include "qops/mpi.hpp"         // collective device-path vote (davidson_bs_gpu)
 #include "qops/cuda_gemm.hpp"   // gpu_res_release_buffers (free the grow pool before the matvec build)
 
 namespace dmrg {
@@ -66,16 +68,13 @@ void CompBatched::ensure_gpu_bs() const {
     if (prof) rss_mark();  // fh + plan descriptors freed → steady-state RSS
 }
 
-// Device-Davidson subspace cap: DMRG_QOPS_DAV_MAXDIM (default 40, floor 8). Read once — the
-// U/V budget reserve and davidson_bs_gpu must agree on the same value, and gpu_davidson_ground
-// grows V/W lazily toward it, so lowering the knob shrinks both the reserve and the peak.
-static int dav_maxdim_env() {
-    static const int v = [] {
-        const char* e = std::getenv("DMRG_QOPS_DAV_MAXDIM");
-        const int m = e ? std::atoi(e) : 40;
-        return m < 8 ? 8 : m;
-    }();
-    return v;
+// Device-Davidson subspace cap (QopsConfig::dav_maxdim, floor 8). The U/V budget reserve and
+// davidson_bs_gpu must agree on the same value — they do, since the config is fixed for the
+// whole run. gpu_davidson_ground grows V/W lazily toward the cap, so lowering the knob shrinks
+// both the reserve and the peak.
+static int dav_maxdim_cfg() {
+    const int m = qops_cfg().dav_maxdim;
+    return m < 8 ? 8 : m;
 }
 
 // Device-resident Davidson entry: pack the diagonal + guess once, run the whole Krylov loop on
@@ -83,20 +82,40 @@ static int dav_maxdim_env() {
 // is unavailable (no GPU mode, kill switch, VRAM too tight, any CUDA error) — the caller falls
 // back to the host davidson_ground_bs.
 double CompBatched::davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, int max_it) const {
-    if (!use_gpu_ || std::getenv("DMRG_QOPS_HOST_DAVIDSON"))
-        return std::numeric_limits<double>::quiet_NaN();
+    // Collective path decision: the device loop contains per-iteration collectives, so EVERY
+    // rank must take the same branch. A rank that cannot run the device path (CPU mode, kill
+    // switch, setup/VRAM failure) vetoes it for all ranks — they fall back to the host loop
+    // together (where each rank's apply_bs still uses its own best executor).
+    int ok = (use_gpu_ && !qops_cfg().host_davidson) ? 1 : 0;
+    if (ok) {
+        try {
+            ensure_gpu_bs();
+            if (bsplan_->total_psi <= 0 || bsplan_->total_sig != bsplan_->total_psi) ok = 0;
+        } catch (const std::exception& ex) {
+            std::fprintf(stderr, "[davidson-gpu] host fallback: %s\n", ex.what());
+            ok = 0;
+        }
+    }
+    qops_allreduce_min(ok);
+    if (!ok) return std::numeric_limits<double>::quiet_NaN();
     try {
-        ensure_gpu_bs();
         const int n = bsplan_->total_psi;
-        if (n <= 0 || bsplan_->total_sig != n) return std::numeric_limits<double>::quiet_NaN();
         std::vector<double> pdiag = pack_psi(*bsplan_, diag);
         std::vector<double> ppsi = pack_psi(*bsplan_, psi);
         const double e = gpu_davidson_ground(*gpu_bs_, n, pdiag.data(), ppsi.data(), max_it,
-                                             dav_maxdim_env(), /*rtol=*/1e-7);
+                                             dav_maxdim_cfg(), /*rtol=*/1e-7);
         psi = unpack_sig(*bsplan_, ppsi);
         return e;
+    } catch (const GpuDavidsonFallback& ex) {
+        // Thrown COLLECTIVELY (all ranks together, before any per-iteration collective) — a
+        // synchronized fall-back to the host loop.
+        std::fprintf(stderr, "[davidson-gpu] host fallback: %s\n", ex.what());
+        return std::numeric_limits<double>::quiet_NaN();
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "[davidson-gpu] host fallback: %s\n", ex.what());
+        // Mid-loop failure: with multiple ranks the others are inside the collective sequence —
+        // a rank-local fallback would deadlock them. Propagate instead (fatal under MPI).
+        if (qops_mpi().size > 1) throw;
         return std::numeric_limits<double>::quiet_NaN();
     }
 }
@@ -142,18 +161,20 @@ struct PlanBudget {
     std::size_t dav_reserve = 0;  // Davidson V/W reserve in doubles (for the persist budget)
 };
 PlanBudget choose_plan_budget(const GpuCompBsPlan& p, const std::vector<CompBatched::Term>& terms,
-                              const CompH& h, bool want_device_davidson, int dav_maxdim,
-                              long chunk_budget_override) {
+                              int t_lo, int t_hi, const CompH& h, bool want_device_davidson,
+                              int dav_maxdim, long chunk_budget_override) {
     // Distinct-operator storage split into UPLOADED stored blocks vs FORMED comp-ops (velems:
     // compact shells occupy their FULL block, on whichever side they live). Feeds both the
-    // resident-vs-rolling decision and the adaptive U/V reserve.
+    // resident-vs-rolling decision and the adaptive U/V reserve. Only this rank's term slice
+    // [t_lo, t_hi) counts — the plan uploads/forms only the operators its own terms reference.
     std::size_t up_doubles = 0, formed_doubles = 0;
     {
         std::unordered_map<const BlockSparseOp*, char> seen;
         auto formed_op = [&](const BlockSparseOp* O) {
             return O->nblocks() && h.comp_forms.count(O->blk[0].data().data()) != 0;
         };
-        for (const CompBatched::Term& tm : terms) {
+        for (int t = t_lo; t < t_hi; ++t) {
+            const CompBatched::Term& tm = terms[t];
             if (tm.OR && seen.emplace(tm.OR, 0).second)
                 (formed_op(tm.OR) ? formed_doubles : up_doubles) += tm.OR->velems();
             if (tm.OL && seen.emplace(tm.OL, 0).second)
@@ -169,10 +190,7 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p, const std::vector<CompBatc
             : 0;
     // Rolling window budget (doubles).
     long fb = 128L << 20;
-    if (const char* e = std::getenv("DMRG_COMP_FORM_CHUNK")) {
-        const long v = std::atol(e);
-        if (v > 0) fb = v;
-    }
+    if (qops_cfg().form_chunk_doubles > 0) fb = qops_cfg().form_chunk_doubles;
     // Resident-vs-rolling decision (see the struct comment).
     bool form_res = true;
     if (!h.comp_forms.empty()) {
@@ -182,15 +200,14 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p, const std::vector<CompBatc
              p.total_sig + 2ul * (16u << 20)) *
             sizeof(double);
         form_res = cf == 0 || fixed_b + cf / 8 <= cf;  // 12.5% margin; no device info → resident
-        if (const char* e = std::getenv("DMRG_COMP_FORM_RESIDENT")) form_res = std::atoi(e) != 0;
+        if (qops_cfg().form_resident >= 0) form_res = qops_cfg().form_resident != 0;
     }
     // U/V chunk budget.
     long budget = 16L << 20;
     if (chunk_budget_override > 0) {
         budget = chunk_budget_override;  // (1) explicit caller override (set_chunk_budget)
-    } else if (const char* e = std::getenv("DMRG_COMP_GPU_CHUNK")) {
-        const long v = std::atol(e);
-        if (v > 0) budget = v;  // (2) environment override
+    } else if (qops_cfg().gpu_chunk_doubles > 0) {
+        budget = qops_cfg().gpu_chunk_doubles;  // (2) config (env) override
     } else {
         // (3) adaptive default. Reserve what the ctor will put on the device — the uploaded
         // stored blocks + (resident formed set | rolling window) — so U/V fills the REST of
@@ -323,18 +340,39 @@ void wire_device_forming(GpuCompBsPlan& p, const CompH& h,
     // Per-chunk forming entries (ROLLING mode only) — each chunk's remaining window blocks
     // resolved to their window offsets. A block used by k chunks is re-formed k times (per apply); term
     // construction clusters a comp-op's terms, so cross-chunk repetition stays bounded.
-    for (auto& ck : p.chunks) {
-        if (p.form_resident) break;
-        ck.f_lo = static_cast<int>(p.cform.size());
-        for (int w = ck.w_lo; w < ck.w_hi; ++w) {
-            const auto it = frange.find(p.cwin_op[w]);
-            if (it == frange.end()) continue;  // no contributions → the zeroed window slot IS the value
-            for (int j = it->second.first; j < it->second.second; ++j) {
-                const GpuCompBsPlan::Form& f = p.form[j];
-                p.cform.push_back({p.cwin_off[w], f.src_op, f.w, f.transpose, f.rows, f.cols});
+    // Two-pass parallel build (this per-chunk×window×reduction materialization was the dominant
+    // serial cost in forming(recipe) at large K — see local/plan-host-planbuild.md): pass 1 counts
+    // each chunk's cform entries → prefix-sum f_lo/f_hi + total (serial, cheap); pass 2 fills each
+    // chunk's DISJOINT [f_lo,f_hi) range in parallel. frange is read-only here (concurrent reads
+    // safe). Bit-identical: same chunk order, same within-chunk order as the serial append.
+    if (!p.form_resident) {
+        const int nck = static_cast<int>(p.chunks.size());
+        long tot = 0;
+        for (int c = 0; c < nck; ++c) {
+            GpuCompBsPlan::Chunk& ck = p.chunks[c];
+            long cnt = 0;
+            for (int w = ck.w_lo; w < ck.w_hi; ++w) {
+                const auto it = frange.find(p.cwin_op[w]);
+                if (it != frange.end()) cnt += it->second.second - it->second.first;
+            }
+            ck.f_lo = static_cast<int>(tot);
+            tot += cnt;
+            ck.f_hi = static_cast<int>(tot);
+        }
+        p.cform.resize(tot);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int c = 0; c < nck; ++c) {
+            const GpuCompBsPlan::Chunk& ck = p.chunks[c];
+            long o = ck.f_lo;
+            for (int w = ck.w_lo; w < ck.w_hi; ++w) {
+                const auto it = frange.find(p.cwin_op[w]);
+                if (it == frange.end()) continue;  // no contributions → the zeroed window slot IS the value
+                for (int j = it->second.first; j < it->second.second; ++j) {
+                    const GpuCompBsPlan::Form& f = p.form[j];
+                    p.cform[o++] = {p.cwin_off[w], f.src_op, f.w, f.transpose, f.rows, f.cols};
+                }
             }
         }
-        ck.f_hi = static_cast<int>(p.cform.size());
     }
 }
 
@@ -434,7 +472,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     // independent of nterm (a flat per-term layout would grow as nterm·M²/S). A term larger than
     // the budget forms its own chunk. All budget policy is in choose_plan_budget above.
     const PlanBudget pb = choose_plan_budget(
-        p, terms, h, use_gpu_ && !std::getenv("DMRG_QOPS_HOST_DAVIDSON"), dav_maxdim_env(),
+        p, terms, t_lo, t_hi, h, use_gpu_ && !qops_cfg().host_davidson, dav_maxdim_cfg(),
         chunk_budget_);
     p.form_resident = pb.form_resident;
     const long budget = pb.uv_budget;
@@ -485,11 +523,8 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     // (a realloc near the final size would itself spike the peak, negating the batching win).
     int BATCH = 32768;  // terms per build batch
     if (plan_batch_ > 0) BATCH = plan_batch_;  // explicit override from the caller (set_plan_batch)
-    else if (const char* e = std::getenv("DMRG_COMP_PLAN_BATCH")) {  // env override
-        const int v = std::atoi(e);
-        if (v > 0) BATCH = v;
-    }
-    const bool dbg_plan = std::getenv("DMRG_QOPS_DEBUG") != nullptr;
+    else if (qops_cfg().plan_batch > 0) BATCH = qops_cfg().plan_batch;  // config (env) override
+    const bool dbg_plan = qops_cfg().debug;
     std::size_t tps_peak_b = 0;  // peak single-batch tps bytes (the actual transient)
     bool reserved = false;
     // Plan-enumeration sub-split (deep profiling): phase1 = the parallel per-term TP build;
@@ -498,8 +533,11 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     // that wants more cores from the sequential append that does not scale.
     const bool pprof = bsprof_on();
     double t_p1 = 0, t_p2a = 0, t_p2b = 0;
-    for (int t0 = 0; t0 < nterm; t0 += BATCH) {
-        const int t1 = std::min(t0 + BATCH, nterm);
+    // Enumerate ONLY this rank's term slice [t_lo, t_hi): under MPI each rank's plan (and its
+    // d_op upload/forming set) covers its own µ-terms — the σ it produces is partial and the
+    // driver Allreduces. Single rank ⇒ [0, nterm), byte-identical to the undistributed plan.
+    for (int t0 = t_lo; t0 < t_hi; t0 += BATCH) {
+        const int t1 = std::min(t0 + BATCH, t_hi);
         std::vector<TP> tps(t1 - t0);
         const double _tp1 = pprof ? bsprof_now() : 0.0;
 #pragma omp parallel for schedule(dynamic, 16)
@@ -590,7 +628,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         if (!reserved) {
             std::size_t b1 = 0, b2 = 0, br = 0;
             for (const TP& tp : tps) { b1 += tp.g1.size(); b2 += tp.g2.size(); br += tp.red.size(); }
-            const double scale = 1.2 * static_cast<double>(nterm) / static_cast<double>(t1 - t0);
+            const double scale = 1.2 * static_cast<double>(t_hi - t_lo) / static_cast<double>(t1 - t0);
             p.g1.reserve(static_cast<std::size_t>(b1 * scale));
             p.g2.reserve(static_cast<std::size_t>(b2 * scale));
             p.red.reserve(static_cast<std::size_t>(br * scale));
@@ -690,7 +728,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         // Budget for the PARTIAL formed-residency of rolling mode: whatever the card has left
         // after the uploaded blocks, the ACTUAL U/V buffers (known post-chunking), Ψ/σ, the
         // rolling window and the Davidson V/W reserve — under the same 12.5% margin as the
-        // resident/rolling decision. DMRG_COMP_FORM_PERSIST (doubles) overrides; 0 disables.
+        // resident/rolling decision. QopsConfig::form_persist_doubles overrides; 0 disables.
         long persist = 0;
         if (!pb.form_resident) {
             const std::size_t cf = gpu_bs_clean_free_bytes() / sizeof(double);
@@ -702,10 +740,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                                          static_cast<std::size_t>(p.window_doubles);
                 if (usable > need) persist = static_cast<long>(usable - need);
             }
-            if (const char* e = std::getenv("DMRG_COMP_FORM_PERSIST")) {
-                const long v = std::atol(e);
-                if (v >= 0) persist = v;
-            }
+            if (qops_cfg().form_persist_doubles >= 0) persist = qops_cfg().form_persist_doubles;
         }
         wire_device_forming(p, h, opidx, ophash, persist);
     }

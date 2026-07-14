@@ -90,6 +90,24 @@ void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
     }
 }
 
+void bs_axpy_structure(BlockSparseOp& dst, const BlockSparseOp& src, bool tr) {
+    // Byte-for-byte the STRUCTURE that bs_axpy(dst, tr ? bs_transpose(src) : src, 0.0) would
+    // leave — absent (bra,ket) blocks appended zero-filled, in src order, existing ones
+    // untouched — but WITHOUT transposing src or touching any element. The MPI zero-weight
+    // fast path: a non-owned S contribution must still create its blocks (so the structure is
+    // rank-uniform for the flat merge) yet do none of the O(M²) transpose/parity/axpy work.
+    for (int s = 0; s < src.nblocks(); ++s) {
+        const int b = tr ? src.ket[s] : src.bra[s];
+        const int k = tr ? src.bra[s] : src.ket[s];
+        if (find_block(dst, b, k) >= 0) continue;
+        const int rows = tr ? src.bcols(s) : src.brows(s);
+        const int cols = tr ? src.brows(s) : src.bcols(s);
+        dst.bra.push_back(b);
+        dst.ket.push_back(k);
+        dst.blk.emplace_back(rows, cols, 0.0);
+    }
+}
+
 void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
     // COMPACT shells: each shell block stores only its diagonal (min(r,c) × 1); the true dims
     // live in dst.vrows/vcols — no full-size zero fill. dst is shell-only by construction

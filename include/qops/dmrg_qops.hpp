@@ -6,6 +6,7 @@
 #include "common/fcidump.hpp"
 #include "common/matrix.hpp"
 #include "common/quantum_number.hpp"
+#include "qops/config.hpp"
 
 namespace dmrg {
 
@@ -13,6 +14,11 @@ namespace dmrg {
 // from_env() factory reproduces the legacy env-driven behaviour for the tests). The engine is
 // block-sparse throughout (the only path); set gpu for the device-resident matvec/renormalization
 // (it falls back to the CPU block-sparse executor when no GPU is present).
+//
+// This struct is the COMPLETE engine configuration: together with the embedded QopsConfig (all
+// tuning knobs) it fully determines every plan/chunking decision. A multi-process (MPI) driver
+// broadcasts rank 0's instance so all ranks compute identical plans — nothing else is read from
+// the environment once the run starts (scratch location aside, which may differ per rank).
 struct QopsOptions {
     bool gpu = false;           // DMRG_QOPS_GPU — device-resident matvec (falls back to CPU if none)
     bool ooc = false;           // DMRG_QOPS_OOC — page renorm blocks to disk (out-of-core operator streaming)
@@ -28,7 +34,22 @@ struct QopsOptions {
                                 // lossless "knee" block (cost ∝dim²), since the sweep refines the
                                 // basis anyway. A smaller seed may need a few more sweeps to
                                 // converge but not a worse final energy.
-    std::string scratch_dir;    // OOC scratch root; empty = default (DMRG_QOPS_SCRATCH / cwd)
+    int gpu_device = -1;        // DMRG_QOPS_DEVICE — CUDA device index for this process; -1 =
+                                // runtime default (device 0 / CUDA_VISIBLE_DEVICES). Applied
+                                // before the first CUDA call. PER-PROCESS: map local rank →
+                                // device here; this field (like scratch_dir/comm_f) is not part
+                                // of the rank-0 broadcast payload.
+    long comm_f = -1;           // MPI communicator as the FORTRAN handle (mpi4py comm.py2f() /
+                                // MPI_Comm_c2f); < 0 = MPI_COMM_WORLD. The run executes on all
+                                // ranks of this communicator (µ-term-distributed matvec with
+                                // σ-Allreduce); a 1-rank communicator reproduces the serial
+                                // behaviour bit-identically. PER-RANK field.
+    std::string scratch_dir;    // OOC scratch root; empty = default (DMRG_QOPS_SCRATCH / TMPDIR / cwd)
+    // All remaining tuning knobs (forming/chunk budgets, Davidson cap, debug switches …), one
+    // trivially-copyable struct. Defaults to the environment-variable values (see config.hpp) so
+    // every construction path keeps the legacy env behaviour; run_dmrg_qops publishes it
+    // process-wide (qops_cfg_set) at entry.
+    QopsConfig cfg = QopsConfig::from_env();
 
     static QopsOptions from_env();  // build from the DMRG_QOPS_* / DMRG_COMP_* environment variables
 };

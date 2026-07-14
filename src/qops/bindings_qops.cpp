@@ -23,6 +23,8 @@ QopsOptions make_options(const std::optional<bool>& gpu, const std::optional<boo
                          const std::optional<long>& gpu_chunk_doubles,
                          const std::optional<int>& plan_batch, const std::optional<int>& n_threads,
                          const std::optional<int>& warmup_bond,
+                         const std::optional<int>& gpu_device,
+                         const std::optional<int>& pq_stored,
                          const std::optional<std::string>& scratch_dir) {
     QopsOptions o = QopsOptions::from_env();
     if (gpu) o.gpu = *gpu;
@@ -32,8 +34,22 @@ QopsOptions make_options(const std::optional<bool>& gpu, const std::optional<boo
     if (plan_batch) o.plan_batch = *plan_batch;
     if (n_threads) o.n_threads = *n_threads;
     if (warmup_bond) o.warmup_bond = *warmup_bond;
+    if (gpu_device) o.gpu_device = *gpu_device;
+    // P/Q storage mode (QopsConfig::pq_stored): 0 = formed on demand (mode B, default),
+    // 1 = stored/recursively renormalized (mode A — no forming communication under MPI).
+    if (pq_stored) o.cfg.pq_stored = *pq_stored;
     if (scratch_dir) o.scratch_dir = *scratch_dir;
     return o;
+}
+
+// Extract the MPI communicator from the `comm` kwarg: any object with a py2f() method (an
+// mpi4py communicator) or a plain integer Fortran handle. None/-1 → MPI_COMM_WORLD. Must run
+// WITH the GIL held (it calls back into Python) — hence the manual gil_scoped_release in the
+// entry lambdas instead of a call_guard.
+long comm_handle(const std::optional<nb::object>& comm) {
+    if (!comm || comm->is_none()) return -1;
+    if (nb::hasattr(*comm, "py2f")) return nb::cast<long>(comm->attr("py2f")());
+    return nb::cast<long>(*comm);
 }
 }  // namespace
 
@@ -43,27 +59,38 @@ NB_MODULE(_dmrg_qops, m) {
     m.def("version", &dmrg::version, "Return the library version string.");
 
     // Run the qops DMRG from an FCIDUMP file. n_elec < 0 uses the file's NELEC.
+    // The GIL is released for the (multi-hour) C++ run — see the note at run_dmrg_qops below.
     m.def(
         "run_dmrg_qops_fcidump",
         [](const std::string& path, int max_bond, int n_sweeps, int n_elec,
-           int two_sz) {
+           int two_sz, std::optional<nb::object> comm) {
+            QopsOptions o = QopsOptions::from_env();
+            o.comm_f = comm_handle(comm);
+            nb::gil_scoped_release rel;
             FCIDUMP fd = read_fcidump(path);
             if (n_elec < 0) {
                 n_elec = fd.nelec;
                 two_sz = fd.ms2;
             }
-            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps);
+            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps, o);
         },
         nb::arg("path"), nb::arg("max_bond"), nb::arg("n_sweeps"),
-        nb::arg("n_elec") = -1, nb::arg("two_sz") = 0);
+        nb::arg("n_elec") = -1, nb::arg("two_sz") = 0,
+        nb::arg("comm") = std::optional<nb::object>());
 
     // Run the qops DMRG directly from integrals (chemist notation).
     // h1e: (norb, norb); g2e: (norb, norb, norb, norb) as (pq|rs).
-    // The engine options (gpu, ooc, profiling, gpu_chunk_doubles, plan_batch, n_threads, scratch_dir)
-    // are settable directly here. gpu/ooc default to None = "take from the environment"
-    // (QopsOptions::from_env) so existing env-driven scripts keep working; `profiling` is kwarg-only
-    // (int 0-3, no env — see QopsOptions). The engine is block-sparse throughout; set gpu=True for the
-    // device-resident matvec/renormalization.
+    // The engine options (gpu, ooc, profiling, gpu_chunk_doubles, plan_batch, n_threads,
+    // gpu_device, scratch_dir) are settable directly here. gpu/ooc default to None = "take from
+    // the environment" (QopsOptions::from_env) so existing env-driven scripts keep working;
+    // `profiling` is kwarg-only (int 0-3, no env — see QopsOptions). The engine is block-sparse
+    // throughout; set gpu=True for the device-resident matvec/renormalization.
+    // The GIL is released for the C++ run (the body never touches Python objects after the comm
+    // handle is extracted — the ndarray buffers are raw views): Ctrl-C and other Python threads
+    // (e.g. mpi4py progress) stay live during a multi-hour sweep.
+    // `comm` is an mpi4py communicator (or an integer Fortran handle); None = MPI_COMM_WORLD.
+    // The run executes on all ranks of that communicator — a 1-rank communicator is the serial
+    // case, bit-identical to a non-MPI launch.
     m.def(
         "run_dmrg_qops",
         [](nb::ndarray<const double, nb::ndim<2>, nb::c_contig> h1e,
@@ -72,7 +99,13 @@ NB_MODULE(_dmrg_qops, m) {
            std::optional<bool> gpu, std::optional<bool> ooc, std::optional<int> profiling,
            std::optional<long> gpu_chunk_doubles, std::optional<int> plan_batch,
            std::optional<int> n_threads, std::optional<int> warmup_bond,
-           std::optional<std::string> scratch_dir) {
+           std::optional<int> gpu_device, std::optional<int> pq_stored,
+           std::optional<std::string> scratch_dir, std::optional<nb::object> comm) {
+            QopsOptions o = make_options(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
+                                         n_threads, warmup_bond, gpu_device, pq_stored,
+                                         scratch_dir);
+            o.comm_f = comm_handle(comm);
+            nb::gil_scoped_release rel;
             const int norb = static_cast<int>(h1e.shape(0));
             FCIDUMP fd;
             fd.norb = norb;
@@ -86,9 +119,7 @@ NB_MODULE(_dmrg_qops, m) {
             for (std::size_t i = 0; i < n2; ++i) fd.h1e[i] = hp[i];
             const double* gp = g2e.data();
             for (std::size_t i = 0; i < n2 * n2; ++i) fd.h2e[i] = gp[i];
-            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps,
-                                 make_options(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
-                                              n_threads, warmup_bond, scratch_dir));
+            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps, o);
         },
         nb::arg("h1e"), nb::arg("g2e"), nb::arg("ecore"), nb::arg("n_elec"),
         nb::arg("two_sz") = 0, nb::arg("max_bond") = 200, nb::arg("n_sweeps") = 8,
@@ -97,7 +128,10 @@ NB_MODULE(_dmrg_qops, m) {
         nb::arg("gpu_chunk_doubles") = std::optional<long>(),
         nb::arg("plan_batch") = std::optional<int>(), nb::arg("n_threads") = std::optional<int>(),
         nb::arg("warmup_bond") = std::optional<int>(),
-        nb::arg("scratch_dir") = std::optional<std::string>());
+        nb::arg("gpu_device") = std::optional<int>(),
+        nb::arg("pq_stored") = std::optional<int>(),
+        nb::arg("scratch_dir") = std::optional<std::string>(),
+        nb::arg("comm") = std::optional<nb::object>());
 
     // UHF (spin-unrestricted) entry: separate alpha/beta one-electron blocks and alpha-alpha /
     // alpha-beta / beta-beta two-electron blocks, in chemist notation, each dense norb^2 / norb^4.
@@ -113,7 +147,13 @@ NB_MODULE(_dmrg_qops, m) {
            std::optional<bool> gpu, std::optional<bool> ooc, std::optional<int> profiling,
            std::optional<long> gpu_chunk_doubles, std::optional<int> plan_batch,
            std::optional<int> n_threads, std::optional<int> warmup_bond,
-           std::optional<std::string> scratch_dir) {
+           std::optional<int> gpu_device, std::optional<int> pq_stored,
+           std::optional<std::string> scratch_dir, std::optional<nb::object> comm) {
+            QopsOptions o = make_options(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
+                                         n_threads, warmup_bond, gpu_device, pq_stored,
+                                         scratch_dir);
+            o.comm_f = comm_handle(comm);
+            nb::gil_scoped_release rel;
             const int norb = static_cast<int>(h1e_a.shape(0));
             FCIDUMP fd;
             fd.norb = norb;
@@ -135,9 +175,7 @@ NB_MODULE(_dmrg_qops, m) {
             const double* gab = g2e_ab.data();
             const double* gbb = g2e_bb.data();
             for (std::size_t i = 0; i < n4; ++i) { fd.h2e[i] = gaa[i]; fd.h2ab[i] = gab[i]; fd.h2bb[i] = gbb[i]; }
-            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps,
-                                 make_options(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
-                                              n_threads, warmup_bond, scratch_dir));
+            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps, o);
         },
         nb::arg("h1e_a"), nb::arg("h1e_b"), nb::arg("g2e_aa"), nb::arg("g2e_ab"), nb::arg("g2e_bb"),
         nb::arg("ecore"), nb::arg("n_elec"), nb::arg("two_sz") = 0, nb::arg("max_bond") = 200,
@@ -146,7 +184,10 @@ NB_MODULE(_dmrg_qops, m) {
         nb::arg("gpu_chunk_doubles") = std::optional<long>(),
         nb::arg("plan_batch") = std::optional<int>(), nb::arg("n_threads") = std::optional<int>(),
         nb::arg("warmup_bond") = std::optional<int>(),
-        nb::arg("scratch_dir") = std::optional<std::string>());
+        nb::arg("gpu_device") = std::optional<int>(),
+        nb::arg("pq_stored") = std::optional<int>(),
+        nb::arg("scratch_dir") = std::optional<std::string>(),
+        nb::arg("comm") = std::optional<nb::object>());
 
     // Peak device memory observed so far this process (MiB; 0 without CUDA). Readable mid-run
     // (e.g. from a timeout/SIGTERM handler) since the peak is reached at the first full-M bonds.

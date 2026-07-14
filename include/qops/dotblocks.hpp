@@ -191,14 +191,34 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
 // weighted reduction over the stored qops (X.S, X.B, X.A^T, bx.cre/des/IX) instead of the host bs_axpy.
 // In the env order the JW parity lives in the dot, so S is a PURE reduction (no parity-scaled blocks).
 // Keyed {i,s} (i ∈ externals). Bit-faithful up to GPU-reduction roundoff; requires a CUDA device.
+// `ctx` (optional): the A/B device stash — source blocks found in it are REFERENCED instead of
+// re-uploaded (the executor's ctx resolution), killing the per-bond H2D of the stored sources.
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RenormBlock& X, int p,
                                                               const Integrals& ints,
-                                                              const std::vector<int>& externals);
+                                                              const std::vector<int>& externals,
+                                                              const GpuBondCtx* ctx = nullptr);
 // SYS dot order counterpart: the dot folds JW parity into the block (bs_diag_mul), which is sector-
 // constant ((-1)^N) → a per-block ±1 in the reduction weight. Mirrors the S loop of build_sys_dotblocks.
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock& X, int p,
                                                               const Integrals& ints,
-                                                              const std::vector<int>& externals);
+                                                              const std::vector<int>& externals,
+                                                              const GpuBondCtx* ctx = nullptr);
+
+// Multi-rank DEVICE-REGION-REDUCED comp-S (§4.1-2, MPI.md): forms the owner-partial S into a
+// rank-uniform Δq device region, completes it with a single gpu_allreduce_region (NCCL/CUDA-aware
+// — the transfer win), and returns the OWNED (i,s) sub-regions as host DotOps (foreign ones stay
+// empty — see qops_s_term_owner). Replaces the host qops_allreduce_bsops merge on the owner-
+// partial S (build_comp's compS-merge). The owner-partial S never materializes on the host.
+// Requires a CUDA device; multi-rank only (at 1 rank the reduce is a no-op, but the plain
+// build_comp_S_facs_*_gpu is used there). `ctx` as above (A/B stash source resolution).
+std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const RenormBlock& X, int p,
+                                                                      const Integrals& ints,
+                                                                      const std::vector<int>& externals,
+                                                                      const GpuBondCtx* ctx = nullptr);
+std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const RenormBlock& X, int p,
+                                                                      const Integrals& ints,
+                                                                      const std::vector<int>& externals,
+                                                                      const GpuBondCtx* ctx = nullptr);
 
 // GPU forming of the FOLDED block Hamiltonian H factor list (keep_h_fold=true) — the centre-site h, the
 // renormalized H^L/R, and the internal coupling (cre·comp_S, S_p·cre, A·comp_P, B·comp_Q + h.c.) as a

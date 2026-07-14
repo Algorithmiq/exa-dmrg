@@ -14,6 +14,7 @@
 #include "common/cprof.hpp"
 #include "common/site.hpp"
 #include "dotblocks_internal.hpp"
+#include "qops/mpi.hpp"  // qops_pair_owner — emit forming only for this rank's (i,j,s,t) pairs
 
 namespace dmrg {
 
@@ -158,13 +159,20 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
     // ONCE (a forming source shared across all (i,j) that use it) — and stay ptr-stable for src_ptr dedup.
     const int nl = X.e.nloc();
     std::vector<std::array<BlockSparseOp, 2>> PXdesL(nl), desPXR(nl), crePXR(nl);
-    if (sys)
+    if (sys) {
+        // Parallel over the 2·nl (loc,spin) slots (each iteration writes only its own three
+        // entries; bs_diag_mul_* are pure): the folds are block-sparse products over FULL stored
+        // ops — sequentially they dominate the sys-side match, and the owner task filter below
+        // cannot shrink them (owned tasks reference folds across the whole orbital range).
+        CProfScope _f("compPQ/fold");
+#pragma omp parallel for collapse(2) schedule(dynamic, 1)
         for (int a = 0; a < nl; ++a)
             for (int sp = 0; sp < 2; ++sp) {
                 PXdesL[a][sp] = bs_diag_mul_left(bx.PX, bx.des[a][sp]);
                 desPXR[a][sp] = bs_diag_mul_right(bx.des[a][sp], bx.PX);
                 crePXR[a][sp] = bs_diag_mul_right(bx.cre[a][sp], bx.PX);
             }
+    }
 
     auto bkkey = [](int b, int k) { return (static_cast<long long>(b) << 20) | k; };
     // PARALLEL emit (the dominant part of the matching cost): each (i,j,s,t) iteration writes only
@@ -172,26 +180,55 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
     // and merge losslessly. src_ptr is made READ-ONLY for the parallel phase by pre-translating
     // every possible source block once, sequentially (bx elementaries + the PX-folded caches).
     {
-        auto pump = [&](const BlockSparseOp& o) { for (const DenseMatrix& b : o.blk) (void)src_ptr(b); };
-        pump(bx.IX);
+        CProfScope _p("compPQ/pump");
+        // Two-phase pre-translation so the derived-block COPIES run threaded (they are GBs across
+        // a sweep — measured 12.9 s single-threaded, the dominant match cost once the folds build
+        // in parallel): (1) serial pointer enumeration registers store slots (the dedup map stays
+        // single-threaded), (2) parallel copy into the distinct slots.
+        std::vector<const DenseMatrix*> blks;
+        auto enumerate = [&](const BlockSparseOp& o) {
+            for (const DenseMatrix& b : o.blk) blks.push_back(&b);
+        };
+        enumerate(bx.IX);
         for (int a = 0; a < nl; ++a)
             for (int sp = 0; sp < 2; ++sp) {
-                pump(bx.cre[a][sp]);
-                pump(bx.des[a][sp]);
-                if (sys) { pump(PXdesL[a][sp]); pump(desPXR[a][sp]); pump(crePXR[a][sp]); }
+                enumerate(bx.cre[a][sp]);
+                enumerate(bx.des[a][sp]);
+                if (sys) { enumerate(PXdesL[a][sp]); enumerate(desPXR[a][sp]); enumerate(crePXR[a][sp]); }
             }
+        std::vector<std::pair<const DenseMatrix*, int>> copies;  // (source block, store slot)
+        for (const DenseMatrix* b : blks) {
+            const double* p0 = b->data().data();
+            if (src_ptr.stored.count(p0) || src_ptr.derived_idx.count(p0)) continue;
+            src_ptr.derived_idx.emplace(p0, static_cast<int>(src_ptr.store.size()));
+            src_ptr.store.emplace_back();  // empty slot — filled in parallel below
+            copies.emplace_back(b, static_cast<int>(src_ptr.store.size()) - 1);
+        }
+#pragma omp parallel for schedule(dynamic, 8)
+        for (long k = 0; k < static_cast<long>(copies.size()); ++k)
+            src_ptr.store[copies[k].second] = *copies[k].first;
     }
+    CProfScope _e("compPQ/emit");  // owner task list + the parallel emit loop + merge (to fn end)
     // Mirror the P/Q dot-block build (build_{sys,env}_dotblocks, with_factors=true): same dedup half-storage
     // (P antisymmetric μ_i<μ_j, Q hermitian-paired μ_i≤μ_j), same integral weights, same (block,dot) split.
     auto lt = [&](int i, int j, int s, int t) { return (i * 2 + s) < (j * 2 + t); };
     auto le = [&](int i, int j, int s, int t) { return (i * 2 + s) <= (j * 2 + t); };
     struct PQT { int i, j, s, t; };
     std::vector<PQT> tasks;  // original loop order
+    // Multi-rank: emit forming reductions ONLY for this rank's pairs. The formed P/Q values in
+    // d_op are read exclusively by the 2-index µ-terms, and those are owner-sliced by the SAME
+    // qops_pair_owner(i·2+s, j·2+t) (build_comp's two_index emission) — a foreign pair's forming
+    // entry would target a block that never enters this rank's d_op. This was the last fully
+    // replicated build phase that scales with K² (compPQ/match).
+    const int np = qops_mpi().size, rank = qops_mpi().rank;
     for (int i : externals)
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
-                for (int t = 0; t < 2; ++t)
-                    if (lt(i, j, s, t) || le(i, j, s, t)) tasks.push_back({i, j, s, t});
+                for (int t = 0; t < 2; ++t) {
+                    if (!lt(i, j, s, t) && !le(i, j, s, t)) continue;
+                    if (np > 1 && qops_pair_owner(i * 2 + s, j * 2 + t) != rank) continue;
+                    tasks.push_back({i, j, s, t});
+                }
     std::vector<std::unordered_map<const double*, std::vector<CompFormRed>>> tforms(tasks.size());
 #pragma omp parallel for schedule(dynamic, 4)
     for (int ti = 0; ti < static_cast<int>(tasks.size()); ++ti) {

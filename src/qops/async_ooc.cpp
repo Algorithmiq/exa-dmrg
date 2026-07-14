@@ -52,8 +52,10 @@ void AsyncOoc::worker_loop(bool saves) {
             {
                 // Cross-queue ordering: a pending save of the SAME key must reach disk before the
                 // load reads the file (the old single FIFO serialized this implicitly; two workers
-                // would race a half-written file). Saves never wait on loads → no cycle.
+                // would race a half-written file). Saves never wait on loads → no cycle. The bump
+                // keeps this wait from spanning unrelated queued writes (see wait_saved).
                 std::unique_lock<std::mutex> lk(m_);
+                bump_save(key(t.side, t.idx));
                 done_cv_.wait(lk, [&] { return saving_.find(key(t.side, t.idx)) == saving_.end(); });
             }
             RenormBlock b = pager_.load(t.side, t.idx);  // disk → block (no lock held)
@@ -85,8 +87,28 @@ void AsyncOoc::wait_saved(char side, int idx) {
     if (!async_) return;  // synchronous fallback: save() already wrote it inline
     const auto t0 = std::chrono::steady_clock::now();
     std::unique_lock<std::mutex> lk(m_);
+    bump_save(key(side, idx));
     done_cv_.wait(lk, [&] { return saving_.find(key(side, idx)) == saving_.end(); });
     save_wait_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// Priority bump (caller holds m_): a waiter blocks until THIS key's write reaches disk, but the
+// save queue is FIFO — so the wait would span every unrelated write queued ahead of it (measured
+// 30 s/sweep hiding in build/formPQ behind multi-GB write-backs, and the whole warm-up save tail
+// at the first bond). Moving the key's still-queued task to the front bounds any wait by the
+// currently-running write plus this block's own. Reordering INDEPENDENT keys' writes is free
+// (separate files); the FIRST match moves, so two pending writes of the same key (never happens
+// in the sweep, defensively handled) keep their relative order.
+void AsyncOoc::bump_save(const Key& k) {
+    if (!saving_.count(k)) return;
+    for (auto it = qs_.begin(); it != qs_.end(); ++it)
+        if (it->kind == Task::kSave && key(it->side, it->idx) == k) {
+            if (it == qs_.begin()) return;
+            const Task t = *it;
+            qs_.erase(it);
+            qs_.push_front(t);
+            return;
+        }
 }
 
 void AsyncOoc::prefetch(char side, int idx) {

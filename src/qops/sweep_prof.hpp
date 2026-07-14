@@ -52,6 +52,9 @@ struct SweepTimers {
     // GLOBAL — this captured share gives the formPQ row its own GPU/IO/CPU split, and the grow
     // row subtracts it (de-pollution). [h2d, gemm, kern, d2h, host-prep] + its GEMM flops.
     double fpq_rg[5] = {0, 0, 0, 0, 0}, fpq_flops = 0;
+    // Same capture around build_comp (its only executor user is the comp-S device forming) —
+    // the compS-form-gpu row's split + the grow row's second de-pollution term.
+    double csf_rg[5] = {0, 0, 0, 0, 0}, csf_flops = 0;
     double ooc_save = 0, ooc_load = 0;  // sync-OOC disk I/O (async runs report residual waits instead)
 };
 
@@ -62,9 +65,19 @@ struct ProfSnap {
     double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
     double mvf = 0, gwf = 0;  // cumulative FP64 GEMM flops: matvec (GpuCompBs) / grow (resident executor)
     double fpq[5] = {0}, fpqf = 0;  // formPQ's executor share of rg[] / gwf (grow de-pollution)
+    double csf[5] = {0}, csff = 0;  // comp-S forming's executor share (build_comp capture)
     double b_sys = 0, b_env = 0, b_cS = 0, b_cPQ = 0, b_asm = 0, b_fpq = 0, b_fp1 = 0;
+    double b_csm = 0;  // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
+    double fq_prep = 0, fq_cmp = 0;  // formPQ host internals (sources+outs+W+layout / MPI completion)
+    double fq_wait = 0, fq_desc = 0;  // formPQ: async-OOC save wait / wastack host descriptors+Wsub
+    double b_csfg = 0;  // build/compS-form-gpu (MPI-GPU: device-form the matvec-S + region reduce)
+    double csg_rec = 0, csg_form = 0, csg_red = 0, csg_unp = 0;  // its sub-splits (recipe/form/reduce/unpack)
     double cs_bs = 0, cs_rec = 0, cs_mat = 0, cq_bs = 0, cq_mat = 0;  // forming sub-splits
-    double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0;
+    double cq_fold = 0, cq_pump = 0, cq_emit = 0;  // compPQ/match internals (fold caches/pump/emit)
+    double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0, g_sh = 0;  // g_sh: grow S/H rank-merge (MPI)
+    double sh_pk = 0, sh_xf = 0, sh_un = 0;  // flat-merge split (pack/transport/unpack — reduceSH)
+    double sh_sy = 0, sh_uni = 0, sh_pad = 0;  // merge rendezvous / union-fallback / key-union pad
+    double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0;  // decimate sub-splits (ρ/eigh/F3-share/assemble)
     double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0;  // gpu_proj internals
 };
 
@@ -72,11 +85,11 @@ struct ProfSnap {
 // report as the "ooc" row (the async residual waits, or the sync-path timers).
 void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, double ooc_load_wait);
 
-// Print one summary block (mem/VRAM + the per-phase timing tree) for the delta b − a.
-// resident_ops_mb / fh_peak_mb / dav_peak_mb / ooc_scratch_mb are computed by the caller
-// (they need the sweep's block arrays / pager). deep adds the profiling=3 diagnostics.
+// Print one summary block (per-rank mem/VRAM + the per-phase timing tree) for the delta b − a.
+// MUST be called on EVERY rank: it runs collectives (a per-rank memory gather + an aggregate-GPU
+// throughput allreduce) and then prints on rank 0 only. ooc_scratch_mb is the caller's per-rank
+// scratch size (only rank 0's is printed). deep adds the profiling=3 diagnostics.
 void prof_emit_summary(const char* label, double energy, const ProfSnap& a, const ProfSnap& b,
-                       double resident_ops_mb, double fh_peak_mb, double dav_peak_mb,
                        double ooc_scratch_mb, bool use_ooc, bool deep);
 
 }  // namespace dmrg

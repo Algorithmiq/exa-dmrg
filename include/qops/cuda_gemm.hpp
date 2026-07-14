@@ -17,6 +17,63 @@ namespace dmrg {
 // without CUDA. (Peak VRAM ≈ max(matvec, grow), not their sum.)
 void gpu_res_release_buffers();
 
+// Select the CUDA device for this process (cudaSetDevice). Must run BEFORE the first CUDA call:
+// the shared cuBLAS handle is a first-use static that pins the then-current device, and all
+// device pools are per-process singletons on that device. Under MPI this is the local-rank →
+// device mapping hook (one call per rank, before the engine touches the GPU). Returns false
+// (and leaves the default device active) on error or without CUDA.
+bool gpu_set_device(int device);
+int gpu_current_device();  // cudaGetDevice (−1 without CUDA) — NCCL 1-rank-per-GPU uniqueness check
+
+// Sum a device-resident region across MPI ranks in place (the distributed P/Q + comp-S forming's
+// partial union region — the layout is identical on every rank). Transport preference: NCCL (NVLink/
+// GPUDirect) if a comm was bootstrapped, else CUDA-aware MPI (device pointers direct), else host
+// staging. No-op at 1 rank / n == 0.
+void gpu_allreduce_region(double* d_region, std::size_t n);
+
+// Broadcast a device-resident region from `root` in place — the device-Davidson Krylov vector each
+// iteration (rank 0 authoritative → the subspaces stay in lockstep). Same transport preference as
+// gpu_allreduce_region: NCCL → CUDA-aware MPI → host staging. No-op at 1 rank / n == 0.
+void gpu_bcast_region(double* d_region, std::size_t n, int root = 0);
+
+// Sum a HOST buffer across MPI ranks THROUGH the device collective: stage a chunk H2D, NCCL-sum it
+// on the device (NVLink/GPUDirect), stage back — the flat rank-merges of host-assembled operators
+// (grow S/H, matvec-S fallback). Beats the host MPI_Allreduce when the MPI transport is the
+// containerized shared-memory copy-in/copy-out path while the GPUs share NVLink (MPI.md §4.1).
+// Call ONLY when qops_nccl_available() — there is no gain routing through the GPU otherwise, and
+// the caller keeps the plain host allreduce as its general path.
+void gpu_allreduce_host_region(double* h_region, std::size_t n);
+
+// NCCL device-collective transport (MPI.md §4.1 Stufe 1). ncclUniqueId is 128 bytes (stable across
+// NCCL 2.x; a static_assert in the .cu pins it). The comm is bootstrapped over MPI: rank 0 generates
+// the id, it is broadcast, every rank ncclCommInitRank's on its already-set GPU. No-ops (id zeroed,
+// available=false) when built without NCCL (QOPS_USE_NCCL) → gpu_allreduce_region falls back.
+inline constexpr int kQopsNcclIdBytes = 128;
+void qops_nccl_gen_unique_id(char* out /* kQopsNcclIdBytes */);       // rank 0
+void qops_nccl_comm_init(int rank, int size, const char* id128);      // all ranks (device must be set)
+bool qops_nccl_available();
+void qops_nccl_finalize();
+
+// Device-to-device gather: for each {dst_off, src_off, len} copy len doubles src+src_off →
+// dst+dst_off. Compacts this rank's OWNED P/Q output blocks out of the full reduced forming
+// region into a smaller resident region (F2: owned-only residency → VRAM/np in the matvec).
+void gpu_region_copy(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs);
+
+// Plain D2H copy of a device region (n doubles) into a host buffer — the matvec-S device-region
+// reduce downloads the reduced full S back to host DotOps (§4.1-2). No-op / caller-zeroed without CUDA.
+void gpu_region_download(double* host, const double* dev, std::size_t n);
+
+// Cached, ZEROED device scratch region of n doubles (process lifetime, grow-only — like the
+// executor pools). The matvec-S region reduce needs a fresh zeroed region EVERY bond; a per-call
+// cudaMalloc/cudaFree pair costs tens of ms each (Free device-syncs) — the cached buffer reduces
+// that to one cudaMemset. Contents are invalidated by the next call. Throws without CUDA.
+double* gpu_region_scratch(std::size_t n);
+// VRAM accounting (0 without CUDA): the process-lifetime forming scratch (gpu_region_scratch) and
+// the host-collective staging buffer. Both live OUTSIDE the executor pool, so the [vram] pool-peak
+// misses them — the per-bond [vram2] breakdown reports them to attribute the non-pool footprint.
+std::size_t gpu_region_scratch_bytes();
+std::size_t gpu_hr_staging_bytes();
+
 // Current free device memory in bytes (0 without CUDA) — resident-forming backoff gate.
 std::size_t gpu_free_vram_bytes();
 // Strided D2H of a square device block's diagonal (len doubles) — the Q diag for the shells.
@@ -90,6 +147,7 @@ class GpuBondCtx {
     const double* device(const double* host) const;  // device ptr for a cached host block, else nullptr
     bool has(const double* host) const;  // resident here or in the parent chain (no finalize/upload)
     double* resident_base() const;  // raw device buffer (alloc_resident target; keep_dev for the executor)
+    std::size_t resident_bytes() const;  // allocated device stash size (VRAM accounting; 0 without CUDA)
 
     // Device-RESIDENT stash mode (no host concat/H2D): instead of uploading host blocks, the ctx
     // owns a device buffer that a producer fills IN PLACE (e.g. the grow's fap executor D2D-accumulates the

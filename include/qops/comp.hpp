@@ -39,6 +39,11 @@ struct Quad {
     double coeff = 1.0;
     bool hc = false;   // hermitian-conjugate partner (sys transposed, env as-is, parity on output)
     bool odd = false;  // apply the N(sys) coupling parity
+    // MPI owner rank of this µ-term (0 for a 1-rank communicator). 2-index terms follow their
+    // spin-orbital pair's owner (qops_pair_owner — the same map that splits the P/Q forming and
+    // the grow, so a term's A/B/P/Q operands are local to its owner); terms over replicated
+    // operators (a†/S/H/couplings) round-robin. Assigned in build_comp.
+    int owner = 0;
 };
 
 // Per-bond term-list container built by build_comp: owns the sys/env dot-extended
@@ -78,9 +83,11 @@ struct CompH {
 // their values in d_op) instead of the host bs_axpy consolidation — skips the bulk of build_comp.
 // Invalid for the CPU apply_bs path (the comp-op data is left zero on the host).
 // Default false = full materialization.
+// ab_ctx (optional, np>1 GPU): the predecessor grow's A/B device stash — the comp-S device
+// forming resolves its stored sources against it instead of re-uploading them every bond.
 CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
                    const Integrals& ints, int n_elec, int two_sz, bool sys_normal = true,
-                   bool comp_shell = false);
+                   bool comp_shell = false, const GpuBondCtx* ab_ctx = nullptr);
 
 // Build-once / apply-many block-sparse σ kernel (arXiv:2311.02854, Eqs. 9-13). Each Hamiltonian
 // term µ (Eq. 5) is expanded into its centre-site dot-state transitions (c1,c2)→(c1',c2') with a
@@ -107,8 +114,18 @@ struct CompBatched {
         const BlockSparseOp* OR;    // M_R×M_R block-sparse (nullptr = identity on r)
         bool hc;                    // O^S,O^E transposed; coupling parity on the OUTPUT
         bool odd;                   // apply the N(sys) coupling parity
+        int owner;                  // MPI owner rank (from the Quad; see Quad::owner)
     };
     mutable std::vector<Term> terms;  // sorted by output block (c1'*4+c2') (see `h` above)
+    // MPI term slice [t_lo, t_hi): this rank's contiguous share of `terms`. Multi-rank, build()
+    // stable-sorts the terms by owner (ownership from qops_pair_owner — aligned with the P/Q
+    // forming and grow splits) and the slice is this rank's owner range; every rank computes
+    // the same partition from the identical pre-sort list. apply_bs, the GPU plan AND
+    // diagonal_bs cover ONLY the slice, so a rank produces a PARTIAL σ / diagonal and the
+    // driver Allreduces them (σ per Davidson iteration, the diagonal once per bond). With a
+    // 1-rank communicator the list is untouched and the slice is [0, nterm) — bit-identical to
+    // a serial build.
+    int t_lo = 0, t_hi = 0;
     // Build the per-bond plan from the four-operator term list (Eq. 5): expand each µ-term into
     // its dot-state transitions and sort by output block. The odd-h.c. output coupling parity
     // (-1)^{N_L(ket)} is NOT folded into operator copies — it is derived from (hc && odd && OL)
