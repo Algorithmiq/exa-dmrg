@@ -72,6 +72,9 @@ set_target_properties(dmrg_mpo PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # New engine: complementary operators (block-sparse, GPU-oriented).
 add_library(dmrg_qops STATIC
   src/qops/qops.cpp
+  src/qops/measure.cpp
+  src/qops/rdm.cpp
+  src/qops/session.cpp
   src/qops/dotblocks_build.cpp
   src/qops/dotblocks_project.cpp
   src/qops/comp_pq_forming.cpp

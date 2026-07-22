@@ -133,7 +133,8 @@ std::vector<int> decimate_owners(const QnGroups& g) {
 // Per-sector eigh of the (block-diagonal) ρ blocks → BlockC of the M largest-weight eigenvectors,
 // assembled directly into the dot-slices (no dense C). Mirrors sector_vecs' keep/sort rule exactly.
 BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const std::vector<SZ>& qn,
-                     int blockDim, bool sysSide, int M, const std::vector<int>& owner) {
+                     int blockDim, bool sysSide, int M, const std::vector<int>& owner,
+                     double* dw) {
     const int n = static_cast<int>(qn.size());
     const int nsec = static_cast<int>(g.sq.size());
     const int rank = qops_mpi().rank, np = qops_mpi().size;
@@ -209,6 +210,17 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const st
     std::sort(picks.begin(), picks.end(),
               [](const Pick& a, const Pick& b) { return a.val > b.val; });  // largest weight
     const int keep = std::min(M, n);
+    if (dw) {
+        // Discarded weight = the trace share NOT kept (all values replicated after the share
+        // above, so every rank reports the identical number). Tiny negative eigenvalues are
+        // ΨΨ† roundoff — clamp the ratio at 0.
+        double tot = 0.0, kept_w = 0.0;
+        for (int i = 0; i < static_cast<int>(picks.size()); ++i) {
+            tot += picks[i].val;
+            if (i < keep) kept_w += picks[i].val;
+        }
+        *dw = tot > 0.0 ? std::max(0.0, (tot - kept_w) / tot) : 0.0;
+    }
     std::stable_sort(picks.begin(), picks.begin() + keep,
                      [](const Pick& a, const Pick& b) { return a.sec < b.sec; });  // sector-contiguous
 
@@ -257,7 +269,8 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const st
 }
 }  // namespace
 
-BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M) {
+BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M,
+                       double* dw) {
     (void)MR;
     const QnGroups g = group_by_qn(qn);  // over the 4*ML dot-extended sys basis
     const std::vector<int> owner = decimate_owners(g);  // F3: sector→rank (all 0 at np=1)
@@ -301,10 +314,11 @@ BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
           }
       }
     }
-    return decimate_core(rhoB, g, qn, ML, /*sysSide=*/true, M, owner);
+    return decimate_core(rhoB, g, qn, ML, /*sysSide=*/true, M, owner, dw);
 }
 
-BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M) {
+BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M,
+                       double* dw) {
     (void)ML;
     const QnGroups g = group_by_qn(qn);  // over the 4*MR dot-extended env basis
     const std::vector<int> owner = decimate_owners(g);  // F3: sector→rank (all 0 at np=1)
@@ -343,7 +357,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
           }
       }
     }
-    return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M, owner);
+    return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M, owner, dw);
 }
 
 DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {

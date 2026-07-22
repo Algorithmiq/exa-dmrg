@@ -38,8 +38,14 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
 // are kept (sector-contiguous, definite QN per kept state — exactly sector_vecs' rule).
 // Bit-identical to blockc_from_dense(sector_vecs(density_sys/env(ψ),qn,M)).
 //   qn = the dot-extended QN of the grown sys/env basis (length 4·M_block; sys row l*4+c1, env c*M_b+r)
-BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M);
-BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M);
+// `dw` (optional): receives this decimation's DISCARDED WEIGHT — the trace share of the
+// density-matrix eigenvalues NOT kept, Σ_discarded λ / Σ_all λ (clamped at 0 against roundoff
+// negatives). The standard two-site truncation error; its per-sweep maximum is what pairs with
+// the energy for bond-dimension extrapolation.
+BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M,
+                       double* dw = nullptr);
+BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M,
+                       double* dw = nullptr);
 
 // Block-sparse White wavefunction prediction (no dense Ψ). Mirrors predict_forward/backward but on
 // a DotBlockVec, using the BlockC dot-slices:

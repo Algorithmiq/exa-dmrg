@@ -55,6 +55,7 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
     s.mvf = gpu_comp_gemm_flops(); s.gwf = gpu_res_gemm_flops();
     for (int i = 0; i < 5; ++i) s.fpq[i] = t.fpq_rg[i];
     s.fpqf = t.fpq_flops;
+    s.fpq_sd = t.fpq_stored_doubles;
     for (int i = 0; i < 5; ++i) s.csf[i] = t.csf_rg[i];
     s.csff = t.csf_flops;
     s.b_sys = cprof_get("build/sys"); s.b_env = cprof_get("build/env");
@@ -88,7 +89,7 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
 }
 
 void prof_emit_summary(const char* label, double energy, const ProfSnap& a, const ProfSnap& b,
-                       double ooc_scratch_mb, bool use_ooc, bool deep) {
+                       double ooc_scratch_mb, bool use_ooc, bool deep, double dw, double de) {
     auto dl = [](double x, double y) { return y - x > 0.0 ? y - x : 0.0; };  // clamped delta
     auto nz = [](double x) { return x > 0.0 ? x : 0.0; };
     const int rank = qops_mpi().rank, np = qops_mpi().size;
@@ -111,6 +112,13 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
                      rate(nz(dl(a.gwf, b.gwf) - f_flops - cs_flops),
                           nz(dl(a.rg[1], b.rg[1]) - f_gs - cs_gs))};
     qops_allreduce_sum(tfr, 3);  // → per-figure totals across all GPUs
+    // Mode-B [pqform] accounting: sum the would-be-stored P/Q doubles across ranks (owned-share
+    // stores at np>1 — the total is what a stored-P/Q run would carry through the block stores).
+    double pq_sd = dl(a.fpq_sd, b.fpq_sd);
+    qops_allreduce_sum(&pq_sd, 1);
+    // OOC scratch: each rank pages its own share to its OWN scratch directory — sum the
+    // per-rank sizes so the printed figure is the run's total on-disk footprint.
+    qops_allreduce_sum(&ooc_scratch_mb, 1);
     // TFLOPS suffix: "(X.XX TFLOPS total · Y.YY/GPU)" (empty when no gemm ran). At 1 rank total == /GPU.
     auto tflops = [&](char* buf, std::size_t n, double total) {
         if (total > 0) std::snprintf(buf, n, "(%.2f TFLOPS total · %.2f/GPU)", total, total / np);
@@ -121,13 +129,17 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
 
     std::fprintf(stderr, "\n################## %s summary ##################\n", label);
     if (!std::isnan(energy)) std::fprintf(stderr, "  Energy       %.10f Ha\n", energy);
+    if (!std::isnan(de)) std::fprintf(stderr, "  dE vs prev sweep  %+.3e Ha\n", de);
+    if (!std::isnan(dw)) std::fprintf(stderr, "  Discarded weight  %.3e  (max over this sweep's decimations)\n", dw);
     // One combined Host-RAM/VRAM line per rank (peaks; op-pool = operator VRAM, total = incl. U/V).
     for (int r = 0; r < np; ++r)
         std::fprintf(stderr,
                      "  Rank %d: Host RAM sweep-peak %.0f MB · VmHWM %.0f MB   "
                      "VRAM op-pool peak %.0f MB · total peak %.0f MB\n",
                      r, memall[4 * r + 0], memall[4 * r + 1], memall[4 * r + 2], memall[4 * r + 3]);
-    if (use_ooc) std::fprintf(stderr, "  OOC scratch  %.0f MB on disk\n", ooc_scratch_mb);
+    if (use_ooc)
+        std::fprintf(stderr, "  OOC scratch  %.0f MB on disk%s\n", ooc_scratch_mb,
+                     np > 1 ? "  (sum over all ranks)" : "");
     std::fprintf(stderr, "  Timings (wall %.1f s)\n", dl(a.wall, b.wall));
     // Aligned rows: indent+name in a fixed field so the [tag] and time columns line up at every depth.
     auto row = [](int indent, const char* name, const char* tag, double s, const char* extra) {
@@ -180,6 +192,15 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
         b_fpq - f_gemm - f_kern - f_h2d - f_d2h - f_hp - dl(a.b_fp1, b.b_fp1) -
             dl(a.fq_prep, b.fq_prep) - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) -
             dl(a.fq_desc, b.fq_desc));
+    // Mode-B price tag (profiling>=2): the whole formPQ bracket above IS what P/Q-never-stored
+    // costs this sweep at the consumer (incl. its ooc-wait). The GB figure is the P/Q data the
+    // mode kept OUT of every block store — what a stored-P/Q run would write/read per sweep
+    // through the serializer, the OOC scratch and the save/load queues instead.
+    if (prof_level() >= 2 && b_fpq > 0.05)
+        std::fprintf(stderr,
+                     "      [pqform] P/Q-never-stored price this sweep: %.1f s forming "
+                     "· avoided ~%.1f GB of stored P/Q (disk + OOC traffic)\n",
+                     b_fpq, pq_sd * 8.0 / 1e9);
     kid(2, "sys", "[CPU]", b_sys); kid(2, "env", "[CPU]", b_env);
     kid(2, "compS-form", "[CPU]", b_cS);
     kid(4, "bsblock", "[CPU]", dl(a.cs_bs, b.cs_bs));

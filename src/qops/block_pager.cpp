@@ -6,8 +6,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <condition_variable>
+#include <mutex>
 #include <random>
 #include <stdexcept>
+#include <thread>
 
 #include "qops/serialize.hpp"
 
@@ -103,6 +106,125 @@ void BlockPager::save_dotvec(const std::string& tag, int idx, const DotBlockVec&
 }
 DotBlockVec BlockPager::load_dotvec(const std::string& tag, int idx) const {
     return load_file(path(tag, idx), "BlockPager::load_dotvec", [](std::istream& is) { return read_dotblockvec(is); });
+}
+
+// ---- A/B host-offload store (see block_pager.hpp) --------------------------------------------
+
+namespace {
+std::string ab_tag(char side) { return std::string("ab_") + side; }
+template <class T>
+void wr_raw(std::ostream& os, T v) { os.write(reinterpret_cast<const char*>(&v), sizeof v); }
+template <class T>
+T rd_raw(std::istream& is) {
+    T v{};
+    is.read(reinterpret_cast<char*>(&v), sizeof v);
+    return v;
+}
+}  // namespace
+
+void BlockPager::save_ab(char side, int idx,
+                         const std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& ops) const {
+    const std::string p = path(ab_tag(side), idx);
+    std::ofstream os(p, std::ios::binary | std::ios::trunc);
+    if (!os) throw std::runtime_error("BlockPager: cannot write " + p);
+    wr_raw<std::int64_t>(os, static_cast<std::int64_t>(ops.size()));
+    for (const auto& kv : ops) {
+        for (int e = 0; e < 5; ++e) wr_raw<std::int32_t>(os, kv.first[static_cast<std::size_t>(e)]);
+        write_bsop(os, kv.second);
+    }
+    if (!os) throw std::runtime_error("BlockPager: short write " + p);
+}
+
+void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
+    const std::string p = path(ab_tag(side), idx);
+    std::ifstream is(p, std::ios::binary);
+    if (!is) throw std::runtime_error("BlockPager: missing A/B spill " + p);
+    const auto n = rd_raw<std::int64_t>(is);
+    for (std::int64_t i = 0; i < n; ++i) {
+        const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
+        std::array<int, 4> k;
+        for (int e = 0; e < 4; ++e)
+            k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
+        BlockSparseOp op = read_bsop(is);
+        auto& store = fam == 1 ? b.A : b.B;
+        const auto it = store.m.find(k);
+        if (it == store.m.end())
+            throw std::runtime_error("BlockPager: A/B spill key not in the block");
+        it->second = std::move(op);  // replace the stub with the real operator
+    }
+    b.ab_stub = false;
+}
+
+bool BlockPager::has_ab(char side, int idx) const { return fs::exists(path(ab_tag(side), idx)); }
+
+// ---- AbWriter ---------------------------------------------------------------------------------
+
+struct AbWriter::Impl {
+    const BlockPager& pager;
+    std::thread th;
+    std::mutex mu;
+    std::condition_variable cv;
+    bool stop = false;
+    bool busy = false;  // exactly one job in flight (submit backpressure)
+    char side = 0;
+    int idx = -1;
+    std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> job;
+
+    explicit Impl(const BlockPager& p) : pager(p) {
+        th = std::thread([this] {
+            std::unique_lock<std::mutex> lk(mu);
+            for (;;) {
+                cv.wait(lk, [this] { return stop || busy; });
+                if (busy) {
+                    auto ops = std::move(job);
+                    job.clear();
+                    const char sd = side;
+                    const int ix = idx;
+                    lk.unlock();
+                    pager.save_ab(sd, ix, ops);  // the write; ops free on scope exit
+                    ops.clear();
+                    lk.lock();
+                    busy = false;
+                    cv.notify_all();
+                }
+                if (stop && !busy) return;
+            }
+        });
+    }
+};
+
+AbWriter::AbWriter(const BlockPager& pager) : impl_(new Impl(pager)) {}
+
+AbWriter::~AbWriter() {
+    {
+        std::unique_lock<std::mutex> lk(impl_->mu);
+        impl_->cv.wait(lk, [this] { return !impl_->busy; });
+        impl_->stop = true;
+        impl_->cv.notify_all();
+    }
+    impl_->th.join();
+    delete impl_;
+}
+
+void AbWriter::submit(char side, int idx,
+                      std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>&& ops) {
+    std::unique_lock<std::mutex> lk(impl_->mu);
+    impl_->cv.wait(lk, [this] { return !impl_->busy; });  // backpressure: one job in flight
+    impl_->side = side;
+    impl_->idx = idx;
+    impl_->job = std::move(ops);
+    impl_->busy = true;
+    impl_->cv.notify_all();
+}
+
+void AbWriter::wait(char side, int idx) {
+    std::unique_lock<std::mutex> lk(impl_->mu);
+    impl_->cv.wait(lk, [&] { return !impl_->busy || impl_->side != side || impl_->idx != idx; });
+}
+
+void AbWriter::drain() {
+    std::unique_lock<std::mutex> lk(impl_->mu);
+    impl_->cv.wait(lk, [this] { return !impl_->busy; });
 }
 
 }  // namespace dmrg

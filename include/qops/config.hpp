@@ -26,6 +26,14 @@ struct QopsConfig {
                                  // U/V budget subtracts. Floor of 8 applied at the consumer.
     bool host_davidson = false;  // DMRG_QOPS_HOST_DAVIDSON: kill switch — force the host
                                  // Davidson loop (device matvec per iteration, subspace on CPU)
+    double dav_rtol = 1e-7;      // DMRG_QOPS_DAV_RTOL: residual-norm convergence threshold
+                                 // (host and device loops; the historic hard-coded 1e-7)
+    double dav_rtol_warm = 0.0;  // DMRG_QOPS_DAV_RTOL_WARM: LOOSER rtol for the first
+                                 // dav_warm_sweeps sweeps (early sweeps refine the basis anyway —
+                                 // tight per-bond convergence there buys nothing but matvecs).
+                                 // 0 = off (every sweep uses dav_rtol).
+    int dav_warm_sweeps = 0;     // DMRG_QOPS_DAV_WARM_SWEEPS: how many leading sweeps use
+                                 // dav_rtol_warm
 
     // --- Complementary-operator forming / matvec plan --------------------------------------
     long form_chunk_doubles = 0;     // DMRG_COMP_FORM_CHUNK: rolling forming-window budget
@@ -41,6 +49,10 @@ struct QopsConfig {
                                      // kwarg (set_chunk_budget) takes precedence over this.
     int plan_batch = 0;              // DMRG_COMP_PLAN_BATCH: tps build batch size; <=0 = default
                                      // (32768). QopsOptions.plan_batch takes precedence.
+    int gemm_streams = -1;           // DMRG_COMP_GEMM_STREAMS: matvec batched-GEMM stages issue
+                                     // their groups over concurrent CUDA streams (paper §2.3 —
+                                     // one stream underfills the device at small batchCounts).
+                                     // -1/1 = on (kill switch 0 = sequential default stream)
 
     // --- Device memory / chunk budgets -----------------------------------------------------
     int gpu_managed = -1;             // DMRG_QOPS_GPU_MANAGED: -1 = adaptive last-resort,
@@ -59,6 +71,14 @@ struct QopsConfig {
                                       // -1 = default (1 Gi doubles), 0 = disable the stash
 
     // --- P/Q storage mode ------------------------------------------------------------------
+    // DMRG_QOPS_AB_OFFLOAD (tristate): host-offload of the A/B block stores. The grow spills the
+    // freshly renormalized A/B to the pager's per-op file (background AbWriter) and keeps compact
+    // diagonal STUBS on the host; consumers use the device stash (fast path) or hydrate the
+    // owned share back per bond (same bytes the OOC block load carried before the split).
+    // −1 = AUTO (ON whenever gpu && ooc && mode B — the offload is exact and bit-identical);
+    // 0 = force OFF (kill switch); 1 = force ON. The grown side's A/B live as stubs + device
+    // stash + pager spill and never re-enter host RAM; the other half hydrates per bond.
+    int ab_offload = -1;
     int pq_stored = 0;  // DMRG_QOPS_PQ_STORED: 1 = mode A — the GPU grow also renormalizes the
                         // complementary P/Q RECURSIVELY (pair-local; stored/serialized like
                         // A/B; no per-bond forming and no forming communication — the many-node

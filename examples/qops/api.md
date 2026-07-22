@@ -1,0 +1,191 @@
+# qops Python API and engine gates
+
+The `_dmrg_qops` module drives the complementary-operator DMRG engine
+(arXiv:2311.02854): two-site sweeps, SZ = (N, 2S_z) sectors, block-sparse throughout,
+device-resident matvec/renormalization with `gpu=True`, MPI operator parallelism via an
+mpi4py communicator.
+
+```python
+import _dmrg_qops as q
+```
+
+---
+
+## The `Dmrg` session driver
+
+The session separates the three concerns: the **constructor** fixes the system (integrals,
+target sector) and the **computational parameters** (GPU/OOC/threads/scratch/communicator +
+the engine gates); **`compute()`** takes the per-run parameters (bond dimension, sweeps,
+warm-up seed), runs the DMRG and **retains the converged MPS** — on disk when `ooc=True`
+(the pager scratch directory), in RAM otherwise; **measurements** then run on demand against
+the retained state; **`cleanup()`** deletes the MPS (also happens on garbage collection).
+The session holds at most ONE MPS: a new `compute()` drops the previous one first. The MPS
+is not meant to outlive the Python script.
+
+```python
+drv = q.Dmrg(h1e, g2e, ecore, n_elec, two_sz,
+             gpu=True, ooc=True, n_threads=16, gpu_device=rank, comm=comm,
+             tuning={"dav_maxdim": 16})
+
+e, dw = drv.compute(max_bond=2500, n_sweeps=8, warmup_bond=250, e_conv=1e-6)
+s2  = drv.measure_s2()             # lazy shared measurement pass, cached
+s1  = drv.orbital_entropy()        # same pass (spatial orbitals)
+s1s = drv.spin_orbital_entropy()   # same pass (spin orbitals, 2·norb values)
+# RDMs + everything built on them (lazy dedicated pass, cached; serial np=1 only):
+dm1a, dm1b = drv.make_rdm1()                 # pyscf make_rdm1s convention
+dm2aa, dm2ab, dm2bb = drv.make_rdm2()        # pyscf make_rdm12s convention
+s2_phys = drv.measure_s2(ab_ovlp=W)          # PHYSICAL <S^2> for UHF orbitals (W = Ca.T@S@Cb)
+mi  = drv.mutual_information()               # spatial orbital-pair MI (norb x norb, nats)
+mis = drv.mutual_information(spin_orbital=True)   # spin-orbital MI (2*norb x 2*norb)
+# Bond-dimension extrapolation: project the retained MPS DOWN step by step (no warm-up —
+# the first sweep re-decimates to the new max_bond, the rest re-optimize) and collect the
+# (energy, dw) pairs. project() also goes UP (a bond dimension grows ≤ 4x per sweep).
+e2, dw2 = drv.project(max_bond=2000, n_sweeps=2, e_conv=1e-6)
+e3, dw3 = drv.project(max_bond=1500, n_sweeps=2, e_conv=1e-6)
+e4, dw4 = drv.compute(max_bond=1500, n_sweeps=2)   # compute = fresh run; drops the previous MPS
+drv.cleanup()
+```
+
+UHF (spin-unrestricted) constructor — separate α/β one-electron blocks and αα/αβ/ββ
+two-electron blocks, chemist notation (`g2e_ab`: electron 1 = α, electron 2 = β):
+
+```python
+drv = q.Dmrg(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore, n_elec, two_sz, gpu=True, ...)
+```
+
+Multi-rank: **every** session method is collective — all ranks of the run's communicator
+call it in the same order (`compute`, the measurements and `cleanup` contain collectives).
+
+### Constructor parameters (computational)
+
+| kwarg | type (default) | meaning |
+|---|---|---|
+| `gpu` | bool (env `DMRG_QOPS_GPU`) | device-resident matvec + renormalization; falls back to CPU when no device is present |
+| `ooc` | bool (env `DMRG_QOPS_OOC`) | page renormalized blocks to disk (out-of-core operator streaming); also where the retained MPS lives |
+| `profiling` | int 0–3 (0) | 0 silent · 1 per-sweep summary tree · 2 + per-bond blocks (`##### Bond`, `[bondT]`, `[vram]`, `[pqform]`) · 3 + deep debug (plan signatures, arena stats) |
+| `n_threads` | int (OMP_NUM_THREADS) | OpenMP threads per rank |
+| `gpu_device` | int (−1) | CUDA device index for this process (map local rank → device); −1 = runtime default |
+| `gpu_chunk_doubles` | long (0 = adaptive) | explicit U/V stage-buffer budget per buffer (doubles); overrides the adaptive VRAM split |
+| `plan_batch` | int (0 = 32768) | matvec plan build batch (host-RAM bound of the per-term transient) |
+| `pq_stored` | int (0) | P/Q storage mode, see the gate of the same name below |
+| `scratch_dir` | str (env `DMRG_QOPS_SCRATCH` → `TMPDIR` → `.`) | OOC scratch root; a unique `host_pid_token` subdirectory is created inside |
+| `tuning` | dict (None) | engine gates by name — the full table below. Applied last (wins over the environment and the explicit kwargs) |
+| `comm` | mpi4py comm / int (None) | MPI communicator (or Fortran handle); None = `MPI_COMM_WORLD`; a 1-rank communicator is the serial case |
+
+### Methods
+
+| method | returns | meaning |
+|---|---|---|
+| `compute(max_bond, n_sweeps, warmup_bond=0, e_conv=0.0)` | (float, float) | run the DMRG, retain the MPS. **One sweep = one direction** (the Block2/Focus convention): sweeps alternate forward/backward starting forward, so a full round trip is 2 sweeps and the run may end on either chain end. Returns `(energy, discarded_weight)` — the lowest sweep energy (incl. `ecore`) and the FINAL sweep's max discarded weight (Σ of the density-matrix eigenvalues not kept, normalized — the pair a bond-dimension extrapolation needs). `warmup_bond` caps the warm-up seed dimension (0 = `max_bond`). `e_conv > 0` = energy convergence criterion in Ha: stop once \|dE\| between consecutive sweeps drops below it (`n_sweeps` becomes the MAXIMUM; the per-sweep dE is printed in the profiling summary, and a warning is logged when the criterion is never met) |
+| `project(max_bond, n_sweeps, e_conv=0.0)` | (float, float) | project the retained MPS to a DIFFERENT bond dimension (up or down) and re-optimize: resumes sweeping from the retained state — no warm-up, starting on whichever chain end the previous run finished; the first sweep's per-bond decimation performs the projection, the remaining sweeps re-optimize (a bond dimension grows by at most 4× per sweep, so large increases need several). The projected state REPLACES the retained MPS; returns `(energy, discarded_weight)` and honors `e_conv` like `compute()`. Throws without a retained MPS |
+| `measure_s2(ab_ovlp=None)` | float | ⟨Ŝ²⟩ of the retained MPS (spin-contamination check; log also prints S from S(S+1)=⟨S²⟩). **Without `ab_ovlp`**: the cheap sweep-pass value in the same-spatial-basis convention Ŝ₊ = Σᵢ a†ᵢαaᵢβ (identical to Block2's native spin-square MPO — verified); NOT physical for **UHF orbitals** (Cα ≠ Cβ). **With `ab_ovlp` = the α/β active-MO overlap W = CαᵀS_AO Cβ** (norb×norb): the PHYSICAL ⟨Ŝ²⟩ via the RDM contraction (pyscf `spin_square_general` port; gated exactly against UHF-FCI). Serial only |
+| `make_rdm1()` | (ndarray, ndarray) | spin-resolved 1-RDMs `(dm1a, dm1b)`, norb×norb, pyscf `make_rdm1s` convention `dm1[p,q] = ⟨a†_q a_p⟩`. Lazy dedicated exact pass over the retained MPS, cached until the next `compute()`/`project()`/`cleanup()`. Serial (np=1) only |
+| `make_rdm2()` | (ndarray, ndarray, ndarray) | spin-resolved 2-RDMs `(dm2aa, dm2ab, dm2bb)`, norb⁴, pyscf `make_rdm12s` convention `dm2ab[p,q,r,s] = ⟨a†_pα a†_rβ a_sβ a_qα⟩` — feed `pyscf.fci.spin_op.spin_square_general` directly. Same pass/cache. Element-wise gated against pyscf FCI (RHF + UHF); energy reconstruction Σh·γ + ½Σg·Γ = E is a suite gate |
+| `mutual_information(spin_orbital=False)` | ndarray | orbital-pair mutual information I_pq = ½(S1_p + S1_q − S2_pq), nats, diagonal 0 (the Block2/QCMaquis convention — gated exactly against the mode-reordering partial trace == Block2 `get_orbital_entropies`). `spin_orbital=True`: 2·norb × 2·norb over spin orbitals (index p·2+s, s: 0 = α), assembled exactly from the RDMs. Spatial needs an extra exact pass (renormalized transition operators); serial only |
+| `orbital_entropy()` | list[float] | single-orbital von-Neumann entropies per SPATIAL orbital (nats) |
+| `spin_orbital_entropy()` | list[float] | single-orbital entropies per SPIN orbital (2·norb values, index `i*2+s`, s: 0 = α, 1 = β) |
+| `discarded_weight()` | float | the last `compute()`'s final-sweep max discarded weight (same value the tuple returned) |
+| `sweeps_done()` | int | sweeps the last `compute()` actually executed (< `n_sweeps` on early convergence) |
+| `converged()` | bool | whether the last `compute()` met its `e_conv` criterion (`False` when `e_conv` was off) |
+| `cleanup()` | — | drop the retained MPS (frees RAM, removes the scratch directory) |
+| `has_mps()` | bool | whether a converged MPS is currently retained |
+
+The discarded weight is also logged: per sweep in the summary (`Discarded weight …  (max over
+this sweep's decimations)`) and per bond in the `[bondT]` line (`· dw 1.23e-04`, profiling ≥ 2).
+
+Both measurements share one lazy pass over the retained MPS (run on the first call, cached
+until the next `compute()`/`cleanup()`). Planned session methods: bond-dimension
+down-projection (DMRG extrapolation), 1-RDM.
+
+---
+
+## Module helpers
+
+| function | meaning |
+|---|---|
+| `version()` | library version string |
+| `gpu_vram_peak_mib()` / `gpu_pool_peak_mib()` | peak device memory observed so far this process (readable mid-run, e.g. from a SIGTERM handler) |
+
+---
+
+## Engine gates (the `tuning` dict / `DMRG_*` environment variables)
+
+Every gate exists as an environment variable (read once at run entry) **and** as a `tuning`
+key on the `Dmrg` constructor. Precedence: environment < explicit kwargs < `tuning`.
+"Tristate" gates take −1 = adaptive/auto (default), 0 = force off, 1 = force on. Budgets
+are in **doubles** (× 8 = bytes). Under MPI the configuration is broadcast from rank 0, so
+all ranks always compute with identical gates.
+
+Defaults are chosen so that **no gate needs touching for a correct, fast run** — they are
+kill switches for A/B isolation, VRAM/host-RAM budgets for machines where the adaptive
+choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
+
+### Davidson eigensolver
+
+| tuning key | env var | type (default) | function |
+|---|---|---|---|
+| `dav_maxdim` | `DMRG_QOPS_DAV_MAXDIM` | int (40) | Krylov subspace cap of the device Davidson. Also sizes the V/W VRAM reserve (2·maxdim·n doubles) subtracted from the U/V budget — smaller values free VRAM for larger GEMM chunks (16 is a good A/B). Floor 8. |
+| `dav_rtol` | `DMRG_QOPS_DAV_RTOL` | float (1e-7) | residual-norm convergence threshold of every bond solve |
+| `dav_rtol_warm` | `DMRG_QOPS_DAV_RTOL_WARM` | float (0 = off) | LOOSER threshold for the first `dav_warm_sweeps` sweeps (early sweeps refine the basis anyway — tight per-bond convergence there only buys matvecs) |
+| `dav_warm_sweeps` | `DMRG_QOPS_DAV_WARM_SWEEPS` | int (0) | how many leading sweeps use `dav_rtol_warm` |
+| `host_davidson` | `DMRG_QOPS_HOST_DAVIDSON` | bool (false) | kill switch: force the host Davidson loop (device matvec per iteration, subspace on CPU). Debug/fallback only — much slower. |
+
+### Matvec plan / complementary-operator forming
+
+| tuning key | env var | type (default) | function |
+|---|---|---|---|
+| `gpu_chunk_doubles` | `DMRG_COMP_GPU_CHUNK` | long (0 = adaptive) | U/V stage-buffer budget per buffer. Adaptive = free VRAM minus d_op/Ψ/σ/Davidson reserve, split in two. Set explicitly for deterministic multi-process budgeting. |
+| `plan_batch` | `DMRG_COMP_PLAN_BATCH` | int (0 = 32768) | terms per plan-build batch — bounds the host transient of the per-term descriptor build |
+| `gemm_streams` | `DMRG_COMP_GEMM_STREAMS` | tristate (−1 = on) | issue the matvec batched-GEMM stages over 4 concurrent CUDA streams (fills the device at small batchCounts). 0 = sequential default stream (kill switch / A-B). |
+| `form_resident` | `DMRG_COMP_FORM_RESIDENT` | tristate (−1) | formed comp-ops (S/P/Q values built in d_op): −1 keeps them RESIDENT when they fit VRAM, else ROLLS through a window re-formed per chunk per apply. 1/0 forces the mode. |
+| `form_chunk_doubles` | `DMRG_COMP_FORM_CHUNK` | long (0 = 128 Mi) | rolling forming-window budget |
+| `form_persist_doubles` | `DMRG_COMP_FORM_PERSIST` | long (−1 = adaptive) | partial formed-residency budget in rolling mode (the hottest window blocks are formed once per bond instead of per chunk). 0 disables. |
+| `no_compshell` | `DMRG_COMP_NO_COMPSHELL` | bool (false) | kill switch: materialize the comp-ops on the host and upload them (the GPU never forms). A/B isolation of the device forming. |
+
+### Device memory / chunk budgets
+
+| tuning key | env var | type (default) | function |
+|---|---|---|---|
+| `gpu_managed` | `DMRG_QOPS_GPU_MANAGED` | tristate (−1) | d_op in CUDA managed (unified) memory as a LAST RESORT when the operators cannot fit VRAM as plain allocations. 1/0 forces. Managed paging is slow — treat a forced 1 as an experiment. |
+| `gemm_chunk_doubles` | `DMRG_GEMM_CHUNK` | long (0 = 32 Mi) | per-operand buffer cap of the generic batched-GEMM helper (warm-up/CPU-grow path) |
+| `resident_chunk_doubles` | `DMRG_RESIDENT_CHUNK` | long (0 = 8 Mi) | stage-1 intermediate budget of the resident renorm batch (legacy path) |
+| `grow_res_chunk_doubles` | `DMRG_GROW_RES_CHUNK` | long (0 = 256 Mi) | grow-projection result-pool cap (formed facs + intermediates per executor chunk). Raise on big cards for fewer/larger chunks. |
+| `wastack_chunk_doubles` | `DMRG_WASTACK_CHUNK` | long (0 = 256 Mi) | per-group result-pool budget of the W·Astack P/Q forming |
+| `formpq_resident` | `DMRG_FORMPQ_RESIDENT` | tristate (−1) | on-demand-formed P/Q outputs stay device-resident (referenced by the matvec) when they fit; 0 forces the host path |
+| `ab_stash_doubles` | `DMRG_AB_STASH` | long (−1 = 1 Gi) | cross-bond device-resident A/B stash budget (the grow's outputs stay on the GPU for the next bond's forming/projection). 0 disables the stash. |
+
+### P/Q storage mode
+
+| tuning key | env var | type (default) | function |
+|---|---|---|---|
+| `ab_offload` | `DMRG_QOPS_AB_OFFLOAD` | 0/1 (0) | **experimental, opt-in**: A/B host-offload — the grow spills the renormalized A/B per-op to the OOC scratch and keeps diagonal stubs on the host; consumers hydrate per bond. Exact/bit-identical (gated), but the peak-RAM saving lands with the stash-consumption follow-up — keep 0 for production until then. Requires `gpu` + `ooc` + mode B |
+| `pq_stored` | `DMRG_QOPS_PQ_STORED` | int (0) | 0 = **mode B**: P/Q are never stored — formed on demand at the consuming bond (smallest blocks/disk; the per-sweep price is printed as `[pqform]` at profiling ≥ 2). 1 = **mode A**: P/Q renormalized recursively and stored/serialized like A/B (no forming, larger stores — the many-node mode). |
+
+### MPI transport
+
+| tuning key | env var | type (default) | function |
+|---|---|---|---|
+| `device_mpi` | `DMRG_QOPS_DEVICE_MPI` | tristate (−1 = auto) | pass device pointers into the MPI collectives / bootstrap NCCL. 0 = kill switch: host-staged transport everywhere (also skips NCCL). |
+| `s_device_reduce` | `DMRG_QOPS_S_DEVICE_REDUCE` | bool (false) | force the matvec-S device-region reduce without a device transport (host-staged allreduce) — test/CI knob; normally auto when NCCL or CUDA-aware MPI is up |
+
+### Out-of-core
+
+| tuning key | env var | type (default) | function |
+|---|---|---|---|
+| `async_ooc` | `DMRG_QOPS_ASYNC_OOC` | bool (false) | asynchronous write-back + prefetch worker threads for the block paging (hides most disk waits behind compute; the residual is reported in the `ooc` summary row) |
+
+### Diagnostics
+
+| tuning key | env var | type (default) | function |
+|---|---|---|---|
+| `debug` | `DMRG_QOPS_DEBUG` | bool (false) | warm-up sector-coverage lines + per-bond `[PLAN]` host-memory dumps |
+| `gemm_prof` | `DMRG_GEMM_PROF` | bool (false) | per-call prep/gemm/D2H split of the generic batched-GEMM helper |
+
+### Environment-only knobs (no tuning key)
+
+| env var | function |
+|---|---|
+| `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` | thread counts; the engine pins BLAS to 1 thread during sweeps (its own OpenMP parallelism) unless `OPENBLAS_NUM_THREADS` is set explicitly |
+| `DMRG_QOPS_SCRATCH` | OOC scratch root (the `scratch_dir` kwarg supersedes it) |
+| `DMRG_QOPS_PROF` | legacy switch for the fine-grained profilers — superseded by the `profiling` kwarg |
+| `DMRG_QOPS_GPU` / `DMRG_QOPS_OOC` / `DMRG_QOPS_DEVICE` / `DMRG_QOPS_WARMUP_BD` / `DMRG_QOPS_E_CONV` | env defaults of the `gpu` / `ooc` / `gpu_device` / `warmup_bond` / `e_conv` kwargs |

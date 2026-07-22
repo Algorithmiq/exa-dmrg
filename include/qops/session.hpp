@@ -1,0 +1,149 @@
+// QopsSession — the driver object for the compute-then-measure workflow. The session is
+// constructed with the SYSTEM (integrals, target sector) and the COMPUTATIONAL parameters
+// (GPU/OOC/threads/scratch/communicator — a QopsOptions); compute() runs the DMRG for given
+// per-run parameters (bond dimension, sweeps, warm-up seed) and RETAINS the converged MPS —
+// the block/isometry files stay in the OOC scratch (or in RAM without OOC) instead of being
+// torn down. Measurements then run on demand against the retained state (measure_s2(),
+// orbital_entropy(); RDMs and bond-dimension down-projection for extrapolation are the
+// intended next methods). The session holds AT MOST ONE MPS: a new compute() drops the previous
+// state first, and cleanup() (or destruction) deletes it — the MPS is never meant to outlive
+// the Python script (it grows too large to keep around).
+//
+// Multi-rank: like compute(), the measurement methods and cleanup() are COLLECTIVE — every rank
+// of the run's communicator must call them in the same order (the measurement completes
+// owned-share partials with an Allreduce; each rank reads its own scratch).
+#pragma once
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "common/fcidump.hpp"
+#include "qops/async_ooc.hpp"
+#include "qops/block_pager.hpp"
+#include "qops/blockvec.hpp"
+#include "qops/dmrg_qops.hpp"
+#include "qops/measure.hpp"
+#include "qops/qops.hpp"
+#include "qops/rdm.hpp"
+#include "qops/renorm_bs.hpp"
+
+namespace dmrg {
+
+// The retained end-of-run state — what the sweep driver hands over instead of tearing down
+// (run_dmrg_qops's `keep` parameter). The MPS proper is the isometry chains (CsysBc/CenvBc) +
+// the final bond-0 two-site state (psi0); the renormalized blocks carry the stored operators the
+// measurements read. With OOC the blocks/isometries live in the pager's scratch directory
+// (loaded on demand); destroying the pager removes it. Member order: the pager must outlive the
+// async front-end (ooc drains its queue against live files) — members destroy in reverse
+// declaration order, so pager is declared FIRST.
+struct SessionState {
+    int K = 0, n_elec = 0, two_sz = 0, max_bond = 0;
+    bool use_ooc = false;
+    std::unique_ptr<BlockPager> pager;
+    std::unique_ptr<AsyncOoc> ooc;
+    RenormBlock vac;
+    std::vector<RenormBlock> Lblk, Rblk;
+    std::vector<BlockC> CsysBc, CenvBc;
+    // The final converged two-site state and where it lives: bond 0 after a backward half,
+    // bond K-2 after a forward half (halves alternate — a run may end on either chain end).
+    DotBlockVec psi0;
+    // In-RAM retention of the per-bond warm-start guesses (both directions; with OOC they live
+    // on the pager instead). A resumed run seeds its Davidson solves from these — without them
+    // the early bonds of the first resumed sweep start from random vectors, under-converge, and
+    // the bad state propagates through the prediction/decimation chain.
+    std::vector<DotBlockVec> guessF, guessB;
+    int psi_bond = 0;
+    bool psi_fwd = false;  // true = the last half was forward (isometries fresh on the L side)
+    bool valid() const { return K > 0; }
+};
+
+class QopsSession {
+  public:
+    // System + computational parameters; per-run parameters (max_bond, n_sweeps, warmup_bond,
+    // e_conv) belong to compute().
+    QopsSession(FCIDUMP fd, int n_elec, int two_sz, QopsOptions opts);
+    ~QopsSession() = default;  // SessionState teardown removes the scratch (pager last)
+    QopsSession(const QopsSession&) = delete;
+    QopsSession& operator=(const QopsSession&) = delete;
+
+    // Run the DMRG and retain the converged MPS (drops a previously retained one first — the
+    // session holds at most one). Returns the lowest sweep energy (incl. ecore). e_conv > 0
+    // activates the energy convergence criterion: stop once |dE| between consecutive sweeps
+    // drops below it (n_sweeps becomes the maximum; a warning is printed if never met).
+    double compute(int max_bond, int n_sweeps, int warmup_bond = 0, double e_conv = 0.0);
+
+    // PROJECT the retained MPS to a different bond dimension (up OR down) and re-optimize:
+    // resumes sweeping from the retained state (no warm-up) with the new max_bond — the
+    // per-bond decimation of the first sweep performs the projection, the remaining sweeps
+    // re-optimize in the new basis (growing a bond dimension multiplies it by at most 4 per
+    // sweep, so large increases need several). The projected state REPLACES the retained MPS
+    // (the session still holds exactly one); energy/dw/sweeps_done/converged update like
+    // compute(). The bond-dimension extrapolation workflow: compute at the largest affordable
+    // max_bond, then project downward step by step, collecting (energy, dw) pairs. Throws
+    // without a retained state.
+    double project(int max_bond, int n_sweeps, double e_conv = 0.0);
+
+    // On-demand observables of the retained MPS (one shared measurement pass, run lazily and
+    // cached until the next compute()/cleanup()). Throws without a retained state.
+    double measure_s2();
+
+    // Spin-resolved reduced density matrices of the retained MPS, in the pyscf make_rdm12s
+    // conventions (see qops/rdm.hpp) — lazily computed by a dedicated exact pass and cached
+    // until the next compute()/project()/cleanup(). Serial only (np = 1): the stored operator
+    // families are owned-share under MPI.
+    const RdmResults& rdms();
+
+    // Physical ⟨S²⟩ from the RDMs: ab_ovlp = the α/β active-MO overlap W = CαᵀS_AO Cβ (K×K,
+    // row-major). With UHF orbitals the α/β spatial bases differ and the plain measure_s2()
+    // convention (identical bases) is NOT the physical value — this contraction (a port of
+    // pyscf's spin_square_general) folds the overlap in. Pass W = 1 (identity) to reproduce
+    // the same-basis value from the RDMs.
+    double measure_s2_ovlp(const std::vector<double>& ab_ovlp);
+
+    // Mutual information I_pq = ½·(S1_p + S1_q − S2_pq)·(1 − δ_pq) (nats, the Block2/QCMaquis
+    // convention). spatial: K×K over spatial orbitals (two-orbital RDMs need up-to-4-operator
+    // single-orbital correlators — computed exactly by an auxiliary pass); spin-orbital:
+    // 2K×2K over spin orbitals, index i·2+s with s: 0 = α (assembled exactly from the RDMs).
+    std::vector<double> mutual_information(bool spin_orbital = false);
+    std::vector<double> orbital_entropy();       // per SPATIAL orbital (nats)
+    std::vector<double> spin_orbital_entropy();  // per SPIN orbital, index i·2+s (0 = α)
+
+    // Max discarded weight of the last compute()'s FINAL sweep (NaN before any compute) — the
+    // truncation error that pairs with the energy for bond-dimension extrapolation.
+    double discarded_weight() const { return dw_; }
+
+    // Sweeps the last compute() executed (< n_sweeps on early convergence) and whether its
+    // e_conv criterion was met (always false when e_conv was off / before any compute).
+    int sweeps_done() const { return sweeps_done_; }
+    bool converged() const { return converged_; }
+
+    // Drop the retained MPS: frees the blocks/isometries and removes the OOC scratch directory.
+    void cleanup();
+    bool has_mps() const { return st_.valid(); }
+
+  private:
+    void ensure_measured();  // the post-run forward measurement pass (see session.cpp)
+    // Transport the retained Ψ across every bond (forward or backward — whichever matches the
+    // retained chain end) and call visit(psi, b) once per bond. The shared walk behind the
+    // measurement, RDM and mutual-information passes.
+    void walk_bonds(const std::function<void(const DotBlockVec&, int)>& visit);
+    void ensure_rdm();
+    const RenormBlock& load_L(int b);  // L block of bond b (vacuum at b = 0); OOC-transparent
+    const RenormBlock& load_R(int b);  // R block of bond b (vacuum at b = K-2)
+
+    FCIDUMP fd_;
+    QopsOptions opts_;
+    int n_elec_, two_sz_;
+    SessionState st_;
+    double dw_;  // last compute()'s final-sweep max discarded weight
+    int sweeps_done_ = 0;
+    bool converged_ = false;
+    bool measured_ = false;
+    Measurements meas_;
+    bool rdm_done_ = false;
+    RdmResults rdm_;
+    RenormBlock scratch_blk_;  // transient holder for OOC-loaded blocks in load_L/load_R
+};
+
+}  // namespace dmrg

@@ -6,8 +6,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -30,15 +33,39 @@
 namespace dmrg {
 
 namespace {
-// Index of dot matrix D in `dots`, appending it if new. Factors that share a dot are
-// bit-identical (dot_eq), and the assigned ids depend only on insertion order — which the
-// recipe loops fix — so the id assignment is deterministic.
-int dot_id(std::vector<DenseMatrix>& dots, const DenseMatrix& D) {
-    for (int k = 0; k < static_cast<int>(dots.size()); ++k)
-        if (dot_eq(dots[k], D)) return k;
-    dots.push_back(D);
-    return static_cast<int>(dots.size()) - 1;
-}
+// Hash index over the shared `dots` pool. The former dot_id was a LINEAR scan × dot_eq per
+// recipe entry — at large K that is millions of entries × hundreds of dots, the dominant
+// grow/recipe host cost. The index hashes the dot's content (zero-normalized: matmul products
+// carry -0.0 where sums carry +0.0, and dot_eq compares by VALUE) and verifies bucket hits with
+// dot_eq — ids match the linear scan exactly (first equal wins; the pool never holds value
+// duplicates), so the recipes stay bit-identical. Each recipe builder constructs a local index
+// over the shared pool (re-indexing the prefix earlier builders appended — cheap, ~100s of dots).
+struct DotIndex {
+    std::vector<DenseMatrix>& dots;
+    std::unordered_map<std::uint64_t, std::vector<int>> h;
+    explicit DotIndex(std::vector<DenseMatrix>& d) : dots(d) {
+        for (int k = 0; k < static_cast<int>(d.size()); ++k) h[hash(d[k])].push_back(k);
+    }
+    static std::uint64_t hash(const DenseMatrix& D) {
+        std::uint64_t x = 1469598103934665603ull ^ (static_cast<std::uint64_t>(D.rows()) << 32 ^
+                                                    static_cast<std::uint64_t>(D.cols()));
+        for (const double v : D.data()) {
+            const double z = v + 0.0;  // -0.0 → +0.0 (value hash, matching dot_eq's ==)
+            std::uint64_t b;
+            std::memcpy(&b, &z, sizeof b);
+            x = (x ^ b) * 1099511628211ull;
+        }
+        return x;
+    }
+    int id(const DenseMatrix& D) {
+        std::vector<int>& bucket = h[hash(D)];
+        for (int k : bucket)
+            if (dot_eq(dots[k], D)) return k;
+        dots.push_back(D);
+        bucket.push_back(static_cast<int>(dots.size()) - 1);
+        return static_cast<int>(dots.size()) - 1;
+    }
+};
 
 // Shared device-resident reduction for forming a family's factor lists (cre/A/B/S/H) on the GPU: one
 // out block per (key, dot-id, out-bra, out-ket); each contribution adds its sector blocks with its
@@ -60,7 +87,11 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
     auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
     OpPool op;
     std::vector<int> out_size, out_rows, out_cols;
-    std::map<std::array<int, 7>, int> outmap;  // (key0..3, did, out-bra, out-ket) → out idx
+    // O(1) lookup — the recipe loop hits this once per (contribution, source block), millions of
+    // times per bond; the ordered std::map's log-n array compares were a dominant compS host cost.
+    // Consumers below iterate a SORTED snapshot, so the emitted structures stay byte-identical to
+    // the former ordered-map walk.
+    std::unordered_map<std::array<int, 7>, int, ArrayHash> outmap;
     std::vector<ResidentRed> reds;
     for (const SContrib& c : recipe) {
         const BlockSparseOp& src = *c.src;
@@ -70,8 +101,10 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
             if (c.parKet) w *= parity(src.ket[x]);
             const int ob = c.tr ? src.ket[x] : src.bra[x];  // transpose swaps bra/ket
             const int ok = c.tr ? src.bra[x] : src.ket[x];
-            const int rows = c.tr ? src.blk[x].cols() : src.blk[x].rows();
-            const int cols = c.tr ? src.blk[x].rows() : src.blk[x].cols();
+            // VIRTUAL dims: a stub A/B source (host-offload) stores only its diagonal — shapes
+            // must come from brows/bcols (== blk dims for full blocks) and data from the ctx.
+            const int rows = c.tr ? src.bcols(x) : src.brows(x);
+            const int cols = c.tr ? src.brows(x) : src.bcols(x);
             const std::array<int, 7> okey{c.key[0], c.key[1], c.key[2], c.key[3], c.did, ob, ok};
             auto oit = outmap.find(okey);
             int oidx;
@@ -85,7 +118,9 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
                 oidx = oit->second;
             }
             ResidentRed r;
-            r.res_src = op.add(src.blk[x]);
+            // Virtual size (== data().size() for full blocks): a stub's pool entry must cover
+            // the full block the ctx-resident device copy holds.
+            r.res_src = op.add_ptr(src.blk[x].data().data(), rows * cols);
             r.out_idx = oidx;
             r.weight = w;
             r.src_pool = 0;
@@ -95,6 +130,10 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
             reds.push_back(r);
         }
     }
+    // Sorted snapshot (== the former std::map iteration order) for every consumer below — the
+    // keep list and the host fac assembly emit in exactly the old deterministic order.
+    std::vector<std::pair<std::array<int, 7>, int>> outs(outmap.begin(), outmap.end());
+    std::sort(outs.begin(), outs.end());
     std::vector<std::vector<double>> out;
     if (keep_dev) {
         // Stash each output block into the caller's rank-uniform device region (whole-block copy —
@@ -102,8 +141,8 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
         // it is identical on every rank; owner-partial values land at fixed offsets, un-touched slots
         // stay zero (the caller's alloc_resident zeroes them) → gpu_allreduce_region sums correctly.
         std::vector<std::array<long, 5>> keep;
-        keep.reserve(outmap.size());
-        for (const auto& kv : outmap) {
+        keep.reserve(outs.size());
+        for (const auto& kv : outs) {
             const auto it = region_off->find(kv.first);
             // Every output block MUST have a region slot: the caller's Δq layout enumerates every
             // allowed sector pair for every (key, did) in the recipe (zero-dot contributions are
@@ -143,7 +182,7 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
         for (const SContrib& c : recipe)
             blocks.emplace(std::array<int, 5>{c.key[0], c.key[1], c.key[2], c.key[3], c.did},
                            BlockSparseOp());
-    for (const auto& kv : outmap) {
+    for (const auto& kv : outs) {
         const int oidx = kv.second;
         const std::array<int, 7>& k = kv.first;
         BlockSparseOp& bs = blocks[{k[0], k[1], k[2], k[3], k[4]}];
@@ -206,7 +245,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_repack(std::map<std::array<int, 4>, D
 std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const std::vector<SContrib>& recipe, const std::vector<DenseMatrix>& dots,
     const std::vector<SecRange>& secs, const BlockC& C, GpuBondCtx* ab_ctx = nullptr,
-    std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr, const GpuBondCtx* src_ctx = nullptr) {
+    std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr, const GpuBondCtx* src_ctx = nullptr,
+    bool ab_offload = false) {
     auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
     // Group the recipe by (family, output operator key). The family tag keeps e.g. S {i,s,0,0} distinct
     // from A {i,0,0,0} in the UNIFIED call. keyList is SORTED so a chunk is a contiguous range of operators
@@ -311,8 +351,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 if (c.parKet) w *= parity(src.ket[x]);
                 const int ob = c.tr ? src.ket[x] : src.bra[x];
                 const int ok = c.tr ? src.bra[x] : src.ket[x];
-                const int rows = c.tr ? src.blk[x].cols() : src.blk[x].rows();
-                const int cols = c.tr ? src.blk[x].rows() : src.blk[x].cols();
+                // VIRTUAL dims (brows/bcols == blk dims for full blocks): a stub A/B source
+                // (host-offload) stores only its diagonal — its real shape must come from the
+                // virtual dims, and its data from the ctx-resident device copy.
+                const int rows = c.tr ? src.bcols(x) : src.brows(x);
+                const int cols = c.tr ? src.brows(x) : src.bcols(x);
                 const std::array<int, 3> fk{c.did, ob, ok};
                 auto it = fbmap.find(fk);
                 int fi;
@@ -324,7 +367,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                     fi = it->second;
                 }
                 facs[fi].contribs.push_back(
-                    {src.blk[x].data().data(), static_cast<int>(src.blk[x].data().size()), w, c.tr});
+                    {src.blk[x].data().data(), src.brows(x) * src.bcols(x), w, c.tr});
             }
         }
         // (2) estimate each fac's projection res (fac + P1 + M) from the C block dims (size arithmetic, no
@@ -549,7 +592,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // Device-resident A,B stash: pre-assign a device offset (doubles) for every A,B (family 1,2)
     // output block, so the chunk loop can D2D-accumulate them into ab_ctx's buffer instead of the wastack
     // re-uploading them from host. Offset is by cumulative out-block size; a block seen in >1 sub-plan
-    // (cross-chunk accumulate) gets ONE offset (the atomicAdd stash sums the contributions, matching the
+    // (cross-chunk accumulate) gets ONE offset (the keep gather sums the contributions, matching the
     // host unpack). ab_layout (keyed {family,k0..3,bra,ket}) lets the caller map its host A,B blocks here.
     // The A,B device stash is CONDITIONAL on a VRAM budget. If the full A,B
     // footprint ≤ budget, stash it device-resident (D2D from the fap output) so the wastack references it
@@ -574,6 +617,12 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             }
         }
         std::size_t STASH_BUDGET = 1u << 30;  // doubles (8 GB) — the moderate-bond-dimension case
+        // ACTIVE A/B host-offload: the stash GATES the spill (spill_ab is layout-gated), so the
+        // 8-GB perf default would cut the RAM saving off exactly where the A/B get big (the
+        // n16 BD=6000 OOM: stash → 0 from the bond where A/B crossed 8 GB, blocks stayed full,
+        // host RAM reverted to the un-offloaded profile). Under offload only the free-VRAM-aware
+        // cap below limits the stash; DMRG_AB_STASH still overrides.
+        if (ab_offload) STASH_BUDGET = std::numeric_limits<std::size_t>::max();
         if (qops_cfg().ab_stash_doubles >= 0)
             STASH_BUDGET = static_cast<std::size_t>(qops_cfg().ab_stash_doubles);
         // Free-VRAM-aware cap: the stash persists into the NEXT matvec, whose adaptive U/V budget
@@ -711,7 +760,8 @@ void comp_S_recipe_env(const RenormBlock& X, int p, const Integrals& ints,
     const DenseMatrix oP = so.parity.to_dense();
     const std::vector<int>& Sorb = X.e.orbs;
     const int ne = static_cast<int>(externals.size());
-    auto dotid = [&](const DenseMatrix& D) { return dot_id(dots, D); };
+    DotIndex didx(dots);
+    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](int i, int s, const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr) {
         recipe.push_back({{i, s, 0, 0}, dotid(D), &src, w, tr, false, false, /*family S*/3});  // env: parity in dot
     };
@@ -775,7 +825,8 @@ void comp_S_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
     const DenseMatrix Idot = so.identity.to_dense();
     const std::vector<int>& Sorb = X.e.orbs;
     const int ne = static_cast<int>(externals.size());
-    auto dotid = [&](const DenseMatrix& D) { return dot_id(dots, D); };
+    DotIndex didx(dots);
+    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](int i, int s, const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr,
                    bool parBra, bool parKet) {
         recipe.push_back({{i, s, 0, 0}, dotid(D), &src, w, tr, parBra, parKet, /*family S*/3});
@@ -1014,6 +1065,11 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(
         }
         for (auto& fd : facByDid) O.facs.push_back(std::move(fd.second));
     }
+    // Release the S/H region back to the pool: the scratch is a grow-only cache, and this region
+    // scales with M² of the freshly grown block (~33 GB at M=6000) — retained, it starves the
+    // NEXT bond's P/Q forming and the matvec's adaptive U/V budget (the n16 BD=6000 OOM at the
+    // first CN bond: 33 GB captive + 14 GB free < the ML=6000 forming ctx).
+    gpu_region_scratch_trim(std::size_t(4) << 30);
     return Sout;
 }
 
@@ -1063,7 +1119,8 @@ void comp_H_recipe_env(const RenormBlock& X, int p, const Integrals& ints, const
     const DenseMatrix oI = so.identity.to_dense();
     const std::vector<int>& Sorb = X.e.orbs;
     const ExplicitBlock dp = build_explicit_block({p});
-    auto dotid = [&](const DenseMatrix& D) { return dot_id(dots, D); };
+    DotIndex didx(dots);
+    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr) {
         recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, false, /*family H*/4});
     };
@@ -1106,7 +1163,8 @@ void comp_H_recipe_sys(const RenormBlock& X, int p, const Integrals& ints, const
     const DenseMatrix Idot = so.identity.to_dense();
     const std::vector<int>& Sorb = X.e.orbs;
     const ExplicitBlock dp = build_explicit_block({p});
-    auto dotid = [&](const DenseMatrix& D) { return dot_id(dots, D); };
+    DotIndex didx(dots);
+    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr, bool parKet) {
         recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, parKet, /*family H*/4});
     };
@@ -1202,7 +1260,8 @@ void comp_normal_recipe_env(const RenormBlock& X, int p, const BSBlock& bx, cons
     const std::vector<int>& Sorb = X.e.orbs;
     std::vector<int> orbs = Sorb;
     orbs.insert(orbs.begin(), p);  // env: {p} ∪ X.orbs
-    auto dotid = [&](const DenseMatrix& D) { return dot_id(dots, D); };
+    DotIndex didx(dots);
+    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](int fam, std::array<int, 4> key, const BlockSparseOp& src, const DenseMatrix& D) {
         recipe.push_back({key, dotid(D), &src, 1.0, false, false, false, fam});  // coeff 1, no parity (env)
     };
@@ -1246,7 +1305,8 @@ void comp_normal_recipe_sys(const RenormBlock& X, int p, const BSBlock& bx, cons
     const std::vector<int>& Sorb = X.e.orbs;
     std::vector<int> orbs = Sorb;
     orbs.push_back(p);  // sys: X.orbs ∪ {p}
-    auto dotid = [&](const DenseMatrix& D) { return dot_id(dots, D); };
+    DotIndex didx(dots);
+    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](int fam, std::array<int, 4> key, const BlockSparseOp& src, const DenseMatrix& D,
                    bool parBra, bool parKet) {
         recipe.push_back({key, dotid(D), &src, 1.0, false, parBra, parKet, fam});
@@ -1297,7 +1357,8 @@ void comp_PQ_recipe_env(const RenormBlock& X, int p, const Integrals& ints,
     const DenseMatrix oP = so.parity.to_dense();
     const DenseMatrix oI = so.identity.to_dense();
     const std::vector<int>& Sorb = X.e.orbs;
-    auto dotid = [&](const DenseMatrix& D) { return dot_id(dots, D); };
+    DotIndex didx(dots);
+    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](int fam, std::array<int, 4> key, const BlockSparseOp& src, const DenseMatrix& D,
                    double w) { recipe.push_back({key, dotid(D), &src, w, false, false, false, fam}); };
     for (int i : externals)
@@ -1357,7 +1418,8 @@ void comp_PQ_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
     const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
     const DenseMatrix Idot = so.identity.to_dense();
     const std::vector<int>& Sorb = X.e.orbs;
-    auto dotid = [&](const DenseMatrix& D) { return dot_id(dots, D); };
+    DotIndex didx(dots);
+    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](int fam, std::array<int, 4> key, const BlockSparseOp& src, const DenseMatrix& D,
                    double w, bool parBra, bool parKet) {
         recipe.push_back({key, dotid(D), &src, w, false, parBra, parKet, fam});
@@ -1455,7 +1517,7 @@ void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool 
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const RenormBlock& X, int p, const Integrals& ints, const std::vector<int>& externals,
     const BlockC& C, GpuBondCtx* ab_ctx, std::map<std::array<int, 7>, std::size_t>* ab_layout,
-    const GpuBondCtx* src_ctx) {
+    const GpuBondCtx* src_ctx, bool ab_offload) {
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
     std::vector<SContrib> recipe;
@@ -1468,12 +1530,13 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
           comp_PQ_recipe_sys(X, p, ints, externals, bx, so, recipe, dots);
       filter_sh_recipe(recipe, X); }  // multi-rank: partial S/H (owned contributions only)
     gpu_bs_release_matvec_buffers();  // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx);
+    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx,
+                                      ab_offload);
 }
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RenormBlock& X, int p, const Integrals& ints, const std::vector<int>& externals,
     const BlockC& C, GpuBondCtx* ab_ctx, std::map<std::array<int, 7>, std::size_t>* ab_layout,
-    const GpuBondCtx* src_ctx) {
+    const GpuBondCtx* src_ctx, bool ab_offload) {
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
     std::vector<SContrib> recipe;
@@ -1486,7 +1549,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
           comp_PQ_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
       filter_sh_recipe(recipe, X); }  // multi-rank: partial S/H (owned contributions only)
     gpu_bs_release_matvec_buffers();  // matvec done for this bond → free its pool so the grow reuses the VRAM
-    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx);
+    return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx,
+                                      ab_offload);
 }
 
 }  // namespace dmrg

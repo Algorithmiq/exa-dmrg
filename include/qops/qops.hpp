@@ -182,6 +182,12 @@ struct RenormBlock {
     // renormalized block is ~M²/S, not dense M²). cre[i][s] = a†, des[i][s] = a, over `secs`.
     std::vector<std::array<BlockSparseOp, 2>> cre, des;
     BlockSparseOp H;          // block H, block-sparse (Δq = 0)
+    // A/B host-offload marker: the A/B stores hold compact STUBS (diag column + true dims,
+    // bs_to_stub) — the real data lives in the pager's per-op AB file and/or the device stash.
+    // Consumers that read A/B VALUES from the host must hydrate first (driver hydrate rule /
+    // QopsSession::load_*); structural readers (term lists, forming layouts, fetch dims) work
+    // on stubs unchanged.
+    bool ab_stub = false;
     int dim() const { return e.dim; }
 
     // Dense-on-read reconstructions for the remaining dense consumers (the dense reference
@@ -292,19 +298,27 @@ class GpuBondCtx;  // per-bond device-resident operator context (qops/cuda_gemm.
 // the comp side's block-level P,Q on demand at the consuming bond (form_comp_P/Q_gpu from the
 // then-resident A,B: pure device GEMM), so P,Q never hit the host block, the serializer, or
 // the OOC scratch. Default true keeps the standalone/test behaviour.
+// ab_spill (optional, the A/B host-offload): when non-null, the freshly grown A/B operators are
+// MOVED into it (key {fam, gi, gj, s, t}; fam 1 = A, 2 = B) and the block keeps compact STUBS
+// (bs_to_stub) — the caller streams the spill to disk (AbWriter) while the device stash keeps
+// the working copy. The stash registration happens on the stub pointers, so the resident chain
+// keeps working; Y.ab_stub is set.
 RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
                                const std::vector<int>& externals, const BlockC& C,
                                const GpuBondCtx* in_ctx = nullptr, GpuBondCtx* out_ctx = nullptr,
                                const std::function<void()>& on_sources_done = {},
-                               bool form_pq = true);
+                               bool form_pq = true,
+                               std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill = nullptr);
 RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
                                     const std::vector<int>& externals, const BlockC& C,
                                     const GpuBondCtx* in_ctx = nullptr, GpuBondCtx* out_ctx = nullptr,
                                     const std::function<void()>& on_sources_done = {},
-                                    bool form_pq = true);
+                                    bool form_pq = true,
+                                    std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill = nullptr);
 
 // Apply a truncation C (dim x M) to every operator of an already-built block:
 // O -> Cᵀ O C. Used by the warm-up to cap a freshly grown (untruncated) block at M.
 RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C);
+
 
 }  // namespace dmrg

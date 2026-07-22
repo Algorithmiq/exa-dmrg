@@ -303,14 +303,17 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
 // src_ctx (optional): the PREDECESSOR block's resident stash (from the previous grow). Its A,B blocks
 // are REFERENCED as projection sources instead of being re-staged+re-uploaded — renormalized operators
 // stay on the GPU across bonds. Bit-identical (the resident copy == the host source).
+// ab_offload: the A/B host-offload is ACTIVE for this grow (the caller will spill stash-covered
+// A/B to disk). The stash then GATES the RAM saving, so its budget is the VRAM-aware cap alone —
+// the moderate 8-GB perf default would cut the offload off exactly where the blocks get big.
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const RenormBlock& X, int p, const Integrals& ints, const std::vector<int>& externals, const BlockC& C,
     GpuBondCtx* ab_ctx = nullptr, std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
-    const GpuBondCtx* src_ctx = nullptr);
+    const GpuBondCtx* src_ctx = nullptr, bool ab_offload = false);
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RenormBlock& X, int p, const Integrals& ints, const std::vector<int>& externals, const BlockC& C,
     GpuBondCtx* ab_ctx = nullptr, std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
-    const GpuBondCtx* src_ctx = nullptr);
+    const GpuBondCtx* src_ctx = nullptr, bool ab_offload = false);
 
 // Reassemble a DotOp into the full 4M×4M operator (for gating). materialize: dot is
 // the LEAST significant factor (system, X⊗dot); materialize_env: dot MOST significant

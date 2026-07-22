@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
 
 #include "qops/blockvec.hpp"
 #include "qops/dotblocks.hpp"
@@ -55,6 +56,10 @@ struct SweepTimers {
     // Same capture around build_comp (its only executor user is the comp-S device forming) —
     // the compS-form-gpu row's split + the grow row's second de-pollution term.
     double csf_rg[5] = {0, 0, 0, 0, 0}, csf_flops = 0;
+    // Mode-B (P/Q never stored) accounting: the VIRTUAL doubles of every on-demand-formed block
+    // P/Q store (this rank's share) — the bytes a stored-P/Q run would carry through every block
+    // save/load instead. Feeds the per-sweep [pqform] price line (profiling>=2).
+    double fpq_stored_doubles = 0;
     double ooc_save = 0, ooc_load = 0;  // sync-OOC disk I/O (async runs report residual waits instead)
 };
 
@@ -65,6 +70,7 @@ struct ProfSnap {
     double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
     double mvf = 0, gwf = 0;  // cumulative FP64 GEMM flops: matvec (GpuCompBs) / grow (resident executor)
     double fpq[5] = {0}, fpqf = 0;  // formPQ's executor share of rg[] / gwf (grow de-pollution)
+    double fpq_sd = 0;              // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)
     double csf[5] = {0}, csff = 0;  // comp-S forming's executor share (build_comp capture)
     double b_sys = 0, b_env = 0, b_cS = 0, b_cPQ = 0, b_asm = 0, b_fpq = 0, b_fp1 = 0;
     double b_csm = 0;  // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
@@ -88,8 +94,14 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
 // Print one summary block (per-rank mem/VRAM + the per-phase timing tree) for the delta b − a.
 // MUST be called on EVERY rank: it runs collectives (a per-rank memory gather + an aggregate-GPU
 // throughput allreduce) and then prints on rank 0 only. ooc_scratch_mb is the caller's per-rank
-// scratch size (only rank 0's is printed). deep adds the profiling=3 diagnostics.
+// scratch size — summed across ranks inside (each rank pages its own share to its own scratch
+// directory), so the printed figure is the run's TOTAL disk footprint. deep adds the
+// profiling=3 diagnostics.
+// dw (optional): the sweep's max discarded weight, printed next to the energy (NaN = no line —
+// the warm-up has no wavefunction truncation). de (optional): the energy difference vs the
+// previous sweep (NaN = no line — the first sweep and the warm-up have no predecessor).
 void prof_emit_summary(const char* label, double energy, const ProfSnap& a, const ProfSnap& b,
-                       double ooc_scratch_mb, bool use_ooc, bool deep);
+                       double ooc_scratch_mb, bool use_ooc, bool deep, double dw,
+                       double de = std::numeric_limits<double>::quiet_NaN());
 
 }  // namespace dmrg

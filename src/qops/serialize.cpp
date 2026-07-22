@@ -98,19 +98,35 @@ std::vector<SecRange> rd_secs(std::istream& is) {
 }  // namespace
 
 void write_bsop(std::ostream& os, const BlockSparseOp& op) {
-    // The format has no vrows/vcols fields — silently writing a compact shell would round-trip
-    // it as a (wrong) full operator. Shells never reach the pager; enforce that.
-    if (op.shell()) throw std::runtime_error("write_bsop: compact-shell operators are not serializable");
+    // Full operators keep the original format (count, bra, ket, blocks). Shells/stubs (the A/B
+    // host-offload writes stub stores through the block file) are tagged by a NEGATIVE count and
+    // additionally carry vrows/vcols — a round-trip preserves shell-ness exactly.
+    if (op.shell()) {
+        wr<std::int64_t>(os, -static_cast<std::int64_t>(op.nblocks()) - 1);
+        wr_vec<int>(os, op.bra);
+        wr_vec<int>(os, op.ket);
+        wr_vec<int>(os, op.vrows);
+        wr_vec<int>(os, op.vcols);
+        for (const DenseMatrix& b : op.blk) wr_dense(os, b);
+        return;
+    }
     wr<std::int64_t>(os, static_cast<std::int64_t>(op.nblocks()));
     wr_vec<int>(os, op.bra);
     wr_vec<int>(os, op.ket);
     for (const DenseMatrix& b : op.blk) wr_dense(os, b);
 }
 BlockSparseOp read_bsop(std::istream& is) {
+    // See write_bsop: negative count = shell/stub with vrows/vcols.
+
     BlockSparseOp op;
-    const auto nb = rd<std::int64_t>(is);
+    const auto tag = rd<std::int64_t>(is);
+    const std::int64_t nb = tag >= 0 ? tag : -(tag + 1);
     op.bra = rd_vec<int>(is);
     op.ket = rd_vec<int>(is);
+    if (tag < 0) {
+        op.vrows = rd_vec<int>(is);
+        op.vcols = rd_vec<int>(is);
+    }
     op.blk.reserve(static_cast<std::size_t>(nb));
     for (std::int64_t i = 0; i < nb; ++i) op.blk.push_back(rd_dense(is));
     return op;
@@ -138,6 +154,7 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
     // (grow_renorm_*, project_env_dotblocks, truncate_block), so the reader regenerates it
     // bit-identically instead of paying scratch space and load traffic for it.
     write_bsop(os, rb.H);
+    wr<std::uint8_t>(os, rb.ab_stub ? 1 : 0);  // A/B host-offload marker (stubs in A/B stores)
 }
 
 RenormBlock read_renorm_block(std::istream& is) {
@@ -166,6 +183,7 @@ RenormBlock read_renorm_block(std::istream& is) {
             rb.des[a][s] = bs_transpose(rb.cre[a][s]);  // regenerated, not stored (see writer)
         }
     rb.H = read_bsop(is);
+    rb.ab_stub = rd<std::uint8_t>(is) != 0;
     return rb;
 }
 

@@ -21,44 +21,40 @@ namespace dmrg {
 
 // Block-sparse device executor for one bond's complementary-operator matvec (Eqs. 9-13) — the device form of
 // CompBatched::apply_bs. Ψ/σ and the stage intermediates U/V are PACKED per (sector,sector) block
-// (VRAM ~S× smaller than a flat per-term nterm×M_L×M_R layout). Per apply: copy identity-O^R blocks +
-// colored/scaled O^R GEMMs into U, identity-O^L + O^L GEMMs into V, ζ-reduction into σ. The parity
+// (VRAM ~S× smaller than a flat per-term nterm×M_L×M_R layout). Per apply: colored/scaled O^R GEMMs
+// into U, O^L GEMMs into V, ζ-reduction into σ. Identity factors are never materialized: an
+// identity-O^R term's stage-2 GEMM reads the packed Ψ directly (G2::b_psi) and an identity-O^L
+// term's reduction reads U (Red::from_u) — no copy kernels, no U/V space for them. The parity
 // sign is the per-group GEMM alpha (cublasDgemmBatched shares one alpha → GEMMs are grouped by sign).
 // Validated against CompBatched::apply_bs_via_plan (CPU replay) / apply_bs.
 
 namespace {
 
-// Identity-O^R: U[dst+e] += sgn · psi[src+e]  (one descriptor per U slot; slots are disjoint).
-__global__ void idr_kernel(const double* psi, double* U, const int* src, const int* dst,
-                           const int* len, const double* sgn, int n) {
-    const int r = blockIdx.x;
-    if (r >= n) return;
-    const double a = sgn[r];
-    const double* s = psi + src[r];
-    double* d = U + dst[r];
-    for (int e = threadIdx.x; e < len[r]; e += blockDim.x) d[e] += a * s[e];
-}
-
-// Identity-O^L: V[dst+e] += U[src+e]  (disjoint V slots).
-__global__ void idl_kernel(const double* U, double* V, const int* src, const int* dst,
-                           const int* len, int n) {
-    const int r = blockIdx.x;
-    if (r >= n) return;
-    const double* s = U + src[r];
-    double* d = V + dst[r];
-    for (int e = threadIdx.x; e < len[r]; e += blockDim.x) d[e] += s[e];
-}
-
-// ζ-reduction: σ[soff+e] += zeta · V[voff+e]. Several V blocks (different terms) target the same σ
-// block → atomicAdd (nondeterministic add order → roundoff-level run-to-run variation, not a race).
-__global__ void red_kernel(const double* V, double* sig, const int* voff, const int* soff,
-                           const int* len, const double* zeta, int n) {
-    const int r = blockIdx.x;
-    if (r >= n) return;
-    const double z = zeta[r];
-    const double* v = V + voff[r];
-    double* s = sig + soff[r];
-    for (int e = threadIdx.x; e < len[r]; e += blockDim.x) atomicAdd(&s[e], z * v[e]);
+// ζ-reduction, GROUPED per output σ block: σ[soff+e] += Σ_j ζ_j·V[voff_j+e]. One group = all of a
+// chunk's reduction entries targeting the same σ block; each element is read-modified-written by
+// exactly ONE thread and the ζ-sum runs in the fixed entry order (the CPU replay's per-element
+// order) → the σ sum is DETERMINISTIC run-to-run. Replaces a per-entry atomicAdd kernel whose
+// scheduler-dependent add order caused roundoff-level run-to-run energy flips — and which paid a
+// σ read-modify-write per ENTRY instead of per group (~multiplicity× more σ traffic). σ
+// accumulates across chunks through the sequential same-stream launches.
+// voff entries < 0 are U-BACKED (~offset — an identity-O^L term reduces its stage-1 output
+// directly, no stage-2 copy).
+__global__ void red_gather_kernel(const double* V, const double* U, double* sig, const int* g_soff,
+                                  const int* g_len, const int* g_elo, const int* g_ehi,
+                                  const int* voff, const double* zeta, int ng) {
+    const int g = blockIdx.x;
+    if (g >= ng) return;
+    const int len = g_len[g], lo = g_elo[g], hi = g_ehi[g];
+    double* s = sig + g_soff[g];
+    for (int e = blockIdx.y * blockDim.x + threadIdx.x; e < len;
+         e += gridDim.y * blockDim.x) {
+        double acc = s[e];
+        for (int j = lo; j < hi; ++j) {
+            const int o = voff[j];
+            acc += zeta[j] * (o >= 0 ? V[o + e] : U[~o + e]);
+        }
+        s[e] = acc;
+    }
 }
 
 // Zero the formed op slots in ONE launch (one block per slot) — replaces a per-slot cudaMemset loop,
@@ -94,19 +90,49 @@ __global__ void form_grouped_kernel(double* const* dst, const int* elems, const 
 }
 
 // One shape group of identical (color, trans, m, n, k, op-ld, alpha) GEMMs at [off, off+cnt).
+// color = the per-C-slot occurrence index: same-color groups write DISJOINT C slots (concurrent-
+// safe); cross-color groups accumulate into the same slots (must stay ordered).
 struct Group {
     cublasOperation_t opA, opB;
-    int m, n, k, lda, ldb, ldc, off, cnt;
+    int m, n, k, lda, ldb, ldc, off, cnt, color;
     double alpha;
 };
+
+// Concurrent-GEMM streams (paper §2.3: "combine the use of batched GEMM with CUDA streams" — at
+// small batchCounts/block sizes a single stream leaves the device underfilled between launches).
+// One cuBLAS handle PER stream: a shared handle's workspace must not be used from concurrent
+// streams. Lazy init, process lifetime; any failure → sequential fallback (default stream/handle).
+struct GemmStreams {
+    static constexpr int N = 4;
+    cudaStream_t str[N] = {};
+    cublasHandle_t hb[N] = {};
+    cudaEvent_t ev[N] = {};
+    cudaEvent_t fork_ev = nullptr;
+    bool ok = false, tried = false;
+    bool ensure() {
+        if (tried) return ok;
+        tried = true;
+        ok = true;
+        for (int i = 0; i < N && ok; ++i)
+            ok = cudaStreamCreateWithFlags(&str[i], cudaStreamNonBlocking) == cudaSuccess &&
+                 cudaEventCreateWithFlags(&ev[i], cudaEventDisableTiming) == cudaSuccess &&
+                 cublasCreate(&hb[i]) == CUBLAS_STATUS_SUCCESS &&
+                 cublasSetStream(hb[i], str[i]) == CUBLAS_STATUS_SUCCESS;
+        ok = ok && cudaEventCreateWithFlags(&fork_ev, cudaEventDisableTiming) == cudaSuccess;
+        if (!ok) cudaGetLastError();
+        return ok;
+    }
+};
+GemmStreams g_gs;
 
 // Grow-only device-buffer pool. In the sweep exactly one GpuCompBs is alive at a time, so it can
 // reuse a process-global set of buffers across bonds — killing the per-bond cudaMalloc/cudaFree
 // churn (a dominant build cost). Each slot grows monotonically to the largest size requested;
 // the GpuCompBs::Impl borrows the pointers and frees nothing. Process-lifetime peak == the
-// largest bond. 29 slots (see the GpuCompBs ctor): 0-21 = d_op/psi/U/V/sig/descriptor/GEMM-ptr
-// slots, 22 = the rolling forming window, 23-28 = the per-chunk forming descriptor arrays
-// (re-run inside every apply in rolling mode).
+// largest bond. 29 slots (see the GpuCompBs ctor): 0-4 = d_op/psi/U/V/sig, 5-7 = the ζ-reduction
+// gather descriptors (8-15 currently unused), 16-21 = GEMM pointer arrays, 22 = the rolling
+// forming window, 23-28 = the per-chunk forming descriptor arrays (re-run inside every apply in
+// rolling mode).
 struct PoolSlot {
     void* p = nullptr;
     std::size_t cap = 0;
@@ -291,17 +317,15 @@ struct GpuCompBs::Impl {
     double* d_U = nullptr;
     double* d_V = nullptr;
     double* d_sig = nullptr;
-    int* d_idR_src = nullptr;
-    int* d_idR_dst = nullptr;
-    int* d_idR_len = nullptr;
-    double* d_idR_sgn = nullptr;
-    int* d_idL_src = nullptr;
-    int* d_idL_dst = nullptr;
-    int* d_idL_len = nullptr;
+    // ζ-reduction in GATHER form: per-entry (v_off, ζ) permuted into group order (v_off < 0 =
+    // U-backed, ~offset); per group (= one σ block per chunk) the packed
+    // [σ-offset | len | entry-lo | entry-hi] descriptors.
     int* d_red_voff = nullptr;
-    int* d_red_soff = nullptr;
-    int* d_red_len = nullptr;
     double* d_red_zeta = nullptr;
+    int* d_rg_soff = nullptr;
+    int* d_rg_len = nullptr;
+    int* d_rg_elo = nullptr;
+    int* d_rg_ehi = nullptr;
 
     const double **d_A1 = nullptr, **d_B1 = nullptr;
     double** d_C1 = nullptr;
@@ -326,12 +350,13 @@ struct GpuCompBs::Impl {
     int* d_fg_chi = nullptr;
     bool form_resident = true;
 
-    // Per-chunk execution ranges (term chunking → reused U/V buffers). idR/idL index the flat
-    // identity-copy descriptor arrays; red indexes the flat reduction arrays; g1g/g2g index the
-    // Group vectors. apply() zeroes U/V then runs each chunk's idR+g1 → U, idL+g2 → V, red → σ.
+    // Per-chunk execution ranges (term chunking → reused U/V buffers). rg indexes the ζ-reduction
+    // GROUP arrays; g1g/g2g index the Group vectors. apply() zeroes U/V then runs each chunk's
+    // g1 → U, g2 → V, red → σ.
     // fg_lo/fg_hi slice the forming GROUP arrays (rolling mode); win_doubles = window prefix to zero.
     struct CExec {
-        int idR_lo, idR_hi, idL_lo, idL_hi, red_lo, red_hi, g1g_lo, g1g_hi, g2g_lo, g2g_hi;
+        int rg_lo, rg_hi, g1g_lo, g1g_hi, g2g_lo, g2g_hi;
+        int u_used = 0, v_used = 0;  // U/V prefix this chunk actually writes (memset extent)
         int fg_lo = 0, fg_hi = 0;
         long win_doubles = 0;
     };
@@ -350,11 +375,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     Impl& im = *impl_;
     im.total_psi = plan.total_psi; im.total_U = plan.total_U;
     im.total_V = plan.total_V; im.total_sig = plan.total_sig;
-    // The plan's FP64 GEMM work per apply (identity copies excluded — they are memcpys).
-    for (const auto& g : plan.g1)
-        if (g.b_op >= 0) im.plan_flops += 2.0 * g.rows * g.cols * g.k;
-    for (const auto& g : plan.g2)
-        if (g.a_op >= 0) im.plan_flops += 2.0 * g.rows * g.cols * g.k;
+    // The plan's FP64 GEMM work per apply (every g1/g2 entry is a real GEMM — identity factors
+    // never materialize as entries).
+    for (const auto& g : plan.g1) im.plan_flops += 2.0 * g.rows * g.cols * g.k;
+    for (const auto& g : plan.g2) im.plan_flops += 2.0 * g.rows * g.cols * g.k;
 
     auto up_i = [](int* d, const std::vector<int>& v) {
         if (!v.empty()) check_cuda(cudaMemcpy(d, v.data(), v.size() * sizeof(int),
@@ -630,54 +654,77 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             im.chunks[c].fg_hi = im.chunks_fg[2 * c + 1];
         }
         im.chunks[c].win_doubles = plan.form_resident ? 0 : plan.chunks[c].win_doubles;
+        im.chunks[c].u_used = plan.chunks[c].u_used;
+        im.chunks[c].v_used = plan.chunks[c].v_used;
     }
-    // Identity-O^R descriptors (g1 with b_op<0): scaled block-add psi → U. Built in chunk order
-    // with per-chunk ranges, so apply() can run just one chunk's copies into the reused U buffer.
+    // ζ-reduction descriptors, GROUPED BY OUTPUT σ BLOCK (the deterministic gather kernel). Per
+    // chunk, plan.red entries are bucketed by s_off in first-occurrence order with the original
+    // entry order kept inside each group — every σ element then accumulates its contributions in
+    // exactly the CPU-replay order (apply_bs_via_plan), reproducible run-to-run. The entry arrays
+    // (v_off, ζ) are permuted into group order (e_lo/e_hi index them absolutely); a chunk's group
+    // range is rg_lo/rg_hi. Chunks have disjoint entry ranges → grouped in parallel, concatenated
+    // in chunk order (bit-identical to a serial pass).
     {
-        std::vector<int> src, dst, len;
-        std::vector<double> sgn;
-        for (std::size_t c = 0; c < plan.chunks.size(); ++c) {
-            im.chunks[c].idR_lo = static_cast<int>(src.size());
-            for (int i = plan.chunks[c].g1_lo; i < plan.chunks[c].g1_hi; ++i) {
-                const auto& e = plan.g1[i];
-                if (e.b_op < 0) { src.push_back(e.a_off); dst.push_back(e.u_off);
-                                  len.push_back(e.rows * e.cols); sgn.push_back(e.sgn); }
+        const int nck = static_cast<int>(plan.chunks.size());
+        struct Local {
+            std::vector<int> voff, gs, gl, ge0, ge1;
+            std::vector<double> zeta;
+        };
+        std::vector<Local> loc(nck);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int c = 0; c < nck; ++c) {
+            Local& L = loc[c];
+            const int lo = plan.chunks[c].red_lo, hi = plan.chunks[c].red_hi;
+            std::unordered_map<int, int> gidx;  // s_off → local group index (first occurrence)
+            std::vector<std::vector<int>> ent;  // per group: plan.red indices, original order
+            for (int i = lo; i < hi; ++i) {
+                const auto [it, ins] = gidx.emplace(plan.red[i].s_off, static_cast<int>(ent.size()));
+                if (ins) ent.emplace_back();
+                ent[it->second].push_back(i);
             }
-            im.chunks[c].idR_hi = static_cast<int>(src.size());
-        }
-        im.d_idR_src = pii(5, src.size()); im.d_idR_dst = pii(6, src.size());
-        im.d_idR_len = pii(7, src.size()); im.d_idR_sgn = pd(8, sgn.size());
-        up_i(im.d_idR_src, src); up_i(im.d_idR_dst, dst); up_i(im.d_idR_len, len); up_d(im.d_idR_sgn, sgn);
-    }
-    // Identity-O^L descriptors (g2 with a_op<0): block-add U → V. Per-chunk ranges.
-    {
-        std::vector<int> src, dst, len;
-        for (std::size_t c = 0; c < plan.chunks.size(); ++c) {
-            im.chunks[c].idL_lo = static_cast<int>(src.size());
-            for (int i = plan.chunks[c].g2_lo; i < plan.chunks[c].g2_hi; ++i) {
-                const auto& e = plan.g2[i];
-                if (e.a_op < 0) { src.push_back(e.b_off); dst.push_back(e.v_off);
-                                  len.push_back(e.rows * e.cols); }
+            for (const std::vector<int>& g : ent) {
+                const GpuCompBsPlan::Red& r0 = plan.red[g.front()];
+                L.gs.push_back(r0.s_off);
+                L.gl.push_back(r0.rows * r0.cols);  // all entries of a group share the σ block dims
+                L.ge0.push_back(static_cast<int>(L.voff.size()));
+                for (int i : g) {
+                    const GpuCompBsPlan::Red& r = plan.red[i];
+                    L.voff.push_back(r.from_u ? ~r.v_off : r.v_off);  // <0 = U-backed (kernel decode)
+                    L.zeta.push_back(r.zeta);
+                }
+                L.ge1.push_back(static_cast<int>(L.voff.size()));
             }
-            im.chunks[c].idL_hi = static_cast<int>(src.size());
         }
-        im.d_idL_src = pii(9, src.size()); im.d_idL_dst = pii(10, src.size()); im.d_idL_len = pii(11, src.size());
-        up_i(im.d_idL_src, src); up_i(im.d_idL_dst, dst); up_i(im.d_idL_len, len);
-    }
-    // ζ-reduction descriptors (flat, in plan.red order). red is 1:1 with plan.red, so a chunk's
-    // reduction range is just plan.chunks[c].red_lo/hi (V is chunk-local, s_off accumulates into σ).
-    {
-        std::vector<int> voff, soff, len;
+        std::vector<int> voff, gs, gl, ge0, ge1;
         std::vector<double> zeta;
-        for (const auto& r : plan.red) { voff.push_back(r.v_off); soff.push_back(r.s_off);
-                                         len.push_back(r.rows * r.cols); zeta.push_back(r.zeta); }
-        for (std::size_t c = 0; c < plan.chunks.size(); ++c) {
-            im.chunks[c].red_lo = plan.chunks[c].red_lo;
-            im.chunks[c].red_hi = plan.chunks[c].red_hi;
+        for (int c = 0; c < nck; ++c) {
+            Local& L = loc[c];
+            const int ebase = static_cast<int>(voff.size());
+            im.chunks[c].rg_lo = static_cast<int>(gs.size());
+            voff.insert(voff.end(), L.voff.begin(), L.voff.end());
+            zeta.insert(zeta.end(), L.zeta.begin(), L.zeta.end());
+            for (std::size_t g = 0; g < L.gs.size(); ++g) {
+                gs.push_back(L.gs[g]);
+                gl.push_back(L.gl[g]);
+                ge0.push_back(L.ge0[g] + ebase);  // rebase the entry ranges onto the global arrays
+                ge1.push_back(L.ge1[g] + ebase);
+            }
+            im.chunks[c].rg_hi = static_cast<int>(gs.size());
         }
-        im.d_red_voff = pii(12, voff.size()); im.d_red_soff = pii(13, voff.size());
-        im.d_red_len = pii(14, voff.size()); im.d_red_zeta = pd(15, zeta.size());
-        up_i(im.d_red_voff, voff); up_i(im.d_red_soff, soff); up_i(im.d_red_len, len); up_d(im.d_red_zeta, zeta);
+        const std::size_t ng = gs.size();
+        im.d_red_voff = pii(5, voff.size());
+        im.d_red_zeta = pd(6, zeta.size());
+        int* gi4 = pii(7, 4 * ng);  // one packed slot: [σ-offsets | lens | entry-lo | entry-hi]
+        im.d_rg_soff = gi4;
+        im.d_rg_len = gi4 + ng;
+        im.d_rg_elo = gi4 + 2 * ng;
+        im.d_rg_ehi = gi4 + 3 * ng;
+        up_i(im.d_red_voff, voff);
+        up_d(im.d_red_zeta, zeta);
+        up_i(im.d_rg_soff, gs);
+        up_i(im.d_rg_len, gl);
+        up_i(im.d_rg_elo, ge0);
+        up_i(im.d_rg_ehi, ge1);
     }
 
     // Build a stage's colored/scaled GEMM groups + device pointer arrays, GROUPED WITHIN EACH CHUNK
@@ -739,12 +786,12 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             for (int i = glo; i < ghi; ++i) {
                 if (!stage2) {
                     const auto& e = plan.g1[i];
-                    if (e.b_op < 0) continue;  // identity → kernel
                     ent.push_back({{e.color, e.transB, e.rows, e.cols, e.k, e.b_ld, e.sgn < 0 ? 1 : 0}, i});
                 } else {
                     const auto& e = plan.g2[i];
-                    if (e.a_op < 0) continue;
                     // The odd-h.c. column parity groups by sign into the batch alpha (as g1).
+                    // b_psi is NOT in the key: a Ψ-backed B has the same shape/ld (the packed Ψ
+                    // block ld == cols == n, like a U slot), so it batches with U-backed GEMMs.
                     ent.push_back({{e.color, e.transA, e.rows, e.cols, e.k, e.a_ld, e.sgn < 0 ? 1 : 0}, i});
                 }
             }
@@ -758,6 +805,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 Group grp;
                 grp.m = key.m; grp.n = key.n; grp.k = key.k;
                 grp.off = lpos; grp.cnt = static_cast<int>(r1 - r0);
+                grp.color = key.color;  // pipeline_ joins the streams at color boundaries
                 if (!stage2) {  // C(U) = sgn · A(psi) · op(B = O^R)
                     grp.opA = CUBLAS_OP_N;
                     grp.opB = key.trans ? CUBLAS_OP_T : CUBLAS_OP_N;
@@ -779,7 +827,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     } else {
                         const auto& e = plan.g2[i];
                         L.A.push_back(opres(e.a_op));
-                        L.B.push_back(im.d_U + e.b_off);
+                        L.B.push_back((e.b_psi ? im.d_psi : im.d_U) + e.b_off);
                         L.C.push_back(im.d_V + e.v_off);
                     }
                 }
@@ -834,12 +882,57 @@ void GpuCompBs::pipeline_() {
     g_comp_flops += im.plan_flops;
     const double one = 1.0;
 
+    // One GEMM stage's groups, issued over the concurrent streams (fork from / join back into the
+    // default stream, so the memsets/kernels around the stage stay ordered). Same-color groups
+    // write disjoint C slots → round-robin; a color boundary joins first (cross-color GEMMs
+    // accumulate into the SAME slots — the sort keeps colors ascending and contiguous). The
+    // stream assignment never changes any C slot's accumulation order → bit-identical to the
+    // sequential issue. Kill switch DMRG_COMP_GEMM_STREAMS=0 (or failed setup) → default stream.
+    const bool multi = qops_cfg().gemm_streams != 0 && g_gs.ensure();
+    auto run_stage = [&](const std::vector<Group>& gs, int lo, int hi, const double** dA,
+                         const double** dB, double** dC) {
+        if (lo >= hi) return;
+        if (!multi || hi - lo == 1) {
+            for (int gi = lo; gi < hi; ++gi) {
+                const Group& g = gs[gi];
+                check_cublas(cublasDgemmBatched(cublas_handle(), g.opB, g.opA, g.n, g.m, g.k,
+                                                &g.alpha, dB + g.off, g.ldb, dA + g.off, g.lda,
+                                                &one, dC + g.off, g.ldc, g.cnt), "bs stage");
+            }
+            return;
+        }
+        auto fork = [&] {
+            check_cuda(cudaEventRecord(g_gs.fork_ev, 0), "gemm fork");
+            for (int s = 0; s < GemmStreams::N; ++s)
+                check_cuda(cudaStreamWaitEvent(g_gs.str[s], g_gs.fork_ev, 0), "gemm fork wait");
+        };
+        auto join = [&] {
+            for (int s = 0; s < GemmStreams::N; ++s) {
+                check_cuda(cudaEventRecord(g_gs.ev[s], g_gs.str[s]), "gemm join ev");
+                check_cuda(cudaStreamWaitEvent(0, g_gs.ev[s], 0), "gemm join wait");
+            }
+        };
+        fork();
+        int s = 0;
+        for (int gi = lo; gi < hi; ++gi) {
+            const Group& g = gs[gi];
+            if (gi > lo && g.color != gs[gi - 1].color) { join(); fork(); }  // ordered accumulation
+            check_cublas(cublasDgemmBatched(g_gs.hb[s], g.opB, g.opA, g.n, g.m, g.k, &g.alpha,
+                                            dB + g.off, g.ldb, dA + g.off, g.lda, &one,
+                                            dC + g.off, g.ldc, g.cnt), "bs stage (stream)");
+            s = (s + 1) % GemmStreams::N;
+        }
+        join();
+    };
+
     // Per-phase timing (DMRG_QOPS_PROF): a sync-then-clock so each region's wall-clock is its real
     // GPU execution, not just the async launch. The syncs serialize the (already non-overlapped)
     // pipeline — profiling-mode only; correctness/result unchanged.
     const bool prof = bsprof_on();
-    auto mark = [&]() -> double {
-        if (prof) check_cuda(cudaDeviceSynchronize(), "prof sync");
+    // The label names the PRECEDING async phase — an illegal-access fault surfacing at this sync
+    // then identifies the faulting kernel (async errors are reported at the next sync point).
+    auto mark = [&](const char* phase) -> double {
+        if (prof) check_cuda(cudaDeviceSynchronize(), phase);
         return prof ? bsprof_now() : 0.0;
     };
     double tp = prof ? bsprof_now() : 0.0;
@@ -865,42 +958,34 @@ void GpuCompBs::pipeline_() {
                 im.d_fg_cols + c.fg_lo, im.d_fg_clo + c.fg_lo, im.d_fg_chi + c.fg_lo,
                 im.d_cf_src, im.d_cf_w, im.d_cf_tr, nfo);
         }
-        // Stage 1: U = sgn · Ψ_block · op(O^R).
-        if (im.total_U) check_cuda(cudaMemset(im.d_U, 0, im.total_U * sizeof(double)), "memset U");
-        const int nR = c.idR_hi - c.idR_lo;
-        if (nR)
-            idr_kernel<<<nR, 128>>>(im.d_psi, im.d_U, im.d_idR_src + c.idR_lo, im.d_idR_dst + c.idR_lo,
-                                    im.d_idR_len + c.idR_lo, im.d_idR_sgn + c.idR_lo, nR);
-        { double t = mark(); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
-        for (int gi = c.g1g_lo; gi < c.g1g_hi; ++gi) {
-            const Group& g = im.g1[gi];
-            check_cublas(cublasDgemmBatched(cublas_handle(), g.opB, g.opA, g.n, g.m, g.k, &g.alpha,
-                                            im.d_B1 + g.off, g.ldb, im.d_A1 + g.off, g.lda, &one,
-                                            im.d_C1 + g.off, g.ldc, g.cnt), "bs stage1");
-        }
-        { double t = mark(); if (prof) { bsprof_add(BsPhase::Gemm, t - tp); tp = t; } }
+        // Stage 1: U = sgn · Ψ_block · op(O^R). (Identity-O^R terms have no stage-1 entries —
+        // their stage-2 GEMMs read the packed Ψ directly.) Zero only THIS chunk's U extent.
+        if (c.u_used) check_cuda(cudaMemset(im.d_U, 0, c.u_used * sizeof(double)), "memset U");
+        { double t = mark("prof sync (forming/memset)"); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
+        run_stage(im.g1, c.g1g_lo, c.g1g_hi, im.d_A1, im.d_B1, im.d_C1);
+        { double t = mark("prof sync (stage-1 gemm)"); if (prof) { bsprof_add(BsPhase::Gemm, t - tp); tp = t; } }
 
-        // Stage 2: V = op(O^L) · U.
-        if (im.total_V) check_cuda(cudaMemset(im.d_V, 0, im.total_V * sizeof(double)), "memset V");
-        const int nL = c.idL_hi - c.idL_lo;
-        if (nL)
-            idl_kernel<<<nL, 128>>>(im.d_U, im.d_V, im.d_idL_src + c.idL_lo, im.d_idL_dst + c.idL_lo,
-                                    im.d_idL_len + c.idL_lo, nL);
-        { double t = mark(); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
-        for (int gi = c.g2g_lo; gi < c.g2g_hi; ++gi) {
-            const Group& g = im.g2[gi];
-            check_cublas(cublasDgemmBatched(cublas_handle(), g.opB, g.opA, g.n, g.m, g.k, &g.alpha,
-                                            im.d_B2 + g.off, g.ldb, im.d_A2 + g.off, g.lda, &one,
-                                            im.d_C2 + g.off, g.ldc, g.cnt), "bs stage2");
-        }
-        { double t = mark(); if (prof) { bsprof_add(BsPhase::Gemm, t - tp); tp = t; } }
+        // Stage 2: V = op(O^L) · (U | packed Ψ). (Identity-O^L terms have no stage-2 entries —
+        // the reduction reads their U slots directly.) Zero only THIS chunk's V extent.
+        if (c.v_used) check_cuda(cudaMemset(im.d_V, 0, c.v_used * sizeof(double)), "memset V");
+        { double t = mark("prof sync (memset V)"); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
+        run_stage(im.g2, c.g2g_lo, c.g2g_hi, im.d_A2, im.d_B2, im.d_C2);
+        { double t = mark("prof sync (stage-2 gemm)"); if (prof) { bsprof_add(BsPhase::Gemm, t - tp); tp = t; } }
 
-        // ζ-reduction: σ += ζ · V (this chunk's terms; s_off is global, V is chunk-local).
-        const int nr = c.red_hi - c.red_lo;
-        if (nr)
-            red_kernel<<<nr, 128>>>(im.d_V, im.d_sig, im.d_red_voff + c.red_lo, im.d_red_soff + c.red_lo,
-                                    im.d_red_len + c.red_lo, im.d_red_zeta + c.red_lo, nr);
-        { double t = mark(); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
+        // ζ-reduction: σ += Σ ζ·(V | U), one gather group per σ block (deterministic — see the
+        // kernel). The entry ranges (e_lo/e_hi) index the permuted arrays absolutely; only the
+        // group descriptors are chunk-sliced.
+        const int nrg = c.rg_hi - c.rg_lo;
+        if (nrg) {
+            // Adaptive element tiles: parallelism is nrg×tiles×128 threads — few-σ-block bonds
+            // (edge/low-sector) need more tiles to fill the device. Determinism is unaffected
+            // (each element is still owned by exactly one thread).
+            const int tiles = nrg >= 4096 ? 8 : nrg >= 512 ? 16 : 64;
+            red_gather_kernel<<<dim3(nrg, tiles), 128>>>(
+                im.d_V, im.d_U, im.d_sig, im.d_rg_soff + c.rg_lo, im.d_rg_len + c.rg_lo,
+                im.d_rg_elo + c.rg_lo, im.d_rg_ehi + c.rg_lo, im.d_red_voff, im.d_red_zeta, nrg);
+        }
+        { double t = mark("prof sync (zeta reduction)"); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
     }
     check_cuda(cudaGetLastError(), "bs kernel launch");
 }

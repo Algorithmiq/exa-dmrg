@@ -253,16 +253,11 @@ DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotB
     for (const GpuCompBsPlan::Chunk& ck : plan.chunks) {
         std::fill(U.begin(), U.end(), 0.0);
         std::fill(V.begin(), V.end(), 0.0);
-        // Stage 1: U[u] = sgn · A · op(B).
+        // Stage 1: U[u] = sgn · A · op(B). (Identity-O^R terms emit no entries — stage 2 reads Ψ.)
         for (int gi = ck.g1_lo; gi < ck.g1_hi; ++gi) {
             const GpuCompBsPlan::G1& e = plan.g1[gi];
             const double* A = P.data() + e.a_off;
             double* C = U.data() + e.u_off;
-            if (e.b_op < 0) {  // identity copy
-                for (int i = 0; i < e.rows; ++i)
-                    for (int j = 0; j < e.cols; ++j) C[i * e.cols + j] += e.sgn * A[i * e.a_ld + j];
-                continue;
-            }
             const double* B = plan.op_data[e.b_op];
             for (int i = 0; i < e.rows; ++i)
                 for (int j = 0; j < e.cols; ++j) {
@@ -273,15 +268,12 @@ DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotB
                     C[i * e.cols + j] += e.sgn * s;
                 }
         }
-        // Stage 2: V[v] = sgn · op(A) · U[b] (sgn = the odd-h.c. column parity).
+        // Stage 2: V[v] = sgn · op(A) · B; B = U[b], or the packed Ψ (b_psi — identity-O^R term).
+        // sgn = the odd-h.c. column parity × the b_psi input parity.
         for (int gi = ck.g2_lo; gi < ck.g2_hi; ++gi) {
             const GpuCompBsPlan::G2& e = plan.g2[gi];
-            const double* B = U.data() + e.b_off;
+            const double* B = (e.b_psi ? P.data() : U.data()) + e.b_off;
             double* C = V.data() + e.v_off;
-            if (e.a_op < 0) {  // identity copy
-                for (int i = 0; i < e.rows * e.cols; ++i) C[i] += B[i];
-                continue;
-            }
             const double* A = plan.op_data[e.a_op];
             for (int i = 0; i < e.rows; ++i)
                 for (int j = 0; j < e.cols; ++j) {
@@ -291,10 +283,10 @@ DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotB
                     C[i * e.cols + j] += e.sgn * s;
                 }
         }
-        // ζ-reduction: σ[s] += ζ · V[v].
+        // ζ-reduction: σ[s] += ζ · SRC; SRC = V[v], or U[v] (from_u — identity-O^L term).
         for (int ri = ck.red_lo; ri < ck.red_hi; ++ri) {
             const GpuCompBsPlan::Red& r = plan.red[ri];
-            const double* Vp = V.data() + r.v_off;
+            const double* Vp = (r.from_u ? U.data() : V.data()) + r.v_off;
             double* Sp = S.data() + r.s_off;
             for (int i = 0; i < r.rows * r.cols; ++i) Sp[i] += r.zeta * Vp[i];
         }

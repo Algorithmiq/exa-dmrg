@@ -505,11 +505,37 @@ void register_ops_resident(const RenormBlock& Y,
 // Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in qops.hpp):
 // device projection of ALL families directly from X's stored qops, take-out into the
 // RenormBlock, A,B residency registration, optional on-device P,Q forming.
+// The A/B host-offload step of the GPU grow: move the real operators into *spill (the caller's
+// AbWriter streams them to disk), keep compact diagonal stubs in the block (the resident-stash
+// registration happens on the stub pointers afterwards). Runs BEFORE register_ops_resident.
+// GATED ON THE STASH: an op is stubbed ONLY when the device stash holds it (its blocks are in
+// `layout` — all-or-nothing per grow, see the STASH_BUDGET decision) — every consumer of a stub
+// (the matvec plan, the P/Q forming, the next grow's projection) reads the resident device copy,
+// never host bytes. A grow whose stash did not fit keeps full host A/B (no spill, no saving —
+// graceful degradation, never corruption).
+void spill_ab(RenormBlock& Y, std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& spill,
+              const std::map<std::array<int, 7>, std::size_t>& layout) {
+    if (layout.empty()) return;  // stash skipped (VRAM budget) → keep full host A/B
+    auto one = [&](int fam, OpStore<std::array<int, 4>>& S) {
+        for (auto& kv : S.m) {
+            if (kv.second.nblocks() == 0) continue;  // foreign/empty pairs have nothing to spill
+            spill.emplace_back(std::array<int, 5>{fam, kv.first[0], kv.first[1], kv.first[2],
+                                                  kv.first[3]},
+                               kv.second);        // copy of the full op goes to disk
+            bs_to_stub(kv.second);                // the block keeps the stub
+        }
+    };
+    one(1, Y.A);
+    one(2, Y.B);
+    Y.ab_stub = true;
+}
+
 RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
                             const std::vector<int>& externals, const BlockC& C,
                             const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
                             const std::function<void()>& on_sources_done, bool form_pq,
-                            bool sysSide) {
+                            bool sysSide,
+                            std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill) {
     if (out_ctx) out_ctx->reset();  // clear stale ping-pong contents FIRST, so even the early-return
                                     // (lossless) path leaves out_ctx empty ⇒ the caller sees no valid stash
     if (C.empty())  // lossless (warm-up): no truncation → dense grow (CPU, ops stored bs)
@@ -537,8 +563,11 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
     std::map<std::array<int, 5>, BlockSparseOp> R;
     {
         CProfScope _t("grow/gpu_proj");
-        R = sysSide ? form_project_all_sys_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx)
-                    : form_project_all_env_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx);
+        // ab_spill ⇒ the offload is active: lift the stash's perf budget (the stash gates the spill).
+        R = sysSide ? form_project_all_sys_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx,
+                                               ab_spill != nullptr)
+                    : form_project_all_env_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx,
+                                               ab_spill != nullptr);
     }
     // X's host data is fully consumed by the projection (everything below reads R / Y / abctx);
     // let the caller free the old block NOW instead of holding it next to the fully-built Y.
@@ -576,7 +605,13 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
     // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies
     // (register_ops_resident) → no GPU→host→GPU round-trip. Bit-identical to the direct
     // Eqs.-15-18 projection; P,Q stay STORED qops.
-    register_ops_resident(Y, ab_layout, abctx);  // needed by the resident chain regardless of form_pq
+    // Offload: stub the stash-covered A/B first (spill_ab is layout-gated), THEN register — the
+    // registry keys must be the STUB pointers (they are what every later consumer looks up). The
+    // stub allocations outlive the registry: the driver releases the slot's registrations at the
+    // same points it frees the block (on_sources_done / the half-boundary g1_reset), so a
+    // recycled address can never false-hit a live registry.
+    if (ab_spill) { CProfScope _t("grow/ab_spill"); spill_ab(Y, *ab_spill, ab_layout); }
+    register_ops_resident(Y, ab_layout, abctx);
     if (form_pq) {
         { CProfScope _t("grow/gpu_formP"); Y.P = form_comp_P_gpu(Y, ints, externals, &abctx); }
         { CProfScope _t("grow/gpu_formQ"); Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx); }
@@ -588,22 +623,25 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
     return Y;
 }
 
+
 }  // namespace
 
 RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
                                const std::vector<int>& externals, const BlockC& C,
                                const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
-                               const std::function<void()>& on_sources_done, bool form_pq) {
+                               const std::function<void()>& on_sources_done, bool form_pq,
+                               std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill) {
     return grow_renorm_gpu(X, p, ints, externals, C, in_ctx, out_ctx, on_sources_done, form_pq,
-                           /*sysSide=*/true);
+                           /*sysSide=*/true, ab_spill);
 }
 
 RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
                                     const std::vector<int>& externals, const BlockC& C,
                                     const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
-                                    const std::function<void()>& on_sources_done, bool form_pq) {
+                                    const std::function<void()>& on_sources_done, bool form_pq,
+                                    std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill) {
     return grow_renorm_gpu(X, p, ints, externals, C, in_ctx, out_ctx, on_sources_done, form_pq,
-                           /*sysSide=*/false);
+                           /*sysSide=*/false, ab_spill);
 }
 
 // Project a pre-built EnvDotOps through C → the renormalized (truncated) block. Shared by the sweep

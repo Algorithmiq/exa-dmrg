@@ -127,7 +127,11 @@ void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
             DenseMatrix& d = dst.blk[found];
             const DenseMatrix& m = src.blk[s];
             const int n = std::min(d.rows(), std::min(r, c));
-            for (int i = 0; i < n; ++i) d(i, 0) += scale * m(i, i);
+            // A shell/stub source (A/B host-offload) already stores its diagonal as a column.
+            if (src.shell())
+                for (int i = 0; i < n; ++i) d(i, 0) += scale * m(i, 0);
+            else
+                for (int i = 0; i < n; ++i) d(i, 0) += scale * m(i, i);
         }
     }
 }
@@ -197,6 +201,21 @@ BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O) {
         R.blk.push_back(std::move(m));
     }
     return R;
+}
+
+void bs_to_stub(BlockSparseOp& op) {
+    if (op.shell() || op.nblocks() == 0) return;
+    op.vrows.resize(static_cast<std::size_t>(op.nblocks()));
+    op.vcols.resize(static_cast<std::size_t>(op.nblocks()));
+    for (int i = 0; i < op.nblocks(); ++i) {
+        DenseMatrix& b = op.blk[static_cast<std::size_t>(i)];
+        const int r = b.rows(), c = b.cols(), d = std::min(r, c);
+        op.vrows[static_cast<std::size_t>(i)] = r;
+        op.vcols[static_cast<std::size_t>(i)] = c;
+        DenseMatrix diag(d, 1, 0.0);
+        for (int e = 0; e < d; ++e) diag(e, 0) = b(e, e);
+        b = std::move(diag);
+    }
 }
 
 BlockSparseOp bs_transpose(const BlockSparseOp& A) {

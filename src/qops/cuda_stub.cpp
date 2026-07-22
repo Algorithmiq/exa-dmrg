@@ -25,6 +25,8 @@ void gpu_bcast_region(double*, std::size_t, int) {}
 void gpu_region_copy(double*, const double*, const std::vector<std::array<long, 3>>&) {}
 void gpu_region_download(double*, const double*, std::size_t) {}
 std::size_t gpu_region_scratch_bytes() { return 0; }
+void gpu_region_scratch_trim(std::size_t) {}
+int gpu_davidson_last_iters() { return 0; }
 std::size_t gpu_hr_staging_bytes() { return 0; }
 double* gpu_region_scratch(std::size_t) {
     throw std::runtime_error("gpu_region_scratch: built without CUDA support");

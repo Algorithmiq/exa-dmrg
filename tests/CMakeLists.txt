@@ -106,6 +106,39 @@ add_executable(test_qops_sweep test_qops_sweep.cpp)
 target_link_libraries(test_qops_sweep PRIVATE dmrg_qops)
 add_test(NAME qops_sweep COMMAND test_qops_sweep
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+
+# Measurement pass (session post-run observables): the converged sector states are exact Ŝ²
+# eigenstates at lossless bond dimension — singlet sector → 0, triplet sector → 2 — the
+# single-orbital entropies obey their invariants, and the discarded weight is gated at both
+# ends (lossless → 0, truncated → positive). In-RAM and OOC retention paths.
+add_executable(test_qops_measure test_qops_measure.cpp)
+target_link_libraries(test_qops_measure PRIVATE dmrg_qops)
+add_test(NAME qops_measure COMMAND test_qops_measure
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+# RDMs + mutual information (session rdm pass): 1-/2-RDM anchors + sum rules + energy
+# reconstruction, spatial MI vs the mode-reordering partial-trace truth (== Block2), pure-state
+# identities on H2; in-RAM + OOC retention, project cache invalidation.
+add_executable(test_qops_rdm test_qops_rdm.cpp)
+target_link_libraries(test_qops_rdm PRIVATE dmrg_qops)
+add_test(NAME qops_rdm COMMAND test_qops_rdm
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump)
+# Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
+# pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
+# retains the early-stopped state correctly.
+add_executable(test_qops_conv test_qops_conv.cpp)
+target_link_libraries(test_qops_conv PRIVATE dmrg_qops)
+add_test(NAME qops_conv COMMAND test_qops_conv
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+# Bond-dimension projection (session project): down-projection is variational with positive dw
+# and lands near a direct truncated run; projecting back up recovers FCI; measurements work on
+# the projected state; both resume directions + both retention paths.
+add_executable(test_qops_project test_qops_project.cpp)
+target_link_libraries(test_qops_project PRIVATE dmrg_qops)
+add_test(NAME qops_project COMMAND test_qops_project
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 # Same sweep through the device-resident GpuComp path (DMRG_QOPS_GPU). On a machine without a GPU
 # the gate falls back to the CPU CompBatched, so this stays green everywhere; on a GPU it exercises
 # the wired end-to-end path (H4 = FCI).

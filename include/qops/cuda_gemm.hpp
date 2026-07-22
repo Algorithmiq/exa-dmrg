@@ -68,6 +68,12 @@ void gpu_region_download(double* host, const double* dev, std::size_t n);
 // cudaMalloc/cudaFree pair costs tens of ms each (Free device-syncs) — the cached buffer reduces
 // that to one cudaMemset. Contents are invalidated by the next call. Throws without CUDA.
 double* gpu_region_scratch(std::size_t n);
+// Release the cached region scratch when it grew past keep_bytes (0 = always release). The cache
+// avoids per-bond cudaMalloc churn for the ~GB comp-S regions — but the P/Q forming regions at a
+// CN bond reach tens of GB, and RETAINING that through the rest of the sweep starves the
+// matvec/Davidson of VRAM (the BD=3000 OOM). Callers trim right after the monster use; a later
+// small region simply re-allocates.
+void gpu_region_scratch_trim(std::size_t keep_bytes);
 // VRAM accounting (0 without CUDA): the process-lifetime forming scratch (gpu_region_scratch) and
 // the host-collective staging buffer. Both live OUTSIDE the executor pool, so the [vram] pool-peak
 // misses them — the per-bond [vram2] breakdown reports them to attribute the non-pool footprint.
@@ -128,6 +134,10 @@ struct ResidentRed {
     int src_pool = 1;    // 0 = op pool (read a stored operator directly), 1 = res pool (a GEMM result)
     bool transpose = false;  // out[r,c] += w·src[c,r] (for the complementary P = Σ w·A^T forming)
     int rows = 0, cols = 0;  // out block dims — required when transpose (else element-wise over the len)
+    // Element offset applied to the RESOLVED source pointer (op pool only). A stub source (A/B
+    // host-offload) has no host bytes to sub-point into — the pool entry carries the block's BASE
+    // ptr (ctx-resident) and the row-slice offset rides here instead.
+    long src_off = 0;
 };
 // Per-bond device-resident operator context (paper Fig. 1c): the bond's stored qop blocks
 // uploaded ONCE to a resident device buffer, then SHARED by the matvec and the grow (one upload/bond

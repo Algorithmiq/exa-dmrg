@@ -2,12 +2,16 @@
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "qops/cuda_comp.hpp"  // gpu_bs_{vram,pool}_peak_bytes()
+#include "qops/measure.hpp"    // qops_measurements — run-end observables
+#include "qops/session.hpp"    // QopsSession — the Dmrg compute-then-measure driver
 #include "common/fcidump.hpp"
 #include "common/version.hpp"
 #include "qops/dmrg_qops.hpp"
@@ -16,13 +20,13 @@ namespace nb = nanobind;
 using namespace dmrg;
 
 namespace {
-// Engine options for the integral entry points: environment baseline (QopsOptions::from_env,
-// so env-driven scripts keep working) overridden by any explicitly-passed kwarg.
+// Engine options for the Dmrg session constructor: environment baseline (QopsOptions::from_env,
+// so env-driven scripts keep working) overridden by any explicitly-passed kwarg. Per-run
+// parameters (max_bond, n_sweeps, warmup_bond, e_conv) belong to compute(), not here.
 QopsOptions make_options(const std::optional<bool>& gpu, const std::optional<bool>& ooc,
                          const std::optional<int>& profiling,
                          const std::optional<long>& gpu_chunk_doubles,
                          const std::optional<int>& plan_batch, const std::optional<int>& n_threads,
-                         const std::optional<int>& warmup_bond,
                          const std::optional<int>& gpu_device,
                          const std::optional<int>& pq_stored,
                          const std::optional<std::string>& scratch_dir) {
@@ -33,13 +37,98 @@ QopsOptions make_options(const std::optional<bool>& gpu, const std::optional<boo
     if (gpu_chunk_doubles) o.gpu_chunk_doubles = *gpu_chunk_doubles;
     if (plan_batch) o.plan_batch = *plan_batch;
     if (n_threads) o.n_threads = *n_threads;
-    if (warmup_bond) o.warmup_bond = *warmup_bond;
     if (gpu_device) o.gpu_device = *gpu_device;
     // P/Q storage mode (QopsConfig::pq_stored): 0 = formed on demand (mode B, default),
     // 1 = stored/recursively renormalized (mode A — no forming communication under MPI).
     if (pq_stored) o.cfg.pq_stored = *pq_stored;
     if (scratch_dir) o.scratch_dir = *scratch_dir;
     return o;
+}
+
+using Arr2 = nb::ndarray<const double, nb::ndim<2>, nb::c_contig>;
+using Arr4 = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
+
+// Dense integral arrays → FCIDUMP (chemist notation). Shared by the free-function entries and
+// the Dmrg session class.
+FCIDUMP fd_from_arrays(const Arr2& h1e, const Arr4& g2e, double ecore, int n_elec, int two_sz) {
+    const int norb = static_cast<int>(h1e.shape(0));
+    FCIDUMP fd;
+    fd.norb = norb;
+    fd.nelec = n_elec;
+    fd.ms2 = two_sz;
+    fd.ecore = ecore;
+    const std::size_t n2 = static_cast<std::size_t>(norb) * norb;
+    fd.h1e.assign(h1e.data(), h1e.data() + n2);
+    fd.h2e.assign(g2e.data(), g2e.data() + n2 * n2);
+    return fd;
+}
+FCIDUMP fd_from_arrays_uhf(const Arr2& h1e_a, const Arr2& h1e_b, const Arr4& g2e_aa,
+                           const Arr4& g2e_ab, const Arr4& g2e_bb, double ecore, int n_elec,
+                           int two_sz) {
+    const int norb = static_cast<int>(h1e_a.shape(0));
+    FCIDUMP fd;
+    fd.norb = norb;
+    fd.nelec = n_elec;
+    fd.ms2 = two_sz;
+    fd.ecore = ecore;
+    fd.uhf = true;
+    const std::size_t n2 = static_cast<std::size_t>(norb) * norb;
+    const std::size_t n4 = n2 * n2;
+    fd.h1e.assign(h1e_a.data(), h1e_a.data() + n2);
+    fd.h1b.assign(h1e_b.data(), h1e_b.data() + n2);
+    fd.h2e.assign(g2e_aa.data(), g2e_aa.data() + n4);
+    fd.h2ab.assign(g2e_ab.data(), g2e_ab.data() + n4);
+    fd.h2bb.assign(g2e_bb.data(), g2e_bb.data() + n4);
+    return fd;
+}
+
+// Apply the Dmrg `tuning` dict onto the engine gate configuration (QopsConfig — the same knobs
+// the DMRG_* environment variables set; see examples/qops/api.md for the full table). Every key
+// must name a known gate — a typo fails loud instead of silently running untuned. Tristate
+// gates (-1 = adaptive/auto) accept ints; applied AFTER the explicit kwargs, so a tuning entry
+// wins over both the environment and e.g. the pq_stored kwarg. Runs WITH the GIL.
+void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
+    for (const auto& kv : tuning) {
+        const std::string key = nb::cast<std::string>(kv.first);
+        const nb::handle v = kv.second;
+        // --- diagnostics ---
+        if (key == "debug") c.debug = nb::cast<bool>(v);
+        else if (key == "gemm_prof") c.gemm_prof = nb::cast<bool>(v);
+        // --- Davidson ---
+        else if (key == "dav_maxdim") c.dav_maxdim = nb::cast<int>(v);
+        else if (key == "host_davidson") c.host_davidson = nb::cast<bool>(v);
+        else if (key == "dav_rtol") c.dav_rtol = nb::cast<double>(v);
+        else if (key == "dav_rtol_warm") c.dav_rtol_warm = nb::cast<double>(v);
+        else if (key == "dav_warm_sweeps") c.dav_warm_sweeps = nb::cast<int>(v);
+        // --- matvec plan / comp-op forming ---
+        else if (key == "form_chunk_doubles") c.form_chunk_doubles = nb::cast<long>(v);
+        else if (key == "form_resident") c.form_resident = nb::cast<int>(v);
+        else if (key == "form_persist_doubles") c.form_persist_doubles = nb::cast<long>(v);
+        else if (key == "no_compshell") c.no_compshell = nb::cast<bool>(v);
+        else if (key == "gpu_chunk_doubles") c.gpu_chunk_doubles = nb::cast<long>(v);
+        else if (key == "plan_batch") c.plan_batch = nb::cast<int>(v);
+        else if (key == "gemm_streams") c.gemm_streams = nb::cast<int>(v);
+        // --- device memory / chunk budgets ---
+        else if (key == "gpu_managed") c.gpu_managed = nb::cast<int>(v);
+        else if (key == "gemm_chunk_doubles") c.gemm_chunk_doubles = nb::cast<long>(v);
+        else if (key == "resident_chunk_doubles") c.resident_chunk_doubles = nb::cast<long>(v);
+        else if (key == "formpq_resident") c.formpq_resident = nb::cast<int>(v);
+        else if (key == "wastack_chunk_doubles") c.wastack_chunk_doubles = nb::cast<long>(v);
+        else if (key == "grow_res_chunk_doubles") c.grow_res_chunk_doubles = nb::cast<long>(v);
+        else if (key == "ab_stash_doubles") c.ab_stash_doubles = nb::cast<long>(v);
+        // --- P/Q storage mode ---
+        else if (key == "pq_stored") c.pq_stored = nb::cast<int>(v);
+        // --- A/B host-offload ---
+        else if (key == "ab_offload") c.ab_offload = nb::cast<int>(v);
+        // --- MPI transport ---
+        else if (key == "device_mpi") c.device_mpi = nb::cast<int>(v);
+        else if (key == "s_device_reduce") c.s_device_reduce = nb::cast<bool>(v);
+        // --- out-of-core ---
+        else if (key == "async_ooc") c.async_ooc = nb::cast<bool>(v);
+        else
+            throw std::runtime_error("Dmrg tuning: unknown gate '" + key +
+                                     "' (see examples/qops/api.md for the gate table)");
+    }
 }
 
 // Extract the MPI communicator from the `comm` kwarg: any object with a py2f() method (an
@@ -57,137 +146,227 @@ NB_MODULE(_dmrg_qops, m) {
     m.doc() = "gpu-dmrg qops engine: complementary-operator DMRG (arXiv:2311.02854) — two-site,\n"
               "SZ sector, block-sparse throughout, device-resident matvec/renormalization on gpu=True";
     m.def("version", &dmrg::version, "Return the library version string.");
-
-    // Run the qops DMRG from an FCIDUMP file. n_elec < 0 uses the file's NELEC.
-    // The GIL is released for the (multi-hour) C++ run — see the note at run_dmrg_qops below.
-    m.def(
-        "run_dmrg_qops_fcidump",
-        [](const std::string& path, int max_bond, int n_sweeps, int n_elec,
-           int two_sz, std::optional<nb::object> comm) {
-            QopsOptions o = QopsOptions::from_env();
-            o.comm_f = comm_handle(comm);
-            nb::gil_scoped_release rel;
-            FCIDUMP fd = read_fcidump(path);
-            if (n_elec < 0) {
-                n_elec = fd.nelec;
-                two_sz = fd.ms2;
-            }
-            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps, o);
-        },
-        nb::arg("path"), nb::arg("max_bond"), nb::arg("n_sweeps"),
-        nb::arg("n_elec") = -1, nb::arg("two_sz") = 0,
-        nb::arg("comm") = std::optional<nb::object>());
-
-    // Run the qops DMRG directly from integrals (chemist notation).
-    // h1e: (norb, norb); g2e: (norb, norb, norb, norb) as (pq|rs).
-    // The engine options (gpu, ooc, profiling, gpu_chunk_doubles, plan_batch, n_threads,
-    // gpu_device, scratch_dir) are settable directly here. gpu/ooc default to None = "take from
-    // the environment" (QopsOptions::from_env) so existing env-driven scripts keep working;
-    // `profiling` is kwarg-only (int 0-3, no env — see QopsOptions). The engine is block-sparse
-    // throughout; set gpu=True for the device-resident matvec/renormalization.
-    // The GIL is released for the C++ run (the body never touches Python objects after the comm
-    // handle is extracted — the ndarray buffers are raw views): Ctrl-C and other Python threads
-    // (e.g. mpi4py progress) stay live during a multi-hour sweep.
-    // `comm` is an mpi4py communicator (or an integer Fortran handle); None = MPI_COMM_WORLD.
-    // The run executes on all ranks of that communicator — a 1-rank communicator is the serial
-    // case, bit-identical to a non-MPI launch.
-    m.def(
-        "run_dmrg_qops",
-        [](nb::ndarray<const double, nb::ndim<2>, nb::c_contig> h1e,
-           nb::ndarray<const double, nb::ndim<4>, nb::c_contig> g2e, double ecore,
-           int n_elec, int two_sz, int max_bond, int n_sweeps,
-           std::optional<bool> gpu, std::optional<bool> ooc, std::optional<int> profiling,
-           std::optional<long> gpu_chunk_doubles, std::optional<int> plan_batch,
-           std::optional<int> n_threads, std::optional<int> warmup_bond,
-           std::optional<int> gpu_device, std::optional<int> pq_stored,
-           std::optional<std::string> scratch_dir, std::optional<nb::object> comm) {
-            QopsOptions o = make_options(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
-                                         n_threads, warmup_bond, gpu_device, pq_stored,
-                                         scratch_dir);
-            o.comm_f = comm_handle(comm);
-            nb::gil_scoped_release rel;
-            const int norb = static_cast<int>(h1e.shape(0));
-            FCIDUMP fd;
-            fd.norb = norb;
-            fd.nelec = n_elec;
-            fd.ms2 = two_sz;
-            fd.ecore = ecore;
-            const std::size_t n2 = static_cast<std::size_t>(norb) * norb;
-            fd.h1e.assign(n2, 0.0);
-            fd.h2e.assign(n2 * n2, 0.0);
-            const double* hp = h1e.data();
-            for (std::size_t i = 0; i < n2; ++i) fd.h1e[i] = hp[i];
-            const double* gp = g2e.data();
-            for (std::size_t i = 0; i < n2 * n2; ++i) fd.h2e[i] = gp[i];
-            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps, o);
-        },
-        nb::arg("h1e"), nb::arg("g2e"), nb::arg("ecore"), nb::arg("n_elec"),
-        nb::arg("two_sz") = 0, nb::arg("max_bond") = 200, nb::arg("n_sweeps") = 8,
-        nb::arg("gpu") = std::optional<bool>(),
-        nb::arg("ooc") = std::optional<bool>(), nb::arg("profiling") = std::optional<int>(),
-        nb::arg("gpu_chunk_doubles") = std::optional<long>(),
-        nb::arg("plan_batch") = std::optional<int>(), nb::arg("n_threads") = std::optional<int>(),
-        nb::arg("warmup_bond") = std::optional<int>(),
-        nb::arg("gpu_device") = std::optional<int>(),
-        nb::arg("pq_stored") = std::optional<int>(),
-        nb::arg("scratch_dir") = std::optional<std::string>(),
-        nb::arg("comm") = std::optional<nb::object>());
-
-    // UHF (spin-unrestricted) entry: separate alpha/beta one-electron blocks and alpha-alpha /
-    // alpha-beta / beta-beta two-electron blocks, in chemist notation, each dense norb^2 / norb^4.
-    // g2e_ab has electron-1 = alpha, electron-2 = beta. Same options as run_dmrg_qops.
-    m.def(
-        "run_dmrg_qops_uhf",
-        [](nb::ndarray<const double, nb::ndim<2>, nb::c_contig> h1e_a,
-           nb::ndarray<const double, nb::ndim<2>, nb::c_contig> h1e_b,
-           nb::ndarray<const double, nb::ndim<4>, nb::c_contig> g2e_aa,
-           nb::ndarray<const double, nb::ndim<4>, nb::c_contig> g2e_ab,
-           nb::ndarray<const double, nb::ndim<4>, nb::c_contig> g2e_bb, double ecore,
-           int n_elec, int two_sz, int max_bond, int n_sweeps,
-           std::optional<bool> gpu, std::optional<bool> ooc, std::optional<int> profiling,
-           std::optional<long> gpu_chunk_doubles, std::optional<int> plan_batch,
-           std::optional<int> n_threads, std::optional<int> warmup_bond,
-           std::optional<int> gpu_device, std::optional<int> pq_stored,
-           std::optional<std::string> scratch_dir, std::optional<nb::object> comm) {
-            QopsOptions o = make_options(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
-                                         n_threads, warmup_bond, gpu_device, pq_stored,
-                                         scratch_dir);
-            o.comm_f = comm_handle(comm);
-            nb::gil_scoped_release rel;
-            const int norb = static_cast<int>(h1e_a.shape(0));
-            FCIDUMP fd;
-            fd.norb = norb;
-            fd.nelec = n_elec;
-            fd.ms2 = two_sz;
-            fd.ecore = ecore;
-            fd.uhf = true;
-            const std::size_t n2 = static_cast<std::size_t>(norb) * norb;
-            const std::size_t n4 = n2 * n2;
-            fd.h1e.assign(n2, 0.0);   // alpha
-            fd.h1b.assign(n2, 0.0);   // beta
-            fd.h2e.assign(n4, 0.0);   // alpha-alpha
-            fd.h2ab.assign(n4, 0.0);  // alpha(e1)-beta(e2)
-            fd.h2bb.assign(n4, 0.0);  // beta-beta
-            const double* ha = h1e_a.data();
-            const double* hb = h1e_b.data();
-            for (std::size_t i = 0; i < n2; ++i) { fd.h1e[i] = ha[i]; fd.h1b[i] = hb[i]; }
-            const double* gaa = g2e_aa.data();
-            const double* gab = g2e_ab.data();
-            const double* gbb = g2e_bb.data();
-            for (std::size_t i = 0; i < n4; ++i) { fd.h2e[i] = gaa[i]; fd.h2ab[i] = gab[i]; fd.h2bb[i] = gbb[i]; }
-            return run_dmrg_qops(fd, n_elec, two_sz, max_bond, n_sweeps, o);
-        },
-        nb::arg("h1e_a"), nb::arg("h1e_b"), nb::arg("g2e_aa"), nb::arg("g2e_ab"), nb::arg("g2e_bb"),
-        nb::arg("ecore"), nb::arg("n_elec"), nb::arg("two_sz") = 0, nb::arg("max_bond") = 200,
-        nb::arg("n_sweeps") = 8, nb::arg("gpu") = std::optional<bool>(),
-        nb::arg("ooc") = std::optional<bool>(), nb::arg("profiling") = std::optional<int>(),
-        nb::arg("gpu_chunk_doubles") = std::optional<long>(),
-        nb::arg("plan_batch") = std::optional<int>(), nb::arg("n_threads") = std::optional<int>(),
-        nb::arg("warmup_bond") = std::optional<int>(),
-        nb::arg("gpu_device") = std::optional<int>(),
-        nb::arg("pq_stored") = std::optional<int>(),
-        nb::arg("scratch_dir") = std::optional<std::string>(),
-        nb::arg("comm") = std::optional<nb::object>());
+    // ---- The session driver: compute → measure on demand → cleanup (qops/session.hpp) -------
+    // The constructor fixes the SYSTEM (integrals, target sector) and the COMPUTATIONAL
+    // parameters; compute() takes the per-run knobs (bond dimension, sweeps, warm-up seed) and
+    // RETAINS the converged MPS — on disk with ooc=True (the pager scratch), in RAM otherwise —
+    // so observables run on demand afterwards. The session holds at most ONE MPS (a new
+    // compute() drops the previous one); cleanup() (or garbage collection) deletes it. At np>1
+    // every method is collective across the run's communicator.
+    auto session_opts = [](std::optional<bool> gpu, std::optional<bool> ooc,
+                           std::optional<int> profiling, std::optional<long> gpu_chunk_doubles,
+                           std::optional<int> plan_batch, std::optional<int> n_threads,
+                           std::optional<int> gpu_device, std::optional<int> pq_stored,
+                           std::optional<std::string> scratch_dir,
+                           std::optional<nb::object> comm) {
+        QopsOptions o = make_options(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
+                                     n_threads, gpu_device, pq_stored, scratch_dir);
+        o.comm_f = comm_handle(comm);
+        return o;
+    };
+    nb::class_<QopsSession>(m, "Dmrg",
+                            "DMRG session: compute(max_bond, n_sweeps[, warmup_bond, e_conv]) retains "
+                            "the converged MPS; measure_s2()/orbital_entropy() run on demand; "
+                            "cleanup() drops the MPS (also on destruction).")
+        .def(
+            "__init__",
+            [session_opts](QopsSession* self, Arr2 h1e, Arr4 g2e, double ecore, int n_elec,
+                           int two_sz, std::optional<bool> gpu, std::optional<bool> ooc,
+                           std::optional<int> profiling, std::optional<long> gpu_chunk_doubles,
+                           std::optional<int> plan_batch, std::optional<int> n_threads,
+                           std::optional<int> gpu_device, std::optional<int> pq_stored,
+                           std::optional<std::string> scratch_dir,
+                           std::optional<nb::dict> tuning, std::optional<nb::object> comm) {
+                QopsOptions o = session_opts(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
+                                             n_threads, gpu_device, pq_stored, scratch_dir, comm);
+                if (tuning) apply_tuning(o.cfg, *tuning);
+                new (self) QopsSession(fd_from_arrays(h1e, g2e, ecore, n_elec, two_sz), n_elec,
+                                       two_sz, std::move(o));
+            },
+            nb::arg("h1e"), nb::arg("g2e"), nb::arg("ecore"), nb::arg("n_elec"),
+            nb::arg("two_sz") = 0, nb::arg("gpu") = std::optional<bool>(),
+            nb::arg("ooc") = std::optional<bool>(), nb::arg("profiling") = std::optional<int>(),
+            nb::arg("gpu_chunk_doubles") = std::optional<long>(),
+            nb::arg("plan_batch") = std::optional<int>(),
+            nb::arg("n_threads") = std::optional<int>(),
+            nb::arg("gpu_device") = std::optional<int>(),
+            nb::arg("pq_stored") = std::optional<int>(),
+            nb::arg("scratch_dir") = std::optional<std::string>(),
+            nb::arg("tuning") = std::optional<nb::dict>(),
+            nb::arg("comm") = std::optional<nb::object>())
+        .def(
+            "__init__",  // UHF overload: separate α/β one- and two-electron blocks
+            [session_opts](QopsSession* self, Arr2 h1e_a, Arr2 h1e_b, Arr4 g2e_aa, Arr4 g2e_ab,
+                           Arr4 g2e_bb, double ecore, int n_elec, int two_sz,
+                           std::optional<bool> gpu, std::optional<bool> ooc,
+                           std::optional<int> profiling, std::optional<long> gpu_chunk_doubles,
+                           std::optional<int> plan_batch, std::optional<int> n_threads,
+                           std::optional<int> gpu_device, std::optional<int> pq_stored,
+                           std::optional<std::string> scratch_dir,
+                           std::optional<nb::dict> tuning, std::optional<nb::object> comm) {
+                QopsOptions o = session_opts(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
+                                             n_threads, gpu_device, pq_stored, scratch_dir, comm);
+                if (tuning) apply_tuning(o.cfg, *tuning);
+                new (self) QopsSession(fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb,
+                                                          ecore, n_elec, two_sz),
+                                       n_elec, two_sz, std::move(o));
+            },
+            nb::arg("h1e_a"), nb::arg("h1e_b"), nb::arg("g2e_aa"), nb::arg("g2e_ab"),
+            nb::arg("g2e_bb"), nb::arg("ecore"), nb::arg("n_elec"), nb::arg("two_sz") = 0,
+            nb::arg("gpu") = std::optional<bool>(), nb::arg("ooc") = std::optional<bool>(),
+            nb::arg("profiling") = std::optional<int>(),
+            nb::arg("gpu_chunk_doubles") = std::optional<long>(),
+            nb::arg("plan_batch") = std::optional<int>(),
+            nb::arg("n_threads") = std::optional<int>(),
+            nb::arg("gpu_device") = std::optional<int>(),
+            nb::arg("pq_stored") = std::optional<int>(),
+            nb::arg("scratch_dir") = std::optional<std::string>(),
+            nb::arg("tuning") = std::optional<nb::dict>(),
+            nb::arg("comm") = std::optional<nb::object>())
+        .def(
+            "compute",
+            [](QopsSession& s, int max_bond, int n_sweeps, int warmup_bond, double e_conv) {
+                double e = 0.0;
+                {
+                    nb::gil_scoped_release rel;
+                    e = s.compute(max_bond, n_sweeps, warmup_bond, e_conv);
+                }
+                return nb::make_tuple(e, s.discarded_weight());
+            },
+            nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("warmup_bond") = 0,
+            nb::arg("e_conv") = 0.0,
+            "Run the DMRG and retain the converged MPS (drops a previous one). One sweep = one "
+            "direction (Block2/Focus counting); a full round trip is 2 sweeps. Returns "
+            "(energy, discarded_weight): the lowest sweep energy (incl. ecore) and the final "
+            "sweep's max discarded weight — the pair a bond-dimension extrapolation needs. "
+            "e_conv > 0: stop early once |dE| between consecutive sweeps drops below it "
+            "(n_sweeps = maximum; a warning is logged if never met — see converged()).")
+        .def(
+            "project",
+            [](QopsSession& s, int max_bond, int n_sweeps, double e_conv) {
+                double e = 0.0;
+                {
+                    nb::gil_scoped_release rel;
+                    e = s.project(max_bond, n_sweeps, e_conv);
+                }
+                return nb::make_tuple(e, s.discarded_weight());
+            },
+            nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
+            "Project the retained MPS to a different bond dimension (up or down) and "
+            "re-optimize: resumes sweeping from the retained state (no warm-up) with the new "
+            "max_bond — the first sweep's decimation performs the projection, the remaining "
+            "sweeps re-optimize (a bond dimension grows by at most 4x per sweep). The projected "
+            "state replaces the retained MPS. Returns (energy, discarded_weight) like compute(); "
+            "e_conv works the same. Throws without a retained MPS.")
+        .def(
+            "make_rdm1",
+            [](QopsSession& s) {
+                const RdmResults* r;
+                {
+                    nb::gil_scoped_release rel;
+                    r = &s.rdms();
+                }
+                const int K = r->K;
+                auto out = [&](const std::vector<double>& v) {
+                    double* buf = new double[v.size()];
+                    std::copy(v.begin(), v.end(), buf);
+                    nb::capsule owner(buf, [](void* p) noexcept { delete[] (double*)p; });
+                    return nb::ndarray<nb::numpy, double>(
+                        buf, {static_cast<std::size_t>(K), static_cast<std::size_t>(K)}, owner);
+                };
+                return nb::make_tuple(out(r->dm1a), out(r->dm1b));
+            },
+            "Spin-resolved 1-RDMs (dm1a, dm1b) of the retained MPS, pyscf make_rdm1s "
+            "convention: dm1[p,q] = <a^+_q a_p>. Lazy + cached. COLLECTIVE under MPI "
+            "(every rank must call; each returns the full RDMs).")
+        .def(
+            "make_rdm2",
+            [](QopsSession& s) {
+                const RdmResults* r;
+                {
+                    nb::gil_scoped_release rel;
+                    r = &s.rdms();
+                }
+                const std::size_t K = static_cast<std::size_t>(r->K);
+                auto out = [&](const std::vector<double>& v) {
+                    double* buf = new double[v.size()];
+                    std::copy(v.begin(), v.end(), buf);
+                    nb::capsule owner(buf, [](void* p) noexcept { delete[] (double*)p; });
+                    return nb::ndarray<nb::numpy, double>(buf, {K, K, K, K}, owner);
+                };
+                return nb::make_tuple(out(r->dm2aa), out(r->dm2ab), out(r->dm2bb));
+            },
+            "Spin-resolved 2-RDMs (dm2aa, dm2ab, dm2bb) of the retained MPS, pyscf "
+            "make_rdm12s convention: dm2ab[p,q,r,s] = <a^+_pa a^+_rb a_sb a_qa>. Feed "
+            "pyscf.fci.spin_op.spin_square_general directly. Lazy + cached. COLLECTIVE "
+            "under MPI (every rank must call; each returns the full RDMs).")
+        .def(
+            "measure_s2",
+            [](QopsSession& s, std::optional<Arr2> ab_ovlp) {
+                if (ab_ovlp) {
+                    const int K = static_cast<int>(ab_ovlp->shape(0));
+                    std::vector<double> W(ab_ovlp->data(),
+                                          ab_ovlp->data() + static_cast<std::size_t>(K) * K);
+                    nb::gil_scoped_release rel;
+                    return s.measure_s2_ovlp(W);
+                }
+                nb::gil_scoped_release rel;
+                return s.measure_s2();
+            },
+            nb::arg("ab_ovlp") = std::optional<Arr2>(),
+            "<S^2> of the retained MPS. Without ab_ovlp: the same-spatial-basis convention "
+            "(cheap sweep pass; NOT physical for UHF orbitals). With ab_ovlp = the alpha/beta "
+            "active-MO overlap W = C_a^T S_AO C_b (norb x norb): the PHYSICAL <S^2> via the "
+            "RDM contraction (pyscf spin_square_general).")
+        .def(
+            "mutual_information",
+            [](QopsSession& s, bool spin_orbital) {
+                std::vector<double> I;
+                {
+                    nb::gil_scoped_release rel;
+                    I = s.mutual_information(spin_orbital);
+                }
+                const std::size_t n = spin_orbital ? 2 * static_cast<std::size_t>(s.rdms().K)
+                                                   : static_cast<std::size_t>(s.rdms().K);
+                double* buf = new double[I.size()];
+                std::copy(I.begin(), I.end(), buf);
+                nb::capsule owner(buf, [](void* p) noexcept { delete[] (double*)p; });
+                return nb::ndarray<nb::numpy, double>(buf, {n, n}, owner);
+            },
+            nb::arg("spin_orbital") = false,
+            "Orbital-pair mutual information I_pq = 0.5*(S1_p + S1_q - S2_pq) in nats "
+            "(Block2/QCMaquis convention). spin_orbital=True: 2K x 2K over spin orbitals "
+            "(index p*2+s, s: 0 = alpha). Lazy RDM pass + cached. COLLECTIVE under MPI.")
+        .def(
+            "orbital_entropy",
+            [](QopsSession& s) {
+                nb::gil_scoped_release rel;
+                return s.orbital_entropy();
+            },
+            "Single-orbital von-Neumann entropies of the retained MPS (nats, one per SPATIAL "
+            "orbital).")
+        .def(
+            "spin_orbital_entropy",
+            [](QopsSession& s) {
+                nb::gil_scoped_release rel;
+                return s.spin_orbital_entropy();
+            },
+            "Single-SPIN-orbital von-Neumann entropies of the retained MPS (nats, 2·norb "
+            "values, index i*2+s with s: 0 = alpha, 1 = beta).")
+        .def("discarded_weight", &QopsSession::discarded_weight,
+             "Max discarded weight of the last compute()'s final sweep (NaN before any).")
+        .def("sweeps_done", &QopsSession::sweeps_done,
+             "Sweeps the last compute() actually executed (< n_sweeps on early convergence).")
+        .def("converged", &QopsSession::converged,
+             "Whether the last compute() met its e_conv criterion (False when e_conv was off).")
+        .def(
+            "cleanup",
+            [](QopsSession& s) {
+                nb::gil_scoped_release rel;
+                s.cleanup();
+            },
+            "Drop the retained MPS (frees RAM and removes the OOC scratch directory).")
+        .def("has_mps", &QopsSession::has_mps, "Whether a converged MPS is currently retained.");
 
     // Peak device memory observed so far this process (MiB; 0 without CUDA). Readable mid-run
     // (e.g. from a timeout/SIGTERM handler) since the peak is reached at the first full-M bonds.

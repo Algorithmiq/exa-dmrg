@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -81,7 +82,8 @@ static int dav_maxdim_cfg() {
 // the GPU (gpu_davidson_ground), unpack the converged vector. Returns NaN when the device path
 // is unavailable (no GPU mode, kill switch, VRAM too tight, any CUDA error) — the caller falls
 // back to the host davidson_ground_bs.
-double CompBatched::davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, int max_it) const {
+double CompBatched::davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, int max_it,
+                                    double rtol) const {
     // Collective path decision: the device loop contains per-iteration collectives, so EVERY
     // rank must take the same branch. A rank that cannot run the device path (CPU mode, kill
     // switch, setup/VRAM failure) vetoes it for all ranks — they fall back to the host loop
@@ -92,7 +94,8 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, i
             ensure_gpu_bs();
             if (bsplan_->total_psi <= 0 || bsplan_->total_sig != bsplan_->total_psi) ok = 0;
         } catch (const std::exception& ex) {
-            std::fprintf(stderr, "[davidson-gpu] host fallback: %s\n", ex.what());
+            std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", qops_mpi().rank,
+                     ex.what());
             ok = 0;
         }
     }
@@ -103,16 +106,18 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, i
         std::vector<double> pdiag = pack_psi(*bsplan_, diag);
         std::vector<double> ppsi = pack_psi(*bsplan_, psi);
         const double e = gpu_davidson_ground(*gpu_bs_, n, pdiag.data(), ppsi.data(), max_it,
-                                             dav_maxdim_cfg(), /*rtol=*/1e-7);
+                                             dav_maxdim_cfg(), rtol);
         psi = unpack_sig(*bsplan_, ppsi);
         return e;
     } catch (const GpuDavidsonFallback& ex) {
         // Thrown COLLECTIVELY (all ranks together, before any per-iteration collective) — a
         // synchronized fall-back to the host loop.
-        std::fprintf(stderr, "[davidson-gpu] host fallback: %s\n", ex.what());
+        std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", qops_mpi().rank,
+                     ex.what());
         return std::numeric_limits<double>::quiet_NaN();
     } catch (const std::exception& ex) {
-        std::fprintf(stderr, "[davidson-gpu] host fallback: %s\n", ex.what());
+        std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", qops_mpi().rank,
+                     ex.what());
         // Mid-loop failure: with multiple ranks the others are inside the collective sequence —
         // a rank-local fallback would deadlock them. Propagate instead (fatal under MPI).
         if (qops_mpi().size > 1) throw;
@@ -242,7 +247,7 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p, const std::vector<CompBatc
 void wire_device_forming(GpuCompBsPlan& p, const CompH& h,
                          std::unordered_map<const double*, int>& opidx,
                          std::unordered_map<std::uint64_t, std::vector<int>>& ophash,
-                         long persist_budget_doubles) {
+                         long persist_budget_doubles, const GpuBondCtx* src_ctx) {
     const int n0 = static_cast<int>(p.op_data.size());
     p.op_formed.assign(n0, 0);
     // Pass A: mark EVERY comp-op output block formed FIRST — so a forming source can never dedup
@@ -262,6 +267,21 @@ void wire_device_forming(GpuCompBsPlan& p, const CompH& h,
         if (sit != src_up.end()) return sit->second;
         auto pit = opidx.find(ptr);
         if (pit != opidx.end() && !p.op_formed[pit->second]) { src_up.emplace(ptr, pit->second); return pit->second; }
+        // CTX-RESIDENT source (A/B host-offload): a stub A/B block referenced ONLY as a forming
+        // source (never a µ-term operand → not in opidx) has meaningless host bytes — reference
+        // its resident device copy instead. Checked BEFORE hashing (the hash would read the stub
+        // out of bounds). Mirrors add_op's ctx fast path: never a dedup candidate.
+        if (src_ctx && src_ctx->has(ptr)) {
+            const int id = static_cast<int>(p.op_data.size());
+            p.op_data.push_back(ptr);
+            p.op_size.push_back(size);
+            p.op_formed.push_back(0);
+            src_up.emplace(ptr, id);
+            opidx.emplace(ptr, id);
+            auto ff = h.op_family.find(ptr);
+            if (ff != h.op_family.end()) p.op_fam[ff->second] += size;
+            return id;
+        }
         std::vector<int>& bucket = ophash[content_hash(ptr, size)];
         for (int cand : bucket)
             if (!p.op_formed[cand] && p.op_size[cand] == size &&
@@ -495,6 +515,8 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     auto close_chunk = [&] {
         GpuCompBsPlan::Chunk ck{g1lo, static_cast<int>(g1cnt), g2lo, static_cast<int>(g2cnt),
                                 redlo, static_cast<int>(redcnt)};
+        ck.u_used = uoff;  // this chunk's actual U/V extents (the executor zeroes only these)
+        ck.v_used = voff;
         ck.win_doubles = cw;
         ck.w_lo = static_cast<int>(p.cwin_op.size());
         p.cwin_op.insert(p.cwin_op.end(), cw_op.begin(), cw_op.end());
@@ -559,7 +581,13 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                 lop.emplace(ptr, id);
                 return id;
             };
+            // Slot maps. NEGATIVE values are the identity-skip encodings (~offset): a uslot entry
+            // < 0 is Ψ-BACKED (identity O^R — stage 2 reads the packed Ψ there, no stage-1 copy);
+            // a vslot entry < 0 is U-BACKED (identity O^L — the reduction reads U there, no
+            // stage-2 copy). At most one side of a term is the identity (build_comp emits no
+            // 1⊗1 µ), so a Ψ-backed slot never reaches the reduction directly.
             std::map<std::pair<int, int>, int> uslot, vslot;
+            std::set<std::pair<int, int>> upsgn;  // Ψ-backed slots with a NEGATIVE input parity
             std::map<int, int> colorU, colorV;
             auto getU = [&](int li, int rj2, int rows, int cols) {
                 auto it = uslot.find({li, rj2});
@@ -576,8 +604,11 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                 const int li = cb.li, rj = cb.rj, a_off = cb.off, Ll = Ls[li].len, Rrj = Rs[rj].len;
                 const double sgn = (negIn && ((Ls[li].q.n + kSiteN[tm.c1]) & 1)) ? -1.0 : 1.0;
                 if (!tm.OR) {
-                    const int u = getU(li, rj, Ll, Rrj);
-                    tp.g1.push_back({colorU[u]++, Ll, Rrj, Rrj, a_off, Rrj, sgn, -1, 0, false, u});
+                    // Identity O^R: skip the stage-1 copy — stage 2 reads the packed Ψ block
+                    // directly (Ψ offsets are global, so no U space is consumed); the input
+                    // coupling parity folds into the stage-2 GEMM sign.
+                    uslot[{li, rj}] = ~a_off;
+                    if (sgn < 0) upsgn.insert({li, rj});
                     continue;
                 }
                 const BlockSparseOp& O = *tm.OR;
@@ -599,28 +630,35 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             const bool sOL = tm.hc && tm.odd && tm.OL;
             for (const auto& [key, u] : uslot) {
                 const int li = key.first, rj2 = key.second, Lli = Ls[li].len, Rc = Rs[rj2].len;
+                const bool upsi = u < 0;              // identity-O^R term: B = packed Ψ
+                const int boff = upsi ? ~u : u;
+                const double us = (upsi && upsgn.count(key)) ? -1.0 : 1.0;
                 if (!tm.OL) {
-                    const int v = getV(li, rj2, Lli, Rc);
-                    tp.g2.push_back({colorV[v]++, Lli, Rc, Lli, -1, 0, false, u, v});
+                    // Identity O^L: skip the stage-2 copy — the reduction reads this U slot
+                    // directly (O^R is non-null here, so u is a real GEMM output, never Ψ-backed).
+                    vslot[{li, rj2}] = ~u;
                     continue;
                 }
                 const BlockSparseOp& O = *tm.OL;
                 for (int o = 0; o < O.nblocks(); ++o) {
                     if (!tm.hc && O.ket[o] == li) {
                         const int lpr = O.bra[o], Lb = Ls[lpr].len, v = getV(lpr, rj2, Lb, Rc);
-                        tp.g2.push_back({colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, u, v});
+                        tp.g2.push_back({colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false,
+                                         boff, v, us, upsi});
                     } else if (tm.hc && O.bra[o] == li) {
                         const int lpr = O.ket[o], Lk = Ls[lpr].len, v = getV(lpr, rj2, Lk, Rc);
-                        const double s2 = (sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0;
-                        tp.g2.push_back({colorV[v]++, Lk, Rc, Lli, ladd(O, o), O.bcols(o), true, u, v, s2});
+                        const double s2 = ((sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0) * us;
+                        tp.g2.push_back({colorV[v]++, Lk, Rc, Lli, ladd(O, o), O.bcols(o), true,
+                                         boff, v, s2, upsi});
                     }
                 }
             }
-            // Reduction: σ[ccp](l'-sec, r'-sec) += ζ_t · V.
+            // Reduction: σ[ccp](l'-sec, r'-sec) += ζ_t · SRC (V, or U for an identity-O^L term).
             for (const auto& [key, v] : vslot) {
                 const int so = coffArr[(ccp * nL + key.first) * nR + key.second];
                 if (so < 0) continue;
-                tp.red.push_back({v, so, Ls[key.first].len, Rs[key.second].len, tm.w});
+                const bool fu = v < 0;
+                tp.red.push_back({fu ? ~v : v, so, Ls[key.first].len, Rs[key.second].len, tm.w, fu});
             }
         }
         if (pprof) t_p1 += bsprof_now() - _tp1;
@@ -695,19 +733,21 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             long w = o1[k];
             for (GpuCompBsPlan::G1 e : tp.g1) {
                 e.u_off += bU;  // chunk-local
-                if (e.b_op >= 0) e.b_op = gm[e.b_op];
+                e.b_op = gm[e.b_op];
                 p.g1[w++] = e;
             }
             w = o2[k];
             for (GpuCompBsPlan::G2 e : tp.g2) {
-                e.b_off += bU;  // chunk-local
-                e.v_off += bV;  // chunk-local
-                if (e.a_op >= 0) e.a_op = gm[e.a_op];
+                if (!e.b_psi) e.b_off += bU;  // chunk-local U (Ψ offsets are global)
+                e.v_off += bV;                // chunk-local
+                e.a_op = gm[e.a_op];
                 p.g2[w++] = e;
             }
             w = orr[k];
             for (GpuCompBsPlan::Red e : tp.red) {
-                e.v_off += bV;  // chunk-local V; e.s_off stays global (σ accumulates across chunks)
+                // Chunk-local source: V, or U for an identity-O^L term. e.s_off stays global
+                // (σ accumulates across chunks).
+                e.v_off += e.from_u ? bU : bV;
                 p.red[w++] = e;
             }
         }
@@ -742,7 +782,11 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             }
             if (qops_cfg().form_persist_doubles >= 0) persist = qops_cfg().form_persist_doubles;
         }
-        wire_device_forming(p, h, opidx, ophash, persist);
+        // The forming-source ctx resolution is only NEEDED (and only exercised) under the A/B
+        // host-offload, where stub sources must resolve to their resident device copies. Keep it
+        // off otherwise so the non-offload plan stays byte-identical to the historic build.
+        wire_device_forming(p, h, opidx, ophash, persist,
+                            qops_cfg().ab_offload != 0 ? op_ctx_ : nullptr);
     }
 
     if (prof_level() >= 3)  // plan phase timings — deep debug only

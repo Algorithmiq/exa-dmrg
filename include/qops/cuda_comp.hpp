@@ -33,7 +33,8 @@ struct GpuCompBsPlan {
     std::vector<Blk> sig_blk;  // packed output layout (canonical order)
 
     // Stage-1: U[u_off] (rows×cols, ld=cols) = sgn · A · op(B). A = packed Ψ block at a_off
-    // (rows×k, ld=a_ld); B = op_data[b_op] (b_ld-wide), transB. b_op < 0 → identity copy (= sgn·A).
+    // (rows×k, ld=a_ld); B = op_data[b_op] (b_ld-wide), transB. Identity O^R terms emit NO stage-1
+    // entry — their stage-2 GEMMs read the packed Ψ directly (G2::b_psi), so b_op is always ≥ 0.
     struct G1 {
         int color, rows, cols, k;
         int a_off, a_ld;
@@ -45,22 +46,28 @@ struct GpuCompBsPlan {
     std::vector<G1> g1;
 
     // Stage-2: V[v_off] (rows×cols, ld=cols) = sgn · op(A) · B. A = op_data[a_op] (a_ld-wide),
-    // transA; B = U[b_off] (k×cols, ld=cols). a_op < 0 → identity copy (V = U). sgn carries the
-    // odd-h.c. column parity (-1)^{N_L(ket)} — constant per operand block — as the batched-GEMM
-    // group alpha, so no parity-scaled operator copies are ever stored.
+    // transA; B = U[b_off] (k×cols, ld=cols) — or the packed Ψ at b_off when b_psi (identity-O^R
+    // term: the stage-1 copy is skipped; the input coupling parity rides in sgn). Identity O^L
+    // terms emit NO stage-2 entry (the reduction reads U, Red::from_u), so a_op is always ≥ 0.
+    // sgn = the odd-h.c. column parity (-1)^{N_L(ket)} × the b_psi input parity — constant per
+    // operand block — as the batched-GEMM group alpha; no parity-scaled operator copies exist.
     struct G2 {
         int color, rows, cols, k;
         int a_op, a_ld;
         bool transA;
         int b_off, v_off;
         double sgn = 1.0;
+        bool b_psi = false;
     };
     std::vector<G2> g2;
 
-    // ζ-reduction: sig[s_off] (rows×cols) += zeta · V[v_off].
+    // ζ-reduction: sig[s_off] (rows×cols) += zeta · SRC[v_off]; SRC = V, or U when from_u
+    // (identity-O^L term — its stage-2 copy is skipped; O^R is non-null there, so the U slot is
+    // a real GEMM output, never Ψ-backed).
     struct Red {
         int v_off, s_off, rows, cols;
         double zeta;
+        bool from_u = false;
     };
     std::vector<Red> red;
 
@@ -75,6 +82,8 @@ struct GpuCompBsPlan {
     // the window right before this chunk's GEMMs, inside EVERY apply).
     struct Chunk {
         int g1_lo, g1_hi, g2_lo, g2_hi, red_lo, red_hi;
+        int u_used = 0, v_used = 0;  // this chunk's U/V extents — the executor zeroes only these
+                                     // prefixes (total_U/total_V is the max, most chunks use less)
         long win_doubles = 0;
         int w_lo = 0, w_hi = 0, f_lo = 0, f_hi = 0;
     };
@@ -181,6 +190,8 @@ struct GpuDavidsonFallback : std::runtime_error {
 // differences (the GPU path is tolerance-gated anyway).
 double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h_psi,
                            int max_it, int maxdim, double rtol);
+// Iteration count of the most recent gpu_davidson_ground solve (the driver's [bondT] line).
+int gpu_davidson_last_iters();
 
 // Peak device memory observed this process (0 on the CPU-only stub). pool = Σ data-buffer slots
 // (isolates the chunking effect); vram = peak (total−free) via cudaMemGetInfo (incl. CUDA/cuBLAS

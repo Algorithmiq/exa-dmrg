@@ -84,6 +84,9 @@ struct DevGrowBufD {
 };
 }  // namespace
 
+namespace { int g_last_iters = 0; }  // last solve's iteration count (the driver's [bondT] line)
+int gpu_davidson_last_iters() { return g_last_iters; }
+
 double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h_psi,
                            int max_it, int maxdim, double rtol) {
     if (!cuda_available() || n <= 0) throw std::runtime_error("gpu_davidson: no device / empty");
@@ -161,7 +164,9 @@ double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h
     double lam = 0.0;
     int k = 0;
     bool have_x = false;
+    g_last_iters = 0;
     for (int it = 0; it < max_it; ++it) {
+        g_last_iters = it + 1;
         // W_k = H · V_k (device-resident matvec; the pack layout is shared: total_psi == total_sig).
         hx.apply_dev(dV.p + static_cast<std::size_t>(k) * n, dW.p + static_cast<std::size_t>(k) * n);
         // Multi-rank: the µ-terms are rank-distributed, so this W column is a PARTIAL σ — sum it

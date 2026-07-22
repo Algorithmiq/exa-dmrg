@@ -142,8 +142,10 @@ struct CompBatched {
     // psi = guess in / converged vector out. Returns NaN when the device path is unavailable
     // (CPU mode, DMRG_QOPS_HOST_DAVIDSON, VRAM too tight, any CUDA failure) — the caller then
     // falls back to the host davidson_ground_bs. Same convergence policy as the host loop
-    // (residual-only stop, rtol 1e-7, maxdim clamped to VRAM).
-    double davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, int max_it = 120) const;
+    // (residual-only stop at rtol — the driver's per-sweep value, default 1e-7 — and maxdim
+    // clamped to VRAM).
+    double davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, int max_it = 120,
+                           double rtol = 1e-7) const;
 
     // Export the block-sparse matvec (apply_bs) as a GpuCompBsPlan — Ψ/σ/U/V packed
     // per (sector,sector) block (VRAM ~S× smaller than a flat per-term layout). apply_bs_via_plan

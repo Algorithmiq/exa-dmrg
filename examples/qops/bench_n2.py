@@ -49,9 +49,11 @@ if os.getenv("BENCH_BLOCK2"):
 print("\n=== qops engine ===", flush=True)
 h1 = np.ascontiguousarray(h1e, dtype=float)
 g2 = np.ascontiguousarray(g2e, dtype=float)
+drv = q.Dmrg(h1, g2, ecore, nelec, two_sz)
 for M, sw in [(10, 4), (20, 4), (30, 5)]:
     t = time.time()
-    e = q.run_dmrg_qops(h1, g2, ecore, nelec, two_sz, M, sw)
+    e, dw = drv.compute(M, sw)
     flag = "  <-- BELOW FCI (BUG)" if e < e_fci - 1e-9 else ""
-    print(f"qops M={M:3d} sw={sw:2d}: E={e:.10f}  dE_FCI={e - e_fci:+.3e}  "
+    print(f"qops M={M:3d} sw={sw:2d}: E={e:.10f}  dE_FCI={e - e_fci:+.3e}  dw={dw:.1e}  "
           f"[{time.time() - t:.1f}s]{flag}", flush=True)
+drv.cleanup()

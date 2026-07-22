@@ -34,6 +34,11 @@ struct QopsOptions {
                                 // lossless "knee" block (cost ∝dim²), since the sweep refines the
                                 // basis anyway. A smaller seed may need a few more sweeps to
                                 // converge but not a worse final energy.
+    double e_conv = 0.0;        // DMRG_QOPS_E_CONV — energy convergence criterion in Ha (0 = off):
+                                // stop once |E_sweep − E_prev_sweep| < e_conv (per-sweep min bond
+                                // energies, consecutive sweeps = opposite directions); n_sweeps
+                                // becomes the MAXIMUM. A run that exhausts n_sweeps without
+                                // meeting the criterion prints a warning.
     int gpu_device = -1;        // DMRG_QOPS_DEVICE — CUDA device index for this process; -1 =
                                 // runtime default (device 0 / CUDA_VISIBLE_DEVICES). Applied
                                 // before the first CUDA call. PER-PROCESS: map local rank →
@@ -61,18 +66,32 @@ struct QopsOptions {
 // decimation (decimate_sys_bs/decimate_env_bs); exposed for that bit-exactness test.
 DenseMatrix sector_vecs(const DenseMatrix& A, const std::vector<SZ>& qn, int M, bool lowest);
 
-// Complementary-operator ("qops") DMRG (arXiv:2311.02854). Two-site finite sweep: left/right
+// Complementary-operator ("qops") DMRG (arXiv:2311.02854). Two-site finite sweeps; ONE sweep =
+// ONE direction (the Block2/Focus convention) — sweeps alternate forward/backward starting
+// forward, so a full round trip counts as 2 and a run may end on either chain end. Left/right
 // renormalized blocks grow toward two centre sites; the factorized H_eff (Eq. 5) is solved by a
 // block-sparse Davidson restricted to the (n_elec, two_sz) sector (the restriction is structural —
 // only target-sector blocks exist); Ψ is split by a per-sector density-matrix decimation to
 // max_bond, renormalizing the block on each side (Eqs. 15-18). A truncated warm-up (block-
 // Hamiltonian basis) seeds the right blocks. Everything is block-sparse; with opts.gpu the matvec
 // and renormalization run on the GPU. Returns the lowest sweep energy (incl. ecore).
+// `keep` (optional): hand the end-of-run state (retained MPS + stored blocks/scratch) to a
+// QopsSession instead of tearing it down — the compute-then-measure workflow (qops/session.hpp).
+struct SessionState;
 double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
-                     int n_sweeps, const QopsOptions& opts);
+                     int n_sweeps, const QopsOptions& opts, SessionState* keep = nullptr);
 
 // Legacy overload: options taken from the environment (QopsOptions::from_env()).
 double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                      int n_sweeps);
+
+// Max discarded weight of the most recent run's LAST sweep (the truncation error that pairs
+// with the returned energy for bond-dimension extrapolation; NaN before any sweep ran).
+double qops_last_dw();
+
+// Sweeps the most recent run actually executed (< n_sweeps on early convergence) and whether
+// the e_conv criterion was met (always false when e_conv was off).
+int qops_last_sweeps();
+bool qops_last_converged();
 
 }  // namespace dmrg

@@ -113,6 +113,13 @@ BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O);
 // C = Aᵀ   ((bra,ket) → (ket,bra), each block transposed).
 BlockSparseOp bs_transpose(const BlockSparseOp& A);
 
+// Shrink a FULL operator in place to a compact stub: each block becomes its diagonal column
+// (min(rows,cols) × 1 — the only host data any consumer reads from a shell: diagonal_bs), the
+// true dims move to vrows/vcols. The stub blocks keep UNIQUE allocations, so the device-resident
+// registry (GpuBondCtx::register_resident, keyed by host pointers) works on stubs. No-op for
+// shells and empty ops. The A/B host-offload (qops.hpp RenormBlock::ab_stub) is the writer.
+void bs_to_stub(BlockSparseOp& op);
+
 // Diagonal operator diag(d) (d length = basis dim) as block-sparse over `secs`.
 BlockSparseOp bs_diag(const std::vector<double>& d, const std::vector<SecRange>& secs);
 

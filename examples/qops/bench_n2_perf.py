@@ -6,7 +6,7 @@ CPU phases (decimate / grow / pack / unpack / predict / per-bond build) start to
 relative to the GPU-able matvec. NOT a correctness run (no FCI reference at this size);
 correctness is covered by bench_n2.py (STO-3G vs FCI) and the test suite.
 
-Run inside the container (profiling is the run_dmrg_qops(profiling=1) kwarg below, no env):
+Run inside the container (profiling is the Dmrg(profiling=1) kwarg below, no env):
     ./scripts/dev.sh exec 'DMRG_QOPS_GPU=1 \
         OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 PYTHONPATH=build python -u examples/qops/bench_n2_perf.py'
 
@@ -37,8 +37,10 @@ print(f"N2/{BASIS}: norb={norb} nelec={nelec} 2Sz={two_sz} "
 h1 = np.ascontiguousarray(h1e, dtype=float)
 g2 = np.ascontiguousarray(g2e, dtype=float)
 
+drv = q.Dmrg(h1, g2, ecore, nelec, two_sz, gpu=True, profiling=1)
 t0 = time.time()
-e = q.run_dmrg_qops(h1, g2, ecore, nelec, two_sz, M, SW, gpu=True, profiling=1)
+e, dw = drv.compute(M, SW)
 dt = time.time() - t0
-print(f"qops M={M} sw={SW}: E={e:.10f}  [{dt:.1f}s wall]", flush=True)
+drv.cleanup()
+print(f"qops M={M} sw={SW}: E={e:.10f}  dw={dw:.2e}  [{dt:.1f}s wall]", flush=True)
 print("(see the per-sweep summaries on stderr for the timing breakdown)", flush=True)

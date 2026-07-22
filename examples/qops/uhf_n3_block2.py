@@ -5,7 +5,7 @@ integrals (h_a, h_b and the aa / ab / bb two-electron blocks) and feed the SAME 
 both engines, so this is an apples-to-apples unrestricted-DMRG comparison at a fixed bond
 dimension:
   - Block2 in SZ (spin-unrestricted) symmetry: h1e=(h_a, h_b), g2e=(g_aa, g_ab, g_bb).
-  - qops run_dmrg_qops_uhf at the same bond dimension, out-of-core enabled.
+  - qops Dmrg session (UHF constructor) at the same bond dimension, out-of-core enabled.
 Both are variational at fixed M, so they must land on close energies (and both above the exact
 FCI energy in this basis). Run inside the container:
     ./local/scripts/dev.sh exec 'DMRG_QOPS_GPU=1 PYTHONPATH=build python -u examples/qops/uhf_n3_block2.py'
@@ -80,12 +80,15 @@ gc.collect()
 
 # ---------------------------------------------------------------- qops (UHF, out-of-core)
 print("\n=== qops (UHF, OOC) ===", flush=True)
+drv = q.Dmrg(ha, hb, gaa, gab, gbb, ecore, nelec, two_sz,
+             gpu=True, ooc=True, n_threads=4, profiling=1,
+             scratch_dir="/tmp/qops_n3_ooc")
 t = time.time()
-e_q = q.run_dmrg_qops_uhf(ha, hb, gaa, gab, gbb, ecore, nelec, two_sz, BD, NSW,
-                          gpu=True, ooc=True, n_threads=4, profiling=1,
-                          scratch_dir="/tmp/qops_n3_ooc")
+e_q, dw_q = drv.compute(BD, NSW)
 t_q = time.time() - t
-print(f"qops: total {t_q:.2f}s | E={e_q:.10f}", flush=True)
+s2_q = drv.measure_s2()
+drv.cleanup()
+print(f"qops: total {t_q:.2f}s | E={e_q:.10f}  dw={dw_q:.2e}  <S^2>={s2_q:.6f}", flush=True)
 
 # ---------------------------------------------------------------- comparison
 if e_b2 is not None:

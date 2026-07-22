@@ -1,12 +1,11 @@
 """GPU vs CPU timing for the qops engine on the last N2 parameter set (M=30, 20 sweeps).
 
-Same N2 (STO-3G, RHF orbitals) as bench_n2.py; runs run_dmrg_qops once on the CPU and once
-through the device-resident GpuComp path (DMRG_QOPS_GPU), comparing energy and wall time.
+Same N2 (STO-3G, RHF orbitals) as bench_n2.py; runs the Dmrg session once on the CPU and once
+through the device-resident GpuComp path (gpu=True), comparing energy and wall time.
 Run inside the container:
     ./scripts/dev.sh exec 'PYTHONPATH=build python -u examples/qops/bench_n2_gpu.py'
 """
 
-import os
 import time
 
 import numpy as np
@@ -29,17 +28,17 @@ h1 = np.ascontiguousarray(h1e, dtype=float)
 g2 = np.ascontiguousarray(g2e, dtype=float)
 
 
-def run(label):
+def run(label, gpu):
+    drv = q.Dmrg(h1, g2, ecore, nelec, two_sz, gpu=gpu)
     t = time.time()
-    e = q.run_dmrg_qops(h1, g2, ecore, nelec, two_sz, M, SW)
+    e, _ = drv.compute(M, SW)
     dt = time.time() - t
+    drv.cleanup()
     print(f"{label:8s}: E={e:.10f}  dE_FCI={e - e_fci:+.3e}  [{dt:.1f}s]", flush=True)
     return e, dt
 
 
-os.environ.pop("DMRG_QOPS_GPU", None)
-e_cpu, t_cpu = run("CPU")
-os.environ["DMRG_QOPS_GPU"] = "1"
-e_gpu, t_gpu = run("GPU")
+e_cpu, t_cpu = run("CPU", gpu=False)
+e_gpu, t_gpu = run("GPU", gpu=True)
 
 print(f"\nΔE(GPU-CPU) = {e_gpu - e_cpu:+.2e}   speedup = {t_cpu / t_gpu:.2f}x", flush=True)
