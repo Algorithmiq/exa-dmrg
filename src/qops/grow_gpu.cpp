@@ -255,8 +255,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     for (const SContrib& c : recipe) {
         // Multi-rank: drop the A/B (family 1/2) outputs owned by other ranks — this rank forms
         // and projects only ITS 2-index share (the K²·M³-dominant grow work). The missing keys
-        // come back as empty take()s and are re-replicated by the caller's allgather
-        // (replicate_grown_ab); cre/S/H stay replicated-compute (their inputs are all local).
+        // come back as empty take()s and the stores stay OWNED-SHARE (every downstream consumer
+        // is ownership-aligned); cre/S/H stay replicated-compute (their inputs are all local).
         if ((c.family == 1 || c.family == 2 || c.family == 5 || c.family == 6) &&
             qops_pair_owner(c.key[0] * 2 + c.key[2], c.key[1] * 2 + c.key[3]) != qops_mpi().rank)
             continue;

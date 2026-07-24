@@ -15,7 +15,6 @@
 
 #include "qops/blocksparse.hpp"  // kSiteQN — the trivial edge-isometry quantum numbers
 #include "qops/mpi.hpp"
-#include "qops/mpi_ops.hpp"      // qops_allreduce_bsops — A/B completion for the MPI RDM pass
 
 namespace dmrg {
 
@@ -269,46 +268,17 @@ void QopsSession::ensure_measured() {
 
 void QopsSession::ensure_rdm() {
     if (rdm_done_) return;
-    // Multi-rank: the A/B stores are OWNED-SHARE, and an RDM element may pair an L-side and an
-    // R-side 2-op factor with DIFFERENT owners — no single rank could evaluate it from its
-    // share. Complete each visited block's A/B stores by the rank-ordered union merge (the key
-    // sets are rank-uniform with foreign pairs EMPTY, so each pair is non-empty on exactly one
-    // rank and the merge reproduces the serial store bit-for-bit); every rank then runs the
-    // identical serial element kernel on identical data. Completion works on per-bond COPIES —
-    // the retained stores stay owned-share (an in-place merge would also double values if a
-    // block were ever merged twice). Collective: every rank must call the RDM entry points.
-    const bool mpi = qops_mpi().size > 1;
-    auto complete_ab = [&](RenormBlock& X) {
-        // Exactly ONE contribution per pair: GPU-grown stores are owned-share (foreign pairs
-        // empty), but warm-up/init blocks are REPLICATED — merging those directly would sum
-        // each pair np times. Dropping every non-owned entry first makes both store kinds
-        // uniform: the merge reproduces the owner's op, i.e. the serial store, bit-for-bit.
-        const int rank = qops_mpi().rank;
-        auto drop_foreign = [&](OpStore<std::array<int, 4>>& S) {
-            for (auto& kv : S.m)
-                if (qops_pair_owner(kv.first[0] * 2 + kv.first[2],
-                                    kv.first[1] * 2 + kv.first[3]) != rank)
-                    kv.second = BlockSparseOp();
-        };
-        drop_foreign(X.A);
-        drop_foreign(X.B);
-        std::vector<BlockSparseOp*> ops;
-        for (auto& kv : X.A.m) ops.push_back(&kv.second);
-        for (auto& kv : X.B.m) ops.push_back(&kv.second);
-        qops_allreduce_bsops(ops);
-    };
+    // Multi-rank: NO store is ever completed or transferred. The element→bond assignment
+    // guarantees at most ONE owned-share object per element (the R-side A/B pair; the L side
+    // uses replicated cre/des only), so RdmPass evaluates each element on that pair's owner
+    // rank from its own share, and finish() sums the per-rank partial arrays (a ~K^4-double
+    // allreduce). Peak memory equals the serial pass; the work parallelizes ~1/np.
+    // Collective: every rank must call the RDM entry points in the same order.
     RdmPass pass(st_.K);
     walk_bonds([&](const DotBlockVec& psi, int b) {
         // load_R first: load_L and load_R share the OOC scratch slot, and RdmPass reads both —
         // hold the R block in a local copy for the bond.
-        RenormBlock Rb = load_R(b);  // copy (transient under OOC anyway)
-        if (mpi) {
-            complete_ab(Rb);
-            RenormBlock Lb = load_L(b);  // copy — completion must not touch the retained store
-            complete_ab(Lb);
-            pass.bond(psi, Lb, Rb, b);
-            return;
-        }
+        const RenormBlock Rb = load_R(b);  // copy (transient under OOC anyway)
         pass.bond(psi, load_L(b), Rb, b);
     });
     rdm_ = pass.finish();

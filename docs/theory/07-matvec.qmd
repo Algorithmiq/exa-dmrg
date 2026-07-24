@@ -1,0 +1,246 @@
+---
+title: "7 · The σ = HΨ matvec"
+---
+
+The Davidson solver of chapter 3 spends essentially all of its time in one operation: the
+matrix–vector product $\sigma = H_{\text{eff}} \Psi$. Chapter 5 reduced $H_{\text{eff}}$ to
+$O(K^2)$ $\mu$-terms of stored block operators. This chapter shows how the engine turns that
+term list into a plan of batched GPU matrix multiplications — the innermost loop of the
+whole method — and how the result is made bit-deterministic.
+
+## From $\mu$-terms to GEMM terms
+
+Chapter 5 decomposed the Hamiltonian at a bond into $\mu$-terms,
+$\hat H = \sum_\mu \zeta_\mu \, \hat O^L_\mu \otimes \hat O^R_\mu$
+([chapter 5](05-complementary-operators.qmd#eq-muterms)). At a bond the superblock is
+actually four-part, $L \,|\, c_1 \,|\, c_2 \,|\, R$, so each $\mu$-term carries *four*
+factors,
+
+$$
+\hat H \;=\; \sum_\mu \zeta_\mu\;
+\hat O^L_\mu \otimes \hat O^{c_1}_\mu \otimes \hat O^{c_2}_\mu \otimes \hat O^R_\mu ,
+$$ {#eq-fourfactor}
+
+with the dot factors ordinary 4×4 site matrices (chapter 4) — for example, the
+$A \otimes P$ coupling of chapter 5 splits over the four parts according to which of the
+orbitals $i, j$ sit on the dots. The abelian quantum numbers make the dot factors trivial
+to absorb: a 4×4 site operator is nothing but a list of transitions with scalar values,
+
+$$
+\hat O^{c} \;=\; \sum_{c,\, c'} O^{c}_{c' c}\; |c'\rangle\langle c| ,
+\qquad c, c' \in \{0, \uparrow, \downarrow, \uparrow\downarrow\} .
+$$ {#eq-dottrans}
+
+Expanding every $\mu$-term of @eq-fourfactor over the non-zero transitions of its two dot
+factors yields the engine's working unit, the **term**: a tuple
+$(c_1 c_2 \to c_1' c_2',\; w,\; O^L,\; O^R)$ with the scalar weight
+
+$$
+w \;=\; \zeta_\mu \; O^{c_1}_{c_1' c_1}\, O^{c_2}_{c_2' c_2} ,
+$$ {#eq-termweight}
+
+which already contains the integrals, the dot values, and part of the sign bookkeeping.
+Applied to the wavefunction of chapter 6 (16 channels $\Psi^{(c_1 c_2)}$ of sector blocks),
+one term contributes
+
+$$
+\sigma^{(c_1' c_2')} \;\mathrel{+}=\; w\;\, O^L\, \Psi^{(c_1 c_2)}\, \big(O^R\big)^{\!\mathsf T} ,
+$$ {#eq-term}
+
+a product of two block-sparse matrices with the wavefunction between them. The 4×4 dot
+matrices never reach the GPU — they exist only inside $w$.
+
+::: {.callout-note title="In the code"}
+The $\mu$-term list (`CompH::mu`, entries of type `Quad` with the four operator pointers)
+comes from `build_comp` (chapter 5). `CompBatched::build`
+([`src/qops/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp.cpp))
+expands it over the dot transitions (`dot_transitions`) into the flat `CompBatched::Term`
+list — `{c1, c2, c1p, c2p, w, OL, OR, hc, odd, owner}` — stable-sorted by output channel.
+`OL`/`OR` equal to `nullptr` encode identity factors. Under MPI each rank executes only its
+slice of the list (chapter 11).
+:::
+
+## The two-stage contraction
+
+Evaluating @eq-term as written would multiply three matrices per term. The engine splits it
+into two stages with an intermediate,
+
+$$
+U \;=\; \Psi^{(c_1 c_2)} \big(O^R\big)^{\!\mathsf T},
+\qquad
+V \;=\; O^L\, U,
+\qquad
+\sigma^{(c_1' c_2')} \;\mathrel{+}=\; w\, V ,
+$$ {#eq-twostage}
+
+for three reasons. First, each stage is a plain GEMM over sector blocks, and thousands of
+such GEMMs can be batched per stage. Second, terms with an identity factor skip a stage
+entirely: an identity $O^R$ feeds $\Psi$ directly into stage 2, an identity $O^L$ feeds $U$
+directly into the reduction. Third, the final scaling by $w$ is deferred into a separate
+**reduction** step — the GEMMs then run with shared, unscaled operands, so one uploaded
+operator block serves every term that references it. (Here and below, $\alpha$ and $\beta$
+denote the two scalars of the BLAS GEMM convention
+$C \leftarrow \alpha\, A B + \beta\, C$: $\alpha$ scales the product, and $\beta = 1$ means
+the result *accumulates* onto the existing output. In this engine $\alpha$ only ever
+carries signs, $\pm 1$.)
+
+::: {.callout-note title="In the code"}
+The GPU plan `GpuCompBsPlan`
+([`include/qops/cuda_comp.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/cuda_comp.hpp))
+holds the three stages as flat descriptor arrays: `G1` (stage-1 GEMMs into the packed $U$
+buffer), `G2` (stage-2 GEMMs into $V$), `Red` (the weighted reduction
+$\sigma[\text{dst}] \mathrel{+}= \zeta \cdot V[\text{src}]$, with `from_u` marking
+identity-$O^L$ terms). It is built once per bond by `CompBatched::make_gpu_comp_plan_bs`
+([`src/qops/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp_plan.cpp))
+and executed by `GpuCompBs`
+([`src/qops/cuda_comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/cuda_comp_bs.cu)).
+The CPU reference `CompBatched::apply_bs` performs the identical contraction on the host and
+is the bit-exact oracle. `apply_bs_via_plan` replays the *plan* on the CPU, chunk by chunk,
+to validate that plan and reference agree before the device ever runs it.
+:::
+
+## The packed plan
+
+Between building and executing, everything is flattened into packed device buffers:
+
+- **Canonical block order:** One function defines the iteration order over a target
+  sector's blocks, and every producer and consumer of packed data uses it — the wavefunction
+  packer, the output unpacker, the plan layout, the preconditioner. All vectors of the same
+  target sector then align block-by-block, so the Davidson vector algebra needs no index
+  translation.
+- **Operator dedup:** Distinct terms often reference byte-identical operator blocks. The
+  plan deduplicates them by content (a sampled hash plus full verification), so each block
+  is uploaded once into the packed operator buffer.
+- **Chunking:** The intermediates $U$ and $V$ for *all* terms would dwarf the device
+  memory. The term list is therefore cut into **chunks** whose $U$/$V$ extents fit a budget,
+  and the two buffers are reused across chunks — device memory scales with one chunk, not
+  with the term count. $\sigma$ accumulates across chunks.
+- **Colors and streams:** GEMMs writing the same output block are ordered by an occurrence
+  index (the *color*). Same-color GEMMs write disjoint outputs and may run concurrently on
+  multiple CUDA streams; colors execute in ascending order so accumulation
+  ($\beta = 1$) stays well-defined.
+
+## Where the signs live
+
+The Jordan–Wigner bookkeeping of chapter 4 appears in exactly three places, always as a
+$\pm 1$ and never as a scaled operator copy:
+
+- The strings *internal* to $L{\leftrightarrow}c_1$ and $c_2{\leftrightarrow}R$ are baked
+  into the stored factor operators when the term list is built (parity-scaled dot matrices
+  and per-sector sign flips, chapter 6).
+- The remaining coupling parity across the $\text{sys}|\text{env}$ boundary,
+  $(-1)^{N_{\text{sys}}}$, is sector-constant and rides as the *sign of the GEMM*
+  $\alpha$ — encoded per stage-1/stage-2 descriptor and grouped into batches by sign.
+- The dot-transition values, including the parity of the dot states themselves, are folded
+  into the term weight $w$, which is applied only in the reduction ($\zeta$).
+
+## Device forming of complementary operators
+
+The complementary operators of chapter 5 are *sums* over stored $A/B$ blocks — assembling
+their values on the host would cost the very consolidation work the GPU is meant to absorb.
+On the GPU path the engine therefore builds them as **shells**: block-sparse operators with
+the correct structure (sectors, dimensions, block list) but no host values (the shell format
+of chapter 6). The plan reserves full device blocks for them and records **forming
+reductions** — instructions "add $w \cdot \text{op(src)}$ into this device block" — whose
+sources are the already-uploaded $A/B$ blocks. Two execution modes exist:
+
+- **Resident:** All formed blocks fit the device. They are formed once when the plan is
+  instantiated and simply read by every matvec.
+- **Rolling:** The formed footprint exceeds the budget. Formed blocks live in a reused
+  window and each chunk re-forms its own blocks at the start of every matvec. A middle
+  ground promotes the most frequently used window blocks to persistent device residency
+  within a spare-VRAM budget, so they are formed once per bond instead of once per chunk.
+
+::: {.callout-note title="In the code"}
+`build_comp` emits the forming recipes as `CompFormRed` lists (`CompH::comp_forms`), one per
+shell output block. `wire_device_forming` in
+[`src/qops/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp_plan.cpp)
+turns them into the plan's `Form` (resident) and `CForm` (rolling, per chunk) entries and
+decides the mode (`form_resident`, adaptive by default). The promotion budget is
+`form_persist_doubles` (`DMRG_COMP_FORM_PERSIST`, −1 = adaptive, 0 = off). The device kernel
+is `form_grouped_kernel`. The block-level $P/Q$ of the complementary side (mode B of
+chapter 5) are formed separately per bond by `ensure_block_pq`
+([`src/qops/dmrg_qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp))
+into device-resident buffers the plan then references via its operator context. The
+kill switch `no_compshell` (`DMRG_COMP_NO_COMPSHELL`) forces the fully materialized host
+build.
+:::
+
+## The deterministic reduction
+
+Floating-point addition is not associative, so any accumulation whose order depends on the
+GPU scheduler produces run-to-run differences — amplified over thousands of Davidson
+iterations into energy flips at the sub-µHa to mHa level. The engine eliminates this by
+construction, without atomics:
+
+- Every reduction kernel assigns **one thread block per output block**, and within it each
+  output element is read-modified-written by exactly one thread. Contributions are summed
+  in a fixed, plan-defined entry order.
+- The reduction descriptors are grouped by output block in first-occurrence order — the
+  same order the CPU replay uses — via a stable counting sort, never a hash.
+- Cross-chunk accumulation into $\sigma$ is ordered by sequential same-stream launches, and
+  the concurrent GEMM streams join at color boundaries, so no output's accumulation order
+  ever depends on scheduling.
+
+The result: the GPU matvec is bit-deterministic run-to-run, and its arithmetic is
+reproduced exactly by the CPU plan replay.
+
+## The Davidson solver
+
+Two implementations share the same mathematics (chapter 3):
+
+- **The host loop** (`davidson_ground_bs`): the Krylov basis is a list of block-sparse
+  wavefunctions on the host, the matvec may still run on the GPU. It is the fallback and
+  the reference.
+- **The device-resident loop** (`gpu_davidson_ground`): the Krylov basis $V$ and its image
+  $W = H V$ are column-major matrices *on the device*. Each iteration launches the matvec
+  on device pointers — no PCIe transfer of vectors — and only the small
+  $k \times k$ Rayleigh matrix and a few scalars cross to the host, where the $k \times k$
+  eigenproblem is solved. The basis grows lazily and restarts when it reaches the subspace
+  cap or the free-VRAM limit.
+
+Both loops stop on the residual norm only (an energy-change criterion can plateau on an
+excited state mid-sweep), precondition with the diagonal of $H_{\text{eff}}$, and
+re-orthogonalize twice per iteration. The diagonal itself is assembled block-sparse from
+the number-conserving, dot-diagonal terms only — a small subset of the term list.
+
+::: {.callout-note title="In the code"}
+[`davidson_ground_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)
+(host) and
+[`gpu_davidson_ground`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/cuda_davidson.cu)
+(device) — the device path is entered through `CompBatched::davidson_bs_gpu` and falls back
+to the host loop if the device cannot host the subspace (a collective decision under MPI).
+The preconditioner is `CompBatched::diagonal_bs`. Warm-start guesses are canonicalized onto
+the bond's block structure by `match_structure`
+([`include/qops/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/blockvec.hpp)),
+which also defines the subspace algebra (`dot`, `axpy`, `norm`) of `DotBlockVec`. The
+convergence knobs are `dav_rtol` (`DMRG_QOPS_DAV_RTOL`, default $10^{-7}$), the warm-sweep
+relaxation `dav_rtol_warm`/`dav_warm_sweeps`, the device subspace cap `dav_maxdim`
+(`DMRG_QOPS_DAV_MAXDIM`, default 40), and the host-loop kill switch `host_davidson`
+(`DMRG_QOPS_HOST_DAVIDSON`).
+:::
+
+## Memory choreography of one bond solve
+
+Two details keep the per-bond footprint bounded and recur in chapters 9 and 10. First, the
+matvec and the growth step share the device: each releases its buffer pool before the other
+runs. Second, the term-assembly transient (the dot-extended operator families, the $\mu$
+list, the forming recipes) is tens of GB at large $M$ — it is freed immediately after the
+plan is uploaded, *before* the Davidson iterations begin, so it never coexists with the
+solver's peak.
+
+## Code map
+
+| object | equation | function / type | file |
+|---|---|---|---|
+| $\mu$-term assembly | chapter 5 | `build_comp`, `Quad`, `CompH` | `src/qops/comp_build.cpp`, `include/qops/comp.hpp` |
+| term expansion | @eq-term | `CompBatched::build`, `Term`, `dot_transitions` | `src/qops/comp.cpp` |
+| CPU reference matvec | @eq-twostage | `CompBatched::apply_bs` | `src/qops/comp.cpp` |
+| GPU plan | @eq-twostage | `make_gpu_comp_plan_bs`, `GpuCompBsPlan` | `src/qops/comp_plan.cpp` |
+| GPU executor | @eq-twostage | `GpuCompBs` (`pipeline_`, `red_gather_kernel`, `form_grouped_kernel`) | `src/qops/cuda_comp_bs.cu` |
+| plan replay oracle | — | `apply_bs_via_plan`, `pack_psi` / `unpack_sig` | `src/qops/comp.cpp` |
+| canonical block order | — | `for_each_canonical_block` | `src/qops/comp_internal.hpp` |
+| shells / device forming | — | `wire_device_forming`, `CompFormRed`, `ensure_block_pq` | `src/qops/comp_plan.cpp`, `src/qops/dmrg_qops.cpp` |
+| Davidson (host / device) | — | `davidson_ground_bs`, `gpu_davidson_ground` | `src/qops/dmrg_qops.cpp`, `src/qops/cuda_davidson.cu` |
+| preconditioner | — | `CompBatched::diagonal_bs` | `src/qops/comp.cpp` |
+| wavefunction algebra | — | `DotBlockVec` `dot`/`axpy`/`norm`, `match_structure` | `include/qops/blockvec.hpp` |

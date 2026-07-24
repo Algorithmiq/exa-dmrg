@@ -1,0 +1,117 @@
+---
+title: "10 · Memory management"
+---
+
+At large bond dimension the operator stores — not the wavefunction — dominate memory: the
+$A/B$ families alone scale as $K^2 M^2$ doubles per block. This chapter covers the three
+mechanisms that keep host RAM and VRAM bounded — **out-of-core paging** of the across-bonds
+state, the **A/B host-offload** that removes the largest store from host RAM entirely, and
+the deliberate release points inside a bond. Every budget introduced here is observable
+through the profiling output (chapter 12).
+
+## What lives where
+
+At any moment during a sweep, the engine needs only a small working set: the two blocks of
+the current bond, the term-assembly transient of the current solve, the Davidson subspace,
+and the freshly built isometry. Everything else is *across-bonds* state — the other
+$K{-}2$ blocks per side, the isometry chains, the warm-start guesses — that is only needed
+again when the sweep returns. The memory strategy follows this split: the working set stays
+in RAM/VRAM and is aggressively released within the bond, the across-bonds state is paged
+to disk.
+
+## Out-of-core paging
+
+With `ooc=True`, each rank owns a private scratch directory (under `scratch_dir`,
+`DMRG_QOPS_SCRATCH`, or `TMPDIR`, named by host, process id and a random token so nodes on
+a shared filesystem and leftovers of crashed runs never collide) that is deleted when the
+session ends. Four kinds of state are paged:
+
+- **Renormalized blocks** — the large objects, and the only ones routed through the
+  *asynchronous* front-end: a freshly grown block is written back in the background while
+  the sweep proceeds, and the next bond's block is prefetched one bond ahead. Separate save
+  and load worker queues ensure a large write-back never delays a prefetch, and a pending
+  save can be priority-hoisted when its own load is imminent. Waits that could not be
+  hidden are reported per sweep.
+- **Isometries** (`BlockC`) — written once after growth, reloaded by the opposite sweep
+  direction and the measurement walk.
+- **Warm-start guesses** — the per-bond Davidson seeds of both directions.
+- **The A/B spill files** of the host-offload (below).
+
+The paging bounds the *across-bonds* state — the per-bond working set (the current blocks
+plus the solve transient) is what remains, and it is bounded by the in-bond release points
+and the offload below. In mode B, $P/Q$ never exist as stored objects at all (chapter 5),
+which halves the serialized bytes — the avoided volume is reported by the `[pqform]` line.
+
+::: {.callout-note title="In the code"}
+`BlockPager`
+([`src/qops/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/block_pager.cpp))
+owns the scratch directory and the file formats (`blk_L_<i>.bin`, `Cs_<b>.bin`,
+`Gf_<b>.bin`, `ab_L_<i>.bin`, …). `AsyncOoc`
+([`src/qops/async_ooc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/async_ooc.cpp))
+adds the save/load worker threads (`async_ooc`, `DMRG_QOPS_ASYNC_OOC` — off by default, then
+fully synchronous). The sweep driver wires them through small closures (`saveL`, `ensureR`,
+`freeL`, `saveFreeCs`, …) at the paging hooks visible in the sweep loops of chapter 3.
+:::
+
+## The A/B host-offload
+
+The insight behind the offload: on the GPU path, the $A/B$ stores of the *freshly grown*
+block are already device-resident (the stash of chapter 9), and every consumer — the $P/Q$
+forming, the matvec plan, the next growth — reads that device copy. The full host copy is
+therefore redundant while the stash lives. The offload exploits this exactly:
+
+1. **Stub:** Immediately after a growth, each $A/B$ operator's host copy is moved aside for
+   the disk spill and replaced in the block by a **stub** — the shell format of chapter 6,
+   holding only each block's diagonal column while the true dimensions ride in the virtual
+   metadata. The diagonal is precisely what the Davidson preconditioner needs, so the stub
+   is not just a placeholder.
+2. **Spill:** A background writer streams the full operators to the per-bond spill file,
+   one job in flight so the transient never stacks across bonds.
+3. **Consume from the stash:** While stubbed, all consumers resolve the operators through
+   the device context chain and read the resident copy. The grown side's $A/B$ never
+   re-enter host RAM.
+4. **Rehydrate:** The *opposite* half's blocks (grown in the previous sweep half, their
+   stash long released) are rehydrated from the spill file per bond — a bounded transient,
+   freed with the block.
+
+The offload is exact and bit-identical: it moves bytes, never approximates. It activates
+automatically when its premises hold — GPU path, out-of-core enabled, mode B — and is
+controlled by `ab_offload` (`DMRG_QOPS_AB_OFFLOAD`, −1 auto / 0 kill switch / 1 force). Two
+consistency rules protect it: consumers must read dimensions through the virtual accessors
+(`brows`/`bcols` — a stub's stored blocks have the wrong shape), and a host-Davidson
+fallback at a stubbed bond throws rather than silently read stub bytes as operator values.
+
+::: {.callout-note title="In the code"}
+The stub writer is `bs_to_stub`
+([`src/qops/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/blocksparse.cpp)),
+the spill/stub step `spill_ab`
+([`src/qops/qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/qops.cpp))
+— gated on a successful stash, all-or-nothing per growth — and the background writer
+`AbWriter` ([`src/qops/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/block_pager.cpp)).
+Rehydration is `hydrate_ab` → `BlockPager::load_ab` in the sweep driver, gated by the
+stash-coverage checks (`covL`/`covR`). The `ab_stub` flag on `RenormBlock` marks a stubbed
+block.
+:::
+
+## Release points inside a bond
+
+Chapter 7 introduced the two in-bond releases worth restating as the memory model's third
+leg. The **term-assembly transient** — the dot-extended operator families, the $\mu$ list,
+the forming recipes, tens of GB at large $M$ — is freed the moment the GPU plan has
+consumed it, before the Davidson iterations. And the predecessor block is freed *mid-grow*,
+as soon as the projection has read it, so the old and new operator sets overlap only
+briefly. Together with the pool sharing of chapter 9 these releases define the sustained
+footprint: one block per side, one plan, one subspace. Freed block-sparse churn is returned
+to the operating system explicitly (per bond and per sweep) — the allocator would otherwise
+retain it and resident memory would ratchet upward.
+
+## Code map
+
+| concept | function / type | file |
+|---|---|---|
+| scratch + file formats | `BlockPager`, `ooc_scratch_root`, `unique_scratch_suffix` | `src/qops/block_pager.cpp` |
+| async paging | `AsyncOoc` (save/load workers, `prefetch`, `bump_save`) | `src/qops/async_ooc.cpp` |
+| paging hooks | `saveL`/`ensureL`/`freeL`/`saveFreeCs`/… closures | `src/qops/dmrg_qops.cpp` |
+| stub format | `bs_to_stub`, `vrows`/`vcols`, `velems` | `src/qops/blocksparse.cpp` |
+| spill + rehydration | `spill_ab`, `AbWriter`, `hydrate_ab` / `load_ab` | `src/qops/qops.cpp`, `src/qops/block_pager.cpp`, `src/qops/dmrg_qops.cpp` |
+| in-bond releases | fh release in `ensure_gpu_bs`, `on_sources_done`, `malloc_trim` | `src/qops/comp_plan.cpp`, `src/qops/qops.cpp`, `src/qops/dmrg_qops.cpp` |

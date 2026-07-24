@@ -83,7 +83,7 @@ FCIDUMP fd_from_arrays_uhf(const Arr2& h1e_a, const Arr2& h1e_b, const Arr4& g2e
 }
 
 // Apply the Dmrg `tuning` dict onto the engine gate configuration (QopsConfig — the same knobs
-// the DMRG_* environment variables set; see examples/qops/api.md for the full table). Every key
+// the DMRG_* environment variables set; see docs/api.md for the full table). Every key
 // must name a known gate — a typo fails loud instead of silently running untuned. Tristate
 // gates (-1 = adaptive/auto) accept ints; applied AFTER the explicit kwargs, so a tuning entry
 // wins over both the environment and e.g. the pq_stored kwarg. Runs WITH the GIL.
@@ -127,7 +127,7 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
         else if (key == "async_ooc") c.async_ooc = nb::cast<bool>(v);
         else
             throw std::runtime_error("Dmrg tuning: unknown gate '" + key +
-                                     "' (see examples/qops/api.md for the gate table)");
+                                     "' (see docs/api.md for the gate table)");
     }
 }
 

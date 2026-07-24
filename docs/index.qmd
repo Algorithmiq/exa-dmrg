@@ -1,0 +1,14 @@
+---
+title: "gpu-dmrg"
+subtitle: "Block-sparse multi-GPU DMRG for quantum chemistry"
+---
+
+A from-scratch **Density Matrix Renormalization Group (DMRG)** solver for quantum
+chemistry: C++20 core, CUDA (cuBLAS) backend, Python interface, MPI parallelism.
+
+| section | contents |
+|---|---|
+| [Theory & Implementation](theory/index.qmd) | the DMRG theory tied to this engine's data structures and function names, chapter by chapter |
+| [Python API](api.md) | the `Dmrg` session driver, every method, the full engine-gate (`tuning`) table |
+| [Examples](examples/index.qmd) | illustrative quantum-chemistry runs covering the full API surface |
+| [Performance](performance/index.qmd) | GPU throughput, multi-GPU/multi-node scaling, memory footprints |

@@ -1,0 +1,265 @@
+---
+title: "13 · Measurements"
+---
+
+A converged run is only the beginning: the quantities of chemical interest — reduced density
+matrices, $\langle \hat S^2 \rangle$, orbital entropies, mutual information — are evaluated
+*afterwards*, on the state the run left behind. This chapter describes what that retained
+state is, how the engine walks over it, and how each observable is contracted. All
+measurements are lazy (computed on first request, then cached) and, under MPI, collective:
+every rank calls, every rank receives the full result.
+
+## The retained state
+
+After `compute()` the session keeps everything needed to revisit the converged wavefunction:
+
+- **The isometry chains:** one `BlockC` per bond and direction (`CsysBc`, `CenvBc`) — the
+  stored sequence of truncation isometries of chapter 6, i.e. the engine's matrix product
+  state.
+- **The two-site wavefunction** $\Psi$ (`psi0`) at the bond where the last executed sweep
+  ended — bond $K{-}2$ after a forward half, bond 0 after a backward half (`psi_fwd`,
+  `psi_bond`).
+- **The renormalized blocks** `Lblk`/`Rblk` with their stored operator families (chapter 5)
+  — the operands every measurement reads — plus the vacuum edge block. Under out-of-core
+  operation these live in the pager scratch (chapter 10).
+- **The per-bond Davidson warm-start guesses** for both directions, so a later `project()`
+  resumes without random restarts.
+
+::: {.callout-note title="In the code"}
+The container is `SessionState`
+([`include/qops/session.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/session.hpp)),
+populated by the keep-hook at the end of
+[`run_dmrg_qops`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp).
+Its `pager` member is declared first so it is destroyed last — the asynchronous out-of-core
+front-end must drain its queue against still-existing files. `load_L(b)` / `load_R(b)` in
+[`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp)
+return the blocks of a bond transparently, rehydrating paged and host-offloaded stores where
+needed.
+:::
+
+## The measurement walk
+
+Every observable below is a sum of contributions that are each *local to some bond*: an
+expectation value of (left-block operator) ⊗ (dot operators) ⊗ (right-block operator) in the
+two-site state of that bond. The engine therefore transports $\Psi$ across the whole chain
+once — the **measurement walk** — visiting every bond and letting the active pass evaluate
+its elements there. The transport uses exactly the White prediction of chapter 3 through the
+*stored* isometries: starting from the retained bond, $\Psi$ is carried bond by bond with
+`predict_forward_bs` / `predict_backward_bs` and the `BlockC` chains. The state measured is
+therefore precisely the MPS those isometries define, at the run's own convergence level.
+
+One subtlety is essential. Each prediction step truncates, so the transported $\Psi$ *loses
+norm* along the walk. Every per-bond contribution is therefore normalized by the transported
+state's own norm,
+
+$$
+\langle \hat O \rangle_b \;=\;
+\frac{\langle \Psi_b |\, \hat O \,| \Psi_b \rangle}{\langle \Psi_b | \Psi_b \rangle} ,
+$$ {#eq-walk-norm}
+
+at *every* bond $b$. Without this, elements measured far from the retention bond are
+systematically damped by the accumulated norm loss — the symptom is non-integer 1-RDM traces
+and a reconstructed energy biased toward zero. On a well-converged state the per-bond norms
+are close to one and the residual error of any measured element is set by the state's own
+truncation level, which is why RDM production should use energy-converged runs (the 1-RDM
+trace is the inexpensive quality gate).
+
+::: {.callout-note title="In the code"}
+`QopsSession::walk_bonds`
+([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp))
+implements the walk: forward from bond 0 after a backward-ending run, backward from bond
+$K{-}2$ after a forward-ending one. The chain edges use a trivial identity `BlockC` (the
+initial single-site blocks were never truncated). Every measurement pass (`MeasureSweep`,
+`RdmPass`, `SpatialMiPass`) applies @eq-walk-norm through the same
+`n2 = dot(psi, psi)` guard.
+:::
+
+## Sweep measurements: $\langle \hat S^2 \rangle$ and orbital entropies
+
+The default measurement pass evaluates the total-spin expectation value and the
+single-orbital entropies in one walk. It decomposes
+
+$$
+\hat S^2 \;=\; \sum_i \hat{\vec S}_i^{\,2}
+\;+\; \sum_{i \ne j} \Big( \hat S_z^i \hat S_z^j
++ \tfrac12\, \hat S_+^i \hat S_-^j + \tfrac12\, \hat S_-^i \hat S_+^j \Big)
+$$ {#eq-s2}
+
+and evaluates each pair $(i, j)$ at a bond that separates the two orbitals, where the term
+is a single operator per side. Single stored operators are *exactly* renormalized (only
+products of two operators on the same side suffer additional truncation), so each pair
+contribution is exact in the given state. The left-side spin operators are linear in the
+stored one-orbital $B$ blocks of chapter 5,
+
+$$
+\hat S_z^i = \tfrac12 \big( B_{ii}^{\alpha\alpha} - B_{ii}^{\beta\beta} \big),
+\qquad
+\hat S_+^i = B_{ii}^{\alpha\beta},
+$$ {#eq-spin-from-b}
+
+and are accumulated over $i \in L$ on the fly as the walk proceeds. All contributions are
+particle-number conserving (even), so no Jordan–Wigner strings appear. The single-orbital
+entropies come from the four dot-state probabilities of each orbital, read off at the bond
+where the orbital sits on a dot site: the spatial entropy is the von-Neumann entropy of the
+four probabilities, and the spin-orbital entropies are binary entropies of the derived
+$\alpha$/$\beta$ occupations.
+
+One caveat is logged with the result: this convention assumes $\alpha$ and $\beta$ share the
+same spatial orbitals. For spin-unrestricted (UHF) orbital sets the value is not the
+physical $\langle \hat S^2 \rangle$ — the RDM-based route below is.
+
+::: {.callout-note title="In the code"}
+`MeasureSweep` in
+[`src/qops/measure.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/measure.cpp):
+`bond()` contracts, per bond, the centre-site terms, the dot-pair term, and the
+$(L, \text{dot})$ pair terms of @eq-s2, using @eq-spin-from-b via `fetch_B`. `finish()`
+performs the MPI allreduce, fills the entropy arrays, and logs
+$\langle \hat S^2 \rangle$ together with the implied $S$ from
+$S(S{+}1) = \langle \hat S^2 \rangle$. Results are cached in the `Measurements` struct and
+served by `measure_s2()`, `orbital_entropy()`, `spin_orbital_entropy()`. The 4×4 spin
+matrices are derived from `make_site_operators()` (chapter 4) — one source of truth for all
+sign conventions.
+:::
+
+## Reduced density matrices
+
+The engine produces the spin-resolved one- and two-particle RDMs in the pyscf
+`make_rdm12s` convention,
+
+$$
+\text{dm1}^\sigma_{pq} = \langle a^\dagger_{q\sigma} a_{p\sigma} \rangle ,
+\qquad
+\text{dm2}^{\sigma\tau}_{pqrs} =
+\langle a^\dagger_{p\sigma} a^\dagger_{r\tau} a_{s\tau} a_{q\sigma} \rangle ,
+$$ {#eq-rdm-def}
+
+with the three spin blocks $\alpha\alpha$, $\alpha\beta$, $\beta\beta$. The central design
+question is *where* to evaluate each element: an operator string like
+$a^\dagger_p a^\dagger_q a_r a_s$ spans up to four different orbitals, and a bad placement
+would require *products* of renormalized operators — exactly what chapter 3 forbids.
+
+**The bond assignment:** Element $(p, q, r, s)$ is evaluated at the bond
+
+$$
+b \;=\; \min\big( o_{(2)},\, K-2 \big),
+$$ {#eq-rdm-bond}
+
+where $o_{(2)}$ is the second-smallest of the element's orbitals. At this bond, at most the
+*smallest* orbital lies strictly left of the dots — so the left block contributes **at most
+one elementary operator** (the replicated one-orbital `cre`/`des` stores). At most two
+orbitals lie strictly right, and those two are normal-ordered into **exactly one stored
+$A$/$B$ family operator** (or a transpose of one) — never a product of two renormalized
+operators. Everything else lands on the two dot sites, where the algebra is exact 4×4
+matrices. Each stored operator being exactly renormalized, every RDM element is evaluated
+without any truncation beyond that of the state itself.
+
+**Normal ordering and signs:** Before contraction, each element's operator string is
+factorized over (L | dot | dot | R) and normal-ordered *once, at a single site*: parity
+operators $\hat P$ are pushed to the front of each factor, accumulating a global fermionic
+sign and one residual parity flag per factor. The residual parities enter the contraction as
+per-sector sign flips (chapter 6), and the four factors are then contracted against the
+two-site state as a sum of Frobenius inner products over the 16 dot-pair channels.
+
+**Symmetry:** Only the canonical half of the elements is evaluated
+($(p,q,r,s) \le (s,r,q,p)$ lexicographically, $p \le q$ for the 1-RDM). The hermitian
+mirrors $\text{g1}_{qp} = \text{g1}_{pq}$ and $\text{g2}_{srqp} = \text{g2}_{pqrs}$ (real
+wavefunctions) are applied at the end.
+
+**Under MPI:** No operator store is ever communicated. Because @eq-rdm-bond guarantees at
+most one right-side $A/B$ pair per element, an element's only rank-local dependence is that
+pair — so it is evaluated entirely on the pair's owner rank (the same
+`qops_pair_owner` map that distributed the stores in the first place, chapter 11). Elements
+that touch only replicated data are distributed round-robin. The per-rank partial arrays are
+summed with one allreduce before the mirrors, so every rank finishes with the identical full
+RDMs at serial-level peak memory and $\sim 1/n_p$ of the work.
+
+::: {.callout-note title="In the code"}
+[`RdmPass`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/rdm.cpp)
+(`src/qops/rdm.cpp`): `bond()` enumerates the elements assigned to the bond (OpenMP over
+elements) and calls `rdm_eval`, which performs the factorization, normal ordering and sign
+bookkeeping and hands the four factor views to the shared contractor `bond_sandwich`. Side
+factors are resolved to single stored operators by `resolve_side` (`fetch_A` / `fetch_B` +
+transpose for the double-annihilation case). `finish()` allreduces, mirrors, and repackages
+into `dm1a/dm1b/dm2aa/dm2ab/dm2bb`. Every element is gated against pyscf FCI in the test
+suite. The Python entry points are `make_rdm1()` / `make_rdm2()`, cached by `ensure_rdm()`.
+:::
+
+## The physical $\langle \hat S^2 \rangle$ for UHF orbitals
+
+With spin-unrestricted orbitals, $\hat S_\pm$ connect *different* spatial orbital sets, and
+the overlap between them enters the expectation value. Given the $\alpha$/$\beta$ active-MO
+overlap $W = C_\alpha^{\mathsf T} S_{\text{AO}}\, C_\beta$, the engine contracts the RDMs of
+@eq-rdm-def as in pyscf's `spin_square_general`: the $\hat S_z^2$ part from the spin-diagonal
+dm2 blocks and the occupation numbers, and the transverse part from
+$\text{dm2}^{\alpha\beta}$ weighted by two factors of $W$. Passing $W = 1$ reproduces the
+same-basis convention of @eq-s2 from the RDMs — a useful cross-check between the two routes.
+
+::: {.callout-note title="In the code"}
+`measure_s2(ab_ovlp=W)` → `QopsSession::measure_s2_ovlp`
+([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp)),
+a direct port of `pyscf.fci.spin_op.spin_square_general` for orthonormal spin sets, gated
+against UHF-FCI. It consumes the cached RDMs (`ensure_rdm`), so its cost after an RDM run is
+negligible.
+:::
+
+## Orbital entanglement: mutual information
+
+The orbital-pair **mutual information** of chapter 2,
+
+$$
+I_{pq} \;=\; \tfrac12 \big( S_1(p) + S_1(q) - S_2(p, q) \big),
+$$ {#eq-mi}
+
+requires the one-orbital entropies $S_1$ (from the sweep pass above) and the two-orbital
+entropies $S_2$ — the von-Neumann entropy of the reduced density matrix of the orbital
+*pair*. The engine offers two resolutions:
+
+- **Spin-orbital ($2K \times 2K$):** In a fixed $(N, 2S_z)$ sector the two-spin-orbital
+  reduced density matrix is diagonal except for one $2 \times 2$ block coupling the two
+  singly-occupied configurations (equal spins only). All entries are diagonal 1-/2-RDM
+  elements plus the off-diagonal $\text{dm1}^\sigma_{pq}$ — so this mode is assembled
+  *entirely from the cached RDMs*, with no extra walk.
+- **Spatial ($K \times K$):** The $16 \times 16$ two-orbital reduced density matrix needs
+  orbital *transition* operators $|x\rangle\langle y|$ for one orbital deep inside a block —
+  objects the operator families of chapter 5 do not contain. A dedicated pass carries
+  **auxiliary transition operators** through the walk, renormalizing them with the engine's
+  own projection rule ([chapter 6](06-block-sparse.qmd#eq-blockc-project), with the dot as
+  a spectator) so they stay exactly consistent with the stored isometries. Cross-orbital fermionic signs (odd transitions)
+  enter as the familiar per-block parity scalings.
+
+::: {.callout-note title="In the code"}
+`QopsSession::mutual_information(spin_orbital=...)`
+([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp)).
+The spatial mode runs
+[`SpatialMiPass`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/rdm.cpp): its
+auxiliary operators grow with the walk (fresh transitions of the newly passed orbital,
+existing ones projected through `BlockC`), each pair matrix is completed to the symmetric
+pair RDM and diagonalized per pair. The aux recursion grows the left side, so the pass runs
+forward — a forward-ending retained state is first transported back to bond 0 with the
+stored isometries.
+:::
+
+## Re-optimizing the retained state: `project()`
+
+Chapter 3 introduced `project()` as the extrapolation-ladder primitive. Its mechanics on the
+retained state: the sweep driver detects a valid `SessionState`, verifies that the system
+matches, skips the warm-up, and resumes sweeping in the direction the state ended on, seeded
+by the retained warm-start guesses. The *first* sweep's decimation re-truncates every bond to
+the new bond dimension — this is the projection, downward or upward (a bond dimension can
+grow by at most a factor of 4 per sweep, so large increases take several sweeps). The
+remaining sweeps re-optimize variationally, the projected state replaces the retained one
+(cached measurements are invalidated), and the method returns the new
+$(E, \varepsilon)$ pair.
+
+## Code map
+
+| object | equation | function / type | file |
+|---|---|---|---|
+| retained state | — | `SessionState`, keep-hook in `run_dmrg_qops` | `include/qops/session.hpp`, `src/qops/dmrg_qops.cpp` |
+| measurement walk | @eq-walk-norm | `walk_bonds`, `load_L` / `load_R`, `predict_*_bs` | `src/qops/session.cpp` |
+| $\langle \hat S^2\rangle$ (same basis) + entropies | @eq-s2, @eq-spin-from-b | `MeasureSweep`, `Measurements` | `src/qops/measure.cpp` |
+| RDMs | @eq-rdm-def, @eq-rdm-bond | `RdmPass`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/qops/rdm.cpp` |
+| physical $\langle \hat S^2\rangle$ (UHF) | — | `measure_s2_ovlp` | `src/qops/session.cpp` |
+| mutual information | @eq-mi | `mutual_information`, `SpatialMiPass` | `src/qops/session.cpp`, `src/qops/rdm.cpp` |
+| extrapolation rung | — | `QopsSession::project` | `src/qops/session.cpp` |
+| Python surface | — | `Dmrg` bindings | `src/qops/bindings_qops.cpp` |

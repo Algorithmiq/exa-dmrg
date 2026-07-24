@@ -1,0 +1,75 @@
+project:
+  type: website
+  output-dir: _site
+
+website:
+  title: "gpu-dmrg"
+  description: "Block-sparse GPU DMRG with complementary operators"
+  navbar:
+    search: true
+    left:
+      - href: index.qmd
+        text: Home
+      - href: theory/index.qmd
+        text: Theory & Implementation
+      - href: api.md
+        text: Python API
+      - href: examples/index.qmd
+        text: Examples
+      - href: performance/index.qmd
+        text: Performance
+  sidebar:
+    - id: theory
+      title: "Theory & Implementation"
+      style: docked
+      collapse-level: 2
+      contents:
+        - theory/index.qmd
+        - section: "Part I — Understanding DMRG"
+          contents:
+            - theory/01-why-dmrg.qmd
+            - theory/02-compression.qmd
+            - theory/03-algorithm.qmd
+            - theory/04-molecules.qmd
+        - section: "Part II — The engine"
+          contents:
+            - theory/05-complementary-operators.qmd
+            - theory/06-block-sparse.qmd
+            - theory/07-matvec.qmd
+            - theory/08-growth.qmd
+            - theory/09-gpu.qmd
+            - theory/10-memory.qmd
+            - theory/11-mpi.qmd
+            - theory/12-profiling.qmd
+            - theory/13-measurements.qmd
+    - id: api
+      title: "Python API"
+      contents:
+        - api.md
+    - id: examples
+      title: "Examples"
+      contents:
+        - examples/index.qmd
+        - auto: "examples/*.qmd"
+    - id: performance
+      title: "Performance"
+      contents:
+        - performance/index.qmd
+        - auto: "performance/*.qmd"
+  page-navigation: true
+
+bibliography: references.bib
+
+format:
+  html:
+    theme:
+      light: cosmo
+      dark: darkly
+    toc: true
+    toc-depth: 3
+    code-copy: true
+    code-overflow: scroll
+    html-math-method: katex
+
+# Cross-references (equations, figures, sections) work Quarto-native:
+# label with #eq-..., #fig-..., #sec-... and reference with @eq-... etc.

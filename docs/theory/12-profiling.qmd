@@ -1,0 +1,104 @@
+---
+title: "12 · Profiling and observability"
+---
+
+Every budget, transport and distribution decision of the preceding chapters is observable
+at runtime. The `profiling` setting (a Python keyword of the `Dmrg` session, not an
+environment variable) selects the verbosity: level 0 prints only the final energy, level 1
+adds the warm-up progress and a per-sweep summary, level 2 adds per-bond lines, and level 3
+adds deep diagnostics. All output is printed by rank 0, with the per-rank quantities
+gathered collectively first.
+
+## The per-sweep summary (`profiling=1`)
+
+After every sweep the engine prints one block containing:
+
+- **Convergence:** the sweep energy, its change against the previous sweep, and the maximum
+  discarded weight of the sweep (the $\varepsilon$ of chapter 2).
+- **Memory, per rank:** the host-RAM sweep peak and the process high-water mark (`VmHWM`,
+  read from `/proc/self/status`), and the VRAM operator-pool and total peaks of chapter 9.
+- **The block-store capacity line:** the peak-bond operator-store footprint, split into the
+  *distributed* part — the $A/B$ (and mode A $P/Q$) pair stores, which scale as
+
+  $$
+  \text{distributed} \;\sim\; \frac{K^2 M^2}{n_p}
+  \qquad \text{per rank,}
+  $$ {#eq-capacity-dist}
+
+  and the *replicated* part — `cre`/`des`, $S$ and $H$, which scale as
+
+  $$
+  \text{replicated} \;\sim\; K M^2
+  \qquad \text{per rank, independent of } n_p
+  $$ {#eq-capacity-repl}
+
+  (the two store classes of chapter 11, with the replicated line further broken down into
+  its cre/des, $S$ and $H$ shares). Together the two numbers are the engine's per-rank
+  memory model at the measured $K$ and $M$.
+- **Out-of-core:** the scratch volume on disk, summed over ranks (chapter 10).
+- **The timing tree:** the per-phase wall times (term build, $P/Q$ forming, matvec with its
+  GEMM/kernel/transfer/host split, decimation, growth with its projection and reduction
+  shares, prediction, out-of-core save/load) with GPU/IO/CPU splits and the achieved TFLOPS
+  in total and per GPU. Under out-of-core operation, the *residual* (unhidden) asynchronous
+  save/load waits are reported — the hidden ones cost nothing.
+
+## Per-bond lines (`profiling=2`)
+
+- The bond header: the two block dimensions $M_L$/$M_R$, the NC/CN side decision of
+  chapter 5, and the host-memory breakdown of the two blocks and the term transient.
+- **`[vram]`** — the matvec pool of chapter 9: the packed operator buffer with its
+  per-family breakdown ($a$, $A$, $B$, $S$, $P$, $Q$, $H$), the rolling forming window and
+  the promoted formed residency, the $U/V$ stage buffers, wavefunction/result buffers, the
+  pool peak and the free-VRAM trajectory.
+- **`[vram2]`** — the device residents *outside* the matvec pool: the formed $P/Q$ buffers,
+  the A/B stash, the region scratch and the pinned host staging (chapters 8–11).
+- **`[pqform]`** — the price of mode B: the forming time spent this sweep and the volume of
+  stored $P/Q$ it avoided (chapter 5).
+- **`[bondT]`** — per-bond phase timings, printed as the sweep proceeds (so a run killed by
+  a wall-time limit still leaves its timing trace).
+
+## Deep diagnostics (`profiling=3` and gates)
+
+Level 3 adds the growth's host-preparation breakdown, glibc allocator-arena statistics
+(fragmentation), out-of-core queue probes, and the plan-stability hashes that report
+whether consecutive sweeps could reuse a matvec plan. Independent gates exist for
+special-purpose output: `debug` (`DMRG_QOPS_DEBUG`) prints the warm-up sector coverage and
+per-bond plan memory dumps, and `gemm_prof` (`DMRG_GEMM_PROF`) prints the
+preparation/GEMM/download split of every host-pointer GEMM batch.
+
+Under MPI, two further surfaces show *how* the run communicates: the one-time **transport
+banner** at run start (rank count, GPU mode, and which device-collective transport of
+chapter 11 is active — NCCL, CUDA-aware MPI, or host-staged), and the per-sweep merge and
+transfer rows that attribute time to the block-sparse merge stages (pack, transfer, unpack,
+union fallback) and to the device reductions.
+
+## The run total
+
+At the end, one block reports the total wall time, the final energy, the process `VmHWM`,
+and the fraction of out-of-core waiting that could not be hidden behind computation. The
+Python module additionally exposes the device peaks programmatically
+(`gpu_vram_peak_mib()`, `gpu_pool_peak_mib()`), and the session reports
+`discarded_weight()`, `sweeps_done()` and `converged()` after every `compute()` or
+`project()`.
+
+## Reading the capacity line
+
+The two store scalings of the summary are the practical planning tool for larger systems.
+The distributed term @eq-capacity-dist shrinks with the rank count, the replicated floor
+@eq-capacity-repl does not — so given one measured sweep at $(K, M, n_p)$, the per-rank
+footprint of a target configuration follows by scaling the two terms separately, and the
+replicated floor marks the point beyond which adding ranks stops helping memory-wise. The
+same numbers decide when mode A's stored $P/Q$ (which double the distributed term but
+remove the forming communication) are affordable.
+
+## Code map
+
+| output | function | file |
+|---|---|---|
+| per-sweep summary + capacity line | `prof_emit_summary`, store peaks in `solve_bond` | `src/qops/sweep_prof.cpp`, `src/qops/dmrg_qops.cpp` |
+| `[vram]` | matvec executor constructor | `src/qops/cuda_comp_bs.cu` |
+| `[vram2]`, bond headers, `[bondT]` | `solve_bond` / sweep loops | `src/qops/dmrg_qops.cpp` |
+| `[pqform]` | sweep summary | `src/qops/sweep_prof.cpp` |
+| transport banner | `run_dmrg_qops` | `src/qops/dmrg_qops.cpp` |
+| device peak accessors | `gpu_vram_peak_mib`, `gpu_pool_peak_mib` | `src/qops/bindings_qops.cpp` |
+| run outputs | `discarded_weight` / `sweeps_done` / `converged` | `src/qops/session.cpp` |

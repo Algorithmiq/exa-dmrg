@@ -17,6 +17,9 @@
 
 namespace dmrg {
 
+// Per-sweep block-store peaks (defined/reset in dmrg_qops.cpp, tracked in solve_bond).
+extern double g_store_dist_peak, g_store_repl_peak, g_store_repl_cd, g_store_repl_s;
+
 RbB renorm_doubles(const RenormBlock& X) {
     RbB r;
     for (const auto& cs : X.cre)
@@ -95,11 +98,16 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
     const int rank = qops_mpi().rank, np = qops_mpi().size;
 
     // --- Collectives (EVERY rank must reach these — the print below is rank-0 only) -----------
-    // Per-rank memory footprints gathered to rank 0 → one combined Host-RAM/VRAM line per rank.
-    double memloc[4] = {rss_peak_mb(), rss_vmhwm_mb(), gpu_bs_op_peak_bytes() / 1048576.0,
-                        gpu_bs_vram_peak_bytes() / 1048576.0};
-    std::vector<double> memall(static_cast<std::size_t>(4) * np);
-    qops_gather_double(memloc, 4, memall.data());
+    // Per-rank memory footprints gathered to rank 0 → one combined Host-RAM/VRAM line per rank,
+    // plus this rank's per-sweep block-store peaks (distributed share / replicated floor).
+    const double d2mb = 8.0 / 1048576.0;  // doubles → MB
+    double memloc[8] = {rss_peak_mb(),  rss_vmhwm_mb(),
+                        gpu_bs_op_peak_bytes() / 1048576.0,
+                        gpu_bs_vram_peak_bytes() / 1048576.0,
+                        g_store_dist_peak * d2mb, g_store_repl_peak * d2mb,
+                        g_store_repl_cd * d2mb,   g_store_repl_s * d2mb};
+    std::vector<double> memall(static_cast<std::size_t>(8) * np);
+    qops_gather_double(memloc, 8, memall.data());
     // Aggregate device-GEMM throughput: sum each rank's flop-rate → TOTAL across all GPUs; /np →
     // per-GPU average (read efficiency vs the ~19.5 TFLOPS A100 FP64 peak directly). Three figures:
     // matvec / formPQ forming / grow. The grow rate de-pollutes the shared executor counters by
@@ -136,7 +144,27 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
         std::fprintf(stderr,
                      "  Rank %d: Host RAM sweep-peak %.0f MB · VmHWM %.0f MB   "
                      "VRAM op-pool peak %.0f MB · total peak %.0f MB\n",
-                     r, memall[4 * r + 0], memall[4 * r + 1], memall[4 * r + 2], memall[4 * r + 3]);
+                     r, memall[8 * r + 0], memall[8 * r + 1], memall[8 * r + 2], memall[8 * r + 3]);
+    {   // Block-store capacity line: the peak resident (Lb+Rb) store split of this sweep. The
+        // DISTRIBUTED share shrinks with ranks (∝ K²M²/np — max over ranks printed); the
+        // REPLICATED part (cre/des + S + H) is duplicated on every rank (∝ KM²) — the per-rank
+        // floor that determines how large a system fits, no matter how many ranks are added.
+        double dmax = 0, rmax = 0, cd = 0, sv = 0;
+        for (int r = 0; r < np; ++r) {
+            dmax = std::max(dmax, memall[8 * r + 4]);
+            if (memall[8 * r + 5] > rmax) {
+                rmax = memall[8 * r + 5];
+                cd = memall[8 * r + 6];
+                sv = memall[8 * r + 7];
+            }
+        }
+        if (dmax + rmax > 0)
+            std::fprintf(stderr,
+                         "  Block stores (peak bond, per rank): distributed A/B%s %.0f MB "
+                         "(~K\u00b2M\u00b2/np) \u00b7 replicated %.0f MB [cre/des %.0f \u00b7 S %.0f "
+                         "\u00b7 H %.0f] (~KM\u00b2, per-rank floor)\n",
+                         np > 1 ? " share" : "", dmax, rmax, cd, sv, rmax - cd - sv);
+    }
     if (use_ooc)
         std::fprintf(stderr, "  OOC scratch  %.0f MB on disk%s\n", ooc_scratch_mb,
                      np > 1 ? "  (sum over all ranks)" : "");

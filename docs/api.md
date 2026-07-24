@@ -31,7 +31,7 @@ e, dw = drv.compute(max_bond=2500, n_sweeps=8, warmup_bond=250, e_conv=1e-6)
 s2  = drv.measure_s2()             # lazy shared measurement pass, cached
 s1  = drv.orbital_entropy()        # same pass (spatial orbitals)
 s1s = drv.spin_orbital_entropy()   # same pass (spin orbitals, 2·norb values)
-# RDMs + everything built on them (lazy dedicated pass, cached; serial np=1 only):
+# RDMs + everything built on them (lazy dedicated pass, cached; MPI-collective):
 dm1a, dm1b = drv.make_rdm1()                 # pyscf make_rdm1s convention
 dm2aa, dm2ab, dm2bb = drv.make_rdm2()        # pyscf make_rdm12s convention
 s2_phys = drv.measure_s2(ab_ovlp=W)          # PHYSICAL <S^2> for UHF orbitals (W = Ca.T@S@Cb)
@@ -78,10 +78,10 @@ call it in the same order (`compute`, the measurements and `cleanup` contain col
 |---|---|---|
 | `compute(max_bond, n_sweeps, warmup_bond=0, e_conv=0.0)` | (float, float) | run the DMRG, retain the MPS. **One sweep = one direction** (the Block2/Focus convention): sweeps alternate forward/backward starting forward, so a full round trip is 2 sweeps and the run may end on either chain end. Returns `(energy, discarded_weight)` — the lowest sweep energy (incl. `ecore`) and the FINAL sweep's max discarded weight (Σ of the density-matrix eigenvalues not kept, normalized — the pair a bond-dimension extrapolation needs). `warmup_bond` caps the warm-up seed dimension (0 = `max_bond`). `e_conv > 0` = energy convergence criterion in Ha: stop once \|dE\| between consecutive sweeps drops below it (`n_sweeps` becomes the MAXIMUM; the per-sweep dE is printed in the profiling summary, and a warning is logged when the criterion is never met) |
 | `project(max_bond, n_sweeps, e_conv=0.0)` | (float, float) | project the retained MPS to a DIFFERENT bond dimension (up or down) and re-optimize: resumes sweeping from the retained state — no warm-up, starting on whichever chain end the previous run finished; the first sweep's per-bond decimation performs the projection, the remaining sweeps re-optimize (a bond dimension grows by at most 4× per sweep, so large increases need several). The projected state REPLACES the retained MPS; returns `(energy, discarded_weight)` and honors `e_conv` like `compute()`. Throws without a retained MPS |
-| `measure_s2(ab_ovlp=None)` | float | ⟨Ŝ²⟩ of the retained MPS (spin-contamination check; log also prints S from S(S+1)=⟨S²⟩). **Without `ab_ovlp`**: the cheap sweep-pass value in the same-spatial-basis convention Ŝ₊ = Σᵢ a†ᵢαaᵢβ (identical to Block2's native spin-square MPO — verified); NOT physical for **UHF orbitals** (Cα ≠ Cβ). **With `ab_ovlp` = the α/β active-MO overlap W = CαᵀS_AO Cβ** (norb×norb): the PHYSICAL ⟨Ŝ²⟩ via the RDM contraction (pyscf `spin_square_general` port; gated exactly against UHF-FCI). Serial only |
-| `make_rdm1()` | (ndarray, ndarray) | spin-resolved 1-RDMs `(dm1a, dm1b)`, norb×norb, pyscf `make_rdm1s` convention `dm1[p,q] = ⟨a†_q a_p⟩`. Lazy dedicated exact pass over the retained MPS, cached until the next `compute()`/`project()`/`cleanup()`. Serial (np=1) only |
+| `measure_s2(ab_ovlp=None)` | float | ⟨Ŝ²⟩ of the retained MPS (spin-contamination check; log also prints S from S(S+1)=⟨S²⟩). **Without `ab_ovlp`**: the inexpensive sweep-pass value in the same-spatial-basis convention Ŝ₊ = Σᵢ a†ᵢαaᵢβ (identical to Block2's native spin-square MPO — verified); NOT physical for **UHF orbitals** (Cα ≠ Cβ). **With `ab_ovlp` = the α/β active-MO overlap W = CαᵀS_AO Cβ** (norb×norb): the PHYSICAL ⟨Ŝ²⟩ via the RDM contraction (pyscf `spin_square_general` port; gated exactly against UHF-FCI) |
+| `make_rdm1()` | (ndarray, ndarray) | spin-resolved 1-RDMs `(dm1a, dm1b)`, norb×norb, pyscf `make_rdm1s` convention `dm1[p,q] = ⟨a†_q a_p⟩`. Lazy dedicated exact pass over the retained MPS, cached until the next `compute()`/`project()`/`cleanup()` |
 | `make_rdm2()` | (ndarray, ndarray, ndarray) | spin-resolved 2-RDMs `(dm2aa, dm2ab, dm2bb)`, norb⁴, pyscf `make_rdm12s` convention `dm2ab[p,q,r,s] = ⟨a†_pα a†_rβ a_sβ a_qα⟩` — feed `pyscf.fci.spin_op.spin_square_general` directly. Same pass/cache. Element-wise gated against pyscf FCI (RHF + UHF); energy reconstruction Σh·γ + ½Σg·Γ = E is a suite gate |
-| `mutual_information(spin_orbital=False)` | ndarray | orbital-pair mutual information I_pq = ½(S1_p + S1_q − S2_pq), nats, diagonal 0 (the Block2/QCMaquis convention — gated exactly against the mode-reordering partial trace == Block2 `get_orbital_entropies`). `spin_orbital=True`: 2·norb × 2·norb over spin orbitals (index p·2+s, s: 0 = α), assembled exactly from the RDMs. Spatial needs an extra exact pass (renormalized transition operators); serial only |
+| `mutual_information(spin_orbital=False)` | ndarray | orbital-pair mutual information I_pq = ½(S1_p + S1_q − S2_pq), nats, diagonal 0 (the Block2/QCMaquis convention — gated exactly against the mode-reordering partial trace == Block2 `get_orbital_entropies`). `spin_orbital=True`: 2·norb × 2·norb over spin orbitals (index p·2+s, s: 0 = α), assembled exactly from the RDMs. Spatial needs an extra exact pass (renormalized transition operators) |
 | `orbital_entropy()` | list[float] | single-orbital von-Neumann entropies per SPATIAL orbital (nats) |
 | `spin_orbital_entropy()` | list[float] | single-orbital entropies per SPIN orbital (2·norb values, index `i*2+s`, s: 0 = α, 1 = β) |
 | `discarded_weight()` | float | the last `compute()`'s final-sweep max discarded weight (same value the tuple returned) |
@@ -93,9 +93,9 @@ call it in the same order (`compute`, the measurements and `cleanup` contain col
 The discarded weight is also logged: per sweep in the summary (`Discarded weight …  (max over
 this sweep's decimations)`) and per bond in the `[bondT]` line (`· dw 1.23e-04`, profiling ≥ 2).
 
-Both measurements share one lazy pass over the retained MPS (run on the first call, cached
-until the next `compute()`/`cleanup()`). Planned session methods: bond-dimension
-down-projection (DMRG extrapolation), 1-RDM.
+⟨Ŝ²⟩ and the orbital entropies share one lazy pass over the retained MPS (run on the first
+call, cached until the next `compute()`/`cleanup()`); the RDM family shares a second, exact
+pass.
 
 ---
 
@@ -139,7 +139,7 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 | `gemm_streams` | `DMRG_COMP_GEMM_STREAMS` | tristate (−1 = on) | issue the matvec batched-GEMM stages over 4 concurrent CUDA streams (fills the device at small batchCounts). 0 = sequential default stream (kill switch / A-B). |
 | `form_resident` | `DMRG_COMP_FORM_RESIDENT` | tristate (−1) | formed comp-ops (S/P/Q values built in d_op): −1 keeps them RESIDENT when they fit VRAM, else ROLLS through a window re-formed per chunk per apply. 1/0 forces the mode. |
 | `form_chunk_doubles` | `DMRG_COMP_FORM_CHUNK` | long (0 = 128 Mi) | rolling forming-window budget |
-| `form_persist_doubles` | `DMRG_COMP_FORM_PERSIST` | long (−1 = adaptive) | partial formed-residency budget in rolling mode (the hottest window blocks are formed once per bond instead of per chunk). 0 disables. |
+| `form_persist_doubles` | `DMRG_COMP_FORM_PERSIST` | long (−1 = adaptive) | partial formed-residency budget in rolling mode (the most frequently accessed window blocks are formed once per bond instead of per chunk). 0 disables. |
 | `no_compshell` | `DMRG_COMP_NO_COMPSHELL` | bool (false) | kill switch: materialize the comp-ops on the host and upload them (the GPU never forms). A/B isolation of the device forming. |
 
 ### Device memory / chunk budgets
@@ -152,13 +152,13 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 | `grow_res_chunk_doubles` | `DMRG_GROW_RES_CHUNK` | long (0 = 256 Mi) | grow-projection result-pool cap (formed facs + intermediates per executor chunk). Raise on big cards for fewer/larger chunks. |
 | `wastack_chunk_doubles` | `DMRG_WASTACK_CHUNK` | long (0 = 256 Mi) | per-group result-pool budget of the W·Astack P/Q forming |
 | `formpq_resident` | `DMRG_FORMPQ_RESIDENT` | tristate (−1) | on-demand-formed P/Q outputs stay device-resident (referenced by the matvec) when they fit; 0 forces the host path |
-| `ab_stash_doubles` | `DMRG_AB_STASH` | long (−1 = 1 Gi) | cross-bond device-resident A/B stash budget (the grow's outputs stay on the GPU for the next bond's forming/projection). 0 disables the stash. |
+| `ab_stash_doubles` | `DMRG_AB_STASH` | long (−1 = auto) | cross-bond device-resident A/B stash budget (the grow's outputs stay on the GPU for the next bond's forming/projection). Auto = 1 Gi doubles, EXCEPT under the active A/B host-offload where only the free-VRAM-aware cap applies (the stash gates the spill there). 0 disables the stash (and with it the offload's saving). |
 
 ### P/Q storage mode
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `ab_offload` | `DMRG_QOPS_AB_OFFLOAD` | 0/1 (0) | **experimental, opt-in**: A/B host-offload — the grow spills the renormalized A/B per-op to the OOC scratch and keeps diagonal stubs on the host; consumers hydrate per bond. Exact/bit-identical (gated), but the peak-RAM saving lands with the stash-consumption follow-up — keep 0 for production until then. Requires `gpu` + `ooc` + mode B |
+| `ab_offload` | `DMRG_QOPS_AB_OFFLOAD` | tristate (−1 = auto-ON) | A/B host-offload: the grow spills the renormalized A/B per-op to the OOC scratch; the grown side lives as diagonal stubs backed by the device stash and never re-enters host RAM (the dominant per-rank RAM saving at high bond dimension), the other half hydrates per bond. Exact and bit-identical; degrades gracefully (no spill) when the stash does not fit VRAM. Auto = ON whenever `gpu` + `ooc` + mode B; 0 = kill switch |
 | `pq_stored` | `DMRG_QOPS_PQ_STORED` | int (0) | 0 = **mode B**: P/Q are never stored — formed on demand at the consuming bond (smallest blocks/disk; the per-sweep price is printed as `[pqform]` at profiling ≥ 2). 1 = **mode A**: P/Q renormalized recursively and stored/serialized like A/B (no forming, larger stores — the many-node mode). |
 
 ### MPI transport

@@ -49,6 +49,15 @@ extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 
 namespace dmrg {
 
+// Per-sweep peak of the RESIDENT block-store split at a bond (Lb + Rb of the solve, THIS rank,
+// doubles) — the capacity-planning figures of the sweep summary (profiling>=1; printed by
+// prof_emit_summary, hence EXTERNAL linkage). DISTRIBUTED = A/B (+P/Q in mode A), the owned
+// share that scales as K^2 M^2 / np; REPLICATED = cre/des + S + block-H, duplicated on every
+// rank — the per-rank floor that scales as K M^2 and that adding ranks cannot reduce (the
+// paper's O(K^2 D^2/np + K D^2) memory model). cd/S recorded at the replicated peak bond.
+double g_store_dist_peak = 0.0, g_store_repl_peak = 0.0;
+double g_store_repl_cd = 0.0, g_store_repl_s = 0.0;
+
 namespace {
 inline void set_blas_threads(int n) { if (openblas_set_num_threads) openblas_set_num_threads(n); }
 
@@ -567,6 +576,17 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
         const std::size_t fhd = dotops_doubles(fh.sys) + dotops_doubles(fh.env);
         if (static_cast<double>(fhd) > g_fh_peak_doubles) g_fh_peak_doubles = static_cast<double>(fhd);
         rss_mark();
+    }
+    if (c.prof) {  // per-sweep peak of the resident block-store split (the capacity figures)
+        const RbB L = renorm_doubles(Lb), R = renorm_doubles(Rb);
+        const double dist = static_cast<double>(L.A + L.B + L.P + L.Q + R.A + R.B + R.P + R.Q);
+        const double repl = static_cast<double>(L.cd + L.S + L.H + R.cd + R.S + R.H);
+        if (dist > g_store_dist_peak) g_store_dist_peak = dist;
+        if (repl > g_store_repl_peak) {
+            g_store_repl_peak = repl;
+            g_store_repl_cd = static_cast<double>(L.cd + R.cd);
+            g_store_repl_s = static_cast<double>(L.S + R.S);
+        }
     }
     if (c.per_bond) {  // per-bond block: renorm-block sizes (with units) + the fh matvec-operator footprint
         auto MB = [](std::size_t d) { return d * 8.0 / 1048576.0; };
@@ -1178,6 +1198,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         double sweep_e = std::numeric_limits<double>::infinity();  // this sweep's min bond energy
         g_dav_peak_doubles = 0.0;  // reset the per-sweep Davidson-subspace + fh peaks
         g_fh_peak_doubles = 0.0;
+        g_store_dist_peak = g_store_repl_peak = 0.0;  // + the block-store capacity figures
+        g_store_repl_cd = g_store_repl_s = 0.0;
         rss_reset();  // peak-RSS-phase tracker (shared, common/rssmark)
         // ONE HALF-SWEEP per iteration, alternating direction (even = forward for a fresh run;
         // dir0 flips a resumed run) — the Block2/Focus sweep-counting convention. Each half

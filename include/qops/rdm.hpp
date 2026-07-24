@@ -67,8 +67,9 @@ int rdm_bond(const std::vector<ElemOp>& ops, int K);
 
 // Per-bond accumulator driven by the session's measurement walk: bond() evaluates every
 // 1-/2-RDM element assigned to bond b (OpenMP over elements), finish() mirrors the hermitian
-// partners and returns the pyscf-convention arrays. Serial (np = 1) only — the stored operator
-// families are owned-share under MPI.
+// partners and returns the pyscf-convention arrays. MPI-collective: each element is evaluated
+// on its R-pair's owner rank (elements over replicated data round-robin) and finish()
+// allreduces the partial arrays, so every rank returns the full result.
 class RdmPass {
   public:
     explicit RdmPass(int K);

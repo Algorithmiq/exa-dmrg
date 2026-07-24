@@ -11,6 +11,7 @@
 #include "common/linalg.hpp"
 #include "common/site.hpp"
 #include "qops/blockvec.hpp"
+#include "qops/mpi.hpp"  // qops_pair_owner / allreduce — the per-element MPI distribution
 
 namespace dmrg {
 
@@ -247,6 +248,25 @@ RdmPass::RdmPass(int K) : K_(K) {
 
 void RdmPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb, int b) {
     const int K = K_;
+    // MPI distribution WITHOUT completing any store: the bond assignment min(o[1], K-2) puts
+    // at most ONE elementary op (replicated cre/des) on L and at most ONE stored pair op
+    // (owned-share A/B) on R — so an element's only owned-share dependence is its R-side pair,
+    // and it can be evaluated ENTIRELY on that pair's owner rank. (nL = 2 requires the K-2
+    // clamp, which forces the remaining ops onto the dots — never together with an R pair.)
+    // Elements touching only replicated data round-robin for load balance; finish() sums the
+    // per-rank partial arrays. No cross-rank operator traffic, no completed-store RAM.
+    const int np = qops_mpi().size, rank = qops_mpi().rank;
+    auto eval_owner = [&](std::initializer_list<std::pair<int, int>> os, long spread) {
+        int mu[2];
+        int nR = 0;
+        for (const auto& [orb, spin] : os)
+            if (orb > b + 1) {
+                if (nR < 2) mu[nR] = orb * 2 + spin;
+                ++nR;
+            }
+        if (nR == 2) return qops_pair_owner(mu[0], mu[1]);
+        return static_cast<int>(spread % np);
+    };
     // Normalize per bond (as MeasureSweep and SpatialMiPass do): the walk-transported Ψ loses
     // norm through the truncation at every step — without the 1/⟨Ψ|Ψ⟩ every element measured at
     // a far bond is systematically damped by that bond's accumulated norm loss (non-integer
@@ -261,7 +281,12 @@ void RdmPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBl
     for (int p = 0; p < K; ++p)
         for (int q = p; q < K; ++q) {
             if (std::min(q, K - 2) != b) continue;
-            for (int s = 0; s < 2; ++s) e1.push_back({p, q, s});
+            for (int s = 0; s < 2; ++s) {
+                // 1-RDM elements never carry an R-side pair op (q sits on a dot or clamps to
+                // one) — pure round-robin.
+                if (eval_owner({{p, s}, {q, s}}, static_cast<long>(p) * K + q) != rank) continue;
+                e1.push_back({p, q, s});
+            }
         }
     // ---- 2-RDM elements: g2[c][p,q,r,s] = ⟨a†_{pσ} a†_{qτ} a_{rτ} a_{sσ}⟩, computed only for
     // (p,q,r,s) ≤ lexicographic mirror (s,r,q,p).
@@ -275,7 +300,13 @@ void RdmPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBl
                     std::array<int, 4> o{p, q, r, s};
                     std::sort(o.begin(), o.end());
                     if (std::min(o[1], K - 2) != b) continue;
-                    for (int c = 0; c < 3; ++c) e2.push_back({p, q, r, s, c});
+                    for (int c = 0; c < 3; ++c) {
+                        const int sig = (c == 2) ? 1 : 0, tau = (c == 0) ? 0 : 1;
+                        const long spread = ((static_cast<long>(p) * K + q) * K + r) * K + s + c;
+                        if (eval_owner({{p, sig}, {q, tau}, {r, tau}, {s, sig}}, spread) != rank)
+                            continue;
+                        e2.push_back({p, q, r, s, c});
+                    }
                 }
 
 #pragma omp parallel for schedule(dynamic, 8)
@@ -298,6 +329,13 @@ void RdmPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBl
 
 RdmResults RdmPass::finish() {
     const int K = K_;
+    // Multi-rank: sum the per-rank partial element arrays (each element was evaluated on
+    // exactly one rank) BEFORE the hermitian mirrors/repack — every rank then holds the full,
+    // identical result. Collective; a 1-rank communicator makes these no-ops.
+    if (qops_mpi().size > 1) {
+        for (auto& g : g1_) qops_allreduce_sum(g.data(), g.size());
+        for (auto& g : g2_) qops_allreduce_sum(g.data(), g.size());
+    }
     // Hermitian mirrors (real wavefunction): g1[p,q] = g1[q,p]; g2[p,q,r,s] = g2[s,r,q,p].
     for (auto& g : g1_)
         for (int p = 0; p < K; ++p)

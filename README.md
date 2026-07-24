@@ -9,44 +9,65 @@ operator count at O(K²) and forms the effective Hamiltonian on the fly (batched
 quantum-number sector blocks). A second, MPO / Block2-style engine (`mpo`) is kept as a bit-exact
 CPU verification oracle. `paper.pdf` is the method reference (arXiv:2311.02854).
 
+## Documentation
+
+The full documentation — a chaptered *Theory & Implementation* guide that ties the DMRG
+theory to the engine's data structures and functions, plus the Python API reference — lives
+in [`docs/`](docs/) and is published as an internal wiki via GitHub Pages on every push to
+`main` ([open the latest deployment](../../deployments/github-pages)).
+
 ## Features
 
 - Block-sparse throughout — particle-number / spin-z resolved operators and wavefunction; no dense
-  4M intermediates.
-- GPU-resident matvec + renormalization via batched cuBLAS GEMMs; automatic fallback to a CPU
-  block-sparse executor when no GPU is present (that CPU path is also the correctness oracle).
-- Out-of-core paging of renormalized blocks to disk for large bond dimensions.
-- Python interface (nanobind): drive a full DMRG run from PySCF integrals or an FCIDUMP.
+  4M intermediates. RHF and UHF (spin-unrestricted) integrals.
+- GPU-resident matvec + renormalization via batched cuBLAS GEMMs, **bit-deterministic run-to-run**;
+  automatic fallback to a CPU block-sparse executor when no GPU is present (that CPU path is also
+  the correctness oracle).
+- **MPI operator parallelism** (one GPU per rank, single- and multi-node) with NCCL / CUDA-aware
+  collectives when available; a 1-rank run is the serial engine, bit-identically.
+- **Out-of-core paging** of renormalized blocks to disk, plus an **A/B host-offload** that keeps
+  the dominant operator families out of host RAM at high bond dimension.
+- **Session API**: `compute()` retains the converged MPS; measurements run on demand —
+  ⟨S²⟩ (incl. the physical UHF convention), spin-resolved 1-/2-RDMs, orbital entropies,
+  mutual information, discarded weight — and `project()` re-decimates the retained state to a
+  different bond dimension (the bond-dimension–extrapolation workflow).
 
-## Build & run on Leonardo (Singularity/Apptainer)
+## Quick start (Python)
 
-The target HPC is **CINECA Leonardo** (Booster partition, A100 64 GB, `sm_80`). The container recipe
-[`dmrg_qops.def`](dmrg_qops.def) builds the `_dmrg_qops` module for `sm_80` and bundles PySCF, so no
-toolchain is needed on the compute nodes.
+```python
+import _dmrg_qops as q      # add the build/ directory to PYTHONPATH
 
-**1. Build the image** (on any host with Singularity/Apptainer + `--fakeroot`; `nvcc`
-cross-compiles for `sm_80` without a GPU present):
+# h1e, g2e, ecore: active-space integrals (PySCF, chemist notation);
+# n_elec, two_sz define the target (N, 2Sz) sector.
+drv = q.Dmrg(h1e, g2e, ecore, n_elec, two_sz, gpu=True, ooc=True, n_threads=8)
+energy, dw = drv.compute(max_bond=1000, n_sweeps=10, e_conv=1e-7)
 
-```bash
-singularity build --fakeroot gpu_dmrg.sif dmrg_qops.def
+s2 = drv.measure_s2()                      # measurements run against the retained MPS
+dm1a, dm1b = drv.make_rdm1()
+e2, dw2 = drv.project(max_bond=500, n_sweeps=4)   # extrapolation ladder step
+drv.cleanup()
 ```
 
-**2. Copy** `gpu_dmrg.sif` and your Python driver to Leonardo (e.g. into the project's work/scratch
-area), then submit an sbatch job. A minimal driver + batch script:
+The complete API — the UHF constructor, every method, and the full engine-gate table — is
+documented in [`docs/api.md`](docs/api.md). Complete PySCF-driven runs (N₂, N₃, benzene active
+spaces) live in [`examples/`](examples).
+
+## Running on a cluster
+
+Container recipes for the two production targets are checked in:
+
+| recipe | GPU | notes |
+|---|---|---|
+| [`dmrg_qops.def`](dmrg_qops.def) | A100 (`sm_80`) | CINECA Leonardo Booster |
+| [`dmrg_qops_h100.def`](dmrg_qops_h100.def) | H100 (`sm_90`) | H100 clusters (e.g. 4 GPUs/node) |
 
 ```bash
-#!/bin/bash
-#SBATCH --account=<CINECA_project>
-#SBATCH --partition=boost_usr_prod      # Leonardo Booster (A100 64 GB)
-#SBATCH --nodes=1 --ntasks-per-node=1 --cpus-per-task=8 --gres=gpu:1
-#SBATCH --mem=128G --time=24:00:00
-set -euo pipefail
-export OMP_NUM_THREADS=8
-# --nv exposes the GPU driver; python -u + --unbuffered stream the per-sweep summaries live.
-srun --unbuffered singularity exec --nv gpu_dmrg.sif python -u run_benzene.py
+singularity build --fakeroot dmrg_qops.sif dmrg_qops.def   # no GPU needed at build time
+# single GPU:
+srun singularity exec --nv dmrg_qops.sif python -u driver.py
+# multi-GPU / multi-node (hybrid launch — the host MPI places the ranks):
+srun --mpi=pmix -n <ranks> singularity exec --nv dmrg_qops.sif python -u driver.py
 ```
-
-The `.sif` is multi-GB and is **not** committed (see `.gitignore`); rebuild it from `dmrg_qops.def`.
 
 ## Local build (development / tests)
 
@@ -62,25 +83,18 @@ ctest --test-dir build                            # energy vs Full-CI / the MPO 
 
 A [`.devcontainer/`](.devcontainer) is provided for VS Code / Docker.
 
-## Usage
+## Documentation
 
-```python
-import _dmrg_qops as q      # add the build/ directory to PYTHONPATH
-# h1e, g2e, ecore: active-space integrals from PySCF; n_elec, two_sz define the target sector.
-energy = q.run_dmrg_qops(h1e, g2e, ecore, n_elec, two_sz,
-                         max_bond=1000, n_sweeps=5,
-                         gpu=True, ooc=True, profiling=1)
-# profiling: 0 silent · 1 per-sweep summary (mem/VRAM + timing tree) · 2 + per-bond · 3 + debug
-```
-
-See [`examples/`](examples) for complete PySCF-driven runs (N₂, N₃, benzene active spaces).
+The rendered documentation site (internal GitHub Pages) is built from [`docs/`](docs)
+by CI on every push to `main`; [`docs/api.md`](docs/api.md) is the API reference.
 
 ## Layout
 
 | path | contents |
 |------|----------|
 | `src/`, `include/` | the two engines (`qops` = complementary-operator, `mpo` = oracle) + shared block-sparse core |
-| `tests/` | CTest suite (energy vs Full-CI / the MPO oracle, GPU-vs-CPU bit-exactness, …) |
+| `tests/` | CTest suite (energy vs Full-CI / the MPO oracle, GPU-vs-CPU bit-exactness, RDM/measurement gates, …) |
 | `examples/` | PySCF-driven example runs |
-| `dmrg_qops.def` | Singularity/Apptainer container recipe (`sm_80`) |
+| `docs/` | user documentation |
+| `dmrg_qops.def`, `dmrg_qops_h100.def` | Singularity/Apptainer container recipes |
 | `paper.pdf` | method reference (arXiv:2311.02854) |

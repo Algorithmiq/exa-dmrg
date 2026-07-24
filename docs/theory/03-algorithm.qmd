@@ -1,0 +1,218 @@
+---
+title: "3 · The DMRG algorithm, step by step"
+---
+
+Chapter 2 established *what* DMRG keeps (the density-matrix eigenbasis per cut). This chapter
+assembles the full algorithm around it (superblock, warm-up, bond optimization, decimation,
+growth, sweeps, convergence) and maps every step onto the engine's driver code. It follows
+the finite-system formulation [@white1993; @schollwoeck2011], which this engine implements
+directly.
+
+## The superblock
+
+At each step the algorithm considers one **bond** $b$ of the orbital chain through a
+four-part partition — the **superblock**:
+
+![The superblock at bond $b$: a renormalized left block, two explicit "dot" sites, a
+renormalized right block.](figures/fig-superblock.svg){#fig-superblock}
+
+$$
+|\Psi\rangle \;=\; \sum_{l,\,c_1,\,c_2,\,r} \Psi_{l c_1 c_2 r}\;
+|l\rangle_L\, |c_1\rangle_b\, |c_2\rangle_{b+1}\, |r\rangle_R ,
+$$ {#eq-twosite}
+
+with $|l\rangle$ over the $M_L$ renormalized states of $L = \{0..b-1\}$, the two **dot sites**
+$b$, $b+1$ explicit (4 states each), and $|r\rangle$ over the $M_R$ states of
+$R = \{b+2..K-1\}$. Keeping *two* explicit sites (the "two-site" algorithm) allows the
+truncation to redistribute states between quantum-number sectors automatically — the one-site
+variant is prone to becoming trapped in local minima [@wouters2014].
+
+::: {.callout-note title="In the code"}
+The blocks are
+[`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/qops.hpp)
+chains `Lblk[k]`, `Rblk[k]`. The wavefunction @eq-twosite is a
+[`DotBlockVec`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/blockvec.hpp):
+16 channels, one per dot-state pair $(c_1, c_2)$, each holding the allowed $(l, r)$ sector
+blocks of $\Psi$ as dense matrices. A block is represented entirely by its operator set
+(chapter 5), expressed in its $M$-dimensional renormalized basis.
+:::
+
+## Step 0 — Warm-up: seeding the chain
+
+Before the first sweep, every right block $R = \{k..K-1\}$ requires an initial renormalized
+basis. The engine seeds them right-to-left: grow the block by one orbital, diagonalize the
+**block Hamiltonian** alone, keep the lowest states, biased toward the particle-number
+filling proportional to the block's share of the chain, so that the seed basis occupies the
+relevant quantum-number sectors. This initial basis is deliberately simple (a mean-field-like
+estimate). The sweeps refine it variationally. The seed dimension is the `warmup_bond`
+parameter — a smaller seed is often faster overall.
+
+::: {.callout-note title="In the code"}
+The warm-up loop at the top of
+[`run_dmrg_qops`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)
+(`src/qops/dmrg_qops.cpp`): `build_env_dotblocks(..., only_h=true)` builds the grown block
+Hamiltonian, `lowest_h_eigvecs` picks the seed basis, `grow_renorm_left_bs` projects the
+operator set into it.
+:::
+
+## Step 1 — Solve the bond eigenproblem
+
+With all four factors fixed, minimizing the energy over the coefficients $\Psi_{l c_1 c_2 r}$
+is an ordinary eigenvalue problem
+
+$$
+H_{\text{eff}}\,\Psi = E\,\Psi
+$$ {#eq-eigen}
+
+in the superblock basis. Its dimension, $\sim 16\, M_L M_R$, is far too large for
+$H_{\text{eff}}$ to be constructed explicitly, but the matrix–vector product
+$\sigma = H_{\text{eff}}\Psi$ decomposes over the operator pairs of chapter 5. The
+**Davidson** algorithm converges the lowest eigenpair in a few dozen matrix–vector products. With the warm start provided by step 4, later sweeps
+typically require only a few iterations.
+
+::: {.callout-note title="In the code"}
+
+[`solve_bond`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)
+builds the bond's operator/term structure (`build_comp`), then runs the device-resident
+Davidson (`davidson_bs_gpu` →
+[`gpu_davidson_ground`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/cuda_davidson.cu))
+with the block-sparse diagonal preconditioner (`CompBatched::diagonal_bs`). The host loop
+`davidson_ground_bs` is the CPU fallback and the bit-exact reference. Chapter 7 analyzes the
+matvec in detail — the engine's most performance-critical path.
+:::
+
+## Step 2 — Decimate
+
+The converged $\Psi$ defines the reduced density matrix of the *grown* left block
+$L' = L \cup \{b\}$ (dimension $4 M_L$), exactly as in chapter 2:
+
+$$
+\rho_{L'} = \operatorname{Tr}_{c_2, r} |\Psi\rangle\langle\Psi| ,
+$$ {#eq-rho}
+
+diagonalized **per quantum-number sector**, and the $M$ largest eigenvalues across all
+sectors are kept. The kept eigenvectors form the isometry $C$ ($4M_L \to M$), and the eigenvalue
+remainder is this bond's discarded weight $\varepsilon_b$ ([chapter 2](02-compression.qmd#eq-dw)).
+
+::: {.callout-note title="In the code"}
+
+[`decimate_sys_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/renorm_bs.cpp)
+(forward) / `decimate_env_bs` (backward) build the sector-blocked $\rho$ directly from the
+`DotBlockVec` (no dense matrix is formed) and return the block-sparse isometry
+[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/renorm_bs.hpp)
+plus $\varepsilon_b$. Per-sector diagonalization is not an optimization but a *correctness*
+requirement: kept states must carry definite quantum numbers for the block-sparse machinery
+(chapter 6).
+:::
+
+## Step 3 — Grow: renormalize the operators
+
+The new basis is only useful if the block's *operators* follow it. Every operator of the
+grown block is projected,
+
+$$
+O \;\mapsto\; C^\dagger\, O_{L\otimes\text{site}}\, C ,
+$$ {#eq-renorm}
+
+producing the next `RenormBlock`: the $O(K^2)$ operator families of chapter 5, each
+re-expressed in the new $M$-dimensional basis. This is the second-most expensive step after
+the matvec and runs fully on the GPU.
+
+One important subtlety [@schollwoeck2011]: operator *products* must never be formed by
+multiplying two already-renormalized operators — inserting the truncated identity between
+them loses precision, a point Schollwöck's review warns against emphatically. Each stored
+operator is instead built exactly in the grown basis and *then* projected once. The engine's
+growth recipes follow this rule throughout.
+
+::: {.callout-note title="In the code"}
+
+[`grow_renorm_bs_gpu` / `grow_renorm_left_bs_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/qops.cpp)
+drive the fused device build+projection `form_project_all_sys_gpu` / `..._env_gpu`
+([`src/qops/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/grow_gpu.cpp)).
+Chapter 8 covers the execution details (recipes, chunking, device residency).
+:::
+
+## Step 4 — Predict: the White transformation
+
+Moving to bond $b+1$, the converged $\Psi$ of bond $b$ is transformed through the isometries
+into the *starting guess* for the next bond eigenproblem. This estimate is accurate enough
+that Davidson typically converges within a few iterations, the most important algorithmic
+acceleration in DMRG. Cross-sweep warm starts (the converged $\Psi$ of the same bond, one
+sweep earlier) cover the bonds for which no forward prediction is available.
+
+::: {.callout-note title="In the code"}
+
+[`predict_forward_bs` / `predict_backward_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/renorm_bs.hpp)
+(`src/qops/renorm_bs.cpp`). The per-bond/per-direction warm-start store lives in the sweep
+driver.
+:::
+
+## Iterating steps 1–4: sweeps
+
+![Warm-up and the alternating sweeps over the orbital chain. At every position, steps 1–4
+run once, and a sweep visits every bond.](figures/fig-sweep.svg){#fig-sweeps}
+
+A **sweep** runs steps 1–4 across all bonds in one direction, forward ($b = 0 \dots K-2$,
+growing $L$) or backward ($b = K-2 \dots 0$, growing $R$), each direction refining the bases
+produced by the opposite direction. In this engine **one sweep = one direction**. Energies
+are variational at every bond, and the reported sweep energy is the bond minimum. Convergence
+is declared when the sweep-to-sweep energy change drops below `e_conv` (the energy error is
+*quadratic* in the wavefunction error [@wouters2014], so energy convergence is the standard,
+computationally inexpensive criterion — but observables converge more slowly than the energy,
+see the measurements chapter).
+
+![Per-sweep convergence of H$_2$O/6-31G engine runs at several bond
+dimensions.](figures/fig-convergence.svg){#fig-convergence}
+
+::: {.callout-note title="In the code"}
+The two sweep loops of
+[`run_dmrg_qops`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)
+(`src/qops/dmrg_qops.cpp`) — all steps of this chapter appear there within roughly 40 lines
+per direction: `solve_bond` → `decimate_*` → `grow_renorm_*` → `predict_*`, plus the
+out-of-core paging hooks (chapter 9) and the per-sweep summary.
+:::
+
+## Extrapolation: from finite $M$ to the exact limit
+
+Because the truncation is controlled by the discarded weight, the energy error is *linear*
+in it to leading order [@chan2011; @wouters2014]:
+
+$$
+E_M - E_{\text{exact}} \;\approx\; C\,\varepsilon_M .
+$$ {#eq-extrapolation}
+
+Running a descending ladder of bond dimensions from a converged state and fitting
+$E(\varepsilon)$ linearly extrapolates to $\varepsilon \to 0$ (@fig-extrap). The conventional
+uncertainty estimate is one fifth of the distance between the lowest-$\varepsilon$ energy and
+the extrapolated value [@olivares2015].
+
+::: {.callout-note title="In the code"}
+The session method `QopsSession::project`
+([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp),
+Python: `Dmrg.project()`) implements exactly this workflow: it re-decimates the retained
+state down to a smaller $M$, re-optimizes with a few sweeps, and returns the $(E,
+\varepsilon)$ pair — called once per rung of the descending ladder.
+:::
+
+![Bond-dimension extrapolation for the H$_2$O runs: the energy is linear in the discarded
+weight to leading order (the small-$M$ points visibly leave the linear regime). The star
+marks the $\varepsilon \to 0$
+intercept.](figures/fig-extrapolation.svg){#fig-extrap}
+
+## Code map
+
+| step | equation | function | file |
+|---|---|---|---|
+| superblock wavefunction | @eq-twosite | `DotBlockVec` | `include/qops/blockvec.hpp` |
+| warm-up | — | warm-up loop in `run_dmrg_qops`, `lowest_h_eigvecs` | `src/qops/dmrg_qops.cpp` |
+| bond solve | @eq-eigen | `solve_bond`, `davidson_bs_gpu`, `davidson_ground_bs` | `src/qops/dmrg_qops.cpp`, `src/qops/comp.cpp` |
+| decimation | @eq-rho | `decimate_sys_bs`, `decimate_env_bs` → `BlockC` | `src/qops/renorm_bs.cpp` |
+| growth / renormalization | @eq-renorm | `grow_renorm_bs_gpu`, `form_project_all_*_gpu` | `src/qops/qops.cpp`, `src/qops/grow_gpu.cpp` |
+| prediction | — | `predict_forward_bs`, `predict_backward_bs` | `src/qops/renorm_bs.cpp` |
+| sweep driver, `e_conv` | — | `run_dmrg_qops` | `src/qops/dmrg_qops.cpp` |
+| extrapolation ladder | @eq-extrapolation | `QopsSession::project` | `src/qops/session.cpp` |
+
+## References {.unnumbered}
+
+::: {#refs}
+:::

@@ -31,3 +31,7 @@ nodex/
 *.sif
 
 # Note: FCIDUMP test fixtures under tests/data/ are intentionally tracked; paper.pdf is tracked.
+
+# Quarto site build (docs/ renders in CI; see .github/workflows/docs.yml)
+docs/_site/
+docs/.quarto/

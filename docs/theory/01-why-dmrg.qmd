@@ -1,0 +1,127 @@
+---
+title: "1 · Why DMRG in quantum chemistry?"
+---
+
+This chapter explains, without any DMRG formalism, which problem the method solves, why
+that problem is intractable for conventional quantum-chemistry methods, and for which classes
+of systems DMRG is efficient. It follows the argument of the review articles
+[@chan2011; @wouters2014].
+
+## The exponential wall
+
+The exact (full configuration interaction, FCI) ground state in a space of $K$ orbitals is a
+linear combination of *all* ways to distribute the electrons over those orbitals. Each spatial
+orbital has four occupations — empty, spin-up, spin-down, doubly occupied — so the coefficient
+tensor has
+
+$$
+\dim = 4^K
+$$ {#eq-wall}
+
+entries. At $K = 20$ this is already $\sim 10^{12}$, and at $K = 50$ it is $10^{30}$. Exact
+diagonalization (CASCI) is therefore limited to approximately 18–20 orbitals, independent of
+the available computational resources ([@fig-wall]).
+
+![The FCI dimension $4^K$. The shaded region marks roughly feasible exact diagonalization;
+DMRG moves the practical frontier to $K \approx 40$–$100$
+orbitals.](figures/fig-exponential-wall.svg){#fig-wall}
+
+## Strong correlation: when one determinant is not enough
+
+Most quantum-chemistry methods succeed with far less than FCI because the Hartree–Fock (HF)
+determinant dominates the wavefunction, and the rest — the **dynamic correlation** — is a
+small, systematic correction that perturbation theory (MP2), configuration interaction (CISD)
+or coupled cluster (CCSD(T)) recover efficiently.
+
+This picture breaks down when orbitals become near-degenerate. The textbook example is
+stretched H$_2$: at equilibrium, the bonding $\sigma_g$ orbital lies well below the
+antibonding $\sigma_u$ orbital and $|\sigma_g^2\rangle$ dominates. Toward dissociation the
+two orbitals become degenerate and the true state is an equal superposition of
+$|\sigma_g^2\rangle$ and $|\sigma_u^2\rangle$. The wavefunction is now multireference
+("statically correlated"): several determinants carry weight of order one [@chan2011].
+
+A single stretched bond is still tractable. The genuinely difficult problem is *many
+simultaneous near-degeneracies*: a lattice of stretched hydrogen atoms, a polyene's $\pi$
+system, or, the chemically important case, clusters of transition-metal atoms, whose weakly
+overlapping $d$ (and $f$) shells supply dozens of near-degenerate, partially filled orbitals.
+The number of significant determinants then grows exponentially with the number of correlated
+orbitals, and every single-reference method fails *qualitatively*: coupled cluster
+curves turn unphysical along dissociation paths, DFT functionals cannot represent the
+multireference density, and CASSCF is limited to active spaces of ~18 orbitals.
+
+## The path forward: locality
+
+The central observation [@chan2011] is that physical ground states never explore the full
+$4^K$-dimensional space. Interactions are local, so the *response* of a molecule to a
+perturbation is local. The exponentially many coefficients of a physical ground state are
+therefore highly structured: they can be parameterized by an amount of information that
+grows only polynomially with system size. The question becomes: *which ansatz encodes that
+structure?*
+
+The density matrix renormalization group (DMRG), invented by White for quantum lattice models
+[@white1992] and brought to quantum chemistry by White & Martin [@white1999], provides such
+an ansatz for (quasi-)one-dimensional arrangements and, with larger bond dimensions, a
+practical approach for compact molecules as well. Chapter 2 makes the compression idea
+precise. The essential points are:
+
+- Arrange the $K$ orbitals in a chain. Compress the wavefunction *across every bond* of the
+  chain, keeping at each cut only the $M$ most important collective states (the **bond
+  dimension**).
+- The compression error is *measurable* (the **discarded weight**) and *systematically
+  improvable*: raising $M$ converges variationally to FCI.
+- Cost per sweep scales polynomially, $O(M^3 K^3) + O(M^2 K^4)$ for quantum chemistry
+  [@chan2011; @wouters2014]. The cubic $M$-dependence is the formal worst case; in practice,
+  the quantum-number block structure reduces the observed scaling for molecular systems to
+  approximately $M^{2.3}$.
+
+## Strengths and limitations
+
+DMRG's strengths and weaknesses follow directly from its structure [@chan2011; @wouters2014;
+@baiardi2020]:
+
+**Strengths:**
+
+- **Large active spaces:** Numerically near-exact solutions far beyond the CASCI limit. This
+  engine handles active spaces of up to ~100 orbitals at bond dimensions in the range
+  of 10,000.
+- **Balance:** All orbitals enter the ansatz on equal footing, with no occupied/virtual bias,
+  so potential-energy curves stay *parallel* to FCI even where single-reference methods fail.
+- **Variational and extrapolatable:** Every energy is an upper bound, and the linear relation
+  between energy error and discarded weight gives a controlled extrapolation to the exact
+  limit (chapter 3).
+
+**Weaknesses:**
+
+- **Dynamic correlation is inefficient:** Recovering the small occupations of many virtual
+  orbitals is precisely where DMRG's equal-footing ansatz is inefficient: a triple-zeta water
+  calculation requires an order of magnitude more states than a double-zeta one [@chan2011].
+  The established division of labor is therefore that DMRG solves the *active space*, and
+  dynamic correlation is added on top (perturbation theory etc.), which is outside this
+  engine's scope.
+- **The orbital chain matters:** DMRG imposes a one-dimensional correlation structure. The
+  choice and *ordering* of orbitals along the chain changes how large $M$ must be
+  (chapter 2).
+
+## What this engine is
+
+`gpu-dmrg` implements the conventional two-site, operator-based QC-DMRG: the formulation of
+White & Martin [@white1999] with the complementary-operator optimization of Kurashige & Yanai
+and the GPU/block-sparse execution model of the method paper [@paper]. It solves for the
+ground state in a given active space (RHF or UHF integrals), measures observables on the
+converged state (RDMs, $\langle \hat S^2\rangle$, entropies, mutual information), and runs
+from a laptop GPU to multi-node multi-GPU clusters. Part II documents the implementation in
+detail.
+
+::: {.callout-note title="In the code"}
+The user-facing object is the Python `Dmrg` session class (see the Python API section). Its
+`compute()` method runs the full sweep algorithm of chapter 3 (the C++ driver
+[`run_dmrg_qops`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp))
+and returns energy and discarded weight. The measurement methods (`make_rdm1`, `make_rdm2`,
+`measure_s2`, `mutual_information`) evaluate observables on the converged state, and
+`project()` runs the bond-dimension ladder for the extrapolation of chapter 3.
+:::
+
+## References {.unnumbered}
+
+::: {#refs}
+:::

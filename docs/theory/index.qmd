@@ -1,0 +1,45 @@
+---
+title: "Theory & Implementation"
+---
+
+This section connects the DMRG theory to this engine's implementation: every concept is tied
+to the concrete data structures and function names in the source, so the code can be read
+without prior DMRG knowledge — and the theory can be read with the code as the running
+example. **Part I** assumes no DMRG background and follows the presentation of the
+review literature (Chan & Sharma 2011; Wouters & Van Neck 2014; Schollwöck 2011; Baiardi &
+Reiher 2020). **Part II** describes the engine itself in detail. The method reference for the implementation is
+[arXiv:2311.02854](https://arxiv.org/abs/2311.02854).
+
+## Part I — Understanding DMRG
+
+1. [Why DMRG in quantum chemistry?](01-why-dmrg.qmd) — the exponential wall, strong
+   correlation, locality, and the strengths and limitations of the method.
+2. [Compressing wavefunctions](02-compression.qmd) — Schmidt decomposition, the
+   density-matrix truncation and its optimality, discarded weight, entanglement spectra,
+   orbital ordering.
+3. [The DMRG algorithm, step by step](03-algorithm.qmd) — superblock, warm-up, bond solve,
+   decimation, growth, prediction, sweeps, extrapolation — with the driver-code map.
+4. [From spin chains to molecules](04-molecules.qmd) — orbitals as sites, quantum-number
+   sectors, Jordan–Wigner strings, and the $O(K^4)$ interaction problem.
+
+## Part II — The engine
+
+5. [The Hamiltonian and complementary operators](05-complementary-operators.qmd) — the
+   $O(K^2)$ operator families ($A/B$, $P/Q/S$), the µ-term decomposition, NC/CN, storage
+   modes.
+6. [Block-sparse representation](06-block-sparse.qmd) — sectors,
+   `BlockSparseOp`/`OpStore`/`DotBlockVec`/`BlockC`, Jordan–Wigner parity in block form.
+7. [The $\sigma = H\Psi$ matvec](07-matvec.qmd) — the batched-GEMM execution plan, the
+   two-stage contraction, device forming, the deterministic reduction, the Davidson solver.
+8. [Renormalization and block growth](08-growth.qmd) — recipes, the fused device
+   build+projection, decimation and prediction internals, the warm-up.
+9. [GPU architecture](09-gpu.qmd) — device residency, memory pools, chunk budgets,
+   determinism.
+10. [Memory management](10-memory.qmd) — out-of-core paging, the A/B host-offload, release
+    points.
+11. [MPI parallelism](11-mpi.qmd) — operator-pair ownership, collectives, device
+    transports.
+12. [Profiling and observability](12-profiling.qmd) — the per-sweep summary, per-bond
+    lines, the block-store capacity model.
+13. [Measurements](13-measurements.qmd) — the retained MPS, $\langle \hat S^2\rangle$,
+    RDMs, entropies and mutual information.

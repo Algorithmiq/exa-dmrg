@@ -1,0 +1,7 @@
+---
+title: "Examples"
+---
+
+Illustrative quantum-chemistry examples covering the full API surface.
+
+*(under construction)*
