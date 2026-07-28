@@ -5,7 +5,7 @@ title: "13 · Measurements"
 A converged run is only the beginning: the quantities of chemical interest — reduced density
 matrices, $\langle \hat S^2 \rangle$, orbital entropies, mutual information — are evaluated
 *afterwards*, on the state the run left behind. This chapter describes what that retained
-state is, how the engine walks over it, and how each observable is contracted. All
+state is, how the measurement sweep revisits it, and how each observable is contracted. All
 measurements are lazy (computed on first request, then cached) and, under MPI, collective:
 every rank calls, every rank receives the full result.
 
@@ -37,47 +37,66 @@ return the blocks of a bond transparently, rehydrating paged and host-offloaded 
 needed.
 :::
 
-## The measurement walk
+## The measurement sweep
 
 Every observable below is a sum of contributions that are each *local to some bond*: an
 expectation value of (left-block operator) ⊗ (dot operators) ⊗ (right-block operator) in the
-two-site state of that bond. The engine therefore transports $\Psi$ across the whole chain
-once — the **measurement walk** — visiting every bond and letting the active pass evaluate
-its elements there. The transport uses exactly the White prediction of chapter 3 through the
-*stored* isometries: starting from the retained bond, $\Psi$ is carried bond by bond with
-`predict_forward_bs` / `predict_backward_bs` and the `BlockC` chains. The state measured is
-therefore precisely the MPS those isometries define, at the run's own convergence level.
+two-site state of that bond. The engine therefore revisits every bond once and lets the
+active passes evaluate their elements there. The default mechanism is the **measurement
+sweep** — one extra *frozen* sweep through the ordinary sweep driver, with the Davidson
+solve skipped entirely:
 
-One subtlety is essential. Each prediction step truncates, so the transported $\Psi$ *loses
-norm* along the walk. Every per-bond contribution is therefore normalized by the transported
-state's own norm,
+- $\Psi$ starts as the retained two-site state and is only *transported*, bond by bond,
+  with the White prediction of chapter 3.
+- At each bond, the transported $\Psi$ is decimated as usual. This decimation is **exact**:
+  the retained MPS already has rank $\le M$ across every cut, so the discarded weight is
+  roundoff — and the resulting isometry is the state's own Schmidt basis (a
+  canonicalization).
+- The blocks are re-grown through these fresh isometries (the full growth machinery of
+  chapter 8), so at every bond the operators and $\Psi$ are expressed in *exactly the same
+  bases*.
+
+The passes therefore measure the retained MPS itself — no re-optimization, no additional
+truncation, and no matvec cost (the frozen sweep is cheaper than an ordinary one). The
+structural consequences: 1-RDM traces are exactly integer, and the reconstructed energy
+$E_{\text{rec}} = \langle \Psi | \hat H | \Psi \rangle$ agrees with the run's energy up to
+the intra-sweep spread of the bond energies — the same residual a canonical-MPS measurement
+(e.g. Block2's) exhibits. Every per-bond contribution is still normalized by the transported
+state's norm,
 
 $$
 \langle \hat O \rangle_b \;=\;
 \frac{\langle \Psi_b |\, \hat O \,| \Psi_b \rangle}{\langle \Psi_b | \Psi_b \rangle} ,
 $$ {#eq-walk-norm}
 
-at *every* bond $b$. Without this, elements measured far from the retention bond are
-systematically damped by the accumulated norm loss — the symptom is non-integer 1-RDM traces
-and a reconstructed energy biased toward zero. On a well-converged state the per-bond norms
-are close to one and the residual error of any measured element is set by the state's own
-truncation level, which is why RDM production should use energy-converged runs (the 1-RDM
-trace is the inexpensive quality gate).
+which is a roundoff-level guard in sweep mode.
+
+A legacy mode remains available as a diagnostic (`measure_sweep = 0`): the **post-hoc
+walk**, which transports $\Psi$ through the *stored* isometry chains without touching the
+blocks. It is read-only and cheaper still, but one stored chain is a half-sweep older than
+the other, so each transport step loses $O(\text{DW})$ weight into the basis mismatch —
+measured elements then carry an extra residual of roughly $1.5 \cdot \text{DW}$ (slightly
+non-integer traces, a $\text{DW}$-scaled $E_{\text{rec}}$ gap).
 
 ::: {.callout-note title="In the code"}
-`QopsSession::walk_bonds`
+The frozen transport lives in the sweep driver
+([`src/qops/dmrg_qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)):
+a run with a `MeasureHook` skips `solve_bond` (`frozen_qn` supplies the superblock sector
+lists), crosses the untruncated chain edges with identity isometries, and fires the hook
+once per bond after the decimation, with both blocks live and host-readable (the A/B
+offload's stubs are hydrated first). `QopsSession::measurement_sweep`
 ([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp))
-implements the walk: forward from bond 0 after a backward-ending run, backward from bond
-$K{-}2$ after a forward-ending one. The chain edges use a trivial identity `BlockC` (the
-initial single-site blocks were never truncated). Every measurement pass (`MeasureSweep`,
-`RdmPass`, `SpatialMiPass`) applies @eq-walk-norm through the same
-`n2 = dot(psi, psi)` guard.
+sizes the run — one half from a backward-retained state, two halves from a forward-retained
+one — and refreshes *all* cached observables in the same sweep, so every cached result
+always describes one state. The retained MPS is re-retained in its canonicalized form. The
+legacy walk is `QopsSession::walk_bonds`, gated by `measure_sweep`
+(`DMRG_QOPS_MEASURE_SWEEP`).
 :::
 
 ## Sweep measurements: $\langle \hat S^2 \rangle$ and orbital entropies
 
 The default measurement pass evaluates the total-spin expectation value and the
-single-orbital entropies in one walk. It decomposes
+single-orbital entropies in one measurement sweep. It decomposes
 
 $$
 \hat S^2 \;=\; \sum_i \hat{\vec S}_i^{\,2}
@@ -97,7 +116,7 @@ $$
 \hat S_+^i = B_{ii}^{\alpha\beta},
 $$ {#eq-spin-from-b}
 
-and are accumulated over $i \in L$ on the fly as the walk proceeds. All contributions are
+and are accumulated over $i \in L$ on the fly as the sweep proceeds. All contributions are
 particle-number conserving (even), so no Jordan–Wigner strings appear. The single-orbital
 entropies come from the four dot-state probabilities of each orbital, read off at the bond
 where the orbital sits on a dot site: the spatial entropy is the von-Neumann entropy of the
@@ -218,11 +237,11 @@ entropies $S_2$ — the von-Neumann entropy of the reduced density matrix of the
   reduced density matrix is diagonal except for one $2 \times 2$ block coupling the two
   singly-occupied configurations (equal spins only). All entries are diagonal 1-/2-RDM
   elements plus the off-diagonal $\text{dm1}^\sigma_{pq}$ — so this mode is assembled
-  *entirely from the cached RDMs*, with no extra walk.
+  *entirely from the cached RDMs*, with no extra sweep.
 - **Spatial ($K \times K$):** The $16 \times 16$ two-orbital reduced density matrix needs
   orbital *transition* operators $|x\rangle\langle y|$ for one orbital deep inside a block —
   objects the operator families of chapter 5 do not contain. A dedicated pass carries
-  **auxiliary transition operators** through the walk, renormalizing them with the engine's
+  **auxiliary transition operators** through the sweep, renormalizing them with the engine's
   own projection rule ([chapter 6](06-block-sparse.qmd#eq-blockc-project), with the dot as
   a spectator) so they stay exactly consistent with the stored isometries. Cross-orbital fermionic signs (odd transitions)
   enter as the familiar per-block parity scalings.
@@ -232,11 +251,11 @@ entropies $S_2$ — the von-Neumann entropy of the reduced density matrix of the
 ([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp)).
 The spatial mode runs
 [`SpatialMiPass`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/rdm.cpp): its
-auxiliary operators grow with the walk (fresh transitions of the newly passed orbital,
+auxiliary operators grow with the sweep (fresh transitions of the newly passed orbital,
 existing ones projected through `BlockC`), each pair matrix is completed to the symmetric
 pair RDM and diagonalized per pair. The aux recursion grows the left side, so the pass runs
-forward — a forward-ending retained state is first transported back to bond 0 with the
-stored isometries.
+on the measurement sweep's forward half — a forward-retained state crosses back to bond 0
+through the frozen backward half first.
 :::
 
 ## Re-optimizing the retained state: `project()`
@@ -256,7 +275,7 @@ $(E, \varepsilon)$ pair.
 | object | equation | function / type | file |
 |---|---|---|---|
 | retained state | — | `SessionState`, keep-hook in `run_dmrg_qops` | `include/qops/session.hpp`, `src/qops/dmrg_qops.cpp` |
-| measurement walk | @eq-walk-norm | `walk_bonds`, `load_L` / `load_R`, `predict_*_bs` | `src/qops/session.cpp` |
+| measurement sweep (+ legacy walk) | @eq-walk-norm | `measurement_sweep`, `frozen_qn` hook, `walk_bonds` | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
 | $\langle \hat S^2\rangle$ (same basis) + entropies | @eq-s2, @eq-spin-from-b | `MeasureSweep`, `Measurements` | `src/qops/measure.cpp` |
 | RDMs | @eq-rdm-def, @eq-rdm-bond | `RdmPass`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/qops/rdm.cpp` |
 | physical $\langle \hat S^2\rangle$ (UHF) | — | `measure_s2_ovlp` | `src/qops/session.cpp` |

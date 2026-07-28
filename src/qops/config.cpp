@@ -70,6 +70,7 @@ QopsConfig QopsConfig::from_env() {
     c.device_mpi = env_tristate("DMRG_QOPS_DEVICE_MPI");
     c.s_device_reduce = env_flag("DMRG_QOPS_S_DEVICE_REDUCE");
     c.async_ooc = env_flag("DMRG_QOPS_ASYNC_OOC");
+    c.measure_sweep = env_tristate("DMRG_QOPS_MEASURE_SWEEP");
     return c;
 }
 

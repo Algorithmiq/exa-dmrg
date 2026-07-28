@@ -89,9 +89,10 @@ class QopsSession {
     double measure_s2();
 
     // Spin-resolved reduced density matrices of the retained MPS, in the pyscf make_rdm12s
-    // conventions (see qops/rdm.hpp) — lazily computed by a dedicated exact pass and cached
-    // until the next compute()/project()/cleanup(). Serial only (np = 1): the stored operator
-    // families are owned-share under MPI.
+    // conventions (see qops/rdm.hpp) — lazily computed (measurement sweep by default) and cached
+    // until the next compute()/project()/cleanup(). COLLECTIVE under MPI: each element is
+    // evaluated on its R-pair's owner rank and the partials are allreduced — every rank
+    // returns the full result.
     const RdmResults& rdms();
 
     // Physical ⟨S²⟩ from the RDMs: ab_ovlp = the α/β active-MO overlap W = CαᵀS_AO Cβ (K×K,
@@ -125,9 +126,15 @@ class QopsSession {
   private:
     void ensure_measured();  // the post-run forward measurement pass (see session.cpp)
     // Transport the retained Ψ across every bond (forward or backward — whichever matches the
-    // retained chain end) and call visit(psi, b) once per bond. The shared walk behind the
-    // measurement, RDM and mutual-information passes.
+    // retained chain end) and call visit(psi, b) once per bond. The legacy walk behind the
+    // measurement passes (cfg.measure_sweep = 0); the default is the measurement sweep below.
     void walk_bonds(const std::function<void(const DotBlockVec&, int)>& visit);
+    // The MEASUREMENT SWEEP (default, cfg.measure_sweep != 0): one extra warm-started resume
+    // sweep ending forward; every requested pass measures each bond's freshly solved Ψ against
+    // the live blocks (basis-consistent — integer traces, canonical-MPS-level residuals). ALL
+    // cached results are refreshed in the same sweep so they always describe ONE state; the
+    // retained MPS advances by that sweep (variationally never worse). Collective under MPI.
+    void measurement_sweep(bool want_rdm, bool want_mi);
     void ensure_rdm();
     const RenormBlock& load_L(int b);  // L block of bond b (vacuum at b = 0); OOC-transparent
     const RenormBlock& load_R(int b);  // R block of bond b (vacuum at b = K-2)
@@ -143,6 +150,8 @@ class QopsSession {
     Measurements meas_;
     bool rdm_done_ = false;
     RdmResults rdm_;
+    bool mi_done_ = false;          // spatial two-orbital entropies cached (sweep mode)
+    std::vector<double> mi_s2_;     // pairwise S2[p·K+q] from the last measurement sweep
     RenormBlock scratch_blk_;  // transient holder for OOC-loaded blocks in load_L/load_R
 };
 

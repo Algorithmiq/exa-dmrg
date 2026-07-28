@@ -100,6 +100,17 @@ struct QopsConfig {
     bool async_ooc = false;  // DMRG_QOPS_ASYNC_OOC: async write-back + prefetch worker threads
                              // (default synchronous paging)
 
+    // --- Measurements -----------------------------------------------------------------------
+    int measure_sweep = -1;  // DMRG_QOPS_MEASURE_SWEEP: how the session evaluates observables on
+                             // the retained MPS. -1/1 = MEASUREMENT SWEEP (default): one extra
+                             // warm-started sweep re-solves each bond and measures the fresh
+                             // two-site state against the current blocks — bases exactly
+                             // consistent per bond (integer 1-RDM traces; the E_rec residual
+                             // drops to the canonical-MPS level). 0 = legacy post-hoc WALK:
+                             // transport Ψ through the STORED isometries (no re-optimization,
+                             // cheaper, but one isometry chain is a half-sweep stale — the
+                             // residual scales with ~1.5·DW). A/B diagnostic knob.
+
     // Read every knob from its environment variable (unset → the defaults above). This is the
     // single place environment variables are consulted; the engine itself only reads qops_cfg().
     static QopsConfig from_env();

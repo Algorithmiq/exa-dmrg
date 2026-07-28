@@ -173,6 +173,7 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
 | `async_ooc` | `DMRG_QOPS_ASYNC_OOC` | bool (false) | asynchronous write-back + prefetch worker threads for the block paging (hides most disk waits behind compute; the residual is reported in the `ooc` summary row) |
+| `measure_sweep` | `DMRG_QOPS_MEASURE_SWEEP` | tristate (−1 = on) | how the session measures the retained MPS. −1/1 = **measurement sweep** (default): one frozen canonicalization sweep (no Davidson) re-expresses Ψ bond by bond through its own fresh isometries and measures against the re-grown blocks — exact for the retained state (integer 1-RDM traces, canonical-level `E_rec`). 0 = legacy post-hoc walk through the stored isometries (read-only, but one chain is a half-sweep stale → ~DW-level residuals). A/B diagnostic knob |
 
 ### Diagnostics
 

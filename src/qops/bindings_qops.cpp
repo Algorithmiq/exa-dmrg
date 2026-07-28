@@ -125,6 +125,8 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
         else if (key == "s_device_reduce") c.s_device_reduce = nb::cast<bool>(v);
         // --- out-of-core ---
         else if (key == "async_ooc") c.async_ooc = nb::cast<bool>(v);
+        // --- measurements ---
+        else if (key == "measure_sweep") c.measure_sweep = nb::cast<int>(v);
         else
             throw std::runtime_error("Dmrg tuning: unknown gate '" + key +
                                      "' (see docs/api.md for the gate table)");

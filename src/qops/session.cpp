@@ -1,11 +1,14 @@
-// QopsSession — see session.hpp. compute() delegates to the sweep driver with the keep hook;
-// the measurement pass re-visits every bond FORWARD from the retained bond-0 state, transporting
-// Ψ with the STORED isometries (the same White transformation the sweeps use) and measuring
-// against the STORED L blocks — the (Cs chain, L blocks) pair is self-consistent by
-// construction (both were written together by the last forward half), so the pass measures the
-// MPS those isometries define; like the in-run measurement, this sits at the state's own
-// convergence level. The chain edges (the un-truncated single-site init blocks) use trivial
-// identity isometries.
+// QopsSession — see session.hpp. compute() delegates to the sweep driver with the keep hook.
+// Measurements run in one of two modes (cfg.measure_sweep):
+//  • MEASUREMENT SWEEP (default): one extra warm-started resume sweep ending forward; every
+//    requested pass measures each bond's freshly solved Ψ against the live blocks through the
+//    driver's MeasureHook — bases exactly consistent per bond (integer 1-RDM traces, E_rec
+//    residuals at the canonical-MPS level). The retained state advances by that sweep.
+//  • LEGACY WALK (measure_sweep = 0): re-visit every bond from the retained state, transporting
+//    Ψ with the STORED isometries (the same White transformation the sweeps use). One isometry
+//    chain is a half-sweep stale, so measured elements carry an extra ~DW-level residual —
+//    kept as a read-only diagnostic path (it never mutates the state).
+// The chain edges (the un-truncated single-site init blocks) use trivial identity isometries.
 #include "qops/session.hpp"
 
 #include <cmath>
@@ -45,6 +48,8 @@ double QopsSession::project(int max_bond, int n_sweeps, double e_conv) {
     meas_ = Measurements();
     rdm_done_ = false;
     rdm_ = RdmResults();
+    mi_done_ = false;
+    mi_s2_.clear();
     QopsOptions o = opts_;
     o.e_conv = e_conv;
     // st_ holds a valid state → run_dmrg_qops RESUMES from it (skips the warm-up, starts in the
@@ -79,15 +84,80 @@ double binary_entropy(double p) {
     if (1.0 - p > 1e-15) S -= (1.0 - p) * std::log(1.0 - p);
     return S;
 }
+
+// The measurement-sweep hook (MeasureHook, dmrg_qops.hpp): dispatch each bond's freshly solved
+// Ψ to the active passes. cs is the isometry this bond's decimation produced; SpatialMiPass
+// absorbs orbital b through it (edge identity at b = 0, none at the last bond) — the same
+// isometry the sweep's own White prediction uses, so the aux recursion stays consistent with
+// the state evolution.
+struct SweepMeasureHook final : MeasureHook {
+    MeasureSweep* meas = nullptr;
+    RdmPass* rdm = nullptr;
+    SpatialMiPass* mi = nullptr;
+    int K = 0;
+    void bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb, int b,
+              const BlockC* cs) override {
+        if (meas) meas->bond(psi, Lb, b);
+        if (rdm) rdm->bond(psi, Lb, Rb, b);
+        if (mi) {
+            if (b == 0) {
+                const BlockC e = edge_blockc(/*sysSide=*/true);
+                mi->bond(psi, Lb, b, K > 2 ? &e : nullptr);
+            } else {
+                mi->bond(psi, Lb, b, b < K - 2 ? cs : nullptr);
+            }
+        }
+    }
+};
 }  // namespace
 
+void QopsSession::measurement_sweep(bool want_rdm, bool want_mi) {
+    if (!st_.valid() || st_.psi0.empty())
+        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+    // One warm resume sweep that ends FORWARD: a forward-retained state resumes backward first
+    // (the driver's alternation), so it needs two halves; a backward-retained one needs one.
+    const int nswp = st_.psi_fwd ? 2 : 1;
+    MeasureSweep meas(true, st_.K, fd_.uhf);
+    std::unique_ptr<RdmPass> rdm;
+    if (want_rdm) rdm = std::make_unique<RdmPass>(st_.K);
+    std::unique_ptr<SpatialMiPass> mi;
+    if (want_mi) mi = std::make_unique<SpatialMiPass>(st_.K);
+    SweepMeasureHook hook;
+    hook.meas = &meas;
+    hook.rdm = rdm.get();
+    hook.mi = mi.get();
+    hook.K = st_.K;
+    QopsOptions o = opts_;
+    o.e_conv = 0.0;  // the hooked run must execute exactly nswp sweeps (driver contract)
+    // The measurement must not alter compute()'s reported figures — the state advances by one
+    // (variationally never worse) sweep, but E/DW/sweeps/converged keep describing the compute.
+    const double dw_keep = dw_;
+    const int sweeps_keep = sweeps_done_;
+    const bool conv_keep = converged_;
+    run_dmrg_qops(fd_, n_elec_, two_sz_, st_.max_bond, nswp, o, &st_, &hook);
+    dw_ = dw_keep;
+    sweeps_done_ = sweeps_keep;
+    converged_ = conv_keep;
+    meas.finish();  // completes the cross-rank partials, publishes + logs (rank 0)
+    meas_ = qops_measurements();
+    measured_ = true;
+    if (rdm) {
+        rdm_ = rdm->finish();
+        rdm_done_ = true;
+    }
+    if (mi) {
+        mi_s2_ = mi->finish();
+        mi_done_ = true;
+    }
+}
+
 std::vector<double> QopsSession::mutual_information(bool spin_orbital) {
-    ensure_rdm();
     const int K = st_.K;
     auto d2 = [&](const std::vector<double>& g, int p, int q, int r, int s) {
         return g[((static_cast<std::size_t>(p) * K + q) * K + r) * K + s];
     };
     if (spin_orbital) {
+        ensure_rdm();  // this variant assembles exactly from the 1-/2-RDMs
         // Two-SPIN-orbital RDMs assemble EXACTLY from the 1-/2-RDMs: in a fixed (N, 2Sz) sector
         // the 4×4 pair matrix is diagonal except the single-occupation off-diagonal γ^σ_pq (only
         // for equal spins). Eigenvalues: ⟨nn⟩, 1−n_u−n_v+⟨nn⟩, and the 2×2 block
@@ -121,9 +191,23 @@ std::vector<double> QopsSession::mutual_information(bool spin_orbital) {
             }
         return I;
     }
-    // ---- Spatial: two-orbital RDMs via the aux-transition pass (rdm.hpp). The pass must run
-    // FORWARD (its aux recursion grows the L side), so a forward-ending run's state is first
-    // transported silently back to bond 0.
+    // ---- Spatial: two-orbital RDMs via the aux-transition pass (rdm.hpp). Measurement-sweep
+    // mode evaluates the pass during the sweep (hook) and caches the pair entropies.
+    if (opts_.cfg.measure_sweep != 0) {
+        if (!mi_done_) measurement_sweep(/*want_rdm=*/rdm_done_, /*want_mi=*/true);
+        std::vector<double> I(static_cast<std::size_t>(K) * K, 0.0);
+        for (int p = 0; p < K; ++p)
+            for (int qq = p + 1; qq < K; ++qq) {
+                const double s1p = meas_.orbital_entropy[static_cast<std::size_t>(p)];
+                const double s1q = meas_.orbital_entropy[static_cast<std::size_t>(qq)];
+                const double mi = 0.5 * (s1p + s1q - mi_s2_[static_cast<std::size_t>(p) * K + qq]);
+                I[static_cast<std::size_t>(p) * K + qq] = mi;
+                I[static_cast<std::size_t>(qq) * K + p] = mi;
+            }
+        return I;
+    }
+    // Legacy walk: the pass must run FORWARD (its aux recursion grows the L side), so a
+    // forward-ending run's state is first transported silently back to bond 0.
     ensure_measured();  // S1 per spatial orbital (the dot-probability pass)
     auto loadCs = [&](int b) -> BlockC {
         if (!st_.use_ooc) return st_.CsysBc[static_cast<std::size_t>(b)];
@@ -177,6 +261,8 @@ void QopsSession::cleanup() {
     meas_ = Measurements();
     rdm_done_ = false;
     rdm_ = RdmResults();
+    mi_done_ = false;
+    mi_s2_.clear();
 }
 
 double QopsSession::measure_s2() {
@@ -259,6 +345,11 @@ void QopsSession::walk_bonds(const std::function<void(const DotBlockVec&, int)>&
 
 void QopsSession::ensure_measured() {
     if (measured_) return;
+    if (opts_.cfg.measure_sweep != 0) {
+        // Refresh every already-cached pass in the same sweep so all results describe one state.
+        measurement_sweep(/*want_rdm=*/rdm_done_, /*want_mi=*/mi_done_);
+        return;
+    }
     MeasureSweep meas(true, st_.K, fd_.uhf);
     walk_bonds([&](const DotBlockVec& psi, int b) { meas.bond(psi, load_L(b), b); });
     meas.finish();  // completes the cross-rank partials, publishes + logs (rank 0)
@@ -274,6 +365,10 @@ void QopsSession::ensure_rdm() {
     // rank from its own share, and finish() sums the per-rank partial arrays (a ~K^4-double
     // allreduce). Peak memory equals the serial pass; the work parallelizes ~1/np.
     // Collective: every rank must call the RDM entry points in the same order.
+    if (opts_.cfg.measure_sweep != 0) {
+        measurement_sweep(/*want_rdm=*/true, /*want_mi=*/mi_done_);
+        return;
+    }
     RdmPass pass(st_.K);
     walk_bonds([&](const DotBlockVec& psi, int b) {
         // load_R first: load_L and load_R share the OOC scratch slot, and RdmPass reads both —

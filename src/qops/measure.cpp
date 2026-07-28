@@ -110,10 +110,19 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b) {
         if (f.tr) bs_axpy(acc, bs_transpose(*f.op), w * f.sign);
         else bs_axpy(acc, *f.op, w * f.sign);
     };
+    // Explicit per-component owner gate: grown stores are owned-share (the gate is then a
+    // no-op), but the INIT single-orbital blocks are replicated on every rank — without the
+    // gate their B_ii would enter the allreduced sum once per rank (an np-fold over-count of
+    // the pairs anchored on them). Mirrors RdmPass's eval_owner.
+    const int np_ = qops_mpi().size, rk_ = qops_mpi().rank;
+    auto owned = [&](int mi, int mj) { return np_ == 1 || qops_pair_owner(mi, mj) == rk_; };
     for (int i : Lb.e.orbs) {
-        addB(SzL, {i, i, 0, 0}, 0.5);   // +½ n_↑  (spin 0 = α by the site-operator convention)
-        addB(SzL, {i, i, 1, 1}, -0.5);  // −½ n_↓
-        addB(SpL, {i, i, 0, 1}, 1.0);   // a†_↑a_↓ (canonical key — stored as-is)
+        if (owned(2 * i, 2 * i))          // +½ n_↑  (spin 0 = α by the site-operator convention)
+            addB(SzL, {i, i, 0, 0}, 0.5);
+        if (owned(2 * i + 1, 2 * i + 1))  // −½ n_↓
+            addB(SzL, {i, i, 1, 1}, -0.5);
+        if (owned(2 * i, 2 * i + 1))      // a†_↑a_↓ (canonical key — stored as-is)
+            addB(SpL, {i, i, 0, 1}, 1.0);
     }
     const BlockSparseOp SmL = bs_transpose(SpL);
 
