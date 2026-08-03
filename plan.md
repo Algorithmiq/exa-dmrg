@@ -34,6 +34,15 @@ mc.kernel()
 
 ### Scope decisions (2026-08-03)
 
+- **A GPU is always available, and the solver is always the GPU engine.** The interface targets
+  PySCF + the DMRG-**GPU** backend; there is no CPU-DMRG path, fallback or A/B switch. `DMRGCI`
+  therefore defaults to `gpu=True` and passes it *explicitly* to `q.Dmrg(...)` rather than relying
+  on `DMRG_QOPS_GPU` — that variable is silently ignored wherever options are built as
+  `QopsOptions{}` instead of `QopsOptions::from_env()` (which is every `QopsSession`-based test in
+  `tests/`). CPU-DMRG numbers are not valid stand-ins for GPU ones: on N2 the CPU path falls into
+  local minima the GPU path avoids (`qops_project` fails on CPU, passes on GPU; `bench_n2.py` gives
+  M=30 worse than M=20 on CPU, monotonic on GPU). `pyscf.fci` as a *reference oracle* in tests is
+  of course fine — that is PySCF, not CPU-DMRG.
 - **No MPS restart.** Each `kernel()` call is a fresh DMRG run, as dmrgscf behaves with
   `restart=False`. This removes the need for C++ MPS save/load and for a long-lived worker process.
   Consequence: the energy **and** the RDMs must be produced in the *same* subprocess invocation,
@@ -53,13 +62,21 @@ Two backends behind one solver class. Same `DMRGCI` API, same artifacts, same co
 
 | backend | what happens | when to use |
 |---|---|---|
-| `"subprocess"` (default) | writes `integrals.npz` + `qops.json`, runs `mpiprefix container python -m gpu_dmrg_scf.server <rundir>`, reads `result.npz` | multi-rank / multi-GPU; PySCF stays a single process |
-| `"inproc"` | imports `_dmrg_qops` in-process, no file I/O | single GPU, dev/debug, when PySCF already runs inside the job |
-| `"fcistub"` | same file protocol, but the child answers from `pyscf.fci` | **testing with no GPU and no C++ build** (point 17) |
+| `"inproc"` (default) | imports `_dmrg_qops` in-process, no file I/O | **one node, one or more local GPUs** — the development and single-node default |
+| `"subprocess"` | writes `integrals.npz` + `qops.json`, runs `mpiprefix container python -m gpu_dmrg_scf.server <rundir>`, reads `result.npz` | multi-rank / multi-node; PySCF stays a single process |
+| `"fcistub"` | same file protocol, but the child answers from `pyscf.fci` | isolating *convention* bugs from engine behaviour (point 17) |
 
-Why `subprocess` is the default rather than in-process: under `srun -n 4` an in-process solver
-means four redundant copies of the RHF/CASSCF orbital optimization. dmrgscf's model — one PySCF
-process, `mpiprefix` fans out only the solver — is the right one.
+Both real backends run the GPU engine; they differ only in process topology, never in the solver.
+
+`"inproc"` is the default because the assumed environment is a workstation or single node with a
+local GPU, where a subprocess buys nothing and costs: an npz round-trip **per macroiteration**, and
+tracebacks buried in `dmrg.out` instead of raised in the caller's process.
+
+`"subprocess"` earns its keep only once ranks are involved: under `srun -n 4` an in-process solver
+would mean four redundant copies of the RHF/CASSCF orbital optimization. dmrgscf's model — one
+PySCF process, `mpiprefix` fans out only the solver — is then the right one. Selecting it should be
+a one-line change (`mc.fcisolver.backend = 'subprocess'`), so the cluster path stays exercised by
+construction rather than bit-rotting.
 
 ### Run-directory artifacts
 
@@ -261,30 +278,56 @@ examples/scf/
   casscf_benzene_cas3030.py
 ```
 
-`dmrgci.py` importing nothing from `_dmrg_qops` is deliberate: the whole parent side stays
-testable on a laptop with no GPU and no build.
+`dmrgci.py` importing nothing from `_dmrg_qops` at module scope is deliberate, and survives the
+move to GPU-only: it keeps the PySCF-facing contract (section 2) testable without a build or a
+device, so the mechanical contract test in point 18 stays fast and can run anywhere. The `inproc`
+backend does need the extension — it imports it *inside* the call, not at module level.
 
 ---
 
 ## 4. Implementation points
 
-### Phase 0 — local dev environment
+### Phase 0 — dev environment (done, 2026-08-03)
 
-1. **Create a venv with the Python deps.** Currently `python3` (3.14, homebrew) has no numpy,
-   pyscf or nanobind; `ninja` is missing; `build/` holds a stale empty CMake cache.
+Completed on `polaris-algorithmiq-fi` (Ubuntu 24.04, 20 cores, 2 × RTX 3090 sm_86, shared box).
+
+1. **Venv with the Python deps.** `uv` is installed at `~/.local/bin/uv` but is not on a
+   non-interactive PATH. `mpi4py` is needed for the `subprocess` backend's communicator handoff.
    ```bash
-   uv venv --python 3.12 .venv && . .venv/bin/activate
-   uv pip install numpy scipy pyscf nanobind pytest
-   brew install ninja
+   ~/.local/bin/uv venv --python 3.12 .venv
+   VIRTUAL_ENV=$PWD/.venv ~/.local/bin/uv pip install numpy scipy pyscf nanobind pytest mpi4py
    ```
-2. **CPU-only build green.** `rm -rf build` first — the cached `CMAKE_MAKE_PROGRAM-NOTFOUND`
-   will otherwise persist.
+2. **GPU build green** — the *only* tree we build. `-DUSE_CUDA=OFF` is unmaintained; ignore the
+   README's framing of the CPU executor as "the oracle".
    ```bash
-   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=OFF
-   cmake --build build -j && ctest --test-dir build
+   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=86 \
+         -DCMAKE_CXX_COMPILER=/usr/bin/g++-12 -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12 \
+         -DPython_EXECUTABLE=$PWD/.venv/bin/python
+   cmake --build build -j8
+   OMP_NUM_THREADS=4 ctest --test-dir build --output-on-failure
    ```
-   The CPU block-sparse executor is the correctness oracle (README), so this is enough to gate
-   everything except device kernels.
+   Three environment-specific requirements, none needing a `CMakeLists.txt` edit (machine-specific
+   changes would go in `CMakeLists_Polaris.txt`, never the shared file):
+   - **`g++-12` pinned for CXX *and* the nvcc host pass.** The system `nvcc` is CUDA 12.0, whose
+     `host_config.h` errors on GCC > 12, while the default compiler is g++-13. Pinning both keeps
+     one libstdc++ across the tree.
+   - **`Python_EXECUTABLE` must point at the venv**, or configure fails at
+     `python -m nanobind --cmake_dir`.
+   - **`OMP_NUM_THREADS` capped for the test run.** Unset, OpenMP takes all 20 cores and the tiny
+     fixtures thrash on busy-wait barriers (`qops_measure`: 33 CPU-minutes vs 2.1 s capped). The
+     devcontainer sets `OMP_NUM_THREADS=4` globally, which is why this is invisible there.
+
+   Result: warning-free build, **59/60 gates pass**. The sole failure, `qops_project`, is a
+   CPU-path-only defect (see `local/issue-qops-project-n2.md`) and does not affect this work.
+   No ninja on the box; Unix Makefiles are fine. NCCL is absent → `NCCL: OFF`, harmless on one node.
+3. **Close the session-API GPU coverage gap — do this before Phase 2 builds on it.**
+   `test_qops_{project,measure,rdm,conv}` construct `QopsSession` with a hardcoded
+   `QopsOptions{}` (`gpu=false`), and no `_gpu` ctest variant exists for any of them. So
+   `compute()` / `project()` / `make_rdm*()` / `measure_s2()` — precisely the surface `kernel()` and
+   `make_rdm12()` drive — currently have **no GPU gate at all**. Give those four tests a
+   `QopsOptions::from_env()` (or `getenv`) seam and add `_gpu` variants the way `qops_sweep_gpu`
+   already does. Without this, a wrong DMRG-CASSCF energy cannot be localized to the interface
+   versus the engine.
 
 ### Phase 1 — configuration and the wire protocol
 
@@ -341,10 +384,16 @@ testable on a laptop with no GPU and no build.
            self.approx_n_sweeps = 4               # used by approx_kernel
            self.approx_e_conv   = 1e-5
            # --- engine gates (docs/api.md) ---
-           self.gpu, self.ooc, self.profiling = None, None, 1
+           self.gpu           = True   # ALWAYS the GPU engine; passed explicitly, never via env
+           self.ooc           = None   # None = engine default; set True for large active spaces
+           self.profiling     = 1
+           self.gpu_device    = -1     # CUDA device index; -1 = runtime default (device 0).
+                                       # Under MPI the server overrides this with the local rank;
+                                       # on a multi-GPU workstation with no mpirun, set it by hand
+                                       # to place the run (e.g. gpu_device=1 on the second card).
            self.tuning        = {}                # passed straight through
            # --- execution (dmrgscf: executable / mpiprefix / scratchDirectory / runtimeDir) ---
-           self.backend       = 'subprocess'
+           self.backend       = 'inproc'   # 'subprocess' for multi-rank; see section 1
            self.executable    = settings.QOPS_PYTHON
            self.container     = settings.QOPS_CONTAINER
            self.module_path   = settings.QOPS_MODULEPATH
@@ -539,12 +588,25 @@ testable on a laptop with no GPU and no build.
     needs a different name — hence `DMRGCASCI`. No separate `UDMRGSCF` is needed: the shortcuts
     dispatch, and the solver class is spin-agnostic (2.6a).
 
-### Phase 5 — tests that need no GPU
+### Phase 5 — tests
 
-17. **`_fcistub.py`: the highest-value item in this plan.** A child that reads the same
-    `integrals.npz`, solves with `pyscf.fci.direct_uhf`, and writes the same `result.npz`. It gates
-    the protocol, every RDM convention, and full CASSCF convergence **with no GPU and no C++
-    build** — i.e. everything reachable from this laptop.
+Point 18's contract test needs neither GPU nor build (it only inspects `DMRGCI`'s surface); points
+19-20b run the real GPU engine against `pyscf`/`mcscf` oracles and skip when no device is present.
+
+17. **`_fcistub.py`** — a child that reads the same `integrals.npz`, solves with
+    `pyscf.fci.direct_uhf`, and writes the same `result.npz`.
+
+    *Its original rationale is gone*: it was "the highest-value item in this plan" because it gated
+    everything "with no GPU and no C++ build", back when the only machine was a GPU-less laptop. A
+    local GPU makes the real engine available in seconds on these fixture sizes, so fcistub is no
+    longer on the critical path and **should not be built first**.
+
+    What survives is a narrower but real service: it isolates **convention** bugs from **engine**
+    behaviour. When a DMRG-CASSCF energy is wrong, an exact oracle behind the *same protocol* says
+    unambiguously whether the spin trace / integral packing / RDM indexing is at fault or the
+    engine is. Cheapest way to keep that: drop the separate backend module and point the point-19
+    convention tests straight at `pyscf.fci` on a small case. Build the module only if a protocol
+    bug ever proves hard to localize.
 18. `test_protocol.py` — RHF and UHF round-trip; format-mismatch rejection.
     Plus a **contract test** asserting section 2 mechanically, so a refactor cannot silently break
     the duck typing:
@@ -573,8 +635,12 @@ testable on a laptop with no GPU and no build.
     closed-shell RHF=UHF case and require the same energy. A stray `restore(1)` on either path
     changes the Hamiltonian and this catches it immediately.
 20. `test_casci.py` / `test_casscf.py` — CAS(6,6) H6 chain: DMRG-CASCI at large `max_bond` vs
-    `mcscf.CASCI`, and DMRG-CASSCF total energy + converged `mo_coeff` vs `mcscf.CASSCF`, first
-    with `fcistub`, then with the CPU-only real engine.
+    `mcscf.CASCI`, and DMRG-CASSCF total energy + converged `mo_coeff` vs `mcscf.CASSCF` — against
+    the **GPU** engine (`gpu=True`), with `mcscf` itself as the oracle. These fixtures are small
+    enough that a large `max_bond` is effectively exact, so the comparison is tight.
+
+    Mark them so they skip cleanly when no CUDA device is present, the way the C++ GPU gates do —
+    otherwise the suite cannot run on a machine without a card.
 20b. `test_ucasci.py` / `test_ucasscf.py` — the unrestricted twins, on an open-shell case where α/β
     orbitals genuinely differ (the N₃ doublet from
     [examples/qops/uhf_n3_block2.py](examples/qops/uhf_n3_block2.py) is already set up for this, or
@@ -607,12 +673,13 @@ testable on a laptop with no GPU and no build.
 |---|---|---|
 | `nroots > 1`, `weights`, state-average, state-specific | unsupported | single-root engine |
 | point-group symmetry (`orbsym`, `wfnsym`, `irrep`) | ignored (warned) | no irrep gate in qops |
-| 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not implemented in the engine |
+| 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported — **confirmed not needed (2026-08-03)** | not implemented in the engine. This is the largest deliberate scope reduction vs dmrgscf, which *does* implement `trans_rdm1/1s/12`, `make_rdm123/rdm3/rdm4` and `nevpt_intermediate`. Omitting `nevpt_intermediate` is what makes `mrpt.NEVPT(mc)` unavailable |
 | MPS restart / `fullrestart` / cheap `approx_kernel` | **out of scope (this revision)** | needs portable MPS save/load in C++ |
 | `noise`, `twodot_to_onedot` | n/a | two-site only, no noise term |
 | S²-adapted (SU(2)) solve | **never** — SZ only | by design; ⟨S²⟩ is measured, not imposed |
 | spin-adapted ⟨S²⟩ stub | *better* — real measurement | SZ engine + `measure_s2` |
 | `UCASCI` / `UCASSCF` | **supported, core scope** | native UHF constructor; dmrgscf has none |
+| running without a GPU | **unsupported** | GPU-only by design; the CPU-DMRG path is unmaintained and gives different (worse-converged) energies, so it is not offered as a fallback |
 
 Because the engine is SZ, a restricted CASSCF here is *not* spin-adapted either: it targets
 `(N, 2Sz)` and can in principle land on a spin-contaminated solution that an SU(2) code could not.
@@ -627,9 +694,28 @@ optimization later is MPS persistence across calls — which is the one item tha
 
 ## 6. Suggested order of work
 
-Phase 0 → 1 → 5.17 (stub) → 2 → 5.18-20b (gates green on the stub) → 3 → re-run the gates on the
-CPU build → 4 → 6. The stub lands before the real child on purpose: it makes every convention bug
-reproducible on a laptop in a second, instead of on a GPU node in an hour.
+**Phase 0 (incl. 0.3, the GPU coverage gap) → 2 → 5.18-20b against the GPU engine → 4 → 6**,
+with **Phase 1 and Phase 3 together, deferred** until multi-rank is actually needed.
+
+Phase 1 moves back because `inproc` is now the default: `protocol.py` and the transport half of
+`settings.py` (`QOPS_PYTHON`, `QOPS_MODULEPATH`, `QOPS_CONTAINER`, `MPIPREFIX`) exist *only* to
+serve the subprocess child. With no child there is nothing for them to encode, and writing a wire
+format before its only consumer exists would fix its shape by guesswork. The engine knobs that
+`settings.py` also carried (`QOPS_SCRATCHDIR`) survive as plain `DMRGCI` attributes.
+
+So the first code written is `dmrgci.py` — the solver class, which is also the only part PySCF
+actually sees.
+
+This reorders the earlier plan, which put `5.17` (the fcistub) first and validated on a CPU build.
+Both of those steps existed only because no GPU was available: with a local device the real engine
+answers these fixtures in seconds, so it is both faster and more honest to gate the interface
+against the engine it will actually use. The `subprocess` backend moves late for the same reason —
+`inproc` is the default now (section 1), so nothing on the critical path depends on the child
+process, and building it before it can be tested under real ranks would be speculative.
+
+What must *not* be dropped from the original ordering: doing 0.3 before Phase 2, so an interface
+bug can be told apart from an ungated engine path; and doing restricted and unrestricted together,
+below.
 
 Within phase 2, do restricted and unrestricted **together**, not in sequence. They share `kernel`
 and differ only in the four points of 2.6 — the integral-normalization branch (2.6a) and the
