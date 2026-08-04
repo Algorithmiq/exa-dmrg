@@ -202,6 +202,39 @@ warm-up plus the full sweep schedule. Keep `mc.max_cycle_macro` modest, lean on
 `approx_n_sweeps`, or prefer CASCI on already-good orbitals. At `mc.verbose >= 4` PySCF
 also asks for ⟨S²⟩ every macroiteration; `mc.fcisolver.want_s2 = False` opts out.
 
+**`mcscf.spin_square(mc)` raises `AssertionError`** — pyscf's helper calls
+`fci.spin_op.spin_square(...)` *without* passing `fcisolver` (`mcscf/addons.py:833`), so it
+tries to build RDMs from `mc.ci` as a dense CI vector. `mc.ci` is an opaque token for any
+external solver. Use `gpu_dmrg_scf.spin_square(mc)` instead: same signature, and it assembles
+the physical total as *active space* (measured on the MPS with the α/β MO overlap) *plus*
+*core*. Both corrections matter with a UHF reference — on O2 CAS(4,(4,2))/cc-pVDZ the
+solver's bare value reads `2.000000` (a clean triplet!), the physical active part is
+`2.903709`, and the core adds `1.006814` for a total of `3.910522` against pyscf's
+`3.910533`. For a restricted reference it falls through to the plain measurement, since Cα =
+Cβ and a doubly-occupied core carries no spin. See
+[examples/python/uhf_based_ucasscf.py](../examples/python/uhf_based_ucasscf.py).
+
+**DMRG-CASSCF converged to a different energy than pyscf's CASSCF** — check whether it is
+*lower* before assuming a bug. CASSCF is a minimization, so a lower energy is a better
+solution. Two distinct things to rule out:
+
+- *~1e-9 differences* are just both optimizers stopping at their own `conv_tol` (1e-7 by
+  default), which is ~1e-9 above the true minimum for both. Tighten both, or compare CASCI
+  at fixed orbitals, which isolates the CI solver. Section 3 of
+  [examples/python/comparison_pyscf_vs_GPU.py](../examples/python/comparison_pyscf_vs_GPU.py)
+  demonstrates this.
+- *~1e-2 differences* mean different local minima on a genuinely multi-minimum surface, and
+  are usually a property of the *reference*, not the solver. O2 singlet CAS(4,6)/cc-pVDZ is
+  the canonical trap: it has two UHF solutions, and its π shell is degenerate so the α/β
+  orbitals can differ by an arbitrary rotation inside that set — which CASSCF's
+  orbital-ordering-based active-space selection then inherits. **This reproduces with pyscf
+  alone** (repeated `mcscf.UCASSCF` runs on the same molecule land on −149.578151 or
+  −149.602625 depending on the process), so it is not an engine or interface defect and a
+  larger `max_bond` cannot help — `dw` is already 0. Converge the SCF tightly (`conv_tol =
+  1e-12`) to remove the mid-bifurcation artefact, and fix the active space explicitly with
+  `sort_mo` (see [examples/python/defined_caslst.py](../examples/python/defined_caslst.py))
+  if you need a deterministic comparison.
+
 **Which GPU is it using?** `mc.fcisolver.dump_flags()` prints the *resolved* device.
 `gpu_device=None` (the default) means the MPI local rank under a launcher, else `-1` =
 the runtime default = device 0 — so on a multi-GPU box everything lands on card 0 unless

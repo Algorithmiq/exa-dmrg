@@ -62,7 +62,7 @@ import numpy
 from pyscf import ao2mo, lib
 from pyscf.lib import logger
 
-__all__ = ['DMRGCI', 'DMRGSCF', 'DMRGCASCI']
+__all__ = ['DMRGCI', 'DMRGSCF', 'DMRGCASCI', 'spin_square']
 
 
 # ---------------------------------------------------------------- engine import
@@ -586,6 +586,66 @@ class DMRGCI(lib.StreamObject):
     #   large_ci, states_*                     -> analyze() skips those sections
     # And not implemented at all: trans_rdm1/12, make_rdm123/rdm3/rdm4,
     # nevpt_intermediate (so mrpt.NEVPT is unavailable).
+
+
+# -------------------------------------------------------------- total ⟨S²⟩ of an MCSCF
+
+def spin_square(mc, mo_coeff=None, ci=None, ovlp=None):
+    """``(⟨S²⟩, 2S+1)`` of a whole CAS wavefunction — a drop-in for ``mcscf.spin_square``.
+
+    **Why this exists.** ``mcscf.spin_square(mc)`` cannot be used with an MPS solver: it
+    calls ``fci.spin_op.spin_square(ci, ncas, nelecas, mocas, ovlp)`` *without* passing
+    ``fcisolver`` (pyscf/mcscf/addons.py:833), so ``spin_op`` falls back to
+    ``direct_spin1.make_rdm12s(ci, …)`` and treats ``mc.ci`` as a dense CI vector. Ours is
+    an opaque token, so it raises. This affects any external solver, dmrgscf included.
+
+    **What it adds over the solver's own measurement.** ``DMRGCI.spin_square()`` measures
+    the ACTIVE SPACE only, and by default in the same-spatial-basis convention. Two
+    corrections are needed to get the physical total, and with a UHF reference both are
+    large (O2 triplet, CAS(4,(4,2)), cc-pVDZ):
+
+    =====================================================  =========
+    the solver's bare value (``ab_ovlp=None``)              2.000000
+    with ``ab_ovlp = Cα†SCβ`` — physical, active space      2.903709
+    ``+`` core contribution                                 1.006814
+    ``=`` total, matching ``mcscf.spin_square`` (3.910533)   3.910522
+    =====================================================  =========
+
+    The bare value reads as a textbook-clean triplet and would hide the contamination
+    entirely; the core term is another 26% of the total, because UHF core orbitals are
+    spin-broken too. Both corrections vanish for a restricted (RHF/ROHF) reference — the
+    α/β overlap is the identity and a doubly-occupied core carries no spin — which is
+    handled below, so this is safe to call on either path.
+    """
+    ncore, ncas = mc.ncore, mc.ncas
+    if ci is None:
+        ci = mc.ci
+    if mo_coeff is None:
+        mo_coeff = mc.mo_coeff
+    sol = mc.fcisolver
+
+    # Restricted: one spatial orbital set, so Cα = Cβ (the same-basis convention is already
+    # physical) and the doubly-occupied core contributes nothing.
+    if isinstance(ncore, (int, numpy.integer)):
+        return sol.spin_square(ci, ncas, mc.nelecas)
+
+    # Unrestricted: mirror pyscf/mcscf/addons.py:828-839 — active + core — but take the
+    # active part from the engine instead of from a dense CI vector.
+    if ovlp is None:
+        ovlp = mc._scf.get_ovlp()
+    ca = mo_coeff[0][:, ncore[0]:ncore[0] + ncas]
+    cb = mo_coeff[1][:, ncore[1]:ncore[1] + ncas]
+    saved = sol.ab_ovlp
+    try:
+        sol.ab_ovlp = _c(ca.T @ ovlp @ cb)
+        ss_cas = sol.spin_square(ci, ncas, mc.nelecas)[0]
+    finally:
+        sol.ab_ovlp = saved
+    mocore = (mo_coeff[0][:, :ncore[0]], mo_coeff[1][:, :ncore[1]])
+    ss_core = mc._scf.spin_square(mocore, ovlp)[0]
+    ss = ss_cas + ss_core
+    s = numpy.sqrt(ss + .25) - .5
+    return ss, s * 2 + 1
 
 
 # --------------------------------------------------------------------- shortcuts
