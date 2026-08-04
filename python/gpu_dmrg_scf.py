@@ -67,23 +67,45 @@ __all__ = ['DMRGCI', 'DMRGSCF', 'DMRGCASCI']
 
 # ---------------------------------------------------------------- engine import
 
+def _sibling_build_dir():
+    """``<repo>/build``, inferred from this file's location (``<repo>/python/``).
+
+    The extension is a CMake build artifact, so it is never installed alongside this
+    module. Resolving it relatively is what lets a plain checkout — or an editable
+    ``pip install -e python/``, which keeps ``__file__`` in the source tree — run with no
+    environment variables at all.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.normpath(os.path.join(here, os.pardir, 'build'))
+
+
 def _import_qops(module_path=''):
-    """Import ``_dmrg_qops``, falling back to ``module_path`` / ``QOPS_MODULEPATH``."""
+    """Import ``_dmrg_qops``, searching progressively wider for the built extension.
+
+    Order: an ordinary import (already on ``PYTHONPATH``) → ``DMRGCI.module_path`` →
+    ``$QOPS_MODULEPATH`` → ``<repo>/build``.
+    """
     try:
         import _dmrg_qops
         return _dmrg_qops
     except ImportError:
-        cand = module_path or os.environ.get('QOPS_MODULEPATH', '')
-        if not cand:
-            raise ImportError(
-                '_dmrg_qops is not importable. Build it (cmake --build build --target '
-                '_dmrg_qops) and put the build directory on PYTHONPATH, or set '
-                'QOPS_MODULEPATH / DMRGCI.module_path to it.')
-        for p in reversed(cand.split(os.pathsep)):
-            if p and p not in sys.path:
-                sys.path.insert(0, p)
+        pass
+    cands = [p for p in (module_path or os.environ.get('QOPS_MODULEPATH', '')
+                         ).split(os.pathsep) if p]
+    cands.append(_sibling_build_dir())
+    for p in reversed(cands):
+        if os.path.isdir(p) and p not in sys.path:
+            sys.path.insert(0, p)
+    try:
         import _dmrg_qops
         return _dmrg_qops
+    except ImportError:
+        raise ImportError(
+            '_dmrg_qops is not importable. Build it with\n'
+            '    cmake --build build --target _dmrg_qops -j8\n'
+            'then either put the build directory on PYTHONPATH, set QOPS_MODULEPATH / '
+            'DMRGCI.module_path to it, or keep it at %s.\nSearched: %s'
+            % (_sibling_build_dir(), ', '.join(cands)))
 
 
 def local_rank():
