@@ -575,7 +575,9 @@ def _install(mc, mol, max_bond, e_conv, **kwargs):
     # no chkfile attribute at all and UCASSCF defaults it to None — hence getattr.
     scf_chk = getattr(getattr(mc._scf, '_chkfile', None), 'name', None)
     if scf_chk is not None and getattr(mc, 'chkfile', None) == scf_chk:
-        mc.chkfile = tempfile.mktemp(prefix='dmrgscf-', dir=lib.param.TMPDIR)
+        fd, path = tempfile.mkstemp(prefix='dmrgscf-', dir=lib.param.TMPDIR)
+        os.close(fd)
+        mc.chkfile = path
     return mc
 
 
