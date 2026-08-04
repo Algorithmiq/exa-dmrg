@@ -121,7 +121,7 @@ void bcast_dbv(DotBlockVec& v) {
 // (canonical structure, possibly zero → randomized) and receives the converged vector.
 double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec&)>& matvec,
                           const DotBlockVec& diag, DotBlockVec& Psi, int max_it = 120,
-                          double rtol = 1e-7) {
+                          double rtol = 1e-7, bool trace = false) {
     // The caller passes a guess already in the matvec's canonical block structure (or empty), so
     // every subspace vector shares one structure and the index-aligned dot/axpy stay valid.
     DotBlockVec v = Psi;
@@ -135,8 +135,30 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec&)>& 
                 }
     };
     double nr = norm(v);
-    if (nr < 1e-300) { randomize(); nr = norm(v); }  // stale/empty guess
-    if (nr < 1e-300) { Psi = v; return 1e18; }        // empty in-sector (no blocks)
+    if (nr < 1e-300) {
+        // Cold start (no transported guess): the lowest-DIAGONAL basis state plus a small
+        // random admixture. A plain fixed-pattern random start can carry near-zero overlap
+        // with the low eigenstates and CONVERGE Davidson onto an excited root (Li CAS(5,3):
+        // the sweep-0 bond-0 solve landed on FCI root 4, residual < rtol, and every later
+        // sweep reproduced that state self-consistently — the retained MPS the measurements
+        // see then disagrees with the reported best-bond energy). The lowest diagonal entry
+        // is the target state's dominant determinant, so the spike guarantees O(1) overlap;
+        // the random admixture keeps every sector represented.
+        randomize();
+        scal(v, 1e-3);
+        int mcc = -1;
+        std::size_t mb = 0, me = 0;
+        double mv = std::numeric_limits<double>::max();
+        for (int cc = 0; cc < 16; ++cc)
+            for (std::size_t bi = 0; bi < diag.blk[cc].blocks.size(); ++bi) {
+                const auto& dd = diag.blk[cc].blocks[bi].m.data();
+                for (std::size_t e = 0; e < dd.size(); ++e)
+                    if (dd[e] < mv) { mv = dd[e]; mcc = cc; mb = bi; me = e; }
+            }
+        if (mcc >= 0) v.blk[mcc].blocks[mb].m.data()[me] += 1.0;
+        nr = norm(v);
+    }
+    if (nr < 1e-300) { Psi = v; return 1e18; }  // empty in-sector (no blocks)
     scal(v, 1.0 / nr);
 
     std::vector<DotBlockVec> V, W;
@@ -179,6 +201,8 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec&)>& 
         // Multi-rank: the matvec Allreduce makes W identical on every rank, so rn matches; the
         // broadcast pins the stop decision against last-digit cross-rank drift (no-op serially).
         qops_bcast_double(rn);
+        if (trace)
+            std::fprintf(stderr, "  [DAV] it=%d k=%d lam=%.10f rn=%.3e\n", it, k, lam, rn);
         // Converge on the true residual only. A |Δλ| early-stop can
         // false-plateau here: λ can stall for one step above the ground state, locking onto an excited
         // state — which then corrupts the decimation and the whole sweep.
@@ -201,7 +225,11 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec&)>& 
             for (const auto& u : V) { const double c = dot(t, u); axpy(t, -c, u); }
         double tn = norm(t);
         qops_bcast_double(tn);  // rank-synchronized breakdown decision (see rn above)
-        if (tn < 1e-12) { add_kry(); break; }
+        if (tn < 1e-12) {
+            if (trace) std::fprintf(stderr, "  [DAV] BREAKDOWN tn=%.3e rn=%.3e\n", tn, rn);
+            add_kry();
+            break;
+        }
         scal(t, 1.0 / tn);
         v = t;
         // Multi-rank: pin the NEW Krylov vector to rank 0's bits. Per-rank last-digit noise
@@ -282,7 +310,13 @@ namespace {  // reopen internal-linkage helpers
 // the whole leftward-grown chain proportional instead of drifting up to half-filling.
 DenseMatrix lowest_h_eigvecs(const DenseMatrix& H, int M, const std::vector<SZ>& qn, int n_target) {
     const int n = H.rows();
-    if (n <= M) return DenseMatrix();  // keep all (lossless)
+    // Lossless steps (n ≤ M) run through the SAME path with keep = n: the result is the full
+    // sector-pure block-H eigenbasis — a real isometry, NOT the empty "lossless marker" BlockC.
+    // The marker made predict_forward/backward bail out ("caller falls back"), so a run whose
+    // warm-up was entirely lossless had NO White transport in its first sweep: every bond solved
+    // from a random start, and the Davidson can lock onto an EXCITED state that the following
+    // sweeps then reproduce self-consistently (Li CAS(5,3): retained state = 2P while the
+    // reported best-bond energy is 2S — the RDM/E_rec invariant violation of the atom cases).
 
     std::vector<SZ> sq;
     std::vector<std::vector<int>> idx;
@@ -688,7 +722,8 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
             throw std::runtime_error(
                 "qops: host Davidson fallback at a bond with A/B stubs (ab_offload) — "
                 "rerun with DMRG_QOPS_AB_OFFLOAD=0 or free more VRAM");
-        e = davidson_ground_bs(mvbs, dvDiag, psiBv, /*max_it=*/120, c.dav_rtol);
+        e = davidson_ground_bs(mvbs, dvDiag, psiBv, /*max_it=*/120, c.dav_rtol,
+                               /*trace=*/c.opts.cfg.debug && b == 0);
     }
     if (qops_mpi().size > 1) {
         // Make rank 0's converged Ψ and energy authoritative: decimation, grow and prediction
@@ -1394,6 +1429,13 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                                       ? edge_bc(/*sysSide=*/false)
                                       : (use_ooc ? loadCe(b + 2) : CenvBc[b + 2]);
                 predBv = predict_forward_bs(psiBv, cs, ce);
+                if (opts.cfg.debug && root && !psiBv.empty() &&
+                    (predBv.empty() || norm(predBv) < 1e-12))
+                    std::fprintf(stderr,
+                                 "  [PRED-EMPTY] F s=%d b=%d->%d  structural=%d cs.empty=%d "
+                                 "ce.empty=%d in-norm=%.3e\n",
+                                 sweep, b, b + 1, predBv.empty() ? 1 : 0, cs.empty() ? 1 : 0,
+                                 ce.empty() ? 1 : 0, norm(psiBv));
             }
             if (prof) tim.predict += now() - tp0;
             if (b >= 1) saveFreeCs(b);  // OOC: persist CsysBc[b] (backward predict reloads it), free RAM

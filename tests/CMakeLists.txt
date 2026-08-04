@@ -117,12 +117,15 @@ add_test(NAME qops_measure COMMAND test_qops_measure
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
 # RDMs + mutual information (session rdm pass): 1-/2-RDM anchors + sum rules + energy
 # reconstruction, spatial MI vs the mode-reordering partial-trace truth (== Block2), pure-state
-# identities on H2; in-RAM + OOC retention, project cache invalidation.
+# identities on H2; in-RAM + OOC retention, project cache invalidation. The Li/def2-SVP CAS(5,3)
+# case is the degenerate-atom regression: an all-lossless open-shell run whose cold start once
+# converged onto an excited state (E right, retained state — and hence the RDMs — wrong).
 add_executable(test_qops_rdm test_qops_rdm.cpp)
 target_link_libraries(test_qops_rdm PRIVATE dmrg_qops)
 add_test(NAME qops_rdm COMMAND test_qops_rdm
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump)
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 # Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
 # pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
 # retains the early-stopped state correctly.
