@@ -41,7 +41,7 @@ m.scf()
 
 
 @requires_engine
-class KnowValues(unittest.TestCase):
+class KnownValues(unittest.TestCase):
     def test_mc2step_4o4e(self):
         mc = mcscf.CASSCF(m, 4, 4)
         mc.fcisolver = DMRGCI(mol)
