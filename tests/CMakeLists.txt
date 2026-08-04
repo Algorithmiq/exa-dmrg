@@ -336,6 +336,22 @@ add_test(
 set_tests_properties(driver PROPERTIES
   ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
 
+# gpu_dmrg_scf: the PySCF fcisolver interface (python/gpu_dmrg_scf.py) driving the qops GPU
+# engine through stock mcscf.CASCI/CASSCF/UCASCI/UCASSCF. Proves the duck-typed fcisolver
+# contract mechanically (required members present, getattr-probed ones ABSENT — a stub there
+# routes CASSCF into dense CI algebra it cannot do), the RDM/ERI conventions against pyscf,
+# and the N2 CAS(4,4) energy against dmrgscf's own published reference. Engine-driving cases
+# self-skip without a CUDA device (GPU-only engine), so this stays green on a CPU-only box;
+# the contract half needs neither device nor build. Three make_rdm1s cases on ATOMS are
+# expectedFailure against a known engine defect — see tests/python/ISSUE-qops-rdm-atoms.md
+# and its standalone reproducer repro_qops_rdm_atoms.py (not a gate: it exits 1 by design).
+add_test(
+  NAME pyscf_dmrgci
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python)
+set_tests_properties(pyscf_dmrgci PROPERTIES
+  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4")
+
 # --- MPI gates: the same sweep/OOC binaries distributed over 2 ranks. The µ-terms are
 # rank-sliced with a σ-Allreduce per Davidson iteration, so the energies must still hit their
 # references on EVERY rank (mpirun propagates any rank's failure). CPU-deterministic settings;

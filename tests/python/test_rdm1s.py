@@ -12,6 +12,14 @@ Two adaptations, both forced by scope (see plan.md §5):
   sector at `nroots = 1`, and `test_nroots_guard` asserts the excited-state request raises
   `NotImplementedError` rather than quietly returning the ground state. The F system is kept
   as its sector's ground state, so all four atoms still contribute.
+- **Three cases are `expectedFailure` against a known ENGINE defect** (Li/Be/N), not an
+  interface one: the RDMs come back inconsistent with the converged MPS even though the sweep
+  energy is exact and `dw == 0`. See ISSUE-qops-rdm-atoms.md and its reproducer, which drives
+  `_dmrg_qops` directly with no interface involved. `unittest.expectedFailure` is used rather
+  than a pytest mark so the file behaves the same under `pytest` and plain `unittest`; both
+  report an unexpected pass, which is what should happen when the engine is fixed. Note the
+  affected set is not stable across processes — Li in particular has been seen passing — so
+  these may xpass intermittently.
 - **No `fix_spin(shift=10.0)` on the reference.** A spin penalty has no counterpart in an SZ
   engine, so applying it to the oracle but not the solver would compare different
   Hamiltonians. Instead each case *asserts* ⟨S²⟩ against the expected `S(S+1)` — for these
@@ -24,7 +32,7 @@ Two adaptations, both forced by scope (see plan.md §5):
 import unittest
 
 import numpy
-from pyscf import gto, mcscf, scf
+from pyscf import ao2mo, gto, mcscf, scf
 
 from _common import requires_engine
 from gpu_dmrg_scf import DMRGCI
@@ -46,6 +54,23 @@ def dmrgci_rdm1s(mf, norb, nelec):
     mc.kernel()
     rdm1s = DMRGCI.make_rdm1s(mc.fcisolver, mc.ci, norb, nelec)
     return numpy.array(rdm1s), mc
+
+
+def rdm_energy_residual(mc):
+    """|E_rec - E| for the retained state: the oracle-free RDM self-consistency check.
+
+    Sum h.gamma + 1/2 Sum g.Gamma + ecore == E is a documented engine invariant
+    (docs/api.md). It needs no reference wavefunction, and it is the ONLY check that caught
+    every failing case here — Li has the correct <S^2> while its RDMs are wrong, so <S^2>
+    is not a sufficient canary.
+    """
+    norb = mc.ncas
+    h1e, ecore = mc.get_h1eff()
+    g2e = ao2mo.restore(1, mc.get_h2eff(), norb)
+    dm1, dm2 = mc.fcisolver.make_rdm12(mc.ci, norb, mc.nelecas)
+    e_rec = (numpy.einsum('pq,pq->', h1e, dm1)
+             + 0.5 * numpy.einsum('pqrs,pqrs->', g2e, dm2) + float(ecore))
+    return abs(e_rec - mc.e_tot)      # h1eff already carries the core, so this is e_tot
 
 
 @requires_engine
@@ -75,6 +100,13 @@ class KnownValues(unittest.TestCase):
         self.assertTrue(numpy.allclose(dm1, rdm1s_dmrgci[0] + rdm1s_dmrgci[1],
                                        atol=1e-12, rtol=0.0))
 
+        # The RDMs must reconstruct the energy they were measured from. dw-aware: a
+        # truncated MPS is only self-consistent to O(dw) (~2-4x dw, measured), so a flat
+        # tolerance would flag legitimate truncation. These fixtures run at dw == 0.
+        dw = mc.fcisolver.discarded_weight()
+        self.assertLess(rdm_energy_residual(mc), max(1e-9, 50.0 * dw))
+
+    @unittest.expectedFailure   # ENGINE defect, see ISSUE-qops-rdm-atoms.md
     def test_make_rdm1s_Li(self):
         # Test case Li atom (doublet): ROHF reference orbitals.
         mol = gto.Mole(atom='Li 0 0 0', basis='def2-SVP', spin=1).build()
@@ -82,6 +114,7 @@ class KnownValues(unittest.TestCase):
         # three electrons in five orbitals; doublet ground state -> S(S+1) = 0.75
         self._check(mf, 5, 3, 2.0, 1.0, 0.75)
 
+    @unittest.expectedFailure   # ENGINE defect, see ISSUE-qops-rdm-atoms.md
     def test_make_rdm1s_Be(self):
         # Test case Be atom (singlet): RHF reference orbitals.
         mol = gto.Mole(atom='Be 0 0 0', basis='def2-SVP', spin=0).build()
@@ -89,6 +122,7 @@ class KnownValues(unittest.TestCase):
         # four electrons in six orbitals (1s2s2p3s); singlet -> S(S+1) = 0
         self._check(mf, 6, 4, 2.0, 2.0, 0.0)
 
+    @unittest.expectedFailure   # ENGINE defect, see ISSUE-qops-rdm-atoms.md
     def test_make_rdm1s_N(self):
         # Test case N atom (quartet): ROHF reference orbitals.
         mol = gto.Mole(atom='N 0 0 0', basis='def2-SVP', spin=3).build()
