@@ -337,12 +337,33 @@ set_tests_properties(driver PROPERTIES
   ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
 
 # gpu_dmrg_scf: the PySCF fcisolver interface (python/gpu_dmrg_scf.py) driving the qops GPU
-# engine through stock mcscf.CASCI/CASSCF/UCASCI/UCASSCF. Proves the duck-typed fcisolver
-# contract mechanically (required members present, getattr-probed ones ABSENT — a stub there
-# routes CASSCF into dense CI algebra it cannot do), the RDM/ERI conventions against pyscf,
-# and the N2 CAS(4,4) energy against dmrgscf's own published reference. Engine-driving cases
-# self-skip without a CUDA device (GPU-only engine), so this stays green on a CPU-only box;
-# the contract half needs neither device nor build. Three make_rdm1s cases on ATOMS are
+# engine through stock mcscf.CASCI/CASSCF/UCASCI/UCASSCF. Two gates, split by what they need.
+#
+# pyscf_contract — the duck-typed fcisolver contract, mechanically. PySCF has no ABC for a
+# solver: every requirement is a getattr probe, a keyword-binding assumption, or an attribute
+# PySCF writes onto the object, and none of them fail loudly when broken — the run just takes
+# a different code path. Proves required members present; getattr-probed ones ABSENT (a stub
+# there routes CASSCF into the dense CI algebra an MPS cannot do); every upstream call shape
+# still binds; check_sanity silent after PySCF writes orbsym/mol; the guards (nroots > 1, RDMs
+# with no retained MPS) raise BEFORE the engine is reached; both integral conventions
+# normalized the right way round — CASCI hands a 4-fold-packed ERI, UCASCI hands already-dense
+# blocks, and restoring the latter changes the Hamiltonian silently. Plus the assumptions about
+# pyscf ITSELF that the design rests on, so an upstream change fails here with a reason.
+# Needs NEITHER a CUDA device NOR a built _dmrg_qops (the extension is imported lazily, after
+# every guard checked here), hence no target dependency and no PYTHONPATH: ~0.6 s, and it
+# cannot be masked by a build failure.
+add_test(
+  NAME pyscf_contract
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py)
+set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
+
+# pyscf_dmrgci — everything, including the cases that actually solve: the RDM conventions
+# against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
+# reference (an independent number, not a self-comparison). Engine-driving cases self-skip
+# without a CUDA device (GPU-only engine), so this stays green on a CPU-only box. Deliberately
+# collects test_contract.py again — the directory glob keeps picking up new files with no
+# CMake edit, and the overlap costs under a second. Three make_rdm1s cases on ATOMS are
 # expectedFailure against a known engine defect — see tests/python/ISSUE-qops-rdm-atoms.md
 # and its standalone reproducer repro_qops_rdm_atoms.py (not a gate: it exits 1 by design).
 add_test(

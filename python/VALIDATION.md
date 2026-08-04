@@ -48,7 +48,12 @@ external solver than `mc1step`.
 
 ## 2. Mechanical contract test
 
-Asserts §2 structurally so a refactor cannot silently break the duck typing. No GPU, no build.
+Asserts §1 structurally, so a refactor cannot silently break the duck typing. Now a committed
+gate — [tests/python/test_contract.py](../tests/python/test_contract.py), 38 tests, ctest
+`pyscf_contract` — and it needs **no GPU and no built extension** (`_dmrg_qops` is imported
+lazily inside `_solve`, after every guard below), so it runs in ~0.6 s and cannot be masked by
+a build failure. Verified: with `CUDA_VISIBLE_DEVICES=""` all 38 pass and `_dmrg_qops` is never
+imported.
 
 | check | result |
 |---|---|
@@ -58,14 +63,41 @@ Asserts §2 structurally so a refactor cannot silently break the duck typing. No
 | both `approx_kernel` call shapes bind (with and without `ecore`/`tol`/`max_memory`) | OK |
 | `kernel` binds `verbose=<Logger>`, `max_memory=`, `ecore=` | OK |
 | `lib.StreamObject.check_sanity()` silent after PySCF writes `orbsym`/`mol` | OK |
-| `nroots > 1` raises `NotImplementedError` | OK |
-| RDM access with no retained MPS raises a clear `RuntimeError` | OK |
-| restricted ERI unpacked via `restore(1)`; unrestricted blocks passed through untouched; packed blocks on the UHF path rejected | OK |
-| `_requests_symmetry` handles array `orbsym`, `wfnsym = 0`, string `groupname` | OK |
+| `nroots > 1` raises `NotImplementedError` — from both entry points, **before** the engine import | OK |
+| RDM access with no retained MPS raises a clear `RuntimeError` (all five accessors) | OK |
+| `want_s2 = False` raises `NotImplementedError`, which is the documented opt-out PySCF catches | OK |
+| restricted ERI unpacked via `restore(1)`; unrestricted blocks passed through untouched; packed blocks on the UHF path rejected; wrong block counts rejected | OK |
+| `_requests_symmetry` handles array `orbsym`, `wfnsym = 0`, string `groupname`, empty array | OK |
+| `_unpack_nelec` for tuple, int, and int with `2Sz < 0` (β-rich) | OK |
+| `gpu` is `True` by default **and** reaches the binding explicitly (never left to the environment) | OK |
+| `_engine_kwargs()` drops unset gates rather than passing `None` over the engine's defaults | OK |
+| `gpu_device = None` resolves to −1 with no launcher, to the MPI local rank under one; explicit wins | OK |
+| `DMRGSCF`/`DMRGCASCI` dispatch RHF → `CASSCF`/`CASCI` and UHF → `UCASSCF`/`UCASCI`, install the solver, forward `solver_kwargs` | OK |
+| `DMRGCASCI` on a class with no `chkfile` attribute does not raise; `DMRGSCF` moves off the SCF's temp chkfile | OK |
+| `gpu_dmrg_scf.spin_square` matches `mcscf.spin_square`'s keyword signature and restores `ab_ovlp` even when the measurement raises | OK |
+| `DMRGCI`'s first three parameters stay `(mol, max_bond, e_conv)` — the `DMRGCI(mol, 6, 8)` trap | OK |
 
 Forbidden members must be **absent, not stubbed**: PySCF probes them with `getattr`, so a stub
 that raises would pass the truthiness guard and then crash uncaught. Their absence is what routes
-CASSCF away from dense CI algebra and lets `canonicalize` fall back to re-running CASCI.
+CASSCF away from dense CI algebra and lets `canonicalize` fall back to re-running CASCI. This is
+also the regression the gate exists for — defining one breaks *nothing* that computes an energy,
+so no other test would notice. Mutation-checked both ways: adding a `contract_2e` fails the two
+`ForbiddenSurface` tests, and adding an attribute after the `_keys` freeze fails the
+`check_sanity` test (which clears pyscf's `_warn_once_registry` first, or an earlier warning in
+the same process would make it pass vacuously).
+
+### 2b. Assumptions about pyscf itself
+
+The same file turns the upstream facts this design rests on into assertions, so a pyscf upgrade
+that changes one fails here with an explanation instead of as a wrong energy downstream.
+
+| upstream claim | how it is asserted | result |
+|---|---|---|
+| `CASCI.get_h2eff()` returns a 4-fold-packed `(npair, npair)` ERI | shape check on a live `mcscf.CASCI` | OK |
+| `UCASCI.get_h2eff()` returns **already-dense** `norb⁴` blocks — restoring them again corrupts H | shape check on a live `mcscf.UCASCI` | OK |
+| `UCASCI.get_h1eff()` returns a 2-tuple | length check | OK |
+| `solve_approx_ci` still short-circuits on `approx_kernel` — the single most load-bearing fact; without it DMRG-CASSCF cannot work at all | source inspection of `mc1step.CASSCF` *and* `umc1step.UCASSCF` | OK |
+| `mcscf.spin_square` still omits `fcisolver`, which is why `gpu_dmrg_scf.spin_square` exists | source inspection of `mcscf.addons.spin_square` | OK |
 
 ## 3. Numerical validation vs pyscf oracles (GPU engine)
 
@@ -192,7 +224,14 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=86
       -DPython_EXECUTABLE=$PWD/.venv/bin/python
 cmake --build build --target _dmrg_qops -j8
 
-# the H8 example (writes out-dmrgci / out-casscf into the cwd, neither gitignored)
+# the contract gate: needs neither the build above nor a GPU (~0.6 s)
+OMP_NUM_THREADS=4 python -m pytest -q tests/python/test_contract.py
+
+# everything, including the cases that solve — expect `45 passed, 3 xfailed`
+OMP_NUM_THREADS=4 PYTHONPATH=build python -m pytest -q tests/python/
+ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure
+
+# the H8 example (writes out-dmrgci / out-casscf into the cwd; both now gitignored)
 mkdir -p /tmp/dmrgscf-h8 && cd /tmp/dmrgscf-h8
 OMP_NUM_THREADS=4 QOPS_MODULEPATH=<repo>/build python -u <repo>/examples/python/dmrgscf_h8.py
 

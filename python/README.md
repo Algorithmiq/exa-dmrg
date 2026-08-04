@@ -111,15 +111,27 @@ tiny active spaces thrash on busy-wait barriers.
 ### Run the test suite
 
 ```bash
-ctest --test-dir build -R pyscf_dmrgci --output-on-failure   # or, directly:
+ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # or, directly:
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `7 passed, 3 xfailed`. The three `xfail`s are a **known engine defect** on atomic
-active spaces, not an interface problem — see
+Expect `45 passed, 3 xfailed`. The three `xfail`s are a **known engine defect**, not an
+interface problem — see
 [tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md) and its
 standalone reproducer. Cases that drive the engine skip themselves cleanly when no CUDA
 device is present, so the suite stays green on a GPU-less machine.
+
+Two ctest gates, split by what they need:
+
+| gate | needs | time | what it covers |
+|---|---|---|---|
+| `pyscf_contract` | nothing — no GPU, **no built extension** | ~1 s | the fcisolver contract: required members, forbidden ones absent, every upstream call shape binds, the guards, both integral conventions |
+| `pyscf_dmrgci` | the extension; a GPU for most cases | ~40 s | the above plus everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference |
+
+Run `pyscf_contract` first when something breaks: it is the fast one, it cannot be masked
+by a build failure, and it is what catches the *invisible* regression — adding a
+`contract_2e` or `large_ci` reroutes PySCF into dense CI algebra without failing any test
+that computes an energy.
 
 ## 5. Without installing
 
@@ -234,6 +246,31 @@ solution. Two distinct things to rule out:
   1e-12`) to remove the mid-bifurcation artefact, and fix the active space explicitly with
   `sort_mo` (see [examples/python/defined_caslst.py](../examples/python/defined_caslst.py))
   if you need a deterministic comparison.
+
+**RDMs or ⟨S²⟩ look wrong while the energy is exact** — a known open engine defect, and the
+one case where you must check rather than trust. It fires when the decimation retains ρ
+eigenvectors with **zero or degenerate eigenvalues**, which happens two ways: a degenerate
+orbital shell (atoms, linear molecules), or `max_bond` at or above the exact ceiling
+`4**(ncas//2)`. The second is the trap, because setting `max_bond` to the ceiling looks like
+the *safest* possible choice. Signature: sweep energy exact to ~1e-14, `dw = 0`, 1-RDM traces
+exactly the electron counts, and yet `Σh·γ + ½Σg·Γ + ecore` off by ~0.1–15 Ha; a failing
+singlet reads back ⟨S²⟩ = 2.000000 exactly. Detect it with that invariant — it needs no
+reference wavefunction, so it works at any size:
+
+```python
+h1e, ecore = mc.get_h1eff()
+g2e = ao2mo.restore(1, mc.get_h2eff(), mc.ncas)          # restricted path only
+dm1, dm2 = mc.fcisolver.make_rdm12(mc.ci, mc.ncas, mc.nelecas)
+e_rec = (numpy.einsum('pq,pq->', h1e, dm1)
+         + 0.5 * numpy.einsum('pqrs,pqrs->', g2e, dm2) + float(ecore))
+assert abs(e_rec - mc.e_tot) < max(1e-9, 50 * mc.fcisolver.discarded_weight())
+```
+
+Workaround: keep `max_bond` *below* `4**(ncas//2)`, where `dw` still reaches 0 but no null
+space is retained — on BeH2 CAS(4,4) bond 12 is clean and 16 is not, on the same integrals.
+See [tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md) and
+[examples/python/spin_multiplicities.py](../examples/python/spin_multiplicities.py), which
+runs the check on every row.
 
 **Which GPU is it using?** `mc.fcisolver.dump_flags()` prints the *resolved* device.
 `gpu_device=None` (the default) means the MPI local rank under a launcher, else `-1` =
