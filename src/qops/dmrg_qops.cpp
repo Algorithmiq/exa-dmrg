@@ -1220,6 +1220,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     // iteration, printed as one [bondT] row — so a walltime-killed run's partial log still shows
     // exactly WHERE the time went, bond by bond (the per-sweep summary never prints then).
     double bond_dw = std::numeric_limits<double>::quiet_NaN();  // this bond's decimation DW
+    double bond_e = std::numeric_limits<double>::quiet_NaN();   // this bond's solve energy
     double sweep_dw = 0.0;  // max discarded weight over this sweep's decimations
     struct BondSnap { double w, b, m, d, g, p, os, ol; };
     auto bond_snap = [&]() -> BondSnap {
@@ -1232,11 +1233,14 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         const BondSnap z = bond_snap();
         char dwbuf[24] = "";
         if (!std::isnan(bond_dw)) std::snprintf(dwbuf, sizeof(dwbuf), " · dw %.2e", bond_dw);
+        char ebuf[32] = "";  // solve energy (incl. ecore); a state JUMP between bonds is the
+                             // wrong-root signature (frozen halves solve nothing → omitted)
+        if (!std::isnan(bond_e)) std::snprintf(ebuf, sizeof(ebuf), " · E %.10f", bond_e);
         std::fprintf(stderr,
                      "  [bondT] %c b=%d  wall %.1f s · build %.1f · matvec %.1f (%d its) · "
-                     "decimate %.1f · grow %.1f · predict %.1f · ooc-wait %.1f%s\n",
+                     "decimate %.1f · grow %.1f · predict %.1f · ooc-wait %.1f%s%s\n",
                      dir, b, z.w - a.w, z.b - a.b, z.m - a.m, g_bond_dav_iters, z.d - a.d,
-                     z.g - a.g, z.p - a.p, (z.os - a.os) + (z.ol - a.ol), dwbuf);
+                     z.g - a.g, z.p - a.p, (z.os - a.os) + (z.ol - a.ol), dwbuf, ebuf);
     };
     // Measurement-sweep hook dispatch (see MeasureHook in dmrg_qops.hpp): measure this bond's
     // freshly converged Ψ against the live blocks, basis-consistent by construction. Under the
@@ -1321,6 +1325,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         // forward (b = 0 .. K-2): solve each bond, grow the left block L[b] (b≥1).
         for (int b = 0; b <= K - 2; ++b) {
             bond_dw = std::numeric_limits<double>::quiet_NaN();  // set by this bond's decimation
+            bond_e = std::numeric_limits<double>::quiet_NaN();   // set by this bond's solve
             const BondSnap bsnap = bond_snap();
             // OOC: reload this bond's cross-sweep warm-start from disk — skipped when the White
             // prediction overwrites it below anyway (one disk load saved per interior bond).
@@ -1349,6 +1354,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 frozen_qn(b, psiBv, qL, qR);  // no solve — Ψ is the transported retained state
             } else {
                 const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
+                bond_e = eb;
                 if (opts.cfg.debug && root)
                     std::fprintf(stderr, "  [E] F s=%d b=%d eb=%.10f\n", sweep, b, eb);
                 // The FIRST resumed sweep solves in MIXED bases (one side re-decimated to the new
@@ -1465,6 +1471,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         // backward (b = K-2 .. 0): solve each bond, grow the right block R[b+1] (b ≤ K-3).
         for (int b = K - 2; b >= 0; --b) {
             bond_dw = std::numeric_limits<double>::quiet_NaN();
+            bond_e = std::numeric_limits<double>::quiet_NaN();
             const BondSnap bsnap = bond_snap();
             if (predBv.empty() && (!frozen || b == K - 2)) loadG("Gb", guessBbv, b);  // see forward
             // Prefetch the NEXT backward bond's sys block BEFORE this bond's solve (see forward).
@@ -1481,6 +1488,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 frozen_qn(b, psiBv, qL, qR);  // no solve — frozen transport (see the forward loop)
             } else {
                 const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
+                bond_e = eb;
                 if (opts.cfg.debug && root)
                     std::fprintf(stderr, "  [E] B s=%d b=%d eb=%.10f\n", sweep, b, eb);
                 if (!(resume && sweep == 0 && n_sweeps > 1))  // mixed-basis sweep — see forward
