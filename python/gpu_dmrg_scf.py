@@ -164,7 +164,91 @@ def _normalize_integrals(h1e, eri, norb):
     # restricted: restore(1) unpacks 4-fold symmetry and passes a dense array through
     return _c(h1e), _c(ao2mo.restore(1, numpy.asarray(eri), norb))
 
-
+# --------------------------------------------------- sweep schedules (NOT WIRED UP YET)
+#
+# Parked design note for a staged sweep schedule. Nothing below is active; `DMRGCI` still
+# runs a single `compute(max_bond, n_sweeps)` per kernel() call.
+#
+# THE REPRESENTATION. A schedule should be a list of STAGES, `[(M, S), ...]`: run `S`
+# sweeps AT bond dimension `M`. That is NOT Block2's representation, where the list is
+# per-sweep and the numbers are the sweep indices at which the bond dimension *changes*
+# (waypoints `[0, 4, 8, 12, 16]`). `S` must be a COUNT, so that a stage means something on
+# its own — with waypoints you cannot say "4 sweeps at this M" without also knowing the
+# next waypoint.
+#
+# WHY, FOR THIS ENGINE. The session API is already staged, and it takes SCALARS:
+#
+#     compute(max_bond: int, n_sweeps: int, warmup_bond=0, e_conv=0.0)   # first stage
+#     project(max_bond: int, n_sweeps: int, e_conv=0.0)                  # every later one
+#
+# `project()` re-decimates the RETAINED MPS to a new bond dimension (up or down) and keeps
+# sweeping, which is exactly what a schedule stage is. Verified against the bindings:
+# there is exactly ONE overload of each, both parameters are `int`, and passing a list or
+# tuple raises `TypeError: incompatible function arguments`. There is also no per-sweep
+# hook a per-sweep list could attach to. So a schedule can only be driven from Python:
+#
+#     for i, (m, s) in enumerate(schedule):
+#         e, dw = (drv.compute(m, s, warmup_bond=..., e_conv=...) if i == 0
+#                  else drv.project(m, s, e_conv=...))
+#
+# Stage 0 MUST be `compute()`: `project()` without a retained MPS raises
+# "QopsSession: no retained MPS — call compute() first".
+#
+# CONSTRAINTS TO ENCODE WHEN THIS IS WIRED UP.
+#   * ONE SWEEP = ONE DIRECTION (Block2/Focus), so S = 4 is two round trips, not four.
+#   * A bond dimension grows by at most 4x per sweep, and `project()` does the
+#     re-decimation on its FIRST sweep. So a stage jumping M_prev -> M needs at least
+#     ceil(log4(M / M_prev)) sweeps to actually reach M; fewer is not an error, the run
+#     just plateaus below the requested bond dimension. Worth warning about rather than
+#     leaving as silent under-convergence.
+#   * Adjacent equal-M stages should be merged (they would otherwise spend a whole extra
+#     `project()` for no change in bond dimension). Same-M `project()` is accepted by the
+#     engine, so this is an efficiency point, not a correctness one.
+#   * Return the FINAL stage's (energy, dw), not the minimum over stages — for a
+#     downward ramp the last stage is legitimately the highest energy, and it is the one
+#     at the target bond dimension.
+#   * approx_kernel() should NOT run the ramp: a full schedule per CASSCF
+#     micro-iteration is exactly the cost this interface already warns about. Single
+#     stage at the schedule's final M with approx_n_sweeps.
+#
+# TWO BLOCK2 COLUMNS HAVE NO ANALOGUE — drop them, do not stub them.
+#   * `noises`: this engine has no perturbative noise term at all (two-site sweeps only,
+#     by design — plan.md §5). There is nothing to set.
+#   * `thrds` (per-sweep Davidson tolerance): the threshold is the `dav_rtol` gate, fixed
+#     for the session. `QopsConfig` must stay trivially copyable because an MPI driver
+#     broadcasts it as plain bytes, so it cannot be re-set between stages without
+#     dropping the MPS. Nearest equivalent: `dav_rtol_warm` + `dav_warm_sweeps` (a looser
+#     threshold for the leading sweeps), passed once via `tuning`.
+#
+# Ramping also buys less here than in Block2, which needs it to anneal that absent noise
+# term. What survives is cost: early sweeps mostly refine the basis, and doing that at a
+# small M is much cheaper per sweep.
+#
+# def default_schedule(max_bond, n_ramp=1, ramp_sweeps=4, final_sweeps=26, ratio=2):
+#     """[(M, S), ...] ending at max_bond. The default reproduces the TOTALS of the
+#     Block2 recipe in block2-preview#63 (half the bond dimension for 4 sweeps, then the
+#     full one for 26 — 30 in all), re-expressed as stages:
+#         default_schedule(500)              -> [(250, 4), (500, 26)]
+#         default_schedule(1000, n_ramp=3)   -> [(126, 4), (250, 4), (500, 4), (1000, 26)]
+#     """
+#     stages = []
+#     for k in range(n_ramp, 0, -1):
+#         m = max(2, int(max_bond // ratio ** k))
+#         stages.append((m + m % 2, ramp_sweeps))        # keep bond dimensions even
+#     stages.append((int(max_bond), final_sweeps))
+#     return stages
+#
+# def schedule_from_per_sweep(bond_dims):
+#     """Run-length encode a Block2-style PER-SWEEP list into stages:
+#         [250]*4 + [500]*26  ->  [(250, 4), (500, 26)]
+#     """
+#     out = []
+#     for m in bond_dims:
+#         if out and out[-1][0] == int(m):
+#             out[-1] = (int(m), out[-1][1] + 1)
+#         else:
+#             out.append((int(m), 1))
+#     return out
 # ------------------------------------------------------------------------ solver
 
 class DMRGCI(lib.StreamObject):
