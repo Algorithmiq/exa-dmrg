@@ -1,0 +1,62 @@
+
+'''
+Select HF orbitals for CASSCF active space
+
+By reordering the HF orbitals using .sort_mo function, we make an initial guess
+that has the pi-orbitals as the highest occupied orbitals and lowest virtual
+orbitals.  With this initial guess, the CASSCF solver only correlate pi-electrons.
+'''
+from pyscf import gto, scf, mcscf
+from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
+
+mol = gto.M(
+    verbose= 4,
+    atom = 'C 0 0 0; C 0 0 1.2',
+    basis = 'ccpvdz',
+    symmetry = 1)
+
+myhf = scf.RHF(mol)
+myhf.kernel()
+#myhf.analyze()
+
+# PYSCF
+
+# Note `sort_mo`` by default take the 1-based orbital indices. Here, all the examples are using 1-based orbital indices. The 0-based orbital indices can be used by setting the argument `base=0` in the `sort_mo` function.
+
+# 4 orbitals, 4 electrons
+mycasci = mcscf.CASCI(myhf, 4, 4)
+mo = mycasci.sort_mo([5,6,8,9])
+mycasci.kernel(mo)
+
+
+mycasscf = mcscf.CASSCF(myhf, 4, 4)
+mo = mycasscf.sort_mo([5,6,8,9])
+mycasscf.kernel(mo)
+
+print('Reference CASCI energy: %.12f' % mycasci.e_tot)
+print('Reference CASSCF energy: %.12f' % mycasscf.e_tot)
+
+# GPU-DMRG
+# Identical recipe: sort_mo is a method of the MCSCF object, not of the solver, so choosing
+# the active space is unchanged — only which solver is installed differs. DMRGCASCI/DMRGSCF
+# build the pyscf object and install the DMRG solver in one step.
+# max_bond=64 is generous: 4 orbitals are exact at 4**(4/2) = 16, and dw is already 0 there.
+
+gpucasci = DMRGCASCI(myhf, 4, 4, max_bond=64)
+mo = gpucasci.sort_mo([5,6,8,9])
+gpucasci.kernel(mo)
+
+gpucasscf = DMRGSCF(myhf, 4, 4, max_bond=64)
+mo = gpucasscf.sort_mo([5,6,8,9])
+gpucasscf.kernel(mo)
+
+print('GPU-DMRG CASCI  energy: %.12f   dE = %.2e'
+      % (gpucasci.e_tot, abs(gpucasci.e_tot - mycasci.e_tot)))
+print('GPU-DMRG CASSCF energy: %.12f   dE = %.2e'
+      % (gpucasscf.e_tot, abs(gpucasscf.e_tot - mycasscf.e_tot)))
+print('dw = %.1e   <S^2> = %.6f  (singlet expects 0)'
+      % (gpucasci.fcisolver.discarded_weight(),
+         gpucasci.fcisolver.spin_square(gpucasci.ci, 4, gpucasci.nelecas)[0]))
+# `symmetry = 1` makes PySCF hand the solver an orbsym array, so the run logs
+# "point-group symmetry is ignored" once — the engine targets (N, 2Sz) sectors only. Here
+# the pi-orbital selection is what pins the state, so the energies still agree.
