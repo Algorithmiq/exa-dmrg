@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -232,7 +233,11 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     const int nout = static_cast<int>(W.size());
     const int nsrc = static_cast<int>(src.size());
     std::vector<BlockSparseOp> out(nout);
-    if (nsrc == 0 || nout == 0) return out;
+    // Ring mode is COLLECTIVE: a rank with no owned outputs (or no locally present sources)
+    // must still run the group loop — its sources feed the other ranks' stacks. The candidate
+    // list and pair grid are rank-uniform, so "nothing to do" is only decidable globally.
+    if (!ring && (nsrc == 0 || nout == 0)) return out;
+    if (ring && nsrc == 0) return out;  // no candidates globally (uniform by construction)
     const int nsec = static_cast<int>(secs.size());
 
     // Pass 1: per output sector pair (ob,ok), the source columns (and block index) that map to it.
@@ -245,7 +250,33 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     // on-demand P/Q forming). Only the FIRST block of a source per pair counts (a sector pair
     // appears at most once per op anyway); pairs emit in ob-major ascending order.
     std::vector<Pair> pairs;
-    {
+    if (ring) {
+        // RING pair grid: structural, from the family Δq — rank-uniform by construction (the
+        // collectives inside the group loop require identical pair/piece geometry on every
+        // rank). EVERY candidate column occupies a row of every matching pair's Astack; a
+        // column whose op is foreign or locally absent keeps block index -1 (its row is left
+        // zero by the gather and filled — or legitimately zero — after the exchange).
+        CProfScope _p1("formPQ/pass1");
+        for (int ob = 0; ob < nsec; ++ob)
+            for (int ok = 0; ok < nsec; ++ok) {
+                const bool match = transpose_src ? (secs[ok].q - secs[ob].q == ring->dq)
+                                                 : (secs[ob].q - secs[ok].q == ring->dq);
+                if (!match) continue;
+                Pair pr;
+                pr.ob = ob;
+                pr.ok = ok;
+                pr.cb.resize(nsrc);
+                const int b_bra = transpose_src ? ok : ob, b_ket = transpose_src ? ob : ok;
+                for (int c = 0; c < nsrc; ++c) {
+                    int bi = -1;
+                    if (src[c])
+                        for (int x = 0; x < src[c]->nblocks(); ++x)
+                            if (src[c]->bra[x] == b_bra && src[c]->ket[x] == b_ket) { bi = x; break; }
+                    pr.cb[c] = {c, bi};
+                }
+                pairs.push_back(std::move(pr));
+            }
+    } else {
         CProfScope _p1("formPQ/pass1");
         std::vector<Pair> grid(static_cast<std::size_t>(nsec) * nsec);
         std::vector<int> last_c(static_cast<std::size_t>(nsec) * nsec, -1);
@@ -303,6 +334,10 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     struct Piece { int pair, c0, c1, r0, r1; };  // sources [c0,c1) × out-rows [r0,r1)
     int fpq_calls = 0;          // executor invocations (groups) — the fragmentation probe
     std::size_t fpq_res = 0;    // Σ res-pool doubles over all groups (Astack + Out volume)
+    // Ring geometry must be RANK-UNIFORM (the group loop runs collectives), but the local
+    // output count varies per rank — the piece math and the res out-slot use the caller's
+    // uniform bound instead; the GEMM/keep still touch only the local nout rows of the slot.
+    const int geo_nout = ring ? ring->chunk_nout : nout;
     std::vector<Piece> pieces;
     std::vector<int> pair_npiece(pairs.size(), 0);
     for (int pi = 0; pi < static_cast<int>(pairs.size()); ++pi) {
@@ -311,15 +346,15 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         const std::size_t rc = static_cast<std::size_t>(rows) * cols;
         const int nc = static_cast<int>(pr.cb.size());
         if (!transpose_src) {  // Q: row-chunk (full nc). (nc+nout)·rpc·cols ≤ BUDGET, ≥1 row.
-            const std::size_t denom = static_cast<std::size_t>(nc + nout) * cols;
+            const std::size_t denom = static_cast<std::size_t>(nc + geo_nout) * cols;
             const int rpc = denom ? static_cast<int>(std::max<std::size_t>(1, BUDGET / denom)) : rows;
             for (int r0 = 0; r0 < rows; r0 += rpc) {
                 pieces.push_back({pi, 0, nc, r0, std::min(rows, r0 + rpc)});
                 ++pair_npiece[pi];
             }
         } else {  // P: nc-chunk (full rows). (spp+nout)·rc ≤ BUDGET, ≥1 source.
-            const std::size_t room = (rc && BUDGET > static_cast<std::size_t>(nout) * rc)
-                                          ? (BUDGET - static_cast<std::size_t>(nout) * rc) / rc : 1;
+            const std::size_t room = (rc && BUDGET > static_cast<std::size_t>(geo_nout) * rc)
+                                          ? (BUDGET - static_cast<std::size_t>(geo_nout) * rc) / rc : 1;
             const int spp = static_cast<int>(std::max<std::size_t>(1, room));
             for (int c0 = 0; c0 < nc; c0 += spp) {
                 pieces.push_back({pi, c0, std::min(nc, c0 + spp), 0, rows});
@@ -358,7 +393,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         while (phi < pieces.size()) {
             const Piece& pc = pieces[phi];
             const std::size_t rcs = static_cast<std::size_t>(pc.r1 - pc.r0) * secs[pairs[pc.pair].ok].len;
-            const std::size_t need = (static_cast<std::size_t>(pc.c1 - pc.c0) + static_cast<std::size_t>(nout)) * rcs;
+            const std::size_t need = (static_cast<std::size_t>(pc.c1 - pc.c0) + static_cast<std::size_t>(geo_nout)) * rcs;
             if (phi > plo && res_acc + need > BUDGET) break;
             res_acc += need;
             ++phi;
@@ -383,6 +418,9 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
             astack0[gi] = static_cast<int>(res_size.size());
             for (int r = 0; r < nc; ++r) {
                 res_size.push_back(rcs);
+                // Ring: a foreign or locally absent column occupies its (zeroed) stack row but
+                // has nothing to gather — the exchange fills foreign rows, absent rows stay 0.
+                if (pr.cb[pc.c0 + r][1] < 0) continue;
                 const BlockSparseOp& sop = *src[pr.cb[pc.c0 + r][0]];
                 const DenseMatrix& sblk = sop.blk[pr.cb[pc.c0 + r][1]];
                 // STUB source (A/B host-offload): the host holds only the diagonal — the full
@@ -417,25 +455,27 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 pre_reds.push_back(g);
             }
             outres[gi] = static_cast<int>(res_size.size());
-            res_size.push_back(nout * rcs);
-            DenseMatrix Wsub(nout, nc, 0.0);
-            for (int oi = 0; oi < nout; ++oi)
-                for (int r = 0; r < nc; ++r) Wsub(oi, r) = W[oi][pr.cb[pc.c0 + r][0]];
-            Wmats.push_back(std::move(Wsub));
-            ResidentGemm g;
-            g.transA = g.transB = false;
-            g.m = nout; g.n = rcs; g.k = nc;
-            g.a_pool = 0; g.a_idx = op.add(Wmats.back());
-            g.b_pool = 1; g.b_idx = astack0[gi];
-            g.c_idx = outres[gi];
-            g.beta = 0.0; g.color = 0;
-            gemms.push_back(g);
-            ResidentRed o;
-            o.res_src = outres[gi]; o.out_idx = gi;
-            o.weight = 1.0; o.src_pool = 1; o.transpose = false;
-            o.rows = nout; o.cols = rcs;
-            reds.push_back(o);
-            out_size[gi] = nout * rcs;
+            res_size.push_back(geo_nout * rcs);  // rank-uniform slot; only nout rows are written
+            if (nout > 0) {
+                DenseMatrix Wsub(nout, nc, 0.0);
+                for (int oi = 0; oi < nout; ++oi)
+                    for (int r = 0; r < nc; ++r) Wsub(oi, r) = W[oi][pr.cb[pc.c0 + r][0]];
+                Wmats.push_back(std::move(Wsub));
+                ResidentGemm g;
+                g.transA = g.transB = false;
+                g.m = nout; g.n = rcs; g.k = nc;
+                g.a_pool = 0; g.a_idx = op.add(Wmats.back());
+                g.b_pool = 1; g.b_idx = astack0[gi];
+                g.c_idx = outres[gi];
+                g.beta = 0.0; g.color = 0;
+                gemms.push_back(g);
+                ResidentRed o;
+                o.res_src = outres[gi]; o.out_idx = gi;
+                o.weight = 1.0; o.src_pool = 1; o.transpose = false;
+                o.rows = nout; o.cols = rcs;
+                reds.push_back(o);
+            }
+            out_size[gi] = geo_nout * rcs;
         }
         _wd.reset();
         std::vector<std::vector<double>> gout;
@@ -452,10 +492,40 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                                 static_cast<long>(pc.r0) * cols,
                             nout, rcs, rc};
             }
+            // Ring exchange: after the local gather, every rank's stack rows for its owned
+            // columns are populated — broadcast each owner-contiguous column run in place so
+            // ALL ranks hold the full stack before the GEMMs. Segments are rank-uniform (the
+            // geometry is), so the broadcasts line up collectively.
+            std::function<void(double*)> exchange;
+            if (ring && qops_mpi().size > 1) {
+                struct Seg { std::size_t off, len; int root; };
+                std::vector<Seg> segs;
+                std::vector<std::size_t> resprefix(res_size.size() + 1, 0);
+                for (std::size_t j = 0; j < res_size.size(); ++j)
+                    resprefix[j + 1] = resprefix[j] + static_cast<std::size_t>(res_size[j]);
+                for (int gi = 0; gi < ng; ++gi) {
+                    const Piece& pc = pieces[plo + gi];
+                    const Pair& pr = pairs[pc.pair];
+                    const std::size_t rcs =
+                        static_cast<std::size_t>(pc.r1 - pc.r0) * secs[pr.ok].len;
+                    int c = pc.c0;
+                    while (c < pc.c1) {
+                        const int root = ring->col_rank[pr.cb[c][0]];
+                        int ce = c;
+                        while (ce < pc.c1 && ring->col_rank[pr.cb[ce][0]] == root) ++ce;
+                        segs.push_back({resprefix[astack0[gi]] + static_cast<std::size_t>(c - pc.c0) * rcs,
+                                        static_cast<std::size_t>(ce - c) * rcs, root});
+                        c = ce;
+                    }
+                }
+                exchange = [segs](double* d_res) {
+                    for (const Seg& s : segs) gpu_bcast_region(d_res + s.off, s.len, s.root);
+                };
+            }
             CProfScope _g("grow/wastack_gemm");
             gpu_resident_batched_gemm(op.data, op.size, res_size, gemms, gout, out_size, reds,
                                       /*ctx=*/ctx, /*pre_reds=*/pre_reds, /*keep_dev=*/out_base,
-                                      keep, /*keep_only=*/true);
+                                      keep, /*keep_only=*/true, exchange);
             plo = phi;
             continue;
         }
