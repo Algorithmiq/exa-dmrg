@@ -315,8 +315,8 @@ DenseMatrix lowest_h_eigvecs(const DenseMatrix& H, int M, const std::vector<SZ>&
     // The marker made predict_forward/backward bail out ("caller falls back"), so a run whose
     // warm-up was entirely lossless had NO White transport in its first sweep: every bond solved
     // from a random start, and the Davidson can lock onto an EXCITED state that the following
-    // sweeps then reproduce self-consistently (Li CAS(5,3): retained state = 2P while the
-    // reported best-bond energy is 2S — the RDM/E_rec invariant violation of the atom cases).
+    // sweeps then reproduce self-consistently — the retained MPS (what the measurements see)
+    // then disagrees with the reported best-bond energy (e.g. Li CAS(5,3): 2P kept, 2S reported).
 
     std::vector<SZ> sq;
     std::vector<std::vector<int>> idx;
@@ -692,7 +692,7 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
     psiBv = match_structure(psiBv, dvDiag);
     // A guess that match_structure ANNIHILATED (a stale layout, only roundoff debris survived)
     // must not seed the Davidson: normalizing the debris starts the solve from an effectively
-    // random direction that can converge to a stable wrong fixed point (issue #1). Zero it —
+    // random direction that can converge to a stable wrong fixed point. Zero it —
     // both Davidson paths (host and device share the xorshift fallback) then re-seed
     // deterministically. A genuine transported guess has norm ≈ 1 and never trips this.
     const double seed_n1 = norm(psiBv);
@@ -1425,9 +1425,10 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
             // The untruncated chain edges use the identity isometry, for the OPTIMIZER too: skipping
             // the edge bonds would leave their next solve to a STALE cross-sweep guess whose sector
             // layout the re-grown opposite side no longer matches — match_structure then zeroes it
-            // and the edge Davidson starts from noise, converging to a stable wrong fixed point that
-            // poisons the edge decimation (the N2 64→8 projection trap, issue #1; invisible to the
-            // energy gates because a too-HIGH bond energy never sets the sweep minimum).
+            // and the edge Davidson starts from noise, converging to a stable wrong fixed point
+            // that poisons the edge decimation — invisible in the reported energy, because a
+            // too-HIGH bond energy never sets the sweep minimum, but fatal for a low-M resume
+            // (the down-projection re-optimization gets trapped in the poisoned basis).
             if (b == K - 2) predBv = DotBlockVec();  // the half ends here
             else {
                 const BlockC cs = (b == 0) ? edge_bc(/*sysSide=*/true) : CsysBc[b];

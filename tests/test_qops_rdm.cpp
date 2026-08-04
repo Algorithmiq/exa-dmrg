@@ -164,13 +164,15 @@ int main(int argc, char** argv) {
     }
 
     // ---- Li/def2-SVP CAS(5,3): the degenerate-atom regression (open-shell, 2Sz = 1) --------
-    // The run is fully lossless at M = 64, yet this case historically broke TWO ways at once:
-    // the all-lossless warm-up left empty "lossless marker" isometries, so the first sweep had
-    // no White transport and every bond solved from a cold start — and the fixed-pattern random
-    // cold start converged onto an EXCITED eigenstate (FCI root 4) that all later sweeps
-    // reproduced self-consistently. The reported best-bond energy was still the ground state
-    // (one lucky bond), so ONLY the measurements exposed it: E_rec disagreed with E by the
-    // excitation energy. Gates: ground-state energy AND the E_rec == E invariant.
+    // A fully lossless run (M = 64 covers the whole Hilbert space) that guards two failure
+    // modes at once: (a) an all-lossless warm-up must still produce real isometries — with
+    // empty "lossless marker" BlockCs the first sweep has no White transport and every bond
+    // solves from a cold start; (b) the cold-start Davidson seed must overlap the ground
+    // state — a poorly seeded solve can converge onto an EXCITED eigenstate that all later
+    // sweeps reproduce self-consistently. Either way the reported best-bond energy can still
+    // be the ground state (one lucky bond), so ONLY the measurements expose the wrong retained
+    // state: E_rec disagrees with E by the excitation energy. Gates: ground-state energy AND
+    // the E_rec == E invariant.
     if (argc >= 4) {
         const FCIDUMP fd3 = read_fcidump(argv[3]);
         const int K3 = fd3.norb;

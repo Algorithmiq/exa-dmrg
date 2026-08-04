@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <vector>
 
 #include "common/matrix.hpp"  // BatchGemm (the shared CPU/GPU batched-GEMM spec)
@@ -214,6 +215,10 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                // STRIDED placement: row r of width out_size/height goes to
                                // dst_off + r·dst_pitch — the resident wastack's oi-interleaving)
                                const std::vector<std::array<long, 5>>& keep = {},
-                               bool keep_only = false);  // true ⇒ resident outputs only (no D2H)
+                               bool keep_only = false,  // true ⇒ resident outputs only (no D2H)
+                               // Invoked AFTER the pre_reds forming (res pool populated), BEFORE
+                               // the GEMMs read it — the formPQ ring's cross-rank source
+                               // allgather hook (receives the res-pool device base).
+                               const std::function<void(double*)>& exchange = {});
 
 }  // namespace dmrg

@@ -208,12 +208,27 @@ void compact_group_plan(const std::vector<std::array<int, 2>>& outs, const std::
 // (transpose) batch into the SAME layout accumulates through its own sequential launch; the
 // region must be zero-initialized by the caller (alloc_resident). Returns empty ops — the
 // caller builds diag shells over the layout. Classic mode (out_base == nullptr) is untouched.
+//
+// RING mode (multi-rank resident): `src` is the GLOBAL candidate column list in
+// owner-major order (foreign/absent entries nullptr), W has all candidate columns but only
+// THIS RANK'S owned output rows, and out goes straight into the owned compact region. The
+// pair grid comes from the family Δq (rank-uniform, headerless — absent blocks are zero
+// slots); after the local pre_reds gather, the executor's exchange hook allgathers the
+// foreign column rows in place (np broadcasts over owner-contiguous slices), so ONE deep
+// GEMM (k = all candidates) writes each owned slab exactly once. All piece/group geometry
+// uses ring->chunk_nout (a rank-uniform output-count bound) so the collectives line up.
+struct WastackRing {
+    std::vector<int> col_rank;  // owner rank per source column (ascending — owner-major order)
+    SZ dq;                      // the source family's Δq (pair grid is structural)
+    int chunk_nout = 0;         // rank-uniform max owned-output count (piece/res geometry)
+};
 static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSparseOp*>& src,
                                               const std::vector<std::vector<double>>& W,
                                               const std::vector<SecRange>& secs, bool transpose_src,
                                               const GpuBondCtx* ctx = nullptr,
                                               double* out_base = nullptr,
-                                              const std::vector<long>* fixed_off = nullptr) {
+                                              const std::vector<long>* fixed_off = nullptr,
+                                              const WastackRing* ring = nullptr) {
     const int nout = static_cast<int>(W.size());
     const int nsrc = static_cast<int>(src.size());
     std::vector<BlockSparseOp> out(nout);
@@ -472,8 +487,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         plo = phi;
     }
     if (qops_cfg().debug && qops_mpi().rank == 0)
-        // Fragmentation probe: calls ≈ res-volume / DMRG_WASTACK_CHUNK (each paying the
-        // executor's fixed per-call cost) — the formPQ blowup diagnostic (K=50 sweep-10 audit).
+        // Fragmentation probe: calls ≈ res-volume / DMRG_WASTACK_CHUNK, and each call pays the
+        // executor's fixed per-call cost — many small calls mean the forming is latency-bound.
         std::fprintf(stderr,
                      "[FPQ] %c nout=%d nsrc=%d pairs=%zu pieces=%zu calls=%d res=%.2f GB%s\n",
                      transpose_src ? 'P' : 'Q', nout, nsrc, pairs.size(), pieces.size(),

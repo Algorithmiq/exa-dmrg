@@ -45,7 +45,8 @@ void gpu_resident_batched_gemm(const std::vector<const double*>&, const std::vec
                                std::vector<std::vector<double>>&, const std::vector<int>&,
                                const std::vector<ResidentRed>&, const GpuBondCtx*,
                                const std::vector<ResidentRed>&, double*,
-                               const std::vector<std::array<long, 5>>&, bool) {
+                               const std::vector<std::array<long, 5>>&, bool,
+                               const std::function<void(double*)>&) {
     throw std::runtime_error("gpu_resident_batched_gemm: built without CUDA support");
 }
 

@@ -743,7 +743,8 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                std::vector<std::vector<double>>& out, const std::vector<int>& out_size,
                                const std::vector<ResidentRed>& reds, const GpuBondCtx* ctx,
                                const std::vector<ResidentRed>& pre_reds, double* keep_dev,
-                               const std::vector<std::array<long, 5>>& keep, bool keep_only) {
+                               const std::vector<std::array<long, 5>>& keep, bool keep_only,
+                               const std::function<void(double*)>& exchange) {
     if (!cuda_available())
         throw std::runtime_error("gpu_resident_batched_gemm: no CUDA device available");
     ++g_res_calls;
@@ -846,10 +847,10 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             gelo.push_back(cnt[k]);
             gehi.push_back(cnt[k + 1]);
         }
-        // Permuted per-entry arrays, written STRAIGHT into ONE staging buffer (single H2D — the
-        // nine separate synchronous descriptor uploads were the executor's dominant per-call
-        // fixed cost once the formPQ chunking fragments the work into many small calls; ~10 µs
-        // × 9 × 2 reductions × O(100) calls/bond was most of the K=50 "exec-kern" 689 s).
+        // Permuted per-entry arrays, written STRAIGHT into ONE staging buffer (single H2D):
+        // separate per-array uploads cost ~10 µs of launch latency EACH, and a caller that
+        // chunks its work into many small executor calls (the on-demand P/Q forming at large M)
+        // pays that fixed cost per call — the transfer must be one batched copy.
         // Layout (8-byte fields first, int block padded to 8): sptr | gdst | w | gi[3ng] | tri[3nr].
         const int ng = static_cast<int>(gdst.size());
         const std::size_t o_sptr = 0;
@@ -907,6 +908,15 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
     // FORM-on-GPU fusion: run the pre-GEMM forming reductions into the res pool (src = op blocks), synced
     // before the GEMMs so the formed res blocks are ready as GEMM inputs (a_pool/b_pool=1). No-op if empty.
     run_reduction(d_res, resoff, pre_reds, /*hp_bucket=*/4, static_cast<int>(res_size.size()));
+
+    // Cross-rank exchange hook (the ring-mode P/Q forming): the res pool now holds THIS rank's
+    // gathered source slices — let the caller allgather the foreign slices in place before the
+    // GEMMs contract the full stack. Collective: every rank reaches this point with rank-uniform
+    // layouts (caller's contract).
+    if (exchange) {
+        check_cuda(cudaDeviceSynchronize(), "sync pre-exchange");  // pre_reds must be complete
+        exchange(d_res);
+    }
 
     // Order GEMMs by (color, shape) so equal (color, transA, transB, m, n, k, beta) runs are
     // contiguous AND colors ascend (cross-color beta=1 accumulation is then ordered/safe).
