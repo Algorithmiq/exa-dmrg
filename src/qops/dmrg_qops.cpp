@@ -654,7 +654,18 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
     allreduce_dbv(dvDiag);
     // Canonicalize the guess to THIS bond's block structure (dim-checked): a stale cross-sweep
     // guess lives in a different basis and must be dropped, not mis-shaped.
+    const double seed_n0 = c.opts.cfg.debug ? norm(psiBv) : 0.0;
     psiBv = match_structure(psiBv, dvDiag);
+    // A guess that match_structure ANNIHILATED (a stale layout, only roundoff debris survived)
+    // must not seed the Davidson: normalizing the debris starts the solve from an effectively
+    // random direction that can converge to a stable wrong fixed point (issue #1). Zero it —
+    // both Davidson paths (host and device share the xorshift fallback) then re-seed
+    // deterministically. A genuine transported guess has norm ≈ 1 and never trips this.
+    const double seed_n1 = norm(psiBv);
+    if (seed_n1 > 0.0 && seed_n1 < 1e-8) scal(psiBv, 0.0);
+    if (c.opts.cfg.debug && qops_mpi().rank == 0 && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
+        std::fprintf(stderr, "  [SEED-DROP] b=%d guess norm %.3e -> %.3e (stale layout)\n", b,
+                     seed_n0, seed_n1);
     // Multi-rank: apply_bs covers only this rank's µ-term slice → partial σ, summed here.
     const auto mvbs = [&](const DotBlockVec& v) {
         DotBlockVec w = plan.apply_bs(v);
@@ -1303,6 +1314,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 frozen_qn(b, psiBv, qL, qR);  // no solve — Ψ is the transported retained state
             } else {
                 const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
+                if (opts.cfg.debug && root)
+                    std::fprintf(stderr, "  [E] F s=%d b=%d eb=%.10f\n", sweep, b, eb);
                 // The FIRST resumed sweep solves in MIXED bases (one side re-decimated to the new
                 // max_bond, the other still in the previous run's) — its energies are not valid
                 // for the new bond dimension, so they are excluded from the returned minimum
@@ -1368,25 +1381,30 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
             const double tp0 = prof ? now() : 0;
             // White wavefunction transformation: project the converged Ψ into the next bond's basis as
             // a near-exact Davidson guess (block-sparse; harmless if wrong — Davidson reconverges).
-            const bool can = (b >= 1 && b + 2 <= K - 1);
-            if (frozen) {
-                // Frozen transport to bond b+1: the untruncated chain edges use the identity
-                // isometry (the optimizer never predicts there — it re-solves instead), so the
-                // transported state survives every bond exactly.
-                if (b == K - 2) predBv = DotBlockVec();  // the half ends here
-                else {
-                    const BlockC cs = (b == 0) ? edge_bc(/*sysSide=*/true) : CsysBc[b];
-                    const BlockC ce = (b + 2 >= K - 1)
-                                          ? edge_bc(/*sysSide=*/false)
-                                          : (use_ooc ? loadCe(b + 2) : CenvBc[b + 2]);
-                    predBv = predict_forward_bs(psiBv, cs, ce);
-                }
+            // The untruncated chain edges use the identity isometry, for the OPTIMIZER too: skipping
+            // the edge bonds would leave their next solve to a STALE cross-sweep guess whose sector
+            // layout the re-grown opposite side no longer matches — match_structure then zeroes it
+            // and the edge Davidson starts from noise, converging to a stable wrong fixed point that
+            // poisons the edge decimation (the N2 64→8 projection trap, issue #1; invisible to the
+            // energy gates because a too-HIGH bond energy never sets the sweep minimum).
+            if (b == K - 2) predBv = DotBlockVec();  // the half ends here
+            else {
+                const BlockC cs = (b == 0) ? edge_bc(/*sysSide=*/true) : CsysBc[b];
+                const BlockC ce = (b + 2 >= K - 1)
+                                      ? edge_bc(/*sysSide=*/false)
+                                      : (use_ooc ? loadCe(b + 2) : CenvBc[b + 2]);
+                predBv = predict_forward_bs(psiBv, cs, ce);
             }
-            else if (!can) predBv = DotBlockVec();
-            else if (use_ooc) { const BlockC ce = loadCe(b + 2); predBv = predict_forward_bs(psiBv, CsysBc[b], ce); }
-            else predBv = predict_forward_bs(psiBv, CsysBc[b], CenvBc[b + 2]);
             if (prof) tim.predict += now() - tp0;
             if (b >= 1) saveFreeCs(b);  // OOC: persist CsysBc[b] (backward predict reloads it), free RAM
+            // Half hand-off: a following backward half STARTS at this bond with unchanged bases
+            // (bond K-2's bases were last touched at bond K-3), so the converged Ψ is its exact
+            // seed — the cross-sweep "Gb" entry is a full sweep staler and its sys-side sector
+            // layout no longer matches after this half's re-grows.
+            if (b == K - 2) {
+                if (use_ooc) pager->save_dotvec("Gb", K - 2, psiBv);
+                else guessBbv[K - 2] = psiBv;
+            }
             saveFreeG("Gf", guessFbv, b);  // OOC: persist this bond's converged warm-start, free RAM
             // Per-bond trim: the bond's freed transients (OOC deserialization, fap downloads,
             // plan build) would otherwise be RETAINED by the glibc arena and stack into a host
@@ -1421,6 +1439,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 frozen_qn(b, psiBv, qL, qR);  // no solve — frozen transport (see the forward loop)
             } else {
                 const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
+                if (opts.cfg.debug && root)
+                    std::fprintf(stderr, "  [E] B s=%d b=%d eb=%.10f\n", sweep, b, eb);
                 if (!(resume && sweep == 0 && n_sweeps > 1))  // mixed-basis sweep — see forward
                     best = std::min(best, eb);
                 sweep_e = std::min(sweep_e, eb);
@@ -1468,31 +1488,23 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
             }
             const double tp0 = prof ? now() : 0;
             // White wavefunction transformation (backward): block-sparse near-exact Davidson guess.
-            const bool can = (b - 1 >= 1 && b + 1 <= K - 1);
-            if (frozen) {
-                // Frozen transport to bond b-1 (mirror of the forward case: identity isometries
-                // at the untruncated chain edges).
-                if (b == 0) predBv = DotBlockVec();  // the half ends here
-                else {
-                    const BlockC cs = (b - 1 == 0) ? edge_bc(/*sysSide=*/true)
-                                                   : (use_ooc ? loadCs(b - 1) : CsysBc[b - 1]);
-                    const BlockC ce = (b + 1 >= K - 1) ? edge_bc(/*sysSide=*/false) : CenvBc[b + 1];
-                    predBv = predict_backward_bs(psiBv, cs, ce);
-                }
+            // Mirror of the forward case — identity isometries at the untruncated chain edges, for
+            // the optimizer too (see the forward loop: a skipped edge prediction leaves the edge
+            // solve to an annihilated stale guess).
+            if (b == 0) predBv = DotBlockVec();  // the half ends here
+            else {
+                const BlockC cs = (b - 1 == 0) ? edge_bc(/*sysSide=*/true)
+                                               : (use_ooc ? loadCs(b - 1) : CsysBc[b - 1]);
+                const BlockC ce = (b + 1 >= K - 1) ? edge_bc(/*sysSide=*/false) : CenvBc[b + 1];
+                predBv = predict_backward_bs(psiBv, cs, ce);
             }
-            else if (!can) predBv = DotBlockVec();
-            else if (use_ooc) {  // CsysBc[b-1] forward-saved; CenvBc[b+1] resident if just grown,
-                                 // else (b==K-2) the warm-up block on disk → load.
-                const BlockC cs = loadCs(b - 1);
-                if (b <= K - 3) predBv = predict_backward_bs(psiBv, cs, CenvBc[b + 1]);
-                else { const BlockC ce = loadCe(b + 1); predBv = predict_backward_bs(psiBv, cs, ce); }
-            } else predBv = predict_backward_bs(psiBv, CsysBc[b - 1], CenvBc[b + 1]);
             if (prof) tim.predict += now() - tp0;
             if (b <= K - 3) saveFreeCe(b + 1);  // OOC: persist CenvBc[b+1] (forward predict reloads it)
-            // Frozen half hand-off: the following (measuring) forward half seeds from "Gf" at
-            // bond 0 — store the transported state there (the optimizer's halves instead re-solve
-            // from the cross-sweep guess, which a frozen run must never fall back to).
-            if (frozen && b == 0) {
+            // Half hand-off (mirror of the forward loop's, and the frozen half's Gf seed): a
+            // following forward half starts at THIS bond with unchanged bases — the converged
+            // (frozen: transported) Ψ is its exact seed; the cross-sweep "Gf" entry is a full
+            // sweep staler.
+            if (b == 0) {
                 if (use_ooc) pager->save_dotvec("Gf", 0, psiBv);
                 else guessFbv[0] = psiBv;
             }
