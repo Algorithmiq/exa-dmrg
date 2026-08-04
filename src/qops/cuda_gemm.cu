@@ -42,6 +42,8 @@ double gemm_now() {
 // real cost.
 bool g_res_prof = false;
 double g_res_t[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+long g_res_calls = 0;  // executor invocations — the per-call fixed cost × THIS is the
+                       // fragmentation overhead (formPQ at large M: calls ≈ res-volume/BUDGET)
 // Host-prep sub-brackets (diagnostic, printed as [HPSPLIT] under DMRG_QOPS_PROF): decompose g_res_t[4].
 // [0]=op_dptr dedup loop  [1]=staging concat (RAM→RAM for the bulk H2D)  [2]=GEMM sort  [3]=pointer-array
 // build  [4]=pre_reds host arrays  [5]=reds host arrays  [6]=output split (D2H buffer → per-block out).
@@ -409,6 +411,7 @@ void gpu_res_prof_seconds(double out[5]) { for (int i = 0; i < 5; ++i) out[i] = 
 // Cumulative FP64 GEMM work of the resident executor (grow forming/projection; TFLOPS counter).
 double g_res_flops = 0.0;
 double gpu_res_gemm_flops() { return g_res_flops; }
+long gpu_res_call_count() { return g_res_calls; }
 // Host-prep decomposition (cumulative): [op_dptr, staging-concat, sort, ptr-build, pre_reds-arrays,
 // reds-arrays, out-split] — the breakdown of g_res_t[4]. For the profiling=3 deep dump.
 void gpu_res_prof_hpsplit(double out[7]) { for (int i = 0; i < 7; ++i) out[i] = g_hp[i]; }
@@ -743,6 +746,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                const std::vector<std::array<long, 5>>& keep, bool keep_only) {
     if (!cuda_available())
         throw std::runtime_error("gpu_resident_batched_gemm: no CUDA device available");
+    ++g_res_calls;
     for (const ResidentGemm& g : gemms) g_res_flops += 2.0 * g.m * g.n * g.k;  // TFLOPS counter
 
     // Host-prep accounting: wall of THIS call minus the device brackets it adds = the CPU descriptor work
@@ -865,6 +869,10 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         int* dtr = static_cast<int*>(res_get(10, nr * sizeof(int)));
         int* drows = static_cast<int*>(res_get(11, nr * sizeof(int)));
         int* dcols = static_cast<int*>(res_get(12, nr * sizeof(int)));
+        // Descriptor uploads are TRANSFER, the launch+sync alone is KERN — attributing the host
+        // sort/permute above or these memcpys to kern painted the formPQ fragmentation as "GPU
+        // kernel time" (the K=50 [bondT] mystery: exec-kern was mostly per-call fixed cost).
+        const double _tu = g_res_prof ? gemm_now() : 0.0;
         check_cuda(cudaMemcpy(dsptr, hsptr.data(), nr * sizeof(double*), cudaMemcpyHostToDevice), "H2D rsptr");
         check_cuda(cudaMemcpy(dgdst, gdst.data(), ng * sizeof(long), cudaMemcpyHostToDevice), "H2D rgdst");
         check_cuda(cudaMemcpy(dgi, glen.data(), ng * sizeof(int), cudaMemcpyHostToDevice), "H2D rglen");
@@ -875,13 +883,15 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         check_cuda(cudaMemcpy(dtr, htr.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rtr");
         check_cuda(cudaMemcpy(drows, hrows.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rrows");
         check_cuda(cudaMemcpy(dcols, hcols.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rcols");
+        const double _tk2 = g_res_prof ? gemm_now() : 0.0;
+        if (g_res_prof) g_res_t[0] += _tk2 - _tu;  // h2d (descriptor arrays)
         const int tiles = ng >= 4096 ? 8 : ng >= 512 ? 16 : 64;  // fill the device at small ng
         resident_red_gather_kernel<<<dim3(ng, tiles), 128>>>(dsptr, base, dgdst, dgi, dgi + ng,
                                                              dgi + 2ul * ng, dw, dtr, drows, dcols,
                                                              ng);
         check_cuda(cudaGetLastError(), "resident_red_gather_kernel");
         check_cuda(cudaDeviceSynchronize(), "sync red");
-        if (g_res_prof) g_res_t[2] += gemm_now() - _tk;  // kern (forming + reduction kernels)
+        if (g_res_prof) g_res_t[2] += gemm_now() - _tk2;  // kern (forming + reduction kernels)
     };
 
     // FORM-on-GPU fusion: run the pre-GEMM forming reductions into the res pool (src = op blocks), synced

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -285,6 +286,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     // A pair that fits in one piece is scattered directly — bit-identical to the un-split path (and a
     // single non-transpose piece uses the block's own pointer, so a ctx-resident source still matches).
     struct Piece { int pair, c0, c1, r0, r1; };  // sources [c0,c1) × out-rows [r0,r1)
+    int fpq_calls = 0;          // executor invocations (groups) — the fragmentation probe
+    std::size_t fpq_res = 0;    // Σ res-pool doubles over all groups (Astack + Out volume)
     std::vector<Piece> pieces;
     std::vector<int> pair_npiece(pairs.size(), 0);
     for (int pi = 0; pi < static_cast<int>(pairs.size()); ++pi) {
@@ -346,6 +349,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
             ++phi;
         }
         const int ng = static_cast<int>(phi - plo);
+        ++fpq_calls;
+        fpq_res += res_acc;
         OpPool op;
         std::vector<DenseMatrix> Wmats;
         Wmats.reserve(ng);
@@ -466,6 +471,13 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         }
         plo = phi;
     }
+    if (qops_cfg().debug && qops_mpi().rank == 0)
+        // Fragmentation probe: calls ≈ res-volume / DMRG_WASTACK_CHUNK (each paying the
+        // executor's fixed per-call cost) — the formPQ blowup diagnostic (K=50 sweep-10 audit).
+        std::fprintf(stderr,
+                     "[FPQ] %c nout=%d nsrc=%d pairs=%zu pieces=%zu calls=%d res=%.2f GB%s\n",
+                     transpose_src ? 'P' : 'Q', nout, nsrc, pairs.size(), pieces.size(),
+                     fpq_calls, fpq_res * 8.0 / 1e9, out_base ? " (resident)" : "");
     return out;
 }
 

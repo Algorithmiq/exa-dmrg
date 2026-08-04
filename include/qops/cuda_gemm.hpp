@@ -92,6 +92,7 @@ std::size_t gpu_total_vram_bytes();  // total device memory (bytes), 0 without C
 void gpu_res_prof_set_enabled(bool on);
 void gpu_res_prof_seconds(double out[5]);   // [h2d, gemm, kern, d2h, host-prep] cumulative seconds
 double gpu_res_gemm_flops();               // cumulative 2mnk of the resident executor (TFLOPS)
+long gpu_res_call_count();                 // cumulative executor invocations (fragmentation probe)
 void gpu_res_prof_hpsplit(double out[7]);   // host-prep breakdown (op_dptr..out-split), profiling=3 detail
 
 // GPU batched GEMM with the same contract as batched_gemm: a list of row-major BatchGemm specs whose
