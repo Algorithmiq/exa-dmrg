@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""Self-contained reproducer: qops RDMs are inconsistent with the converged MPS on atoms.
+"""Self-contained reproducer: qops RDMs are inconsistent with the converged MPS when the
+decimation retains rho eigenvectors with null or degenerate eigenvalues.
 
 Uses ONLY `_dmrg_qops` directly — no DMRGCI/DMRGSCF, no PySCF interface. PySCF appears
 only as an integral source and an exact FCI oracle. This is a DIAGNOSTIC, not a ctest gate:
@@ -21,6 +22,13 @@ What the script establishes, in order
                   VARIES BETWEEN PROCESSES -- Be and N fail consistently, Li has been seen
                   both broken (2.1 Ha) and clean (6e-15) on the same input. That
                   instability is itself part of the evidence; see section 7.
+ 1b. BRACKET      BeH2/6-31G CAS(4,4) -- a MOLECULE, and DETERMINISTIC. Scanned over
+                  max_bond on ONE set of integrals it is clean at bd <= 12 and broken at
+                  bd >= 16, the exact ceiling 4**(ncas/2). That isolates the trigger to
+                  "the retained basis reaches the full dimension of the space", i.e. rho
+                  acquires zero (degenerate) eigenvalues whose eigenvector basis is
+                  arbitrary. This is the case to debug against: it needs no atom, no
+                  degenerate p shell, and it does not move between runs.
   2. CONTROLS     every configuration the shipped code actually uses -- restricted AND the
                   5-block unrestricted path -- is clean. So this is not "the RDM path is
                   broken", and the committed tests/example/validation are not affected.
@@ -47,14 +55,17 @@ What the script establishes, in order
                   noise. (Across processes the answer moves, tracking the ~1e-8 variation
                   in PySCF's ROHF mo_coeff.)
 
-Working hypothesis: degenerate density-matrix eigenvalues. Atoms have degenerate p shells,
-so per-sector rho has repeated eigenvalues and the decimation's eigenvector choice within a
-degenerate block is arbitrary. The energy is invariant under that rotation; the measurement
-path evidently is not -- which is also why the answer moves under changes that cannot affect
-the physics (max_bond, a 1e-8 perturbation of the orbitals). First place to look:
-`decimate_sys_bs`/`decimate_env_bs` in src/qops/renorm_bs.cpp, specifically whether the
-per-sector eigh fixes a canonical ordering/phase for degenerate eigenvalues, and what
-src/qops/rdm.cpp and src/qops/measure.cpp assume about the BlockC isometries they consume.
+Diagnosis: the decimation retains rho eigenvectors whose eigenvalues are DEGENERATE, and the
+measurement path is not invariant to the arbitrary basis choice inside such a block. Two ways
+to get there, both observed: keeping more states than the state's Schmidt rank supports (the
+eigenvalues are then exactly zero -- section 1b brackets this to a single bond dimension), or
+spatial symmetry making them repeat (an atom's p shell, a linear molecule's pi shell). The
+energy is invariant under a rotation within a degenerate block, which is why it stays exact,
+and why the answer also moves under a 1e-8 perturbation of the orbitals that reselects the
+basis. First place to look: `decimate_sys_bs`/`decimate_env_bs` in src/qops/renorm_bs.cpp --
+what fills the kept columns past a sector's numerical rank, and whether the per-sector eigh
+fixes a canonical ordering/phase for degenerate eigenvalues -- then what src/qops/rdm.cpp and
+src/qops/measure.cpp assume about the BlockC isometries they consume.
 
 Run
 ---
@@ -235,6 +246,35 @@ for atom, spin, ncas, nelec, ss_exact in ATOMS:
            nelecas[0], nelecas[1], ss_f, expect_clean=False,
            note='max|dm1a-fci| %.2e   max|dm1b-fci| %.2e'
                 % (abs(r['dm1a'] - fa).max(), abs(r['dm1b'] - fb).max()))
+
+# ================================================================= 1b. the bracket
+banner('[1b] BRACKET — BeH2/6-31G CAS(4,4): the trigger, isolated to one bond dimension')
+
+# The most informative case in this script, and the one to debug against: a MOLECULE, and
+# DETERMINISTIC (six raw runs on these same integrals give the same sha1(dm1a)). Integrals are
+# built ONCE and reused, so the only thing varying below is max_bond. The exact ceiling is
+# 4**(4//2) = 16, and that is precisely where the defect switches on:
+#
+#   bd <= 12  ->  no more states kept than rho has support for  ->  CLEAN
+#   bd >= 16  ->  the null space is retained too                 ->  BROKEN
+#
+# so the trigger is retaining rho eigenvectors with zero (hence degenerate) eigenvalues, whose
+# basis within that block is arbitrary. The energy is invariant under a rotation there; the
+# measurement is not. (bd=12 being clean at dw == 0 puts this state's Schmidt rank at 12-15:
+# just enough that 12 kept states are all supported and 16 are not.) A fix must make the two
+# halves of this table agree.
+beh2 = gto.M(atom='Be 0 0 0; H 0 0 1.3; H 0 0 -1.3', basis='6-31G', verbose=0)
+beh2_ints = restricted_cas(beh2, 4, 4)
+e_fci_beh2, fa_b, fb_b, ss_beh2 = fci_reference(*beh2_ints[:2], 4, beh2_ints[3], beh2_ints[2])
+for bd in (4, 8, 12, 16, 24, 64):
+    exact_dim = bd >= 4 ** (4 // 2)
+    r = run_restricted(*beh2_ints[:3], beh2_ints[3], bd)
+    report('BeH2 CAS(4,4) bd=%-3d %s' % (bd, 'ceiling+' if exact_dim else 'below'),
+           r, e_fci_beh2, 2, 2, ss_beh2, expect_clean=not exact_dim,
+           note='max|dm1a-fci| %.2e' % abs(r['dm1a'] - fa_b).max())
+print('  Same integrals, same state, energy exact to ~2e-15 in every row. The residual and')
+print('  <S^2> flip together at bd = 16 and stay flipped — bit-identically — for every larger')
+print('  bond dimension. Nothing about the physics changes across this table.')
 
 # ============================================== 2. controls: the shipped configurations
 banner('[2] CONTROLS — every configuration the shipped code uses; all must be CLEAN')

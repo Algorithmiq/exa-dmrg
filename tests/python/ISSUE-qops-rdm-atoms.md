@@ -1,8 +1,15 @@
-# qops: `make_rdm1`/`make_rdm2` inconsistent with the converged MPS on atomic active spaces
+# qops: `make_rdm1`/`make_rdm2` inconsistent with the converged MPS when ρ has null or degenerate eigenvalues
 
 Found 2026-08-04 while adapting `pyscf/dmrgscf/test/test_rdm1s.py` (Li/Be/N/F atoms) to
 `gpu_dmrg_scf`. **Engine defect, not an interface defect** — the reproducer uses
 `_dmrg_qops.Dmrg` directly, with no PySCF interface involved.
+
+> **SCOPE CORRECTED 2026-08-04 (same day, later).** The filename and the original title said
+> *atoms*. That is wrong: **molecules are affected too**, and the real trigger has been
+> bracketed — see "The trigger, bracketed" below. `BeH2 / 6-31G CAS(4,4)` fails
+> **deterministically** on fixed integrals and is now the minimal reproducer, replacing the
+> atoms as the thing to debug against. The filename is kept only so existing links keep
+> resolving; read it as `ISSUE-qops-rdm-measurement`.
 
 **Runnable reproducer: `tests/python/repro_qops_rdm_atoms.py`** (self-contained; PySCF only as
 integral source + FCI oracle; no DMRGCI/DMRGSCF involved). Exits 1 while the defect is present,
@@ -12,9 +19,14 @@ integral source + FCI oracle; no DMRGCI/DMRGSCF involved). Exits 1 while the def
 OMP_NUM_THREADS=4 PYTHONPATH=build python -u tests/python/repro_qops_rdm_atoms.py
 ```
 
-Seven sections: the four atoms, the controls (every configuration the shipped code uses,
-restricted *and* the 5-block unrestricted path), the truncation floor, the three ⟨S²⟩ routes,
-both `measure_sweep` modes, a `max_bond` scan, and within-process determinism.
+Eight sections: the four atoms; **the BeH2 bracket** (section 1b — the deterministic minimal
+case, clean at `bd ≤ 12` and broken at `bd ≥ 16` on one set of integrals); the controls (every
+configuration the shipped code uses, restricted *and* the 5-block unrestricted path); the
+truncation floor; the three ⟨S²⟩ routes; both `measure_sweep` modes; a `max_bond` scan; and
+within-process determinism.
+
+Because section 1b is deterministic, the script no longer depends on the atoms happening to
+fail in a given process — it reports the defect reliably.
 
 **The invariant test must be dw-aware.** A truncated MPS is only self-consistent to O(dw): on
 H6 the residual tracks `dw` with ratio 2–4× across five decades (dw 2.6e-3 → 1.3e-6) and
@@ -30,9 +42,9 @@ the RDMs do not reconstruct the energy. The documented invariant
 `Σh·γ + ½Σg·Γ + ecore == E` (docs/api.md, "energy reconstruction … is a suite gate") is violated
 by **up to 15 Ha**:
 
-Representative run (the *magnitudes* and *which* atoms fail both move between processes —
-see "Deterministic, but erratic" below; Be and N fail consistently, Li has been observed both
-broken at 2.1 Ha and clean at 6e-15 on the same input):
+Representative run (the *magnitudes* and *which* atoms fail both move between processes — see
+"The trigger, bracketed" and "Reconciling …" below; Be and N fail consistently, Li has been
+observed both broken at 2.1 Ha and clean at 6e-15 on the same input):
 
 | system | max_bond | dE(sweep vs FCI) | dw | dE(E_rec vs sweep) | ⟨S²⟩ (exact) | max\|dm1−fci\| |
 |---|---|---|---|---|---|---|
@@ -46,7 +58,10 @@ Four things worth noting in that table:
 
 - **Be, a singlet, reports ⟨S²⟩ = 2.000000** — exactly the triplet value, and `max|dm1−fci|`
   exactly 0.50. Suspiciously round numbers, i.e. a whole state/block being swapped rather than
-  numerical drift.
+  numerical drift. This has since held for **every** affected singlet: BeH2 2.000000, CO2
+  2.000000, H2O 2.000000 when it fails. A failing singlet does not drift — it reads back as a
+  triplet, which says the measurement is evaluating a different state in the same `(N, 2Sz)`
+  sector rather than computing the right state badly.
 - **Li has the *correct* ⟨S²⟩ (0.75) while its RDMs are off by 1.0 and E_rec by 2.1 Ha.** So
   ⟨S²⟩ is *not* a reliable canary for this defect — only the energy-reconstruction invariant
   catches every case.
@@ -69,41 +84,102 @@ Four things worth noting in that table:
   ~2-4x dw, vanishing at dw == 0.
 - **Not a trace/normalization slip.** `trace(dm1a)/trace(dm1b)` are exactly `(na, nb)`.
 
-## Deterministic, but erratic in the inputs
+## The trigger, bracketed
 
-Within one process on identical integrals the engine is **bit-identical** (`dE = 0.0`,
-`max|Δdm1a| = 0.0`, `Δ⟨S²⟩ = 0.0`) — so bit-determinism is intact and the wrongness is systematic
-per input, not noise.
+**`BeH2 / 6-31G CAS(4,4)`, RHF orbitals, integrals fixed once, `max_bond` scanned.** The exact
+ceiling for 4 active orbitals is `4**(4/2) = 16`:
 
-What *is* erratic is the dependence on incidental parameters. The `max_bond` scan on N is
-**non-monotonic**:
+| max_bond | 4 | 8 | 12 | **16** | 24 | 32 | 64 | 128 |
+|---|---|---|---|---|---|---|---|---|
+| dw | 7.7e-15 | 5.6e-16 | 0 | 0 | 0 | 0 | 0 | 0 |
+| dE(sweep vs FCI) | 3.6e-15 | 0.0 | 1.8e-15 | 1.8e-15 | 1.8e-15 | 1.8e-15 | 1.8e-15 | 1.8e-15 |
+| residual | 1.8e-15 | 0.0 | 1.8e-15 | **2.60e-01** | **2.60e-01** | **2.60e-01** | **2.60e-01** | **2.60e-01** |
+| ⟨S²⟩ (exact 0) | 0.000000 | 0.000000 | 0.000000 | **2.000000** | **2.000000** | **2.000000** | **2.000000** | **2.000000** |
 
-| max_bond | 128 | 256 | 300 | 400 | 500 |
-|---|---|---|---|---|---|
-| dE(E_rec) | 1.52e+01 | 1.55e+01 | **5.7e-14 (clean)** | 1.54e+01 | 1.53e+01 |
+This is the sharpest statement available: same system, same integrals, the energy exact
+throughout, and the defect switching on **exactly at the bond dimension where the retained basis
+reaches the full dimension of the space** — and staying on for every larger one, at a bit-identical
+wrong value.
 
-Clean at 300, broken either side of it, with `dw == 0` and the energy exact to ~2e-13 throughout.
-**That table is not stable either**: a later process had bd=300 broken at 1.55e+01 and Li clean at
-6e-15. Across processes the outcome tracks the ~1e-8 run-to-run variation in pyscf's ROHF
-`mo_coeff`. So neither "which bond dimensions" nor "which atoms" is a fixed property — only
-"atoms with degenerate shells are affected, molecular controls are not" has held up over ~20 runs.
+So the trigger is not "atoms". It is **retaining ρ eigenvectors whose eigenvalues are zero or
+degenerate**. Past the point where the state's Schmidt rank is exhausted, the decimation keeps
+null-space vectors; their basis within the degenerate (zero) block is arbitrary. The *energy* is
+invariant under a rotation inside such a block — the measurement path is not. Repeated eigenvalues
+from spatial symmetry (an atom's p shell, a linear molecule's π shell) do the same thing without
+needing the null space at all, which is why the atoms fail at every bond dimension tried.
 
-A correct result that appears and disappears under changes which cannot affect the physics is the
-signature of a **degenerate density-matrix eigenvalue**: atoms have degenerate p shells, so
-per-sector ρ has repeated eigenvalues, the decimation's eigenvector choice inside a degenerate
-block is arbitrary, and something downstream depends on that arbitrary choice. The energy is
-invariant under a rotation within a degenerate block; the measurement path evidently is not.
+Molecule survey, raw engine, fixed integrals, each at its exact ceiling:
 
-Consistent with that reading: the H6 chain — no spatial degeneracy — is clean at every bond from
-64 to 1000, while three of four *atoms* fail.
+| system | residual | ⟨S²⟩ (exact) | |
+|---|---|---|---|
+| BeH2 / 6-31G CAS(4,4) | **2.60e-01** | **2.000000** (0.00) | linear, degenerate π |
+| CO2 / 6-31G CAS(4,4) | **3.18e-01** | **2.000000** (0.00) | linear, degenerate π |
+| C2H2 / 6-31G CAS(4,4) | 0.0 | 0.000000 (0.00) | linear — but clean |
+| H2O / 6-31G CAS(6,6) | 1.4e-14 | 0.000000 (0.00) | clean here; see below |
+| OH / 6-31G CAS(6,7) | 2.8e-14 | 0.750000 (0.75) | clean here; see below |
+| N2 / 6-31G CAS(6,6) | 1.4e-14 | 0.000000 (0.00) | clean |
+| O2 / 6-31G CAS(6,8) | 0.0 | 2.000000 (2.00) | clean |
+
+Degeneracy is necessary but not sufficient — C2H2 is linear and clean — so the arbitrary basis
+choice is sometimes benign.
+
+## Reconciling "bit-deterministic" with "flips between runs"
+
+Both are true, and the distinction matters for anyone trying to reproduce this.
+
+- **On byte-identical integrals the engine is bit-identical.** Verified by hashing: 6 raw
+  `q.Dmrg` runs in one process on the same `h1e`/`g2e` buffers gave the same energy to all
+  digits, the same `sha1(dm1a)`, the same residual and the same ⟨S²⟩ — for BeH2 (all six wrong,
+  identically) and for H2O (all six clean). Bit-determinism, the repo's guaranteed property, is
+  intact. BeH2 also reproduces **across** processes (2.60e-01 at every bond ≥ 16 in two
+  independent runs), because its integrals come out the same each time; that is what makes it
+  usable as a gate rather than a coin flip.
+- **Through PySCF the same script flips run to run.** `mcscf.get_h1eff()` is not bit-reproducible
+  — pyscf's `mo_coeff` varies at ~1e-8 between SCF solutions (characterised in
+  python/VALIDATION.md §6). A perturbation that small cannot move the energy, but it *reselects*
+  the arbitrary basis inside a degenerate ρ block, and the measurement follows it from correct to
+  0.3 Ha wrong. Measured through `gpu_dmrg_scf`, over 6 trials each: H2O/6-31G CAS(6,6) failed
+  4/6, CAS(4,4) 5/6, OH/6-31G ROHF 1/6, and the raw-engine version of the very same H2O case is
+  clean. Hypersensitivity to a 1e-8 input change *is* the degeneracy signature.
+
+The earlier `max_bond` scan on the N atom — clean at 300, broken at 128/256/400/500, and not
+stable across processes — is the same effect seen before the mechanism was understood.
 
 ## Reproducer
+
+**Use this one.** BeH2 fails deterministically and brackets itself: `max_bond=12` is clean and
+`max_bond=16` is broken on the same integrals, so a fix is confirmed by the second call starting
+to agree with the first.
 
 ```python
 import numpy as np, sys; sys.path.insert(0, 'build')
 import _dmrg_qops as q
 from pyscf import ao2mo, fci, gto, mcscf, scf
 
+mol = gto.M(atom='Be 0 0 0; H 0 0 1.3; H 0 0 -1.3', basis='6-31G', verbose=0)
+mf = scf.RHF(mol); mf.conv_tol = 1e-12; mf.kernel()
+mc = mcscf.CASCI(mf, 4, 4); mc.verbose = 0
+h1e, ecore = mc.get_h1eff(); h1e = np.ascontiguousarray(h1e)
+g = np.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), 4))
+e_fci = fci.direct_spin1.kernel(h1e, g, 4, mc.nelecas, ecore=float(ecore))[0]
+
+for bond in (12, 16):                       # 16 == 4**(4//2), the exact ceiling
+    drv = q.Dmrg(h1e, g, float(ecore), 4, 0, gpu=True)
+    e, dw = drv.compute(bond, 8, e_conv=1e-10)
+    d1a, d1b = drv.make_rdm1(); aa, ab, bb = drv.make_rdm2()
+    e_rec = (np.einsum('pq,pq->', h1e, d1a + d1b)
+             + 0.5*np.einsum('pqrs,pqrs->', g, aa + bb + ab + ab.transpose(2, 3, 0, 1))
+             + float(ecore))
+    print('bd %3d: E %.13f  dE(FCI) %.1e  dw %.0e | residual %.2e | <S^2> %.6f (exact 0)'
+          % (bond, e, abs(e - e_fci), dw, abs(e_rec - e), drv.measure_s2()))
+    drv.cleanup()
+# bd  12: ... residual 1.78e-15 | <S^2> 0.000000
+# bd  16: ... residual 2.60e-01 | <S^2> 2.000000   <- same state, same integrals
+```
+
+The original atom reproducer, kept because it is the case the four `test_rdm1s` gates cover:
+
+```python
 mol = gto.Mole(atom='N 0 0 0', basis='def2-SVP', spin=3, verbose=0).build()
 mf = scf.ROHF(mol).run()
 mc = mcscf.CASCI(mf, 9, 7); mc.verbose = 0
@@ -123,31 +199,56 @@ print('traces %.10f %.10f   <S^2> %.6f (exact 3.75)' % (dm1a.trace(), dm1b.trace
 
 ## Why the existing suite misses it
 
-`tests/data/{h2,h4,n2,n3}_sto3g.fcidump` are molecules, not atoms, and the RDM gates
-(`test_qops_rdm`, `test_qops_measure`) run them at modest bond dimensions. No fixture has a
-degenerate-p-shell active space. Also relevant: those four session tests construct
-`QopsOptions{}` (`gpu=false`) and have no `_gpu` variant, so the GPU RDM path has no gate at all
-(plan.md §0.3) — this defect sits squarely in that hole.
+`tests/data/{h2,h4,n2,n3}_sto3g.fcidump` are molecules with no degenerate valence shell, and the
+RDM gates (`test_qops_rdm`, `test_qops_measure`) run them at **modest bond dimensions** — i.e. on
+the clean side of the bracket above, where ρ is still full-rank. Nothing in the suite pairs a
+degenerate active space with a bond dimension at or above the exact ceiling, which is exactly the
+combination that fires.
+
+Also relevant: those four session tests construct `QopsOptions{}` (`gpu=false`) and have no `_gpu`
+variant, so the GPU RDM path has no gate at all (plan.md §0.3) — this defect sits squarely in that
+hole.
+
+A gate that would have caught it: any fixture run at `max_bond >= 4**(K/2)`, asserting the
+energy-reconstruction invariant. That is cheap (the space is tiny by construction) and it is the
+one regime currently untested.
 
 ## Impact
 
 `make_rdm12` is what `mcscf.CASSCF` consumes for its orbital gradient (mc1step.py:1092), so on an
 affected active space DMRG-CASSCF would be driven by wrong RDMs while reporting a plausible
-energy. In production (large CAS, `max_bond` far *below* the exact requirement) ρ is full-rank and
-this should not trigger — but small active spaces are exactly where a CASSCF on a handful of
-orbitals lives, so it is not a corner case that can be waved off.
+energy. Two mitigating and two aggravating facts:
+
+- **Production runs are the safe regime.** A large CAS with `max_bond` far below the exact
+  requirement keeps ρ full-rank, and no null space is retained. Every clean row above is either
+  that or a non-degenerate system.
+- **`dw > 0` has been clean in every observation.** In the bracket table the defect appears only
+  once `dw` has reached exactly 0.
+- **But small active spaces are the common case for CASSCF**, and a user picking
+  `max_bond = 4**(ncas//2)` to be "exact" is deliberately choosing the failing regime. Several
+  examples in this repo do exactly that, which is why they now self-check.
+- **The energy gives no warning.** It is exact to ~1e-14 in every failing case, so nothing short
+  of the invariant (or an external RDM oracle) distinguishes a good run from a bad one.
 
 Audited clean across **independent processes** (not same-process repeats, which are bit-identical
-and therefore only one sample): N2/ccpvdz CAS(4,4) bd=1000 and H8/sto-3g CAS(4,4) bd=1000 and
-H6/sto-3g CAS(6,6) bd=200 and O2/sto-3g CAS(6,6) bd=200 — 4 processes each, 16/16 clean — plus the
+and therefore only one sample): N2/ccpvdz CAS(4,4) bd=1000, H8/sto-3g CAS(4,4) bd=1000,
+H6/sto-3g CAS(6,6) bd=200, O2/sto-3g CAS(6,6) bd=200 — 4 processes each, 16/16 clean — plus the
 genuinely unrestricted 5-block path (O2 triplet and closed-shell N2, CAS(6,6) bd=200) — 3 processes
-each, 6/6 clean, residual <= 2.8e-14. That covers every system the committed `gpu_dmrg_scf` tests,
-example, and validation report depend on.
+each, 6/6 clean, residual ≤ 2.8e-14. Re-audited 2026-08-04 through `gpu_dmrg_scf` at the exact
+ceiling, 6 trials each: N2/6-31G CAS(6,6) and O2/6-31G CAS(6,8) clean 18/18 across RHF, ROHF and
+UHF references; OH/6-31G CAS(6,7) 3/18 failures. So the shipped N2 and O2 gates are on solid
+ground and the OH case is not.
 
 ## Suggested first look
 
 `decimate_sys_bs` / `decimate_env_bs` in `src/qops/renorm_bs.cpp` (per-sector ρ + per-sector
-`eigh`) and how the resulting `BlockC` isometries are consumed by `rdm.cpp` / `measure.cpp`. The
-energy path is insensitive to a rotation within a degenerate ρ block; the measurement path
-evidently is not, which suggests a basis/gauge assumption in the measurement that the decimation
-does not guarantee.
+`eigh`) and how the resulting `BlockC` isometries are consumed by `rdm.cpp` / `measure.cpp`.
+
+The bracket points at the null space specifically. When the requested `M` exceeds a sector's
+actual rank, what fills the remaining columns of `BlockC` — arbitrary `eigh` output for
+zero eigenvalues, or something not orthonormalised at all? The energy path contracts those
+columns against amplitudes that are zero, so it cannot see the difference; the measurement path
+evidently uses the isometry in a way that assumes more (a completeness or gauge property the
+decimation does not guarantee once eigenvalues repeat). Worth checking whether truncating a
+sector's kept count to its numerical rank makes the whole class of failures disappear — if it
+does, that is both the diagnosis and a candidate fix.
