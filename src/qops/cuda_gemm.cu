@@ -846,52 +846,62 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             gelo.push_back(cnt[k]);
             gehi.push_back(cnt[k + 1]);
         }
-        // Permuted per-entry arrays (disjoint writes → parallel fill).
-        std::vector<const double*> hsptr(nr);
-        std::vector<int> htr(nr), hrows(nr), hcols(nr);
-        std::vector<double> hw(nr);
+        // Permuted per-entry arrays, written STRAIGHT into ONE staging buffer (single H2D — the
+        // nine separate synchronous descriptor uploads were the executor's dominant per-call
+        // fixed cost once the formPQ chunking fragments the work into many small calls; ~10 µs
+        // × 9 × 2 reductions × O(100) calls/bond was most of the K=50 "exec-kern" 689 s).
+        // Layout (8-byte fields first, int block padded to 8): sptr | gdst | w | gi[3ng] | tri[3nr].
+        const int ng = static_cast<int>(gdst.size());
+        const std::size_t o_sptr = 0;
+        const std::size_t o_gdst = o_sptr + static_cast<std::size_t>(nr) * sizeof(double*);
+        const std::size_t o_w = o_gdst + static_cast<std::size_t>(ng) * sizeof(long);
+        const std::size_t o_gi = o_w + static_cast<std::size_t>(nr) * sizeof(double);
+        const std::size_t o_tri = o_gi + ((3ul * ng * sizeof(int) + 7) & ~7ul);
+        const std::size_t stot = o_tri + ((3ul * nr * sizeof(int) + 7) & ~7ul);
+        static std::vector<char> stage;  // reused across calls (executor is serial per process)
+        if (stage.size() < stot) stage.resize(stot);
+        const double** hsptr = reinterpret_cast<const double**>(stage.data() + o_sptr);
+        double* hw = reinterpret_cast<double*>(stage.data() + o_w);
+        int* htri = reinterpret_cast<int*>(stage.data() + o_tri);  // [tr | rows | cols]
 #pragma omp parallel for schedule(static) if (nr > 4096)
         for (int p = 0; p < nr; ++p) {
             const ResidentRed& rd = rs[perm[p]];
             hsptr[p] = rd.src_pool == 0 ? op_dptr[rd.res_src] + rd.src_off
                                         : d_res + resoff[rd.res_src];
             hw[p] = rd.weight;
-            htr[p] = rd.transpose ? 1 : 0;
-            hrows[p] = rd.rows;
-            hcols[p] = rd.cols;
+            htri[p] = rd.transpose ? 1 : 0;
+            htri[nr + p] = rd.rows;
+            htri[2ul * nr + p] = rd.cols;
         }
+        std::memcpy(stage.data() + o_gdst, gdst.data(), ng * sizeof(long));
+        int* hgi = reinterpret_cast<int*>(stage.data() + o_gi);
+        std::memcpy(hgi, glen.data(), ng * sizeof(int));
+        std::memcpy(hgi + ng, gelo.data(), ng * sizeof(int));
+        std::memcpy(hgi + 2ul * ng, gehi.data(), ng * sizeof(int));
         if (g_res_prof) g_hp[hp_bucket] += gemm_now() - _tk;
-        const int ng = static_cast<int>(gdst.size());
-        const double** dsptr = static_cast<const double**>(res_get(6, nr * sizeof(double*)));
-        long* dgdst = static_cast<long*>(res_get(7, ng * sizeof(long)));
-        int* dgi = static_cast<int*>(res_get(8, 3ul * ng * sizeof(int)));  // [len | elo | ehi]
-        double* dw = static_cast<double*>(res_get(9, nr * sizeof(double)));
-        int* dtr = static_cast<int*>(res_get(10, nr * sizeof(int)));
-        int* drows = static_cast<int*>(res_get(11, nr * sizeof(int)));
-        int* dcols = static_cast<int*>(res_get(12, nr * sizeof(int)));
-        // Descriptor uploads are TRANSFER, the launch+sync alone is KERN — attributing the host
-        // sort/permute above or these memcpys to kern painted the formPQ fragmentation as "GPU
-        // kernel time" (the K=50 [bondT] mystery: exec-kern was mostly per-call fixed cost).
+        // ONE descriptor upload (transfer, not kern) + the gather kernel. No device-wide sync
+        // unless profiling needs the bracket: the default stream orders the kernel against the
+        // following cuBLAS GEMMs / D2H copies, and the next call's synchronous H2D into the
+        // reused slot serializes behind this kernel too.
         const double _tu = g_res_prof ? gemm_now() : 0.0;
-        check_cuda(cudaMemcpy(dsptr, hsptr.data(), nr * sizeof(double*), cudaMemcpyHostToDevice), "H2D rsptr");
-        check_cuda(cudaMemcpy(dgdst, gdst.data(), ng * sizeof(long), cudaMemcpyHostToDevice), "H2D rgdst");
-        check_cuda(cudaMemcpy(dgi, glen.data(), ng * sizeof(int), cudaMemcpyHostToDevice), "H2D rglen");
-        check_cuda(cudaMemcpy(dgi + ng, gelo.data(), ng * sizeof(int), cudaMemcpyHostToDevice), "H2D rgelo");
-        check_cuda(cudaMemcpy(dgi + 2ul * ng, gehi.data(), ng * sizeof(int), cudaMemcpyHostToDevice),
-                   "H2D rgehi");
-        check_cuda(cudaMemcpy(dw, hw.data(), nr * sizeof(double), cudaMemcpyHostToDevice), "H2D rw");
-        check_cuda(cudaMemcpy(dtr, htr.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rtr");
-        check_cuda(cudaMemcpy(drows, hrows.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rrows");
-        check_cuda(cudaMemcpy(dcols, hcols.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rcols");
+        char* dbuf = static_cast<char*>(res_get(6, stot));
+        check_cuda(cudaMemcpy(dbuf, stage.data(), stot, cudaMemcpyHostToDevice), "H2D red-desc");
+        const double** dsptr = reinterpret_cast<const double**>(dbuf + o_sptr);
+        long* dgdst = reinterpret_cast<long*>(dbuf + o_gdst);
+        double* dw = reinterpret_cast<double*>(dbuf + o_w);
+        int* dgi = reinterpret_cast<int*>(dbuf + o_gi);
+        int* dtri = reinterpret_cast<int*>(dbuf + o_tri);
         const double _tk2 = g_res_prof ? gemm_now() : 0.0;
-        if (g_res_prof) g_res_t[0] += _tk2 - _tu;  // h2d (descriptor arrays)
+        if (g_res_prof) g_res_t[0] += _tk2 - _tu;  // h2d (descriptor staging)
         const int tiles = ng >= 4096 ? 8 : ng >= 512 ? 16 : 64;  // fill the device at small ng
         resident_red_gather_kernel<<<dim3(ng, tiles), 128>>>(dsptr, base, dgdst, dgi, dgi + ng,
-                                                             dgi + 2ul * ng, dw, dtr, drows, dcols,
-                                                             ng);
+                                                             dgi + 2ul * ng, dw, dtri, dtri + nr,
+                                                             dtri + 2ul * nr, ng);
         check_cuda(cudaGetLastError(), "resident_red_gather_kernel");
-        check_cuda(cudaDeviceSynchronize(), "sync red");
-        if (g_res_prof) g_res_t[2] += gemm_now() - _tk2;  // kern (forming + reduction kernels)
+        if (g_res_prof) {
+            check_cuda(cudaDeviceSynchronize(), "sync red");
+            g_res_t[2] += gemm_now() - _tk2;  // kern (the gather kernel alone)
+        }
     };
 
     // FORM-on-GPU fusion: run the pre-GEMM forming reductions into the res pool (src = op blocks), synced
