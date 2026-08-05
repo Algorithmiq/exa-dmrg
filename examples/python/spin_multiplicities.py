@@ -51,10 +51,13 @@ land on shifts with perturbations far below chemical accuracy — pyscf's `mo_co
 ~1e-8 between SCF runs, so **the same row can pass on one invocation and fail on the next**
 even though the engine is bit-identical on byte-identical integrals.
 
-So rows are reported in two parts. **Energies are trustworthy** (they come from the sweep and
-have never been observed wrong). **Measured observables are only reported when the invariant
-passes**; when it fails the row says so and the ⟨S²⟩ is discarded rather than presented as
-physics. If you see a DISCARDED row, re-run — you will usually get a clean one.
+So rows are reported in two parts. **Energies here are trustworthy** — every row runs at the
+exact ceiling, where they have always reproduced pyscf to ~1e-14. (That is not a general
+guarantee: at *intermediate* bond dimensions with `dw == 0` the unrestricted path has been
+seen converging 0.291 Ha high, flipped by a ~1e-8 change in the integrals. Another reason
+this example pins `max_bond` to the ceiling.) **Measured observables are only reported when
+the invariant passes**; when it fails the row says so and the ⟨S²⟩ is discarded rather than
+presented as physics. If you see a DISCARDED row, re-run — you will usually get a clean one.
 
 WHY CASCI AND NOT CASSCF
 ------------------------

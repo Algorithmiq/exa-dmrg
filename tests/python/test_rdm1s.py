@@ -32,9 +32,9 @@ Two adaptations, both forced by scope (see plan.md §5):
 import unittest
 
 import numpy
-from pyscf import ao2mo, gto, mcscf, scf
+from pyscf import gto, mcscf, scf
 
-from _common import requires_engine
+from _common import rdm_energy_residual, rdm_tolerance, requires_engine
 from gpu_dmrg_scf import DMRGCI
 
 
@@ -56,21 +56,10 @@ def dmrgci_rdm1s(mf, norb, nelec):
     return numpy.array(rdm1s), mc
 
 
-def rdm_energy_residual(mc):
-    """|E_rec - E| for the retained state: the oracle-free RDM self-consistency check.
-
-    Sum h.gamma + 1/2 Sum g.Gamma + ecore == E is a documented engine invariant
-    (docs/api.md). It needs no reference wavefunction, and it is the ONLY check that caught
-    every failing case here — Li has the correct <S^2> while its RDMs are wrong, so <S^2>
-    is not a sufficient canary.
-    """
-    norb = mc.ncas
-    h1e, ecore = mc.get_h1eff()
-    g2e = ao2mo.restore(1, mc.get_h2eff(), norb)
-    dm1, dm2 = mc.fcisolver.make_rdm12(mc.ci, norb, mc.nelecas)
-    e_rec = (numpy.einsum('pq,pq->', h1e, dm1)
-             + 0.5 * numpy.einsum('pqrs,pqrs->', g2e, dm2) + float(ecore))
-    return abs(e_rec - mc.e_tot)      # h1eff already carries the core, so this is e_tot
+# `rdm_energy_residual` / `rdm_tolerance` moved to _common.py: the unrestricted gate needs the
+# same invariant through the 5-block spin-resolved energy expression, and one definition of it
+# beats two. It is the ONLY check that caught every failing case here — Li has the correct
+# ⟨S²⟩ while its RDMs are wrong, so ⟨S²⟩ is not a sufficient canary.
 
 
 @requires_engine
@@ -103,8 +92,7 @@ class KnownValues(unittest.TestCase):
         # The RDMs must reconstruct the energy they were measured from. dw-aware: a
         # truncated MPS is only self-consistent to O(dw) (~2-4x dw, measured), so a flat
         # tolerance would flag legitimate truncation. These fixtures run at dw == 0.
-        dw = mc.fcisolver.discarded_weight()
-        self.assertLess(rdm_energy_residual(mc), max(1e-9, 50.0 * dw))
+        self.assertLess(rdm_energy_residual(mc), rdm_tolerance(mc))
 
     @unittest.expectedFailure   # ENGINE defect, see ISSUE-qops-rdm-atoms.md
     def test_make_rdm1s_Li(self):
