@@ -199,6 +199,25 @@ class Guards(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 call()
 
+    def test_entanglement_diagnostics_without_a_run_raise_runtime_error(self):
+        """Same rule for the entropy family: they go through `_session()`, so asking
+        before kernel() must fail rather than return stale data. These are NOT part of
+        the fcisolver contract, hence no `(state, norb, nelec)` arguments."""
+        sol = DMRGCI()
+        for call in (lambda: sol.orbital_entropy(),
+                     lambda: sol.spin_orbital_entropy(),
+                     lambda: sol.mutual_information(),
+                     lambda: sol.mutual_information(spin_orbital=True)):
+            with self.assertRaises(RuntimeError):
+                call()
+
+    def test_entanglement_diagnostics_are_not_pyscf_probed_names(self):
+        """They are extra API, so they must not collide with anything PySCF looks for on
+        an fcisolver — otherwise adding them would change a PySCF code path."""
+        for name in ('orbital_entropy', 'spin_orbital_entropy', 'mutual_information'):
+            self.assertNotIn(name, FORBIDDEN)
+            self.assertNotIn(name, REQUIRED)
+
     def test_want_s2_false_raises_not_implemented(self):
         """That is the documented opt-out: PySCF wraps the ⟨S²⟩ call in
         `except NotImplementedError` (casci.py:955, mc1step.py:907), so raising it is how

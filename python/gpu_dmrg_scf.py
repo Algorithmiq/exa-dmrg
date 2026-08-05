@@ -577,6 +577,58 @@ class DMRGCI(lib.StreamObject):
         s = 0.5 * (numpy.sqrt(1.0 + 4.0 * ss) - 1.0)
         return ss, 2.0 * s + 1.0
 
+    # ------------------------------------------------- entanglement diagnostics
+    #
+    # Not part of the fcisolver contract — PySCF never calls these, so they take no
+    # `(state, norb, nelec)` and are plain passthroughs to the session. Types and
+    # conventions are the engine's, documented in docs/api.md, so there is exactly
+    # one definition of each quantity in the project.
+    #
+    # SHARED CAVEAT, and it is sharper than for the RDMs. All three are assembled
+    # from the same measurement pass, so they inherit ISSUE-qops-rdm-atoms.md — and
+    # unlike the RDMs they have NO self-check that catches it. Measured on BeH2
+    # CAS(4,4) at the two sides of that issue's bracket: bond 12 (invariant clean)
+    # gives S1 = [0.0248, 0.0008, 0.0139, 0.0139] and max MI 0.0123, bond 16
+    # (invariant violated) gives S1 = [0.0136, 0.6931, 0.9164, 0.3446] and max MI
+    # 0.6382 — a 52x inflated entanglement picture. Every structural invariant these
+    # quantities have (non-negativity, MI diagonal zero, MI symmetry, S1 <= ln 4,
+    # spin-orbital S1 <= ln 2) holds in BOTH cases, so none of them is a detector.
+    # `0.693147 = ln 2` exactly, i.e. an occupation pinned at ½, is the fingerprint
+    # to recognise — the same kind of suspiciously round value as the ⟨S²⟩ = 2.000000
+    # collapse. Validate with the energy-reconstruction invariant before using these
+    # for orbital ordering or an active-space decision.
+
+    def orbital_entropy(self):
+        """Single-orbital von-Neumann entropies per SPATIAL orbital (nats), `norb` values.
+
+        Bounded by ln 4 (four states per spatial orbital). Zero for a single
+        determinant, so these are a measure of how multireference each orbital is.
+        """
+        return self._session().orbital_entropy()
+
+    def spin_orbital_entropy(self):
+        """Single-orbital entropies per SPIN orbital (nats), `2*norb` values, index `i*2+s`
+        with s = 0 for α.
+
+        For any number-conserving state the one-spin-orbital reduced density matrix is
+        `diag(1-n, n)`, so each value must equal the binary entropy of the matching
+        `make_rdm1s` diagonal — which makes this the one place the entropy pass and the
+        RDM pass can be checked against each other (verified to 1e-16 either side of the
+        bracket above, which is how we know the entropy code itself is faithful).
+        """
+        return self._session().spin_orbital_entropy()
+
+    def mutual_information(self, spin_orbital=False):
+        """Orbital-pair mutual information `I_pq = ½(S1_p + S1_q − S2_pq)`, nats.
+
+        `norb × norb` over spatial orbitals with a zero diagonal (the Block2/QCMaquis
+        convention), or `2·norb × 2·norb` with ``spin_orbital=True``. The usual
+        consumer is an orbital-ordering or active-space analysis; the spatial version
+        costs an extra exact pass over renormalized transition operators, the
+        spin-orbital one is assembled from the RDMs.
+        """
+        return self._session().mutual_information(spin_orbital=spin_orbital)
+
     # Deliberately NOT defined, because PySCF probes them with getattr and a stub
     # that raises would pass the truthiness guard and then crash uncaught:
     #   absorb_h1e, contract_2e, pspace_size   -> their absence is what routes

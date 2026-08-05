@@ -180,6 +180,44 @@ mc.kernel()
 `DMRGCI` is the **solver**; `DMRGCASCI` / `DMRGSCF` are the **shortcuts**. The naming
 follows dmrgscf, where `DMRGCI` is likewise the class.
 
+### Beyond the fcisolver contract
+
+PySCF never calls these — they are the engine's own observables, forwarded so you do not
+have to reach past `mc.fcisolver` for them. All take no arguments (no `(state, norb, nelec)`,
+unlike the RDM family) and use the engine's types and conventions, documented in
+[docs/api.md](../docs/api.md):
+
+```python
+sol = mc.fcisolver
+sol.discarded_weight()                      # dw of the last run; 0 means the MPS is exact
+sol.sweeps_done(), sol.converged
+sol.spin_square(mc.ci, mc.ncas, mc.nelecas) # ACTIVE space only — see §8 for the total
+sol.orbital_entropy()                       # norb single-orbital entropies (nats), <= ln 4
+sol.spin_orbital_entropy()                  # 2*norb, index i*2+s, s = 0 is alpha, <= ln 2
+sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q − S2_pq)
+sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
+```
+
+**The entropy family shares the RDM caveat, and more sharply.** All three come from the same
+measurement pass, so they inherit the open defect in §8 — and unlike the RDMs they have *no
+self-check that catches it*. On BeH2 CAS(4,4), either side of that issue's bracket:
+
+| | S1 (spatial) | max MI |
+|---|---|---|
+| bond 12, invariant clean | `[0.0248, 0.0008, 0.0139, 0.0139]` | 0.0123 |
+| bond 16, invariant violated | `[0.0136, 0.6931, 0.9164, 0.3446]` | 0.6382 |
+
+A 52× inflated entanglement picture — and every structural bound (non-negativity, MI
+diagonal zero, MI symmetry, `S1 ≤ ln 4`, `S1s ≤ ln 2`) holds in *both* rows, so none of them
+is a detector. `0.693147 = ln 2` exactly, an occupation pinned at ½, is the fingerprint to
+recognise. Validate with the energy-reconstruction invariant (§8) before using these for
+orbital ordering or an active-space decision.
+
+One tie between the two passes *is* checkable and is gated: for a number-conserving state
+the one-spin-orbital density matrix is `diag(1−n, n)`, so `spin_orbital_entropy()` must equal
+the binary entropy of the `make_rdm1s` diagonal — it matches to 1e-16, which is how we know
+the entropy code itself is faithful and merely reporting bad RDMs.
+
 Reference material: [VALIDATION.md](VALIDATION.md) for what has been gated and against
 what, [docs/api.md](../docs/api.md) for the engine's own API and the full table of tuning
 gates, [plan.md](../plan.md) §5 for the deliberate limitations (single root, no MPS
