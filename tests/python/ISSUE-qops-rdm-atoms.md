@@ -230,6 +230,20 @@ energy. Two mitigating and two aggravating facts:
 - **The energy gives no warning.** It is exact to ~1e-14 in every failing case, so nothing short
   of the invariant (or an external RDM oracle) distinguishes a good run from a bad one.
 
+**Measured propagation into a gradient.** `mc.nuc_grad_method().kernel()` consumes `make_rdm12`,
+so it inherits this directly. N2/6-31G CAS(4,4), same geometry, `dz` component:
+
+| | grad_z | vs pyscf |
+|---|---|---|
+| pyscf CASCI (oracle) | +0.0619053302 | — |
+| DMRG-CASCI, invariant clean (bd 8/12/16/64) | +0.0619053307…13 | 4.9e-10 … 1.1e-09 |
+| DMRG-CASCI, a run where the defect had fired | **+0.4915328780** | **4.30e-01** |
+
+A **7× wrong force** with the energy still exact to 1e-14 and `dw = 0`. The gradient path itself
+is fine — it agrees at every bond dimension when the invariant holds — which makes this purely a
+downstream consequence, and the clearest statement of why the defect matters: geometry
+optimization or any property built on the RDMs would go silently wrong, not visibly wrong.
+
 Audited clean across **independent processes** (not same-process repeats, which are bit-identical
 and therefore only one sample): N2/ccpvdz CAS(4,4) bd=1000, H8/sto-3g CAS(4,4) bd=1000,
 H6/sto-3g CAS(6,6) bd=200, O2/sto-3g CAS(6,6) bd=200 — 4 processes each, 16/16 clean — plus the
