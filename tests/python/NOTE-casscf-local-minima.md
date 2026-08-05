@@ -118,7 +118,7 @@ LOWER` per case, so it never asserts an agreement it did not get.
 
 ## Also documented in
 
-- [python/README.md](../../python/README.md) §7, "DMRG-CASSCF converged to a different
+- [python/README.md](../../python/README.md) §8, "DMRG-CASSCF converged to a different
   energy than pyscf's CASSCF" — separates the ~1e-9 and ~1e-2 cases for someone who hits it
   in the wild.
 - [examples/python/uhf_based_ucasscf.py](../../examples/python/uhf_based_ucasscf.py) —

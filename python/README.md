@@ -185,7 +185,39 @@ what, [docs/api.md](../docs/api.md) for the engine's own API and the full table 
 gates, [plan.md](../plan.md) §5 for the deliberate limitations (single root, no MPS
 restart, point-group symmetry ignored, no 3-/4-RDMs or NEVPT2).
 
-## 7. Troubleshooting
+## 7. Stock pyscf helpers — what already works
+
+`DMRGCASCI` / `DMRGSCF` return **stock pyscf objects** with only `fcisolver` swapped: not
+subclasses, not wrappers. So `mc` is a real `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF`
+(or the `SymAdapted*` variant when `mol.symmetry` is set) and every helper pyscf gives those
+classes is already there — nothing needs adding on this side. That property is gated by
+`StockPyscfHelpers` in [tests/python/test_contract.py](../tests/python/test_contract.py),
+which fails if anything here ever shadows a pyscf method.
+
+Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
+
+| helper | works | notes |
+|---|---|---|
+| `mc.sort_mo(caslst)`, `mcscf.sort_mo` | yes | pure orbital algebra, no CI solve. See [defined_caslst.py](../examples/python/defined_caslst.py) |
+| `mc.sort_mo_by_irrep({...})` | yes | needs `mol.symmetry=True` (it lives on the `SymAdapted` subclass). The *solver* still ignores irreps — see §8 |
+| `mcscf.avas.avas`, `mcscf.dmet_cas.guess_cas` | yes | SCF-side orbital selection, never touches the CI |
+| `mcscf.project_init_guess(mc, mo)` | yes | |
+| `mc.analyze()` | yes | skips only the "largest CI" section, since `large_ci` is deliberately absent. Natural occupations, orbital overlaps and Mulliken all print |
+| `mc.make_rdm1()`, `make_rdm12()` | yes | cached in the session — **+0** extra DMRG runs |
+| `mc.canonicalize()`, `canonicalize_()` | yes | **+0** extra DMRG runs |
+| `mc.cas_natorb()`, `cas_natorb_()` | yes | **+1 extra DMRG run.** `transform_ci_for_orbital_rotation` is absent by design, so pyscf falls back to re-solving (casci.py:348) |
+| `mc.nuc_grad_method().kernel()` | yes | CASCI matched pyscf to **4.9e-10**, CASSCF to 2.7e-06 (its orbitals differ at `conv_tol`). **But see the caveat below** |
+| `mc.dump_chk(...)` | CASSCF only | pyscf's own API: `CASCI` has no `dump_chk`, and `CASSCF.dump_chk` takes a required positional argument |
+| `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)` — see §8 |
+| `state_average_()`, `state_specific_()`, `nroots > 1` | **no** | `NotImplementedError` by design, single-root engine |
+| `mrpt.NEVPT(mc)`, `large_ci`, CI-vector inspection | **no** | no `nevpt_intermediate`, and no dense CI vector exists to inspect |
+
+**Gradient caveat.** The gradient consumes `make_rdm12`, so it inherits the open RDM defect
+(§8). In a run where the defect had fired, the same N2 gradient came out **0.4915** against
+pyscf's **0.0619** — a 7× error, with the *energy* still exact to 1e-14. Check the
+energy-reconstruction invariant before trusting a gradient; the snippet is in §8.
+
+## 8. Troubleshooting
 
 **`ModuleNotFoundError: No module named 'gpu_dmrg_scf'`** — step 2 was skipped, or you are
 running a different interpreter than the one you installed into. Check with

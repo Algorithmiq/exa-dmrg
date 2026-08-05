@@ -166,7 +166,7 @@ class SignatureBinding(unittest.TestCase):
 
     def test_solver_signature_is_not_the_active_space_shape(self):
         """`DMRGCI(mol, 6, 8)` reads as "6 orbitals, 8 electrons" and silently means
-        max_bond=6, e_conv=8. Documented in python/README.md §7; pinned here so the
+        max_bond=6, e_conv=8. Documented in python/README.md §8; pinned here so the
         positional order is never rearranged into something that looks right."""
         params = list(inspect.signature(DMRGCI).parameters)
         self.assertEqual(params[:3], ['mol', 'max_bond', 'e_conv'])
@@ -300,7 +300,7 @@ class Normalizers(unittest.TestCase):
 
 class DeviceResolution(unittest.TestCase):
     """`gpu_device = None` means "decide at run time", which is the multi-GPU footgun in
-    python/README.md §7: without a launcher it resolves to -1, the runtime default, so
+    python/README.md §8: without a launcher it resolves to -1, the runtime default, so
     every rank would land on card 0."""
 
     def test_none_resolves_to_minus_one_without_a_launcher(self):
@@ -376,6 +376,77 @@ class Shortcuts(unittest.TestCase):
         self.assertEqual(mc.fcisolver.e_conv, 1e-9)
         self.assertEqual(mc.fcisolver.profiling, 2)
         self.assertEqual(mc.fcisolver.tuning, {'dav_rtol': 1e-9})
+
+
+class StockPyscfHelpers(unittest.TestCase):
+    """`DMRGCASCI`/`DMRGSCF` return STOCK pyscf objects with only `fcisolver` swapped — not
+    subclasses, not wrappers. That single decision is why `sort_mo`, `sort_mo_by_irrep`,
+    `avas`, `project_init_guess`, `analyze`, `cas_natorb`, `canonicalize` and the nuclear
+    gradients all work with no code in this module, and it is worth gating: a refactor into a
+    wrapper class with `__getattr__`, or a subclass that shadowed one of these, would keep
+    every other test in this file passing while silently breaking all of them.
+
+    Measured behaviour of the ones with a caveat (python/README.md §8 tabulates it):
+    `cas_natorb()` costs one EXTRA DMRG run because `transform_ci_for_orbital_rotation` is
+    deliberately absent, and `mcscf.spin_square` cannot be used at all.
+    """
+
+    # Every one of these must come from pyscf, on both the CASCI and the CASSCF object.
+    STOCK = ('sort_mo', 'cas_natorb', 'cas_natorb_', 'canonicalize', 'canonicalize_',
+             'analyze', 'make_rdm1', 'get_h1eff', 'get_h2eff', 'kernel',
+             'nuc_grad_method', 'state_average_', 'state_specific_')
+
+    @classmethod
+    def setUpClass(cls):
+        # More orbitals than the active space, so sort_mo has something to reorder, and a
+        # non-zero ncore so the active WINDOW offset is exercised rather than assumed.
+        cls.mol = gto.M(atom='H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7',
+                        basis='6-31G', verbose=0)
+        cls.rhf = scf.RHF(cls.mol).run()
+        cls.ncas, cls.nelecas = 2, 2               # -> ncore = 1, nao = 8
+
+    def test_helpers_are_pyscf_implementations_not_ours(self):
+        for factory in (DMRGCASCI, DMRGSCF):
+            mc = factory(self.rhf, self.ncas, self.nelecas)
+            for name in self.STOCK:
+                with self.subTest(factory=factory.__name__, helper=name):
+                    fn = getattr(type(mc), name, None)
+                    self.assertIsNotNone(fn, '%s lost %s' % (type(mc).__name__, name))
+                    self.assertTrue(
+                        getattr(fn, '__module__', '').startswith('pyscf'),
+                        '%s is not pyscf\'s implementation (%s) — the shortcuts must not '
+                        'wrap or shadow the mcscf object' % (name, getattr(fn, '__module__', '?')))
+
+    def test_sort_mo_reorders_into_the_active_window(self):
+        """The user-facing point: pick the active space explicitly and the DMRG solver just
+        follows. Pure orbital algebra — no CI solve, so no engine."""
+        mc = DMRGCASCI(self.rhf, self.ncas, self.nelecas)
+        self.assertEqual(mc.ncore, 1)
+        caslst = [3, 4]                            # 1-based, as pyscf documents
+        mo = mc.sort_mo(caslst)
+        numpy.testing.assert_allclose(mo[:, mc.ncore:mc.ncore + self.ncas],
+                                      self.rhf.mo_coeff[:, [2, 3]], atol=0, rtol=0)
+        self.assertEqual(mo.shape, self.rhf.mo_coeff.shape)
+
+    def test_sort_mo_base_0_is_honoured(self):
+        mc = DMRGCASCI(self.rhf, self.ncas, self.nelecas)
+        numpy.testing.assert_allclose(mc.sort_mo([2, 3], base=0),
+                                      mc.sort_mo([3, 4]), atol=0, rtol=0)
+
+    def test_symmetry_adapted_object_gains_sort_mo_by_irrep(self):
+        """`sort_mo_by_irrep` is not on the base CASCI — it arrives with the SymAdapted
+        subclass when mol.symmetry is set. Which is another reason not to wrap: the class
+        pyscf hands back depends on the molecule."""
+        mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g', symmetry=True, verbose=0)
+        mc = DMRGCASCI(scf.RHF(mol).run(), 4, 4)
+        fn = getattr(type(mc), 'sort_mo_by_irrep', None)
+        self.assertIsNotNone(fn)
+        self.assertTrue(getattr(fn, '__module__', '').startswith('pyscf'))
+
+    def test_project_init_guess_accepts_the_installed_object(self):
+        mc = DMRGCASCI(self.rhf, self.ncas, self.nelecas)
+        mo = mcscf.addons.project_init_guess(mc, self.rhf.mo_coeff)
+        self.assertEqual(mo.shape, self.rhf.mo_coeff.shape)
 
 
 class SpinSquareHelper(unittest.TestCase):
