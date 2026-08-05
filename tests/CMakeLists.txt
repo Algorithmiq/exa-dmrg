@@ -125,7 +125,8 @@ target_link_libraries(test_qops_rdm PRIVATE dmrg_qops)
 add_test(NAME qops_rdm COMMAND test_qops_rdm
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/beh2_631g_cas44.fcidump)
 # Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
 # pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
 # retains the early-stopped state correctly.
