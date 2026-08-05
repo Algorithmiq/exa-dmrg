@@ -63,6 +63,10 @@ struct QopsConfig {
                                       // resident renorm batch; <=0 = default (8 Mi)
     int formpq_resident = -1;         // DMRG_FORMPQ_RESIDENT: on-demand P/Q forming output —
                                       // -1 = adaptive VRAM fit, 0 = force host, 1 = force resident
+    bool formpq_ring = true;          // DMRG_FORMPQ_RING: multi-rank resident P/Q forming via
+                                      // pair-streamed source allgather + one deep GEMM into the
+                                      // owned slab (kill switch 0 = the old partial-all-outputs
+                                      // + full-region Allreduce + compaction path)
     long wastack_chunk_doubles = 0;   // DMRG_WASTACK_CHUNK: per-group res-pool budget of the
                                       // W·Astack P/Q forming (doubles); <=0 = default (256 Mi)
     long grow_res_chunk_doubles = 0;  // DMRG_GROW_RES_CHUNK: grow projection res-pool cap

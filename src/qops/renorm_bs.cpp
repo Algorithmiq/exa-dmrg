@@ -4,11 +4,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <utility>
 
 #include "common/cprof.hpp"    // dec/rho|eigh|share|assemble — the decimate sub-splits
 #include "common/linalg.hpp"  // eigh (per-sector density-matrix diagonalization)
+#include "qops/config.hpp"     // qops_cfg().debug — [DEC] sector-coverage diagnostic
 #include "qops/cuda_gemm.hpp"  // qops_nccl_available / gpu_allreduce_host_region — (ws,Vs) share
 #include "qops/mpi.hpp"       // MPI: distribute the per-sector density build + eigh (F3)
 
@@ -220,6 +222,28 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const st
             if (i < keep) kept_w += picks[i].val;
         }
         *dw = tot > 0.0 ? std::max(0.0, (tot - kept_w) / tot) : 0.0;
+    }
+    if (qops_cfg().debug && rank == 0) {
+        // [DEC] sector-coverage diagnostic (companion of the [DBG] warm-up lines): per particle
+        // number N, kept/total state counts and the ρ-weight share — shows when a truncation
+        // drops whole N sectors (the low-M local-minimum trap).
+        std::map<int, std::pair<int, double>> tot, kpt;  // N → (count, ρ-weight)
+        for (int i = 0; i < (int)picks.size(); ++i) {
+            const int N = g.sq[picks[i].sec].n;
+            tot[N].first++;
+            tot[N].second += picks[i].val;
+            if (i < keep) {
+                kpt[N].first++;
+                kpt[N].second += picks[i].val;
+            }
+        }
+        std::fprintf(stderr, "[DEC] %s n=%d keep=%d |", sysSide ? "sys" : "env", n, keep);
+        for (const auto& [N, t] : tot) {
+            const auto k = kpt.count(N) ? kpt[N] : std::pair<int, double>{0, 0.0};
+            std::fprintf(stderr, " N%d:%d/%d w=%.2e/%.2e", N, k.first, t.first, k.second,
+                         t.second);
+        }
+        std::fprintf(stderr, "\n");
     }
     std::stable_sort(picks.begin(), picks.begin() + keep,
                      [](const Pick& a, const Pick& b) { return a.sec < b.sec; });  // sector-contiguous

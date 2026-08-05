@@ -62,6 +62,7 @@ QopsConfig QopsConfig::from_env() {
     c.gemm_chunk_doubles = env_long("DMRG_GEMM_CHUNK", c.gemm_chunk_doubles);
     c.resident_chunk_doubles = env_long("DMRG_RESIDENT_CHUNK", c.resident_chunk_doubles);
     c.formpq_resident = env_tristate("DMRG_FORMPQ_RESIDENT");
+    c.formpq_ring = env_tristate("DMRG_FORMPQ_RING") != 0;  // unset/1 = on, 0 = kill switch
     c.wastack_chunk_doubles = env_long("DMRG_WASTACK_CHUNK", c.wastack_chunk_doubles);
     c.grow_res_chunk_doubles = env_long("DMRG_GROW_RES_CHUNK", c.grow_res_chunk_doubles);
     c.ab_stash_doubles = env_long("DMRG_AB_STASH", c.ab_stash_doubles);

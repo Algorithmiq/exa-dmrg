@@ -117,12 +117,16 @@ add_test(NAME qops_measure COMMAND test_qops_measure
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
 # RDMs + mutual information (session rdm pass): 1-/2-RDM anchors + sum rules + energy
 # reconstruction, spatial MI vs the mode-reordering partial-trace truth (== Block2), pure-state
-# identities on H2; in-RAM + OOC retention, project cache invalidation.
+# identities on H2; in-RAM + OOC retention, project cache invalidation. The Li/def2-SVP CAS(5,3)
+# case is the degenerate-atom regression: an all-lossless open-shell run whose cold start once
+# converged onto an excited state (E right, retained state — and hence the RDMs — wrong).
 add_executable(test_qops_rdm test_qops_rdm.cpp)
 target_link_libraries(test_qops_rdm PRIVATE dmrg_qops)
 add_test(NAME qops_rdm COMMAND test_qops_rdm
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump)
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/beh2_631g_cas44.fcidump)
 # Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
 # pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
 # retains the early-stopped state correctly.
@@ -390,6 +394,15 @@ add_test(NAME qops_sweep_gpu_mpi2
                  $<TARGET_FILE:test_qops_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_gpu_mpi2 PROPERTIES ENVIRONMENT "DMRG_QOPS_GPU=1;${QOPS_MPI_ENV}")
+# Same sweep through the OLD (pre-ring) multi-rank P/Q forming — partial all-outputs + full-region
+# Allreduce + owned compaction. The ring (DMRG_FORMPQ_RING, default on) replaces that path; this
+# keeps the kill-switch path exercised so it stays a safe fallback.
+add_test(NAME qops_sweep_gpu_mpi2_noring
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 $<TARGET_FILE:test_qops_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_mpi2_noring PROPERTIES
+    ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_FORMPQ_RING=0;${QOPS_MPI_ENV}")
 # Same, but forcing the §4.1-2 comp-S DEVICE-REGION reduce (build_comp_S_facs_*_gpu_reduced +
 # gpu_allreduce_region) on top of a non-CUDA-aware MPI (host-staged) — exercises the device-region
 # forming/layout/reduce path in CI. In production the path is gated on qops_mpi_cuda_aware().

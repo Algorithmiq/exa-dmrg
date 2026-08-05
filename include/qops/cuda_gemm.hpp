@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <vector>
 
 #include "common/matrix.hpp"  // BatchGemm (the shared CPU/GPU batched-GEMM spec)
@@ -92,6 +93,7 @@ std::size_t gpu_total_vram_bytes();  // total device memory (bytes), 0 without C
 void gpu_res_prof_set_enabled(bool on);
 void gpu_res_prof_seconds(double out[5]);   // [h2d, gemm, kern, d2h, host-prep] cumulative seconds
 double gpu_res_gemm_flops();               // cumulative 2mnk of the resident executor (TFLOPS)
+long gpu_res_call_count();                 // cumulative executor invocations (fragmentation probe)
 void gpu_res_prof_hpsplit(double out[7]);   // host-prep breakdown (op_dptr..out-split), profiling=3 detail
 
 // GPU batched GEMM with the same contract as batched_gemm: a list of row-major BatchGemm specs whose
@@ -213,6 +215,10 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                // STRIDED placement: row r of width out_size/height goes to
                                // dst_off + r·dst_pitch — the resident wastack's oi-interleaving)
                                const std::vector<std::array<long, 5>>& keep = {},
-                               bool keep_only = false);  // true ⇒ resident outputs only (no D2H)
+                               bool keep_only = false,  // true ⇒ resident outputs only (no D2H)
+                               // Invoked AFTER the pre_reds forming (res pool populated), BEFORE
+                               // the GEMMs read it — the formPQ ring's cross-rank source
+                               // allgather hook (receives the res-pool device base).
+                               const std::function<void(double*)>& exchange = {});
 
 }  // namespace dmrg
