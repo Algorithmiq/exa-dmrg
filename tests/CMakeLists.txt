@@ -357,6 +357,15 @@ add_test(NAME qops_sweep_gpu_mpi2
                  $<TARGET_FILE:test_qops_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_gpu_mpi2 PROPERTIES ENVIRONMENT "DMRG_QOPS_GPU=1;${QOPS_MPI_ENV}")
+# Same sweep through the OLD (pre-ring) multi-rank P/Q forming — partial all-outputs + full-region
+# Allreduce + owned compaction. The ring (DMRG_FORMPQ_RING, default on) replaces that path; this
+# keeps the kill-switch path exercised so it stays a safe fallback.
+add_test(NAME qops_sweep_gpu_mpi2_noring
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 $<TARGET_FILE:test_qops_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_mpi2_noring PROPERTIES
+    ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_FORMPQ_RING=0;${QOPS_MPI_ENV}")
 # Same, but forcing the §4.1-2 comp-S DEVICE-REGION reduce (build_comp_S_facs_*_gpu_reduced +
 # gpu_allreduce_region) on top of a non-CUDA-aware MPI (host-staged) — exercises the device-region
 # forming/layout/reduce path in CI. In production the path is gated on qops_mpi_cuda_aware().

@@ -433,13 +433,6 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 if (stub && (!ctx || !ctx->has(sblk.data().data())))
                     throw std::runtime_error(
                         "wastack_gpu: stub A/B source without a device-resident copy (ab_offload)");
-                if (qops_cfg().debug && pr.ob == 7 && pr.ok == 14) {
-                    double a = 0.0;
-                    for (double x : sblk.data()) a += std::fabs(x);
-                    std::fprintf(stderr, "[GROW714] rank=%d c=%d bi=%d dims=%dx%d asum=%.6e\n",
-                                 qops_mpi().rank, pr.cb[pc.c0 + r][0], pr.cb[pc.c0 + r][1],
-                                 sblk.rows(), sblk.cols(), a);
-                }
                 ResidentRed g;
                 if (!transpose_src) {  // gather the contiguous source-row slice [r0,r1) (r0=0 ⇒ block's own ptr)
                     if (stub) {
@@ -463,7 +456,10 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 pre_reds.push_back(g);
             }
             outres[gi] = static_cast<int>(res_size.size());
-            res_size.push_back(geo_nout * rcs);  // rank-uniform slot; only nout rows are written
+            // The res SLOT is rank-uniform (geo_nout — the astack offsets behind it must line
+            // up across ranks for the exchange); the OUTPUT size below stays the true local
+            // nout·rcs — the keep derives its row width as out_size/height.
+            res_size.push_back(geo_nout * rcs);
             if (nout > 0) {
                 DenseMatrix Wsub(nout, nc, 0.0);
                 for (int oi = 0; oi < nout; ++oi)
@@ -483,7 +479,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 o.rows = nout; o.cols = rcs;
                 reds.push_back(o);
             }
-            out_size[gi] = geo_nout * rcs;
+            out_size[gi] = nout * rcs;
         }
         _wd.reset();
         std::vector<std::vector<double>> gout;
@@ -526,25 +522,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                         c = ce;
                     }
                 }
-                if (qops_cfg().debug)
-                    std::fprintf(stderr, "[XCHG] rank=%d ng=%d segs=%zu tot=%zu\n",
-                                 qops_mpi().rank, ng, segs.size(), [&] {
-                                     std::size_t t = 0;
-                                     for (const Seg& g : segs) t += g.len;
-                                     return t;
-                                 }());
                 exchange = [segs](double* d_res) {
                     for (const Seg& s : segs) gpu_bcast_region(d_res + s.off, s.len, s.root);
-                    if (qops_cfg().debug) {
-                        double a = 0.0;
-                        for (const Seg& g : segs) {
-                            std::vector<double> h(g.len);
-                            gpu_region_download(h.data(), d_res + g.off, g.len);
-                            for (double x : h) a += std::fabs(x);
-                        }
-                        std::fprintf(stderr, "[XSUM] rank=%d stack-asum=%.12e\n",
-                                     qops_mpi().rank, a);
-                    }
                 };
             }
             CProfScope _g("grow/wastack_gemm");
@@ -638,12 +617,6 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
                     C.src.push_back(f.op);
                     C.kl.push_back({gk, gl});
                     C.sgn.push_back(f.sign);  // folds into the weight row — the stack stays uniform
-                    if (qops_cfg().debug && !qops_cfg().formpq_ring && s == 0 && t == 1) {
-                        static int lonce = 0;
-                        if (lonce++ < 30)
-                            std::fprintf(stderr, "[LSTK] rank=%d c=%zu gk=%d gl=%d sgn=%+.0f\n",
-                                         qops_mpi().rank, C.src.size() - 1, gk, gl, f.sign);
-                    }
                 }
             for (int ii = 0; ii < ne; ++ii)
                 for (int jj = 0; jj < ne; ++jj)
@@ -748,14 +721,6 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
                     }
                 std::stable_sort(cand.begin(), cand.end(),
                                  [](const Cand& a, const Cand& b) { return a.owner < b.owner; });
-                if (qops_cfg().debug && s == 0 && t == 1) {
-                    static int once = 0;
-                    if (once++ < 1)
-                        for (std::size_t i = 0; i < cand.size(); ++i)
-                            std::fprintf(stderr, "[CMAP] rank=%d c=%zu gk=%d gl=%d owner=%d sgn=%+.0f\n",
-                                         qops_mpi().rank, i, cand[i].gk, cand[i].gl,
-                                         cand[i].owner, cand[i].sgn);
-                }
                 WastackRing ring;
                 ring.dq = SZ(2, 2 - 2 * s - 2 * t);  // Δq of A^{st} (swap-symmetric in s,t)
                 ring.col_rank.resize(cand.size());
@@ -764,28 +729,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
                     ring.col_rank[i] = cand[i].owner;
                     if (cand[i].owner != qops_mpi().rank) continue;
                     const Fetched2 f = fetch_A(X, {cand[i].gk, cand[i].gl, s, t});
-                    if (qops_cfg().debug && s == 0 && t == 1) {
-                        static int ronce = 0;
-                        if (ronce++ < 30)
-                            std::fprintf(stderr,
-                                         "[ROPID] rank=%d cand=(%d,%d) op=%p nb=%d sgn=%+.0f\n",
-                                         qops_mpi().rank, cand[i].gk, cand[i].gl,
-                                         (const void*)f.op, f.op ? f.op->nblocks() : -1, f.sign);
-                    }
-                    if (qops_cfg().debug && s == 0 && t == 1 && cand[i].gk == 3 &&
-                        cand[i].gl == 3 && f.op) {
-                        static int bonce = 0;
-                        if (bonce++ < 1)
-                            for (int x = 0; x < f.op->nblocks(); ++x)
-                                std::fprintf(stderr, "[BLK33] rank=%d x=%d bra=%d ket=%d %dx%d\n",
-                                             qops_mpi().rank, x, f.op->bra[x], f.op->ket[x],
-                                             f.op->brows(x), f.op->bcols(x));
-                    }
                     if (f.op && f.op->nblocks() > 0) rsrc[i] = f.op;
-                    else if (qops_cfg().debug)
-                        std::fprintf(stderr, "[RNULL] rank=%d st=%d%d cand=(%d,%d) %s\n",
-                                     qops_mpi().rank, s, t, cand[i].gk, cand[i].gl,
-                                     f.op ? "empty" : "absent");
                 }
                 // Rank-uniform output bound for the collective piece geometry.
                 {
@@ -814,53 +758,6 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
               gpu_allreduce_region(fb, static_cast<std::size_t>(C.gtotal)); }
             gpu_region_copy(out_ctx->resident_base(), fb, C.segs);
         }
-    if (resident && mpi && qops_cfg().debug && ctotal > 0) {
-        std::vector<double> h(static_cast<std::size_t>(ctotal));
-        gpu_region_download(h.data(), out_ctx->resident_base(), h.size());
-        double sum = 0.0, asum = 0.0;
-        for (double x : h) { sum += x; asum += std::fabs(x); }
-        for (int st = 0; st < 4; ++st) {
-            const STC& C = stc[st];
-            if (C.outs.empty()) continue;
-            double a = 0.0;
-            const int nown = C.hi - C.lo;
-            for (int kb = 0; kb < nsec; ++kb)
-                for (int bb = 0; bb < nsec; ++bb) {
-                    const long g = static_cast<long>(kb) * nsec + bb;
-                    if (C.off[g] < 0 || C.coff[g] < 0) continue;
-                    const long bs = static_cast<long>(X.secs[kb].len) * X.secs[bb].len;
-                    for (long e = 0; e < nown * bs; ++e) a += std::fabs(h[C.coff[g] + e]);
-                }
-            std::fprintf(stderr, "[REGST] %s rank=%d st=%d nown=%d asum=%.12e\n", "P",
-                         qops_mpi().rank, st, nown, a);
-        }
-        std::fprintf(stderr, "[REGCK] %s rank=%d ctotal=%ld sum=%.12e asum=%.12e\n", "P",
-                     qops_mpi().rank, ctotal, sum, asum);
-        {
-            static int bond = 0;
-            char fn[128];
-            std::snprintf(fn, sizeof(fn), "/tmp/regP_r%d_ring%d_b%d.bin", qops_mpi().rank,
-                          qops_cfg().formpq_ring ? 1 : 0, bond);
-            if (bond < 1) {
-                FILE* f = std::fopen(fn, "wb");
-                std::fwrite(h.data(), sizeof(double), h.size(), f);
-                std::fclose(f);
-                std::snprintf(fn, sizeof(fn), "/tmp/coffP_r%d_b%d.txt", qops_mpi().rank, bond);
-                FILE* g = std::fopen(fn, "w");
-                for (int st = 0; st < 4; ++st) {
-                    const STC& C = stc[st];
-                    for (long gg = 0; gg < (long)C.coff.size(); ++gg)
-                        if (gg < (long)C.coff.size() && !C.outs.empty() && C.coff.size() &&
-                            C.coff[gg] >= 0)
-                            std::fprintf(g, "st=%d g=%ld coff=%ld nown=%d ob=%ld ok=%ld lob=%d lok=%d\n",
-                                         st, gg, C.coff[gg], C.hi - C.lo, gg / nsec, gg % nsec,
-                                         X.secs[gg / nsec].len, X.secs[gg % nsec].len);
-                }
-                std::fclose(g);
-            }
-            ++bond;
-        }
-    }
     // Multi-rank classic mode: complete the host partials (rank-ordered union merge).
     if (mpi && !resident) {
         CProfScope _c("formPQ/complete");
@@ -1104,29 +1001,6 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
               gpu_allreduce_region(fb, static_cast<std::size_t>(C.gtotal)); }
             gpu_region_copy(out_ctx->resident_base(), fb, C.segs);
         }
-    if (resident && mpi && qops_cfg().debug && ctotal > 0) {
-        std::vector<double> h(static_cast<std::size_t>(ctotal));
-        gpu_region_download(h.data(), out_ctx->resident_base(), h.size());
-        double sum = 0.0, asum = 0.0;
-        for (double x : h) { sum += x; asum += std::fabs(x); }
-        for (int st = 0; st < 4; ++st) {
-            const STC& C = stc[st];
-            if (C.outs.empty()) continue;
-            double a = 0.0;
-            const int nown = C.hi - C.lo;
-            for (int kb = 0; kb < nsec; ++kb)
-                for (int bb = 0; bb < nsec; ++bb) {
-                    const long g = static_cast<long>(kb) * nsec + bb;
-                    if (C.off[g] < 0 || C.coff[g] < 0) continue;
-                    const long bs = static_cast<long>(X.secs[kb].len) * X.secs[bb].len;
-                    for (long e = 0; e < nown * bs; ++e) a += std::fabs(h[C.coff[g] + e]);
-                }
-            std::fprintf(stderr, "[REGST] %s rank=%d st=%d nown=%d asum=%.12e\n", "Q",
-                         qops_mpi().rank, st, nown, a);
-        }
-        std::fprintf(stderr, "[REGCK] %s rank=%d ctotal=%ld sum=%.12e asum=%.12e\n", "Q",
-                     qops_mpi().rank, ctotal, sum, asum);
-    }
     // Multi-rank classic mode: complete the host partials before the shells read any values.
     if (mpi && !resident) {
         CProfScope _c("formPQ/complete");
