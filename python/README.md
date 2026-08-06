@@ -115,7 +115,7 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # 
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `106 passed` with no xfails. The three `xfail`s that used to live in `test_rdm1s.py`
+Expect `127 passed` with no xfails. The three `xfail`s that used to live in `test_rdm1s.py`
 were a **retained-state engine defect**, fixed 2026-08-05 — see
 [tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md), which is now
 a FIXED record plus the investigation that localised it. Those four atoms are the regression
@@ -127,10 +127,32 @@ Two ctest gates, split by what they need:
 | gate | needs | time | what it covers |
 |---|---|---|---|
 | `pyscf_contract` | nothing — no GPU, **no built extension** | ~1 s | the fcisolver contract: required members, forbidden ones absent, every upstream call shape binds, the guards, both integral conventions |
-| `pyscf_dmrgci` | the extension; a GPU for most cases | ~50 s | the above plus everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, and the engine gates end to end |
+| `pyscf_dmrgci` | the extension; a GPU for most cases | ~45 s | the above plus everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, the engine gates, and the stock-PySCF driver surfaces end to end |
 
 `pyscf_dmrgci` collects the whole `tests/python/` directory, so a new test file needs no
 CMake edit.
+
+**Driver surfaces** ([tests/python/test_mcscf_drivers.py](../tests/python/test_mcscf_drivers.py))
+cover what PySCF does *after* the CI solve — `cas_natorb`, `canonicalize`, `analyze`,
+`as_scanner`, `density_fit`, `frozen`, `get_grad` — all of them fed by our RDMs, none of
+them failing loudly when a convention drifts. Three things that file records:
+
+* **Three unrestricted surfaces are unimplemented in PySCF itself**, not here:
+  `UCASCI.cas_natorb` raises `RuntimeError('TODO: UCAS natural orbitals')`
+  (`mcscf/addons.py:785`); `UCASCI` inherits the restricted `canonicalize`, which assumes an
+  int `ncore` and dies on the tuple; `UCASSCF` has no `get_grad` at all. Each is asserted
+  against stock PySCF too, so an upstream fix surfaces as a failure rather than a dead test.
+* **`make_rdm1` spin-traces where PySCF's UHF-FCI solver refuses to.** `direct_uhf.make_rdm1`
+  raises `ValueError: Spin trace for UHF-FCI density matrices.` because α and β RDMs sit in
+  different orbital bases for a UHF reference; ours returns the trace by design. Harmless
+  today — the unrestricted driver path uses `make_rdm12s` exclusively — but it is why
+  `canonicalize` gets further with our solver before failing, and it is pinned.
+* **DMRG-CASSCF needs a well-behaved orbital surface.** There is no MPS restart, so every
+  macroiteration is a fresh DMRG run and the CI update is not perfectly smooth. On
+  N2/STO-3G CAS(4,4) the optimizer was still 4.7e-03 above PySCF with `|grad| = 1.7e-03`
+  after 12 macroiterations; on N2/cc-pVDZ CAS(4,4) plain, DF and frozen CASSCF all converge
+  to within 1.4e-09 with `|grad| ~ 3e-06`. Pick the reference accordingly before concluding
+  anything from a CASSCF comparison.
 
 **Engine gates** ([tests/python/test_engine_gates.py](../tests/python/test_engine_gates.py))
 are worth calling out, because `test_contract.py` only proves the gate kwargs are *accepted*
@@ -264,12 +286,16 @@ Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 | `mcscf.project_init_guess(mc, mo)` | yes | |
 | `mc.analyze()` | yes | skips only the "largest CI" section, since `large_ci` is deliberately absent. Natural occupations, orbital overlaps and Mulliken all print |
 | `mc.make_rdm1()`, `make_rdm12()` | yes | cached in the session — **+0** extra DMRG runs |
-| `mc.canonicalize()`, `canonicalize_()` | yes | **+0** extra DMRG runs |
-| `mc.cas_natorb()`, `cas_natorb_()` | yes | **+1 extra DMRG run.** `transform_ci_for_orbital_rotation` is absent by design, so pyscf falls back to re-solving (casci.py:348) |
+| `mc.canonicalize()`, `canonicalize_()` | restricted only | **+0** extra DMRG runs. **Unrestricted: raises — and it is pyscf's gap**, `UCASCI` defines no `canonicalize` and inherits the restricted one, which assumes an int `ncore` |
+| `mc.cas_natorb()`, `cas_natorb_()` | restricted only | **+1 extra DMRG run.** `transform_ci_for_orbital_rotation` is absent by design, so pyscf falls back to re-solving (casci.py:348). **Unrestricted: pyscf raises `RuntimeError('TODO: UCAS natural orbitals')`** (addons.py:785) |
+| `mc.as_scanner()` | yes | one solver, one live session, re-solved per geometry — the retained state always tracks the last point |
+| `mc.density_fit()`, `mc.frozen = n` | yes | both converge to pyscf's matching CASSCF to ~1e-09 on N2/cc-pVDZ CAS(4,4) |
+| `mc.get_grad()` | restricted only | the orbital gradient, built from our `make_rdm12s`; `|grad| ~ 3e-06` at convergence. `UCASSCF` has no `get_grad` upstream at all |
 | `mc.nuc_grad_method().kernel()` | yes | CASCI matched pyscf to **4.9e-10**, CASSCF to 2.7e-06 (its orbitals differ at `conv_tol`). **But see the caveat below** |
 | `mc.dump_chk(...)` | CASSCF only | pyscf's own API: `CASCI` has no `dump_chk`, and `CASSCF.dump_chk` takes a required positional argument |
 | `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)` — see §8 |
 | `state_average_()`, `state_specific_()`, `nroots > 1` | **no** | `NotImplementedError` by design, single-root engine |
+| a one-orbital active space (`ncas < 2`) | **no** | `NotImplementedError`: a two-site sweep needs at least one bond. Rejected explicitly because the engine does *not* fail on it — it returns a 1e18 sentinel energy while `has_mps()` still reports True |
 | `mrpt.NEVPT(mc)`, `large_ci`, CI-vector inspection | **no** | no `nevpt_intermediate`, and no dense CI vector exists to inspect |
 
 **Gradient caveat.** The gradient consumes `make_rdm12`, so it inherits the open RDM defect
