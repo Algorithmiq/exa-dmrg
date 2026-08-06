@@ -115,7 +115,7 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # 
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `127 passed` with no xfails. The three `xfail`s that used to live in `test_rdm1s.py`
+Expect `140 passed` with no xfails. The three `xfail`s that used to live in `test_rdm1s.py`
 were a **retained-state engine defect**, fixed 2026-08-05 — see
 [tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md), which is now
 a FIXED record plus the investigation that localised it. Those four atoms are the regression
@@ -153,6 +153,23 @@ them failing loudly when a convention drifts. Three things that file records:
   after 12 macroiterations; on N2/cc-pVDZ CAS(4,4) plain, DF and frozen CASSCF all converge
   to within 1.4e-09 with `|grad| ~ 3e-06`. Pick the reference accordingly before concluding
   anything from a CASSCF comparison.
+
+**The multi-state boundary**
+([tests/python/test_multistate_boundary.py](../tests/python/test_multistate_boundary.py))
+gates the four ways PySCF can ask for more than one root, each of which fails *silently*
+rather than loudly. `state_average_()` and a late `nroots > 1` must raise;
+`state_average_mix_()` with one root per solver must keep working and stay exact;
+`fix_spin_()` must now raise (see §7 and §8); a symmetry request must warn exactly once per
+run and still give the right energy. Two notes from building it:
+
+* The symmetry warning lands on the **driver's** stdout at the **driver's** verbosity, not
+  the solver's — `CASCI` passes its own Logger as the `verbose` kwarg and
+  `logger.new_logger` returns a Logger argument unchanged. Setting `fcisolver.verbose = 4`
+  under a quiet `mc` shows you nothing.
+* That file uses `symmetry='D2h'` rather than the natural Dooh on purpose. Under Dooh this
+  CAS(4,4) takes half of a 2D irrep and pyscf's own symmetry-adapted FCI refuses it
+  (`PointGroupSymmetryError: Incomplete 2D-irrep orbitals`). Our solver proceeds, since
+  ignoring irreps is what it does — leaving nothing to compare against.
 
 **Engine gates** ([tests/python/test_engine_gates.py](../tests/python/test_engine_gates.py))
 are worth calling out, because `test_contract.py` only proves the gate kwargs are *accepted*
@@ -295,6 +312,8 @@ Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 | `mc.dump_chk(...)` | CASSCF only | pyscf's own API: `CASCI` has no `dump_chk`, and `CASSCF.dump_chk` takes a required positional argument |
 | `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)` — see §8 |
 | `state_average_()`, `state_specific_()`, `nroots > 1` | **no** | `NotImplementedError` by design, single-root engine |
+| `state_average_mix_()`, **one root per solver** | **yes** | one solver per spin sector, each single-root — nothing multi-root is asked of us. Exact: each state matches its own pyscf CASCI to 0.0e+00 |
+| `fci.addons.fix_spin_()` | **no** | `NotImplementedError`. It injects a `contract_2e` (the one member that must stay absent) and asks for an S² penalty an SZ-only engine cannot apply — silently, both. Rebind the undo: `mc.fcisolver = mc.fcisolver.undo_fix_spin()` |
 | a one-orbital active space (`ncas < 2`) | **no** | `NotImplementedError`: a two-site sweep needs at least one bond. Rejected explicitly because the engine does *not* fail on it — it returns a 1e18 sentinel energy while `has_mps()` still reports True |
 | `mrpt.NEVPT(mc)`, `large_ci`, CI-vector inspection | **no** | no `nevpt_intermediate`, and no dense CI vector exists to inspect |
 
@@ -319,8 +338,21 @@ its signature is `DMRGCI(mol=None, max_bond=1000, e_conv=1e-7, ...)`, so that ca
 means `max_bond=6, e_conv=8`. For "6 orbitals, 8 electrons" you want
 `DMRGCASCI(mf, 6, 8)`.
 
-**`NotImplementedError: the qops engine is single-root`** — `nroots > 1`, state-average and
-state-specific are out of scope. So are `trans_rdm12` and NEVPT2.
+**`NotImplementedError: the qops engine is single-root`** — `nroots > 1`, `state_average_()`
+and `state_specific_()` are out of scope, as are `trans_rdm12` and NEVPT2. **But
+`state_average_mix_()` with one root per solver does work**, and is the supported way to get
+several states: give it one `DMRGCI` per spin sector, each left at `nroots = 1`, and PySCF
+averages them. `tests/python/test_multistate_boundary.py` gates it against pyscf's own CASCI
+per state.
+
+**`NotImplementedError: this solver deliberately has no contract_2e`** — something patched
+the solver, almost always `fci.addons.fix_spin_()`. An S² penalty cannot be applied by an
+SZ-only engine (⟨S²⟩ is *measured*, never imposed), and the injected `contract_2e` is exactly
+the member whose absence keeps PySCF out of dense CI algebra — so the constraint would be
+ignored while the guard rail came down, both silently. Pick the spin sector with `nelecas` /
+`spin` instead and read `measure_s2()`. To recover the solver, note that `undo_fix_spin()`
+returns a **new** object rather than mutating in place: `mc.fcisolver =
+mc.fcisolver.undo_fix_spin()`.
 
 **`RuntimeError: std::bad_cast` from a `tuning` value** — a *bool* gate was given something
 that is not a `bool`. `tuning={'no_compshell': 1}` raises; `tuning={'no_compshell': True}`
