@@ -39,7 +39,13 @@ There is no CPU-DMRG fallback.
 Limitations, all deliberate (see ``plan.md`` §5):
 
 ===============================================  ==================================
-``nroots > 1``, state-average, state-specific    unsupported (single-root engine)
+``nroots > 1``, ``state_average_``,              unsupported (single-root engine).
+``state_specific_``                              But ``state_average_mix_`` with ONE
+                                                 root per solver *does* work — see
+                                                 ``test_multistate_boundary.py``
+``fci.addons.fix_spin_``                         rejected — it injects a
+                                                 ``contract_2e`` and asks for an S²
+                                                 penalty the engine cannot apply
 one-orbital active space (``ncas < 2``)          rejected — a two-site sweep needs
                                                  at least one bond
 point-group symmetry (``orbsym`` / ``wfnsym``)   ignored, warned once per run
@@ -454,7 +460,28 @@ class DMRGCI(lib.StreamObject):
         if self.nroots != 1:
             raise NotImplementedError(
                 'the qops engine is single-root; nroots = %d is unsupported. '
-                'State-average / state-specific wrappers are out of scope.' % self.nroots)
+                'state_average_() and state_specific_() are out of scope; '
+                'state_average_mix_() with ONE root per solver does work.' % self.nroots)
+        if hasattr(self, 'contract_2e'):
+            # We never define contract_2e — its absence is load-bearing, because PySCF
+            # probes for it and reroutes into dense CI algebra when it is there. So its
+            # presence means something patched this object from outside, and the only
+            # common patcher is fci.addons.fix_spin_, which also injects base_contract_2e,
+            # ss_penalty, ss_value and davidson_only. That is doubly wrong here: it asks
+            # for an S^2 penalty the engine structurally cannot apply (SZ symmetry only —
+            # <S^2> is measured, never imposed), and it silently leaves the solve
+            # unconstrained rather than failing. Both halves are invisible, hence a raise.
+            msg = ('this solver deliberately has no contract_2e, and something has added '
+                   'one — almost certainly fci.addons.fix_spin_. The qops engine targets '
+                   '(N, 2Sz) sectors only and cannot apply an S^2 penalty, so the '
+                   'constraint would be silently ignored while the injected contract_2e '
+                   'invites PySCF into dense CI algebra. undo_fix_spin() returns a NEW '
+                   'solver rather than mutating this one, so rebind it — '
+                   '`mc.fcisolver = mc.fcisolver.undo_fix_spin()` — and pick the spin '
+                   'sector with nelecas / spin instead; measure_s2() reports the '
+                   'resulting <S^2>.')
+            log.error(msg)
+            raise NotImplementedError(msg)
         if norb < 2:
             # The engine sweeps two sites at a time, so it needs at least one bond.
             # Below that it does NOT fail: it runs the full sweep schedule, retains no
