@@ -1,0 +1,392 @@
+"""Engine gates driven through the fcisolver interface: do they reach the engine intact?
+
+`test_contract.py` proves the gate kwargs are ACCEPTED. That is a signature check — it
+passes just as well if `_engine_kwargs()` drops one on the floor, because a dropped gate
+changes nothing an energy assertion would notice. This file closes that hole: every gate is
+set, a real solve runs, and the result is checked against what the gate PROMISES.
+
+Two promises, and they are not the same strength:
+
+  * SAME MATH, different storage or schedule (`ooc`, `pq_stored`, `ab_offload`,
+    `form_resident`, `no_compshell`, `gemm_streams`, `async_ooc`, a 1-rank `comm`). The
+    repo's invariant is that these are BIT-IDENTICAL, not merely close, so that is what is
+    asserted — `==` on the energy, exact 0 on the RDMs. A tolerance here would let a real
+    reordering through.
+  * CHANGES THE NUMBERS (`measure_sweep`, `dav_rtol`). Asserting bit-identity would be
+    wrong; instead the change is gated against the size it is documented to have.
+
+Chunk-budget gates (`gpu_chunk_doubles`, `plan_batch`) are deliberately NOT in the
+bit-identical set even though they come out exact on this case: CLAUDE.md is explicit that
+"different chunk boundaries change FP summation order into bit-divergence", so bit-identity
+here is an artifact of a case small enough that the chunk never binds. They are gated on
+running correctly instead — anything stronger would be a promise the engine does not make.
+
+WHY THE INTEGRALS ARE COMPUTED ONCE. `mc.get_h1eff()` is NOT byte-reproducible for a fixed
+`mf` — two consecutive calls return different bytes (multithreaded reduction order in the
+core-energy contraction; `TestIntegralReproducibility` gates this). Driving `mc.kernel()`
+twice therefore feeds the engine two different Hamiltonians and NO gate could ever be shown
+bit-identical. So every case here drives `DMRGCI.kernel()` directly on one fixed set of
+integrals, which also isolates the engine from pyscf's transformation entirely.
+"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+import numpy
+from pyscf import gto, mcscf, scf
+
+from _common import requires_engine
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                '..', '..', 'python'))
+from gpu_dmrg_scf import DMRGCI  # noqa: E402
+
+NCAS, NELECAS = 6, 6
+# Below the 4**(ncas//2) = 64 ceiling, so decimation really discards weight (dw ~ 1.6e-3)
+# and the storage modes have real data movement to disagree about — but ABOVE the unstable
+# band. Bond dimensions 8-12 on this case are sensitive at the mHa level to things that
+# should not matter (tightening `dav_rtol` from 1e-7 to 1e-9 makes the bd=8 energy 5.4 mHa
+# WORSE, and whether bd=12 reproduces at all flips with the integral realization). That is
+# the known open intermediate-bond-dimension effect, not something these gates should be
+# asserting around: a storage-mode comparison run inside that band tests the instability
+# rather than the gate. At 16 the energy is CASCI-exact and every gate below is stable.
+MAX_BOND = 16
+LOSSLESS_BOND = 64      # 4**(ncas//2): the MPS is exact, dw == 0
+N_SWEEPS = 16           # a MAXIMUM; e_conv stops earlier. Enough that no comparison is
+                        # between two runs cut off mid-convergence at different points.
+E_CONV = 1e-10
+
+
+def _integrals():
+    """One fixed Hamiltonian for every case in this file. See the module docstring."""
+    mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g', verbose=0)
+    mf = scf.RHF(mol).run()
+    mc = mcscf.CASCI(mf, NCAS, NELECAS)
+    h1e, ecore = mc.get_h1eff()
+    return mol, h1e, mc.get_h2eff(), ecore
+
+
+class GateCase:
+    """One solve under one gate setting, with the observables the assertions need."""
+
+    def __init__(self, mol, h1e, eri, ecore, max_bond=MAX_BOND, **attrs):
+        sol = DMRGCI(mol, max_bond=max_bond, e_conv=E_CONV, n_sweeps=N_SWEEPS)
+        sol.verbose = 0
+        for key, value in attrs.items():
+            setattr(sol, key, value)
+        self.energy, token = sol.kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
+        self.dm1, self.dm2 = sol.make_rdm12(token, NCAS, NELECAS)
+        self.dw = sol.discarded_weight()
+        sol.cleanup()
+
+
+@requires_engine
+class TestSameMathGatesAreBitIdentical(unittest.TestCase):
+    """Storage and schedule gates must not move a single bit of the result.
+
+    These are the gates whose whole point is that they change WHERE data lives or WHEN it is
+    formed, never what is computed. The C++ suite gates them at engine level; this gates them
+    through the interface, which is where a gate can be silently dropped before it ever
+    reaches the engine.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mol, cls.h1e, cls.eri, cls.ecore = _integrals()
+        cls.base = GateCase(cls.mol, cls.h1e, cls.eri, cls.ecore)
+
+    def case(self, **attrs):
+        return GateCase(self.mol, self.h1e, self.eri, self.ecore, **attrs)
+
+    def assert_bit_identical(self, case, label, energy_atol=0.0, rdm_atol=0.0):
+        de = abs(case.energy - self.base.energy)
+        if energy_atol == 0.0:
+            self.assertEqual(case.energy, self.base.energy,
+                             '%s changed the energy by %.3e — a same-math gate must be '
+                             'bit-identical' % (label, de))
+            self.assertEqual(case.dw, self.base.dw,
+                             '%s changed the discarded weight' % label)
+        else:
+            self.assertLessEqual(de, energy_atol, '%s moved the energy by %.3e' % (label, de))
+        d1 = float(numpy.abs(case.dm1 - self.base.dm1).max())
+        d2 = float(numpy.abs(case.dm2 - self.base.dm2).max())
+        self.assertLessEqual(d1, rdm_atol, '%s moved dm1 by %.3e' % (label, d1))
+        self.assertLessEqual(d2, rdm_atol, '%s moved dm2 by %.3e' % (label, d2))
+
+    def test_the_baseline_really_decimates_and_is_variational(self):
+        """Guard on the guard, both ways.
+
+        dw == 0 would mean nothing was ever discarded, so the storage modes would be
+        compared on a case where they have no truncated data to move and the assertions
+        below would pass without proving anything. Below the CASCI energy would mean the
+        case is not variational and something is wrong before any gate is applied.
+        """
+        self.assertGreater(self.base.dw, 1e-12,
+                           'max_bond = %d discarded nothing — the bit-identity assertions '
+                           'would be vacuous' % MAX_BOND)
+        ref = mcscf.CASCI(scf.RHF(self.mol).run(), NCAS, NELECAS).run().e_tot
+        self.assertGreater(self.base.energy, ref - 1e-9,
+                           'DMRG below CASCI by %.3e — not variational'
+                           % (ref - self.base.energy))
+        self.assertLess(self.base.energy - ref, 1e-6,
+                        'max_bond = %d should recover CASCI on this case' % MAX_BOND)
+
+    def test_ooc_matches_in_ram(self):
+        self.assert_bit_identical(self.case(ooc=True), 'ooc=True')
+
+    def test_ab_offload_kill_switch(self):
+        # auto-ON under gpu+ooc+mode B, so this pair is the offload's real A/B
+        self.assert_bit_identical(self.case(ooc=True, tuning={'ab_offload': 0}),
+                                  'ooc + ab_offload=0')
+
+    def test_rolling_forming_matches_resident(self):
+        self.assert_bit_identical(self.case(tuning={'form_resident': 0}), 'form_resident=0')
+
+    def test_host_materialized_comp_ops_match_device_forming(self):
+        self.assert_bit_identical(self.case(tuning={'no_compshell': True}), 'no_compshell')
+
+    def test_sequential_streams_match_concurrent(self):
+        self.assert_bit_identical(self.case(tuning={'gemm_streams': 0}), 'gemm_streams=0')
+
+    def test_async_ooc_matches_synchronous(self):
+        self.assert_bit_identical(self.case(ooc=True, tuning={'async_ooc': True}),
+                                  'ooc + async_ooc')
+
+    def test_mode_a_matches_mode_b(self):
+        """`pq_stored=1` is the one same-math gate that is NOT bit-identical — deliberately
+        gated at a tolerance, and that weaker promise is the finding, not an oversight.
+
+        Mode A renormalizes P/Q recursively; mode B forms them on demand at the consuming
+        bond. Both are exact, but they reach the same operator by different arithmetic, so
+        rounding differs in the last bits. On a TRUNCATED state that can steer a decimation
+        to a marginally different basis and move the energy too: measured up to ~3e-14 here,
+        and whether it lands on exactly 0 flips with the integral realization (`get_h1eff`
+        is not byte-reproducible), so `==` would be a flaky assertion, not a strict one.
+        At lossless bond dimension the difference collapses to ~1e-30.
+        """
+        self.assert_bit_identical(self.case(pq_stored=1), 'pq_stored=1',
+                                  energy_atol=1e-11, rdm_atol=1e-10)
+
+    def test_mode_a_and_ooc_compose(self):
+        self.assert_bit_identical(self.case(ooc=True, pq_stored=1), 'ooc + pq_stored=1',
+                                  energy_atol=1e-11, rdm_atol=1e-10)
+
+
+@requires_engine
+class TestGatesThatChangeTheNumbers(unittest.TestCase):
+    """The gates that legitimately move the result, gated against the documented size."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mol, cls.h1e, cls.eri, cls.ecore = _integrals()
+        cls.base = GateCase(cls.mol, cls.h1e, cls.eri, cls.ecore)
+
+    def test_legacy_measurement_walk_differs_at_the_discarded_weight(self):
+        """`measure_sweep=0` is documented as "one chain is a half-sweep stale → ~DW-level
+        residuals". So its RDMs must differ — a zero difference would mean the gate never
+        reached the engine — but by O(dw), not more."""
+        case = GateCase(self.mol, self.h1e, self.eri, self.ecore,
+                        tuning={'measure_sweep': 0})
+        d1 = float(numpy.abs(case.dm1 - self.base.dm1).max())
+        self.assertGreater(d1, 1e-12, 'measure_sweep=0 changed nothing — gate not applied?')
+        self.assertLess(d1, 10.0 * self.base.dw,
+                        'legacy walk residual %.3e exceeds 10x dw = %.3e'
+                        % (d1, self.base.dw))
+        # The energy is the sweep's own, not a measured quantity, so it must NOT move.
+        self.assertEqual(case.energy, self.base.energy)
+
+    def test_tighter_davidson_keeps_the_energy_and_refines_the_rdms(self):
+        """`dav_rtol` caps RDM accuracy (VALIDATION §6): tightening it refines the RDMs
+        while the energy, already converged, does not move.
+
+        Run at the LOSSLESS bond dimension deliberately. Tightening the Davidson threshold
+        is only a pure refinement once the MPS can represent the state exactly; inside the
+        truncated band the tighter solve can steer decimation onto a different basis and
+        land several mHa away (measured: bd=8 on this case gets 5.4 mHa WORSE at
+        dav_rtol=1e-9). Gating that behaviour here would be gating a known open defect.
+        """
+        base = GateCase(self.mol, self.h1e, self.eri, self.ecore, max_bond=LOSSLESS_BOND)
+        self.assertLess(base.dw, 1e-12,
+                        'bond %d was expected to be lossless, got dw = %.3e'
+                        % (LOSSLESS_BOND, base.dw))
+        case = GateCase(self.mol, self.h1e, self.eri, self.ecore, max_bond=LOSSLESS_BOND,
+                        tuning={'dav_rtol': 1e-9})
+        self.assertLess(abs(case.energy - base.energy), 1e-10)
+        self.assertGreater(float(numpy.abs(case.dm1 - base.dm1).max()), 0.0,
+                           'dav_rtol=1e-9 changed nothing — gate not applied?')
+
+
+@requires_engine
+class TestChunkBudgetsRun(unittest.TestCase):
+    """Chunk budgets are valid configurations, but bit-identity is NOT promised for them.
+
+    CLAUDE.md: "different chunk boundaries change FP summation order into bit-divergence".
+    So these are gated on producing a correct energy, not an identical one.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mol, cls.h1e, cls.eri, cls.ecore = _integrals()
+        cls.base = GateCase(cls.mol, cls.h1e, cls.eri, cls.ecore)
+
+    def test_explicit_chunk_budgets(self):
+        for tuning in ({'gpu_chunk_doubles': 1 << 20}, {'plan_batch': 256}):
+            with self.subTest(tuning=tuning):
+                case = GateCase(self.mol, self.h1e, self.eri, self.ecore, tuning=tuning)
+                self.assertLess(abs(case.energy - self.base.energy), 1e-10)
+
+
+class TestGatePlumbing(unittest.TestCase):
+    """What `_engine_kwargs()` forwards, and how a bad gate fails. No device needed for
+    the payload and error-shape checks; the scratch-directory cases do solve."""
+
+    def solver(self, **attrs):
+        sol = DMRGCI(max_bond=MAX_BOND, e_conv=E_CONV, n_sweeps=N_SWEEPS)
+        sol.verbose = 0
+        for key, value in attrs.items():
+            setattr(sol, key, value)
+        return sol
+
+    def test_defaults_forward_only_the_always_on_gates(self):
+        """A gate left at None must not be forwarded at all — the engine's own default has
+        to win, not a Python-side guess at what it is.
+
+        `gpu_device` is compared against `resolved_gpu_device()` rather than a literal -1:
+        the resolution is rank-dependent (the MPI local rank under a launcher), so pinning
+        the literal would make this fail under `mpirun` for the wrong reason.
+        """
+        sol = self.solver()
+        self.assertEqual(sol._engine_kwargs(),
+                         {'gpu': True, 'profiling': 0,
+                          'gpu_device': sol.resolved_gpu_device()})
+
+    def test_every_set_gate_reaches_the_payload(self):
+        sol = self.solver(ooc=True, pq_stored=1, n_threads=2, scratch_dir='/tmp/x',
+                          tuning={'dav_rtol': 1e-9})
+        self.assertEqual(sol._engine_kwargs(),
+                         {'gpu': True, 'profiling': 0,
+                          'gpu_device': sol.resolved_gpu_device(),
+                          'ooc': True, 'pq_stored': 1, 'n_threads': 2,
+                          'scratch_dir': '/tmp/x', 'tuning': {'dav_rtol': 1e-9}})
+
+    def test_tuning_is_copied_not_aliased(self):
+        """The payload must not hand the engine a dict the caller can still mutate."""
+        sol = self.solver(tuning={'dav_rtol': 1e-9})
+        payload = sol._engine_kwargs()['tuning']
+        payload['dav_rtol'] = 1.0
+        self.assertEqual(sol.tuning['dav_rtol'], 1e-9)
+
+    def test_warmup_bond_is_not_an_engine_kwarg(self):
+        """It travels on `compute()`, not the constructor. Stated as a test because the
+        consequence is surprising: the interface always passes it explicitly, so the
+        DMRG_QOPS_WARMUP_BD environment default can never take effect through DMRGCI."""
+        self.assertNotIn('warmup_bond', self.solver(warmup_bond=4)._engine_kwargs())
+
+    @requires_engine
+    def test_unknown_tuning_key_raises_and_names_the_key(self):
+        mol, h1e, eri, ecore = _integrals()
+        with self.assertRaises(RuntimeError) as caught:
+            self.solver(tuning={'not_a_real_gate': 1}).kernel(
+                h1e, eri, NCAS, NELECAS, ecore=ecore)
+        self.assertIn('not_a_real_gate', str(caught.exception))
+
+    @requires_engine
+    def test_bool_gates_reject_non_bool_values(self):
+        """Documents a sharp edge rather than endorsing it: a bool gate given `1` or `'yes'`
+        raises `std::bad_cast`, which names neither the key nor the expected type. Anything
+        that turns this into a readable message should update this test, not delete it."""
+        mol, h1e, eri, ecore = _integrals()
+        for value in (1, 'yes'):
+            with self.subTest(value=value):
+                with self.assertRaises(RuntimeError):
+                    self.solver(tuning={'no_compshell': value}).kernel(
+                        h1e, eri, NCAS, NELECAS, ecore=ecore)
+
+    @requires_engine
+    def test_scratch_dir_is_where_the_ooc_pager_writes(self):
+        """The gate is only proven by the files appearing there — an ignored `scratch_dir`
+        produces the identical energy from the default scratch root."""
+        mol, h1e, eri, ecore = _integrals()
+        with tempfile.TemporaryDirectory() as scratch:
+            sol = self.solver(ooc=True, scratch_dir=scratch)
+            sol.kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
+            entries = os.listdir(scratch)
+            self.assertEqual(len(entries), 1,
+                             'expected one qops scratch subdirectory, got %r' % (entries,))
+            self.assertTrue(entries[0].startswith('qops_ooc_'))
+            self.assertTrue(os.listdir(os.path.join(scratch, entries[0])),
+                            'scratch subdirectory is empty — nothing was paged')
+            sol.cleanup()
+            self.assertEqual(os.listdir(scratch), [],
+                             'cleanup() left the scratch directory behind')
+
+    @requires_engine
+    def test_scratch_dir_is_untouched_without_ooc(self):
+        mol, h1e, eri, ecore = _integrals()
+        with tempfile.TemporaryDirectory() as scratch:
+            sol = self.solver(scratch_dir=scratch)
+            sol.kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
+            self.assertEqual(os.listdir(scratch), [])
+            sol.cleanup()
+
+
+@requires_engine
+class TestMpiCommunicator(unittest.TestCase):
+    """A 1-rank communicator must be bit-identical to no communicator at all.
+
+    That is the engine's stated MPI invariant ("a 1-rank communicator makes every collective
+    a no-op and is bit-identical to serial"). Gating it here is what makes `comm` safe to
+    pass in a serial script: the same code path runs whether or not the caller is under a
+    launcher. Multi-rank behaviour is gated by the C++ `*_mpi2` tests, not from Python.
+    """
+
+    def test_one_rank_comm_matches_no_comm(self):
+        try:
+            from mpi4py import MPI
+        except ImportError:
+            self.skipTest('mpi4py not installed')
+        if MPI.COMM_WORLD.Get_size() != 1:
+            self.skipTest('this gate is about the 1-rank case; running under %d ranks'
+                          % MPI.COMM_WORLD.Get_size())
+        mol, h1e, eri, ecore = _integrals()
+        with_comm = GateCase(mol, h1e, eri, ecore, comm=MPI.COMM_WORLD)
+        without = GateCase(mol, h1e, eri, ecore)
+        self.assertEqual(with_comm.energy, without.energy)
+        self.assertEqual(float(numpy.abs(with_comm.dm1 - without.dm1).max()), 0.0)
+        self.assertEqual(float(numpy.abs(with_comm.dm2 - without.dm2).max()), 0.0)
+
+
+class TestIntegralReproducibility(unittest.TestCase):
+    """Why this file computes its integrals once. Needs no device — it is pure pyscf.
+
+    If this ever starts passing for `get_h1eff`, the constraint documented in the module
+    docstring has gone away and driving `mc.kernel()` twice would become a legitimate way to
+    compare gates. Until then it is not, and the failure would be silent: two runs would
+    differ in the last few digits for reasons that have nothing to do with the engine.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g', verbose=0)
+        cls.mc = mcscf.CASCI(scf.RHF(mol).run(), NCAS, NELECAS)
+
+    def test_get_h2eff_is_byte_reproducible(self):
+        self.assertEqual(self.mc.get_h2eff().tobytes(), self.mc.get_h2eff().tobytes())
+
+    def test_get_h1eff_is_not_byte_reproducible(self):
+        """Not a pyscf bug: the core-energy contraction reduces in a thread-dependent order.
+        It is only a problem if you assume otherwise, which this file does not."""
+        first, _ = self.mc.get_h1eff()
+        for _ in range(8):
+            again, _ = self.mc.get_h1eff()
+            if again.tobytes() != first.tobytes():
+                return
+        self.skipTest('get_h1eff was byte-stable over 9 calls here — the module docstring '
+                      'assumption is only weakened, not wrong; nothing depends on it '
+                      'FAILING to reproduce')
+
+
+if __name__ == '__main__':
+    unittest.main()
