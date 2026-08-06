@@ -86,6 +86,11 @@ class Rung:
 
     ncore = 0       # an int, so `_common.is_unrestricted` reads this as the restricted path
 
+    # `warmup_bond=0` is DMRGCI's default and means "seed the warm-up at max_bond". It is
+    # spelled out at every call site in this file rather than left implicit, because the seed
+    # is the single most outcome-determining knob on a strongly correlated cell and a ladder
+    # that silently changed it would be comparing different calculations. See `KnownTrap`.
+
     def __init__(self, ham, max_bond, n_sweeps=N_SWEEPS, e_conv=E_CONV, warmup_bond=0):
         self._ham = ham
         self.max_bond = max_bond
@@ -396,46 +401,53 @@ class KnownTrap(unittest.TestCase):
     inside a single run can tell you it is wrong, and no amount of extra sweeping or tighter
     `e_conv` helps, because the sweep is already stationary.
 
-    THE VARIABLE IS THE WARM-UP SEED. `DMRGCI` defaults to `warmup_bond = 0`, which the
-    engine reads as "seed the warm-up at `max_bond`" — the sweep gets the whole variational
-    manifold from the first bond and settles into a stationary point of it. Growing into the
-    target bond dimension instead escapes, and on this cell it escapes completely
-    (3 independent repeats, M = 64):
+    THE WARM-UP SEED MOVES THE TRAP — IT DOES NOT REMOVE IT. `warmup_bond` caps the warm-up
+    seed dimension, and `0` (the `DMRGCI` default) means "seed at `max_bond`", handing the
+    sweep the whole variational manifold at the first bond. Changing it changes which fixed
+    point the sweep finds, dramatically. On THIS cell at M=64 a reduced seed is the cure:
 
-        warmup_bond = max_bond   +5.41e-02, <S^2> = 12.0   3/3, deterministic
-        warmup_bond = 16         +0.00e+00, <S^2> =  0.0   3/3
-        warmup_bond = 4 or 8     0.00e+00 twice, +6.84e-03 with <S^2> = 2.0 once
-                                 — a seed can be too small as well as too large
+        seed = max_bond, 24, 32, 40, 48, 56, 64   +5.41e-02, <S^2> = 12.0 (a SEPTET)
+        seed = 8 or 16                             0.00e+00, <S^2> =  0.0
 
-    Same code, same bond dimension, same sweep schedule: the whole 54 mHa is the seed. So
-    the trap is a property of the DEFAULT, not of two-site DMRG, and the ordering of the
-    gates below follows from that.
+    It is tempting to conclude that a reduced seed is simply the right default. It is not,
+    and the counter-example is in this very suite — OH/6-31G CAS(7,6), also at M=64, the cell
+    `test_spin_multiplicities.py` gates:
 
-      * `test_the_ladder_is_monotone` is an EXPECTED FAILURE, and it is scoped to the
-        default warm-up. It encodes the behaviour we want from the default, so it stays
-        quiet today and turns into an "unexpected success" — a suite failure — the moment
-        the default changes or a general escape lands. A skip would be silent forever.
-      * `test_a_reduced_warmup_escapes_the_trap` PASSES and is the regression gate on the
-        escape itself. If a future change breaks it, the only remedy currently known for
-        this failure mode is gone, and that must not happen quietly.
+        seed = 8, 16, 24, 32, 40, 48   +2.64e-03      <-- reduced seed TRAPS here
+        seed = 56, 64, max_bond         0.00e+00
+
+    The clean sets are DISJOINT: {8, 16} for this cell against {56, 64, max} for OH. And
+    stretched N2/cc-pVDZ CAS(10,10) at M=64 traps at EVERY seed tried (best 48 at +3.31e-03,
+    worst max_bond at +7.73e-02). So there is no seed rule that is safe in general, the
+    default was left at 0, and a reduced seed is a diagnostic to try rather than a fix. A
+    real remedy needs an actual escape mechanism — a perturbative noise term, or a staged
+    schedule that re-optimizes at growing bond dimension — neither of which the engine has.
+
+      * `test_the_ladder_is_monotone` is an EXPECTED FAILURE scoped to `warmup_bond = 0`,
+        the default. It encodes the behaviour we want, so it stays quiet today and turns into
+        an "unexpected success" — a suite failure — the moment a real escape lands. A skip
+        would be silent forever.
+      * `test_a_different_warmup_seed_escapes_on_this_cell` PASSES and pins the effect's
+        magnitude, so that "the seed decides the answer" stays a measured claim.
       * the rest characterize the trap so a change in its shape is visible. <S^2> is the
         load-bearing one: spin contamination in a 2Sz = 0 run is a trap detector that needs
-        no reference energy, so it works at sizes where nothing else does. It tracks the
-        severity exactly here — 12.0 trapped, 2.0 partly trapped, 0.0 escaped.
+        no reference energy, so it works at sizes where nothing else does. It tracks severity
+        exactly here — 12.0 (septet) trapped, 2.0 (triplet) partly, 0.0 escaped. Note it is
+        NOT universal either: the OH trap above sits at the correct <S^2> = 0.75 throughout.
 
     `examples/qops/convergence_ladder.py` runs this comparison interactively as its `cold`
     and `warm` strategies.
     """
 
-    WARMUP = 16
+    ESCAPING_SEED = 16      # clean on THIS cell only; it traps OH — see the class docstring
 
     @classmethod
     def setUpClass(cls):
         cls.ham = _hamiltonian('N 0 0 0; N 0 0 2.0', 'sto-3g', 6, 6)
         cls.exact = _exact(cls.ham)
-        cls.trapped = Rung(cls.ham, CEILING)     # the ceiling, i.e. dw == 0 by construction
-        cls.better = Rung(cls.ham, 16)           # a SMALLER bond dimension that does better
-        cls.escaped = Rung(cls.ham, CEILING, warmup_bond=cls.WARMUP)
+        cls.trapped = Rung(cls.ham, CEILING, warmup_bond=0)   # 0 = seed at max_bond
+        cls.better = Rung(cls.ham, 16, warmup_bond=0)         # a SMALLER M that does better
+        cls.escaped = Rung(cls.ham, CEILING, warmup_bond=cls.ESCAPING_SEED)
 
     @classmethod
     def tearDownClass(cls):
@@ -453,27 +465,32 @@ class KnownTrap(unittest.TestCase):
         """
         self.assertLessEqual(self.trapped.e_tot, self.better.e_tot + 1e-12)
 
-    def test_a_reduced_warmup_escapes_the_trap(self):
-        """The regression gate on the only escape the engine currently has.
+    def test_a_different_warmup_seed_escapes_on_this_cell(self):
+        """Pins the size of the effect: the warm-up seed decides the answer.
 
         Same bond dimension, same sweeps, same tolerance as `self.trapped` — the single
-        difference is seeding the warm-up at 16 instead of at `max_bond`. It must land on
-        exact CI in the right spin sector. If this ever fails, the trap has no known remedy
-        left, which is a much bigger deal than the xfail above.
+        difference is `warmup_bond = 16` instead of 0 (seed at `max_bond`) — and the energy
+        moves by 5.4e-02 Ha, from a septet to the singlet ground state. That is a measured
+        claim rather than an anecdote, and it is the reason `warmup_bond` is worth sweeping
+        on any run you cannot check against a reference.
+
+        It is NOT evidence that 16 is a good default. It traps OH/6-31G CAS(7,6) at the same
+        M=64, where only 56 and above are clean — see the class docstring.
         """
         self.assertAlmostEqual(
             self.escaped.e_tot, self.exact, delta=1e-9,
-            msg='warmup_bond = %d at M=%d gives %.12f against exact CI %.12f (%+.3e). The '
-                'default warm-up traps on this cell by +5.4e-02, and a reduced seed was the '
-                'escape — losing it leaves the failure mode unaddressed.'
-                % (self.WARMUP, CEILING, self.escaped.e_tot, self.exact,
-                   self.escaped.e_tot - self.exact))
+            msg='warmup_bond = %d at M=%d gives %.12f against exact CI %.12f (%+.3e). '
+                'Seeding at max_bond traps this cell by +5.4e-02 and a seed of %d was the '
+                'escape; if that has stopped being true, the cell no longer demonstrates '
+                'how much the seed decides.'
+                % (self.ESCAPING_SEED, CEILING, self.escaped.e_tot, self.exact,
+                   self.escaped.e_tot - self.exact, self.ESCAPING_SEED))
         self.assertLess(self.escaped.s2, 1e-6,
                         'the escaped run is in spin sector <S^2> = %.4f, not the singlet'
                         % self.escaped.s2)
         self.assertLess(
             self.escaped.e_tot, self.trapped.e_tot - 1e-3,
-            'the reduced warm-up no longer beats the default one, so this cell has stopped '
+            'the reduced seed no longer beats seeding at max_bond, so this cell has stopped '
             'demonstrating the effect')
 
     def test_the_trap_is_lossless_and_converged_and_wrong(self):

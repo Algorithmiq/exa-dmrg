@@ -216,26 +216,32 @@ run with `dw > 0`. The file gates four things on H2O/6-31G CAS(8,6) below its ce
   the class passes and characterizes the trap — including the one diagnostic that fires
   without a reference: `<S^2>` comes out **12** (S = 3, a septet) in a 2Sz = 0 run.
 
-**The variable that decides all of this is `warmup_bond`,** and the finding is worth stating
-on its own. `DMRGCI` defaults it to 0, which the engine reads as *seed the warm-up at
-`max_bond`*: the sweep gets the full variational manifold at the first bond and can settle
-into a stationary point of it. Growing into the target instead escapes. Measured on two
-independent strongly-correlated cells, same code, same bond dimension, same sweep schedule:
+**The knob that decides all of this is `warmup_bond`, and it moves the trap rather than
+removing it.** `warmup_bond = 0` (the default) makes the engine *seed the warm-up at
+`max_bond`*, handing the sweep the full variational manifold at the first bond. Changing the
+seed changes which fixed point the sweep finds, by a lot. Measured at M = 64:
 
-| cell | M | `warmup_bond = 0` (default) | `warmup_bond = 16` |
-|---|---|---|---|
-| N2/STO-3G CAS(6,6) r=2.0 | 24, 32, 64 | +5.41e-02, `<S²>` = 12.0 — 3/3 repeats | **0.00e+00**, `<S²>` = 0 — 3/3 |
-| N2/cc-pVDZ CAS(10,10) r=2.0 | 32 | +7.94e-02, `<S²>` = 12.0 | +1.08e-02 |
-| " | 64 | +7.72e-02, `<S²>` = 12.0 | +3.44e-03 |
-| " | 128 | +1.19e-04 | +1.03e-04 |
+| cell | clean seeds | trapped seeds |
+|---|---|---|
+| N2/STO-3G CAS(6,6) r=2.0 | **8, 16** | 24, 32, 40, 48, 56, 64, max → +5.41e-02, `<S²>` = 12.0 (septet) |
+| OH/6-31G CAS(7,6) | **56, 64, max** | 8, 16, 24, 32, 40, 48 → +2.64e-03 |
+| N2/cc-pVDZ CAS(10,10) r=2.0 | **none** | best 48 at +3.31e-03; max → +7.73e-02, `<S²>` = 12.0 |
 
-The trap is deterministic at the default and absent with a reduced seed, and on CAS(10,10) a
-reduced seed turns a *non-monotone* ladder with two septet traps into a clean monotone one.
-It costs sweeps — that cell's M=64 run goes from 10 sweeps to 29 — because at the default it
-was converging into a trap rather than onto the ground state. A seed can also be too small:
-`warmup_bond = 4` on the CAS(6,6) cell landed in a triplet (+6.84e-03) once in three repeats.
-`test_truncated_convergence.KnownTrap.test_a_reduced_warmup_escapes_the_trap` is the
-regression gate on the escape.
+The first two rows have **disjoint** clean sets — {8, 16} against {56, 64, max} — so no seed
+rule is safe in general, and the third cell traps at every seed tried. `warmup_bond` was
+therefore **left at its default of 0**; treat a second run at a different seed as a *trap
+diagnostic*, not as a cure. (Aborted experiment: defaulting to `min(max_bond, max(16,
+max_bond//8))` fixed both stretched-N2 cells and broke the OH doublet gate in
+`test_spin_multiplicities.py` by 2.6e-03.)
+
+A real remedy needs an actual escape mechanism the engine does not have — a perturbative
+noise term (block2's `noise_type=Perturbative` is built from σ = H|Ψ⟩ terms, so it would be
+deterministic and would not cost bit-reproducibility), or a staged schedule that re-optimizes
+at growing bond dimension. Issue #5 tracks it.
+
+Note also that `<S²>` is **not** a universal detector even though it is the best one
+available: it catches the septet traps above, but the OH trap sits at the correct
+`<S²>` = 0.75 throughout.
 
 The interactive counterpart is
 [examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py) — run a
@@ -418,7 +424,15 @@ the gate table in [docs/api.md](../docs/api.md). Tristate gates (`ab_offload`,
 **`DMRG_QOPS_WARMUP_BD` seems to be ignored.** It is, through this interface. `warmup_bond`
 travels on `compute()` rather than the constructor and `DMRGCI` always passes it explicitly,
 so the explicit kwarg wins over the environment default every time. Set
-`solver.warmup_bond` instead.
+`solver.warmup_bond` instead — and see the next entry for what it defaults to.
+
+**A run looks converged but the energy is wrong.** Sweep `warmup_bond`. It defaults to 0,
+*seed the warm-up at `max_bond`*, and the seed decides which fixed point a strongly
+correlated sweep finds — by up to 79 mHa, with `dw = 0`, `converged() == True` and no other
+symptom. No seed value is safe in general (§4 has the table; the clean sets for two cells are
+disjoint), so this is a diagnostic rather than a setting to tune once: if two seeds disagree,
+the higher energy is trapped, and if they agree you have some evidence. `measure_s2()` is the
+other cheap check — several of these traps are septets reached from a 2Sz = 0 request.
 
 **`WARN: point-group symmetry is ignored`** — expected and harmless: the engine targets
 `(N, 2Sz)` sectors only and has no irrep gate. On a system whose ground state is not the
@@ -508,11 +522,17 @@ record and [examples/python/spin_multiplicities.py](../examples/python/spin_mult
 which runs the check on every row.
 
 One caveat that outlived the fix: at *intermediate* bond dimensions — below the exact ceiling
-but where `dw` has already reached 0 — a sweep can still settle a few mHa above the ground
-state on some systems (OH CAS(6,7) at bond 32-40, intermittently, ~3e-03). At the ceiling, and
-in the truncated regime where `dw > 0`, this has not been observed. If you are choosing a
-bond dimension in that middle band, the invariant above plus a second run at a different
-`warmup_bond` is a cheap way to notice.
+but where `dw` has already reached 0 — a sweep can still settle above the ground state on
+some systems (OH CAS(6,7) at bond 32-40, intermittently, ~3e-03). This is issue #5, and it is
+now better characterized: the **warm-up seed** decides which fixed point is found, and on the
+worst cells measured the spread is 79 mHa (§4 has the table). No seed default fixes it — the
+clean sets for different cells are disjoint — so it remains open. Note that the
+energy-reconstruction invariant above does **not**
+detect it: a trapped state is perfectly self-consistent, so the residual stays at O(dw). Two
+things do, and neither needs a reference energy — `measure_s2()`, since the trapped states
+here are septets reached from a 2Sz = 0 request, and a second run at a different
+`warmup_bond`. [examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py)
+runs both as a ladder.
 
 **Which GPU is it using?** `mc.fcisolver.dump_flags()` prints the *resolved* device.
 `gpu_device=None` (the default) means the MPI local rank under a launcher, else `-1` =

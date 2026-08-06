@@ -29,17 +29,22 @@ noise, no restart perturbation, no orbital reordering). When one lands, the ques
   * `--baseline` prints that diff, per bond dimension, so a method that improves the
     plateau is distinguishable from one that just moves noise around.
 
-THE ONE ESCAPE THAT ALREADY EXISTS IS `warmup_bond`. `DMRGCI` defaults it to 0, which the
-engine reads as "seed the warm-up at `max_bond`": the sweep is handed the full variational
-manifold from the first bond and can settle into a stationary point of it. Growing into the
-target instead is standard DMRG practice, and here it is decisive rather than cosmetic —
-stretched N2/STO-3G CAS(6,6) at M = 24, 32, 64, over 3 independent repeats:
+THE BIGGEST LEVER IS `warmup_bond`, AND IT MOVES THE TRAP RATHER THAN REMOVING IT. `DMRGCI`
+defaults it to 0, which the engine reads as "seed the warm-up at `max_bond`": the sweep is
+handed the full variational manifold from the first bond and can settle into a stationary
+point of it. A different seed finds a different fixed point, and the spread is large — at
+M = 64, sweeping the seed across 8, 16, 24, 32, 40, 48, 56, 64, max_bond:
 
-    warmup_bond = max_bond   +5.41e-02 vs exact CI, <S^2> = 12.0 (a SEPTET)   3/3
-    warmup_bond = 16         +0.00e+00,             <S^2> =  0.0              3/3
+    N2/STO-3G  CAS(6,6) r=2.0   clean at 8, 16 only; everything else +5.41e-02, <S^2> = 12
+    OH/6-31G   CAS(7,6)         clean at 56, 64, max only; 8-48 give +2.64e-03
+    N2/ccpVDZ CAS(10,10) r=2.0  NO clean seed; best 48 at +3.31e-03, max at +7.73e-02
 
-Same code, same bond dimension, same sweep schedule; the entire 54 mHa is the seed. The
-`cold` and `warm` strategies are exactly that comparison, and it is the default output.
+The first two have DISJOINT clean sets, so there is no seed value — and no seed rule — that
+is safe in general. Sweeping `--warmup` is therefore a *diagnostic*: if two seeds disagree,
+the higher energy is trapped; if they agree, that is evidence. The `cold` (seed = max_bond)
+and `warm` (seed = `--warmup`) strategies are that comparison, and it is the default output.
+A real fix needs an escape mechanism the engine does not have — a perturbative noise term, or
+a staged schedule re-optimizing at growing bond dimension.
 
 The `ramp` strategy is a second candidate: it projects the retained MPS up the ladder
 (`project()`) instead of starting fresh at each `M`. It cuts both ways, measured with
@@ -206,30 +211,31 @@ def _fresh_ladder(case, ladder, opts, warmup_bond):
 
 
 def strategy_cold(case, ladder, opts):
-    """`warmup_bond = max_bond` — the `DMRGCI` default, and the ladder that traps.
+    """`warmup_bond = 0` = seed at max_bond — the `DMRGCI` default, and the reference ladder.
 
     Seeding the warm-up at the full target bond dimension gives the sweep the whole
     variational manifold from the very first bond, and on a strongly correlated cell it can
     settle into a stationary point of that manifold that is not the ground state. Nothing
     later in the run perturbs it out: dw goes to 0, |dE| goes to 0, `converged()` says True.
+    It is the default because no other seed is reliably better — see the module docstring —
+    not because it is safe.
     """
     return _fresh_ladder(case, ladder, opts, 0)
 
 
 def strategy_warm(case, ladder, opts):
-    """`warmup_bond = --warmup` — the same runs with a REDUCED warm-up seed, and the one
-    escaping method the engine already has.
+    """`warmup_bond = --warmup` — the same runs with a REDUCED warm-up seed.
 
-    Growing into the target bond dimension instead of starting there is standard DMRG
-    practice, and measured here it is decisive rather than cosmetic. Stretched N2/STO-3G
-    CAS(6,6) at M = 24, 32 and 64:
+    This is the second opinion, not the right answer. On stretched N2/STO-3G CAS(6,6) at
+    M = 64 a seed of 16 is exact where seeding at max_bond is +5.41e-02 in a septet; on
+    OH/6-31G CAS(7,6) at the same M it is the other way round, 16 being +2.64e-03 and
+    max_bond exact. Neither is the safe choice, so what this buys is a DISAGREEMENT: two
+    seeds that give different energies prove the higher one is trapped, and two that agree
+    are the cheapest evidence available that neither is.
 
-        warmup_bond = max_bond   E - exact = +5.41e-02, <S^2> = 12.0 (a SEPTET)
-        warmup_bond = 4, 8, 16   E - exact =  0.00e+00, <S^2> =  0.0
-
-    Same code, same bond dimension, same sweep schedule; the entire 54 mHa error is the
-    warm-up seed. So a "converged" run at the default warm-up is not evidence of much, and
-    comparing these two ladders is the cheapest trap check available.
+    Try more than one `--warmup` when it matters. Nothing here guarantees the minimum over a
+    handful of seeds is the ground state — on CAS(10,10) at M = 64 every seed tried was
+    trapped, the best still +3.31e-03 — it only ever gives an upper bound that is no worse.
     """
     return _fresh_ladder(case, ladder, opts, opts.warmup or 16)
 
