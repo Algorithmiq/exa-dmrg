@@ -38,26 +38,20 @@ EVERY ROW SELF-CHECKS ITS RDMs, AND WHY
 ---------------------------------------
 `Σh·γ + ½Σg·Γ + ecore == E` must hold for RDMs measured on the state whose energy is `E`.
 It needs no reference wavefunction, which makes it the one check that works at any system
-size — and it is not decoration here: there is an **open engine defect** in the measurement
-layer (tests/python/ISSUE-qops-rdm-atoms.md). On affected systems the sweep energy is exact
-to ~1e-14 with `dw = 0`, yet the measured RDMs and ⟨S²⟩ belong to a different state. The
-failure is bimodal — the residual is either ~1e-14 or ~1e-1, never in between — and a
-singlet's ⟨S²⟩ collapses to exactly 2.0000, a triplet value.
+size — and it is not decoration. It is what caught the retained-state defect fixed on
+2026-08-05 (tests/python/ISSUE-qops-rdm-atoms.md): a fully lossless warm-up left the first
+sweep with no White transport, so every bond cold-started, and the cold start could converge
+onto an EXCITED eigenstate that later sweeps reproduced self-consistently. The reported
+energy was the ground state's, `dw` was 0 and the 1-RDM traces were exact — nothing else in
+the output distinguished such a run, while a singlet's ⟨S²⟩ came back as exactly 2.0000.
 
-`max_bond` at the exact ceiling is precisely the regime that triggers it: the engine then
-retains ρ eigenvectors with zero or degenerate eigenvalues, whose basis is arbitrary, and the
-measurement (unlike the energy) is not invariant to that choice. Which side of the coin you
-land on shifts with perturbations far below chemical accuracy — pyscf's `mo_coeff` varies at
-~1e-8 between SCF runs, so **the same row can pass on one invocation and fail on the next**
-even though the engine is bit-identical on byte-identical integrals.
-
-So rows are reported in two parts. **Energies here are trustworthy** — every row runs at the
-exact ceiling, where they have always reproduced pyscf to ~1e-14. (That is not a general
-guarantee: at *intermediate* bond dimensions with `dw == 0` the unrestricted path has been
-seen converging 0.291 Ha high, flipped by a ~1e-8 change in the integrals. Another reason
-this example pins `max_bond` to the ceiling.) **Measured observables are only reported when
-the invariant passes**; when it fails the row says so and the ⟨S²⟩ is discarded rather than
-presented as physics. If you see a DISCARDED row, re-run — you will usually get a clean one.
+So rows are reported in two parts. **Energies** come from the sweep; every row here runs at
+`max_bond = 4**(ncas//2)`, the exact ceiling, where they reproduce pyscf to ~1e-14. (At
+*intermediate* bond dimensions with `dw == 0` a sweep can still settle a few mHa high on some
+systems, which is one reason this example pins the ceiling.) **Measured observables are only
+reported when the invariant passes**; if it ever fails, the row says so and the ⟨S²⟩ is
+discarded rather than presented as physics — which is the habit worth keeping whether or not
+a defect is currently open.
 
 WHY CASCI AND NOT CASSCF
 ------------------------
@@ -159,7 +153,7 @@ def run_one(label, atom, spin, nelecas, ref_name):
     else:
         print('        <S^2> DISCARDED -- RDM invariant FAILED, residual %.2e' % resid)
         print('        The energy above is still exact; the MEASUREMENT is not. This is the')
-        print('        open engine defect: tests/python/ISSUE-qops-rdm-atoms.md. Re-run.')
+        print('        see tests/python/ISSUE-qops-rdm-atoms.md — this was a real defect once.')
     return row
 
 

@@ -115,11 +115,12 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # 
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `45 passed, 3 xfailed`. The three `xfail`s are a **known engine defect**, not an
-interface problem — see
-[tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md) and its
-standalone reproducer. Cases that drive the engine skip themselves cleanly when no CUDA
-device is present, so the suite stays green on a GPU-less machine.
+Expect `83 passed` with no xfails. The three `xfail`s that used to live in `test_rdm1s.py`
+were a **retained-state engine defect**, fixed 2026-08-05 — see
+[tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md), which is now
+a FIXED record plus the investigation that localised it. Those four atoms are the regression
+gate. Cases that drive the engine skip themselves cleanly when no CUDA device is present, so
+the suite stays green on a GPU-less machine.
 
 Two ctest gates, split by what they need:
 
@@ -198,20 +199,22 @@ sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q
 sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
 ```
 
-**The entropy family shares the RDM caveat, and more sharply.** All three come from the same
-measurement pass, so they inherit the open defect in §8 — and unlike the RDMs they have *no
-self-check that catches it*. On BeH2 CAS(4,4), either side of that issue's bracket:
+**These describe whatever state the sweep retained, so validate the state first.** All three
+are built from the same measurement pass as the RDMs, and they have *no self-check of their
+own*. Historically that mattered a great deal: while the retained-state defect was open
+(fixed 2026-08-05, §8), BeH2 CAS(4,4) gave `S1 = [0.0248, 0.0008, 0.0139, 0.0139]` with max
+MI 0.0123 on a good run and `[0.0136, 0.6931, 0.9164, 0.3446]` with max MI 0.6382 on a bad
+one — a **52× inflated** entanglement picture, with every structural bound (non-negativity,
+MI diagonal zero, MI symmetry, `S1 ≤ ln 4`, `S1s ≤ ln 2`) satisfied in *both* cases. None of
+those bounds is a detector; the energy-reconstruction invariant in §8 is.
 
-| | S1 (spatial) | max MI |
-|---|---|---|
-| bond 12, invariant clean | `[0.0248, 0.0008, 0.0139, 0.0139]` | 0.0123 |
-| bond 16, invariant violated | `[0.0136, 0.6931, 0.9164, 0.3446]` | 0.6382 |
-
-A 52× inflated entanglement picture — and every structural bound (non-negativity, MI
-diagonal zero, MI symmetry, `S1 ≤ ln 4`, `S1s ≤ ln 2`) holds in *both* rows, so none of them
-is a detector. `0.693147 = ln 2` exactly, an occupation pinned at ½, is the fingerprint to
-recognise. Validate with the energy-reconstruction invariant (§8) before using these for
-orbital ordering or an active-space decision.
+Two things worth keeping from that episode, now that it is fixed. `0.693147 = ln 2` exactly,
+an occupation pinned at ½, is the fingerprint of a scrambled state rather than a physical
+result. And the one cross-check that *does* have teeth is gated in the suite: for a
+number-conserving state the one-spin-orbital density matrix is `diag(1−n, n)`, so
+`spin_orbital_entropy()` must equal the binary entropy of the `make_rdm1s` diagonal — it
+matches to 1e-16, which is how we know the entropy code itself was faithful all along and was
+merely reporting the state it was given.
 
 One tie between the two passes *is* checkable and is gated: for a number-conserving state
 the one-spin-orbital density matrix is `diag(1−n, n)`, so `spin_orbital_entropy()` must equal
@@ -317,15 +320,18 @@ solution. Two distinct things to rule out:
   `sort_mo` (see [examples/python/defined_caslst.py](../examples/python/defined_caslst.py))
   if you need a deterministic comparison.
 
-**RDMs or ⟨S²⟩ look wrong while the energy is exact** — a known open engine defect, and the
-one case where you must check rather than trust. It fires when the decimation retains ρ
-eigenvectors with **zero or degenerate eigenvalues**, which happens two ways: a degenerate
-orbital shell (atoms, linear molecules), or `max_bond` at or above the exact ceiling
-`4**(ncas//2)`. The second is the trap, because setting `max_bond` to the ceiling looks like
-the *safest* possible choice. Signature: sweep energy exact to ~1e-14, `dw = 0`, 1-RDM traces
-exactly the electron counts, and yet `Σh·γ + ½Σg·Γ + ecore` off by ~0.1–15 Ha; a failing
-singlet reads back ⟨S²⟩ = 2.000000 exactly. Detect it with that invariant — it needs no
-reference wavefunction, so it works at any size:
+**RDMs or ⟨S²⟩ look wrong while the energy is exact** — this was a real engine defect,
+**fixed 2026-08-05**, and the check below is worth keeping regardless. The cause was a
+*retained-state* problem, not a measurement one: a fully lossless warm-up produced no White
+transport in the first sweep, so every bond solved from a cold start, and that cold start
+could converge onto an *excited* eigenstate which later sweeps then reproduced
+self-consistently. The reported (best-bond) energy was still the ground state's, so nothing
+looked wrong. Signature, for recognising it in an old log: sweep energy exact to ~1e-14,
+`dw = 0`, 1-RDM traces exactly the electron counts, and yet `Σh·γ + ½Σg·Γ + ecore` off by
+~0.1–15 Ha — an *excitation energy* — with a singlet reading back ⟨S²⟩ = 2.000000 exactly.
+
+The invariant that detects it needs no reference wavefunction, so it works at any active-space
+size and is the right sanity check on any run whose RDMs you intend to use:
 
 ```python
 h1e, ecore = mc.get_h1eff()
@@ -336,11 +342,19 @@ e_rec = (numpy.einsum('pq,pq->', h1e, dm1)
 assert abs(e_rec - mc.e_tot) < max(1e-9, 50 * mc.fcisolver.discarded_weight())
 ```
 
-Workaround: keep `max_bond` *below* `4**(ncas//2)`, where `dw` still reaches 0 but no null
-space is retained — on BeH2 CAS(4,4) bond 12 is clean and 16 is not, on the same integrals.
-See [tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md) and
-[examples/python/spin_multiplicities.py](../examples/python/spin_multiplicities.py), which
-runs the check on every row.
+Both sides of the old BeH2 CAS(4,4) bracket (bond 12 vs 16, same integrals) are now permanent
+C++ gates in `qops_rdm`, together with Li/def2-SVP CAS(5,3); the four atoms in
+`tests/python/test_rdm1s.py` are the Python-side regression. See
+[tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md) for the full
+record and [examples/python/spin_multiplicities.py](../examples/python/spin_multiplicities.py),
+which runs the check on every row.
+
+One caveat that outlived the fix: at *intermediate* bond dimensions — below the exact ceiling
+but where `dw` has already reached 0 — a sweep can still settle a few mHa above the ground
+state on some systems (OH CAS(6,7) at bond 32-40, intermittently, ~3e-03). At the ceiling, and
+in the truncated regime where `dw > 0`, this has not been observed. If you are choosing a
+bond dimension in that middle band, the invariant above plus a second run at a different
+`warmup_bond` is a cheap way to notice.
 
 **Which GPU is it using?** `mc.fcisolver.dump_flags()` prints the *resolved* device.
 `gpu_device=None` (the default) means the MPI local rank under a launcher, else `-1` =

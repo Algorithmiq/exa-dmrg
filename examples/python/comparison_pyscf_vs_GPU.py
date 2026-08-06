@@ -17,14 +17,12 @@ meaningful. Four sections, in increasing order of how much can confound them:
      Both default-tolerance runs sit ABOVE the true CASSCF minimum; tightening pyscf's own
      convergence walks it below both. Demonstrated here, not asserted.
   4. An oracle-free check that needs no reference at all: the RDMs must reconstruct the
-     energy they were measured from. Read it as a DETECTOR, not as a clean bill of health —
-     the RDM path currently has an OPEN DEFECT whenever the decimation retains rho
-     eigenvectors with zero or degenerate eigenvalues (tests/python/ISSUE-qops-rdm-atoms.md),
-     and this check is how you find it. Both an atom's degenerate p shell and a max_bond at
-     or above the exact ceiling 4**(ncas/2) get you there. It passing on this system says
-     this system is fine; it says nothing about the next one. Until that issue is resolved,
-     do not lean on RDM-derived quantities (properties, and by extension a CASSCF orbital
-     gradient) without running the check on the case at hand.
+     energy they were measured from. Worth running on any case whose RDMs you intend to use:
+     it needs no reference wavefunction, so it works where no oracle exists, and it is the
+     check that localised the retained-state defect fixed on 2026-08-05
+     (tests/python/ISSUE-qops-rdm-atoms.md) — a run whose reported energy was exact while the
+     RETAINED state was an excited eigenstate. Nothing else in the output distinguished those
+     runs: the energy, dw and the 1-RDM traces all looked right.
 
 On `max_bond`: CAS(6,8) has 6 orbitals, so the largest USEFUL bond dimension is
 4**(6/2) = 64 — at that point the MPS is exact and dw == 0. Asking for more does not improve
@@ -125,22 +123,21 @@ print('     gradient looks like (see tests/python/ISSUE-qops-rdm-atoms.md).')
 
 # ============================== 4. the oracle-free check
 #
-# CAVEAT, load-bearing: this is a DETECTOR for a currently-OPEN defect, not a guarantee.
-# make_rdm1/make_rdm2 are known to return RDMs inconsistent with the converged MPS whenever
-# rho has null or degenerate eigenvalues — exact sweep energy, dw == 0, integral traces, and
-# yet E_rec off by up to ~15 Ha. Atoms and linear molecules with degenerate shells trigger it,
-# and so does any max_bond at or above the exact ceiling 4**(ncas/2), which is bracketed
-# deterministically on BeH2 (clean at bd=12, broken at bd=16, same integrals). See
-# tests/python/ISSUE-qops-rdm-atoms.md and its standalone reproducer,
-# tests/python/repro_qops_rdm_atoms.py. Three of the make_rdm1s cases in
-# tests/python/test_rdm1s.py are expectedFailure against it.
+# WHY THIS IS WORTH RUNNING, not just a formality: it is what caught the retained-state
+# defect fixed on 2026-08-05 (tests/python/ISSUE-qops-rdm-atoms.md). In that regime
+# make_rdm1/make_rdm2 described a state that was NOT the one the reported energy belonged to
+# — exact sweep energy, dw == 0, exact integral traces, and yet E_rec off by up to ~15 Ha,
+# which was the excitation energy to the state actually retained. The four atoms in
+# tests/python/test_rdm1s.py and the BeH2 bracket in the C++ qops_rdm gate are the
+# regressions; tests/python/repro_qops_rdm_atoms.py is the standalone diagnostic and now
+# exits 0.
 #
-# So: the check passing below means THIS system's RDMs are self-consistent. It does not
-# generalise. Until the defect is resolved, run it on the case you actually care about
-# before trusting anything built on the RDMs.
+# The check remains a NECESSARY condition rather than a sufficient one: passing means this
+# case is self-consistent, which is exactly what you want to confirm before building a
+# property or an orbital gradient on the RDMs.
 print('\n=== 4. Oracle-free: the RDMs must reconstruct the energy they came from ===')
-print('  NOTE: a detector for an OPEN defect, not a guarantee — see')
-print('        tests/python/ISSUE-qops-rdm-atoms.md (degenerate/null rho eigenvalues).')
+print('  NOTE: a necessary condition, not a guarantee — but it is what caught the')
+print('        retained-state defect in tests/python/ISSUE-qops-rdm-atoms.md.')
 h1e, ecore = sc_gpu.get_h1eff()
 g2e = ao2mo.restore(1, sc_gpu.get_h2eff(), NCAS)
 dm1, dm2 = sc_gpu.fcisolver.make_rdm12(sc_gpu.ci, NCAS, sc_gpu.nelecas)
@@ -156,8 +153,8 @@ print('  |difference|            = %.2e   (tolerance %.1e, dw = %.1e)  %s'
 print('  <S^2>                   = %.6f   (exact 2.0 for a triplet)'
       % sc_gpu.fcisolver.spin_square(sc_gpu.ci, NCAS, sc_gpu.nelecas)[0])
 print('\n  Needing no reference wavefunction is what makes this usable at active-space sizes')
-print('  where no oracle exists. But it is a NECESSARY condition, not a sufficient one, and')
-print('  the RDM path has an open defect once rho carries null or degenerate eigenvalues — so')
-print('  treat a pass as "this case is self-consistent", not "trustworthy in general". Run')
-print('  tests/python/repro_qops_rdm_atoms.py to see the failing cases; it exits 0 once the')
-print('  defect is fixed, which is the signal that this caveat can be dropped.')
+print('  where no oracle exists — and it is what caught the retained-state defect fixed on')
+print('  2026-08-05, where the reported energy was exact but the RETAINED state was an')
+print('  excited eigenstate. It stays a NECESSARY condition, not a sufficient one: read a')
+print('  pass as "this case is self-consistent". tests/python/repro_qops_rdm_atoms.py is the')
+print('  standalone diagnostic and now exits 0 on every section.')

@@ -367,9 +367,10 @@ set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 # reference (an independent number, not a self-comparison). Engine-driving cases self-skip
 # without a CUDA device (GPU-only engine), so this stays green on a CPU-only box. Deliberately
 # collects test_contract.py again — the directory glob keeps picking up new files with no
-# CMake edit, and the overlap costs under a second. Three make_rdm1s cases on ATOMS are
-# expectedFailure against a known engine defect — see tests/python/ISSUE-qops-rdm-atoms.md
-# and its standalone reproducer repro_qops_rdm_atoms.py (not a gate: it exits 1 by design).
+# CMake edit, and the overlap costs under a second. The four make_rdm1s ATOM cases were
+# expectedFailure against a retained-state engine defect until it was fixed (2026-08-05) and
+# are now its regression gate; tests/python/ISSUE-qops-rdm-atoms.md records it, and
+# repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now that it is fixed).
 add_test(
   NAME pyscf_dmrgci
   COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider

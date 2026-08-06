@@ -227,7 +227,7 @@ cmake --build build --target _dmrg_qops -j8
 # the contract gate: needs neither the build above nor a GPU (~0.6 s)
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/test_contract.py
 
-# everything, including the cases that solve — expect `45 passed, 3 xfailed`
+# everything, including the cases that solve — expect `83 passed` (no xfails)
 OMP_NUM_THREADS=4 PYTHONPATH=build python -m pytest -q tests/python/
 ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure
 

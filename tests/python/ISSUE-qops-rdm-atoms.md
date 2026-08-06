@@ -1,4 +1,39 @@
-# qops: `make_rdm1`/`make_rdm2` inconsistent with the converged MPS when ρ has null or degenerate eigenvalues
+# FIXED — qops: RDMs inconsistent with the converged MPS (a retained-STATE defect)
+
+> ## ✅ FIXED on the engine side, 2026-08-05
+>
+> **It was never a measurement defect.** The measurements faithfully described the retained
+> MPS; the retained MPS was not the state the reported energy belonged to. Two causes, both
+> in the sweep, fixed in `2c81126` (plus the edge-bond fix in `e968017`):
+>
+> 1. **A fully lossless warm-up produced no White transport in the first sweep.** The
+>    lossless steps returned the empty "lossless marker" `BlockC`, which makes
+>    `predict_forward`/`predict_backward` bail out — so *every bond solved from a cold
+>    start*. Lossless steps now build the real sector-pure block-H eigenbasis isometry and
+>    the first sweep transports like any other.
+> 2. **The cold start itself seeded Davidson with a fixed-pattern xorshift vector**, which on
+>    Li CAS(5,3) *converged* (residual < rtol) onto an excited eigenstate — FCI root 4 — that
+>    every later sweep then reproduced self-consistently. Cold starts now seed the
+>    lowest-diagonal basis state (the target's dominant determinant, O(1) ground-state
+>    overlap) plus a small random admixture, identically on host and device.
+>
+> That explains every symptom recorded below, including the ones that looked like a
+> measurement bug: exact energy (the *best-bond* energy was the ground state's), `dw == 0`,
+> exact traces, a singlet reading ⟨S²⟩ = 2.000000 (a genuine triplet eigenstate was
+> retained), Ha-scale `E_rec` errors equal to an *excitation energy*, and hypersensitivity to
+> 1e-8 input perturbations (which flipped which eigenstate the cold start landed on).
+>
+> **Verification on this branch:** `repro_qops_rdm_atoms.py` exits **0** — all four atoms and
+> the BeH2 bracket clean at every bond dimension. The three `expectedFailure` markers in
+> `test_rdm1s.py` are removed (they now pass). 63/63 C++ gates, 83/83 python tests.
+> `qops_rdm` gained the Li/def2-SVP CAS(5,3) and BeH2/6-31G CAS(4,4) fixtures as permanent
+> regressions, so the C++ suite now covers the regime this issue lived in.
+>
+> **Kept as the historical record**, because the investigation below is what localised it —
+> in particular the BeH2 bracket, which is now a suite gate, and the reconciliation of
+> "bit-deterministic" with "flips between runs". The mechanism named below (degenerate/null
+> ρ eigenvectors) was the *correlate*, not the cause: every affected case was one where the
+> warm-up was fully lossless, which is exactly when the transport was missing.
 
 Found 2026-08-04 while adapting `pyscf/dmrgscf/test/test_rdm1s.py` (Li/Be/N/F atoms) to
 `gpu_dmrg_scf`. **Engine defect, not an interface defect** — the reproducer uses

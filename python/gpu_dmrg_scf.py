@@ -584,19 +584,18 @@ class DMRGCI(lib.StreamObject):
     # conventions are the engine's, documented in docs/api.md, so there is exactly
     # one definition of each quantity in the project.
     #
-    # SHARED CAVEAT, and it is sharper than for the RDMs. All three are assembled
-    # from the same measurement pass, so they inherit ISSUE-qops-rdm-atoms.md — and
-    # unlike the RDMs they have NO self-check that catches it. Measured on BeH2
-    # CAS(4,4) at the two sides of that issue's bracket: bond 12 (invariant clean)
-    # gives S1 = [0.0248, 0.0008, 0.0139, 0.0139] and max MI 0.0123, bond 16
-    # (invariant violated) gives S1 = [0.0136, 0.6931, 0.9164, 0.3446] and max MI
-    # 0.6382 — a 52x inflated entanglement picture. Every structural invariant these
-    # quantities have (non-negativity, MI diagonal zero, MI symmetry, S1 <= ln 4,
-    # spin-orbital S1 <= ln 2) holds in BOTH cases, so none of them is a detector.
-    # `0.693147 = ln 2` exactly, i.e. an occupation pinned at ½, is the fingerprint
-    # to recognise — the same kind of suspiciously round value as the ⟨S²⟩ = 2.000000
-    # collapse. Validate with the energy-reconstruction invariant before using these
-    # for orbital ordering or an active-space decision.
+    # SHARED CAVEAT: all three describe whatever state the sweep RETAINED, and they
+    # have no self-check of their own. That mattered concretely — while the
+    # retained-state defect (ISSUE-qops-rdm-atoms.md, fixed 2026-08-05) was open, BeH2
+    # CAS(4,4) gave S1 = [0.0248, 0.0008, 0.0139, 0.0139] with max MI 0.0123 on a good
+    # run and [0.0136, 0.6931, 0.9164, 0.3446] with max MI 0.6382 on a bad one: a 52x
+    # inflated entanglement picture, with every structural invariant these quantities
+    # have (non-negativity, MI diagonal zero, MI symmetry, S1 <= ln 4, spin-orbital
+    # S1 <= ln 2) satisfied in BOTH cases. None of those bounds is a detector; the
+    # energy-reconstruction invariant is, and it is worth running before an orbital
+    # ordering or active-space decision regardless. `0.693147 = ln 2` exactly, i.e. an
+    # occupation pinned at ½, is the fingerprint of a scrambled state — the same kind
+    # of suspiciously round value as the ⟨S²⟩ = 2.000000 collapse.
 
     def orbital_entropy(self):
         """Single-orbital von-Neumann entropies per SPATIAL orbital (nats), `norb` values.

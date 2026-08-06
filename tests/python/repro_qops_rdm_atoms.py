@@ -1,20 +1,26 @@
 #!/usr/bin/env python
-"""Self-contained reproducer: qops RDMs are inconsistent with the converged MPS when the
-decimation retains rho eigenvectors with null or degenerate eigenvalues.
+"""Regression diagnostic: qops RDMs must describe the state the reported energy belongs to.
+
+FIXED 2026-08-05. This script was the reproducer for a retained-STATE defect (below); it now
+exits 0 on every section and is kept as a standalone regression check, wider than the ctest
+gates because it also covers both measure_sweep modes, the truncation floor, a max_bond scan
+and within-process determinism.
 
 Uses ONLY `_dmrg_qops` directly — no DMRGCI/DMRGSCF, no PySCF interface. PySCF appears
 only as an integral source and an exact FCI oracle. This is a DIAGNOSTIC, not a ctest gate:
-it is expected to exit 1 until the engine is fixed. See ISSUE-qops-rdm-atoms.md.
+it exits 0 now that the engine is fixed (2026-08-05) and stays a regression diagnostic.
+See ISSUE-qops-rdm-atoms.md.
 
-The defect
-----------
-The sweep energy is exact and `dw == 0`, the 1-RDM traces are exactly the electron counts,
-and yet the RDMs do not reconstruct the energy. The engine's own documented invariant
+The defect that was fixed
+-------------------------
+The sweep energy was exact and `dw == 0`, the 1-RDM traces were exactly the electron counts,
+and yet the RDMs did not reconstruct the energy. The engine's own documented invariant
 (docs/api.md: "energy reconstruction Sum h.gamma + 1/2 Sum g.Gamma = E is a suite gate")
 
     E_rec = Sum_pq h[p,q] gamma[p,q] + 1/2 Sum_pqrs g[p,q,r,s] Gamma[p,q,r,s] + ecore  ==  E
 
-is violated by up to ~15 Ha on Li / Be / N.
+was violated by up to ~15 Ha on Li / Be / N -- which turned out to be the EXCITATION ENERGY
+to the state the sweep had actually retained. The measurements were faithful all along.
 
 What the script establishes, in order
 -------------------------------------
@@ -55,24 +61,29 @@ What the script establishes, in order
                   noise. (Across processes the answer moves, tracking the ~1e-8 variation
                   in PySCF's ROHF mo_coeff.)
 
-Diagnosis: the decimation retains rho eigenvectors whose eigenvalues are DEGENERATE, and the
-measurement path is not invariant to the arbitrary basis choice inside such a block. Two ways
-to get there, both observed: keeping more states than the state's Schmidt rank supports (the
-eigenvalues are then exactly zero -- section 1b brackets this to a single bond dimension), or
-spatial symmetry making them repeat (an atom's p shell, a linear molecule's pi shell). The
-energy is invariant under a rotation within a degenerate block, which is why it stays exact,
-and why the answer also moves under a 1e-8 perturbation of the orbitals that reselects the
-basis. First place to look: `decimate_sys_bs`/`decimate_env_bs` in src/qops/renorm_bs.cpp --
-what fills the kept columns past a sector's numerical rank, and whether the per-sector eigh
-fixes a canonical ordering/phase for degenerate eigenvalues -- then what src/qops/rdm.cpp and
-src/qops/measure.cpp assume about the BlockC isometries they consume.
+ROOT CAUSE (fixed in 2c81126, with the edge-bond fix in e968017). Not the measurement path
+and not the decimation: a RETAINED-STATE defect in the sweep.
+
+  1. A fully lossless warm-up returned the empty "lossless marker" BlockC, which makes
+     predict_forward/backward bail out -- so a fully lossless run had NO White transport in
+     its first sweep and every bond solved from a COLD START. Lossless steps now build the
+     real sector-pure block-H eigenbasis isometry.
+  2. The cold start seeded Davidson with a fixed-pattern xorshift vector, which on Li
+     CAS(5,3) CONVERGED (residual < rtol) onto an excited eigenstate -- FCI root 4 -- that
+     every later sweep then reproduced self-consistently. Cold starts now seed the
+     lowest-DIAGONAL basis state plus a small random admixture.
+
+Everything the sections below measured follows from that: the affected cases were exactly the
+ones whose warm-up was fully lossless (hence degenerate/lossless-ceiling correlates such as
+the section 1b bracket), the reported best-bond energy still belonged to the ground state, and
+a 1e-8 perturbation of the orbitals flipped which eigenstate the cold start converged onto.
 
 Run
 ---
     OMP_NUM_THREADS=4 PYTHONPATH=<repo>/build python -u tests/python/repro_qops_rdm_atoms.py
 
-Exit 1 = the defect reproduced (expected today). Exit 0 = every case satisfies the
-invariant, i.e. fixed. Exit 2 = a CONTROL regressed, which would be new and worse.
+Exit 0 = every case satisfies the invariant (expected today). Exit 1 = the defect has
+REGRESSED. Exit 2 = a control regressed, which would be new and worse.
 """
 
 import os
