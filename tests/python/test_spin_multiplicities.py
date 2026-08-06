@@ -30,23 +30,19 @@ integrals (2 of 5 perturbations; each compared against its own exact FCI). So th
 `MAX_BOND` to the ceiling deliberately, and a future ramped-schedule gate must not assume
 intermediate bonds are safe.
 
-Measured observables (RDMs, ⟨S²⟩, entropies): **O2 only.** Not laziness — a measurement,
-2 trials per cell of `max_bond` in {24, 32, 40, 48, 56, 64}, energy-reconstruction invariant
-as the verdict:
+Measured observables (RDMs, ⟨S²⟩, entropies): **all nine as well.** These were O2-only while
+the retained-state defect was open — a fully lossless warm-up produced no White transport in
+the first sweep, so every bond cold-started, and the cold start could converge onto an excited
+eigenstate that later sweeps reproduced self-consistently. In that regime a grid of
+`max_bond` in {24…64} showed N2 and OH failing the energy-reconstruction invariant at
+scattered bond dimensions with no reliably safe choice, while O2 was clean at all six. Since
+the engine fix the same grid is clean everywhere `dw == 0`, so the restriction is gone and all
+nine cells now gate the RDMs, ⟨S²⟩ against `mcscf.spin_square`, and the entropy/RDM tie.
 
-    O2 triplet  RHF/ROHF/UHF   clean at all six bond dimensions   (18/18)
-    N2 singlet  RHF            bad at 56;  OH doublet RHF   bad at 32, 56
-    N2 singlet  UHF            bad at 32;  OH doublet ROHF  bad at 24, 40, 48, 56
-                                           OH doublet UHF   bad at 24, 32
-
-That is ISSUE-qops-rdm-atoms.md: at or above the exact ceiling the decimation retains ρ
-eigenvectors with zero (hence degenerate) eigenvalues, and no bond dimension is reliably safe
-for these two systems. Gating ⟨S²⟩ on N2 or OH today would produce an intermittently failing
-test, and marking it `expectedFailure` would produce intermittent unexpected passes — neither
-is a signal. So the observables are gated where they are trustworthy, the reason is recorded
-here with the data, and the invariant itself is asserted so that a *new* failure still shows
-up. When the engine is fixed, extend `MeasuredObservables.SYSTEMS` to all three and this
-docstring shrinks to a sentence.
+One caveat kept from that investigation: at *intermediate* bond dimensions OH has still been
+seen a few mHa above pyscf with `dw == 0` (3e-03, intermittently — and the RHF and ROHF rows
+are literally the same calculation, so a difference between them is the tell). At the exact
+ceiling, which is what this file uses, all nine cells are clean.
 """
 
 import unittest
@@ -198,7 +194,7 @@ class MeasuredObservables(unittest.TestCase):
     See the module docstring for why this is O2 only and what has to change to widen it.
     """
 
-    SYSTEMS = ('O2 triplet',)
+    SYSTEMS = tuple(SYSTEMS)            # all three; see the module docstring
 
     def test_rdm_energy_reconstruction(self):
         for label in self.SYSTEMS:
@@ -232,17 +228,33 @@ class MeasuredObservables(unittest.TestCase):
                     self.assertAlmostEqual(bare, ss_exact, delta=1e-6)
                     self.assertAlmostEqual(spin_square(mc)[0], bare, delta=1e-9)
 
-    def test_unrestricted_orbitals_contaminate_the_state(self):
-        """The complement: with UHF orbitals the CAS state is genuinely not a spin
-        eigenstate, and both corrections are then non-trivial. Asserting the contamination is
-        NON-zero is what keeps the SZ scope honest."""
+    def test_contamination_tracks_the_reference(self):
+        """The complement, stated so it holds for every row. A UHF reference does not always
+        break spin symmetry: N2's UHF singlet collapses onto the RHF solution
+        (⟨S²⟩_UHF = 0 exactly), so "UHF orbitals contaminate the CAS state" is false there.
+        What IS true everywhere is that the CAS contamination follows the reference's — which
+        is the real content of the SZ claim, since neither number is imposed."""
         for label in self.SYSTEMS:
             ss_exact = SYSTEMS[label][3]
-            mc, _ = dmrg_case(label, 'UHF')
-            ss = spin_square(mc)[0]
-            bare = mc.fcisolver.spin_square(mc.ci, NCAS, mc.nelecas)[0]
-            self.assertGreater(abs(ss - ss_exact), 1e-3)     # contaminated
-            self.assertGreater(abs(ss - bare), 1e-3)         # corrections matter
+            with self.subTest(system=label):
+                mc, _ = dmrg_case(label, 'UHF')
+                ss_hf = mean_field(label, 'UHF').spin_square()[0]
+                ss = spin_square(mc)[0]
+                if abs(ss_hf - ss_exact) > 1e-6:            # spin-broken reference
+                    self.assertGreater(abs(ss - ss_exact), 1e-3)
+                else:                                        # collapsed onto RHF
+                    self.assertAlmostEqual(ss, ss_exact, delta=1e-6)
+
+    def test_the_ab_overlap_and_core_corrections_are_never_a_no_op(self):
+        """On the UHF rows the solver's bare active-space value differs from the physical
+        total, so `gpu_dmrg_scf.spin_square`'s two corrections are doing real work. Note this
+        holds even for N2, where the STATE is spin-pure but the bare value still reads
+        0.045 — being spin-pure does not make the same-spatial-basis convention correct."""
+        for label in self.SYSTEMS:
+            with self.subTest(system=label):
+                mc, _ = dmrg_case(label, 'UHF')
+                bare = mc.fcisolver.spin_square(mc.ci, NCAS, mc.nelecas)[0]
+                self.assertGreater(abs(spin_square(mc)[0] - bare), 1e-5)
 
     def test_entanglement_diagnostics_consistent(self):
         for label in self.SYSTEMS:

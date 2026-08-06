@@ -104,7 +104,14 @@ class UnrestrictedCASCI(unittest.TestCase):
         cls.e_fci, cls.civec = fci.direct_uhf.kernel(
             cls.h1, cls.g2, NCAS, cls.ref.nelecas, ecore=cls.ecore)
 
-        cls.mc = DMRGCASCI(m, NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10)
+        # dav_rtol tightened from its 1e-7 default because this file compares RDMs
+        # ELEMENTWISE against exact FCI, and the Davidson residual is what caps that: at the
+        # default, 1-RDM elements land ~2e-08 from FCI and individual 2-RDM elements have been
+        # seen at 2.3e-07 — enough to make a 1e-7 assertion fail intermittently. At 1e-9 the
+        # measured accuracy is ~2e-10 (python/VALIDATION.md §6), so the tolerances below have
+        # real margin. The energy needs none of this; it is second order in the same error.
+        cls.mc = DMRGCASCI(m, NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10,
+                           solver_kwargs={'tuning': {'dav_rtol': 1e-9}})
         cls.mc.verbose = 0
         cls.mc.kernel()
 

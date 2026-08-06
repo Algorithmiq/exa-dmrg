@@ -5,21 +5,24 @@ Same four atoms (Li, Be, N, F), same active spaces, same assertions: the spin-re
 1-RDM from DMRG-CASCI must match the CASCI one, carry the right electron counts, and be
 symmetric.
 
-Two adaptations, both forced by scope (see plan.md §5):
+Two adaptations forced by scope (see plan.md §5), plus a note on what these four cases now
+gate:
 
 - **`nroots > 1` is unsupported** — the engine is single-root. Upstream selects root 0 of 2
   for Li and root 3 of 4 for F. Here every case is the *ground* state of its `(N, 2Sz)`
   sector at `nroots = 1`, and `test_nroots_guard` asserts the excited-state request raises
   `NotImplementedError` rather than quietly returning the ground state. The F system is kept
   as its sector's ground state, so all four atoms still contribute.
-- **Three cases are `expectedFailure` against a known ENGINE defect** (Li/Be/N), not an
-  interface one: the RDMs come back inconsistent with the converged MPS even though the sweep
-  energy is exact and `dw == 0`. See ISSUE-qops-rdm-atoms.md and its reproducer, which drives
-  `_dmrg_qops` directly with no interface involved. `unittest.expectedFailure` is used rather
-  than a pytest mark so the file behaves the same under `pytest` and plain `unittest`; both
-  report an unexpected pass, which is what should happen when the engine is fixed. Note the
-  affected set is not stable across processes — Li in particular has been seen passing — so
-  these may xpass intermittently.
+- **All four atoms pass.** Li/Be/N were `expectedFailure` against a known engine defect
+  (exact sweep energy and `dw == 0`, yet RDMs inconsistent with the retained MPS) until that
+  was fixed on the engine side: the root cause was a *retained-state* defect, not a
+  measurement one — a fully lossless warm-up produced no White transport in the first sweep,
+  so every bond cold-started, and the cold start's fixed-pattern seed could converge onto an
+  excited eigenstate that later sweeps then reproduced self-consistently. These four cases
+  are now the regression gate for that fix, which is why the energy-reconstruction invariant
+  is asserted alongside the RDM comparison rather than instead of it: it is what caught the
+  defect in the first place, and Li had a *correct* ⟨S²⟩ while its RDMs were wrong, so ⟨S²⟩
+  alone was never a sufficient canary.
 - **No `fix_spin(shift=10.0)` on the reference.** A spin penalty has no counterpart in an SZ
   engine, so applying it to the oracle but not the solver would compare different
   Hamiltonians. Instead each case *asserts* ⟨S²⟩ against the expected `S(S+1)` — for these
@@ -58,8 +61,8 @@ def dmrgci_rdm1s(mf, norb, nelec):
 
 # `rdm_energy_residual` / `rdm_tolerance` moved to _common.py: the unrestricted gate needs the
 # same invariant through the 5-block spin-resolved energy expression, and one definition of it
-# beats two. It is the ONLY check that caught every failing case here — Li has the correct
-# ⟨S²⟩ while its RDMs are wrong, so ⟨S²⟩ is not a sufficient canary.
+# beats two. It was the ONLY check that caught every case of the retained-state defect — Li
+# had a correct ⟨S²⟩ while its RDMs were wrong — so it stays asserted here as the regression.
 
 
 @requires_engine
@@ -94,7 +97,6 @@ class KnownValues(unittest.TestCase):
         # tolerance would flag legitimate truncation. These fixtures run at dw == 0.
         self.assertLess(rdm_energy_residual(mc), rdm_tolerance(mc))
 
-    @unittest.expectedFailure   # ENGINE defect, see ISSUE-qops-rdm-atoms.md
     def test_make_rdm1s_Li(self):
         # Test case Li atom (doublet): ROHF reference orbitals.
         mol = gto.Mole(atom='Li 0 0 0', basis='def2-SVP', spin=1).build()
@@ -102,7 +104,6 @@ class KnownValues(unittest.TestCase):
         # three electrons in five orbitals; doublet ground state -> S(S+1) = 0.75
         self._check(mf, 5, 3, 2.0, 1.0, 0.75)
 
-    @unittest.expectedFailure   # ENGINE defect, see ISSUE-qops-rdm-atoms.md
     def test_make_rdm1s_Be(self):
         # Test case Be atom (singlet): RHF reference orbitals.
         mol = gto.Mole(atom='Be 0 0 0', basis='def2-SVP', spin=0).build()
@@ -110,7 +111,6 @@ class KnownValues(unittest.TestCase):
         # four electrons in six orbitals (1s2s2p3s); singlet -> S(S+1) = 0
         self._check(mf, 6, 4, 2.0, 2.0, 0.0)
 
-    @unittest.expectedFailure   # ENGINE defect, see ISSUE-qops-rdm-atoms.md
     def test_make_rdm1s_N(self):
         # Test case N atom (quartet): ROHF reference orbitals.
         mol = gto.Mole(atom='N 0 0 0', basis='def2-SVP', spin=3).build()
