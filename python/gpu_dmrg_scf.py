@@ -40,6 +40,8 @@ Limitations, all deliberate (see ``plan.md`` §5):
 
 ===============================================  ==================================
 ``nroots > 1``, state-average, state-specific    unsupported (single-root engine)
+one-orbital active space (``ncas < 2``)          rejected — a two-site sweep needs
+                                                 at least one bond
 point-group symmetry (``orbsym`` / ``wfnsym``)   ignored, warned once per run
 3-/4-RDMs, ``trans_rdm12``, NEVPT2               unsupported (not in the engine)
 MPS restart across macroiterations               not implemented — every
@@ -453,6 +455,23 @@ class DMRGCI(lib.StreamObject):
             raise NotImplementedError(
                 'the qops engine is single-root; nroots = %d is unsupported. '
                 'State-average / state-specific wrappers are out of scope.' % self.nroots)
+        if norb < 2:
+            # The engine sweeps two sites at a time, so it needs at least one bond.
+            # Below that it does NOT fail: it runs the full sweep schedule, retains no
+            # MPS, and returns a sentinel energy of 1e18 while has_mps() still reports
+            # True. CASCI happens to trip over it later (its default canonicalization
+            # calls make_rdm1, which raises "no retained MPS"), but a direct kernel()
+            # call, or CASSCF with canonicalization off, would take 1e18 as the energy.
+            # Rejecting it here is the difference between a clear error and a silently
+            # wrong number, so it is logged at ERROR — which pyscf writes to stderr
+            # unconditionally — as well as raised.
+            msg = ('the qops engine sweeps two sites at a time and needs at least one '
+                   'bond, i.e. at least 2 active orbitals; got norb = %d. A CAS(n,1) '
+                   'active space has no bond to optimize, and the engine would return a '
+                   'sentinel energy (1e18) rather than fail. Use pyscf\'s own FCI solver '
+                   'for a one-orbital active space.' % norb)
+            log.error(msg)
+            raise NotImplementedError(msg)
         if not self._warned_sym and _requests_symmetry(
                 kwargs.get('orbsym'), self.orbsym, self.wfnsym, self.groupname):
             self._warned_sym = True

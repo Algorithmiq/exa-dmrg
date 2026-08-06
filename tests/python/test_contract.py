@@ -187,6 +187,27 @@ class Guards(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             sol.approx_kernel(None, None, NORB, (2, 2))
 
+    def test_one_orbital_active_space_is_rejected_before_the_engine(self):
+        """A one-orbital active space has no bond, and the engine does not fail on it: it
+        runs the sweeps, retains no MPS, and returns 1e18 while has_mps() stays True. So
+        the guard is the only thing between CAS(n,1) and a silently wrong energy — CASCI
+        merely happens to trip later, in the canonicalization's make_rdm1 call, and a
+        direct kernel() would not trip at all. Integrals are None so that anything other
+        than NotImplementedError means the guard is not the first thing kernel() does."""
+        sol = DMRGCI()
+        for norb in (0, 1):
+            for call in (sol.kernel, sol.approx_kernel):
+                with self.assertRaises(NotImplementedError):
+                    call(None, None, norb, (norb, norb))
+
+    def test_two_orbitals_pass_the_active_space_guard(self):
+        """The bound must be `< 2`, not `< 3`: CAS(n,2) is one bond and is supported.
+        It gets past the guard and dies on the None integrals instead."""
+        sol = DMRGCI()
+        with self.assertRaises(Exception) as caught:
+            sol.kernel(None, None, 2, (1, 1))
+        self.assertNotIsInstance(caught.exception, NotImplementedError)
+
     def test_rdms_without_a_run_raise_runtime_error(self):
         """The MPS lives in the engine session, not in a cache keyed by the civec token,
         so a stale or absent session must fail loudly."""
