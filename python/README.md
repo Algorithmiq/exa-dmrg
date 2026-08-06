@@ -115,7 +115,7 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # 
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `83 passed` with no xfails. The three `xfail`s that used to live in `test_rdm1s.py`
+Expect `106 passed` with no xfails. The three `xfail`s that used to live in `test_rdm1s.py`
 were a **retained-state engine defect**, fixed 2026-08-05 — see
 [tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md), which is now
 a FIXED record plus the investigation that localised it. Those four atoms are the regression
@@ -127,7 +127,26 @@ Two ctest gates, split by what they need:
 | gate | needs | time | what it covers |
 |---|---|---|---|
 | `pyscf_contract` | nothing — no GPU, **no built extension** | ~1 s | the fcisolver contract: required members, forbidden ones absent, every upstream call shape binds, the guards, both integral conventions |
-| `pyscf_dmrgci` | the extension; a GPU for most cases | ~40 s | the above plus everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference |
+| `pyscf_dmrgci` | the extension; a GPU for most cases | ~50 s | the above plus everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, and the engine gates end to end |
+
+`pyscf_dmrgci` collects the whole `tests/python/` directory, so a new test file needs no
+CMake edit.
+
+**Engine gates** ([tests/python/test_engine_gates.py](../tests/python/test_engine_gates.py))
+are worth calling out, because `test_contract.py` only proves the gate kwargs are *accepted*
+— a signature check passes just as well if `_engine_kwargs()` drops one on the floor. That
+file sets each gate, runs a real solve, and holds it to what the gate promises: `ooc`,
+`ab_offload`, `form_resident`, `no_compshell`, `gemm_streams`, `async_ooc` and a 1-rank
+`comm` must be **bit-identical** to the default (`==` on the energy, exact 0 on the RDMs);
+`measure_sweep` and `dav_rtol` must move the result by the documented amount. Two results
+there are worth knowing:
+
+* `pq_stored=1` (mode A) is the one same-math gate that is **not** bit-identical. It reaches
+  the same P/Q by different arithmetic, so on a truncated state it can move the energy by
+  ~1e-14 and the RDMs by ~1e-12. It is gated at a tolerance for that reason.
+* Chunk budgets (`gpu_chunk_doubles`, `plan_batch`) are deliberately gated only on
+  correctness, never bit-identity — different chunk boundaries are allowed to change FP
+  summation order.
 
 Run `pyscf_contract` first when something breaks: it is the fast one, it cannot be masked
 by a build failure, and it is what catches the *invisible* regression — adding a
@@ -276,6 +295,17 @@ means `max_bond=6, e_conv=8`. For "6 orbitals, 8 electrons" you want
 
 **`NotImplementedError: the qops engine is single-root`** — `nroots > 1`, state-average and
 state-specific are out of scope. So are `trans_rdm12` and NEVPT2.
+
+**`RuntimeError: std::bad_cast` from a `tuning` value** — a *bool* gate was given something
+that is not a `bool`. `tuning={'no_compshell': 1}` raises; `tuning={'no_compshell': True}`
+works. The message names neither the key nor the expected type, so check the type column of
+the gate table in [docs/api.md](../docs/api.md). Tristate gates (`ab_offload`,
+`form_resident`, `gemm_streams`, `measure_sweep`) *do* take ints — −1/0/1.
+
+**`DMRG_QOPS_WARMUP_BD` seems to be ignored.** It is, through this interface. `warmup_bond`
+travels on `compute()` rather than the constructor and `DMRGCI` always passes it explicitly,
+so the explicit kwarg wins over the environment default every time. Set
+`solver.warmup_bond` instead.
 
 **`WARN: point-group symmetry is ignored`** — expected and harmless: the engine targets
 `(N, 2Sz)` sectors only and has no irrep gate. On a system whose ground state is not the
