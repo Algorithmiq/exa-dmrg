@@ -115,19 +115,21 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # 
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `140 passed` with no xfails. The three `xfail`s that used to live in `test_rdm1s.py`
+Expect `160 passed, 1 xfailed`. The three `xfail`s that used to live in `test_rdm1s.py`
 were a **retained-state engine defect**, fixed 2026-08-05 — see
 [tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md), which is now
 a FIXED record plus the investigation that localised it. Those four atoms are the regression
-gate. Cases that drive the engine skip themselves cleanly when no CUDA device is present, so
-the suite stays green on a GPU-less machine.
+gate. The one remaining `xfail` is deliberate and open: it is `KnownTrap` in
+`test_truncated_convergence.py`, holding issue #5 in place until an escaping method lands
+(see below). Cases that drive the engine skip themselves cleanly when no CUDA device is
+present, so the suite stays green on a GPU-less machine.
 
 Two ctest gates, split by what they need:
 
 | gate | needs | time | what it covers |
 |---|---|---|---|
 | `pyscf_contract` | nothing — no GPU, **no built extension** | ~1 s | the fcisolver contract: required members, forbidden ones absent, every upstream call shape binds, the guards, both integral conventions |
-| `pyscf_dmrgci` | the extension; a GPU for most cases | ~45 s | the above plus everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, the engine gates, and the stock-PySCF driver surfaces end to end |
+| `pyscf_dmrgci` | the extension; a GPU for most cases | ~70 s | the above plus everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
 
 `pyscf_dmrgci` collects the whole `tests/python/` directory, so a new test file needs no
 CMake edit.
@@ -186,6 +188,59 @@ there are worth knowing:
 * Chunk budgets (`gpu_chunk_doubles`, `plan_batch`) are deliberately gated only on
   correctness, never bit-identity — different chunk boundaries are allowed to change FP
   summation order.
+
+**The truncated regime**
+([tests/python/test_truncated_convergence.py](../tests/python/test_truncated_convergence.py))
+is the newest file and closes the suite's largest blind spot. Every *other* physics gate pins
+`max_bond` at `4**(ncas//2)` or above, where the MPS spans the full CI space: `dw` is 0, the
+energy is exact, and two sweeps converge it. In that regime DMRG is an expensive exact
+diagonalization, so nothing that only breaks under approximation can be seen — and three
+defects were living there at once: issue #5, the sweep-cap defaults (§8), and the dw-aware
+tolerance in `_common.rdm_tolerance`, which was written for truncated states and had never
+run with `dw > 0`. The file gates four things on H2O/6-31G CAS(8,6) below its ceiling:
+
+* **E(M) is monotone non-increasing and converges to CASCI.** Variationally the M-manifold
+  sits inside the M'-manifold for M' > M, so a *rise* is not truncation error — it means the
+  larger-M run converged to a worse stationary point.
+* **The measurement layer with `dw > 0`** — the energy-reconstruction invariant inside
+  `50*dw` (and *not* trivially inside it: `residual/dw` is 2-3 here, which is what pins that
+  50 to something measured), RDM traces and the `Sum_r dm2[p,q,r,r] = (N-1) dm1[p,q]`
+  identity exact despite truncation, and the entropy family consistent.
+* **The sweep schedule is observable** at M=8: a 2-sweep cap reports `converged = False` and
+  costs 2.9 mHa, and a tighter `e_conv` buys more sweeps and a lower energy. At the ceiling
+  none of that is measurable, which is exactly why the bad defaults survived.
+* **`KnownTrap`** pins issue #5 with stretched N2/STO-3G CAS(6,6), where M=64 converges to a
+  state 5.4e-02 above exact CI with `dw = 0.000e+00` and `converged() == True`. The
+  monotonicity test there is an `expectedFailure` on purpose, so it turns into a suite
+  *failure* the day the default changes rather than sitting silent like a skip. The rest of
+  the class passes and characterizes the trap — including the one diagnostic that fires
+  without a reference: `<S^2>` comes out **12** (S = 3, a septet) in a 2Sz = 0 run.
+
+**The variable that decides all of this is `warmup_bond`,** and the finding is worth stating
+on its own. `DMRGCI` defaults it to 0, which the engine reads as *seed the warm-up at
+`max_bond`*: the sweep gets the full variational manifold at the first bond and can settle
+into a stationary point of it. Growing into the target instead escapes. Measured on two
+independent strongly-correlated cells, same code, same bond dimension, same sweep schedule:
+
+| cell | M | `warmup_bond = 0` (default) | `warmup_bond = 16` |
+|---|---|---|---|
+| N2/STO-3G CAS(6,6) r=2.0 | 24, 32, 64 | +5.41e-02, `<S²>` = 12.0 — 3/3 repeats | **0.00e+00**, `<S²>` = 0 — 3/3 |
+| N2/cc-pVDZ CAS(10,10) r=2.0 | 32 | +7.94e-02, `<S²>` = 12.0 | +1.08e-02 |
+| " | 64 | +7.72e-02, `<S²>` = 12.0 | +3.44e-03 |
+| " | 128 | +1.19e-04 | +1.03e-04 |
+
+The trap is deterministic at the default and absent with a reduced seed, and on CAS(10,10) a
+reduced seed turns a *non-monotone* ladder with two septet traps into a clean monotone one.
+It costs sweeps — that cell's M=64 run goes from 10 sweeps to 29 — because at the default it
+was converging into a trap rather than onto the ground state. A seed can also be too small:
+`warmup_bond = 4` on the CAS(6,6) cell landed in a triplet (+6.84e-03) once in three repeats.
+`test_truncated_convergence.KnownTrap.test_a_reduced_warmup_escapes_the_trap` is the
+regression gate on the escape.
+
+The interactive counterpart is
+[examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py) — run a
+bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two runs with
+`--json` / `--baseline` to tell whether a new escaping method actually escapes.
 
 Run `pyscf_contract` first when something breaks: it is the fast one, it cannot be masked
 by a build failure, and it is what catches the *invisible* regression — adding a
