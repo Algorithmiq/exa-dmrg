@@ -371,9 +371,24 @@ default `wfnsym`, a symmetry-restricted CASCI and this solver can legitimately c
 different states.
 
 **CASSCF feels slow.** There is no MPS restart yet, so every macroiteration pays a full
-warm-up plus the full sweep schedule. Keep `mc.max_cycle_macro` modest, lean on
-`approx_n_sweeps`, or prefer CASCI on already-good orbitals. At `mc.verbose >= 4` PySCF
-also asks for ⟨S²⟩ every macroiteration; `mc.fcisolver.want_s2 = False` opts out.
+warm-up plus the full sweep schedule. Keep `mc.max_cycle_macro` modest, **loosen
+`approx_e_conv`** (not `approx_n_sweeps` — see below), or prefer CASCI on already-good
+orbitals. At `mc.verbose >= 4` PySCF also asks for ⟨S²⟩ every macroiteration;
+`mc.fcisolver.want_s2 = False` opts out.
+
+**Do not cut the sweep caps to save time.** `n_sweeps` (default 20) and `approx_n_sweeps`
+(default 8) are *caps*; `e_conv` / `approx_e_conv` are meant to be what actually stops the
+run. A binding cap turns a controlled approximation — "stop once the energy moves by less
+than the tolerance" — into an arbitrary one: "stop after N sweeps, wherever you are". On
+N2/cc-pVDZ CAS(10,10) stretched at `max_bond = 128`, `e_conv = 1e-5` needs **7** sweeps, and
+the former `approx_n_sweeps = 4` stopped at +5.1e-04 against +1.05e-04 converged — five times
+worse, feeding exactly that error into the CASSCF orbital gradient. The caps cost nothing
+where the solve is easy: at `max_bond = 256` the same system converges in **2** sweeps
+whatever the cap is. If CASSCF is slow, loosen the tolerance, which is the controlled knob.
+
+Both defaults were raised on 2026-08-06 (`n_sweeps` 8 → 20, `approx_n_sweeps` 4 → 8). This
+was invisible for a long time because at `max_bond = 4**(ncas//2)` the CI is exact and
+everything converges in 2 sweeps — and every physics gate in the suite sits at that ceiling.
 
 **`mcscf.spin_square(mc)` raises `AssertionError`** — pyscf's helper calls
 `fci.spin_op.spin_square(...)` *without* passing `fcisolver` (`mcscf/addons.py:833`), so it

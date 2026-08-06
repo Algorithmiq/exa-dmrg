@@ -309,7 +309,7 @@ class DMRGCI(lib.StreamObject):
         RDMs and would double-count the α/β overlap.
     """
 
-    def __init__(self, mol=None, max_bond=1000, e_conv=1e-7, n_sweeps=8,
+    def __init__(self, mol=None, max_bond=1000, e_conv=1e-7, n_sweeps=20,
                  warmup_bond=0, ooc=None, n_threads=None, gpu_device=None,
                  profiling=0, scratch_dir=None, tuning=None):
         self.mol = mol
@@ -323,10 +323,24 @@ class DMRGCI(lib.StreamObject):
         # --- run schedule (dmrgscf: maxM / tol / maxIter) ---
         self.max_bond = max_bond
         self.e_conv = e_conv
+        # Both sweep counts are CAPS, and `e_conv` is meant to be what actually stops the run.
+        # They are set high enough that the tolerance binds first, because a binding cap turns a
+        # *controlled* approximation ("stop when the energy moves by less than e_conv") into an
+        # arbitrary one ("stop after N sweeps, wherever you happen to be"). Measured on
+        # N2/cc-pVDZ CAS(10,10), stretched, which needs genuine truncation:
+        #
+        #   max_bond=256 (converged regime)  2 sweeps, whatever the cap — raising it costs 0
+        #   max_bond=128, e_conv=1e-7       10 sweeps; the old default of 8 was the constraint
+        #   max_bond=128, e_conv=1e-5        7 sweeps; the old approx default of 4 stopped at
+        #                                    +5.1e-04 vs +1.05e-04 converged, ~5x worse
+        #
+        # So the cap is free where the solve is easy and load-bearing where it is not. At
+        # max_bond = 4**(ncas//2) everything converges in 2 sweeps and none of this is visible,
+        # which is why it went unnoticed: every physics gate in the suite sits at that ceiling.
         self.n_sweeps = n_sweeps            # MAXIMUM; e_conv can stop earlier
         self.warmup_bond = warmup_bond      # 0 = max_bond
-        self.approx_n_sweeps = 4            # approx_kernel: fewer sweeps ...
-        self.approx_e_conv = 1e-5           # ... and a looser criterion
+        self.approx_n_sweeps = 8            # approx_kernel: fewer sweeps ...
+        self.approx_e_conv = 1e-5           # ... and a looser criterion (this is the real lever)
 
         # --- engine gates (docs/api.md) ---
         self.gpu = True                     # ALWAYS the GPU engine, passed explicitly

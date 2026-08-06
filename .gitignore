@@ -36,6 +36,11 @@ nodex/
 # Built Singularity/Apptainer image (multi-GB) — never commit
 *.sif
 
+# Scratch FCIDUMPs dropped at the repo root by PySCF-driven examples/probes.
+# Anchored to the root on purpose: the fixtures under tests/data/ stay tracked.
+/*.fcidump
+/FCIDUMP
+
 # Note: FCIDUMP test fixtures under tests/data/ are intentionally tracked; paper.pdf is tracked.
 
 # Quarto site build (docs/ renders in CI; see .github/workflows/docs.yml)
