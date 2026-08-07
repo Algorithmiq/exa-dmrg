@@ -39,31 +39,50 @@ namespace {
 // accumulates across chunks through the sequential same-stream launches.
 // voff entries < 0 are U-BACKED (~offset — an identity-O^L term reduces its stage-1 output
 // directly, no stage-2 copy).
+// σ block lengths span orders of magnitude (a dominant sector against an edge one), so BLOCKS
+// CLAIM FIXED-SIZE CHUNKS OF THE TOTAL WORK and binary-search the per-group chunk prefix for their
+// group — a fixed grid per group would give the longest block the same threads as the shortest and
+// leave the device idle on it. All threads of a block stay in one group (coalesced), and each
+// element keeps exactly one owner, so the accumulation order is unchanged (deterministic).
+constexpr int kRedChunk = 1024;
 __global__ void red_gather_kernel(const double* V, const double* U, double* sig, const int* g_soff,
                                   const int* g_len, const int* g_elo, const int* g_ehi,
-                                  const int* voff, const double* zeta, int ng) {
-    const int g = blockIdx.x;
-    if (g >= ng) return;
-    const int len = g_len[g], lo = g_elo[g], hi = g_ehi[g];
-    double* s = sig + g_soff[g];
-    for (int e = blockIdx.y * blockDim.x + threadIdx.x; e < len;
-         e += gridDim.y * blockDim.x) {
-        double acc = s[e];
-        for (int j = lo; j < hi; ++j) {
-            const int o = voff[j];
-            acc += zeta[j] * (o >= 0 ? V[o + e] : U[~o + e]);
+                                  const int* g_cpre, const int* voff, const double* zeta, int ng,
+                                  long nchunk) {
+    const int cbase = g_cpre[0];  // the descriptors are a slice of the run's global arrays
+    for (long ch = blockIdx.x; ch < nchunk; ch += gridDim.x) {
+        int blo = 0, bhi = ng - 1;
+        while (blo < bhi) {
+            const int mid = (blo + bhi + 1) / 2;
+            if (g_cpre[mid] - cbase <= ch) blo = mid; else bhi = mid - 1;
         }
-        s[e] = acc;
+        const int g = blo;
+        const int len = g_len[g], lo = g_elo[g], hi = g_ehi[g];
+        const long e0 = (ch - (g_cpre[g] - cbase)) * kRedChunk;
+        const int e1 = static_cast<int>(e0 + kRedChunk < len ? e0 + kRedChunk : len);
+        double* s = sig + g_soff[g];
+        for (int e = static_cast<int>(e0) + threadIdx.x; e < e1; e += blockDim.x) {
+            double acc = s[e];
+            for (int j = lo; j < hi; ++j) {
+                const int o = voff[j];
+                acc += zeta[j] * (o >= 0 ? V[o + e] : U[~o + e]);
+            }
+            s[e] = acc;
+        }
     }
 }
 
 // Zero the formed op slots in ONE launch (one block per slot) — replaces a per-slot cudaMemset loop,
 // which on WSL2 is hundreds of separate API calls per bond (dominant launch overhead in the forming pass).
 __global__ void zero_kernel(double* const* slot, const int* len, int n) {
+    // grid.y spreads a long slot over several blocks; the slot lengths differ by orders of
+    // magnitude, so one block per slot would let the longest one set the kernel's duration.
     const int b = blockIdx.x;
     if (b >= n) return;
     double* p = slot[b];
-    for (int e = threadIdx.x; e < len[b]; e += blockDim.x) p[e] = 0.0;
+    for (int e = blockIdx.y * blockDim.x + threadIdx.x; e < len[b];
+         e += gridDim.y * blockDim.x)
+        p[e] = 0.0;
 }
 
 // Device forming, GROUPED: one OUTPUT block per grid.x (element tiles over grid.y), sequential
@@ -81,9 +100,23 @@ __global__ void form_grouped_kernel(double* const* dst, const int* elems, const 
     if (o >= nout) return;
     const int n = elems[o], rw = rows[o], cl = cols[o], lo = clo[o], hi = chi[o];
     double* d = dst[o];
+    if (rw > 0 && cl > 0 && static_cast<long>(rw) * cl == n) {
+        // Iterate (row, column) instead of a flat index: the transposed source needs r and c, and
+        // deriving them from a flat index costs an integer division AND modulo per element (the
+        // device emulates both). Rows over grid.y, columns over the threads (coalesced).
+        for (int r = blockIdx.y; r < rw; r += gridDim.y)
+            for (int c = threadIdx.x; c < cl; c += blockDim.x) {
+                const int e = r * cl + c;
+                double acc = 0.0;
+                for (int j = lo; j < hi; ++j)
+                    acc += w[j] * (tr[j] ? src[j][c * rw + r] : src[j][e]);
+                d[e] = acc;
+            }
+        return;
+    }
     for (int e = blockIdx.y * blockDim.x + threadIdx.x; e < n; e += gridDim.y * blockDim.x) {
         double acc = 0.0;
-        const int r = e / cl, c = e % cl;
+        const int r = cl > 0 ? e / cl : 0, c = cl > 0 ? e % cl : 0;
         for (int j = lo; j < hi; ++j) acc += w[j] * (tr[j] ? src[j][c * rw + r] : src[j][e]);
         d[e] = acc;
     }
@@ -324,6 +357,8 @@ struct GpuCompBs::Impl {
     double* d_red_zeta = nullptr;
     int* d_rg_soff = nullptr;
     int* d_rg_len = nullptr;
+    int* d_rg_cpre = nullptr;  // per-group chunk prefix (the reduction kernel's work map)
+    std::vector<int> h_rg_cpre;  // host copy — the launch needs the chunk count of its range
     int* d_rg_elo = nullptr;
     int* d_rg_ehi = nullptr;
 
@@ -345,6 +380,7 @@ struct GpuCompBs::Impl {
     std::vector<int> chunks_fg;  // rolling: per-chunk [lo,hi) group-range pairs (host side)
     int* d_fg_elems = nullptr;  // segments of ONE packed pool slot: [elems|rows|cols|clo|chi]
     int* d_fg_rows = nullptr;
+    int fg_max_rows = 1;       // tallest forming group — sizes the kernel's row parallelism
     int* d_fg_cols = nullptr;
     int* d_fg_clo = nullptr;
     int* d_fg_chi = nullptr;
@@ -602,6 +638,11 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             check_cuda(cudaMemcpy(im.d_cf_w, hw.data(), nf * sizeof(double), cudaMemcpyHostToDevice), "H2D fw");
             check_cuda(cudaMemcpy(im.d_cf_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D ft");
             check_cuda(cudaMemcpy(im.d_fg_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D gd");
+            // The tallest group decides how much row parallelism the launch needs: sizing grid.y
+            // by the group COUNT (as before) gave a 7000-row output the same threads as a 10-row
+            // one. Short groups only leave block slots idle, which is cheap.
+            im.fg_max_rows = 1;
+            for (int v : gr) im.fg_max_rows = std::max(im.fg_max_rows, v);
             up_i(im.d_fg_elems, ge);
             up_i(im.d_fg_rows, gr);
             up_i(im.d_fg_cols, gc);
@@ -625,14 +666,22 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                            "H2D zo");
                 check_cuda(cudaMemcpy(dzn, zn.data(), zo.size() * sizeof(int), cudaMemcpyHostToDevice),
                            "H2D zn");
-                zero_kernel<<<static_cast<int>(zo.size()), 128>>>(dzo, dzn, static_cast<int>(zo.size()));
+                int zmax = 1;
+                for (int v : zn) zmax = std::max(zmax, v);
+                zero_kernel<<<dim3(static_cast<int>(zo.size()), std::min((zmax + 127) / 128, 64)),
+                              128>>>(dzo, dzn, static_cast<int>(zo.size()));
                 check_cuda(cudaGetLastError(), "zero_kernel");
             }
             if (ng_ctor) {
-                form_grouped_kernel<<<dim3(ng_ctor, 32), 128>>>(
+                const int fy = std::min(im.fg_max_rows, 128);
+                form_grouped_kernel<<<dim3(ng_ctor, fy), 128>>>(
                     im.d_fg_dst, im.d_fg_elems, im.d_fg_rows, im.d_fg_cols, im.d_fg_clo,
                     im.d_fg_chi, im.d_cf_src, im.d_cf_w, im.d_cf_tr, ng_ctor);
                 check_cuda(cudaGetLastError(), "form_grouped ctor");
+                // Keep the constructor's forming INSIDE this phase. Dropping this sync does not
+                // save the work — it lets it run past the phase boundary, where the next
+                // collective (which synchronises the stream) waits for it and reports the time as
+                // its own. Measured: removing it moved ~60 s per sweep into the comp-S allreduce.
                 check_cuda(cudaDeviceSynchronize(), "sync form");
             }
         }
@@ -714,17 +763,29 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         const std::size_t ng = gs.size();
         im.d_red_voff = pii(5, voff.size());
         im.d_red_zeta = pd(6, zeta.size());
-        int* gi4 = pii(7, 4 * ng);  // one packed slot: [σ-offsets | lens | entry-lo | entry-hi]
+        // Chunk prefix over ALL groups (the kernel's work map; a chunk range slices it like the
+        // other descriptors).
+        std::vector<int> gcp(ng + 1, 0);
+        long acc_ch = 0;
+        for (std::size_t g = 0; g < ng; ++g) {
+            gcp[g] = static_cast<int>(acc_ch);
+            acc_ch += (gl[g] + kRedChunk - 1) / kRedChunk;
+        }
+        gcp[ng] = static_cast<int>(acc_ch);
+        int* gi4 = pii(7, 5 * ng + 1);  // [σ-offsets | lens | entry-lo | entry-hi | chunk-prefix]
         im.d_rg_soff = gi4;
         im.d_rg_len = gi4 + ng;
         im.d_rg_elo = gi4 + 2 * ng;
         im.d_rg_ehi = gi4 + 3 * ng;
+        im.d_rg_cpre = gi4 + 4 * ng;
         up_i(im.d_red_voff, voff);
         up_d(im.d_red_zeta, zeta);
         up_i(im.d_rg_soff, gs);
         up_i(im.d_rg_len, gl);
         up_i(im.d_rg_elo, ge0);
         up_i(im.d_rg_ehi, ge1);
+        up_i(im.d_rg_cpre, gcp);
+        im.h_rg_cpre = gcp;
     }
 
     // Build a stage's colored/scaled GEMM groups + device pointer arrays, GROUPED WITHIN EACH CHUNK
@@ -953,7 +1014,7 @@ void GpuCompBs::pipeline_() {
                        "memset win");
         const int nfo = c.fg_hi - c.fg_lo;
         if (nfo) {
-            form_grouped_kernel<<<dim3(nfo, 32), 128>>>(
+            form_grouped_kernel<<<dim3(nfo, std::min(im.fg_max_rows, 128)), 128>>>(
                 im.d_fg_dst + c.fg_lo, im.d_fg_elems + c.fg_lo, im.d_fg_rows + c.fg_lo,
                 im.d_fg_cols + c.fg_lo, im.d_fg_clo + c.fg_lo, im.d_fg_chi + c.fg_lo,
                 im.d_cf_src, im.d_cf_w, im.d_cf_tr, nfo);
@@ -980,10 +1041,12 @@ void GpuCompBs::pipeline_() {
             // Adaptive element tiles: parallelism is nrg×tiles×128 threads — few-σ-block bonds
             // (edge/low-sector) need more tiles to fill the device. Determinism is unaffected
             // (each element is still owned by exactly one thread).
-            const int tiles = nrg >= 4096 ? 8 : nrg >= 512 ? 16 : 64;
-            red_gather_kernel<<<dim3(nrg, tiles), 128>>>(
+            const long nchunk = im.h_rg_cpre[c.rg_hi] - im.h_rg_cpre[c.rg_lo];
+            const int blocks = static_cast<int>(std::min<long>(nchunk > 0 ? nchunk : 1, 131072));
+            red_gather_kernel<<<blocks, 128>>>(
                 im.d_V, im.d_U, im.d_sig, im.d_rg_soff + c.rg_lo, im.d_rg_len + c.rg_lo,
-                im.d_rg_elo + c.rg_lo, im.d_rg_ehi + c.rg_lo, im.d_red_voff, im.d_red_zeta, nrg);
+                im.d_rg_elo + c.rg_lo, im.d_rg_ehi + c.rg_lo, im.d_rg_cpre + c.rg_lo,
+                im.d_red_voff, im.d_red_zeta, nrg, nchunk);
         }
         { double t = mark("prof sync (zeta reduction)"); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
     }

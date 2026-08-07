@@ -92,6 +92,20 @@ std::size_t gpu_total_vram_bytes();  // total device memory (bytes), 0 without C
 void gpu_res_prof_set_enabled(bool on);
 void gpu_res_prof_seconds(double out[5]);   // [h2d, gemm, kern, d2h, host-prep] cumulative seconds
 double gpu_res_gemm_flops();               // cumulative 2mnk of the resident executor (TFLOPS)
+long gpu_res_call_count();                 // cumulative executor invocations (fragmentation probe)
+// Region-broadcast volume/count: bytes moved and collectives posted. Together with the elapsed
+// time they separate a latency-bound transfer (many small collectives, poor effective rate) from a
+// bandwidth-bound one.
+double gpu_bcast_bytes_total();
+long gpu_bcast_call_count();
+// exec-kern decomposition (cumulative seconds): [res-zero, source gather, output reduce, region
+// accumulate]. The four parts have different fixes, so the summary reports them separately.
+void gpu_res_kern_split(double out[4]);
+// Measure this machine's collective throughput for the patterns the engine posts (in-place region
+// allreduce and broadcast, at several sizes) and print an [net] report on rank 0 — the reference a
+// rate in the sweep summary is read against.
+// COLLECTIVE; resets the broadcast counters so the probe's own traffic stays out of the sweep.
+void qops_net_probe();
 void gpu_res_prof_hpsplit(double out[7]);   // host-prep breakdown (op_dptr..out-split), profiling=3 detail
 
 // GPU batched GEMM with the same contract as batched_gemm: a list of row-major BatchGemm specs whose

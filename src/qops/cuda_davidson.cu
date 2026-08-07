@@ -148,13 +148,21 @@ double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h
         return r;
     };
     double nr = nrm2(dV.p);
-    if (nr < 1e-300) {  // stale/empty guess → the host path's xorshift randomize, then upload
+    if (nr < 1e-300) {
+        // Cold start — mirror of the host path's seeding (see davidson_ground_bs): the
+        // lowest-diagonal basis state (the target's dominant determinant, O(1) ground-state
+        // overlap) plus a small xorshift admixture. A plain fixed-pattern random start can
+        // converge onto an excited root (residual < rtol) and poison the whole run.
         std::vector<double> tmp(n);
         unsigned long sd = 12345;
         for (double& x : tmp) {
             sd ^= sd << 13; sd ^= sd >> 7; sd ^= sd << 17;
-            x = (sd % 20001) / 10000.0 - 1.0;
+            x = ((sd % 20001) / 10000.0 - 1.0) * 1e-3;
         }
+        int mi = 0;
+        for (int i = 1; i < n; ++i)
+            if (h_diag[i] < h_diag[mi]) mi = i;
+        tmp[mi] += 1.0;
         check_cuda(cudaMemcpy(dV.p, tmp.data(), nb, cudaMemcpyHostToDevice), "H2D rand");
         nr = nrm2(dV.p);
     }

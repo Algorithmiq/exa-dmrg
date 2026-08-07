@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -285,6 +286,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     // A pair that fits in one piece is scattered directly — bit-identical to the un-split path (and a
     // single non-transpose piece uses the block's own pointer, so a ctx-resident source still matches).
     struct Piece { int pair, c0, c1, r0, r1; };  // sources [c0,c1) × out-rows [r0,r1)
+    int fpq_calls = 0;          // executor invocations (groups) — the fragmentation probe
+    std::size_t fpq_res = 0;    // Σ res-pool doubles over all groups (Astack + Out volume)
     std::vector<Piece> pieces;
     std::vector<int> pair_npiece(pairs.size(), 0);
     for (int pi = 0; pi < static_cast<int>(pairs.size()); ++pi) {
@@ -346,6 +349,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
             ++phi;
         }
         const int ng = static_cast<int>(phi - plo);
+        ++fpq_calls;
+        fpq_res += res_acc;
         OpPool op;
         std::vector<DenseMatrix> Wmats;
         Wmats.reserve(ng);
@@ -466,6 +471,13 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         }
         plo = phi;
     }
+    if (qops_cfg().debug && qops_mpi().rank == 0)
+        // Fragmentation probe: calls ≈ res-volume / DMRG_WASTACK_CHUNK, and each call pays the
+        // executor's fixed per-call cost — many small calls mean the forming is latency-bound.
+        std::fprintf(stderr,
+                     "[FPQ] %c nout=%d nsrc=%d pairs=%zu pieces=%zu calls=%d res=%.2f GB%s\n",
+                     transpose_src ? 'P' : 'Q', nout, nsrc, pairs.size(), pieces.size(),
+                     fpq_calls, fpq_res * 8.0 / 1e9, out_base ? " (resident)" : "");
     return out;
 }
 
@@ -583,7 +595,11 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
     qops_allreduce_min(res_vote);
     const bool resident = res_vote != 0;
-    if (resident) out_ctx->alloc_resident(static_cast<std::size_t>(mpi ? ctotal : total));
+    // MPI: allocate at least ONE double so a rank owning NO outputs at this bond (small external
+    // sets near the chain edge at high rank counts) still gets a non-null resident base — a null
+    // base would silently divert it to the host path while the other ranks stay on the device one.
+    if (resident)
+        out_ctx->alloc_resident(static_cast<std::size_t>(mpi ? std::max<long>(ctotal, 1) : total));
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
             STC& C = stc[s * 2 + t];
@@ -757,7 +773,11 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
     qops_allreduce_min(res_vote);
     const bool resident = res_vote != 0;
-    if (resident) out_ctx->alloc_resident(static_cast<std::size_t>(mpi ? ctotal : total));
+    // MPI: allocate at least ONE double so a rank owning NO outputs at this bond (small external
+    // sets near the chain edge at high rank counts) still gets a non-null resident base — a null
+    // base would silently divert it to the host path while the other ranks stay on the device one.
+    if (resident)
+        out_ctx->alloc_resident(static_cast<std::size_t>(mpi ? std::max<long>(ctotal, 1) : total));
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
             STC& C = stc[s * 2 + t];

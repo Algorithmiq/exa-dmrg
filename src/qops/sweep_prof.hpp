@@ -76,7 +76,11 @@ struct ProfSnap {
     double b_csm = 0;  // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
     double fq_prep = 0, fq_cmp = 0;  // formPQ host internals (sources+outs+W+layout / MPI completion)
     double fq_wait = 0, fq_desc = 0;  // formPQ: async-OOC save wait / wastack host descriptors+Wsub
+    double ks[4] = {0, 0, 0, 0};      // exec-kern split [zero|gather|reduce|accumulate]
+    double bc_bytes = 0;              // region-broadcast bytes / collectives posted (all callers)
+    double bc_calls = 0;
     double b_csfg = 0;  // build/compS-form-gpu (MPI-GPU: device-form the matvec-S + region reduce)
+    double csg_bsb = 0;               // compS-form-gpu: the bs_block store walk
     double csg_rec = 0, csg_form = 0, csg_red = 0, csg_unp = 0;  // its sub-splits (recipe/form/reduce/unpack)
     double cs_bs = 0, cs_rec = 0, cs_mat = 0, cq_bs = 0, cq_mat = 0;  // forming sub-splits
     double cq_fold = 0, cq_pump = 0, cq_emit = 0;  // compPQ/match internals (fold caches/pump/emit)

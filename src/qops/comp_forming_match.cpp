@@ -168,9 +168,9 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
 #pragma omp parallel for collapse(2) schedule(dynamic, 1)
         for (int a = 0; a < nl; ++a)
             for (int sp = 0; sp < 2; ++sp) {
-                PXdesL[a][sp] = bs_diag_mul_left(bx.PX, bx.des[a][sp]);
-                desPXR[a][sp] = bs_diag_mul_right(bx.des[a][sp], bx.PX);
-                crePXR[a][sp] = bs_diag_mul_right(bx.cre[a][sp], bx.PX);
+                PXdesL[a][sp] = bs_diag_mul_left(bx.PX, bx.des(a, sp));
+                desPXR[a][sp] = bs_diag_mul_right(bx.des(a, sp), bx.PX);
+                crePXR[a][sp] = bs_diag_mul_right(bx.cre(a, sp), bx.PX);
             }
     }
 
@@ -192,8 +192,8 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
         enumerate(bx.IX);
         for (int a = 0; a < nl; ++a)
             for (int sp = 0; sp < 2; ++sp) {
-                enumerate(bx.cre[a][sp]);
-                enumerate(bx.des[a][sp]);
+                enumerate(bx.cre(a, sp));
+                enumerate(bx.des(a, sp));
                 if (sys) { enumerate(PXdesL[a][sp]); enumerate(desPXR[a][sp]); enumerate(crePXR[a][sp]); }
             }
         std::vector<std::pair<const DenseMatrix*, int>> copies;  // (source block, store slot)
@@ -277,9 +277,9 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
                             if (v != 0.0) emit(hostP, k, matmul(oa[t], oa[s]), bx.IX, 0.5 * v);
                         } else {
                             for (int l : Sorb) { const double v = ints.v(i, p, j, l, s, t);
-                                if (v != 0.0) emit(hostP, k, matmul(oP, oa[s]), bx.des[loc(X, l)][t], 0.5 * v); }
+                                if (v != 0.0) emit(hostP, k, matmul(oP, oa[s]), bx.des(loc(X, l), t), 0.5 * v); }
                             for (int gk : Sorb) { const double v = ints.v(i, gk, j, p, s, t);
-                                if (v != 0.0) emit(hostP, k, matmul(oa[t], oP), bx.des[loc(X, gk)][s], 0.5 * v); }
+                                if (v != 0.0) emit(hostP, k, matmul(oa[t], oP), bx.des(loc(X, gk), s), 0.5 * v); }
                             const double v = ints.v(i, p, j, p, s, t);
                             if (v != 0.0) emit(hostP, k, matmul(oa[t], oa[s]), bx.IX, 0.5 * v);
                         }
@@ -306,16 +306,16 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
                             if (s == t)
                                 for (int lam = 0; lam < 2; ++lam) {
                                     for (int l : Sorb) { const double v = ints.v(i, j, p, l, s, lam);
-                                        if (v != 0.0) emit(hostQ, k, matmul(oc[lam], oP), bx.des[loc(X, l)][lam], v); }
+                                        if (v != 0.0) emit(hostQ, k, matmul(oc[lam], oP), bx.des(loc(X, l), lam), v); }
                                     for (int gk : Sorb) { const double v = ints.v(i, j, gk, p, s, lam);
-                                        if (v != 0.0) emit(hostQ, k, matmul(oP, oa[lam]), bx.cre[loc(X, gk)][lam], v); }
+                                        if (v != 0.0) emit(hostQ, k, matmul(oP, oa[lam]), bx.cre(loc(X, gk), lam), v); }
                                     const double vpp = ints.v(i, j, p, p, s, lam);
                                     if (vpp != 0.0) emit(hostQ, k, matmul(oc[lam], oa[lam]), bx.IX, vpp);
                                 }
                             for (int l : Sorb) { const double v = ints.v(i, l, p, j, s, t);
-                                if (v != 0.0) emit(hostQ, k, matmul(oc[t], oP), bx.des[loc(X, l)][s], -v); }
+                                if (v != 0.0) emit(hostQ, k, matmul(oc[t], oP), bx.des(loc(X, l), s), -v); }
                             for (int gk : Sorb) { const double v = ints.v(i, p, gk, j, s, t);
-                                if (v != 0.0) emit(hostQ, k, matmul(oP, oa[s]), bx.cre[loc(X, gk)][t], -v); }
+                                if (v != 0.0) emit(hostQ, k, matmul(oP, oa[s]), bx.cre(loc(X, gk), t), -v); }
                             const double v2 = ints.v(i, p, p, j, s, t);
                             if (v2 != 0.0) emit(hostQ, k, matmul(oc[t], oa[s]), bx.IX, -v2);
                         }

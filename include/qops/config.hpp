@@ -19,6 +19,10 @@ struct QopsConfig {
     bool debug = false;      // DMRG_QOPS_DEBUG: warm-up sector-coverage lines + per-bond [PLAN]
                              // host-memory breakdown dumps
     bool gemm_prof = false;  // DMRG_GEMM_PROF: per-call prep/gemm/D2H split of gpu_batched_gemm
+    bool net_probe = false;  // DMRG_QOPS_NET_PROBE: measure the machine's collective throughput
+                             // (per-owner broadcasts vs allgather vs one big broadcast) before the
+                             // first sweep and print an [net] report — the reference a measured
+                             // exchange rate needs. Costs a few seconds and one scratch buffer.
 
     // --- Davidson eigensolver ------------------------------------------------------------
     int dav_maxdim = 40;         // DMRG_QOPS_DAV_MAXDIM: device-Davidson Krylov subspace cap.

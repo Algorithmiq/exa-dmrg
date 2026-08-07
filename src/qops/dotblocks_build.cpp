@@ -125,14 +125,14 @@ BSBlock bs_block(const RenormBlock& X) {
     b.PX = bs_diag(par, b.secs);
     // H and the site cre/des are ALREADY block-sparse on RenormBlock (over X.secs == b.secs) — read
     // them directly, no dense round-trip (X.e.cre/des are empty for renormalized blocks).
-    b.H = X.H;
+    b.Hp = &X.H;
     const int nl = X.e.nloc();
-    b.cre.resize(nl);
-    b.des.resize(nl);
+    b.crep.resize(nl);
+    b.desp.resize(nl);
     for (int a = 0; a < nl; ++a)
         for (int s = 0; s < 2; ++s) {
-            b.cre[a][s] = X.cre[a][s];
-            b.des[a][s] = X.des[a][s];
+            b.crep[a][s] = &X.cre[a][s];
+            b.desp[a][s] = &X.des[a][s];
         }
     return b;
 }
@@ -246,8 +246,8 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
     // Borrow-safe operand refs: in the factor build point at storage that outlives the CompH
     // (X's stored ops — bx.cre/des/H are verbatim copies of them — and *Y.IX). Outside it, bx.
     const BlockSparseOp& rIX = borrow ? *Y.IX : bx.IX;
-    auto rcre = [&](int a, int s) -> const BlockSparseOp& { return borrow ? X.cre[a][s] : bx.cre[a][s]; };
-    auto rdes = [&](int a, int s) -> const BlockSparseOp& { return borrow ? X.des[a][s] : bx.des[a][s]; };
+    auto rcre = [&](int a, int s) -> const BlockSparseOp& { return borrow ? X.cre[a][s] : bx.cre(a, s); };
+    auto rdes = [&](int a, int s) -> const BlockSparseOp& { return borrow ? X.des[a][s] : bx.des(a, s); };
 
     // only_h builds just the block Hamiltonian below (for the warm-up's truncation C) — skip the
     // cre/A/B/P/Q/S families entirely. (H uses bx.cre and X's operators, not Y's families, so this
@@ -350,11 +350,11 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                             P.shell_mode = comp_shell;  // the reductions below are GPU-formed → shell them
                             for (int l : Sorb) {  // k=p
                                 const double v = ints.v(i, p, j, l, s, t);
-                                if (v != 0.0) addf(P, bx.des[loc(X, l)][t], matmul(oP, oa[s]), 0.5 * v);
+                                if (v != 0.0) addf(P, bx.des(loc(X, l), t), matmul(oP, oa[s]), 0.5 * v);
                             }
                             for (int k : Sorb) {  // l=p
                                 const double v = ints.v(i, k, j, p, s, t);
-                                if (v != 0.0) addf(P, bx.des[loc(X, k)][s], matmul(oa[t], oP), 0.5 * v);
+                                if (v != 0.0) addf(P, bx.des(loc(X, k), s), matmul(oa[t], oP), 0.5 * v);
                             }
                             const double v = ints.v(i, p, j, p, s, t);
                             if (v != 0.0) addf(P, bx.IX, matmul(oa[t], oa[s]), 0.5 * v);
@@ -368,22 +368,22 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                                 for (int lam = 0; lam < 2; ++lam) {
                                     for (int l : Sorb) {  // k=p
                                         const double v = ints.v(i, j, p, l, s, lam);
-                                        if (v != 0.0) addf(Q, bx.des[loc(X, l)][lam], matmul(oc[lam], oP), v);
+                                        if (v != 0.0) addf(Q, bx.des(loc(X, l), lam), matmul(oc[lam], oP), v);
                                     }
                                     for (int k : Sorb) {  // l=p
                                         const double v = ints.v(i, j, k, p, s, lam);
-                                        if (v != 0.0) addf(Q, bx.cre[loc(X, k)][lam], matmul(oP, oa[lam]), v);
+                                        if (v != 0.0) addf(Q, bx.cre(loc(X, k), lam), matmul(oP, oa[lam]), v);
                                     }
                                     const double vpp = ints.v(i, j, p, p, s, lam);
                                     if (vpp != 0.0) addf(Q, bx.IX, matmul(oc[lam], oa[lam]), vpp);
                                 }
                             for (int l : Sorb) {  // exchange k=p
                                 const double v = ints.v(i, l, p, j, s, t);
-                                if (v != 0.0) addf(Q, bx.des[loc(X, l)][s], matmul(oc[t], oP), -v);
+                                if (v != 0.0) addf(Q, bx.des(loc(X, l), s), matmul(oc[t], oP), -v);
                             }
                             for (int k : Sorb) {  // exchange l=p
                                 const double v = ints.v(i, p, k, j, s, t);
-                                if (v != 0.0) addf(Q, bx.cre[loc(X, k)][t], matmul(oP, oa[s]), -v);
+                                if (v != 0.0) addf(Q, bx.cre(loc(X, k), t), matmul(oP, oa[s]), -v);
                             }
                             const double v2 = ints.v(i, p, p, j, s, t);
                             if (v2 != 0.0) addf(Q, bx.IX, matmul(oc[t], oa[s]), -v2);
@@ -451,17 +451,17 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                     for (int gj : Sorb) {  // {k,l}=p
                         const double v = ints.v(i, gj, p, p, s, t);
                         if (v != 0.0)
-                            addf(O, bx.des[loc(X, gj)][s], matmul(matmul(oc[t], oa[t]), oP), v * shw0);
+                            addf(O, bx.des(loc(X, gj), s), matmul(matmul(oc[t], oa[t]), oP), v * shw0);
                     }
                     for (int gl : Sorb) {  // {j,k}=p
                         const double v = ints.v(i, p, p, gl, s, t);
                         if (v != 0.0)
-                            addf(O, bx.des[loc(X, gl)][t], matmul(matmul(oc[t], oP), oa[s]), v * shw0);
+                            addf(O, bx.des(loc(X, gl), t), matmul(matmul(oc[t], oP), oa[s]), v * shw0);
                     }
                     for (int gk : Sorb) {  // {j,l}=p
                         const double v = ints.v(i, p, gk, p, s, t);
                         if (v != 0.0)
-                            addf(O, bx.cre[loc(X, gk)][t], matmul(matmul(oP, oa[t]), oa[s]), v * shw0);
+                            addf(O, bx.cre(loc(X, gk), t), matmul(matmul(oP, oa[t]), oa[s]), v * shw0);
                     }
                     const double vppp = ints.v(i, p, p, p, s, t);
                     if (vppp != 0.0)
@@ -479,7 +479,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
         // build; only the grow paths (merged by allreduce_grow_sh) take the partial weight.
         const double hw = (with_factors && !fuse) ? 1.0 : shw0;
         addr(Y.H, rIX, block_hamiltonian(dp, ints), hw);          // h_c2 (centre-site Hamiltonian)
-        addr(Y.H, borrow ? X.H : bx.H, oI, hw);                   // H^Rb (single renormalized matrix)
+        addr(Y.H, borrow ? X.H : bx.H(), oI, hw);                   // H^Rb (single renormalized matrix)
         // c2<->Rb internal coupling (cre.S, S_p, A.comp_P, B.comp_Q) — env mirror of the sys relocation.
         // In the MATVEC build (with_factors && !fuse) it is NOT folded into Y.H; build_comp emits it as
         // explicit Quads reusing Rb's STORED cre/S/A/B as O^R (disk-streamable). Fused-grow / dense
@@ -488,8 +488,8 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
             for (int gi : Sorb)
                 for (int s = 0; s < 2; ++s) {
                     const DenseMatrix dotS = matmul(oP, comp_S(dp, ints, gi, s));
-                    addf(Y.H, bx.cre[loc(X, gi)][s], dotS, shw0);
-                    addf(Y.H, bs_transpose(bx.cre[loc(X, gi)][s]), transpose(dotS), shw0);
+                    addf(Y.H, bx.cre(loc(X, gi), s), dotS, shw0);
+                    addf(Y.H, bs_transpose(bx.cre(loc(X, gi), s)), transpose(dotS), shw0);
                 }
             for (int s = 0; s < 2; ++s) {
                 const DenseMatrix dotU = matmul(dp.cre[0][s], oP);
@@ -618,7 +618,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
     // Borrow-safe operand refs (see build_env_dotblocks): X's stored ops / *Y.IX / *Y.PX.
     const BlockSparseOp& rIX = borrow ? *Y.IX : bx.IX;
     const BlockSparseOp& rPX = borrow ? *Y.PX : bx.PX;
-    auto rcre = [&](int a, int s) -> const BlockSparseOp& { return borrow ? X.cre[a][s] : bx.cre[a][s]; };
+    auto rcre = [&](int a, int s) -> const BlockSparseOp& { return borrow ? X.cre[a][s] : bx.cre(a, s); };
 
     // --- normal a† (cre): a†_i^X ⊗ I (i∈X) ; P^X ⊗ a†_p (new site, block parity) ---
     for (int i : Sorb)
@@ -664,11 +664,11 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                             if (wantA) addr(A, X.A.m.at({gi, gj, s, t}), Idot, 1.0);
                             if (wantB) addr(B, X.B.m.at({gi, gj, s, t}), Idot, 1.0);
                         } else if (!ip && jp) {  // PX-scaled products (sys JW in the block) — owned
-                            if (wantA) addf(A, bs_diag_mul_right(bx.cre[loc(X, gi)][s], bx.PX), oc[t], 1.0);
-                            if (wantB) addf(B, bs_diag_mul_right(bx.cre[loc(X, gi)][s], bx.PX), oa[t], 1.0);
+                            if (wantA) addf(A, bs_diag_mul_right(bx.cre(loc(X, gi), s), bx.PX), oc[t], 1.0);
+                            if (wantB) addf(B, bs_diag_mul_right(bx.cre(loc(X, gi), s), bx.PX), oa[t], 1.0);
                         } else if (ip && !jp) {
-                            if (wantA) addf(A, bs_diag_mul_left(bx.PX, bx.cre[loc(X, gj)][t]), oc[s], 1.0);
-                            if (wantB) addf(B, bs_diag_mul_left(bx.PX, bx.des[loc(X, gj)][t]), oc[s], 1.0);
+                            if (wantA) addf(A, bs_diag_mul_left(bx.PX, bx.cre(loc(X, gj), t)), oc[s], 1.0);
+                            if (wantB) addf(B, bs_diag_mul_left(bx.PX, bx.des(loc(X, gj), t)), oc[s], 1.0);
                         } else {
                             if (wantA) addr(A, rIX, matmul(oc[s], oc[t]), 1.0);
                             if (wantB) addr(B, rIX, matmul(oc[s], oa[t]), 1.0);
@@ -715,11 +715,11 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                             P.shell_mode = comp_shell;  // the reductions below are GPU-formed → shell them
                             for (int gk : Sorb) {  // l=p
                                 const double v = ints.v(i, gk, j, p, s, t);
-                                if (v != 0.0) adds(P, bx.des[loc(X, gk)][s], oa[t], 0.5 * v, false, true, false);
+                                if (v != 0.0) adds(P, bx.des(loc(X, gk), s), oa[t], 0.5 * v, false, true, false);
                             }
                             for (int gl : Sorb) {  // k=p
                                 const double v = ints.v(i, p, j, gl, s, t);
-                                if (v != 0.0) adds(P, bx.des[loc(X, gl)][t], oa[s], 0.5 * v, false, false, true);
+                                if (v != 0.0) adds(P, bx.des(loc(X, gl), t), oa[s], 0.5 * v, false, false, true);
                             }
                             const double v = ints.v(i, p, j, p, s, t);
                             if (v != 0.0) addf(P, bx.IX, matmul(oa[t], oa[s]), 0.5 * v);
@@ -733,22 +733,22 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                                 for (int lam = 0; lam < 2; ++lam) {
                                     for (int gl : Sorb) {  // k=p
                                         const double v = ints.v(i, j, p, gl, s, lam);
-                                        if (v != 0.0) adds(Q, bx.des[loc(X, gl)][lam], oc[lam], v, false, true, false);
+                                        if (v != 0.0) adds(Q, bx.des(loc(X, gl), lam), oc[lam], v, false, true, false);
                                     }
                                     for (int gk : Sorb) {  // l=p
                                         const double v = ints.v(i, j, gk, p, s, lam);
-                                        if (v != 0.0) adds(Q, bx.cre[loc(X, gk)][lam], oa[lam], v, false, false, true);
+                                        if (v != 0.0) adds(Q, bx.cre(loc(X, gk), lam), oa[lam], v, false, false, true);
                                     }
                                     const double vpp = ints.v(i, j, p, p, s, lam);
                                     if (vpp != 0.0) addf(Q, bx.IX, matmul(oc[lam], oa[lam]), vpp);
                                 }
                             for (int gl : Sorb) {  // exchange k=p
                                 const double v = ints.v(i, gl, p, j, s, t);
-                                if (v != 0.0) adds(Q, bx.des[loc(X, gl)][s], oc[t], -v, false, true, false);
+                                if (v != 0.0) adds(Q, bx.des(loc(X, gl), s), oc[t], -v, false, true, false);
                             }
                             for (int gk : Sorb) {  // exchange l=p
                                 const double v = ints.v(i, p, gk, j, s, t);
-                                if (v != 0.0) adds(Q, bx.cre[loc(X, gk)][t], oa[s], -v, false, false, true);
+                                if (v != 0.0) adds(Q, bx.cre(loc(X, gk), t), oa[s], -v, false, false, true);
                             }
                             const double v2 = ints.v(i, p, p, j, s, t);
                             if (v2 != 0.0) addf(Q, bx.IX, matmul(oc[t], oa[s]), -v2);
@@ -810,18 +810,18 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                     for (int gj : Sorb) {
                         const double v = ints.v(i, gj, p, p, s, t);
                         if (v != 0.0)
-                            addf(O, bx.des[loc(X, gj)][s], matmul(oc[t], oa[t]), v * shw0);
+                            addf(O, bx.des(loc(X, gj), s), matmul(oc[t], oa[t]), v * shw0);
                     }
                     for (int gl : Sorb) {
                         const double v = ints.v(i, p, p, gl, s, t);
                         if (v != 0.0)
-                            adds(O, bx.des[loc(X, gl)][t], matmul(oc[t], oa[s]), v * shw0, false,
+                            adds(O, bx.des(loc(X, gl), t), matmul(oc[t], oa[s]), v * shw0, false,
                                  true, true);
                     }
                     for (int gk : Sorb) {
                         const double v = ints.v(i, p, gk, p, s, t);
                         if (v != 0.0)
-                            addf(O, bx.cre[loc(X, gk)][t], matmul(oa[t], oa[s]), v * shw0);
+                            addf(O, bx.cre(loc(X, gk), t), matmul(oa[t], oa[s]), v * shw0);
                     }
                     const double vppp = ints.v(i, p, p, p, s, t);
                     if (vppp != 0.0)
@@ -835,7 +835,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
     {
         const ExplicitBlock dp = build_explicit_block({p});
         const double hw = (with_factors && !fuse) ? 1.0 : shw0;  // see the env H heads
-        addr(Y.H, borrow ? X.H : bx.H, Idot, hw);                 // H^Lb (single renormalized matrix)
+        addr(Y.H, borrow ? X.H : bx.H(), Idot, hw);                 // H^Lb (single renormalized matrix)
         addr(Y.H, rIX, block_hamiltonian(dp, ints), hw);          // h_c1 (centre-site Hamiltonian)
         // Lb<->c1 internal coupling (cre.S, S_p, A.comp_P, B.comp_Q). Relocation: in the
         // MATVEC build (with_factors && !fuse) it is NOT folded into Y.H — build_comp emits it as explicit
@@ -846,7 +846,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
         if (!(with_factors && !fuse) || keep_h_fold) {  // keep_h_fold: full folded H as facs (GPU grow)
             for (int gi : Sorb)
                 for (int s = 0; s < 2; ++s) {
-                    const BlockSparseOp Dcre = bs_diag_mul_right(bx.cre[loc(X, gi)][s], bx.PX);  // pcols(cre)
+                    const BlockSparseOp Dcre = bs_diag_mul_right(bx.cre(loc(X, gi), s), bx.PX);  // pcols(cre)
                     const DenseMatrix Sd = comp_S(dp, ints, gi, s);
                     addf(Y.H, Dcre, Sd, shw0);
                     addf(Y.H, bs_transpose(Dcre), transpose(Sd), shw0);

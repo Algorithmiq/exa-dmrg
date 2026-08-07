@@ -46,6 +46,7 @@ QopsConfig QopsConfig::from_env() {
     QopsConfig c;
     c.debug = env_flag("DMRG_QOPS_DEBUG");
     c.gemm_prof = env_flag("DMRG_GEMM_PROF");
+    c.net_probe = env_flag("DMRG_QOPS_NET_PROBE");
     c.dav_maxdim = env_int("DMRG_QOPS_DAV_MAXDIM", c.dav_maxdim);
     c.host_davidson = env_flag("DMRG_QOPS_HOST_DAVIDSON");
     c.dav_rtol = env_double("DMRG_QOPS_DAV_RTOL", c.dav_rtol);

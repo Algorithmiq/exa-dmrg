@@ -89,6 +89,11 @@ std::size_t gpu_total_vram_bytes() { return 0; }
 void gpu_res_prof_set_enabled(bool) {}
 void gpu_res_prof_seconds(double out[5]) { for (int i = 0; i < 5; ++i) out[i] = 0.0; }
 double gpu_res_gemm_flops() { return 0.0; }
+long gpu_res_call_count() { return 0; }
+double gpu_bcast_bytes_total() { return 0.0; }
+long gpu_bcast_call_count() { return 0; }
+void gpu_res_kern_split(double out[4]) { for (int i = 0; i < 4; ++i) out[i] = 0.0; }
+void qops_net_probe() {}
 double gpu_comp_gemm_flops() { return 0.0; }
 void gpu_res_prof_hpsplit(double out[7]) { for (int i = 0; i < 7; ++i) out[i] = 0.0; }
 void gpu_bs_release_matvec_buffers() {}

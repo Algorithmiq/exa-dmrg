@@ -796,17 +796,17 @@ void comp_S_recipe_env(const RenormBlock& X, int p, const Integrals& ints,
                 for (int gj : Sorb) {  // {k,l}=p
                     const double v = ints.v(i, gj, p, p, s, t);
                     if (v != 0.0)
-                        rec(i, s, bx.des[loc(X, gj)][s], matmul(matmul(oc[t], oa[t]), oP), v, false);
+                        rec(i, s, bx.des(loc(X, gj), s), matmul(matmul(oc[t], oa[t]), oP), v, false);
                 }
                 for (int gl : Sorb) {  // {j,k}=p
                     const double v = ints.v(i, p, p, gl, s, t);
                     if (v != 0.0)
-                        rec(i, s, bx.des[loc(X, gl)][t], matmul(matmul(oc[t], oP), oa[s]), v, false);
+                        rec(i, s, bx.des(loc(X, gl), t), matmul(matmul(oc[t], oP), oa[s]), v, false);
                 }
                 for (int gk : Sorb) {  // {j,l}=p
                     const double v = ints.v(i, p, gk, p, s, t);
                     if (v != 0.0)
-                        rec(i, s, bx.cre[loc(X, gk)][t], matmul(matmul(oP, oa[t]), oa[s]), v, false);
+                        rec(i, s, bx.cre(loc(X, gk), t), matmul(matmul(oP, oa[t]), oa[s]), v, false);
                 }
                 const double vppp = ints.v(i, p, p, p, s, t);
                 if (vppp != 0.0) rec(i, s, bx.IX, matmul(matmul(oc[t], oa[t]), oa[s]), vppp, false);
@@ -864,16 +864,16 @@ void comp_S_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
                     }
                 for (int gj : Sorb) {  // {k,l}=p : bx.des, no parity
                     const double v = ints.v(i, gj, p, p, s, t);
-                    if (v != 0.0) rec(i, s, bx.des[loc(X, gj)][s], matmul(oc[t], oa[t]), v, false, false, false);
+                    if (v != 0.0) rec(i, s, bx.des(loc(X, gj), s), matmul(oc[t], oa[t]), v, false, false, false);
                 }
                 for (int gl : Sorb) {  // {j,k}=p : diag_mul_right(diag_mul_left(PX, des), PX) → parBra+parKet
                     const double v = ints.v(i, p, p, gl, s, t);
                     if (v != 0.0)
-                        rec(i, s, bx.des[loc(X, gl)][t], matmul(oc[t], oa[s]), v, false, true, true);
+                        rec(i, s, bx.des(loc(X, gl), t), matmul(oc[t], oa[s]), v, false, true, true);
                 }
                 for (int gk : Sorb) {  // {j,l}=p : bx.cre, no parity
                     const double v = ints.v(i, p, gk, p, s, t);
-                    if (v != 0.0) rec(i, s, bx.cre[loc(X, gk)][t], matmul(oa[t], oa[s]), v, false, false, false);
+                    if (v != 0.0) rec(i, s, bx.cre(loc(X, gk), t), matmul(oa[t], oa[s]), v, false, false, false);
                 }
                 const double vppp = ints.v(i, p, p, p, s, t);
                 if (vppp != 0.0)
@@ -1076,8 +1076,10 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(
     const RenormBlock& X, int p, const Integrals& ints, const std::vector<int>& externals,
     const GpuBondCtx* ctx) {
+    std::unique_ptr<CProfScope> _b(new CProfScope("compSg/bsblock"));  // see the sys twin
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
+    _b.reset();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     { CProfScope _r("compSg/recipe"); comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots); }
@@ -1086,8 +1088,12 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(
     const RenormBlock& X, int p, const Integrals& ints, const std::vector<int>& externals,
     const GpuBondCtx* ctx) {
+    // bs_block VIEWS the stored operators as block-sparse: at large bond dimension this walk over
+    // the whole store is real host work, and it used to sit outside every profiled scope.
+    std::unique_ptr<CProfScope> _b(new CProfScope("compSg/bsblock"));
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
+    _b.reset();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     { CProfScope _r("compSg/recipe"); comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); }
@@ -1125,12 +1131,12 @@ void comp_H_recipe_env(const RenormBlock& X, int p, const Integrals& ints, const
         recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, false, /*family H*/4});
     };
     rec(bx.IX, block_hamiltonian(dp, ints), 1.0, false);  // h_c2 (centre-site Hamiltonian)
-    rec(bx.H, oI, 1.0, false);                            // H^Rb (renormalized matrix)
+    rec(bx.H(), oI, 1.0, false);                            // H^Rb (renormalized matrix)
     for (int gi : Sorb)
         for (int s = 0; s < 2; ++s) {
             const DenseMatrix dotS = matmul(oP, comp_S(dp, ints, gi, s));
-            rec(bx.cre[loc(X, gi)][s], dotS, 1.0, false);
-            rec(bx.cre[loc(X, gi)][s], transpose(dotS), 1.0, true);
+            rec(bx.cre(loc(X, gi), s), dotS, 1.0, false);
+            rec(bx.cre(loc(X, gi), s), transpose(dotS), 1.0, true);
         }
     for (int s = 0; s < 2; ++s) {
         const DenseMatrix dotU = matmul(dp.cre[0][s], oP);
@@ -1168,13 +1174,13 @@ void comp_H_recipe_sys(const RenormBlock& X, int p, const Integrals& ints, const
     auto rec = [&](const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr, bool parKet) {
         recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, parKet, /*family H*/4});
     };
-    rec(bx.H, Idot, 1.0, false, false);                            // H^Lb (renormalized matrix)
+    rec(bx.H(), Idot, 1.0, false, false);                            // H^Lb (renormalized matrix)
     rec(bx.IX, block_hamiltonian(dp, ints), 1.0, false, false);    // h_c1 (centre-site Hamiltonian)
     for (int gi : Sorb)
         for (int s = 0; s < 2; ++s) {
             const DenseMatrix Sd = comp_S(dp, ints, gi, s);  // Dcre = bs_diag_mul_right(cre, PX) → parKet
-            rec(bx.cre[loc(X, gi)][s], Sd, 1.0, false, true);
-            rec(bx.cre[loc(X, gi)][s], transpose(Sd), 1.0, true, true);  // transpose(Dcre)
+            rec(bx.cre(loc(X, gi), s), Sd, 1.0, false, true);
+            rec(bx.cre(loc(X, gi), s), transpose(Sd), 1.0, true, true);  // transpose(Dcre)
         }
     for (int s = 0; s < 2; ++s) {
         const DenseMatrix dc = dp.cre[0][s];  // Dsp = bs_diag_mul_right(S_p, PX) → parKet
@@ -1268,7 +1274,7 @@ void comp_normal_recipe_env(const RenormBlock& X, int p, const BSBlock& bx, cons
     // --- normal a† (cre): a†_p = I_X ⊗ a†_p ; a†_i = o_P ⊗ a†_i^X ---
     for (int s = 0; s < 2; ++s) rec(0, {p, s, 0, 0}, bx.IX, oc[s]);
     for (int i : Sorb)
-        for (int s = 0; s < 2; ++s) rec(0, {i, s, 0, 0}, bx.cre[loc(X, i)][s], oP);
+        for (int s = 0; s < 2; ++s) rec(0, {i, s, 0, 0}, bx.cre(loc(X, i), s), oP);
     // --- normal A=a†a†, B=a†a (i,j ∈ {p}∪X), base-only (KY09 §III.A): only the canonical half is
     // formed/projected/stored (source X.A/X.B at the SAME key is canonical too); consumers
     // regenerate partners via fetch_A/fetch_B. ---
@@ -1283,11 +1289,11 @@ void comp_normal_recipe_env(const RenormBlock& X, int p, const BSBlock& bx, cons
                         if (wantA) rec(1, {gi, gj, s, t}, X.A.m.at({gi, gj, s, t}), oI);
                         rec(2, {gi, gj, s, t}, X.B.m.at({gi, gj, s, t}), oI);
                     } else if (ip && !jp) {
-                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre[loc(X, gj)][t], matmul(oc[s], oP));
-                        rec(2, {gi, gj, s, t}, bx.des[loc(X, gj)][t], matmul(oc[s], oP));
+                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre(loc(X, gj), t), matmul(oc[s], oP));
+                        rec(2, {gi, gj, s, t}, bx.des(loc(X, gj), t), matmul(oc[s], oP));
                     } else if (!ip && jp) {
-                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre[loc(X, gi)][s], matmul(oP, oc[t]));
-                        rec(2, {gi, gj, s, t}, bx.cre[loc(X, gi)][s], matmul(oP, oa[t]));
+                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre(loc(X, gi), s), matmul(oP, oc[t]));
+                        rec(2, {gi, gj, s, t}, bx.cre(loc(X, gi), s), matmul(oP, oa[t]));
                     } else {
                         if (wantA) rec(1, {gi, gj, s, t}, bx.IX, matmul(oc[s], oc[t]));
                         rec(2, {gi, gj, s, t}, bx.IX, matmul(oc[s], oa[t]));
@@ -1313,7 +1319,7 @@ void comp_normal_recipe_sys(const RenormBlock& X, int p, const BSBlock& bx, cons
     };
     // --- normal a† (cre): a†_i^X ⊗ I ; P^X ⊗ a†_p ---
     for (int i : Sorb)
-        for (int s = 0; s < 2; ++s) rec(0, {i, s, 0, 0}, bx.cre[loc(X, i)][s], Idot, false, false);
+        for (int s = 0; s < 2; ++s) rec(0, {i, s, 0, 0}, bx.cre(loc(X, i), s), Idot, false, false);
     for (int s = 0; s < 2; ++s) rec(0, {p, s, 0, 0}, bx.PX, oc[s], false, false);
     // --- normal A,B, base-only (KY09 §III.A, see the env emitter); bs_diag_mul_right(·,PX)→parKet,
     // bs_diag_mul_left(PX,·)→parBra ---
@@ -1328,11 +1334,11 @@ void comp_normal_recipe_sys(const RenormBlock& X, int p, const BSBlock& bx, cons
                         if (wantA) rec(1, {gi, gj, s, t}, X.A.m.at({gi, gj, s, t}), Idot, false, false);
                         rec(2, {gi, gj, s, t}, X.B.m.at({gi, gj, s, t}), Idot, false, false);
                     } else if (!ip && jp) {  // gj=p : diag_mul_right(cre, PX) → parKet
-                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre[loc(X, gi)][s], oc[t], false, true);
-                        rec(2, {gi, gj, s, t}, bx.cre[loc(X, gi)][s], oa[t], false, true);
+                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre(loc(X, gi), s), oc[t], false, true);
+                        rec(2, {gi, gj, s, t}, bx.cre(loc(X, gi), s), oa[t], false, true);
                     } else if (ip && !jp) {  // gi=p : diag_mul_left(PX, cre/des) → parBra
-                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre[loc(X, gj)][t], oc[s], true, false);
-                        rec(2, {gi, gj, s, t}, bx.des[loc(X, gj)][t], oc[s], true, false);
+                        if (wantA) rec(1, {gi, gj, s, t}, bx.cre(loc(X, gj), t), oc[s], true, false);
+                        rec(2, {gi, gj, s, t}, bx.des(loc(X, gj), t), oc[s], true, false);
                     } else {  // both p
                         if (wantA) rec(1, {gi, gj, s, t}, bx.IX, matmul(oc[s], oc[t]), false, false);
                         rec(2, {gi, gj, s, t}, bx.IX, matmul(oc[s], oa[t]), false, false);
@@ -1370,11 +1376,11 @@ void comp_PQ_recipe_env(const RenormBlock& X, int p, const Integrals& ints,
                         rec(5, k, X.P.m.at(k), oI, 1.0);
                         for (int l : Sorb) {  // k=p
                             const double v = ints.v(i, p, j, l, s, t);
-                            if (v != 0.0) rec(5, k, bx.des[loc(X, l)][t], matmul(oP, oa[s]), 0.5 * v);
+                            if (v != 0.0) rec(5, k, bx.des(loc(X, l), t), matmul(oP, oa[s]), 0.5 * v);
                         }
                         for (int kk : Sorb) {  // l=p
                             const double v = ints.v(i, kk, j, p, s, t);
-                            if (v != 0.0) rec(5, k, bx.des[loc(X, kk)][s], matmul(oa[t], oP), 0.5 * v);
+                            if (v != 0.0) rec(5, k, bx.des(loc(X, kk), s), matmul(oa[t], oP), 0.5 * v);
                         }
                         const double v = ints.v(i, p, j, p, s, t);
                         if (v != 0.0) rec(5, k, bx.IX, matmul(oa[t], oa[s]), 0.5 * v);
@@ -1386,23 +1392,23 @@ void comp_PQ_recipe_env(const RenormBlock& X, int p, const Integrals& ints,
                                 for (int l : Sorb) {  // k=p
                                     const double v = ints.v(i, j, p, l, s, lam);
                                     if (v != 0.0)
-                                        rec(6, k, bx.des[loc(X, l)][lam], matmul(oc[lam], oP), v);
+                                        rec(6, k, bx.des(loc(X, l), lam), matmul(oc[lam], oP), v);
                                 }
                                 for (int kk : Sorb) {  // l=p
                                     const double v = ints.v(i, j, kk, p, s, lam);
                                     if (v != 0.0)
-                                        rec(6, k, bx.cre[loc(X, kk)][lam], matmul(oP, oa[lam]), v);
+                                        rec(6, k, bx.cre(loc(X, kk), lam), matmul(oP, oa[lam]), v);
                                 }
                                 const double vpp = ints.v(i, j, p, p, s, lam);
                                 if (vpp != 0.0) rec(6, k, bx.IX, matmul(oc[lam], oa[lam]), vpp);
                             }
                         for (int l : Sorb) {  // exchange k=p
                             const double v = ints.v(i, l, p, j, s, t);
-                            if (v != 0.0) rec(6, k, bx.des[loc(X, l)][s], matmul(oc[t], oP), -v);
+                            if (v != 0.0) rec(6, k, bx.des(loc(X, l), s), matmul(oc[t], oP), -v);
                         }
                         for (int kk : Sorb) {  // exchange l=p
                             const double v = ints.v(i, p, kk, j, s, t);
-                            if (v != 0.0) rec(6, k, bx.cre[loc(X, kk)][t], matmul(oP, oa[s]), -v);
+                            if (v != 0.0) rec(6, k, bx.cre(loc(X, kk), t), matmul(oP, oa[s]), -v);
                         }
                         const double v2 = ints.v(i, p, p, j, s, t);
                         if (v2 != 0.0) rec(6, k, bx.IX, matmul(oc[t], oa[s]), -v2);
@@ -1433,11 +1439,11 @@ void comp_PQ_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
                         rec(5, k, X.P.m.at(k), Idot, 1.0, false, false);
                         for (int gk : Sorb) {  // l=p
                             const double v = ints.v(i, gk, j, p, s, t);
-                            if (v != 0.0) rec(5, k, bx.des[loc(X, gk)][s], oa[t], 0.5 * v, true, false);
+                            if (v != 0.0) rec(5, k, bx.des(loc(X, gk), s), oa[t], 0.5 * v, true, false);
                         }
                         for (int gl : Sorb) {  // k=p
                             const double v = ints.v(i, p, j, gl, s, t);
-                            if (v != 0.0) rec(5, k, bx.des[loc(X, gl)][t], oa[s], 0.5 * v, false, true);
+                            if (v != 0.0) rec(5, k, bx.des(loc(X, gl), t), oa[s], 0.5 * v, false, true);
                         }
                         const double v = ints.v(i, p, j, p, s, t);
                         if (v != 0.0) rec(5, k, bx.IX, matmul(oa[t], oa[s]), 0.5 * v, false, false);
@@ -1449,23 +1455,23 @@ void comp_PQ_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
                                 for (int gl : Sorb) {  // k=p
                                     const double v = ints.v(i, j, p, gl, s, lam);
                                     if (v != 0.0)
-                                        rec(6, k, bx.des[loc(X, gl)][lam], oc[lam], v, true, false);
+                                        rec(6, k, bx.des(loc(X, gl), lam), oc[lam], v, true, false);
                                 }
                                 for (int gk : Sorb) {  // l=p
                                     const double v = ints.v(i, j, gk, p, s, lam);
                                     if (v != 0.0)
-                                        rec(6, k, bx.cre[loc(X, gk)][lam], oa[lam], v, false, true);
+                                        rec(6, k, bx.cre(loc(X, gk), lam), oa[lam], v, false, true);
                                 }
                                 const double vpp = ints.v(i, j, p, p, s, lam);
                                 if (vpp != 0.0) rec(6, k, bx.IX, matmul(oc[lam], oa[lam]), vpp, false, false);
                             }
                         for (int gl : Sorb) {  // exchange k=p
                             const double v = ints.v(i, gl, p, j, s, t);
-                            if (v != 0.0) rec(6, k, bx.des[loc(X, gl)][s], oc[t], -v, true, false);
+                            if (v != 0.0) rec(6, k, bx.des(loc(X, gl), s), oc[t], -v, true, false);
                         }
                         for (int gk : Sorb) {  // exchange l=p
                             const double v = ints.v(i, p, gk, j, s, t);
-                            if (v != 0.0) rec(6, k, bx.cre[loc(X, gk)][t], oa[s], -v, false, true);
+                            if (v != 0.0) rec(6, k, bx.cre(loc(X, gk), t), oa[s], -v, false, true);
                         }
                         const double v2 = ints.v(i, p, p, j, s, t);
                         if (v2 != 0.0) rec(6, k, bx.IX, matmul(oc[t], oa[s]), -v2, false, false);

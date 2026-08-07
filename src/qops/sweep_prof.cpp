@@ -12,6 +12,7 @@
 #include "common/rssmark.hpp"
 #include "qops/bsprof.hpp"
 #include "qops/cuda_comp.hpp"  // gpu_bs_*_peak_bytes, gpu_comp_gemm_flops
+#include "qops/config.hpp"     // qops_cfg().pq_stored — the [pqform] price line is mode B only
 #include "qops/cuda_gemm.hpp"  // gpu_res_prof_seconds/hpsplit, gpu_res_gemm_flops
 #include "qops/mpi.hpp"        // qops_mpi / qops_gather_double / qops_allreduce_sum (per-rank summary)
 
@@ -65,13 +66,16 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
     s.b_cS = cprof_get("build/compS-form"); s.b_cPQ = cprof_get("build/compPQ-form");
     s.b_csm = cprof_get("build/compS-merge");
     s.b_csfg = cprof_get("build/compS-form-gpu");
-    s.csg_rec = cprof_get("compSg/recipe"); s.csg_form = cprof_get("compSg/form");
+    s.csg_bsb = cprof_get("compSg/bsblock"); s.csg_rec = cprof_get("compSg/recipe"); s.csg_form = cprof_get("compSg/form");
     s.csg_red = cprof_get("compSg/reduce"); s.csg_unp = cprof_get("compSg/unpack");
     s.b_asm = cprof_get("build/assembly");
     s.b_fpq = cprof_get("build/formPQ");
     s.b_fp1 = cprof_get("formPQ/pass1");
     s.fq_prep = cprof_get("formPQ/prep"); s.fq_cmp = cprof_get("formPQ/complete");
     s.fq_wait = cprof_get("formPQ/ooc-wait"); s.fq_desc = cprof_get("formPQ/wdesc");
+    gpu_res_kern_split(s.ks);
+    s.bc_bytes = gpu_bcast_bytes_total();
+    s.bc_calls = static_cast<double>(gpu_bcast_call_count());
     s.cs_bs = cprof_get("compS/bsblock"); s.cs_rec = cprof_get("compS/recipe");
     s.cs_mat = cprof_get("compS/match");
     s.cq_bs = cprof_get("compPQ/bsblock"); s.cq_mat = cprof_get("compPQ/match");
@@ -220,11 +224,23 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
         b_fpq - f_gemm - f_kern - f_h2d - f_d2h - f_hp - dl(a.b_fp1, b.b_fp1) -
             dl(a.fq_prep, b.fq_prep) - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) -
             dl(a.fq_desc, b.fq_desc));
+    {   // Executor reduction kernels, summed over ALL its users (formPQ + grow + comp-S): the four
+        // parts have different fixes, and this is a process-global counter — NOT a sub-split of the
+        // formPQ row above.
+        const double z = dl(a.ks[0], b.ks[0]), g = dl(a.ks[1], b.ks[1]),
+                     r = dl(a.ks[2], b.ks[2]), ac = dl(a.ks[3], b.ks[3]);
+        if (z + g + r + ac > 0.05)
+            std::fprintf(stderr,
+                         "      [kern] executor reductions (all phases): res-zero %.1f · gather "
+                         "%.1f · reduce %.1f · accumulate %.1f s\n", z, g, r, ac);
+    }
     // Mode-B price tag (profiling>=2): the whole formPQ bracket above IS what P/Q-never-stored
     // costs this sweep at the consumer (incl. its ooc-wait). The GB figure is the P/Q data the
     // mode kept OUT of every block store — what a stored-P/Q run would write/read per sweep
-    // through the serializer, the OOC scratch and the save/load queues instead.
-    if (prof_level() >= 2 && b_fpq > 0.05)
+    // through the serializer, the OOC scratch and the save/load queues instead. Mode A stores
+    // P/Q, so there is nothing avoided and nothing formed: the line would be nonsense there
+    // (its bracket holds only the block-save wait).
+    if (prof_level() >= 2 && b_fpq > 0.05 && qops_cfg().pq_stored == 0)
         std::fprintf(stderr,
                      "      [pqform] P/Q-never-stored price this sweep: %.1f s forming "
                      "· avoided ~%.1f GB of stored P/Q (disk + OOC traffic)\n",
@@ -266,11 +282,13 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
         // row subtracts the same share below).
         split(sbuf, sizeof(sbuf), cs_gemm + cs_kern, cs_h2d + cs_d2h, b_csfg);
         row(2, "compS-form-gpu (MPI)", "[GPU·CPU·IO]", b_csfg, sbuf);
+        kid(4, "bsblock (store walk)", "[CPU]", dl(a.csg_bsb, b.csg_bsb));
         kid(4, "recipe (host,replic)", "[CPU]", csg_rec);
         kid(4, "form (gpu+D2H)", "[GPU·IO]", csg_form);
         kid(4, "reduce (NCCL/host)", "[IO]", csg_red);
         kid(4, "unpack (D2H)", "[CPU·IO]", csg_unp);
-        kid(4, "(other)", "[CPU]", b_csfg - csg_rec - csg_form - csg_red - csg_unp);
+        kid(4, "(other)", "[CPU]",
+            b_csfg - dl(a.csg_bsb, b.csg_bsb) - csg_rec - csg_form - csg_red - csg_unp);
     }
     kid(2, "(other)", "[CPU]", d_build - b_fpq - b_sys - b_env - b_cS - b_cPQ - b_asm - b_csm - b_csfg);
     // matvec [GPU·CPU·IO] — Davidson; children are the resource split, echoed inline on the header

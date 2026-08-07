@@ -6,7 +6,9 @@
 // E − ecore = Σ h·γ + ½ Σ g·Γ, which exercises every element class at once. H2 gates the
 // pure-state identities (the (0,1) pair IS the whole system: S2 = 0, S1_0 = S1_1). Both
 // retention paths (in-RAM and OOC) and the project-invalidates-cache semantics are covered.
-// Usage: test_qops_rdm <h4 fcidump> <h2 fcidump>
+// Li/def2-SVP CAS(5,3) (open-shell, degenerate p shell, fully lossless) is the regression for
+// the cold-start excited-state trap — see the gate's comment below.
+// Usage: test_qops_rdm <h4 fcidump> <h2 fcidump> [<li fcidump>] [<beh2 fcidump>]
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -27,7 +29,11 @@ void gate(bool ok, const char* what) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 3) { std::printf("usage: %s <h4 fcidump> <h2 fcidump>\n", argv[0]); return 2; }
+    if (argc < 3) {
+        std::printf("usage: %s <h4 fcidump> <h2 fcidump> [<li fcidump>] [<beh2 fcidump>]\n",
+                    argv[0]);
+        return 2;
+    }
     const FCIDUMP fd = read_fcidump(argv[1]);
     const int K = fd.norb;
 
@@ -156,6 +162,99 @@ int main(int argc, char** argv) {
         gate(std::fabs(s1[0] - s1[1]) < 1e-9, "H2 S1 symmetry (pure state)");
         gate(std::fabs(mi[1] - 0.5 * (s1[0] + s1[1])) < 1e-9, "H2 I01 = (S1_0+S1_1)/2");
         sess.cleanup();
+    }
+
+    // ---- Li/def2-SVP CAS(5,3): the degenerate-atom regression (open-shell, 2Sz = 1) --------
+    // A fully lossless run (M = 64 covers the whole Hilbert space) that guards two failure
+    // modes at once: (a) an all-lossless warm-up must still produce real isometries — with
+    // empty "lossless marker" BlockCs the first sweep has no White transport and every bond
+    // solves from a cold start; (b) the cold-start Davidson seed must overlap the ground
+    // state — a poorly seeded solve can converge onto an EXCITED eigenstate that all later
+    // sweeps reproduce self-consistently. Either way the reported best-bond energy can still
+    // be the ground state (one lucky bond), so ONLY the measurements expose the wrong retained
+    // state: E_rec disagrees with E by the excitation energy. Gates: ground-state energy AND
+    // the E_rec == E invariant.
+    if (argc >= 4) {
+        const FCIDUMP fd3 = read_fcidump(argv[3]);
+        const int K3 = fd3.norb;
+        const double e_fci = -7.425173090475;  // pyscf FCI on this fcidump (see tests/data)
+        QopsSession sess(fd3, fd3.nelec, fd3.ms2, QopsOptions{});
+        const double e = sess.compute(64, 8);
+        const RdmResults& r = sess.rdms();
+        auto d1 = [&](const std::vector<double>& g, int p, int q) {
+            return g[static_cast<std::size_t>(p) * K3 + q];
+        };
+        auto d2 = [&](const std::vector<double>& g, int p, int q, int rr, int s) {
+            return g[((static_cast<std::size_t>(p) * K3 + q) * K3 + rr) * K3 + s];
+        };
+        double erec = fd3.ecore;
+        for (int p = 0; p < K3; ++p)
+            for (int q = 0; q < K3; ++q)
+                erec += fd3.h1e[static_cast<std::size_t>(p) * K3 + q] *
+                        (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
+        for (int p = 0; p < K3; ++p)
+            for (int q = 0; q < K3; ++q)
+                for (int rr = 0; rr < K3; ++rr)
+                    for (int s = 0; s < K3; ++s) {
+                        const double g =
+                            fd3.h2e[((static_cast<std::size_t>(p) * K3 + q) * K3 + rr) * K3 + s];
+                        if (g == 0.0) continue;
+                        erec += 0.5 * g *
+                                (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) +
+                                 d2(r.dm2ab, p, q, rr, s) + d2(r.dm2ab, rr, s, p, q));
+                    }
+        std::printf("Li CAS(5,3): E %.10f (FCI %.10f)  E_rec %.10f (d=%.2e)\n", e, e_fci, erec,
+                    erec - e);
+        gate(std::fabs(e - e_fci) < 1e-8, "Li ground-state energy (cold-start excited trap)");
+        gate(std::fabs(erec - e) < 1e-8, "Li energy reconstruction (retained-state identity)");
+        sess.cleanup();
+    }
+
+    // ---- BeH2/6-31G CAS(4,4): the lossless-ceiling bracket (closed shell) -------------------
+    // The sharpest trigger of the retained-state failure class: with 4 active orbitals the
+    // exact bond-dimension ceiling is 16. Below it (bd = 12) the run truncates and stays
+    // healthy; AT and above it every warm-up step is lossless — precisely the regime where a
+    // cold-started sweep once locked onto a pure triplet eigenstate (E_rec off by 0.26 Ha and
+    // ⟨S²⟩ = 2.000000 on a singlet, bit-stable for every bd ≥ 16). Gates both sides of the
+    // bracket: ground-state energy, E_rec == E, and ⟨S²⟩ = 0.
+    if (argc >= 5) {
+        const FCIDUMP fd4 = read_fcidump(argv[4]);
+        const int K4 = fd4.norb;
+        const double e_fci = -15.761755689744;  // pyscf FCI on this fcidump (see tests/data)
+        for (const int bd : {12, 16, 64}) {
+            QopsSession sess(fd4, fd4.nelec, fd4.ms2, QopsOptions{});
+            const double e = sess.compute(bd, 8);
+            const RdmResults& r = sess.rdms();
+            auto d1 = [&](const std::vector<double>& g, int p, int q) {
+                return g[static_cast<std::size_t>(p) * K4 + q];
+            };
+            auto d2 = [&](const std::vector<double>& g, int p, int q, int rr, int s) {
+                return g[((static_cast<std::size_t>(p) * K4 + q) * K4 + rr) * K4 + s];
+            };
+            double erec = fd4.ecore;
+            for (int p = 0; p < K4; ++p)
+                for (int q = 0; q < K4; ++q)
+                    erec += fd4.h1e[static_cast<std::size_t>(p) * K4 + q] *
+                            (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
+            for (int p = 0; p < K4; ++p)
+                for (int q = 0; q < K4; ++q)
+                    for (int rr = 0; rr < K4; ++rr)
+                        for (int s = 0; s < K4; ++s) {
+                            const double g =
+                                fd4.h2e[((static_cast<std::size_t>(p) * K4 + q) * K4 + rr) * K4 + s];
+                            if (g == 0.0) continue;
+                            erec += 0.5 * g *
+                                    (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) +
+                                     d2(r.dm2ab, p, q, rr, s) + d2(r.dm2ab, rr, s, p, q));
+                        }
+            const double s2 = sess.measure_s2();
+            std::printf("BeH2 CAS(4,4) bd=%d: E %.10f (FCI %.10f)  E_rec d=%.2e  <S^2> %.2e\n",
+                        bd, e, e_fci, erec - e, s2);
+            gate(std::fabs(e - e_fci) < 1e-8, "BeH2 ground-state energy");
+            gate(std::fabs(erec - e) < 1e-8, "BeH2 energy reconstruction");
+            gate(std::fabs(s2) < 1e-7, "BeH2 <S^2> (singlet must not read back as triplet)");
+            sess.cleanup();
+        }
     }
 
     if (failures == 0) { std::printf("test_qops_rdm: OK\n"); return 0; }

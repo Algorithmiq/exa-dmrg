@@ -15,11 +15,21 @@ namespace dmrg {
 
 // Block-sparse building blocks of a renormalized block X for the dot-block recursion:
 // sector ranges, identity, parity diag, and the elementary site ops a†/a as block-sparse.
+// Block-sparse VIEW of a renormalized block: the site-extended identity/parity are built here
+// (diagonals, cheap), while the block Hamiltonian and the per-orbital cre/des are REFERENCED — they
+// already are block-sparse over the same sector ranges. Copying them instead would duplicate the
+// whole cre/des store on every call (gigabytes at production bond dimension, several calls per
+// bond). The view therefore must not outlive the block it was built from; every consumer takes it
+// as a local of the same scope.
 struct BSBlock {
     std::vector<SecRange> secs;
     int M = 0;
-    BlockSparseOp IX, PX, H;                             // identity, diag((-1)^N), block H
-    std::vector<std::array<BlockSparseOp, 2>> cre, des;  // [loc][spin]
+    BlockSparseOp IX, PX;  // identity, diag((-1)^N) — owned (built from the QN list)
+    const BlockSparseOp& H() const { return *Hp; }
+    const BlockSparseOp& cre(int l, int s) const { return *crep[l][s]; }
+    const BlockSparseOp& des(int l, int s) const { return *desp[l][s]; }
+    const BlockSparseOp* Hp = nullptr;
+    std::vector<std::array<const BlockSparseOp*, 2>> crep, desp;  // [loc][spin]
 };
 BSBlock bs_block(const RenormBlock& X);
 

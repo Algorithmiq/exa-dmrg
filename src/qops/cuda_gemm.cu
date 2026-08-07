@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -42,6 +43,16 @@ double gemm_now() {
 // real cost.
 bool g_res_prof = false;
 double g_res_t[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+// Region-broadcast accounting: bytes moved and collectives posted. The pair tells latency-bound
+// (many tiny collectives) from bandwidth-bound (few large ones) apart without a profiler.
+double g_bcast_bytes = 0.0;
+long g_bcast_calls = 0;
+// exec-kern decomposition [res-zero, source gather, output reduce, region accumulate]: the kernel
+// bracket is the executor's largest device cost at scale, and the four parts have entirely
+// different fixes (allocation size vs read pattern vs write pattern).
+double g_kern_split[4] = {0.0, 0.0, 0.0, 0.0};
+long g_res_calls = 0;  // executor invocations — the per-call fixed cost × THIS is the
+                       // fragmentation overhead (formPQ at large M: calls ≈ res-volume/BUDGET)
 // Host-prep sub-brackets (diagnostic, printed as [HPSPLIT] under DMRG_QOPS_PROF): decompose g_res_t[4].
 // [0]=op_dptr dedup loop  [1]=staging concat (RAM→RAM for the bulk H2D)  [2]=GEMM sort  [3]=pointer-array
 // build  [4]=pre_reds host arrays  [5]=reds host arrays  [6]=output split (D2H buffer → per-block out).
@@ -238,9 +249,49 @@ void gpu_allreduce_host_region(double* h_region, std::size_t n) {
     }
 }
 
+// Contract in cuda_gemm.hpp: measure THIS machine's collective throughput at several sizes, so a
+// rate in the sweep summary has a reference on the same hardware. The patterns are the ones the
+// engine posts: an in-place region ALLREDUCE (the comp-S and P/Q forming completions) and a region
+// BROADCAST (the Krylov vectors). Collective: every rank must call it.
+void qops_net_probe() {
+    const int np = qops_mpi().size, rank = qops_mpi().rank;
+    if (np <= 1 || !cuda_available()) return;
+    if (rank == 0)
+        std::fprintf(stderr, "[net] probe: np=%d transport=%s\n", np,
+                     qops_nccl_available()
+                         ? "NCCL"
+                         : (qops_mpi_cuda_aware() ? "CUDA-aware MPI" : "host-staged"));
+    const std::size_t sizes[] = {128ul << 10, 2ul << 20, 32ul << 20};  // 1 MB, 16 MB, 256 MB
+    for (std::size_t n : sizes) {
+        double* buf = nullptr;
+        if (cudaMalloc(&buf, n * sizeof(double)) != cudaSuccess) { cudaGetLastError(); continue; }
+        cudaMemset(buf, 0, n * sizeof(double));
+        const double gb = static_cast<double>(n) * sizeof(double) / 1e9;
+        auto sync_ranks = [] { double z = 0.0; qops_allreduce_sum(&z, 1); };
+        auto timed = [&](const std::function<void()>& op) {
+            op();  // warm-up (connection setup / buffer registration)
+            sync_ranks();
+            const double t0 = gemm_now();
+            for (int i = 0; i < 3; ++i) op();
+            sync_ranks();
+            return (gemm_now() - t0) / 3.0;
+        };
+        const double t_ar = timed([&] { gpu_allreduce_region(buf, n); });
+        const double t_bc = timed([&] { gpu_bcast_region(buf, n, 0); });
+        if (rank == 0)
+            std::fprintf(stderr, "[net] %6.0f MB | allreduce %.1f GB/s · broadcast %.1f GB/s\n",
+                         gb * 1e3, gb / t_ar, gb / t_bc);
+        cudaFree(buf);
+    }
+    g_bcast_bytes = 0.0;  // the probe's traffic must not pollute the sweep accounting
+    g_bcast_calls = 0;
+}
+
 // Contract in cuda_gemm.hpp: broadcast a device region from root. NCCL → CUDA-aware MPI → host stage.
 void gpu_bcast_region(double* d_region, std::size_t n, int root) {
     if (qops_mpi().size <= 1 || n == 0) return;
+    g_bcast_bytes += static_cast<double>(n) * sizeof(double);
+    ++g_bcast_calls;
 #ifdef QOPS_USE_NCCL
     if (qops_nccl_available()) {
         check_nccl(ncclBroadcast(d_region, d_region, n, ncclDouble, root, g_nccl, 0), "Broadcast");
@@ -409,6 +460,10 @@ void gpu_res_prof_seconds(double out[5]) { for (int i = 0; i < 5; ++i) out[i] = 
 // Cumulative FP64 GEMM work of the resident executor (grow forming/projection; TFLOPS counter).
 double g_res_flops = 0.0;
 double gpu_res_gemm_flops() { return g_res_flops; }
+long gpu_res_call_count() { return g_res_calls; }
+double gpu_bcast_bytes_total() { return g_bcast_bytes; }
+long gpu_bcast_call_count() { return g_bcast_calls; }
+void gpu_res_kern_split(double out[4]) { for (int i = 0; i < 4; ++i) out[i] = g_kern_split[i]; }
 // Host-prep decomposition (cumulative): [op_dptr, staging-concat, sort, ptr-build, pre_reds-arrays,
 // reds-arrays, out-split] — the breakdown of g_res_t[4]. For the profiling=3 deep dump.
 void gpu_res_prof_hpsplit(double out[7]) { for (int i = 0; i < 7; ++i) out[i] = g_hp[i]; }
@@ -421,20 +476,37 @@ void gpu_res_prof_hpsplit(double out[7]) { for (int i = 0; i < 7; ++i) out[i] = 
 // strided regions (row/column-chunk splits never overlap). height==1 == the contiguous
 // whole-block accumulate. gmeta layout (segments of one array, ng each):
 // [dst_off | height | src_pitch | dst_pitch]; per group the entry range [g_elo, g_ehi).
+// Strided accumulate of the batch outputs into a caller-owned device region: for each destination
+// group, out[r·DP + c] += Σ_j src_j[r·SP + c] over the group's entries. Work unit = one row segment
+// of kKeepSeg columns, located through the per-group chunk prefix — so the grid follows the work
+// (group heights and widths differ by orders of magnitude), threads of a block walk consecutive
+// columns (coalesced), and the row/column split costs ONE integer division per block instead of a
+// 64-bit division and modulo per element (which the device emulates in software).
+constexpr int kKeepSeg = 1024;
 __global__ void keep_strided_gather_kernel(const double* const* src, double* dst,
                                            const long* gmeta, const int* g_w, const int* g_elo,
-                                           const int* g_ehi, int ng) {
-    const int g = blockIdx.x;
-    if (g >= ng) return;
-    double* d0 = dst + gmeta[g];
-    const long H = gmeta[ng + g], SP = gmeta[2 * ng + g], DP = gmeta[3 * ng + g];
-    const int W = g_w[g], lo = g_elo[g], hi = g_ehi[g];
-    for (long e = blockIdx.y * blockDim.x + threadIdx.x; e < H * W;
-         e += static_cast<long>(gridDim.y) * blockDim.x) {
-        const long r = e / W, c = e % W;
-        double acc = d0[r * DP + c];
-        for (int j = lo; j < hi; ++j) acc += src[j][r * SP + c];
-        d0[r * DP + c] = acc;
+                                           const int* g_ehi, const int* g_cpre, int ng,
+                                           long nchunk) {
+    for (long ch = blockIdx.x; ch < nchunk; ch += gridDim.x) {
+        int blo = 0, bhi = ng - 1;
+        while (blo < bhi) {
+            const int mid = (blo + bhi + 1) / 2;
+            if (g_cpre[mid] <= ch) blo = mid; else bhi = mid - 1;
+        }
+        const int g = blo;
+        const int W = g_w[g], lo = g_elo[g], hi = g_ehi[g];
+        const long SP = gmeta[2 * ng + g], DP = gmeta[3 * ng + g];
+        const int nseg = (W + kKeepSeg - 1) / kKeepSeg;
+        const long lc = ch - g_cpre[g];
+        const long r = lc / nseg;
+        const int c0 = static_cast<int>(lc % nseg) * kKeepSeg;
+        const int c1 = c0 + kKeepSeg < W ? c0 + kKeepSeg : W;
+        double* d = dst + gmeta[g] + r * DP;
+        for (int c = c0 + threadIdx.x; c < c1; c += blockDim.x) {
+            double acc = d[c];
+            for (int j = lo; j < hi; ++j) acc += src[j][r * SP + c];
+            d[c] = acc;
+        }
     }
 }
 
@@ -713,23 +785,79 @@ namespace {
 // block — or a GEMM result in res); per-term coefficients live in w so the GEMMs stay alpha=1.
 // All entries of a group share the output dims: len = the block's elements; tr[j] ⇒ the source
 // holds the transpose (cols×rows) of the rows×cols output.
+// Both reduction kernels below map BLOCKS TO WORK, not to output groups: the groups' lengths
+// differ by orders of magnitude (a sector-pair block of a large bond against a tiny edge block),
+// so a fixed grid per group leaves the device idle on the long ones. Each block claims one fixed
+// -size chunk of the total work and binary-searches a prefix table for the group it belongs to —
+// every thread in a block then works on the SAME group, keeping the accesses coalesced.
+
+// Transposed single-source gather, SHARED-MEMORY TILED: out[r·C + c] += w · src[c·R + r].
+// The generic kernel reads a transposed source with a per-thread stride of R doubles, so
+// consecutive threads touch different cache lines — one 128-byte line fetched per 8 useful bytes.
+// Staging 32×32 tiles makes BOTH the read and the write coalesced (+1 padding avoids bank
+// conflicts). Work unit = one tile; g_tile0 is the per-group tile prefix.
+__global__ void red_transpose_tiled_kernel(const double* const* s_ptr, double* out,
+                                           const long* g_dst, const int* g_R, const int* g_C,
+                                           const double* g_w, const int* g_tile0, int ng,
+                                           long ntile_total) {
+    __shared__ double tile[32][33];
+    for (long t = blockIdx.x; t < ntile_total; t += gridDim.x) {
+        int lo = 0, hi = ng - 1;  // last group with g_tile0[g] <= t
+        while (lo < hi) {
+            const int mid = (lo + hi + 1) / 2;
+            if (g_tile0[mid] <= t) lo = mid; else hi = mid - 1;
+        }
+        const int g = lo;
+        const int R = g_R[g], C = g_C[g];
+        const int tiles_c = (C + 31) / 32;
+        const long lt = t - g_tile0[g];
+        const int tr_ = static_cast<int>(lt / tiles_c), tc = static_cast<int>(lt % tiles_c);
+        const double* src = s_ptr[g];
+        const double w = g_w[g];
+        double* dst = out + g_dst[g];
+        for (int i = threadIdx.y; i < 32; i += blockDim.y) {  // read coalesced along r
+            const int c = tc * 32 + i, r = tr_ * 32 + threadIdx.x;
+            tile[i][threadIdx.x] = (c < C && r < R) ? src[static_cast<long>(c) * R + r] : 0.0;
+        }
+        __syncthreads();
+        for (int i = threadIdx.y; i < 32; i += blockDim.y) {  // write coalesced along c
+            const int r = tr_ * 32 + i, c = tc * 32 + threadIdx.x;
+            if (r < R && c < C) dst[static_cast<long>(r) * C + c] += w * tile[threadIdx.x][i];
+        }
+        __syncthreads();
+    }
+}
+
+// Generic weighted gather: out[e] += Σ_j w[j]·(src_j | src_jᵀ)[e] over a group's entries.
+// Work unit = kRedChunk consecutive output elements of one group (g_cpre = per-group chunk
+// prefix), so a long group gets many blocks instead of one.
+constexpr int kRedChunk = 1024;
 __global__ void resident_red_gather_kernel(const double* const* s_ptr, double* out,
                                            const long* g_dst, const int* g_len, const int* g_elo,
-                                           const int* g_ehi, const double* w, const int* tr,
-                                           const int* rows, const int* cols, int ng) {
-    const int g = blockIdx.x;
-    if (g >= ng) return;
-    const int len = g_len[g], lo = g_elo[g], hi = g_ehi[g];
-    double* d = out + g_dst[g];
-    for (int e = blockIdx.y * blockDim.x + threadIdx.x; e < len;
-         e += gridDim.y * blockDim.x) {
-        double acc = d[e];
-        for (int j = lo; j < hi; ++j) {
-            const double* s = s_ptr[j];
-            if (!tr[j]) acc += w[j] * s[e];
-            else acc += w[j] * s[(e % cols[j]) * rows[j] + e / cols[j]];
+                                           const int* g_ehi, const int* g_cpre, const double* w,
+                                           const int* tr, const int* rows, const int* cols, int ng,
+                                           long nchunk) {
+    for (long ch = blockIdx.x; ch < nchunk; ch += gridDim.x) {
+        int blo = 0, bhi = ng - 1;
+        while (blo < bhi) {
+            const int mid = (blo + bhi + 1) / 2;
+            if (g_cpre[mid] <= ch) blo = mid; else bhi = mid - 1;
         }
-        d[e] = acc;
+        const int g = blo;
+        const int len = g_len[g], lo = g_elo[g], hi = g_ehi[g];
+        if (hi <= lo) continue;  // group consumed by the tiled kernel
+        const long e0 = (ch - g_cpre[g]) * kRedChunk;
+        const int e1 = static_cast<int>(e0 + kRedChunk < len ? e0 + kRedChunk : len);
+        double* d = out + g_dst[g];
+        for (int e = static_cast<int>(e0) + threadIdx.x; e < e1; e += blockDim.x) {
+            double acc = d[e];
+            for (int j = lo; j < hi; ++j) {
+                const double* s = s_ptr[j];
+                if (!tr[j]) acc += w[j] * s[e];
+                else acc += w[j] * s[(e % cols[j]) * rows[j] + e / cols[j]];
+            }
+            d[e] = acc;
+        }
     }
 }
 }  // namespace
@@ -743,6 +871,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                const std::vector<std::array<long, 5>>& keep, bool keep_only) {
     if (!cuda_available())
         throw std::runtime_error("gpu_resident_batched_gemm: no CUDA device available");
+    ++g_res_calls;
     for (const ResidentGemm& g : gemms) g_res_flops += 2.0 * g.m * g.n * g.k;  // TFLOPS counter
 
     // Host-prep accounting: wall of THIS call minus the device brackets it adds = the CPU descriptor work
@@ -807,7 +936,11 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
     if (restot) {
         const double tk = g_res_prof ? gemm_now() : 0.0;
         check_cuda(cudaMemset(d_res, 0, restot * sizeof(double)), "memset res");
-        if (g_res_prof) g_res_t[2] += gemm_now() - tk;  // kern (memset)
+        if (g_res_prof) {
+            const double dt = gemm_now() - tk;
+            g_res_t[2] += dt;  // kern (memset)
+            g_kern_split[0] += dt;
+        }
     }
 
     // Weighted-reduction launcher, GROUPED per output block (resident_red_gather_kernel):
@@ -842,51 +975,146 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             gelo.push_back(cnt[k]);
             gehi.push_back(cnt[k + 1]);
         }
-        // Permuted per-entry arrays (disjoint writes → parallel fill).
-        std::vector<const double*> hsptr(nr);
-        std::vector<int> htr(nr), hrows(nr), hcols(nr);
-        std::vector<double> hw(nr);
+        // Permuted per-entry arrays, written STRAIGHT into ONE staging buffer (single H2D):
+        // separate per-array uploads cost ~10 µs of launch latency EACH, and a caller that
+        // chunks its work into many small executor calls (the on-demand P/Q forming at large M)
+        // pays that fixed cost per call — the transfer must be one batched copy.
+        // Layout (8-byte fields first, int block padded to 8): sptr | gdst | w | gi[3ng] | tri[3nr].
+        const int ng = static_cast<int>(gdst.size());
+        const std::size_t o_sptr = 0;
+        const std::size_t o_gdst = o_sptr + static_cast<std::size_t>(nr) * sizeof(double*);
+        const std::size_t o_w = o_gdst + static_cast<std::size_t>(ng) * sizeof(long);
+        const std::size_t o_gi = o_w + static_cast<std::size_t>(nr) * sizeof(double);
+        const std::size_t o_cpre = o_gi + ((3ul * ng * sizeof(int) + 7) & ~7ul);
+        const std::size_t o_tri = o_cpre + (((ng + 1ul) * sizeof(int) + 7) & ~7ul);
+        const std::size_t stot = o_tri + ((3ul * nr * sizeof(int) + 7) & ~7ul);
+        static std::vector<char> stage;  // reused across calls (executor is serial per process)
+        if (stage.size() < stot) stage.resize(stot);
+        const double** hsptr = reinterpret_cast<const double**>(stage.data() + o_sptr);
+        double* hw = reinterpret_cast<double*>(stage.data() + o_w);
+        int* htri = reinterpret_cast<int*>(stage.data() + o_tri);  // [tr | rows | cols]
 #pragma omp parallel for schedule(static) if (nr > 4096)
         for (int p = 0; p < nr; ++p) {
             const ResidentRed& rd = rs[perm[p]];
             hsptr[p] = rd.src_pool == 0 ? op_dptr[rd.res_src] + rd.src_off
                                         : d_res + resoff[rd.res_src];
             hw[p] = rd.weight;
-            htr[p] = rd.transpose ? 1 : 0;
-            hrows[p] = rd.rows;
-            hcols[p] = rd.cols;
+            htri[p] = rd.transpose ? 1 : 0;
+            htri[nr + p] = rd.rows;
+            htri[2ul * nr + p] = rd.cols;
         }
+        std::memcpy(stage.data() + o_gdst, gdst.data(), ng * sizeof(long));
+        int* hgi = reinterpret_cast<int*>(stage.data() + o_gi);
+        std::memcpy(hgi, glen.data(), ng * sizeof(int));
+        std::memcpy(hgi + ng, gelo.data(), ng * sizeof(int));
+        std::memcpy(hgi + 2ul * ng, gehi.data(), ng * sizeof(int));
+        int* hcpre = reinterpret_cast<int*>(stage.data() + o_cpre);
         if (g_res_prof) g_hp[hp_bucket] += gemm_now() - _tk;
-        const int ng = static_cast<int>(gdst.size());
-        const double** dsptr = static_cast<const double**>(res_get(6, nr * sizeof(double*)));
-        long* dgdst = static_cast<long*>(res_get(7, ng * sizeof(long)));
-        int* dgi = static_cast<int*>(res_get(8, 3ul * ng * sizeof(int)));  // [len | elo | ehi]
-        double* dw = static_cast<double*>(res_get(9, nr * sizeof(double)));
-        int* dtr = static_cast<int*>(res_get(10, nr * sizeof(int)));
-        int* drows = static_cast<int*>(res_get(11, nr * sizeof(int)));
-        int* dcols = static_cast<int*>(res_get(12, nr * sizeof(int)));
-        check_cuda(cudaMemcpy(dsptr, hsptr.data(), nr * sizeof(double*), cudaMemcpyHostToDevice), "H2D rsptr");
-        check_cuda(cudaMemcpy(dgdst, gdst.data(), ng * sizeof(long), cudaMemcpyHostToDevice), "H2D rgdst");
-        check_cuda(cudaMemcpy(dgi, glen.data(), ng * sizeof(int), cudaMemcpyHostToDevice), "H2D rglen");
-        check_cuda(cudaMemcpy(dgi + ng, gelo.data(), ng * sizeof(int), cudaMemcpyHostToDevice), "H2D rgelo");
-        check_cuda(cudaMemcpy(dgi + 2ul * ng, gehi.data(), ng * sizeof(int), cudaMemcpyHostToDevice),
-                   "H2D rgehi");
-        check_cuda(cudaMemcpy(dw, hw.data(), nr * sizeof(double), cudaMemcpyHostToDevice), "H2D rw");
-        check_cuda(cudaMemcpy(dtr, htr.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rtr");
-        check_cuda(cudaMemcpy(drows, hrows.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rrows");
-        check_cuda(cudaMemcpy(dcols, hcols.data(), nr * sizeof(int), cudaMemcpyHostToDevice), "H2D rcols");
-        const int tiles = ng >= 4096 ? 8 : ng >= 512 ? 16 : 64;  // fill the device at small ng
-        resident_red_gather_kernel<<<dim3(ng, tiles), 128>>>(dsptr, base, dgdst, dgi, dgi + ng,
-                                                             dgi + 2ul * ng, dw, dtr, drows, dcols,
-                                                             ng);
-        check_cuda(cudaGetLastError(), "resident_red_gather_kernel");
-        check_cuda(cudaDeviceSynchronize(), "sync red");
-        if (g_res_prof) g_res_t[2] += gemm_now() - _tk;  // kern (forming + reduction kernels)
+        // ONE descriptor upload (transfer, not kern) + the gather kernel. No device-wide sync
+        // unless profiling needs the bracket: the default stream orders the kernel against the
+        // following cuBLAS GEMMs / D2H copies, and the next call's synchronous H2D into the
+        // reused slot serializes behind this kernel too.
+        const double _tu = g_res_prof ? gemm_now() : 0.0;
+        char* dbuf = static_cast<char*>(res_get(6, stot));
+        check_cuda(cudaMemcpy(dbuf, stage.data(), stot, cudaMemcpyHostToDevice), "H2D red-desc");
+        const double** dsptr = reinterpret_cast<const double**>(dbuf + o_sptr);
+        long* dgdst = reinterpret_cast<long*>(dbuf + o_gdst);
+        double* dw = reinterpret_cast<double*>(dbuf + o_w);
+        int* dgi = reinterpret_cast<int*>(dbuf + o_gi);
+        int* dtri = reinterpret_cast<int*>(dbuf + o_tri);
+        const double _tk2 = g_res_prof ? gemm_now() : 0.0;
+        if (g_res_prof) g_res_t[0] += _tk2 - _tu;  // h2d (descriptor staging)
+        // Route the groups that are a SINGLE transposed source (the dominant shape of the
+        // complementary-P forming: one Aᵀ block per stacked row) to the tiled-transpose kernel;
+        // its strided read is what makes the generic path bandwidth-starved. Everything else —
+        // plain copies and true multi-source reductions — keeps the generic kernel. Both write
+        // disjoint destinations (one group = one output block), so the two launches commute and
+        // the accumulation order per element is unchanged (deterministic).
+        std::vector<long> tdst;
+        std::vector<int> tR, tC, ttile0;
+        std::vector<const double*> tsrc;
+        std::vector<double> tw;
+        long ntile = 0;
+        // DMRG_COMP_TRANSPOSE_TILED=0 keeps every group on the generic kernel (A/B knob).
+        static const bool tiled_on = [] {
+            const char* e = std::getenv("DMRG_COMP_TRANSPOSE_TILED");
+            return !e || std::atoi(e) != 0;
+        }();
+        for (int g = 0; tiled_on && g < ng; ++g) {
+            const int lo = gelo[g];
+            if (gehi[g] - lo != 1 || !htri[lo]) continue;      // not a lone transposed source
+            const int C = htri[2ul * nr + lo], R = htri[nr + lo];
+            if (C <= 0 || R <= 0 || static_cast<long>(R) * C != glen[g]) continue;
+            // Below a couple of tiles per side the staging costs more than the strided read it
+            // avoids (a 32×32 tile mostly masked off), so small blocks stay on the generic path.
+            if (R < 64 || C < 64) continue;
+            ttile0.push_back(static_cast<int>(ntile));
+            ntile += static_cast<long>((R + 31) / 32) * ((C + 31) / 32);
+            tdst.push_back(gdst[g]);
+            tR.push_back(R);
+            tC.push_back(C);
+            tsrc.push_back(hsptr[lo]);
+            tw.push_back(hw[lo]);
+            gehi[g] = lo;  // consumed: leave an empty range for the generic kernel
+        }
+        if (!tdst.empty()) {
+            // The generic kernel reads gehi from the device buffer — refresh that slice (the
+            // consumed groups now have an empty entry range).
+            std::memcpy(hgi + 2ul * ng, gehi.data(), ng * sizeof(int));
+            check_cuda(cudaMemcpy(dbuf + o_gi + 2ul * ng * sizeof(int), gehi.data(),
+                                  ng * sizeof(int), cudaMemcpyHostToDevice), "H2D rgehi2");
+            const int tng = static_cast<int>(tdst.size());
+            const std::size_t tsz = tng * (sizeof(double*) + sizeof(long) + sizeof(double) +
+                                           3 * sizeof(int)) + 64;
+            char* tbuf = static_cast<char*>(res_get(13, tsz));
+            std::size_t o = 0;
+            auto up = [&](const void* src, std::size_t bytes) {
+                char* p2 = tbuf + o;
+                check_cuda(cudaMemcpy(p2, src, bytes, cudaMemcpyHostToDevice), "H2D tdesc");
+                o += (bytes + 7) & ~7ul;
+                return p2;
+            };
+            const double** dts = reinterpret_cast<const double**>(up(tsrc.data(), tng * sizeof(double*)));
+            long* dtd = reinterpret_cast<long*>(up(tdst.data(), tng * sizeof(long)));
+            double* dtw = reinterpret_cast<double*>(up(tw.data(), tng * sizeof(double)));
+            int* dtR = reinterpret_cast<int*>(up(tR.data(), tng * sizeof(int)));
+            int* dtC = reinterpret_cast<int*>(up(tC.data(), tng * sizeof(int)));
+            int* dt0 = reinterpret_cast<int*>(up(ttile0.data(), tng * sizeof(int)));
+            const int blocks = static_cast<int>(std::min<long>(ntile, 65535));
+            red_transpose_tiled_kernel<<<blocks, dim3(32, 8)>>>(dts, base, dtd, dtR, dtC, dtw, dt0,
+                                                               tng, ntile);
+            check_cuda(cudaGetLastError(), "red_transpose_tiled_kernel");
+        }
+        // Chunk prefix of the groups the generic kernel still owns (a consumed group contributes
+        // no chunks), uploaded with the descriptors.
+        long nchunk = 0;
+        for (int g = 0; g < ng; ++g) {
+            hcpre[g] = static_cast<int>(nchunk);
+            if (gehi[g] > gelo[g]) nchunk += (glen[g] + kRedChunk - 1) / kRedChunk;
+        }
+        hcpre[ng] = static_cast<int>(nchunk);
+        check_cuda(cudaMemcpy(dbuf + o_cpre, hcpre, (ng + 1) * sizeof(int),
+                              cudaMemcpyHostToDevice), "H2D rcpre");
+        if (nchunk) {
+            const int blocks = static_cast<int>(std::min<long>(nchunk, 131072));
+            resident_red_gather_kernel<<<blocks, 128>>>(
+                dsptr, base, dgdst, dgi, dgi + ng, dgi + 2ul * ng,
+                reinterpret_cast<const int*>(dbuf + o_cpre), dw, dtri, dtri + nr, dtri + 2ul * nr,
+                ng, nchunk);
+            check_cuda(cudaGetLastError(), "resident_red_gather_kernel");
+        }
+        if (g_res_prof) {
+            check_cuda(cudaDeviceSynchronize(), "sync red");
+            const double dt = gemm_now() - _tk2;
+            g_res_t[2] += dt;  // kern (the gather kernels alone)
+            g_kern_split[hp_bucket == 4 ? 1 : 2] += dt;
+        }
     };
 
     // FORM-on-GPU fusion: run the pre-GEMM forming reductions into the res pool (src = op blocks), synced
     // before the GEMMs so the formed res blocks are ready as GEMM inputs (a_pool/b_pool=1). No-op if empty.
     run_reduction(d_res, resoff, pre_reds, /*hp_bucket=*/4, static_cast<int>(res_size.size()));
+
 
     // Order GEMMs by (color, shape) so equal (color, transA, transB, m, n, k, beta) runs are
     // contiguous AND colors ascend (cross-color beta=1 accumulation is then ordered/safe).
@@ -1027,19 +1255,36 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             for (int i : gent[g]) ks[pos++] = d_out + outoff[keep[i][0]];
             gw[2 * ng + g] = pos;
         }
+        std::vector<int> kcpre(static_cast<std::size_t>(ng) + 1, 0);
+        long nchunk = 0;
+        for (int g = 0; g < ng; ++g) {
+            kcpre[g] = static_cast<int>(nchunk);
+            nchunk += gmeta[ng + g] * ((gw[g] + kKeepSeg - 1) / kKeepSeg);
+        }
+        kcpre[ng] = static_cast<int>(nchunk);
         const double** dks = static_cast<const double**>(res_get(6, nk * sizeof(double*)));
         long* dkm = static_cast<long*>(res_get(7, gmeta.size() * sizeof(long)));
         int* dkw = static_cast<int*>(res_get(8, gw.size() * sizeof(int)));
+        int* dkc = static_cast<int*>(res_get(13, kcpre.size() * sizeof(int)));
         check_cuda(cudaMemcpy(dks, ks.data(), nk * sizeof(double*), cudaMemcpyHostToDevice), "H2D keep sptr");
         check_cuda(cudaMemcpy(dkm, gmeta.data(), gmeta.size() * sizeof(long), cudaMemcpyHostToDevice),
                    "H2D keep meta");
         check_cuda(cudaMemcpy(dkw, gw.data(), gw.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D keep w");
-        const int ktiles = ng >= 512 ? 16 : 64;  // fill the device at small group counts
-        keep_strided_gather_kernel<<<dim3(ng, ktiles), 128>>>(dks, keep_dev, dkm, dkw, dkw + ng,
-                                                              dkw + 2ul * ng, ng);
-        check_cuda(cudaGetLastError(), "keep_strided_gather_kernel");
-        check_cuda(cudaDeviceSynchronize(), "sync keep");
-        if (g_res_prof) g_res_t[2] += gemm_now() - _tk;  // kern (device-resident stash accumulate)
+        check_cuda(cudaMemcpy(dkc, kcpre.data(), kcpre.size() * sizeof(int), cudaMemcpyHostToDevice),
+                   "H2D keep cpre");
+        if (nchunk) {
+            const int blocks = static_cast<int>(std::min<long>(nchunk, 131072));
+            keep_strided_gather_kernel<<<blocks, 128>>>(dks, keep_dev, dkm, dkw, dkw + ng,
+                                                        dkw + 2ul * ng, dkc, ng, nchunk);
+            check_cuda(cudaGetLastError(), "keep_strided_gather_kernel");
+        }
+        // Ordering against the following work is the stream's job; sync only to time the bracket.
+        if (g_res_prof) {
+            check_cuda(cudaDeviceSynchronize(), "sync keep");
+            const double dt = gemm_now() - _tk;
+            g_res_t[2] += dt;  // kern (device-resident stash accumulate)
+            g_kern_split[3] += dt;
+        }
     }
 
     if (keep_only) return;  // resident-output mode: the keep pass placed everything on device
