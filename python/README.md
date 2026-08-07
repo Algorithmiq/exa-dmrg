@@ -346,26 +346,49 @@ sol.orbital_entropy()                       # norb single-orbital entropies (nat
 sol.spin_orbital_entropy()                  # 2*norb, index i*2+s, s = 0 is alpha, <= ln 2
 sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q − S2_pq)
 sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
-
-sol.project(max_bond, n_sweeps=None, e_conv=None)   # -> (e_tot, civec), like kernel()
 ```
 
-**`project()` is the bond-dimension ladder.** It re-optimizes the *retained* MPS at a new
-`max_bond`, up or down, resuming from that state with **no warm-up** — the first sweep's
-decimation performs the projection and the rest re-optimize. That is what makes an
-extrapolation ladder affordable: the alternative is a fresh warm-up plus a full sweep
-schedule per rung. It defaults to the solver's full schedule (not `approx_*`), updates
-`sol.max_bond`, and invalidates the measurement cache, so RDMs read afterwards belong to the
-projected state. It raises if no MPS is retained — `cleanup()` and every new `kernel()` drop
-it.
+### Bond-dimension ladders: drive the session, not the solver
 
-It is **not** simply a cheaper substitute for independent runs, in either direction:
-ramping up carries a trap on stretched N2/cc-pVDZ CAS(10,10) (32 → … → 256 ends 77 mHa above
-a cold M=256 run, at `dw = 0`), and *escapes* one on stretched N2/STO-3G CAS(6,6), where a
-cold M=64 run lands in a septet 5.4e-02 high and the projected ladder reaches exact CI. Both
-are gated in `test_project_ladder.py`. Compare the two ladders before trusting either —
-[examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py) does exactly
-that as its `cold` and `ramp` strategies.
+`project()` re-optimizes a retained MPS at a new `max_bond`, up or down, resuming with **no
+warm-up** — the first sweep's decimation performs the projection and the rest re-optimize —
+so a ladder costs one warm-up in total rather than one per rung. It lives on the engine
+session, `_dmrg_qops.Dmrg`, and **there is deliberately no `DMRGCI.project()`**:
+
+```python
+import numpy, _dmrg_qops as q
+from pyscf import ao2mo
+
+h1e, ecore = mc.get_h1eff()                                  # ONCE — see below
+eri = numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), mc.ncas))
+na, nb = mc.nelecas
+drv = q.Dmrg(numpy.ascontiguousarray(h1e), eri, float(ecore), na + nb, na - nb, gpu=True)
+
+e, dw = drv.compute(256, 20, e_conv=1e-9)
+for m in (128, 64, 32):
+    e, dw = drv.project(m, 8, e_conv=1e-9)                   # (E, dw) pairs to extrapolate
+```
+
+Two reasons it is the session and not the fcisolver:
+
+* **A passthrough cannot be made safe.** The solver holds no reference to the `mcscf.CASCI`
+  that owns it, so `mc.fcisolver.project(64)` would silently desynchronize the driver:
+  `mc.e_tot` and `mc.ci` keep their pre-projection values while `make_rdm*` returns the
+  projected state, because the engine's measurement cache follows the MPS. Measured on
+  N2/cc-pVDZ CAS(8,8), 16 → 64, `mc.e_tot` ends **35.5 mHa** away from the state its own RDMs
+  describe — and `mc.cas_natorb()` consumes that mixture without complaint.
+* **`mc.get_h1eff()` is not byte-reproducible** for a fixed `mf`, so re-deriving integrals per
+  rung puts every rung on a slightly different Hamiltonian. Computing them once and handing
+  them to one session is the only way a ladder compares like with like.
+
+A projected ladder is **not** simply a cheaper substitute for independent runs, in either
+direction: ramping up carries a trap on stretched N2/cc-pVDZ CAS(10,10) (32 → … → 256 ends
+77 mHa above a cold M=256 run, at `dw = 0`) and *escapes* one on stretched N2/STO-3G CAS(6,6),
+where a cold M=64 run lands in a septet 5.4e-02 high while the projected ladder reaches exact
+CI. Both are gated in
+[test_project_ladder.py](../tests/python/test_project_ladder.py). Compare the two before
+trusting either — [examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py)
+does exactly that as its `cold` and `ramp` strategies.
 
 **These describe whatever state the sweep retained, so validate the state first.** All three
 are built from the same measurement pass as the RDMs, and they have *no self-check of their

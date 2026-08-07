@@ -449,51 +449,6 @@ class DMRGCI(lib.StreamObject):
         return self._solve(h1e, eri, norb, nelec, ecore,
                            self.n_sweeps, self.e_conv, kwargs, 'kernel')
 
-    def project(self, max_bond, n_sweeps=None, e_conv=None, **kwargs):
-        """Re-optimize the RETAINED MPS at a different bond dimension. ``(e_tot, civec)``.
-
-        Not part of the fcisolver contract — PySCF never calls this. It is the
-        bond-dimension extrapolation ladder, exposed because the alternative is a
-        fresh warm-up and full sweep schedule per rung: ``project()`` resumes from
-        the retained state with no warm-up, starting on whichever chain end the
-        previous run finished, and the first sweep's decimation performs the
-        projection. Works in both directions. ``n_sweeps`` / ``e_conv`` default to
-        the solver's full-kernel schedule, not the ``approx_*`` one.
-
-        ``self.max_bond`` is updated, so the solver keeps describing the state it
-        actually holds, and the measurement cache is invalidated by the underlying
-        ``project()`` — the RDMs, ⟨S²⟩ and entropies read afterwards belong to the
-        projected state.
-
-        TWO HAZARDS, both measured (issue #5):
-
-        * **Ramping up can lock in a trap that a fresh run avoids.** A state trapped
-          at a low ``M`` is an excellent starting guess for the same trap at a higher
-          one. On stretched N2/cc-pVDZ CAS(10,10), a cold ``max_bond=256`` run is
-          exact while 32 → … → 256 by projection ends 77 mHa high at ``dw = 0``.
-        * **Projecting DOWN is the intended use** (the dw-extrapolation ladder), and
-          even there the C++ ``qops_project`` gate has a known CPU-path local-minimum
-          failure on N2 64 → 8 that the GPU path does not reproduce.
-
-        So a projected ladder is not automatically a cheaper substitute for
-        independent runs — compare the two before trusting it. See
-        ``examples/qops/convergence_ladder.py``, whose ``ramp`` strategy is this call.
-        """
-        if self._drv is None or not self._last:
-            raise RuntimeError(
-                'project() re-optimizes a RETAINED MPS and there is none — call kernel() '
-                'first, and note that cleanup() (and each new kernel()) drops it')
-        drv = self._drv
-        log = logger.new_logger(self, kwargs.get('verbose'))
-        n_sweeps = self.n_sweeps if n_sweeps is None else n_sweeps
-        e_conv = self.e_conv if e_conv is None else e_conv
-        last = self._last
-        e, dw = drv.project(int(max_bond), int(n_sweeps), e_conv=float(e_conv))
-        self.max_bond = int(max_bond)
-        self._ncall += 1
-        return self._finish(e, dw, e_conv, last['norb'], last['nelec'], last['ecore'],
-                            'project', log)
-
     def approx_kernel(self, h1e, eri, norb, nelec, ci0=None, ecore=0,
                       tol=None, max_memory=None, **kwargs):
         """Cheaper CI update for CASSCF micro-iterations: fewer sweeps, looser ``e_conv``.

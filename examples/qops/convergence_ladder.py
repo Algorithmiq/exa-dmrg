@@ -250,8 +250,13 @@ def strategy_ramp(case, ladder, opts):
     Measured on n2-ccpvdz-stretch: cold M=256 is exact, while 32 -> ... -> 256 ends 77 mHa
     high at dw = 0. Read the two ladders side by side; do not assume the cheap one is safe.
 
-    This goes through the raw `_dmrg_qops` session because `project()` has no `DMRGCI`
-    passthrough yet — the fcisolver interface starts a fresh session per `kernel()` call.
+    This goes through the raw `_dmrg_qops` session, which is where `project()` lives and
+    deliberately stays. A `DMRGCI.project()` cannot be made safe: the solver holds no
+    reference to the `mcscf.CASCI` that owns it, so projecting would leave `mc.e_tot` and
+    `mc.ci` describing the pre-projection state while `make_rdm*` returns the projected one —
+    measured at 35.5 mHa apart on N2/cc-pVDZ CAS(8,8), 16 -> 64. Driving the session is also
+    the only way a ladder stays on ONE Hamiltonian, since `mc.get_h1eff()` is not
+    byte-reproducible.
     """
     q = _import_qops()
     na, nb = case['nelecas']
