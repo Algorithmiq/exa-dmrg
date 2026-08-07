@@ -115,7 +115,7 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # 
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `160 passed, 1 xfailed`. The three `xfail`s that used to live in `test_rdm1s.py`
+Expect `191 passed, 1 xfailed`. The three `xfail`s that used to live in `test_rdm1s.py`
 were a **retained-state engine defect**, fixed 2026-08-05 — see
 [tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md), which is now
 a FIXED record plus the investigation that localised it. Those four atoms are the regression
@@ -129,7 +129,7 @@ Two ctest gates, split by what they need:
 | gate | needs | time | what it covers |
 |---|---|---|---|
 | `pyscf_contract` | nothing — no GPU, **no built extension** | ~1 s | the fcisolver contract: required members, forbidden ones absent, every upstream call shape binds, the guards, both integral conventions |
-| `pyscf_dmrgci` | the extension; a GPU for most cases | ~70 s | the above plus everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
+| `pyscf_dmrgci` | the extension; a GPU for most cases | ~150 s | the above plus everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
 
 `pyscf_dmrgci` collects the whole `tests/python/` directory, so a new test file needs no
 CMake edit.
@@ -248,6 +248,36 @@ The interactive counterpart is
 bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two runs with
 `--json` / `--baseline` to tell whether a new escaping method actually escapes.
 
+**Three more files close holes where a defect would be silent rather than loud:**
+
+* **The `approx_kernel` schedule**
+  ([test_approx_schedule.py](../tests/python/test_approx_schedule.py)). `test_contract.py`
+  proves `approx_kernel` exists and binds; nothing proved it was *cheaper*. A solver whose
+  `approx_kernel` quietly ran the full schedule passes every existing test and every energy
+  assertion — it is just slower, in the inner loop of every CASSCF. A stub `_dmrg_qops`
+  records the exact `compute(...)` each entry point issues (the only way to observe `e_conv`,
+  which is not stored anywhere), and a real solve at `max_bond = 24` confirms fewer sweeps is
+  less work. It also pins the `tol` arithmetic, which reads backwards: pyscf passes
+  `tol = max(conv_tol, norm_gorb**2 * .1)`, *large* early, and `max(approx_e_conv, tol)` means
+  a large early `tol` **loosens** the solve while a small late one is ignored. `approx_e_conv`
+  is a floor, never a ceiling. `UCASSCF` passes no `tol` at all, so that refinement never
+  fires on the unrestricted path.
+* **OOC under real pressure** ([test_ooc_at_scale.py](../tests/python/test_ooc_at_scale.py)).
+  `test_engine_gates.py` gates `ooc=1` for bit-identity on six orbitals at `max_bond = 16`,
+  where the operators fit in a few MB and the pager can be correct by doing almost nothing.
+  This runs CAS(10,10) at `max_bond = 256`, which writes ~95 MiB across ~70 files, and
+  asserts the same bit-identity (`==` on the energy and `dw`, exactly 0 on the RDMs) *plus*
+  that the paging happened at all — the byte count is asserted, not assumed, because
+  otherwise every check is satisfied by an `ooc` flag that was accepted and ignored. It also
+  gates that `cleanup()` removes the scratch tree, which nothing else would notice.
+* **Unrestricted active-space edges** (`UnrestrictedActiveSpaceEdges` in
+  [test_unrestricted_dmrgci_O2.py](../tests/python/test_unrestricted_dmrgci_O2.py)).
+  `ncore_a != ncore_b` — which pyscf allows and gates upstream, and which makes the two
+  `h1eff` blocks differ by far more than the UHF orbitals alone (`max|ha - hb| = 1.5` on OH)
+  — plus zero-core and zero-virtual (`ncas == nao`) on both the restricted and unrestricted
+  paths. All match pyscf to 1e-15. Note the `(ncore, nelecas)` pair must be chosen together:
+  pyscf asserts, with an empty message, on any inconsistent combination.
+
 Run `pyscf_contract` first when something breaks: it is the fast one, it cannot be masked
 by a build failure, and it is what catches the *invisible* regression — adding a
 `contract_2e` or `large_ci` reroutes PySCF into dense CI algebra without failing any test
@@ -316,7 +346,26 @@ sol.orbital_entropy()                       # norb single-orbital entropies (nat
 sol.spin_orbital_entropy()                  # 2*norb, index i*2+s, s = 0 is alpha, <= ln 2
 sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q − S2_pq)
 sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
+
+sol.project(max_bond, n_sweeps=None, e_conv=None)   # -> (e_tot, civec), like kernel()
 ```
+
+**`project()` is the bond-dimension ladder.** It re-optimizes the *retained* MPS at a new
+`max_bond`, up or down, resuming from that state with **no warm-up** — the first sweep's
+decimation performs the projection and the rest re-optimize. That is what makes an
+extrapolation ladder affordable: the alternative is a fresh warm-up plus a full sweep
+schedule per rung. It defaults to the solver's full schedule (not `approx_*`), updates
+`sol.max_bond`, and invalidates the measurement cache, so RDMs read afterwards belong to the
+projected state. It raises if no MPS is retained — `cleanup()` and every new `kernel()` drop
+it.
+
+It is **not** simply a cheaper substitute for independent runs, in either direction:
+ramping up carries a trap on stretched N2/cc-pVDZ CAS(10,10) (32 → … → 256 ends 77 mHa above
+a cold M=256 run, at `dw = 0`), and *escapes* one on stretched N2/STO-3G CAS(6,6), where a
+cold M=64 run lands in a septet 5.4e-02 high and the projected ladder reaches exact CI. Both
+are gated in `test_project_ladder.py`. Compare the two ladders before trusting either —
+[examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py) does exactly
+that as its `cold` and `ramp` strategies.
 
 **These describe whatever state the sweep retained, so validate the state first.** All three
 are built from the same measurement pass as the RDMs, and they have *no self-check of their

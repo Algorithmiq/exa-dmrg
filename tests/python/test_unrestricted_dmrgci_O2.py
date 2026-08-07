@@ -271,6 +271,132 @@ class UnrestrictedCASSCF(unittest.TestCase):
         self._check(mc, e_ref)
 
 
+@requires_engine
+class UnrestrictedActiveSpaceEdges(unittest.TestCase):
+    """Active-space layouts on the unrestricted path that the O2 cases above never produce.
+
+    Every other unrestricted case here sits in the comfortable middle: a symmetric `ncore`,
+    some frozen core and some virtual space. Three layouts fall outside it, each of which
+    exercises a different piece of `_normalize_integrals` and of pyscf's own transformation,
+    and each of which would fail silently rather than loudly:
+
+      * **`ncore_a != ncore_b`.** `UCASCI.ncore` is a PAIR, and pyscf lets the two spins
+        freeze different numbers of orbitals. The two `h1eff` blocks then differ by more than
+        the UHF orbitals alone would explain (measured `max|ha - hb| = 1.5` here), so a
+        solver that spin-traced anywhere, or that reused one block for both spins, would give
+        a plausible wrong energy rather than crash. `pyscf/mcscf/test/test_ucasci.py` has a
+        case for this upstream; nothing here did.
+      * **zero core** — the active space starts at orbital 0, so `energy_core` is the bare
+        nuclear repulsion and there is no core Fock contribution to fold into `h1eff`.
+      * **zero virtual** — `ncas == nao`, so CAS == FCI and there is nothing outside the
+        active space at all.
+
+    Both edges are checked on the restricted path too, since `CASCI` and `UCASCI` reach them
+    through different code (`get_h1eff` returns a pair on one and a single matrix on the
+    other, and `get_h2eff` returns dense blocks against a 4-fold-packed array).
+
+    H4/STO-3G: four orbitals, so `ncas = nao = 4` is reachable and `max_bond = 256` is the
+    exact ceiling — every energy below should match pyscf to machine precision, and does
+    (measured 1.8e-15).
+    """
+
+    EDGE_BOND = 256                       # 4**(4//2) = 256: exact for four active orbitals
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mol = gto.M(atom='H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7',
+                        basis='sto-3g', spin=0, verbose=0)
+        cls.nao = cls.mol.nao_nr()
+        cls.rhf = scf.RHF(cls.mol)
+        cls.rhf.verbose = 0
+        cls.rhf.conv_tol = 1e-12
+        cls.rhf.kernel()
+        cls.uhf = scf.UHF(cls.mol)
+        cls.uhf.verbose = 0
+        cls.uhf.conv_tol = 1e-12
+        cls.uhf.kernel()
+
+    def _compare(self, cls_, mf, ncas, nelecas, ncore=None):
+        """Same active space through pyscf's own solver and through ours, on one mean field."""
+        ref = cls_(mf, ncas, nelecas)
+        ref.verbose = 0
+        if ncore is not None:
+            ref.ncore = ncore
+        e_ref = ref.kernel()[0]
+
+        mc = cls_(mf, ncas, nelecas)
+        mc.verbose = 0
+        if ncore is not None:
+            mc.ncore = ncore
+        mc.fcisolver = DMRGCI(self.mol, max_bond=self.EDGE_BOND, e_conv=1e-10, n_sweeps=30)
+        mc.fcisolver.verbose = 0
+        try:
+            mc.kernel()
+            self.assertAlmostEqual(
+                mc.e_tot, e_ref, 10,
+                'ncas=%d nelecas=%s ncore=%s: DMRG %.12f vs pyscf %.12f'
+                % (ncas, nelecas, ncore, mc.e_tot, e_ref))
+            self.assertEqual(mc.fcisolver.discarded_weight(), 0.0,
+                             'max_bond=%d is the exact ceiling here, so nothing may be '
+                             'discarded' % self.EDGE_BOND)
+            return mc
+        finally:
+            mc.fcisolver.cleanup()
+
+    def test_spin_asymmetric_ncore(self):
+        """`ncore = (2, 1)` and `(1, 2)` on OH — the layout upstream gates and we did not.
+
+        OH/6-31G rather than H4: it needs an odd electron count for the asymmetry to leave a
+        consistent `nelecas`, and pyscf asserts (with an empty message) on any inconsistent
+        `(ncore, nelecas)` pair, so the two must be chosen together —
+        `nelecas = (nelec_a - ncore_a, nelec_b - ncore_b)`.
+        """
+        mol = gto.M(atom='O 0 0 0; H 0 0 .97', basis='6-31g', spin=1, verbose=0)
+        mf = scf.UHF(mol)
+        mf.verbose = 0
+        mf.conv_tol = 1e-12
+        mf.kernel()
+        for ncore, nelecas in (((2, 2), (3, 2)),        # symmetric control
+                               ((2, 1), (3, 3)),        # alpha freezes one more
+                               ((1, 2), (4, 2))):       # beta freezes one more
+            with self.subTest(ncore=ncore, nelecas=nelecas):
+                ref = mcscf.UCASCI(mf, 4, nelecas)
+                ref.verbose = 0
+                ref.ncore = ncore
+                e_ref = ref.kernel()[0]
+
+                mc = mcscf.UCASCI(mf, 4, nelecas)
+                mc.verbose = 0
+                mc.ncore = ncore
+                mc.fcisolver = DMRGCI(mol, max_bond=256, e_conv=1e-10, n_sweeps=30)
+                mc.fcisolver.verbose = 0
+                try:
+                    mc.kernel()
+                    self.assertAlmostEqual(mc.e_tot, e_ref, 10)
+                    ha, hb = mc.get_h1eff()[0]
+                    if ncore[0] != ncore[1]:
+                        self.assertGreater(
+                            numpy.abs(numpy.asarray(ha) - numpy.asarray(hb)).max(), 1e-2,
+                            'the two h1eff blocks are nearly identical, so this case does '
+                            'not actually exercise a spin-asymmetric core')
+                finally:
+                    mc.fcisolver.cleanup()
+
+    def test_zero_core_and_zero_virtual_restricted(self):
+        """`ncas == nao` on the restricted path: CAS == FCI, no core, no virtuals."""
+        self._compare(mcscf.CASCI, self.rhf, self.nao, 4)
+
+    def test_zero_core_and_zero_virtual_unrestricted(self):
+        """The same layout through `UCASCI`, which reaches it via already-dense ERI blocks
+        and a pair of `h1eff` matrices — a different path through `_normalize_integrals`."""
+        self._compare(mcscf.UCASCI, self.uhf, self.nao, (2, 2))
+
+    def test_zero_core_with_virtuals_unrestricted(self):
+        """`ncore = (0, 0)` with `ncas < nao`: no frozen core, but a virtual space remains,
+        so `energy_core` is the bare nuclear repulsion while `h1eff` is still a projection."""
+        self._compare(mcscf.UCASCI, self.uhf, 3, (2, 2), ncore=(0, 0))
+
+
 if __name__ == '__main__':
     print('Unrestricted (UHF-based) tests for O2 triplet CAS(%d,%s)' % (NCAS, NELECAS))
     unittest.main()
