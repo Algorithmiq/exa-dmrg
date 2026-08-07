@@ -115,7 +115,7 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # 
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `191 passed, 1 xfailed`. The three `xfail`s that used to live in `test_rdm1s.py`
+Expect `198 passed, 1 xfailed`. The three `xfail`s that used to live in `test_rdm1s.py`
 were a **retained-state engine defect**, fixed 2026-08-05 — see
 [tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md), which is now
 a FIXED record plus the investigation that localised it. Those four atoms are the regression
@@ -492,6 +492,45 @@ that is not a `bool`. `tuning={'no_compshell': 1}` raises; `tuning={'no_compshel
 works. The message names neither the key nor the expected type, so check the type column of
 the gate table in [docs/api.md](../docs/api.md). Tristate gates (`ab_offload`,
 `form_resident`, `gemm_streams`, `measure_sweep`) *do* take ints — −1/0/1.
+
+**Where do the temporary files go, and what do I clean up after a killed job?** Two places.
+
+*The OOC pages* — one directory per session, `qops_ooc_<host>_<pid>_<8hex>/`, holding every
+renormalized block (`blk_L_*.bin`, `blk_R_*.bin`) plus the A/B spill. Many GB at production
+sizes. Its root is resolved by this interface as
+
+| order | source |
+|---|---|
+| 1 | an explicit `DMRGCI(..., scratch_dir=...)` |
+| 2 | `$DMRG_QOPS_SCRATCH` |
+| 3 | **`pyscf.lib.param.TMPDIR + "/dmrg"`** — i.e. `$PYSCF_TMPDIR` → `$TMPDIR` → `/tmp` |
+
+`mc.fcisolver.resolved_scratch_dir()` returns it and `dump_flags()` prints it. Note the
+engine's *own* fallback chain ends at `.`, the working directory; this interface never lets
+it get that far, which is why a `PYSCF_TMPDIR=/scratch/$USER` puts pyscf's integrals and the
+DMRG pages together on one fast filesystem, configured once. Only created when `ooc` is on.
+
+The pager removes its directory from a **destructor**, so a clean exit — including an
+uncaught Python exception — leaves nothing. A `SIGKILL`, an OOM-kill, a scheduler timeout or
+a node failure never runs it, and the directory survives:
+
+```bash
+find "$(python -c 'import gpu_dmrg_scf as g; print(g.default_scratch_root())')" \
+     -maxdepth 1 -name 'qops_ooc_*' -type d -printf '%T@ %p\n' | sort -n
+```
+
+The name carries the PID, so `ps -p <pid>` distinguishes a live run from a corpse. The random
+suffix is deliberate — a crashed run's pages must never be picked up as a warm start — but it
+also means every rerun makes a new directory rather than reusing one.
+
+*The MCSCF chkfile* — `DMRGSCF()` / `DMRGCASCI()` create `$PYSCF_TMPDIR/dmrgscf-XXXXXXXX`
+because CASSCF would otherwise inherit the SCF's auto-deleted chkfile and lose the result.
+That file is **never removed, even on a clean exit** — it holds the checkpoint, which is the
+point, but nothing reaps it and the name does not say which molecule it belongs to:
+
+```bash
+find "${PYSCF_TMPDIR:-/tmp}" -maxdepth 1 -name 'dmrgscf-*' -user "$USER" -mtime +1 -delete
+```
 
 **`DMRG_QOPS_WARMUP_BD` seems to be ignored.** It is, through this interface. `warmup_bond`
 travels on `compute()` rather than the constructor and `DMRGCI` always passes it explicitly,

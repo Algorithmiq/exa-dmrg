@@ -29,6 +29,7 @@ that changes them fails here with an explanation instead of somewhere downstream
 import inspect
 import io
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -114,9 +115,14 @@ class RequiredSurface(unittest.TestCase):
 
     def test_engine_kwargs_drops_unset_gates(self):
         """None means "let the engine decide", so it must not reach the binding as a
-        keyword — otherwise every default in docs/api.md is overridden with a null."""
+        keyword — otherwise every default in docs/api.md is overridden with a null.
+
+        `scratch_dir` is deliberately NOT in this list: it is always resolved and always
+        passed, because the engine's own fallback ends at `.` (the working directory) and
+        we never want that. See `ScratchDirResolution`.
+        """
         kw = DMRGCI()._engine_kwargs()
-        for name in ('ooc', 'n_threads', 'pq_stored', 'scratch_dir', 'tuning', 'comm'):
+        for name in ('ooc', 'n_threads', 'pq_stored', 'tuning', 'comm'):
             self.assertNotIn(name, kw)
 
 
@@ -358,6 +364,80 @@ class DeviceResolution(unittest.TestCase):
         with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}):
             self.assertEqual(DMRGCI(gpu_device=1).resolved_gpu_device(), 1)
             self.assertEqual(DMRGCI(gpu_device=1)._engine_kwargs()['gpu_device'], 1)
+
+
+class ScratchDirResolution(unittest.TestCase):
+    """Where the OOC pages land, and why it is never the working directory.
+
+    The engine's own chain is `$DMRG_QOPS_SCRATCH` → `$TMPDIR` → `.`, and the last entry is
+    a real hazard: with no `TMPDIR`, an OOC run drops a `qops_ooc_<host>_<pid>_<rand>/`
+    directory holding every renormalized block into wherever the job was launched — many GB
+    at production sizes, and left behind entirely when the job is killed, since the pager
+    removes it from a destructor that SIGKILL never runs.
+
+    So this interface always resolves and always passes `scratch_dir`, defaulting to
+    `pyscf.lib.param.TMPDIR/dmrg`. That keeps `$TMPDIR` honoured (via pyscf's own
+    resolution) while replacing the `.` fallback with `/tmp`, and makes `PYSCF_TMPDIR` — the
+    variable users already set on clusters — place pyscf's integrals and our pages together.
+
+    Arithmetic only, so it belongs in the fast gate.
+    """
+
+    def test_the_default_is_the_pyscf_tmpdir_plus_dmrg(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch.object(gpu_dmrg_scf.lib.param, 'TMPDIR', '/scratch/somewhere'):
+                self.assertEqual(gpu_dmrg_scf.default_scratch_root(),
+                                 os.path.join('/scratch/somewhere', 'dmrg'))
+                self.assertEqual(DMRGCI().resolved_scratch_dir(),
+                                 os.path.join('/scratch/somewhere', 'dmrg'))
+
+    def test_pyscf_tmpdir_is_read_at_call_time(self):
+        """`lib.param.TMPDIR = ...` in a script must be honoured — reading it at import time
+        would freeze whatever the environment was when the module was first imported."""
+        sol = DMRGCI()
+        with mock.patch.object(gpu_dmrg_scf.lib.param, 'TMPDIR', '/first'):
+            self.assertEqual(sol.resolved_scratch_dir(), os.path.join('/first', 'dmrg'))
+        with mock.patch.object(gpu_dmrg_scf.lib.param, 'TMPDIR', '/second'):
+            self.assertEqual(sol.resolved_scratch_dir(), os.path.join('/second', 'dmrg'))
+
+    def test_the_env_gate_is_not_shadowed(self):
+        """`$DMRG_QOPS_SCRATCH` is a documented engine gate. Resolving in Python must respect
+        it rather than silently override it with the new default."""
+        with mock.patch.dict(os.environ, {'DMRG_QOPS_SCRATCH': '/fast/nvme'}):
+            self.assertEqual(DMRGCI().resolved_scratch_dir(), '/fast/nvme')
+
+    def test_an_explicit_scratch_dir_wins_over_the_environment(self):
+        """environment < explicit kwargs, the repo-wide precedence rule."""
+        with mock.patch.dict(os.environ, {'DMRG_QOPS_SCRATCH': '/fast/nvme'}):
+            self.assertEqual(DMRGCI(scratch_dir='/mine').resolved_scratch_dir(), '/mine')
+
+    def test_the_resolved_value_reaches_the_engine_kwargs(self):
+        """Resolving without passing it would leave the engine on its own chain, i.e. change
+        nothing at all."""
+        with mock.patch.dict(os.environ, {}, clear=True):
+            kw = DMRGCI()._engine_kwargs()
+        self.assertIn('scratch_dir', kw)
+        self.assertEqual(kw['scratch_dir'], gpu_dmrg_scf.default_scratch_root())
+
+    def test_the_default_is_never_the_working_directory(self):
+        """The whole point. `tempfile.gettempdir()` only falls back to the cwd if /tmp,
+        /var/tmp and /usr/tmp are all unwritable, which is why pyscf's TMPDIR is a safe base
+        where the engine's bare `$TMPDIR` or `.` is not."""
+        with mock.patch.dict(os.environ, {}, clear=True):
+            resolved = DMRGCI().resolved_scratch_dir()
+        self.assertNotEqual(os.path.abspath(resolved), os.path.abspath(os.curdir))
+        self.assertTrue(os.path.isabs(resolved), 'resolved to a relative path: %s' % resolved)
+
+    def test_it_does_not_create_the_directory(self):
+        """A query, not a side effect: a non-OOC run must leave nothing behind, and
+        `dump_flags()` calls this. BlockPager creates the tree recursively, and only when OOC
+        is actually on."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(gpu_dmrg_scf.lib.param, 'TMPDIR', tmp):
+                resolved = DMRGCI().resolved_scratch_dir()
+                DMRGCI().dump_flags()
+            self.assertFalse(os.path.exists(resolved),
+                             'resolving the scratch dir created %s' % resolved)
 
 
 class Shortcuts(unittest.TestCase):

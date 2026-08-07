@@ -253,14 +253,21 @@ class TestGatePlumbing(unittest.TestCase):
         """A gate left at None must not be forwarded at all — the engine's own default has
         to win, not a Python-side guess at what it is.
 
-        `gpu_device` is compared against `resolved_gpu_device()` rather than a literal -1:
-        the resolution is rank-dependent (the MPI local rank under a launcher), so pinning
-        the literal would make this fail under `mpirun` for the wrong reason.
+        Two gates are exceptions, and both are RESOLVED rather than guessed, so each is
+        compared against its resolver rather than a literal:
+
+        * `gpu_device` — the resolution is rank-dependent (the MPI local rank under a
+          launcher), so pinning -1 would fail under `mpirun` for the wrong reason.
+        * `scratch_dir` — always forwarded on purpose. The engine's own chain ends at `.`,
+          the working directory, which is where an interrupted OOC run would leave GB of
+          pages; this interface resolves to `pyscf.lib.param.TMPDIR/dmrg` instead. See
+          `test_contract.ScratchDirResolution`.
         """
         sol = self.solver()
         self.assertEqual(sol._engine_kwargs(),
                          {'gpu': True, 'profiling': 0,
-                          'gpu_device': sol.resolved_gpu_device()})
+                          'gpu_device': sol.resolved_gpu_device(),
+                          'scratch_dir': sol.resolved_scratch_dir()})
 
     def test_every_set_gate_reaches_the_payload(self):
         sol = self.solver(ooc=True, pq_stored=1, n_threads=2, scratch_dir='/tmp/x',

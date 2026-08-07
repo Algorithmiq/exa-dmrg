@@ -116,6 +116,34 @@ def _import_qops(module_path=''):
             % (_sibling_build_dir(), ', '.join(cands)))
 
 
+def default_scratch_root():
+    """``<pyscf TMPDIR>/dmrg`` — where the engine's OOC pages go unless told otherwise.
+
+    The engine's own fallback chain is ``$DMRG_QOPS_SCRATCH`` → ``$TMPDIR`` → ``.``, and
+    that last entry is a real hazard: with no ``TMPDIR`` set, an OOC run drops a
+    ``qops_ooc_<host>_<pid>_<rand>/`` directory holding every renormalized block into the
+    process's working directory — a submit directory or ``$HOME`` on a cluster, at
+    production sizes many GB, and left behind entirely if the job is killed rather than
+    unwound (the pager removes it from its destructor, which SIGKILL never runs).
+
+    Deferring to ``pyscf.lib.param.TMPDIR`` instead means:
+
+    * the fallback becomes ``$PYSCF_TMPDIR`` → ``$TMPDIR``/``$TEMP``/``$TMP`` → ``/tmp``
+      (``pyscf/__config__.py`` uses ``tempfile.gettempdir()``), so it is never the working
+      directory;
+    * it is the knob users already set. ``PYSCF_TMPDIR=/scratch/$USER`` then places pyscf's
+      integral files and our pages on the same fast filesystem, configured once.
+
+    The ``dmrg`` subdirectory keeps our pages out of pyscf's own ``tmp*`` files, so
+    ``du -sh`` is legible and ``rm -rf "$PYSCF_TMPDIR"/dmrg`` is a safe reaping command.
+
+    Read at call time, not import time, so ``lib.param.TMPDIR = ...`` in a script is
+    honoured. The directory is NOT created here — ``BlockPager`` creates it recursively, and
+    only when OOC is actually on, so a non-OOC run leaves nothing behind at all.
+    """
+    return os.path.join(lib.param.TMPDIR, 'dmrg')
+
+
 def local_rank():
     """MPI local rank from the launcher's environment, or -1 when not under mpirun.
 
@@ -299,7 +327,11 @@ class DMRGCI(lib.StreamObject):
         ``gpu`` (always True), ``ooc``, ``profiling`` (0-3), ``n_threads``,
         ``gpu_device``, ``pq_stored``, ``scratch_dir``, and ``tuning`` — a dict
         passed straight to the engine. See ``docs/api.md`` for the full gate table;
-        the defaults need no touching for a correct, fast run.
+        the defaults need no touching for a correct, fast run. ``scratch_dir``
+        defaults to ``pyscf.lib.param.TMPDIR/dmrg`` rather than to the engine's
+        own chain, which ends at the working directory — see
+        ``resolved_scratch_dir``, and set ``PYSCF_TMPDIR`` to move both pyscf's
+        integral files and the OOC pages onto a fast filesystem at once.
 
     Measurement
         ``want_s2`` gates ⟨S²⟩ (an extra measurement pass per call). ``ab_ovlp``
@@ -395,7 +427,17 @@ class DMRGCI(lib.StreamObject):
         log.info('gpu = %s  gpu_device = %s -> %s', self.gpu, self.gpu_device, how)
         log.info('ooc = %s  n_threads = %s  profiling = %d',
                  self.ooc, self.n_threads, self.profiling)
-        log.info('pq_stored = %s  scratch_dir = %s', self.pq_stored, self.scratch_dir)
+        # The RESOLVED scratch root: the raw attribute is None by default, and this is the
+        # only line that answers "where do the OOC pages go, and what do I clean up if the
+        # job is killed" — the pager removes its directory from a destructor, which a SIGKILL
+        # never runs.
+        scratch = self.resolved_scratch_dir()
+        log.info('pq_stored = %s  scratch_dir = %s%s  (pages land in '
+                 '<scratch_dir>/qops_ooc_<host>_<pid>_<rand>/ when ooc is on)',
+                 self.pq_stored, scratch,
+                 '' if self.scratch_dir else
+                 ' (from $DMRG_QOPS_SCRATCH)' if os.environ.get('DMRG_QOPS_SCRATCH') else
+                 ' (auto: pyscf TMPDIR/dmrg)')
         if self.tuning:
             log.info('tuning = %s', self.tuning)
         log.info('nroots = %d  spin (2Sz) = %s  want_s2 = %s',
@@ -545,11 +587,30 @@ class DMRGCI(lib.StreamObject):
         """
         return local_rank() if self.gpu_device is None else self.gpu_device
 
+    def resolved_scratch_dir(self):
+        """The OOC scratch root actually handed to the engine.
+
+        Precedence follows the repo's rule, environment < explicit kwargs: an explicit
+        ``scratch_dir`` wins, then ``$DMRG_QOPS_SCRATCH`` (the documented engine gate — this
+        must not shadow it), then ``default_scratch_root()``. Passing the resolved value
+        explicitly is what removes the engine's ``.``-in-the-working-directory fallback from
+        this interface; ``$TMPDIR`` is still honoured, via pyscf's own resolution.
+
+        ``dump_flags()`` reports it, because the raw attribute is ``None`` by default and
+        "where did the pages go" is only answerable from the resolved value. Excluded from
+        the MPI broadcast by design, so each rank resolving its own is correct — with a
+        shared filesystem the ranks share a root and the pager's ``<host>_<pid>_<rand>``
+        suffix keeps their directories distinct.
+        """
+        if self.scratch_dir:
+            return self.scratch_dir
+        return os.environ.get('DMRG_QOPS_SCRATCH') or default_scratch_root()
+
     def _engine_kwargs(self):
         device = self.resolved_gpu_device()
         kw = dict(gpu=self.gpu, ooc=self.ooc, profiling=self.profiling,
                   n_threads=self.n_threads, gpu_device=device,
-                  pq_stored=self.pq_stored, scratch_dir=self.scratch_dir,
+                  pq_stored=self.pq_stored, scratch_dir=self.resolved_scratch_dir(),
                   tuning=dict(self.tuning) or None, comm=self.comm)
         return {k: v for k, v in kw.items() if v is not None}
 
