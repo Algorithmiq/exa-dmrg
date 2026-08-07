@@ -7,9 +7,10 @@ determinant singlet space, so a DMRG at any sane bond dimension is exact and the
 comparison is tight — which is the point of the original example: it is a plumbing
 test, not an accuracy demonstration.
 
-Run it from a scratch directory — like dmrgscf's original, it drops two PySCF log
-files (``out-dmrgci``, ``out-casscf``) in the current directory, and neither is
-gitignored:
+Run it from a scratch directory. Like dmrgscf's original it drops two PySCF log files
+(``out-dmrgci``, ``out-casscf``) into the *current* directory, wherever that is —
+both are gitignored at the repo root, but the script runs from anywhere, so a scratch
+directory is what keeps them out of the tree you happen to be standing in:
 
     mkdir -p /tmp/dmrgscf-h8 && cd /tmp/dmrgscf-h8
     OMP_NUM_THREADS=4 QOPS_MODULEPATH=<repo>/build \\
@@ -22,6 +23,11 @@ itself so it runs from anywhere. Expected output:
     DMRGSCF = -4.23429069165237 CASSCF = -4.23429069038975
     dE(CASCI)  = 4.03e-11
     dE(CASSCF) = 1.26e-09
+
+Compare the ``dE`` lines, not the raw energies: ``mc.get_h1eff()`` is not
+byte-reproducible for a fixed mean field (the core-energy contraction reduces in a
+thread-dependent order), so the last two or three digits of the DMRGSCF value move
+between runs. The differences are stable.
 
 The residuals are the two solvers' own convergence thresholds, not a DMRG
 truncation error: CAS(4,4) is exact at any bond dimension, and ``dE(CASSCF)`` is

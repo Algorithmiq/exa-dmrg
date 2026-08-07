@@ -151,9 +151,13 @@ def run_one(label, atom, spin, nelecas, ref_name):
                  '' if unrestricted else '   [equal: Ca = Cb]'))
         print('        RDM invariant ok (residual %.1e)' % resid)
     else:
-        print('        <S^2> DISCARDED -- RDM invariant FAILED, residual %.2e' % resid)
-        print('        The energy above is still exact; the MEASUREMENT is not. This is the')
-        print('        see tests/python/ISSUE-qops-rdm-atoms.md — this was a real defect once.')
+        print('        <S^2> DISCARDED -- RDM invariant FAILED, residual %.2e (tol %.0e)'
+              % (resid, RDM_TOL))
+        print('        The energy above is still exact; the MEASUREMENT is not. That split')
+        print('        -- an exact energy whose own RDMs do not reproduce it -- is the')
+        print('        signature of the retained-state defect fixed on 2026-08-05; see')
+        print('        tests/python/ISSUE-qops-rdm-atoms.md. dw == 0 here, so the invariant')
+        print('        should hold to ~1e-14: if this fires now, it is a regression.')
     return row
 
 
