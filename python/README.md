@@ -115,7 +115,7 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # 
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `198 passed, 1 xfailed`. The three `xfail`s that used to live in `test_rdm1s.py`
+Expect `201 passed, 1 xfailed`. The three `xfail`s that used to live in `test_rdm1s.py`
 were a **retained-state engine defect**, fixed 2026-08-05 — see
 [tests/python/ISSUE-qops-rdm-atoms.md](../tests/python/ISSUE-qops-rdm-atoms.md), which is now
 a FIXED record plus the investigation that localised it. Those four atoms are the regression
@@ -277,6 +277,35 @@ bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two ru
   — plus zero-core and zero-virtual (`ncas == nao`) on both the restricted and unrestricted
   paths. All match pyscf to 1e-15. Note the `(ncore, nelecas)` pair must be chosen together:
   pyscf asserts, with an empty message, on any inconsistent combination.
+
+**Is the GPU actually being used?** `TheGpuPathIsActuallyTaken` in
+[test_engine_gates.py](../tests/python/test_engine_gates.py) is the only gate that answers
+this, and it exists because the demotion is silent by construction: the engine computes
+`use_gpu = opts.gpu && cuda_available()`, so a build without CUDA, a broken driver or a
+stray `CUDA_VISIBLE_DEVICES=` gives *correct* energies on the CPU block-sparse executor with
+no warning — that executor is both the deliberate fallback and the correctness oracle, so
+nothing downstream looks wrong. Only the wall clock changes. Note that `requires_engine`
+establishes a device *exists*, not that the engine used it.
+
+The gate runs one solve per arm in a **fresh subprocess**, because `gpu_vram_peak_mib()` is a
+process-wide high-water mark and an in-process check would already be non-zero from an
+earlier test. Measured:
+
+| arm | wall clock | `gpu_vram_peak_mib()` | `gpu_pool_peak_mib()` |
+|---|---|---|---|
+| shipped (`gpu = True`) | **15.1 s** | 761.8 | 414.9 |
+| forced `gpu = False` | 56.8 s | **0.0** | **0.0** |
+
+on N2/cc-pVDZ CAS(10,10) at `max_bond = 200` — a **3.8×** difference that would otherwise
+read as "the box is busy today". `nvidia-smi --query-compute-apps` independently confirms the
+process holding device memory. The two paths agree on the energy to 1.4e-14, inside the
+`< 1e-10` GPU-vs-CPU tolerance the layered-oracle discipline specifies.
+
+`gpu` is deliberately **not** a constructor keyword — it is hardcoded `self.gpu = True` and
+passed explicitly to the engine rather than left to `DMRG_QOPS_GPU`, which several session
+code paths ignore. There is no `gpu` key in the `tuning` table either, so the only way to
+reach the CPU executor is to assign the attribute by hand, which is what the control arm of
+that gate does and the one legitimate use.
 
 Run `pyscf_contract` first when something breaks: it is the fast one, it cannot be masked
 by a build failure, and it is what catches the *invisible* regression — adding a

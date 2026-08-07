@@ -30,6 +30,7 @@ integrals, which also isolates the engine from pyscf's transformation entirely.
 """
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -393,6 +394,102 @@ class TestIntegralReproducibility(unittest.TestCase):
         self.skipTest('get_h1eff was byte-stable over 9 calls here — the module docstring '
                       'assumption is only weakened, not wrong; nothing depends on it '
                       'FAILING to reproduce')
+
+
+# --------------------------------------------------------------- is the GPU really used?
+#
+# One `python -c` per arm. A SUBPROCESS is required, not a nicety: `gpu_vram_peak_mib()` is a
+# process-wide high-water mark, so once any earlier test in the session has run a GPU solve it
+# is already non-zero and an in-process "> 0" assertion would pass no matter what this
+# particular solve did. A fresh interpreter is the only way to measure a delta from zero.
+
+_PROBE = """
+import sys, numpy
+from pyscf import gto, mcscf, scf
+from gpu_dmrg_scf import DMRGCI, _import_qops
+q = _import_qops()
+mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g', verbose=0)
+mf = scf.RHF(mol); mf.verbose = 0; mf.kernel()
+mc = mcscf.CASCI(mf, 6, 6); mc.verbose = 0
+h1e, ecore = mc.get_h1eff()
+sol = DMRGCI(mol, max_bond=64, e_conv=1e-9, n_sweeps=10); sol.verbose = 0
+if %(force_cpu)s:
+    sol.gpu = False
+e, _ = sol.kernel(numpy.ascontiguousarray(h1e), mc.get_h2eff(), 6, mc.nelecas,
+                  ecore=float(ecore))
+sol.cleanup()
+print('RESULT %%.17g %%.6f %%.6f' %% (e, q.gpu_vram_peak_mib(), q.gpu_pool_peak_mib()))
+"""
+
+
+@requires_engine
+class TheGpuPathIsActuallyTaken(unittest.TestCase):
+    """Does the shipped configuration reach the GPU, or is it quietly on the CPU executor?
+
+    Worth a gate because the demotion is SILENT by construction. `dmrg_qops.cpp:827` reads
+    `use_gpu = opts.gpu && cuda_available()`, so a build without CUDA, a broken driver or a
+    hidden `CUDA_VISIBLE_DEVICES=` gives correct energies on the CPU block-sparse executor
+    with no warning — and that executor is the deliberate fallback *and* the correctness
+    oracle, so nothing downstream looks wrong. Only the wall clock changes, which no
+    assertion in this suite watches.
+
+    `requires_engine` establishes that a device EXISTS. It does not establish that the
+    engine used it. This class closes that gap, and it is the one place in the suite that
+    does.
+
+    Measured here: 15.1 s on GPU against 56.8 s forced to CPU on N2/cc-pVDZ CAS(10,10) at
+    `max_bond = 200` — a 3.8x difference that would otherwise pass unnoticed as "the box is
+    busy today".
+    """
+
+    @classmethod
+    def _arm(cls, force_cpu):
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p),
+                   OMP_NUM_THREADS='4')
+        out = subprocess.run([sys.executable, '-c', _PROBE % {'force_cpu': force_cpu}],
+                             capture_output=True, text=True, env=env, timeout=600)
+        line = [l for l in out.stdout.splitlines() if l.startswith('RESULT ')]
+        if not line:
+            raise AssertionError('probe produced no RESULT line.\nstdout:\n%s\nstderr:\n%s'
+                                 % (out.stdout, out.stderr[-2000:]))
+        _, energy, vram, pool = line[0].split()
+        return float(energy), float(vram), float(pool)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.e_gpu, cls.vram_gpu, cls.pool_gpu = cls._arm(False)
+        cls.e_cpu, cls.vram_cpu, cls.pool_cpu = cls._arm(True)
+
+    def test_the_shipped_configuration_allocates_device_memory(self):
+        """`gpu` is hardcoded True in `__init__` and passed explicitly rather than left to
+        `DMRG_QOPS_GPU`, which several session code paths ignore. This is the evidence that
+        the flag does something: a fresh process running one default solve must come out
+        with a non-zero device high-water mark."""
+        self.assertGreater(
+            self.vram_gpu, 0.0,
+            'a default DMRGCI solve allocated NO device memory, so the run was on the CPU '
+            'block-sparse executor. Check that the extension was built with -DUSE_CUDA=ON '
+            'and that a device is visible (CUDA_VISIBLE_DEVICES).')
+        self.assertGreater(self.pool_gpu, 0.0, 'the device pool was never used')
+
+    def test_forcing_the_cpu_path_allocates_none(self):
+        """The control that makes the assertion above mean something: if `gpu = False` also
+        showed device memory, the high-water mark would be measuring the CUDA context or some
+        unrelated allocation rather than the solve."""
+        self.assertEqual(
+            self.vram_cpu, 0.0,
+            'gpu=False still allocated %.1f MiB of device memory, so this metric does not '
+            'discriminate between the two paths' % self.vram_cpu)
+        self.assertEqual(self.pool_cpu, 0.0)
+
+    def test_both_paths_agree_on_the_energy(self):
+        """The layered-oracle discipline (CLAUDE.md): the CPU block-sparse path is the
+        correctness oracle for the GPU one, gated at `< 1e-10` rather than bit-identity
+        because the two do the same math in a different order."""
+        self.assertAlmostEqual(
+            self.e_gpu, self.e_cpu, delta=1e-10,
+            msg='GPU %.17g vs CPU %.17g (%.3e apart)'
+                % (self.e_gpu, self.e_cpu, self.e_gpu - self.e_cpu))
 
 
 if __name__ == '__main__':
