@@ -3,6 +3,7 @@
 #include "common/cprof.hpp"  // prof_level() — gate the per-bond [BSMEM] VRAM line at profiling>=2
 #include "qops/bsprof.hpp"
 #include "qops/config.hpp"   // qops_cfg — gpu_managed override
+#include "qops/mpi.hpp"      // qops_mpi — the distribution audit names its rank
 #include "qops/cuda_gemm.hpp"  // GpuBondCtx (device-resident operator reference)
 #include "common/cuda_runtime.hpp"  // cuda_available()
 #include "common/cuda_util.cuh"
@@ -358,6 +359,11 @@ struct GpuCompBs::Impl {
     int* d_rg_soff = nullptr;
     int* d_rg_len = nullptr;
     int* d_rg_cpre = nullptr;  // per-group chunk prefix (the reduction kernel's work map)
+    std::vector<GpuCompBsPlan::G2> dbg_g2;  // CD_REG audit: V-NaN back-mapping
+    std::vector<char> dbg_ctx;              // CD_REG audit: per-op ctx-resolved flag
+    std::vector<const double*> dbg_ptr;     // CD_REG audit: per-op host pointer
+    std::vector<signed char> dbg_fam;       // CD_REG audit: per-op family tag
+    std::vector<signed char> dbg_formed;    // CD_REG audit: per-op formed classification
     std::vector<int> h_rg_cpre;  // host copy — the launch needs the chunk count of its range
     int* d_rg_elo = nullptr;
     int* d_rg_ehi = nullptr;
@@ -458,9 +464,23 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             continue;
         }
         const double* c = op_ctx ? op_ctx->device(plan.op_data[i]) : nullptr;
+        if (!c) c = qops_cd_lookup(plan.op_data[i]);  // distributed cre/des device region
         if (c) { op_ctxptr[i] = c; continue; }
+        if (std::getenv("CD_REG")) {
+            auto hit = plan.op_hostsz.find(plan.op_data[i]);
+            if (hit != plan.op_hostsz.end())
+                std::fprintf(stderr,
+                             "[cd-dev] rank %d UNRESOLVED STUB UPLOAD: op %zu size %d host %d\n",
+                             qops_mpi().rank, i, plan.op_size[i], hit->second);
+        }
         opoff[i] = op_tot;
         op_tot += static_cast<std::size_t>(plan.op_size[i]);
+    }
+    if (qops_cfg().debug) {
+        std::size_t nctx = 0;
+        for (const double* p2 : op_ctxptr) nctx += p2 != nullptr;
+        std::fprintf(stderr, "[cd-dev] rank %d matvec ctor: %zu/%zu ops ctx-resolved (op_ctx=%d)\n",
+                     qops_mpi().rank, nctx, op_ctxptr.size(), op_ctx != nullptr);
     }
     // d_op allocation: PREFER plain device memory (slot 0 is reused across bonds, so growing it frees
     // the prior bond's d_op first — no double-hold). Managed (Unified Memory) is a LAST RESORT, taken
@@ -537,6 +557,13 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
             if (op_ctxptr[i] || is_formed(i)) { flush(); continue; }  // ctx-ref or formed → not uploaded
             const std::size_t sz = plan.op_size[i];
+            if (qops_cfg().poison_foreign || std::getenv("CD_REG")) {  // audit: NaN uploads
+                bool bad = false;
+                for (std::size_t e = 0; e < sz && !bad; ++e) bad = std::isnan(plan.op_data[i][e]);
+                if (bad)
+                    std::fprintf(stderr, "[poison] rank %d matvec op upload %zu (size %zu) is NaN\n",
+                                 qops_mpi().rank, i, sz);
+            }
             if (filled && filled + sz > cap) flush();  // span full → flush, start a new one
             if (filled == 0) span_blk = static_cast<int>(i);
             std::copy(plan.op_data[i], plan.op_data[i] + sz, stage + filled);
@@ -560,6 +587,20 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     std::vector<const double*> op_dev(plan.op_data.size());
     for (std::size_t i = 0; i < plan.op_data.size(); ++i)
         op_dev[i] = op_ctxptr[i] ? op_ctxptr[i] : (im.d_op + opoff[i]);
+    if (std::getenv("CD_REG")) {
+        im.dbg_g2 = plan.g2;
+        im.dbg_ctx.assign(op_ctxptr.size(), 0);
+        for (std::size_t i = 0; i < op_ctxptr.size(); ++i) im.dbg_ctx[i] = op_ctxptr[i] != nullptr;
+        im.dbg_ptr = plan.op_data;
+        im.dbg_formed.assign(plan.op_data.size(), 0);
+        for (std::size_t i = 0; i < plan.op_formed.size() && i < im.dbg_formed.size(); ++i)
+            im.dbg_formed[i] = plan.op_formed[i];
+        im.dbg_fam.assign(plan.op_data.size(), -1);
+        for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
+            auto it = plan.op_fam_dbg.find(plan.op_data[i]);
+            if (it != plan.op_fam_dbg.end()) im.dbg_fam[i] = it->second;
+        }
+    }
 
     // Device forming — two modes (plan.form_resident, decided in the plan build):
     //   RESIDENT: formed blocks own d_op slots; ONE zero_kernel + ONE grouped forming launch here
@@ -853,6 +894,19 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     // The odd-h.c. column parity groups by sign into the batch alpha (as g1).
                     // b_psi is NOT in the key: a Ψ-backed B has the same shape/ld (the packed Ψ
                     // block ld == cols == n, like a U slot), so it batches with U-backed GEMMs.
+                    if (qops_cfg().poison_foreign || std::getenv("CD_REG"))
+                        if ((!e.transA && e.a_ld < e.k) || (e.transA && e.a_ld < e.rows))
+                        {
+                            const auto fit = plan.op_fam_dbg.find(
+                                static_cast<std::size_t>(e.a_op) < plan.op_data.size()
+                                    ? plan.op_data[static_cast<std::size_t>(e.a_op)]
+                                    : nullptr);
+                            std::fprintf(stderr,
+                                         "[cd-dev] rank %d BAD G2 ENTRY: rows=%d cols=%d k=%d "
+                                         "a_ld=%d transA=%d a_op=%d fam=%d\n",
+                                         qops_mpi().rank, e.rows, e.cols, e.k, e.a_ld, e.transA,
+                                         e.a_op, fit != plan.op_fam_dbg.end() ? fit->second : -1);
+                        }
                     ent.push_back({{e.color, e.transA, e.rows, e.cols, e.k, e.a_ld, e.sgn < 0 ? 1 : 0}, i});
                 }
             }
@@ -978,9 +1032,20 @@ void GpuCompBs::pipeline_() {
         for (int gi = lo; gi < hi; ++gi) {
             const Group& g = gs[gi];
             if (gi > lo && g.color != gs[gi - 1].color) { join(); fork(); }  // ordered accumulation
-            check_cublas(cublasDgemmBatched(g_gs.hb[s], g.opB, g.opA, g.n, g.m, g.k, &g.alpha,
-                                            dB + g.off, g.ldb, dA + g.off, g.lda, &one,
-                                            dC + g.off, g.ldc, g.cnt), "bs stage (stream)");
+            {
+                const cublasStatus_t st =
+                    cublasDgemmBatched(g_gs.hb[s], g.opB, g.opA, g.n, g.m, g.k, &g.alpha,
+                                       dB + g.off, g.ldb, dA + g.off, g.lda, &one, dC + g.off,
+                                       g.ldc, g.cnt);
+                if (st != CUBLAS_STATUS_SUCCESS) {
+                    std::fprintf(stderr,
+                                 "[cd-dev] rank %d BAD GROUP: m=%d n=%d k=%d lda=%d ldb=%d ldc=%d "
+                                 "cnt=%d opA=%d opB=%d alpha=%.3g\n",
+                                 qops_mpi().rank, g.m, g.n, g.k, g.lda, g.ldb, g.ldc, g.cnt,
+                                 int(g.opA), int(g.opB), g.alpha);
+                    check_cublas(st, "bs stage (stream)");
+                }
+            }
             s = (s + 1) % GemmStreams::N;
         }
         join();
@@ -1062,6 +1127,61 @@ void GpuCompBs::apply(const double* psi, double* sig) {
     if (prof) { check_cuda(cudaDeviceSynchronize(), "prof sync"); const double t = bsprof_now();
                 bsprof_add(BsPhase::H2D, t - tp); }
     pipeline_();
+    if (std::getenv("CD_REG")) {  // stage-level NaN localization (audit only, one scan per apply)
+        static int shots = 0;
+        if (shots < 6) {
+            auto scan = [](const double* d, int n, const char* tag) {
+                if (!d || n <= 0) return;
+                std::vector<double> h(static_cast<std::size_t>(n));
+                cudaMemcpy(h.data(), d, static_cast<std::size_t>(n) * sizeof(double),
+                           cudaMemcpyDeviceToHost);
+                std::size_t nan = 0;
+                for (double v : h) if (v != v) ++nan;
+                if (nan)
+                    std::fprintf(stderr, "[cd-dev] rank %d apply %s: nan=%zu/%d\n",
+                                 qops_mpi().rank, tag, nan, n);
+            };
+            scan(im.d_U, im.total_U, "U(stage1)");
+            scan(im.d_V, im.total_V, "V(stage2)");
+            scan(im.d_sig, im.total_sig, "sigma");
+            if (im.total_V > 0) {  // map the first V NaN back to its writing G2 entry
+                std::vector<double> hv(static_cast<std::size_t>(im.total_V));
+                cudaMemcpy(hv.data(), im.d_V, hv.size() * sizeof(double), cudaMemcpyDeviceToHost);
+                long pos = -1;
+                for (std::size_t e = 0; e < hv.size(); ++e)
+                    if (hv[e] != hv[e]) { pos = static_cast<long>(e); break; }
+                if (pos >= 0) {
+                    int hits = 0;
+                    for (const auto& e : im.dbg_g2) {
+                        const long lo2 = e.v_off,
+                                   hi2 = e.v_off + static_cast<long>(e.rows) * e.cols;
+                        if (pos >= lo2 && pos < hi2 && hits < 3) {
+                            std::fprintf(stderr,
+                                         "[cd-dev] rank %d V-NaN@%ld <- G2 rows=%d cols=%d k=%d "
+                                         "a_op=%d a_ld=%d psi=%d ctx=%d fam=%d formed=%d ptr=%p\n",
+                                         qops_mpi().rank, pos, e.rows, e.cols, e.k, e.a_op,
+                                         e.a_ld, e.b_psi,
+                                         static_cast<std::size_t>(e.a_op) < im.dbg_ctx.size()
+                                             ? im.dbg_ctx[static_cast<std::size_t>(e.a_op)]
+                                             : -1,
+                                         static_cast<std::size_t>(e.a_op) < im.dbg_fam.size()
+                                             ? im.dbg_fam[static_cast<std::size_t>(e.a_op)]
+                                             : -1,
+                                         static_cast<std::size_t>(e.a_op) < im.dbg_formed.size()
+                                             ? im.dbg_formed[static_cast<std::size_t>(e.a_op)]
+                                             : -1,
+                                         static_cast<std::size_t>(e.a_op) < im.dbg_ptr.size()
+                                             ? static_cast<const void*>(
+                                                   im.dbg_ptr[static_cast<std::size_t>(e.a_op)])
+                                             : nullptr);
+                            ++hits;
+                        }
+                    }
+                }
+            }
+            ++shots;
+        }
+    }
     tp = prof ? bsprof_now() : 0.0;
     check_cuda(cudaMemcpy(sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToHost), "D2H sig");
     check_cuda(cudaDeviceSynchronize(), "sync");

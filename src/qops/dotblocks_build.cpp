@@ -38,6 +38,19 @@ void addf_ref(DotOp& O, const BlockSparseOp& B, const DenseMatrix& D, double coe
     O.facs.push_back(std::move(nf));
 }
 
+// Borrow whose operand carries an open (-1)^{N_L} ket scale (see Fac::oddL): the caller has
+// already folded the oP column scale into D and any PX·op = ±op·PX commutation sign into coeff.
+void addf_ref_oddL(DotOp& O, const BlockSparseOp& B, const DenseMatrix& D, double coeff,
+                   const std::vector<SecRange>& secs, int M) {
+    if (O.secs.empty()) { O.secs = secs; O.M = M; }
+    Fac nf;
+    nf.src = &B;
+    nf.dot = D;
+    nf.coeff = coeff;
+    nf.oddL = true;
+    O.facs.push_back(std::move(nf));
+}
+
 // Shell contribution WITHOUT materializing the operand. In shell mode a fac keeps only
 // the block STRUCTURE + the diagonal, so materializing full bs_diag_mul_* /
 // bs_transpose products as the addf operand — O(K³) block copies whose data the shell throws
@@ -77,7 +90,10 @@ void addf_shell(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double
             dst.vcols.push_back(c);
             found = dst.nblocks() - 1;
         }
-        if (bra == ket) {  // diagonal sector → accumulate the signed diagonal (preconditioner)
+        // Zero-weight contributions (non-owned under MPI) create the shell STRUCTURE above but
+        // must not touch the source values: the read would add exactly zero, and a distributed
+        // store no longer holds foreign values at all.
+        if (bra == ket && coeff != 0.0) {  // diagonal sector → the signed diagonal (preconditioner)
             const double sign = netpar ? ((secs[bra].q.n & 1) ? -1.0 : 1.0) : 1.0;
             DenseMatrix& d = dst.blk[found];
             const DenseMatrix& m = src.blk[s];
@@ -231,6 +247,14 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
     const double shw0 = (qops_mpi().size == 1 || qops_mpi().rank == 0) ? 1.0 : 0.0;
     auto shwp = [](int m1, int m2) {
         return (qops_mpi().size == 1 || qops_pair_owner(m1, m2) == qops_mpi().rank) ? 1.0 : 0.0;
+    };
+    // Source-owner weight for contributions whose operand is a distributed single-orbital/S store
+    // entry (orbital, spin): the entry's owner carries the value, every other rank keeps the
+    // zero-weight structure. Aligning contribution to store ownership is what lets the foreign
+    // values disappear from host RAM; rank-0-keyed shw0 stays only for truly replicated sources
+    // (IX/PX/H). Exactly 1.0 at one rank — the serial path is bit-identical.
+    auto shws = [](int orb, int sp) {
+        return (qops_mpi().size == 1 || qops_s_term_owner(orb, sp) == qops_mpi().rank) ? 1.0 : 0.0;
     };
 
     EnvDotOps Y;
@@ -413,7 +437,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                 // (build_comp → build_comp_S_facs_env_gpu, owner-filtered + rank-merged), so the
                 // ~O(K³) host bs_axpy materialization is skipped on EVERY rank (not just serially).
                 O.shell_mode = comp_shell;
-                addf(O, X.S.m.at({i, s}), oP, shw0);
+                addf(O, X.S.m.at({i, s}), oP, shws(i, s));
                 const double hip = ints.h(i, p, s);
                 if (hip != 0.0) addf(O, bx.IX, oa[s], 0.5 * hip * shw0);
                 for (int t = 0; t < 2; ++t) {
@@ -451,17 +475,20 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                     for (int gj : Sorb) {  // {k,l}=p
                         const double v = ints.v(i, gj, p, p, s, t);
                         if (v != 0.0)
-                            addf(O, bx.des(loc(X, gj), s), matmul(matmul(oc[t], oa[t]), oP), v * shw0);
+                            addf(O, bx.des(loc(X, gj), s), matmul(matmul(oc[t], oa[t]), oP),
+                                 v * shws(gj, s));
                     }
                     for (int gl : Sorb) {  // {j,k}=p
                         const double v = ints.v(i, p, p, gl, s, t);
                         if (v != 0.0)
-                            addf(O, bx.des(loc(X, gl), t), matmul(matmul(oc[t], oP), oa[s]), v * shw0);
+                            addf(O, bx.des(loc(X, gl), t), matmul(matmul(oc[t], oP), oa[s]),
+                                 v * shws(gl, t));
                     }
                     for (int gk : Sorb) {  // {j,l}=p
                         const double v = ints.v(i, p, gk, p, s, t);
                         if (v != 0.0)
-                            addf(O, bx.cre(loc(X, gk), t), matmul(matmul(oP, oa[t]), oa[s]), v * shw0);
+                            addf(O, bx.cre(loc(X, gk), t), matmul(matmul(oP, oa[t]), oa[s]),
+                                 v * shws(gk, t));
                     }
                     const double vppp = ints.v(i, p, p, p, s, t);
                     if (vppp != 0.0)
@@ -488,13 +515,13 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
             for (int gi : Sorb)
                 for (int s = 0; s < 2; ++s) {
                     const DenseMatrix dotS = matmul(oP, comp_S(dp, ints, gi, s));
-                    addf(Y.H, bx.cre(loc(X, gi), s), dotS, shw0);
-                    addf(Y.H, bs_transpose(bx.cre(loc(X, gi), s)), transpose(dotS), shw0);
+                    addf(Y.H, bx.cre(loc(X, gi), s), dotS, shws(gi, s));
+                    addf(Y.H, bs_transpose(bx.cre(loc(X, gi), s)), transpose(dotS), shws(gi, s));
                 }
             for (int s = 0; s < 2; ++s) {
                 const DenseMatrix dotU = matmul(dp.cre[0][s], oP);
-                addf(Y.H, X.S.m.at({p, s}), dotU, shw0);
-                addf(Y.H, bs_transpose(X.S.m.at({p, s})), transpose(dotU), shw0);
+                addf(Y.H, X.S.m.at({p, s}), dotU, shws(p, s));
+                addf(Y.H, bs_transpose(X.S.m.at({p, s})), transpose(dotU), shws(p, s));
             }
             for (int gi : Sorb)
                 for (int gj : Sorb)
@@ -594,6 +621,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
     const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
     const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
     const DenseMatrix Idot = so.identity.to_dense();
+    const DenseMatrix oP = so.parity.to_dense();  // c1 JW parity dot (the oddL borrow identity)
     const int M = bx.M;
     const std::vector<int>& Sorb = X.e.orbs;
     // Multi-rank S/H partial assembly: 2-index-sourced contributions keep their weight only on
@@ -604,6 +632,14 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
     const double shw0 = (qops_mpi().size == 1 || qops_mpi().rank == 0) ? 1.0 : 0.0;
     auto shwp = [](int m1, int m2) {
         return (qops_mpi().size == 1 || qops_pair_owner(m1, m2) == qops_mpi().rank) ? 1.0 : 0.0;
+    };
+    // Source-owner weight for contributions whose operand is a distributed single-orbital/S store
+    // entry (orbital, spin): the entry's owner carries the value, every other rank keeps the
+    // zero-weight structure. Aligning contribution to store ownership is what lets the foreign
+    // values disappear from host RAM; rank-0-keyed shw0 stays only for truly replicated sources
+    // (IX/PX/H). Exactly 1.0 at one rank — the serial path is bit-identical.
+    auto shws = [](int orb, int sp) {
+        return (qops_mpi().size == 1 || qops_s_term_owner(orb, sp) == qops_mpi().rank) ? 1.0 : 0.0;
     };
 
     SysDotOps Y;
@@ -663,12 +699,36 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                         if (!ip && !jp) {  // pure stored-op extensions → borrows
                             if (wantA) addr(A, X.A.m.at({gi, gj, s, t}), Idot, 1.0);
                             if (wantB) addr(B, X.B.m.at({gi, gj, s, t}), Idot, 1.0);
-                        } else if (!ip && jp) {  // PX-scaled products (sys JW in the block) — owned
-                            if (wantA) addf(A, bs_diag_mul_right(bx.cre(loc(X, gi), s), bx.PX), oc[t], 1.0);
-                            if (wantB) addf(B, bs_diag_mul_right(bx.cre(loc(X, gi), s), bx.PX), oa[t], 1.0);
+                        } else if (!ip && jp) {
+                            // Matvec build: pure BORROW — op·PX becomes the fac's open (-1)^{N_L}
+                            // ket scale (oddL) with the oP column scale folded into the dot; the
+                            // grow/materialize paths keep the explicit product (their consumers
+                            // read block values directly and their sources are always full).
+                            if (borrow && (qops_cd_device_mode() || std::getenv("CD_ODDL"))) {
+                                if (wantA)
+                                    addf_ref_oddL(A, bx.cre(loc(X, gi), s), oc[t], 1.0,
+                                                  bx.secs, bx.M);
+                                if (wantB)
+                                    addf_ref_oddL(B, bx.cre(loc(X, gi), s), oa[t], 1.0,
+                                                  bx.secs, bx.M);
+                            } else {
+                                if (wantA) addf(A, bs_diag_mul_right(bx.cre(loc(X, gi), s), bx.PX), oc[t], 1.0);
+                                if (wantB) addf(B, bs_diag_mul_right(bx.cre(loc(X, gi), s), bx.PX), oa[t], 1.0);
+                            }
                         } else if (ip && !jp) {
-                            if (wantA) addf(A, bs_diag_mul_left(bx.PX, bx.cre(loc(X, gj), t)), oc[s], 1.0);
-                            if (wantB) addf(B, bs_diag_mul_left(bx.PX, bx.des(loc(X, gj), t)), oc[s], 1.0);
+                            // PX·cre = −cre·PX and PX·des = −des·PX (odd ΔN): the commutation
+                            // sign rides in coeff, the rest is the same borrow identity.
+                            if (borrow && (qops_cd_device_mode() || std::getenv("CD_ODDL"))) {
+                                if (wantA)
+                                    addf_ref_oddL(A, bx.cre(loc(X, gj), t), oc[s], -1.0,
+                                                  bx.secs, bx.M);
+                                if (wantB)
+                                    addf_ref_oddL(B, bx.des(loc(X, gj), t), oc[s], -1.0,
+                                                  bx.secs, bx.M);
+                            } else {
+                                if (wantA) addf(A, bs_diag_mul_left(bx.PX, bx.cre(loc(X, gj), t)), oc[s], 1.0);
+                                if (wantB) addf(B, bs_diag_mul_left(bx.PX, bx.des(loc(X, gj), t)), oc[s], 1.0);
+                            }
                         } else {
                             if (wantA) addr(A, rIX, matmul(oc[s], oc[t]), 1.0);
                             if (wantB) addr(B, rIX, matmul(oc[s], oa[t]), 1.0);
@@ -774,7 +834,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                 // At np>1 discarded + replaced by the device-formed S (build_comp_S_facs_sys_gpu,
                 // owner-filtered + rank-merged) — see the env comp-S loop / build_comp's S merge.
                 O.shell_mode = comp_shell;
-                addf(O, X.S.m.at({i, s}), Idot, shw0);
+                addf(O, X.S.m.at({i, s}), Idot, shws(i, s));
                 const double hip = ints.h(i, p, s);
                 if (hip != 0.0) addf(O, bx.PX, oa[s], 0.5 * hip * shw0);
                 for (int t = 0; t < 2; ++t) {
@@ -810,18 +870,18 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                     for (int gj : Sorb) {
                         const double v = ints.v(i, gj, p, p, s, t);
                         if (v != 0.0)
-                            addf(O, bx.des(loc(X, gj), s), matmul(oc[t], oa[t]), v * shw0);
+                            addf(O, bx.des(loc(X, gj), s), matmul(oc[t], oa[t]), v * shws(gj, s));
                     }
                     for (int gl : Sorb) {
                         const double v = ints.v(i, p, p, gl, s, t);
                         if (v != 0.0)
-                            adds(O, bx.des(loc(X, gl), t), matmul(oc[t], oa[s]), v * shw0, false,
+                            adds(O, bx.des(loc(X, gl), t), matmul(oc[t], oa[s]), v * shws(gl, t), false,
                                  true, true);
                     }
                     for (int gk : Sorb) {
                         const double v = ints.v(i, p, gk, p, s, t);
                         if (v != 0.0)
-                            addf(O, bx.cre(loc(X, gk), t), matmul(oa[t], oa[s]), v * shw0);
+                            addf(O, bx.cre(loc(X, gk), t), matmul(oa[t], oa[s]), v * shws(gk, t));
                     }
                     const double vppp = ints.v(i, p, p, p, s, t);
                     if (vppp != 0.0)
@@ -846,16 +906,29 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
         if (!(with_factors && !fuse) || keep_h_fold) {  // keep_h_fold: full folded H as facs (GPU grow)
             for (int gi : Sorb)
                 for (int s = 0; s < 2; ++s) {
+                    // Owner-gated BEFORE the product: bs_diag_mul materializes from the operand,
+                    // and a foreign entry holds no values (stub under distribution).
+                    if (shws(gi, s) == 0.0) {
+                        addf(Y.H, bx.cre(loc(X, gi), s), comp_S(dp, ints, gi, s), 0.0);
+                        addf(Y.H, bs_transpose(bx.cre(loc(X, gi), s)),
+                             transpose(comp_S(dp, ints, gi, s)), 0.0);
+                        continue;
+                    }
                     const BlockSparseOp Dcre = bs_diag_mul_right(bx.cre(loc(X, gi), s), bx.PX);  // pcols(cre)
                     const DenseMatrix Sd = comp_S(dp, ints, gi, s);
-                    addf(Y.H, Dcre, Sd, shw0);
-                    addf(Y.H, bs_transpose(Dcre), transpose(Sd), shw0);
+                    addf(Y.H, Dcre, Sd, 1.0);
+                    addf(Y.H, bs_transpose(Dcre), transpose(Sd), 1.0);
                 }
             for (int s = 0; s < 2; ++s) {
+                const DenseMatrix& dc = dp.cre[0][s];
+                if (shws(p, s) == 0.0) {  // owner-gated before the product (see the cre fold above)
+                    addf(Y.H, X.S.m.at({p, s}), dc, 0.0);
+                    addf(Y.H, bs_transpose(X.S.m.at({p, s})), transpose(dc), 0.0);
+                    continue;
+                }
                 const BlockSparseOp Dsp = bs_diag_mul_right(X.S.m.at({p, s}), bx.PX);  // pcols(S_p)
-                const DenseMatrix dc = dp.cre[0][s];
-                addf(Y.H, Dsp, dc, -shw0);
-                addf(Y.H, bs_transpose(Dsp), transpose(dc), -shw0);
+                addf(Y.H, Dsp, dc, -1.0);
+                addf(Y.H, bs_transpose(Dsp), transpose(dc), -1.0);
             }
             for (int gi : Sorb)
                 for (int gj : Sorb)

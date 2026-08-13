@@ -17,8 +17,12 @@ namespace dmrg {
 // subspace → OOC-friendly) or per-all-bonds (resident operators that OOC must page).
 
 // Per-family stored doubles of a persistent renormalized block (OOC-paged across bonds).
+// cd/S additionally split their STUB share (shell entries: compact diagonals of the foreign,
+// distributed entries) from the owner-full remainder — under store distribution the full cd/S
+// values scale as ~KM²/np (owner share) while only the stubs (~KM) and H are on every rank.
 struct RbB {
     std::size_t cd = 0, A = 0, B = 0, P = 0, Q = 0, S = 0, H = 0;
+    std::size_t cd_stub = 0, s_stub = 0;
     std::size_t total() const { return cd + A + B + P + Q + S + H; }
 };
 RbB renorm_doubles(const RenormBlock& X);
@@ -49,6 +53,10 @@ std::size_t dbv_doubles(const DotBlockVec& v);
 // directly by prof_take_snap.
 struct SweepTimers {
     double build = 0, mv = 0, decimate = 0, grow = 0, predict = 0;
+    // Measurement-hook wall (the frozen sweep's per-bond RDM/observable evaluation) and its
+    // hydration share — kept OUT of the grow row (see the driver) so it needs its own row, or
+    // the hook's hours vanish from the tree and only show in the sweep wall.
+    double measure = 0, meas_hyd = 0;
     // The on-demand P/Q forming runs inside gpu_resident_batched_gemm, whose device brackets are
     // GLOBAL — this captured share gives the formPQ row its own GPU/IO/CPU split, and the grow
     // row subtracts it (de-pollution). [h2d, gemm, kern, d2h, host-prep] + its GEMM flops.
@@ -67,6 +75,7 @@ struct SweepTimers {
 // DELTA between two snapshots, so each block shows only that sweep's (or the warm-up's) cost.
 struct ProfSnap {
     double wall = 0, build = 0, mv = 0, dec = 0, grow = 0, pred = 0, os = 0, ol = 0;
+    double meas = 0, msh = 0;  // measurement hook total / its hydration share
     double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
     double mvf = 0, gwf = 0;  // cumulative FP64 GEMM flops: matvec (GpuCompBs) / grow (resident executor)
     double fpq[5] = {0}, fpqf = 0;  // formPQ's executor share of rg[] / gwf (grow de-pollution)
@@ -76,6 +85,7 @@ struct ProfSnap {
     double b_csm = 0;  // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
     double fq_prep = 0, fq_cmp = 0;  // formPQ host internals (sources+outs+W+layout / MPI completion)
     double fq_wait = 0, fq_desc = 0;  // formPQ: async-OOC save wait / wastack host descriptors+Wsub
+    double g_hyd = 0;                 // grow: distributed cre/des hydration windows (collective)
     double ks[4] = {0, 0, 0, 0};      // exec-kern split [zero|gather|reduce|accumulate]
     double bc_bytes = 0;              // region-broadcast bytes / collectives posted (all callers)
     double bc_calls = 0;

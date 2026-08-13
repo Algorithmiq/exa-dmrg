@@ -101,6 +101,28 @@ long gpu_bcast_call_count();
 // exec-kern decomposition (cumulative seconds): [res-zero, source gather, output reduce, region
 // accumulate]. The four parts have different fixes, so the summary reports them separately.
 void gpu_res_kern_split(double out[4]);
+class GpuBondCtx;  // declared below
+
+// Distributed cre/des device region: the per-bond LAST-RESORT resolution context — every
+// GpuBondCtx chain falls through to it, so the region needs no per-call-site wiring. Set once by
+// the sweep driver (nullptr clears). The region itself is an ordinary GpuBondCtx filled via
+// alloc_resident + gpu_region_h2d + gpu_allreduce_region + gpu_region_transpose and keyed by the
+// STUB block pointers (register_resident).
+void qops_cd_ctx_set(GpuBondCtx* ctx);  // implemented as GpuBondCtx::set_cd (friend access)
+// Direct lookup in the process-wide cd region (nullptr on miss / when unset) — the fallback for
+// resolution sites that run WITHOUT a per-bond ctx object.
+const double* qops_cd_lookup(const double* h);
+// Scrub dying host keys from EVERY live ctx registry (resolution maps and pending uploads). All
+// registries key device residency by host block pointers, so any producer of dying block data —
+// block frees, stubbing, hydration value swaps — must purge, or a recycled heap address can
+// false-hit a stale entry and silently resolve to another operator's values.
+void qops_gpu_purge_host_keys(const std::vector<const double*>& keys);
+// Transpose many blocks inside one device region ({src_off, dst_off, rows, cols} per segment):
+// dst = srcᵀ — derives every des block from its cre block device-side during the hydration.
+void gpu_region_transpose(double* base, const std::vector<std::array<long, 4>>& segs);
+// Plain H2D into a device region at an offset (doubles) — the hydration's owner-slot fill.
+void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size_t n);
+
 // Measure this machine's collective throughput for the patterns the engine posts (in-place region
 // allreduce and broadcast, at several sizes) and print an [net] report on rank 0 — the reference a
 // rate in the sweep summary is read against.
@@ -187,6 +209,12 @@ class GpuBondCtx {
     // grow's projection REFERENCES the predecessor's device-resident A,B instead of re-staging+re-uploading
     // them. empty() reports whether this ctx registered any resident block (⇒ a valid source for the next bond).
     void set_parent(const GpuBondCtx* p);
+    // Install/clear this ctx as the process-wide last-resort resolution context (the distributed
+    // cre/des region — see qops_cd_ctx_set). Static: affects every chain's fallback.
+    static void set_cd(GpuBondCtx* ctx);
+    static const double* cd_lookup(const double* h);  // direct region lookup (see qops_cd_lookup)
+    // Scrub dying host keys from EVERY live ctx registry (see qops_gpu_purge_host_keys).
+    static void purge_host_keys(const std::vector<const double*>& keys);
     bool empty() const;
     void release_buffer();  // free the device stash entirely (VRAM back to the pool for the matvec's U/V)
 

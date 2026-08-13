@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <functional>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -285,6 +286,72 @@ void qops_net_probe() {
     }
     g_bcast_bytes = 0.0;  // the probe's traffic must not pollute the sweep accounting
     g_bcast_calls = 0;
+}
+
+namespace {
+// Per-segment 32x32 tiled transpose within ONE device region: dst[c*rows + r] = src[r*cols + c].
+// Work unit = one tile, located by binary search in the per-segment tile prefix (the segment
+// sizes span orders of magnitude — see the reduction kernels). Coalesced through shared memory.
+__global__ void region_transpose_kernel(double* base, const long* sseg, int nseg,
+                                        const int* tile0, long ntile) {
+    __shared__ double tile[32][33];
+    for (long t = blockIdx.x; t < ntile; t += gridDim.x) {
+        int lo = 0, hi = nseg - 1;
+        while (lo < hi) { const int mid = (lo + hi + 1) / 2; if (tile0[mid] <= t) lo = mid; else hi = mid - 1; }
+        const int g = lo;
+        const long so = sseg[g], dof = sseg[nseg + g];
+        const int R = static_cast<int>(sseg[2 * nseg + g]), C = static_cast<int>(sseg[3 * nseg + g]);
+        const int tiles_c = (C + 31) / 32;
+        const long lt = t - tile0[g];
+        const int tr_ = static_cast<int>(lt / tiles_c), tc = static_cast<int>(lt % tiles_c);
+        for (int i = threadIdx.y; i < 32; i += blockDim.y) {
+            const int r = tr_ * 32 + i, c = tc * 32 + threadIdx.x;
+            tile[i][threadIdx.x] = (r < R && c < C) ? base[so + static_cast<long>(r) * C + c] : 0.0;
+        }
+        __syncthreads();
+        for (int i = threadIdx.y; i < 32; i += blockDim.y) {
+            const int c = tc * 32 + i, r = tr_ * 32 + threadIdx.x;
+            if (r < R && c < C) base[dof + static_cast<long>(c) * R + r] = tile[threadIdx.x][i];
+        }
+        __syncthreads();
+    }
+}
+}  // namespace
+
+// Contract in cuda_gemm.hpp: transpose many blocks inside one device region (the distributed
+// cre/des hydration derives every des block from its cre block on the device — no host bytes).
+void gpu_region_transpose(double* base, const std::vector<std::array<long, 4>>& segs) {
+    if (segs.empty() || !cuda_available()) return;
+    const int n = static_cast<int>(segs.size());
+    std::vector<long> h(static_cast<std::size_t>(4) * n);
+    std::vector<int> t0(n);
+    long ntile = 0;
+    for (int i = 0; i < n; ++i) {
+        h[i] = segs[i][0];
+        h[n + i] = segs[i][1];
+        h[2 * n + i] = segs[i][2];
+        h[3 * n + i] = segs[i][3];
+        t0[i] = static_cast<int>(ntile);
+        ntile += ((segs[i][2] + 31) / 32) * ((segs[i][3] + 31) / 32);
+    }
+    // Own descriptor buffer + synchronous completion: the executor pool slots are reused within
+    // the bond, and the region must be complete before any chain resolves into it.
+    long* dl = nullptr;
+    check_cuda(cudaMalloc(&dl, h.size() * sizeof(long) + t0.size() * sizeof(int)), "tdesc alloc");
+    int* di = reinterpret_cast<int*>(dl + h.size());
+    check_cuda(cudaMemcpy(dl, h.data(), h.size() * sizeof(long), cudaMemcpyHostToDevice), "H2D tsegs");
+    check_cuda(cudaMemcpy(di, t0.data(), t0.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D tpre");
+    const int blocks = static_cast<int>(std::min<long>(ntile, 65535));
+    region_transpose_kernel<<<blocks, dim3(32, 8)>>>(base, dl, n, di, ntile);
+    check_cuda(cudaGetLastError(), "region_transpose_kernel");
+    check_cuda(cudaDeviceSynchronize(), "region transpose sync");
+    cudaFree(dl);
+}
+
+// Plain H2D into a device region at an offset — the hydration's owner-slot fill.
+void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size_t n) {
+    if (!n) return;
+    check_cuda(cudaMemcpy(base + off, host, n * sizeof(double), cudaMemcpyHostToDevice), "H2D cd slot");
 }
 
 // Contract in cuda_gemm.hpp: broadcast a device region from root. NCCL → CUDA-aware MPI → host stage.
@@ -666,10 +733,47 @@ struct GpuBondCtx::Impl {
     // grow(b+1)'s projection REFERENCES grow(b)'s device-resident A,B instead of re-staging and
     // re-uploading them (renormalized operators stay on the GPU across bonds).
     Impl* parent = nullptr;
-    ~Impl() { cudaFree(d); }
+    // Process-wide LAST-RESORT context (the per-bond distributed cre/des device region): every
+    // chain ends here, so the region needs no per-call-site wiring. Guarded against self-lookup.
+    static Impl* cd;
+    // Live-Impl registry for stale-key purging: every ctx registry is keyed by HOST pointers, and
+    // a host block that dies while a registry entry survives leaves a key a recycled heap address
+    // can false-hit later (OOC frees blocks mid-run, so malloc reuse is routine there). Producers
+    // of dying block data call qops_gpu_purge_host_keys, which scrubs EVERY live registry.
+    static std::mutex reg_mtx;
+    static std::unordered_set<Impl*> live;
+    Impl() {
+        std::lock_guard<std::mutex> lk(reg_mtx);
+        live.insert(this);
+    }
+    ~Impl() {
+        {
+            std::lock_guard<std::mutex> lk(reg_mtx);
+            live.erase(this);
+        }
+        cudaFree(d);
+    }
     void reset() { off.clear(); hp.clear(); hs.clear(); total = 0; uploaded = false; up_total = 0; }
+    // Scrub dying host keys: drop their resolution entries AND their pending uploads (finalize
+    // indexes off[hp[k]], so a purged key must leave hp/hs too; the assigned offsets of the
+    // remaining blocks are untouched — a purged slot just goes unused).
+    void purge(const std::unordered_set<const double*>& ks) {
+        bool any = false;
+        for (const double* k : ks) any = off.erase(k) != 0 || any;
+        if (!any || hp.empty()) return;
+        std::size_t w = 0;
+        for (std::size_t r = 0; r < hp.size(); ++r)
+            if (ks.count(hp[r]) == 0) {
+                hp[w] = hp[r];
+                hs[w] = hs[r];
+                ++w;
+            }
+        hp.resize(w);
+        hs.resize(w);
+    }
     bool has(const double* h) const {  // resident here (own off) or in the parent chain — no finalize
-        return off.count(h) != 0 || (parent && parent->has(h));
+        if (off.count(h) != 0 || (parent && parent->has(h))) return true;
+        return cd && cd != this && !parent && cd->off.count(h) != 0;
     }
     void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes) {
         for (std::size_t i = 0; i < blocks.size(); ++i) {
@@ -757,9 +861,17 @@ struct GpuBondCtx::Impl {
         finalize();
         auto it = off.find(host);
         if (it != off.end()) return d + it->second;
-        return parent ? parent->device(host) : nullptr;  // fall back to the predecessor's resident stash
+        if (parent) return parent->device(host);  // the predecessor's resident stash
+        if (cd && cd != this) {  // chain end → the distributed cre/des region (no finalize: filled externally)
+            auto ic = cd->off.find(host);
+            if (ic != cd->off.end()) return cd->d + ic->second;
+        }
+        return nullptr;
     }
 };
+GpuBondCtx::Impl* GpuBondCtx::Impl::cd = nullptr;
+std::mutex GpuBondCtx::Impl::reg_mtx;
+std::unordered_set<GpuBondCtx::Impl*> GpuBondCtx::Impl::live;
 GpuBondCtx::GpuBondCtx() : impl_(new Impl) {}
 GpuBondCtx::~GpuBondCtx() { delete impl_; }
 void GpuBondCtx::reset() { impl_->reset(); }
@@ -769,6 +881,27 @@ void GpuBondCtx::alloc_resident(std::size_t doubles) { impl_->alloc_resident(dou
 double* GpuBondCtx::stash_buffer() { return impl_->d; }
 void GpuBondCtx::register_resident(const double* host, std::size_t o) { impl_->register_resident(host, o); }
 void GpuBondCtx::set_parent(const GpuBondCtx* p) { impl_->parent = p ? p->impl_ : nullptr; }
+void GpuBondCtx::set_cd(GpuBondCtx* ctx) { Impl::cd = ctx ? ctx->impl_ : nullptr; }
+void qops_cd_ctx_set(GpuBondCtx* ctx) { GpuBondCtx::set_cd(ctx); }
+const double* GpuBondCtx::cd_lookup(const double* h) {
+    Impl* cd = Impl::cd;
+    if (!cd) return nullptr;
+    auto it = cd->off.find(h);
+    return it != cd->off.end() ? cd->d + it->second : nullptr;
+}
+const double* qops_cd_lookup(const double* h) { return GpuBondCtx::cd_lookup(h); }
+// Contract in cuda_gemm.hpp: called by every producer of dying block data (block free, stubbing,
+// hydration value swaps) so no live registry keeps a key a recycled allocation can false-hit.
+void GpuBondCtx::purge_host_keys(const std::vector<const double*>& keys) {
+    if (keys.empty()) return;
+    std::lock_guard<std::mutex> lk(Impl::reg_mtx);
+    if (Impl::live.empty()) return;
+    const std::unordered_set<const double*> ks(keys.begin(), keys.end());
+    for (Impl* im : Impl::live) im->purge(ks);
+}
+void qops_gpu_purge_host_keys(const std::vector<const double*>& keys) {
+    GpuBondCtx::purge_host_keys(keys);
+}
 bool GpuBondCtx::empty() const { return impl_->off.empty(); }
 void GpuBondCtx::release_buffer() { impl_->release_buffer(); }
 const double* GpuBondCtx::device(const double* host) const { return impl_->device(host); }
@@ -902,6 +1035,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
     std::size_t uptot = 0;
     for (std::size_t i = 0; i < op_data.size(); ++i) {
         const double* c = ctx ? ctx->device(op_data[i]) : nullptr;
+        if (!c) c = qops_cd_lookup(op_data[i]);  // distributed cre/des device region
         if (c) op_dptr[i] = c;
         else { upoff[i] = uptot; uptot += op_size[i]; }
     }

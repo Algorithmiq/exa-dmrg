@@ -19,6 +19,26 @@ struct QopsConfig {
     bool debug = false;      // DMRG_QOPS_DEBUG: warm-up sector-coverage lines + per-bond [PLAN]
                              // host-memory breakdown dumps
     bool gemm_prof = false;  // DMRG_GEMM_PROF: per-call prep/gemm/D2H split of gpu_batched_gemm
+    int dist_stores = -1;  // DMRG_QOPS_DIST_STORES: distributed single-orbital/S stores — after a
+                           // truncating GPU grow, a rank keeps full VALUES only for the
+                           // (orbital, spin) entries it owns (qops_s_term_owner); foreign entries
+                           // become structural stubs (keys, dims, diagonal — bs_to_stub). Every
+                           // consumer is owner-aligned (gated by the poison audit), so nothing
+                           // reads the dropped values; transient hydration covers the grow's
+                           // cross-term window. Bit mask: 1 = cre/des, 2 = S; -1 = auto (all),
+                           // 0 = kill switch (full replication as before).
+    int cd_device = -1;  // DMRG_QOPS_CD_DEVICE: distributed cre/des hydrate to the DEVICE region
+                         // only (stub block pointers resolve through the GpuBondCtx chains; no
+                         // foreign values ever enter host RAM — removes the cre/des share of the
+                         // per-rank peak). -1 = auto (on whenever the cre/des distribution is
+                         // active), 0 = kill switch (host hydration windows as before), 1 = force.
+    int poison_foreign = 0;  // DMRG_QOPS_POISON_FOREIGN (np>1): overwrite the VALUES of
+                             // foreign-owned stores with NaN after every grow — the distribution
+                             // audit. A consumer that reads a foreign value poisons its result and
+                             // the gates fail loudly, enumerating exactly the reads a distributed
+                             // store must eliminate. Bit mask: 1 = cre/des, 2 = S ("cd"/"s"/"all"
+                             // accepted). A family whose gates are poison-green is PROVEN free of
+                             // foreign-value reads — the precondition for actually dropping it.
     bool net_probe = false;  // DMRG_QOPS_NET_PROBE: measure the machine's collective throughput
                              // (per-owner broadcasts vs allgather vs one big broadcast) before the
                              // first sweep and print an [net] report — the reference a measured

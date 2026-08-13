@@ -4,6 +4,7 @@
 // the host; the preconditioner as an elementwise kernel. Differences from the host loop, both
 // tolerance-safe: cuBLAS reductions (dot/nrm2 orders) and CGS2 orthogonalization instead of MGS2.
 #include "qops/cuda_comp.hpp"
+#include "qops/config.hpp"
 #include "qops/cuda_gemm.hpp"  // gpu_allreduce_region / gpu_bcast_region — device-collective transport
 
 #include "common/cuda_runtime.hpp"  // cuda_available()
@@ -106,6 +107,26 @@ double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h
     qops_allreduce_min(fitI);
     if (fitI < 8) throw GpuDavidsonFallback("gpu_davidson: VRAM too tight for the subspace");
     if (maxdim > fitI) maxdim = fitI;
+    if (qops_cfg().poison_foreign || std::getenv("CD_REG")) {  // audit: name the NaN input
+        bool dnan = false, pnan = false;
+        for (int i = 0; i < n && !dnan; ++i) dnan = std::isnan(h_diag[i]);
+        for (int i = 0; i < n && !pnan; ++i) pnan = std::isnan(h_psi[i]);
+        if (dnan || pnan)
+            std::fprintf(stderr, "[poison] rank %d davidson ENTRY: diag_nan=%d psi_nan=%d\n",
+                         qops_mpi().rank, dnan, pnan);
+        double pn = 0.0, sn = 0.0;
+        std::vector<double> sig(static_cast<std::size_t>(n), 0.0);
+        hx.apply(h_psi, sig.data());  // one probe apply
+        bool snan = false;
+        for (int i = 0; i < n; ++i) {
+            if (std::isnan(sig[i])) snan = true;
+            pn += h_psi[i] * h_psi[i];
+            sn += sig[i] * sig[i];
+        }
+        std::fprintf(stderr,
+                     "[cd-dev] rank %d probe: n=%d |psi|=%.3e |sigma|=%.3e sigma_nan=%d\n",
+                     qops_mpi().rank, n, std::sqrt(pn), std::sqrt(sn), snan);
+    }
 
     // Lazy Krylov basis: commit 8 columns, grow on demand (a VRAM-exhausted grow restarts the
     // subspace below instead of falling back to the host). Allocation failures are VOTED: if any

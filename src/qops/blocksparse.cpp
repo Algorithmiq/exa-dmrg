@@ -1,4 +1,8 @@
+#include <cstdio>
+#include <cstdlib>
 #include "qops/blocksparse.hpp"
+
+#include "qops/cuda_gemm.hpp"  // qops_gpu_purge_host_keys — bs_to_stub retires full data vectors
 
 #include <algorithm>
 
@@ -74,6 +78,9 @@ int find_block(const BlockSparseOp& dst, int bra, int ket) {
 }  // namespace
 
 void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
+    if (src.shell() && std::getenv("CD_REG"))
+        std::fprintf(stderr, "[cd-dev] bs_axpy on SHELL source (scale=%.3g nblocks=%d)\n", scale,
+                     src.nblocks());
     for (int s = 0; s < src.nblocks(); ++s) {
         const int found = find_block(dst, src.bra[s], src.ket[s]);
         if (found < 0) {
@@ -123,7 +130,9 @@ void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
             dst.vcols.push_back(c);
             found = dst.nblocks() - 1;
         }
-        if (src.bra[s] == src.ket[s]) {  // diagonal sector → keep the M-diagonal (Davidson preconditioner)
+        // Zero-scale contributions keep the shell structure but must not read source values
+        // (foreign-owned stores under MPI hold none).
+        if (src.bra[s] == src.ket[s] && scale != 0.0) {  // diagonal sector → the M-diagonal (preconditioner)
             DenseMatrix& d = dst.blk[found];
             const DenseMatrix& m = src.blk[s];
             const int n = std::min(d.rows(), std::min(r, c));
@@ -205,6 +214,13 @@ BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O) {
 
 void bs_to_stub(BlockSparseOp& op) {
     if (op.shell() || op.nblocks() == 0) return;
+    // The full data vectors die here — scrub their keys from every live GPU registry before the
+    // allocator can hand the addresses to a later block (see qops_gpu_purge_host_keys).
+    std::vector<const double*> dying;
+    dying.reserve(static_cast<std::size_t>(op.nblocks()));
+    for (const DenseMatrix& b : op.blk)
+        if (!b.data().empty()) dying.push_back(b.data().data());
+    qops_gpu_purge_host_keys(dying);
     op.vrows.resize(static_cast<std::size_t>(op.nblocks()));
     op.vcols.resize(static_cast<std::size_t>(op.nblocks()));
     for (int i = 0; i < op.nblocks(); ++i) {
@@ -220,6 +236,18 @@ void bs_to_stub(BlockSparseOp& op) {
 
 BlockSparseOp bs_transpose(const BlockSparseOp& A) {
     BlockSparseOp T;
+    if (A.shell()) {
+        // Shell transpose stays a shell: keys and virtual dims swap, the compact payload is
+        // unchanged — a stub stores the block diagonal, and diag(Bᵀ) == diag(B) with the same
+        // length min(r,c). This keeps bs_transpose(stub(X)) ≡ stub(bs_transpose(X)) bit-exact,
+        // which the serialized round-trip relies on (des is regenerated from cre on read).
+        T.bra = A.ket;
+        T.ket = A.bra;
+        T.vrows = A.vcols;
+        T.vcols = A.vrows;
+        T.blk = A.blk;
+        return T;
+    }
     for (int a = 0; a < A.nblocks(); ++a) {
         const DenseMatrix& m = A.blk[a];
         DenseMatrix t(m.cols(), m.rows(), 0.0);

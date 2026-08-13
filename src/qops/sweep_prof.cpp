@@ -20,18 +20,28 @@ namespace dmrg {
 
 // Per-sweep block-store peaks (defined/reset in dmrg_qops.cpp, tracked in solve_bond).
 extern double g_store_dist_peak, g_store_repl_peak, g_store_repl_cd, g_store_repl_s;
+extern double g_store_stub_cd, g_store_stub_s;
 
 RbB renorm_doubles(const RenormBlock& X) {
     RbB r;
     for (const auto& cs : X.cre)
-        for (const auto& o : cs) r.cd += o.elems();
+        for (const auto& o : cs) {
+            r.cd += o.elems();
+            if (o.shell()) r.cd_stub += o.elems();
+        }
     for (const auto& cs : X.des)
-        for (const auto& o : cs) r.cd += o.elems();
+        for (const auto& o : cs) {
+            r.cd += o.elems();
+            if (o.shell()) r.cd_stub += o.elems();
+        }
     for (const auto& kv : X.A.m) r.A += kv.second.elems();
     for (const auto& kv : X.B.m) r.B += kv.second.elems();
     for (const auto& kv : X.P.m) r.P += kv.second.elems();
     for (const auto& kv : X.Q.m) r.Q += kv.second.elems();
-    for (const auto& kv : X.S.m) r.S += kv.second.elems();
+    for (const auto& kv : X.S.m) {
+        r.S += kv.second.elems();
+        if (kv.second.shell()) r.s_stub += kv.second.elems();
+    }
     r.H = X.H.elems();
     return r;
 }
@@ -53,6 +63,7 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
     s.wall = std::chrono::duration<double>(
                  std::chrono::steady_clock::now().time_since_epoch()).count();
     s.build = t.build; s.mv = t.mv; s.dec = t.decimate; s.grow = t.grow; s.pred = t.predict;
+    s.meas = t.measure; s.msh = t.meas_hyd;
     s.os = ooc_save_wait;
     s.ol = ooc_load_wait;
     bsprof_snapshot(s.bs); gpu_res_prof_seconds(s.rg); gpu_res_prof_hpsplit(s.hp);
@@ -87,6 +98,7 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
     s.g_recipe = cprof_get("grow/recipe"); s.g_fexec = cprof_get("grow/fap_exec");
     s.g_fmerge = cprof_get("grow/fap_merge"); s.g_fctx = cprof_get("grow/fap_ctx");
     s.g_funpack = cprof_get("grow/fap_unpack");
+    s.g_hyd = cprof_get("grow/hydrate_cd");
     s.sh_pk = cprof_get("bsmerge/pack"); s.sh_xf = cprof_get("bsmerge/xfer");
     s.sh_un = cprof_get("bsmerge/unpack");
     s.sh_sy = cprof_get("bsmerge/sync"); s.sh_uni = cprof_get("bsmerge/union");
@@ -105,13 +117,14 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
     // Per-rank memory footprints gathered to rank 0 → one combined Host-RAM/VRAM line per rank,
     // plus this rank's per-sweep block-store peaks (distributed share / replicated floor).
     const double d2mb = 8.0 / 1048576.0;  // doubles → MB
-    double memloc[8] = {rss_peak_mb(),  rss_vmhwm_mb(),
-                        gpu_bs_op_peak_bytes() / 1048576.0,
-                        gpu_bs_vram_peak_bytes() / 1048576.0,
-                        g_store_dist_peak * d2mb, g_store_repl_peak * d2mb,
-                        g_store_repl_cd * d2mb,   g_store_repl_s * d2mb};
-    std::vector<double> memall(static_cast<std::size_t>(8) * np);
-    qops_gather_double(memloc, 8, memall.data());
+    double memloc[10] = {rss_peak_mb(),  rss_vmhwm_mb(),
+                         gpu_bs_op_peak_bytes() / 1048576.0,
+                         gpu_bs_vram_peak_bytes() / 1048576.0,
+                         g_store_dist_peak * d2mb, g_store_repl_peak * d2mb,
+                         g_store_repl_cd * d2mb,   g_store_repl_s * d2mb,
+                         g_store_stub_cd * d2mb,   g_store_stub_s * d2mb};
+    std::vector<double> memall(static_cast<std::size_t>(10) * np);
+    qops_gather_double(memloc, 10, memall.data());
     // Aggregate device-GEMM throughput: sum each rank's flop-rate → TOTAL across all GPUs; /np →
     // per-GPU average (read efficiency vs the ~19.5 TFLOPS A100 FP64 peak directly). Three figures:
     // matvec / formPQ forming / grow. The grow rate de-pollutes the shared executor counters by
@@ -148,21 +161,34 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
         std::fprintf(stderr,
                      "  Rank %d: Host RAM sweep-peak %.0f MB · VmHWM %.0f MB   "
                      "VRAM op-pool peak %.0f MB · total peak %.0f MB\n",
-                     r, memall[8 * r + 0], memall[8 * r + 1], memall[8 * r + 2], memall[8 * r + 3]);
+                     r, memall[10 * r + 0], memall[10 * r + 1], memall[10 * r + 2],
+                     memall[10 * r + 3]);
     {   // Block-store capacity line: the peak resident (Lb+Rb) store split of this sweep. The
-        // DISTRIBUTED share shrinks with ranks (∝ K²M²/np — max over ranks printed); the
-        // REPLICATED part (cre/des + S + H) is duplicated on every rank (∝ KM²) — the per-rank
-        // floor that determines how large a system fits, no matter how many ranks are added.
-        double dmax = 0, rmax = 0, cd = 0, sv = 0;
+        // DISTRIBUTED A/B share shrinks with ranks (∝ K²M²/np — max over ranks printed). Under
+        // store distribution the full cre/des+S values are the OWNER's share (∝ KM²/np too);
+        // only their structural stubs (∝ KM) and H (∝ M²) sit on every rank — the true per-rank
+        // floor that adding ranks cannot reduce. Without distribution (stubs absent: np=1, kill
+        // switch, CPU) the whole cre/des+S+H bucket is replicated (∝ KM²) and the line says so.
+        double dmax = 0, rmax = 0, cd = 0, sv = 0, cds = 0, svs = 0;
         for (int r = 0; r < np; ++r) {
-            dmax = std::max(dmax, memall[8 * r + 4]);
-            if (memall[8 * r + 5] > rmax) {
-                rmax = memall[8 * r + 5];
-                cd = memall[8 * r + 6];
-                sv = memall[8 * r + 7];
+            dmax = std::max(dmax, memall[10 * r + 4]);
+            if (memall[10 * r + 5] > rmax) {
+                rmax = memall[10 * r + 5];
+                cd = memall[10 * r + 6];
+                sv = memall[10 * r + 7];
+                cds = memall[10 * r + 8];
+                svs = memall[10 * r + 9];
             }
         }
-        if (dmax + rmax > 0)
+        if (cds + svs > 0)
+            std::fprintf(stderr,
+                         "  Block stores (peak bond, per rank): distributed A/B share %.0f MB "
+                         "(~K²M²/np) · owner cre/des %.0f · S %.0f MB "
+                         "(~KM²/np) · replicated floor %.0f MB [stubs %.0f (~KM) · "
+                         "H %.0f (~M²)]\n",
+                         dmax, cd - cds, sv - svs, cds + svs + (rmax - cd - sv), cds + svs,
+                         rmax - cd - sv);
+        else if (dmax + rmax > 0)
             std::fprintf(stderr,
                          "  Block stores (peak bond, per rank): distributed A/B%s %.0f MB "
                          "(~K\u00b2M\u00b2/np) \u00b7 replicated %.0f MB [cre/des %.0f \u00b7 S %.0f "
@@ -379,7 +405,17 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
         kid(4, "unpack", "[CPU]", dl(a.sh_un, b.sh_un));
         kid(4, "union (fallback!)", "[CPU·IO]", dl(a.sh_uni, b.sh_uni));
     }
-    kid(2, "(other)", "[CPU]", d_grow - g_proj - g_fq - g_fp - g_con - g_sh);
+    kid(2, "hydrate_cd (MPI)", "[IO]", dl(a.g_hyd, b.g_hyd));
+    kid(2, "(other)", "[CPU]", d_grow - g_proj - g_fq - g_fp - g_con - g_sh - dl(a.g_hyd, b.g_hyd));
+    // measure [CPU] — the frozen sweep's per-bond RDM/observable hook (owner-distributed
+    // per-element evaluation on the host) + its forced host-hydration windows. Zero outside
+    // measurement sweeps, so the row only appears there.
+    const double d_meas = dl(a.meas, b.meas), d_msh = dl(a.msh, b.msh);
+    if (d_meas > 0.05) {
+        row(0, "measure", "[CPU]", d_meas, "");
+        kid(2, "hydrate cd/ab (MPI)", "[CPU·IO]", d_msh);
+        kid(2, "eval (elements)", "[CPU]", d_meas - d_msh);
+    }
     // predict [CPU] — White wavefunction transformation
     row(0, "predict", "[CPU]", dl(a.pred, b.pred), "");
     // ooc [IO] — disk save + load (async residual: the wait NOT hidden behind compute)

@@ -5,6 +5,8 @@
 // executor/plan side lives in comp.cpp / comp_plan.cpp.
 #include "qops/comp.hpp"
 
+#include <cmath>
+
 #include <array>
 #include <vector>
 
@@ -20,6 +22,7 @@ namespace dmrg {
 CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
                    const Integrals& ints, int n_elec, int two_sz, bool sys_normal, bool comp_shell,
                    const GpuBondCtx* ab_ctx) {
+
     CompH h;
     h.target = SZ{n_elec, two_sz};
     // sys externals = env orbitals {c2}∪R; env externals = sys orbitals L∪{c1}.
@@ -119,6 +122,8 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
     int rrobin = 0;
     auto rr_owner = [&] { return rrobin++ % nranks; };
 
+    const DenseMatrix oPmu = make_site_operators().parity.to_dense();  // the oddL dot·oP fold
+
     // sys⊗env factor product → Quad. contract + optional h.c. Fac::ptr() is borrow-transparent:
     // a borrow-fac contributes the STORED operator pointer — the plan's add_op dedups by
     // host pointer, so every fac sharing a stored block uploads it once.
@@ -127,8 +132,17 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
         for (const Fac& s : sf)
             for (const Fac& e : ef) {
                 const double c = sign * s.coeff * e.coeff;
-                h.mu.push_back({s.ptr(), &s.dot, &e.dot, e.ptr(), c, false, odd, owner});
-                if (with_hc) h.mu.push_back({s.ptr(), &s.dot, &e.dot, e.ptr(), c, true, odd, owner});
+                // oddL borrow: (src·PX) ⊗ dot ≡ odd flag + dot·oP (the c1-coupling identity).
+                // The oP-folded dot lives in mu_dots (deque — stable addresses) so the fac's own
+                // dot stays pure for the factor projection.
+                const bool q_odd = odd != s.oddL;
+                const DenseMatrix* sd = &s.dot;
+                if (s.oddL) {
+                    h.mu_dots.push_back(matmul(s.dot, oPmu));
+                    sd = &h.mu_dots.back();
+                }
+                h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, false, q_odd, owner});
+                if (with_hc) h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, true, q_odd, owner});
             }
     };
 
@@ -155,16 +169,18 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
                 const BlockSparseOp* cre = &Lb.cre[a][s];
                 h.mu_dots.push_back(matmul(comp_S(dpc1, ints, Lb.e.orbs[a], s), oP));
                 const DenseMatrix* d = &h.mu_dots.back();
-                const int ow = rr_owner();
+                const int ow = qops_s_term_owner(Lb.e.orbs[a], s);  // keyed: reads stored cre(a,s)
                 h.mu.push_back({cre, d, nullptr, nullptr, 1.0, false, true, ow});
                 h.mu.push_back({cre, d, nullptr, nullptr, 1.0, true, true, ow});
             }
-        // S^Lb · a†^c1  (the S_p term, coeff −1): OL = raw Lb.S[c1], OC1 = a†_c1·oP, odd=true
+        // S^Lb · a†^c1  (the S_p term, coeff −1): OL = raw Lb.S[c1], OC1 = a†_c1·oP, odd=true.
+        // KEYED owner (not round-robin): the term reads the stored S(c1,s) VALUES, so it must sit
+        // on the rank that owns that store — the alignment a distributed S depends on.
         for (int s = 0; s < 2; ++s) {
             const BlockSparseOp* S = &Lb.S.m.at({c1, s});
             h.mu_dots.push_back(matmul(dpc1.cre[0][s], oP));
             const DenseMatrix* d = &h.mu_dots.back();
-            const int ow = rr_owner();
+            const int ow = qops_s_term_owner(c1, s);
             h.mu.push_back({S, d, nullptr, nullptr, -1.0, false, true, ow});
             h.mu.push_back({S, d, nullptr, nullptr, -1.0, true, true, ow});
         }
@@ -206,15 +222,15 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
                 const BlockSparseOp* cre = &Rb.cre[a][s];
                 h.mu_dots.push_back(matmul(oP, comp_S(dpc2, ints, Rb.e.orbs[a], s)));
                 const DenseMatrix* d = &h.mu_dots.back();
-                const int ow = rr_owner();
+                const int ow = qops_s_term_owner(Rb.e.orbs[a], s);  // keyed: reads stored cre(a,s)
                 h.mu.push_back({nullptr, nullptr, d, cre, 1.0, false, false, ow});
                 h.mu.push_back({nullptr, nullptr, d, cre, 1.0, true, false, ow});
             }
-        for (int s = 0; s < 2; ++s) {
+        for (int s = 0; s < 2; ++s) {  // keyed owner — see the sys S(c1) coupling above
             const BlockSparseOp* S = &Rb.S.m.at({c2, s});
             h.mu_dots.push_back(matmul(dpc2.cre[0][s], oP));
             const DenseMatrix* d = &h.mu_dots.back();
-            const int ow = rr_owner();
+            const int ow = qops_s_term_owner(c2, s);
             h.mu.push_back({nullptr, nullptr, d, S, 1.0, false, false, ow});
             h.mu.push_back({nullptr, nullptr, d, S, 1.0, true, false, ow});
         }
@@ -295,7 +311,16 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
     // content-dedup partner. (Lb/Rb here, with scope; the map keys stay valid through plan build.)
     {
         auto tagbs = [&](const BlockSparseOp& o, signed char fam) {
-            for (const DenseMatrix& m : o.blk) h.op_family[m.data().data()] = fam;
+            for (const DenseMatrix& m : o.blk) {
+                h.op_family[m.data().data()] = fam;
+                if (qops_cfg().poison_foreign)  // audit: locate the store still carrying NaN
+                    for (double v : m.data())
+                        if (std::isnan(v)) {
+                            std::fprintf(stderr, "[poison] rank %d NaN in tagged store fam=%d\n",
+                                         qops_mpi().rank, fam);
+                            break;
+                        }
+            }
         };
         auto tagdot = [&](const DotOp& d, signed char fam) {
             for (const Fac& f : d.facs) tagbs(f.ref(), fam);  // borrow-transparent: ref() = stored block

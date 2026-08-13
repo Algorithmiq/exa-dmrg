@@ -250,7 +250,22 @@ std::vector<BlockSparseOp> trunc_dot_bs_gpu_batch(const std::vector<const DotOp*
 // dot-transfer blocks O_{ab} (the per-bond host-RAM spike of the fused CPU grow). Bit-faithful to
 // trunc_dot_bs(materialized O, C) up to dgemm roundoff. The block-parts are the stored block
 // operators referenced by the facs → the stored-operator / disk->GPU-streaming model is preserved.
-BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs, const BlockC& C) {
+// Per-sector ket parity table for the oddL borrows (empty = no oddL fac may appear).
+static std::vector<signed char> oddl_psgn(const std::vector<SecRange>* secs) {
+    std::vector<signed char> p;
+    if (secs)
+        for (const SecRange& sr : *secs) p.push_back((sr.q.n & 1) ? -1 : 1);
+    return p;
+}
+static double oddl_wx(const Fac& f, int ket, double w, const std::vector<signed char>& psgn) {
+    if (!f.oddL) return w;
+    if (psgn.empty()) throw std::runtime_error("trunc_dot_facs: oddL fac without block_secs");
+    return psgn[static_cast<std::size_t>(ket)] < 0 ? -w : w;
+}
+
+BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs, const BlockC& C,
+                                 const std::vector<SecRange>* block_secs) {
+    const std::vector<signed char> psgn = oddl_psgn(block_secs);
     std::array<BlockSparseOp, 4> CaT;
     for (int a = 0; a < 4; ++a) CaT[a] = bs_transpose(C.slice[a]);
 
@@ -281,7 +296,8 @@ BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs, const BlockC& C) 
                     for (int j = 0; j < Cb.nblocks(); ++j) {
                         if (f.ref().ket[i] != Cb.bra[j]) continue;
                         outA.emplace_back(f.ref().blk[i].rows(), Cb.blk[j].cols(), 0.0);
-                        push_gemm(batchA, w, f.ref().blk[i], Cb.blk[j], outA.back());
+                        push_gemm(batchA, oddl_wx(f, f.ref().ket[i], w, psgn), f.ref().blk[i],
+                                  Cb.blk[j], outA.back());
                         tagA.push_back({a, f.ref().bra[i], Cb.ket[j]});
                     }
             }
@@ -338,7 +354,9 @@ BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs, const BlockC& C) 
 // order. Same math as trunc_dot_facs_gpu per op; collecting all ops' dense GEMMs into one batch is the
 // complementary-operator "operators of the same kind → same GEMM shape → large batchCount" win.
 std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std::vector<Fac>*>& ops,
+                                                    const std::vector<SecRange>* block_secs,
                                                     const BlockC& C) {
+    const std::vector<signed char> psgn = oddl_psgn(block_secs);
     const int nop = static_cast<int>(ops.size());
     std::array<BlockSparseOp, 4> CaT;
     for (int a = 0; a < 4; ++a) CaT[a] = bs_transpose(C.slice[a]);
@@ -372,7 +390,8 @@ std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std:
                         for (int j = 0; j < Cb.nblocks(); ++j) {
                             if (f.ref().ket[i] != Cb.bra[j]) continue;
                             outA.emplace_back(f.ref().blk[i].rows(), Cb.blk[j].cols(), 0.0);
-                            push_gemm(batchA, w, f.ref().blk[i], Cb.blk[j], outA.back());
+                            push_gemm(batchA, oddl_wx(f, f.ref().ket[i], w, psgn), f.ref().blk[i],
+                                      Cb.blk[j], outA.back());
                             tagA.push_back({oi, a, f.ref().bra[i], Cb.ket[j]});
                         }
                 }
@@ -437,7 +456,9 @@ std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std:
 // BYTE-BOUNDED CHUNKS (DMRG_RESIDENT_CHUNK) so the P1/M result + op pools stay O(CHUNK) → VRAM ≈
 // operator size + bounded intermediates, NOT O(whole bond). Bit-faithful to trunc_dot_facs_gpu_batch.
 std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const std::vector<Fac>*>& ops,
-                                                         const BlockC& C) {
+                                                          const std::vector<SecRange>* block_secs,
+                                                          const BlockC& C) {
+    const std::vector<signed char> psgn = oddl_psgn(block_secs);
     const int nop = static_cast<int>(ops.size());
     std::vector<BlockSparseOp> Rs(nop);
     // Process the operators in BYTE-BOUNDED CHUNKS so the P1/M result pool (and op pool) stay O(CHUNK),
@@ -472,7 +493,7 @@ std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const
             return idx;
         };
         std::map<std::array<int, 5>, int> p1map;
-        std::map<std::array<int, 3>, std::vector<std::array<int, 3>>> p1_by_fb;  // (oi,fid,b)→[(Pbra,Pket,res)]
+        std::map<std::array<int, 3>, std::vector<std::array<int, 4>>> p1_by_fb;  // (oi,fid,b)→[(Pbra,Pket,res,±oddL)]
         std::vector<ResidentGemm> gemms;
         std::map<int, int> occ;  // res idx → contribution count (coloring + beta)
 
@@ -498,7 +519,15 @@ std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const
                             if (it == p1map.end()) {
                                 ridx = add_res(f.ref().blk[i].rows(), Cb.blk[j].cols());
                                 p1map.emplace(key, ridx);
-                                p1_by_fb[{oi, fid, b}].push_back({f.ref().bra[i], Cb.ket[j], ridx});
+                                p1_by_fb[{oi, fid, b}].push_back(
+                                    {f.ref().bra[i], Cb.ket[j], ridx,
+                                     f.oddL && !psgn.empty() &&
+                                             psgn[static_cast<std::size_t>(f.ref().ket[i])] < 0
+                                         ? -1
+                                         : 1});
+                                if (f.oddL && psgn.empty())
+                                    throw std::runtime_error(
+                                        "trunc_dot_facs_resident_batch: oddL fac without block_secs");
                             } else {
                                 ridx = it->second;
                             }
@@ -534,13 +563,14 @@ std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const
             for (const Fac& f : *ops[oi]) {
                 for (int a = 0; a < 4; ++a)
                     for (int b = 0; b < 4; ++b) {
-                        const double w = f.coeff * f.dot(a, b);
-                        if (w == 0.0) continue;
+                        const double w0 = f.coeff * f.dot(a, b);
+                        if (w0 == 0.0) continue;
                         auto pit = p1_by_fb.find({oi, fid, b});
                         if (pit == p1_by_fb.end()) continue;
                         const BlockSparseOp& Ca = C.slice[a];
                         for (const auto& p1 : pit->second) {
                             const int Pbra = p1[0], Pket = p1[1], p1res = p1[2];
+                            const double w = w0 * p1[3];  // the oddL borrow's per-block ket parity
                             const int Pcols = res_cols[p1res];
                             for (int ip = 0; ip < Ca.nblocks(); ++ip) {
                                 if (Ca.bra[ip] != Pbra) continue;

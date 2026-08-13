@@ -183,7 +183,7 @@ int main(int argc, char** argv) {
             for (const auto& kv : facmap) {
                 auto it = blkmap.find(kv.first);
                 if (it == blkmap.end()) continue;
-                df = std::max(df, maxdiff(dense_of(trunc_dot_facs_gpu(kv.second.facs, bcs)),
+                df = std::max(df, maxdiff(dense_of(trunc_dot_facs_gpu(kv.second.facs, bcs, &kv.second.secs)),
                                           dense_of(trunc_dot_bs(it->second, bcs))));
             }
         };
@@ -198,14 +198,16 @@ int main(int argc, char** argv) {
         // packing trunc_dot_facs_gpu_batch over the SAME factor-op list (cre/A/B/P/Q/S; H excluded as
         // its facs are de-folded in the matvec build, see above).
         std::vector<const std::vector<Fac>*> fops;
+        const std::vector<SecRange>* fsecs =
+            Sf.cre.empty() ? nullptr : &Sf.cre.begin()->second.secs;
         for (const auto& kv : Sf.cre) fops.push_back(&kv.second.facs);
         for (const auto& kv : Sf.A) fops.push_back(&kv.second.facs);
         for (const auto& kv : Sf.B) fops.push_back(&kv.second.facs);
         for (const auto& kv : Sf.P) fops.push_back(&kv.second.facs);
         for (const auto& kv : Sf.Q) fops.push_back(&kv.second.facs);
         for (const auto& kv : Sf.S) fops.push_back(&kv.second.facs);
-        const std::vector<BlockSparseOp> Rpack = trunc_dot_facs_gpu_batch(fops, bcs);
-        const std::vector<BlockSparseOp> Rres = trunc_dot_facs_resident_batch(fops, bcs);
+        const std::vector<BlockSparseOp> Rpack = trunc_dot_facs_gpu_batch(fops, fsecs, bcs);
+        const std::vector<BlockSparseOp> Rres = trunc_dot_facs_resident_batch(fops, fsecs, bcs);
         double dres = (Rpack.size() == Rres.size()) ? 0.0 : 1e9;
         for (std::size_t i = 0; i < Rpack.size() && dres < 1e8; ++i)
             dres = std::max(dres, maxdiff(dense_of(Rpack[i]), dense_of(Rres[i])));
@@ -291,20 +293,20 @@ int main(int argc, char** argv) {
         // project (trunc_dot_facs) — bit-identical, validating the fused form_and_project_facs_gpu core.
         DotOp He = build_comp_H_facs_env_gpu(Rb, b + 1, ints);
         std::vector<const std::vector<Fac>*> hope = {&He.facs};
-        const BlockSparseOp RnfE = trunc_dot_facs_resident_batch(hope, bce)[0];
+        const BlockSparseOp RnfE = trunc_dot_facs_resident_batch(hope, &He.secs, bce)[0];
         const BlockSparseOp RfE = form_project_H_env_gpu(Rb, b + 1, ints, bce);
         const double dFHe = maxdiff(RnfE.to_dense(bce.keptSecs, bce.keptDim, bce.keptSecs, bce.keptDim),
                                     RfE.to_dense(bce.keptSecs, bce.keptDim, bce.keptSecs, bce.keptDim));
         DotOp Hs = build_comp_H_facs_sys_gpu(L, b, ints);
         std::vector<const std::vector<Fac>*> hops = {&Hs.facs};
-        const BlockSparseOp RnfS = trunc_dot_facs_resident_batch(hops, bcs)[0];
+        const BlockSparseOp RnfS = trunc_dot_facs_resident_batch(hops, &Hs.secs, bcs)[0];
         const BlockSparseOp RfS = form_project_H_sys_gpu(L, b, ints, bcs);
         const double dFHs = maxdiff(dense_of(RnfS), dense_of(RfS));
 
-        std::printf("bond %d: batched=%.1e | facs(no-H)=%.1e | resident=%.1e | grow_sys=%.1e | "
+        std::printf("bond %d: d1=%.1e | batched=%.1e | facs(no-H)=%.1e | resident=%.1e | grow_sys=%.1e | "
                     "grow_env=%.1e | formS(env=%.0e sys=%.0e) formH(env=%.0e sys=%.0e) "
                     "fuseH(env=%.0e sys=%.0e) formS-recipe=%.0e\n",
-                    b, d, df, dres, dgrow, dgrowE, dS, dSs, dHe, dHs, dFHe, dFHs, dSform);
+                    b, d1, d, df, dres, dgrow, dgrowE, dS, dSs, dHe, dHs, dFHe, dFHs, dSform);
         if (!(d < 1e-10) || !(d1 < 1e-10) || !(df < 1e-10) || !(dres < 1e-10) ||
             !(dgrow >= 0.0 && dgrow < 1e-10) || !(dgrowE >= 0.0 && dgrowE < 1e-10) ||
             !(dS >= 0.0 && dS < 1e-10) || !(dSs >= 0.0 && dSs < 1e-10) || !(dSform < 1e-10) ||

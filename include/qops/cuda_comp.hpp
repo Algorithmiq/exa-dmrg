@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace dmrg {
@@ -25,6 +26,8 @@ struct GpuCompBsPlan {
     // family dominates d_op). 0=a(cre) 1=A 2=B 3=S 4=P 5=Q 6=H. Accumulated as each distinct
     // block is added to d_op (post content-dedup), so it sums to op_size.
     long op_fam[7] = {0, 0, 0, 0, 0, 0, 0};
+    std::unordered_map<const double*, signed char> op_fam_dbg;  // audit only: ptr → family
+    std::unordered_map<const double*, int> op_hostsz;  // audit only: SHORT host buffers (stubs)
 
     struct Blk {
         int off, rows, cols;

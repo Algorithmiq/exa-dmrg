@@ -1,8 +1,11 @@
 #include "qops/qops.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <cstdint>
+#include <cstring>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -327,6 +330,323 @@ void allreduce_grow_sh(RenormBlock& Y) {
     qops_allreduce_bsops(ops);
 }
 
+// Distribution audit (DMRG_QOPS_POISON_FOREIGN, np>1): overwrite the VALUES of every cre/des/S
+// entry whose (orbital, spin) this rank does not own (qops_s_term_owner — the key a distributed
+// store would use) with NaN, right after the block is completed. A consumer that reads a foreign
+// VALUE poisons its result and the gates fail loudly — enumerating exactly the reads a
+// distributed store must eliminate or transport. Structure (keys, dims, Δq) is untouched: it
+// stays replicated under distribution, and the rank-uniform recipe/region enumeration and the
+// zero-weight completion slots depend on it. A/B are already owned-share; H stays replicated.
+// Resolved distribution mask (config.hpp dist_stores): auto = distribute everything the audit
+// has cleared. Applies only to the truncating GPU grow — lossless/warm-up blocks are small and
+// stay replicated.
+int dist_stores_mask() {
+    const int d = qops_cfg().dist_stores;
+    if (qops_mpi().size <= 1) return 0;
+    return d < 0 ? 3 : d;  // auto: everything the audit has cleared (S + cre/des)
+}
+
+// Distributed store split: foreign-owned entries drop their VALUES and keep a structural stub
+// (keys, dims, diagonal) — the rank-uniform recipe/region enumeration reads only structure, and
+// every value consumer is owner-aligned (proven by the DMRG_QOPS_POISON_FOREIGN audit). The
+// owner keeps the full operator; the union of owners reconstructs everything.
+void distribute_stores(RenormBlock& Y) {
+    const int mask = dist_stores_mask();
+    if (!mask) return;
+    if (mask & 1)
+        for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
+            for (int s = 0; s < 2; ++s)
+                if (qops_s_term_owner(Y.e.orbs[a], s) != qops_mpi().rank) {
+                    if (a < Y.cre.size()) bs_to_stub(Y.cre[a][s]);
+                    if (a < Y.des.size()) bs_to_stub(Y.des[a][s]);
+                }
+    if (mask & 2)
+        for (auto& kv : Y.S.m)
+            if (qops_s_term_owner(kv.first[0], kv.first[1]) != qops_mpi().rank)
+                bs_to_stub(kv.second);
+}
+
+void poison_foreign_ops(RenormBlock& Y) {
+    if (!qops_cfg().poison_foreign || qops_mpi().size <= 1) return;
+    if (qops_cfg().debug)
+        std::fprintf(stderr, "[poison] rank %d: block nloc=%zu M=%d mask=%d\n", qops_mpi().rank,
+                     Y.e.orbs.size(), Y.dim(), qops_cfg().poison_foreign);
+    const double qnan = std::numeric_limits<double>::quiet_NaN();
+    auto fill = [&](BlockSparseOp& op) {
+        for (DenseMatrix& b : op.blk)
+            std::fill(b.data().begin(), b.data().end(), qnan);
+    };
+    // Device mode: foreign cre/des are stubs whose only bytes are the bs_to_stub diagonals of
+    // OFF-diagonal blocks — semantically dead, and provably result-inert (the device run equals
+    // the host-window run exactly). Poisoning them just trips legitimate structural copies, so
+    // the cd audit is a no-op here; the device design's sharp audit is the stub solve itself.
+    if ((qops_cfg().poison_foreign & 1) && !qops_cd_device_mode())
+        for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
+            for (int s = 0; s < 2; ++s)
+                if (qops_s_term_owner(Y.e.orbs[a], s) != qops_mpi().rank) {
+                    // Sub-masks 4/8 poison only cre / only des — the audit's bisection knobs.
+                    const int pf = qops_cfg().poison_foreign;
+                    if (a < Y.cre.size() && !(pf & 8)) fill(Y.cre[a][s]);
+                    if (a < Y.des.size() && !(pf & 4)) fill(Y.des[a][s]);
+                }
+    if (qops_cfg().poison_foreign & 2)
+        for (auto& kv : Y.S.m)
+            if (qops_s_term_owner(kv.first[0], kv.first[1]) != qops_mpi().rank) fill(kv.second);
+}
+
+}  // namespace
+
+// Transient rehydration of the distributed cre/des for a consumer window that needs foreign
+// VALUES (the grow's new-site cross terms; the measurement/RDM passes): each entry's owner
+// broadcasts its full operator, receivers restore the values in place; des is rebuilt as the
+// transpose (the grow's own invariant), halving the wire volume. The pager copy was saved in the
+// localized state, so nothing hydrated ever reaches disk. Collective when active — the mask and
+// the audit flag decide identically on every rank.
+void qops_hydrate_cd(RenormBlock& X, bool force_host) {
+    const bool audit = (qops_cfg().poison_foreign & 1) != 0;
+    if (qops_mpi().size <= 1 || X.dim() == 0 || !((dist_stores_mask() & 1) || audit)) return;
+    // Device mode: the per-bond device region covers every executor read — no host window. The
+    // measurement hook forces the host path (its passes read host values element-wise).
+    if (!force_host && qops_cd_device_mode()) return;
+    if (X.cd_hydrated) return;  // window already open (the solve's window feeds the grow)
+
+    CProfScope _h("grow/hydrate_cd");
+    // ONE packed collective, NO serialization: the block STRUCTURE (keys, dims) is rank-uniform —
+    // stubs keep it — so the slot layout is computable locally and only the raw VALUES move.
+    // Owners memcpy their blocks into the layout, a single region sum (device collective over
+    // NVLink when NCCL is up; disjoint slots + zeros = an exact broadcast) completes it, and the
+    // receivers memcpy back — rebuilding des as the transpose (the grow's own invariant, halving
+    // the wire). The earlier write_bsop/stringstream round-trip copied every window several times
+    // through host memory and dominated the hydration cost at scale.
+    const std::size_t ne = X.e.orbs.size() * 2;
+    std::vector<std::size_t> off(ne + 1, 0);
+    for (std::size_t i = 0; i < ne; ++i) {
+        std::size_t n = 0;
+        if (i / 2 < X.cre.size()) {
+            const BlockSparseOp& op = X.cre[i / 2][i & 1];
+            for (int x = 0; x < op.nblocks(); ++x)
+                n += static_cast<std::size_t>(op.brows(x)) * op.bcols(x);
+        }
+        off[i + 1] = off[i] + n;
+    }
+    if (off[ne] == 0) { X.cd_hydrated = true; return; }
+    std::vector<double> region(off[ne], 0.0);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long ii = 0; ii < static_cast<long>(ne); ++ii) {
+        const std::size_t i = static_cast<std::size_t>(ii);
+        if (i / 2 >= X.cre.size()) continue;
+        if (qops_s_term_owner(X.e.orbs[i / 2], static_cast<int>(i & 1)) != qops_mpi().rank)
+            continue;
+        const BlockSparseOp& op = X.cre[i / 2][i & 1];  // owner's copy is FULL
+        std::size_t o = off[i];
+        for (int x = 0; x < op.nblocks(); ++x) {
+            const std::size_t n = op.blk[x].data().size();
+            std::memcpy(region.data() + o, op.blk[x].data().data(), n * sizeof(double));
+            o += n;
+        }
+    }
+    if (qops_nccl_available()) gpu_allreduce_host_region(region.data(), region.size());
+    else qops_allreduce_sum(region.data(), region.size());
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long ii = 0; ii < static_cast<long>(ne); ++ii) {
+        const std::size_t i = static_cast<std::size_t>(ii);
+        if (i / 2 >= X.cre.size()) continue;
+        const std::size_t a = i / 2;
+        const int s2 = static_cast<int>(i & 1);
+        if (qops_s_term_owner(X.e.orbs[a], s2) == qops_mpi().rank) continue;
+        BlockSparseOp& op = X.cre[a][s2];
+        std::size_t o = off[i];
+        std::vector<const double*> dying;  // replaced stub vectors — scrub their registry keys
+        for (int x = 0; x < op.nblocks(); ++x) {
+            const int r = op.brows(x), c = op.bcols(x);
+            DenseMatrix m(r, c, 0.0);
+            std::memcpy(m.data().data(), region.data() + o,
+                        static_cast<std::size_t>(r) * c * sizeof(double));
+            if (!op.blk[static_cast<std::size_t>(x)].data().empty())
+                dying.push_back(op.blk[static_cast<std::size_t>(x)].data().data());
+            op.blk[static_cast<std::size_t>(x)] = std::move(m);
+            o += static_cast<std::size_t>(r) * c;
+        }
+        op.vrows.clear();  // full again — no longer a stub
+        op.vcols.clear();
+        if (a < X.des.size()) {
+            for (const DenseMatrix& b : X.des[a][s2].blk)
+                if (!b.data().empty()) dying.push_back(b.data().data());
+            X.des[a][s2] = bs_transpose(op);
+        }
+        qops_gpu_purge_host_keys(dying);
+    }
+    X.cd_hydrated = true;
+
+}
+
+// Resolved cd-device mode: hydrate the distributed cre/des into a DEVICE region instead of the
+// host stores. Auto = on whenever the cre/des distribution is active (the whole point of the
+// distribution is removing the foreign values from host RAM); 0 = host windows as before.
+bool qops_cd_device_mode() {
+    const int d = qops_cfg().cd_device;
+    if (!(dist_stores_mask() & 1)) return false;
+    return d < 0 ? true : d != 0;  // auto = ON (validated end to end; 0 = host windows)
+}
+
+// Device-side hydration of BOTH solve blocks into one per-bond region (cuda_gemm.hpp
+// qops_cd_ctx_set): rank-uniform slot layout from the stub structure (cre slots then des slots
+// per entry), owners H2D their full cre blocks, ONE region sum completes the union, a device
+// transpose derives every des block from its cre block, and the STUB block pointers are
+// registered — every GpuBondCtx chain resolves them as its last resort, so the matvec plan and
+// the grow executor read the region while the host stores stay stubs for good. alloc_resident
+// re-zeroes the region and clears the registry, so one call per bond covers both blocks.
+void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd) {
+    if (const char* cr = std::getenv("CD_REG"))
+        if (std::strcmp(cr, "skip") == 0) return;  // debug: no region at all (pure stub solve)
+    const RenormBlock* bl[2] = {A, B};
+    // Layout pass (rank-uniform: stub dims are the true dims).
+    struct Slot { const double* host; std::size_t off, n; };
+    std::vector<Slot> reg;
+    std::vector<std::array<long, 4>> tsegs;
+    struct Fill { const double* host; std::size_t off, n; bool owned; };
+    std::vector<Fill> fills;
+    std::size_t tot = 0;
+    for (const RenormBlock* Xp : bl) {
+        if (!Xp || Xp->dim() == 0) continue;
+        const RenormBlock& X = *Xp;
+        for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
+            for (int sp = 0; sp < 2; ++sp) {
+                const BlockSparseOp& cre = X.cre[a][sp];
+                const bool owned =
+                    qops_s_term_owner(X.e.orbs[a], sp) == qops_mpi().rank;
+                const BlockSparseOp* des = a < X.des.size() ? &X.des[a][sp] : nullptr;
+                for (int x = 0; x < cre.nblocks(); ++x) {
+                    const std::size_t n =
+                        static_cast<std::size_t>(cre.brows(x)) * cre.bcols(x);
+                    if (!n) continue;
+                    const std::size_t co = tot;
+                    reg.push_back({cre.blk[x].data().data(), co, n});
+                    if (owned) fills.push_back({cre.blk[x].data().data(), co, n, true});
+                    tot += n;
+                    if (des && x < des->nblocks()) {
+                        reg.push_back({des->blk[x].data().data(), tot, n});
+                        tsegs.push_back({static_cast<long>(co), static_cast<long>(tot),
+                                         cre.brows(x), cre.bcols(x)});
+                        tot += n;
+                    }
+                }
+            }
+    }
+    cd.alloc_resident(tot);  // zeroes + clears the registry (fresh bond)
+    if (!tot) return;
+    double* base = cd.resident_base();
+    for (const Fill& f : fills) gpu_region_h2d(base, f.off, f.host, f.n);
+    gpu_allreduce_region(base, tot);  // disjoint owner slots + zeros = exact broadcast
+    gpu_region_transpose(base, tsegs);
+    // Debug bisection (CD_REG=cre|des): register only one family's pointers — the other falls
+    // back to the host-upload path, isolating which family's consumption breaks.
+    const char* creg = std::getenv("CD_REG");
+    for (std::size_t i = 0; i < reg.size(); ++i) {
+        if (creg) {
+            const bool is_des = (i & 1) != 0;  // layout interleaves cre, des per block
+            if (std::strcmp(creg, "off") == 0) continue;  // region built, nothing resolved
+            if (std::strcmp(creg, "cre") == 0 && is_des) continue;
+            if (std::strcmp(creg, "des") == 0 && !is_des) continue;
+        }
+        cd.register_resident(reg[i].host, reg[i].off);
+    }
+    if (std::getenv("CD_VERIFY")) {
+        // Region content check (collective): rebuild the expected region on the HOST — owners
+        // memcpy their full cre values into their slots, one host allreduce completes the union,
+        // des slots are transposed locally — then compare against the device region download.
+        // The stub stores are never touched, so the checked bond still runs off the region.
+        std::vector<double> exp(tot, 0.0);
+        for (const Fill& f : fills) std::memcpy(exp.data() + f.off, f.host, f.n * sizeof(double));
+        qops_allreduce_sum(exp.data(), exp.size());
+        for (const auto& t : tsegs) {  // des slot = transpose of the cre slot (row-major r x c)
+            const long r = t[2], c = t[3];
+            for (long i = 0; i < r; ++i)
+                for (long j = 0; j < c; ++j)
+                    exp[static_cast<std::size_t>(t[1]) + static_cast<std::size_t>(j * r + i)] =
+                        exp[static_cast<std::size_t>(t[0]) + static_cast<std::size_t>(i * c + j)];
+        }
+        std::vector<double> back(tot);
+        gpu_region_download(back.data(), cd.resident_base(), tot);
+        int bad = 0;
+        for (std::size_t i = 0; i < reg.size(); ++i) {
+            double md = 0;
+            for (std::size_t e = 0; e < reg[i].n; ++e)
+                md = std::max(md, std::abs(back[reg[i].off + e] - exp[reg[i].off + e]));
+            if (md > 1e-12 && bad < 12) {
+                ++bad;
+                std::fprintf(stderr,
+                             "[cd-verify] rank %d slot %zu (%s) off=%zu n=%zu maxdiff=%.3e\n",
+                             qops_mpi().rank, i, (i & 1) ? "des" : "cre", reg[i].off, reg[i].n, md);
+            }
+        }
+        if (bad)
+            std::fprintf(stderr, "[cd-verify] rank %d: %d mismatched slots of %zu\n",
+                         qops_mpi().rank, bad, reg.size());
+    }
+    if (std::getenv("CD_REG")) {  // full-region NaN scan (post allreduce + transpose)
+        std::vector<double> back(tot);
+        gpu_region_download(back.data(), cd.resident_base(), tot);
+        std::size_t nan = 0, zero = 0;
+        for (double v : back) {
+            if (std::isnan(v)) ++nan;
+            if (v == 0.0) ++zero;
+        }
+        std::fprintf(stderr, "[cd-dev] rank %d region scan: %zu doubles, nan=%zu zero=%zu\n",
+                     qops_mpi().rank, tot, nan, zero);
+    }
+    if (qops_cfg().debug) {  // region self-check: owner slots must round-trip exactly
+        int bad = 0, checked = 0;
+        std::vector<double> back;
+        for (const Fill& f : fills) {
+            if (checked >= 8) break;
+            back.assign(f.n, 0.0);
+            gpu_region_download(back.data(), cd.resident_base() + f.off, f.n);
+            for (std::size_t e = 0; e < f.n; ++e)
+                if (back[e] != f.host[e]) { ++bad; break; }
+            ++checked;
+        }
+        std::fprintf(stderr, "[cd-dev] rank %d region check: %d/%d owner slots mismatch\n",
+                     qops_mpi().rank, bad, checked);
+    }
+    if (qops_cfg().debug)
+        std::fprintf(stderr, "[cd-dev] rank %d: region %.1f MB, %zu blocks registered, %zu owner slots\n",
+                     qops_mpi().rank, tot * 8.0 / 1e6, reg.size(), fills.size());
+}
+
+// Scrub every stored block-data pointer of a dying RenormBlock from the live GPU registries
+// (cuda_gemm.hpp qops_gpu_purge_host_keys). The OOC driver frees whole blocks mid-run, so their
+// heap addresses recycle into later blocks; a stale registry entry would then resolve the new
+// block's data to another operator's device values — silently.
+void qops_purge_block_keys(const RenormBlock& X) {
+    if (X.dim() == 0) return;
+    std::vector<const double*> ks;
+    auto addop = [&](const BlockSparseOp& op) {
+        for (const DenseMatrix& b : op.blk)
+            if (!b.data().empty()) ks.push_back(b.data().data());
+    };
+    for (const auto& pr : X.cre) { addop(pr[0]); addop(pr[1]); }
+    for (const auto& pr : X.des) { addop(pr[0]); addop(pr[1]); }
+    for (const auto& kv : X.A.m) addop(kv.second);
+    for (const auto& kv : X.B.m) addop(kv.second);
+    for (const auto& kv : X.P.m) addop(kv.second);
+    for (const auto& kv : X.Q.m) addop(kv.second);
+    for (const auto& kv : X.S.m) addop(kv.second);
+    addop(X.H);
+    qops_gpu_purge_host_keys(ks);
+}
+
+// Close a hydration window: foreign values fall back to NaN (audit) and stubs (distribution), so
+// reads outside the window stay loud. Idempotent; no-op when neither mode is active.
+void qops_localize_stores(RenormBlock& X) {
+    if (X.dim() == 0) return;
+    poison_foreign_ops(X);
+    distribute_stores(X);
+    X.cd_hydrated = false;
+}
+
+namespace {
+
 // Shared body of the dense grow_renorm / grow_renorm_left (see qops.hpp for the algebra).
 // S is the dot-extended operator set (SysDotOps / EnvDotOps — identical member layout);
 // sysSide selects the C dot-slice row formula (sys: x*4+a, dot least significant; env:
@@ -620,6 +940,8 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
     // OWNED-SHARE — every consumer is ownership-aligned (terms, forming sources, the next
     // grow's same-pair inputs); foreign pairs keep their empty entries.
     { CProfScope _t("grow/mpi_reduceSH"); allreduce_grow_sh(Y); }
+    poison_foreign_ops(Y);
+    distribute_stores(Y);
     return Y;
 }
 

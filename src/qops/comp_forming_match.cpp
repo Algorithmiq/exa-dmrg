@@ -158,21 +158,10 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
     // recomputes them per (i,j) contribution; here they are cached per (loc,spin) so each is copied+uploaded
     // ONCE (a forming source shared across all (i,j) that use it) — and stay ptr-stable for src_ptr dedup.
     const int nl = X.e.nloc();
-    std::vector<std::array<BlockSparseOp, 2>> PXdesL(nl), desPXR(nl), crePXR(nl);
-    if (sys) {
-        // Parallel over the 2·nl (loc,spin) slots (each iteration writes only its own three
-        // entries; bs_diag_mul_* are pure): the folds are block-sparse products over FULL stored
-        // ops — sequentially they dominate the sys-side match, and the owner task filter below
-        // cannot shrink them (owned tasks reference folds across the whole orbital range).
-        CProfScope _f("compPQ/fold");
-#pragma omp parallel for collapse(2) schedule(dynamic, 1)
-        for (int a = 0; a < nl; ++a)
-            for (int sp = 0; sp < 2; ++sp) {
-                PXdesL[a][sp] = bs_diag_mul_left(bx.PX, bx.des(a, sp));
-                desPXR[a][sp] = bs_diag_mul_right(bx.des(a, sp), bx.PX);
-                crePXR[a][sp] = bs_diag_mul_right(bx.cre(a, sp), bx.PX);
-            }
-    }
+    // SYS dot order needs PX-scaled sources; the parity is folded into the per-block emit weight
+    // (pxmode) instead of materializing bs_diag_mul copies — the RAW stored cre/des stay the
+    // forming sources (region-resolvable under the distributed stores, and the copy pass that
+    // used to dominate the sys-side match is gone entirely).
 
     auto bkkey = [](int b, int k) { return (static_cast<long long>(b) << 20) | k; };
     // PARALLEL emit (the dominant part of the matching cost): each (i,j,s,t) iteration writes only
@@ -194,7 +183,7 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
             for (int sp = 0; sp < 2; ++sp) {
                 enumerate(bx.cre(a, sp));
                 enumerate(bx.des(a, sp));
-                if (sys) { enumerate(PXdesL[a][sp]); enumerate(desPXR[a][sp]); enumerate(crePXR[a][sp]); }
+
             }
         std::vector<std::pair<const DenseMatrix*, int>> copies;  // (source block, store slot)
         for (const DenseMatrix* b : blks) {
@@ -237,8 +226,13 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
         std::unordered_map<const BlockSparseOp*, std::unordered_map<long long, int>> bkcache;
         // emit: a (block ⊗ dot, coeff) contribution → the host fac carrying `dot` (dot_eq) → per
         // output sector block a reduction out += coeff·src, matched by (bra,ket) via the O(1) map.
+        // pxmode: fold the JW block parity into the per-block weight instead of materializing a
+        // PX-scaled source copy — 1 = row scale s(bra) (PX·op), 2 = column scale s(ket) (op·PX).
+        // The parity is ±1 per sector, so the weights stay exact and the RAW stored operator is
+        // the forming source (region-resolvable under the distributed stores).
         auto emit = [&](const std::map<std::array<int, 4>, DotOp>& host, const std::array<int, 4>& key,
-                        const DenseMatrix& dot, const BlockSparseOp& B, double coeff) {
+                        const DenseMatrix& dot, const BlockSparseOp& B, double coeff,
+                        int pxmode = 0) {
             auto it = host.find(key);
             if (it == host.end()) return;
             const BlockSparseOp* outbs = nullptr;
@@ -257,8 +251,11 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
                 if (bit == bk.end()) continue;  // host fac block must exist (the reduction reproduces it)
                 const int obi = bit->second;
                 const DenseMatrix& ob = outbs->blk[obi];
+                double cx = coeff;
+                if (pxmode == 1 && (bx.secs[B.bra[x]].q.n & 1)) cx = -cx;
+                if (pxmode == 2 && (bx.secs[B.ket[x]].q.n & 1)) cx = -cx;
                 forms[ob.data().data()].push_back(
-                    {src_ptr(B.blk[x]), coeff, 0, outbs->brows(obi), outbs->bcols(obi)});
+                    {src_ptr(B.blk[x]), cx, 0, outbs->brows(obi), outbs->bcols(obi)});
             }
         };
         {
@@ -270,9 +267,9 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
                         // the genuine multi-source reductions below are device-formed.
                         if (sys) {
                             for (int gk : Sorb) { const double v = ints.v(i, gk, j, p, s, t);
-                                if (v != 0.0) emit(hostP, k, oa[t], PXdesL[loc(X, gk)][s], 0.5 * v); }
+                                if (v != 0.0) emit(hostP, k, oa[t], bx.des(loc(X, gk), s), 0.5 * v, 1); }
                             for (int gl : Sorb) { const double v = ints.v(i, p, j, gl, s, t);
-                                if (v != 0.0) emit(hostP, k, oa[s], desPXR[loc(X, gl)][t], 0.5 * v); }
+                                if (v != 0.0) emit(hostP, k, oa[s], bx.des(loc(X, gl), t), 0.5 * v, 2); }
                             const double v = ints.v(i, p, j, p, s, t);
                             if (v != 0.0) emit(hostP, k, matmul(oa[t], oa[s]), bx.IX, 0.5 * v);
                         } else {
@@ -290,16 +287,16 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
                             if (s == t)
                                 for (int lam = 0; lam < 2; ++lam) {
                                     for (int gl : Sorb) { const double v = ints.v(i, j, p, gl, s, lam);
-                                        if (v != 0.0) emit(hostQ, k, oc[lam], PXdesL[loc(X, gl)][lam], v); }
+                                        if (v != 0.0) emit(hostQ, k, oc[lam], bx.des(loc(X, gl), lam), v, 1); }
                                     for (int gk : Sorb) { const double v = ints.v(i, j, gk, p, s, lam);
-                                        if (v != 0.0) emit(hostQ, k, oa[lam], crePXR[loc(X, gk)][lam], v); }
+                                        if (v != 0.0) emit(hostQ, k, oa[lam], bx.cre(loc(X, gk), lam), v, 2); }
                                     const double vpp = ints.v(i, j, p, p, s, lam);
                                     if (vpp != 0.0) emit(hostQ, k, matmul(oc[lam], oa[lam]), bx.IX, vpp);
                                 }
                             for (int gl : Sorb) { const double v = ints.v(i, gl, p, j, s, t);
-                                if (v != 0.0) emit(hostQ, k, oc[t], PXdesL[loc(X, gl)][s], -v); }
+                                if (v != 0.0) emit(hostQ, k, oc[t], bx.des(loc(X, gl), s), -v, 1); }
                             for (int gk : Sorb) { const double v = ints.v(i, p, gk, j, s, t);
-                                if (v != 0.0) emit(hostQ, k, oa[s], crePXR[loc(X, gk)][t], -v); }
+                                if (v != 0.0) emit(hostQ, k, oa[s], bx.cre(loc(X, gk), t), -v, 2); }
                             const double v2 = ints.v(i, p, p, j, s, t);
                             if (v2 != 0.0) emit(hostQ, k, matmul(oc[t], oa[s]), bx.IX, -v2);
                         } else {

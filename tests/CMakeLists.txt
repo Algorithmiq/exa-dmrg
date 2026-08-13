@@ -239,6 +239,12 @@ add_executable(test_qops_gpu_renorm test_qops_gpu_renorm.cpp)
 target_link_libraries(test_qops_gpu_renorm PRIVATE dmrg_qops)
 add_test(NAME qops_gpu_renorm COMMAND test_qops_gpu_renorm
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+# Same gate with the oddL borrows FORCED (CD_ODDL): at one rank the distributed-store device mode
+# never activates, so without the force the dot-pair parity-borrow path (and the projection's
+# ket-parity stage-A weights) would only run multi-rank — this keeps it under the serial oracle.
+add_test(NAME qops_gpu_renorm_oddl COMMAND test_qops_gpu_renorm
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(qops_gpu_renorm_oddl PROPERTIES ENVIRONMENT "CD_ODDL=1")
 
 # complementary-operator 1:1 Stage 1a (intermediates): complementary-operator forming form_comp_P/Q (P,Q as a linear
 # combination of the stored A,B — complementary-operator Eqs 22-24) == the recursion-grown X.P/X.Q, sys + env. CPU.

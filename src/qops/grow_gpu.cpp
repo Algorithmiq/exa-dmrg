@@ -117,6 +117,11 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
             } else {
                 oidx = oit->second;
             }
+            // Zero-weight contributions exist only to make the output structure rank-uniform
+            // (filter_sh_recipe keeps foreign-owned ones at w = 0): the slot above suffices — the
+            // read would add exactly zero, would upload the source for nothing, and under a
+            // distributed store the foreign values it reads no longer exist.
+            if (c.w == 0.0) continue;
             ResidentRed r;
             // Virtual size (== data().size() for full blocks): a stub's pool entry must cover
             // the full block the ctx-resident device copy holds.
@@ -135,6 +140,14 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
     std::vector<std::pair<std::array<int, 7>, int>> outs(outmap.begin(), outmap.end());
     std::sort(outs.begin(), outs.end());
     std::vector<std::vector<double>> out;
+    // A rank owning NO contribution of this call (every entry zero-weight) still needs its
+    // structural outputs: zero blocks for the host assembly, nothing for the pre-zeroed region.
+    // The executor's empty-reds path would return without sizing `out`.
+    if (reds.empty() && !keep_dev) {
+        out.resize(out_size.size());
+        for (std::size_t j = 0; j < out_size.size(); ++j)
+            out[j].assign(static_cast<std::size_t>(out_size[j]), 0.0);
+    }
     if (keep_dev) {
         // Stash each output block into the caller's rank-uniform device region (whole-block copy —
         // height 1 ⇒ src/dst pitch unused). The region layout is enumerated from the Δq structure, so
@@ -160,11 +173,12 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
             }
             keep.push_back({kv.second, it->second, 1, 0, 0});
         }
-        gpu_resident_batched_gemm(op.data, op.size, /*res_size=*/{}, /*gemms=*/{}, out, out_size, reds,
-                                  ctx, /*pre_reds=*/{}, /*keep_dev=*/keep_dev, keep,
-                                  /*keep_only=*/keep_only);
+        if (!reds.empty())
+            gpu_resident_batched_gemm(op.data, op.size, /*res_size=*/{}, /*gemms=*/{}, out, out_size,
+                                      reds, ctx, /*pre_reds=*/{}, /*keep_dev=*/keep_dev, keep,
+                                      /*keep_only=*/keep_only);
         if (keep_only) return {};  // the caller reads the reduced region, not the host outops
-    } else {
+    } else if (!reds.empty()) {
         gpu_resident_batched_gemm(op.data, op.size, /*res_size=*/{}, /*gemms=*/{}, out, out_size, reds,
                                   ctx);
     }
@@ -242,6 +256,10 @@ std::map<std::array<int, 2>, DotOp> comp_S_repack(std::map<std::array<int, 4>, D
 // loop (keep), and fill ab_layout: {family,k0..3,bra,ket} → offset (doubles) in the buffer — so the caller
 // can register the host A,B block ptrs and hand the ctx to the complementary P,Q forming without a
 // GPU→host→GPU round-trip. A,B ALSO still download to the returned host map (they are stored operators).
+// Cumulative projection GEMM FLOPs per output family (cre=0, A=1, B=2, S=3, H=4, P=5, Q=6) —
+// debug-only tally printed per grow; answers how much of fap_exec each family carries.
+double g_fap_family_flops[7] = {0, 0, 0, 0, 0, 0, 0};
+
 std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const std::vector<SContrib>& recipe, const std::vector<DenseMatrix>& dots,
     const std::vector<SecRange>& secs, const BlockC& C, GpuBondCtx* ab_ctx = nullptr,
@@ -678,6 +696,12 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         { CProfScope _m("grow/fap_merge");  // PHASE 2 sequential remap (local→global pool indices)
         for (int p = lo; p < hi; ++p) {
             SubPlan& pl = plans[p];
+            if (qops_cfg().debug) {  // per-family GEMM work — sizes what distributing a family buys
+                double fl = 0.0;
+                for (const ResidentGemm& g : pl.g1) fl += 2.0 * g.m * g.n * g.k;
+                for (const ResidentGemm& g : pl.g2) fl += 2.0 * g.m * g.n * g.k;
+                g_fap_family_flops[keyList[pl.keyidx][0]] += fl;
+            }
             const int res_base = static_cast<int>(res_size.size());
             const int out_base = static_cast<int>(out_size.size());
             std::vector<int> gop(pl.lop_ptr.size());  // local op idx → global op idx
@@ -735,6 +759,18 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
               }
           } }
         lo = hi;
+    }
+    if (qops_cfg().debug && qops_mpi().rank == 0) {
+        double t = 0.0;
+        for (double f : g_fap_family_flops) t += f;
+        if (t > 0)
+            std::fprintf(stderr,
+                         "[fap] cumulative GEMM TFLOP by family: cre %.2f · A %.2f · B %.2f · S "
+                         "%.2f · H %.2f · P %.2f · Q %.2f\n",
+                         g_fap_family_flops[0] / 1e12, g_fap_family_flops[1] / 1e12,
+                         g_fap_family_flops[2] / 1e12, g_fap_family_flops[3] / 1e12,
+                         g_fap_family_flops[4] / 1e12, g_fap_family_flops[5] / 1e12,
+                         g_fap_family_flops[6] / 1e12);
     }
     return result;
 }
@@ -1499,6 +1535,18 @@ void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool 
     for (const auto& kv : X.B.m)
         owner.emplace(&kv.second,
                       qops_pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]));
+    // Single-orbital and S sources carry the store-distribution key (orbital, spin): assigning
+    // their contributions to that owner means every rank reads only stores it owns — the
+    // precondition for dropping the foreign replicas. (Truly replicated sources — H, IX, PX, the
+    // site dots — miss this map and fall to rank 0 below; they are cheap and stay replicated.)
+    for (std::size_t a = 0; a < X.e.orbs.size(); ++a)
+        for (int s = 0; s < 2; ++s) {
+            const int ow = qops_s_term_owner(X.e.orbs[a], s);
+            if (a < X.cre.size()) owner.emplace(&X.cre[a][s], ow);
+            if (a < X.des.size()) owner.emplace(&X.des[a][s], ow);
+        }
+    for (const auto& kv : X.S.m)
+        owner.emplace(&kv.second, qops_s_term_owner(kv.first[0], kv.first[1]));
     std::vector<SContrib> kept;
     kept.reserve(recipe.size());
     for (SContrib c : recipe) {

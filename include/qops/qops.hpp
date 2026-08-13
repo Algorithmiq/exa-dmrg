@@ -188,6 +188,10 @@ struct RenormBlock {
     // QopsSession::load_*); structural readers (term lists, forming layouts, fetch dims) work
     // on stubs unchanged.
     bool ab_stub = false;
+    // Transient: the distributed cre/des of this block are currently hydrated (full foreign
+    // values in RAM — inside a solve/grow window). Never serialized: the pager always holds the
+    // localized state, and a reloaded block starts localized.
+    bool cd_hydrated = false;
     int dim() const { return e.dim; }
 
     // Dense-on-read reconstructions for the remaining dense consumers (the dense reference
@@ -303,6 +307,24 @@ class GpuBondCtx;  // per-bond device-resident operator context (qops/cuda_gemm.
 // (bs_to_stub) — the caller streams the spill to disk (AbWriter) while the device stash keeps
 // the working copy. The stash registration happens on the stub pointers, so the resident chain
 // keeps working; Y.ab_stub is set.
+// Distributed-store window management (multi-rank GPU engine): the truncating grow keeps full
+// cre/des/S values only on their owner (qops_s_term_owner) — qops_hydrate_cd transiently restores
+// the foreign cre/des VALUES for a consumer that needs them (the grow's new-site cross terms, the
+// measurement/RDM passes; owner broadcast, des rebuilt as the transpose), qops_localize_stores
+// closes the window (foreign values back to stubs / audit NaN). Both are collective when the
+// distribution or the poison audit is active, and no-ops otherwise.
+void qops_hydrate_cd(RenormBlock& X, bool force_host = false);
+void qops_localize_stores(RenormBlock& X);
+// Scrub a dying block's stored data pointers from every live GPU registry — MANDATORY before a
+// RenormBlock is freed mid-run (OOC freeL/freeR, overwritten prior-sweep blocks): heap addresses
+// recycle, and a stale host-pointer key would silently resolve a later block's data to another
+// operator's device values.
+void qops_purge_block_keys(const RenormBlock& X);
+// Device-side variant (cd_device mode): both solve blocks into ONE per-bond device region; the
+// host stores stay stubs permanently — the cre/des share leaves the host peak entirely.
+bool qops_cd_device_mode();
+void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd);
+
 RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
                                const std::vector<int>& externals, const BlockC& C,
                                const GpuBondCtx* in_ctx = nullptr, GpuBondCtx* out_ctx = nullptr,

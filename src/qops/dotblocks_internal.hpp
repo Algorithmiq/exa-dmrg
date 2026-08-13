@@ -65,7 +65,16 @@ inline void addf_struct(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D
     if (O.secs.empty()) { O.secs = secs; O.M = M; }
     for (Fac& f : O.facs)
         if (dot_eq(f.dot, D)) {
-            if (f.src) { bs_axpy(f.block, *f.src, f.coeff); f.src = nullptr; f.coeff = 1.0; }
+            if (f.src) {
+                // Resolving a borrow materializes its values — impossible for a shell/stub
+                // source (only the diagonal exists on this rank). A borrow on a shell can only
+                // carry weight on the entry's owner (where the store is full), so here the
+                // structure is all the merge needs.
+                if (f.src->shell()) bs_axpy_structure(f.block, *f.src, false);
+                else bs_axpy(f.block, *f.src, f.coeff);
+                f.src = nullptr;
+                f.coeff = 1.0;
+            }
             bs_axpy_structure(f.block, src, tr);
             return;
         }

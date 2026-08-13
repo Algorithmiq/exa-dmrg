@@ -59,6 +59,7 @@ void GpuBondCtx::alloc_resident(std::size_t) {}
 double* GpuBondCtx::stash_buffer() { return nullptr; }
 void GpuBondCtx::register_resident(const double*, std::size_t) {}
 void GpuBondCtx::set_parent(const GpuBondCtx*) {}
+void GpuBondCtx::set_cd(GpuBondCtx*) {}
 bool GpuBondCtx::empty() const { return true; }
 void GpuBondCtx::release_buffer() {}
 const double* GpuBondCtx::device(const double*) const { return nullptr; }
@@ -94,6 +95,12 @@ double gpu_bcast_bytes_total() { return 0.0; }
 long gpu_bcast_call_count() { return 0; }
 void gpu_res_kern_split(double out[4]) { for (int i = 0; i < 4; ++i) out[i] = 0.0; }
 void qops_net_probe() {}
+void qops_cd_ctx_set(GpuBondCtx*) {}
+const double* qops_cd_lookup(const double*) { return nullptr; }
+void qops_gpu_purge_host_keys(const std::vector<const double*>&) {}
+const double* GpuBondCtx::cd_lookup(const double*) { return nullptr; }
+void gpu_region_transpose(double*, const std::vector<std::array<long, 4>>&) {}
+void gpu_region_h2d(double*, std::size_t, const double*, std::size_t) {}
 double gpu_comp_gemm_flops() { return 0.0; }
 void gpu_res_prof_hpsplit(double out[7]) { for (int i = 0; i < 7; ++i) out[i] = 0.0; }
 void gpu_bs_release_matvec_buffers() {}

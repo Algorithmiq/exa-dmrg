@@ -52,11 +52,14 @@ namespace dmrg {
 // Per-sweep peak of the RESIDENT block-store split at a bond (Lb + Rb of the solve, THIS rank,
 // doubles) — the capacity-planning figures of the sweep summary (profiling>=1; printed by
 // prof_emit_summary, hence EXTERNAL linkage). DISTRIBUTED = A/B (+P/Q in mode A), the owned
-// share that scales as K^2 M^2 / np; REPLICATED = cre/des + S + block-H, duplicated on every
-// rank — the per-rank floor that scales as K M^2 and that adding ranks cannot reduce (the
-// paper's O(K^2 D^2/np + K D^2) memory model). cd/S recorded at the replicated peak bond.
+// share that scales as K^2 M^2 / np. The cre/des + S + block-H bucket splits further under
+// store distribution: the full cd/S values are the OWNER's share (~K M^2 / np), only the
+// structural stubs (~K M) and H (~M^2) sit on every rank — the true per-rank floor that adding
+// ranks cannot reduce. Without distribution (np=1, kill switch, CPU) the whole bucket is
+// replicated (~K M^2). Stub shares recorded at the same peak bond.
 double g_store_dist_peak = 0.0, g_store_repl_peak = 0.0;
 double g_store_repl_cd = 0.0, g_store_repl_s = 0.0;
+double g_store_stub_cd = 0.0, g_store_stub_s = 0.0;
 
 namespace {
 inline void set_blas_threads(int n) { if (openblas_set_num_threads) openblas_set_num_threads(n); }
@@ -437,6 +440,7 @@ struct SweepCtx {
     RenormBlock*& formpq_blk;
     // Cross-bond resident A,B stash: the previous grow's output slot (see stash_advance).
     GpuBondCtx*& g1prev;
+    GpuBondCtx& cd_ctx;  // per-bond distributed cre/des device region (cd_device mode)
     int& g1prevBond;
     SweepTimers& tim;  // cumulative per-phase wall seconds (profiling)
     // This sweep's Davidson residual threshold (the driver resolves cfg.dav_rtol /
@@ -539,8 +543,46 @@ void ensure_block_pq(SweepCtx& c, RenormBlock& X, const std::vector<int>& ext,
 double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
                   std::vector<SZ>& qR) {
     const bool sys_normal = (b + 1) <= (c.K - 1 - b);
+    // Distributed cre/des: the dot-extension facs (2-index dot pairs, the P/Q extension) borrow
+    // stored cre/des host pointers across ownership, so the SOLVE runs inside a hydration window
+    // — full values in RAM for the two current blocks, stubs at rest everywhere else (the pager
+    // holds the localized state; nothing hydrated reaches disk). Closed after the solve; the
+    // grow opens its own window on its source block. The boundary vac needs none.
+    // Distributed cre/des window for this bond. Device mode (default): both blocks hydrate into
+    // ONE device region, the host stores stay stubs for good — the cre/des share leaves the host
+    // peak entirely. Host mode (cd_device=0 kill switch): in-place windows as before. Audit
+    // bit 16 skips the solve window to map host-side readers.
+    if (c.use_gpu && !(qops_cfg().poison_foreign & 16)) {
+        if (qops_cd_device_mode()) {
+            const RenormBlock* Lp = (b == 0) ? nullptr : &c.ensureL(b - 1);
+            const RenormBlock* Rp = (b == c.K - 2) ? nullptr : &c.ensureR(b + 2);
+            qops_hydrate_cd_device(Lp, Rp, c.cd_ctx);
+        } else {
+            if (b != 0) qops_hydrate_cd(c.ensureL(b - 1));
+            if (b != c.K - 2) qops_hydrate_cd(c.ensureR(b + 2));
+        }
+    }
     const RenormBlock& Lb = (b == 0) ? c.vac : c.ensureL(b - 1);      // OOC: load from disk if paged
     const RenormBlock& Rb = (b == c.K - 2) ? c.vac : c.ensureR(b + 2);  // (load timed into T_ooc_load)
+    if (std::getenv("CD_REG")) {  // store sanity at solve entry: stubs must carry virtual dims
+        auto scan = [&](const RenormBlock& X, const char* tag) {
+            int full = 0, stub = 0, bad = 0;
+            for (std::size_t a2 = 0; a2 < X.cre.size(); ++a2)
+                for (int sp = 0; sp < 2; ++sp)
+                    for (const BlockSparseOp* op : {&X.cre[a2][sp], &X.des[a2][sp]}) {
+                        if (op->nblocks() == 0) continue;
+                        if (!op->vrows.empty()) { ++stub; continue; }
+                        bool shrunk = false;  // nv==0 op with a suspicious d x 1 block shape
+                        for (int x = 0; x < op->nblocks(); ++x)
+                            if (op->blk[x].cols() == 1 && op->blk[x].rows() >= 1) shrunk = true;
+                        (shrunk ? bad : full)++;
+                    }
+            std::fprintf(stderr, "[cd-dev] rank %d %s b=%d: full=%d stub=%d SUSPECT(nv0,dx1)=%d\n",
+                         qops_mpi().rank, tag, b, full, stub, bad);
+        };
+        if (b != 0) scan(Lb, "Lb");
+        if (b != c.K - 2) scan(Rb, "Rb");
+    }
     const double tb0 = c.prof ? steady_now() : 0;  // start build timing AFTER the OOC loads
     // Free the PREVIOUS bond's matvec device pool (d_op + U/V — idle since its Davidson ended)
     // BEFORE this bond's build: the P/Q forming and the comp-S region reduce are the per-bond
@@ -620,6 +662,8 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
             g_store_repl_peak = repl;
             g_store_repl_cd = static_cast<double>(L.cd + R.cd);
             g_store_repl_s = static_cast<double>(L.S + R.S);
+            g_store_stub_cd = static_cast<double>(L.cd_stub + R.cd_stub);
+            g_store_stub_s = static_cast<double>(L.s_stub + R.s_stub);
         }
     }
     if (c.per_bond) {  // per-bond block: renorm-block sizes (with units) + the fh matvec-operator footprint
@@ -733,6 +777,8 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
         qops_bcast_double(e);
     }
     if (c.prof) { c.tim.mv += steady_now() - tm0; rss_mark(); }
+    // The solve's hydration windows stay open: the grow consumes one of the two blocks next and
+    // reuses its window (cd_hydrated); the driver closes both right after the grow.
     return e;
 }
 
@@ -928,8 +974,18 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     bool sweep_phase = false;
     auto saveL = [&](int i) { if (use_ooc) ooc->save('L', i, Lblk[i]); };
     auto saveR = [&](int i) { if (use_ooc) ooc->save('R', i, Rblk[i]); };
-    auto freeL = [&](int i) { if (use_ooc) { ooc->wait_saved('L', i); Lblk[i] = RenormBlock(); } };
-    auto freeR = [&](int i) { if (use_ooc) { ooc->wait_saved('R', i); Rblk[i] = RenormBlock(); } };
+    auto freeL = [&](int i) {
+        if (!use_ooc) return;
+        ooc->wait_saved('L', i);
+        qops_purge_block_keys(Lblk[i]);  // heap addresses recycle — no stale registry keys
+        Lblk[i] = RenormBlock();
+    };
+    auto freeR = [&](int i) {
+        if (!use_ooc) return;
+        ooc->wait_saved('R', i);
+        qops_purge_block_keys(Rblk[i]);
+        Rblk[i] = RenormBlock();
+    };
     auto ensureL = [&](int i) -> RenormBlock& {
         if (use_ooc && Lblk[i].dim() == 0) Lblk[i] = ooc->ensure('L', i);
         return Lblk[i];
@@ -1105,6 +1161,12 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     GpuBondCtx formpq_pout, formpq_qout;
     RenormBlock* formpq_blk = nullptr;
     GpuBondCtx* g1prev = nullptr;
+    // Distributed cre/des device region (cd_device mode): re-filled per bond by solve_bond,
+    // resolved by EVERY GpuBondCtx chain as its last resort (qops_cd_ctx_set below). Cleared on
+    // exit so no dangling process-wide pointer survives this run.
+    GpuBondCtx cd_ctx;
+    qops_cd_ctx_set(&cd_ctx);
+    struct CdCtxClear { ~CdCtxClear() { qops_cd_ctx_set(nullptr); } } cd_ctx_clear;
     int g1prevBond = -100, g1fill = 0;
     // Chain break: ALSO release both slots' device buffers + registries. Under the A/B offload
     // the registries key STUB host pointers — the blocks they belong to are freed at the same
@@ -1154,7 +1216,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                   use_gpu,    comp_shell,  use_ooc,     prof,        per_bond,
                   Lblk,       Rblk,        ooc.get(),
                   formpq_ctx, formpq_pout, formpq_qout, formpq_blk,
-                  g1prev,     g1prevBond,  tim};
+                  g1prev,     cd_ctx,      g1prevBond,  tim};
 
     double best = 1e18;
     // Energy-convergence criterion (opts.e_conv > 0 = active): the run stops early once the
@@ -1250,14 +1312,22 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     // following grow uploads from the (real) host values instead; slower, but only during the
     // one measurement sweep, and immune to stale-pointer false hits.
     auto measure_bond = [&](int b, const DotBlockVec& psiBv, const BlockC* cs) {
+        const double m0 = prof ? now() : 0;
         if (ab_off && b >= 1 && Lblk[b - 1].ab_stub) {
             g1_reset();
             hydrate_ab(ensureL(b - 1), 'L', b - 1, false);
         }
+        // Distributed cre/des: the frozen sweep never runs solve_bond, so no window is open —
+        // the passes read host values (the 2-RDM's L-side elementary ops). Same treatment as
+        // the A/B stubs above; the re-grow behind the hook manages its own window.
+        if (b != 0) qops_hydrate_cd(ensureL(b - 1), /*force_host=*/true);
+        if (b != K - 2) qops_hydrate_cd(ensureR(b + 2), /*force_host=*/true);
         const RenormBlock& Lb = (b == 0) ? vac : ensureL(b - 1);
         const RenormBlock& Rb = (b == K - 2) ? vac : ensureR(b + 2);
+        if (prof) tim.meas_hyd += now() - m0;
         measure->bond(psiBv, Lb, Rb, b, cs);
         if (b <= K - 3) freeR(b + 2);  // deferred from the post-solve point (see the loop)
+        if (prof) tim.measure += now() - m0;
     };
     // A hooked run is a FROZEN canonicalization sweep: the Davidson solve is skipped entirely and
     // Ψ is only TRANSPORTED, bond by bond, through its own freshly decimated isometries. The
@@ -1317,6 +1387,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         g_fh_peak_doubles = 0.0;
         g_store_dist_peak = g_store_repl_peak = 0.0;  // + the block-store capacity figures
         g_store_repl_cd = g_store_repl_s = 0.0;
+        g_store_stub_cd = g_store_stub_s = 0.0;
         rss_reset();  // peak-RSS-phase tracker (shared, common/rssmark)
         // ONE HALF-SWEEP per iteration, alternating direction (even = forward for a fresh run;
         // dir0 flips a resumed run) — the Block2/Focus sweep-counting convention. Each half
@@ -1385,6 +1456,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 if (prof && measuring) t0 = now();  // keep the grow timer clean of the hook
                 // Renormalization (Eqs. 15-18): grow the system block by site b and project Cᵀ·O·C per
                 // operator (no dense 4M materialization). On the GPU when use_gpu, else CPU — bit-faithful.
+                qops_purge_block_keys(Lblk[b]);  // the prior sweep's block dies on assignment below
                 if (use_gpu) {
                     // Reference Lblk[b-1]'s resident A,B (if the previous grow stashed them) as the
                     // projection source; KEEP Lblk[b]'s A,B resident in the other ping-pong slot.
@@ -1402,6 +1474,14 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                     // the same point so no stale host-ptr keys can false-hit blocks Y allocates at
                     // reused addresses.
                     std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
+                    // Distributed cre/des: the grow's new-site cross terms read foreign values —
+                    // open the hydration window on the consumed block (freed right after). In
+                    // device mode this is a no-op because the SOLVE's device region covers the
+                    // grow — but a frozen (measurement) sweep never solves, so no region exists
+                    // and the window must open on the host: without it the re-grown blocks'
+                    // cross terms (A_kp ← cre_k) form from stub bytes, which the energy never
+                    // sees but every R-side pair element of the 2-RDM reads.
+                    qops_hydrate_cd(ensureL(b - 1), /*force_host=*/frozen);
                     Lblk[b] = grow_renorm_bs_gpu(ensureL(b - 1), b, ints, complement(0, b), CsysBc[b], in, out,
                                                  [&] {
                                                      if (in) g1prev->release_buffer();
@@ -1409,6 +1489,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                                                  },
                                                  /*form_pq=*/false,  // P,Q formed on demand at the consumer
                                                  ab_off ? &spill : nullptr);
+                    qops_localize_stores(Lblk[b - 1]);  // close the windows (no-op if freed)
+                    if (b != K - 2) qops_localize_stores(Rblk[b + 2]);
                     stash_advance(out, b);
                     // Stream the spilled A/B to the pager in the background (the block keeps
                     // stubs; one job in flight — the transient never stacks across bonds).
@@ -1513,6 +1595,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 if (prof) { tim.decimate += now() - t0; t0 = now(); }
                 // Renormalization (Eqs. 15-18): grow the env block leftward by site b+1, project Cᵀ·O·C
                 // per operator. On the GPU when use_gpu, else CPU — bit-faithful to grow_renorm_left_bs.
+                qops_purge_block_keys(Rblk[b + 1]);  // the prior sweep's block dies on assignment below
                 if (use_gpu) {
                     // X = Rblk[b+2] (the previous backward grow's output). Reference its resident A,B
                     // as the projection source; keep the just-grown Rblk[b+1]'s A,B in the other slot.
@@ -1522,6 +1605,9 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                     GpuBondCtx* out = &g1slot[g1fill];
                     // Free X=Rblk[b+2]'s host copy right after the projection (see the forward loop).
                     std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
+                    // See the forward loop: frozen sweeps have no solve region — the backward
+                    // TRANSPORT half has no measure hook either, so this is its only window.
+                    qops_hydrate_cd(ensureR(b + 2), /*force_host=*/frozen);
                     Rblk[b + 1] = grow_renorm_left_bs_gpu(ensureR(b + 2), b + 1, ints,
                                                           complement(b + 1, K - 1), CenvBc[b + 1], in, out,
                                                           [&] {
@@ -1530,6 +1616,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                                                           },
                                                           /*form_pq=*/false,  // P,Q formed on demand
                                                           ab_off ? &spill : nullptr);
+                    qops_localize_stores(Rblk[b + 2]);  // close the windows (no-op if freed)
+                    if (b != 0) qops_localize_stores(Lblk[b - 1]);
                     stash_advance(out, b + 1);
                     if (ab_off && !spill.empty()) abw->submit('R', b + 1, std::move(spill));
                 } else {

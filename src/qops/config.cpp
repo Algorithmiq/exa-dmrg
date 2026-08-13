@@ -1,6 +1,7 @@
 #include "qops/config.hpp"
 
 #include <cstdlib>
+#include <cstring>
 
 namespace dmrg {
 
@@ -47,6 +48,19 @@ QopsConfig QopsConfig::from_env() {
     c.debug = env_flag("DMRG_QOPS_DEBUG");
     c.gemm_prof = env_flag("DMRG_GEMM_PROF");
     c.net_probe = env_flag("DMRG_QOPS_NET_PROBE");
+    if (const char* dv = std::getenv("DMRG_QOPS_DIST_STORES")) {
+        if (std::strcmp(dv, "cd") == 0) c.dist_stores = 1;
+        else if (std::strcmp(dv, "s") == 0) c.dist_stores = 2;
+        else if (std::strcmp(dv, "all") == 0) c.dist_stores = 3;
+        else c.dist_stores = std::atoi(dv);
+    }
+    c.cd_device = env_tristate("DMRG_QOPS_CD_DEVICE");
+    if (const char* pf = std::getenv("DMRG_QOPS_POISON_FOREIGN")) {
+        if (std::strcmp(pf, "cd") == 0) c.poison_foreign = 1;
+        else if (std::strcmp(pf, "s") == 0) c.poison_foreign = 2;
+        else if (std::strcmp(pf, "all") == 0) c.poison_foreign = 3;
+        else c.poison_foreign = std::atoi(pf);
+    }
     c.dav_maxdim = env_int("DMRG_QOPS_DAV_MAXDIM", c.dav_maxdim);
     c.host_davidson = env_flag("DMRG_QOPS_HOST_DAVIDSON");
     c.dav_rtol = env_double("DMRG_QOPS_DAV_RTOL", c.dav_rtol);

@@ -39,6 +39,13 @@ struct Fac {
     const BlockSparseOp* src = nullptr;
     DenseMatrix dot;      // 4 × 4 (on the centre site)
     double coeff = 1.0;
+    // Borrowed operand carries an OPEN (-1)^{N_L} ket scale (the sys JW parity the fold used to
+    // bake into the block via ·PX): the fac means (src·PX) ⊗ dot with `dot` kept PURE. The µ
+    // emission realizes it as the Quad's odd flag plus a dot·oP copy (odd's (-1)^{N_L+N_c1}
+    // times oP's (-1)^{N_c1} = (-1)^{N_L} — the c1-coupling identity); the factor projection
+    // realizes it as a per-source-block ket-parity sign in its stage-A weights. Keeps dot-pair
+    // facs pure borrows, so a distributed store's values never materialize on a foreign rank.
+    bool oddL = false;
     const BlockSparseOp& ref() const { return src ? *src : block; }   // borrow-transparent read
     const BlockSparseOp* ptr() const { return src ? src : &block; }
 };
@@ -112,12 +119,16 @@ std::vector<BlockSparseOp> trunc_dot_bs_gpu_batch(const std::vector<const DotOp*
 // on the GPU, WITHOUT building the 16 dense dot-transfer blocks (the per-bond host-RAM spike of the
 // fused CPU grow). Bit-faithful to trunc_dot_bs(materialized O, C). Inputs reference the stored block
 // operators → stored-operator / disk->GPU-streaming model preserved. No chunking.
-BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs, const BlockC& C);
+// block_secs (the BLOCK basis' sector ranges, DotOp::secs) is required whenever a fac carries
+// oddL — its open (-1)^{N_L} ket scale folds into the stage-A GEMM weights per source block.
+BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs, const BlockC& C,
+                                 const std::vector<SecRange>* block_secs = nullptr);
 
 // Batched fac projection across a whole bond's operators (the GPU-grow speedup): project the list
 // `ops` (each = one operator's facs) through C in two batched_gemm passes total. One BlockSparseOp
 // per input op, in order. Same math as trunc_dot_facs_gpu per op.
 std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std::vector<Fac>*>& ops,
+                                                    const std::vector<SecRange>* block_secs,
                                                     const BlockC& C);
 
 // DEVICE-RESIDENT projection: same result as trunc_dot_facs_gpu_batch
@@ -125,6 +136,7 @@ std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std:
 // and the per-(f,a,b) weights go into a reduction — VRAM = Σ distinct op blocks + the P1/M result pool
 // (no packing/duplication). Bit-faithful; processed in byte-bounded chunks (DMRG_RESIDENT_CHUNK).
 std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const std::vector<Fac>*>& ops,
+                                                          const std::vector<SecRange>* block_secs,
                                                          const BlockC& C);
 
 // Complementary-operator FORMING (P,Q are linear in A,B — Eqs. 22-23): the complementary P,Q are LINEAR in the stored

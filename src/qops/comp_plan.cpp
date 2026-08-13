@@ -21,6 +21,8 @@
 #include "common/cprof.hpp"     // prof_level (deep-debug prints)
 #include "common/rssmark.hpp"   // RSS peak marks (memory attribution of the fh+plan transient)
 #include "qops/bsprof.hpp"
+#include <cmath>
+
 #include "qops/config.hpp"      // qops_cfg — plan/chunking tuning knobs
 #include "qops/mpi.hpp"         // collective device-path vote (davidson_bs_gpu)
 #include "qops/cuda_gemm.hpp"   // gpu_res_release_buffers (free the grow pool before the matvec build)
@@ -112,6 +114,12 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, i
     } catch (const GpuDavidsonFallback& ex) {
         // Thrown COLLECTIVELY (all ranks together, before any per-iteration collective) — a
         // synchronized fall-back to the host loop.
+        // Device-hydrated cre/des have NO host values — the host loop would read stubs and
+        // silently corrupt σ. Fail loud with the way out instead.
+        if (qops_cd_device_mode())
+            throw std::runtime_error(
+                std::string("gpu davidson fallback with device-resident cre/des (") + ex.what() +
+                ") — rerun with DMRG_QOPS_CD_DEVICE=0 or free VRAM");
         std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", qops_mpi().rank,
                      ex.what());
         return std::numeric_limits<double>::quiet_NaN();
@@ -271,7 +279,7 @@ void wire_device_forming(GpuCompBsPlan& p, const CompH& h,
         // source (never a µ-term operand → not in opidx) has meaningless host bytes — reference
         // its resident device copy instead. Checked BEFORE hashing (the hash would read the stub
         // out of bounds). Mirrors add_op's ctx fast path: never a dedup candidate.
-        if (src_ctx && src_ctx->has(ptr)) {
+        if ((src_ctx && src_ctx->has(ptr)) || qops_cd_lookup(ptr)) {
             const int id = static_cast<int>(p.op_data.size());
             p.op_data.push_back(ptr);
             p.op_size.push_back(size);
@@ -431,12 +439,15 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         // referenced by ptr in the ctor, so (a) content-dedup onto another block would DROP the
         // ptr from op_data and forfeit the resident reference, and (b) a diag-shell's host bytes
         // are shorter than op_size — the memcmp would read out of bounds.
-        if (h.comp_forms.count(ptr) != 0 || (op_ctx_ && op_ctx_->has(ptr))) {
+        if (h.comp_forms.count(ptr) != 0 || (op_ctx_ && op_ctx_->has(ptr)) ||
+            qops_cd_lookup(ptr)) {
             const int id = static_cast<int>(p.op_data.size());
             p.op_data.push_back(ptr);
             p.op_size.push_back(size);
             auto ff = op_family.find(ptr);
             if (ff != op_family.end()) p.op_fam[ff->second] += size;
+        if (qops_cfg().poison_foreign || std::getenv("CD_REG"))
+            if (ff != op_family.end()) p.op_fam_dbg[ptr] = ff->second;
             opidx.emplace(ptr, id);
             return id;  // intentionally NOT in any hash bucket (never a dedup candidate)
         }
@@ -452,6 +463,8 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         p.op_size.push_back(size);
         auto ff = op_family.find(ptr);  // attribute this distinct block to its family
         if (ff != op_family.end()) p.op_fam[ff->second] += size;
+        if (qops_cfg().poison_foreign || std::getenv("CD_REG"))
+            if (ff != op_family.end()) p.op_fam_dbg[ptr] = ff->second;
         opidx.emplace(ptr, id);
         bucket.push_back(id);
         return id;
@@ -486,6 +499,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         std::vector<GpuCompBsPlan::Red> red;
         std::vector<const double*> ops;  // per-term op blocks; g1.b_op/g2.a_op index into this
         std::vector<int> opsz;
+        std::vector<int> ophost;  // physical host doubles behind each op ptr (audit: OOB uploads)
         int uloc = 0, vloc = 0;
     };
     // Chunking caps the REUSED U/V device buffers at a doubles budget, so VRAM stays bounded
@@ -576,8 +590,16 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                 auto it = lop.find(ptr);
                 if (it != lop.end()) return it->second;
                 const int id = static_cast<int>(tp.ops.size());
+                if (std::getenv("CD_REG") && O.shell() && !h.comp_forms.count(ptr) &&
+                    static_cast<std::size_t>(O.brows(o)) * O.bcols(o) > O.blk[o].data().size())
+                    std::fprintf(stderr,
+                                 "[cd-dev] rank %d plan refs SHELL block %dx%d (host %zu doubles) "
+                                 "t=%d owner=%d OL=%d\n",
+                                 qops_mpi().rank, O.brows(o), O.bcols(o), O.blk[o].data().size(),
+                                 t, tm.owner, tm.OL == &O);
                 tp.ops.push_back(ptr);
                 tp.opsz.push_back(O.brows(o) * O.bcols(o));
+                tp.ophost.push_back(static_cast<int>(O.blk[o].data().size()));
                 lop.emplace(ptr, id);
                 return id;
             };
@@ -643,6 +665,16 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                 for (int o = 0; o < O.nblocks(); ++o) {
                     if (!tm.hc && O.ket[o] == li) {
                         const int lpr = O.bra[o], Lb = Ls[lpr].len, v = getV(lpr, rj2, Lb, Rc);
+                        if (std::getenv("CD_REG") && O.bcols(o) != Ls[li].len)
+                            std::fprintf(stderr,
+                                         "[cd-dev] STRUCT MISMATCH: blk %d (bra=%d ket=%d) phys "
+                                         "%dx%d virt %dx%d vs Ls[bra].len=%d Ls[ket].len=%d "
+                                         "shell=%d nv=%zu | term owner=%d hc=%d odd=%d w=%.3g "
+                                         "OR=%d\n",
+                                         o, O.bra[o], O.ket[o], O.blk[o].rows(), O.blk[o].cols(),
+                                         O.brows(o), O.bcols(o), Ls[lpr].len, Ls[li].len,
+                                         O.shell(), O.vcols.size(), tm.owner, tm.hc, tm.odd,
+                                         tm.w, tm.OR != nullptr);
                         tp.g2.push_back({colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false,
                                          boff, v, us, upsi});
                     } else if (tm.hc && O.bra[o] == li) {
@@ -700,7 +732,29 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             voff += tp.vloc;
             gmoff[k] = static_cast<long>(gflat.size());
             for (std::size_t i = 0; i < tp.ops.size(); ++i) {
+                if (qops_cfg().poison_foreign) {  // distribution audit: name the term, not the symptom
+                    const CompBatched::Term& tm = terms[t];
+                    bool bad = false;
+                    for (int e = 0; e < tp.opsz[i] && !bad; ++e)
+                        bad = std::isnan(tp.ops[i][e]);
+                    if (bad) {
+                        const auto fit = h.op_family.find(tp.ops[i]);
+                        std::fprintf(stderr,
+                                     "[poison] rank %d plan term t=%d owner=%d OL=%d OR=%d hc=%d "
+                                     "odd=%d w=%.3g refs NaN op (size %d fam=%d ptr=%p OLp=%p "
+                                     "ORp=%p)\n",
+                                     qops_mpi().rank, t, tm.owner, tm.OL != nullptr,
+                                     tm.OR != nullptr, tm.hc, tm.odd, tm.w, tp.opsz[i],
+                                     fit != h.op_family.end() ? fit->second : -1,
+                                     static_cast<const void*>(tp.ops[i]),
+                                     static_cast<const void*>(tm.OL), static_cast<const void*>(tm.OR));
+                    }
+                }
                 const int gid = add_op(tp.ops[i], tp.opsz[i]);
+                if (std::getenv("CD_REG") && static_cast<std::size_t>(gid) < p.op_data.size() &&
+                    i < tp.ophost.size() && tp.ophost[i] < tp.opsz[i])
+                    p.op_hostsz[p.op_data[gid]] =
+                        tp.ophost[i];  // remember: this ptr's host bytes are SHORT
                 gflat.push_back(gid);
                 // Register formed blocks in the chunk window (first use in this chunk assigns the offset).
                 if (track_window && h.comp_forms.count(tp.ops[i]) &&
