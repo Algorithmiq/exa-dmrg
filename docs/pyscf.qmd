@@ -1,0 +1,413 @@
+---
+title: "PySCF interface"
+subtitle: "`gpu_dmrg_scf` — DMRG as a drop-in `fcisolver`"
+---
+
+`gpu_dmrg_scf` lets **stock** `pyscf.mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the
+`qops` GPU DMRG engine as their FCI solver, the way
+[pyscf/dmrgscf](https://github.com/pyscf/dmrgscf) swaps in Block/StackBlock. Everything PySCF
+builds on top of a CI solver — active-space selection, orbital optimization, natural orbitals,
+gradients, scanners — then works unchanged, with an MPS where the CI vector used to be.
+
+It is a single pure-Python module,
+[`python/gpu_dmrg_scf.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg_scf.py);
+the compute lives in the `_dmrg_qops` extension documented in [Python API](api.md). The backend
+is **in-process**: the module imports `_dmrg_qops` lazily and keeps the engine session — and its
+MPS — alive, so the RDMs and $\langle \hat S^2\rangle$ PySCF asks for afterwards are measured
+against the very state that produced the energy, not a re-solve.
+
+```python
+from pyscf import gto, scf, mcscf
+from gpu_dmrg_scf import DMRGCI, DMRGSCF, DMRGCASCI
+
+mf = scf.RHF(mol).run()
+
+# (a) dmrgscf-native: plain pyscf objects, solver swapped
+mc = mcscf.CASCI(mf, 8, 8)
+mc.fcisolver = DMRGCI(mol, max_bond=1000, e_conv=1e-7)
+mc.kernel()
+
+# (b) shortcuts — these build the mcscf object AND install the solver
+mc = DMRGCASCI(mf, 8, 8, max_bond=1000).run()    # CASCI  + DMRG
+mc = DMRGSCF(mf, 8, 8, max_bond=1000).run()      # CASSCF + DMRG
+
+# unrestricted: same solver class, it dispatches on the tuple integrals
+umf = scf.UHF(mol).run()
+mc = mcscf.UCASSCF(umf, 8, (5, 3))
+mc.fcisolver = DMRGCI(mol, max_bond=1000)
+mc.kernel()
+```
+
+`DMRGCI` is the **solver**; `DMRGCASCI` / `DMRGSCF` are the **shortcuts**. The naming follows
+dmrgscf, where `DMRGCI` is likewise the solver class.
+
+::: {.callout-note title="Installation"}
+Two separate things: the **extension** `_dmrg_qops` is a CMake build artifact (never
+pip-installed), and the **interface** `gpu_dmrg_scf` is `pip install -e python/`. The install
+step is optional — the module locates a sibling `build/` directory by itself, so a plain
+checkout needs no environment variables at all. Full instructions, including the CUDA/host-compiler
+pinning and the `QOPS_MODULEPATH` override, are in
+[`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md).
+
+The engine is **GPU-only by design** through this interface: `gpu = True` is hardcoded and passed
+explicitly to the engine rather than left to `DMRG_QOPS_GPU`, which several session code paths
+ignore. There is no `gpu` key in the `tuning` table either.
+:::
+
+## One class, both spin cases
+
+`DMRGCI` covers restricted and unrestricted by dispatching on what PySCF hands it, in
+`_normalize_integrals`. The two paths differ in a way that is easy to get wrong and silent when
+you do:
+
+| driver | `get_h2eff()` returns | what the interface does |
+|---|---|---|
+| `CASCI` / `CASSCF` | 4-fold **packed** `(npair, npair)` | `ao2mo.restore(1, …)` to dense $K^4$ |
+| `UCASCI` / `UCASSCF` | already-**dense** `(eri_aa, eri_ab, eri_bb)` (it does its own `restore(1)`, `ucasci.py:396`) | passes the blocks through untouched |
+
+A stray or missing `restore(1)` changes the Hamiltonian rather than raising, so the suite feeds
+*one* closed-shell system through both drivers and requires the same energy (agreement 2.0e-14).
+Packed blocks arriving on the UHF path, and wrong block counts, are rejected explicitly.
+
+Because the engine is **SZ**, a *restricted* CASSCF here is not spin-adapted either: it targets
+$(N, 2S_z)$ and can in principle land on a spin-contaminated solution an SU(2) code could not.
+That is why `spin_square` is wired to a real measurement rather than to dmrgscf's exact
+$S(S+1)$ — $\langle \hat S^2\rangle$ is a **result to check**, not a known constant.
+
+## The `fcisolver` contract
+
+PySCF duck-types its CI solvers, so what makes this work is as much about the members that are
+**absent** as the ones present.
+
+**Present, and required:** `kernel`, `approx_kernel`, `make_rdm1`, `make_rdm1s`, `make_rdm12`,
+`make_rdm12s`, `spin_square`, `dump_flags`.
+
+`kernel` returns `(e_tot, civec)` where `e_tot` **includes** `ecore` and `civec` is an opaque
+token — a run counter. The state itself lives in the engine session, and PySCF hands the token
+back as the first argument of every `make_rdm*` call, which the session ignores in favour of the
+retained MPS.
+
+`approx_kernel` is the cheaper CI update for CASSCF micro-iterations (fewer sweeps, looser
+`e_conv`). **Its mere presence is load-bearing**: it short-circuits `solve_approx_ci`
+(`mc1step.py:1106`, `umc1step.py:701`) before PySCF reaches for `absorb_h1e` / `contract_2e`,
+which no MPS can provide, and returning `g = None` also skips the CI trust-region arithmetic.
+Without it, DMRG-CASSCF cannot work at all.
+
+**Absent, deliberately** — `absorb_h1e`, `contract_2e`, `pspace_size`,
+`transform_ci_for_orbital_rotation`, `large_ci`, `states_large_ci`, `trans_rdm1`, `trans_rdm12`,
+`make_rdm123`, `nevpt_intermediate`. PySCF probes these with `getattr`, so their absence is what
+routes CASSCF away from dense CI algebra and lets `canonicalize` fall back to re-running CASCI.
+They must be **absent, not stubbed**: a stub that raises still passes the truthiness guard and
+then crashes uncaught.
+
+::: {.callout-important title="Why this is gated mechanically"}
+Adding a `contract_2e` breaks *nothing* that computes an energy — every energy assertion still
+passes, PySCF just quietly reroutes into dense CI algebra. So the contract is asserted
+structurally in
+[`tests/python/test_contract.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/tests/python/test_contract.py),
+which needs **no GPU and no built extension** (the engine import is lazy, after every guard) and
+runs in ~1 s. The same file turns the upstream PySCF facts this design rests on into assertions,
+so a PySCF upgrade that changes one fails there with an explanation instead of downstream as a
+wrong number.
+:::
+
+Four guards raise rather than proceed, each because the alternative is silent:
+
+| condition | why it cannot be allowed through |
+|---|---|
+| `nroots > 1`, `state_average_()`, `state_specific_()` | single-root engine |
+| a `contract_2e` appears on the object | almost always `fci.addons.fix_spin_()`: it asks for an $\hat S^2$ penalty an SZ engine cannot apply *and* takes the guard rail down, both invisibly. Recover with `mc.fcisolver = mc.fcisolver.undo_fix_spin()` — it returns a **new** object |
+| `ncas < 2` | a two-site sweep needs at least one bond. The engine does not fail on it — it returns a 1e18 sentinel energy while `has_mps()` still reports `True` |
+| point-group symmetry requested | *warns* once per run, does not raise: the engine targets $(N, 2S_z)$ only and has no irrep gate |
+
+## Solver parameters
+
+```python
+DMRGCI(mol=None, max_bond=1000, e_conv=1e-7, n_sweeps=20, warmup_bond=0,
+       ooc=None, n_threads=None, gpu_device=None, profiling=0,
+       scratch_dir=None, tuning=None)
+```
+
+::: {.callout-warning title="A signature trap"}
+`DMRGCI` is the *fcisolver*, so `DMRGCI(mol, 6, 8)` silently means `max_bond=6, e_conv=8`.
+For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter order is pinned by a test.
+:::
+
+| attribute | default | meaning |
+|---|---|---|
+| `max_bond` | 1000 | MPS bond dimension $M$ |
+| `e_conv` | 1e-7 | energy convergence criterion (Ha) — **this is what should stop the run** |
+| `n_sweeps` | 20 | sweep **cap**, not a target |
+| `warmup_bond` | 0 | warm-up seed dimension; 0 = seed at `max_bond`. See the trap below |
+| `approx_n_sweeps` / `approx_e_conv` | 8 / 1e-5 | the cheaper `approx_kernel` schedule used inside CASSCF |
+| `ooc`, `n_threads`, `gpu_device`, `profiling`, `pq_stored`, `tuning` | engine defaults | forwarded to `_dmrg_qops.Dmrg` — the full gate table is in [Python API](api.md) |
+| `scratch_dir` | `pyscf.lib.param.TMPDIR/dmrg` | OOC scratch root. Deliberately **not** the engine's own chain, which ends at the working directory |
+| `want_s2` | `True` | measure $\langle \hat S^2\rangle$ alongside the energy (an extra pass per call) |
+| `comm` | `None` | mpi4py communicator; `None` = `MPI_COMM_WORLD` |
+
+`resolved_scratch_dir()` and `resolved_gpu_device()` report what the resolution chains actually
+produced, and `dump_flags()` prints both — the only place that answers "which GPU is this on, and
+where do the pages go".
+
+::: {.callout-warning title="Do not cut the sweep caps to save time"}
+`n_sweeps` and `approx_n_sweeps` are *caps*; the tolerances are meant to bind first. A binding
+cap turns a controlled approximation ("stop once the energy moves less than `e_conv`") into an
+arbitrary one ("stop after $N$ sweeps, wherever you are"). Measured on stretched N₂/cc-pVDZ
+CAS(10,10) at $M = 128$: `e_conv = 1e-5` needs **7** sweeps, and the former `approx_n_sweeps = 4`
+stopped 5× further from converged — feeding exactly that error into the CASSCF orbital gradient.
+At $M = 256$ the same system converges in 2 sweeps whatever the cap is, so the caps are free
+where the solve is easy and load-bearing where it is not. **If CASSCF is slow, loosen
+`approx_e_conv`**, which is the controlled knob.
+:::
+
+## Beyond the contract — the engine's own observables
+
+PySCF never calls these; they are forwarded so you need not reach past `mc.fcisolver`. All take
+no arguments, unlike the RDM family, and use the conventions documented in [Python API](api.md).
+
+```python
+sol = mc.fcisolver
+sol.discarded_weight()                      # dw of the last run; 0 means the MPS is exact
+sol.sweeps_done(), sol.converged
+sol.spin_square(mc.ci, mc.ncas, mc.nelecas) # ACTIVE space only — see below for the total
+sol.orbital_entropy()                       # norb single-orbital entropies (nats), <= ln 4
+sol.spin_orbital_entropy()                  # 2*norb, index i*2+s, s = 0 is alpha, <= ln 2
+sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q − S2_pq)
+```
+
+### The total $\langle \hat S^2\rangle$
+
+`mcscf.spin_square(mc)` **cannot** be used with an MPS solver, and this affects dmrgscf equally:
+it calls `fci.spin_op.spin_square(...)` *without* passing `fcisolver` (`mcscf/addons.py:833`), so
+PySCF tries to build RDMs from `mc.ci` as a dense CI vector. Use `gpu_dmrg_scf.spin_square(mc)`
+instead — same signature, and it assembles the physical total as *active space* (measured on the
+MPS with the α/β MO overlap $W = C_\alpha^\dagger S_{\text{AO}} C_\beta$) **plus** *core*.
+
+With a UHF reference both corrections are large. On O₂ CAS(4,(4,2))/cc-pVDZ:
+
+| | $\langle \hat S^2\rangle$ |
+|---|---|
+| the solver's bare value (`ab_ovlp=None`) | 2.000000 — a textbook-clean triplet, and misleading |
+| with `ab_ovlp` — physical, active space | 2.903709 |
+| $+$ core contribution (UHF core orbitals are spin-broken too) | 1.006814 |
+| $=$ total, against PySCF's 3.910533 | **3.910522** |
+
+For a restricted reference it falls through to the plain measurement, since $C_\alpha = C_\beta$
+and a doubly-occupied core carries no spin — so it is safe to call on either path.
+
+## What stock PySCF gives you
+
+`DMRGCASCI` / `DMRGSCF` return **stock PySCF objects** with only `fcisolver` swapped — not
+subclasses, not wrappers. So `mc` is a real `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` (or
+the `SymAdapted*` variant when `mol.symmetry` is set), and every helper PySCF gives those classes
+is already there. A test fails if anything here ever shadows a PySCF method.
+
+| helper | works | notes |
+|---|---|---|
+| `mc.sort_mo`, `sort_mo_by_irrep` | yes | pure orbital algebra, no CI solve |
+| `mcscf.avas`, `mcscf.dmet_cas`, `project_init_guess` | yes | SCF-side orbital selection, never touches the CI |
+| `mc.make_rdm1()`, `make_rdm12()` | yes | cached in the session — **+0** extra DMRG runs |
+| `mc.analyze()` | yes | skips only the "largest CI" section, `large_ci` being deliberately absent |
+| `mc.canonicalize()` | restricted only | **+0** extra runs. Unrestricted raises, and **it is PySCF's gap**: `UCASCI` inherits the restricted method, which assumes an `int` `ncore` |
+| `mc.cas_natorb()` | restricted only | **+1 extra DMRG run** — `transform_ci_for_orbital_rotation` is absent by design, so PySCF re-solves. Unrestricted raises `RuntimeError('TODO: UCAS natural orbitals')` upstream |
+| `mc.as_scanner()` | yes | one solver, one live session, re-solved per geometry |
+| `mc.frozen`, `mc.density_fit()` | restricted only | ~1e-09 vs PySCF's matching *DF* CASSCF — compare against DF, never the conventional result. Unrestricted DF raises upstream (`mcscf/df.py:307` cannot unpack an (α, β) `mo_coeff`) |
+| `mc.get_grad()` | restricted only | built from our `make_rdm12s`; $|\text{grad}| \sim 3\text{e-}06$ at convergence. `UCASSCF` has no `get_grad` upstream |
+| `mc.nuc_grad_method()` | yes | CASCI matched PySCF to 4.9e-10, CASSCF to 2.7e-06 (its orbitals differ at `conv_tol`) |
+| `state_average_mix_()`, **one root per solver** | yes | one solver per spin sector, each single-root — nothing multi-root is asked of us. Each state matches its own PySCF CASCI exactly |
+| `mcscf.spin_square(mc)` | **no** | use `gpu_dmrg_scf.spin_square(mc)`, above |
+| `state_average_()`, `state_specific_()`, `nroots > 1` | **no** | single-root engine |
+| `fci.addons.fix_spin_()` | **no** | see the guard table above |
+| `mrpt.NEVPT(mc)`, `large_ci` | **no** | no `nevpt_intermediate`, and no dense CI vector to inspect |
+
+::: {.callout-important title="Density fitting: the dispatch order is load-bearing"}
+`mc.density_fit()` and a density-fitted mean field both end at `DFCASSCF`/`DFCASCI`, and neither
+changes what the solver receives. The hazard is an **asymmetry in what PySCF announces**. Going
+unrestricted → conventional *is* announced: `mcscf.UCASSCF` calls `mf.undo_df()` and warns,
+because DF-UCASSCF does not exist. Going UHF → restricted is **not**: `mcscf/__init__.py:188` is a
+bare `mf.to_rhf()`, so `mcscf.DFCASSCF` swallows a UHF reference and solves a spin-restricted
+problem — 16 mHa off on O₂ triplet CAS(4,2+2), with nothing printed at any verbosity. That is why
+`DMRGSCF`/`DMRGCASCI` test `isinstance(mf, scf.uhf.UHF)` **before** `with_df`. Swapping those two
+branches is a silent wrong number, and it is gated.
+:::
+
+## Multiple ranks
+
+Under `mpirun`/`srun` with more than one rank, the shortcuts install two hooks on PySCF's own
+extension points — `mc.callback` (chained onto any existing one) and `mc._finalize` — which
+re-broadcast rank 0's orbitals per macroiteration and after canonicalization. They exist because
+every rank runs its own SCF and its own orbital optimization, and a **degenerate active space —
+the normal case for DMRG — leaves the orbital basis undetermined**, so ranks silently diverge by
+order unity in `mo_coeff`. Rank 0's Hamiltonian is likewise broadcast before every solve.
+**Nothing at all is installed in a serial run.**
+
+::: {.callout-warning title="Above one rank the constructors are COLLECTIVE"}
+`DMRGCASCI(...)` and `DMRGSCF(...)` broadcast the orbitals as part of construction, so **every
+rank must call them, in the same order**. Building one inside `if rank == 0:` deadlocks. If you
+genuinely need an mcscf object on one rank only, use the dmrgscf-native pattern and give the
+solver a size-1 sub-communicator via `mc.fcisolver.comm`, which makes every collective a no-op.
+:::
+
+Chapter [11 · MPI parallelism](theory/11-mpi.qmd) covers what the engine does with those ranks.
+
+## Bond-dimension ladders: drive the session, not the solver
+
+`project()` re-optimizes a retained MPS at a new `max_bond` with **no warm-up**, so a ladder costs
+one warm-up in total rather than one per rung. It lives on the engine session, and **there is
+deliberately no `DMRGCI.project()`**:
+
+```python
+import numpy, _dmrg_qops as q
+from pyscf import ao2mo
+
+h1e, ecore = mc.get_h1eff()                                  # ONCE — see below
+eri = numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), mc.ncas))
+na, nb = mc.nelecas
+drv = q.Dmrg(numpy.ascontiguousarray(h1e), eri, float(ecore), na + nb, na - nb, gpu=True)
+
+e, dw = drv.compute(256, 20, e_conv=1e-9)
+for m in (128, 64, 32):
+    e, dw = drv.project(m, 8, e_conv=1e-9)                   # (E, dw) pairs to extrapolate
+```
+
+Two reasons it is the session and not the fcisolver:
+
+* **A passthrough cannot be made safe.** The solver holds no reference to the `mcscf` object that
+  owns it, so `mc.fcisolver.project(64)` would silently desynchronize the driver: `mc.e_tot` and
+  `mc.ci` keep their pre-projection values while `make_rdm*` returns the projected state, because
+  the measurement cache follows the MPS. Measured on N₂/cc-pVDZ CAS(8,8), 16 → 64, `mc.e_tot` ends
+  **35.5 mHa** from the state its own RDMs describe — and `mc.cas_natorb()` consumes that mixture
+  without complaint.
+* **`mc.get_h1eff()` is not byte-reproducible** for a fixed `mf` (the RHF `mo_coeff` varies at
+  ~1e-8 under threaded BLAS), so re-deriving integrals per rung puts every rung on a slightly
+  different Hamiltonian. Computing them once is the only way a ladder compares like with like.
+
+## Checking a run before you trust it
+
+Call `analyze_convergence(mc)` after `kernel()`. It collects every partial indicator that exists
+and prints which ones fired:
+
+```python
+from gpu_dmrg_scf import DMRGSCF, analyze_convergence
+
+mc = DMRGSCF(mf, 10, 10, max_bond=1000)
+mc.kernel()
+
+report = analyze_convergence(mc)          # add reseed=True to spend extra runs on proof
+if report['failed']:
+    ...                                    # e.g. ['s2', 'reseed']
+```
+
+```
+convergence analysis  (E = -107.382889217875)
+  check           value          note
+  macro     ok    True
+  solver    ok    True           e_conv = 1e-10
+  orb_grad  ok    3.135e-06      threshold 1.0e-04 (dw-aware)
+  s2        FAIL  12.000000      expected 0.000 for 2Sz=0; S = 3.00 vs 0.00  <-- a different spin state
+  rdm       ok    1.421e-14      threshold 1.0e-09; does NOT detect trapping
+  dw        info  0.000e+00      not capacity-limited
+  reseed    FAIL  +5.413e-02     seed 16 found a LOWER energy — this run IS trapped
+  -> SUSPECT: s2, reseed
+```
+
+| check | what it is worth |
+|---|---|
+| `macro` / `solver` | the two convergence flags. `solver` reports **`n/a`** when `e_conv = 0`, because the flag is then True unconditionally and carries no information |
+| `orb_grad` | $\lVert$`mc.get_grad()`$\rVert$ — the CASSCF stationarity condition, built from our 2-RDM. The sharpest single number, and **CASSCF-only**: `UCASSCF` has no `get_grad` upstream, and CASCI never optimizes orbitals |
+| `s2` | total $\langle \hat S^2\rangle$ against the requested $S_z$, compared **by multiplicity step** — an unrestricted reference is legitimately contaminated, a trap is a whole different spin state |
+| `rdm` | the energy-reconstruction invariant, $dw$-aware. Needs no reference wavefunction, so it works at any active-space size — the right check on any run whose RDMs feed a gradient, since those inherit what the RDMs got wrong while the *energy* stays exact to 1e-14 |
+| `dw` | context, never a verdict: `dw = 0` is the signature of an exact answer *and* of a trapped one |
+| `reseed` | opt-in, and the only check that can **conclude**. Re-solves at other warm-up seeds on fresh solvers; a lower energy *proves* the original was trapped, by variationality |
+
+The invariant behind `rdm` on its own, if you want it without the rest:
+
+```python
+from gpu_dmrg_scf import rdm_energy_residual
+assert rdm_energy_residual(mc) < max(1e-9, 50 * mc.fcisolver.discarded_weight())
+```
+
+::: {.callout-caution title="A converged-looking run can still be trapped"}
+`warmup_bond` defaults to 0, which seeds the warm-up at `max_bond`, and **the seed decides which
+fixed point a strongly correlated sweep finds** — by up to 79 mHa, with `dw = 0`,
+`converged() == True` and no other symptom. No seed value is safe in general: measured on
+N₂/STO-3G CAS(6,6) the clean seeds are $\{8, 16\}$, on OH/6-31G CAS(7,6) they are
+$\{56, 64, \max\}$ — **disjoint** — and stretched N₂/cc-pVDZ CAS(10,10) traps at every seed tried.
+
+So treat `reseed=True` as a **diagnostic, not a cure**: if two seeds disagree, the higher energy is
+trapped. `s2` is the other cheap check — several of these traps are septets
+($\langle \hat S^2\rangle = 12$) reached from a $2S_z = 0$ request — though it is not universal.
+The `rdm` invariant does **not** catch this at all: a trapped state is perfectly self-consistent,
+so its residual stays at $O(dw)$.
+
+**And `analyze_convergence` has a known blind spot, which is the headline case of the issue.** On
+OH/6-31G CAS(6,7) at bond dimension 32 or 40 the run sits 2.6 mHa above CASCI and *every check
+passes* — converged flags, $\langle \hat S^2\rangle = 0.75$ exactly right, RDM residual 0,
+$dw = 0$ — and because that cell's clean seeds all lie above its own bond dimension, `reseed` has
+nowhere to escape to either. A clean report is **evidence, not proof**. The real remedy needs an
+escape mechanism the engine does not yet have — a perturbative noise term — which is tracked as an
+open issue, and the blind spot is pinned by a test so that the day it closes, the docs are forced
+to catch up.
+:::
+
+[`examples/qops/convergence_ladder.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/examples/qops/convergence_ladder.py)
+runs both checks as a bond-dimension ladder, reports a verdict and a $dw$-extrapolation, and diffs
+two runs with `--json` / `--baseline`.
+
+## Scope
+
+Deliberately out, all by design:
+
+| dmrgscf feature | status | why |
+|---|---|---|
+| `nroots > 1`, state-average, state-specific | raises | single-root engine (but `state_average_mix_()` with one root per solver works) |
+| point-group symmetry | ignored, warned once | no irrep gate in `qops` |
+| 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine |
+| MPS restart / `fullrestart` | not implemented | needs portable MPS save/load in C++ — this is also why every CASSCF macroiteration pays a full warm-up |
+| `noise`, `twodot_to_onedot` | n/a | two-site only, no noise term |
+| S²-adapted (SU(2)) solve | never | SZ only — $\langle \hat S^2\rangle$ is *measured*, not imposed |
+| running without a GPU | unsupported | GPU-only by design |
+
+## Validation
+
+Against PySCF's own oracles on H₆/STO-3G CAS(6,6) and O₂ triplet CAS(6,6) at $M = 200$,
+effectively exact:
+
+| quantity | oracle | agreement |
+|---|---|---|
+| `E(CAS)` | `fci.direct_spin1` | 8.9e-15 |
+| `dm1a`/`dm1b`, `dm2aa`/`dm2ab`/`dm2bb`, element-wise | `fci.direct_spin1.make_rdm12s` | ~1e-08 |
+| energy reconstruction $\Sigma h\gamma + \tfrac12 \Sigma g\Gamma + e_{\text{core}}$ | own energy | 1.2e-14 |
+| DMRG-CASCI / DMRG-CASSCF `e_tot` | `mcscf.CASCI` / `CASSCF` | 8.9e-15 |
+| UCASCI / UCASSCF `e_tot` (O₂ triplet) | `mcscf.UCASCI` / `UCASSCF` | 2.8e-14 / 2.8e-11 |
+| $\langle \hat S^2\rangle$: engine's `spin_square_general` port vs PySCF's, from our RDMs | each other | 8.9e-16 |
+
+The ~1e-8 RDM residual next to a 1e-14 energy is **not** a tolerance being scraped — it is the
+Davidson threshold `dav_rtol`, default 1e-7, and $\delta E \sim (\delta\psi)^2$ is second order.
+Tightening it to 1e-11 collapses the RDM residual to 1e-12 while the energy barely moves. PySCF's
+own FCI `conv_tol` was swept from 1e-10 to 1e-16 and moves it not at all. Raise `dav_rtol` for
+property evaluation; for a CASSCF gradient the default is already far below the orbital-gradient
+scale.
+
+Two ctest gates, split by what they need:
+
+| gate | needs | time | covers |
+|---|---|---|---|
+| `pyscf_contract` | nothing — no GPU, **no built extension** | ~1 s | the solver contract: required members, forbidden ones absent, every upstream call shape, the guards, both integral conventions |
+| `pyscf_dmrgci` | the extension; a GPU for most cases | ~150 s | the above plus everything that actually solves — RDM conventions, N₂ CAS(4,4) against dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
+
+Run `pyscf_contract` first when something breaks: it is the fast one, it cannot be masked by a
+build failure, and it is what catches the *invisible* regression.
+
+::: {.callout-note title="In the code"}
+The interface is
+[`python/gpu_dmrg_scf.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg_scf.py).
+Install, troubleshooting and the full validation record are in
+[`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md) and
+[`python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/VALIDATION.md).
+Runnable examples — plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
+`UCASSCF`, and a PySCF-vs-GPU comparison — live in
+[`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python).
+The gates are
+[`tests/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests/python).
+:::
