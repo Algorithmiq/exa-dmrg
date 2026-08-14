@@ -1,14 +1,28 @@
 """Write an unrestricted FCIDUMP file in the index convention SBD's `_UHF`/`_UHFCPLX` build expects.
 
-Originally developed in sqd-lite (https://github.com/... sqd-lite repo) while validating that
-sqd-lite's fully generalized (independent alpha/beta) two-body integrals could be fed into SBD's
-`_UHF` build. Copied here so it lives alongside the SBD checkout it targets.
+Originally developed in sqd-lite while validating that its fully generalized (independent
+alpha/beta) two-body integrals could be fed into SBD's `_UHF` build.
+
+Here it is the **outbound half of the starting-guess path**: the active space an
+`mcscf.UCASCI`/`UCASSCF` hands us is exactly `(h1e_a, h1e_b)` + `(eri_aa, eri_ab, eri_bb)`
+from `get_h1eff()`/`get_h2eff()`, and this is how that same active space reaches an external
+SCI solver whose wavefunction then seeds the sweep (`initial-guesses.md` §3). So it is
+installed code, not a scratch script — but it is a module of its own rather than part of
+`gpu_dmrg_scf`, because it shares nothing with the fcisolver: no engine import, no session,
+no MPI, and the format it writes is *SBD's*, not one the engine reads.
+
+The whole reason this file is delicate is the index convention, and `_interleaved` below is
+where it lives. A wrong convention produces a perfectly well-formed FCIDUMP that a different
+program reads happily and answers wrongly, so it is round-trip gated in
+`tests/python/test_unrestricted_fcidump.py`.
 """
 
 from pathlib import Path
 
 import numpy as np
 from pyscf import ao2mo
+
+__all__ = ["unrestricted_FCIDUMP"]
 
 DEFAULT_FLOAT_FORMAT = "%24.16f"
 TOL = 1e-15
@@ -75,6 +89,7 @@ def unrestricted_FCIDUMP(
         _write_hcore(f, h1_b, ncas, spin=1, tol=tol, float_format=DEFAULT_FLOAT_FORMAT)
         output_format = DEFAULT_FLOAT_FORMAT + "    0    0    0    0\n"
         f.write(output_format % h0)
+
 
 def _write_eri_same_spin(fout, eri, nmo, spin: int, tol=TOL, float_format=DEFAULT_FLOAT_FORMAT):
     """Write an 8-fold-symmetric same-spin (aa or bb) block with interleaved spin-orbital indices."""

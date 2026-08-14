@@ -75,6 +75,30 @@ VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 keeps `__file__` pointing at `python/gpu_dmrg_scf.py`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
 
+**Two modules are installed, not one.** Alongside `gpu_dmrg_scf` there is
+`unrestricted_FCIDUMP`, the outbound half of the starting-guess path: it writes an active
+space to an FCIDUMP file for an external SCI solver, whose wavefunction then seeds the sweep
+(`initial-guesses.md` §3). Same active space the solver itself consumes — the `(h1e_a, h1e_b)`
+and `(eri_aa, eri_ab, eri_bb)` that `UCASCI.get_h1eff()`/`get_h2eff()` return, no reshaping in
+between.
+
+```python
+from unrestricted_FCIDUMP import unrestricted_FCIDUMP
+
+mc = mcscf.UCASCI(mf, ncas, nelecas)
+h1, ecore = mc.get_h1eff()
+unrestricted_FCIDUMP(h1, mc.get_h2eff(), nelecas, 'active.FCIDUMP', h0=ecore)
+```
+
+It is a separate module rather than part of `gpu_dmrg_scf` because it shares nothing with the
+fcisolver — no engine import, no session, no MPI — and because the format it writes is **SBD's**,
+not one this engine reads: spin-orbital labels alternate spin every index (1,2 = orbital 0
+alpha/beta), which is *not* the contiguous alpha-block-then-beta-block convention Qiskit and most
+other writers emit. Getting that wrong yields a perfectly well-formed file that the consumer reads
+happily and answers wrongly, so it is round-trip gated by
+[tests/python/test_unrestricted_fcidump.py](../tests/python/test_unrestricted_fcidump.py) against a
+parser that places values by permutational symmetry rather than replaying the writer's loops.
+
 ## 3. How `_dmrg_qops` is located
 
 The interface imports the extension lazily, on the first `kernel()` call, searching in

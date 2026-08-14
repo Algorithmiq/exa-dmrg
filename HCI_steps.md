@@ -93,9 +93,24 @@ print(np.abs(d["h2"][0] - d["h2"][2]).max())   # h2_aa vs h2_bb
 spatial indices `1..NORB`; the stock build replicates to both spins internally. Stock `gdb_diag`, no
 macro, ~12.75M integral lines, ~570 MB.
 
-**Either ≠ 0 — unrestricted, needs the macro.** Use `unrestricted_FCIDUMP.py` from
-`tools/uhf_validation/`, which writes SBD's interleaved spin-orbital labels (`2p+spin+1`). Requires
-the `build/uhf` binary. ~51M lines, ~2.3 GB.
+**Either ≠ 0 — unrestricted, needs the macro.** Use `unrestricted_FCIDUMP`, which writes SBD's
+interleaved spin-orbital labels (`2p+spin+1`). Requires the `build/uhf` binary. ~51M lines, ~2.3 GB.
+
+It is an installed module of this repo (`pip install -e python/`, see
+[python/README.md](python/README.md) §2), not a script to copy out of `tools/uhf_validation/`, and it
+takes the active space in exactly the form `get_h1eff()`/`get_h2eff()` return it:
+
+```python
+from unrestricted_FCIDUMP import unrestricted_FCIDUMP
+
+h1_cas, ecore = mc.get_h1eff()          # (h1_a, h1_b)
+unrestricted_FCIDUMP(h1_cas, mc.get_h2eff(), (na, nb), "fcidump.txt", h0=ecore)
+```
+
+The index convention is the whole point of the file and is round-trip gated by
+[tests/python/test_unrestricted_fcidump.py](tests/python/test_unrestricted_fcidump.py) — a blocked
+(`b…b a…a`) writer produces a file of identical size and identical values that SBD reads without
+complaint and answers wrongly.
 
 For the restricted route, PySCF writes it directly and takes the ERI already packed — you never
 materialise the dense 100⁴ block:

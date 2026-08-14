@@ -6,6 +6,14 @@
 # Editable on purpose: this is developed in-tree, and an editable install keeps `__file__`
 # pointing at python/gpu_dmrg_scf.py so edits take effect with no reinstall.
 #
+# Two modules, deliberately separate rather than one. `unrestricted_FCIDUMP` is a standing
+# part of the starting-guess pipeline — it is how an active space leaves here and reaches
+# an external SCI solver — but it shares nothing with the fcisolver: no engine import, no
+# session, no MPI, and it writes SBD's interleaved spin-orbital index convention rather
+# than anything the engine itself reads. Folding it into gpu_dmrg_scf.py would put a file
+# format for a *different* program inside the module that implements PySCF's solver
+# contract, and `import gpu_dmrg_scf` would start depending on it.
+#
 # `_dmrg_qops` is deliberately NOT a dependency here — it is a CMake build artifact, not a
 # distributable wheel. The module finds it via, in order: an ordinary import (PYTHONPATH),
 # `DMRGCI.module_path`, `$QOPS_MODULEPATH`, then a `build/` directory next to the repo's
@@ -25,4 +33,4 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "pyscf>=2.5"]
 
 [tool.setuptools]
-py-modules = ["gpu_dmrg_scf"]
+py-modules = ["gpu_dmrg_scf", "unrestricted_FCIDUMP"]
