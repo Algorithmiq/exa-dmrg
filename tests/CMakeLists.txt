@@ -346,6 +346,44 @@ add_test(
 set_tests_properties(driver PROPERTIES
   ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
 
+# gpu_dmrg_scf: the PySCF fcisolver interface (python/gpu_dmrg_scf.py) driving the qops GPU
+# engine through stock mcscf.CASCI/CASSCF/UCASCI/UCASSCF. Two gates, split by what they need.
+#
+# pyscf_contract — the duck-typed fcisolver contract, mechanically. PySCF has no ABC for a
+# solver: every requirement is a getattr probe, a keyword-binding assumption, or an attribute
+# PySCF writes onto the object, and none of them fail loudly when broken — the run just takes
+# a different code path. Proves required members present; getattr-probed ones ABSENT (a stub
+# there routes CASSCF into the dense CI algebra an MPS cannot do); every upstream call shape
+# still binds; check_sanity silent after PySCF writes orbsym/mol; the guards (nroots > 1, RDMs
+# with no retained MPS) raise BEFORE the engine is reached; both integral conventions
+# normalized the right way round — CASCI hands a 4-fold-packed ERI, UCASCI hands already-dense
+# blocks, and restoring the latter changes the Hamiltonian silently. Plus the assumptions about
+# pyscf ITSELF that the design rests on, so an upstream change fails here with a reason.
+# Needs NEITHER a CUDA device NOR a built _dmrg_qops (the extension is imported lazily, after
+# every guard checked here), hence no target dependency and no PYTHONPATH: ~0.6 s, and it
+# cannot be masked by a build failure.
+add_test(
+  NAME pyscf_contract
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py)
+set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
+
+# pyscf_dmrgci — everything, including the cases that actually solve: the RDM conventions
+# against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
+# reference (an independent number, not a self-comparison). Engine-driving cases self-skip
+# without a CUDA device (GPU-only engine), so this stays green on a CPU-only box. Deliberately
+# collects test_contract.py again — the directory glob keeps picking up new files with no
+# CMake edit, and the overlap costs under a second. The four make_rdm1s ATOM cases were
+# expectedFailure against a retained-state engine defect until it was fixed (2026-08-05) and
+# are now its regression gate; tests/python/SOLVED-qops-rdm-atoms.md records it, and
+# repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now that it is fixed).
+add_test(
+  NAME pyscf_dmrgci
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python)
+set_tests_properties(pyscf_dmrgci PROPERTIES
+  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4")
+
 # --- MPI gates: the same sweep/OOC binaries distributed over 2 ranks. The µ-terms are
 # rank-sliced with a σ-Allreduce per Davidson iteration, so the energies must still hit their
 # references on EVERY rank (mpirun propagates any rank's failure). CPU-deterministic settings;
@@ -378,6 +416,49 @@ add_test(NAME qops_ooc_mpi2
          COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
                  $<TARGET_FILE:test_qops_ooc> ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 set_tests_properties(qops_ooc_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
+
+# pyscf_dmrgci_mpi2 — the PySCF interface at 2 ranks. Everything above it is C++; nothing in
+# the suite drove gpu_dmrg_scf.py above one rank, which is where its distinctive failure lives:
+# under the documented launch (srun -n <ranks> ... python driver.py) EVERY rank runs the whole
+# script and calls mc.get_h1eff() for itself, and issue #6 established that call is not
+# byte-reproducible under threaded BLAS. Ranks would then build µ-terms from different
+# Hamiltonians while rank 0's Ψ/energy broadcast papers over the difference — a plausible wrong
+# number, not a crash.
+#
+# What it proves, and why each needs the process layout: (a) the integrals ARE broadcast, tested
+# adversarially — the non-root ranks are handed integrals corrupted by ~1e-3 Ha and must still
+# return rank 0's energy, which fails without _sync_integrals; (b) one GPU per rank and the GPU
+# actually taken, since use_gpu is an allreduce-min and ONE device-less rank demotes the WHOLE
+# job to the CPU executor silently; (c) energy and RDMs bit-identical on every rank; (d) OOC +
+# scratch_dir at 2 ranks; (e) CASSCF completing without deadlock, the micro-iteration path being
+# the one most likely to have a rank take a different branch. Not pytest and not named test_*:
+# pyscf_dmrgci globs this directory and must not collect a file that needs a launcher.
+# Self-skips (exit 0) unless every rank sees its own CUDA device — the engine is GPU-only, so
+# the CPU executor is not a stand-in — which keeps it green on 1-GPU and CPU-only machines.
+# OMP_NUM_THREADS is deliberately 4, matching pyscf_dmrgci: the threaded-BLAS drift is the
+# condition being defended against, so pinning it to 1 would test the easy case.
+add_test(NAME pyscf_dmrgci_mpi2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+
+# twogpu_2rank — ONE GPU PER RANK, on a run large enough for that claim to have content.
+# pyscf_dmrgci_mpi2 above gates correctness on a CAS(4,4) chosen to be fast, where the device
+# pool peaks around 0.1 MiB; it can honestly say "the GPU executor was reached" and no more.
+# This runs CAS(10,10) at M=400, where each rank allocates hundreds of MiB, and asserts the
+# property that adding a card is supposed to buy: the working set DISTRIBUTES (~600 MiB on one
+# GPU becomes ~300 MiB on each of two). The single-GPU reference is measured in-run over a
+# rank-0 self-communicator rather than pinned, so it tracks the engine instead of going stale.
+# Deliberately asserts NO timing: at this size the per-Davidson-iteration collectives dominate
+# and fp64 on consumer Ampere is 1/64 rate, so np=2 is legitimately a shade slower than np=1
+# (10.3 s vs 9.6 s measured) — gating a speedup would encode a hardware accident. Skips itself
+# unless it sees >= 2 CUDA devices, so it stays green on 1-GPU and CPU-only machines.
+add_test(NAME twogpu_2rank
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
+set_tests_properties(twogpu_2rank PROPERTIES
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # Mode A (stored P/Q, DMRG_QOPS_PQ_STORED=1): the GPU grow renormalizes P/Q recursively instead
 # of forming them on demand. Gate the mode serially and distributed (H4 = FCI either way).
