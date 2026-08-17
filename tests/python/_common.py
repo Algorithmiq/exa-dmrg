@@ -1,0 +1,148 @@
+"""Skip predicates shared by the gpu_dmrg_scf gates.
+
+The engine is GPU-only by design, so every gate that actually solves must skip cleanly on
+a machine with no card — the same discipline as the C++ `*_gpu` gates, which self-skip
+rather than fail. `test_contract.py` needs neither a device nor a build and so uses none
+of this.
+"""
+
+import ctypes
+import unittest
+
+
+def cuda_device_count():
+    """Number of visible CUDA devices, without importing the extension or spawning anything.
+
+    Driver API rather than `nvidia-smi`: it respects CUDA_VISIBLE_DEVICES and needs no
+    subprocess. Any failure means "no usable device", which is the safe answer for a skip.
+    """
+    try:
+        lib = ctypes.CDLL('libcuda.so.1')
+    except OSError:
+        return 0
+    try:
+        if lib.cuInit(0) != 0:
+            return 0
+        count = ctypes.c_int(0)
+        if lib.cuDeviceGetCount(ctypes.byref(count)) != 0:
+            return 0
+        return count.value
+    except (AttributeError, OSError):
+        return 0
+
+
+def qops_importable():
+    try:
+        import _dmrg_qops  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+HAVE_CUDA = cuda_device_count() > 0
+HAVE_QOPS = qops_importable()
+
+requires_engine = unittest.skipUnless(
+    HAVE_CUDA and HAVE_QOPS,
+    'needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is '
+    'not a valid stand-in — its energies differ)')
+
+
+# --------------------------------------------------- shared measurement assertions
+#
+# The restricted and unrestricted gates check the same physics through two different
+# integral/RDM conventions, so the conventions live here once rather than in each file.
+
+def is_unrestricted(mc):
+    """How PySCF itself decides: `ncore` is an int for CASCI/CASSCF, a pair for U*."""
+    import numpy
+    return not isinstance(mc.ncore, (int, numpy.integer))
+
+
+def rdm_energy_residual(mc):
+    """|E_rec - E| from the measured RDMs — the oracle-free self-consistency check.
+
+    `Sum h.gamma + 1/2 Sum g.Gamma + ecore == E` is a documented engine invariant
+    (docs/api.md). It needs no reference wavefunction, which is what makes it usable at
+    active-space sizes where no oracle exists, and it is the only check that catches every
+    case of SOLVED-qops-rdm-atoms.md — <S^2> and the entropies do not.
+
+    Both conventions, because the unrestricted path never spin-traces: UCASSCF uses
+    `make_rdm12s` exclusively (umc1step.py:262). The spin-resolved expression is
+
+        E = h_a.g_a + h_b.g_b + 1/2 g_aa.G_aa + 1/2 g_bb.G_bb + g_ab.G_ab + ecore
+
+    where the ab block carries coefficient 1, not 1/2: G_ba is its transpose, so 2 x 1/2.
+    """
+    import numpy
+    from pyscf import ao2mo
+    sol, norb = mc.fcisolver, mc.ncas
+    h1e, ecore = mc.get_h1eff()
+    g2e = mc.get_h2eff()
+    if is_unrestricted(mc):
+        (d1a, d1b), (d2aa, d2ab, d2bb) = sol.make_rdm12s(mc.ci, norb, mc.nelecas)
+        e_rec = (numpy.einsum('pq,pq->', h1e[0], d1a)
+                 + numpy.einsum('pq,pq->', h1e[1], d1b)
+                 + 0.5 * numpy.einsum('pqrs,pqrs->', g2e[0], d2aa)
+                 + 0.5 * numpy.einsum('pqrs,pqrs->', g2e[2], d2bb)
+                 + numpy.einsum('pqrs,pqrs->', g2e[1], d2ab) + float(ecore))
+    else:
+        dm1, dm2 = sol.make_rdm12(mc.ci, norb, mc.nelecas)
+        e_rec = (numpy.einsum('pq,pq->', h1e, dm1)
+                 + 0.5 * numpy.einsum('pqrs,pqrs->', ao2mo.restore(1, g2e, norb), dm2)
+                 + float(ecore))
+    return abs(e_rec - mc.e_tot)
+
+
+def rdm_tolerance(mc, floor=1e-9, dw_factor=50.0):
+    """The invariant must be dw-AWARE: a truncated MPS is only self-consistent to O(dw)
+    (measured: residual 2-4x dw over five decades), so a flat tolerance would flag ordinary
+    truncation as a defect. The defect's signature is dw == 0 with a Ha-scale residual."""
+    return max(floor, dw_factor * (mc.fcisolver.discarded_weight() or 0.0))
+
+
+def binary_entropy(n):
+    """-n ln n - (1-n) ln(1-n), elementwise and safe at the endpoints."""
+    import numpy
+    n = numpy.clip(numpy.asarray(n, dtype=float), 1e-300, 1.0 - 1e-16)
+    return -(n * numpy.log(n) + (1.0 - n) * numpy.log1p(-n))
+
+
+def assert_entanglement_consistent(case, mc, atol=1e-10):
+    """The entropy family against the RDMs and against its own structural bounds.
+
+    The load-bearing one is the FIRST check. For any number-conserving state the
+    one-spin-orbital reduced density matrix is `diag(1-n, n)`, so each spin-orbital entropy
+    must equal the binary entropy of the matching `make_rdm1s` diagonal. That ties the
+    entropy pass to the RDM pass, and it is the only assertion here with teeth: every
+    structural bound below also holds on a run where the RDMs are wrong (verified either
+    side of the BeH2 bracket in SOLVED-qops-rdm-atoms.md), so they cannot detect that defect.
+    """
+    import numpy
+    sol, norb = mc.fcisolver, mc.ncas
+    s1 = numpy.asarray(sol.orbital_entropy(), dtype=float)
+    s1s = numpy.asarray(sol.spin_orbital_entropy(), dtype=float)
+    d1a, d1b = sol.make_rdm1s(mc.ci, norb, mc.nelecas)
+
+    case.assertEqual(s1.shape, (norb,))
+    case.assertEqual(s1s.shape, (2 * norb,))
+    want = numpy.empty(2 * norb)
+    want[0::2] = binary_entropy(numpy.diag(d1a))       # index i*2+s, s = 0 is alpha
+    want[1::2] = binary_entropy(numpy.diag(d1b))
+    numpy.testing.assert_allclose(
+        s1s, want, atol=atol, rtol=0,
+        err_msg='spin-orbital entropy disagrees with the binary entropy of the 1-RDM '
+                'diagonal — the entropy pass and the RDM pass have diverged')
+
+    # Structural bounds: ln 4 states per spatial orbital, ln 2 per spin orbital.
+    case.assertGreaterEqual(s1.min(), -atol)
+    case.assertLessEqual(s1.max(), numpy.log(4.0) + atol)
+    case.assertGreaterEqual(s1s.min(), -atol)
+    case.assertLessEqual(s1s.max(), numpy.log(2.0) + atol)
+
+    for spin_orbital, dim in ((False, norb), (True, 2 * norb)):
+        mi = numpy.asarray(sol.mutual_information(spin_orbital=spin_orbital), dtype=float)
+        case.assertEqual(mi.shape, (dim, dim))
+        numpy.testing.assert_allclose(numpy.diag(mi), 0.0, atol=atol, rtol=0)
+        numpy.testing.assert_allclose(mi, mi.T, atol=atol, rtol=0)
+        case.assertGreaterEqual(mi.min(), -atol)      # subadditivity

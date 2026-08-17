@@ -12,6 +12,8 @@ website:
         text: Home
       - href: theory/index.qmd
         text: Theory & Implementation
+      - href: pyscf.qmd
+        text: PySCF interface
       - href: api.md
         text: Python API
       - href: examples/index.qmd
@@ -42,6 +44,10 @@ website:
             - theory/11-mpi.qmd
             - theory/12-profiling.qmd
             - theory/13-measurements.qmd
+    - id: pyscf
+      title: "PySCF interface"
+      contents:
+        - pyscf.qmd
     - id: api
       title: "Python API"
       contents:

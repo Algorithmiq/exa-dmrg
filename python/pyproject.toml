@@ -1,0 +1,28 @@
+# Packaging for the PySCF fcisolver interface, so `import gpu_dmrg_scf` works without
+# PYTHONPATH juggling or sys.path inserts in every script:
+#
+#     .venv/bin/pip install -e python/
+#
+# Editable on purpose: this is developed in-tree, and an editable install keeps `__file__`
+# pointing at python/gpu_dmrg_scf.py so edits take effect with no reinstall.
+#
+# `_dmrg_qops` is deliberately NOT a dependency here — it is a CMake build artifact, not a
+# distributable wheel. The module finds it via, in order: an ordinary import (PYTHONPATH),
+# `DMRGCI.module_path`, `$QOPS_MODULEPATH`, then a `build/` directory next to the repo's
+# `python/`. That last fallback is what makes a plain checkout work with no environment at
+# all; point QOPS_MODULEPATH at the real build tree for anything else.
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpu-dmrg-scf"
+version = "0.1.0"
+description = "PySCF fcisolver interface to the gpu-dmrg qops GPU DMRG engine"
+readme = "VALIDATION.md"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pyscf>=2.5"]
+
+[tool.setuptools]
+py-modules = ["gpu_dmrg_scf"]
