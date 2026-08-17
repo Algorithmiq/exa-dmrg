@@ -75,10 +75,21 @@ VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 keeps `__file__` pointing at `python/gpu_dmrg_scf.py`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
 
-**Two modules are installed, not one.** Alongside `gpu_dmrg_scf` there is
-`unrestricted_FCIDUMP`, the outbound half of the starting-guess path: it writes an active
+**Three modules are installed, not one.**
+
+`utils` holds everything in the interface that is *not* about PySCF: locating the built
+extension, reading the launcher's environment, counting CUDA devices, broadcasting arrays over
+MPI, and the orbital-reordering algebra. The split rule is that a function stays in
+`gpu_dmrg_scf` only if it touches a PySCF API or is part of the public fcisolver surface — so
+`utils` imports neither `pyscf` nor `_dmrg_qops` at module scope, and can be used and tested on
+a machine with neither. `gpu_dmrg_scf` re-exports all of it, so `from gpu_dmrg_scf import
+local_rank` still resolves. Note these install **flat**, so `utils` claims that top-level name
+in whatever environment it lands in — fine in a dedicated venv, worth renaming before putting
+it in a shared one.
+
+`unrestricted_FCIDUMP` is the outbound half of the starting-guess path: it writes an active
 space to an FCIDUMP file for an external SCI solver, whose wavefunction then seeds the sweep
-(`initial-guesses.md` §3). Same active space the solver itself consumes — the `(h1e_a, h1e_b)`
+(`local/initial-guesses.md` §3). Same active space the solver itself consumes — the `(h1e_a, h1e_b)`
 and `(eri_aa, eri_ab, eri_bb)` that `UCASCI.get_h1eff()`/`get_h2eff()` return, no reshaping in
 between.
 
@@ -425,6 +436,28 @@ sol.spin_orbital_entropy()                  # 2*norb, index i*2+s, s = 0 is alph
 sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q − S2_pq)
 sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
 ```
+
+### Orbital reordering
+
+DMRG represents a 1D chain, so entangled orbitals placed far apart cost bond dimension. The
+exact CI energy is invariant under an orbital permutation, so any gain at fixed `max_bond` is
+free. The engine has no ordering concept — the chain order **is** the integral index order — so
+`DMRGCI` permutes the integrals going in and pulls every result back coming out:
+
+```python
+sol.reorder = 'fiedler'       # order from the exchange integrals |(pq|qp)|. Free.
+sol.reorder = 'fiedler-mi'    # order from the MI of a probe solve. One extra small DMRG.
+sol.reorder_bond = 32         # that probe's M; default max(16, max_bond // 8)
+```
+
+`'off'` is the default and is bit-identical to the solver without the feature. Restricted and
+unrestricted both. On stretched N₂/6-31G CAS(10e,8o) at `max_bond = 24`, the two modes reach
+−108.6748 and −108.8175 against −108.6406 canonical and −108.8205 exact.
+
+Every RDM and entropy comes back in **your** orbital order, so this is a drop-in change;
+`ab_ovlp` is the one input that goes the other way and the solver permutes it in for you. See
+[docs/pyscf.qmd](../docs/pyscf.qmd) for the trade between the two sources, and
+`examples/qops/reorder_vs_block2.py` for the Block2 cross-check.
 
 ### Bond-dimension ladders: drive the session, not the solver
 

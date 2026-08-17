@@ -70,52 +70,22 @@ import numpy
 from pyscf import ao2mo, lib
 from pyscf.lib import logger
 
+# Everything that is not about PySCF lives in utils.py — finding the built extension, the
+# launcher/device layout, MPI array broadcasts, and the orbital-reordering algebra. Imported
+# by name rather than as `utils.x` on purpose: it keeps them module attributes of this module,
+# so `mock.patch.object(gpu_dmrg_scf, '_import_qops', ...)` still works
+# (tests/python/test_approx_schedule.py:89) and existing `from gpu_dmrg_scf import local_rank`
+# callers did not have to change.
+from utils import (_bcast_integrals, _c, _check_one_gpu_per_rank,  # noqa: F401
+                   _import_qops, _resolve_comm, _sibling_build_dir, cuda_device_count,
+                   exchange_interaction_matrix, fiedler_order, invert_order, launcher_size,
+                   local_rank, ordering_cost, reorder_integrals, spin_orbital_index)
+
 __all__ = ['DMRGCI', 'DMRGSCF', 'DMRGCASCI', 'spin_square', 'sync_orbitals',
            'analyze_convergence', 'rdm_energy_residual']
 
 
-# ---------------------------------------------------------------- engine import
-
-def _sibling_build_dir():
-    """``<repo>/build``, inferred from this file's location (``<repo>/python/``).
-
-    The extension is a CMake build artifact, so it is never installed alongside this
-    module. Resolving it relatively is what lets a plain checkout — or an editable
-    ``pip install -e python/``, which keeps ``__file__`` in the source tree — run with no
-    environment variables at all.
-    """
-    here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.normpath(os.path.join(here, os.pardir, 'build'))
-
-
-def _import_qops(module_path=''):
-    """Import ``_dmrg_qops``, searching progressively wider for the built extension.
-
-    Order: an ordinary import (already on ``PYTHONPATH``) → ``DMRGCI.module_path`` →
-    ``$QOPS_MODULEPATH`` → ``<repo>/build``.
-    """
-    try:
-        import _dmrg_qops
-        return _dmrg_qops
-    except ImportError:
-        pass
-    cands = [p for p in (module_path or os.environ.get('QOPS_MODULEPATH', '')
-                         ).split(os.pathsep) if p]
-    cands.append(_sibling_build_dir())
-    for p in reversed(cands):
-        if os.path.isdir(p) and p not in sys.path:
-            sys.path.insert(0, p)
-    try:
-        import _dmrg_qops
-        return _dmrg_qops
-    except ImportError:
-        raise ImportError(
-            '_dmrg_qops is not importable. Build it with\n'
-            '    cmake --build build --target _dmrg_qops -j8\n'
-            'then either put the build directory on PYTHONPATH, set QOPS_MODULEPATH / '
-            'DMRGCI.module_path to it, or keep it at %s.\nSearched: %s'
-            % (_sibling_build_dir(), ', '.join(cands)))
-
+# ---------------------------------------------------------------- scratch and orbitals
 
 def default_scratch_root():
     """``<pyscf TMPDIR>/dmrg`` — where the engine's OOC pages go unless told otherwise.
@@ -143,126 +113,6 @@ def default_scratch_root():
     only when OOC is actually on, so a non-OOC run leaves nothing behind at all.
     """
     return os.path.join(lib.param.TMPDIR, 'dmrg')
-
-
-def local_rank():
-    """MPI local rank from the launcher's environment, or -1 when not under mpirun.
-
-    One GPU per rank is the engine's model, so this is the natural ``gpu_device``.
-    """
-    for var in ('OMPI_COMM_WORLD_LOCAL_RANK', 'SLURM_LOCALID',
-                'MV2_COMM_WORLD_LOCAL_RANK', 'MPI_LOCALRANKID'):
-        val = os.environ.get(var)
-        if val is not None:
-            try:
-                return int(val)
-            except ValueError:
-                pass
-    return -1
-
-
-def cuda_device_count():
-    """Visible CUDA devices, via the driver API. 0 on any failure — the safe answer.
-
-    Deliberately not routed through ``_dmrg_qops``: this is needed by the one-GPU-per-rank
-    preflight, which must run *before* the extension is imported and before any CUDA context
-    is created (``gpu_set_device`` has to precede the first CUDA call of the process). It
-    respects ``CUDA_VISIBLE_DEVICES``, which is the point — it must count what this rank can
-    actually reach, not what the box has.
-    """
-    import ctypes
-    try:
-        lib = ctypes.CDLL('libcuda.so.1')
-        if lib.cuInit(0) != 0:
-            return 0
-        n = ctypes.c_int(0)
-        if lib.cuDeviceGetCount(ctypes.byref(n)) != 0:
-            return 0
-        return n.value
-    except (OSError, AttributeError):
-        return 0
-
-
-def _check_one_gpu_per_rank(comm, device):
-    """**One GPU per rank is a contract, not a preference.** Fail loudly when it is broken.
-
-    Collective. Raises on every rank or none — the flag is allreduced first, because an
-    exception on one rank alone leaves the others in the next collective forever, which is
-    the failure this check exists to replace.
-
-    WHAT GOES WRONG WITHOUT IT, measured on 2 x RTX 3090 with ``mpirun -n 4``: ``local_rank()``
-    hands back 0,1,2,3; devices 2 and 3 do not exist; ``gpu_set_device`` fails and the engine
-    warns and **falls back to the default device** (dmrg_qops.cpp:802-804). Three ranks then
-    pile onto card 0 — observed as 813 MiB on GPU 0 against 270 MiB on GPU 1 — NCCL switches
-    itself off because the duplicate-device check fires, and the run **hangs**: two ranks
-    spinning at 99% CPU in the MPI progress loop, two idle at 3%, 0% GPU utilisation on both
-    cards, for minutes, where the same job at 2 ranks finished in 10 seconds.
-
-    Every part of that is silent. The `cudaSetDevice` warning goes to stderr among the launcher
-    noise, and nothing else says the layout is wrong. On a cluster that is a wasted allocation
-    with no diagnosis, so a message at startup is worth strictly more than a fallback.
-
-    An explicit ``gpu_device`` is left alone: passing one is a deliberate statement about
-    placement, and this module should not overrule it.
-    """
-    from mpi4py import MPI       # already imported: the caller resolved a communicator
-
-    ndev = cuda_device_count()
-    bad = 1 if (ndev > 0 and device >= ndev) else 0
-    if comm.allreduce(bad, op=MPI.MAX) == 0:
-        return
-
-    local = comm.Split_type(MPI.COMM_TYPE_SHARED, comm.Get_rank())
-    nlocal = local.Get_size()
-    local.Free()
-    raise RuntimeError(
-        'one GPU per rank is required, and this launch does not provide it: rank %d resolved '
-        'gpu_device=%d but only %d CUDA device(s) are visible, with %d rank(s) on this node.\n'
-        'The engine would fall back to the default device, piling several ranks onto card 0 — '
-        'measured to HANG rather than merely run slowly.\n'
-        'Launch one rank per GPU (-n <number of GPUs>), or set gpu_device explicitly if you '
-        'really intend to share a card.'
-        % (comm.Get_rank(), device, ndev, nlocal))
-
-
-def launcher_size():
-    """Number of ranks according to the launcher's environment, or 1 when not under one.
-
-    Read from the environment rather than from ``mpi4py``, deliberately: importing
-    ``mpi4py.MPI`` calls ``MPI_Init_thread``, and a serial run must not pay that (nor
-    acquire a second owner of ``MPI_Finalize``) merely to discover it is serial. The
-    engine's own ``MPI_Initialized`` check makes either order safe once we do import it
-    (``src/qops/mpi.cpp:38``), so this is about not importing at all.
-
-    A launcher that sets none of these reads as size 1, which under-reports rather than
-    over-reports: the consequence is that ``_solve`` skips the integral broadcast, leaving
-    exactly the behaviour that existed before it. Add variables here, never a default of
-    "assume parallel".
-    """
-    for var in ('OMPI_COMM_WORLD_SIZE', 'PMI_SIZE', 'SLURM_NTASKS',
-                'MV2_COMM_WORLD_SIZE'):
-        val = os.environ.get(var)
-        if val is not None:
-            try:
-                return max(1, int(val))
-            except ValueError:
-                pass
-    return 1
-
-
-def _resolve_comm(comm=None):
-    """The communicator the solve will actually run on, or ``None`` when this run is serial.
-
-    ``comm=None`` means ``MPI_COMM_WORLD`` to the engine (``_engine_kwargs`` drops the key
-    and the C++ side reads that as world), so it must mean the same here: synchronizing over
-    a different communicator than the solve runs on would agree the wrong set of ranks.
-    """
-    if comm is not None:
-        return comm if comm.Get_size() > 1 else None
-    if launcher_size() < 2:
-        return None                 # serial: never import mpi4py, see launcher_size()
-    from mpi4py import MPI
-    return MPI.COMM_WORLD if MPI.COMM_WORLD.Get_size() > 1 else None
 
 
 def sync_orbitals(obj, comm=None):
@@ -346,74 +196,7 @@ def sync_orbitals(obj, comm=None):
     return obj
 
 
-def _bcast_integrals(comm, h, g, ecore):
-    """Replace the active-space integrals with rank 0's. Collective. Returns ``(h, g, ecore)``.
-
-    WHY THIS EXISTS. Under the documented launch — ``srun --mpi=pmix -n <ranks> ... python
-    driver.py`` — every rank is an independent Python process that runs the whole script, so
-    every rank derives its own active-space integrals, and nothing makes them agree. See
-    ``sync_orbitals`` for the measured size of that disagreement: it is milli-Hartree, not
-    round-off, because a degenerate active space leaves the orbital basis itself undetermined.
-
-    THIS IS THE BACKSTOP, NOT THE PRIMARY FIX. ``sync_orbitals`` addresses the cause and
-    moves O(nao·nmo) numbers; this moves O(ncas⁴) and addresses the symptom. It is kept
-    because it is the only thing that makes the Hamiltonian *bit*-identical across ranks —
-    synchronized orbitals still leave each rank running its own threaded ao2mo, which issue
-    #6 showed is not byte-reproducible — and bit-determinism is a guaranteed property of this
-    repo, not a nice-to-have. With orbitals synchronized the arrays it moves are already
-    equal to ~1e-13, so it is insurance whose cost is bandwidth, not correctness.
-
-    CALLED ON THE INTEGRALS AS PYSCF HANDS THEM OVER, before ``_normalize_integrals``. That
-    is deliberate and it is where the volume goes: CASCI/CASSCF pass a 4-fold-packed
-    ``(npair, npair)`` ERI, and normalization is what expands it to a dense ``ncas⁴``.
-    Broadcasting the packed form moves **~4× less** — at ncas = 50, 13 MB rather than 50 MB
-    — for exactly the same result, since ``restore(1)`` is a deterministic reshape every rank
-    can do for itself. The UHF blocks arrive already dense, so they are unchanged by this.
-
-    The shapes are checked before the payload rather than assumed. A shape disagreement means
-    the ranks disagree about the active space itself, which no broadcast can repair — and an
-    unchecked ``Bcast`` into a differently-sized buffer is a memory error or silent
-    truncation, so the check is what turns a corrupt run into a message. It is also the only
-    cross-rank consistency check on the Hamiltonian that exists; ``qops_all_agree_u64``
-    covers block-set structure only.
-
-    Non-root ranks receive into **copies**, and the copies are what the caller gets back.
-    ``Bcast`` writes into its receive buffer and ``_c`` does not necessarily own its output —
-    ``numpy.ascontiguousarray`` returns its argument unchanged when it is already contiguous
-    fp64 — so receiving in place would silently overwrite PySCF's own ``get_h1eff()`` result
-    mid-CASSCF. Rank 0 needs no copy: it is the send side and its buffer is only read.
-    """
-    def parts(x):
-        return [_c(v) for v in x] if isinstance(x, (tuple, list)) else [_c(x)]
-
-    def rebuild(x, new):
-        return tuple(new) if isinstance(x, (tuple, list)) else new[0]
-
-    arrays = parts(h) + parts(g)
-    shapes = [a.shape for a in arrays]
-    if comm.bcast(shapes, root=0) != shapes:
-        raise ValueError(
-            'MPI rank %d disagrees with rank 0 about the active-space integral shapes '
-            '(%s here). The ranks are not solving the same active space, which the '
-            'integral broadcast cannot fix — check that every rank builds the same CAS.'
-            % (comm.Get_rank(), shapes))
-
-    if comm.Get_rank() != 0:
-        arrays = [a.copy() for a in arrays]
-    for a in arrays:
-        comm.Bcast(a, root=0)
-
-    nh = len(h) if isinstance(h, (tuple, list)) else 1
-    return (rebuild(h, arrays[:nh]), rebuild(g, arrays[nh:]),
-            comm.bcast(float(ecore), root=0))
-
-
 # ------------------------------------------------------------------- normalizers
-
-def _c(a):
-    """Dense, C-contiguous, fp64 — what the nanobind signatures take."""
-    return numpy.ascontiguousarray(a, dtype=numpy.double)
-
 
 def _unpack_nelec(nelec, spin=0):
     """``(na, nb)``. CASCI/CASSCF always pass a tuple; accept an int for direct calls."""
@@ -469,6 +252,7 @@ def _normalize_integrals(h1e, eri, norb):
         return h, g
     # restricted: restore(1) unpacks 4-fold symmetry and passes a dense array through
     return _c(h1e), _c(ao2mo.restore(1, numpy.asarray(eri), norb))
+
 
 # --------------------------------------------------- sweep schedules (NOT WIRED UP YET)
 #
@@ -571,6 +355,15 @@ class DMRGCI(lib.StreamObject):
         ``approx_e_conv`` are the cheaper schedule used by ``approx_kernel``
         during CASSCF micro-iterations.
 
+    Orbital reordering
+        ``reorder`` = ``'off'`` (default), ``'fiedler'`` (order from the exchange
+        integrals — free) or ``'fiedler-mi'`` (order from the mutual information of
+        a probe solve at ``reorder_bond``, which costs one extra small DMRG).
+        Restricted and unrestricted both. The permutation is internal: every RDM
+        and entropy is pulled back to the caller's orbital order, so a reordered
+        run is a drop-in replacement. ``'off'`` is bit-identical to the solver
+        without this feature.
+
     Engine gates
         ``gpu`` (always True), ``ooc``, ``profiling`` (0-3), ``n_threads``,
         ``gpu_device``, ``pq_stored``, ``scratch_dir``, and ``tuning`` — a dict
@@ -622,6 +415,12 @@ class DMRGCI(lib.StreamObject):
         self.approx_n_sweeps = 8            # approx_kernel: fewer sweeps ...
         self.approx_e_conv = 1e-5           # ... and a looser criterion (this is the real lever)
 
+        # --- orbital reordering (see the module-level block above) ---
+        # 'off' is the default and must stay bit-identical to no reordering code at all: the
+        # permutation is never built, the integrals are never copied, nothing is pulled back.
+        self.reorder = 'off'                # 'off' | 'fiedler' | 'fiedler-mi'
+        self.reorder_bond = None            # 'fiedler-mi' probe M; None = max(16, max_bond//8)
+
         # --- engine gates (docs/api.md) ---
         self.gpu = True                     # ALWAYS the GPU engine, passed explicitly
         self.ooc = ooc                      # None = engine default; True for big CAS
@@ -651,6 +450,8 @@ class DMRGCI(lib.StreamObject):
         self.lindep = 1e-14                 # ... onto whichever solver is installed
 
         self._drv = None                    # the live session; holds the MPS
+        self._order = None                  # chain site i holds original orbital _order[i]
+        self._order_inv = None              # argsort(_order); pulls engine results back
         self._last = {}
         self._ncall = 0
         self._warned_sym = False
@@ -669,6 +470,14 @@ class DMRGCI(lib.StreamObject):
                  self.n_sweeps, self.e_conv)
         log.info('approx_kernel: n_sweeps = %d  e_conv = %g',
                  self.approx_n_sweeps, self.approx_e_conv)
+        if self.reorder != 'off':
+            probe = ('' if self.reorder != 'fiedler-mi' else
+                     '  probe_bond = %d' % min(self.reorder_bond
+                                               or max(16, self.max_bond // 8), self.max_bond))
+            log.info('reorder = %s%s  (results are pulled back to the input orbital order)%s',
+                     self.reorder, probe,
+                     '' if self._order is None else '\n           order = %s'
+                     % self._order.tolist())
         dev = self.resolved_gpu_device()
         how = ('runtime default = device 0' if dev < 0 else 'device %d' % dev)
         if self.gpu_device is None:
@@ -819,6 +628,7 @@ class DMRGCI(lib.StreamObject):
 
         q = _import_qops(self.module_path)
         self.cleanup()                      # the session holds at most one MPS
+        h, g = self._reorder_integrals(q, h, g, norb, na, nb, ecore, tag, log)
         args = (h + g) if isinstance(h, tuple) else (h, g)
         drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
         self._drv = drv
@@ -827,6 +637,83 @@ class DMRGCI(lib.StreamObject):
         e, dw = drv.compute(self.max_bond, n_sweeps,
                             warmup_bond=self.warmup_bond, e_conv=e_conv)
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
+
+    def _reorder_integrals(self, q, h, g, norb, na, nb, ecore, tag, log):
+        """Pick the chain order and permute the integrals into it. Returns ``(h, g)``.
+
+        ``reorder = 'off'`` returns the arguments untouched and clears the stored
+        permutation, so nothing downstream pulls anything back — that is what keeps the
+        default bit-identical.
+
+        WHEN THE PERMUTATION IS RECOMPUTED. ``kernel()`` recomputes; ``approx_kernel()``
+        reuses whatever the last ``kernel()`` chose. Reordering invalidates MPS reuse and
+        interacts with the CASSCF DIIS history (orbital-optimization.md:313), so re-deriving
+        it every micro-iteration would make the active space jump around underneath the
+        orbital optimizer — and for ``'fiedler-mi'`` it would also buy a whole extra DMRG per
+        micro-iteration, which is exactly the cost ``approx_kernel`` exists to avoid.
+
+        COLLECTIVE. The probe solve is an ordinary engine call, so every rank runs it in
+        lockstep on the already-broadcast integrals. The resulting order is nevertheless
+        pinned to rank 0 and broadcast: it is a scalar decision in the repo's sense, and two
+        ranks whose eigensolvers tie a pair of degenerate orbitals differently would build
+        different Hamiltonians from the same integrals.
+        """
+        if self.reorder == 'off':
+            self._order = self._order_inv = None
+            return h, g
+        if self.reorder not in ('fiedler', 'fiedler-mi'):
+            raise ValueError("reorder must be 'off', 'fiedler' or 'fiedler-mi'; got %r"
+                             % (self.reorder,))
+
+        reuse = tag != 'kernel' and self._order is not None and len(self._order) == norb
+        if reuse:
+            log.debug('reorder: reusing the permutation from the last kernel() (%s)',
+                      self.reorder)
+            order = self._order
+        elif self.reorder == 'fiedler':
+            order = fiedler_order(exchange_interaction_matrix(h, g))
+        else:
+            probe = self.reorder_bond or max(16, self.max_bond // 8)
+            probe = min(int(probe), self.max_bond)
+            log.info('reorder: probe solve at max_bond = %d for the mutual information', probe)
+            args = (h + g) if isinstance(h, tuple) else (h, g)
+            sol = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
+            try:
+                sol.compute(probe, self.approx_n_sweeps, warmup_bond=self.warmup_bond,
+                            e_conv=self.approx_e_conv)
+                mi = numpy.asarray(sol.mutual_information(), dtype=float)
+            finally:
+                sol.cleanup()
+            order = fiedler_order(mi)
+
+        comm = _resolve_comm(self.comm)
+        if comm is not None:
+            order = comm.bcast(numpy.asarray(order, dtype=int), root=0)
+        order = numpy.asarray(order, dtype=int)
+        if sorted(order.tolist()) != list(range(norb)):
+            raise RuntimeError('reorder produced %r, which is not a permutation of %d '
+                               'orbitals' % (order.tolist(), norb))
+
+        self._order, self._order_inv = order, invert_order(order)
+        if not reuse:
+            log.info('reorder[%s] = %s', self.reorder, order.tolist())
+        return reorder_integrals(h, g, order)
+
+    def _pull_back(self, x, spin_orbital=False):
+        """Undo the chain permutation on an engine result, in place of the caller's order.
+
+        Everything the session returns is indexed by CHAIN SITE. Handing that back unpermuted
+        is the failure mode this whole feature has to avoid: a CASSCF orbital gradient built
+        from RDMs in the wrong orbital order is not an approximation, it is a different
+        molecule, and nothing about the shapes or the trace would show it.
+
+        Applies to every axis, so it covers 1-RDMs (2 axes), 2-RDMs (4) and MI matrices (2).
+        """
+        if self._order_inv is None:
+            return x
+        inv = spin_orbital_index(self._order_inv) if spin_orbital else self._order_inv
+        x = numpy.asarray(x)
+        return x[numpy.ix_(*([inv] * x.ndim))]
 
     def _sync_integrals(self, h, g, ecore, log):
         """Make rank 0's Hamiltonian everyone's. Returns ``(h, g, ecore)``, broadcast or not.
@@ -933,9 +820,9 @@ class DMRGCI(lib.StreamObject):
         return self._drv
 
     def make_rdm1s(self, state, norb, nelec, **kwargs):
-        """``(dm1a, dm1b)``, ``dm1[p,q] = <a^+_q a_p>``."""
+        """``(dm1a, dm1b)``, ``dm1[p,q] = <a^+_q a_p>``, in the CALLER's orbital order."""
         dm1a, dm1b = self._session().make_rdm1()
-        return dm1a, dm1b
+        return self._pull_back(dm1a), self._pull_back(dm1b)
 
     def make_rdm1(self, state, norb, nelec, **kwargs):
         """Spin-traced 1-RDM."""
@@ -951,7 +838,11 @@ class DMRGCI(lib.StreamObject):
         2-tuple / 3-tuple shapes: umc1step.py:319 indexes ``casdm1[0]``.
         """
         drv = self._session()
-        return drv.make_rdm1(), drv.make_rdm2()
+        dm1s, dm2s = drv.make_rdm1(), drv.make_rdm2()
+        if self._order_inv is None:
+            return dm1s, dm2s
+        return (tuple(self._pull_back(x) for x in dm1s),
+                tuple(self._pull_back(x) for x in dm2s))
 
     def make_rdm12(self, state, norb, nelec, **kwargs):
         """Spin-traced ``(casdm1, casdm2)`` — the hot path of restricted CASSCF.
@@ -979,7 +870,13 @@ class DMRGCI(lib.StreamObject):
         if self.ab_ovlp is None:
             ss = drv.measure_s2()
         else:
-            ss = drv.measure_s2(ab_ovlp=_c(self.ab_ovlp))
+            # ab_ovlp is given in the CALLER's orbital order, and the engine contracts it
+            # against RDMs indexed by chain site — so it has to go IN through the forward
+            # permutation, not the inverse. Silent otherwise: <S^2> stays finite and plausible.
+            w = numpy.asarray(self.ab_ovlp)
+            if self._order is not None:
+                w = w[numpy.ix_(self._order, self._order)]
+            ss = drv.measure_s2(ab_ovlp=_c(w))
         s = 0.5 * (numpy.sqrt(1.0 + 4.0 * ss) - 1.0)
         return ss, 2.0 * s + 1.0
 
@@ -1009,7 +906,8 @@ class DMRGCI(lib.StreamObject):
         Bounded by ln 4 (four states per spatial orbital). Zero for a single
         determinant, so these are a measure of how multireference each orbital is.
         """
-        return self._session().orbital_entropy()
+        s1 = numpy.asarray(self._session().orbital_entropy(), dtype=float)
+        return s1 if self._order_inv is None else s1[self._order_inv]
 
     def spin_orbital_entropy(self):
         """Single-orbital entropies per SPIN orbital (nats), `2*norb` values, index `i*2+s`
@@ -1021,7 +919,8 @@ class DMRGCI(lib.StreamObject):
         RDM pass can be checked against each other (verified to 1e-16 either side of the
         bracket above, which is how we know the entropy code itself is faithful).
         """
-        return self._session().spin_orbital_entropy()
+        s1s = numpy.asarray(self._session().spin_orbital_entropy(), dtype=float)
+        return s1s if self._order_inv is None else s1s[spin_orbital_index(self._order_inv)]
 
     def mutual_information(self, spin_orbital=False):
         """Orbital-pair mutual information `I_pq = ½(S1_p + S1_q − S2_pq)`, nats.
@@ -1032,7 +931,8 @@ class DMRGCI(lib.StreamObject):
         costs an extra exact pass over renormalized transition operators, the
         spin-orbital one is assembled from the RDMs.
         """
-        return self._session().mutual_information(spin_orbital=spin_orbital)
+        mi = self._session().mutual_information(spin_orbital=spin_orbital)
+        return self._pull_back(mi, spin_orbital=spin_orbital)
 
     # Deliberately NOT defined, because PySCF probes them with getattr and a stub
     # that raises would pass the truthiness guard and then crash uncaught:

@@ -150,6 +150,49 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 | `scratch_dir` | `pyscf.lib.param.TMPDIR/dmrg` | OOC scratch root. Deliberately **not** the engine's own chain, which ends at the working directory |
 | `want_s2` | `True` | measure $\langle \hat S^2\rangle$ alongside the energy (an extra pass per call) |
 | `comm` | `None` | mpi4py communicator; `None` = `MPI_COMM_WORLD` |
+| `reorder` | `'off'` | orbital reordering: `'off'`, `'fiedler'`, `'fiedler-mi'` — see below |
+| `reorder_bond` | `None` | `'fiedler-mi'` probe $M$; `None` = `max(16, max_bond // 8)` |
+
+### Orbital reordering {#sec-reorder}
+
+DMRG represents a 1D chain, so the bond dimension needed at a cut is set by the entanglement
+*across* that cut, and strongly entangled orbitals placed far apart are expensive. Orbital order
+is not physics — the exact CI energy is invariant under a permutation — so any gain at fixed
+`max_bond` is free. This engine has no ordering concept of its own: the chain order **is** the
+integral index order, so `DMRGCI` permutes `h1e`/`eri` before building the session and pulls
+every result back afterwards.
+
+| `reorder` | interaction matrix | cost |
+|---|---|---|
+| `'off'` | — | bit-identical to the solver without this feature |
+| `'fiedler'` | exchange integrals $K_{pq} = \lvert (pq\vert qp)\rvert$ | free |
+| `'fiedler-mi'` | mutual information of a probe solve at `reorder_bond` | one extra small DMRG |
+
+Both take the [Fiedler order](https://doi.org/10.1063/1.4939000) — the second eigenvector of the
+interaction graph's Laplacian — and both work on the unrestricted path, where the surrogate uses
+Block2's reduction ($h_\alpha + h_\beta$, $g_{\alpha\alpha} + 2g_{\alpha\beta} + g_{\beta\beta}$).
+
+Measured on N₂/6-31G CAS(10e,8o) stretched to 1.6 Å, judged by the converged MI's own cost
+function $\sum_{pq} I_{pq}\lvert p-q\rvert$: canonical 6.159, `'fiedler'` 5.465 (−11.3 %),
+`'fiedler-mi'` 4.853 (−21.2 %). At $M = 24$ that is $E = -108.6406$, $-108.6748$ and $-108.8175$
+against $-108.8205$ exact — the reordering recovers 177 of the 180 mHa the canonical order was
+missing. One cell, so read it as an existence proof rather than a rule; but the surrogate is
+clearly not a free substitute for the MI, having bought a fifth of what the MI bought.
+
+::: {.callout-note title="The permutation is internal"}
+`make_rdm1s`, `make_rdm12s`, `orbital_entropy`, `spin_orbital_entropy` and
+`mutual_information` are all returned in **your** orbital order, so a reordered run is a drop-in
+replacement. `ab_ovlp` goes the other way — you supply it in your order and the solver permutes
+it in. The one thing you must not do is read `mc.mo_coeff` against un-pulled-back results from
+somewhere else: a CASSCF orbital gradient built in the chain order is not an approximation, it
+is a different molecule, and nothing about the shapes or traces would show it. That pull-back is
+what `tests/python/test_orbital_reordering.py` gates, element for element against a canonical
+run at the exact-CI bond dimension.
+:::
+
+`kernel()` recomputes the permutation; `approx_kernel()` reuses whatever the last `kernel()`
+chose, because re-deriving it every CASSCF micro-iteration would move the active space underneath
+the orbital optimizer (and, for `'fiedler-mi'`, cost a DMRG each time).
 
 `resolved_scratch_dir()` and `resolved_gpu_device()` report what the resolution chains actually
 produced, and `dump_flags()` prints both — the only place that answers "which GPU is this on, and

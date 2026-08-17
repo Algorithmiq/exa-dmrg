@@ -6,7 +6,18 @@
 # Editable on purpose: this is developed in-tree, and an editable install keeps `__file__`
 # pointing at python/gpu_dmrg_scf.py so edits take effect with no reinstall.
 #
-# Two modules, deliberately separate rather than one. `unrestricted_FCIDUMP` is a standing
+# `utils` holds everything in the interface that is NOT about PySCF — locating the built
+# extension, the launcher/device layout, MPI array broadcasts, the orbital-reordering algebra
+# — so `gpu_dmrg_scf` is the PySCF surface and nothing else. It imports neither `pyscf` nor
+# `_dmrg_qops` at module scope, which is what lets those helpers be tested on a machine with
+# neither, and `gpu_dmrg_scf` re-exports all of it so existing imports still resolve.
+#
+# CAVEAT ON THE NAME: these are installed FLAT, so this claims the top-level `utils` module
+# name in whatever environment it is installed into. Fine in a dedicated venv, a collision
+# waiting to happen in a shared one. Renaming it (`dmrg_utils`) is a one-line change here plus
+# one import line in gpu_dmrg_scf.py; the alternative is turning python/ into a real package.
+#
+# Three modules, deliberately separate rather than one. `unrestricted_FCIDUMP` is a standing
 # part of the starting-guess pipeline — it is how an active space leaves here and reaches
 # an external SCI solver — but it shares nothing with the fcisolver: no engine import, no
 # session, no MPI, and it writes SBD's interleaved spin-orbital index convention rather
@@ -33,4 +44,4 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "pyscf>=2.5"]
 
 [tool.setuptools]
-py-modules = ["gpu_dmrg_scf", "unrestricted_FCIDUMP"]
+py-modules = ["gpu_dmrg_scf", "utils", "unrestricted_FCIDUMP"]
