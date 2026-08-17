@@ -41,6 +41,12 @@ mc.kernel()
 `DMRGCI` is the **solver**; `DMRGCASCI` / `DMRGSCF` are the **shortcuts**. The naming follows
 dmrgscf, where `DMRGCI` is likewise the solver class.
 
+**Which entry point.** This one when you want PySCF's machinery wrapped around the solve —
+orbital optimization, active-space selection, natural orbitals, gradients, scanners. The
+`_dmrg_qops` session directly ([Python API](api.md)) when the *sweep* is what you are steering:
+its schedule, the retained MPS, `project()` ladders, the engine gates. Same engine either way,
+and the two mix — *Bond-dimension ladders* below drops to the session from inside a PySCF run.
+
 ::: {.callout-note title="Installation"}
 Two separate things: the **extension** `_dmrg_qops` is a CMake build artifact (never
 pip-installed), and the **interface** `gpu_dmrg_scf` is `pip install -e python/`. The install

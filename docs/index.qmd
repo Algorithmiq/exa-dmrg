@@ -14,8 +14,6 @@ chemistry: C++20 core, CUDA (cuBLAS) backend, Python interface, MPI parallelism.
 | [Examples](examples/index.qmd) | illustrative quantum-chemistry runs covering the full API surface |
 | [Performance](performance/index.qmd) | GPU throughput, multi-GPU/multi-node scaling, memory footprints |
 
-There are **two ways in**. Drive the engine directly through the `_dmrg_qops` session — full
-control over the sweep schedule, the retained MPS, `project()` ladders and every engine gate
-([Python API](api.md)). Or hand it to PySCF as an `fcisolver` and let stock `mcscf` do the
-orbital optimization, active-space selection and property evaluation around it
-([PySCF interface](pyscf.qmd)).
+**Two ways in:** drive the engine directly through the `_dmrg_qops` session when the sweep is
+what you are steering ([Python API](api.md)), or hand it to PySCF as an `fcisolver` and let
+stock `mcscf` work around it ([PySCF interface](pyscf.qmd)).
