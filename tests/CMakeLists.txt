@@ -460,6 +460,21 @@ add_test(NAME twogpu_2rank
 set_tests_properties(twogpu_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
+# Report the two launcher gates above HONESTLY when they self-skip. Both need >= 2 CUDA devices
+# and exit 0 when they do not have them, so on a 1-GPU box ctest counted two green rows for runs
+# that measured nothing and still printed "100% tests passed". SKIP_REGULAR_EXPRESSION makes that
+# visible without touching the skip mechanics: the row becomes ***Skipped and ctest lists it under
+# "The following tests did not run", which is the difference between a suite that is green and a
+# suite that is green *because nothing ran*. Safe against false positives — "SKIP:" is printed by
+# mpi2_driver.py/twogpu_2rank.py only on the skip paths, never during a real run.
+#
+# Scoped to these two on purpose. The GPU-only C++ tests self-skip the same way but say
+# "SKIP (no CUDA device)", and the DMRG_QOPS_GPU=1 sweep variants do not skip at all — they fall
+# back to the CPU path and pass. Both want fixing; both are pre-existing and belong in their own
+# change, not smuggled in behind a regex that would half-match them.
+set_tests_properties(pyscf_dmrgci_mpi2 twogpu_2rank PROPERTIES
+    SKIP_REGULAR_EXPRESSION "SKIP:")
+
 # Mode A (stored P/Q, DMRG_QOPS_PQ_STORED=1): the GPU grow renormalizes P/Q recursively instead
 # of forming them on demand. Gate the mode serially and distributed (H4 = FCI either way).
 add_test(NAME qops_sweep_gpu_modeA COMMAND test_qops_sweep
