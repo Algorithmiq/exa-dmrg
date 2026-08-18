@@ -21,9 +21,12 @@ working and existing callers did not have to change.
 
 import os
 import sys
+import numpy as np
+from collections import defaultdict
 
 import numpy
-
+from typing import TYPE_CHECKING
+_BASIS = ['0','+','-', '2']
 __all__ = ['local_rank', 'launcher_size', 'cuda_device_count', 'fiedler_order',
            'ordering_cost', 'exchange_interaction_matrix', 'reorder_integrals',
            'invert_order', 'spin_orbital_index']
@@ -395,3 +398,118 @@ def spin_orbital_index(inv):
     """`inv` lifted to spin-orbital indexing `p*2+s`, for use as a fancy index."""
     inv = numpy.asarray(inv, dtype=int)
     return (2 * inv[:, None] + numpy.arange(2)[None, :]).ravel()
+
+def ci_encoding(wfn, ncas, verbose=False) -> tuple[np.ndarray, np.ndarray]:
+    """PySCF (alpha_str, beta_str) dets -> block2 SZ (dets, dvals)."""
+    dets = np.zeros((len(wfn), ncas), dtype=np.uint8)
+    dvals = np.zeros(len(wfn))
+    if verbose:
+        print("Alpha\tBeta\tDET\tCoeff")
+    for k, ((sa, sb), coeff) in enumerate(wfn):
+        for i in range(ncas):
+            m = 1 << i
+            dets[k, i] = (1 if sa & m else 0) + (2 if sb & m else 0)
+        nperm = sum(bin(sa >> (q + 1)).count("1")
+                    for q in range(ncas) if sb & (1 << q))
+        dvals[k] = coeff * (-1.0) ** nperm
+        if verbose:
+            s = "".join("0ab2"[x] for x in dets[k])
+            print(f"{np.binary_repr(sa, ncas)}\t{np.binary_repr(sb, ncas)}"
+                  f"\t{s[::-1]}\t{coeff}")
+    return dets, dvals
+
+QLOC = [(0, 0), (1, 1), (1, -1), (2, 0)]   # 0, a, b, 2  ->  (dN, d2Sz)
+
+def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
+    dets = np.asarray(dets, dtype=np.int64)
+    cols = {tuple(d): np.array([c]) for d, c in zip(dets, dvals)}
+    qtot = (sum(QLOC[n][0] for n in dets[0]), sum(QLOC[n][1] for n in dets[0]))
+    qleft, tensors, bond_qs, disc = [(0, 0)], [], [[(0, 0)]], 0.0
+
+    for i in range(ncas):
+        Dl = len(qleft)
+        suffixes = sorted({k[1:] for k in cols})
+        cidx = {s: j for j, s in enumerate(suffixes)}
+        M = np.zeros((Dl, 4, len(suffixes)))
+        for k, v in cols.items():
+            M[:, k[0], cidx[k[1:]]] = v
+        Mf = M.reshape(Dl * 4, -1)
+
+        rows = defaultdict(list)
+        for a in range(Dl):
+            for n in range(4):
+                rows[(qleft[a][0] + QLOC[n][0], qleft[a][1] + QLOC[n][1])].append(a * 4 + n)
+        colq = defaultdict(list)
+        for s, j in cidx.items():
+            qs = (sum(QLOC[n][0] for n in s), sum(QLOC[n][1] for n in s))
+            colq[(qtot[0] - qs[0], qtot[1] - qs[1])].append(j)
+
+        pieces = []
+        for q, ri in rows.items():
+            ci = colq.get(q)
+            if ci is None: continue
+            sub = Mf[np.ix_(ri, ci)]
+            if not np.any(sub): continue
+            pieces.append((q, ri, ci) + np.linalg.svd(sub, full_matrices=False))
+
+        allsv = np.concatenate([p[4] for p in pieces])
+        order = np.argsort(allsv)[::-1]
+        keep = allsv[order] > tol
+        if Dmax is not None: keep[Dmax:] = False
+        thr = allsv[order][keep].min()
+        disc += (allsv[order][~keep] ** 2).sum()
+
+        blks, colbuf, newq = [], np.zeros((0, len(suffixes))), []
+        for q, ri, ci, U, s, Vh in pieces:
+            r = int((s >= thr).sum())
+            if r == 0: continue
+            b = np.zeros((Dl * 4, r)); b[ri] = U[:, :r]; blks.append(b)
+            cb = np.zeros((r, len(suffixes))); cb[:, ci] = s[:r, None] * Vh[:r]
+            colbuf = np.vstack([colbuf, cb]); newq += [q] * r
+        tensors.append(np.concatenate(blks, axis=1).reshape(Dl, 4, len(newq)))
+        cols = {s: colbuf[:, cidx[s]].copy() for s in suffixes}
+        qleft = newq; bond_qs.append(list(qleft))
+
+    tensors[-1] = np.einsum('anb,b->an', tensors[-1], cols[()])[:, :, None]
+    return tensors, bond_qs, disc
+
+def ci_to_dets(civec, norb, nelec, ncore=0, tol=1e-8):
+    if hasattr(civec, '_strs'):          # SCIvector
+        strsa, strsb = civec._strs
+    else:                                # dense FCI / CASCI vector
+        na, nb = nelec
+        strsa = cistring.make_strings(range(norb), na)
+        strsb = cistring.make_strings(range(norb), nb)
+    arr = np.asarray(civec)
+    assert arr.shape == (len(strsa), len(strsb))
+    core = (1 << ncore) - 1
+    dets = [(((int(strsa[ia]) << ncore) | core,
+            (int(strsb[ib]) << ncore) | core), arr[ia, ib])
+            for ia, ib in zip(*np.where(abs(arr) > tol))]
+    dets.sort(key=lambda x: -abs(x[1]))
+    return dets
+if __name__ == '__main__' :
+    
+    import pyscf
+    from pyscf import gto, scf, mcscf, ci, fci
+    from pyscf.fci import cistring
+
+    test_mol = gto.Mole()
+    test_mol.atom = 'Li 0 0 0; H 0 0 1.6'
+    test_mol.basis = 'sto-3g'
+    test_mol.build()
+    
+    mf = scf.RHF(test_mol).run()
+    
+    cisd = ci.CISD(mf)
+    cisd.kernel()
+    
+    norb, nelec = mf.mo_coeff.shape[1], test_mol.nelec
+    print(norb, nelec)
+    fcivec = ci.cisd.to_fcivec(cisd.ci, norb, nelec)
+    dets = ci_to_dets(fcivec, norb, nelec)
+    encoded_dets = ci_encoding(dets, 6, verbose=True)
+    tensors, bond_qs, disc = dets_to_mps(*encoded_dets, 6)
+    print("MPS tensors shapes:", [t.shape for t in tensors])
+    print("Bond quantum numbers:", bond_qs)
+    print("Discarded weight:", disc)
