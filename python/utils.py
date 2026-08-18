@@ -418,65 +418,205 @@ def ci_encoding(wfn, ncas, verbose=False) -> tuple[np.ndarray, np.ndarray]:
                   f"\t{s[::-1]}\t{coeff}")
     return dets, dvals
 
+# Sector order within a bond. Ascending (N, -2Sz), which on a single orbital reproduces QLOC —
+# and therefore the engine's kSiteQN (include/qops/blocksparse.hpp) — exactly. That is not
+# cosmetic: the last bond of the chain has to line up index-for-index with the 4-state basis
+# `init_renorm_block` builds, or the seed cannot be chained onto it. See mps_env_isometries.
+def _qkey(q):
+    return (q[0], -q[1])
 
 
 def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
+    """CI wavefunction -> RIGHT-canonical MPS, per Li 2021 (Electron. Struct. 3 014001) §2.2.
+
+    Right-canonical because that is the form this engine seeds. The DMRG warm-up builds the
+    environment chain leftward from orbital K-1 and stores one isometry per site in ``CenvBc``
+    (``src/qops/dmrg_qops.cpp``); the reseed path adopts those isometries verbatim and rebuilds
+    every operator block around them. A left-canonical chain -- what the previous version of this
+    function returned, and what a naive left-to-right SVD sweep gives you -- describes the system
+    side and cannot be handed to that path without re-canonicalizing first.
+
+    The paper's algorithm, and the correspondence to what is computed below:
+
+      Eq. (5)   bipartition at each bond into |n_l> (orbitals 0..i-1) and |n_r> (orbitals i..K-1)
+      Eq. (6)   SVD of the coefficient matrix, Psi^lr = U sigma V^dagger
+      Eq. (9)   |v_alpha> = sum_r |n_r> V*_{r alpha}  -- the RIGHT renormalized states
+      Eq. (11)  T^{n_i}_{alpha_l alpha_r} = <n_i v_{alpha_r} | v_{alpha_l}>, the site tensor
+
+    Choosing {|v_alpha>} on every bond is what the paper calls the right canonical form. It gives
+    sum_{n,r} T[l,n,r] T[l',n,r] = <v_l|v_l'> = delta, i.e. ``tensors[i]`` is an isometry read as
+    a (4*Dr x Dl) matrix -- exactly the condition on a ``BlockC`` truncation matrix.
+
+    Because Psi is an eigenfunction of N and Sz, the SVD is done per (N, 2Sz) sector, so every
+    bond state carries a definite quantum number (the paper makes the same observation for the
+    reduced density matrix). Bonds come out sector-CONTIGUOUS and in ``_qkey`` order, which is the
+    sector-ordered basis layout the block-sparse engine assumes.
+
+    Args:
+        dets:  (ndet, ncas) occupations in {0, 1, 2, 3} == {empty, a, b, doubly}, as returned by
+               ``ci_encoding`` -- which already applies the paper's Eq. (13) phase that converts
+               PySCF's (alpha-string, beta-string) ordering to occupation-number ordering.
+        dvals: (ndet,) coefficients matching ``dets``.
+        Dmax:  optional bond-dimension cap; ``None`` keeps every state above ``tol``.
+        tol:   singular values at or below this are discarded.
+
+    Returns:
+        ``(tensors, bond_qs, disc)``
+
+        tensors[i]  ndarray (D_i, 4, D_{i+1}); ``tensors[i][l, n, r]`` is Eq. (11).
+        bond_qs[i]  list of (N, 2Sz) for bond i, the bond to the LEFT of site i, so it has
+                    ncas+1 entries with ``bond_qs[0] == [qtot]`` and ``bond_qs[ncas] == [(0,0)]``.
+        disc        total discarded weight, summed over bonds (sum of dropped sigma^2).
+
+    Sites 1..ncas-1 are right-orthonormal to machine precision regardless of the input norm; the
+    remaining normalization is folded into site 0, so the chain reproduces the input amplitudes
+    exactly rather than a rescaled copy. Site 0 is therefore an isometry iff ``dvals`` is
+    normalized. The engine only ever seeds sites 1..ncas-2, which are in the exact set.
+    """
     dets = np.asarray(dets, dtype=np.int64)
-    cols = {tuple(d): np.array([c]) for d, c in zip(dets, dvals)}
+    dvals = np.asarray(dvals, dtype=float)
+    if dets.ndim != 2 or dets.shape[1] != ncas:
+        raise ValueError(f'dets_to_mps: expected (ndet, {ncas}) dets, got {dets.shape}')
+    rows = {tuple(int(x) for x in d): np.array([c]) for d, c in zip(dets, dvals)}
+    if len(rows) != len(dets):
+        raise ValueError('dets_to_mps: duplicate determinants in `dets`')
     qtot = (sum(QLOC[n][0] for n in dets[0]), sum(QLOC[n][1] for n in dets[0]))
-    qleft, tensors, bond_qs, disc = [(0, 0)], [], [[(0, 0)]], 0.0
 
-    for i in range(ncas):
-        Dl = len(qleft)
-        suffixes = sorted({k[1:] for k in cols})
-        cidx = {s: j for j, s in enumerate(suffixes)}
-        M = np.zeros((Dl, 4, len(suffixes)))
-        for k, v in cols.items():
-            M[:, k[0], cidx[k[1:]]] = v
-        Mf = M.reshape(Dl * 4, -1)
+    qright = [(0, 0)]                       # renormalized basis of orbitals i+1..ncas-1
+    tensors = [None] * ncas
+    bond_qs = [None] * (ncas + 1)
+    bond_qs[ncas] = [(0, 0)]
+    disc = 0.0
 
-        rows = defaultdict(list)
-        for a in range(Dl):
-            for n in range(4):
-                rows[(qleft[a][0] + QLOC[n][0], qleft[a][1] + QLOC[n][1])].append(a * 4 + n)
+    # Sweep RIGHT to LEFT: peel orbital i off the prefix and absorb it into the right basis.
+    # `rows` maps a prefix (orbitals 0..i) to its coefficients over the current right basis.
+    for i in range(ncas - 1, -1, -1):
+        Dr = len(qright)
+        prefixes = sorted({k[:-1] for k in rows})
+        pidx = {p: j for j, p in enumerate(prefixes)}
+        M = np.zeros((len(prefixes), 4, Dr))
+        for k, v in rows.items():
+            M[pidx[k[:-1]], k[-1], :] = v
+        Mf = M.reshape(len(prefixes), 4 * Dr)   # column index n*Dr + r -- the engine's env layout
+
+        # Both groupings are keyed by the RIGHT quantum number, so a sector is a single lookup:
+        # a column (n, r) carries the QN of orbitals i..ncas-1 directly; a prefix row carries
+        # orbitals 0..i-1 and couples to qtot minus that.
         colq = defaultdict(list)
-        for s, j in cidx.items():
-            qs = (sum(QLOC[n][0] for n in s), sum(QLOC[n][1] for n in s))
-            colq[(qtot[0] - qs[0], qtot[1] - qs[1])].append(j)
+        for n in range(4):
+            for r, qr in enumerate(qright):
+                colq[(QLOC[n][0] + qr[0], QLOC[n][1] + qr[1])].append(n * Dr + r)
+        rowq = defaultdict(list)
+        for p, j in pidx.items():
+            qp = (sum(QLOC[n][0] for n in p), sum(QLOC[n][1] for n in p))
+            rowq[(qtot[0] - qp[0], qtot[1] - qp[1])].append(j)
 
         pieces = []
-        for q, ri in rows.items():
-            ci = colq.get(q)
-            if ci is None: continue
+        for q in sorted(set(rowq) & set(colq), key=_qkey):
+            ri, ci = rowq[q], colq[q]
             sub = Mf[np.ix_(ri, ci)]
-            if not np.any(sub): continue
+            if not np.any(sub):
+                continue
             pieces.append((q, ri, ci) + np.linalg.svd(sub, full_matrices=False))
+        if not pieces:
+            raise ValueError(f'dets_to_mps: bond {i} has no symmetry-allowed block; the '
+                             'determinants do not share one (N, 2Sz) sector')
 
         allsv = np.concatenate([p[4] for p in pieces])
         order = np.argsort(allsv)[::-1]
         keep = allsv[order] > tol
-        if Dmax is not None: keep[Dmax:] = False
+        if Dmax is not None:
+            keep[Dmax:] = False
+        if not keep.any():
+            raise ValueError(f'dets_to_mps: bond {i} truncated to nothing (tol={tol:g})')
         thr = allsv[order][keep].min()
-        disc += (allsv[order][~keep] ** 2).sum()
+        disc += float((allsv[order][~keep] ** 2).sum())
 
-        blks, colbuf, newq = [], np.zeros((0, len(suffixes))), []
+        # Keep V^dagger as the site tensor (Eq. 11) and push U*sigma back into the prefix. The
+        # mirror image of a left-canonical sweep, which keeps U and pushes sigma*V^dagger right.
+        blks, rowbuf, newq = [], np.zeros((len(prefixes), 0)), []
         for q, ri, ci, U, s, Vh in pieces:
             r = int((s >= thr).sum())
-            if r == 0: continue
-            b = np.zeros((Dl * 4, r)); b[ri] = U[:, :r]; blks.append(b)
-            cb = np.zeros((r, len(suffixes))); cb[:, ci] = s[:r, None] * Vh[:r]
-            colbuf = np.vstack([colbuf, cb]); newq += [q] * r
-        tensors.append(np.concatenate(blks, axis=1).reshape(Dl, 4, len(newq)))
-        cols = {s: colbuf[:, cidx[s]].copy() for s in suffixes}
-        qleft = newq; bond_qs.append(list(qleft))
+            if r == 0:
+                continue
+            b = np.zeros((r, 4 * Dr)); b[:, ci] = Vh[:r]; blks.append(b)
+            rb = np.zeros((len(prefixes), r)); rb[ri] = U[:, :r] * s[:r]
+            rowbuf = np.hstack([rowbuf, rb]); newq += [q] * r
+        tensors[i] = np.concatenate(blks, axis=0).reshape(len(newq), 4, Dr)
+        rows = {p: rowbuf[pidx[p]].copy() for p in prefixes}
+        qright = newq
+        bond_qs[i] = list(newq)
 
-    tensors[-1] = np.einsum('anb,b->an', tensors[-1], cols[()])[:, :, None]
+    # One prefix is left, the empty one, so bond 0 is one-dimensional and carries qtot. Folding
+    # its coefficient in keeps the amplitudes equal to the input instead of normalized.
+    tensors[0] = np.einsum('a,anb->nb', rows[()], tensors[0])[None, :, :]
     return tensors, bond_qs, disc
+
+
+def mps_amplitude(tensors, occ):
+    """Contract the chain down to the coefficient of one occupation string. Gating helper:
+    ``dets_to_mps`` is only correct if this reproduces the ``dvals`` it was built from."""
+    v = np.ones((1, 1))
+    for t, n in zip(tensors, occ):
+        v = v @ t[:, int(n), :]
+    return float(v.ravel()[0])
+
+
+def mps_canonical_error(tensors, side='right'):
+    """Max |X - I| per site, X = sum_n T_n T_n^T (right) or sum_n T_n^T T_n (left).
+
+    The invariant the engine depends on. A right-canonical chain is what ``CenvBc`` stores, so a
+    nonzero error here means the seeded warm-up would renormalize against a non-orthonormal
+    basis -- which does not crash, it just returns a wrong energy."""
+    out = []
+    for t in tensors:
+        x = (np.einsum('anb,cnb->ac', t, t) if side == 'right'
+             else np.einsum('anb,anc->bc', t, t))
+        out.append(float(np.abs(x - np.eye(x.shape[0])).max()))
+    return out
+
+
+def mps_env_isometries(tensors, bond_qs):
+    """Right-canonical chain -> the dense truncation matrices the engine's env chain stores.
+
+    ``CenvBc[k]`` (``blockc_from_dense(..., sysSide=false)``) wants a (4*blockDim x keptDim)
+    matrix whose row index is ``c*blockDim + r`` -- dot index major, block index minor -- over the
+    basis of orbitals k+1..K-1, with columns the kept basis of orbitals k..K-1. That is exactly
+    Eq. (11) transposed, ``C[n*Dr + r, l] = T[l, n, r]``, which is why no re-canonicalization
+    step is needed once the chain is built right-canonical.
+
+    Only k = 1..K-2 is returned: the warm-up loop runs ``for k = K-2 down to 1``, site K-1 being
+    the untruncated ``init_renorm_block`` edge and site 0 never a block.
+
+    Returns a list of ``(C, block_qs, kept_qs)`` for k = 1..K-2, in that order.
+    """
+    K = len(tensors)
+    if len(bond_qs) != K + 1:
+        raise ValueError(f'mps_env_isometries: expected {K + 1} bonds, got {len(bond_qs)}')
+    # The chain has to terminate on init_renorm_block's basis: one orbital, all 4 states, in
+    # kSiteQN order. A CI vector that never populates some occupation of the last orbital gives a
+    # shorter bond, and the dimensions would still line up against a smaller block -- a silent
+    # renormalization against the wrong basis. Refuse it here instead.
+    if [tuple(q) for q in bond_qs[K - 1]] != QLOC:
+        raise ValueError(
+            f'mps_env_isometries: last bond is {[tuple(q) for q in bond_qs[K - 1]]}, but the '
+            f'engine chains onto init_renorm_block, whose basis is exactly {QLOC}. The CI '
+            'wavefunction does not span all 4 occupations of the final orbital.')
+    out = []
+    for k in range(1, K - 1):
+        Dl, _, Dr = tensors[k].shape
+        C = np.ascontiguousarray(np.transpose(tensors[k], (1, 2, 0)).reshape(4 * Dr, Dl))
+        out.append((C, list(bond_qs[k + 1]), list(bond_qs[k])))
+    return out
 
 def ci_to_dets(civec, norb, nelec, ncore=0, tol=1e-8):
     if hasattr(civec, '_strs'):          # SCIvector
         strsa, strsb = civec._strs
     else:                                # dense FCI / CASCI vector
+        # Deferred like mpi4py and ctypes above, for the reason in the module docstring: this file
+        # must stay importable, and testable, on a machine without pyscf. An SCIvector carries its
+        # own strings, so that branch never needs it.
+        from pyscf.fci import cistring
         na, nb = nelec
         strsa = cistring.make_strings(range(norb), na)
         strsb = cistring.make_strings(range(norb), nb)
@@ -488,11 +628,13 @@ def ci_to_dets(civec, norb, nelec, ncore=0, tol=1e-8):
             for ia, ib in zip(*np.where(abs(arr) > tol))]
     dets.sort(key=lambda x: -abs(x[1]))
     return dets
+
 if __name__ == '__main__' :
     
     import pyscf
     from pyscf import gto, scf, mcscf, ci, fci
     from pyscf.fci import cistring
+
 
     test_mol = gto.Mole()
     test_mol.atom = 'Li 0 0 0; H 0 0 1.6'
@@ -508,8 +650,16 @@ if __name__ == '__main__' :
     print(norb, nelec)
     fcivec = ci.cisd.to_fcivec(cisd.ci, norb, nelec)
     dets = ci_to_dets(fcivec, norb, nelec)
-    encoded_dets = ci_encoding(dets, 6, verbose=True)
-    tensors, bond_qs, disc = dets_to_mps(*encoded_dets, 6)
+    encoded_dets = ci_encoding(dets, norb, verbose=True)
+    tensors, bond_qs, disc = dets_to_mps(*encoded_dets, norb)
     print("MPS tensors shapes:", [t.shape for t in tensors])
     print("Bond quantum numbers:", bond_qs)
     print("Discarded weight:", disc)
+
+    # The two invariants the engine seed depends on, checked rather than asserted in prose.
+    d, dv = encoded_dets
+    err = max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv))
+    print("Max |MPS(det) - coeff|:", err)
+    print("Right-canonical error per site:", mps_canonical_error(tensors, 'right'))
+    print("Env isometry shapes (CenvBc[1..K-2]):",
+          [C.shape for C, _, _ in mps_env_isometries(tensors, bond_qs)])
