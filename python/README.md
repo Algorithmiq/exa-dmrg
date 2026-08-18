@@ -496,6 +496,39 @@ site `i` holds orbital `order[i]`, so a re-derived permutation makes every retai
 describe a different orbital *with the dimensions still lining up*, which nothing downstream
 would catch.
 
+### CI wavefunction → MPS
+
+`utils.dets_to_mps` decomposes a CI wavefunction into a matrix product state, following Li 2021
+([Electron. Struct. **3** 014001](https://doi.org/10.1088/2516-1075/abe192)) §2.2: bipartition at
+each bond, SVD the coefficient matrix per `(N, 2Sz)` sector, and keep the *right* renormalized
+states — the paper's right-canonical form, eq. 11.
+
+```python
+from utils import ci_to_dets, ci_encoding, dets_to_mps, mps_env_isometries
+
+dets = ci_to_dets(civec, norb, nelec)          # pyscf (alpha_str, beta_str) pairs
+d, dv = ci_encoding(dets, ncas)                # -> occupation form, with the eq. 13 phase
+tensors, bond_qs, disc = dets_to_mps(d, dv, ncas, Dmax=64)
+```
+
+`tensors[i]` has shape `(D_i, 4, D_{i+1})` with local index `0/a/b/2`; `bond_qs[i]` lists the
+`(N, 2Sz)` of bond `i` (the bond *left* of site `i`), so it has `ncas + 1` entries running from
+`[qtot]` down to `[(0,0)]`; `disc` is the total discarded weight.
+
+Right-canonical is the form that matters here, because that is what the engine's environment chain
+stores and what `restart()` adopts. `mps_env_isometries(tensors, bond_qs)` returns the chain in the
+engine's own layout — the `(4·blockDim × keptDim)` matrices for `CenvBc[1..K-2]`, row index
+`c*blockDim + r` — which is eq. 11 transposed and needs no re-canonicalization step.
+
+Two checkers come with it, and they are worth using: `mps_amplitude(tensors, occ)` contracts the
+chain down to one determinant's coefficient, and `mps_canonical_error(tensors, side)` reports
+`max |Σ_n T_n T_nᵀ − I|` per site. Both failure modes here are silent — a left-canonical chain has
+correct shapes everywhere, and so does one with the two env row indices transposed.
+
+There is currently **no engine entry point that consumes this** (`seed_mps` is unimplemented); the
+restart path is in-process only. The decomposition and its gate (`ctest -R ci_to_mps`) stand on
+their own and need neither a GPU nor the built extension.
+
 ### Bond-dimension ladders: drive the session, not the solver
 
 `project()` re-optimizes a retained MPS at a new `max_bond`, up or down, resuming with **no
