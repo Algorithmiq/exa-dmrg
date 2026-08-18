@@ -494,8 +494,6 @@ if __name__ == '__main__' :
     from pyscf import gto, scf, mcscf, ci, fci
     from pyscf.fci import cistring
 
-
-    def _
     test_mol = gto.Mole()
     test_mol.atom = 'Li 0 0 0; H 0 0 1.6'
     test_mol.basis = 'sto-3g'
