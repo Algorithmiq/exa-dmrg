@@ -541,9 +541,32 @@ e    = back.ravel() @ direct_spin1.contract_2e(h2e, back, norb, nelec).ravel() +
 Untruncated that reproduces the source wavefunction's energy exactly (1.8e-15 on a LiH/STO-3G
 CISD); truncated, it degrades in step with the discarded weight.
 
-There is currently **no engine entry point that consumes this** (`seed_mps` is unimplemented); the
-restart path is in-process only. The decomposition and its gate (`ctest -R ci_to_mps`) stand on
-their own and need neither a GPU nor the built extension.
+**Hand it to the engine** with `Dmrg.seed_mps(chain, max_bond, n_sweeps)`. It takes exactly what
+`mps_env_isometries` returns, works on a *fresh* session (nothing needs to be retained first), and
+rides the same reseed path as `restart()`: the renormalized blocks are still built by the warm-up
+against this session's integrals, so what carries over is the correlation structure, not any
+operator. `Dmrg.export_mps()` is the inverse and emits the same format.
+
+```python
+chain = mps_env_isometries(tensors, bond_qs)
+e, dw = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).seed_mps(chain, max_bond=64, n_sweeps=4)
+```
+
+The chain is validated before the session is touched — sector-ordering, sector purity of every
+kept state, adjacent sites naming the same basis, `CᵀC = 1` — and a bad one raises rather than
+renormalizing against a mislabelled basis, which would be a wrong energy with no crash. What it
+buys, LiH/STO-3G after **one** sweep: a CISD chain seeds within 5.4e-06 of FCI, where the best
+cold start at the same bond dimension is 2.5e-03.
+
+One thing the engine side deliberately cannot check: **the eq. 13 phase is invisible to it.**
+Bipartitioned at a bond the phase factorizes into a diagonal ±1 gauge on the renormalized states,
+so it changes the basis vectors but never their span, never the singular values, and therefore
+never the seeded energy (`test_ci_seed.test_the_seed_is_blind_to_the_eq13_phase` asserts this as
+an invariant). The numpy energy check above is the only place that error is ever visible.
+
+Gates: `ctest -R ci_to_mps` for the decomposition (pure numpy — neither a GPU nor the built
+extension), `ctest -R qops_seed` for the engine side (no pyscf), and `test_ci_seed.py` for the
+join.
 
 ### Bond-dimension ladders: drive the session, not the solver
 

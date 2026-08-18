@@ -11,7 +11,9 @@
 // The chain edges (the un-truncated single-site init blocks) use trivial identity isometries.
 #include "qops/session.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -90,6 +92,208 @@ double QopsSession::restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_con
     // for the new integrals) but takes each isometry from the retained chain instead of deriving
     // it from this Hamiltonian's block-H eigenbasis. See the `reseed` flag in dmrg_qops.cpp.
     st_.isometries_only = true;
+    const double e = run_dmrg_qops(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
+    dw_ = qops_last_dw();
+    sweeps_done_ = qops_last_sweeps();
+    converged_ = qops_last_converged();
+    return e;
+}
+
+namespace {
+// Expand a sector list back to the per-index QN vector — the inverse of sector_ranges(). The
+// ranges tile [0, dim) exactly (maximal equal-QN runs of a sector-ordered basis), so every entry
+// is written.
+std::vector<SZ> expand_secs(const std::vector<SecRange>& secs, int dim) {
+    std::vector<SZ> qn(static_cast<std::size_t>(dim));
+    for (const SecRange& s : secs)
+        for (int i = 0; i < s.len; ++i) qn[static_cast<std::size_t>(s.start + i)] = s.q;
+    return qn;
+}
+// std::to_string prints 6 decimals, so every violation near a 1e-10 tolerance would read
+// "0.000000". Error messages exist to be acted on.
+std::string sci(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.3e", v);
+    return buf;
+}
+}  // namespace
+
+std::vector<MpsSite> QopsSession::export_mps() const {
+    if (!st_.valid())
+        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+    std::vector<MpsSite> chain;
+    for (int k = 1; k <= st_.K - 2; ++k) {
+        const BlockC bc = st_.use_ooc ? st_.pager->load_blockc("Ce", k)
+                                      : st_.CenvBc[static_cast<std::size_t>(k)];
+        if (bc.empty() || bc.sysSide)
+            throw std::runtime_error("QopsSession: export_mps has no env isometry at site " +
+                                     std::to_string(k));
+        MpsSite s;
+        s.site = k;
+        s.c = bc.to_dense();
+        s.block_qn = expand_secs(bc.blockSecs, bc.blockDim);
+        s.kept_qn = expand_secs(bc.keptSecs, bc.keptDim);
+        chain.push_back(std::move(s));
+    }
+    return chain;
+}
+
+double QopsSession::seed_mps(const std::vector<MpsSite>& chain, int max_bond, int n_sweeps,
+                             double e_conv, double tol) {
+    const int K = fd_.norb;
+    if (n_sweeps < 1) throw std::runtime_error("QopsSession: seed_mps needs n_sweeps >= 1");
+    const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
+    // Sites 1..K-2, each exactly once, ascending — the order the warm-up consumes them in, so an
+    // out-of-order chain is a caller mistake worth naming rather than sorting away.
+    const int want = std::max(0, K - 2);
+    if (static_cast<int>(chain.size()) != want)
+        bad("seed_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) +
+            ") for " + std::to_string(K) + " orbitals, got " + std::to_string(chain.size()));
+    for (int i = 0; i < want; ++i)
+        if (chain[static_cast<std::size_t>(i)].site != i + 1)
+            bad("seed_mps site " + std::to_string(i) + " of the chain is labelled " +
+                std::to_string(chain[static_cast<std::size_t>(i)].site) + ", expected " +
+                std::to_string(i + 1) + " (the chain must be ascending, sites 1..K-2)");
+    // Under MPI every rank must seed the IDENTICAL chain: the isometries fix the renormalized
+    // bases, ranks that disagree build different block structures and the per-Davidson-iteration
+    // Allreduce then sums partial σ of different operators. Checksum + compare against rank 0
+    // rather than broadcast the chain — this is a caller bug (each rank converted its own CI
+    // vector), and reporting it beats papering over it.
+    if (qops_mpi().size > 1) {
+        double sum = 0.0;
+        for (const MpsSite& s : chain) {  // fixed traversal → deterministic summation order
+            sum += s.site + 7.0 * s.c.rows() + 13.0 * s.c.cols();
+            const std::vector<double>& d = s.c.data();
+            for (std::size_t i = 0; i < d.size(); ++i) sum += d[i] * static_cast<double>(i % 97 + 1);
+            for (const SZ& q : s.block_qn) sum += 3.0 * q.n + 5.0 * q.two_sz;
+            for (const SZ& q : s.kept_qn) sum += 11.0 * q.n + 17.0 * q.two_sz;
+        }
+        double root = sum;
+        qops_bcast_double(root);
+        int differs = (sum == root) ? 0 : 1;
+        qops_allreduce_max(differs);
+        if (differs) bad("seed_mps was given a different chain on different ranks");
+    }
+    // Build (and check) every BlockC BEFORE touching the session: a rejected chain must leave a
+    // retained MPS intact, so nothing below this loop can throw.
+    const std::vector<SZ> edge_qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
+    std::vector<BlockC> env(static_cast<std::size_t>(K));
+    for (int k = 1; k <= K - 2; ++k) {
+        const MpsSite& s = chain[static_cast<std::size_t>(k - 1)];
+        const std::string at = "seed_mps site " + std::to_string(k) + ": ";
+        const int bd = static_cast<int>(s.block_qn.size()), kd = static_cast<int>(s.kept_qn.size());
+        if (kd == 0 || bd == 0) bad(at + "empty basis (blockDim/keptDim must be > 0)");
+        if (s.c.rows() != 4 * bd || s.c.cols() != kd)
+            bad(at + "C is " + std::to_string(s.c.rows()) + "x" + std::to_string(s.c.cols()) +
+                ", expected " + std::to_string(4 * bd) + "x" + std::to_string(kd) +
+                " (4*|block_qn| x |kept_qn|)");
+        if (kd > 4 * bd) bad(at + "keeps more states than the grown basis has");
+        // The two names of one basis must agree: site k's block basis IS site k+1's kept basis,
+        // and the chain terminates on init_renorm_block, whose basis is exactly kSiteQN. A
+        // dimension-only check (what the driver does) passes on two different bases of equal size.
+        const std::vector<SZ>& below =
+            (k == K - 2) ? edge_qn : chain[static_cast<std::size_t>(k)].kept_qn;
+        if (s.block_qn != below)
+            bad(at + (k == K - 2
+                          ? "block basis is not the 4-state site basis the chain terminates on"
+                          : "block basis disagrees with site " + std::to_string(k + 1) +
+                                "'s kept basis"));
+        // Sector-ORDERED: each distinct QN one contiguous run. sector_ranges() groups maximal
+        // runs, so an interleaved basis becomes duplicate sectors — structurally valid, wrong.
+        for (int m = 1; m < kd; ++m)
+            if (!(s.kept_qn[static_cast<std::size_t>(m)] ==
+                  s.kept_qn[static_cast<std::size_t>(m - 1)]))
+                for (int p = 0; p < m - 1; ++p)
+                    if (s.kept_qn[static_cast<std::size_t>(p)] ==
+                        s.kept_qn[static_cast<std::size_t>(m)])
+                        bad(at + "kept basis is not sector-ordered (sector of state " +
+                            std::to_string(m) + " reappears after an interruption)");
+        // Sector purity, and with it the validity of blockc_from_dense's dominant-row inference:
+        // all of column m's weight must sit on rows whose QN is kept_qn[m].
+        for (int a = 0; a < 4; ++a)
+            for (int r = 0; r < bd; ++r) {
+                const SZ q = kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)];
+                for (int m = 0; m < kd; ++m) {
+                    if (q == s.kept_qn[static_cast<std::size_t>(m)]) continue;
+                    const double v = s.c(a * bd + r, m);
+                    if (std::fabs(v) > tol)
+                        bad(at + "kept state " + std::to_string(m) + " is labelled " +
+                            s.kept_qn[static_cast<std::size_t>(m)].str() + " but carries weight " +
+                            sci(v) + " in sector " + q.str());
+                }
+            }
+        // CᵀC = 1, evaluated PER SECTOR. Two reasons, and the second is the real one:
+        //  • cost. The flat triple loop is O(keptDim² · 4·blockDim), which is nothing on a test
+        //    cell and minutes of pure validation on a CI chain with thousands of kept states.
+        //    Per sector it is Σ_s (rows in s)·(states in s)², smaller by the sector count squared.
+        //  • correctness of the question. to_blocksparse selects blocks by quantum number, so the
+        //    off-sector weight tolerated above never reaches the stored operator. The per-sector
+        //    Gram is the orthonormality of what the engine will ACTUALLY build; the flat one would
+        //    fold in a cross-sector overlap that gets discarded.
+        // The diagonal is still checked for every column, which is what rejects a zero column —
+        // the case where the dominant-row rule would pick row 0 and label it arbitrarily.
+        {
+            const std::vector<SecRange> ksec = sector_ranges(s.kept_qn);
+            std::vector<double> g;
+            for (const SecRange& sec : ksec) {
+                g.assign(static_cast<std::size_t>(sec.len) * sec.len, 0.0);
+                for (int a = 0; a < 4; ++a)
+                    for (int r = 0; r < bd; ++r) {
+                        if (!(kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)] == sec.q))
+                            continue;
+                        const int row = a * bd + r;
+                        for (int m = 0; m < sec.len; ++m) {
+                            const double v = s.c(row, sec.start + m);
+                            if (v == 0.0) continue;
+                            for (int n = m; n < sec.len; ++n)
+                                g[static_cast<std::size_t>(m) * sec.len + n] +=
+                                    v * s.c(row, sec.start + n);
+                        }
+                    }
+                for (int m = 0; m < sec.len; ++m)
+                    for (int n = m; n < sec.len; ++n) {
+                        const double ov = g[static_cast<std::size_t>(m) * sec.len + n];
+                        if (std::fabs(ov - (m == n ? 1.0 : 0.0)) > tol)
+                            bad(at + "C is not orthonormal: <" +
+                                std::to_string(sec.start + m) + "|" +
+                                std::to_string(sec.start + n) + "> = " + sci(ov));
+                    }
+            }
+        }
+        // Row QN of the dot-extended (4·blockDim) basis, env row order a·blockDim + r.
+        std::vector<SZ> qn(static_cast<std::size_t>(4 * bd));
+        for (int a = 0; a < 4; ++a)
+            for (int r = 0; r < bd; ++r)
+                qn[static_cast<std::size_t>(a * bd + r)] =
+                    kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)];
+        env[static_cast<std::size_t>(k)] = blockc_from_dense(s.c, qn, bd, /*sysSide=*/false);
+    }
+
+    cleanup();  // at most ONE retained MPS, exactly as compute() does
+    st_.K = K;
+    st_.n_elec = n_elec_;
+    st_.two_sz = two_sz_;
+    st_.max_bond = max_bond;
+    st_.use_ooc = opts_.ooc;
+    st_.CenvBc = std::move(env);
+    // The seed carries isometries and nothing else: no operator blocks (there was no previous
+    // Hamiltonian to renormalize any against) and no Ψ. That is exactly restart()'s reseed
+    // contract, so the driver's existing path applies unchanged — an empty psi0 lands in an
+    // already-empty guess slot and the first bond starts from Davidson's deterministic seed.
+    st_.isometries_only = true;
+    if (st_.use_ooc) {
+        // The reseeding warm-up reads CenvBc[k] back from the pager under OOC, so the chain has
+        // to be THERE, not just in RAM. Creating the scratch here (instead of letting the driver
+        // create it, which it only does for a non-resume run) is the one piece a fresh seed needs
+        // that a restart() gets for free from the previous run's pager.
+        st_.pager = std::make_unique<BlockPager>(
+            opts_.scratch_dir.empty() ? ooc_scratch_root() : opts_.scratch_dir);
+        st_.ooc = std::make_unique<AsyncOoc>(*st_.pager, opts_.cfg.async_ooc);
+        for (int k = 1; k <= K - 2; ++k)
+            st_.pager->save_blockc("Ce", k, st_.CenvBc[static_cast<std::size_t>(k)]);
+    }
+    QopsOptions o = opts_;
+    o.e_conv = e_conv;
     const double e = run_dmrg_qops(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
     dw_ = qops_last_dw();
     sweeps_done_ = qops_last_sweeps();

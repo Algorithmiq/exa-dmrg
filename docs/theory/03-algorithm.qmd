@@ -86,6 +86,24 @@ energy, not an exception. This is the same convention Li [-@li2021] adopts when 
 wavefunction into an MPS (their eq. 11), which is why that decomposition drops onto this seed
 point without a re-canonicalization step; `utils.dets_to_mps` implements it.
 
+`QopsSession::seed_mps` is that entry point: it takes the chain as dense matrices plus the
+quantum numbers of the two bases each one connects, rebuilds the block structure, and hands the
+result to the same `reseed` branch. A chain from a previous run cannot be wrong in the ways an
+external one can, so seeding validates before it commits — sector-ordering, adjacent sites naming
+the same basis, and, the load-bearing one, **sector purity**. `blockc_from_dense` infers each kept
+state's quantum number from its column's dominant row, which is exact for anything the engine
+produced (`sector_vecs` emits sector-pure columns) but would silently mislabel a column that mixes
+sectors. Mislabelling is not a crash; it is a wrong energy.
+
+One asymmetry is worth stating because it decides where the CI conversion has to be tested. Li's
+eq. 13 phase, which carries PySCF's (α-string, β-string) ordering into occupation-number ordering,
+is **invisible to this seed path**. Bipartitioned at a bond it factorizes into a diagonal $\pm 1$
+gauge on the renormalized states — definite $(N, 2S_z)$ per state is what makes the cross term
+constant within a sector pair — so it changes the basis vectors but not their span and not the
+singular values. The seed consumes only the span. A dropped phase therefore leaves the seeded
+energy unchanged while describing a different state, and the error can only be caught upstream,
+by evaluating $\langle\Psi|H|\Psi\rangle$ on the converted wavefunction itself.
+
 A caveat that belongs with the method rather than the code, and it is not a small one. A
 starting point decides which basin the sweep begins in, and a noiseless two-site sweep has no
 mechanism to leave one. So seeding changes *where* a run converges, not merely how fast it gets
@@ -252,6 +270,7 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 | sweep driver, `e_conv` | — | `run_dmrg_qops` | `src/qops/dmrg_qops.cpp` |
 | extrapolation ladder | @eq-extrapolation | `QopsSession::project` | `src/qops/session.cpp` |
 | MPS seed / restart on a new $H$ | — | `QopsSession::restart`, the `reseed` branch of the warm-up | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
+| Seeding an externally built chain | Li [-@li2021] eqs. 5–13 | `QopsSession::export_mps` / `seed_mps`, `utils.dets_to_mps` | `src/qops/session.cpp`, `python/utils.py` |
 
 ## References {.unnumbered}
 

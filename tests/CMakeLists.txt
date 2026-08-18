@@ -161,6 +161,24 @@ add_test(NAME qops_restart COMMAND test_qops_restart
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 96 12)
 set_tests_properties(qops_restart PROPERTIES
                      ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+# MPS seeding (session export_mps/seed_mps): a right-canonical chain built OUTSIDE the engine
+# becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
+# python/utils.py produces. Oracle: restart(). Both routes reseed the driver with the same chain,
+# one passing the BlockC through and one round-tripping it via dense + quantum numbers, and
+# qops_blockc already proves that round trip bit-identical — so the gate is EQUALITY, no
+# tolerance. A tolerance would hide precisely the failures that matter here (a permuted sector
+# list, a mislabelled kept state) since they move the energy by less than any convergence
+# threshold while corrupting the basis. Also gates the validation, including the negative control
+# for SECTOR PURITY: an orthogonal mixing of two kept states from different sectors leaves the
+# chain normalized, orthonormal, sector-ordered, correctly labelled and even dominant-row
+# identical — so blockc_from_dense's QN inference cannot see it — and the test asserts both that
+# it is rejected and that disarming the check changes the energy.
+add_executable(test_qops_seed test_qops_seed.cpp)
+target_link_libraries(test_qops_seed PRIVATE dmrg_qops)
+add_test(NAME qops_seed COMMAND test_qops_seed
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 24 3)
+set_tests_properties(qops_seed PROPERTIES
+                     ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 # Same sweep through the device-resident GpuComp path (DMRG_QOPS_GPU). On a machine without a GPU
 # the gate falls back to the CPU CompBatched, so this stays green everywhere; on a GPU it exercises
 # the wired end-to-end path (H4 = FCI).
@@ -420,6 +438,10 @@ set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 # expectedFailure against a retained-state engine defect until it was fixed (2026-08-05) and
 # are now its regression gate; tests/python/SOLVED-qops-rdm-atoms.md records it, and
 # repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now that it is fixed).
+# It also picks up test_ci_seed.py, the JOIN between ci_to_mps and qops_seed: those two gate the
+# conversion and the engine separately, and neither can answer whether a chain pyscf produced
+# gives the right energy AT SEED TIME. It needs pyscf and a device, so it belongs here rather
+# than beside ci_to_mps.
 add_test(
   NAME pyscf_dmrgci
   COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
