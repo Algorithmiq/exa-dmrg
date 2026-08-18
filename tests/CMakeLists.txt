@@ -386,6 +386,24 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py)
 set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 
+# ci_to_mps — utils.dets_to_mps, the CI wavefunction -> right-canonical MPS decomposition
+# (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the reseed path its isometry chain.
+# Registered separately for the same reason as pyscf_contract: pure numpy, no CUDA device and no
+# built extension, so a build failure cannot mask it. ~1 s.
+# What it proves, all of it silent-failure territory: the chain is RIGHT-canonical and provably
+# not left-canonical (a left-canonical chain has the right shapes everywhere and would seed the
+# env warm-up against a non-orthonormal basis — wrong energy, no crash); the env row index really
+# is c*blockDim + r, checked element by element rather than by shape, since swapping the two
+# indices leaves an isometry of the same size; bonds are sector-CONTIGUOUS and in kSiteQN order,
+# which is what makes the last bond chain onto init_renorm_block's 4-state basis; and a CI vector
+# that cannot terminate on those 4 states is refused instead of silently renormalized against a
+# smaller block. Also gates that truncation keeps the isometry and that output is deterministic.
+add_test(
+  NAME ci_to_mps
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py)
+set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+
 # pyscf_dmrgci — everything, including the cases that actually solve: the RDM conventions
 # against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
 # reference (an independent number, not a self-comparison). Engine-driving cases self-skip
