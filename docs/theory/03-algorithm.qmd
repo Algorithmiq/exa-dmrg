@@ -84,7 +84,17 @@ the *system* side — has the same shapes at every site and would be accepted by
 check, then renormalize the operators against a non-orthonormal basis. The failure is a wrong
 energy, not an exception. This is the same convention Li [-@li2021] adopts when decomposing a CI
 wavefunction into an MPS (their eq. 11), which is why that decomposition drops onto this seed
-point without a re-canonicalization step; `utils.dets_to_mps` implements it.
+point without a re-canonicalization step; `ci_to_mps.dets_to_mps` implements it.
+
+One consequence worth stating explicitly, because it is easy to read the seed as a mere
+initialization: the reseed branch **adopts** each supplied isometry rather than deriving one, so
+the chain's bond dimensions *are* the warm-up's environment block dimensions. The warm-up cap
+(`warmup_bond`) is not applied on that path — there is no per-site eigensolve for it to bound —
+and the decomposition's own $D_{\max}$ takes its place. The SVD is exact for the same reason the
+validation below is strict: what the engine needs from the chain is an exact isometry per sector,
+which an approximate factorization would have to restore with a QR anyway. It is also rarely
+truncating, since a CI wavefunction of bounded excitation rank has a small exact MPS rank — 197
+for the 20543-determinant CISD of C₂H₄/cc-pVDZ, at which point the decomposition is lossless.
 
 `QopsSession::seed_mps` is that entry point: it takes the chain as dense matrices plus the
 quantum numbers of the two bases each one connects, rebuilds the block structure, and hands the
@@ -270,7 +280,7 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 | sweep driver, `e_conv` | — | `run_dmrg_qops` | `src/qops/dmrg_qops.cpp` |
 | extrapolation ladder | @eq-extrapolation | `QopsSession::project` | `src/qops/session.cpp` |
 | MPS seed / restart on a new $H$ | — | `QopsSession::restart`, the `reseed` branch of the warm-up | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
-| Seeding an externally built chain | Li [-@li2021] eqs. 5–13 | `QopsSession::export_mps` / `seed_mps`, `utils.dets_to_mps` | `src/qops/session.cpp`, `python/utils.py` |
+| Seeding an externally built chain | Li [-@li2021] eqs. 5–13 | `QopsSession::export_mps` / `seed_mps`, `ci_to_mps.dets_to_mps` | `src/qops/session.cpp`, `python/ci_to_mps.py` |
 
 ## References {.unnumbered}
 

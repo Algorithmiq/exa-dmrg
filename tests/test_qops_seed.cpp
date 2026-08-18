@@ -1,6 +1,6 @@
 // MPS seeding gate (QopsSession::export_mps / seed_mps): an externally built right-canonical
 // chain becomes the warm-up's isometries. This is the landing site for a CI/CISD starting guess
-// (Li 2021 §2.2) — python/utils.py converts a CI wavefunction into exactly the exchange form
+// (Li 2021 §2.2) — python/ci_to_mps.py converts a CI wavefunction into exactly the exchange form
 // export_mps() emits, so the engine side has to be gated on its own, WITHOUT pyscf in the loop.
 //
 // The oracle is restart(). Both routes hand the driver the same reseed: restart() passes the

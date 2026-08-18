@@ -1,4 +1,4 @@
-"""CI wavefunction -> engine starting guess, end to end (`utils` -> `Dmrg.seed_mps`).
+"""CI wavefunction -> engine starting guess, end to end (`ci_to_mps` -> `Dmrg.seed_mps`).
 
 The two halves of this path are gated separately and neither one alone is enough:
 
@@ -33,7 +33,7 @@ from _common import requires_engine                          # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 '..', '..', 'python'))
-import utils                                                 # noqa: E402
+import ci_to_mps                                             # noqa: E402
 
 
 @requires_engine
@@ -73,12 +73,12 @@ class CiSeed(unittest.TestCase):
     def chain_of(self, civec, Dmax=None):
         """(chain, M, E_chain): the engine-ready isometries, the bond dimension that holds them
         losslessly, and the EXACT energy of the state they describe."""
-        dets = utils.ci_to_dets(civec, self.norb, self.nelec, tol=1e-12)
-        d, dvals = utils.ci_encoding(dets, self.norb)
-        tensors, bond_qs, _ = utils.dets_to_mps(d, dvals, self.norb, Dmax=Dmax)
-        chain = utils.mps_env_isometries(tensors, bond_qs)
+        dets = ci_to_mps.ci_to_dets(civec, self.norb, self.nelec, tol=1e-12)
+        d, dvals = ci_to_mps.ci_encoding(dets, self.norb)
+        tensors, bond_qs, _ = ci_to_mps.dets_to_mps(d, dvals, self.norb, Dmax=Dmax)
+        chain = ci_to_mps.mps_env_isometries(tensors, bond_qs)
         dims = [t.shape[0] for t in tensors] + [tensors[-1].shape[2]]
-        e_chain = self.rayleigh(utils.mps_to_fcivec(tensors, self.norb, self.nelec))
+        e_chain = self.rayleigh(ci_to_mps.mps_to_fcivec(tensors, self.norb, self.nelec))
         return chain, max(dims), e_chain
 
     def seed(self, chain, M, n_sweeps=1):
@@ -176,23 +176,23 @@ class CiSeed(unittest.TestCase):
         numpy energy gate in ci_to_mps is the only thing standing between that bug and a silently
         wrong wavefunction wherever the AMPLITUDES are used.
         """
-        dets = utils.ci_to_dets(self.cisdvec, self.norb, self.nelec, tol=1e-12)
-        occ, signed = utils.ci_encoding(dets, self.norb)
+        dets = ci_to_mps.ci_to_dets(self.cisdvec, self.norb, self.nelec, tol=1e-12)
+        occ, signed = ci_to_mps.ci_encoding(dets, self.norb)
         unsigned = numpy.array([c for _, c in dets])  # the same determinants, phase dropped
 
         seeded = []
         for dvals in (signed, unsigned):
-            tensors, bond_qs, _ = utils.dets_to_mps(occ, dvals, self.norb)
+            tensors, bond_qs, _ = ci_to_mps.dets_to_mps(occ, dvals, self.norb)
             dims = [t.shape[0] for t in tensors] + [tensors[-1].shape[2]]
-            seeded.append(self.seed(utils.mps_env_isometries(tensors, bond_qs), max(dims)))
+            seeded.append(self.seed(ci_to_mps.mps_env_isometries(tensors, bond_qs), max(dims)))
         e_good, e_bad = seeded
 
         # The premise: the two chains really do describe DIFFERENT states. Without this the
         # invariant below would be trivially true and would stop meaning anything.
-        e_state_good = self.rayleigh(utils.mps_to_fcivec(
-            utils.dets_to_mps(occ, signed, self.norb)[0], self.norb, self.nelec))
-        e_state_bad = self.rayleigh(utils.mps_to_fcivec(
-            utils.dets_to_mps(occ, unsigned, self.norb)[0], self.norb, self.nelec))
+        e_state_good = self.rayleigh(ci_to_mps.mps_to_fcivec(
+            ci_to_mps.dets_to_mps(occ, signed, self.norb)[0], self.norb, self.nelec))
+        e_state_bad = self.rayleigh(ci_to_mps.mps_to_fcivec(
+            ci_to_mps.dets_to_mps(occ, unsigned, self.norb)[0], self.norb, self.nelec))
         self.assertGreater(abs(e_state_good - e_state_bad), 1e-4,
                            'the phase drop did not change the state — nothing is being tested')
         self.assertLess(abs(e_good - e_bad), 1e-8,

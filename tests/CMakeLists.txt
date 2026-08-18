@@ -163,7 +163,7 @@ set_tests_properties(qops_restart PROPERTIES
                      ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 # MPS seeding (session export_mps/seed_mps): a right-canonical chain built OUTSIDE the engine
 # becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
-# python/utils.py produces. Oracle: restart(). Both routes reseed the driver with the same chain,
+# python/ci_to_mps.py produces. Oracle: restart(). Both routes reseed the driver with the same chain,
 # one passing the BlockC through and one round-tripping it via dense + quantum numbers, and
 # qops_blockc already proves that round trip bit-identical — so the gate is EQUALITY, no
 # tolerance. A tolerance would hide precisely the failures that matter here (a permuted sector
@@ -404,7 +404,7 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py)
 set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 
-# ci_to_mps — utils.dets_to_mps, the CI wavefunction -> right-canonical MPS decomposition
+# ci_to_mps — ci_to_mps.dets_to_mps, the CI wavefunction -> right-canonical MPS decomposition
 # (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the reseed path its isometry chain.
 # Registered separately for the same reason as pyscf_contract: pure numpy, no CUDA device and no
 # built extension, so a build failure cannot mask it. ~1 s.

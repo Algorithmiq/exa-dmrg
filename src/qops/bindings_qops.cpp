@@ -54,7 +54,7 @@ using Arr4 = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
 
 // ---- MPS exchange form (QopsSession::MpsSite) <-> Python -----------------------------------
 // A chain is a LIST of (C, block_qn, kept_qn) triples, ascending in site, the site index carried
-// by the position — which is verbatim what python/utils.py's mps_env_isometries() returns for a
+// by the position — which is verbatim what python/ci_to_mps.py's dets_to_chain() returns for a
 // CI wavefunction, so a converted chain goes straight into seed_mps() with no adapter. QNs are
 // [(N, 2Sz), ...] lists on the Python side, matching that module's bond_qs.
 using QnList = std::vector<std::pair<int, int>>;
@@ -377,7 +377,7 @@ NB_MODULE(_dmrg_qops, m) {
             },
             "Export the retained MPS's right-canonical environment chain as a list of "
             "(C, block_qn, kept_qn) triples for sites 1..K-2 in ascending order — the same "
-            "exchange form python/utils.py's mps_env_isometries() produces from a CI "
+            "exchange form python/ci_to_mps.py's dets_to_chain() produces from a CI "
             "wavefunction. C is (4*|block_qn|, |kept_qn|), row = dot*|block_qn| + block; QNs are "
             "[(N, 2Sz), ...]. Read-only. Feeding it back to seed_mps() on a fresh session is the "
             "round trip that gates the seeding path itself. Throws without a retained MPS.")

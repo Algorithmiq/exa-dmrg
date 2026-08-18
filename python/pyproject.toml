@@ -17,7 +17,15 @@
 # waiting to happen in a shared one. Renaming it (`dmrg_utils`) is a one-line change here plus
 # one import line in gpu_dmrg_scf.py; the alternative is turning python/ into a real package.
 #
-# Three modules, deliberately separate rather than one. `unrestricted_FCIDUMP` is a standing
+# `ci_to_mps` is the other half of the starting-guess pipeline: a CI wavefunction (internal
+# CISD, an external determinant list, a dense CI vector) decomposed into the right-canonical
+# isometry chain `Dmrg.seed_mps` takes. Separate from `utils` because it is one pipeline with
+# one purpose rather than another entry in a grab bag, and separate from `gpu_dmrg_scf`
+# because it imports neither `pyscf` nor `_dmrg_qops` at module scope either — pure numpy, so
+# the conversion is testable, and tested, with no engine and no PySCF present. It takes
+# `invert_order` from `utils`, not the other way round.
+#
+# Four modules, deliberately separate rather than one. `unrestricted_FCIDUMP` is a standing
 # part of the starting-guess pipeline — it is how an active space leaves here and reaches
 # an external SCI solver — but it shares nothing with the fcisolver: no engine import, no
 # session, no MPI, and it writes SBD's interleaved spin-orbital index convention rather
@@ -44,4 +52,4 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "pyscf>=2.5"]
 
 [tool.setuptools]
-py-modules = ["gpu_dmrg_scf", "utils", "unrestricted_FCIDUMP"]
+py-modules = ["gpu_dmrg_scf", "utils", "ci_to_mps", "unrestricted_FCIDUMP"]

@@ -1,4 +1,4 @@
-"""Gate for the CI -> right-canonical MPS converter (`utils.dets_to_mps`).
+"""Gate for the CI -> right-canonical MPS converter (`ci_to_mps.dets_to_mps`).
 
 The converter implements Li 2021, Electron. Struct. 3 014001 §2.2, and its output is meant to be
 handed to the engine's reseed path as the environment isometry chain. Two properties carry all
@@ -32,8 +32,10 @@ import itertools
 import numpy as np
 import pytest
 
-import utils
-from utils import QLOC, dets_to_mps, mps_amplitude, mps_canonical_error, mps_env_isometries
+import ci_to_mps
+from ci_to_mps import (QLOC, dets_to_mps, mps_amplitude, mps_canonical_error,
+                       mps_env_isometries)
+from utils import invert_order, reorder_integrals
 
 
 def sector_dets(ncas, na, nb, seed=0, drop=None):
@@ -115,7 +117,7 @@ def test_bond_quantum_numbers(ncas, na, nb):
             if q != runs[-1]:
                 runs.append(q)
         assert len(runs) == len(set(runs)), f'bond {i} sectors not contiguous: {seq}'
-        assert runs == sorted(runs, key=utils._qkey), f'bond {i} sectors out of order: {runs}'
+        assert runs == sorted(runs, key=ci_to_mps._qkey), f'bond {i} sectors out of order: {runs}'
 
 
 def test_single_site_bond_matches_engine_site_order():
@@ -205,8 +207,8 @@ def test_pyscf_fci():
     norb = mf.mo_coeff.shape[1]
     e, civec = fci.FCI(mf).kernel()
 
-    dets = utils.ci_to_dets(civec, norb, mol.nelec, tol=1e-10)
-    d, dv = utils.ci_encoding(dets, norb)
+    dets = ci_to_mps.ci_to_dets(civec, norb, mol.nelec, tol=1e-10)
+    d, dv = ci_to_mps.ci_encoding(dets, norb)
     tensors, bond_qs, disc = dets_to_mps(d, dv, norb)
 
     assert disc < 1e-18
@@ -253,12 +255,12 @@ def test_cisd_energy_survives_the_conversion():
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
     assert abs(e_ref - mycisd.e_tot) < 1e-9, f'evaluator disagrees with pyscf: {e_ref} vs {mycisd.e_tot}'
 
-    dets = utils.ci_to_dets(fcivec, norb, mol.nelec, tol=1e-12)
-    d, dv = utils.ci_encoding(dets, norb)
+    dets = ci_to_mps.ci_to_dets(fcivec, norb, mol.nelec, tol=1e-12)
+    d, dv = ci_to_mps.ci_encoding(dets, norb)
     tensors, bond_qs, disc = dets_to_mps(d, dv, norb)
     assert disc < 1e-18
 
-    back = utils.mps_to_fcivec(tensors, norb, mol.nelec)
+    back = ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec)
     np.testing.assert_allclose(back, fcivec, atol=1e-10)      # signs included, element by element
     e_mps = _rayleigh(mf, back, norb, mol.nelec)
     assert abs(e_mps - e_ref) < 1e-9, f'energy moved by {e_mps - e_ref:.3e} through the conversion'
@@ -274,8 +276,8 @@ def test_the_energy_gate_detects_a_sign_error():
     than left as a claim in a docstring: if someone later weakens the energy assertion, this fails.
     """
     mf, mol, norb, _, fcivec = _cisd_case()
-    dets = utils.ci_to_dets(fcivec, norb, mol.nelec, tol=1e-12)
-    good_d, good_v = utils.ci_encoding(dets, norb)
+    dets = ci_to_mps.ci_to_dets(fcivec, norb, mol.nelec, tol=1e-12)
+    good_d, good_v = ci_to_mps.ci_encoding(dets, norb)
 
     # ci_encoding with the phase removed -- the bug being simulated, and nothing else changed.
     bad_d = good_d.copy()
@@ -289,7 +291,7 @@ def test_the_energy_gate_detects_a_sign_error():
             disc,
             max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv)),
             max(mps_canonical_error(tensors, 'right')),
-            abs(_rayleigh(mf, utils.mps_to_fcivec(tensors, norb, mol.nelec), norb, mol.nelec) - e_ref),
+            abs(_rayleigh(mf, ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec), norb, mol.nelec) - e_ref),
         ))
     (dg, ag, cg, eg), (db, ab, cb, eb) = seen
 
@@ -312,13 +314,13 @@ def test_truncated_cisd_energy_tracks_the_discarded_weight():
     """
     mf, mol, norb, mycisd, fcivec = _cisd_case()
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
-    dets = utils.ci_to_dets(fcivec, norb, mol.nelec, tol=1e-12)
-    d, dv = utils.ci_encoding(dets, norb)
+    dets = ci_to_mps.ci_to_dets(fcivec, norb, mol.nelec, tol=1e-12)
+    d, dv = ci_to_mps.ci_encoding(dets, norb)
 
     rows = []
     for dmax in (2, 4, 8, 32):
         tensors, _, disc = dets_to_mps(d, dv, norb, Dmax=dmax)
-        e = _rayleigh(mf, utils.mps_to_fcivec(tensors, norb, mol.nelec), norb, mol.nelec)
+        e = _rayleigh(mf, ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec), norb, mol.nelec)
         rows.append((dmax, disc, abs(e - e_ref)))
 
     discs = [r[1] for r in rows]
@@ -330,3 +332,306 @@ def test_truncated_cisd_energy_tracks_the_discarded_weight():
     # not merely small. A sign error shows up here as a large error at SMALL discarded weight.
     for dmax, disc, err in rows:
         assert err < 1e-9 + 5.0 * disc, f'M={dmax}: energy off by {err:.3e} for discarded weight {disc:.3e}'
+
+
+# ---------------------------------------------- cisd_dets: the sparse route to determinants
+#
+# `cisd_dets` reads (U)CISD amplitudes directly instead of going through
+# `ci.cisd.to_fcivec`, which inflates them to the FULL FCI dimension purely so the nonzeros
+# can be pulled back out. That is what caps the dense route at ~18 orbitals: on N2/6-31g the
+# intermediate is 7.7 GB and yields 2002 determinants (2e-4 % of the array); on N2/cc-pVDZ it
+# would be 10 TB. So the tests below are not about speed — the sparse route is the only route
+# that reaches the systems this feature exists for, and the dense one is the ORACLE wherever
+# it is still computable.
+
+_CISD_CELLS = [
+    ('H 0 0 0; H 0 0 0.74', 'sto-3g', 0),
+    ('Li 0 0 0; H 0 0 1.6', 'sto-3g', 0),
+    ('N 0 0 0; N 0 0 1.6', 'sto-3g', 0),
+    ('O 0 0 0; H 0 0 0.97; H 0 0.93 -0.26', 'sto-3g', 0),
+    ('N 0 0 0; N 0 0 1.6', '6-31g', 0),
+    ('O 0 0 0; O 0 0 1.21', 'sto-3g', 2),        # UCISD
+    ('N 0 0 0; H 0 0 1.04', 'sto-3g', 2),        # UCISD
+]
+
+
+def _cisd_cell(atom, basis, spin):
+    from pyscf import gto, scf, ci, lib
+    mol = gto.M(atom=atom, basis=basis, spin=spin, verbose=0)
+    # Threaded BLAS makes the integral transform non-reproducible (issue #6). It does not
+    # matter for a bit-comparison of two routes through ONE set of amplitudes, but pinning it
+    # keeps a failure here about the conversion rather than about the Hamiltonian.
+    with lib.with_omp_threads(1):
+        mf = (scf.UHF(mol) if spin else scf.RHF(mol)).run()
+        myci = (ci.UCISD(mf) if spin else ci.CISD(mf)).run()
+    norb = (mf.mo_coeff[0] if spin else mf.mo_coeff).shape[1]
+    return mol, mf, myci, norb
+
+
+@pytest.mark.parametrize('atom,basis,spin', _CISD_CELLS)
+def test_cisd_dets_matches_the_dense_path_bit_for_bit(atom, basis, spin):
+    """The amplitude route and the to_fcivec route must agree EXACTLY, not approximately.
+
+    Exactly, because `cisd_dets` does not recompute anything: it reads the same amplitudes and
+    applies the same `tn_addrs_signs` PySCF applies, just to addresses instead of to slices of
+    an array. Any difference at all means a pattern was mapped to the wrong string, and a
+    tolerance would hide the small ones — which are the plausible bugs, since a coefficient
+    landing on a neighbouring determinant of the same sector leaves the norm untouched.
+    """
+    from pyscf import ci
+    mol, mf, myci, norb = _cisd_cell(atom, basis, spin)
+    tof = ci.ucisd.to_fcivec if spin else ci.cisd.to_fcivec
+    ref = dict(ci_to_mps.ci_to_dets(tof(myci.ci, norb, mol.nelec), norb, mol.nelec, tol=1e-10))
+    new = dict(ci_to_mps.cisd_dets(myci, tol=1e-10))
+
+    assert set(ref) == set(new), (
+        f'determinant SETS differ: {len(set(ref) - set(new))} only in the dense route, '
+        f'{len(set(new) - set(ref))} only in the sparse one')
+    off = {k: (ref[k], new[k]) for k in ref if ref[k] != new[k]}
+    assert not off, f'{len(off)} coefficients differ, e.g. {list(off.items())[:3]}'
+
+
+def test_a_scattered_frozen_set_is_refused():
+    """Only a LEADING frozen core is accepted, and the refusal has to be explicit.
+
+    A leading block is the case where the frozen orbitals contribute no reordering sign, so the
+    mapping back to the full orbital space is the plain shift `ci_to_dets` already does. For a
+    scattered set PySCF carries a parity array that this format has nowhere to put — and getting
+    it wrong flips signs on a subset of determinants, which is a different state of the same
+    shape. So: raise, never guess.
+    """
+    from pyscf import gto, scf, ci, lib
+    mol = gto.M(atom='N 0 0 0; N 0 0 1.6', basis='sto-3g', verbose=0)
+    with lib.with_omp_threads(1):
+        mf = scf.RHF(mol).run()
+        myci = ci.CISD(mf, frozen=[0, 3]).run()
+    with pytest.raises(NotImplementedError, match='leading block'):
+        ci_to_mps.cisd_dets(myci)
+
+
+# ------------------------------------------------- reorder_dets: the fermionic sign
+#
+# Determinants name ORBITALS; a seeded chain names SITES. With `DMRGCI.reorder` active those
+# differ, and renaming orbital i to site inv[i] leaves each spin string's creation operators
+# out of ascending order. Restoring it costs the parity of the induced permutation. Dropping
+# that sign leaves every |coefficient|, the norm, and every sector population untouched.
+
+
+def _reorder_cell(atom, basis):
+    from pyscf import gto, scf, ci, ao2mo, lib
+    mol = gto.M(atom=atom, basis=basis, verbose=0)
+    with lib.with_omp_threads(1):
+        mf = scf.RHF(mol).run()
+        norb = mf.mo_coeff.shape[1]
+        h1e = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
+        eri = ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
+        myci = ci.CISD(mf).run()
+    return mol, norb, h1e, eri, ci_to_mps.cisd_dets(myci, tol=1e-12), myci.e_tot
+
+
+def _dets_energy(dets, norb, nelec, h1e, eri, enuc):
+    """<Psi|H|Psi> of a determinant list, via the chain and pyscf's own contraction."""
+    from pyscf.fci import direct_spin1
+    occ, val = ci_to_mps.ci_encoding(dets, norb)
+    tensors, _, _ = dets_to_mps(occ, val, norb)
+    vec = ci_to_mps.mps_to_fcivec(tensors, norb, nelec)
+    h2e = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, .5)
+    v = vec.ravel()
+    return float(v @ direct_spin1.contract_2e(h2e, vec, norb, nelec).ravel()) / float(v @ v) + enuc
+
+
+@pytest.mark.parametrize('atom,basis', [('Li 0 0 0; H 0 0 1.6', 'sto-3g'),
+                                        ('N 0 0 0; N 0 0 1.6', 'sto-3g'),
+                                        ('O 0 0 0; H 0 0 0.97; H 0 0.93 -0.26', 'sto-3g')])
+def test_reordering_determinants_preserves_the_energy(atom, basis):
+    """Permute the determinants and the integrals by the same array: the energy must not move.
+
+    This is the only check with teeth, for the usual reason — a reordering with the sign dropped
+    is still normalized, still right-canonical, still the right shape everywhere.
+    """
+    pytest.importorskip('pyscf')
+    mol, norb, h1e, eri, dets, e_cisd = _reorder_cell(atom, basis)
+    enuc = mol.energy_nuc()
+    e0 = _dets_energy(dets, norb, mol.nelec, h1e, eri, enuc)
+    assert abs(e0 - e_cisd) < 1e-9, f'evaluator disagrees with pyscf before any permutation'
+
+    rng = np.random.default_rng(7)
+    for _ in range(3):
+        order = rng.permutation(norb)
+        hp, gp = reorder_integrals(h1e, eri, order)
+        ep = _dets_energy(ci_to_mps.reorder_dets(dets, order), norb, mol.nelec, hp, gp, enuc)
+        assert abs(ep - e0) < 1e-9, (
+            f'order {order.tolist()} moved the energy by {ep - e0:.3e}')
+
+
+def test_the_reordering_sign_is_load_bearing():
+    """Negative control: keep the permuted strings, drop the sign, and watch the energy move.
+
+    N2/STO-3G rather than LiH because the effect scales with how many occupied pairs a
+    permutation inverts; on H2 no pair can be inverted at all and this control would be vacuous.
+    """
+    pytest.importorskip('pyscf')
+    mol, norb, h1e, eri, dets, _ = _reorder_cell('N 0 0 0; N 0 0 1.6', 'sto-3g')
+    enuc = mol.energy_nuc()
+    order = np.random.default_rng(3).permutation(norb)
+    hp, gp = reorder_integrals(h1e, eri, order)
+
+    good = ci_to_mps.reorder_dets(dets, order)
+    unsigned = [(k, c) for (k, _), (_, c) in zip(good, dets)]     # same strings, original signs
+    e_good = _dets_energy(good, norb, mol.nelec, hp, gp, enuc)
+    e_bad = _dets_energy(unsigned, norb, mol.nelec, hp, gp, enuc)
+    assert abs(e_bad - e_good) > 1e-3, (
+        f'dropping the sign moved the energy by only {abs(e_bad - e_good):.3e}; this control '
+        'is not exercising the sign and the test above proves less than it looks')
+
+
+@pytest.mark.parametrize('atom,basis,spin', _CISD_CELLS)
+def test_reorder_dets_is_a_group_action(atom, basis, spin):
+    """p then p^-1 is the identity, and p then q is their composite. Size independent.
+
+    Cheap enough to run on every cell including the ones where the energy check would have to
+    walk the whole FCI space, so the large-orbital cases are covered by something.
+    """
+    _, _, myci, norb = _cisd_cell(atom, basis, spin)
+    dets = ci_to_mps.cisd_dets(myci, tol=1e-12)
+    rng = np.random.default_rng(11)
+    p, q = rng.permutation(norb), rng.permutation(norb)
+
+    roundtrip = ci_to_mps.reorder_dets(ci_to_mps.reorder_dets(dets, p), invert_order(p))
+    assert sorted(roundtrip) == sorted(dets), 'p then p^-1 is not the identity'
+    # order[k] = orbital at site k, so applying p and then q lands site k on orbital p[q[k]].
+    seq = ci_to_mps.reorder_dets(ci_to_mps.reorder_dets(dets, p), q)
+    assert sorted(seq) == sorted(ci_to_mps.reorder_dets(dets, np.asarray(p)[np.asarray(q)]))
+
+
+def test_dets_to_chain_is_the_three_call_pipeline():
+    """The convenience wrapper must be exactly the steps it replaces, not a parallel route."""
+    _, _, myci, norb = _cisd_cell('Li 0 0 0; H 0 0 1.6', 'sto-3g', 0)
+    dets = ci_to_mps.cisd_dets(myci, tol=1e-12)
+    occ, val = ci_to_mps.ci_encoding(dets, norb)
+    tensors, bond_qs, disc_ref = dets_to_mps(occ, val, norb, Dmax=8)
+    ref = mps_env_isometries(tensors, bond_qs)
+
+    got, disc = ci_to_mps.dets_to_chain(dets, norb, Dmax=8)
+    assert disc == disc_ref
+    assert len(got) == len(ref)
+    for (Ca, qa, ka), (Cb, qb, kb) in zip(ref, got):
+        assert np.array_equal(Ca, Cb) and qa == qb and ka == kb
+
+
+# ------------------------------------------------------- the occupation encoding, and the cuts
+
+def test_the_two_encodings_are_the_same_determinant_list():
+    """``(occ, coeff)`` and ``[((sa, sb), c), ...]`` must be interchangeable EVERYWHERE.
+
+    Not merely "both work": `as_dets` normalizes one to the other, so the whole pipeline below
+    it is shared, and `reorder_dets` -- the one step that has to reach back into the encoding --
+    must agree between them and preserve whichever it was handed.
+    """
+    _, _, myci, norb = _cisd_cell('Li 0 0 0; H 0 0 1.6', 'sto-3g', 0)
+    dets = ci_to_mps.cisd_dets(myci, tol=1e-12)
+    occ = ci_to_mps.as_dets(dets, norb)
+
+    # as_dets is idempotent, and the round trip through the string form loses nothing.
+    again = ci_to_mps.as_dets(occ, norb)
+    np.testing.assert_array_equal(again[0], occ[0])
+    np.testing.assert_array_equal(again[1], occ[1])
+
+    a = ci_to_mps.ci_encoding(dets, norb)
+    b = ci_to_mps.ci_encoding(occ, norb)
+    np.testing.assert_array_equal(a[0], b[0])
+    np.testing.assert_array_equal(a[1], b[1])          # bit-equal, not close
+
+    order = np.random.default_rng(3).permutation(norb)
+    ps = ci_to_mps.reorder_dets(dets, order)           # string in -> string out
+    po = ci_to_mps.reorder_dets(occ, order)            # occupations in -> occupations out
+    assert isinstance(ps, list) and isinstance(po, tuple)
+    np.testing.assert_array_equal(ci_to_mps.as_dets(ps, norb)[0], po[0])
+    np.testing.assert_array_equal(ci_to_mps.as_dets(ps, norb)[1], po[1])
+
+    ca, _ = ci_to_mps.dets_to_chain(dets, norb, Dmax=8, order=order)
+    cb, _ = ci_to_mps.dets_to_chain(occ, norb, Dmax=8, order=order)
+    for (Ca, qa, ka), (Cb, qb, kb) in zip(ca, cb):
+        assert np.array_equal(Ca, Cb) and qa == qb and ka == kb
+
+
+def test_the_string_encoding_warns_past_its_width_and_occupations_do_not():
+    """The ((sa, sb), c) form tops out at 64 orbitals -- and at 63 through PySCF, whose
+    `cistring.addrs2str` refuses norb >= 64. Python ints do not overflow, so nothing here
+    crashes; that is exactly why it has to warn rather than fail."""
+    ncas = 70
+    ref = (1 << 4) - 1
+    dets = [((ref, ref), 1.0), ((ref ^ 1 | (1 << 69), ref), 0.1)]
+    with pytest.warns(UserWarning, match='64 orbitals'):
+        occ, coeff = ci_to_mps.as_dets(dets, ncas)
+    assert occ.shape == (2, ncas) and occ[1, 69] == 1
+
+    import warnings as _w
+    with _w.catch_warnings():
+        _w.simplefilter('error')                       # any warning here is a failure
+        again = ci_to_mps.as_dets((occ, coeff), ncas)
+    np.testing.assert_array_equal(again[0], occ)
+
+    # And the width really is the only thing in the way: the round trip is exact at 70 orbitals.
+    back = ci_to_mps.reorder_dets((occ, coeff), np.arange(ncas))
+    np.testing.assert_array_equal(back[0], occ)
+    np.testing.assert_array_equal(back[1], coeff)
+
+
+def test_a_string_wider_than_ncas_is_refused():
+    with pytest.raises(ValueError, match='at or above index'):
+        ci_to_mps.as_dets([((0b1 << 5, 0b1), 1.0)], 4)
+
+
+def test_the_threshold_and_the_budget_are_different_cuts():
+    """`min_coeff` keeps everything above a value; `max_dets` keeps a count. Survivors keep
+    their incoming relative order, so neither cut depends on how ties happen to be laid out."""
+    dets = [((1, 1), 1.0), ((2, 1), -0.5), ((1, 2), 0.05), ((2, 2), -0.001)]
+    occ, c = ci_to_mps.as_dets(dets, 4, min_coeff=0.01)
+    np.testing.assert_allclose(c, [1.0, -0.5, 0.05])
+    occ, c = ci_to_mps.as_dets(dets, 4, max_dets=2)
+    np.testing.assert_allclose(c, [1.0, -0.5])
+    # Composed: threshold first, then budget.
+    occ, c = ci_to_mps.as_dets(dets, 4, min_coeff=0.01, max_dets=2)
+    np.testing.assert_allclose(c, [1.0, -0.5])
+    # A budget larger than the list is a no-op, not an error.
+    assert len(ci_to_mps.as_dets(dets, 4, max_dets=99)[1]) == 4
+
+    # Order preserving: a low-|c| determinant listed FIRST still comes back first.
+    shuffled = [dets[2], dets[0], dets[1]]
+    _, c = ci_to_mps.as_dets(shuffled, 4, max_dets=2)
+    np.testing.assert_allclose(c, [1.0, -0.5])
+
+
+def test_dmax_is_a_hard_cap_even_with_degenerate_singular_values():
+    """`Dmax` is the seeded run's warm-up dimension, so overshooting it is a run that starts
+    wider than asked for. A per-sector `s >= threshold` count does overshoot whenever the
+    smallest kept singular value is degenerate across sectors -- which a symmetric wavefunction
+    produces at almost every bond, so this is the common case, not a corner.
+    """
+    dets, vals = sector_dets(8, 4, 4, seed=5)
+    for Dmax in (3, 5, 7, 9, 13):
+        _, bond_qs, _ = dets_to_mps(dets, vals, 8, Dmax=Dmax)
+        assert max(len(b) for b in bond_qs) <= Dmax, f'Dmax={Dmax} overshot'
+
+    # The case that actually caught it: LiH/STO-3G CISD at Dmax = 8 came out at 9, and which of
+    # the two tied states won depended on 1e-16 differences between the internal active-space
+    # CISD and the molecular one -- so two sources of the same wavefunction produced chains of
+    # DIFFERENT SHAPE.
+    _, _, myci, norb = _cisd_cell('Li 0 0 0; H 0 0 1.6', 'sto-3g', 0)
+    occ, val = ci_to_mps.ci_encoding(ci_to_mps.cisd_dets(myci, tol=1e-12), norb)
+    for Dmax in (4, 6, 8, 10):
+        _, bond_qs, _ = dets_to_mps(occ, val, norb, Dmax=Dmax)
+        assert max(len(b) for b in bond_qs) <= Dmax, f'LiH CISD Dmax={Dmax} overshot'
+
+
+def test_the_packed_sector_key_reproduces_qkey_order():
+    """`dets_to_mps` groups sectors by sorting a packed integer instead of sorting tuples with
+    `_qkey`. The two orders have to be the same one, or the bond basis stops being the
+    sector-ordered layout the engine assumes."""
+    ncas = 12
+    span = 4 * ncas + 4
+    qs = [(n, sz) for n in range(2 * ncas + 1)
+          for sz in range(-min(n, 2 * ncas - n), min(n, 2 * ncas - n) + 1, 2)]
+    packed = sorted(qs, key=lambda q: q[0] * span + (2 * ncas - q[1]))
+    assert packed == sorted(qs, key=ci_to_mps._qkey)
