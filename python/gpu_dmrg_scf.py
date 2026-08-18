@@ -50,14 +50,22 @@ one-orbital active space (``ncas < 2``)          rejected — a two-site sweep n
                                                  at least one bond
 point-group symmetry (``orbsym`` / ``wfnsym``)   ignored, warned once per run
 3-/4-RDMs, ``trans_rdm12``, NEVPT2               unsupported (not in the engine)
-MPS restart across macroiterations               not implemented — every
-                                                 ``kernel()`` is a fresh DMRG run
+MPS restart across macroiterations               ``mps_restart = True`` (off by
+                                                 default — it can move a converged
+                                                 energy on a trapping cell)
 S²-adapted (SU(2)) solve                         never: SZ only, ⟨S²⟩ is *measured*
 running without a GPU                            unsupported
 ===============================================  ==================================
 
-Because there is no restart, every CASSCF macroiteration pays a full warm-up plus
-the full sweep schedule. Keep ``mc.max_cycle_macro`` modest, lean on
+By default every CASSCF macroiteration pays a full warm-up plus the full sweep
+schedule. Set ``mc.fcisolver.mps_restart = True`` to reuse the previous
+macroiteration's MPS as the warm-up seed: the renormalized operator blocks are
+rebuilt from the rotated integrals (they must be), but the chain shape carries over,
+and after a small orbital rotation that shape is nearly right — worth 2-3x. It is off
+by default because a seed changes which basin the sweep starts in, and measured across
+the documented traps that is not reliably an improvement: on N₂/cc-pVDZ CAS(10,10) the
+seeded run converges ~2e-04 *above* a cold one at every bond dimension tried
+(``examples/qops/restart_trap_sweep.py``). Otherwise: keep ``mc.max_cycle_macro`` modest, lean on
 ``approx_n_sweeps``, or prefer CASCI on already-good orbitals. ``mc.verbose >= 4``
 additionally measures ⟨S²⟩ every macroiteration — set ``want_s2 = False`` to skip it.
 """
@@ -421,6 +429,25 @@ class DMRGCI(lib.StreamObject):
         self.reorder = 'off'                # 'off' | 'fiedler' | 'fiedler-mi'
         self.reorder_bond = None            # 'fiedler-mi' probe M; None = max(16, max_bond//8)
 
+        # --- MPS restart across macroiterations (engine `Dmrg.restart`) ---
+        # When on, a solve on an existing session REUSES the retained MPS's isometry chain as its
+        # warm-up seed instead of building a fresh session. The renormalized operator blocks are
+        # rebuilt from the new integrals — they must be, they were renormalized against the old
+        # ones — so only the MPS shape carries over. After a CASSCF orbital rotation that shape is
+        # nearly right, which is why it pays: measured on N2/cc-pVDZ CAS(10,10) at M=48, one
+        # seeded sweep reached an energy a cold run needed 14 sweeps to reach, 1.1s vs 17.5s.
+        #
+        # OFF by default, and MEASURED to be the right default rather than merely cautious. A seed
+        # decides which basin a noiseless sweep settles into (issue #5), so it changes WHERE a run
+        # converges. examples/qops/restart_trap_sweep.py sweeps the documented traps: 6 of 10 cells
+        # identical, 1 trapped identically either way, and 3 where the SEEDED run converged
+        # +1.5e-04 to +2.1e-04 HIGHER — all of them N2/cc-pVDZ CAS(10,10), same sign every time,
+        # bias surviving to M=96. Zero escapes. A systematic 2e-04 into a CASSCF orbital gradient
+        # is a poor trade for a 2-3x speedup, so this is opt-in for cells known to be well
+        # conditioned. Note a full-CASSCF timing comparison does NOT settle it: it confounds the
+        # solve with the orbital trajectory and reports the opposite sign on that same cell.
+        self.mps_restart = False
+
         # --- engine gates (docs/api.md) ---
         self.gpu = True                     # ALWAYS the GPU engine, passed explicitly
         self.ooc = ooc                      # None = engine default; True for big CAS
@@ -452,6 +479,7 @@ class DMRGCI(lib.StreamObject):
         self._drv = None                    # the live session; holds the MPS
         self._order = None                  # chain site i holds original orbital _order[i]
         self._order_inv = None              # argsort(_order); pulls engine results back
+        self._mps_key = None                # (norb, na, nb, order) the retained MPS describes
         self._last = {}
         self._ncall = 0
         self._warned_sym = False
@@ -511,6 +539,7 @@ class DMRGCI(lib.StreamObject):
 
     def cleanup(self):
         """Drop the retained MPS and its scratch directory."""
+        self._mps_key = None                # nothing left to restart from
         if self._drv is not None:
             drv, self._drv = self._drv, None
             drv.cleanup()
@@ -543,8 +572,11 @@ class DMRGCI(lib.StreamObject):
         ``civec`` is the opaque token PySCF stores in ``mc.ci`` and hands back as
         the first argument of every ``make_rdm*`` call; the state itself lives in
         the engine session, so the token is just a run counter. ``ci0`` is accepted
-        and ignored — there is no MPS restart. ``verbose`` arrives as a Logger,
-        and ``tol``/``max_memory``/``max_cycle`` as kwargs; all are swallowed.
+        and ignored — PySCF's ``ci0`` is a dense CI vector, which is not a thing this
+        engine can consume; the MPS-level restart is ``mps_restart``, driven off the
+        session's own retained state rather than off this argument. ``verbose``
+        arrives as a Logger, and ``tol``/``max_memory``/``max_cycle`` as kwargs; all
+        are swallowed.
         """
         return self._solve(h1e, eri, norb, nelec, ecore,
                            self.n_sweeps, self.e_conv, kwargs, 'kernel')
@@ -627,15 +659,27 @@ class DMRGCI(lib.StreamObject):
         h, g = _normalize_integrals(h1e, eri, norb)
 
         q = _import_qops(self.module_path)
-        self.cleanup()                      # the session holds at most one MPS
         h, g = self._reorder_integrals(q, h, g, norb, na, nb, ecore, tag, log)
         args = (h + g) if isinstance(h, tuple) else (h, g)
-        drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
-        self._drv = drv
         self._ncall += 1
 
-        e, dw = drv.compute(self.max_bond, n_sweeps,
-                            warmup_bond=self.warmup_bond, e_conv=e_conv)
+        # The retained MPS is only a legal seed for a Hamiltonian on the SAME chain: same active
+        # space, same spin sector, same orbital order. The order matters as much as the sizes —
+        # site i of the chain holds orbital _order[i], so a re-derived permutation silently makes
+        # every isometry describe a different orbital, and the engine cannot detect that (the
+        # dimensions still line up). Hence the key rather than a bare has_mps() check.
+        key = (norb, na, nb, None if self._order is None else tuple(self._order.tolist()))
+        if self.mps_restart and self._drv is not None and self._mps_key == key \
+                and self._drv.has_mps():
+            log.debug('mps_restart: reusing the retained isometry chain as the warm-up seed')
+            e, dw = self._drv.restart(*args, float(ecore), na + nb, na - nb,
+                                      self.max_bond, n_sweeps, e_conv=e_conv)
+        else:
+            self.cleanup()                  # the session holds at most one MPS
+            self._drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
+            e, dw = self._drv.compute(self.max_bond, n_sweeps,
+                                      warmup_bond=self.warmup_bond, e_conv=e_conv)
+        self._mps_key = key
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
 
     def _reorder_integrals(self, q, h, g, norb, na, nb, ecore, tag, log):
@@ -676,6 +720,11 @@ class DMRGCI(lib.StreamObject):
             probe = self.reorder_bond or max(16, self.max_bond // 8)
             probe = min(int(probe), self.max_bond)
             log.info('reorder: probe solve at max_bond = %d for the mutual information', probe)
+            # Drop any retained MPS BEFORE building the probe session: two live sessions would
+            # hold two scratch trees and two sets of device buffers at once, and the retained one
+            # is about to be invalidated anyway — a freshly derived permutation reorders the
+            # chain, which is exactly the case mps_restart must not reuse.
+            self.cleanup()
             args = (h + g) if isinstance(h, tuple) else (h, g)
             sol = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
             try:
@@ -1389,11 +1438,13 @@ def DMRGSCF(mf, norb, nelec, max_bond=1000, e_conv=1e-7, solver_kwargs=None, **k
 
     Dispatches on the mean field, so one entry point covers both spin cases. The
     UHF check comes first — ``DFCASSCF`` would otherwise swallow a density-fitted
-    UHF reference. No ``restart_scheduler_`` callback: there is no MPS restart.
+    UHF reference. No ``restart_scheduler_`` callback: the restart is a property of
+    the solver (``mc.fcisolver.mps_restart``), not a schedule PySCF drives.
 
     DMRG-CASSCF usually wants ``mc.internal_rotation = True`` when the active space
-    is not fully optimized, and a modest ``mc.max_cycle_macro`` because every
-    macroiteration is a fresh DMRG run.
+    is not fully optimized, and a modest ``mc.max_cycle_macro`` because by default
+    every macroiteration is a fresh DMRG run — ``mc.fcisolver.mps_restart = True``
+    is what removes that cost.
     """
     from pyscf import mcscf, scf
     if isinstance(mf, scf.uhf.UHF):

@@ -261,6 +261,47 @@ NB_MODULE(_dmrg_qops, m) {
             "state replaces the retained MPS. Returns (energy, discarded_weight) like compute(); "
             "e_conv works the same. Throws without a retained MPS.")
         .def(
+            "restart",
+            [](QopsSession& s, Arr2 h1e, Arr4 g2e, double ecore, int n_elec, int two_sz,
+               int max_bond, int n_sweeps, double e_conv) {
+                FCIDUMP fd = fd_from_arrays(h1e, g2e, ecore, n_elec, two_sz);
+                double e = 0.0;
+                {
+                    nb::gil_scoped_release rel;
+                    e = s.restart(std::move(fd), max_bond, n_sweeps, e_conv);
+                }
+                return nb::make_tuple(e, s.discarded_weight());
+            },
+            nb::arg("h1e"), nb::arg("g2e"), nb::arg("ecore"), nb::arg("n_elec"),
+            nb::arg("two_sz"), nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
+            "Restart on NEW integrals, reusing the retained MPS's isometry chain as the warm-up "
+            "seed. The renormalized operator blocks are rebuilt from the new Hamiltonian (they "
+            "have to be — they were renormalized against the old one), so only the MPS shape "
+            "carries over. This is the CASSCF macroiteration path: after an orbital rotation the "
+            "correlation structure barely moves, so the previous chain beats a cold warm-up, and "
+            "the seeded warm-up is itself cheaper (no per-site block-Hamiltonian eigensolve). The "
+            "active space (norb / n_elec / two_sz) must match the retained MPS. Returns "
+            "(energy, discarded_weight) like compute(). Throws without a retained MPS.")
+        .def(
+            "restart",  // UHF overload — mirrors the unrestricted constructor
+            [](QopsSession& s, Arr2 h1e_a, Arr2 h1e_b, Arr4 g2e_aa, Arr4 g2e_ab, Arr4 g2e_bb,
+               double ecore, int n_elec, int two_sz, int max_bond, int n_sweeps, double e_conv) {
+                FCIDUMP fd = fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore,
+                                                n_elec, two_sz);
+                double e = 0.0;
+                {
+                    nb::gil_scoped_release rel;
+                    e = s.restart(std::move(fd), max_bond, n_sweeps, e_conv);
+                }
+                return nb::make_tuple(e, s.discarded_weight());
+            },
+            nb::arg("h1e_a"), nb::arg("h1e_b"), nb::arg("g2e_aa"), nb::arg("g2e_ab"),
+            nb::arg("g2e_bb"), nb::arg("ecore"), nb::arg("n_elec"), nb::arg("two_sz"),
+            nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
+            "Unrestricted restart(): separate alpha/beta blocks, otherwise identical to the "
+            "restricted overload. The retained MPS must itself come from an unrestricted "
+            "session — restart() cannot switch flavour.")
+        .def(
             "make_rdm1",
             [](QopsSession& s) {
                 const RdmResults* r;

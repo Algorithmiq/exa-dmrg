@@ -55,6 +55,13 @@ struct SessionState {
     std::vector<DotBlockVec> guessF, guessB;
     int psi_bond = 0;
     bool psi_fwd = false;  // true = the last half was forward (isometries fresh on the L side)
+    // SEED mode. Set by restart()/seed_mps(): only the right-canonical isometry chain (CenvBc)
+    // is meaningful — Lblk/Rblk/CsysBc belong to a DIFFERENT Hamiltonian (or were never built,
+    // for an imported chain) and must be rebuilt. The driver then runs its warm-up with every
+    // CenvBc[k] TAKEN rather than derived from this Hamiltonian's block-H eigenbasis; the grow
+    // recursion underneath rebuilds Rblk against the new integrals. run_dmrg_qops clears it on
+    // the way out, so what comes back is always a complete state.
+    bool isometries_only = false;
     bool valid() const { return K > 0; }
 };
 
@@ -83,6 +90,21 @@ class QopsSession {
     // max_bond, then project downward step by step, collecting (energy, dw) pairs. Throws
     // without a retained state.
     double project(int max_bond, int n_sweeps, double e_conv = 0.0);
+
+    // RESTART on a NEW Hamiltonian, reusing the retained MPS's isometry chain as the warm-up
+    // seed. The renormalized operator blocks are rebuilt from `fd` — they have to be, they were
+    // renormalized against the old integrals — so only the MPS *shape* carries over. That is the
+    // CASSCF macroiteration path (issue #10): after an orbital rotation the active-space
+    // Hamiltonian changes but the correlation structure barely moves, so the previous chain is a
+    // far better starting point than a cold block-Hamiltonian warm-up, and the seeded warm-up is
+    // itself cheaper (it skips the dense per-site eigensolve that dominates a cold one).
+    //
+    // `fd` must describe the SAME active space (norb / n_elec / 2Sz) — a different one is a hard
+    // error, not a silent reinterpretation. Restricted and unrestricted both work; the
+    // restricted/unrestricted flavour may not change between calls. Behaves like compute()
+    // otherwise: the resulting state REPLACES the retained MPS and energy/dw/sweeps_done/
+    // converged all update. Throws without a retained state.
+    double restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv = 0.0);
 
     // On-demand observables of the retained MPS (one shared measurement pass, run lazily and
     // cached until the next compute()/cleanup()). Throws without a retained state.

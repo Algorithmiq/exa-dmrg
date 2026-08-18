@@ -209,6 +209,79 @@ where the solve is easy and load-bearing where it is not. **If CASSCF is slow, l
 `approx_e_conv`**, which is the controlled knob.
 :::
 
+### MPS restart across macroiterations {#sec-restart}
+
+By default every solver call is a fresh DMRG run: a full warm-up, then the whole sweep schedule.
+`mps_restart = True` reuses the previous call's converged MPS as the warm-up seed instead.
+
+```python
+mc = gpu_dmrg_scf.DMRGSCF(mf, ncas, nelecas, max_bond=64)
+mc.fcisolver.mps_restart = True
+```
+
+What carries over is only the **isometry chain** — the shape of the MPS. The renormalized
+operator blocks *cannot* carry over: they were renormalized against the previous
+macroiteration's orbitals, and reusing them would silently mix two Hamiltonians into one energy.
+So the engine rebuilds them from the rotated integrals and takes the isometries as given
+(`Dmrg.restart`, see [Python API](api.md)). That rebuild is itself cheaper than a cold warm-up,
+because it skips the dense per-site block-Hamiltonian eigensolve that dominates one.
+
+This is a different operation from `project()`, and the pair is worth keeping straight:
+
+| | keeps | changes | for |
+|---|---|---|---|
+| `project()` | the operator blocks | the bond dimension | extrapolation ladders |
+| `restart()` | the isometries | the Hamiltonian | CASSCF macroiterations |
+
+Measured on N₂/cc-pVDZ CAS(10,10) at 1.6 Å, $M = 64$, 8 macroiterations — the same DMRGSCF run
+twice, identical but for the flag:
+
+| | wall time | converged energy |
+|---|---|---|
+| `mps_restart = False` | 462 s | −108.9175366 |
+| `mps_restart = True` | 217 s | −108.9180571 |
+
+**2.1× faster.** In isolation the speedup is larger still: on the same cell one seeded sweep
+(1.1 s) reached an energy a cold run needed 14 sweeps and 17.5 s to reach.
+
+`examples/python/mps_restart.py` runs both halves of that — the engine call directly, then the
+same DMRGSCF with and without the flag — on a cell sized for about two minutes.
+
+::: {.callout-warning title="Off by default: on a hard cell the seed costs accuracy"}
+Take the energies in that table with care. A full-CASSCF comparison confounds two things, the
+DMRG solve and the orbital trajectory: run with and without the restart, the two optimizations
+take different orbital steps and end somewhere different, so their energy difference does not
+isolate the seed. On that cell it happens to favour the restart (−5.2e-04); a *controlled*
+probe on the same cell says the opposite.
+
+`examples/qops/restart_trap_sweep.py` is that probe — converge on $H$, rotate the orbitals,
+solve $H'$ cold and seeded, and measure both against the rotation-invariant exact energy. Over
+ten cells, including every trap this repo documents:
+
+| | |
+|---|---|
+| 6 cells | identical (agree to ~1e-14) |
+| 1 cell | trapped identically either way — stretched N₂/STO-3G, +5.4e-02 at ⟨S²⟩ = 12, a **septet** |
+| **3 cells** | **seeded converged HIGHER**, by +1.5e-04 to +2.1e-04 |
+
+All three failures are N₂/cc-pVDZ CAS(10,10), issue #5's "traps at every seed tried" cell —
+same sign every time, and the bias survives to $M = 96$ where that cell is nearly converged.
+There were **zero escapes**: seeding does not address issue #5.
+
+So the flag stays opt-in. It is a real speedup and worth taking on a well-conditioned cell, but
+a systematic 2e-04 feeding a CASSCF orbital gradient is a poor trade for wall time, and the
+cells where it bites are the large stretched active spaces that production runs actually look
+like. This is also evidence *for* Block2's design, which rebuilds a random MPS every
+macroiteration and leans on a perturbative noise term rather than reusing the state — once that
+noise term lands here, the trade-off is worth revisiting.
+
+A restart is refused automatically whenever it would be meaningless: a different active space,
+a different spin sector, or a **changed orbital order** (@sec-reorder). That last one matters —
+chain site $i$ holds orbital `_order[i]`, so a re-derived permutation makes every retained
+isometry describe a different orbital with the dimensions still lining up. Nothing downstream
+would catch it, so the solver refuses rather than checks.
+:::
+
 ## Beyond the contract — the engine's own observables
 
 PySCF never calls these; they are forwarded so you need not reach past `mc.fcisolver`. All take
@@ -455,7 +528,7 @@ Install, troubleshooting and the full validation record are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md) and
 [`python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/VALIDATION.md).
 Runnable examples — plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
-`UCASSCF`, and a PySCF-vs-GPU comparison — live in
+`UCASSCF`, a PySCF-vs-GPU comparison, and `mps_restart.py` for the restart above — live in
 [`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python).
 The gates are
 [`tests/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests/python).

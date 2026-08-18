@@ -143,6 +143,24 @@ target_link_libraries(test_qops_project PRIVATE dmrg_qops)
 add_test(NAME qops_project COMMAND test_qops_project
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+# MPS restart (session restart): the blocks are REBUILT against a new Hamiltonian while the
+# retained isometry chain is reused as the warm-up seed — the CASSCF macroiteration path, and the
+# seeding primitive an external MPS import lands on. Oracle: the exact energy is invariant under an
+# orthogonal orbital rotation, so on lossless H4 cold(rotated) == seeded(rotated) == FCI. Truncated
+# N2 then gates what invariance cannot: one seeded sweep recovers a converged energy (the rebuild
+# is the same state), a restart is never worse than what it resumes from, and seeding changes only
+# how fast a run converges, not where. Both retention paths + the guard rails.
+add_executable(test_qops_restart test_qops_restart.cpp)
+target_link_libraries(test_qops_restart PRIVATE dmrg_qops)
+# M=96 / 12 sweeps for the truncated N2 half: BELOW that the cell traps (issue #5) and cold vs
+# seeded measures the trapping, not the restart — 1.7e-02 apart at M=24, 1.3e-04 at M=48, 2e-11 at
+# M=96. The binary asserts convergence rather than assuming it, so a regression here reports "did
+# not converge" instead of a misleading energy gap.
+add_test(NAME qops_restart COMMAND test_qops_restart
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 96 12)
+set_tests_properties(qops_restart PROPERTIES
+                     ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 # Same sweep through the device-resident GpuComp path (DMRG_QOPS_GPU). On a machine without a GPU
 # the gate falls back to the CPU CompBatched, so this stays green everywhere; on a GPU it exercises
 # the wired end-to-end path (H4 = FCI).

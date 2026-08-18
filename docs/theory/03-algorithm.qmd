@@ -55,6 +55,36 @@ Hamiltonian, `lowest_h_eigvecs` picks the seed basis, `grow_renorm_left_bs` proj
 operator set into it.
 :::
 
+### Seeding the chain from an existing MPS
+
+Those four lines split the warm-up cleanly in two: the first three *derive* an isometry
+$C_k$, and the last *renormalizes the operators into it*. Only the second half depends on the
+Hamiltonian. So a chain from some earlier calculation can be seeded in by replacing the source
+of $C_k$ and leaving the recursion untouched — it rebuilds against whatever integrals it is
+handed. The chain is self-consistent by construction, since $C_k$'s row space is fixed by
+$C_{k+1}$'s kept dimension and by the 4-dimensional single-orbital basis at the $K-1$ edge, so
+the seed carries isometries only; no operator data crosses the boundary.
+
+This is what `QopsSession::restart` does, and it is the natural fit for a CASSCF
+macroiteration: after an orbital rotation the renormalized operators *must* be rebuilt — they
+were renormalized against the old orbitals — but the correlation structure barely moves, so the
+previous chain is a far better starting point than a block-Hamiltonian estimate. It is also
+cheaper than the warm-up it replaces, because the dense per-site `lowest_h_eigvecs` that
+dominates a cold warm-up is exactly the part that disappears.
+
+Note the contrast with `project()`, the extrapolation driver below, which is the mirror image:
+`project()` keeps the operator blocks and changes $M$; `restart()` keeps the isometries and
+changes $H$.
+
+A caveat that belongs with the method rather than the code, and it is not a small one. A
+starting point decides which basin the sweep begins in, and a noiseless two-site sweep has no
+mechanism to leave one. So seeding changes *where* a run converges, not merely how fast it gets
+there — and measured across the traps this repo documents, that change is not reliably an
+improvement: on stretched N$_2$/cc-pVDZ CAS(10,10) the seeded run converges consistently
+$1.5$–$2 \times 10^{-4}$ **above** a cold one, at every bond dimension tried. The engines that
+restart routinely (block2) pair it with a perturbative noise term, which is precisely the
+mechanism this one lacks. Hence the restart is exposed but opt-in.
+
 ## Step 1 — Solve the bond eigenproblem
 
 With all four factors fixed, minimizing the energy over the coefficients $\Psi_{l c_1 c_2 r}$
@@ -211,6 +241,7 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 | prediction | — | `predict_forward_bs`, `predict_backward_bs` | `src/qops/renorm_bs.cpp` |
 | sweep driver, `e_conv` | — | `run_dmrg_qops` | `src/qops/dmrg_qops.cpp` |
 | extrapolation ladder | @eq-extrapolation | `QopsSession::project` | `src/qops/session.cpp` |
+| MPS seed / restart on a new $H$ | — | `QopsSession::restart`, the `reseed` branch of the warm-up | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
 
 ## References {.unnumbered}
 

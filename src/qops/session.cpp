@@ -14,6 +14,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "qops/blocksparse.hpp"  // kSiteQN — the trivial edge-isometry quantum numbers
@@ -54,6 +55,41 @@ double QopsSession::project(int max_bond, int n_sweeps, double e_conv) {
     o.e_conv = e_conv;
     // st_ holds a valid state → run_dmrg_qops RESUMES from it (skips the warm-up, starts in the
     // direction the retained state ended on, re-decimates to the new max_bond) and re-retains.
+    const double e = run_dmrg_qops(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
+    dw_ = qops_last_dw();
+    sweeps_done_ = qops_last_sweeps();
+    converged_ = qops_last_converged();
+    return e;
+}
+
+double QopsSession::restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv) {
+    if (!st_.valid())
+        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+    if (n_sweeps < 1) throw std::runtime_error("QopsSession: restart needs n_sweeps >= 1");
+    // The isometry chain is indexed by chain site, so a different orbital count cannot describe
+    // the same chain. Reject rather than let the driver's per-site dimension check report it as a
+    // corrupt seed — the caller passed the wrong active space, and saying so is more useful.
+    if (fd.norb != st_.K)
+        throw std::runtime_error("QopsSession: restart integrals span " + std::to_string(fd.norb) +
+                                 " orbitals, the retained MPS " + std::to_string(st_.K));
+    if (fd.uhf != fd_.uhf)
+        throw std::runtime_error(
+            "QopsSession: restart cannot switch between restricted and unrestricted integrals");
+    // The retained observables describe the OLD Hamiltonian's state — drop them before the state
+    // they belong to disappears, exactly as project() does.
+    measured_ = false;
+    meas_ = Measurements();
+    rdm_done_ = false;
+    rdm_ = RdmResults();
+    mi_done_ = false;
+    mi_s2_.clear();
+    fd_ = std::move(fd);
+    QopsOptions o = opts_;
+    o.e_conv = e_conv;
+    // isometries_only makes the driver RESEED: it runs the warm-up (the blocks must be rebuilt
+    // for the new integrals) but takes each isometry from the retained chain instead of deriving
+    // it from this Hamiltonian's block-H eigenbasis. See the `reseed` flag in dmrg_qops.cpp.
+    st_.isometries_only = true;
     const double e = run_dmrg_qops(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
     dw_ = qops_last_dw();
     sweeps_done_ = qops_last_sweeps();

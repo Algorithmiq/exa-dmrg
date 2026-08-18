@@ -459,6 +459,43 @@ Every RDM and entropy comes back in **your** orbital order, so this is a drop-in
 [docs/pyscf.qmd](../docs/pyscf.qmd) for the trade between the two sources, and
 `examples/qops/reorder_vs_block2.py` for the Block2 cross-check.
 
+### MPS restart across macroiterations
+
+By default every solver call is a fresh DMRG run — full warm-up, full sweep schedule. Reuse the
+previous call's MPS as the warm-up seed instead:
+
+```python
+mc.fcisolver.mps_restart = True
+```
+
+Only the **isometry chain** carries over. The renormalized operator blocks cannot: they were
+built against the previous macroiteration's orbitals, so the engine rebuilds them from the
+rotated integrals and takes the isometries as given. That rebuild also skips the dense per-site
+eigensolve that dominates a cold warm-up, so it is cheaper than the warm-up it replaces.
+
+On N₂/cc-pVDZ CAS(10,10) at 1.6 Å, `max_bond = 64`, 8 macroiterations: **462 s → 217 s (2.1×)**.
+
+It is **off by default because on a hard cell the seed costs accuracy.** A seed decides which
+basin a noiseless sweep settles into (issue #5), so it changes *where* a run converges, not just
+how fast it gets there. `examples/qops/restart_trap_sweep.py` measures that directly — converge
+on `H`, rotate the orbitals, solve `H'` cold and seeded, compare both to the rotation-invariant
+exact energy. Over ten cells including every documented trap: 6 identical, 1 trapped identically
+either way (stretched N₂/STO-3G at +5.4e-02, ⟨S²⟩ = 12 — a septet), and **3 where the seeded run
+converged higher**, by +1.5e-04 to +2.1e-04. All three are N₂/cc-pVDZ CAS(10,10), same sign every
+time, and the bias survives to M = 96. Zero escapes.
+
+A systematic 2e-04 feeding a CASSCF orbital gradient is a poor trade for wall time, and the cells
+where it bites are the large stretched active spaces production runs look like. Note also that a
+full-CASSCF timing comparison does *not* settle this: it confounds the DMRG solve with the orbital
+trajectory, and on this very cell it reports the seeded run 5.2e-04 *lower* while the controlled
+probe reports it higher.
+
+The solver refuses a restart automatically when it would be meaningless: different active space,
+different spin sector, or a changed orbital order. That last case is the dangerous one — chain
+site `i` holds orbital `order[i]`, so a re-derived permutation makes every retained isometry
+describe a different orbital *with the dimensions still lining up*, which nothing downstream
+would catch.
+
 ### Bond-dimension ladders: drive the session, not the solver
 
 `project()` re-optimizes a retained MPS at a new `max_bond`, up or down, resuming with **no
