@@ -142,17 +142,31 @@ class OrderingPrimitives(unittest.TestCase):
             numpy.testing.assert_array_equal(a, b)
 
     def test_exchange_matrix_agrees_restricted_and_unrestricted(self):
-        """Handing the unrestricted branch identical spin blocks must give the same ORDER.
+        """Handing the unrestricted branch identical spin blocks must give an EQUIVALENT order.
 
         Not the same matrix, and not even proportional. The unrestricted reduction is
         `g_aa + 2 g_ab + g_bb`, which is 4x the restricted exchange on identical blocks, while
         the `|h1e| * 1e-7` tie-break spin-sums to only 2x. So the exact relation is
-        `K_u = 4 K_r - 2 |h1e| 1e-7`, and it is worth pinning both halves separately: the
-        exchange part is the physics and must be exactly proportional, the tie-break is at
-        1e-7 and cannot move an order that has any real exchange structure at all.
+        `K_u = 4 K_r - 2 |h1e| 1e-7`, and both halves are pinned separately: the exchange part
+        is the physics and must be exactly proportional, the tie-break is at 1e-7.
 
-        A Fiedler order is invariant under a uniform rescaling of the interaction matrix, so
-        the 4x is not a discrepancy — which is what the order assertion establishes.
+        A Fiedler order is invariant under a UNIFORM rescaling, so the 4x is not a discrepancy.
+        The tie-break is *not* uniform, and on a molecule with DEGENERATE orbitals that matters:
+        N2's pi pair has identical exchange structure, so its two Fiedler components come out
+        exactly tied and the 1e-7 term is the only thing separating them — entering the two
+        branches with different weight. The orders can then differ WITHIN the degenerate set.
+        Both are equally optimal, and that is what is asserted here; strict equality lives on
+        the non-degenerate cell below, where it is actually true.
+
+        Two things worth recording, because the failure mode looks alarming and is not.
+        `fiedler_order` IS deterministic: 6/6 identical across separate processes at
+        OMP_NUM_THREADS=4 on a frozen matrix, so nothing downstream of a fixed set of integrals
+        moves, and `DMRGCI` — which is handed integrals — is unaffected. What does move run to
+        run is `mf.mo_coeff`: RHF may return any rotation within a degenerate subspace and a
+        threaded diagonalization picks a different one each time. That cancels out of this
+        comparison (both matrices come from the same `mf`) but it is why the tie is sometimes
+        an exact one between two rotated pi orbitals and sometimes between the two sigma
+        orbitals at ~1e-15.
         """
         mol = gto.M(atom='N 0 0 0; N 0 0 1.3', basis='sto-3g', verbose=0)
         mf = scf.RHF(mol).run()
@@ -165,6 +179,42 @@ class OrderingPrimitives(unittest.TestCase):
         k_u = exchange_interaction_matrix((h1e, h1e), (eri, eri, eri))
         tie = numpy.abs(h1e) * 1e-7
         numpy.testing.assert_allclose(k_u - 2.0 * tie, 4.0 * (k_r - tie), rtol=0, atol=1e-14)
+        # Both orders scored on the SAME matrix, so this compares the orders and nothing else.
+        # Equal cost is the statement that has content — it is what an ordering is FOR.
+        o_r, o_u = fiedler_order(k_r), fiedler_order(k_u)
+        numpy.testing.assert_allclose(
+            ordering_cost(k_r, o_u), ordering_cost(k_r, o_r), rtol=0, atol=1e-9,
+            err_msg=f'the unrestricted reduction gave a worse order: {o_u} vs {o_r}')
+
+    def test_exchange_matrix_order_is_identical_without_degeneracy(self):
+        """The strict form of the test above, on a cell where it is actually true.
+
+        H2O in C2v has no degenerate valence orbitals, so no two Fiedler components are tied,
+        the 1e-7 tie-break separates nothing, and the two branches must return the SAME
+        permutation rather than merely an equally good one. Keeping BOTH cells is the point:
+        dropping the degenerate one to make a strict assertion pass everywhere would drop
+        coverage of exactly the molecules this feature is aimed at.
+
+        The no-ties premise is asserted rather than assumed — if this cell ever develops a near
+        degeneracy the test says so instead of failing intermittently, which is the trap the
+        N2 case fell into.
+        """
+        # C2v has only one-dimensional irreps, so no two valence orbitals are degenerate.
+        # CAS(6,5), not (6,6): STO-3G gives water 7 MOs and ncore is 2.
+        mol = gto.M(atom='O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587', basis='sto-3g', verbose=0)
+        mf = scf.RHF(mol).run()
+        mc = mcscf.CASCI(mf, 5, 6)
+        mc.verbose = 0
+        with lib.with_omp_threads(1):
+            h1e, _ = mc.get_h1eff()
+            eri = ao2mo.restore(1, mc.get_h2eff(), 5)
+        k_r = exchange_interaction_matrix(h1e, eri)
+        k_u = exchange_interaction_matrix((h1e, h1e), (eri, eri, eri))
+        fiedler = numpy.linalg.eigh(numpy.diag(k_r.sum(axis=1)) - k_r)[1][:, 1]
+        gap = numpy.diff(numpy.sort(fiedler)).min()
+        self.assertGreater(gap, 1e-6,
+                           f'this cell has near-tied Fiedler components (closest pair {gap:.1e}) '
+                           f'and cannot carry a strict-equality assertion')
         numpy.testing.assert_array_equal(fiedler_order(k_r), fiedler_order(k_u))
 
     def test_exchange_matrix_rejects_packed_eri(self):
