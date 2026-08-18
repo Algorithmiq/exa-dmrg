@@ -520,10 +520,26 @@ stores and what `restart()` adopts. `mps_env_isometries(tensors, bond_qs)` retur
 engine's own layout — the `(4·blockDim × keptDim)` matrices for `CenvBc[1..K-2]`, row index
 `c*blockDim + r` — which is eq. 11 transposed and needs no re-canonicalization step.
 
-Two checkers come with it, and they are worth using: `mps_amplitude(tensors, occ)` contracts the
-chain down to one determinant's coefficient, and `mps_canonical_error(tensors, side)` reports
-`max |Σ_n T_n T_nᵀ − I|` per site. Both failure modes here are silent — a left-canonical chain has
-correct shapes everywhere, and so does one with the two env row indices transposed.
+Three checkers come with it, and they are worth using: `mps_amplitude(tensors, occ)` contracts the
+chain down to one determinant's coefficient, `mps_canonical_error(tensors, side)` reports
+`max |Σ_n T_n T_nᵀ − I|` per site, and `mps_to_fcivec(tensors, norb, nelec)` contracts the whole
+chain back to a PySCF FCI-shaped array. All the failure modes here are silent — a left-canonical
+chain has correct shapes everywhere, and so does one with the two env row indices transposed.
+
+**Check the energy, not just the amplitudes.** The eq. 13 sign convention is the one error the
+other checkers cannot see: dropping it leaves the discarded weight, the amplitude reconstruction
+and the right-canonicality *bit-for-bit identical* and moves ⟨Ψ|H|Ψ⟩ by ~1e-2 Ha. So round-trip
+through `mps_to_fcivec` and contract with pyscf:
+
+```python
+from pyscf.fci import direct_spin1
+back = mps_to_fcivec(tensors, norb, nelec)                       # undoes the eq. 13 phase
+h2e  = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, .5)
+e    = back.ravel() @ direct_spin1.contract_2e(h2e, back, norb, nelec).ravel() + ecore
+```
+
+Untruncated that reproduces the source wavefunction's energy exactly (1.8e-15 on a LiH/STO-3G
+CISD); truncated, it degrades in step with the discarded weight.
 
 There is currently **no engine entry point that consumes this** (`seed_mps` is unimplemented); the
 restart path is in-process only. The decomposition and its gate (`ctest -R ci_to_mps`) stand on

@@ -576,6 +576,37 @@ def mps_canonical_error(tensors, side='right'):
     return out
 
 
+def mps_to_fcivec(tensors, norb, nelec):
+    """Contract the chain back into a PySCF FCI-shaped array: the inverse of
+    ``ci_to_dets`` -> ``ci_encoding`` -> ``dets_to_mps``.
+
+    This exists so the conversion can be gated on an ENERGY, which is a strictly stronger check
+    than the amplitude and canonicality gates next to it. Those two are blind to exactly one
+    thing, and it is the thing most likely to be wrong: the Eq. (13) sign that carries PySCF's
+    (alpha-string, beta-string) ordering into occupation-number ordering. Flipping it moves weight
+    between determinants of the same sector, so the chain stays normalized, stays right-canonical,
+    stays the right shape, reproduces every |amplitude| -- and has a different <Psi|H|Psi>. Round
+    tripping to an FCI vector lets pyscf's own contraction supply that number.
+
+    The phase is +-1 and therefore its own inverse, so undoing it is the same expression
+    ``ci_encoding`` applies. pyscf is imported here rather than at module scope for the reason in
+    the module docstring.
+    """
+    from pyscf.fci import cistring
+    na, nb = nelec
+    strsa = cistring.make_strings(range(norb), na)
+    strsb = cistring.make_strings(range(norb), nb)
+    vec = np.zeros((len(strsa), len(strsb)))
+    for ia in range(len(strsa)):
+        sa = int(strsa[ia])
+        for ib in range(len(strsb)):
+            sb = int(strsb[ib])
+            occ = [(1 if sa >> i & 1 else 0) + (2 if sb >> i & 1 else 0) for i in range(norb)]
+            nperm = sum(bin(sa >> (q + 1)).count('1') for q in range(norb) if sb & (1 << q))
+            vec[ia, ib] = mps_amplitude(tensors, occ) * (-1.0) ** nperm
+    return vec
+
+
 def mps_env_isometries(tensors, bond_qs):
     """Right-canonical chain -> the dense truncation matrices the engine's env chain stores.
 

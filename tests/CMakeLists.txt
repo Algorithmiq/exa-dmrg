@@ -398,6 +398,13 @@ set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 # which is what makes the last bond chain onto init_renorm_block's 4-state basis; and a CI vector
 # that cannot terminate on those 4 states is refused instead of silently renormalized against a
 # smaller block. Also gates that truncation keeps the isometry and that output is deterministic.
+# And an ENERGY: a real CISD wavefunction is encoded, decoded through mps_to_fcivec and contracted
+# with pyscf's own Hamiltonian, untruncated (an equality, 1.8e-15) and truncated (degrading in
+# step with the discarded weight). That is not redundant with the checks above — it is the ONLY
+# one that sees the Eq. 13 sign convention. Dropping that phase leaves the discarded weight, the
+# amplitude reconstruction and the right-canonicality BIT-FOR-BIT identical while moving the
+# energy by 1.18e-02 Ha, which test_the_energy_gate_detects_a_sign_error asserts as a negative
+# control so that weakening the energy check fails the suite. The pyscf cases skip without pyscf.
 add_test(
   NAME ci_to_mps
   COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
