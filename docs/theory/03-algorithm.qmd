@@ -76,6 +76,16 @@ Note the contrast with `project()`, the extrapolation driver below, which is the
 `project()` keeps the operator blocks and changes $M$; `restart()` keeps the isometries and
 changes $H$.
 
+Which end of the chain the seed describes is not a detail. The warm-up builds *environment*
+blocks, growing leftward from orbital $K-1$, so the isometries it consumes are **right-canonical**:
+$\sum_{n} T_n T_n^{\dagger} = \mathbb{1}$, read as a $4M \times M$ matrix with row index
+$c\,M + r$. A left-canonical chain — what a left-to-right SVD sweep produces, and what describes
+the *system* side — has the same shapes at every site and would be accepted by any dimension
+check, then renormalize the operators against a non-orthonormal basis. The failure is a wrong
+energy, not an exception. This is the same convention Li [-@li2021] adopts when decomposing a CI
+wavefunction into an MPS (their eq. 11), which is why that decomposition drops onto this seed
+point without a re-canonicalization step; `utils.dets_to_mps` implements it.
+
 A caveat that belongs with the method rather than the code, and it is not a small one. A
 starting point decides which basin the sweep begins in, and a noiseless two-site sweep has no
 mechanism to leave one. So seeding changes *where* a run converges, not merely how fast it gets
