@@ -26,7 +26,7 @@ from collections import defaultdict
 
 import numpy
 from typing import TYPE_CHECKING
-_BASIS = ['0','+','-', '2']
+QLOC = [(0, 0), (1, 1), (1, -1), (2, 0)]   # 0, a, b, 2  ->  (dN, d2Sz)
 __all__ = ['local_rank', 'launcher_size', 'cuda_device_count', 'fiedler_order',
            'ordering_cost', 'exchange_interaction_matrix', 'reorder_integrals',
            'invert_order', 'spin_orbital_index']
@@ -418,7 +418,7 @@ def ci_encoding(wfn, ncas, verbose=False) -> tuple[np.ndarray, np.ndarray]:
                   f"\t{s[::-1]}\t{coeff}")
     return dets, dvals
 
-QLOC = [(0, 0), (1, 1), (1, -1), (2, 0)]   # 0, a, b, 2  ->  (dN, d2Sz)
+
 
 def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
     dets = np.asarray(dets, dtype=np.int64)
@@ -494,6 +494,8 @@ if __name__ == '__main__' :
     from pyscf import gto, scf, mcscf, ci, fci
     from pyscf.fci import cistring
 
+
+    def _
     test_mol = gto.Mole()
     test_mol.atom = 'Li 0 0 0; H 0 0 1.6'
     test_mol.basis = 'sto-3g'
