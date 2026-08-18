@@ -282,6 +282,123 @@ isometry describe a different orbital with the dimensions still lining up. Nothi
 would catch it, so the solver refuses rather than checks.
 :::
 
+### CI starting guess {#sec-ciguess}
+
+`mps_restart` needs a *previous* run to reuse. `ci_guess` covers the first one: it seeds the
+sweeps from a CI wavefunction instead of from the warm-up's own block-Hamiltonian eigenvectors,
+following [Li 2021](https://doi.org/10.1088/2516-1075/abe192) §2.2 — bipartition at each bond,
+SVD per $(N, 2S_z)$ sector, keep the right renormalized states.
+
+```python
+mc.fcisolver.ci_guess = 'cisd'        # run (U)CISD on the active space internally
+```
+
+Five forms are accepted, and all of them funnel through one interchange format, the determinant
+list:
+
+| `ci_guess` | source |
+|---|---|
+| `'cisd'` | (U)CISD on the active-space Hamiltonian, run internally — nothing needed from the caller |
+| `[((alpha_str, beta_str), coeff), ...]` | an external selected-CI solver (Dice/Arrow), or a hand-built guess |
+| `(occ, coeff)` | the same list as an `(ndet, ncas)` uint8 occupation array of `0/1/2/3` |
+| a dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
+| an isometry chain | `Dmrg.export_mps()` output, or `ci_to_mps.dets_to_chain(...)` |
+
+The two determinant encodings are the same wavefunction — coefficients in PySCF's spin-grouped
+convention either way — and differ only in reach. **The bit-string form tops out at 64
+orbitals, and at 63 through PySCF**, whose `cistring.addrs2str` refuses `norb >= 64` outright and
+whose `make_strings` returns occupation *lists* above it; passing a wider one warns. The
+occupation array has no width limit, and is what an external SCI code emits anyway.
+
+PySCF's own `ci0` argument accepts the same four and overrides the attribute for one call. It is
+**ignored** when it is anything else, because CASSCF hands `mc.ci` straight back as `ci0` and for
+this solver that is an opaque token — raising would make `ci_guess` unusable under CASSCF, which
+is where it matters most.
+
+The internal CISD never builds a dense FCI vector. `ci.cisd.to_fcivec` inflates the $O(N^2V^2)$
+amplitudes to the full FCI dimension just so the nonzeros can be pulled back out: on N₂/6-31g
+that intermediate is 7.7 GB for 2002 determinants (2e-4 % of the array), and on N₂/cc-pVDZ it
+would be 10 TB. Reading the five address patterns `to_fcivec` writes into gives the same
+determinants bit for bit — 6364 of them in 0.02 s at cc-pVDZ, where the dense route cannot run
+at all.
+
+With `reorder` active (@sec-reorder) the guess is permuted into chain order automatically,
+carrying the fermionic sign. That sign is not decoration: determinants name *orbitals* and the
+chain names *sites*, and dropping it leaves every dimension correct while every site describes a
+different orbital. On N₂/STO-3G it moves the energy by 1.6e-01 Ha.
+
+#### The seed's bond dimension {.unnumbered}
+
+`ci_guess_bond` is **the seeded run's warm-up dimension**, not an internal detail of the
+conversion. The reseed path adopts each supplied isometry verbatim instead of deriving one from
+a block-Hamiltonian eigenbasis, so the chain's bond dimensions *are* the environment block
+dimensions and **`warmup_bond` does not apply**.
+
+It defaults to `max_bond`, not to `warmup_bond`, which is the less obvious choice and worth the
+sentence: `warmup_bond` exists to bound the dense per-site eigensolve — the warm-up's dominant
+cost, growing as $\dim^2$ through the lossless knee — and a reseed does not perform that
+eigensolve at all. Capping the seed would pay for a cost that is not incurred, and measurably:
+at `warmup_bond`, H₂O/6-31g CAS(8,8) lands at +1.31e-03 in 12 sweeps against +1.13e-03 in 6.
+Nor is the wider cap usually expensive, because a CI wavefunction's exact MPS rank is small —
+197 on C₂H₄/cc-pVDZ CISD, at which point the decomposition is lossless and a larger cap is not
+even binding.
+
+It is a **hard** cap: a tie among singular values degenerate across sectors used to push the kept
+count past it, which made the chain's shape depend on 1e-16 differences between two sources of
+the same CI vector. The sweeps still run at `max_bond` either way; only the starting basis is
+the seed's.
+
+#### Shortening the determinant list {.unnumbered}
+
+Two independent cuts, both applied to every source:
+
+| knob | kind | meaning |
+|---|---|---|
+| `ci_guess_tol` (default `1e-8`) | threshold | keep every determinant with $\lvert c\rvert >$ this |
+| `ci_guess_max_dets` (default `None`) | budget | keep at most this many, largest $\lvert c\rvert$ first |
+
+A threshold respects the wavefunction's own sparsity but says nothing about how many survive; a
+budget bounds the conversion's cost and memory but says nothing about what it costs you. They
+compose — threshold first, then budget.
+
+Dropping determinants is not free, and it is *not* absorbed by the later SVD truncation: measured,
+the fidelity loss against the untruncated chain is exactly **half the coefficient weight dropped,
+independent of `ci_guess_bond`**. It is still usually the right trade for a seed. On C₂H₄/cc-pVDZ
+CISD the top 5000 of 20543 determinants carry 99.69 % of the weight, costing $1.5\times10^{-3}$ in
+fidelity where the chain's own truncation at $M = 50$ already costs $2.1\times10^{-2}$.
+
+Conversion cost is linear in the determinant count and in the bond dimension — 1.39 M
+determinants over 80 orbitals convert in 34 s, with a peak buffer of 3.4 GB at $M = 100$. That
+memory, $\Theta(n_\text{det} \cdot M)$, is the real ceiling: it is what stops the exact
+decomposition somewhere below $10^7$ determinants, and it is why the cuts above exist.
+
+Measured, `warmup_bond` set on both sides, energies against the exact CASCI of the same space:
+
+| cell | $M$ | `reorder` | cold | `'cisd'` | sweeps |
+|---|---|---|---|---|---|
+| LiH/STO-3G CAS(4,6) | 8 | off | +1.66e-01 | **+9.40e-06** | 5 → 2 |
+| N₂/6-31g CAS(10,8) 1.6 Å | 24 | off | +1.89e-02 | +1.20e-02 | 12 → 6 |
+| N₂/6-31g CAS(10,8) 2.4 Å | 24 | fiedler | +4.02e-06 | +3.41e-06 | 5 → 3 |
+| H₂O/6-31g CAS(8,8) | 16 | off | +1.48e-03 | +1.13e-03 | 12 → 6 |
+
+The LiH row is the interesting one: the cold run **traps** 1.7e-01 above the exact answer and
+stays there, and the seed starts in a different basin. That is a change of *result*, not only of
+speed — which is exactly why this is off by default, on the same reasoning as `mps_restart`. A
+noiseless two-site sweep has no mechanism to leave a basin, so the starting point decides where
+it ends up (issue #5); a better one is not a safety net.
+
+Under a full CASSCF the seed fires on every macro- *and* micro-iteration, and it pays: on
+N₂/6-31g CAS(10,8) at $M = 64$, `ci_guess = 'cisd'` reaches the **same converged energy to 12
+digits** (−108.8606141224, +3.9e-09 from PySCF's own CASSCF) in **51.5 s against 167.2 s** —
+3.2× — because every solve in the chain converges in fewer sweeps. That is the case where a
+guess and an orbital optimizer compose well: the orbitals move a little each macroiteration, so
+the CISD of the *current* active space is always a fresh, cheap, and relevant guess.
+
+::: {.callout-note title="Where the guess and the restart meet"}
+They never compete. `ci_guess` is only consulted on the branch that would otherwise start cold,
+so once a run has a retained MPS and `mps_restart` is on, the retained chain wins.
+:::
+
 ## Beyond the contract — the engine's own observables
 
 PySCF never calls these; they are forwarded so you need not reach past `mc.fcisolver`. All take

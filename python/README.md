@@ -496,18 +496,133 @@ site `i` holds orbital `order[i]`, so a re-derived permutation makes every retai
 describe a different orbital *with the dimensions still lining up*, which nothing downstream
 would catch.
 
-### CI wavefunction → MPS
+### CI starting guess
 
-`utils.dets_to_mps` decomposes a CI wavefunction into a matrix product state, following Li 2021
-([Electron. Struct. **3** 014001](https://doi.org/10.1088/2516-1075/abe192)) §2.2: bipartition at
-each bond, SVD the coefficient matrix per `(N, 2Sz)` sector, and keep the *right* renormalized
-states — the paper's right-canonical form, eq. 11.
+`mps_restart` needs a previous run to reuse; `ci_guess` covers the first one, seeding the sweeps
+from a CI wavefunction instead of from the warm-up's own block-Hamiltonian eigenvectors.
 
 ```python
-from utils import ci_to_dets, ci_encoding, dets_to_mps, mps_env_isometries
+mc.fcisolver.ci_guess = 'cisd'        # (U)CISD on the active space, run internally
+```
 
-dets = ci_to_dets(civec, norb, nelec)          # pyscf (alpha_str, beta_str) pairs
-d, dv = ci_encoding(dets, ncas)                # -> occupation form, with the eq. 13 phase
+Five forms, all funnelling through one interchange format — the determinant list:
+
+| `ci_guess` | source |
+|---|---|
+| `'cisd'` | (U)CISD on the active-space Hamiltonian, internal; nothing needed from the caller |
+| `[((alpha_str, beta_str), coeff), ...]` | an external selected-CI solver (Dice/Arrow), or a hand-built guess |
+| `(occ, coeff)` | the same list as an `(ndet, ncas)` uint8 occupation array of `0/1/2/3` |
+| dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
+| isometry chain | `Dmrg.export_mps()`, or `ci_to_mps.dets_to_chain(...)` |
+
+The two determinant encodings are the same wavefunction and differ only in reach: the bit-string
+form tops out at 64 orbitals — 63 through PySCF, whose `cistring.addrs2str` refuses `norb >= 64`
+and whose `make_strings` returns occupation *lists* above it — and warns past that; the
+occupation array has no width limit.
+
+PySCF's `ci0` takes the same forms and overrides the attribute for one call; anything else is
+**ignored**, because CASSCF hands `mc.ci` back as `ci0` and for this solver that is an opaque
+token. With `reorder` active the guess is permuted into chain order automatically, fermionic
+sign included.
+
+Three knobs shape the seed:
+
+| attribute | default | meaning |
+|---|---|---|
+| `ci_guess_bond` | `max_bond` | the seeded run's **warm-up dimension** — the reseed path adopts each isometry verbatim, so the chain's bond dimensions replace `warmup_bond`, which does not apply. Hard cap, clamped to `max_bond` |
+| `ci_guess_tol` | `1e-8` | threshold: keep determinants with \|c\| above it |
+| `ci_guess_max_dets` | `None` | budget: keep at most this many, largest \|c\| first |
+
+`ci_guess_bond` defaults to `max_bond` rather than `warmup_bond` because `warmup_bond` bounds a
+dense per-site eigensolve the reseed path never performs; capping the seed for it costs
++1.8e-04 and six extra sweeps on H₂O/6-31g CAS(8,8) and saves nothing.
+
+Fidelity lost by dropping determinants is exactly half the coefficient weight dropped, and is
+*not* absorbed by the bond-dimension truncation — but it saturates fast. On C₂H₄/cc-pVDZ CISD the
+top 5000 of 20543 determinants carry 99.69 % of the weight, costing 1.5e-3 against the 2.1e-2 the
+chain's own M = 50 truncation already costs.
+
+Measured against the exact CASCI of the same space, `warmup_bond` set on both sides:
+
+| cell | M | reorder | cold | `'cisd'` | sweeps |
+|---|---|---|---|---|---|
+| LiH/STO-3G CAS(4,6) | 8 | off | +1.66e-01 | **+9.40e-06** | 5 → 2 |
+| N₂/6-31g CAS(10,8) 1.6 Å | 24 | off | +1.89e-02 | +1.20e-02 | 12 → 6 |
+| N₂/6-31g CAS(10,8) 2.4 Å | 24 | fiedler | +4.02e-06 | +3.41e-06 | 5 → 3 |
+| H₂O/6-31g CAS(8,8) | 16 | off | +1.48e-03 | +1.13e-03 | 12 → 6 |
+
+Under a full CASSCF the seed fires on every macro- and micro-iteration, and it pays: N₂/6-31g
+CAS(10,8) at M = 64 reaches the **same converged energy to 12 digits** in **51.5 s against
+167.2 s** (3.2×), because every solve in the chain converges in fewer sweeps.
+
+**Off by default**, on the same reasoning as `mps_restart`: the LiH row is a cold run *trapping*
+1.7e-01 above the exact answer while the seed starts in a different basin, so this changes
+results and not only timings. It is only consulted on the branch that would otherwise start
+cold, so it never competes with a retained MPS.
+
+### CI wavefunction → MPS
+
+`ci_to_mps` is the whole path from a CI wavefunction to a starting guess the engine accepts. The
+decomposition follows Li 2021 ([Electron. Struct. **3** 014001](https://doi.org/10.1088/2516-1075/abe192))
+§2.2: bipartition at each bond, SVD the coefficient matrix per `(N, 2Sz)` sector, and keep the
+*right* renormalized states — the paper's right-canonical form, eq. 11.
+
+Its interchange format is a determinant list. Everything funnels through it, so an internally
+computed CISD, a Dice/Arrow output and a hand-built guess share every line of code below that
+point — and therefore every test.
+
+```python
+from ci_to_mps import as_dets, cisd_dets, ci_to_dets, dets_to_chain
+
+dets = cisd_dets(myci)                         # (U)CISD amplitudes, no dense FCI vector
+dets = ci_to_dets(civec, norb, nelec)          # ... or a dense CI/CASCI vector, or an SCIvector
+chain, disc = dets_to_chain(dets, ncas, Dmax=64)          # ready for Dmrg.seed_mps
+```
+
+`as_dets` accepts **two encodings of that list** and normalizes them to one:
+
+```python
+[((alpha_str, beta_str), coeff), ...]   # bit strings — PySCF's format. Warns above 63 orbitals
+(occ, coeff)                            # occ an (ndet, ncas) uint8 array of 0/1/2/3, any width
+```
+
+Both carry coefficients in PySCF's spin-grouped convention (all `a+` then all `b+`), and the
+eq. 13 phase to occupation ordering is applied to either identically by `ci_encoding` — so they
+are the *same wavefunction*, not two conventions. `reorder_dets` preserves whichever it was
+handed. The width ceiling on the string form is PySCF's, not ours: `cistring.addrs2str` raises for
+`norb >= 64` and `make_strings` returns occupation lists there, so there is no >63-orbital PySCF
+CISD to encode; the occupation form exists for external sources.
+
+`as_dets` is also where the two list-shortening cuts live — `min_coeff` (a threshold) and
+`max_dets` (a budget); `dets_to_chain` forwards both.
+
+**Scale.** The conversion is linear in the determinant count and in `Dmax`: 1.39 M determinants
+over 80 orbitals convert in 34 s (2.4 s of it `ci_encoding`), with a peak buffer of 3.4 GB at
+`Dmax = 100`. That buffer, `(n_prefix, 4, Dmax)` with `n_prefix ≈ 0.8·ndet` at the middle bonds,
+is `Θ(ndet · Dmax)` and is the real ceiling — about 24 GB at 10⁷ determinants and `Dmax = 100`,
+ten times that at `Dmax = 1000`. Removing it needs a streaming variational fit rather than the
+exact per-bond SVD, not a faster language.
+
+**`cisd_dets` exists because the dense route does not scale.** `ci.cisd.to_fcivec` inflates the
+O(N²V²) amplitude vector to the *full* FCI dimension purely so the nonzeros can be pulled back
+out. On N2/6-31g — 18 orbitals, a small case — that intermediate is 7.7 GB and the extraction
+takes 5 s to recover 2002 determinants, 2e-4 % of the array; on N2/cc-pVDZ it is 10 TB, so the
+conversion is not slow but impossible. Reading the five address patterns `to_fcivec` writes into
+gives the same 6364 determinants in 0.02 s, bit for bit. The signs come from pyscf's own
+`tn_addrs_signs` rather than being re-derived.
+
+**With `reorder` active, pass the permutation.** Determinants name *orbitals*; the chain names
+*sites*. `dets_to_chain(..., order=order)` applies `reorder_dets` first, which carries the
+fermionic sign — the parity of the permutation induced on each spin string. Dropping it leaves
+every dimension right and every site describing the wrong orbital; on N2/STO-3G it moves the
+energy by 1.6e-01 Ha.
+
+The lower-level steps are still there if you want them: `ci_encoding` (occupation form + the
+eq. 13 phase), `dets_to_mps`, `mps_env_isometries`. Note that `dets_to_mps` sits *below* the
+phase — what it takes is `ci_encoding`'s output, not a caller's raw amplitudes.
+
+```python
+d, dv = ci_encoding(dets, ncas)
 tensors, bond_qs, disc = dets_to_mps(d, dv, ncas, Dmax=64)
 ```
 
@@ -548,7 +663,7 @@ against this session's integrals, so what carries over is the correlation struct
 operator. `Dmrg.export_mps()` is the inverse and emits the same format.
 
 ```python
-chain = mps_env_isometries(tensors, bond_qs)
+chain, disc = dets_to_chain(dets, ncas, Dmax=64)
 e, dw = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).seed_mps(chain, max_bond=64, n_sweeps=4)
 ```
 

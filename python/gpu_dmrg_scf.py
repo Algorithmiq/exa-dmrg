@@ -88,6 +88,7 @@ from utils import (_bcast_integrals, _c, _check_one_gpu_per_rank,  # noqa: F401
                    _import_qops, _resolve_comm, _sibling_build_dir, cuda_device_count,
                    exchange_interaction_matrix, fiedler_order, invert_order, launcher_size,
                    local_rank, ordering_cost, reorder_integrals, spin_orbital_index)
+from ci_to_mps import ci_to_dets, cisd_dets, dets_to_chain, reorder_dets  # noqa: F401
 
 __all__ = ['DMRGCI', 'DMRGSCF', 'DMRGCASCI', 'spin_square', 'sync_orbitals',
            'analyze_convergence', 'rdm_energy_residual']
@@ -260,6 +261,170 @@ def _normalize_integrals(h1e, eri, norb):
         return h, g
     # restricted: restore(1) unpacks 4-fold symmetry and passes a dense array through
     return _c(h1e), _c(ao2mo.restore(1, numpy.asarray(eri), norb))
+
+
+# ------------------------------------------------------------- the internal CISD seed
+
+def _looks_like_chain(x):
+    """``[(C, block_qn, kept_qn), ...]`` — what `Dmrg.export_mps` returns and `seed_mps` takes."""
+    if not isinstance(x, (list, tuple)) or not len(x):
+        return False
+    e = x[0]
+    return (isinstance(e, (list, tuple)) and len(e) == 3 and numpy.ndim(e[0]) == 2
+            and isinstance(e[1], (list, tuple)))
+
+
+def _looks_like_dets(x):
+    """A determinant list in either encoding `ci_to_mps.as_dets` takes.
+
+    ``[((alpha_str, beta_str), coeff), ...]`` — bit strings, capped at 64 orbitals — or
+    ``(occ, coeff)`` with a 2-D uint8 occupation array, which has no width limit. The second
+    test comes first because an occupation pair is also a length-2 sequence.
+    """
+    if isinstance(x, tuple) and len(x) == 2 and getattr(x[0], 'ndim', None) == 2:
+        return numpy.ndim(x[1]) == 1                      # (occ, coeff)
+    if not isinstance(x, (list, tuple)) or not len(x):
+        return False
+    e = x[0]
+    return (isinstance(e, (list, tuple)) and len(e) == 2
+            and isinstance(e[0], (list, tuple)) and len(e[0]) == 2
+            and numpy.isscalar(e[1]))
+
+
+def _looks_like_ci_guess(x):
+    """Is ``x`` something `DMRGCI._build_seed` can use?
+
+    Applied to PySCF's ``ci0`` argument only, never to the ``ci_guess`` attribute: an explicit
+    attribute is user intent and is allowed to fail loudly, while ``ci0`` is whatever CASSCF
+    happens to hand back — for this solver, the opaque integer token from `_finish`. Anything
+    unrecognized there has to be ignored rather than rejected, or ``ci_guess`` would be
+    unusable underneath CASSCF.
+    """
+    if x is None:
+        return False
+    if isinstance(x, str) or hasattr(x, '_strs'):      # policy name, or a PySCF SCIvector
+        return True
+    if isinstance(x, numpy.ndarray):
+        return x.ndim >= 2
+    return _looks_like_chain(x) or _looks_like_dets(x)
+
+
+def _cas_mean_field(h, g, norb, nelec):
+    """A PySCF mean-field carrying the ACTIVE-SPACE Hamiltonian, in the SITE orbital basis.
+
+    Built with the same idiom as ``pyscf.tools.fcidump.to_scf`` — an empty ``Mole`` whose
+    ``get_hcore``/``get_ovlp``/``_eri`` are overridden — and, crucially, **never iterated**:
+    ``mo_coeff`` stays the identity. The MPS sites *are* the active orbitals, so a CISD run in
+    any rotated basis would describe different sites and could not seed this chain. This object
+    exists only to hand PySCF's CISD a Hamiltonian in the basis we already have.
+
+    The reference determinant is therefore the aufbau occupation of the incoming orbital order.
+    That is right for canonical active orbitals — what CASSCF hands over — and it is why the
+    caller must build this from the integrals BEFORE any Fiedler permutation and permute the
+    resulting determinants afterwards. `_cas_cisd_dets` checks that the reference really is
+    dominant rather than assuming it.
+
+    Three cases, because the engine accepts two integral conventions and two spin sectors:
+
+    * restricted integrals, na == nb        → RHF + CISD
+    * restricted integrals, na != nb        → UHF + UCISD on one shared spatial ERI
+    * unrestricted ``(h_a, h_b)`` / ``(g_aa, g_ab, g_bb)`` → UHF + UCISD over a DOUBLED AO
+      space: AO block A holds the α orbitals, block B the β ones, ``mo_coeff`` is the two
+      rectangular selectors, and the AO ERI is zero except ``AAAA = g_aa``, ``BBBB = g_bb``,
+      ``AABB = g_ab`` and its transpose. That reproduces every block UCISD asks for —
+      ``ovov`` picks AAAA, ``ovOV`` picks AABB, ``OVOV`` picks BBBB — while the αβ *exchange*
+      block it must never see is structurally absent rather than merely unused, because
+      ``(AB|AB)`` is zero. The construction keeps 8-fold symmetry, so ``restore(8)`` accepts it.
+      It costs 16× the ERI storage, which for an active space is megabytes.
+    """
+    from pyscf import gto, scf
+    na, nb = nelec
+    unrestricted = isinstance(h, tuple)
+    nao = 2 * norb if unrestricted else norb
+
+    mol = gto.M(verbose=0)
+    mol.nelectron = na + nb
+    mol.spin = na - nb
+    mol.nao = nao
+    mol.incore_anyway = True
+
+    eye = numpy.eye(norb)
+    if unrestricted:
+        n = norb
+        hcore = numpy.zeros((nao, nao))
+        hcore[:n, :n], hcore[n:, n:] = h
+        gaa, gab, gbb = g
+        aoeri = numpy.zeros((nao,) * 4)
+        aoeri[:n, :n, :n, :n] = gaa
+        aoeri[n:, n:, n:, n:] = gbb
+        aoeri[:n, :n, n:, n:] = gab
+        aoeri[n:, n:, :n, :n] = gab.transpose(2, 3, 0, 1)
+        mo = numpy.array([numpy.vstack([eye, numpy.zeros((n, n))]),
+                          numpy.vstack([numpy.zeros((n, n)), eye])])
+    else:
+        hcore = numpy.asarray(h)
+        aoeri = numpy.asarray(g)
+        mo = numpy.array([eye, eye])
+
+    mf = scf.RHF(mol) if (na == nb and not unrestricted) else scf.UHF(mol)
+    mf.get_hcore = lambda *args: hcore
+    mf.get_ovlp = lambda *args: numpy.eye(nao)
+    mf._eri = ao2mo.restore(8, aoeri, nao)
+    mf.converged = True
+
+    if isinstance(mf, scf.uhf.UHF):
+        mf.mo_coeff = mo
+        mf.mo_occ = numpy.array([[1.0] * na + [0.0] * (norb - na),
+                                 [1.0] * nb + [0.0] * (norb - nb)])
+        fock = mf.get_fock()
+        mf.mo_energy = numpy.array([numpy.diag(c.T @ f @ c) for c, f in zip(mo, fock)])
+    else:
+        mf.mo_coeff = eye
+        mf.mo_occ = numpy.array([2.0] * na + [0.0] * (norb - na))
+        mf.mo_energy = numpy.diag(mf.get_fock())
+    # Never iterated, so nothing has filled e_tot in, and CISD reports `mf.e_tot + e_corr`.
+    # Without this the determinants come out exactly right and the ENERGY is short by the whole
+    # reference energy — which only shows up if something reads it.  `mol.energy_nuc()` is 0 on
+    # this empty Mole, so this is the reference energy of the active-space Hamiltonian alone and
+    # the caller's `ecore` completes it.
+    mf.e_tot = mf.energy_tot()
+    return mf
+
+
+def _cas_cisd_dets(h, g, norb, nelec, tol=1e-8, max_dets=None, log=None):
+    """(U)CISD of the active-space Hamiltonian → ``[((alpha_str, beta_str), coeff), ...]``.
+
+    The same determinant format an external solver would hand in, so nothing downstream has to
+    know where the guess came from. Never materializes a dense FCI vector (`ci_to_mps.cisd_dets`).
+
+    The two cuts are applied HERE as well as in `dets_to_chain` — not redundantly: this one
+    bounds the list that crosses the MPI broadcast and the Python allocation, the later one
+    bounds what an externally supplied list contributes. See `ci_to_mps.as_dets`.
+
+    The returned list is in the INCOMING orbital order; `_solve` permutes it into chain order.
+    """
+    from pyscf import ci
+    mf = _cas_mean_field(h, g, norb, nelec)
+    myci = ci.UCISD(mf) if isinstance(mf.mo_coeff, numpy.ndarray) and mf.mo_coeff.ndim == 3 \
+        else ci.CISD(mf)
+    myci.verbose = 0
+    myci.kernel()
+    dets = cisd_dets(myci, tol=tol, max_dets=max_dets)
+    if log is not None:
+        if not myci.converged:
+            log.warn('ci_guess = cisd: the internal CISD did not converge; seeding from it '
+                     'anyway, but the guess may be poor')
+        # The aufbau reference is an assumption about the incoming orbital order, so measure it
+        # rather than trust it: a reference that is not dominant means these orbitals are not
+        # ordered the way CISD assumes, and the seed is worth much less than it looks.
+        ref = abs(dets[0][1]) if dets else 0.0
+        log.debug('ci_guess = cisd: E = %.10f, %d determinants, |c_max| = %.4f',
+                  myci.e_tot, len(dets), ref)
+        if ref < 0.5:
+            log.warn('ci_guess = cisd: the largest CISD amplitude is %.3f, so the aufbau '
+                     'reference is not dominant in this orbital order. CISD is a poor '
+                     'description here and the seed will reflect that.', ref)
+    return dets
 
 
 # --------------------------------------------------- sweep schedules (NOT WIRED UP YET)
@@ -448,6 +613,37 @@ class DMRGCI(lib.StreamObject):
         # solve with the orbital trajectory and reports the opposite sign on that same cell.
         self.mps_restart = False
 
+        # --- CI starting guess (engine `Dmrg.seed_mps`) ---
+        # What to seed the sweeps from when there is no retained MPS to restart off. See
+        # `_build_seed` for the accepted forms; `'cisd'` runs (U)CISD on the active-space
+        # Hamiltonian internally, so it needs nothing from the caller.
+        #
+        # OFF by default, on the same reasoning as `mps_restart` above: a seed decides which
+        # basin a noiseless sweep settles into (issue #5), so switching it on is a change of
+        # RESULT, not only of speed. Measured against the exact CASCI of the same space, at
+        # least as accurate in every cell tried and usually in half the sweeps — and on
+        # LiH/STO-3G CAS(4,6) at M=8 the cold run TRAPS at +1.7e-01 while the seed lands at
+        # +9.4e-06, which is the whole point and also exactly why it is not a default. See
+        # docs/pyscf.qmd @sec-ciguess for the table.
+        #
+        # `ci_guess_bond` IS THE SEEDED RUN'S WARM-UP DIMENSION, not a conversion detail. The
+        # reseed path takes each supplied isometry verbatim instead of deriving one from a
+        # block-H eigenbasis (`run_dmrg_qops`, the `if (reseed)` branch), so the chain's bond
+        # dimensions ARE the environment block dimensions and `warmup_bond` DOES NOT APPLY.
+        #
+        # It defaults to max_bond rather than to warmup_bond, which is not the obvious choice.
+        # `warmup_bond` exists to bound the dense per-site eigensolve — the warm-up's dominant
+        # cost, and the one that grows as dim² through the lossless knee. A reseed skips that
+        # eigensolve entirely, so carrying the cap over would be paying for a cost that is not
+        # there. Measured, it is not free: at warmup_bond, H2O/6-31g CAS(8,8) lands at +1.31e-03
+        # in 12 sweeps against +1.13e-03 in 6 at max_bond, and no cell tried was better for it.
+        # The conversion itself stays cheap because a CI wavefunction's exact MPS rank is small
+        # (197 on C2H4/cc-pVDZ CISD), so a wider cap usually is not even binding.
+        self.ci_guess = None                # None/'off' | 'cisd' | dets | CI vector | chain
+        self.ci_guess_bond = None           # seed bond dim = the warm-up's; None = max_bond
+        self.ci_guess_tol = 1e-8            # threshold: drop determinants with |c| <= this
+        self.ci_guess_max_dets = None       # budget: keep at most this many, largest |c| first
+
         # --- engine gates (docs/api.md) ---
         self.gpu = True                     # ALWAYS the GPU engine, passed explicitly
         self.ooc = ooc                      # None = engine default; True for big CAS
@@ -571,15 +767,21 @@ class DMRGCI(lib.StreamObject):
         ``e_tot`` **includes** ``ecore`` — CASCI derives ``e_cas = e_tot - ecore``.
         ``civec`` is the opaque token PySCF stores in ``mc.ci`` and hands back as
         the first argument of every ``make_rdm*`` call; the state itself lives in
-        the engine session, so the token is just a run counter. ``ci0`` is accepted
-        and ignored — PySCF's ``ci0`` is a dense CI vector, which is not a thing this
-        engine can consume; the MPS-level restart is ``mps_restart``, driven off the
-        session's own retained state rather than off this argument. ``verbose``
+        the engine session, so the token is just a run counter.
+
+        ``ci0`` is honoured when it is a starting guess this solver understands — a
+        dense CI/CASCI vector, an ``SCIvector``, a determinant list, an isometry
+        chain, or the string ``'cisd'`` — and IGNORED otherwise, because CASSCF
+        hands ``mc.ci`` straight back and for this solver that is the token above.
+        The persistent equivalent is the ``ci_guess`` attribute, which is what to
+        set for CASSCF; ``ci0`` overrides it for one call. See `_build_seed`. The
+        MPS-level restart across macroiterations is a separate knob,
+        ``mps_restart``, driven off the session's own retained state. ``verbose``
         arrives as a Logger, and ``tol``/``max_memory``/``max_cycle`` as kwargs; all
         are swallowed.
         """
         return self._solve(h1e, eri, norb, nelec, ecore,
-                           self.n_sweeps, self.e_conv, kwargs, 'kernel')
+                           self.n_sweeps, self.e_conv, kwargs, 'kernel', ci0)
 
     def approx_kernel(self, h1e, eri, norb, nelec, ci0=None, ecore=0,
                       tol=None, max_memory=None, **kwargs):
@@ -599,9 +801,9 @@ class DMRGCI(lib.StreamObject):
         """
         e_conv = max(self.approx_e_conv, tol) if tol else self.approx_e_conv
         return self._solve(h1e, eri, norb, nelec, ecore,
-                           self.approx_n_sweeps, e_conv, kwargs, 'approx_kernel')
+                           self.approx_n_sweeps, e_conv, kwargs, 'approx_kernel', ci0)
 
-    def _solve(self, h1e, eri, norb, nelec, ecore, n_sweeps, e_conv, kwargs, tag):
+    def _solve(self, h1e, eri, norb, nelec, ecore, n_sweeps, e_conv, kwargs, tag, ci0=None):
         log = logger.new_logger(self, kwargs.get('verbose'))
         if self.nroots != 1:
             raise NotImplementedError(
@@ -659,6 +861,10 @@ class DMRGCI(lib.StreamObject):
         h, g = _normalize_integrals(h1e, eri, norb)
 
         q = _import_qops(self.module_path)
+        # Keep the pre-permutation integrals: an internal CISD reference is an aufbau
+        # occupation, which only means anything in the order the active orbitals arrived in.
+        # The determinants it produces are permuted afterwards, by `_build_seed`.
+        h0, g0 = h, g
         h, g = self._reorder_integrals(q, h, g, norb, na, nb, ecore, tag, log)
         args = (h + g) if isinstance(h, tuple) else (h, g)
         self._ncall += 1
@@ -675,12 +881,109 @@ class DMRGCI(lib.StreamObject):
             e, dw = self._drv.restart(*args, float(ecore), na + nb, na - nb,
                                       self.max_bond, n_sweeps, e_conv=e_conv)
         else:
+            # A retained MPS beats any CI guess, so the seed is only ever built on the branch
+            # that would otherwise start cold — the two never compete.
+            chain = self._build_seed(ci0, h0, g0, norb, (na, nb), log)
             self.cleanup()                  # the session holds at most one MPS
             self._drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
-            e, dw = self._drv.compute(self.max_bond, n_sweeps,
-                                      warmup_bond=self.warmup_bond, e_conv=e_conv)
+            if chain is None:
+                e, dw = self._drv.compute(self.max_bond, n_sweeps,
+                                          warmup_bond=self.warmup_bond, e_conv=e_conv)
+            else:
+                e, dw = self._drv.seed_mps(chain, self.max_bond, n_sweeps, e_conv=e_conv)
         self._mps_key = key
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
+
+    # ------------------------------------------------------------------- the CI guess
+
+    def _build_seed(self, ci0, h, g, norb, nelec, log):
+        """Turn ``ci_guess``/``ci0`` into the isometry chain `Dmrg.seed_mps` takes, or None.
+
+        FOUR ACCEPTED FORMS, one internal currency. Everything except an already-built chain is
+        funnelled through the determinant list ``[((alpha_str, beta_str), coeff), ...]``, so an
+        internally computed CISD and a list handed in from outside share every line of code
+        below them — and therefore every test.
+
+          ``'cisd'``    run (U)CISD on the active-space Hamiltonian (`_cas_cisd_dets`)
+          det list      ``[((int, int), float), ...]`` — Dice/Arrow output, a hand-built guess
+          occupations   ``(occ, coeff)``, ``occ`` an (ndet, ncas) uint8 array of 0/1/2/3. The
+                        same list without the 64-orbital ceiling of the bit-string form
+          ndarray       a dense CI/CASCI vector, or a PySCF ``SCIvector`` (`ci_to_dets`)
+          chain         ``[(C, block_qn, kept_qn), ...]`` from `export_mps` or `dets_to_chain`
+
+        ``ci0`` takes precedence over the ``ci_guess`` attribute when it is one of these, and is
+        otherwise IGNORED — the attribute still applies. That asymmetry is deliberate: PySCF
+        passes ``mc.ci`` back as ``ci0`` on every CASSCF macroiteration, and for this solver
+        ``mc.ci`` is the opaque integer token `_finish` returns. Rejecting it, or letting it
+        override the attribute with "no guess", would each make ``ci_guess`` unusable underneath
+        CASSCF — which is where it matters most.
+
+        THE PERMUTATION. Determinants name ORBITALS; the chain names SITES. With ``reorder``
+        active those differ, so the list is permuted through `reorder_dets` with the same
+        ``_order`` the integrals went through — including the fermionic sign, which is why
+        `reorder_dets` exists rather than a bare fancy-index. Skipping it leaves every
+        dimension correct and every site describing the wrong orbital.
+        """
+        guess = self.ci_guess
+        if _looks_like_ci_guess(ci0):
+            guess = ci0
+        elif ci0 is not None:
+            log.debug('ignoring ci0 of type %s: not a CI guess this solver understands '
+                      '(PySCF hands back our own opaque token)', type(ci0).__name__)
+        if guess is None or (isinstance(guess, str) and guess.lower() == 'off'):
+            return None
+
+        if _looks_like_chain(guess):
+            # Already in SITE order and already sector-labelled, so permuting it here would be
+            # wrong twice over. Straight to the engine, which validates it far more thoroughly
+            # than anything available at this level.
+            log.debug('ci_guess: seeding from a pre-built isometry chain (%d sites)', len(guess))
+            return list(guess)
+
+        # Validate on EVERY rank, before anything rank-dependent. A raise on rank 0 alone would
+        # leave the others waiting in the broadcast below, i.e. a hang instead of an error —
+        # and a mistyped policy name is the likeliest thing to land here.
+        if isinstance(guess, str) and guess.lower() not in ('cisd', 'ucisd'):
+            raise ValueError("ci_guess must be 'off', 'cisd', a determinant list, a dense CI "
+                             "vector or an isometry chain; got %r" % guess)
+
+        comm = _resolve_comm(self.comm)
+        if isinstance(guess, str):
+            # The one non-reproducible source: CISD is an iterative solve, so rank 0's is
+            # everyone's — for the reason `_sync_integrals` exists. Ranks seeded differently
+            # build different bases, and Allreducing a partial sigma across those is silent
+            # nonsense. `seed_mps` checksums the chain and hard-errors if they still disagree;
+            # this keeps that the backstop it is meant to be rather than the common case. The
+            # DETERMINANTS travel, not the chain — a chain at M = 1000 is gigabytes.
+            dets = (_cas_cisd_dets(h, g, norb, nelec, tol=self.ci_guess_tol,
+                                   max_dets=self.ci_guess_max_dets, log=log)
+                    if comm is None or comm.Get_rank() == 0 else None)
+            if comm is not None:
+                dets = comm.bcast(dets, root=0)
+        elif _looks_like_dets(guess):
+            # Either encoding, straight through — `dets_to_chain` normalizes it and applies the
+            # same two cuts an internal CISD gets, so a supplied list is not a second code path.
+            dets = guess if isinstance(guess, tuple) else list(guess)
+        else:
+            # Derived on every rank rather than broadcast: it is a pure function of a value the
+            # caller already set identically everywhere, so computing it locally keeps any error
+            # in it collective. A caller who really does supply different vectors per rank is
+            # caught by `seed_mps`'s checksum.
+            dets = ci_to_dets(guess, norb, nelec, tol=self.ci_guess_tol)
+
+        # The seed REPLACES the warm-up (the reseed branch of run_dmrg_qops takes each isometry
+        # instead of deriving one), so this is the dimension the run STARTS at — `warmup_bond`
+        # does not apply. Clamped: a chain wider than max_bond is not one the sweeps could hold.
+        Dmax = min(self.ci_guess_bond or self.max_bond, self.max_bond)
+        chain, disc = dets_to_chain(dets, norb, Dmax=Dmax, tol=1e-12,
+                                    order=None if self._order is None else self._order,
+                                    max_dets=self.ci_guess_max_dets,
+                                    min_coeff=self.ci_guess_tol)
+        ndet = len(dets[1]) if isinstance(dets, tuple) else len(dets)
+        log.info('ci_guess = %s: %d determinants -> seed chain at M = %d, '
+                 'discarded weight %.3e',
+                 guess if isinstance(guess, str) else 'determinants', ndet, Dmax, disc)
+        return chain
 
     def _reorder_integrals(self, q, h, g, norb, na, nb, ecore, tag, log):
         """Pick the chain order and permute the integrals into it. Returns ``(h, g)``.
