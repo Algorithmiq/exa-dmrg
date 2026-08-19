@@ -13,7 +13,7 @@ alternating optimization and report every sign of health.
 import numpy
 from pyscf.lib import logger
 
-from utils import _c
+from utils import _c, reorder_integrals
 
 __all__ = ['spin_square', 'rdm_energy_residual', 'analyze_convergence']
 
@@ -138,9 +138,10 @@ def analyze_convergence(mc, reseed=False, verbose=True):
         context only, never a verdict: ``dw == 0`` is the signature of an exact answer *and* of
         a trapped one.
     ``reseed``
-        opt-in and conclusive. Re-solves on FRESH solvers at other warm-up seeds; a lower
-        energy proves the original was trapped. ``True`` tries a default spread, ``N`` tries N,
-        a list is used verbatim. Costs one full DMRG run per seed.
+        opt-in and conclusive. Re-solves on FRESH solvers at other warm-up seeds, in the run's
+        own chain order; a lower energy proves the original was trapped. ``True`` tries a
+        default spread, ``N`` tries N, a list is used verbatim. Costs one full DMRG run per
+        seed.
 
     **A known blind spot**, stated because it is the headline case of #5: on OH/6-31G CAS(6,7)
     at M = 32 or 40 every check here passes, and #5's clean seeds for that cell are all ABOVE
@@ -276,8 +277,21 @@ def _reseed_energy(mc, seed, log):
 
     Fresh because the session holds at most one MPS: re-running on ``mc.fcisolver`` would
     replace the retained state the caller is analysing, and every RDM cached from it.
+
+    The seed must be the ONLY thing that differs. The chain order is therefore frozen to the
+    permutation the run itself used (``sol._order``) and fed to a probe with ``reorder = 'off'``
+    — a probe that re-derived its own order, or ran in the caller's, would be answering a
+    different question. Measured on stretched N2/STO-3G CAS(6,6) at M = 12, ``reorder =
+    'fiedler'``: the run traps 13.6 mHa above what its own order reaches at seed 4, while the
+    caller-order probes are ~24 mHa worse than the run across every seed and so can never
+    undercut it — the check reports "no lower state" and the trap goes unseen. Both directions
+    are wrong, this one silently.
+
+    ``ci_guess`` is deliberately NOT inherited: a CI seed REPLACES the warm-up, so every probe
+    would build the same chain and the spread would be vacuous.
     """
-    from gpu_dmrg_scf import DMRGCI          # deferred: gpu_dmrg_scf imports this module
+    # deferred: gpu_dmrg_scf imports this module
+    from gpu_dmrg_scf import DMRGCI, _normalize_integrals
     sol = mc.fcisolver
     try:
         probe = DMRGCI(getattr(mc, 'mol', None), max_bond=sol.max_bond,
@@ -288,6 +302,9 @@ def _reseed_energy(mc, seed, log):
         probe.comm = sol.comm
         h1e, ecore = mc.get_h1eff()
         eri = mc.get_h2eff()
+        order = getattr(sol, '_order', None)
+        if order is not None:
+            h1e, eri = reorder_integrals(*_normalize_integrals(h1e, eri, mc.ncas), order)
         e = probe.kernel(h1e, eri, mc.ncas, mc.nelecas, ecore=ecore)[0]
         probe.cleanup()
         log.info('reseed probe: warmup_bond = %-5d E = %.12f', seed, e)

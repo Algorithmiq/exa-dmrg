@@ -164,6 +164,49 @@ class TheDocumentedBlindSpot(unittest.TestCase):
 
 
 @requires_engine
+class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
+    """The reseed probe must vary the SEED and nothing else — in particular not the orbital
+    order. Stretched N2/STO-3G CAS(6,6) at M=12 with `reorder = 'fiedler'`: the run traps 13.6
+    mHa above what its own order reaches at seed 4, while every probe run in the CALLER's order
+    is ~24 mHa worse than the run and so can never undercut it. Probing in the caller's order
+    therefore reports `ok` on a trapped run — the exact failure this function exists to prevent,
+    and silent, since a clean report is what a correct run looks like too."""
+
+    @classmethod
+    def setUpClass(cls):
+        mf = _rhf('N 0 0 0; N 0 0 2.0', 'sto-3g')
+        ref = mcscf.CASCI(mf, 6, 6)
+        ref.verbose = 0
+        ref.kernel()
+        cls.e_ref = ref.e_tot
+        cls.mc = DMRGCASCI(mf, 6, 6, max_bond=12, e_conv=1e-10)
+        cls.mc.verbose = 0
+        cls.mc.fcisolver.n_sweeps = 30
+        cls.mc.fcisolver.reorder = 'fiedler'
+        cls.mc.kernel()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.mc.fcisolver.cleanup()
+
+    def test_a_lower_energy_in_the_runs_own_order_is_found(self):
+        order = self.mc.fcisolver._order
+        self.assertIsNotNone(order, 'reorder produced no permutation; the cell proves nothing')
+        if numpy.array_equal(order, numpy.arange(len(order))):
+            self.skipTest('fiedler returned the identity here, so the two probe orders '
+                          'coincide and the case has nothing to discriminate')
+        dE = self.mc.e_tot - self.e_ref
+        if dE < 1e-3:
+            self.skipTest('cell did not trap in this process (dE = %+.2e); threaded BLAS '
+                          'moves this fixed point — see issues #5 and #6' % dE)
+        rep = analyze_convergence(self.mc, reseed=True, verbose=False)
+        self.assertIn('reseed', rep['failed'],
+                      'reseed found nothing below a run trapped %+.2e above CASCI — the probes '
+                      'are not solving the chain order the run used' % dE)
+        self.assertLess(rep['reseed_energy'], self.mc.e_tot)
+
+
+@requires_engine
 class VacuousConvergedFlag(unittest.TestCase):
     """With `e_conv = 0` the solver's converged flag is True unconditionally, so it carries
     no information. The analysis must say so rather than report a pass."""
