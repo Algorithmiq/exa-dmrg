@@ -293,8 +293,136 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const st
 }
 }  // namespace
 
+namespace {
+
+// Perturbative-noise density (see NoiseSource in renorm_bs.hpp): Σ over this rank's channels O
+// of the sys/env trace of (O ⊗ 1)|Ψ⟩ — the same per-sector accumulation as the ψ density
+// build, with each ψ block replaced by its O-transform (sys moves rows, env moves columns to
+// O's bra sector; the dot indices ride along untouched). Built into FULL per-sector matrices on
+// every rank (the channel set is owner-partitioned), allreduced in fixed order, normalized, and
+// added to ρ with weight λ by the sector owners. The channel loop, the block enumeration and
+// the reduction order are all fixed → deterministic.
+void mix_noise_density(std::vector<DenseMatrix>& rhoB, const DotBlockVec& psi,
+                       const QnGroups& g, const std::vector<int>& owner, int Mblk, bool sysSide,
+                       const NoiseSource& noise) {
+    const std::vector<SecRange>& secs = *noise.secs;
+    std::vector<int> sec_of_start(static_cast<std::size_t>(Mblk), -1);
+    for (int i = 0; i < static_cast<int>(secs.size()); ++i)
+        if (secs[i].start < Mblk) sec_of_start[static_cast<std::size_t>(secs[i].start)] = i;
+    std::vector<DenseMatrix> nB(g.sq.size());
+    for (int s = 0; s < static_cast<int>(g.sq.size()); ++s)
+        nB[s] = DenseMatrix(static_cast<int>(g.idx[s].size()),
+                            static_cast<int>(g.idx[s].size()), 0.0);
+    // Per channel: transform Ψ (independent GEMMs, parallel — each w entry written exactly
+    // once), then accumulate the density SECTOR-GROUPED in the ψ-ρ build's pattern: a task's
+    // target sector is unique, so sectors run concurrently with NO races, and within a sector
+    // the original enumeration order is kept → bit-identical for any thread count. The channel
+    // loop itself stays serial (per-channel densities, no cross-channel terms; the transient w
+    // stays one channel large).
+    struct WBlk { int r0, c0; const DenseMatrix* om; const DenseMatrix* pm; DenseMatrix m; };
+    for (const BlockSparseOp* op : noise.ops) {
+        if (!op || op->shell() || op->nblocks() == 0) continue;
+        // w = (O ⊗ 1)Ψ per dot slice: sys transforms the row (block) index, env the column.
+        std::array<std::vector<WBlk>, 16> w;
+        std::vector<std::pair<int, int>> flat;  // (cc, index) — the parallel transform worklist
+        for (int cc = 0; cc < 16; ++cc)
+            for (const BlockVec::Blk& b : psi.blk[cc].blocks) {
+                const int bsec = sysSide ? sec_of_start[static_cast<std::size_t>(b.r0)]
+                                         : sec_of_start[static_cast<std::size_t>(b.c0)];
+                if (bsec < 0) continue;
+                for (int k = 0; k < op->nblocks(); ++k) {
+                    if (op->ket[static_cast<std::size_t>(k)] != bsec) continue;
+                    const int osec = op->bra[static_cast<std::size_t>(k)];
+                    const int st = secs[static_cast<std::size_t>(osec)].start;
+                    flat.emplace_back(cc, static_cast<int>(w[cc].size()));
+                    w[cc].push_back({sysSide ? st : b.r0, sysSide ? b.c0 : st,
+                                     &op->blk[static_cast<std::size_t>(k)], &b.m, DenseMatrix()});
+                }
+            }
+#pragma omp parallel for schedule(dynamic, 4)
+        for (long i = 0; i < static_cast<long>(flat.size()); ++i) {
+            WBlk& e = w[flat[static_cast<std::size_t>(i)].first]
+                       [static_cast<std::size_t>(flat[static_cast<std::size_t>(i)].second)];
+            e.m = sysSide ? matmul(*e.om, *e.pm) : matmul(*e.pm, transpose(*e.om));
+        }
+        // Density accumulation, sector-grouped (per-op: no cross-operator terms).
+        struct Task { const WBlk *ba, *bb; int ca, cb; };
+        std::vector<std::vector<Task>> bySec(g.sq.size());
+        if (sysSide) {
+            for (int c2 = 0; c2 < 4; ++c2)
+                for (int c1 = 0; c1 < 4; ++c1)
+                    for (int c1p = 0; c1p < 4; ++c1p)
+                        for (const WBlk& ba : w[c1 * 4 + c2])
+                            for (const WBlk& bb : w[c1p * 4 + c2]) {
+                                if (ba.c0 != bb.c0 || ba.m.cols() != bb.m.cols()) continue;
+                                bySec[g.sec_of[ba.r0 * 4 + c1]].push_back({&ba, &bb, c1, c1p});
+                            }
+        } else {
+            for (int c1 = 0; c1 < 4; ++c1)
+                for (int c2 = 0; c2 < 4; ++c2)
+                    for (int c2p = 0; c2p < 4; ++c2p)
+                        for (const WBlk& ba : w[c1 * 4 + c2])
+                            for (const WBlk& bb : w[c1 * 4 + c2p]) {
+                                if (ba.r0 != bb.r0 || ba.m.rows() != bb.m.rows()) continue;
+                                bySec[g.sec_of[c2 * Mblk + ba.c0]].push_back({&ba, &bb, c2, c2p});
+                            }
+        }
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int s = 0; s < static_cast<int>(g.sq.size()); ++s) {
+            for (const Task& t : bySec[s]) {
+                const DenseMatrix P = sysSide ? matmul(t.ba->m, transpose(t.bb->m))
+                                              : matmul(transpose(t.ba->m), t.bb->m);
+                for (int a = 0; a < P.rows(); ++a)
+                    for (int b2 = 0; b2 < P.cols(); ++b2) {
+                        const int row = sysSide ? (t.ba->r0 + a) * 4 + t.ca
+                                                : t.ca * Mblk + t.ba->c0 + a;
+                        const int col = sysSide ? (t.bb->r0 + b2) * 4 + t.cb
+                                                : t.cb * Mblk + t.bb->c0 + b2;
+                        if (s != g.sec_of[col]) continue;
+                        nB[s](g.pos[row], g.pos[col]) += P(a, b2);
+                    }
+            }
+        }
+    }
+    // Complete across ranks (op sets are owner-partitioned), normalize to λ·tr(ρ_ψ) = λ·⟨Ψ|Ψ⟩,
+    // and let each sector's OWNER mix it in (only owner sectors are eigendecomposed).
+    if (qops_mpi().size > 1) {
+        std::size_t tot = 0;
+        for (const DenseMatrix& m : nB) tot += m.data().size();
+        std::vector<double> buf(tot);
+        std::size_t o = 0;
+        for (const DenseMatrix& m : nB) {
+            std::copy(m.data().begin(), m.data().end(), buf.begin() + static_cast<long>(o));
+            o += m.data().size();
+        }
+        qops_allreduce_sum(buf.data(), buf.size());
+        o = 0;
+        for (DenseMatrix& m : nB) {
+            std::copy(buf.begin() + static_cast<long>(o),
+                      buf.begin() + static_cast<long>(o + m.data().size()), m.data().begin());
+            o += m.data().size();
+        }
+    }
+    double tr_n = 0, tr_psi = 0;
+    for (int s = 0; s < static_cast<int>(g.sq.size()); ++s)
+        for (int i = 0; i < nB[s].rows(); ++i) tr_n += nB[s](i, i);
+    for (int cc = 0; cc < 16; ++cc)
+        for (const BlockVec::Blk& b : psi.blk[cc].blocks)
+            for (const double v : b.m.data()) tr_psi += v * v;
+    if (tr_n <= 0.0) return;  // no operator produced weight — nothing to mix
+    const double fac = noise.lambda * tr_psi / tr_n;
+    const int rank = qops_mpi().rank;
+    for (int s = 0; s < static_cast<int>(g.sq.size()); ++s) {
+        if (owner[s] != rank) continue;
+        for (int i = 0; i < nB[s].rows(); ++i)
+            for (int j = 0; j < nB[s].cols(); ++j) rhoB[s](i, j) += fac * nB[s](i, j);
+    }
+}
+
+}  // namespace
+
 BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M,
-                       double* dw) {
+                       double* dw, const NoiseSource* noise) {
     (void)MR;
     const QnGroups g = group_by_qn(qn);  // over the 4*ML dot-extended sys basis
     const std::vector<int> owner = decimate_owners(g);  // F3: sector→rank (all 0 at np=1)
@@ -338,11 +466,15 @@ BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
           }
       }
     }
+    if (noise && noise->lambda > 0.0 && noise->secs) {  // COLLECTIVE when active (rank-uniform λ)
+        CProfScope _n("dec/noise");
+        mix_noise_density(rhoB, psi, g, owner, ML, /*sysSide=*/true, *noise);
+    }
     return decimate_core(rhoB, g, qn, ML, /*sysSide=*/true, M, owner, dw);
 }
 
 BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M,
-                       double* dw) {
+                       double* dw, const NoiseSource* noise) {
     (void)ML;
     const QnGroups g = group_by_qn(qn);  // over the 4*MR dot-extended env basis
     const std::vector<int> owner = decimate_owners(g);  // F3: sector→rank (all 0 at np=1)
@@ -380,6 +512,10 @@ BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
                   }
           }
       }
+    }
+    if (noise && noise->lambda > 0.0 && noise->secs) {  // COLLECTIVE when active (rank-uniform λ)
+        CProfScope _n("dec/noise");
+        mix_noise_density(rhoB, psi, g, owner, MR, /*sysSide=*/false, *noise);
     }
     return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M, owner, dw);
 }

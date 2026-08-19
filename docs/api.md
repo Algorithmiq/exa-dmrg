@@ -27,7 +27,8 @@ drv = q.Dmrg(h1e, g2e, ecore, n_elec, two_sz,
              gpu=True, ooc=True, n_threads=16, gpu_device=rank, comm=comm,
              tuning={"dav_maxdim": 16})
 
-e, dw = drv.compute(max_bond=2500, n_sweeps=8, warmup_bond=250, e_conv=1e-6)
+e, dw = drv.compute(max_bond=2500, n_sweeps=8, warmup_bond=250, e_conv=1e-6,
+                    noise=[1e-4]*4 + [1e-5]*2)  # optional: per-sweep noise schedule
 s2  = drv.measure_s2()             # lazy shared measurement pass, cached
 s1  = drv.orbital_entropy()        # same pass (spatial orbitals)
 s1s = drv.spin_orbital_entropy()   # same pass (spin orbitals, 2·norb values)
@@ -76,8 +77,8 @@ call it in the same order (`compute`, the measurements and `cleanup` contain col
 
 | method | returns | meaning |
 |---|---|---|
-| `compute(max_bond, n_sweeps, warmup_bond=0, e_conv=0.0)` | (float, float) | run the DMRG, retain the MPS. **One sweep = one direction** (the Block2/Focus convention): sweeps alternate forward/backward starting forward, so a full round trip is 2 sweeps and the run may end on either chain end. Returns `(energy, discarded_weight)` — the lowest sweep energy (incl. `ecore`) and the FINAL sweep's max discarded weight (Σ of the density-matrix eigenvalues not kept, normalized — the pair a bond-dimension extrapolation needs). `warmup_bond` caps the warm-up seed dimension (0 = `max_bond`). `e_conv > 0` = energy convergence criterion in Ha: stop once \|dE\| between consecutive sweeps drops below it (`n_sweeps` becomes the MAXIMUM; the per-sweep dE is printed in the profiling summary, and a warning is logged when the criterion is never met) |
-| `project(max_bond, n_sweeps, e_conv=0.0)` | (float, float) | project the retained MPS to a DIFFERENT bond dimension (up or down) and re-optimize: resumes sweeping from the retained state — no warm-up, starting on whichever chain end the previous run finished; the first sweep's per-bond decimation performs the projection, the remaining sweeps re-optimize (a bond dimension grows by at most 4× per sweep, so large increases need several). The projected state REPLACES the retained MPS; returns `(energy, discarded_weight)` and honors `e_conv` like `compute()`. Throws without a retained MPS |
+| `compute(max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=[])` | (float, float) | run the DMRG, retain the MPS. **One sweep = one direction** (the Block2/Focus convention): sweeps alternate forward/backward starting forward, so a full round trip is 2 sweeps and the run may end on either chain end. Returns `(energy, discarded_weight)` — the lowest sweep energy (incl. `ecore`) and the FINAL sweep's max discarded weight (Σ of the density-matrix eigenvalues not kept, normalized — the pair a bond-dimension extrapolation needs). `warmup_bond` caps the warm-up seed dimension (0 = `max_bond`). `e_conv > 0` = energy convergence criterion in Ha: stop once \|dE\| between consecutive sweeps drops below it (`n_sweeps` becomes the MAXIMUM; the per-sweep dE is printed in the profiling summary, and a warning is logged when the criterion is never met). `noise` = per-sweep perturbative-noise amplitudes — the escape from non-global two-site fixed points; see [the schedule section](#the-perturbative-noise-schedule-noise) below |
+| `project(max_bond, n_sweeps, e_conv=0.0, noise=[])` | (float, float) | project the retained MPS to a DIFFERENT bond dimension (up or down) and re-optimize: resumes sweeping from the retained state — no warm-up, starting on whichever chain end the previous run finished; the first sweep's per-bond decimation performs the projection, the remaining sweeps re-optimize (a bond dimension grows by at most 4× per sweep, so large increases need several). The projected state REPLACES the retained MPS; returns `(energy, discarded_weight)` and honors `e_conv` like `compute()`. Throws without a retained MPS. WARNING: projecting UP preserves the current basin — without a `noise` schedule it is only sound from a state already known to be converged (see the schedule section below) |
 | `measure_s2(ab_ovlp=None)` | float | ⟨Ŝ²⟩ of the retained MPS (spin-contamination check; log also prints S from S(S+1)=⟨S²⟩). **Without `ab_ovlp`**: the inexpensive sweep-pass value in the same-spatial-basis convention Ŝ₊ = Σᵢ a†ᵢαaᵢβ (identical to Block2's native spin-square MPO — verified); NOT physical for **UHF orbitals** (Cα ≠ Cβ). **With `ab_ovlp` = the α/β active-MO overlap W = CαᵀS_AO Cβ** (norb×norb): the PHYSICAL ⟨Ŝ²⟩ via the RDM contraction (pyscf `spin_square_general` port; gated exactly against UHF-FCI) |
 | `make_rdm1()` | (ndarray, ndarray) | spin-resolved 1-RDMs `(dm1a, dm1b)`, norb×norb, pyscf `make_rdm1s` convention `dm1[p,q] = ⟨a†_q a_p⟩`. Lazy dedicated exact pass over the retained MPS, cached until the next `compute()`/`project()`/`cleanup()` |
 | `make_rdm2()` | (ndarray, ndarray, ndarray) | spin-resolved 2-RDMs `(dm2aa, dm2ab, dm2bb)`, norb⁴, pyscf `make_rdm12s` convention `dm2ab[p,q,r,s] = ⟨a†_pα a†_rβ a_sβ a_qα⟩` — feed `pyscf.fci.spin_op.spin_square_general` directly. Same pass/cache. Element-wise gated against pyscf FCI (RHF + UHF); energy reconstruction Σh·γ + ½Σg·Γ = E is a suite gate |
@@ -96,6 +97,59 @@ this sweep's decimations)`) and per bond in the `[bondT]` line (`· dw 1.23e-04`
 ⟨Ŝ²⟩ and the orbital entropies share one lazy pass over the retained MPS (run on the first
 call, cached until the next `compute()`/`cleanup()`); the RDM family shares a second, exact
 pass.
+
+### The perturbative-noise schedule (`noise`)
+
+Two-site sweeps have **fixed points that are not the ground state**: configurations where
+every local two-site solve is already optimal given its neighbours. They are reached
+silently — the energy is variational, ⟨Ŝ²⟩ can be correct, the RDMs reconstruct the energy,
+and the discarded weight can be exactly 0 (a lossless representation of the wrong state).
+Neither more sweeps, nor a tighter `e_conv` or `dav_rtol`, nor a bond-dimension ramp can
+leave such a point (issue #5 measures all of them). The `noise` schedule is the escape:
+
+```python
+e, dw = drv.compute(max_bond=2000, n_sweeps=20, e_conv=1e-9,
+                    noise=[1e-4]*4 + [1e-5]*2)   # sweeps 7+ run noise-free
+```
+
+Sweep *s* runs with amplitude `noise[s]` (relative to tr ρ); sweeps beyond the list run
+noise-free. A noisy sweep perturbs the optimization in two places, both scaled by the
+amplitude and both needed — the traps come in two mechanisms:
+
+- **Density enrichment.** Every decimation mixes the per-operator channel densities
+  Σ_O tr_env[(O⊗1)Ψ][(O⊗1)Ψ]ᵀ into ρ, over the consumed block's stored operators
+  ({cre, des, S, A, B, H}) — the complementary S and pair A/B carry the integral weights,
+  which point the injected directions along H. The kept basis grows into directions the
+  trapped state never populates (the summed σ = H·Ψ would be useless here: its density is
+  ∝ ρ at Davidson convergence and changes no eigenvector).
+- **Guess jitter.** The transported guess of a trapped sweep is an (almost) exact excited
+  eigenvector of the bond's H_eff: its residual is ~0, so the Davidson accepts it without
+  ever expanding toward the lower root — this half of the trap survives ANY density-side
+  term, even at a bond whose two-site space is complete. A hash-indexed, sector-conserving
+  jitter of the guess makes the residual nonzero; the subspace minimum is then free to
+  leave the root.
+
+Rules of thumb:
+
+- **The schedule must decay to zero well before the last sweeps** — a noisy sweep's energy
+  and discarded weight are not final-quality, and the summary flags them
+  (`Sweep 3/20 (forward, noise 1e-04)`). `[1e-4]*4 + [1e-5]*2` is a reasonable default; on
+  a state suspected trapped, start a decade higher.
+- **Deterministic.** There is no RNG state anywhere — the perturbations are operator- and
+  hash-built, so the same schedule reproduces bit-identically (at a fixed thread count, the
+  engine-wide rule).
+- **Cost.** The density enrichment shows as its own `noise (channels)` row under `decimate`
+  in the profiling tree and only runs on noisy sweeps. An untrapped run pays a few sweeps of
+  convergence for the insurance; on a CAS(41,40) production case the noise run also came
+  back with a markedly more consistent RDM energy reconstruction at the same discarded
+  weight.
+- **Ramps.** Projecting UP preserves the current basin, and a bond-dimension ramp without
+  noise can lock in a trap that a cold start at the target bond dimension avoids — give
+  upward `project()` steps a short schedule.
+
+The regression gate is `tests/python/test_noise_escape.py`: the issue's OH CAS(6,7) ladder
+reaches CASCI at every bond dimension of the trapped band, and the same schedule reproduces
+to the bit.
 
 ---
 

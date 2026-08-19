@@ -28,11 +28,13 @@ QopsSession::QopsSession(FCIDUMP fd, int n_elec, int two_sz, QopsOptions opts)
       two_sz_(two_sz),
       dw_(std::numeric_limits<double>::quiet_NaN()) {}
 
-double QopsSession::compute(int max_bond, int n_sweeps, int warmup_bond, double e_conv) {
+double QopsSession::compute(int max_bond, int n_sweeps, int warmup_bond, double e_conv,
+                            std::vector<double> noise) {
     cleanup();  // at most ONE retained MPS — drop the previous state (and its scratch) first
     QopsOptions o = opts_;
     o.warmup_bond = warmup_bond;
     o.e_conv = e_conv;
+    o.noise = std::move(noise);
     const double e = run_dmrg_qops(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
     dw_ = qops_last_dw();  // the final sweep's max — pairs with `e` for extrapolation
     sweeps_done_ = qops_last_sweeps();
@@ -40,7 +42,8 @@ double QopsSession::compute(int max_bond, int n_sweeps, int warmup_bond, double 
     return e;
 }
 
-double QopsSession::project(int max_bond, int n_sweeps, double e_conv) {
+double QopsSession::project(int max_bond, int n_sweeps, double e_conv,
+                            std::vector<double> noise) {
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
     if (n_sweeps < 1) throw std::runtime_error("QopsSession: project needs n_sweeps >= 1");
@@ -52,6 +55,7 @@ double QopsSession::project(int max_bond, int n_sweeps, double e_conv) {
     mi_s2_.clear();
     QopsOptions o = opts_;
     o.e_conv = e_conv;
+    o.noise = std::move(noise);
     // st_ holds a valid state → run_dmrg_qops RESUMES from it (skips the warm-up, starts in the
     // direction the retained state ended on, re-decimates to the new max_bond) and re-retains.
     const double e = run_dmrg_qops(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
