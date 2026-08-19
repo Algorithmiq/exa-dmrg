@@ -4,8 +4,9 @@
 The point of the function is that a DMRG sweep can settle on a non-global fixed point and
 report every sign of health (issue #5), so a diagnostic that passes everything is worthless.
 These cells are chosen so each one exercises a DIFFERENT detector, and one of them is the
-documented blind spot — asserted as such, so that when an escape mechanism lands the change
-in behaviour shows up here rather than going unnoticed.
+documented blind spot, asserted as such. The `noise` schedule has since made that cell
+escapable, which did not make it detectable — the blind-spot class now gates both halves, and
+the distinction is the reason this file did not shrink when the escape landed.
 """
 
 import unittest
