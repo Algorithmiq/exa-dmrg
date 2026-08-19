@@ -61,10 +61,12 @@ Three knobs for issue #5, all off by default. Two are starting guesses — they 
 basin the sweeps begin in, so they change results and not only speed. ``mps_restart = True``
 reuses the previous macroiteration's MPS as the warm-up seed (worth 2-3x, but ~2e-04 *above*
 a cold run on N₂/cc-pVDZ CAS(10,10) at every bond dimension tried —
-``examples/qops/restart_trap_sweep.py``). ``ci_guess = 'cisd'`` seeds the first run from a CI
-wavefunction instead; see ``docs/pyscf.qmd`` @sec-ciguess. The third, ``noise``, is different
-in kind: a per-sweep perturbative schedule that lets the sweeps LEAVE a basin rather than pick
-one, which is the only one of the three that can escape a trap it did not anticipate.
+``examples/qops/restart_trap_sweep.py`` — and a noise schedule does NOT remove that bias, it
+makes that cell worse). ``ci_guess = 'cisd'`` seeds the first run from a CI wavefunction
+instead; see ``docs/pyscf.qmd`` @sec-ciguess. The third, ``noise``, is different in kind: a
+per-sweep perturbative schedule that lets the sweeps LEAVE a basin rather than pick one, which
+is the only one of the three that can escape a trap it did not anticipate. It composes with
+``ci_guess`` and does not rescue ``mps_restart``; both measurements are in @sec-noise.
 ``mc.verbose >= 4`` additionally measures ⟨S²⟩ every macroiteration — ``want_s2 = False``
 skips it.
 

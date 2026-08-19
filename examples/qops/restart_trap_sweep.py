@@ -38,10 +38,40 @@ WHAT IT FOUND (2026-08-18, RTX 3090, the table below reproduced verbatim):
 
     Hence `mps_restart` defaults to OFF. It is a real 2-3x speedup and worth opting into on a
     well-conditioned cell, but a systematic 2e-04 feeding a CASSCF orbital gradient is a bad
-    trade for wall time. This is also evidence FOR block2's design: it rebuilds a random MPS
-    every macroiteration and leans on a perturbative noise term instead of reusing the state.
-    That noise term now exists here too, and `restart()` takes it — rerunning this sweep with a
-    schedule is the measurement that would decide the default.
+    trade for wall time.
+
+RERUN WITH A NOISE SCHEDULE (2026-08-19, NOISE=1e-3,1e-3,1e-3,1e-3,1e-4,1e-4,1e-5,1e-5). The
+schedule was expected to remove the bias, since block2 reuses nothing and leans on exactly this
+mechanism. It does not. It fixes the COLD traps — every previously trapped small cell (N2
+stretched septet, both OH rows) now lands on exact for both runs — and leaves the restart bias
+in place:
+
+    N2 ccpvdz traps-always M=64   cold +2.26e-03 (S2 0.00)   seeded +2.93e-02 (S2 6.00)
+    N2 ccpvdz stretch M=48        cold +2.82e-03             seeded +3.00e-03
+    N2 ccpvdz stretch M=96        cold +5.41e-04             seeded +4.22e-04  (seeded better)
+
+The first row is worse WITH the schedule than without it (noiseless: +2.41e-03, S2 0.00), and
+it lands in a QUINTET. Swept over amplitudes, that is not a matter of too much perturbation —
+1e-6 does the same damage as 1e-3:
+
+    schedule        cold                 seeded               seed - cold
+    none            +2.200e-03 (S2 0)    +2.406e-03 (S2 0)    +2.07e-04
+    1e-3 -> 1e-5    +2.260e-03 (S2 0)    +2.929e-02 (S2 6)    +2.70e-02
+    1e-4 -> 1e-5    +2.202e-03 (S2 0)    +2.934e-02 (S2 6)    +2.71e-02
+    1e-5 x4         +2.201e-03 (S2 0)    +2.930e-02 (S2 6)    +2.71e-02
+    1e-6 x4         +2.080e-03 (S2 0)    +2.934e-02 (S2 6)    +2.73e-02
+
+ANY amplitude, on the reseeded path only, moves this cell into a basin the cold run never
+visits, and the schedule's decay then locks it in. Why is not established here — the reseeded
+sweeps perturb a chain built for a DIFFERENT Hamiltonian, so it is not the same starting state
+that the cold run's noise acts on — and the honest summary is the measurement: on this cell the
+two features are not additive, and `noise` is not the fix that makes `mps_restart` safe to
+default on. Both stay opt-in, and combining them wants checking on YOUR cell.
+
+Contrast `ci_guess`, where they DO compose (N2/STO-3G, all 10 orbitals, M=16, distance to FCI):
+cold +2.998e-01 -> +4.341e-02 with the schedule, seeded +1.166e-02 -> +1.083e-02, so the seed
+still wins by 4x and by 2 sweeps. A CI seed is built from the run's OWN Hamiltonian; a restart's
+chain is not.
 
 A CAVEAT ON THE METHOD, because it makes some rows vacuous rather than wrong. The rotation
 changes the orbital basis, and a different basis can by itself move a cell out of its trap —
@@ -90,6 +120,11 @@ TOL = 1e-7          # below this the two runs are the same state
 THETA = float(os.environ.get('THETA', 0.05))
 NSWEEP = int(os.environ.get('NSWEEP', 30))
 E_CONV = 1e-10
+# NOISE applies to all THREE solves — the cold one, the seed's own convergence on H, and the
+# restart on H'. Noising only the restart would compare a clean run against one reseeded from a
+# possibly-trapped chain, which is a different question.
+#     NOISE=1e-3,1e-3,1e-3,1e-3,1e-4,1e-4,1e-5,1e-5
+NOISE = [float(x) for x in os.environ.get('NOISE', '').replace(' ', '').split(',') if x]
 
 #  label                      atom                              basis      spin ncas nelec  M
 CELLS = [
@@ -151,13 +186,14 @@ for label, atom, basis, spin, ncas, nelec, M in CELLS:
     kw = dict(gpu=True)
 
     cold = q.Dmrg(h1r, g2r, ecore, na + nb, na - nb, **kw)
-    e_cold, _ = cold.compute(M, NSWEEP, e_conv=E_CONV)
+    e_cold, _ = cold.compute(M, NSWEEP, e_conv=E_CONV, noise=NOISE)
     s2_cold = cold.measure_s2()
     cold.cleanup()
 
     seed = q.Dmrg(h1, g2, ecore, na + nb, na - nb, **kw)
-    seed.compute(M, NSWEEP, e_conv=E_CONV)              # converge the ORIGINAL H first
-    e_seed, _ = seed.restart(h1r, g2r, ecore, na + nb, na - nb, M, NSWEEP, e_conv=E_CONV)
+    seed.compute(M, NSWEEP, e_conv=E_CONV, noise=NOISE)   # converge the ORIGINAL H first
+    e_seed, _ = seed.restart(h1r, g2r, ecore, na + nb, na - nb, M, NSWEEP, e_conv=E_CONV,
+                             noise=NOISE)
     s2_seed = seed.measure_s2()
     seed.cleanup()
 

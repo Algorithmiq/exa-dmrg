@@ -277,9 +277,9 @@ a systematic 2e-04 feeding a CASSCF orbital gradient is a poor trade for wall ti
 cells where it bites are the large stretched active spaces that production runs actually look
 like. This is also evidence *for* Block2's design, which rebuilds a random MPS every
 macroiteration and leans on a perturbative noise term rather than reusing the state. That noise
-term now exists here too (`noise`, @sec-noise), so the trade-off is worth revisiting: a schedule
-lets the sweeps leave the basin the reused state put them in, which is what made reusing it a
-risk in the first place.
+term now exists here too, so the obvious question is whether a schedule removes the bias. It was
+measured, and it does not — on the worst cell it makes the restart *worse*, at any amplitude down
+to $10^{-6}$. The numbers are in @sec-noise; the default stays off.
 
 A restart is refused automatically whenever it would be meaningless: a different active space,
 a different spin sector, or a **changed orbital order** (@sec-reorder). That last one matters —
@@ -444,6 +444,41 @@ The trapped and clean rungs interleave, which is what makes the trap hard to not
 gate checks the clean ones too — a schedule that fixed the band by degrading $M = 24$ would be
 no use. It is off by default because the amplitude is a property of the cell, and because a
 noisy sweep's energy and $dw$ are not final-quality numbers.
+
+#### How it composes with the two seeds
+
+Both were measured rather than reasoned about, and they come out opposite ways.
+
+**With `ci_guess` it composes.** N2/STO-3G, all 10 orbitals, $M = 16$, distance to FCI:
+
+| | no schedule | with the schedule above |
+|---|---|---|
+| cold | $+2.998\times10^{-1}$, 7 sweeps | $+4.341\times10^{-2}$, 6 sweeps |
+| `ci_guess = 'cisd'` | $+1.166\times10^{-2}$, 4 sweeps | $+1.083\times10^{-2}$, 4 sweeps |
+
+The schedule improves the cold run sevenfold and still does not catch the seeded one, which
+stays 4× closer and two sweeps cheaper. Seed *and* schedule is the best cell in the table.
+
+**With `mps_restart` it does not.** On N2/cc-pVDZ CAS(10,10) at $r = 2.0$, $M = 64$ — the cell
+that traps at every warm-up seed tried — a schedule leaves the cold run alone and pushes the
+restarted one into a quintet:
+
+| schedule | cold | restarted |
+|---|---|---|
+| none | $+2.200\times10^{-3}$, $\langle \hat S^2\rangle = 0$ | $+2.406\times10^{-3}$, $\langle \hat S^2\rangle = 0$ |
+| $10^{-3} \to 10^{-5}$ | $+2.260\times10^{-3}$, $0$ | $+2.929\times10^{-2}$, $\mathbf{6.00}$ |
+| $10^{-4} \to 10^{-5}$ | $+2.202\times10^{-3}$, $0$ | $+2.934\times10^{-2}$, $6.00$ |
+| $10^{-5}$ ×4 | $+2.201\times10^{-3}$, $0$ | $+2.930\times10^{-2}$, $6.00$ |
+| $10^{-6}$ ×4 | $+2.080\times10^{-3}$, $0$ | $+2.934\times10^{-2}$, $6.00$ |
+
+An amplitude of $10^{-6}$ does the same damage as $10^{-3}$, so this is not "too much
+perturbation" — any noise at all moves that reseeded chain into a basin the cold run never
+visits, and the decay then locks it in. The difference from the `ci_guess` case is plausibly
+that a CI seed is built from the run's *own* Hamiltonian while a restart's chain was
+renormalized against a different one, but that is a hypothesis and only the measurement is
+established. Practically: `noise` is not what makes `mps_restart` safe to default on, and if
+you use both, check the combination on your own cell.
+`examples/qops/restart_trap_sweep.py` reruns the whole comparison (`NOISE=...`).
 
 ::: {.callout-warning title="Escaping a trap is not detecting one"}
 `analyze_convergence` still cannot see this trap — the schedule removes it, nothing here got

@@ -316,6 +316,22 @@ budget, or the retained MPS comes off a noisy sweep and is not the optimum of it
 (refused, not warned). Detection did not improve: `analyze_convergence` still cannot see the trap
 that the schedule removes.
 
+**How it combines with the two seeds was measured, and the two answers differ.** With `ci_guess`
+it composes — N2/STO-3G, all 10 orbitals, M = 16, distance to FCI:
+
+| | no schedule | with schedule |
+|---|---|---|
+| cold | +2.998e-01, 7 sweeps | +4.341e-02, 6 sweeps |
+| `ci_guess = 'cisd'` | +1.166e-02, 4 sweeps | +1.083e-02, 4 sweeps |
+
+The schedule improves the cold run 7x and still does not catch the seeded one. With
+`mps_restart` it does the opposite: on N2/cc-pVDZ CAS(10,10) at r = 2.0, M = 64, a schedule
+leaves the cold run alone (+2.2e-03, `<S²>` = 0) and pushes the restarted one into a quintet
+(+2.9e-02, `<S²>` = 6.00) — at **every** amplitude tried, 1e-3 down to 1e-6, where the noiseless
+gap was +2.1e-04. So `noise` is not what makes `mps_restart` safe to default on; both stay
+opt-in and the combination wants checking per cell.
+`examples/qops/restart_trap_sweep.py` reruns it (`NOISE=1e-3,1e-3,...`).
+
 Note also that `<S²>` is **not** a universal detector even though it is the best one
 available: it catches the septet traps above, but the OH trap sits at the correct
 `<S²>` = 0.75 throughout.
