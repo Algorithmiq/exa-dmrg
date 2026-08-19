@@ -98,7 +98,8 @@ class QopsSession {
     // session holds at most one). Returns the lowest sweep energy (incl. ecore). e_conv > 0
     // activates the energy convergence criterion: stop once |dE| between consecutive sweeps
     // drops below it (n_sweeps becomes the maximum; a warning is printed if never met).
-    double compute(int max_bond, int n_sweeps, int warmup_bond = 0, double e_conv = 0.0);
+    double compute(int max_bond, int n_sweeps, int warmup_bond = 0, double e_conv = 0.0,
+                   std::vector<double> noise = {});
 
     // PROJECT the retained MPS to a different bond dimension (up OR down) and re-optimize:
     // resumes sweeping from the retained state (no warm-up) with the new max_bond — the
@@ -109,7 +110,8 @@ class QopsSession {
     // compute(). The bond-dimension extrapolation workflow: compute at the largest affordable
     // max_bond, then project downward step by step, collecting (energy, dw) pairs. Throws
     // without a retained state.
-    double project(int max_bond, int n_sweeps, double e_conv = 0.0);
+    double project(int max_bond, int n_sweeps, double e_conv = 0.0,
+                   std::vector<double> noise = {});
 
     // RESTART on a NEW Hamiltonian, reusing the retained MPS's isometry chain as the warm-up
     // seed. The renormalized operator blocks are rebuilt from `fd` — they have to be, they were

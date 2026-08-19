@@ -42,10 +42,34 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
 // density-matrix eigenvalues NOT kept, Σ_discarded λ / Σ_all λ (clamped at 0 against roundoff
 // negatives). The standard two-site truncation error; its per-sweep maximum is what pairs with
 // the energy for bond-dimension extrapolation.
+// Perturbative-noise source for a decimation. Two-site sweeps have fixed points that are not
+// the ground state (every local solve optimal given its neighbours) — with nothing mixed into
+// ρ the kept basis can never grow into the directions such a state is missing, and the sweep
+// converges to it silently (dw can be exactly 0). The escape is the standard perturbative
+// noise: per Hamiltonian channel O of the decimated side's operator set, the density of
+// (O ⊗ 1)|Ψ⟩ is mixed into ρ before the eigendecomposition,
+//     ρ ← ρ + λ · Σ_O tr_env[(O⊗1)Ψ][(O⊗1)Ψ]ᵀ / tr(Σ_O …) .
+// Deterministic by construction (built from operators, not an RNG — bit-reproducibility
+// holds). Two designs that look equivalent are not: the summed σ = H|Ψ⟩ has a density ∝ ρ at
+// Davidson convergence and changes no eigenvector, and elementary cre/des ALONE inject
+// H-agnostic directions the next solve cannot use (measured: the traps survive λ = 0.1
+// unchanged). The stored complementary S and pair A/B operators carry the integral weights —
+// they point the injected directions along directions H actually couples, which is the whole
+// content of "perturbative"; the op set is therefore {cre, des, S, A, B, H} of the block.
+// `ops` holds the channels whose density THIS rank evaluates (owner-partitioned — under store
+// distribution exactly the owned entries hold complete values, and a channel's density is
+// quadratic in its values so partial channels would be wrong). The density is allreduced in
+// fixed order. λ = 0 or nullptr leaves the decimation byte-identical.
+struct NoiseSource {
+    std::vector<const BlockSparseOp*> ops;        // this rank's complete channels of the block
+    const std::vector<SecRange>* secs = nullptr;  // the block's sector ranges (op row/col basis)
+    double lambda = 0.0;                          // per-sweep amplitude (relative to tr ρ)
+};
+
 BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M,
-                       double* dw = nullptr);
+                       double* dw = nullptr, const NoiseSource* noise = nullptr);
 BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M,
-                       double* dw = nullptr);
+                       double* dw = nullptr, const NoiseSource* noise = nullptr);
 
 // Block-sparse White wavefunction prediction (no dense Ψ). Mirrors predict_forward/backward but on
 // a DotBlockVec, using the BlockC dot-slices:

@@ -39,6 +39,14 @@ struct QopsOptions {
                                 // energies, consecutive sweeps = opposite directions); n_sweeps
                                 // becomes the MAXIMUM. A run that exhausts n_sweeps without
                                 // meeting the criterion prints a warning.
+    // Per-sweep perturbative-noise schedule (issue #5): sweep s mixes the per-operator noise
+    // density into every decimation with amplitude noise[s] (relative to tr ρ); sweeps beyond
+    // the array run noise-free. Deterministic (built from the block operators, no RNG). The
+    // standard escape from the two-site fixed points that are not the ground state; MUST decay
+    // to zero before the last sweeps or the final state is not variational. Empty = off,
+    // byte-identical to a build without the feature. Typical schedule: a few sweeps at
+    // 1e-4…1e-5, then zeros. Broadcast with the rank-0 options (rank-uniform λ per sweep).
+    std::vector<double> noise;
     int gpu_device = -1;        // DMRG_QOPS_DEVICE — CUDA device index for this process; -1 =
                                 // runtime default (device 0 / CUDA_VISIBLE_DEVICES). Applied
                                 // before the first CUDA call. PER-PROCESS: map local rank →

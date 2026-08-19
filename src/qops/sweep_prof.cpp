@@ -105,6 +105,7 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
     s.sh_pad = cprof_get("bsmerge/pad");
     s.d_rho = cprof_get("dec/rho"); s.d_eig = cprof_get("dec/eigh");
     s.d_shr = cprof_get("dec/share"); s.d_asm = cprof_get("dec/assemble");
+    s.d_noi = cprof_get("dec/noise");
 }
 
 void prof_emit_summary(const char* label, double energy, const ProfSnap& a, const ProfSnap& b,
@@ -355,12 +356,14 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
     {
         const double d_rho = dl(a.d_rho, b.d_rho), d_eig = dl(a.d_eig, b.d_eig);
         const double d_shr = dl(a.d_shr, b.d_shr), d_asm = dl(a.d_asm, b.d_asm);
-        if (d_rho + d_eig + d_shr + d_asm > 0.05) {
+        const double d_noi = dl(a.d_noi, b.d_noi);
+        if (d_rho + d_eig + d_shr + d_asm + d_noi > 0.05) {
             kid(2, "rho (dist)", "[CPU]", d_rho);
+            if (d_noi > 0.05) kid(2, "noise (channels)", "[CPU]", d_noi);
             kid(2, "eigh (dist)", "[CPU]", d_eig);
             if (d_shr > 0.05) kid(2, "share (MPI wait)", "[CPU·IO]", d_shr);
             kid(2, "select+assemble", "[CPU]", d_asm);
-            kid(2, "(other)", "[CPU]", d_dec - d_rho - d_eig - d_shr - d_asm);
+            kid(2, "(other)", "[CPU]", d_dec - d_rho - d_eig - d_shr - d_asm - d_noi);
         }
     }
     // grow [GPU·CPU·IO] — renormalization; sub-phases as children (gpu_proj's internals nested one

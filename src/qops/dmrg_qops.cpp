@@ -446,6 +446,10 @@ struct SweepCtx {
     // This sweep's Davidson residual threshold (the driver resolves cfg.dav_rtol /
     // dav_rtol_warm per sweep; default = the historic 1e-7).
     double dav_rtol = 1e-7;
+    // This sweep's perturbative-noise amplitude (opts.noise[sweep], rank-uniform) and a seed
+    // folded into the deterministic guess jitter so successive sweeps perturb differently.
+    double noise_lam = 0.0;
+    int noise_seed = 0;
 
     // OOC-aware block access: reload a paged-out block on demand (mirrors the driver's
     // ensureL/ensureR closures, which the warm-up needs before this context exists).
@@ -744,6 +748,33 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
     if (c.opts.cfg.debug && qops_mpi().rank == 0 && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
         std::fprintf(stderr, "  [SEED-DROP] b=%d guess norm %.3e -> %.3e (stale layout)\n", b,
                      seed_n0, seed_n1);
+    // Perturbative guess jitter (issue #5, the Davidson half of the trap): a transported guess
+    // that is an (almost) exact EXCITED eigenvector of this bond's H_eff has residual ≈ 0 —
+    // the Davidson accepts it without ever expanding toward the lower root (measured: at a
+    // LOSSLESS bond, whose two-site space is the full CI space, the sweep still sat 2.6 mHa
+    // above the exact ground state; no ρ-side noise can fix a solve that never moves). A
+    // deterministic, sector-conserving jitter of the guess breaks that: every element of the
+    // existing canonical blocks gets a hash-indexed offset (splitmix64 — reproducible, no RNG
+    // state, identical on every rank), scaled to noise_lam of the guess norm. The residual is
+    // then nonzero, the subspace expands, and the Davidson minimum is free to leave the root.
+    if (c.noise_lam > 0.0 && seed_n1 > 1e-8) {
+        std::uint64_t h = 0x9e3779b97f4a7c15ULL ^ (static_cast<std::uint64_t>(b) << 20) ^
+                          (static_cast<std::uint64_t>(c.noise_seed) << 40);
+        std::size_t nel = 0;
+        for (int cc = 0; cc < 16; ++cc)
+            for (const BlockVec::Blk& blk : psiBv.blk[cc].blocks) nel += blk.m.data().size();
+        const double amp = c.noise_lam * seed_n1 / std::sqrt(static_cast<double>(nel ? nel : 1));
+        for (int cc = 0; cc < 16; ++cc)
+            for (BlockVec::Blk& blk : psiBv.blk[cc].blocks)
+                for (double& v : blk.m.data()) {
+                    h += 0x9e3779b97f4a7c15ULL;  // splitmix64
+                    std::uint64_t z = h;
+                    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+                    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+                    z ^= z >> 31;
+                    v += amp * (static_cast<double>(z >> 11) * 0x1.0p-52 - 1.0);
+                }
+    }
     // Multi-rank: apply_bs covers only this rank's µ-term slice → partial σ, summed here.
     const auto mvbs = [&](const DotBlockVec& v) {
         DotBlockVec w = plan.apply_bs(v);
@@ -825,6 +856,12 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         opts.n_threads = b.n_threads;
         opts.warmup_bond = b.warmup_bond;
         opts.e_conv = b.e_conv;
+        // The noise schedule is not part of the POD payload — broadcast it separately (the
+        // per-sweep λ must be rank-uniform: the noise mix is a collective in the decimation).
+        long nn = static_cast<long>(opts.noise.size());
+        qops_bcast_bytes(&nn, sizeof nn);
+        opts.noise.resize(static_cast<std::size_t>(nn));
+        if (nn) qops_bcast_bytes(opts.noise.data(), static_cast<std::size_t>(nn) * sizeof(double));
     }
     // Publish the tuning configuration process-wide BEFORE anything consults it. From here on
     // the engine reads qops_cfg(), never the environment.
@@ -1388,6 +1425,33 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         if (b <= K - 3) freeR(b + 2);  // deferred from the post-solve point (see the loop)
         if (prof) tim.measure += now() - m0;
     };
+    // Perturbative-noise channel collection (issue #5, see NoiseSource in renorm_bs.hpp): this
+    // rank's OWNED operators of the block being decimated — the integral-weighted S and pair
+    // A/B carry H's structure; cre/des open the ±1-particle sectors; H the within-sector
+    // rotations. Owner keys match the stores' distribution, so under distribution exactly the
+    // entries with complete local values are picked (stubs are additionally skipped in the mix).
+    auto noise_ops = [&](const RenormBlock& X, NoiseSource& ns, double lam) {
+        ns.secs = &X.secs;
+        ns.lambda = lam;
+        const int rank_ = qops_mpi().rank;
+        for (std::size_t a2 = 0; a2 < X.cre.size(); ++a2)
+            for (int sp = 0; sp < 2; ++sp) {
+                if (qops_s_term_owner(X.e.orbs[a2], sp) != rank_) continue;
+                ns.ops.push_back(&X.cre[a2][sp]);
+                ns.ops.push_back(&X.des[a2][sp]);
+            }
+        for (const auto& kv : X.S.m)
+            if (qops_s_term_owner(kv.first[0], kv.first[1]) == rank_) ns.ops.push_back(&kv.second);
+        for (const auto& kv : X.A.m)
+            if (qops_pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]) ==
+                rank_)
+                ns.ops.push_back(&kv.second);
+        for (const auto& kv : X.B.m)
+            if (qops_pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]) ==
+                rank_)
+                ns.ops.push_back(&kv.second);
+        if (rank_ == 0) ns.ops.push_back(&X.H);
+    };
     // A hooked run is a FROZEN canonicalization sweep: the Davidson solve is skipped entirely and
     // Ψ is only TRANSPORTED, bond by bond, through its own freshly decimated isometries. The
     // decimation of the transported two-site state is exact (the retained MPS already has rank
@@ -1455,6 +1519,13 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         const bool fwd_half = ((sweep + dir0) % 2 == 0);
         // The measurement hook fires only on the run's last sweep (a forward half, see the guard).
         const bool measuring = measure && fwd_half && sweep == n_sweeps - 1;
+        // Perturbative-noise amplitude of THIS sweep (opts.noise, broadcast → rank-uniform, so
+        // the noise mix in the decimation stays collective). Frozen sweeps transport a finished
+        // state — never perturbed. Zero (or schedule exhausted) leaves every path byte-identical.
+        const double noise_lam =
+            (!frozen && sweep < static_cast<int>(opts.noise.size())) ? opts.noise[sweep] : 0.0;
+        sctx.noise_lam = noise_lam;  // the guess jitter in solve_bond uses the same amplitude
+        sctx.noise_seed = sweep;
         DotBlockVec predBv;     // White prediction for the current bond (from the previous one)
         g1_reset();  // the block chain starts fresh each half (the seed block is not GPU-grown)
         if (fwd_half) {
@@ -1509,7 +1580,16 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 // Decimation: per-sector ρ_sys = Ψ Ψᵀ → BlockC (no dense ρ, no dense C). On CPU, as in
                 // the paper (§3, "the decimation step is simply done on CPU").
                 const int ML = (int)qL.size() / 4, MR = (int)qR.size() / 4;
-                CsysBc[b] = decimate_sys_bs(psiBv, ML, MR, qL, max_bond, &bond_dw);
+                // Perturbative noise (issue #5): mix the per-channel densities of the CONSUMED
+                // left block's owned operators into ρ_sys — the integral-weighted S and pair
+                // A/B are what point the injected directions along H (see NoiseSource).
+                // Owner-partitioned like every store consumer: under distribution exactly the
+                // owned entries hold complete values (foreign stubs are skipped defensively);
+                // the mix allreduces across ranks.
+                NoiseSource ns;
+                if (noise_lam > 0.0) noise_ops(ensureL(b - 1), ns, noise_lam);
+                CsysBc[b] = decimate_sys_bs(psiBv, ML, MR, qL, max_bond, &bond_dw,
+                                            ns.lambda > 0.0 ? &ns : nullptr);
                 sweep_dw = std::max(sweep_dw, bond_dw);
                 if (prof) { tim.decimate += now() - t0; t0 = now(); }
                 if (measuring) measure_bond(b, psiBv, &CsysBc[b]);
@@ -1650,7 +1730,12 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 double t0 = prof ? now() : 0;
                 // Decimation: per-sector ρ_env = Ψᵀ Ψ → BlockC (no dense ρ, no dense C). On CPU (paper §3).
                 const int ML = (int)qL.size() / 4, MR = (int)qR.size() / 4;
-                CenvBc[b + 1] = decimate_env_bs(psiBv, ML, MR, qR, max_bond, &bond_dw);
+                // Perturbative noise, env mirror: the CONSUMED right block's owned channels
+                // (see the forward loop).
+                NoiseSource ns;
+                if (noise_lam > 0.0) noise_ops(ensureR(b + 2), ns, noise_lam);
+                CenvBc[b + 1] = decimate_env_bs(psiBv, ML, MR, qR, max_bond, &bond_dw,
+                                                ns.lambda > 0.0 ? &ns : nullptr);
                 sweep_dw = std::max(sweep_dw, bond_dw);
                 if (prof) { tim.decimate += now() - t0; t0 = now(); }
                 // Renormalization (Eqs. 15-18): grow the env block leftward by site b+1, project Cᵀ·O·C
@@ -1735,9 +1820,16 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         converged = conv != 0;
         g_last_dw = sweep_dw;  // the LAST sweep's max pairs with the returned energy
         if (prof) {  // per-half summary: ALL ranks (collectives inside); rank 0 prints the tree
-            char label[48];
-            std::snprintf(label, sizeof(label), "Sweep %d/%d (%s)", sweep + 1, n_sweeps,
-                          fwd_half ? "forward" : "backward");
+            char label[64];
+            // The noise amplitude is part of the label: a perturbed sweep's energy and dw are
+            // not final-quality figures, and that must be visible in the output (issue #5's
+            // complaint was exactly that nothing flags a questionable number).
+            if (noise_lam > 0.0)
+                std::snprintf(label, sizeof(label), "Sweep %d/%d (%s, noise %.0e)", sweep + 1,
+                              n_sweeps, fwd_half ? "forward" : "backward", noise_lam);
+            else
+                std::snprintf(label, sizeof(label), "Sweep %d/%d (%s)", sweep + 1, n_sweeps,
+                              fwd_half ? "forward" : "backward");
             ProfSnap sw_b;
             take_snap(sw_b);
             // During an excluded (mixed-basis) resumed first sweep `best` is still unset — show
