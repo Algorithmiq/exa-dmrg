@@ -1306,7 +1306,13 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     // Energy-convergence criterion (opts.e_conv > 0 = active): the run stops early once the
     // per-sweep energy (min over the sweep's bonds) moves less than e_conv between consecutive
     // sweeps; if it never does within n_sweeps, a warning is printed after the loop.
+    // A NOISY sweep can never satisfy it. dE spans two sweeps, so both must be clean: a
+    // perturbed sweep's energy is not a converged variational number, and two of them can sit
+    // within e_conv of each other while the state is still being moved. Stopping there would
+    // retain a perturbed state and, worse, silently truncate the schedule — the whole point of
+    // decaying amplitudes is the clean sweeps that follow them.
     const double e_conv = opts.e_conv;
+    double prev_noise_lam = 0.0;  // previous sweep's amplitude (dE's other endpoint)
     double prev_sweep_e = std::numeric_limits<double>::quiet_NaN();
     double last_de = std::numeric_limits<double>::quiet_NaN();  // last sweep's dE (for the warning)
     bool converged = false;
@@ -1815,7 +1821,11 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         prev_sweep_e = sweep_e;
         last_de = de;
         last_sweep = sweep;
-        int conv = (e_conv > 0 && sweep > 0 && std::fabs(de) < e_conv) ? 1 : 0;
+        // Both endpoints of `de` must be noise-free (see e_conv above). noise_lam is rank-uniform
+        // by construction (opts.noise is broadcast), so this keeps the stop decision collective.
+        const bool clean = (noise_lam == 0.0 && prev_noise_lam == 0.0);
+        prev_noise_lam = noise_lam;
+        int conv = (e_conv > 0 && sweep > 0 && clean && std::fabs(de) < e_conv) ? 1 : 0;
         qops_allreduce_min(conv);
         converged = conv != 0;
         g_last_dw = sweep_dw;  // the LAST sweep's max pairs with the returned energy

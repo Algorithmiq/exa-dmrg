@@ -149,6 +149,12 @@ Rules of thumb:
 - **Deterministic.** There is no RNG state anywhere — the perturbations are operator- and
   hash-built, so the same schedule reproduces bit-identically (at a fixed thread count, the
   engine-wide rule).
+- **`e_conv` cannot cut it short.** The criterion compares consecutive sweeps and two noisy
+  ones can coincide — measured: the OH cell below stopped at sweep 2 of an 8-entry schedule
+  at every `e_conv` down to 1e-10, retaining a perturbed state and never running six of the
+  amplitudes. The convergence test now requires BOTH endpoints of its dE to be noise-free, so
+  the earliest sweep that can converge is `len(noise) + 2` (1-based). `n_sweeps` still can:
+  budget it above the schedule with room for the clean sweeps to converge in.
 - **Cost.** The density enrichment shows as its own `noise (channels)` row under `decimate`
   in the profiling tree and only runs on noisy sweeps. An untrapped run pays a few sweeps of
   convergence for the insurance; on a CAS(41,40) production case the noise run also came
@@ -163,9 +169,13 @@ Rules of thumb:
   vector that resembles one. A seed CHOOSES a basin; only the schedule can leave one.
 
 The regression gate is `tests/python/test_noise_escape.py`: the issue's OH CAS(6,7) ladder
-reaches CASCI at every bond dimension of the trapped band, and the same schedule reproduces
-to the bit. The same file gates the PySCF side (`DMRGCI.noise`), including that the schedule
-survives the `ci_guess` path.
+reaches CASCI at every bond dimension of the trapped band, the same schedule reproduces to the
+bit, and `e_conv` cannot stop a run before its schedule has run out. The same file gates the
+PySCF side (`DMRGCI.noise`), including that the schedule survives the `ci_guess` path.
+
+A schedule is not universally an improvement — one measured cell converges to a quintet with
+one and to the correct singlet without (issue #15). `noise` is off by default; on a cell whose
+answer matters, run it both ways and compare ⟨S²⟩ as well as the energy.
 
 ---
 

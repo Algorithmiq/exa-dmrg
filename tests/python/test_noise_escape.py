@@ -20,6 +20,10 @@ The two published reproducers, used as the regression gate for the `noise` sched
 
 Both cases pin determinism too: the same schedule twice must give the same energy to the
 bit (the noise is hash- and operator-built — there is no RNG state anywhere).
+
+A third gate covers the interaction with `e_conv`, which is the way a schedule silently fails
+to run: the criterion compares consecutive sweeps and two noisy ones can coincide, so before
+the guard the OH cell above stopped at sweep 2 of 8 entries and called itself converged.
 """
 
 import unittest
@@ -99,6 +103,44 @@ class N2HardTruncation(unittest.TestCase):
         finally:
             d.cleanup()
         self.assertLess(e_noise, e_plain - 1e-4)
+
+
+@requires_engine
+class EConvWaitsOutTheSchedule(unittest.TestCase):
+    """`e_conv` must not stop a run inside its noise schedule.
+
+    The criterion compares two consecutive sweeps, so a perturbed sweep at EITHER end makes the
+    difference meaningless — two noisy sweeps can sit within `e_conv` of each other while the
+    state is still being moved. Stopping there retains a perturbed MPS (not the variational
+    optimum of its own basis, which is why a schedule ending on the final sweep is refused
+    outright) and silently truncates the schedule: decaying amplitudes are worthless without the
+    clean sweeps they decay into.
+
+    Not hypothetical. On this cell the criterion fired at sweep 2 of an 8-entry schedule at EVERY
+    `e_conv` down to 1e-10 — the first two noisy sweeps happened to land on the same energy to
+    2.8e-14 — so six entries never ran and the run reported itself converged.
+    """
+
+    def _sweeps(self, e_conv):
+        import _dmrg_qops as q
+        h1e, g2e, ecore, e_casci = _cas_ints('O 0 0 0; H 0 0 .97', '6-31G', 1, 6, 7)
+        d = q.Dmrg(h1e, g2e, ecore, 7, 1, gpu=True, n_threads=1)
+        try:
+            e, _ = d.compute(32, 30, e_conv=e_conv, noise=NOISE)
+            return d.sweeps_done(), d.converged(), e - e_casci
+        finally:
+            d.cleanup()
+
+    def test_it_cannot_stop_before_the_schedule_has_run_out(self):
+        # Sweeps 1..8 are noisy, so sweep 9's dE still has a perturbed endpoint: the earliest
+        # sweep that may converge is 10. A loose criterion must not buy an early exit either —
+        # 1e-5 is 5 orders above the default and would have stopped at sweep 2.
+        for e_conv in (1e-5, 1e-10):
+            with self.subTest(e_conv=e_conv):
+                done, conv, de = self._sweeps(e_conv)
+                self.assertGreaterEqual(done, len(NOISE) + 2)
+                self.assertTrue(conv, 'stopped waiting but never met e_conv = %g' % e_conv)
+                self.assertLess(abs(de), 1e-8)   # and the extra sweeps did not undo the escape
 
 
 @requires_engine

@@ -445,6 +445,14 @@ gate checks the clean ones too — a schedule that fixed the band by degrading $
 no use. It is off by default because the amplitude is a property of the cell, and because a
 noisy sweep's energy and $dw$ are not final-quality numbers.
 
+`e_conv` and `noise` do not interact: the engine will not converge on a sweep whose $dE$ has a
+perturbed endpoint, so a schedule always runs to the end and the criterion binds on the clean
+sweeps after it. (It used to. On the cell above, `e_conv` fired at sweep 2 of an 8-entry
+schedule at every value down to $10^{-10}$ — the first two noisy sweeps happened to agree to
+$3\times10^{-14}$ — so six amplitudes never ran and the run called itself converged.) What is
+*not* guarded is `n_sweeps`: budget it above the schedule with room for the clean sweeps to
+converge in, and `DMRGCI` refuses a schedule that would not fit.
+
 #### How it composes with the two seeds
 
 Both were measured rather than reasoned about, and they come out opposite ways.
@@ -459,26 +467,57 @@ Both were measured rather than reasoned about, and they come out opposite ways.
 The schedule improves the cold run sevenfold and still does not catch the seeded one, which
 stays 4× closer and two sweeps cheaper. Seed *and* schedule is the best cell in the table.
 
-**With `mps_restart` it does not.** On N2/cc-pVDZ CAS(10,10) at $r = 2.0$, $M = 64$ — the cell
-that traps at every warm-up seed tried — a schedule leaves the cold run alone and pushes the
-restarted one into a quintet:
+**With `mps_restart` it also composes, but finding that out took a second experiment.**
+`restart_trap_sweep.py` applies the schedule to all three of its solves, and the seeded column
+came back in a quintet, $+2.9\times10^{-2}$ with $\langle \hat S^2\rangle = 6$, at every
+amplitude from $10^{-3}$ to $10^{-6}$. Noising one solve at a time on that cell (N2/cc-pVDZ
+CAS(10,10) at $r = 2.0$, $M = 64$) says the restart is not what breaks:
 
-| schedule | cold | restarted |
-|---|---|---|
-| none | $+2.200\times10^{-3}$, $\langle \hat S^2\rangle = 0$ | $+2.406\times10^{-3}$, $\langle \hat S^2\rangle = 0$ |
-| $10^{-3} \to 10^{-5}$ | $+2.260\times10^{-3}$, $0$ | $+2.929\times10^{-2}$, $\mathbf{6.00}$ |
-| $10^{-4} \to 10^{-5}$ | $+2.202\times10^{-3}$, $0$ | $+2.934\times10^{-2}$, $6.00$ |
-| $10^{-5}$ ×4 | $+2.201\times10^{-3}$, $0$ | $+2.930\times10^{-2}$, $6.00$ |
-| $10^{-6}$ ×4 | $+2.080\times10^{-3}$, $0$ | $+2.934\times10^{-2}$, $6.00$ |
+| noise applied to | cold on H′ | the seed's own `compute()` on H | restarted on H′ |
+|---|---|---|---|
+| nothing | $+2.200\times10^{-3}$, $S^2 = 0$ | $+3.365\times10^{-3}$, $0$ | $+2.406\times10^{-3}$, $0$ |
+| all three solves | $+2.260\times10^{-3}$, $0$ | $\mathbf{+2.929\times10^{-2}}$, $\mathbf{6.00}$ | $+2.929\times10^{-2}$, $6.00$ |
+| **the restart only** | $+2.200\times10^{-3}$, $0$ | $+3.365\times10^{-3}$, $0$ | $\mathbf{+2.390\times10^{-3}}$, $\mathbf{0}$ |
+| the two cold solves only | $+2.260\times10^{-3}$, $0$ | $+2.929\times10^{-2}$, $6.00$ | $+2.929\times10^{-2}$, $6.00$ |
 
-An amplitude of $10^{-6}$ does the same damage as $10^{-3}$, so this is not "too much
-perturbation" — any noise at all moves that reseeded chain into a basin the cold run never
-visits, and the decay then locks it in. The difference from the `ci_guess` case is plausibly
-that a CI seed is built from the run's *own* Hamiltonian while a restart's chain was
-renormalized against a different one, but that is a hypothesis and only the measurement is
-established. Practically: `noise` is not what makes `mps_restart` safe to default on, and if
-you use both, check the combination on your own cell.
-`examples/qops/restart_trap_sweep.py` reruns the whole comparison (`NOISE=...`).
+Noise on the restart *alone* lands slightly below the noiseless restart. The quintet is
+produced by the ordinary `compute()` on the unrotated H, before any MPS is reused, and the
+restart then transports it faithfully — which is what a restart is for. Repeating every row
+with `e_conv = 0` so all 30 sweeps run changes nothing, so an early stop inside the noisy phase
+is not implicated either: that run converges at sweep 28 with the 8-entry schedule long
+finished, and 22 clean sweeps do not bring it back out.
+
+So the standing caution belongs on `noise`, not on the combination — see
+[the cold-run caveat](#sec-noise-caveat) below. `examples/qops/restart_trap_sweep.py` reruns
+the comparison (`NOISE=...`) and now reports the seed's own on-H energy as its own column, so
+a trapped precondition is visible instead of being read as a restart effect.
+
+#### A cell where the schedule makes things worse {#sec-noise-caveat}
+
+The row above is worth stating on its own, because it is a caution about `noise` and it was
+found while investigating something else. It is tracked as issue #15. On N2/cc-pVDZ CAS(10,10) at $r = 2.0$ in canonical
+RHF orbitals, $M = 64$, an ordinary cold `compute()` — no seed, no restart — goes from
+$+3.4\times10^{-3}$ and $\langle \hat S^2\rangle = 0$ without a schedule to
+$+2.9\times10^{-2}$ and $\langle \hat S^2\rangle = 6$ with one. Tenfold worse, in a quintet,
+and it stays there through 22 clean sweeps. Every amplitude from $10^{-3}$ to $10^{-6}$ does
+it, and the same cell in *rotated* orbitals is unaffected — so it is specific to this
+Hamiltonian, not to the amplitude.
+
+Block2 on the identical cell does not do this. Forcing `SymmetryTypes.SZ`, so that it has the
+same freedom to leave the singlet that this engine always has, block2 at $M = 64$ with the same
+schedule stays at $\langle \hat S^2\rangle = 0$ and improves slightly ($+3.63\times10^{-3}$
+noiseless, $+3.45\times10^{-3}$ with the schedule). The two engines agree to within
+$3\times10^{-4}$ on this cell *without* noise, so what differs is the noise, not the solver.
+
+One difference is a natural suspect but is not yet demonstrated: block2's perturbative noise
+enriches the density matrix, whereas this engine's does that **and** jitters the Davidson guess
+(the half that exists because a ρ-side term cannot move a solve whose residual is already zero).
+The jitter perturbs $\Psi$ itself and conserves only $(N, 2S_z)$, so it can inject quintet
+character directly, where a density term only widens the basis. Isolating the two halves needs
+a kill switch the engine does not currently expose.
+
+Until that is settled: `noise` is off by default, and on a cell that matters, run it once with
+and once without and compare $\langle \hat S^2\rangle$ as well as the energy.
 
 ::: {.callout-warning title="Escaping a trap is not detecting one"}
 `analyze_convergence` still cannot see this trap — the schedule removes it, nothing here got

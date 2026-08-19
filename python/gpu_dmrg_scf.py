@@ -61,12 +61,14 @@ Three knobs for issue #5, all off by default. Two are starting guesses — they 
 basin the sweeps begin in, so they change results and not only speed. ``mps_restart = True``
 reuses the previous macroiteration's MPS as the warm-up seed (worth 2-3x, but ~2e-04 *above*
 a cold run on N₂/cc-pVDZ CAS(10,10) at every bond dimension tried —
-``examples/qops/restart_trap_sweep.py`` — and a noise schedule does NOT remove that bias, it
-makes that cell worse). ``ci_guess = 'cisd'`` seeds the first run from a CI wavefunction
-instead; see ``docs/pyscf.qmd`` @sec-ciguess. The third, ``noise``, is different in kind: a
-per-sweep perturbative schedule that lets the sweeps LEAVE a basin rather than pick one, which
-is the only one of the three that can escape a trap it did not anticipate. It composes with
-``ci_guess`` and does not rescue ``mps_restart``; both measurements are in @sec-noise.
+``examples/qops/restart_trap_sweep.py`` — and a noise schedule does not remove that bias).
+``ci_guess = 'cisd'`` seeds the first run from a CI wavefunction instead; see
+``docs/pyscf.qmd`` @sec-ciguess. The third, ``noise``, is different in kind: a per-sweep
+perturbative schedule that lets the sweeps LEAVE a basin rather than pick one, which is the
+only one of the three that can escape a trap it did not anticipate. It composes with both
+seeds, but it is not universally safe — one measured cell converges to a QUINTET with a
+schedule and to the correct singlet without one, where block2 given the same SZ freedom does
+neither; @sec-noise-caveat has it.
 ``mc.verbose >= 4`` additionally measures ⟨S²⟩ every macroiteration — ``want_s2 = False``
 skips it.
 
@@ -641,9 +643,10 @@ class DMRGCI(lib.StreamObject):
         basis, and everything downstream — the RDMs, the CASSCF gradient, `discarded_weight` — is
         measured on that state. `len(noise) >= n_sweeps` is therefore an error, not a warning.
 
-        `e_conv` can still stop the run inside the noisy phase, which no length check can prevent;
-        that is logged rather than refused, since a short schedule with a loose criterion is a
-        legitimate way to run.
+        A LOOSE `e_conv` used to be able to stop the run inside the noisy phase, which no length
+        check here can prevent. The engine now refuses to converge on a sweep whose `dE` has a
+        perturbed endpoint, so the two knobs no longer interact: the schedule always runs to the
+        end, and `e_conv` binds on the clean sweeps after it.
         """
         noise = self.noise
         if noise is None:
@@ -661,8 +664,8 @@ class DMRGCI(lib.StreamObject):
                 % (len(noise), n_sweeps,
                    '' if n_sweeps == self.n_sweeps else '/approx_n_sweeps'))
         if e_conv > 0:
-            log.info('noise = %s over %d sweeps; e_conv = %g can stop the run before sweep %d '
-                     'and leave the state noisy', noise, n_sweeps, e_conv, len(noise) + 1)
+            log.info('noise = %s over %d sweeps; e_conv = %g can bind from sweep %d on',
+                     noise, n_sweeps, e_conv, len(noise) + 2)
         return noise
 
     def _reorder_integrals(self, q, h, g, norb, na, nb, ecore, tag, log, noise=()):

@@ -324,13 +324,23 @@ it composes — N2/STO-3G, all 10 orbitals, M = 16, distance to FCI:
 | cold | +2.998e-01, 7 sweeps | +4.341e-02, 6 sweeps |
 | `ci_guess = 'cisd'` | +1.166e-02, 4 sweeps | +1.083e-02, 4 sweeps |
 
-The schedule improves the cold run 7x and still does not catch the seeded one. With
-`mps_restart` it does the opposite: on N2/cc-pVDZ CAS(10,10) at r = 2.0, M = 64, a schedule
-leaves the cold run alone (+2.2e-03, `<S²>` = 0) and pushes the restarted one into a quintet
-(+2.9e-02, `<S²>` = 6.00) — at **every** amplitude tried, 1e-3 down to 1e-6, where the noiseless
-gap was +2.1e-04. So `noise` is not what makes `mps_restart` safe to default on; both stay
-opt-in and the combination wants checking per cell.
-`examples/qops/restart_trap_sweep.py` reruns it (`NOISE=1e-3,1e-3,...`).
+The schedule improves the cold run 7x and still does not catch the seeded one. It composes with
+`mps_restart` too, but the first measurement said otherwise and the correction is the useful
+part. On N2/cc-pVDZ CAS(10,10) at r = 2.0, M = 64 the seeded column came back in a quintet
+(+2.9e-02, `<S²>` = 6.00) at every amplitude from 1e-3 to 1e-6. Noising one solve at a time
+shows the restart is not the cause: with noise on the **restart only** it lands +2.390e-03,
+`<S²>` = 0 — just below the noiseless restart's +2.406e-03. The quintet is produced by the
+ordinary `compute()` on the unrotated Hamiltonian, before any MPS is reused, and the restart
+transports it faithfully. Forcing all 30 sweeps with `e_conv = 0` changes nothing, so an early
+stop inside the noisy phase is not it either.
+
+So the caution belongs on `noise` alone: that cold run goes from +3.4e-03 (`<S²>` = 0) to
++2.9e-02 (`<S²>` = 6) when a schedule is switched on, and stays there through 22 clean sweeps.
+Block2 at the same bond dimension, forced to `SymmetryTypes.SZ` so it has the same freedom to
+leave the singlet, does not — same schedule, `<S²>` = 0, slightly improved. The two engines
+agree to 3e-04 on this cell without noise. `examples/qops/restart_trap_sweep.py` reruns the
+comparison (`NOISE=1e-3,1e-3,...`) and reports the seed's own on-H energy as its own column, so
+a trapped precondition cannot be misread as a restart effect again.
 
 Note also that `<S²>` is **not** a universal detector even though it is the best one
 available: it catches the septet traps above, but the OH trap sits at the correct

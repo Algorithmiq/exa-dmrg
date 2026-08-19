@@ -40,38 +40,48 @@ WHAT IT FOUND (2026-08-18, RTX 3090, the table below reproduced verbatim):
     well-conditioned cell, but a systematic 2e-04 feeding a CASSCF orbital gradient is a bad
     trade for wall time.
 
-RERUN WITH A NOISE SCHEDULE (2026-08-19, NOISE=1e-3,1e-3,1e-3,1e-3,1e-4,1e-4,1e-5,1e-5). The
-schedule was expected to remove the bias, since block2 reuses nothing and leans on exactly this
-mechanism. It does not. It fixes the COLD traps — every previously trapped small cell (N2
-stretched septet, both OH rows) now lands on exact for both runs — and leaves the restart bias
-in place:
+RERUN WITH A NOISE SCHEDULE (2026-08-19, NOISE=1e-3,1e-3,1e-3,1e-3,1e-4,1e-4,1e-5,1e-5). It
+fixes the COLD traps — every previously trapped small cell (N2 stretched septet, both OH rows)
+now lands on exact for both runs — while the restart bias survives:
 
     N2 ccpvdz traps-always M=64   cold +2.26e-03 (S2 0.00)   seeded +2.93e-02 (S2 6.00)
     N2 ccpvdz stretch M=48        cold +2.82e-03             seeded +3.00e-03
     N2 ccpvdz stretch M=96        cold +5.41e-04             seeded +4.22e-04  (seeded better)
 
-The first row is worse WITH the schedule than without it (noiseless: +2.41e-03, S2 0.00), and
-it lands in a QUINTET. Swept over amplitudes, that is not a matter of too much perturbation —
-1e-6 does the same damage as 1e-3:
+READ THE FIRST ROW CAREFULLY — it is the reason this harness now prints the seed's own on-H
+column. It looks like a restart failure and is not one. NOISE applies to all three solves, and
+noising them one at a time (M=64, S = the schedule above) puts the blame elsewhere:
 
-    schedule        cold                 seeded               seed - cold
-    none            +2.200e-03 (S2 0)    +2.406e-03 (S2 0)    +2.07e-04
-    1e-3 -> 1e-5    +2.260e-03 (S2 0)    +2.929e-02 (S2 6)    +2.70e-02
-    1e-4 -> 1e-5    +2.202e-03 (S2 0)    +2.934e-02 (S2 6)    +2.71e-02
-    1e-5 x4         +2.201e-03 (S2 0)    +2.930e-02 (S2 6)    +2.71e-02
-    1e-6 x4         +2.080e-03 (S2 0)    +2.934e-02 (S2 6)    +2.73e-02
+    noise on            cold on H'          seed's compute on H   restarted on H'
+    nothing             +2.200e-03 (S2 0)   +3.365e-03 (S2 0)     +2.406e-03 (S2 0)
+    all three           +2.260e-03 (S2 0)   +2.929e-02 (S2 6)     +2.929e-02 (S2 6)
+    the RESTART only    +2.200e-03 (S2 0)   +3.365e-03 (S2 0)     +2.390e-03 (S2 0)
+    the two cold solves +2.260e-03 (S2 0)   +2.929e-02 (S2 6)     +2.929e-02 (S2 6)
 
-ANY amplitude, on the reseeded path only, moves this cell into a basin the cold run never
-visits, and the schedule's decay then locks it in. Why is not established here — the reseeded
-sweeps perturb a chain built for a DIFFERENT Hamiltonian, so it is not the same starting state
-that the cold run's noise acts on — and the honest summary is the measurement: on this cell the
-two features are not additive, and `noise` is not the fix that makes `mps_restart` safe to
-default on. Both stay opt-in, and combining them wants checking on YOUR cell.
+Noise on the restart ALONE lands slightly BELOW the noiseless restart. The quintet is made by
+the ordinary compute() on the unrotated H, before any MPS is reused; the restart transports it
+faithfully, which is its job. Every row repeated at e_conv=0 (all 30 sweeps forced) is
+unchanged, so an early stop inside the noisy phase is not implicated either — that run converges
+at sweep 28 with the 8-entry schedule long over, and 22 clean sweeps do not undo it. (e_conv can
+no longer cut a schedule short in any case; that was a separate defect, fixed since.)
 
-Contrast `ci_guess`, where they DO compose (N2/STO-3G, all 10 orbitals, M=16, distance to FCI):
-cold +2.998e-01 -> +4.341e-02 with the schedule, seeded +1.166e-02 -> +1.083e-02, so the seed
-still wins by 4x and by 2 sweeps. A CI seed is built from the run's OWN Hamiltonian; a restart's
-chain is not.
+So the caution is about `noise` on THIS cell (issue #15), not about combining it with a
+restart: canonical
+N2/cc-pVDZ CAS(10,10) at r=2.0 goes from +3.4e-03 (S2 0) to +2.9e-02 (S2 6) when a schedule is
+switched on, at every amplitude from 1e-3 to 1e-6, while its ROTATED cousin is unaffected.
+Block2 on the identical cell, forced to SymmetryTypes.SZ so it has the same freedom to leave the
+singlet, does not reproduce it: same schedule, S2 = 0, and slightly better than its own
+noiseless run (+3.63e-03 -> +3.45e-03). Noiselessly the two engines agree to 3e-04 here, so what
+differs is the noise. A natural suspect — this engine jitters the Davidson guess as well as
+enriching the density, and the jitter conserves only (N, 2Sz) — is untested, since isolating the
+two halves needs a kill switch that does not exist yet.
+
+`mps_restart` still defaults OFF, for the ORIGINAL noiseless reason at the top of this
+docstring: +1.5e-04 to +2.1e-04 of systematic bias, unrelated to any of the above.
+
+Contrast `ci_guess` (N2/STO-3G, all 10 orbitals, M=16, distance to FCI): cold +2.998e-01 ->
++4.341e-02 with the schedule, seeded +1.166e-02 -> +1.083e-02, so the seed still wins by 4x and
+by 2 sweeps.
 
 A CAVEAT ON THE METHOD, because it makes some rows vacuous rather than wrong. The rotation
 changes the orbital basis, and a different basis can by itself move a cell out of its trap —
@@ -89,8 +99,9 @@ wins over it, so an explicit PYTHONPATH is honoured, but leaving both unset fall
 
 OMP_NUM_THREADS=1 is mandatory, not a tuning suggestion: `get_h1eff()` is not byte-reproducible
 under threaded BLAS (issue #6), and the two runs must see identical integrals or the difference
-between them is integral noise. Exits nonzero if any cell FAILs, so it doubles as a check that
-the noise schedule actually removes the bias.
+between them is integral noise. Exits nonzero if any cell FAILs. Check the onH column before
+reading a FAIL as a restart effect: a seed that was already trapped on H is a failed
+precondition, not a counter-example.
 """
 
 import os
@@ -163,9 +174,10 @@ def rotate(h1, g2, u):
 
 
 rows = []
-print('%-24s %5s  %13s %13s  %10s  %5s %5s  %s'
-      % ('cell', 'M', 'cold-exact', 'seed-exact', 'seed-cold', 'S2c', 'S2s', 'verdict'))
-print('-' * 108)
+print('%-24s %5s  %13s %13s %13s  %10s  %5s %5s %5s  %s'
+      % ('cell', 'M', 'cold-exact', 'onH-exact', 'seed-exact', 'seed-cold',
+         'S2c', 'S2h', 'S2s', 'verdict'))
+print('-' * 132)
 
 for label, atom, basis, spin, ncas, nelec, M in CELLS:
     mol = gto.M(atom=atom, basis=basis, spin=spin, verbose=0)
@@ -191,7 +203,12 @@ for label, atom, basis, spin, ncas, nelec, M in CELLS:
     cold.cleanup()
 
     seed = q.Dmrg(h1, g2, ecore, na + nb, na - nb, **kw)
-    seed.compute(M, NSWEEP, e_conv=E_CONV, noise=NOISE)   # converge the ORIGINAL H first
+    # Converge the ORIGINAL H first, and REPORT it: e_exact is rotation-invariant, so this
+    # column is on the same scale as the other two. Without it a seed run that was already
+    # trapped on H reads as a restart failure — which is exactly how the NOISE rerun was first
+    # misread (see the docstring).
+    e_onH, _ = seed.compute(M, NSWEEP, e_conv=E_CONV, noise=NOISE)
+    s2_onH = seed.measure_s2()
     e_seed, _ = seed.restart(h1r, g2r, ecore, na + nb, na - nb, M, NSWEEP, e_conv=E_CONV,
                              noise=NOISE)
     s2_seed = seed.measure_s2()
@@ -209,10 +226,11 @@ for label, atom, basis, spin, ncas, nelec, M in CELLS:
     else:
         verdict = 'same'
     rows.append((label, verdict, d_rel))
-    print('%-24s %5d  %+13.3e %+13.3e  %+10.2e  %5.2f %5.2f  %s'
-          % (label, M, d_cold, d_seed, d_rel, s2_cold, s2_seed, verdict))
+    print('%-24s %5d  %+13.3e %+13.3e %+13.3e  %+10.2e  %5.2f %5.2f %5.2f  %s'
+          % (label, M, d_cold, e_onH - e_exact, d_seed, d_rel, s2_cold, s2_onH, s2_seed,
+             verdict))
 
-print('-' * 108)
+print('-' * 132)
 fails = [r for r in rows if r[1].startswith('FAIL')]
 print('%d cells; %d escapes, %d seeded-better, %d FAIL'
       % (len(rows),
