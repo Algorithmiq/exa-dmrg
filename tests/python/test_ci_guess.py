@@ -30,6 +30,7 @@ from _common import requires_engine
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 '..', '..', 'python'))
+import ci_guess                                              # noqa: E402
 import ci_to_mps                                             # noqa: E402
 import gpu_dmrg_scf                                          # noqa: E402
 from gpu_dmrg_scf import DMRGCI                               # noqa: E402
@@ -357,7 +358,7 @@ class InternalCisdIsTheMolecularCisd(unittest.TestCase):
             mc = (mcscf.UCASCI if spin else mcscf.CASCI)(mf, norb, mol.nelec)
             h1e, ecore = mc.get_h1eff()
             h, g = gpu_dmrg_scf._normalize_integrals(h1e, mc.get_h2eff(), norb)
-            dets = gpu_dmrg_scf._cas_cisd_dets(h, g, norb, mol.nelec, tol=1e-10)
+            dets = ci_guess._cas_cisd_dets(h, g, norb, mol.nelec, tol=1e-10)
 
             ref = (ci.UCISD(mf) if spin else ci.CISD(mf)).run(verbose=0)
         want = dict(ci_to_mps.cisd_dets(ref, tol=1e-10))
@@ -384,7 +385,7 @@ class InternalCisdIsTheMolecularCisd(unittest.TestCase):
             mc = mcscf.CASCI(mf, 8, 10)
             h1e, ecore = mc.get_h1eff()
             h, g = gpu_dmrg_scf._normalize_integrals(h1e, mc.get_h2eff(), 8)
-            mfx = gpu_dmrg_scf._cas_mean_field(h, g, 8, (5, 5))
+            mfx = ci_guess._cas_mean_field(h, g, 8, (5, 5))
             from pyscf import ci as pci
             myci = pci.CISD(mfx)
             myci.verbose = 0

@@ -1,10 +1,12 @@
 # Validation — PySCF `fcisolver` interface (`gpu_dmrg_scf`)
 
-A single-file DMRGCI/DMRGSCF interface letting stock `mcscf.CASCI` / `CASSCF` / `UCASCI` /
+A pure-Python DMRGCI/DMRGSCF interface letting stock `mcscf.CASCI` / `CASSCF` / `UCASCI` /
 `UCASSCF` drive the `qops` GPU DMRG engine, as [pyscf/dmrgscf](https://github.com/pyscf/dmrgscf)
 does for Block/StackBlock.
 
-- `python/gpu_dmrg_scf.py` (529 lines) — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
+- `python/gpu_dmrg_scf.py` — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
+- `python/{utils,ci_to_mps,ci_guess,dmrg_analysis}.py` — everything that is not the fcisolver
+  contract (see `python/README.md` §2 for the split)
 - `examples/python/dmrgscf_h8.py` (108 lines) — upstream dmrgscf self-test, adapted
 
 Backend is **in-process**: it imports `_dmrg_qops` lazily and keeps the session (and its MPS)

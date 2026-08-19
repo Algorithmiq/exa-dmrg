@@ -234,7 +234,8 @@ class TheIndexConvention(unittest.TestCase):
 
 class PyscfActiveSpace(unittest.TestCase):
     """The real inbound shape: exactly what `UCASCI.get_h1eff()` / `get_h2eff()` hand over,
-    which is also exactly what the solver itself consumes (`gpu_dmrg_scf.py:1139-1140`). This
+    which is also exactly what the solver itself consumes (`gpu_dmrg_scf._normalize_integrals`,
+    the unrestricted branch). This
     is the pairing that matters — it gates that no reshaping or `ao2mo.restore` step is
     needed between pyscf's active space and this writer."""
 

@@ -6,32 +6,28 @@
 # Editable on purpose: this is developed in-tree, and an editable install keeps `__file__`
 # pointing at python/gpu_dmrg_scf.py so edits take effect with no reinstall.
 #
-# `utils` holds everything in the interface that is NOT about PySCF — locating the built
-# extension, the launcher/device layout, MPI array broadcasts, the orbital-reordering algebra
-# — so `gpu_dmrg_scf` is the PySCF surface and nothing else. It imports neither `pyscf` nor
-# `_dmrg_qops` at module scope, which is what lets those helpers be tested on a machine with
-# neither, and `gpu_dmrg_scf` re-exports all of it so existing imports still resolve.
+# SIX MODULES, deliberately separate rather than one. The rule: code stays in `gpu_dmrg_scf`
+# only if it touches a PySCF API AND is part of the fcisolver surface, so that module is the
+# interface and nothing else. `gpu_dmrg_scf` re-exports the public names of `utils` and
+# `dmrg_analysis`, so existing imports still resolve.
 #
-# CAVEAT ON THE NAME: these are installed FLAT, so this claims the top-level `utils` module
-# name in whatever environment it is installed into. Fine in a dedicated venv, a collision
-# waiting to happen in a shared one. Renaming it (`dmrg_utils`) is a one-line change here plus
-# one import line in gpu_dmrg_scf.py; the alternative is turning python/ into a real package.
+#   utils                 not about PySCF at all — locating the built extension, the
+#                         launcher/device layout, MPI array broadcasts, the reordering algebra
+#   ci_to_mps             CI wavefunction -> right-canonical isometry chain (pure numpy)
+#   ci_guess              the internal (U)CISD and the `ci_guess` form adapter above it
+#   dmrg_analysis         spin_square / analyze_convergence / rdm_energy_residual — post-run
+#                         diagnostics PySCF never calls
+#   unrestricted_FCIDUMP  the OUTBOUND half of the starting-guess path: an active space
+#                         written for an external SCI solver, in SBD's interleaved
+#                         spin-orbital convention rather than anything this engine reads
 #
-# `ci_to_mps` is the other half of the starting-guess pipeline: a CI wavefunction (internal
-# CISD, an external determinant list, a dense CI vector) decomposed into the right-canonical
-# isometry chain `Dmrg.seed_mps` takes. Separate from `utils` because it is one pipeline with
-# one purpose rather than another entry in a grab bag, and separate from `gpu_dmrg_scf`
-# because it imports neither `pyscf` nor `_dmrg_qops` at module scope either — pure numpy, so
-# the conversion is testable, and tested, with no engine and no PySCF present. It takes
-# `invert_order` from `utils`, not the other way round.
+# `utils` and `ci_to_mps` import neither `pyscf` nor `_dmrg_qops` at module scope, which is
+# what lets them be tested on a machine with neither.
 #
-# Four modules, deliberately separate rather than one. `unrestricted_FCIDUMP` is a standing
-# part of the starting-guess pipeline — it is how an active space leaves here and reaches
-# an external SCI solver — but it shares nothing with the fcisolver: no engine import, no
-# session, no MPI, and it writes SBD's interleaved spin-orbital index convention rather
-# than anything the engine itself reads. Folding it into gpu_dmrg_scf.py would put a file
-# format for a *different* program inside the module that implements PySCF's solver
-# contract, and `import gpu_dmrg_scf` would start depending on it.
+# CAVEAT ON THE NAMES: these are installed FLAT, so this claims top-level `utils` (and
+# `ci_guess`, `ci_to_mps`, `dmrg_analysis`) in whatever environment it lands in. Fine in a
+# dedicated venv, a collision waiting to happen in a shared one. Renaming is a one-line change
+# here plus the import lines; the alternative is turning python/ into a real package.
 #
 # `_dmrg_qops` is deliberately NOT a dependency here — it is a CMake build artifact, not a
 # distributable wheel. The module finds it via, in order: an ordinary import (PYTHONPATH),
@@ -52,4 +48,4 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "pyscf>=2.5"]
 
 [tool.setuptools]
-py-modules = ["gpu_dmrg_scf", "utils", "ci_to_mps", "unrestricted_FCIDUMP"]
+py-modules = ["gpu_dmrg_scf", "utils", "ci_to_mps", "ci_guess", "dmrg_analysis", "unrestricted_FCIDUMP"]

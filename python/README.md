@@ -2,8 +2,9 @@
 
 `gpu_dmrg_scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `qops`
 GPU DMRG engine as their FCI solver, the way [pyscf/dmrgscf][dmrgscf] swaps in
-Block/StackBlock. It is a single pure-Python module, [gpu_dmrg_scf.py](gpu_dmrg_scf.py);
-the compute lives in the `_dmrg_qops` C++/CUDA extension built by CMake.
+Block/StackBlock. It is pure Python — [gpu_dmrg_scf.py](gpu_dmrg_scf.py) is the interface, with
+five sibling modules beside it (listed in [§2](#2-install-the-interface)); the compute lives in
+the `_dmrg_qops` C++/CUDA extension built by CMake.
 
 So installation is two separate things:
 
@@ -75,17 +76,25 @@ VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 keeps `__file__` pointing at `python/gpu_dmrg_scf.py`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
 
-**Three modules are installed, not one.**
+**Five modules are installed, not one.** The split rule is that code stays in `gpu_dmrg_scf`
+only if it touches a PySCF API *and* is part of the fcisolver surface; everything else has its
+own file, so the interface module is the interface and nothing else.
 
-`utils` holds everything in the interface that is *not* about PySCF: locating the built
-extension, reading the launcher's environment, counting CUDA devices, broadcasting arrays over
-MPI, and the orbital-reordering algebra. The split rule is that a function stays in
-`gpu_dmrg_scf` only if it touches a PySCF API or is part of the public fcisolver surface — so
-`utils` imports neither `pyscf` nor `_dmrg_qops` at module scope, and can be used and tested on
-a machine with neither. `gpu_dmrg_scf` re-exports all of it, so `from gpu_dmrg_scf import
-local_rank` still resolves. Note these install **flat**, so `utils` claims that top-level name
-in whatever environment it lands in — fine in a dedicated venv, worth renaming before putting
-it in a shared one.
+| module | holds | imports pyscf? |
+|---|---|---|
+| `gpu_dmrg_scf` | `DMRGCI`, `DMRGSCF`/`DMRGCASCI`, `sync_orbitals` | yes |
+| `utils` | finding the built extension, the launcher/device layout, MPI array broadcasts, the orbital-reordering algebra | no |
+| `ci_to_mps` | CI wavefunction → right-canonical isometry chain | no |
+| `ci_guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
+| `dmrg_analysis` | `spin_square`, `analyze_convergence`, `rdm_energy_residual` | yes |
+| `unrestricted_FCIDUMP` | writing an active space out for an external SCI solver | no |
+
+`gpu_dmrg_scf` re-exports the public names of `utils` and `dmrg_analysis`, so
+`from gpu_dmrg_scf import local_rank, spin_square, analyze_convergence` still resolves.
+`utils` and `ci_to_mps` import neither `pyscf` nor `_dmrg_qops` at module scope and can be used
+and tested on a machine with neither. Note these install **flat**, so `utils` claims that
+top-level name in whatever environment it lands in — fine in a dedicated venv, worth renaming
+before putting it in a shared one.
 
 `unrestricted_FCIDUMP` is the outbound half of the starting-guess path: it writes an active
 space to an FCIDUMP file for an external SCI solver, whose wavefunction then seeds the sweep

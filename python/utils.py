@@ -4,23 +4,19 @@
 The split rule, so this stays reviewable: **a function lives here unless it touches a PySCF
 API or is part of the fcisolver interface's public surface.** So finding the built extension,
 reading the launcher's environment, counting CUDA devices, broadcasting arrays over MPI and the
-orbital-reordering algebra are all here; anything that imports ``pyscf`` — the integral
-conventions, ``default_scratch_root`` (``lib.param.TMPDIR``), ``sync_orbitals``,
-``analyze_convergence``, ``DMRGCI`` itself — stays in ``gpu_dmrg_scf``.
+orbital-reordering algebra are all here; the integral conventions, ``default_scratch_root``,
+``sync_orbitals`` and ``DMRGCI`` itself stay in ``gpu_dmrg_scf``, and the starting guess and
+the post-run diagnostics have modules of their own (``ci_to_mps`` + ``ci_guess``,
+``dmrg_analysis``). ``ci_to_mps`` imports ``invert_order`` from here, not the other way round.
 
-Nothing here imports ``pyscf``, and nothing imports ``_dmrg_qops`` at module scope. That is
-worth preserving: it means these can be used, and tested, on a machine with neither. Two
-imports are deliberately deferred into the functions that need them — ``mpi4py`` because
-importing it calls ``MPI_Init_thread`` and a serial run must not pay that (see
-``launcher_size``), and ``ctypes``/``libcuda`` because the device probe has to run before any
-CUDA context exists.
+Nothing here imports ``pyscf``, and nothing imports ``_dmrg_qops`` at module scope, so these
+can be used and tested on a machine with neither. Two imports are deliberately deferred into
+the functions that need them — ``mpi4py`` because importing it calls ``MPI_Init_thread`` and a
+serial run must not pay that (see ``launcher_size``), and ``ctypes``/``libcuda`` because the
+device probe has to run before any CUDA context exists.
 
 ``gpu_dmrg_scf`` re-exports everything below, so ``from gpu_dmrg_scf import local_rank`` keeps
-working and existing callers did not have to change.
-
-The CI-wavefunction → MPS starting-guess pipeline used to live here too; it is now
-``ci_to_mps``, which is one pipeline with one purpose rather than another entry in a grab bag.
-It imports ``invert_order`` from here, not the other way round.
+working.
 """
 
 import os

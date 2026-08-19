@@ -9,8 +9,10 @@ subtitle: "`gpu_dmrg_scf` — DMRG as a drop-in `fcisolver`"
 builds on top of a CI solver — active-space selection, orbital optimization, natural orbitals,
 gradients, scanners — then works unchanged, with an MPS where the CI vector used to be.
 
-It is a single pure-Python module,
-[`python/gpu_dmrg_scf.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg_scf.py);
+It is pure Python —
+[`python/gpu_dmrg_scf.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg_scf.py)
+is the whole interface, with `utils`, `ci_to_mps`, `ci_guess` and `dmrg_analysis` beside it for
+what is not part of the fcisolver contract (see `python/README.md` for the split);
 the compute lives in the `_dmrg_qops` extension documented in [Python API](api.md). The backend
 is **in-process**: the module imports `_dmrg_qops` lazily and keeps the engine session — and its
 MPS — alive, so the RDMs and $\langle \hat S^2\rangle$ PySCF asks for afterwards are measured
