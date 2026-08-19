@@ -16,8 +16,9 @@ So `restart()` rebuilds the blocks from the new integrals and takes the isometri
 That rebuild is *cheaper* than the warm-up it replaces, because the dense per-site eigensolve
 that dominates a cold warm-up is exactly the part that disappears.
 
-Note this is a RUNTIME restart — the state never leaves the process. There is no MPS file
-format and no way to seed an externally-built state (yet); `ci0` is still ignored.
+Note this is a RUNTIME restart — the state never leaves the process. To take the chain OUT of
+the session (to a file, to another process, or from a CI wavefunction that no session produced),
+see `mps_export_seed.py` for `export_mps()`/`seed_mps()` and `ci_guess_cisd.py` for the CI route.
 
 Do not confuse it with `project()`, its mirror image:
 

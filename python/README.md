@@ -505,6 +505,11 @@ site `i` holds orbital `order[i]`, so a re-derived permutation makes every retai
 describe a different orbital *with the dimensions still lining up*, which nothing downstream
 would catch.
 
+Runnable: [`examples/python/mps_restart.py`](../examples/python/mps_restart.py) for the in-process
+restart (the engine call, then the same DMRGSCF with and without the flag), and
+[`examples/python/mps_export_seed.py`](../examples/python/mps_export_seed.py) for taking the chain
+*out* of the session — `export_mps()` to a file and `seed_mps()` back on a fresh one.
+
 ### CI starting guess
 
 `mps_restart` needs a previous run to reuse; `ci_guess` covers the first one, seeding the sweeps
@@ -568,6 +573,11 @@ CAS(10,8) at M = 64 reaches the **same converged energy to 12 digits** in **51.5
 1.7e-01 above the exact answer while the seed starts in a different basin, so this changes
 results and not only timings. It is only consulted on the branch that would otherwise start
 cold, so it never competes with a retained MPS.
+
+Runnable: [`examples/python/ci_guess_cisd.py`](../examples/python/ci_guess_cisd.py) walks the
+whole path on N₂/STO-3G — the determinants, the check that the MPS built from them *is* the CISD
+wavefunction (same energy to 1e-13), the seeded engine call, and both ways of handing the guess
+in: `'cisd'` computed internally, and a determinant list written to a file and passed back.
 
 ### CI wavefunction → MPS
 

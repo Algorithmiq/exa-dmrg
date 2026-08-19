@@ -247,7 +247,9 @@ twice, identical but for the flag:
 (1.1 s) reached an energy a cold run needed 14 sweeps and 17.5 s to reach.
 
 `examples/python/mps_restart.py` runs both halves of that — the engine call directly, then the
-same DMRGSCF with and without the flag — on a cell sized for about two minutes.
+same DMRGSCF with and without the flag — on a cell sized for about two minutes. The state never
+leaves the process there; `examples/python/mps_export_seed.py` is the other half, taking the
+chain out through `export_mps()` to a file and back in through `seed_mps()` on a fresh session.
 
 ::: {.callout-warning title="Off by default: on a hard cell the seed costs accuracy"}
 Take the energies in that table with care. A full-CASSCF comparison confounds two things, the
@@ -323,6 +325,11 @@ that intermediate is 7.7 GB for 2002 determinants (2e-4 % of the array), and on 
 would be 10 TB. Reading the five address patterns `to_fcivec` writes into gives the same
 determinants bit for bit — 6364 of them in 0.02 s at cc-pVDZ, where the dense route cannot run
 at all.
+
+`examples/python/ci_guess_cisd.py` walks the whole path on N₂/STO-3G with every orbital active,
+where FCI is an exact reference: the determinant list, the check that the MPS built from it *is*
+the CISD wavefunction (same energy to 1e-13 — the only check that sees the sign conventions), the
+seeded engine call against a cold one, and both ways of supplying the guess.
 
 With `reorder` active (@sec-reorder) the guess is permuted into chain order automatically,
 carrying the fermionic sign. That sign is not decoration: determinants name *orbitals* and the
@@ -647,7 +654,8 @@ Install, troubleshooting and the full validation record are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md) and
 [`python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/VALIDATION.md).
 Runnable examples — plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
-`UCASSCF`, a PySCF-vs-GPU comparison, and `mps_restart.py` for the restart above — live in
+`UCASSCF`, a PySCF-vs-GPU comparison, and for the two starting guesses `mps_restart.py`,
+`mps_export_seed.py` and `ci_guess_cisd.py` — live in
 [`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python).
 The gates are
 [`tests/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests/python).
