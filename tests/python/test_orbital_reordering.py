@@ -17,7 +17,7 @@ where both are exact: same energy, same RDMs, same entropies, same mutual inform
 
     ONE PRECONDITION on the cells used for that. Both orders must reach the SAME state. At
     `max_bond = 4**(ncas//2)` the MPS can represent the full CI space, but representable is not
-    reached: this engine has no noise term, and a noiseless sweep can sit on a non-global fixed
+    reached: run without a `noise` schedule, a sweep can sit on a non-global fixed
     point (issue #5). N2/STO-3G CAS(6,6) stretched to 1.6 A does exactly that — canonical
     traps 48 mHa above FCI at the exact ceiling while the Fiedler order converges. A cell like
     that would make this file fail for a reason that has nothing to do with the pull-back, so

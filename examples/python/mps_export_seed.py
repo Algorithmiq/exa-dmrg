@@ -128,4 +128,5 @@ print('rotated H, from file  : E = %.12f  (%+.2e vs restart)' % (e_file, e_file 
 print('\nrestart() and seed_mps() are the same reseed; any residual between them is the retained')
 print('Psi that restart() passes to the first Davidson solve and a fresh seed does not have.')
 print('Cold and seeded need not agree at a truncated M — a seed decides which fixed point a')
-print('noiseless sweep finds (issue #5), which is why both restart flags are opt-in.')
+print('noiseless sweep finds (issue #5), which is why both restart flags are opt-in. Pass a')
+print('noise= schedule to seed_mps()/restart() to let the sweeps leave the basin they land in.')

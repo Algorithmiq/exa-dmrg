@@ -10,7 +10,7 @@ live:
   1. TRUNCATION ERROR — the honest one. `dw > 0`, the energy is above the exact one by
      O(dw), and both shrink as `M` grows. This is a controlled approximation and it is what
      the dw-extrapolation below is for.
-  2. TRAPPING — the dishonest one. Two-site DMRG with no perturbative noise term has fixed
+  2. TRAPPING — the dishonest one. Two-site DMRG run without noise has fixed
      points of the alternating optimization that are not the global minimum. The sweep
      converges, `dw` goes to 0, `converged()` returns True, and the energy is simply wrong.
      `dw == 0` does NOT imply you found the ground state (repo issue #5).
@@ -20,9 +20,9 @@ healthy. It only shows up as a *shape* across bond dimensions — a ladder that 
 plateau, or is non-monotone, or hits `dw ~ 0` at an energy above what a larger `M` finds.
 So the ladder is the diagnostic, and this script runs it.
 
-WHAT IT IS FOR GOING FORWARD. The engine has no escaping mechanism today (no perturbative
-noise, no restart perturbation, no orbital reordering). When one lands, the question is
-"does it actually escape?", and that is a comparison between two ladders. Hence:
+WHAT IT IS FOR. The engine now HAS an escaping mechanism — the `noise` schedule — and the
+question a ladder answers is "does it actually escape?", which is a comparison between two
+ladders. That question outlives any one method, so:
 
   * strategies live in `STRATEGIES`, one function each, and a new one is ~10 lines;
   * `--json` writes the full record so a later run can be diffed against a baseline;
@@ -43,8 +43,8 @@ The first two have DISJOINT clean sets, so there is no seed value — and no see
 is safe in general. Sweeping `--warmup` is therefore a *diagnostic*: if two seeds disagree,
 the higher energy is trapped; if they agree, that is evidence. The `cold` (seed = max_bond)
 and `warm` (seed = `--warmup`) strategies are that comparison, and it is the default output.
-A real fix needs an escape mechanism the engine does not have — a perturbative noise term, or
-a staged schedule re-optimizing at growing bond dimension.
+A real fix needs an escape mechanism rather than a different starting point: that is the
+`noise` schedule (`compute(..., noise=[...])`), which is a strategy worth adding here.
 
 The `ramp` strategy is a second candidate: it projects the retained MPS up the ladder
 (`project()`) instead of starting fresh at each `M`. It cuts both ways, measured with
@@ -73,7 +73,7 @@ Run (inside the container / venv, GPU required — the engine is GPU-only):
     PYTHONPATH=build python -u examples/qops/convergence_ladder.py \
         --system n2-ccpvdz-stretch --ladder 16,24,32,48,64,96,128,256 \
         --strategies cold,ramp --json before.json
-    # ... land an escaping method, then ...
+    # ... change something (a noise schedule, a new strategy), then ...
     PYTHONPATH=build python -u examples/qops/convergence_ladder.py \
         --system n2-ccpvdz-stretch --baseline before.json
 """

@@ -198,7 +198,7 @@ def main():
         print('    *** THE TWO ENGINES ARE NOT ON THE SAME STATE. At the exact ceiling both are '
               'variational\n        over the full CI space, so a positive dE means qops settled '
               'on a non-global fixed point\n        (issue #5) — Block2 escapes it with its '
-              'perturbative noise term, we have none. Sections [1]\n        and [3] below then '
+              'perturbative noise term, and `noise=` is ours. Sections [1]\n        and [3] below then '
               'measure that gap, NOT the correctness of the entropy code, and are\n        not '
               'gates. Pick a cell where this line is ~0 before reading them.')
 

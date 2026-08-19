@@ -40,6 +40,8 @@ WHAT IT FOUND (2026-08-18, RTX 3090, the table below reproduced verbatim):
     well-conditioned cell, but a systematic 2e-04 feeding a CASSCF orbital gradient is a bad
     trade for wall time. This is also evidence FOR block2's design: it rebuilds a random MPS
     every macroiteration and leans on a perturbative noise term instead of reusing the state.
+    That noise term now exists here too, and `restart()` takes it — rerunning this sweep with a
+    schedule is the measurement that would decide the default.
 
 A CAVEAT ON THE METHOD, because it makes some rows vacuous rather than wrong. The rotation
 changes the orbital basis, and a different basis can by itself move a cell out of its trap —
@@ -58,7 +60,7 @@ wins over it, so an explicit PYTHONPATH is honoured, but leaving both unset fall
 OMP_NUM_THREADS=1 is mandatory, not a tuning suggestion: `get_h1eff()` is not byte-reproducible
 under threaded BLAS (issue #6), and the two runs must see identical integrals or the difference
 between them is integral noise. Exits nonzero if any cell FAILs, so it doubles as a check that
-a future escape mechanism (the noise term) actually removed the bias.
+the noise schedule actually removes the bias.
 """
 
 import os

@@ -120,8 +120,10 @@ mechanism to leave one. So seeding changes *where* a run converges, not merely h
 there — and measured across the traps this repo documents, that change is not reliably an
 improvement: on stretched N$_2$/cc-pVDZ CAS(10,10) the seeded run converges consistently
 $1.5$–$2 \times 10^{-4}$ **above** a cold one, at every bond dimension tried. The engines that
-restart routinely (block2) pair it with a perturbative noise term, which is precisely the
-mechanism this one lacks. Hence the restart is exposed but opt-in.
+restart routinely (block2) pair it with a perturbative noise term. This engine now has one too
+(`noise`, a per-sweep schedule on `compute`/`project`/`restart`/`seed_mps`), which is what makes a
+restart safe to lean on; the restart itself stays opt-in, since a reseed with no schedule still
+inherits whichever basin the incoming chain sat in.
 
 ## Step 1 — Solve the bond eigenproblem
 

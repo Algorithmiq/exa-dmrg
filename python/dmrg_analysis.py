@@ -146,7 +146,10 @@ def analyze_convergence(mc, reseed=False, verbose=True):
     **A known blind spot**, stated because it is the headline case of #5: on OH/6-31G CAS(6,7)
     at M = 32 or 40 every check here passes, and #5's clean seeds for that cell are all ABOVE
     the bond dimension, so ``reseed`` cannot conclude either. This raises the floor; it does not
-    close the gap.
+    close the gap. Detecting a trap and escaping one are separate problems: ``DMRGCI.noise``
+    solves the second on this very cell (`test_noise_escape.py::DmrgciNoise`) and nothing here
+    got better at seeing the first. If a run matters and you cannot afford to be wrong, run the
+    schedule rather than trust a clean report.
 
     Collective above one rank, and ``reseed`` runs full solves.
     """

@@ -128,3 +128,4 @@ print('\nThe two seeded runs land in the same basin, %.0e apart: the internal an
 print('agree to 5e-16, enough to reorder N2\'s degenerate pi amplitudes, and the per-sector SVD')
 print('then picks a different basis for the same state. The cold run is trapped here (issue #5)')
 print('— a seed changes which fixed point a noiseless sweep finds, which is why it is opt-in.')
+print('To LEAVE a basin rather than pick one, set fcisolver.noise (docs/pyscf.qmd @sec-noise).')

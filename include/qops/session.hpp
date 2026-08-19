@@ -126,7 +126,12 @@ class QopsSession {
     // restricted/unrestricted flavour may not change between calls. Behaves like compute()
     // otherwise: the resulting state REPLACES the retained MPS and energy/dw/sweeps_done/
     // converged all update. Throws without a retained state.
-    double restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv = 0.0);
+    // `noise` is the per-sweep schedule of compute(); it applies here for the same reason it
+    // exists — a reseeded run starts inside the previous chain's basin by construction, which is
+    // the point when the orbitals barely moved and a liability when the retained state was itself
+    // trapped.
+    double restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv = 0.0,
+                   std::vector<double> noise = {});
 
     // EXPORT the retained MPS's right-canonical environment chain (sites 1..K-2, ascending) in
     // the exchange form above. Read-only — nothing about the session changes. Its reason to
@@ -162,7 +167,7 @@ class QopsSession {
     // the reseeding warm-up reads its isometries from. Like compute(), a previously retained MPS
     // is dropped first. Returns the lowest sweep energy; dw/sweeps_done/converged update the same.
     double seed_mps(const std::vector<MpsSite>& chain, int max_bond, int n_sweeps,
-                    double e_conv = 0.0, double tol = 1e-10);
+                    double e_conv = 0.0, double tol = 1e-10, std::vector<double> noise = {});
 
     // On-demand observables of the retained MPS (one shared measurement pass, run lazily and
     // cached until the next compute()/cleanup()). Throws without a retained state.

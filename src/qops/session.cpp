@@ -68,7 +68,8 @@ double QopsSession::project(int max_bond, int n_sweeps, double e_conv,
     return e;
 }
 
-double QopsSession::restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv) {
+double QopsSession::restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv,
+                            std::vector<double> noise) {
     if (!st_.valid())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
     if (n_sweeps < 1) throw std::runtime_error("QopsSession: restart needs n_sweeps >= 1");
@@ -92,6 +93,7 @@ double QopsSession::restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_con
     fd_ = std::move(fd);
     QopsOptions o = opts_;
     o.e_conv = e_conv;
+    o.noise = std::move(noise);
     // isometries_only makes the driver RESEED: it runs the warm-up (the blocks must be rebuilt
     // for the new integrals) but takes each isometry from the retained chain instead of deriving
     // it from this Hamiltonian's block-H eigenbasis. See the `reseed` flag in dmrg_qops.cpp.
@@ -143,7 +145,7 @@ std::vector<MpsSite> QopsSession::export_mps() const {
 }
 
 double QopsSession::seed_mps(const std::vector<MpsSite>& chain, int max_bond, int n_sweeps,
-                             double e_conv, double tol) {
+                             double e_conv, double tol, std::vector<double> noise) {
     const int K = fd_.norb;
     if (n_sweeps < 1) throw std::runtime_error("QopsSession: seed_mps needs n_sweeps >= 1");
     const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
@@ -298,6 +300,7 @@ double QopsSession::seed_mps(const std::vector<MpsSite>& chain, int max_bond, in
     }
     QopsOptions o = opts_;
     o.e_conv = e_conv;
+    o.noise = std::move(noise);
     const double e = run_dmrg_qops(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
     dw_ = qops_last_dw();
     sweeps_done_ = qops_last_sweeps();

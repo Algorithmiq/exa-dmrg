@@ -276,8 +276,10 @@ So the flag stays opt-in. It is a real speedup and worth taking on a well-condit
 a systematic 2e-04 feeding a CASSCF orbital gradient is a poor trade for wall time, and the
 cells where it bites are the large stretched active spaces that production runs actually look
 like. This is also evidence *for* Block2's design, which rebuilds a random MPS every
-macroiteration and leans on a perturbative noise term rather than reusing the state — once that
-noise term lands here, the trade-off is worth revisiting.
+macroiteration and leans on a perturbative noise term rather than reusing the state. That noise
+term now exists here too (`noise`, @sec-noise), so the trade-off is worth revisiting: a schedule
+lets the sweeps leave the basin the reused state put them in, which is what made reusing it a
+risk in the first place.
 
 A restart is refused automatically whenever it would be meaningless: a different active space,
 a different spin sector, or a **changed orbital order** (@sec-reorder). That last one matters —
@@ -406,6 +408,47 @@ the CISD of the *current* active space is always a fresh, cheap, and relevant gu
 ::: {.callout-note title="Where the guess and the restart meet"}
 They never compete. `ci_guess` is only consulted on the branch that would otherwise start cold,
 so once a run has a retained MPS and `mps_restart` is on, the retained chain wins.
+:::
+
+### Perturbative noise {#sec-noise}
+
+Both knobs above choose **where the sweeps start**. Neither gives them a way to *leave* where
+they started, and a two-site sweep has fixed points that are not the ground state — reached
+silently, with a variational energy, a correct $\langle \hat S^2 \rangle$, RDMs that reconstruct
+the energy, and $dw$ exactly 0. `noise` is the third knob and the only one of a different kind:
+
+```python
+mc.fcisolver.noise = [1e-3]*4 + [1e-4]*2 + [1e-5]*2   # sweep s at noise[s]; later sweeps clean
+```
+
+Sweep $s$ runs at amplitude `noise[s]` and the rest run clean. The mechanism is the engine's
+(`docs/api.md` describes what a noisy sweep actually perturbs); what the solver adds is
+that the schedule reaches **every path a solve can take** — cold, `mps_restart`, `ci_guess`, and
+the `'fiedler-mi'` probe — so a run cannot end up partly noisy, and that a schedule which would
+leave the *final* sweep noisy is refused rather than warned about. That last one is not
+pedantry: the RDMs, the entropies and the CASSCF orbital gradient are all measured on the
+retained state, and the retained state of a noisy sweep is not the variational optimum of its
+own basis.
+
+On the headline cell of issue #5 — OH/6-31G CAS(6,7), the band where nothing else worked:
+
+| $M$ | no schedule | with the schedule above |
+|---|---|---|
+| 16 | $+2.64\times10^{-3}$ | CASCI to $1.4\times10^{-14}$ |
+| 24 | clean | clean |
+| 32 | $+2.64\times10^{-3}$ | CASCI |
+| 40 | $+2.64\times10^{-3}$ | CASCI |
+| 48 | clean | clean |
+
+The trapped and clean rungs interleave, which is what makes the trap hard to notice and why the
+gate checks the clean ones too — a schedule that fixed the band by degrading $M = 24$ would be
+no use. It is off by default because the amplitude is a property of the cell, and because a
+noisy sweep's energy and $dw$ are not final-quality numbers.
+
+::: {.callout-warning title="Escaping a trap is not detecting one"}
+`analyze_convergence` still cannot see this trap — the schedule removes it, nothing here got
+better at spotting it. The two are separate problems and only the second is solved. On a run
+whose answer matters, prefer paying for a schedule over trusting a clean report.
 :::
 
 ## Beyond the contract — the engine's own observables
@@ -592,10 +635,10 @@ so its residual stays at $O(dw)$.
 OH/6-31G CAS(6,7) at bond dimension 32 or 40 the run sits 2.6 mHa above CASCI and *every check
 passes* — converged flags, $\langle \hat S^2\rangle = 0.75$ exactly right, RDM residual 0,
 $dw = 0$ — and because that cell's clean seeds all lie above its own bond dimension, `reseed` has
-nowhere to escape to either. A clean report is **evidence, not proof**. The real remedy needs an
-escape mechanism the engine does not yet have — a perturbative noise term — which is tracked as an
-open issue, and the blind spot is pinned by a test so that the day it closes, the docs are forced
-to catch up.
+nowhere to escape to either. A clean report is **evidence, not proof**. The remedy is the `noise`
+schedule (@sec-noise), which fixes this exact cell at every bond dimension of the trapped band —
+but note what did and did not change: the escape exists, the *detection* did not improve. If a run
+matters, run a schedule rather than trust a clean report.
 :::
 
 [`examples/qops/convergence_ladder.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/examples/qops/convergence_ladder.py)
@@ -612,7 +655,8 @@ Deliberately out, all by design:
 | point-group symmetry | ignored, warned once | no irrep gate in `qops` |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine |
 | MPS restart / `fullrestart` | not implemented | needs portable MPS save/load in C++ — this is also why every CASSCF macroiteration pays a full warm-up |
-| `noise`, `twodot_to_onedot` | n/a | two-site only, no noise term |
+| `noise` | supported | per-sweep schedule, @sec-noise — deterministic (no RNG), so bit-reproducibility survives |
+| `twodot_to_onedot` | n/a | two-site only |
 | S²-adapted (SU(2)) solve | never | SZ only — $\langle \hat S^2\rangle$ is *measured*, not imposed |
 | running without a GPU | unsupported | GPU-only by design |
 

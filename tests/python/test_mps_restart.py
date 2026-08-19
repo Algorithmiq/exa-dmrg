@@ -45,8 +45,9 @@ class StubDmrg:
         StubDmrg.calls.append(dict(kind='init', args=args, kwargs=kwargs))
         self._alive = False
 
-    def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0):
-        StubDmrg.calls.append(dict(kind='compute', max_bond=max_bond, n_sweeps=n_sweeps))
+    def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
+        StubDmrg.calls.append(dict(kind='compute', max_bond=max_bond, n_sweeps=n_sweeps,
+                                   noise=list(noise)))
         self._alive = True
         return -1.25, 3e-4
 
@@ -116,6 +117,20 @@ class RestartEligibility(unittest.TestCase):
         sol.mps_restart = True
         self.solve(sol)
         self.assertEqual(self.kinds(), ['init', 'compute'])
+
+    def test_the_noise_schedule_reaches_the_restart_too(self):
+        """A restarted solve is the one that most needs a schedule — it begins inside whatever
+        basin the retained chain sat in — and it is a separate call from `compute`, so it is a
+        separate chance to drop the argument."""
+        sol = DMRGCI()
+        sol.mps_restart = True
+        sol.noise = [1e-3, 1e-4]
+        self.solve(sol)
+        self.solve(sol)
+        compute = [c for c in StubDmrg.calls if c['kind'] == 'compute'][0]
+        restart = [c for c in StubDmrg.calls if c['kind'] == 'restart'][0]
+        self.assertEqual(compute['noise'], [1e-3, 1e-4])
+        self.assertEqual(list(restart['kwargs']['noise']), [1e-3, 1e-4])
 
     def test_a_different_active_space_does_not_restart(self):
         # The isometry chain has one tensor per site, so a different orbital count cannot

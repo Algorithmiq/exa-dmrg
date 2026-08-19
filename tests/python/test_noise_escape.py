@@ -101,5 +101,69 @@ class N2HardTruncation(unittest.TestCase):
         self.assertLess(e_noise, e_plain - 1e-4)
 
 
+@requires_engine
+class DmrgciNoise(unittest.TestCase):
+    """`DMRGCI.noise` — the schedule reaches the solver PySCF drives, on every path.
+
+    The engine gates above prove the mechanism; this proves the interface actually hands it
+    over, which is a separate failure: a `noise` attribute that silently never reaches
+    `compute()` looks exactly like a schedule that did not help. Same OH cell, through
+    `mcscf.CASCI` instead of a raw session."""
+
+    @classmethod
+    def setUpClass(cls):
+        from pyscf import scf as _scf
+        cls.mol = gto.M(atom='O 0 0 0; H 0 0 .97', basis='6-31G', spin=1, verbose=0)
+        mf = _scf.RHF(cls.mol)
+        mf.conv_tol = 1e-12
+        mf.run()
+        cls.mf = mf
+        ref = mcscf.CASCI(mf, 6, 7)
+        ref.verbose = 0
+        ref.kernel()
+        cls.e_casci = ref.e_tot
+
+    def _casci(self, max_bond, noise, n_sweeps=30, **kw):
+        from gpu_dmrg_scf import DMRGCASCI
+        mc = DMRGCASCI(self.mf, 6, 7, max_bond=max_bond, e_conv=1e-10)
+        mc.verbose = 0
+        mc.fcisolver.n_sweeps = n_sweeps
+        mc.fcisolver.noise = noise
+        for k, v in kw.items():
+            setattr(mc.fcisolver, k, v)
+        try:
+            mc.kernel()
+            return mc.e_tot
+        finally:
+            mc.fcisolver.cleanup()
+
+    def test_the_trapped_band_escapes_through_the_solver(self):
+        # 16/32/40 trap at +2.64e-03 without a schedule, 24/48 are already clean — the
+        # interleaving is the point, so a schedule that "fixed" the band by degrading the
+        # clean rungs would fail here too.
+        for bd in (16, 24, 32, 40, 48):
+            with self.subTest(bd=bd):
+                self.assertLess(abs(self._casci(bd, NOISE) - self.e_casci), 1e-8)
+
+    def test_it_reaches_the_ci_guess_path_too(self):
+        """`ci_guess` and `noise` answer issue #5 in different ways and must compose: the seed
+        picks the starting basin, the schedule is what can still leave it. A seeded solve that
+        quietly dropped the schedule would trap exactly where a cold one does."""
+        self.assertLess(abs(self._casci(32, NOISE, ci_guess='cisd') - self.e_casci), 1e-8)
+
+    def test_a_schedule_that_would_end_noisy_is_refused(self):
+        """The retained MPS of a noisy sweep is not the variational optimum of its own basis,
+        and the RDMs and the CASSCF gradient are measured on that state — so this is an error,
+        not a warning. Off-by-one on purpose: 4 entries over 4 sweeps is already too long."""
+        with self.assertRaises(ValueError) as cm:
+            self._casci(16, [1e-4] * 4, n_sweeps=4)
+        self.assertIn('FINAL sweep', str(cm.exception))
+
+    def test_off_is_the_previous_behaviour(self):
+        # None and [] must both mean "off", and mean it identically — `noise = []` from a
+        # config file that built an empty list is the same request as leaving it unset.
+        self.assertEqual(self._casci(32, None), self._casci(32, []))
+
+
 if __name__ == '__main__':
     unittest.main()

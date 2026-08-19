@@ -173,8 +173,8 @@ tests are about, so they skip with a reason rather than assert flakily. The thre
 used to live in `test_rdm1s.py`
 were a **retained-state engine defect**, fixed 2026-08-05. Those four atoms are the regression
 gate. The one remaining `xfail` is deliberate and open: it is `KnownTrap` in
-`test_truncated_convergence.py`, holding issue #5 in place until an escaping method lands
-(see below). Cases that drive the engine skip themselves cleanly when no CUDA device is
+`test_truncated_convergence.py`, which pins issue #5 in the noise-free configuration it was
+measured in — `noise` escapes it (see below), the xfail records what happens without one. Cases that drive the engine skip themselves cleanly when no CUDA device is
 present, so the suite stays green on a GPU-less machine.
 
 Two ctest gates, split by what they need:
@@ -301,10 +301,20 @@ diagnostic*, not as a cure. (Aborted experiment: defaulting to `min(max_bond, ma
 max_bond//8))` fixed both stretched-N2 cells and broke the OH doublet gate in
 `test_spin_multiplicities.py` by 2.6e-03.)
 
-A real remedy needs an actual escape mechanism the engine does not have — a perturbative
-noise term (block2's `noise_type=Perturbative` is built from σ = H|Ψ⟩ terms, so it would be
-deterministic and would not cost bit-reproducibility), or a staged schedule that re-optimizes
-at growing bond dimension. Issue #5 tracks it.
+The remedy is `DMRGCI.noise`, a per-sweep perturbative schedule — deterministic (operator- and
+hash-built, no RNG), so bit-reproducibility survives:
+
+```python
+mc.fcisolver.noise = [1e-3]*4 + [1e-4]*2 + [1e-5]*2    # sweep s at noise[s]; the rest clean
+```
+
+It fixes the OH/6-31G CAS(6,7) band that nothing else here could: +2.64e-03 at M = 16/32/40
+without it, CASCI to 1.4e-14 with that schedule at every rung — and the already-clean rungs
+(24, 48) stay clean. It applies to every path a solve can take — cold,
+`mps_restart`, `ci_guess`, and the `'fiedler-mi'` probe — and must be SHORTER than the sweep
+budget, or the retained MPS comes off a noisy sweep and is not the optimum of its own basis
+(refused, not warned). Detection did not improve: `analyze_convergence` still cannot see the trap
+that the schedule removes.
 
 Note also that `<S²>` is **not** a universal detector even though it is the best one
 available: it catches the septet traps above, but the OH trap sits at the correct
@@ -313,7 +323,7 @@ available: it catches the septet traps above, but the OH trap sits at the correc
 The interactive counterpart is
 [examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py) — run a
 bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two runs with
-`--json` / `--baseline` to tell whether a new escaping method actually escapes.
+`--json` / `--baseline` to tell whether an escaping method actually escapes.
 
 **Three more files close holes where a defect would be silent rather than loud:**
 

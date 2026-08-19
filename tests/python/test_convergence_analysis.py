@@ -129,9 +129,12 @@ class TheDocumentedBlindSpot(unittest.TestCase):
     for this cell in #5 are {56, 64, max}, all above the bond dimension, so reseed has nowhere
     to escape to either.
 
-    Asserted deliberately rather than skipped. `analyze_convergence` does not close issue #5
-    and its docstring says so; pinning the miss here means the day an escape mechanism lands,
-    THIS test fails and the docs get corrected instead of quietly going stale."""
+    The escape mechanism HAS since landed — `DMRGCI.noise` fixes this exact cell at every bond
+    dimension of the issue's ladder (`test_noise_escape.py::DmrgciNoise`). What did not change
+    is this class's subject: a noiseless run still traps here, and `analyze_convergence` still
+    cannot see it. So the two halves are gated together — the miss, and the fact that a
+    schedule removes the thing being missed. Detecting a trap and escaping one are different
+    problems, and only the second is solved."""
 
     @classmethod
     def setUpClass(cls):
@@ -161,6 +164,22 @@ class TheDocumentedBlindSpot(unittest.TestCase):
         self.assertEqual(rep['failed'], [],
                          'the blind spot closed — update analyze_convergence.__doc__, '
                          'docs/pyscf.qmd and issue #5; got %s' % rep['verdict'])
+
+    def test_but_a_noise_schedule_removes_the_trap(self):
+        """The other half: what the analysis cannot detect, a schedule prevents. Same cell,
+        same bond dimension, same solver — only `noise` differs."""
+        dE = self.mc.e_tot - self.e_ref
+        if dE < 1e-4:
+            self.skipTest('cell did not trap in this process (dE = %+.2e)' % dE)
+        mc = DMRGCASCI(self.mc._scf, 6, 7, max_bond=32, e_conv=1e-10)
+        mc.verbose = 0
+        mc.fcisolver.n_sweeps = 30
+        mc.fcisolver.noise = [1e-3] * 4 + [1e-4] * 2 + [1e-5] * 2
+        try:
+            mc.kernel()
+            self.assertLess(abs(mc.e_tot - self.e_ref), 1e-8)
+        finally:
+            mc.fcisolver.cleanup()
 
 
 @requires_engine

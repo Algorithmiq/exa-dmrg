@@ -68,14 +68,14 @@ class StubDmrg:
     def __init__(self, *args, **kwargs):
         StubDmrg.calls.append(dict(kind='init', args=args, kwargs=kwargs))
 
-    def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0):
+    def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
         StubDmrg.calls.append(dict(kind='compute', max_bond=max_bond, n_sweeps=n_sweeps,
-                                   warmup_bond=warmup_bond, e_conv=e_conv))
+                                   warmup_bond=warmup_bond, e_conv=e_conv, noise=list(noise)))
         return -7.88, 3e-4
 
-    def seed_mps(self, chain, max_bond, n_sweeps, e_conv=0.0, tol=1e-10):
+    def seed_mps(self, chain, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=()):
         StubDmrg.calls.append(dict(kind='seed_mps', chain=chain, max_bond=max_bond,
-                                   n_sweeps=n_sweeps, e_conv=e_conv))
+                                   n_sweeps=n_sweeps, e_conv=e_conv, noise=list(noise)))
         return -7.88, 3e-4
 
     def sweeps_done(self):
@@ -299,6 +299,14 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         call = [c for c in StubDmrg.calls if c['kind'] in ('compute', 'seed_mps')][0]
         self.assertEqual(call['kind'], 'seed_mps')
         self.assertEqual(len(call['chain']), 3)          # sites 1..norb-2
+
+    def test_the_noise_schedule_reaches_the_seeded_path(self):
+        """`ci_guess` routes to `seed_mps` instead of `compute`, so it is its own chance to drop
+        the schedule — and a seeded run that silently lost it looks exactly like one where the
+        schedule did not help. The seed picks the basin, the schedule is what can leave it."""
+        sched = [1e-3, 1e-4]
+        self.assertEqual(self.solve(ci_guess='cisd', noise=sched)['noise'], sched)
+        self.assertEqual(self.solve(ci_guess=None, noise=sched)['noise'], sched)   # cold too
 
     # --------------------------------------------------------- the reordering join
 

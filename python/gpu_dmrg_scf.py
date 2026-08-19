@@ -57,12 +57,14 @@ S²-adapted (SU(2)) solve                         never: SZ only, ⟨S²⟩ is *
 running without a GPU                            unsupported
 ===============================================  ==================================
 
-Two starting-guess knobs, both off by default and both for the same reason — a seed
-decides which basin a noiseless sweep settles into (issue #5), so it changes results and
-not only speed. ``mps_restart = True`` reuses the previous macroiteration's MPS as the
-warm-up seed (worth 2-3x, but ~2e-04 *above* a cold run on N₂/cc-pVDZ CAS(10,10) at every
-bond dimension tried — ``examples/qops/restart_trap_sweep.py``). ``ci_guess = 'cisd'``
-seeds the first run from a CI wavefunction instead; see ``docs/pyscf.qmd`` @sec-ciguess.
+Three knobs for issue #5, all off by default. Two are starting guesses — they decide which
+basin the sweeps begin in, so they change results and not only speed. ``mps_restart = True``
+reuses the previous macroiteration's MPS as the warm-up seed (worth 2-3x, but ~2e-04 *above*
+a cold run on N₂/cc-pVDZ CAS(10,10) at every bond dimension tried —
+``examples/qops/restart_trap_sweep.py``). ``ci_guess = 'cisd'`` seeds the first run from a CI
+wavefunction instead; see ``docs/pyscf.qmd`` @sec-ciguess. The third, ``noise``, is different
+in kind: a per-sweep perturbative schedule that lets the sweeps LEAVE a basin rather than pick
+one, which is the only one of the three that can escape a trap it did not anticipate.
 ``mc.verbose >= 4`` additionally measures ⟨S²⟩ every macroiteration — ``want_s2 = False``
 skips it.
 
@@ -245,6 +247,16 @@ class DMRGCI(lib.StreamObject):
         ``approx_e_conv`` are the cheaper schedule used by ``approx_kernel``
         during CASSCF micro-iterations.
 
+    Perturbative noise
+        ``noise`` = per-sweep amplitudes (``None`` = off), sweep *s* at ``noise[s]``
+        and later sweeps clean — the escape from the two-site fixed points of issue
+        #5. Applies to every path a solve can take (cold, ``mps_restart``,
+        ``ci_guess``, and the ``'fiedler-mi'`` probe). Must be SHORTER than the sweep
+        budget or ``_noise_schedule`` raises: a noisy final sweep leaves a retained
+        MPS that is not the variational optimum of its own basis, and the RDMs and
+        the CASSCF gradient are measured on that state. Typical:
+        ``[1e-4]*4 + [1e-5]*2``.
+
     Orbital reordering
         ``reorder`` = ``'off'`` (default), ``'fiedler'`` (order from the exchange
         integrals — free) or ``'fiedler-mi'`` (order from the mutual information of
@@ -334,6 +346,14 @@ class DMRGCI(lib.StreamObject):
         self.ci_guess_tol = 1e-8            # threshold: drop determinants with |c| <= this
         self.ci_guess_max_dets = None       # budget: keep at most this many, largest |c| first
 
+        # `noise` is the third answer to #5 and the only one that lets a sweep LEAVE a basin
+        # rather than choose which one it starts in — per-sweep perturbative amplitudes, sweep s
+        # at noise[s], later sweeps clean. Applies to every path (`compute`, `restart`,
+        # `seed_mps`, the 'fiedler-mi' probe), so a run cannot end up partly noisy. Off by
+        # default: it changes the energy of every non-converged sweep, and the schedule has to be
+        # chosen for the cell. Typical: [1e-4]*4 + [1e-5]*2. See `_noise_schedule`.
+        self.noise = None                   # None/[] = off | per-sweep amplitudes
+
         # --- engine gates (docs/api.md) ---
         self.gpu = True                     # ALWAYS the GPU engine, passed explicitly
         self.ooc = ooc                      # None = engine default; True for big CAS
@@ -384,6 +404,8 @@ class DMRGCI(lib.StreamObject):
                  self.n_sweeps, self.e_conv)
         log.info('approx_kernel: n_sweeps = %d  e_conv = %g',
                  self.approx_n_sweeps, self.approx_e_conv)
+        if self.noise:
+            log.info('noise = %s  (per-sweep; later sweeps clean)', list(self.noise))
         if self.reorder != 'off':
             probe = ('' if self.reorder != 'fiedler-mi' else
                      '  probe_bond = %d' % min(self.reorder_bond
@@ -539,10 +561,11 @@ class DMRGCI(lib.StreamObject):
         h, g = _normalize_integrals(h1e, eri, norb)
 
         q = _import_qops(self.module_path)
+        noise = self._noise_schedule(n_sweeps, e_conv, log)   # before the reorder probe uses it
         # Keep the PRE-permutation integrals: an internal CISD reference is an aufbau
         # occupation, which only means anything in the order the orbitals arrived in.
         h0, g0 = h, g
-        h, g = self._reorder_integrals(q, h, g, norb, na, nb, ecore, tag, log)
+        h, g = self._reorder_integrals(q, h, g, norb, na, nb, ecore, tag, log, noise)
         args = (h + g) if isinstance(h, tuple) else (h, g)
         self._ncall += 1
 
@@ -555,7 +578,7 @@ class DMRGCI(lib.StreamObject):
                 and self._drv.has_mps():
             log.debug('mps_restart: reusing the retained isometry chain as the warm-up seed')
             e, dw = self._drv.restart(*args, float(ecore), na + nb, na - nb,
-                                      self.max_bond, n_sweeps, e_conv=e_conv)
+                                      self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
         else:
             # A retained MPS beats any CI guess, so the seed is only ever built on the branch
             # that would otherwise start cold — the two never compete.
@@ -564,9 +587,11 @@ class DMRGCI(lib.StreamObject):
             self._drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
             if chain is None:
                 e, dw = self._drv.compute(self.max_bond, n_sweeps,
-                                          warmup_bond=self.warmup_bond, e_conv=e_conv)
+                                          warmup_bond=self.warmup_bond, e_conv=e_conv,
+                                          noise=noise)
             else:
-                e, dw = self._drv.seed_mps(chain, self.max_bond, n_sweeps, e_conv=e_conv)
+                e, dw = self._drv.seed_mps(chain, self.max_bond, n_sweeps, e_conv=e_conv,
+                                           noise=noise)
         self._mps_key = key
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
 
@@ -606,7 +631,39 @@ class DMRGCI(lib.StreamObject):
                      guess if isinstance(guess, str) else 'determinants', ndet, Dmax, disc)
         return chain
 
-    def _reorder_integrals(self, q, h, g, norb, na, nb, ecore, tag, log):
+    def _noise_schedule(self, n_sweeps, e_conv, log):
+        """Validate ``self.noise`` against this call's sweep budget. Returns a list (``[]`` = off).
+
+        The schedule must END before the sweeps do: a noisy sweep's decimation keeps states the
+        Hamiltonian did not ask for, so its retained MPS is not the variational optimum of its own
+        basis, and everything downstream — the RDMs, the CASSCF gradient, `discarded_weight` — is
+        measured on that state. `len(noise) >= n_sweeps` is therefore an error, not a warning.
+
+        `e_conv` can still stop the run inside the noisy phase, which no length check can prevent;
+        that is logged rather than refused, since a short schedule with a loose criterion is a
+        legitimate way to run.
+        """
+        noise = self.noise
+        if noise is None:
+            return []
+        noise = [float(x) for x in numpy.ravel(numpy.asarray(noise, dtype=float))]
+        if not noise:
+            return []
+        if any(x < 0.0 or not numpy.isfinite(x) for x in noise):
+            raise ValueError('noise amplitudes must be finite and >= 0; got %r' % (noise,))
+        if len(noise) >= n_sweeps:
+            raise ValueError(
+                'noise schedule has %d entries but only %d sweeps will run, so the FINAL sweep '
+                'would be noisy and its retained MPS is not the variational optimum of its own '
+                'basis. Shorten the schedule or raise n_sweeps%s.'
+                % (len(noise), n_sweeps,
+                   '' if n_sweeps == self.n_sweeps else '/approx_n_sweeps'))
+        if e_conv > 0:
+            log.info('noise = %s over %d sweeps; e_conv = %g can stop the run before sweep %d '
+                     'and leave the state noisy', noise, n_sweeps, e_conv, len(noise) + 1)
+        return noise
+
+    def _reorder_integrals(self, q, h, g, norb, na, nb, ecore, tag, log, noise=()):
         """Pick the chain order and permute the integrals into it. Returns ``(h, g)``.
 
         ``reorder = 'off'`` returns the arguments untouched and clears the stored permutation,
@@ -648,8 +705,12 @@ class DMRGCI(lib.StreamObject):
             args = (h + g) if isinstance(h, tuple) else (h, g)
             sol = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
             try:
+                # The probe's MI is the MI of whatever state it found, so a trapped probe orders
+                # the orbitals of the wrong state. Truncated to leave its last sweep clean — the
+                # schedule was sized for n_sweeps, and the probe runs approx_n_sweeps.
                 sol.compute(probe, self.approx_n_sweeps, warmup_bond=self.warmup_bond,
-                            e_conv=self.approx_e_conv)
+                            e_conv=self.approx_e_conv,
+                            noise=list(noise)[:max(0, self.approx_n_sweeps - 1)])
                 mi = numpy.asarray(sol.mutual_information(), dtype=float)
             finally:
                 sol.cleanup()

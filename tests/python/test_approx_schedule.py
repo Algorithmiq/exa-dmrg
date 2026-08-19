@@ -62,9 +62,9 @@ class StubDmrg:
     def __init__(self, *args, **kwargs):
         StubDmrg.calls.append(dict(kind='init', args=args, kwargs=kwargs))
 
-    def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0):
+    def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
         StubDmrg.calls.append(dict(kind='compute', max_bond=max_bond, n_sweeps=n_sweeps,
-                                   warmup_bond=warmup_bond, e_conv=e_conv))
+                                   warmup_bond=warmup_bond, e_conv=e_conv, noise=list(noise)))
         return -1.25, 3e-4
 
     def sweeps_done(self):

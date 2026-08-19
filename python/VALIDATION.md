@@ -158,7 +158,7 @@ Four Block-specific knobs of the original have no counterpart:
 |---|---|
 | `settings.MPIPREFIX = ''` | no `settings` module — in-process, no child to launch |
 | `mc.fcisolver.tol = 1e-9` | `mc.fcisolver.e_conv = 1e-9` |
-| `mc.fcisolver.scheduleSweeps = []` | no analogue — `max_bond`/`n_sweeps`/`warmup_bond`, no noise term |
+| `mc.fcisolver.scheduleSweeps = []` | split apart — `max_bond`/`n_sweeps`/`warmup_bond`, `e_conv`, `noise` |
 | `symmetry = True` | kept; ignored with a one-shot warning, engine targets `(N, 2Sz)` |
 
 `symmetry = True` was kept deliberately — it is what makes PySCF write `fcisolver.orbsym`, and it
@@ -248,7 +248,8 @@ All by design:
 | point-group symmetry (`orbsym`, `wfnsym`, `irrep`) | ignored, warned | no irrep gate in qops |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine; omitting `nevpt_intermediate` is what makes `mrpt.NEVPT(mc)` unavailable |
 | MPS restart / `fullrestart` | not implemented | needs portable MPS save/load in C++ |
-| `noise`, `twodot_to_onedot` | n/a | two-site only, no noise term |
+| `noise` | supported | per-sweep schedule; deterministic, no RNG |
+| `twodot_to_onedot` | n/a | two-site only |
 | S²-adapted (SU(2)) solve | never | SZ only — ⟨S²⟩ is *measured*, not imposed |
 | running without a GPU | unsupported | GPU-only by design |
 
