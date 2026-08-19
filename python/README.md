@@ -31,7 +31,7 @@ Step 2 is optional but recommended: without it you must put `python/` on `PYTHON
 
 - **A CUDA GPU.** The engine is GPU-only by design — there is no CPU-DMRG fallback, and
   the unmaintained CPU path gives *different* (worse-converged) energies, so it is not
-  offered as one. See [plan.md](../plan.md) §5.
+  offered as one.
 - Python ≥ 3.10, plus `numpy` and `pyscf` ≥ 2.5 (pulled in by step 2).
 - The build dependencies of the engine itself: OpenBLAS, MPI (C API — a hard dependency
   even for serial runs), OpenMP, CUDA, nanobind. See the top-level
@@ -97,8 +97,8 @@ top-level name in whatever environment it lands in — fine in a dedicated venv,
 before putting it in a shared one.
 
 `unrestricted_FCIDUMP` is the outbound half of the starting-guess path: it writes an active
-space to an FCIDUMP file for an external SCI solver, whose wavefunction then seeds the sweep
-(`local/initial-guesses.md` §3). Same active space the solver itself consumes — the `(h1e_a, h1e_b)`
+space to an FCIDUMP file for an external SCI solver, whose wavefunction then seeds the
+sweep. Same active space the solver itself consumes — the `(h1e_a, h1e_b)`
 and `(eri_aa, eri_ab, eri_bb)` that `UCASCI.get_h1eff()`/`get_h2eff()` return, no reshaping in
 between.
 
@@ -171,9 +171,7 @@ Expect `215 passed, 1 xfailed` — occasionally with one or two *skips* from
 the gate's `OMP_NUM_THREADS=4` the last-bit integral drift of #6 can move the fixed point those
 tests are about, so they skip with a reason rather than assert flakily. The three `xfail`s that
 used to live in `test_rdm1s.py`
-were a **retained-state engine defect**, fixed 2026-08-05 — see
-[tests/python/SOLVED-qops-rdm-atoms.md](../tests/python/SOLVED-qops-rdm-atoms.md), which is now
-a FIXED record plus the investigation that localised it. Those four atoms are the regression
+were a **retained-state engine defect**, fixed 2026-08-05. Those four atoms are the regression
 gate. The one remaining `xfail` is deliberate and open: it is `KnownTrap` in
 `test_truncated_convergence.py`, holding issue #5 in place until an escaping method lands
 (see below). Cases that drive the engine skip themselves cleanly when no CUDA device is
@@ -767,9 +765,9 @@ the binary entropy of the `make_rdm1s` diagonal — it matches to 1e-16, which i
 the entropy code itself is faithful and merely reporting bad RDMs.
 
 Reference material: [VALIDATION.md](VALIDATION.md) for what has been gated and against
-what, [docs/api.md](../docs/api.md) for the engine's own API and the full table of tuning
-gates, [plan.md](../plan.md) §5 for the deliberate limitations (single root, no MPS
-restart, point-group symmetry ignored, no 3-/4-RDMs or NEVPT2).
+what, and [docs/api.md](../docs/api.md) for the engine's own API and the full table of
+tuning gates. Deliberate limitations: single root, point-group symmetry ignored, no
+3-/4-RDMs or NEVPT2.
 
 ## 7. Stock pyscf helpers — what already works
 
@@ -1020,8 +1018,7 @@ assert abs(e_rec - mc.e_tot) < max(1e-9, 50 * mc.fcisolver.discarded_weight())
 Both sides of the old BeH2 CAS(4,4) bracket (bond 12 vs 16, same integrals) are now permanent
 C++ gates in `qops_rdm`, together with Li/def2-SVP CAS(5,3); the four atoms in
 `tests/python/test_rdm1s.py` are the Python-side regression. See
-[tests/python/SOLVED-qops-rdm-atoms.md](../tests/python/SOLVED-qops-rdm-atoms.md) for the full
-record and [examples/python/spin_multiplicities.py](../examples/python/spin_multiplicities.py),
+[examples/python/spin_multiplicities.py](../examples/python/spin_multiplicities.py),
 which runs the check on every row.
 
 One caveat that outlived the fix: at *intermediate* bond dimensions — below the exact ceiling

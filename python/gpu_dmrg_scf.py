@@ -36,7 +36,7 @@ Always the GPU engine: ``gpu=True`` is passed explicitly to ``_dmrg_qops.Dmrg``
 rather than left to ``DMRG_QOPS_GPU``, which several session code paths ignore.
 There is no CPU-DMRG fallback.
 
-Limitations, all deliberate (see ``plan.md`` §5):
+Limitations, all deliberate:
 
 ===============================================  ==================================
 ``nroots > 1``, ``state_average_``,              unsupported (single-root engine).
@@ -272,9 +272,8 @@ class DMRGCI(lib.StreamObject):
         RDMs and would double-count the α/β overlap.
 
     One `compute(max_bond, n_sweeps)` per call — there is no staged bond-dimension
-    ramp. ``local/sweep-schedules.md`` is the design note for one, including why the
-    stage representation is ``[(M, S), ...]`` and which two Block2 columns have no
-    analogue here.
+    ramp; a staged schedule would want ``[(M, S), ...]`` stages, and two of Block2's
+    schedule columns have no analogue here.
     """
 
     def __init__(self, mol=None, max_bond=1000, e_conv=1e-7, n_sweeps=20,
@@ -614,10 +613,10 @@ class DMRGCI(lib.StreamObject):
         which is what keeps the default bit-identical.
 
         ``kernel()`` recomputes the permutation; ``approx_kernel()`` reuses the last one.
-        Reordering invalidates MPS reuse and interacts with the CASSCF DIIS history
-        (orbital-optimization.md:313), so re-deriving it per micro-iteration would make the
-        active space jump around underneath the orbital optimizer — and for ``'fiedler-mi'``
-        buy an extra DMRG each time, the cost ``approx_kernel`` exists to avoid.
+        Reordering invalidates MPS reuse and interacts with the CASSCF DIIS history, so
+        re-deriving it per micro-iteration would make the active space jump around underneath
+        the orbital optimizer — and for ``'fiedler-mi'`` buy an extra DMRG each time, the cost
+        ``approx_kernel`` exists to avoid.
 
         COLLECTIVE: the probe solve is an ordinary engine call, run in lockstep, but the
         resulting order is still pinned to rank 0 and broadcast — two ranks tying a pair of
@@ -842,7 +841,7 @@ class DMRGCI(lib.StreamObject):
     # engine's, per docs/api.md.
     #
     # SHARED CAVEAT: all three describe whatever state the sweep RETAINED and have no
-    # self-check of their own. While the retained-state defect (SOLVED-qops-rdm-atoms.md)
+    # self-check of their own. While the retained-state defect fixed on 2026-08-05
     # was open, BeH2 CAS(4,4) gave a 52x inflated entanglement picture with EVERY
     # structural invariant (non-negativity, zero MI diagonal, MI symmetry, S1 <= ln 4)
     # satisfied. Run `dmrg_analysis.rdm_energy_residual` before an ordering or

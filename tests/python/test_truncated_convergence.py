@@ -274,7 +274,7 @@ class TruncatedMeasurements(unittest.TestCase):
         Observed ratio is 2-3 on this cell and 1.5-6 across the systems probed, so 50 is
         roughly a decade of headroom. If a change makes the ratio approach 50 the tolerance
         stops discriminating, and the tolerance is what detects the retained-state class of
-        defect (SOLVED-qops-rdm-atoms.md) — there the residual is Ha-scale at dw ~ 0.
+        defect — there the residual is Ha-scale at dw ~ 0.
         """
         for rung in self.rungs:
             with self.subTest(max_bond=rung.max_bond):

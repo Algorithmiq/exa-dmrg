@@ -265,7 +265,7 @@ def _bcast_integrals(comm, h, g, ecore):
             comm.bcast(float(ecore), root=0))
 
 
-# ------------------------------------------------ orbital reordering (initial-guesses.md §1)
+# ------------------------------------------------------------------ orbital reordering
 #
 # DMRG represents a 1D chain, so the bond dimension needed at a cut is set by the entanglement
 # ACROSS that cut and putting strongly entangled orbitals far apart is expensive. Orbital order

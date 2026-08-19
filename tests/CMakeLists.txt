@@ -436,8 +436,8 @@ set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 # collects test_contract.py again — the directory glob keeps picking up new files with no
 # CMake edit, and the overlap costs under a second. The four make_rdm1s ATOM cases were
 # expectedFailure against a retained-state engine defect until it was fixed (2026-08-05) and
-# are now its regression gate; tests/python/SOLVED-qops-rdm-atoms.md records it, and
-# repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now that it is fixed).
+# are now its regression gate; repro_qops_rdm_atoms.py is the standalone diagnostic
+# (exits 0 now that it is fixed).
 # It also picks up test_ci_seed.py, the JOIN between ci_to_mps and qops_seed: those two gate the
 # conversion and the engine separately, and neither can answer whether a chain pyscf produced
 # gives the right energy AT SEED TIME. It needs pyscf and a device, so it belongs here rather

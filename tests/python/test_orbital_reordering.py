@@ -1,8 +1,7 @@
 #!/usr/bin/env python
 """Orbital reordering — the ordering itself, and the pull-back that hides it.
 
-`initial-guesses.md` §1. Two things are being gated here and they fail in completely
-different ways:
+Two things are being gated here and they fail in completely different ways:
 
 THE ORDERING is a heuristic. It cannot be gated on "is this the best order" because there is
 no such reference — only on structural properties (it is a permutation, it lowers the cost

@@ -25,7 +25,7 @@ On N2/cc-pVDZ CAS(4,4) — the system `test_restricted_dmrgci_N2.py` already use
 published dmrgscf reference — plain, DF and frozen CASSCF all converge to pyscf within
 1.4e-09 with `|grad| ~ 3e-06`. So the molecule is chosen for a converging orbital surface,
 and the mean field is shared with that file's conventions (`conv_tol = 1e-12`, because a
-loosely converged reference sits on a bifurcation — NOTE-casscf-local-minima.md).
+loosely converged reference sits on a bifurcation).
 
 `max_bond = 4**(ncas//2)` throughout: the MPS is exact, `dw == 0`, so any disagreement is
 the driver surface and never truncation.

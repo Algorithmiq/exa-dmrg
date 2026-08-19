@@ -251,8 +251,7 @@ def main():
     print('    I_pq pulled back:                            max |diff| = %.3e'
           % numpy.abs(mi_qr[numpy.ix_(inv, inv)] - mi_q).max())
     print('    ^ the pull-back is what DMRGCI will have to do to every RDM and entropy it '
-          'returns\n      (initial-guesses.md §1) — a CASSCF gradient built in the permuted '
-          'order is silently wrong.')
+          'returns — a CASSCF gradient built in the permuted order is silently wrong.')
 
     # ---- 4. the point: does the DMRG-free surrogate pick the same order? --------------------
     print('\n[4] Approximated MI — the exchange matrix K_pq = |(pq|qp)|, no DMRG required')
@@ -280,8 +279,7 @@ def main():
     gap = cost(mi_q, o_approx) - cost(mi_q, ref)
     print('      surrogate - true-MI = %+.6f (%+.2f%%). The surrogate is free (no probe sweep); '
           'the\n      true MI costs a full DMRG at the probe bond dimension. That gap is what '
-          'the probe\n      buys, and whether it is worth paying is the decision '
-          'initial-guesses.md §1 leaves open.'
+          'the probe\n      buys, and whether it is worth paying is an open decision.'
           % (gap, 100.0 * gap / max(cost(mi_q, ref), 1e-30)))
 
     # ---- 5. optional: does any of it buy energy at finite M? --------------------------------

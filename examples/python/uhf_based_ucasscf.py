@@ -13,7 +13,7 @@ never S²-adapted — ⟨S²⟩ here is *measured*, not imposed, exactly as the 
 warn you to expect.
 
 This is also the example that exercises the unrestricted fcisolver contract, which differs
-from the restricted one in four ways (plan.md §2.6): the integrals arrive as tuples and are
+from the restricted one in four ways: the integrals arrive as tuples and are
 already dense, UCASSCF uses `make_rdm12s` exclusively, `approx_kernel` is called with no
 `ecore`/`tol`/`max_memory`, and `spin_square` is used as an existence gate rather than
 called.

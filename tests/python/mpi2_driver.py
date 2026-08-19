@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""The 2-rank gate for the PySCF interface — multigpu.md items 1-4, in one launch.
+"""The 2-rank gate for the PySCF interface, in one launch.
 
     mpirun -n 2 --bind-to none python tests/python/mpi2_driver.py
 

@@ -78,7 +78,7 @@ def rdm_energy_residual(mc):
     here; in the spin-resolved expression the ab block carries coefficient 1, not ½, because
     Γ_ba is its transpose.
 
-    It caught the retained-state defect in tests/python/SOLVED-qops-rdm-atoms.md, where the
+    It caught the retained-state defect fixed on 2026-08-05, where the
     reported energy was exact to 1e-14 while the retained MPS was a different eigenstate. It
     does NOT detect the trapping of issue #5: a trapped state is perfectly self-consistent, so
     the residual stays at O(dw). Worth stating, since this is the recommended oracle-free check

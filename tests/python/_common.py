@@ -65,7 +65,7 @@ def rdm_energy_residual(mc):
     `Sum h.gamma + 1/2 Sum g.Gamma + ecore == E` is a documented engine invariant
     (docs/api.md). It needs no reference wavefunction, which is what makes it usable at
     active-space sizes where no oracle exists, and it is the only check that catches every
-    case of SOLVED-qops-rdm-atoms.md — <S^2> and the entropies do not.
+    case of the retained-state defect fixed on 2026-08-05 — <S^2> and the entropies do not.
 
     Both conventions, because the unrestricted path never spin-traces: UCASSCF uses
     `make_rdm12s` exclusively (umc1step.py:262). The spin-resolved expression is
@@ -116,7 +116,7 @@ def assert_entanglement_consistent(case, mc, atol=1e-10):
     must equal the binary entropy of the matching `make_rdm1s` diagonal. That ties the
     entropy pass to the RDM pass, and it is the only assertion here with teeth: every
     structural bound below also holds on a run where the RDMs are wrong (verified either
-    side of the BeH2 bracket in SOLVED-qops-rdm-atoms.md), so they cannot detect that defect.
+    side of the BeH2 bracket of the retained-state defect), so they cannot detect it.
     """
     import numpy
     sol, norb = mc.fcisolver, mc.ncas

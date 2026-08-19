@@ -72,8 +72,7 @@ _CASE_CACHE = {}
 
 def mean_field(label, ref):
     """Converged SCF, cached: nine cells share three molecules. conv_tol is tightened
-    because a loosely converged UHF can sit on the bifurcation between two solutions
-    (NOTE-casscf-local-minima.md)."""
+    because a loosely converged UHF can sit on the bifurcation between two solutions."""
     if (label, ref) not in _MF_CACHE:
         atom, spin = SYSTEMS[label][0], SYSTEMS[label][1]
         mol = gto.M(atom=atom, basis=BASIS, spin=spin, verbose=0)

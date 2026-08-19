@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """`unrestricted_FCIDUMP` — does the file say what the integrals said?
 
-This writer is the outbound half of the starting-guess path (`initial-guesses.md` §3): an
+This writer is the outbound half of the starting-guess path: an
 active space leaves here as a file and comes back as an SCI wavefunction that seeds the
 sweep. Its whole difficulty is one function, `_interleaved` — SBD's `_UHF` build reads
 spin-orbital labels that alternate spin every index (1,2 = orbital 0 alpha/beta; 3,4 =
@@ -11,7 +11,7 @@ most other writers emit.
 Nothing structural catches getting that wrong. Both conventions produce a well-formed
 FCIDUMP of identical length holding identical values, differing only in which label each
 value carries; the consumer parses it happily and answers wrongly. That is the same silent
-class `initial-guesses.md` flags for the SCI→MPS sign convention, and it wants the same
+class that threatens the SCI→MPS sign convention, and it wants the same
 answer: an energy-or-round-trip check, because shape checks cannot see it.
 
 So the gate is a round trip through an **independent** parser — one that places each value
