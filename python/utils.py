@@ -25,9 +25,9 @@ import numpy as np
 
 import numpy
 from typing import TYPE_CHECKING
-__all__ = ['local_rank', 'launcher_size', 'cuda_device_count', 'fiedler_order',
-           'ordering_cost', 'exchange_interaction_matrix', 'reorder_integrals',
-           'invert_order', 'spin_orbital_index']
+__all__ = ['local_rank', 'launcher_size', 'cuda_device_count', 'device_pci_bus_id',
+           'fiedler_order', 'ordering_cost', 'exchange_interaction_matrix',
+           'reorder_integrals', 'invert_order', 'spin_orbital_index']
 
 
 # ---------------------------------------------------------------- engine import
@@ -113,6 +113,32 @@ def cuda_device_count():
         return 0
 
 
+def device_pci_bus_id(ordinal):
+    """PCI bus id of a visible device (``'0000:65:00.0'``), or ``''`` on any failure.
+
+    The identity of a GPU across processes. The ordinal is not one: ``CUDA_VISIBLE_DEVICES``
+    renumbers each rank's card to 0, so two ranks reporting ordinal 0 may be correctly bound
+    to different cards or wrongly sharing one, and only the bus id tells those apart.
+
+    Driver API for the same reason as ``cuda_device_count``: the preflight runs before the
+    extension is imported, and ``cuDeviceGetPCIBusId`` needs no CUDA context.
+    """
+    import ctypes
+    try:
+        lib = ctypes.CDLL('libcuda.so.1')
+        if lib.cuInit(0) != 0:
+            return ''
+        dev = ctypes.c_int(0)
+        if lib.cuDeviceGet(ctypes.byref(dev), ordinal) != 0:
+            return ''
+        buf = ctypes.create_string_buffer(16)
+        if lib.cuDeviceGetPCIBusId(buf, 16, dev) != 0:
+            return ''
+        return buf.value.decode()
+    except (OSError, AttributeError, UnicodeDecodeError):
+        return ''
+
+
 def _check_one_gpu_per_rank(comm, device):
     """**One GPU per rank is a contract, not a preference.** Fail loudly when it is broken.
 
@@ -134,25 +160,46 @@ def _check_one_gpu_per_rank(comm, device):
 
     An explicit ``gpu_device`` is left alone: passing one is a deliberate statement about
     placement, and this module should not overrule it.
+
+    TWO distinct ways the layout breaks, and they need different messages. An ordinal outside
+    the visible set is the case above. A valid ordinal on a card another rank already holds is
+    the other, and it is invisible to an ordinal comparison: under ``CUDA_VISIBLE_DEVICES``
+    every rank's card is ordinal 0, whether the binding is a correct 1:1 or two ranks masked
+    onto the same card. The identity compared here is therefore the PCI bus id (issue #9).
     """
     from mpi4py import MPI       # already imported: the caller resolved a communicator
 
     ndev = cuda_device_count()
-    bad = 1 if (ndev > 0 and device >= ndev) else 0
-    if comm.allreduce(bad, op=MPI.MAX) == 0:
-        return
+    oob = ndev > 0 and device >= ndev
+    bus = '' if oob else device_pci_bus_id(device)
 
     local = comm.Split_type(MPI.COMM_TYPE_SHARED, comm.Get_rank())
     nlocal = local.Get_size()
+    peers = local.allgather((comm.Get_rank(), device, ndev, bus))
     local.Free()
+
+    over = [p for p in peers if p[2] > 0 and p[1] >= p[2]]
+    held = [p[3] for p in peers if p[3]]
+    dup = sorted({b for b in held if held.count(b) > 1})
+    if comm.allreduce(1 if (over or dup) else 0, op=MPI.MAX) == 0:
+        return
+
+    if over:
+        what = '; '.join('rank %d resolved gpu_device=%d with %d device(s) visible' % p[:3]
+                         for p in over)
+    elif dup:
+        what = '; '.join('GPU %s is held by ranks %s'
+                         % (b, [p[0] for p in peers if p[3] == b]) for b in dup)
+    else:
+        # A clean node in a launch that is broken elsewhere: raise anyway (the allreduce above
+        # already committed every rank to it) but do not invent a local cause.
+        what = 'another node in this launch shares a card — see the error raised there'
     raise RuntimeError(
-        'one GPU per rank is required, and this launch does not provide it: rank %d resolved '
-        'gpu_device=%d but only %d CUDA device(s) are visible, with %d rank(s) on this node.\n'
-        'The engine would fall back to the default device, piling several ranks onto card 0 — '
-        'measured to HANG rather than merely run slowly.\n'
+        'one GPU per rank is required, and this launch does not provide it: %s, with %d rank(s) '
+        'on this node.\n'
+        'Several ranks on one card — measured to HANG rather than merely run slowly.\n'
         'Launch one rank per GPU (-n <number of GPUs>), or set gpu_device explicitly if you '
-        'really intend to share a card.'
-        % (comm.Get_rank(), device, ndev, nlocal))
+        'really intend to share a card.' % (what, nlocal))
 
 
 def launcher_size():

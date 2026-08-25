@@ -525,6 +525,25 @@ add_test(NAME twogpu_2rank
 set_tests_properties(twogpu_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
+# nccl_masked_2rank — the OTHER way to bind one card per rank must reach the same transport
+# (issue #9). twogpu_2rank above binds by ordinal, the whole node visible; this one masks with
+# CUDA_VISIBLE_DEVICES=$LOCAL_RANK, which is what most launchers and container runtimes do and
+# which leaves every rank's card at ordinal 0. Comparing ordinals could not tell that correct
+# 1:1 binding from two ranks on one card, so the engine called it a collision and silently
+# dropped NCCL: measured here as 20.8 GB/s of device collectives becoming 0.8, with a correct
+# answer and no failure of any kind. Identity is now the PCI bus id, on both the C++ NCCL check
+# and the Python one-GPU-per-rank preflight, and this is the only launch that distinguishes the
+# two keys. Calibrated: with the ordinal key restored the gate fails on exactly the check named
+# below, and exits 1. Asserts "not read as a shared card" rather than "NCCL is up" — NCCL can
+# fail to init for host reasons (no CUDA IPC, a 64 MB /dev/shm) that are not a regression, and
+# nccl_skip_reason() separates those, so an unwilling host skips instead of going red. Skips
+# itself unless the two ranks mask to two DISTINCT cards.
+add_test(NAME nccl_masked_2rank
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
+set_tests_properties(nccl_masked_2rank PROPERTIES
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+
 # (the SKIP_REGULAR_EXPRESSION for every self-skipping gate is at the end of this file, where all
 # of them exist)
 
@@ -578,7 +597,7 @@ set_tests_properties(
 # NOT the qops_ooc* gates, despite sharing the pattern — test_qops_ooc unsets DMRG_QOPS_GPU in its
 # own main(), so it is a CPU determinism gate by construction with no device claim to break.
 set_tests_properties(
-  pyscf_dmrgci_mpi2 twogpu_2rank
+  pyscf_dmrgci_mpi2 twogpu_2rank nccl_masked_2rank
   qops_gpu qops_gpu_renorm qops_gpu_renorm_oddl cuda_gemm cuda_resident
   qops_sweep_gpu qops_sweep_gpu_rolling qops_sweep_gpu_mpi2 qops_sweep_gpu_devred_mpi2
   qops_sweep_gpu_modeA qops_sweep_gpu_modeA_mpi2

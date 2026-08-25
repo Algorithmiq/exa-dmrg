@@ -92,7 +92,8 @@ from pyscf.lib import logger
 # did not have to change.
 from utils import (_bcast_integrals, _c, _check_one_gpu_per_rank,  # noqa: F401
                    _import_qops, _resolve_comm, _sibling_build_dir, cuda_device_count,
-                   exchange_interaction_matrix, fiedler_order, invert_order, launcher_size,
+                   device_pci_bus_id, exchange_interaction_matrix, fiedler_order,
+                   invert_order, launcher_size,
                    local_rank, ordering_cost, reorder_integrals, spin_orbital_index)
 from ci_guess import build_seed, looks_like_ci_guess
 from dmrg_analysis import (analyze_convergence, rdm_energy_residual,  # noqa: F401
@@ -781,8 +782,16 @@ class DMRGCI(lib.StreamObject):
         (one GPU per rank), else -1. The engine reads -1 as device 0, so on a multi-GPU box
         everything lands on card 0 unless this is set. ``dump_flags()`` reports the resolved
         value, since the raw attribute does not say which card the run used.
+
+        The local rank is the right ordinal only when the whole node is visible. Under
+        ``CUDA_VISIBLE_DEVICES=$LOCAL_RANK`` — the other standard binding — each rank sees
+        exactly one card, numbered 0, so the local rank is an ordinal that does not exist and
+        ``gpu_set_device`` would fail into the default device.
         """
-        return local_rank() if self.gpu_device is None else self.gpu_device
+        if self.gpu_device is not None:
+            return self.gpu_device
+        rank = local_rank()
+        return 0 if (rank > 0 and cuda_device_count() == 1) else rank
 
     def resolved_scratch_dir(self):
         """The OOC scratch root actually handed to the engine.

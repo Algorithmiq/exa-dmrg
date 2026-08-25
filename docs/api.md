@@ -185,6 +185,8 @@ answer matters, run it both ways and compare ⟨S²⟩ as well as the energy.
 |---|---|
 | `version()` | library version string |
 | `gpu_vram_peak_mib()` / `gpu_pool_peak_mib()` | peak device memory observed so far this process (readable mid-run, e.g. from a SIGTERM handler) |
+| `device_collective_transport()` | which transport the device collectives chose — `"nccl"`, `"cuda-aware-mpi"` or `"host-staged"`. Meaningful after a solve has run, at >1 rank |
+| `nccl_skip_reason()` | why it is not NCCL — a shared card (naming the PCI bus id) vs `ncclCommInitRank failed`; `""` when NCCL is in use or was never attempted |
 
 ---
 
