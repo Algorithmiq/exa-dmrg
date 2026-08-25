@@ -39,7 +39,7 @@ void check(bool ok, const char* msg) {
 
 int main() {
     if (!cuda_available()) {
-        std::printf("no CUDA device -- skipping GPU batched-GEMM test\n");
+        std::printf("SKIP: test_cuda_gemm (no CUDA device)\n");
         return 0;
     }
 
