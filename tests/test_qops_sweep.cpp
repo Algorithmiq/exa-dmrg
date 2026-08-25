@@ -9,12 +9,23 @@
 #include <cstdlib>
 
 #include "qops/dmrg_qops.hpp"
+#include "common/cuda_runtime.hpp"
 #include "common/fcidump.hpp"
 
 using namespace dmrg;
 
 int main(int argc, char** argv) {
     if (argc < 3) { std::printf("usage: %s <fcidump> <fci>\n", argv[0]); return 2; }
+
+    // The six qops_sweep_gpu* gates set DMRG_QOPS_GPU to prove the DEVICE path. Without a device
+    // the engine takes its CPU fallback, the energies still match and ctest prints Passed — a green
+    // row for a run that never touched a GPU. Skip instead (issue #13). Presence-only, matching
+    // QopsOptions::from_env, so the condition here is exactly the one the engine acted on.
+    if (std::getenv("DMRG_QOPS_GPU") && !cuda_available()) {
+        std::printf("SKIP: test_qops_sweep (DMRG_QOPS_GPU set, no CUDA device)\n");
+        return 0;
+    }
+
     const FCIDUMP fd = read_fcidump(argv[1]);
     const double fci = std::atof(argv[2]);
 

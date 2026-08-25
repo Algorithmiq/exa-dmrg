@@ -116,7 +116,7 @@ double gpu_diff(int K, const RenormBlock& Lb, int c1, const RenormBlock& Rb, int
 int main(int argc, char** argv) {
     if (argc < 2) { std::printf("usage: %s <fcidump>\n", argv[0]); return 2; }
     if (!cuda_available()) {
-        std::printf("test_qops_gpu: SKIP (no CUDA device)\n");
+        std::printf("SKIP: test_qops_gpu (no CUDA device)\n");
         return 0;
     }
     // Single-thread BLAS so the CPU CompBatched reference is deterministic (matrix.hpp contract).
