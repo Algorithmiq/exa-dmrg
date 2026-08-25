@@ -613,6 +613,14 @@ genuinely need an mcscf object on one rank only, use the dmrgscf-native pattern 
 solver a size-1 sub-communicator via `mc.fcisolver.comm`, which makes every collective a no-op.
 :::
 
+**Either way of giving a rank its own card works.** Leave `gpu_device` unset and the solver
+resolves it from the launcher: the MPI local rank when the whole node is visible, and 0 when
+`CUDA_VISIBLE_DEVICES` has already masked this rank down to one card — under that mask the local
+rank is an ordinal that does not exist. The one-GPU-per-rank preflight and the NCCL bootstrap both
+identify cards by **PCI bus id**, so a masked 1:1 binding is recognized as correct (it was not
+before, and the run quietly lost NCCL) while two ranks masked onto the *same* card still fail
+loudly. Passing `gpu_device` explicitly is a placement decision and is left alone.
+
 Chapter [11 · MPI parallelism](theory/11-mpi.qmd) covers what the engine does with those ranks.
 
 ## Bond-dimension ladders: drive the session, not the solver

@@ -23,7 +23,14 @@ void gpu_res_release_buffers();
 // device mapping hook (one call per rank, before the engine touches the GPU). Returns false
 // (and leaves the default device active) on error or without CUDA.
 bool gpu_set_device(int device);
-int gpu_current_device();  // cudaGetDevice (−1 without CUDA) — NCCL 1-rank-per-GPU uniqueness check
+int gpu_current_device();  // cudaGetDevice (−1 without CUDA)
+
+// PCI bus id of the current device ("0000:65:00.0"), NUL-terminated into `out`; false (and "")
+// without CUDA or on error. This — not the ordinal — is the key the NCCL 1-rank-per-GPU check
+// compares: CUDA_VISIBLE_DEVICES, the standard way to bind one card per rank, renumbers every
+// rank's card to ordinal 0, so ordinals cannot tell a correct 1:1 binding from a shared card.
+constexpr int kGpuPciBusIdBytes = 16;  // CUDA's format is 12 chars + NUL
+bool gpu_device_pci_bus_id(char* out, int len);
 
 // Sum a device-resident region across MPI ranks in place (the distributed P/Q + comp-S forming's
 // partial union region — the layout is identical on every rank). Transport preference: NCCL (NVLink/
