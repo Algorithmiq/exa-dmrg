@@ -1,7 +1,18 @@
 #!/usr/bin/env python
-"""The 2-rank gate for the PySCF interface, in one launch.
+"""The multi-rank gate for the PySCF interface, in one launch.
 
     mpirun -n 2 --bind-to none python tests/python/mpi2_driver.py
+    srun --mpi=pmix_v3 -n 8 python -u tests/python/mpi2_driver.py   # 2 nodes x 4 GPUs
+
+Every check is written over SIZE with an allreduce or an allgather, so it is np-generic and
+higher counts are free coverage: np=3 is the cheapest bug-finder available (the only odd,
+non-power-of-2 count — it breaks any implicit halving assumption in the µ-term/P/Q/grow
+partition, where np=2 balances trivially), and np >= the bond count leaves some ranks
+owning nothing, which asks whether an empty-share rank still enters every collective in
+lockstep. Two nodes add what no single-node count can: SLURM_LOCALID as the device-mapping
+branch (utils.py:84 — `mpirun` always takes the OpenMPI branch instead), cross-node
+collective transport, and a [8] broadcast cost that crosses the fabric rather than shared
+memory. The name says 2 for history; nothing in here does.
 
 NOT a pytest file, deliberately, and named so pytest does not collect it: the `pyscf_dmrgci`
 gate globs this whole directory and would import it into a serial run. Multi-rank needs the
@@ -26,7 +37,7 @@ WHAT IT PROVES, and why each check needs a *multi-rank* process layout to prove 
   4. EVERY RANK HOLDS THE SAME ANSWER, bit-for-bit — energy and both RDM families. Rank 0's
      Ψ and energy are broadcast after each bond solve, so this is exact equality, not a
      tolerance. A drift here means the broadcast is not covering something.
-  5. OOC + `scratch_dir` AT 2 RANKS (item 4). Safe by construction — the pager namespaces
+  5. OOC + `scratch_dir` AT np RANKS (item 4). Safe by construction — the pager namespaces
      its tree `host_pid_random` — but never exercised from Python above one rank, and now
      with a *shared* default root under `TMPDIR/dmrg` rather than per-job cwds.
   6. CASSCF COMPLETES (item 2). The micro-iteration path calls `approx_kernel`, so it drives
@@ -50,7 +61,8 @@ sys.path.insert(0, os.path.join(
 
 from mpi4py import MPI                                            # noqa: E402
 
-from _common import cuda_device_count, qops_importable            # noqa: E402
+from _common import (cuda_device_count, node_gather, node_rank_count,   # noqa: E402
+                     qops_importable)
 
 COMM = MPI.COMM_WORLD
 RANK = COMM.Get_rank()
@@ -111,7 +123,7 @@ def corrupt(x, scale=1e-3):
 
 def main():
     say('=' * 78)
-    say('2-rank gate for gpu_dmrg_scf  (np=%d)' % SIZE)
+    say('multi-rank gate for gpu_dmrg_scf  (np=%d)' % SIZE)
     say('=' * 78)
 
     if SIZE < 2:
@@ -120,12 +132,19 @@ def main():
 
     # The skip decision must be UNANIMOUS: one rank skipping while another proceeds into a
     # collective is the hang this file exists to avoid.
+    #
+    # Against NLOCAL, not SIZE. One GPU per rank is a per-node property, and `ndev` counts
+    # only this node's cards: on 2 nodes x 2 GPUs, `ndev >= SIZE` is 2 >= 4, so the gate
+    # would self-skip on exactly the layout it is most worth running on. nlocal is what the
+    # engine itself compares (utils.py:140).
     ndev = cuda_device_count()
-    ready = 1 if (ndev >= SIZE and qops_importable()) else 0
+    nlocal = node_rank_count(COMM)
+    ready = 1 if (ndev >= nlocal and qops_importable()) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
-        say('SKIP: needs >= %d CUDA devices and an importable _dmrg_qops on every rank '
-            '(this rank sees %d devices). The GPU path is the only supported one; the CPU '
-            'executor is not a valid stand-in.' % (SIZE, ndev))
+        say('SKIP: needs >= %d CUDA devices (one per rank on this node) and an importable '
+            '_dmrg_qops on every rank (this rank sees %d devices for %d local rank(s)). The '
+            'GPU path is the only supported one; the CPU executor is not a valid stand-in.'
+            % (nlocal, ndev, nlocal))
         return 0
 
     from pyscf import gto, mcscf, scf
@@ -151,9 +170,13 @@ def main():
     sol = DMRGCI(mol)
     dev = sol.resolved_gpu_device()
     devs = COMM.allgather(dev)
-    check(len(set(devs)) == SIZE,
-          'each rank resolves a distinct gpu_device',
-          'devs=%s (local_rank()=%d)' % (devs, local_rank()))
+    # DISTINCT WITHIN THE NODE, not globally. Device ordinals are node-local, so a correct
+    # 2-node x 2-GPU layout gathers [0, 1, 0, 1] globally — `len(set(devs)) == SIZE` would
+    # call that a duplicate and fail a launch that is exactly right.
+    devs_node = node_gather(COMM, dev)
+    check(len(set(devs_node)) == len(devs_node),
+          'each rank resolves a distinct gpu_device on its own node',
+          'this node: %s   all ranks: %s (local_rank()=%d)' % (devs_node, devs, local_rank()))
     check(all(d >= 0 for d in devs),
           'no rank fell through to -1 (which puts every rank on card 0)',
           'devs=%s' % (devs,))
@@ -188,7 +211,7 @@ def main():
     check(untouched, 'the broadcast did not overwrite the caller\'s integral arrays')
 
     # ------------------------------------------------- 3 + 4. clean run, cross-rank identity
-    say('\n[3,4] a clean 2-rank CASCI, and cross-rank identity of every observable')
+    say('\n[3,4] a clean %d-rank CASCI, and cross-rank identity of every observable' % SIZE)
     mc = mcscf.CASCI(m, ncas, nelecas)
     mc.fcisolver = DMRGCI(mol)
     mc.fcisolver.max_bond, mc.fcisolver.n_sweeps = 200, 8
@@ -213,8 +236,8 @@ def main():
           'peak pool/rank = %s MiB (device occupancy %s)'
           % (pool, COMM.allgather(gpu_vram_peak_mib())))
 
-    # ------------------------------------------------- 5. OOC at 2 ranks
-    say('\n[5] ooc + scratch_dir at 2 ranks')
+    # ------------------------------------------------- 5. OOC at np ranks
+    say('\n[5] ooc + scratch_dir at %d ranks' % SIZE)
     mc_ooc = mcscf.CASCI(m, ncas, nelecas)
     mc_ooc.fcisolver = DMRGCI(mol)
     mc_ooc.fcisolver.max_bond, mc_ooc.fcisolver.n_sweeps = 200, 8
@@ -273,7 +296,8 @@ def main():
                buf.nbytes / dt / 1e9 if dt > 0 else float('inf')))
 
     # ------------------------------------------------- 6. CASSCF completes
-    say('\n[6] CASSCF at 2 ranks (the deadlock case: approx_kernel in the micro-iterations)')
+    say('\n[6] CASSCF at %d ranks (the deadlock case: approx_kernel in the micro-iterations)'
+        % SIZE)
     mcscf_run = DMRGSCF(m, ncas, nelecas)
     mcscf_run.fcisolver.max_bond, mcscf_run.fcisolver.n_sweeps = 200, 8
     mcscf_run.fcisolver.warmup_bond = 100
@@ -287,6 +311,19 @@ def main():
     # sync at construction would not survive it (_sync_macro_).
     agree(numpy.asarray(mcscf_run.mo_coeff),
           'the optimized orbitals are identical on every rank (macro sync held)')
+
+    # One machine-readable line, so a rank-count sweep can compare across LAUNCHES. agree()
+    # covers identity WITHIN a launch; "np=3 and np=8 land on the same number" is only
+    # checkable by whatever ran both, and that is the claim a scaling matrix rests on.
+    #
+    # Printed at %.17g (an IEEE double round-trips exactly) so the comparison loses nothing —
+    # but note what may legitimately be compared: ACROSS rank counts the agreement is to a
+    # tolerance, NOT bitwise. The ownership map is `mod n_p` (@eq-owner), so a different np
+    # deals the pairs into different groups and the sigma-allreduce sums a different grouping
+    # of partials; only WITHIN a launch is the answer bit-identical (the lockstep rules), and
+    # only np=1 is bit-identical to a serial run.
+    say('RESULT np=%d nodes=%d E_casci=%.17g E_scf=%.17g'
+        % (SIZE, len(set(COMM.allgather(MPI.Get_processor_name()))), e_casci, e_scf))
 
     say('\n' + '=' * 78)
     if FAILURES:

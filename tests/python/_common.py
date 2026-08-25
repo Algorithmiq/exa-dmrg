@@ -39,6 +39,41 @@ def qops_importable():
         return False
 
 
+# --------------------------------------------------- node-local device layout
+#
+# EVERY device claim is NODE-local, and the two helpers below are what keep the launcher
+# gates from saying otherwise. `cuda_device_count()` counts the cards THIS rank can reach on
+# the node it sits on, and `local_rank()` (utils.py:83) counts ranks within the node — so
+# comparing either against the global rank count is correct only when there is one node. On
+# 2 nodes x 2 GPUs, `ndev >= SIZE` reads 2 >= 4 and self-skips (no coverage at all), and a
+# global allgather of the resolved devices returns [0, 1, 0, 1] and calls a perfectly
+# correct layout a duplicate. Both are the test being weaker than the code it guards:
+# `_check_one_gpu_per_rank` (utils.py:140) already splits on COMM_TYPE_SHARED and compares
+# per node. These bring the gates in line with it.
+#
+# Both are collective on `comm` and free the node communicator they create, so callers
+# cannot leak one.
+
+def node_rank_count(comm):
+    """How many ranks of `comm` share this rank's node."""
+    from mpi4py import MPI
+    node = comm.Split_type(MPI.COMM_TYPE_SHARED, comm.Get_rank())
+    try:
+        return node.Get_size()
+    finally:
+        node.Free()
+
+
+def node_gather(comm, value):
+    """`value` from every rank on this rank's node, in node-local rank order."""
+    from mpi4py import MPI
+    node = comm.Split_type(MPI.COMM_TYPE_SHARED, comm.Get_rank())
+    try:
+        return node.allgather(value)
+    finally:
+        node.Free()
+
+
 HAVE_CUDA = cuda_device_count() > 0
 HAVE_QOPS = qops_importable()
 
