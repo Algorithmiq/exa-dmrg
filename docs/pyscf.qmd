@@ -763,12 +763,19 @@ own FCI `conv_tol` was swept from 1e-10 to 1e-16 and moves it not at all. Raise 
 property evaluation; for a CASSCF gradient the default is already far below the orbital-gradient
 scale.
 
-Two ctest gates, split by what they need:
+Two families of ctest gate, split by what they need:
 
-| gate | needs | time | covers |
-|---|---|---|---|
-| `pyscf_contract` | nothing — no GPU, **no built extension** | ~1 s | the solver contract: required members, forbidden ones absent, every upstream call shape, the guards, both integral conventions |
-| `pyscf_dmrgci` | the extension; a GPU for most cases | ~150 s | the above plus everything that actually solves — RDM conventions, N₂ CAS(4,4) against dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
+| gate | needs | covers |
+|---|---|---|
+| `pyscf_contract` | nothing — no GPU, **no built extension** | the solver contract: required members, forbidden ones absent, every upstream call shape, the guards, both integral conventions |
+| `pyscf_dmrgci_*` | the extension; a GPU for most cases | one gate per file in `tests/python/` — RDM conventions, N₂ CAS(4,4) against dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
+
+`ctest -R pyscf_dmrgci` runs the family, `-R pyscf_dmrgci_rdm1s` one file of it. The gates are
+generated from a `CONFIGURE_DEPENDS` glob, so adding a test file needs no CMake edit. Each is
+pinned to one thread: pyscf's `get_h1eff` is not byte-reproducible under threaded BLAS, and the
+files whose cells sit near a basin boundary need that drift pinned out to be gates rather than coin
+flips. `test_engine_gates.py` is the one exception, kept threaded because one of its cases is the
+sentinel watching whether that non-reproducibility still holds.
 
 Run `pyscf_contract` first when something breaks: it is the fast one, it cannot be masked by a
 build failure, and it is what catches the *invisible* regression.
