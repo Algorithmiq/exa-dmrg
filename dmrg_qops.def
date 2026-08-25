@@ -32,6 +32,7 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     src            /opt/gpu-dmrg/src
     include        /opt/gpu-dmrg/include
     tests          /opt/gpu-dmrg/tests
+    python         /opt/gpu-dmrg/python
 
 %post
     set -e
@@ -64,6 +65,11 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
     . /opt/venv/bin/activate
     pip install --no-cache-dir --upgrade pip wheel
     pip install --no-cache-dir numpy scipy pyscf nanobind mpi4py
+    # The PySCF fcisolver interface (gpu_dmrg_scf + its five sibling modules), without which the
+    # image carries the engine but nothing in examples/python/ can run. Editable on purpose, per
+    # python/pyproject.toml: it keeps __file__ at /opt/gpu-dmrg/python. _dmrg_qops resolves by
+    # ordinary import off the PYTHONPATH set in %environment, so QOPS_MODULEPATH is not needed.
+    pip install --no-cache-dir -e /opt/gpu-dmrg/python
 
     # Build the qops module for the A100 (sm_80). nvcc cross-compiles for sm_80 without a GPU present.
     cd /opt/gpu-dmrg
