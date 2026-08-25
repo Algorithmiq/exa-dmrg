@@ -126,7 +126,7 @@ double cmp_facs(const DotOp& a, const DotOp& b) {
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::printf("usage: %s <fcidump>\n", argv[0]); return 2; }
-    if (!cuda_available()) { std::printf("test_qops_gpu_renorm: SKIP (no CUDA device)\n"); return 0; }
+    if (!cuda_available()) { std::printf("SKIP: test_qops_gpu_renorm (no CUDA device)\n"); return 0; }
     const FCIDUMP fd = read_fcidump(argv[1]);
     const int K = fd.norb;
     const Integrals ints{&fd};

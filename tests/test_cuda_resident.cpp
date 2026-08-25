@@ -36,7 +36,7 @@ double maxdiff(const std::vector<double>& a, const DenseMatrix& b) {
 }  // namespace
 
 int main() {
-    if (!cuda_available()) { std::printf("test_cuda_resident: SKIP (no CUDA device)\n"); return 0; }
+    if (!cuda_available()) { std::printf("SKIP: test_cuda_resident (no CUDA device)\n"); return 0; }
     unsigned long seed = 12345u;
 
     // Operator pool (uploaded once, single copy each): A(3x4), B(4x5), C(5x3), D(3x2).
