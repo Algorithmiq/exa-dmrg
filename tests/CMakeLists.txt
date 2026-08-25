@@ -429,25 +429,65 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py)
 set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 
-# pyscf_dmrgci — everything, including the cases that actually solve: the RDM conventions
+# pyscf_dmrgci_* — everything, including the cases that actually solve: the RDM conventions
 # against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
 # reference (an independent number, not a self-comparison). Engine-driving cases self-skip
-# without a CUDA device (GPU-only engine), so this stays green on a CPU-only box. Deliberately
-# collects test_contract.py again — the directory glob keeps picking up new files with no
-# CMake edit, and the overlap costs under a second. The four make_rdm1s ATOM cases were
-# expectedFailure against a retained-state engine defect until it was fixed (2026-08-05) and
-# are now its regression gate; repro_qops_rdm_atoms.py is the standalone diagnostic
-# (exits 0 now that it is fixed).
-# It also picks up test_ci_seed.py, the JOIN between ci_to_mps and qops_seed: those two gate the
-# conversion and the engine separately, and neither can answer whether a chain pyscf produced
-# gives the right energy AT SEED TIME. It needs pyscf and a device, so it belongs here rather
-# than beside ci_to_mps.
-add_test(
-  NAME pyscf_dmrgci
-  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
-          ${CMAKE_CURRENT_SOURCE_DIR}/python)
-set_tests_properties(pyscf_dmrgci PROPERTIES
-  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4")
+# without a CUDA device (GPU-only engine), so this stays green on a CPU-only box. The four
+# make_rdm1s ATOM cases were expectedFailure against a retained-state engine defect until it was
+# fixed (2026-08-05) and are now its regression gate; tests/python/SOLVED-qops-rdm-atoms.md
+# records it, and repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now).
+# test_ci_seed.py is the JOIN between ci_to_mps and qops_seed — those two gate the conversion
+# and the engine separately, and neither answers whether a chain pyscf produced gives the right
+# energy AT SEED TIME. It needs pyscf and a device, so it is generated here, not beside
+# ci_to_mps.
+#
+# ONE GATE PER FILE, not one for the directory (issue #20). As a single invocation this was 519 s
+# of a 769 s suite, and ctest captures a test's output, so the suite printed nothing for 8.6
+# minutes and was reported as a hang. CONFIGURE_DEPENDS keeps what the directory glob was chosen
+# for: a new test file re-runs configure by itself, still no CMake edit. The pyscf_dmrgci_ prefix
+# keeps `ctest -R pyscf_dmrgci` selecting the whole family.
+#
+# THREADS ARE PINNED PER FILE, and that is a fix, not tidying. Three files document being
+# single-threaded because get_h1eff is not byte-reproducible under threaded BLAS (#6) and their
+# cells sit near basin boundaries — but only test_noise_escape.py pins (lib.num_threads(1), module
+# scope). The other two were single-threaded ONLY because pytest imports every module in the
+# directory during collection, so that one pin was in force process-wide: measured, the directory
+# at OMP_NUM_THREADS=4 runs pyscf at 1 thread, test_project_ladder.py alone at 4 runs at 4.
+# Splitting without pinning here hands those two back the coin flip their docstrings measured (1
+# failure in 5 isolated runs, 1 in 2 full-suite). MKL_NUM_THREADS too — lib.num_threads reaches
+# pyscf's OpenMP, not MKL's reductions inside numpy, so the accidental pin was never complete.
+file(GLOB QOPS_PYTEST_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/python/test_*.py)
+# test_contract.py is pyscf_contract's alone: that gate deliberately gets no PYTHONPATH and no
+# target dependency so it cannot be masked by a build failure, and a uniform gate here would hand
+# it the extension and weaken the claim.
+# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason.
+list(REMOVE_ITEM QOPS_PYTEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py)
+# The one file that must stay threaded: TestIntegralReproducibility is a live sentinel for #6
+# ("if this ever starts passing, the constraint has gone away"). Pinned to 1 it would skip
+# permanently and stop watching.
+set(QOPS_PYTEST_THREADS4 ${CMAKE_CURRENT_SOURCE_DIR}/python/test_engine_gates.py)
+foreach(f IN LISTS QOPS_PYTEST_FILES)
+  get_filename_component(stem ${f} NAME_WE)
+  string(REGEX REPLACE "^test_" "" stem "${stem}")
+  if(f IN_LIST QOPS_PYTEST_THREADS4)
+    set(qops_pytest_threads "OMP_NUM_THREADS=4")
+  else()
+    set(qops_pytest_threads "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+  endif()
+  # --durations=5 puts the per-test cost #20 could not report into every log; -q dropped because
+  # the log is only ever read on failure, where the names and counts are what help.
+  add_test(NAME pyscf_dmrgci_${stem}
+           COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --durations=5 ${f})
+  # A file whose every case skipped reports Skipped, not green (issue #13). pytest orders its
+  # summary failed, passed, skipped, ..., so "= N skipped" can only be the FIRST category when
+  # nothing passed or failed; a mixed run reads "= 6 passed, 2 skipped in ...", where the count is
+  # preceded by ", " and does not match. Set here, not in the block at the end of this file,
+  # because the gate names are generated.
+  set_tests_properties(pyscf_dmrgci_${stem} PROPERTIES
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;${qops_pytest_threads}"
+    SKIP_REGULAR_EXPRESSION "= [0-9]+ skipped")
+endforeach()
 
 # --- MPI gates: the same sweep/OOC binaries distributed over 2 ranks. The µ-terms are
 # rank-sliced with a σ-Allreduce per Davidson iteration, so the energies must still hit their
