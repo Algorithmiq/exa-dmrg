@@ -2,6 +2,11 @@
 """One card per rank via CUDA_VISIBLE_DEVICES must still reach NCCL (issue #9).
 
     mpirun -n 2 --bind-to none python tests/python/nccl_masked_2rank.py
+    srun --mpi=pmix_v3 -n 2 python tests/python/nccl_masked_2rank.py
+
+Both launchers, and that is load-bearing rather than a convenience: the gate masks each rank
+with `local_rank()`, which consults SLURM_LOCALID as well as OMPI_COMM_WORLD_LOCAL_RANK, so it
+arms itself under srun instead of collapsing both ranks onto card 0 and skipping.
 
 NOT a pytest file and named so pytest does not collect it, for the same reason as
 mpi2_driver.py and twogpu_2rank.py: the `pyscf_dmrgci` gate globs this directory, and the
@@ -32,15 +37,30 @@ COLLECTIVE DISCIPLINE, as in the sibling gates: no check raises or returns on on
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'python'))
+
+# THE SAME RESOLUTION ORDER THE ENGINE USES, not a hardcoded variable. local_rank() walks
+# OMPI_COMM_WORLD_LOCAL_RANK, SLURM_LOCALID, MV2_COMM_WORLD_LOCAL_RANK, MPI_LOCALRANKID
+# (utils.py:83); reading only the first of those made this gate mpirun-only while the code under
+# test is launcher-agnostic, so under `srun --mpi=pmix_v3` — which sets SLURM_LOCALID and not
+# OMPI_COMM_WORLD_LOCAL_RANK — every rank fell back to '0', masked onto the same card, and the
+# gate SELF-SKIPPED. Green, and having tested nothing, on the one launcher a Slurm site uses.
+# Measured on Leonardo Booster: skipped before this change, passes after, same allocation.
+#
+# Importing utils here is safe and does not break the invariant below: it touches neither
+# libcuda nor mpi4py nor _dmrg_qops at module scope (utils.py:12-16 states this as a rule, and
+# the ctypes/libcuda probe is deferred into cuda_device_count/device_pci_bus_id for exactly this
+# reason). -1 means no launcher variable at all — a serial run, where card 0 is the only sane
+# mask and the np gate below will skip anyway.
+from utils import local_rank                                      # noqa: E402
+
 # BEFORE any CUDA context exists. The driver latches the visible set at cuInit, so this must
 # precede anything that touches libcuda — which is why the gate cannot count the box's cards
 # first and mask afterwards. It counts what it can see *after* masking instead, and infers the
 # box from the bus ids: two ranks reporting distinct cards is exactly the claim being made.
-os.environ['CUDA_VISIBLE_DEVICES'] = os.environ.get('OMPI_COMM_WORLD_LOCAL_RANK', '0')
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'python'))
+os.environ['CUDA_VISIBLE_DEVICES'] = str(max(local_rank(), 0))
 
 from mpi4py import MPI                                            # noqa: E402
 
