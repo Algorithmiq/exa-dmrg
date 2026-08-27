@@ -513,15 +513,41 @@ schedule stays at $\langle \hat S^2\rangle = 0$ and improves slightly ($+3.63\ti
 noiseless, $+3.45\times10^{-3}$ with the schedule). The two engines agree to within
 $3\times10^{-4}$ on this cell *without* noise, so what differs is the noise, not the solver.
 
-One difference is a natural suspect but is not yet demonstrated: block2's perturbative noise
-enriches the density matrix, whereas this engine's does that **and** jitters the Davidson guess
+The difference that was suspected when this was filed is now measured. Block2's perturbative
+noise enriches the density matrix; this engine's does that **and** jitters the Davidson guess
 (the half that exists because a ρ-side term cannot move a solve whose residual is already zero).
-The jitter perturbs $\Psi$ itself and conserves only $(N, 2S_z)$, so it can inject quintet
-character directly, where a density term only widens the basis. Isolating the two halves needs
-a kill switch the engine does not currently expose.
+Only the jitter perturbs $\Psi$ itself, conserving $(N, 2S_z)$ and nothing else, and the
+`noise_jitter` gate — which drops the jitter and keeps the density enrichment, i.e. block2's
+noise model — puts the quintet squarely on it:
 
-Until that is settled: `noise` is off by default, and on a cell that matters, run it once with
-and once without and compare $\langle \hat S^2\rangle$ as well as the energy.
+| N2/cc-pVDZ CAS(10,10), $M = 64$, cold `compute()` | $E - E_\text{exact}$ | $\langle \hat S^2\rangle$ |
+|---|---|---|
+| no schedule | $+3.365\times10^{-3}$ | 0.00 |
+| schedule, both halves | $+2.929\times10^{-2}$ | 6.00 |
+| schedule, density half only | $+4.498\times10^{-3}$ | 0.00 |
+
+Dropping the jitter removes the quintet and recovers 24.8 mHa. (It does not fully replace the
+noiseless run: that cell then fails to converge within 30 sweeps, $|dE| = 6.7\times10^{-6}$, and
+sits slightly above the noiseless $+3.4\times10^{-3}$.)
+
+The jitter cannot simply be deleted, though, because on the cells the schedule exists for it is
+the half doing all of the work:
+
+| cell | noiseless | both halves | density only |
+|---|---|---|---|
+| OH CAS(6,7), $bd$ = 16 / 32 / 40 | $+2.641\times10^{-3}$, trapped | CASCI to $10^{-13}$ | $+2.641\times10^{-3}$ — the noiseless number to the last digit |
+| N2 STO-3G CAS(6,6), $bd$ = 8 | $+2.228\times10^{-2}$ | $+1.953\times10^{-2}$ | $+2.458\times10^{-2}$ |
+
+On the OH band the density enrichment alone changes *nothing* — exactly what a residual-zero
+solve predicts, which is why the jitter was added — and on the truncated N2 cell it is slightly
+worse than running with no noise at all. So the remedy is to narrow the jitter to the solves
+that are actually stalled, not to remove it; a solve that converges in one Davidson iteration
+has accepted its transported guess untouched and is precisely the case the jitter was written
+for, while a solve that is already moving is the case where it only selects a basin.
+
+Until that lands: `noise` is off by default, and on a cell that matters, run it once with and
+once without and compare $\langle \hat S^2\rangle$ as well as the energy. `noise_jitter = 0` is
+available as a third position — it is the weaker escape, but it cannot make a quintet.
 
 ::: {.callout-warning title="Escaping a trap is not detecting one"}
 `analyze_convergence` still cannot see this trap — the schedule removes it, nothing here got

@@ -66,10 +66,10 @@ class OhTrapBand(unittest.TestCase):
     def setUpClass(cls):
         cls.h1e, cls.g2e, cls.ecore, cls.e_casci = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
 
-    def _run(self, bd, noise):
+    def _run(self, bd, noise, tuning=None):
         import _dmrg_qops as q
 
-        d = q.Dmrg(self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1)
+        d = q.Dmrg(self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1, tuning=tuning)
         try:
             e, _dw = d.compute(bd, 30, e_conv=1e-10, noise=noise)
             return e, d.measure_s2()
@@ -93,6 +93,24 @@ class OhTrapBand(unittest.TestCase):
         e1, _ = self._run(40, NOISE)
         e2, _ = self._run(40, NOISE)
         self.assertEqual(e1, e2)
+
+    def test_the_escape_is_the_jitter_half_alone(self):
+        """`noise_jitter = 0` keeps the density enrichment and drops the guess jitter.
+
+        The isolation gate of issue #15, where the jitter — the only half that touches Ψ, and
+        that conserves nothing beyond (N, 2Sz) — drives one cell into a quintet 26 mHa high.
+        It still cannot be removed, and this cell is why: with the jitter gated off the
+        schedule reproduces the noiseless TRAP to the last digit, because no ρ-side term can
+        move a solve whose residual is already 0. What this pins is that the two halves are
+        separable and that this trap belongs entirely to the jitter — the escape itself is
+        gated bd by bd above.
+        """
+        trapped = self._run(32, [])
+        rho_only = self._run(32, NOISE, {'noise_jitter': 0})
+        self.assertGreater(abs(trapped - self.e_casci), 1e-4)   # bd 32 traps noiseless
+        self.assertAlmostEqual(rho_only, trapped, delta=1e-10)
+        # Gating one half must not cost the determinism of the other.
+        self.assertEqual(rho_only, self._run(32, NOISE, {'noise_jitter': 0}))
 
 
 @requires_engine

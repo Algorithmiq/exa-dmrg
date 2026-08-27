@@ -125,7 +125,7 @@ e, dw = drv.compute(max_bond=2000, n_sweeps=20, e_conv=1e-9,
 
 Sweep *s* runs with amplitude `noise[s]` (relative to tr ρ); sweeps beyond the list run
 noise-free. A noisy sweep perturbs the optimization in two places, both scaled by the
-amplitude and both needed — the traps come in two mechanisms:
+amplitude — the traps come in two mechanisms:
 
 - **Density enrichment.** Every decimation mixes the per-operator channel densities
   Σ_O tr_env[(O⊗1)Ψ][(O⊗1)Ψ]ᵀ into ρ, over the consumed block's stored operators
@@ -138,9 +138,15 @@ amplitude and both needed — the traps come in two mechanisms:
   ever expanding toward the lower root — this half of the trap survives ANY density-side
   term, even at a bond whose two-site space is complete. A hash-indexed, sector-conserving
   jitter of the guess makes the residual nonzero; the subspace minimum is then free to
-  leave the root. This half alone can be switched off (`noise_jitter`, the gate table
-  below) — it conserves only `(N, 2Sz)`, so it is the suspect in issue #15's quintet, and
-  the two halves had no way to be measured apart.
+  leave the root.
+
+`noise_jitter` (the gate table below) drops the second half and keeps the first, which is
+block2's noise model. Measured on the three published cells, the two halves are not
+symmetric: **the jitter carries every escape** — on the OH band the density half alone
+reproduces the noiseless trap to the last digit, and on N2 bd = 8 it lands slightly *worse*
+than no noise — and the jitter also causes the one known regression, issue #15's quintet,
+because it conserves only `(N, 2Sz)`. Numbers in `docs/pyscf.qmd` §"A cell where the schedule
+makes things worse".
 
 Rules of thumb:
 
