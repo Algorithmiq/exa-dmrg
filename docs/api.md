@@ -138,7 +138,9 @@ amplitude and both needed — the traps come in two mechanisms:
   ever expanding toward the lower root — this half of the trap survives ANY density-side
   term, even at a bond whose two-site space is complete. A hash-indexed, sector-conserving
   jitter of the guess makes the residual nonzero; the subspace minimum is then free to
-  leave the root.
+  leave the root. This half alone can be switched off (`noise_jitter`, the gate table
+  below) — it conserves only `(N, 2Sz)`, so it is the suspect in issue #15's quintet, and
+  the two halves had no way to be measured apart.
 
 Rules of thumb:
 
@@ -212,6 +214,12 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 | `dav_rtol_warm` | `DMRG_QOPS_DAV_RTOL_WARM` | float (0 = off) | LOOSER threshold for the first `dav_warm_sweeps` sweeps (early sweeps refine the basis anyway — tight per-bond convergence there only buys matvecs) |
 | `dav_warm_sweeps` | `DMRG_QOPS_DAV_WARM_SWEEPS` | int (0) | how many leading sweeps use `dav_rtol_warm` |
 | `host_davidson` | `DMRG_QOPS_HOST_DAVIDSON` | bool (false) | kill switch: force the host Davidson loop (device matvec per iteration, subspace on CPU). Debug/fallback only — much slower. |
+
+### Perturbative noise
+
+| tuning key | env var | type (default) | function |
+|---|---|---|---|
+| `noise_jitter` | `DMRG_NOISE_JITTER` | tristate (−1 = on) | which halves of a `noise` sweep perturb. −1/1 = both (default): density enrichment in the decimation **and** the guess jitter in the bond solve. 0 = kill switch for the jitter — density enrichment only, which is block2's noise model. The A/B isolation gate for the two halves (issue #15); inert on a sweep whose amplitude is 0, so it changes nothing without a `noise` schedule |
 
 ### Matvec plan / complementary-operator forming
 

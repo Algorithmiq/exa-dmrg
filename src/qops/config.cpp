@@ -81,6 +81,7 @@ QopsConfig QopsConfig::from_env() {
     c.dav_rtol = env_double("DMRG_QOPS_DAV_RTOL", c.dav_rtol);
     c.dav_rtol_warm = env_double("DMRG_QOPS_DAV_RTOL_WARM", c.dav_rtol_warm);
     c.dav_warm_sweeps = env_int("DMRG_QOPS_DAV_WARM_SWEEPS", c.dav_warm_sweeps);
+    c.noise_jitter = env_tristate("DMRG_NOISE_JITTER");
     c.form_chunk_doubles = env_long("DMRG_COMP_FORM_CHUNK", c.form_chunk_doubles);
     c.form_resident = env_tristate("DMRG_COMP_FORM_RESIDENT");
     c.form_persist_doubles = env_long("DMRG_COMP_FORM_PERSIST", c.form_persist_doubles);
