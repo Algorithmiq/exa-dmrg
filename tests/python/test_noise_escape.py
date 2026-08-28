@@ -83,7 +83,11 @@ class OhTrapBand(unittest.TestCase):
                 self.assertLess(abs(e - self.e_casci), 1e-8)
 
     def test_deterministic(self):
-        # No RNG state anywhere: the same schedule is the same run, to the bit.
+        # No RNG state anywhere: the same schedule is the same run, to the bit. The bond dimension
+        # is NOT a cost knob here, which is worth recording because it looks like one: measured at
+        # 16 instead of 40 this test moved 57.3 s -> 56.9 s. The schedule forces >= len(NOISE) + 2
+        # sweeps whatever M is, and on a 7-orbital cell the per-bond work is far below the
+        # per-launch overhead, so the sweep count is the cost and M is noise in it.
         e1 = self._run(40, NOISE)
         e2 = self._run(40, NOISE)
         self.assertEqual(e1, e2)
@@ -180,10 +184,13 @@ class DmrgciNoise(unittest.TestCase):
             mc.fcisolver.cleanup()
 
     def test_the_trapped_band_escapes_through_the_solver(self):
-        # 16/32/40 trap at +2.64e-03 without a schedule, 24/48 are already clean — the
-        # interleaving is the point, so a schedule that "fixed" the band by degrading the
-        # clean rungs would fail here too.
-        for bd in (16, 24, 32, 40, 48):
+        # One trapped rung and one clean one, NOT the whole band: 16 traps at +2.64e-03 without a
+        # schedule and 24 is already exact, so this still shows the schedule fixing a trap without
+        # degrading a clean point. The full 16/24/32/40/48 ladder is OhTrapBand's job — that gate
+        # owns the claim about the band, this one owns the claim that the attribute REACHES the
+        # engine, and re-running the other three rungs through a second path cost 110 s to
+        # re-prove something already proven.
+        for bd in (16, 24):
             with self.subTest(bd=bd):
                 self.assertLess(abs(self._casci(bd, NOISE) - self.e_casci), 1e-8)
 
