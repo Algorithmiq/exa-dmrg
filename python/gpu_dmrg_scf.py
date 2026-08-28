@@ -1029,6 +1029,87 @@ def _sync_macro_(mc):
     return mc
 
 
+def _sync_micro_(mc):
+    """Rank 0 decides how many CASSCF MICRO-iterations there are. Collective; no-op at 1 rank.
+
+    ``_sync_macro_`` above makes the orbitals rank-0-authoritative once per MACROiteration,
+    because that is where its hook fires. The solves happen in the micro loop, and nothing
+    synchronized that — which is issue #27, and it breaks an ordinary run at TWO ranks on ONE
+    node. ``mc1step.kernel`` (mc1step.py:388-424):
+
+        rota = casscf.rotate_orb_cc(mo, lambda:fcivec, ..., eris, r0, ...)
+        for u, g_orb, njk, r0 in rota:
+            ...
+            casdm1, casdm2, gci, fcivec = casscf.update_casdm(mo, u, fcivec, e_cas, eris, ...)
+
+    **How many times ``rota`` yields is how many DMRG solves this rank performs**, and inside
+    ``rotate_orb_cc`` that count comes out of per-rank floating-point comparisons —
+    ``norm_gorb < conv_tol_grad*.3``, ``norm_gorb > norm_gkf*ah_grad_trust_region``,
+    ``norm_dg > norm_gorb*ah_grad_trust_region``. Under threaded BLAS those norms are not
+    byte-reproducible (#6, which measures the drift between repeat calls in ONE process), so two
+    ranks land on opposite sides of a comparison, run a different number of micro-iterations, and
+    issue a different number of collectives. Measured: at 8 threads one rank ran 110 solves inside
+    a single macroiteration where the 1-thread run took 76 across two. Everything after the
+    divergence is mismatched, and ``_bcast_integrals``' shape check is what notices.
+
+    So rank 0 runs the generator and broadcasts each step; every other rank receives it. That is
+    the rule the whole interface follows — only the solve is parallel, every decision is rank 0's
+    — applied to the one place that still broke it.
+
+    THIS CLOSES THE LOOP rather than patching one symptom, and the reason is worth recording. Once
+    ``u`` and ``g_orb`` come from rank 0, every quantity that feeds a control-flow decision is
+    rank-0-derived: the micro break tests ``norm_t``/``norm_gorb``/``norm_ddm``, the macro
+    convergence test adds ``de`` and ``max_offdiag_u``, and the remaining inputs — ``e_tot`` and
+    ``casdm1`` — come from this solver, whose energy and RDMs are already bit-identical on every
+    rank. The one thing still computed per rank, ``eris = casscf.ao2mo(mo)``, reaches a decision
+    only through ``update_casdm`` -> ``approx_kernel`` -> ``_sync_integrals``, which broadcasts
+    from rank 0, so its drift is washed out before it can matter.
+
+    That is an argument from reading ``mc1step``, not a proof, and it is why the shape guard stays:
+    a future PySCF that decides something from a non-broadcast quantity would surface there — as a
+    message, not as a wrong number. ``mc2step`` and the state-average solvers have their own loops
+    and are not covered; ``hasattr`` is what keeps this to the class that has the method.
+
+    Cost is one ``bcast`` of ``(u, g_orb, njk, r0)`` per micro-iteration — ``u`` is nmo x nmo, so
+    ~2 MB at nao = 500 — against the orbital-rotation work every non-root rank now skips. It is a
+    saving, not an overhead: those ranks were computing N-1 copies and throwing them away.
+    """
+    if launcher_size() < 2 or not hasattr(mc, 'rotate_orb_cc'):
+        return mc
+
+    prior = mc.rotate_orb_cc          # BOUND, so the replacement takes no self — as in _sync_macro_
+
+    def _rota(*args, **kwargs):
+        comm = _resolve_comm(getattr(mc.fcisolver, 'comm', None))
+        if comm is None or comm.Get_size() < 2:
+            yield from prior(*args, **kwargs)
+            return
+        root = comm.Get_rank() == 0
+        # Only rank 0 builds the generator: a non-root rank must not run the orbital rotation at
+        # all, or it is back to computing its own answer and merely being overruled.
+        gen = prior(*args, **kwargs) if root else None
+        try:
+            while True:
+                step = None
+                if root:
+                    try:
+                        step = next(gen)
+                    except StopIteration:
+                        step = None         # None is the sentinel: the generator is exhausted
+                step = comm.bcast(step, root=0)
+                if step is None:
+                    return
+                yield step
+        finally:
+            # pyscf calls rota.close() when the micro loop breaks, which raises GeneratorExit in
+            # here; the inner generator has to be closed too or its frame leaks.
+            if gen is not None:
+                gen.close()
+
+    mc.rotate_orb_cc = _rota
+    return mc
+
+
 def _install(mc, mol, max_bond, e_conv, **kwargs):
     mc.fcisolver = DMRGCI(mol, max_bond=max_bond, e_conv=e_conv, **kwargs)
     # Rank 0's mean field is the one everybody solves against. Done here rather than left to
@@ -1038,6 +1119,7 @@ def _install(mc, mol, max_bond, e_conv, **kwargs):
     sync_orbitals(mc._scf)
     sync_orbitals(mc)
     _sync_macro_(mc)        # ... and keep them synchronized: macroiterations, canonicalization
+    _sync_micro_(mc)        # ... and the micro-iteration COUNT, which is issue #27
     # CASSCF inherits the SCF's chkfile (a NamedTemporaryFile that is deleted with
     # the SCF object); move off it so the MCSCF result survives. CASCI/UCASCI have
     # no chkfile attribute at all and UCASSCF defaults it to None — hence getattr.
