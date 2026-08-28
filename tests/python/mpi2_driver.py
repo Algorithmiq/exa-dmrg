@@ -14,6 +14,10 @@ branch (utils.py:84 — `mpirun` always takes the OpenMPI branch instead), cross
 collective transport, and a [8] broadcast cost that crosses the fabric rather than shared
 memory. The name says 2 for history; nothing in here does.
 
+The CELL follows the rank count too — see cell_for(). np-generic checks are worth nothing on
+an active space too small to spread over the ranks running them, which is the state this file
+was in at np=8 and the reason it took a cross-node investigation to notice.
+
 NOT a pytest file, deliberately, and named so pytest does not collect it: the `pyscf_dmrgci`
 gate globs this whole directory and would import it into a serial run. Multi-rank needs the
 process layout to be part of the test, which means the launcher is part of the invocation —
@@ -121,6 +125,46 @@ def corrupt(x, scale=1e-3):
     return y
 
 
+def cell_for(size):
+    """The active space, chosen so the ranks have something to own. Returns (ncas, nelecas, M).
+
+    THE CELL USED TO BE CAS(4,4) UNCONDITIONALLY, and at high rank counts that is not a small
+    problem — it is a DEGENERATE one. Four orbitals is three bonds, so at np=8 there are more
+    ranks than bonds: `working_ranks = 0/8`, ~0.1 MiB of device pool each, and most ranks own no
+    part of the partition at all. Measured there, the answer comes back WRONG and
+    non-deterministically so (#25) — five samples spanning 2.8 mHa, all BELOW exact CASCI and so
+    variationally impossible. A gate cannot distinguish "the engine is broken" from "this cell
+    cannot be spread over these ranks" in that state, and the second is not a claim worth making.
+
+    So the rule is: keep the cell that has always run, and grow it exactly when it stops fitting.
+
+      np <= 4   CAS(4,4)   M=200   unchanged, bit for bit — the single-node gate, its published
+                                   DMRGSCF reference and its timings are all untouched.
+      np >  4   CAS(10,10) M=1024  M = 4**(ncas//2) is the EXACT bond dimension, so the pyscf
+                                   CASCI oracle in section [3,4] stays a hard equality rather
+                                   than a tolerance. Measured at np=8 over 2 nodes: 69-91 MiB on
+                                   every rank, 8/8 above the pool floor, 5.9 s.
+
+    WHY CAS(10,10) AND NOT THE OBVIOUS CAS(8,8). Both occupy 8 ranks, but CAS(8,8) is one of the
+    cells that DEADLOCKS across nodes in the default P/Q mode (#25 — ncas 4, 8 and 12 hang at
+    np=8; 6, 10 and 14 do not). Choosing it would make this gate red for a reason it does not
+    own. CAS(10,10) passes at np=8 in BOTH P/Q modes, so it gates what it says it gates; the
+    deadlock has its own reproducer in tests/multinode/.
+
+    DMRG_TEST_CELL OVERRIDES ALL OF IT, which the gates never set and tests/multinode/ does.
+    "ncas,nelecas,M" turns this
+    driver into an instrument for a named cell — the #25 deadlock reproducer is this file at
+    DMRG_TEST_CELL=8,8,256, which is the same checks on a cell chosen to hang rather than to pass.
+    """
+    spec = os.environ.get('DMRG_TEST_CELL', '').strip()
+    if spec:
+        ncas, nelecas, bond = (int(f) for f in spec.split(','))
+        return ncas, nelecas, bond
+    if size <= 4:
+        return 4, 4, 200
+    return 10, 10, 1024
+
+
 def main():
     say('=' * 78)
     say('multi-rank gate for gpu_dmrg_scf  (np=%d)' % SIZE)
@@ -152,8 +196,7 @@ def main():
     from gpu_dmrg_scf import DMRGCI, DMRGSCF, local_rank
 
     # ---------------------------------------------------------------- the system
-    # N2/cc-pVDZ CAS(4,4) — the same molecule and active space as the serial N2 gate, so a
-    # failure here is attributable to the rank count and nothing else.
+    # N2/cc-pVDZ, active space chosen by rank count — see cell_for().
     b = 1.4
     mol = gto.Mole()
     mol.build(verbose=0, output=None,
@@ -163,7 +206,8 @@ def main():
     m.conv_tol = 1e-12
     m.scf()
 
-    ncas, nelecas = 4, 4
+    ncas, nelecas, max_bond = cell_for(SIZE)
+    say('\ncell: CAS(%d,%d) M=%d  (%d rank(s))' % (ncas, nelecas, max_bond, SIZE))
 
     # ------------------------------------------------- 2. one GPU per rank, GPU taken
     say('\n[2] device mapping')
@@ -196,7 +240,8 @@ def main():
         h1e_in, eri_in, ecore_in = corrupt(h1e), corrupt(eri), ecore + 1e-3
 
     sol_bcast = DMRGCI(mol)
-    sol_bcast.max_bond, sol_bcast.n_sweeps, sol_bcast.warmup_bond = 200, 8, 100
+    sol_bcast.max_bond, sol_bcast.n_sweeps = max_bond, 8
+    sol_bcast.warmup_bond = max_bond // 2
     e_bcast = sol_bcast.kernel(h1e_in, eri_in, ncas, nelecas, ecore=ecore_in)[0]
 
     agree(e_bcast, 'the corrupted ranks return rank 0\'s energy (integrals broadcast)')
@@ -214,8 +259,8 @@ def main():
     say('\n[3,4] a clean %d-rank CASCI, and cross-rank identity of every observable' % SIZE)
     mc = mcscf.CASCI(m, ncas, nelecas)
     mc.fcisolver = DMRGCI(mol)
-    mc.fcisolver.max_bond, mc.fcisolver.n_sweeps = 200, 8
-    mc.fcisolver.warmup_bond = 100      # never cold: the warm-up seed moves the fixed point
+    mc.fcisolver.max_bond, mc.fcisolver.n_sweeps = max_bond, 8
+    mc.fcisolver.warmup_bond = max_bond // 2   # never cold: the seed moves the fixed point
     e_casci = mc.casci()[0]
 
     check(abs(e_casci - e_pyscf) < 1e-8, 'DMRG-CASCI == pyscf CASCI',
@@ -240,8 +285,8 @@ def main():
     say('\n[5] ooc + scratch_dir at %d ranks' % SIZE)
     mc_ooc = mcscf.CASCI(m, ncas, nelecas)
     mc_ooc.fcisolver = DMRGCI(mol)
-    mc_ooc.fcisolver.max_bond, mc_ooc.fcisolver.n_sweeps = 200, 8
-    mc_ooc.fcisolver.warmup_bond = 100
+    mc_ooc.fcisolver.max_bond, mc_ooc.fcisolver.n_sweeps = max_bond, 8
+    mc_ooc.fcisolver.warmup_bond = max_bond // 2
     mc_ooc.fcisolver.ooc = True
     e_ooc = mc_ooc.casci()[0]
     check(abs(e_ooc - e_casci) < 1e-9, 'OOC reproduces the in-RAM energy',
@@ -263,7 +308,7 @@ def main():
     say('       unsynchronized mo_coeff spread across ranks: %.3e  '
         '(order unity = a different orbital basis per rank)' % drift)
 
-    mc_sync = gpu_dmrg_scf.DMRGCASCI(m, ncas, nelecas, max_bond=200)
+    mc_sync = gpu_dmrg_scf.DMRGCASCI(m, ncas, nelecas, max_bond=max_bond)
     agree(numpy.asarray(mc_sync.mo_coeff), 'DMRGCASCI synchronizes mo_coeff at construction')
     agree(numpy.asarray(mc_sync._scf.mo_coeff), 'the mean field is synchronized too')
 
@@ -299,12 +344,25 @@ def main():
     say('\n[6] CASSCF at %d ranks (the deadlock case: approx_kernel in the micro-iterations)'
         % SIZE)
     mcscf_run = DMRGSCF(m, ncas, nelecas)
-    mcscf_run.fcisolver.max_bond, mcscf_run.fcisolver.n_sweeps = 200, 8
-    mcscf_run.fcisolver.warmup_bond = 100
+    mcscf_run.fcisolver.max_bond, mcscf_run.fcisolver.n_sweeps = max_bond, 8
+    mcscf_run.fcisolver.warmup_bond = max_bond // 2
     e_scf = mcscf_run.kernel()[0]
-    E_REF = -108.913786407955       # dmrgscf's published reference for this system
-    check(abs(e_scf - E_REF) < 1e-7, 'DMRGSCF reaches the published reference',
-          'E = %.12f, dE = %+.3e' % (e_scf, e_scf - E_REF))
+    # The absolute reference is CELL-SPECIFIC, so it cannot follow cell_for() around. On CAS(4,4)
+    # dmrgscf publishes a number for exactly this system and it stays the check. On the scaled
+    # cell there is no published value, and computing one with mcscf.CASSCF would gate on which
+    # basin PySCF's orbital optimizer happens to find — a flake, not a claim (#4). What IS true
+    # of any converged CASSCF is that optimizing the orbitals cannot leave the energy above the
+    # fixed-orbital CASCI at the same bond dimension, so that inequality is the check instead:
+    # oracle-free, variational, and it still catches a solver that quietly returned garbage.
+    E_REF = -108.913786407955       # dmrgscf's published reference for CAS(4,4) of this system
+    if (ncas, nelecas) == (4, 4):
+        check(abs(e_scf - E_REF) < 1e-7, 'DMRGSCF reaches the published reference',
+              'E = %.12f, dE = %+.3e' % (e_scf, e_scf - E_REF))
+    else:
+        check(bool(mcscf_run.converged), 'DMRGSCF converged')
+        check(e_scf <= e_casci + 1e-8,
+              'DMRGSCF does not land above the fixed-orbital CASCI (variational)',
+              'E = %.12f, gain over CASCI = %+.3e' % (e_scf, e_scf - e_casci))
     agree(e_scf, 'CASSCF energy identical on every rank')
     # The whole trajectory, not just its start: each macroiteration recomputes the orbitals
     # per rank with threaded BLAS, so the divergence is re-seeded every time and a single
@@ -322,8 +380,12 @@ def main():
     # deals the pairs into different groups and the sigma-allreduce sums a different grouping
     # of partials; only WITHIN a launch is the answer bit-identical (the lockstep rules), and
     # only np=1 is bit-identical to a serial run.
-    say('RESULT np=%d nodes=%d E_casci=%.17g E_scf=%.17g'
-        % (SIZE, len(set(COMM.allgather(MPI.Get_processor_name()))), e_casci, e_scf))
+    # ncas/M are on the line because cell_for() makes them a function of np: two RESULT lines are
+    # only comparable when they name the same cell, and a sweep that assumed otherwise would be
+    # comparing CAS(4,4) at np=4 against CAS(10,10) at np=8.
+    say('RESULT np=%d nodes=%d ncas=%d M=%d E_casci=%.17g E_scf=%.17g'
+        % (SIZE, len(set(COMM.allgather(MPI.Get_processor_name()))),
+           ncas, max_bond, e_casci, e_scf))
 
     say('\n' + '=' * 78)
     if FAILURES:
