@@ -2,6 +2,8 @@
 
 #include <string>
 
+#include "common/rssmark.hpp"  // the scope name doubles as the memory-sampler phase
+
 // Named-scope wall-clock profiler for the HOST-bound construction phases (build_comp / grow_renorm
 // — the parts that are NOT the GPU matvec, see [BSGPU] for that). The BD=1000 benzene run showed
 // build (~30%) + grow (~25%) dominate the wall time and are CPU-bound, but with NO sub-breakdown.
@@ -27,14 +29,21 @@ void cprof_add(const char* name, double seconds);
 void cprof_print();                       // print buckets (descending) to stderr, then reset
 double cprof_get(const char* name);       // cumulative seconds in one bucket (0 if none) — for per-sweep deltas
 
-// RAII scope: accumulates wall time into bucket `name` for the lifetime of the object. No-op (one
-// branch) when profiling is off, so it is safe to leave in hot host paths.
+// RAII scope: accumulates wall time into bucket `name` for the lifetime of the object (one branch
+// when profiling is off, so it is safe to leave in hot host paths) and names the host-memory phase
+// for the RSS sampler (rssmark) for the same lifetime — the memory peaks come out under the same
+// names as the timings.
 struct CProfScope {
     const char* name;
     bool active;
     double t0;
-    explicit CProfScope(const char* n) : name(n), active(cprof_on()), t0(active ? cprof_now() : 0.0) {}
-    ~CProfScope() { if (active) cprof_add(name, cprof_now() - t0); }
+    explicit CProfScope(const char* n) : name(n), active(cprof_on()), t0(active ? cprof_now() : 0.0) {
+        rss_phase_push(n);
+    }
+    ~CProfScope() {
+        rss_phase_pop();
+        if (active) cprof_add(name, cprof_now() - t0);
+    }
     CProfScope(const CProfScope&) = delete;
     CProfScope& operator=(const CProfScope&) = delete;
 };

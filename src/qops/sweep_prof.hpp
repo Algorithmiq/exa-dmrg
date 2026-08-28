@@ -97,6 +97,9 @@ struct ProfSnap {
     double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0, g_sh = 0;  // g_sh: grow S/H rank-merge (MPI)
     double sh_pk = 0, sh_xf = 0, sh_un = 0;  // flat-merge split (pack/transport/unpack — reduceSH)
     double sh_sy = 0, sh_uni = 0, sh_pad = 0;  // merge rendezvous / union-fallback / key-union pad
+    double mv_sig = 0, mv_kb = 0;  // the distributed Davidson's per-iteration device collectives
+    double mv_dg = 0, mv_pb = 0;   // per-bond Ψ-sized collectives (diagonal completion, Ψ hand-off)
+
     double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0;  // decimate sub-splits (ρ/eigh/F3-share/assemble)
     double d_noi = 0;  // decimate/noise — the perturbative-noise density mix (noisy sweeps only)
     double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0;  // gpu_proj internals

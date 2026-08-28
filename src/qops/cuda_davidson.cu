@@ -5,6 +5,7 @@
 // tolerance-safe: cuBLAS reductions (dot/nrm2 orders) and CGS2 orthogonalization instead of MGS2.
 #include "qops/cuda_comp.hpp"
 #include "qops/config.hpp"
+#include "common/cprof.hpp"    // CProfScope — attribute the two per-iteration device collectives
 #include "qops/cuda_gemm.hpp"  // gpu_allreduce_region / gpu_bcast_region — device-collective transport
 
 #include "common/cuda_runtime.hpp"  // cuda_available()
@@ -200,8 +201,13 @@ double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h
         hx.apply_dev(dV.p + static_cast<std::size_t>(k) * n, dW.p + static_cast<std::size_t>(k) * n);
         // Multi-rank: the µ-terms are rank-distributed, so this W column is a PARTIAL σ — sum it
         // across ranks. Every rank then holds the same full σ and the subspace stays in lockstep.
-        if (nranks > 1)
+        if (nranks > 1) {
+            // Per-iteration σ completion: |σ| bytes per rank per iteration, and the VOLUME does not
+            // shrink with the rank count (every rank ends up with the full σ) — it grows with M².
+            // Scoped so it stops hiding inside the matvec's unattributed host time.
+            CProfScope _sr("mv/sigma-reduce");
             gpu_allreduce_region(dW.p + static_cast<std::size_t>(k) * n, static_cast<std::size_t>(n));
+        }
         ++k;
         // Hss = Vᵀ·W (k×k, column-major) — one GEMM; only k² doubles cross PCIe. Same matrix the
         // host loop builds from k² block-sparse dots (dot(V_i, W_j)).
@@ -262,7 +268,10 @@ double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h
         // so without this the ranks' subspaces drift apart — and the Allreduced σ then mixes
         // matvecs of DIFFERENT vectors, a feedback that amplifies the drift exponentially until
         // the Rayleigh problem is garbage. One Bcast per iteration keeps V bit-identical.
-        if (nranks > 1) gpu_bcast_region(dR.p, static_cast<std::size_t>(n), 0);
+        if (nranks > 1) {  // Krylov lockstep (mandatory: without it the ranks drift to NaN)
+            CProfScope _kb("mv/krylov-bcast");
+            gpu_bcast_region(dR.p, static_cast<std::size_t>(n), 0);
+        }
         check_cublas(cublasDcopy(h, n, dR.p, 1, dV.p + static_cast<std::size_t>(k) * n, 1), "append v");
     }
     if (!have_x) throw std::runtime_error("gpu_davidson: no iteration completed");

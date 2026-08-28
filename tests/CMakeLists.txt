@@ -410,6 +410,18 @@ add_test(NAME qops_sweep_gpu_devred_mpi2
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_gpu_devred_mpi2 PROPERTIES
     ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_QOPS_S_DEVICE_REDUCE=1;${QOPS_MPI_ENV}")
+# Same, with a forming budget so small that the on-demand P/Q output regions and the comp-S region
+# must be SLABBED, and — the point of this budget — the P/Q partition MIXES whole sector pairs with
+# output ranges of a pair too large to fit. A mismatch between a slab's output range and what its
+# entries expect corrupts the complementary operators, which shows up as an energy BELOW FCI (the
+# lossless assertion above catches it; measured -2.72 vs -2.17 before the packing rule was fixed).
+# The other budgets in the suite exercise only all-whole or all-range partitions.
+add_test(NAME qops_sweep_gpu_slabmix_mpi2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 $<TARGET_FILE:test_qops_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_slabmix_mpi2 PROPERTIES
+    ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_QOPS_S_DEVICE_REDUCE=1;DMRG_WASTACK_CHUNK=32;${QOPS_MPI_ENV}")
 # OOC under MPI: every rank pages its own replica into its own (host_pid_token) scratch dir; the
 # in-memory and OOC energies must stay bit-identical per rank.
 add_test(NAME qops_ooc_mpi2
@@ -516,5 +528,5 @@ set_tests_properties(
   pyscf_dmrgci_mpi2 twogpu_2rank
   qops_gpu qops_gpu_renorm qops_gpu_renorm_oddl cuda_gemm cuda_resident
   qops_sweep_gpu qops_sweep_gpu_rolling qops_sweep_gpu_mpi2 qops_sweep_gpu_devred_mpi2
-  qops_sweep_gpu_modeA qops_sweep_gpu_modeA_mpi2
+  qops_sweep_gpu_slabmix_mpi2 qops_sweep_gpu_modeA qops_sweep_gpu_modeA_mpi2
   PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")

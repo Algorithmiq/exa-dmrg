@@ -313,6 +313,11 @@ class GpuBondCtx;  // per-bond device-resident operator context (qops/cuda_gemm.
 // measurement/RDM passes; owner broadcast, des rebuilt as the transpose), qops_localize_stores
 // closes the window (foreign values back to stubs / audit NaN). Both are collective when the
 // distribution or the poison audit is active, and no-ops otherwise.
+// Resolved store-distribution mask (config dist_stores; 0 at one rank): bit 0 = cre/des are
+// owner-share distributed (foreign entries carry structure only), bit 1 = the same for the
+// complementary S. Consumers that must not compute or read what they do not own consult it.
+int qops_dist_stores_mask();
+
 void qops_hydrate_cd(RenormBlock& X, bool force_host = false);
 void qops_localize_stores(RenormBlock& X);
 // Scrub a dying block's stored data pointers from every live GPU registry — MANDATORY before a

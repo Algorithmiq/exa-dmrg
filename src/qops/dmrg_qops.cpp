@@ -1,6 +1,7 @@
 #include "qops/dmrg_qops.hpp"
 
-#include <malloc.h>  // malloc_trim: return the warm-up's freed transient to the OS before the sweep
+#include <malloc.h>
+#include <unistd.h>  // gethostname — the failing-node id in the device-selection error  // malloc_trim: return the warm-up's freed transient to the OS before the sweep
 
 #include <algorithm>
 #include <filesystem>  // per-sweep OOC scratch-directory size in the profiling summary
@@ -103,17 +104,25 @@ void pack_apply_unpack(DotBlockVec& v, Op&& op) {
 }
 
 // Sum a rank-partial σ across ranks, in place (the µ-terms are rank-distributed, so each rank's
-// matvec yields a partial σ). No-op with a 1-rank communicator.
+// matvec yields a partial σ). No-op with a 1-rank communicator. Ψ-sized, so it goes through the
+// device transport when one is up (pinned staging + NVLink/GPUDirect): the containerized host MPI
+// moves these buffers through shared-memory copy-in/copy-out at a fraction of that rate, and this
+// runs once per bond for the diagonal plus once per iteration on the host matvec path.
 void allreduce_dbv(DotBlockVec& v) {
     if (qops_mpi().size <= 1) return;
-    pack_apply_unpack(v, [](std::vector<double>& b) { qops_allreduce_sum(b.data(), b.size()); });
+    pack_apply_unpack(v, [](std::vector<double>& b) {
+        if (qops_nccl_available()) gpu_allreduce_host_region(b.data(), b.size());
+        else qops_allreduce_sum(b.data(), b.size());
+    });
 }
 
 // Broadcast rank 0's vector to all ranks, in place (makes rank 0's converged Ψ authoritative).
+// Ψ-sized — same transport reasoning as allreduce_dbv.
 void bcast_dbv(DotBlockVec& v) {
     if (qops_mpi().size <= 1) return;
-    pack_apply_unpack(
-        v, [](std::vector<double>& b) { qops_bcast_bytes(b.data(), b.size() * sizeof(double)); });
+    pack_apply_unpack(v, [](std::vector<double>& b) {
+        qops_bcast_bytes(b.data(), b.size() * sizeof(double));
+    });
 }
 
 // Block-sparse Davidson eigensolver: the wavefunction and the
@@ -503,6 +512,10 @@ void ensure_block_pq(SweepCtx& c, RenormBlock& X, const std::vector<int>& ext,
         addops(X.B);
         c.formpq_ctx.add(cb, cs);
         c.formpq_ctx.set_parent(stash);  // stub A/B sources resolve through the chain
+        // The previous grow's executor pool (uploaded operands, res/out scratch) is dead weight
+        // here; free it so the forming's collective resident vote sees the VRAM it can really use
+        // (the matvec plan build releases it as well, but only after this forming).
+        gpu_res_release_buffers();
         X.P = form_comp_P_gpu(X, c.ints, ext, &c.formpq_ctx, &c.formpq_pout);
         X.Q = form_comp_Q_gpu(X, c.ints, ext, &c.formpq_ctx, &c.formpq_qout);
         c.formpq_blk = &X;  // for the stale-shell clear at release
@@ -547,6 +560,7 @@ void ensure_block_pq(SweepCtx& c, RenormBlock& X, const std::vector<int>& ext,
 double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
                   std::vector<SZ>& qR) {
     const bool sys_normal = (b + 1) <= (c.K - 1 - b);
+    rss_phase_push("plan");  // bond preparation through plan.build: hydration, P/Q forming, fh, plan
     // Distributed cre/des: the dot-extension facs (2-index dot pairs, the P/Q extension) borrow
     // stored cre/des host pointers across ownership, so the SOLVE runs inside a hydration window
     // — full values in RAM for the two current blocks, stubs at rest everywhere else (the pager
@@ -685,6 +699,7 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
     CompBatched plan;  // built once per bond, reused across Davidson iterations
     plan.build(std::move(fh));
     if (c.prof) rss_mark();
+    rss_phase_pop();
     plan.set_use_gpu(c.use_gpu);
     plan.set_chunk_budget(c.opts.gpu_chunk_doubles);  // <=0 → cfg/adaptive (handled in comp_plan)
     plan.set_plan_batch(c.opts.plan_batch);
@@ -711,14 +726,17 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
         // [vram2]: the RESIDENT device buffers that live OUTSIDE the executor g_res pool — the
         // [vram] "pool-peak" only counts d_op/U/V, so it misses these. Their sum is the "consumed −
         // pool-peak" gap. At np>1 the P/Q are owner-sliced but these coexist with the matvec d_op;
-        // this line attributes exactly where the non-pool VRAM goes (formpq resident P/Q, the A/B
-        // stash, the process-lifetime forming scratch, and the host-collective staging).
+        // this line attributes exactly where the non-pool VRAM goes (formpq resident P/Q, the
+        // hydrated cre/des region, the A/B stash, the process-lifetime forming scratch and the
+        // host-collective staging). The cd region is the per-bond ~4·K·M²·fill one that does NOT
+        // shrink with the rank count — the figure to watch when scaling K or M.
         auto MB = [](std::size_t b) { return b / 1048576.0; };
         std::fprintf(stderr,
-            "  [vram2] formpq qout=%.0f pout=%.0f ctx=%.0f · A/B-stash=%.0f · region-scratch=%.0f · "
-            "host-stage=%.0f MB · free=%.0f MB\n",
+            "  [vram2] formpq qout=%.0f pout=%.0f ctx=%.0f · cd-region=%.0f · A/B-stash=%.0f · "
+            "region-scratch=%.0f · host-stage=%.0f MB · free=%.0f MB\n",
             MB(c.formpq_qout.resident_bytes()), MB(c.formpq_pout.resident_bytes()),
-            MB(c.formpq_ctx.resident_bytes()), MB(g1ok ? g1ok->resident_bytes() : 0),
+            MB(c.formpq_ctx.resident_bytes()), MB(c.cd_ctx.resident_bytes()),
+            MB(g1ok ? g1ok->resident_bytes() : 0),
             MB(gpu_region_scratch_bytes()), MB(gpu_hr_staging_bytes()), MB(gpu_free_vram_bytes()));
     }
     if (c.prof) c.tim.build += steady_now() - tb0;
@@ -730,10 +748,32 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
     // part ... serial part of the Davidson diagonalization ... executed only on CPU"). psiBv
     // carries the prediction/cross-sweep guess in and the converged vector out; the sector
     // restriction is structural (only target-sector blocks exist), so no explicit mask is needed.
+    // DMRG_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object
+    // footprints at each stage of the solve (rank 0). The host peak at scale is dominated by
+    // ψ-SIZED objects (each ~M²·fill doubles), so what matters is how many coexist.
+    const bool rss_trace = std::getenv("DMRG_RSS_TRACE") && qops_mpi().rank == 0;
+    auto rmb = [](const DotBlockVec& v) { return dbv_doubles(v) * 8.0 / 1048576.0; };
+    // in-use = live malloc bytes (real residency), retained = freed but kept in the arenas
+    // (fragmentation malloc_trim could not return); mmap'd big blocks show in neither.
+    auto heap_line = [](char* buf, std::size_t n) {
+        const struct mallinfo2 mi = mallinfo2();
+        std::snprintf(buf, n, "use=%.0fMB ret=%.0fMB mmap=%.0fMB", mi.uordblks / 1048576.0,
+                      mi.fordblks / 1048576.0, mi.hblkhd / 1048576.0);
+    };
+    char hb[96];
+    if (rss_trace) {
+        heap_line(hb, sizeof hb);
+        std::fprintf(stderr, "[rss] b=%d entry rss=%.0fMB psi=%.0fMB %s\n", b, rss_vmrss_mb(),
+                     rmb(psiBv), hb);
+    }
+    rss_phase_push("davidson");  // diagonal + Krylov solve (the device plan build lands inside)
     DotBlockVec dvDiag = plan.diagonal_bs();
     // Multi-rank: the diagonal is term-sliced like the matvec (each contribution counted once
     // globally) — sum the partials so every rank preconditions with the full diagonal.
-    allreduce_dbv(dvDiag);
+    { CProfScope _dg("mv/diag-reduce"); allreduce_dbv(dvDiag); }
+    if (rss_trace)
+        std::fprintf(stderr, "[rss] b=%d diag  rss=%.0fMB diag=%.0fMB\n", b, rss_vmrss_mb(),
+                     rmb(dvDiag));
     // Canonicalize the guess to THIS bond's block structure (dim-checked): a stale cross-sweep
     // guess lives in a different basis and must be dropped, not mis-shaped.
     const double seed_n0 = c.opts.cfg.debug ? norm(psiBv) : 0.0;
@@ -804,10 +844,16 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
         // Make rank 0's converged Ψ and energy authoritative: decimation, grow and prediction
         // then run on bit-identical data on every rank, so per-solve FP drift across ranks can
         // never accumulate across bonds (the replicated-operator model depends on this).
-        bcast_dbv(psiBv);
+        { CProfScope _pb("mv/psi-bcast"); bcast_dbv(psiBv); }
         qops_bcast_double(e);
     }
     if (c.prof) { c.tim.mv += steady_now() - tm0; rss_mark(); }
+    rss_phase_pop();
+    if (rss_trace) {
+        heap_line(hb, sizeof hb);
+        std::fprintf(stderr, "[rss] b=%d dav   rss=%.0fMB psi=%.0fMB diag=%.0fMB %s\n", b,
+                     rss_vmrss_mb(), rmb(psiBv), rmb(dvDiag), hb);
+    }
     // The solve's hydration windows stay open: the grow consumes one of the two blocks next and
     // reuses its window (cd_hydrated); the driver closes both right after the grow.
     return e;
@@ -882,20 +928,67 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     }
     // Explicit CUDA device selection. Must precede the first CUDA call of the process — the
     // cuBLAS handle and the device pools pin the then-current device (see cuda_gemm.hpp).
-    if (opts.gpu_device >= 0 && !gpu_set_device(opts.gpu_device))
-        std::fprintf(stderr, "[qops] warning: cudaSetDevice(%d) failed — using the default device\n",
-                     opts.gpu_device);
+    if (opts.gpu_device >= 0) {
+        if (const char* err = gpu_set_device_error(opts.gpu_device)) {
+            // Identify the failing HOST: on a large allocation this is typically ONE broken
+            // node (driver/cgroup), and an anonymous warning cannot say which one to exclude.
+            char host[128] = "?";
+            gethostname(host, sizeof host);
+            const char* pid = std::getenv("SLURM_PROCID");
+            char msg[384];
+            std::snprintf(msg, sizeof msg,
+                          "[qops] cudaSetDevice(%d) failed on host %s (SLURM_PROCID=%s): %s "
+                          "(visible devices: %d)",
+                          opts.gpu_device, host, pid ? pid : "?", err, gpu_device_count());
+            // GPU requested + multi-rank: a rank without its device silently demotes the WHOLE
+            // job to the CPU executor (use_gpu is an allreduce-min) — fail loudly instead so
+            // the broken node is excluded rather than the job burning its allocation on CPU.
+            if (opts.gpu && qops_mpi().size > 1) throw std::runtime_error(msg);
+            std::fprintf(stderr, "%s — using the default device\n", msg);
+        }
+    }
     if (opts.n_threads > 0) omp_set_num_threads(opts.n_threads);  // else inherit OMP_NUM_THREADS
-    // Bound host RSS against glibc arena retention. The per-bond build_comp transient (fh — tens
-    // of GB at high M) is built and freed EVERY bond, but glibc's DYNAMIC mmap threshold ratchets
-    // up as large blocks are freed (it bets on reuse), so freed operator blocks fall back into the
-    // arena and accumulate instead of returning to the OS — RSS then runs a multiple of the live
-    // working set. Pinning a FIXED M_MMAP_THRESHOLD disables that ratchet: every block above it is
-    // mmap'd and munmap'd straight back to the OS on free. 1 MB catches the byte-dominant operator
-    // blocks (d_max² sector blocks) while the many tiny block-sparse pieces stay in the arena;
-    // M_TRIM_THRESHOLD returns the arena top eagerly.
-    mallopt(M_MMAP_THRESHOLD, 1 << 20);
-    mallopt(M_TRIM_THRESHOLD, 16 << 20);
+    // Bound host RSS against glibc arena retention. The per-bond transients (block payloads of
+    // the OOC block lifecycle, plan staging, forming scratch — GBs at high M) are built and
+    // freed EVERY bond, but freed arena chunks get pinned by interleaved younger live
+    // allocations, so neither the per-bond malloc_trim nor glibc's own heuristics return them —
+    // RSS then RATCHETS by ~the transient size per bond (measured: live `use` flat while
+    // freed-but-retained climbed 300-400 MB/bond, OOM-fatal at production scale). Two policies:
+    // The policy: a FIXED M_MMAP_THRESHOLD (disables glibc's dynamic ratchet) low enough to
+    // catch the byte-dominant sector-block payloads — everything above it is mmap'd and
+    // munmap'd straight back to the OS on free. 128 KB covers the mid-M ramp blocks that 1 MB
+    // left in the arenas; measured on the ramp trace it turns the monotone per-bond retention
+    // climb into a bounded plateau at a few-percent page-fault cost. An M_ARENA_MAX cap was
+    // measured too and REJECTED as the default: it buys little extra RSS over the threshold
+    // alone but serializes the allocator under the OMP sections (the cost grows with
+    // threads/rank). Both knobs stay env-overridable for tuning: DMRG_MALLOC_MMAP_KB
+    // (0 = glibc default incl. its dynamic ratchet), DMRG_MALLOC_ARENAS (0 = glibc default).
+    {
+        const char* mk = std::getenv("DMRG_MALLOC_MMAP_KB");
+        const long mmap_kb = mk ? std::atol(mk) : 128;
+        if (mmap_kb > 0) mallopt(M_MMAP_THRESHOLD, static_cast<int>(mmap_kb) << 10);
+        mallopt(M_TRIM_THRESHOLD, 16 << 20);
+        const char* ar = std::getenv("DMRG_MALLOC_ARENAS");
+        const long arenas = ar ? std::atol(ar) : 0;
+        if (arenas > 0) mallopt(M_ARENA_MAX, static_cast<int>(arenas));
+    }
+    // Host-memory sampler (common/rssmark): phase-attributed RSS peaks for the sweep summary and
+    // the per-rank alarm/abort. DMRG_RSS_ALARM_MB (default 60000, 0 = off) prints an escalation
+    // line per 20 GB step; DMRG_RSS_LIMIT_MB (default off) ends the process with a diagnosis
+    // before the cgroup OOM killer would — a kernel OOM kill leaves no trace of which rank grew
+    // where. Sampled every DMRG_RSS_SAMPLE_MS (default 100), so a limit needs only the headroom
+    // one sample period of growth can add.
+    {
+        char host[128] = "?";
+        gethostname(host, sizeof host);
+        char tag[192];
+        std::snprintf(tag, sizeof tag, "rank %d host %s", qops_mpi().rank, host);
+        const char* a = std::getenv("DMRG_RSS_ALARM_MB");
+        const char* l = std::getenv("DMRG_RSS_LIMIT_MB");
+        const char* sp = std::getenv("DMRG_RSS_SAMPLE_MS");
+        rss_sampler_start(tag, a ? std::atol(a) : 60000L, l ? std::atol(l) : 0L, sp ? std::atoi(sp) : 100);
+        rss_phase_clear();
+    }
     // Profiling verbosity (opts.profiling, Python-kwarg only): 1 = warmup + per-sweep summary
     // (mem/VRAM + a per-sweep timing tree), 2 = + per-bond blocks, 3 = + deep debug (hashes, arena
     // fragmentation, plan signatures). prof gates the per-phase timers/summaries; per_bond the bond
@@ -1009,6 +1102,20 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     // the engine's residual save/load waits (what async could NOT hide), not the full I/O. sweep_phase flips
     // true just before the sweep loop (warm-up disk writes are excluded from the sweep OOC rows).
     bool sweep_phase = false;
+    // DMRG_RSS_TRACE: the bond's host-memory peaks by phase (rank 0) — the sampler's attribution,
+    // so a within-phase transient shows up here with its name even when no mark point sees it.
+    const bool rss_trace = std::getenv("DMRG_RSS_TRACE") && root;
+    auto rss_bond_peaks_line = [&](int b) {
+        if (!rss_trace) return;
+        const RssPeaks pk = rss_phase_peaks_bond();
+        std::string line;
+        for (std::size_t i = 0; i < pk.size() && i < 6; ++i) {
+            char e[160];
+            std::snprintf(e, sizeof e, "%s%s %.0f", i ? " · " : "", pk[i].first.c_str(), pk[i].second);
+            line += e;
+        }
+        std::fprintf(stderr, "[rss] b=%d peaks(MB): %s\n", b, line.c_str());
+    };
     auto saveL = [&](int i) { if (use_ooc) ooc->save('L', i, Lblk[i]); };
     auto saveR = [&](int i) { if (use_ooc) ooc->save('R', i, Rblk[i]); };
     auto freeL = [&](int i) {
@@ -1126,6 +1233,22 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                                                  /*with_factors=*/false, /*sys_normal=*/true,  // the same way
                                                  /*both=*/true, /*only_h=*/true);
         if (prof) { tim.build += now() - tp; tp = now(); }
+        // The warm-up step is DENSE by design (one (4·dim)² matrix per orbital, eigen-decomposed
+        // whole): dim is the warm-up cap, so an unset warmup_bond makes it the production bond
+        // dimension — 10 GB of matrix and an O((4M)³) eigensolve per orbital, allreduced on top.
+        // Fail with the reason instead of thrashing into it.
+        if (const std::size_t dd = static_cast<std::size_t>(4 * Xr.dim())) {
+            const double gb = static_cast<double>(dd) * dd * sizeof(double) / 1e9;
+            if (gb > 8.0) {
+                char msg[256];
+                std::snprintf(msg, sizeof msg,
+                              "[qops] warm-up: the dense H fold at orbital %d would be %.1f GB "
+                              "(4·dim = %zu) — set warmup_bond (a few hundred) so the warm-up "
+                              "truncates before the main sweeps grow the bond dimension",
+                              k, gb, dd);
+                throw std::runtime_error(msg);
+            }
+        }
         // Multi-rank: the H fold above is PARTIAL (zero-weighted off-owner contributions in
         // the builders) — complete the dense matrix so every rank derives the identical basis.
         DenseMatrix Hd = materialize_env(Hs.H);
@@ -1473,6 +1596,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         // forward (b = 0 .. K-2): solve each bond, grow the left block L[b] (b≥1).
         for (int b = 0; b <= K - 2; ++b) {
             bond_dw = std::numeric_limits<double>::quiet_NaN();  // set by this bond's decimation
+            rss_set_bond(b);
             bond_e = std::numeric_limits<double>::quiet_NaN();   // set by this bond's solve
             const BondSnap bsnap = bond_snap();
             // OOC: reload this bond's cross-sweep warm-start from disk — skipped when the White
@@ -1493,6 +1617,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 // device copies. THIS is the offload's RAM saving: the grown side's A/B never
                 // re-enter host memory. The other side (R, grown in the previous backward half)
                 // has no live stash → hydrated per bond (a bounded transient, freed at freeR).
+                RssPhase _h("hydrate");
                 const bool covL = g1prev && !g1prev->empty() && g1prevBond == b - 1;
                 if (b >= 1) hydrate_ab(ensureL(b - 1), 'L', b - 1, covL);
                 if (b <= K - 3) hydrate_ab(ensureR(b + 2), 'R', b + 2, false);
@@ -1526,16 +1651,19 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 // Owner-partitioned like every store consumer: under distribution exactly the
                 // owned entries hold complete values (foreign stubs are skipped defensively);
                 // the mix allreduces across ranks.
+                rss_phase_push("decimate");
                 NoiseSource ns;
                 if (noise_lam > 0.0) noise_ops(ensureL(b - 1), ns, noise_lam);
                 CsysBc[b] = decimate_sys_bs(psiBv, ML, MR, qL, max_bond, &bond_dw,
                                             ns.lambda > 0.0 ? &ns : nullptr);
                 sweep_dw = std::max(sweep_dw, bond_dw);
+                rss_phase_pop();
                 if (prof) { tim.decimate += now() - t0; t0 = now(); }
                 if (measuring) measure_bond(b, psiBv, &CsysBc[b]);
                 if (prof && measuring) t0 = now();  // keep the grow timer clean of the hook
                 // Renormalization (Eqs. 15-18): grow the system block by site b and project Cᵀ·O·C per
                 // operator (no dense 4M materialization). On the GPU when use_gpu, else CPU — bit-faithful.
+                rss_phase_push("grow");
                 qops_purge_block_keys(Lblk[b]);  // the prior sweep's block dies on assignment below
                 if (use_gpu) {
                     // Reference Lblk[b-1]'s resident A,B (if the previous grow stashed them) as the
@@ -1579,15 +1707,21 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                     Lblk[b] = grow_renorm_bs(ensureL(b - 1), b, ints, complement(0, b), CsysBc[b]);
                 }
                 if (prof) { tim.grow += now() - t0; rss_mark(); }
+                if (std::getenv("DMRG_RSS_TRACE") && root)
+                    std::fprintf(stderr, "[rss] b=%d grow  rss=%.0fMB psi=%.0fMB pred=%.0fMB\n",
+                                 b, rss_vmrss_mb(), dbv_doubles(psiBv) * 8.0 / 1048576.0,
+                                 dbv_doubles(predBv) * 8.0 / 1048576.0);
                 if (deep && use_ooc)  // leak probe (profiling=3): growing counts over bonds = a prefetch not ensure'd / save not freed
                     std::fprintf(stderr, "    [debug] ooc b=%d ready=%zu pending-saves=%zu\n",
                                  b, ooc->ready_count(), ooc->pending_saves());
                 saveL(b);      // OOC: persist the freshly grown system block (carried into bond b+1)
                 freeL(b - 1);  // predecessor done this sweep (on disk)
+                rss_phase_pop();
             } else if (measuring) {
                 measure_bond(0, psiBv, nullptr);  // bond 0: no decimation — edge isometry
             }
             const double tp0 = prof ? now() : 0;
+            rss_phase_push("predict");
             // White wavefunction transformation: project the converged Ψ into the next bond's basis as
             // a near-exact Davidson guess (block-sparse; harmless if wrong — Davidson reconverges).
             // The untruncated chain edges use the identity isometry, for the OPTIMIZER too: skipping
@@ -1613,6 +1747,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                                  ce.empty() ? 1 : 0, norm(psiBv));
             }
             if (prof) tim.predict += now() - tp0;
+            rss_phase_pop();
+            rss_bond_peaks_line(b);
             if (b >= 1) saveFreeCs(b);  // OOC: persist CsysBc[b] (backward predict reloads it), free RAM
             // Half hand-off: a following backward half STARTS at this bond with unchanged bases
             // (bond K-2's bases were last touched at bond K-3), so the converged Ψ is its exact
@@ -1640,6 +1776,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         // backward (b = K-2 .. 0): solve each bond, grow the right block R[b+1] (b ≤ K-3).
         for (int b = K - 2; b >= 0; --b) {
             bond_dw = std::numeric_limits<double>::quiet_NaN();
+            rss_set_bond(b);
             bond_e = std::numeric_limits<double>::quiet_NaN();
             const BondSnap bsnap = bond_snap();
             if (predBv.empty() && (!frozen || b == K - 2)) loadG("Gb", guessBbv, b);  // see forward
@@ -1648,6 +1785,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
             DotBlockVec& psiBv = guessBbv[b];
             if (!predBv.empty()) psiBv = predBv;
             if (ab_off) {  // mirror of the forward hydration (see there)
+                RssPhase _h("hydrate");
                 const bool covR = g1prev && !g1prev->empty() && g1prevBond == b + 2;
                 if (b <= K - 3) hydrate_ab(ensureR(b + 2), 'R', b + 2, covR);
                 if (b >= 1) hydrate_ab(ensureL(b - 1), 'L', b - 1, false);
@@ -1672,14 +1810,17 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 const int ML = (int)qL.size() / 4, MR = (int)qR.size() / 4;
                 // Perturbative noise, env mirror: the CONSUMED right block's owned channels
                 // (see the forward loop).
+                rss_phase_push("decimate");
                 NoiseSource ns;
                 if (noise_lam > 0.0) noise_ops(ensureR(b + 2), ns, noise_lam);
                 CenvBc[b + 1] = decimate_env_bs(psiBv, ML, MR, qR, max_bond, &bond_dw,
                                                 ns.lambda > 0.0 ? &ns : nullptr);
                 sweep_dw = std::max(sweep_dw, bond_dw);
+                rss_phase_pop();
                 if (prof) { tim.decimate += now() - t0; t0 = now(); }
                 // Renormalization (Eqs. 15-18): grow the env block leftward by site b+1, project Cᵀ·O·C
                 // per operator. On the GPU when use_gpu, else CPU — bit-faithful to grow_renorm_left_bs.
+                rss_phase_push("grow");
                 qops_purge_block_keys(Rblk[b + 1]);  // the prior sweep's block dies on assignment below
                 if (use_gpu) {
                     // X = Rblk[b+2] (the previous backward grow's output). Reference its resident A,B
@@ -1715,8 +1856,10 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                                  b, ooc->ready_count(), ooc->pending_saves());
                 saveR(b + 1);  // OOC: persist the freshly grown env block (carried into bond b-1)
                 freeR(b + 2);  // predecessor done this sweep (on disk)
+                rss_phase_pop();
             }
             const double tp0 = prof ? now() : 0;
+            rss_phase_push("predict");
             // White wavefunction transformation (backward): block-sparse near-exact Davidson guess.
             // Mirror of the forward case — identity isometries at the untruncated chain edges, for
             // the optimizer too (see the forward loop: a skipped edge prediction leaves the edge
@@ -1729,6 +1872,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 predBv = predict_backward_bs(psiBv, cs, ce);
             }
             if (prof) tim.predict += now() - tp0;
+            rss_phase_pop();
+            rss_bond_peaks_line(b);
             if (b <= K - 3) saveFreeCe(b + 1);  // OOC: persist CenvBc[b+1] (forward predict reloads it)
             // Half hand-off (mirror of the forward loop's, and the frozen half's Gf seed): a
             // following forward half starts at THIS bond with unchanged bases — the converged
@@ -1826,6 +1971,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                          t_os, t_ol, T_total > 0 ? 100.0 * (t_os + t_ol) / T_total : 0.0);
         std::fflush(stderr);
     }
+    rss_sampler_stop();  // the memory sampler thread ends with the run (atexit covers exception exits)
     // Session keep-hook: hand the end-of-run state to the caller instead of tearing it down —
     // the retained MPS (isometry chains + final bond-0 Ψ) and the stored blocks (OOC scratch or
     // RAM) back the on-demand measurements (qops/session.hpp). Without a session everything

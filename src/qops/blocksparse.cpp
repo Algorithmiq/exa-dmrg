@@ -212,6 +212,26 @@ BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O) {
     return R;
 }
 
+BlockSparseOp bs_stub_of(const BlockSparseOp& op) {
+    if (op.shell() || op.nblocks() == 0) return op;
+    BlockSparseOp st;
+    st.bra = op.bra;
+    st.ket = op.ket;
+    st.vrows.resize(static_cast<std::size_t>(op.nblocks()));
+    st.vcols.resize(static_cast<std::size_t>(op.nblocks()));
+    st.blk.reserve(static_cast<std::size_t>(op.nblocks()));
+    for (int i = 0; i < op.nblocks(); ++i) {
+        const DenseMatrix& b = op.blk[static_cast<std::size_t>(i)];
+        const int r = b.rows(), c = b.cols(), d = std::min(r, c);
+        st.vrows[static_cast<std::size_t>(i)] = r;
+        st.vcols[static_cast<std::size_t>(i)] = c;
+        DenseMatrix diag(d, 1, 0.0);
+        for (int e = 0; e < d; ++e) diag(e, 0) = b(e, e);
+        st.blk.push_back(std::move(diag));
+    }
+    return st;
+}
+
 void bs_to_stub(BlockSparseOp& op) {
     if (op.shell() || op.nblocks() == 0) return;
     // The full data vectors die here — scrub their keys from every live GPU registry before the

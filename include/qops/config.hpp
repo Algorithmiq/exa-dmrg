@@ -12,6 +12,7 @@
 // translation units can both include it.
 #pragma once
 
+#include <cstddef>  // std::size_t — the forming budget helper below
 namespace dmrg {
 
 struct QopsConfig {
@@ -87,6 +88,13 @@ struct QopsConfig {
                                       // resident renorm batch; <=0 = default (8 Mi)
     int formpq_resident = -1;         // DMRG_FORMPQ_RESIDENT: on-demand P/Q forming output —
                                       // -1 = adaptive VRAM fit, 0 = force host, 1 = force resident
+    long comps_slab_doubles = 0;      // DMRG_COMPS_SLAB: slab size (doubles) of the matvec comp-S
+                                      // region — the unit of its completion collective. Separate
+                                      // from the forming budget because it trades collective
+                                      // BANDWIDTH (bigger slabs = fewer, larger calls) against
+                                      // device scratch only, while the forming budget also sizes
+                                      // the P/Q output slab and the S/H merge's host buffer.
+                                      // 0 = follow the forming budget.
     long wastack_chunk_doubles = 0;   // DMRG_WASTACK_CHUNK: per-group res-pool budget of the
                                       // W·Astack P/Q forming (doubles); <=0 = default (256 Mi)
     long grow_res_chunk_doubles = 0;  // DMRG_GROW_RES_CHUNK: grow projection res-pool cap
@@ -103,6 +111,12 @@ struct QopsConfig {
     // 0 = force OFF (kill switch); 1 = force ON. The grown side's A/B live as stubs + device
     // stash + pager spill and never re-enter host RAM; the other half hydrates per bond.
     int ab_offload = -1;
+    int cd_des_transposed = -1;  // DMRG_QOPS_CD_DES_T: the hydrated cre/des device region stores
+                                 // only cre and resolves each des block as its TRANSPOSE (des =
+                                 // creᵀ exactly), halving the per-bond ~4·K·M² region — the
+                                 // largest device allocation that does not shrink with the rank
+                                 // count, and the one that decides whether a K/M combination fits
+                                 // at all. -1 = auto (on), 0 = materialize des as before.
     int pq_stored = 0;  // DMRG_QOPS_PQ_STORED: 1 = mode A — the GPU grow also renormalizes the
                         // complementary P/Q RECURSIVELY (pair-local; stored/serialized like
                         // A/B; no per-bond forming and no forming communication — the many-node
@@ -146,5 +160,29 @@ struct QopsConfig {
 // the engine runs.
 const QopsConfig& qops_cfg();
 void qops_cfg_set(const QopsConfig& c);
+
+// Device transient budget (doubles) of the on-demand forming paths: the P/Q wastack's per-group
+// res pool, the P/Q resident output slab and the comp-S region slab. Each of those regions grows
+// with the external-pair count × M², so at production bond dimension none of them may be
+// materialized whole — they are formed, cross-rank completed and consumed one budget-sized slab at
+// a time. One output block is the irreducible floor. DMRG_WASTACK_CHUNK overrides.
+// Resolved: does the hydrated cre/des region store cre only (des resolved as its transpose)?
+inline bool qops_cd_des_transposed() { return qops_cfg().cd_des_transposed != 0; }
+
+inline std::size_t qops_forming_budget_doubles() {
+    return qops_cfg().wastack_chunk_doubles > 0
+               ? static_cast<std::size_t>(qops_cfg().wastack_chunk_doubles)
+               : (std::size_t{256} << 20);  // 2 GB
+}
+
+// Slab size of the matvec comp-S region (DMRG_COMPS_SLAB, doubles; falls back to the forming
+// budget). Its completion collective is the largest single cost of a distributed sweep and the
+// achievable rate depends strongly on the call size — measured at np=64 over 16 nodes, ~2 GB calls
+// ran ~16 GB/s while ~0.6 GB calls ran ~5 GB/s. This knob varies that granularity WITHOUT changing
+// the P/Q output slab (device residency) or the S/H merge buffer (host).
+inline std::size_t qops_comps_slab_doubles() {
+    return qops_cfg().comps_slab_doubles > 0 ? static_cast<std::size_t>(qops_cfg().comps_slab_doubles)
+                                             : qops_forming_budget_doubles();
+}
 
 }  // namespace dmrg
