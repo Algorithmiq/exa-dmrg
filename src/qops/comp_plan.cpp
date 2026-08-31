@@ -38,6 +38,7 @@ void CompBatched::set_use_gpu(bool on) {
 // the device Davidson (davidson_bs_gpu), whichever runs first.
 void CompBatched::ensure_gpu_bs() const {
     if (gpu_bs_) return;
+    RssPhase _ph("mvplan");  // the fh + plan-descriptor + upload-staging transient, by name
     const bool prof = bsprof_on();
     gpu_res_release_buffers();  // grow done for the prev bond → free its pool so the matvec reuses VRAM
     const double tb = prof ? bsprof_now() : 0.0;

@@ -258,6 +258,10 @@ BlockSparseOp form_project_H_sys_gpu(const RenormBlock& X, int p, const Integral
 // 4M" to "one operator per thread × 4M" + the (M-dim) result. *projOut must be pre-set by the caller
 // (e.orbs, qn, setbasis) to the kept basis; the returned struct is then empty/unused. projC == nullptr
 // keeps the original behaviour (build the full set, return it) — used by the matvec (factor mode).
+// skip_s: do NOT build the complementary S facs. For the MATVEC build at np>1 with comp_shell they
+// are materialized and then thrown away wholesale — build_comp replaces them with the device-formed,
+// owner-partial + rank-completed S — so their O(K·k²) shell reductions per bond are dead work on
+// every rank. Ignored on the fused (grow) path, where the S projection is the output.
 // skip_pq (test gate): do NOT build the complementary P,Q families (they are formed from the
 // renormalized A,B on the fly — form_comp_P/Q — so the grow need not build/recurse them). The H
 // assembly and S use only A,B,S, so skipping P,Q is safe; the caller forms P,Q afterward.
@@ -266,7 +270,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                               bool with_factors = false, bool sys_normal = true,
                               bool both = false, const BlockC* projC = nullptr,
                               RenormBlock* projOut = nullptr, bool keep_h_fold = false,
-                              bool skip_pq = false, bool comp_shell = false);
+                              bool skip_pq = false, bool comp_shell = false, bool skip_s = false);
 
 // Environment block E = {p} ⊗ X (p the dot, to the LEFT of X — the leftward-grown
 // environment c2+R). Mirror of SysDotOps; the dot is now the MOST significant tensor
@@ -302,7 +306,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                               bool both = false, bool only_h = false,
                               const BlockC* projC = nullptr, RenormBlock* projOut = nullptr,
                               bool keep_h_fold = false, bool skip_pq = false,
-                              bool comp_shell = false);
+                              bool comp_shell = false, bool skip_s = false);
 
 // FULL UNIFIED fused form+project (Eqs. 15-18): ALL families (normal cre/A/B + complementary S + the
 // folded H) formed DIRECTLY from X's stored qops (no host build_*_dotblocks / bs_axpy materialization) and

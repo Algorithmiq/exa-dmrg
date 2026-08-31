@@ -78,6 +78,8 @@ QopsConfig QopsConfig::from_env() {
     c.resident_chunk_doubles = env_long("DMRG_RESIDENT_CHUNK", c.resident_chunk_doubles);
     c.formpq_resident = env_tristate("DMRG_FORMPQ_RESIDENT");
     c.wastack_chunk_doubles = env_long("DMRG_WASTACK_CHUNK", c.wastack_chunk_doubles);
+    c.comps_slab_doubles = env_long("DMRG_COMPS_SLAB", c.comps_slab_doubles);
+    c.cd_des_transposed = env_tristate("DMRG_QOPS_CD_DES_T");
     c.grow_res_chunk_doubles = env_long("DMRG_GROW_RES_CHUNK", c.grow_res_chunk_doubles);
     c.ab_stash_doubles = env_long("DMRG_AB_STASH", c.ab_stash_doubles);
     c.ab_offload = env_tristate("DMRG_QOPS_AB_OFFLOAD");

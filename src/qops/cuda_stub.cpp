@@ -14,6 +14,8 @@
 namespace dmrg {
 
 bool gpu_set_device(int) { return false; }
+const char* gpu_set_device_error(int) { return "built without CUDA"; }
+int gpu_device_count() { return 0; }
 int gpu_current_device() { return -1; }
 bool gpu_device_pci_bus_id(char* out, int len) {
     if (len > 0) out[0] = '\0';
@@ -61,12 +63,13 @@ void GpuBondCtx::add(const std::vector<const double*>&, const std::vector<int>&)
 void GpuBondCtx::ensure_uploaded() const {}
 void GpuBondCtx::alloc_resident(std::size_t) {}
 double* GpuBondCtx::stash_buffer() { return nullptr; }
-void GpuBondCtx::register_resident(const double*, std::size_t) {}
+void GpuBondCtx::register_resident(const double*, std::size_t, bool) {}
 void GpuBondCtx::set_parent(const GpuBondCtx*) {}
 void GpuBondCtx::set_cd(GpuBondCtx*) {}
 bool GpuBondCtx::empty() const { return true; }
 void GpuBondCtx::release_buffer() {}
 const double* GpuBondCtx::device(const double*) const { return nullptr; }
+const double* GpuBondCtx::device(const double*, bool* tr) const { if (tr) *tr = false; return nullptr; }
 bool GpuBondCtx::has(const double*) const { return false; }
 double* GpuBondCtx::resident_base() const { return nullptr; }
 std::size_t GpuBondCtx::resident_bytes() const { return 0; }
@@ -100,9 +103,9 @@ long gpu_bcast_call_count() { return 0; }
 void gpu_res_kern_split(double out[4]) { for (int i = 0; i < 4; ++i) out[i] = 0.0; }
 void qops_net_probe() {}
 void qops_cd_ctx_set(GpuBondCtx*) {}
-const double* qops_cd_lookup(const double*) { return nullptr; }
+const double* qops_cd_lookup(const double*, bool* tr) { if (tr) *tr = false; return nullptr; }
 void qops_gpu_purge_host_keys(const std::vector<const double*>&) {}
-const double* GpuBondCtx::cd_lookup(const double*) { return nullptr; }
+const double* GpuBondCtx::cd_lookup(const double*, bool* tr) { if (tr) *tr = false; return nullptr; }
 void gpu_region_transpose(double*, const std::vector<std::array<long, 4>>&) {}
 void gpu_region_h2d(double*, std::size_t, const double*, std::size_t) {}
 double gpu_comp_gemm_flops() { return 0.0; }

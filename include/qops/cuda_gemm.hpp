@@ -23,10 +23,13 @@ void gpu_res_release_buffers();
 // device mapping hook (one call per rank, before the engine touches the GPU). Returns false
 // (and leaves the default device active) on error or without CUDA.
 bool gpu_set_device(int device);
-int gpu_current_device();  // cudaGetDevice (−1 without CUDA)
+// Diagnostic sibling: nullptr on success, else the CUDA error string (identifies broken nodes).
+const char* gpu_set_device_error(int device);
+int gpu_device_count();  // visible CUDA devices; -1 = the runtime itself failed (cuInit-level)
+int gpu_current_device();  // cudaGetDevice (-1 without CUDA)
 
 // PCI bus id of the current device ("0000:65:00.0"), NUL-terminated into `out`; false (and "")
-// without CUDA or on error. This — not the ordinal — is the key the NCCL 1-rank-per-GPU check
+// without CUDA or on error. This -- not the ordinal -- is the key the NCCL 1-rank-per-GPU check
 // compares: CUDA_VISIBLE_DEVICES, the standard way to bind one card per rank, renumbers every
 // rank's card to ordinal 0, so ordinals cannot tell a correct 1:1 binding from a shared card.
 constexpr int kGpuPciBusIdBytes = 16;  // CUDA's format is 12 chars + NUL
@@ -118,7 +121,7 @@ class GpuBondCtx;  // declared below
 void qops_cd_ctx_set(GpuBondCtx* ctx);  // implemented as GpuBondCtx::set_cd (friend access)
 // Direct lookup in the process-wide cd region (nullptr on miss / when unset) — the fallback for
 // resolution sites that run WITHOUT a per-bond ctx object.
-const double* qops_cd_lookup(const double* h);
+const double* qops_cd_lookup(const double* h, bool* transposed = nullptr);
 // Scrub dying host keys from EVERY live ctx registry (resolution maps and pending uploads). All
 // registries key device residency by host block pointers, so any producer of dying block data —
 // block frees, stubbing, hydration value swaps — must purge, or a recycled heap address can
@@ -198,6 +201,8 @@ class GpuBondCtx {
     void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes);
     void ensure_uploaded() const;  // force the lazy bulk H2D now (so it is timed as transfer, not host-prep)
     const double* device(const double* host) const;  // device ptr for a cached host block, else nullptr
+    // Same, also reporting whether the resolved slot holds the block TRANSPOSED (register_resident).
+    const double* device(const double* host, bool* transposed) const;
     bool has(const double* host) const;  // resident here or in the parent chain (no finalize/upload)
     double* resident_base() const;  // raw device buffer (alloc_resident target; keep_dev for the executor)
     std::size_t resident_bytes() const;  // allocated device stash size (VRAM accounting; 0 without CUDA)
@@ -209,7 +214,12 @@ class GpuBondCtx {
     // keeps the formed A,B on the GPU for the complementary P,Q forming instead of the GPU→host→GPU round-trip.
     void alloc_resident(std::size_t doubles);
     double* stash_buffer();
-    void register_resident(const double* host, std::size_t offset_doubles);
+    // transposed: the device copy holds the TRANSPOSE of the named host block. The hydrated
+    // cre/des region registers each des key on its cre slot (des = creᵀ, the grow's own
+    // invariant), which removes half of that per-bond ~4·K·M² region — the largest device
+    // allocation that does NOT shrink with the rank count. Consumers resolve stored operators
+    // through one point per executor and XOR their per-operand transpose flag there.
+    void register_resident(const double* host, std::size_t offset_doubles, bool transposed = false);
 
     // Cross-bond chaining: chain a PARENT ctx = the predecessor block's resident stash. add()
     // then skips blocks already resident in the parent (no re-upload) and device() falls back to it, so the
@@ -219,7 +229,7 @@ class GpuBondCtx {
     // Install/clear this ctx as the process-wide last-resort resolution context (the distributed
     // cre/des region — see qops_cd_ctx_set). Static: affects every chain's fallback.
     static void set_cd(GpuBondCtx* ctx);
-    static const double* cd_lookup(const double* h);  // direct region lookup (see qops_cd_lookup)
+    static const double* cd_lookup(const double* h, bool* transposed = nullptr);  // see qops_cd_lookup
     // Scrub dying host keys from EVERY live ctx registry (see qops_gpu_purge_host_keys).
     static void purge_host_keys(const std::vector<const double*>& keys);
     bool empty() const;

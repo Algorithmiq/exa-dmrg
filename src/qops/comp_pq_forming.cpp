@@ -5,12 +5,16 @@
 // GPU grow (qops.cpp, form_pq=true).
 #include "qops/dotblocks.hpp"
 
+#include <cstdint>  // INT32_MAX — the executor descriptor guard
+
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #include "common/cprof.hpp"
@@ -162,14 +166,13 @@ BlockSparseOp make_diag_shell(const std::vector<SecRange>& secs, const std::vect
 }
 
 // F2 owned-output compaction plan for ONE (s,t) forming group. `outs` is already owner-ordered,
-// so this rank's owned outputs are the contiguous range [lo,hi). Builds `coff` (compact slab
-// offsets, same (ob·nsec+ok) indexing as the full `off`) and appends the D2D copy segments
-// {dst, src, len} that gather this rank's owned output blocks out of the full reduced region
-// into the compact one. Advances `ctotal` (running compact size). Owns none ⇒ lo=hi=0.
+// so this rank's owned outputs are the contiguous range [lo,hi). Builds `coff` (compact region
+// offsets, same (ob·nsec+ok) indexing as the group layout `off`) and advances `ctotal` (running
+// compact size). The D2D copies that gather the owned blocks out of a reduced slab are built per
+// slab by form_group_slabbed. Owns none ⇒ lo=hi=0.
 void compact_group_plan(const std::vector<std::array<int, 2>>& outs, const std::vector<int>& externals,
                         int s, int t, const std::vector<long>& off, const std::vector<SecRange>& secs,
-                        long& ctotal, std::vector<long>& coff,
-                        std::vector<std::array<long, 3>>& segs, int& lo, int& hi) {
+                        long& ctotal, std::vector<long>& coff, int& lo, int& hi) {
     const int rank = qops_mpi().rank, nsec = static_cast<int>(secs.size());
     lo = static_cast<int>(outs.size());
     hi = 0;
@@ -187,9 +190,131 @@ void compact_group_plan(const std::vector<std::array<int, 2>>& outs, const std::
             if (off[g] < 0) continue;
             const long bs = static_cast<long>(secs[ob].len) * secs[ok].len;
             coff[g] = ctotal;
-            if (nown > 0) segs.push_back({ctotal, off[g] + static_cast<long>(lo) * bs, nown * bs});
             ctotal += nown * bs;
         }
+}
+
+// F2 slab partition of ONE (s,t) group's region: the layout's sector pairs (rank-uniform enumeration
+// order) packed greedily to ≤ budget doubles per slab. A pair whose whole output set (nout blocks)
+// exceeds the budget is split along its OUTPUT RANGE — nout grows with the external-pair count, so
+// at a mid-chain bond of a large run one sector pair alone reaches many GB and would otherwise be
+// the slab floor. A range slab holds that one pair; a whole-pair slab holds any number of pairs, all
+// with the full range. So every slab has ONE output range [k0,k1) shared by its entries, which is
+// what the forming call needs (it slices the weight rows to that range). The MPI resident path
+// forms, reduces and compacts one slab at a time — its device transient is the slab, never the
+// group or the full union.
+struct SlabEntry {
+    long g;        // layout index (ob·nsec+ok)
+    int k0, k1;    // output range of this entry (== the slab's)
+};
+struct Slab {
+    std::vector<SlabEntry> e;
+    long total = 0;       // doubles
+    int k0 = 0, k1 = 0;   // the slab's output range (all entries share it)
+    bool whole = false;   // full-range slab ⇒ further whole pairs may join it
+};
+std::vector<Slab> slab_partition(const std::vector<long>& off, const std::vector<SecRange>& secs, int nout,
+                                 long budget) {
+    const int nsec = static_cast<int>(secs.size());
+    std::vector<Slab> slabs;
+    for (int ob = 0; ob < nsec; ++ob)
+        for (int ok = 0; ok < nsec; ++ok) {
+            const long g = static_cast<long>(ob) * nsec + ok;
+            if (off[g] < 0) continue;
+            const long bs = static_cast<long>(secs[ob].len) * secs[ok].len;
+            if (static_cast<long>(nout) * bs <= budget) {  // whole pair: pack with other whole pairs
+                // Only a FULL-RANGE slab may take it. Testing the range bounds instead would let a
+                // whole pair join the LAST range slab of a split pair (that range ends at nout too),
+                // and the slab's single range then governs both the forming and the compaction —
+                // the pair would be formed partially and compacted from the wrong offsets.
+                if (slabs.empty() || !slabs.back().whole ||
+                    (slabs.back().total > 0 && slabs.back().total + static_cast<long>(nout) * bs > budget)) {
+                    slabs.emplace_back();
+                    slabs.back().k1 = nout;
+                    slabs.back().whole = true;
+                }
+                slabs.back().e.push_back({g, 0, nout});
+                slabs.back().total += static_cast<long>(nout) * bs;
+            } else {  // one pair over budget: one output-range slab per range (one block is the floor)
+                const int kper = static_cast<int>(std::max<long>(1, budget / std::max<long>(bs, 1)));
+                for (int k0 = 0; k0 < nout; k0 += kper) {
+                    const int k1 = std::min(nout, k0 + kper);
+                    slabs.emplace_back();
+                    slabs.back().k0 = k0;
+                    slabs.back().k1 = k1;
+                    slabs.back().e.push_back({g, k0, k1});
+                    slabs.back().total = static_cast<long>(k1 - k0) * bs;
+                }
+            }
+        }
+    return slabs;
+}
+long max_slab_doubles(const std::vector<Slab>& slabs) {
+    long m = 0;
+    for (const Slab& sl : slabs) m = std::max(m, sl.total);
+    return m;
+}
+
+// MPI resident path of one (s,t) group: per slab, `form(fb, soff, k0, k1)` runs the group's wastack
+// batch(es) for the slab's output range [k0,k1) into the zeroed scratch `fb` under the slab-local
+// layout `soff` (−1 outside the slab — wastack_gpu skips those pairs), the slab is rank-summed on
+// the device, and the part of this rank's owned output range [lo,hi) that the slab formed is copied
+// into its compact place (coff) in out_ctx. Every rank runs the same slab sequence (rank-uniform
+// layout), so the collectives stay aligned.
+void form_group_slabbed(const std::vector<Slab>& slabs, const std::vector<long>& coff, int lo, int hi,
+                        const std::vector<SecRange>& secs, GpuBondCtx* out_ctx,
+                        const std::function<void(double*, const std::vector<long>&, int, int)>& form) {
+    const int nsec = static_cast<int>(secs.size());
+    if (prof_level() >= 3 && qops_mpi().rank == 0) {
+        std::size_t ranged = 0;  // slabs holding one pair's output range (the rest are whole pairs)
+        for (const Slab& sl : slabs) ranged += sl.whole ? 0 : 1;
+        std::fprintf(stderr,
+                     "    [formPQ] group: %zu slab(s) (%zu ranged), largest %.2f GB, owned outputs %d\n",
+                     slabs.size(), ranged, max_slab_doubles(slabs) * 8 / 1e9, hi - lo);
+    }
+    std::vector<long> soff(static_cast<std::size_t>(nsec) * nsec, -1);
+    std::vector<std::array<long, 3>> segs;
+    for (const Slab& sl : slabs) {
+        // One range per slab is the contract: the single form() call slices the weight rows to it,
+        // and every entry's compaction is computed against it. An entry with a different range
+        // would be formed partially and copied from the wrong offsets — silently wrong operators.
+        for (const SlabEntry& en : sl.e)
+            if (en.k0 != sl.k0 || en.k1 != sl.k1)
+                throw std::runtime_error("form_group_slabbed: slab entry outside the slab's output range");
+        std::fill(soff.begin(), soff.end(), -1L);
+        segs.clear();
+        long t = 0;
+        const long nform = sl.k1 - sl.k0;  // outputs this slab forms per pair
+        for (const SlabEntry& en : sl.e) {
+            const long bs = static_cast<long>(secs[en.g / nsec].len) * secs[en.g % nsec].len;
+            soff[en.g] = t;
+            // The owned outputs this slab actually formed: [lo,hi) ∩ [k0,k1). Compact destination is
+            // owned-relative (coff counts from lo), source is slab-relative (from k0).
+            const int a = std::max(lo, en.k0), b = std::min(hi, en.k1);
+            if (b > a)
+                segs.push_back({coff[en.g] + static_cast<long>(a - lo) * bs,
+                                t + static_cast<long>(a - en.k0) * bs, static_cast<long>(b - a) * bs});
+            t += nform * bs;
+        }
+        double* fb = gpu_region_scratch(static_cast<std::size_t>(t));  // zeroed
+        form(fb, soff, sl.k0, sl.k1);
+        { CProfScope _c("formPQ/complete");
+          gpu_allreduce_region(fb, static_cast<std::size_t>(t)); }
+        if (!segs.empty()) gpu_region_copy(out_ctx->resident_base(), fb, segs);
+    }
+}
+
+// The collective resident decision failed at np>1 under the automatic policy: the classic path would
+// complete FULL-UNION host partials on every rank (no /np) — at scale the host OOM. Stop with the
+// numbers instead; DMRG_FORMPQ_RESIDENT=0 forces the classic path explicitly.
+[[noreturn]] void throw_no_resident(const char* fn, long need, long ctotal, long max_slab) {
+    char msg[320];
+    std::snprintf(msg, sizeof msg,
+                  "%s: the device-resident P/Q region does not fit on some rank (need %.2f GB = owned "
+                  "share %.2f + slab %.2f, ×1.25 + 0.5 GB margin; free here %.2f GB) — lower "
+                  "DMRG_WASTACK_CHUNK (slab) or free VRAM; DMRG_FORMPQ_RESIDENT=0 forces the host path",
+                  fn, need * 8 / 1e9, ctotal * 8 / 1e9, max_slab * 8 / 1e9, gpu_free_vram_bytes() / 1e9);
+    throw std::runtime_error(msg);
 }
 }  // namespace
 
@@ -206,8 +331,9 @@ void compact_group_plan(const std::vector<std::array<int, 2>>& outs, const std::
 // fixed_off[(ob·nsec+ok)] + r0·cols (dst_pitch = rc interleaves the oi rows). The keep gather
 // groups same-destination pieces (P's nc-piece partial sums) and sums them in order; a second
 // (transpose) batch into the SAME layout accumulates through its own sequential launch; the
-// region must be zero-initialized by the caller (alloc_resident). Returns empty ops — the
-// caller builds diag shells over the layout. Classic mode (out_base == nullptr) is untouched.
+// region must be zero-initialized by the caller (alloc_resident). A pair whose fixed_off entry is
+// −1 is skipped — the MPI caller forms the region one slab of pairs at a time. Returns empty ops —
+// the caller builds diag shells over the layout. Classic mode (out_base == nullptr) is untouched.
 static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSparseOp*>& src,
                                               const std::vector<std::vector<double>>& W,
                                               const std::vector<SecRange>& secs, bool transpose_src,
@@ -269,9 +395,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     // BOTH the device res pool AND the host output transient at ANY M. A,B source blocks are referenced from `ctx` (device-resident, the "fits" / Route-B case) or
     // uploaded per group by the executor (bounded to the group). Bit-identical to one call: each pair's
     // GEMM is beta=0 into its own Out (no cross-pair/cross-group accumulation).
-    std::size_t BUDGET = 256u << 20;  // doubles (2 GB) — per-group res pool cap; DMRG_WASTACK_CHUNK overrides
-    if (qops_cfg().wastack_chunk_doubles > 0)
-        BUDGET = static_cast<std::size_t>(qops_cfg().wastack_chunk_doubles);
+    const std::size_t BUDGET = qops_forming_budget_doubles();  // per-group res pool cap (DMRG_WASTACK_CHUNK)
     // A single output pair's Astack is nc×rc (nc = contributing source blocks). At a far grow this is a
     // multi-GB gather that must be chunked — but chunked so the W·Astack GEMM stays
     // EFFICIENT. A naive split of the CONTRACTION dim (nc) degenerates to rank-1 GEMMs the moment the Out
@@ -281,59 +405,79 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     //     GEMM is nout×nc·(rch·cols) — full-depth, efficient at ANY chunk size. BIT-EXACT: each output
     //     element is one full nc contraction, placed by row (no reduction reorder).
     //   - transpose (P): chunk the sources (nc) — a transposed row slice is a strided source read (would need
-    //     a kernel offset). P's nc is small (A-operator matches, ΔN=-2) so pieces stay wide with no rank-1
-    //     blowup; a multi-piece pair SUMS its pieces' partial Outs (host accumulation, associative, <1e-10).
+    //     a kernel offset) — PLUS the outputs: the Out block is nout·rc with the FULL rc, and nout grows
+    //     with the external-pair count, so past a large-K/large-M threshold it alone exceeds any budget
+    //     (and past 2^31 doubles its int size would silently wrap — measured as a ~2^64-byte cudaMalloc).
+    //     The output window [o0,o1) bounds it: same Astack per window, W row-sliced, partial Outs placed
+    //     at the window offset. A multi-piece pair SUMS its source-chunks per window (associative, <1e-10).
     // A pair that fits in one piece is scattered directly — bit-identical to the un-split path (and a
     // single non-transpose piece uses the block's own pointer, so a ctx-resident source still matches).
-    struct Piece { int pair, c0, c1, r0, r1; };  // sources [c0,c1) × out-rows [r0,r1)
+    struct Piece { int pair, c0, c1, r0, r1, o0, o1; };  // sources [c0,c1) × out-rows [r0,r1) × outputs [o0,o1)
     int fpq_calls = 0;          // executor invocations (groups) — the fragmentation probe
     std::size_t fpq_res = 0;    // Σ res-pool doubles over all groups (Astack + Out volume)
     std::vector<Piece> pieces;
-    std::vector<int> pair_npiece(pairs.size(), 0);
     for (int pi = 0; pi < static_cast<int>(pairs.size()); ++pi) {
         const Pair& pr = pairs[pi];
+        if (fixed_off && (*fixed_off)[static_cast<long>(pr.ob) * nsec + pr.ok] < 0) continue;  // outside the slab
         const int rows = secs[pr.ob].len, cols = secs[pr.ok].len;
         const std::size_t rc = static_cast<std::size_t>(rows) * cols;
         const int nc = static_cast<int>(pr.cb.size());
-        if (!transpose_src) {  // Q: row-chunk (full nc). (nc+nout)·rpc·cols ≤ BUDGET, ≥1 row.
-            const std::size_t denom = static_cast<std::size_t>(nc + nout) * cols;
-            const int rpc = denom ? static_cast<int>(std::max<std::size_t>(1, BUDGET / denom)) : rows;
-            for (int r0 = 0; r0 < rows; r0 += rpc) {
-                pieces.push_back({pi, 0, nc, r0, std::min(rows, r0 + rpc)});
-                ++pair_npiece[pi];
+        // Output window [o0,o1): bounds the Out res block AND the host assembly transient of a
+        // multi-piece pair to ~BUDGET (one output block, ow=1, is the irreducible floor). nout
+        // grows with the external-pair count, so at large K × large M an unwindowed nout·rc
+        // exceeds any budget — and past 2^31 doubles its int size silently wrapped.
+        const std::size_t nw_cap = rc ? std::max<std::size_t>(1, (BUDGET / 2) / rc)
+                                      : static_cast<std::size_t>(nout);
+        const int nw = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(nout), nw_cap));
+        if (!transpose_src) {  // Q: output window × row-chunk (full nc). (nc+ow)·rpc·cols ≤ BUDGET.
+            for (int o0 = 0; o0 < nout; o0 += nw) {
+                const int ow = std::min(nout, o0 + nw) - o0;
+                const std::size_t denom = static_cast<std::size_t>(nc + ow) * cols;
+                const int rpc = denom ? static_cast<int>(std::max<std::size_t>(1, BUDGET / denom)) : rows;
+                for (int r0 = 0; r0 < rows; r0 += rpc) {
+                    pieces.push_back({pi, 0, nc, r0, std::min(rows, r0 + rpc), o0, o0 + ow});
+                }
             }
-        } else {  // P: nc-chunk (full rows). (spp+nout)·rc ≤ BUDGET, ≥1 source.
-            const std::size_t room = (rc && BUDGET > static_cast<std::size_t>(nout) * rc)
-                                          ? (BUDGET - static_cast<std::size_t>(nout) * rc) / rc : 1;
+        } else {  // P: output window × nc-chunk (full rows). (spp+ow)·rc ≤ BUDGET, ≥1 each.
+            const std::size_t out_need = static_cast<std::size_t>(nw) * rc;
+            const std::size_t room = (rc && BUDGET > out_need) ? (BUDGET - out_need) / rc : 1;
             const int spp = static_cast<int>(std::max<std::size_t>(1, room));
-            for (int c0 = 0; c0 < nc; c0 += spp) {
-                pieces.push_back({pi, c0, std::min(nc, c0 + spp), 0, rows});
-                ++pair_npiece[pi];
-            }
+            for (int o0 = 0; o0 < nout; o0 += nw)
+                for (int c0 = 0; c0 < nc; c0 += spp) {
+                    pieces.push_back(
+                        {pi, c0, std::min(nc, c0 + spp), 0, rows, o0, std::min(nout, o0 + nw)});
+                }
         }
     }
 
-    auto scatter_pair = [&](int pi, const std::vector<double>& O) {  // O = the FULL nout×rc pair output
+    // Scatter one OUTPUT WINDOW of a pair: O holds outputs [o0, o0+ow) as ow rows of rc. Every
+    // output belongs to exactly ONE window per pair and the pieces are pair-major, so each
+    // out[oi] still receives its blocks in pair order — identical structure to the unwindowed
+    // scatter. Parallel over the window's outputs: each oi appends to its OWN out[oi], so there
+    // is no shared state. The scan + copy is pure memory traffic (~GBs per bond at large M).
+    auto scatter_window = [&](int pi, int o0, int ow, const std::vector<double>& O) {
         const int ob = pairs[pi].ob, ok = pairs[pi].ok;
-        const int rows = secs[ob].len, cols = secs[ok].len, rc = rows * cols;
-        // Parallel over outputs: each oi appends to its OWN out[oi], so there is no shared
-        // state and the per-op block order (pairs sequential outside) is unchanged. The scan +
-        // copy is pure memory traffic (~GBs per bond at large M).
+        const int rows = secs[ob].len, cols = secs[ok].len;
+        const std::size_t rc = static_cast<std::size_t>(rows) * cols;
 #pragma omp parallel for schedule(dynamic, 4)
-        for (int oi = 0; oi < nout; ++oi) {
+        for (int oi = 0; oi < ow; ++oi) {
             const double* orow = O.data() + static_cast<std::size_t>(oi) * rc;
             bool nz = false;
-            for (int e = 0; e < rc; ++e) if (orow[e] != 0.0) { nz = true; break; }
+            for (std::size_t e = 0; e < rc; ++e) if (orow[e] != 0.0) { nz = true; break; }
             if (!nz) continue;
             DenseMatrix blk(rows, cols, 0.0);
-            for (int e = 0; e < rc; ++e) blk.data()[e] = orow[e];
-            out[oi].bra.push_back(ob);
-            out[oi].ket.push_back(ok);
-            out[oi].blk.push_back(std::move(blk));
+            for (std::size_t e = 0; e < rc; ++e) blk.data()[e] = orow[e];
+            out[o0 + oi].bra.push_back(ob);
+            out[o0 + oi].ket.push_back(ok);
+            out[o0 + oi].blk.push_back(std::move(blk));
         }
     };
-    std::map<int, std::vector<double>> buf;  // multi-piece pair → assembled nout·rc output (row-placed / summed)
-    std::vector<int> pair_left = pair_npiece;
+    // Multi-piece assembly PER WINDOW: (pair, o0) → the window's ow·rc output (row-placed /
+    // summed) + its remaining piece count. Scattered and freed as soon as its last piece lands,
+    // so the host transient is bounded by the window (~BUDGET), never the full nout·rc pair.
+    std::map<std::pair<int, int>, std::vector<double>> wbuf;
+    std::map<std::pair<int, int>, int> wleft;
+    for (const Piece& pc : pieces) ++wleft[{pc.pair, pc.o0}];
 
     std::size_t plo = 0;
     while (plo < pieces.size()) {
@@ -343,7 +487,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         while (phi < pieces.size()) {
             const Piece& pc = pieces[phi];
             const std::size_t rcs = static_cast<std::size_t>(pc.r1 - pc.r0) * secs[pairs[pc.pair].ok].len;
-            const std::size_t need = (static_cast<std::size_t>(pc.c1 - pc.c0) + static_cast<std::size_t>(nout)) * rcs;
+            const std::size_t need =
+                (static_cast<std::size_t>(pc.c1 - pc.c0) + static_cast<std::size_t>(pc.o1 - pc.o0)) * rcs;
             if (phi > plo && res_acc + need > BUDGET) break;
             res_acc += need;
             ++phi;
@@ -363,7 +508,15 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
             const Piece& pc = pieces[plo + gi];
             const Pair& pr = pairs[pc.pair];
             const int rows = secs[pr.ob].len, cols = secs[pr.ok].len;
-            const int rch = pc.r1 - pc.r0, rcs = rch * cols;  // rows in this chunk, rc_sub
+            const int rch = pc.r1 - pc.r0, ow = pc.o1 - pc.o0;
+            // Sizes in 64-bit, loudly guarded: the executor's res/out descriptors are int, and a
+            // wrapped size reaches cudaMalloc as a ~2^64-byte request (measured at CAS(61,60)).
+            const long rcs_l = static_cast<long>(rch) * cols;
+            if (rcs_l > INT32_MAX || static_cast<long>(ow) * rcs_l > INT32_MAX)
+                throw std::runtime_error(
+                    "wastack_gpu: a piece exceeds the int32 descriptor range — lower "
+                    "DMRG_WASTACK_CHUNK");
+            const int rcs = static_cast<int>(rcs_l);  // rows in this chunk × cols, rc_sub
             const int nc = pc.c1 - pc.c0;
             astack0[gi] = static_cast<int>(res_size.size());
             for (int r = 0; r < nc; ++r) {
@@ -402,14 +555,14 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 pre_reds.push_back(g);
             }
             outres[gi] = static_cast<int>(res_size.size());
-            res_size.push_back(nout * rcs);
-            DenseMatrix Wsub(nout, nc, 0.0);
-            for (int oi = 0; oi < nout; ++oi)
-                for (int r = 0; r < nc; ++r) Wsub(oi, r) = W[oi][pr.cb[pc.c0 + r][0]];
+            res_size.push_back(ow * rcs);
+            DenseMatrix Wsub(ow, nc, 0.0);
+            for (int oi = 0; oi < ow; ++oi)
+                for (int r = 0; r < nc; ++r) Wsub(oi, r) = W[pc.o0 + oi][pr.cb[pc.c0 + r][0]];
             Wmats.push_back(std::move(Wsub));
             ResidentGemm g;
             g.transA = g.transB = false;
-            g.m = nout; g.n = rcs; g.k = nc;
+            g.m = ow; g.n = rcs; g.k = nc;
             g.a_pool = 0; g.a_idx = op.add(Wmats.back());
             g.b_pool = 1; g.b_idx = astack0[gi];
             g.c_idx = outres[gi];
@@ -418,9 +571,9 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
             ResidentRed o;
             o.res_src = outres[gi]; o.out_idx = gi;
             o.weight = 1.0; o.src_pool = 1; o.transpose = false;
-            o.rows = nout; o.cols = rcs;
+            o.rows = ow; o.cols = rcs;
             reds.push_back(o);
-            out_size[gi] = nout * rcs;
+            out_size[gi] = ow * rcs;
         }
         _wd.reset();
         std::vector<std::vector<double>> gout;
@@ -434,8 +587,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 const long rcs = static_cast<long>(pc.r1 - pc.r0) * cols;
                 keep[gi] = {gi,
                             (*fixed_off)[static_cast<long>(pr.ob) * static_cast<long>(nsec) + pr.ok] +
-                                static_cast<long>(pc.r0) * cols,
-                            nout, rcs, rc};
+                                static_cast<long>(pc.o0) * rc + static_cast<long>(pc.r0) * cols,
+                            pc.o1 - pc.o0, rcs, rc};
             }
             CProfScope _g("grow/wastack_gemm");
             gpu_resident_batched_gemm(op.data, op.size, res_size, gemms, gout, out_size, reds,
@@ -454,20 +607,39 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
             const Piece& pc = pieces[plo + gi];
             const int pi = pc.pair;
             const Pair& pr = pairs[pi];
-            const int rows = secs[pr.ob].len, cols = secs[pr.ok].len, rc = rows * cols;
-            const int rcs = (pc.r1 - pc.r0) * cols;
-            if (pair_npiece[pi] == 1) { scatter_pair(pi, gout[gi]); continue; }
-            std::vector<double>& b = buf[pi];
-            if (b.empty()) b.assign(static_cast<std::size_t>(nout) * rc, 0.0);
+            const int rows = secs[pr.ob].len, cols = secs[pr.ok].len;
+            const int ow = pc.o1 - pc.o0;
+            const std::size_t rc = static_cast<std::size_t>(rows) * cols;
+            const std::size_t rcs = static_cast<std::size_t>(pc.r1 - pc.r0) * cols;
+            const auto wkey = std::make_pair(pi, pc.o0);
+            if (wleft[wkey] == 1 && pc.r0 == 0 && pc.c0 == 0 &&
+                static_cast<std::size_t>(pc.r1) * cols == rc && pc.c1 == static_cast<int>(pr.cb.size())) {
+                // Single-piece window covering the whole pair slice: scatter directly (for a
+                // single-window pair this is bit-identical to the un-split path).
+                scatter_window(pi, pc.o0, ow, gout[gi]);
+                wleft.erase(wkey);
+                continue;
+            }
+            std::vector<double>& b = wbuf[wkey];
+            if (b.empty()) b.assign(static_cast<std::size_t>(ow) * rc, 0.0);
             const std::vector<double>& g = gout[gi];
-            if (!transpose_src)
-                for (int oi = 0; oi < nout; ++oi)
+            // Piece rows land at their [r0,r1) row slice (Q, bit-exact placement) inside their
+            // output window; a transpose (P) piece SUMS its source-chunk partials there.
+            for (int oi = 0; oi < ow; ++oi) {
+                const std::size_t dst =
+                    static_cast<std::size_t>(oi) * rc + static_cast<std::size_t>(pc.r0) * cols;
+                if (!transpose_src)
                     std::copy(g.begin() + static_cast<std::size_t>(oi) * rcs,
-                              g.begin() + static_cast<std::size_t>(oi + 1) * rcs,
-                              b.begin() + static_cast<std::size_t>(oi) * rc + static_cast<std::size_t>(pc.r0) * cols);
-            else
-                for (std::size_t e = 0; e < b.size(); ++e) b[e] += g[e];
-            if (--pair_left[pi] == 0) { scatter_pair(pi, b); buf.erase(pi); }
+                              g.begin() + static_cast<std::size_t>(oi + 1) * rcs, b.begin() + dst);
+                else
+                    for (std::size_t e = 0; e < rcs; ++e)
+                        b[dst + e] += g[static_cast<std::size_t>(oi) * rcs + e];
+            }
+            if (--wleft[wkey] == 0) {
+                scatter_window(pi, pc.o0, ow, b);
+                wbuf.erase(wkey);
+                wleft.erase(wkey);
+            }
         }
         plo = phi;
     }
@@ -504,14 +676,14 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
         std::vector<std::vector<double>> W;
         std::vector<BlockSparseOp> host;            // classic-mode partial outputs
         std::vector<long> off;  // (ob·nsec+ok) → GROUP-LOCAL region offset (−1 = absent); resident
-        std::vector<long> coff; // compact slab offsets (F2 owned-only residency); mpi resident only
-        std::vector<std::array<long, 3>> segs;  // this group's owned-compaction copies (mpi resident)
+        std::vector<long> coff;  // compact region offsets (F2 owned-only residency); mpi resident
+        std::vector<Slab> slabs;  // the group's region in slabs (mpi resident: formed/reduced per slab)
         long base = 0, gtotal = 0;  // np=1 out_ctx offset of this group / the group's region doubles
         int lo = 0, hi = 0;     // this rank's owned output range in `outs` (owner-ordered)
     };
     std::array<STC, 4> stc;
     long total = 0;      // Σ group regions (the np=1 persistent residency)
-    long max_gtotal = 0; // largest single group — the MPI TRANSIENT bound (formed/reduced per group)
+    long max_slab = 0; // largest slab — the MPI TRANSIENT bound (formed/reduced per slab)
     std::unique_ptr<CProfScope> _prep(new CProfScope("formPQ/prep"));  // sources+outs+W+layout
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
@@ -569,32 +741,38 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
                     }
                 C.base = total;
                 total += C.gtotal;
-                max_gtotal = std::max(max_gtotal, C.gtotal);
+                if (qops_mpi().size > 1) {
+                    C.slabs = slab_partition(C.off, X.secs, static_cast<int>(C.outs.size()),
+                                             static_cast<long>(qops_forming_budget_doubles()));
+                    max_slab = std::max(max_slab, max_slab_doubles(C.slabs));
+                }
             }
         }
     _prep.reset();
     const bool mpi = qops_mpi().size > 1;
-    // F2 owned-only residency (mpi resident): form + reduce ONE (s,t) GROUP at a time in a
-    // bounded transient scratch (each rank contributes to every output from its owned sources,
-    // so a cross-rank reduce is unavoidable — but only the group being formed needs device
-    // space), then compact this rank's OWNED outputs into out_ctx. The persistent residency
-    // that coexists with the matvec's U/V is owned-only (~1/np); the transient is ONE group
-    // (≤ max_gtotal), not the full union — the full-union transient at a CN bond was the
-    // BD=3000 OOM. Pre-plan the compaction (pure host) so out_ctx is sized before the first
-    // group copy. Serial / np=1: form straight into out_ctx at C.base (no scratch, no compaction).
+    // F2 owned-only residency (mpi resident): form + reduce the (s,t) groups ONE SLAB at a time in
+    // a bounded transient scratch (each rank contributes to every output from its owned sources,
+    // so a cross-rank reduce is unavoidable — but only the slab being formed needs device space),
+    // compacting this rank's OWNED outputs into out_ctx as each slab completes. The persistent
+    // residency that coexists with the matvec's U/V is owned-only (~1/np); the transient is one
+    // slab (≤ the forming budget), not a group or the full union. Pre-plan the compaction (pure
+    // host) so out_ctx is sized before the first copy. Serial / np=1: form straight into out_ctx
+    // at C.base (no scratch, no compaction).
     long ctotal = 0;
     if (mpi && out_ctx)
         for (int st = 0; st < 4; ++st)
             if (!stc[st].outs.empty())
                 compact_group_plan(stc[st].outs, externals, st / 2, st % 2, stc[st].off, X.secs,
-                                   ctotal, stc[st].coff, stc[st].segs, stc[st].lo, stc[st].hi);
+                                   ctotal, stc[st].coff, stc[st].lo, stc[st].hi);
     // COLLECTIVE resident decision: the two modes complete their partials with DIFFERENT
     // collectives (device-region Allreduce vs allgather merge) — diverging ranks would deadlock.
-    // The device need = the persistent share + the bounded per-group transient (mpi).
-    const long need = mpi ? ctotal + max_gtotal : total;
+    // The device need = the persistent share + the slab scratch + the wastack's res pool (mpi).
+    const long need = mpi ? ctotal + max_slab + static_cast<long>(qops_forming_budget_doubles()) : total;
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
     qops_allreduce_min(res_vote);
     const bool resident = res_vote != 0;
+    if (mpi && !resident && out_ctx && total > 0 && qops_cfg().formpq_resident < 0)
+        throw_no_resident("form_comp_P_gpu", need, ctotal, max_slab);
     // MPI: allocate at least ONE double so a rank owning NO outputs at this bond (small external
     // sets near the chain edge at high rank counts) still gets a non-null resident base — a null
     // base would silently divert it to the host path while the other ranks stay on the device one.
@@ -617,13 +795,20 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
                                 out_ctx->resident_base() + C.base, &C.off);
                 continue;
             }
-            // MPI: bounded per-group transient — form, cross-rank reduce, compact owned, reuse.
-            double* fb = gpu_region_scratch(static_cast<std::size_t>(C.gtotal));
-            if (!C.src.empty())
-                wastack_gpu(C.src, C.W, X.secs, /*transpose_src=*/true, ctx, fb, &C.off);
-            { CProfScope _c("formPQ/complete");
-              gpu_allreduce_region(fb, static_cast<std::size_t>(C.gtotal)); }
-            gpu_region_copy(out_ctx->resident_base(), fb, C.segs);
+            // MPI: slab-bounded transient — form, cross-rank reduce, compact owned, per slab. A
+            // range slab forms only its outputs: the weight rows are sliced to [k0,k1), which makes
+            // the wastack's nout the range length (its outputs land at the slab offsets).
+            form_group_slabbed(C.slabs, C.coff, C.lo, C.hi, X.secs, out_ctx,
+                               [&](double* fb, const std::vector<long>& soff, int k0, int k1) {
+                                   if (C.src.empty()) return;
+                                   if (k1 - k0 == static_cast<int>(C.outs.size())) {
+                                       wastack_gpu(C.src, C.W, X.secs, /*transpose_src=*/true, ctx, fb, &soff);
+                                       return;
+                                   }
+                                   const std::vector<std::vector<double>> Wr(C.W.begin() + k0,
+                                                                            C.W.begin() + k1);
+                                   wastack_gpu(C.src, Wr, X.secs, /*transpose_src=*/true, ctx, fb, &soff);
+                               });
         }
     // Multi-rank classic mode: complete the host partials (rank-ordered union merge).
     if (mpi && !resident) {
@@ -688,14 +873,14 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
         std::vector<std::vector<double>> W[2];
         std::vector<BlockSparseOp> host;               // classic-mode partial outputs
         std::vector<long> off;   // GROUP-LOCAL region offsets (see form_comp_P_gpu)
-        std::vector<long> coff;  // compact slab offsets (F2 owned-only residency); mpi resident
-        std::vector<std::array<long, 3>> segs;  // this group's owned-compaction copies (mpi resident)
+        std::vector<long> coff;  // compact region offsets (F2 owned-only residency); mpi resident
+        std::vector<Slab> slabs;  // the group's region in slabs (mpi resident: formed/reduced per slab)
         long base = 0, gtotal = 0;  // np=1 out_ctx offset / this group's region doubles
         int lo = 0, hi = 0;      // this rank's owned output range in `outs` (owner-ordered)
     };
     std::array<STC, 4> stc;
     long total = 0;
-    long max_gtotal = 0;  // largest single group — the MPI transient bound
+    long max_slab = 0; // largest slab — the MPI TRANSIENT bound (formed/reduced per slab)
     std::unique_ptr<CProfScope> _prep(new CProfScope("formPQ/prep"));  // sources+outs+W+layout
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
@@ -755,24 +940,30 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
                     }
                 C.base = total;
                 total += C.gtotal;
-                max_gtotal = std::max(max_gtotal, C.gtotal);
+                if (qops_mpi().size > 1) {
+                    C.slabs = slab_partition(C.off, X.secs, static_cast<int>(C.outs.size()),
+                                             static_cast<long>(qops_forming_budget_doubles()));
+                    max_slab = std::max(max_slab, max_slab_doubles(C.slabs));
+                }
             }
         }
     _prep.reset();
     const bool mpi = qops_mpi().size > 1;
-    // F2 owned-only residency with a BOUNDED per-group transient (see form_comp_P_gpu): pre-plan
-    // the owned compaction, size out_ctx, then form+reduce+compact ONE (s,t) group at a time.
+    // F2 owned-only residency with a BOUNDED per-slab transient (see form_comp_P_gpu): pre-plan
+    // the owned compaction, size out_ctx, then form+reduce+compact one slab at a time.
     long ctotal = 0;
     if (mpi && out_ctx)
         for (int st = 0; st < 4; ++st)
             if (!stc[st].outs.empty())
                 compact_group_plan(stc[st].outs, externals, st / 2, st % 2, stc[st].off, X.secs,
-                                   ctotal, stc[st].coff, stc[st].segs, stc[st].lo, stc[st].hi);
+                                   ctotal, stc[st].coff, stc[st].lo, stc[st].hi);
     // COLLECTIVE resident decision (see form_comp_P_gpu).
-    const long need = mpi ? ctotal + max_gtotal : total;
+    const long need = mpi ? ctotal + max_slab + static_cast<long>(qops_forming_budget_doubles()) : total;
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
     qops_allreduce_min(res_vote);
     const bool resident = res_vote != 0;
+    if (mpi && !resident && out_ctx && total > 0 && qops_cfg().formpq_resident < 0)
+        throw_no_resident("form_comp_Q_gpu", need, ctotal, max_slab);
     // MPI: allocate at least ONE double so a rank owning NO outputs at this bond (small external
     // sets near the chain edge at high rank counts) still gets a non-null resident base — a null
     // base would silently divert it to the host path while the other ranks stay on the device one.
@@ -803,14 +994,23 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
                                     out_ctx->resident_base() + C.base, &C.off);
                 continue;
             }
-            // MPI: bounded per-group transient — both batches into the scratch, one reduce, compact.
-            double* fb = gpu_region_scratch(static_cast<std::size_t>(C.gtotal));
-            for (int b = 0; b < 2; ++b)
-                if (!C.src[b].empty())
-                    wastack_gpu(C.src[b], C.W[b], X.secs, /*transpose_src=*/b == 1, ctx, fb, &C.off);
-            { CProfScope _c("formPQ/complete");
-              gpu_allreduce_region(fb, static_cast<std::size_t>(C.gtotal)); }
-            gpu_region_copy(out_ctx->resident_base(), fb, C.segs);
+            // MPI: slab-bounded transient — both batches into the slab scratch, one reduce, compact.
+            // Range slabs slice the weight rows to [k0,k1) (see form_comp_P_gpu).
+            form_group_slabbed(C.slabs, C.coff, C.lo, C.hi, X.secs, out_ctx,
+                               [&](double* fb, const std::vector<long>& soff, int k0, int k1) {
+                                   const bool full = k1 - k0 == static_cast<int>(C.outs.size());
+                                   for (int b = 0; b < 2; ++b) {
+                                       if (C.src[b].empty()) continue;
+                                       if (full) {
+                                           wastack_gpu(C.src[b], C.W[b], X.secs, /*transpose_src=*/b == 1, ctx,
+                                                       fb, &soff);
+                                           continue;
+                                       }
+                                       const std::vector<std::vector<double>> Wr(C.W[b].begin() + k0,
+                                                                                C.W[b].begin() + k1);
+                                       wastack_gpu(C.src[b], Wr, X.secs, /*transpose_src=*/b == 1, ctx, fb, &soff);
+                                   }
+                               });
         }
     // Multi-rank classic mode: complete the host partials before the shells read any values.
     if (mpi && !resident) {
