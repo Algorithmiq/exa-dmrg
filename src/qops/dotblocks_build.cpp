@@ -183,10 +183,19 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                               const std::vector<int>& externals, bool with_factors,
                               bool sys_normal, bool both, bool only_h, const BlockC* projC,
                               RenormBlock* projOut, bool keep_h_fold, bool skip_pq,
-                              bool comp_shell) {
+                              bool comp_shell, bool skip_s) {
     const BSBlock bx = bs_block(X);
     const bool fuse = projC != nullptr;  // project+free each operator on build (no full 4M-dim set)
     const bool borrow = with_factors && !fuse;  // factor (matvec) build → borrow-facs
+    // Owner gates, MATVEC BUILD ONLY (the fused grow path projects these operators — it is their
+    // producer, not a consumer). The matvec's term list is owner-sliced (CompBatched::build keeps
+    // exactly the terms whose pair this rank owns), so a foreign pair's dot-extended P/Q can never
+    // enter this rank's µ slice: building it is O(K·k) shell reductions per pair per bond of
+    // provably dead work, on every rank. The pre-created empty entries keep the downstream .at()
+    // resolvable — an empty operand simply emits no Quads. Same reasoning for skip_s (see the
+    // header): at np>1 the host comp-S facs are replaced wholesale by the device-formed ones.
+    const bool own_pq = !fuse && qops_mpi().size > 1;
+    const bool drop_s = skip_s && !fuse;
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
         addf_impl(O, std::forward<decltype(B)>(B), D, c, with_factors, bx.secs, bx.M);
     };
@@ -368,6 +377,8 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                         const bool wantP = !dedup || lt(i, j, s, t);
                         const bool wantQ = !dedup || le(i, j, s, t);
                         if (!wantP && !wantQ) continue;
+                        if (own_pq && qops_pair_owner(i * 2 + s, j * 2 + t) != qops_mpi().rank)
+                            continue;  // foreign pair: sliced out of this rank's terms (see own_pq)
                         DotOp P;  // local — projected+freed (fuse) or moved into the map below
                         if (wantP) {
                             addr(P, X.P.m.at({i, j, s, t}), oI, 1.0);  // trivial (borrowed, uploaded)
@@ -428,6 +439,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
 #pragma omp parallel for collapse(2) schedule(dynamic, 1)
         for (int ii = 0; ii < ne; ++ii)
             for (int s = 0; s < 2; ++s) {
+                if (drop_s) continue;  // the facs would be replaced wholesale (see drop_s)
                 const int i = externals[ii];
                 DotOp O;  // local — projected+freed (fuse) or moved into the map below
                 // ALL comp-S facs are GPU-formed (comp_S_recipe_env mirrors this loop) → shell them.
@@ -572,10 +584,19 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                               const std::vector<int>& externals, bool with_factors,
                               bool sys_normal, bool both, const BlockC* projC,
                               RenormBlock* projOut, bool keep_h_fold, bool skip_pq,
-                              bool comp_shell) {
+                              bool comp_shell, bool skip_s) {
     const BSBlock bx = bs_block(X);
     const bool fuse = projC != nullptr;  // project+free each operator on build (see build_env_dotblocks)
     const bool borrow = with_factors && !fuse;  // factor (matvec) build → borrow-facs
+    // Owner gates, MATVEC BUILD ONLY (the fused grow path projects these operators — it is their
+    // producer, not a consumer). The matvec's term list is owner-sliced (CompBatched::build keeps
+    // exactly the terms whose pair this rank owns), so a foreign pair's dot-extended P/Q can never
+    // enter this rank's µ slice: building it is O(K·k) shell reductions per pair per bond of
+    // provably dead work, on every rank. The pre-created empty entries keep the downstream .at()
+    // resolvable — an empty operand simply emits no Quads. Same reasoning for skip_s (see the
+    // header): at np>1 the host comp-S facs are replaced wholesale by the device-formed ones.
+    const bool own_pq = !fuse && qops_mpi().size > 1;
+    const bool drop_s = skip_s && !fuse;
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
         addf_impl(O, std::forward<decltype(B)>(B), D, c, with_factors, bx.secs, bx.M);
     };
@@ -769,6 +790,8 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
                         const bool wantP = !dedup || lt(i, j, s, t);
                         const bool wantQ = !dedup || le(i, j, s, t);
                         if (!wantP && !wantQ) continue;
+                        if (own_pq && qops_pair_owner(i * 2 + s, j * 2 + t) != qops_mpi().rank)
+                            continue;  // foreign pair: sliced out of this rank's terms (see own_pq)
                         DotOp P;  // local — projected+freed (fuse) or moved into the map below
                         if (wantP) {
                             addr(P, X.P.m.at({i, j, s, t}), Idot, 1.0);  // trivial (borrowed, uploaded)
@@ -829,6 +852,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X, int p, const Integrals& ints
 #pragma omp parallel for collapse(2) schedule(dynamic, 1)
         for (int ii = 0; ii < ne; ++ii)
             for (int s = 0; s < 2; ++s) {
+                if (drop_s) continue;  // the facs would be replaced wholesale (see drop_s)
                 const int i = externals[ii];
                 DotOp O;  // local — projected+freed (fuse) or moved into the map below
                 // At np>1 discarded + replaced by the device-formed S (build_comp_S_facs_sys_gpu,

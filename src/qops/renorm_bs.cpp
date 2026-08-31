@@ -18,6 +18,34 @@ namespace dmrg {
 
 namespace {
 using BMap = std::map<std::pair<int, int>, DenseMatrix>;  // (row-start, col-start) → dense block
+// Packed allreduce of a DotBlockVec — the completion of a rank-partitioned prediction. The block
+// structure is rank-uniform by construction there (every rank enumerates every block; only the
+// VALUES are one producer's), so the flat layout is identical everywhere and the sum adds zeros
+// except at the producer.
+void allreduce_dbv_flat(DotBlockVec& v) {
+    std::size_t n = 0;
+    for (const BlockVec& bv : v.blk)
+        for (const BlockVec::Blk& b : bv.blocks) n += b.m.data().size();
+    if (!n) return;
+    std::vector<double> buf(n);
+    std::size_t off = 0;
+    for (const BlockVec& bv : v.blk)
+        for (const BlockVec::Blk& b : bv.blocks) {
+            std::copy(b.m.data().begin(), b.m.data().end(), buf.begin() + static_cast<long>(off));
+            off += b.m.data().size();
+        }
+    if (qops_nccl_available()) gpu_allreduce_host_region(buf.data(), n);  // device transport
+    else qops_allreduce_sum(buf.data(), n);
+    off = 0;
+    for (BlockVec& bv : v.blk)
+        for (BlockVec::Blk& b : bv.blocks) {
+            const std::size_t len = b.m.data().size();
+            std::copy(buf.begin() + static_cast<long>(off), buf.begin() + static_cast<long>(off + len),
+                      b.m.data().begin());
+            off += len;
+        }
+}
+
 void acc_block(BMap& M, std::pair<int, int> key, const DenseMatrix& P) {
     auto it = M.find(key);
     if (it == M.end()) { M.emplace(key, P); return; }
@@ -520,9 +548,26 @@ BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
     return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M, owner, dw);
 }
 
+// Multi-rank ownership of the prediction's 16 output dot-blocks: round-robin, so the assignment is
+// rank-uniform and every block has exactly one producer. The prediction is a pure function of Ψ and
+// the two truncation matrices, so every rank used to compute the SAME 16 blocks of M³-class GEMMs
+// per bond — a cost that does not shrink with the rank count. Non-producers fill their blocks with
+// zeros of the right shape (the structure must stay rank-uniform for the packed completion, and
+// stage 2 reads the intermediate's dimensions), and one allreduce completes the result: adding zeros
+// is exact, so the values are bit-identical to the replicated computation.
+int predict_owner(int a, int b) {
+    const int np = qops_mpi().size;
+    return np <= 1 ? qops_mpi().rank : (a * 4 + b) % np;
+}
+
 DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
     DotBlockVec out;
     if (Csys.empty() || Cenv.empty()) return out;  // lossless → caller falls back
+    const int rank = qops_mpi().rank;
+    bool needG[4] = {false, false, false, false};  // the c1' rows this rank produces
+    for (int c1p = 0; c1p < 4; ++c1p)
+        for (int c2p = 0; c2p < 4; ++c2p)
+            if (predict_owner(c1p, c2p) == rank) needG[c1p] = true;
 
     // Stage 1: G[c1'](Lnew, Rold) = Σ_{c1} Csys_c1ᵀ · Ψ[c1*4+c1'].  (contract the old sys sector)
     std::array<BMap, 4> G;
@@ -535,7 +580,9 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
                 const int lnStart = Csys.keptSecs[S.ket[o]].start;   // new (kept) L sector
                 for (const BlockVec::Blk& pb : P.blocks)
                     if (pb.r0 == loStart)
-                        acc_block(G[c1p], {lnStart, pb.c0}, matmul(transpose(S.blk[o]), pb.m));
+                        acc_block(G[c1p], {lnStart, pb.c0},
+                                  needG[c1p] ? matmul(transpose(S.blk[o]), pb.m)
+                                             : DenseMatrix(S.blk[o].cols(), pb.m.cols(), 0.0));
             }
         }
 
@@ -543,23 +590,32 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
     for (int c1p = 0; c1p < 4; ++c1p)
         for (int c2p = 0; c2p < 4; ++c2p) {
             const BlockSparseOp& E = Cenv.slice[c2p];
+            const bool mine = predict_owner(c1p, c2p) == rank;
             BMap acc;
             for (const auto& [key, Gm] : G[c1p])
                 for (int o = 0; o < E.nblocks(); ++o) {
                     const int reStart = Cenv.blockSecs[E.bra[o]].start;  // new env sector
                     const int roStart = Cenv.keptSecs[E.ket[o]].start;   // old env sector (kept)
                     if (roStart == key.second)
-                        acc_block(acc, {key.first, reStart}, matmul(Gm, transpose(E.blk[o])));
+                        acc_block(acc, {key.first, reStart},
+                                  mine ? matmul(Gm, transpose(E.blk[o]))
+                                       : DenseMatrix(Gm.rows(), E.blk[o].rows(), 0.0));
                 }
             for (auto& [key, m] : acc)
                 out.blk[c1p * 4 + c2p].blocks.push_back({key.first, key.second, std::move(m)});
         }
+    if (qops_mpi().size > 1) { CProfScope _p("pred/share"); allreduce_dbv_flat(out); }
     return out;
 }
 
 DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
     DotBlockVec out;
     if (Csys.empty() || Cenv.empty()) return out;
+    const int rank = qops_mpi().rank;
+    bool needH[4] = {false, false, false, false};  // the c1 columns this rank produces
+    for (int c1pp = 0; c1pp < 4; ++c1pp)
+        for (int c1 = 0; c1 < 4; ++c1)
+            if (predict_owner(c1pp, c1) == rank) needH[c1] = true;
 
     // Stage 1: H[c1](Lold, Rnew) = Σ_{c2} Ψ[c1*4+c2] · Cenv_c2.  (contract the old env sector)
     std::array<BMap, 4> H;
@@ -572,7 +628,9 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
                     const int roStart = Cenv.blockSecs[E.bra[o]].start;  // old env sector
                     const int rnStart = Cenv.keptSecs[E.ket[o]].start;   // new (kept) env sector
                     if (pb.c0 == roStart)
-                        acc_block(H[c1], {pb.r0, rnStart}, matmul(pb.m, E.blk[o]));
+                        acc_block(H[c1], {pb.r0, rnStart},
+                                  needH[c1] ? matmul(pb.m, E.blk[o])
+                                            : DenseMatrix(pb.m.rows(), E.blk[o].cols(), 0.0));
                 }
         }
 
@@ -581,17 +639,21 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
     for (int c1pp = 0; c1pp < 4; ++c1pp)
         for (int c1 = 0; c1 < 4; ++c1) {
             const BlockSparseOp& S = Csys.slice[c1pp];
+            const bool mine = predict_owner(c1pp, c1) == rank;
             BMap acc;
             for (const auto& [key, Hm] : H[c1])
                 for (int o = 0; o < S.nblocks(); ++o) {
                     const int lnStart = Csys.blockSecs[S.bra[o]].start;  // new sys sector
                     const int loStart = Csys.keptSecs[S.ket[o]].start;   // old sys sector (kept)
                     if (loStart == key.first)
-                        acc_block(acc, {lnStart, key.second}, matmul(S.blk[o], Hm));
+                        acc_block(acc, {lnStart, key.second},
+                                  mine ? matmul(S.blk[o], Hm)
+                                       : DenseMatrix(S.blk[o].rows(), Hm.cols(), 0.0));
                 }
             for (auto& [key, m] : acc)
                 out.blk[c1pp * 4 + c1].blocks.push_back({key.first, key.second, std::move(m)});
         }
+    if (qops_mpi().size > 1) { CProfScope _p("pred/share"); allreduce_dbv_flat(out); }
     return out;
 }
 

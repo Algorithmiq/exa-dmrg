@@ -119,6 +119,11 @@ BlockSparseOp bs_transpose(const BlockSparseOp& A);
 // registry (GpuBondCtx::register_resident, keyed by host pointers) works on stubs. No-op for
 // shells and empty ops. The A/B host-offload (qops.hpp RenormBlock::ab_stub) is the writer.
 void bs_to_stub(BlockSparseOp& op);
+// Structural stub of `op` (block keys, true dims, block diagonals — no full payload) WITHOUT
+// consuming `op`: for a caller that hands the payload ON instead of dropping it (the A/B spill
+// moves it to the pager), so the stub and the full operator never coexist as two copies. Scrubbing
+// the GPU registry is the caller's business here — the payload does not die at this point.
+BlockSparseOp bs_stub_of(const BlockSparseOp& op);
 
 // Diagonal operator diag(d) (d length = basis dim) as block-sparse over `secs`.
 BlockSparseOp bs_diag(const std::vector<double>& d, const std::vector<SecRange>& secs);

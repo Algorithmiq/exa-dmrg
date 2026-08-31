@@ -454,6 +454,13 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     };
     std::vector<std::size_t> opoff(plan.op_data.size(), 0);
     std::vector<const double*> op_ctxptr(plan.op_data.size(), nullptr);
+    // op_tr_[i]: the resolved slot stores block i TRANSPOSED — a des key riding on its cre slot in
+    // the hydrated cre/des region (GpuBondCtx::register_resident). Every consumer of a stored
+    // operand below carries its own transpose flag, so the storage orientation is XORed into it and
+    // the operand's leading dimension becomes the other of its two dims (the invariant
+    // ld == (trans ? k : cols) for stage 1, ld == (trans ? rows : k) for stage 2 makes that
+    // derivable from the entry itself).
+    std::vector<char> op_tr_(plan.op_data.size(), 0);
     std::size_t op_tot = 0;
     for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
         if (is_formed(i)) {
@@ -463,8 +470,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             op_tot += static_cast<std::size_t>(plan.op_size[i]);
             continue;
         }
-        const double* c = op_ctx ? op_ctx->device(plan.op_data[i]) : nullptr;
-        if (!c) c = qops_cd_lookup(plan.op_data[i]);  // distributed cre/des device region
+        bool tr = false;
+        const double* c = op_ctx ? op_ctx->device(plan.op_data[i], &tr) : nullptr;
+        if (!c) c = qops_cd_lookup(plan.op_data[i], &tr);  // distributed cre/des device region
+        if (tr) op_tr_[i] = 1;  // the slot stores this block TRANSPOSED (a des key on its cre slot)
         if (c) { op_ctxptr[i] = c; continue; }
         if (std::getenv("CD_REG")) {
             auto hit = plan.op_hostsz.find(plan.op_data[i]);
@@ -646,7 +655,9 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             if (!plan.form_resident && plan.op_formed[f.out_op] != 2) continue;
             if (f.out_op != prev_out) open_group(im.d_op + opoff[f.out_op], f.rows, f.cols);
             prev_out = f.out_op;
-            add_entry(op_dev[f.src_op], f.w, f.transpose);
+            // The storage orientation composes with the forming entry's own transpose.
+            add_entry(op_dev[f.src_op], f.w,
+                      f.transpose != (op_tr_[static_cast<std::size_t>(f.src_op)] != 0));
             ghi.back() = static_cast<int>(hs.size());
         }
         const int ng_ctor = static_cast<int>(gd.size());
@@ -657,7 +668,9 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     const auto& f = plan.cform[j];
                     if (j == plan.chunks[c].f_lo || plan.cform[j - 1].out_off != f.out_off)
                         open_group(im.d_win + f.out_off, f.rows, f.cols);
-                    add_entry(op_dev[f.src_op], f.w, f.transpose);
+                    // The storage orientation composes with the forming entry's own transpose.
+            add_entry(op_dev[f.src_op], f.w,
+                      f.transpose != (op_tr_[static_cast<std::size_t>(f.src_op)] != 0));
                     ghi.back() = static_cast<int>(hs.size());
                 }
                 im.chunks_fg.push_back(static_cast<int>(gd.size()));
@@ -888,7 +901,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             for (int i = glo; i < ghi; ++i) {
                 if (!stage2) {
                     const auto& e = plan.g1[i];
-                    ent.push_back({{e.color, e.transB, e.rows, e.cols, e.k, e.b_ld, e.sgn < 0 ? 1 : 0}, i});
+                    const bool str = e.b_op >= 0 && op_tr_[static_cast<std::size_t>(e.b_op)] != 0;
+                    const bool tB = e.transB != str;
+                    ent.push_back({{e.color, tB, e.rows, e.cols, e.k,
+                                    str ? (tB ? e.k : e.cols) : e.b_ld, e.sgn < 0 ? 1 : 0}, i});
                 } else {
                     const auto& e = plan.g2[i];
                     // The odd-h.c. column parity groups by sign into the batch alpha (as g1).
@@ -907,7 +923,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                                          qops_mpi().rank, e.rows, e.cols, e.k, e.a_ld, e.transA,
                                          e.a_op, fit != plan.op_fam_dbg.end() ? fit->second : -1);
                         }
-                    ent.push_back({{e.color, e.transA, e.rows, e.cols, e.k, e.a_ld, e.sgn < 0 ? 1 : 0}, i});
+                    const bool str = e.a_op >= 0 && op_tr_[static_cast<std::size_t>(e.a_op)] != 0;
+                    const bool tA = e.transA != str;
+                    ent.push_back({{e.color, tA, e.rows, e.cols, e.k,
+                                    str ? (tA ? e.rows : e.k) : e.a_ld, e.sgn < 0 ? 1 : 0}, i});
                 }
             }
             std::stable_sort(ent.begin(), ent.end(),

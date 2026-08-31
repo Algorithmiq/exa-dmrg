@@ -37,14 +37,18 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
     // facs (single stored op) stay materialized + uploaded (see build_{sys,env}_dotblocks). Structure
     // (dims/sectors/(bra,ket)) is unchanged, so the plan + the forming recipe are identical to the
     // materialized build. comp_shell=false ⇒ full host materialization (the CPU-path / oracle build).
+    // The comp-S facs below are replaced wholesale by the device-formed S whenever that path runs
+    // (np>1 with comp_shell — see the block after these two builds), so do not materialize them.
+    const bool s_replaced = qops_mpi().size > 1 && comp_shell;
     { CProfScope _s("build/sys");
       h.sys = build_sys_dotblocks(Lb, c1, ints, sysExt, /*with_factors=*/true, sys_normal, /*both=*/false,
                                   /*projC=*/nullptr, /*projOut=*/nullptr, /*keep_h_fold=*/false,
-                                  /*skip_pq=*/false, comp_shell); }
+                                  /*skip_pq=*/false, comp_shell, /*skip_s=*/s_replaced); }
     { CProfScope _e("build/env");
       h.env = build_env_dotblocks(Rb, c2, ints, envExt, /*with_factors=*/true, sys_normal, /*both=*/false,
                                   /*only_h=*/false, /*projC=*/nullptr, /*projOut=*/nullptr,
-                                  /*keep_h_fold=*/false, /*skip_pq=*/false, comp_shell); }
+                                  /*keep_h_fold=*/false, /*skip_pq=*/false, comp_shell,
+                                  /*skip_s=*/s_replaced); }
     // Multi-rank GPU (comp_shell): the comp-S facs built above are cheap SHELLS (no host bs_axpy).
     // Replace them with the DEVICE-FORMED S — the ~O(K³) host materialization (build/sys+env, the
     // dominant np>1 build regression at ~360 s) becomes a GPU reduction over the stored ops.

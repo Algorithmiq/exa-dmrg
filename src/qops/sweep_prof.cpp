@@ -2,10 +2,13 @@
 
 #include <malloc.h>  // mallinfo2 (glibc arena diagnostic in the deep summary)
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "common/cprof.hpp"
@@ -103,6 +106,8 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
     s.sh_un = cprof_get("bsmerge/unpack");
     s.sh_sy = cprof_get("bsmerge/sync"); s.sh_uni = cprof_get("bsmerge/union");
     s.sh_pad = cprof_get("bsmerge/pad");
+    s.mv_sig = cprof_get("mv/sigma-reduce"); s.mv_kb = cprof_get("mv/krylov-bcast");
+    s.mv_dg = cprof_get("mv/diag-reduce"); s.mv_pb = cprof_get("mv/psi-bcast");
     s.d_rho = cprof_get("dec/rho"); s.d_eig = cprof_get("dec/eigh");
     s.d_shr = cprof_get("dec/share"); s.d_asm = cprof_get("dec/assemble");
     s.d_noi = cprof_get("dec/noise");
@@ -126,6 +131,28 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
                          g_store_stub_cd * d2mb,   g_store_stub_s * d2mb};
     std::vector<double> memall(static_cast<std::size_t>(10) * np);
     qops_gather_double(memloc, 10, memall.data());
+    // Host-RAM peak by phase (the rssmark sampler): rank 0's phase paths are the reference list;
+    // every rank reports its own peak under each (0 where it never entered that phase) → max over
+    // ranks and the rank holding it. This is what localizes a host-memory peak that lives INSIDE a
+    // phase on a many-rank run — the per-rank lines above only say how high, not where.
+    constexpr int kPh = 24, kPhLen = 64;
+    const RssPeaks phmine = rss_phase_peaks_sweep();
+    char phnames[kPh * kPhLen] = {};
+    int nph = 0;
+    if (rank == 0)
+        for (const auto& kv : phmine) {
+            if (nph == kPh) break;
+            std::strncpy(phnames + nph * kPhLen, kv.first.c_str(), kPhLen - 1);
+            ++nph;
+        }
+    qops_bcast_bytes(&nph, sizeof nph);
+    qops_bcast_bytes(phnames, sizeof phnames);
+    double phloc[kPh] = {};
+    for (int i = 0; i < nph; ++i)
+        for (const auto& kv : phmine)
+            if (kv.first == phnames + i * kPhLen) { phloc[i] = kv.second; break; }
+    std::vector<double> phall(static_cast<std::size_t>(kPh) * np);
+    qops_gather_double(phloc, kPh, phall.data());
     // Aggregate device-GEMM throughput: sum each rank's flop-rate → TOTAL across all GPUs; /np →
     // per-GPU average (read efficiency vs the ~19.5 TFLOPS A100 FP64 peak directly). Three figures:
     // matvec / formPQ forming / grow. The grow rate de-pollutes the shared executor counters by
@@ -164,6 +191,31 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
                      "VRAM op-pool peak %.0f MB · total peak %.0f MB\n",
                      r, memall[10 * r + 0], memall[10 * r + 1], memall[10 * r + 2],
                      memall[10 * r + 3]);
+    if (nph > 0) {  // phase peaks, descending, down to 10% of the top; "(rN)" = the rank holding the max
+        std::vector<std::pair<double, int>> mx(nph, {0.0, 0});
+        std::vector<int> order(nph);
+        for (int i = 0; i < nph; ++i) {
+            order[i] = i;
+            for (int r = 0; r < np; ++r)
+                if (phall[static_cast<std::size_t>(kPh) * r + i] > mx[i].first)
+                    mx[i] = {phall[static_cast<std::size_t>(kPh) * r + i], r};
+        }
+        std::sort(order.begin(), order.end(), [&](int x, int y) { return mx[x].first > mx[y].first; });
+        std::string line = "  Host RAM peak by phase (max over ranks):";
+        for (int k = 0; k < nph; ++k) {
+            const int i = order[k];
+            if (mx[i].first < 0.1 * mx[order[0]].first) break;
+            char e[160];
+            std::snprintf(e, sizeof e, "%s %s %.0f MB (r%d)", k ? " ·" : "", phnames + i * kPhLen,
+                          mx[i].first, mx[i].second);
+            if (line.size() + std::strlen(e) > 118) {
+                std::fprintf(stderr, "%s\n", line.c_str());
+                line = "     ";
+            }
+            line += e;
+        }
+        std::fprintf(stderr, "%s\n", line.c_str());
+    }
     {   // Block-store capacity line: the peak resident (Lb+Rb) store split of this sweep. The
         // DISTRIBUTED A/B share shrinks with ranks (∝ K²M²/np — max over ranks printed). Under
         // store distribution the full cre/des+S values are the OWNER's share (∝ KM²/np too);
@@ -341,13 +393,23 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
                  h_alloc = dl(a.bs[8], b.bs[8]), h_grp = dl(a.bs[9], b.bs[9]),
                  h_form = dl(a.bs[10], b.bs[10]);
     kid(2, "host", "[CPU]", mv_host);
+    // The two per-iteration device collectives of the distributed Davidson: their volume is
+    // |σ| per rank per iteration and does NOT shrink with the rank count.
+    const double mv_sig = dl(a.mv_sig, b.mv_sig), mv_kb = dl(a.mv_kb, b.mv_kb);
+    if (mv_sig > 0.05) kid(4, "sigma-reduce (MPI)", "[IO]", mv_sig);
+    if (mv_kb > 0.05) kid(4, "krylov-bcast (MPI)", "[IO]", mv_kb);
+    // Per-BOND Ψ-sized collectives: the term-sliced diagonal's completion and rank 0's Ψ hand-off.
+    const double mv_dg = dl(a.mv_dg, b.mv_dg), mv_pb = dl(a.mv_pb, b.mv_pb);
+    if (mv_dg > 0.05) kid(4, "diag-reduce (MPI)", "[IO]", mv_dg);
+    if (mv_pb > 0.05) kid(4, "psi-bcast (MPI)", "[IO]", mv_pb);
     kid(4, "pack+unpack", "[CPU]", h_pack);
     kid(4, "krylov", "[CPU]", h_kry);
     kid(4, "planEnum", "[CPU]", h_plan);
     kid(4, "ctorAlloc(upload)", "[CPU·IO]", h_alloc);
     kid(4, "ctorGroup", "[CPU]", h_grp);
     kid(4, "ctorForm", "[GPU]", h_form);
-    kid(4, "(other)", "[CPU]", mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form);
+    kid(4, "(other)", "[CPU]",
+        mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form - mv_sig - mv_kb - mv_dg - mv_pb);
     // decimate [CPU] — density matrix + per-sector eigh. rho/eigh are the F3-distributed shares;
     // share is the (ws,Vs) rendezvous (transfer + wait on the slowest rank — the owner split
     // balances the eigh d³, not the ρ d²·M); select+assemble is the replicated remainder.
