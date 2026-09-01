@@ -576,6 +576,12 @@ add_test(NAME pyscf_dmrgci_mpi2
 set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
+# No separate CASSCF gate for #27. Reproducing the divergence by letting the ranks drift apart
+# takes ~14 macroiterations and 5 minutes, and it is a race, so it does not belong in the suite.
+# The design is the guarantee instead: rank 0 decides anything nondeterministic and broadcasts it,
+# as block2 does. mpi2_driver.py section [6] checks the wrapper that enforces it is installed,
+# which is what would silently go missing. DMRG_TEST_MACRO stays as a manual reproducer.
+
 # twogpu_2rank — ONE GPU PER RANK, on a run large enough for that claim to have content.
 # pyscf_dmrgci_mpi2 above gates correctness on a CAS(4,4) chosen to be fast, where the device
 # pool peaks around 0.1 MiB; it can honestly say "the GPU executor was reached" and no more.
