@@ -346,6 +346,19 @@ def main():
     mcscf_run = DMRGSCF(m, ncas, nelecas)
     mcscf_run.fcisolver.max_bond, mcscf_run.fcisolver.n_sweeps = max_bond, 8
     mcscf_run.fcisolver.warmup_bond = max_bond // 2
+    # #27: the micro-iteration count has to come from rank 0, because each rank would otherwise
+    # decide it from its own drifting floats. _sync_micro_ wraps rotate_orb_cc on the instance to
+    # do that, and returns quietly if pyscf ever renames it — so check the wrapper is really on.
+    # Waiting for the ranks to drift apart on their own is not a test: it takes ~14 macroiterations
+    # and 5 minutes, and it is a race.
+    check('rotate_orb_cc' in vars(mcscf_run),
+          'the micro-iteration count is rank-0 authoritative (#27): _sync_micro_ wrapped '
+          'rotate_orb_cc')
+    # Manual reproducer, not used by any gate: cap the macroiterations to keep a run short.
+    macro_cap = int(os.environ.get('DMRG_TEST_MACRO', '0'))
+    if macro_cap:
+        mcscf_run.max_cycle_macro = macro_cap
+        say('       max_cycle_macro = %d — lockstep only, convergence not asserted' % macro_cap)
     e_scf = mcscf_run.kernel()[0]
     # The absolute reference is CELL-SPECIFIC, so it cannot follow cell_for() around. On CAS(4,4)
     # dmrgscf publishes a number for exactly this system and it stays the check. On the scaled
@@ -355,7 +368,11 @@ def main():
     # fixed-orbital CASCI at the same bond dimension, so that inequality is the check instead:
     # oracle-free, variational, and it still catches a solver that quietly returned garbage.
     E_REF = -108.913786407955       # dmrgscf's published reference for CAS(4,4) of this system
-    if (ncas, nelecas) == (4, 4):
+    if macro_cap:
+        # No energy claim: a capped run is not at its optimum. The agree() calls below carry the
+        # claim that matters here — every rank did the same work and holds the same answer.
+        say('       E = %.12f (not a converged value; capped run)' % e_scf)
+    elif (ncas, nelecas) == (4, 4):
         check(abs(e_scf - E_REF) < 1e-7, 'DMRGSCF reaches the published reference',
               'E = %.12f, dE = %+.3e' % (e_scf, e_scf - E_REF))
     else:
