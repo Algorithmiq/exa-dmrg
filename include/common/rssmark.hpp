@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,5 +49,17 @@ void rss_set_bond(int b);  // current bond: alarm/abort lines + reset of the per
 using RssPeaks = std::vector<std::pair<std::string, double>>;  // (phase path, peak MB), descending
 RssPeaks rss_phase_peaks_sweep();  // since the last rss_reset
 RssPeaks rss_phase_peaks_bond();   // since the last rss_set_bond
+
+// glibc arena figures, in MB. mallinfo2 needs glibc >= 2.33; older glibc falls back to mallinfo,
+// whose fields are int and wrap above 2 GB. These are debug prints, so a wrapped figure beats not
+// building — RHEL8 is glibc 2.28. All zero where neither exists.
+struct HeapInfo {
+    double arena;     // sbrk heap
+    double mmap;      // hblkhd: big blocks mmap'd outside the arenas
+    double in_use;    // uordblks: live malloc bytes
+    double retained;  // fordblks: freed but kept in the arenas (what malloc_trim could not return)
+};
+HeapInfo heap_info();
+void heap_line(char* buf, std::size_t n);  // "use=…MB ret=…MB mmap=…MB"
 
 }  // namespace dmrg

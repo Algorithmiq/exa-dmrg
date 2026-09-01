@@ -1,7 +1,5 @@
 #include "sweep_prof.hpp"
 
-#include <malloc.h>  // mallinfo2 (glibc arena diagnostic in the deep summary)
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -493,13 +491,10 @@ void prof_emit_summary(const char* label, double energy, const ProfSnap& a, cons
                      "op_dptr %.1f · ptr-build %.1f s\n",
                      dl(a.hp[1], b.hp[1]), dl(a.hp[6], b.hp[6]), dl(a.hp[2], b.hp[2]),
                      dl(a.hp[0], b.hp[0]), dl(a.hp[3], b.hp[3]));
-#if defined(__GLIBC__)
-        const struct mallinfo2 mi = mallinfo2();
+        const HeapInfo h = heap_info();
         std::fprintf(stderr,
                      "        [debug] arena %.0f MB · mmap %.0f MB · in-use %.0f MB · retained %.0f MB\n",
-                     mi.arena / 1048576.0, mi.hblkhd / 1048576.0, mi.uordblks / 1048576.0,
-                     mi.fordblks / 1048576.0);
-#endif
+                     h.arena, h.mmap, h.in_use, h.retained);
     }
     std::fflush(stderr);
 }
