@@ -755,11 +755,6 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
     auto rmb = [](const DotBlockVec& v) { return dbv_doubles(v) * 8.0 / 1048576.0; };
     // in-use = live malloc bytes (real residency), retained = freed but kept in the arenas
     // (fragmentation malloc_trim could not return); mmap'd big blocks show in neither.
-    auto heap_line = [](char* buf, std::size_t n) {
-        const struct mallinfo2 mi = mallinfo2();
-        std::snprintf(buf, n, "use=%.0fMB ret=%.0fMB mmap=%.0fMB", mi.uordblks / 1048576.0,
-                      mi.fordblks / 1048576.0, mi.hblkhd / 1048576.0);
-    };
     char hb[96];
     if (rss_trace) {
         heap_line(hb, sizeof hb);

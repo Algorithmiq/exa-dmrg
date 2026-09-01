@@ -1,6 +1,6 @@
 #include "common/rssmark.hpp"
 
-#include <malloc.h>  // mallinfo2: heap split (live / retained / mmap) in the alarm and abort lines
+#include <malloc.h>  // mallinfo2 / mallinfo — see heap_info() below
 #include <unistd.h>
 
 #include <algorithm>
@@ -105,12 +105,6 @@ RssPeaks sorted(const std::map<std::string, double>& m) {
     return v;
 }
 
-void heap_split(char* buf, std::size_t n) {
-    const struct mallinfo2 mi = mallinfo2();
-    std::snprintf(buf, n, "use=%.0fMB ret=%.0fMB mmap=%.0fMB", mi.uordblks / 1048576.0,
-                  mi.fordblks / 1048576.0, mi.hblkhd / 1048576.0);
-}
-
 void sampler_loop() {
     SamplerState& S = st();
     std::unique_lock<std::mutex> lk(S.mu);
@@ -129,7 +123,7 @@ void sampler_loop() {
         if (rss > bp) bp = rss;
         if (S.limit > 0 && rss >= static_cast<double>(S.limit)) {
             char hs[96];
-            heap_split(hs, sizeof hs);
+            heap_line(hs, sizeof hs);
             std::fprintf(stderr,
                          "[rss-limit] %s b=%d phase=%s rss=%.0fMB >= DMRG_RSS_LIMIT_MB=%ld (%s) — "
                          "exiting before the kernel OOM killer does\n",
@@ -139,7 +133,7 @@ void sampler_loop() {
         }
         if (S.alarm_next > 0 && rss >= static_cast<double>(S.alarm_next)) {
             char hs[96];
-            heap_split(hs, sizeof hs);
+            heap_line(hs, sizeof hs);
             std::fprintf(stderr, "[rss-alarm] %s b=%d phase=%s rss=%.0fMB %s\n", S.tag.c_str(), b,
                          path.c_str(), rss, hs);
             std::fflush(stderr);
@@ -150,6 +144,25 @@ void sampler_loop() {
     S.cv.notify_all();
 }
 }  // namespace
+
+HeapInfo heap_info() {
+#if defined(__GLIBC__)
+#if __GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33)
+    const struct mallinfo2 mi = mallinfo2();
+#else
+    const struct mallinfo mi = mallinfo();
+#endif
+    return {mi.arena / 1048576.0, mi.hblkhd / 1048576.0, mi.uordblks / 1048576.0,
+            mi.fordblks / 1048576.0};
+#else
+    return {0.0, 0.0, 0.0, 0.0};
+#endif
+}
+
+void heap_line(char* buf, std::size_t n) {
+    const HeapInfo h = heap_info();
+    std::snprintf(buf, n, "use=%.0fMB ret=%.0fMB mmap=%.0fMB", h.in_use, h.retained, h.mmap);
+}
 
 double rss_vmrss_mb() { return read_proc_kb("VmRSS:"); }
 double rss_vmhwm_mb() { return read_proc_kb("VmHWM:"); }
