@@ -24,7 +24,14 @@ find_package(MPI REQUIRED COMPONENTS CXX)
 # parallelize ourselves with OpenMP (matrix.cpp), so no nested BLAS threading. The
 # MKL-only cblas_dgemm_batch is a weak symbol with a cblas_dgemm-loop fallback, so its
 # absence in OpenBLAS is fine (the dense apply() path; the block-sparse path never uses it).
-find_library(OPENBLAS_LIB NAMES openblas)
+find_library(OPENBLAS_LIB
+  NAMES openblas
+  HINTS
+    ENV OpenBLAS_ROOT
+    /opt/homebrew/opt/openblas
+    /usr/local/opt/openblas
+  PATH_SUFFIXES lib
+)
 if(NOT OPENBLAS_LIB)
   message(FATAL_ERROR "OpenBLAS not found; install libopenblas-dev (see .devcontainer/Dockerfile)")
 endif()
