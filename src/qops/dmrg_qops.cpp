@@ -1,6 +1,6 @@
 #include "qops/dmrg_qops.hpp"
+#include "common/malloc_compat.hpp"
 
-#include <malloc.h>
 #include <unistd.h>  // gethostname — the failing-node id in the device-selection error  // malloc_trim: return the warm-up's freed transient to the OS before the sweep
 
 #include <algorithm>
@@ -755,11 +755,7 @@ double solve_bond(SweepCtx& c, int b, DotBlockVec& psiBv, std::vector<SZ>& qL,
     auto rmb = [](const DotBlockVec& v) { return dbv_doubles(v) * 8.0 / 1048576.0; };
     // in-use = live malloc bytes (real residency), retained = freed but kept in the arenas
     // (fragmentation malloc_trim could not return); mmap'd big blocks show in neither.
-    auto heap_line = [](char* buf, std::size_t n) {
-        const struct mallinfo2 mi = mallinfo2();
-        std::snprintf(buf, n, "use=%.0fMB ret=%.0fMB mmap=%.0fMB", mi.uordblks / 1048576.0,
-                      mi.fordblks / 1048576.0, mi.hblkhd / 1048576.0);
-    };
+    auto heap_line = [](char* buf, std::size_t n) { malloc_summary(buf, n); };
     char hb[96];
     if (rss_trace) {
         heap_line(hb, sizeof hb);
@@ -963,6 +959,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     // alone but serializes the allocator under the OMP sections (the cost grows with
     // threads/rank). Both knobs stay env-overridable for tuning: DMRG_MALLOC_MMAP_KB
     // (0 = glibc default incl. its dynamic ratchet), DMRG_MALLOC_ARENAS (0 = glibc default).
+    // glibc-only mallopt tunables: other allocators do not expose these knobs.
+#if defined(__GLIBC__)
     {
         const char* mk = std::getenv("DMRG_MALLOC_MMAP_KB");
         const long mmap_kb = mk ? std::atol(mk) : 128;
@@ -972,6 +970,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         const long arenas = ar ? std::atol(ar) : 0;
         if (arenas > 0) mallopt(M_ARENA_MAX, static_cast<int>(arenas));
     }
+#endif
     // Host-memory sampler (common/rssmark): phase-attributed RSS peaks for the sweep summary and
     // the per-rank alarm/abort. DMRG_RSS_ALARM_MB (default 60000, 0 = off) prints an escalation
     // line per 20 GB step; DMRG_RSS_LIMIT_MB (default off) ends the process with a diagnosis
@@ -1290,7 +1289,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     // Return the warm-up's freed-but-retained heap to the OS before the sweep: the warm-up is a
     // clean phase boundary (its grow transients are freed, little is live), so malloc_trim reclaims
     // them and the sweep starts at its true floor instead of inheriting the warm-up high-water.
-    malloc_trim(0);
+    malloc_trim_if_supported();
     set_blas_threads(1);  // sweep: our OpenMP parallelizes grow/Krylov; keep BLAS single-threaded
 
     // Two centre sites at (b, b+1): system {0..b-1}, env {b+2..K-1}; superblocks
@@ -1763,7 +1762,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
             // plan build) would otherwise be RETAINED by the glibc arena and stack into a host
             // peak that dwarfs the tiny live set. Cheap (one madvise walk per bond) and returns
             // the churn before it accumulates.
-            malloc_trim(0);
+            malloc_trim_if_supported();
             bond_line('F', b, bsnap);
         }
         // End of the forward half. OOC: free the last system block (Lblk[K-2], a full ~M block)
@@ -1884,7 +1883,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                 else guessFbv[0] = psiBv;
             }
             saveFreeG("Gb", guessBbv, b);      // OOC: persist this bond's converged warm-start, free RAM
-            malloc_trim(0);                     // per-bond trim (see the forward loop)
+            malloc_trim_if_supported();         // per-bond trim (see the forward loop)
             bond_line('B', b, bsnap);
         }
         // End of the backward half. Free Rblk[1] (a following forward half only loads
@@ -1928,7 +1927,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
                              sweep + 1, n_sweeps, std::fabs(de), e_conv);
             // The sweep-boundary trim below still runs via the loop exit path — break here would
             // skip it for the final sweep's transients, so trim first.
-            malloc_trim(0);
+            malloc_trim_if_supported();
             break;
         }
         // Sweep-boundary trim (UNCONDITIONAL — outside the prof guard, so production runs benefit
@@ -1938,7 +1937,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         // malloc_trim madvise-releases free pages across the WHOLE arena (not just the top), so it reclaims
         // the scattered block-sparse frees. Cheap (once per sweep). Reclaim reported at profiling>=3.
         const double rss_before_trim = deep ? rss_vmrss_mb() : 0.0;
-        malloc_trim(0);
+        malloc_trim_if_supported();
         if (deep)
             std::fprintf(stderr, "    [debug] sweep-end RSS %.0f MB -> after malloc_trim %.0f MB "
                          "(drop = reclaimable per-bond churn)\n", rss_before_trim, rss_vmrss_mb());

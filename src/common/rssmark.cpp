@@ -1,6 +1,6 @@
 #include "common/rssmark.hpp"
+#include "common/malloc_compat.hpp"
 
-#include <malloc.h>  // mallinfo2: heap split (live / retained / mmap) in the alarm and abort lines
 #include <unistd.h>
 
 #include <algorithm>
@@ -106,9 +106,7 @@ RssPeaks sorted(const std::map<std::string, double>& m) {
 }
 
 void heap_split(char* buf, std::size_t n) {
-    const struct mallinfo2 mi = mallinfo2();
-    std::snprintf(buf, n, "use=%.0fMB ret=%.0fMB mmap=%.0fMB", mi.uordblks / 1048576.0,
-                  mi.fordblks / 1048576.0, mi.hblkhd / 1048576.0);
+    malloc_summary(buf, n);
 }
 
 void sampler_loop() {
