@@ -959,6 +959,8 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
     // alone but serializes the allocator under the OMP sections (the cost grows with
     // threads/rank). Both knobs stay env-overridable for tuning: DMRG_MALLOC_MMAP_KB
     // (0 = glibc default incl. its dynamic ratchet), DMRG_MALLOC_ARENAS (0 = glibc default).
+    // glibc-only mallopt tunables: other allocators do not expose these knobs.
+#if defined(__GLIBC__)
     {
         const char* mk = std::getenv("DMRG_MALLOC_MMAP_KB");
         const long mmap_kb = mk ? std::atol(mk) : 128;
@@ -968,6 +970,7 @@ double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
         const long arenas = ar ? std::atol(ar) : 0;
         if (arenas > 0) mallopt(M_ARENA_MAX, static_cast<int>(arenas));
     }
+#endif
     // Host-memory sampler (common/rssmark): phase-attributed RSS peaks for the sweep summary and
     // the per-rank alarm/abort. DMRG_RSS_ALARM_MB (default 60000, 0 = off) prints an escalation
     // line per 20 GB step; DMRG_RSS_LIMIT_MB (default off) ends the process with a diagnosis
