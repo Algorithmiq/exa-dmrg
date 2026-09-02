@@ -1,0 +1,104 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpu-dmrg"
+version = "0.1.0"
+description = "GPU-accelerated DMRG solver and PySCF integration"
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+authors = [{ name = "Algorithmiq Development Team", email = "info@algorithmiq.fi" }]
+dependencies = ["mpi4py", "numpy", "pyscf>=2.5", "scipy"]
+
+[project.urls]
+Homepage = "https://github.com/Algorithmiq/gpu-dmrg"
+"Bug Tracker" = "https://github.com/Algorithmiq/gpu-dmrg/issues"
+
+[dependency-groups]
+dev = ["prek>=0.4", "ruff==0.15.20", "pytest>=8.0"]
+
+[tool.uv]
+python-preference = "only-managed"
+keyring-provider = "subprocess"
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "python/pyproject.toml" },
+  { file = "CMakeLists.txt" },
+  { file = "src/**/CMakeLists.txt" },
+  { file = "include/**/*.{h,hpp}" },
+  { file = "src/**/*.{cpp,cu}" },
+  { file = "python/**/*.py" },
+  { file = "tests/**/*.py" },
+  { file = "tools/**/*.py" },
+]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = ["build", "docs/_site"]
+
+[tool.ruff.format]
+docstring-code-format = true
+docstring-code-line-length = "dynamic"
+
+[tool.ruff.lint]
+extend-select = [
+  "A",
+  "ANN",
+  "ARG",
+  "C4",
+  "D",
+  "E",
+  "ERA",
+  "F",
+  "I",
+  "INP",
+  "ISC003",
+  "N",
+  "PERF",
+  "PIE",
+  "PLR",
+  "PT",
+  "PTH",
+  "RET",
+  "RSE",
+  "RUF",
+  "S",
+  "SIM",
+  "T20",
+  "TRY",
+  "UP",
+  "W",
+]
+ignore = [
+  "D206",
+  "E111",
+  "E114",
+  "E117",
+  "PLR0913",
+  "PLR0915",
+  "PLR2004",
+  "TRY003",
+  "W191",
+]
+unfixable = ["ERA", "F401", "F841", "T20"]
+flake8-unused-arguments.ignore-variadic-names = true
+flake8-annotations.allow-star-arg-any = true
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "D", "C901", "INP001", "E721"]
+"tests/**/test_*.py" = ["ANN", "I002"]
+"python/*.py" = ["INP001"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+required-imports = ["from __future__ import annotations"]
