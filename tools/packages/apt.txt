@@ -1,0 +1,8 @@
+cmake
+g++
+gfortran
+libopenblas-dev
+libopenmpi-dev
+ninja-build
+openmpi-bin
+pkg-config

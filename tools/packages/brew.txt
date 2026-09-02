@@ -1,0 +1,6 @@
+cmake
+libomp
+ninja
+open-mpi
+openblas
+pkgconf
