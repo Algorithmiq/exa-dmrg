@@ -21,47 +21,41 @@ env:
 jobs:
   build-test:
     name: Test ${{ matrix.name }}
-    runs-on: ${{ fromJSON(matrix.runner) }}
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
 
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: ubuntu-24.04 cpu
-            runner: '["ubuntu-24.04"]'
+            runs_on: ubuntu-24.04
             python-version: "3.11"
             use-cuda: "OFF"
             cmake-extra-args: ""
             artifact-suffix: ubuntu-cpu
             timeout-minutes: 45
           - name: ubuntu-24.04-arm cpu
-            runner: '["ubuntu-24.04-arm"]'
+            runs_on: ubuntu-24.04-arm
             python-version: "3.11"
             use-cuda: "OFF"
             cmake-extra-args: ""
             artifact-suffix: ubuntu-arm64-cpu
             timeout-minutes: 45
           - name: macos-15 cpu
-            runner: '["macos-15"]'
+            runs_on: macos-15
             python-version: "3.11"
             use-cuda: "OFF"
             cmake-extra-args: ""
             artifact-suffix: macos-cpu
             timeout-minutes: 45
-          - name: linux a100 cuda
-            runner: '["self-hosted","linux","x64","cuda","a100"]'
+          - name: linux t4 cuda
+            runs_on:
+              - self-hosted
+              - gpu-t4-4-core-custom
             python-version: "3.11"
             use-cuda: "ON"
-            cmake-extra-args: "-DDMRG_CUDA_ARCH=80"
-            artifact-suffix: linux-a100-cuda
-            timeout-minutes: 60
-          - name: linux h100 cuda
-            runner: '["self-hosted","linux","x64","cuda","h100"]'
-            python-version: "3.11"
-            use-cuda: "ON"
-            cmake-extra-args: "-DDMRG_CUDA_ARCH=90"
-            artifact-suffix: linux-h100-cuda
-            timeout-minutes: 60
+            cmake-extra-args: "-DDMRG_CUDA_ARCH=75"
+            artifact-suffix: linux-t4-cuda
 
     timeout-minutes: ${{ matrix.timeout-minutes }}
 
