@@ -11,6 +11,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#endif
 
 #include <omp.h>
 
@@ -28,15 +31,20 @@ namespace dmrg {
 // Set the BLAS thread count while we parallelize over tasks ourselves (avoids
 // OpenMP x BLAS oversubscription). Declared weak so the build links against
 // whichever BLAS is present (MKL in the dev image, else OpenBLAS).
+extern "C" void openblas_set_num_threads(int) __attribute__((weak));
+using set_threads_fn = void (*)(int);
 #if !defined(__APPLE__)
 extern "C" void MKL_Set_Num_Threads(int) __attribute__((weak));
 #endif
-extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 
 namespace {
 
 inline void set_blas_threads(int n) {
-#if !defined(__APPLE__)
+#if defined(__APPLE__)
+    static const auto mkl_set_num_threads =
+        reinterpret_cast<set_threads_fn>(dlsym(RTLD_DEFAULT, "MKL_Set_Num_Threads"));
+    if (mkl_set_num_threads) mkl_set_num_threads(n);
+#else
     if (MKL_Set_Num_Threads) MKL_Set_Num_Threads(n);
 #endif
     if (openblas_set_num_threads) openblas_set_num_threads(n);
