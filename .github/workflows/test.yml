@@ -54,6 +54,7 @@ jobs:
             use-cuda: "ON"
             cmake-extra-args: "-DDMRG_CUDA_ARCH=75"
             artifact-suffix: linux-t4-cuda
+            timeout-minutes: 45
 
     timeout-minutes: ${{ matrix.timeout-minutes }}
 
