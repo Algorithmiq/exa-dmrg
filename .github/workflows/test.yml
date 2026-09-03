@@ -39,7 +39,7 @@ jobs:
             python-version: "3.11"
             use-cuda: "OFF"
             cmake-extra-args: ""
-            artifact-suffix: [ubuntu-arm64-cpu]
+            artifact-suffix: ubuntu-arm64-cpu
             timeout-minutes: 45
           - name: macos-15 cpu
             runs_on: [macos-15]
