@@ -9,10 +9,6 @@ inputs:
   cache-suffix:
     description: Cache key suffix for the uv cache.
     required: true
-  use-cuda:
-    description: Whether the job requires a CUDA toolchain.
-    required: false
-    default: "OFF"
 
 runs:
   using: composite
@@ -72,51 +68,6 @@ runs:
           echo "OMP_NUM_THREADS=4"
           echo "OPENBLAS_NUM_THREADS=1"
           echo "MKL_THREADING_LAYER=GNU"
-        } >> "$GITHUB_ENV"
-
-    - name: Set up CUDA toolchain
-      if: runner.os == 'Linux' && inputs.use-cuda == 'ON'
-      shell: bash
-      run: |
-        set -euo pipefail
-
-        if ! command -v g++-12 >/dev/null; then
-          sudo apt-get update
-          sudo apt-get install -y g++-12
-        fi
-
-        nvcc_path="${CUDACXX:-}"
-        if [[ -z "$nvcc_path" ]]; then
-          if command -v nvcc >/dev/null; then
-            nvcc_path="$(command -v nvcc)"
-          else
-            shopt -s nullglob
-            nvcc_candidates=(/usr/local/cuda/bin/nvcc /usr/local/cuda-*/bin/nvcc /opt/cuda/bin/nvcc)
-            shopt -u nullglob
-            if (( ${#nvcc_candidates[@]} == 0 )); then
-              echo "CUDA requested but nvcc was not found in PATH or common install locations." >&2
-              exit 1
-            fi
-            nvcc_path="${nvcc_candidates[0]}"
-          fi
-        fi
-
-        cuda_bin_dir="$(dirname "$nvcc_path")"
-        cuda_root="$(cd "$cuda_bin_dir/.." && pwd)"
-        cuda_lib_dir="$cuda_root/lib64"
-        if [[ ! -d "$cuda_lib_dir" ]]; then
-          cuda_lib_dir="$cuda_root/targets/x86_64-linux/lib"
-        fi
-
-        echo "$cuda_bin_dir" >> "$GITHUB_PATH"
-        {
-          echo "CUDA_HOME=$cuda_root"
-          echo "CUDA_PATH=$cuda_root"
-          echo "CUDACXX=$nvcc_path"
-          echo "CC=/usr/bin/gcc-12"
-          echo "CXX=/usr/bin/g++-12"
-          echo "CUDAHOSTCXX=/usr/bin/g++-12"
-          echo "LD_LIBRARY_PATH=$cuda_lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         } >> "$GITHUB_ENV"
 
     - name: Install Python dependencies
