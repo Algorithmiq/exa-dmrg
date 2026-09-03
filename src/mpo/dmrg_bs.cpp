@@ -28,18 +28,17 @@ namespace dmrg {
 // Set the BLAS thread count while we parallelize over tasks ourselves (avoids
 // OpenMP x BLAS oversubscription). Declared weak so the build links against
 // whichever BLAS is present (MKL in the dev image, else OpenBLAS).
-#if defined(__APPLE__)
-extern "C" void MKL_Set_Num_Threads(int) __attribute__((weak_import));
-extern "C" void openblas_set_num_threads(int) __attribute__((weak_import));
-#else
+#if !defined(__APPLE__)
 extern "C" void MKL_Set_Num_Threads(int) __attribute__((weak));
-extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 #endif
+extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 
 namespace {
 
 inline void set_blas_threads(int n) {
+#if !defined(__APPLE__)
     if (MKL_Set_Num_Threads) MKL_Set_Num_Threads(n);
+#endif
     if (openblas_set_num_threads) openblas_set_num_threads(n);
 }
 
