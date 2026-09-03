@@ -18,136 +18,162 @@
 
 namespace dmrg {
 namespace {
-double read_proc_kb(const char* key) {  // key e.g. "VmRSS:" / "VmHWM:"; returns MB, 0 if unavailable
-    std::ifstream f("/proc/self/status");
-    std::string line;
-    const std::size_t klen = std::string(key).size();
-    while (std::getline(f, line)) {
-        if (line.rfind(key, 0) == 0) {
-            long kb = 0;
-            std::sscanf(line.c_str() + klen, "%ld", &kb);
-            return kb / 1024.0;
-        }
+double read_proc_kb(const char *key) { // key e.g. "VmRSS:" / "VmHWM:"; returns
+                                       // MB, 0 if unavailable
+  std::ifstream f("/proc/self/status");
+  std::string line;
+  const std::size_t klen = std::string(key).size();
+  while (std::getline(f, line)) {
+    if (line.rfind(key, 0) == 0) {
+      long kb = 0;
+      std::sscanf(line.c_str() + klen, "%ld", &kb);
+      return kb / 1024.0;
     }
-    return 0.0;
+  }
+  return 0.0;
 }
 
-// The sampler's fast VmRSS: /proc/self/statm (two integers) instead of the multi-line status file.
+// The sampler's fast VmRSS: /proc/self/statm (two integers) instead of the
+// multi-line status file.
 double read_statm_mb() {
-    static const double page_mb = sysconf(_SC_PAGESIZE) / 1048576.0;
-    FILE* f = std::fopen("/proc/self/statm", "r");
-    if (!f) return 0.0;
-    long size = 0, resident = 0;
-    const int n = std::fscanf(f, "%ld %ld", &size, &resident);
-    std::fclose(f);
-    return n == 2 ? resident * page_mb : 0.0;
+  static const double page_mb = sysconf(_SC_PAGESIZE) / 1048576.0;
+  FILE *f = std::fopen("/proc/self/statm", "r");
+  if (!f)
+    return 0.0;
+  long size = 0, resident = 0;
+  const int n = std::fscanf(f, "%ld %ld", &size, &resident);
+  std::fclose(f);
+  return n == 2 ? resident * page_mb : 0.0;
 }
 
 std::atomic<double> g_peak_mb{0.0};
 void fold_peak(double r) {
-    double cur = g_peak_mb.load(std::memory_order_relaxed);
-    while (r > cur && !g_peak_mb.compare_exchange_weak(cur, r, std::memory_order_relaxed)) {}
+  double cur = g_peak_mb.load(std::memory_order_relaxed);
+  while (r > cur &&
+         !g_peak_mb.compare_exchange_weak(cur, r, std::memory_order_relaxed)) {
+  }
 }
 
-// --- phase stack ---------------------------------------------------------------------------------
+// --- phase stack
+// ---------------------------------------------------------------------------------
 constexpr int kMaxDepth = 16;
 struct PhaseStack {
-    const char* names[kMaxDepth] = {};
-    std::atomic<int> depth{0};
+  const char *names[kMaxDepth] = {};
+  std::atomic<int> depth{0};
 };
 thread_local PhaseStack t_stack;
-std::atomic<PhaseStack*> g_sampled{nullptr};  // the stack the sampler reads (the starting thread's)
+std::atomic<PhaseStack *> g_sampled{
+    nullptr}; // the stack the sampler reads (the starting thread's)
 
-// Join the sampled stack into a path. A child named "<ancestor>/x" prints as "x" under that
-// ancestor ("grow>gpu_proj>fap_exec", not "grow>grow/gpu_proj>grow/fap_exec"). Pointers are string literals, so a slot read while
-// the owner pops is still a valid string — at worst the sample lands one level off.
+// Join the sampled stack into a path. A child named "<ancestor>/x" prints as
+// "x" under that ancestor ("grow>gpu_proj>fap_exec", not
+// "grow>grow/gpu_proj>grow/fap_exec"). Pointers are string literals, so a slot
+// read while the owner pops is still a valid string — at worst the sample lands
+// one level off.
 std::string current_path() {
-    PhaseStack* s = g_sampled.load(std::memory_order_acquire);
-    const int d = s ? std::min(s->depth.load(std::memory_order_acquire), kMaxDepth) : 0;
-    if (d <= 0) return "(idle)";
-    std::string p;
-    for (int i = 0; i < d; ++i) {
-        const char* n = s->names[i];
-        if (!n) continue;
-        for (int j = i - 1; j >= 0; --j) {  // drop an ancestor's "<name>/" prefix from the child
-            if (!s->names[j]) continue;
-            const std::size_t pl = std::strlen(s->names[j]);
-            if (std::strncmp(n, s->names[j], pl) == 0 && n[pl] == '/') { n += pl + 1; break; }
-        }
-        if (!p.empty()) p += '>';
-        p += n;
+  PhaseStack *s = g_sampled.load(std::memory_order_acquire);
+  const int d =
+      s ? std::min(s->depth.load(std::memory_order_acquire), kMaxDepth) : 0;
+  if (d <= 0)
+    return "(idle)";
+  std::string p;
+  for (int i = 0; i < d; ++i) {
+    const char *n = s->names[i];
+    if (!n)
+      continue;
+    for (int j = i - 1; j >= 0;
+         --j) { // drop an ancestor's "<name>/" prefix from the child
+      if (!s->names[j])
+        continue;
+      const std::size_t pl = std::strlen(s->names[j]);
+      if (std::strncmp(n, s->names[j], pl) == 0 && n[pl] == '/') {
+        n += pl + 1;
+        break;
+      }
     }
-    return p;
+    if (!p.empty())
+      p += '>';
+    p += n;
+  }
+  return p;
 }
 
-// --- sampler state -------------------------------------------------------------------------------
-// Heap-allocated and never freed: the sampler thread is detached, so nothing it touches may have a
-// static destructor (a process exiting while the thread samples would otherwise race the teardown
-// of these objects). rss_sampler_stop (run end + atexit) ends the thread in the normal case.
+// --- sampler state
+// -------------------------------------------------------------------------------
+// Heap-allocated and never freed: the sampler thread is detached, so nothing it
+// touches may have a static destructor (a process exiting while the thread
+// samples would otherwise race the teardown of these objects). rss_sampler_stop
+// (run end + atexit) ends the thread in the normal case.
 struct SamplerState {
-    std::mutex mu;  // guards the tables, the sampler configuration and the thread lifecycle
-    std::condition_variable cv;
-    std::map<std::string, double> sweep_peaks, bond_peaks;
-    std::atomic<int> bond{-1};
-    bool running = false, stop = false, atexit_set = false;
-    std::string tag;
-    long alarm_next = 0, limit = 0;
-    int period_ms = 100;
+  std::mutex mu; // guards the tables, the sampler configuration and the thread
+                 // lifecycle
+  std::condition_variable cv;
+  std::map<std::string, double> sweep_peaks, bond_peaks;
+  std::atomic<int> bond{-1};
+  bool running = false, stop = false, atexit_set = false;
+  std::string tag;
+  long alarm_next = 0, limit = 0;
+  int period_ms = 100;
 };
-SamplerState& st() {
-    static SamplerState* s = new SamplerState;
-    return *s;
+SamplerState &st() {
+  static SamplerState *s = new SamplerState;
+  return *s;
 }
 
-RssPeaks sorted(const std::map<std::string, double>& m) {
-    RssPeaks v(m.begin(), m.end());
-    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-    return v;
+RssPeaks sorted(const std::map<std::string, double> &m) {
+  RssPeaks v(m.begin(), m.end());
+  std::sort(v.begin(), v.end(),
+            [](const auto &a, const auto &b) { return a.second > b.second; });
+  return v;
 }
 
-void heap_split(char* buf, std::size_t n) {
-    malloc_summary(buf, n);
-}
+void heap_split(char *buf, std::size_t n) { malloc_summary(buf, n); }
 
 void sampler_loop() {
-    SamplerState& S = st();
-    std::unique_lock<std::mutex> lk(S.mu);
-    while (!S.stop) {
-        S.cv.wait_for(lk, std::chrono::milliseconds(S.period_ms), [&] { return S.stop; });
-        if (S.stop) break;
-        lk.unlock();
-        const double rss = read_statm_mb();
-        const std::string path = current_path();
-        const int b = S.bond.load(std::memory_order_relaxed);
-        lk.lock();
-        fold_peak(rss);
-        double& sp = S.sweep_peaks[path];
-        if (rss > sp) sp = rss;
-        double& bp = S.bond_peaks[path];
-        if (rss > bp) bp = rss;
-        if (S.limit > 0 && rss >= static_cast<double>(S.limit)) {
-            char hs[96];
-            heap_split(hs, sizeof hs);
-            std::fprintf(stderr,
-                         "[rss-limit] %s b=%d phase=%s rss=%.0fMB >= DMRG_RSS_LIMIT_MB=%ld (%s) — "
-                         "exiting before the kernel OOM killer does\n",
-                         S.tag.c_str(), b, path.c_str(), rss, S.limit, hs);
-            std::fflush(stderr);
-            std::_Exit(3);
-        }
-        if (S.alarm_next > 0 && rss >= static_cast<double>(S.alarm_next)) {
-            char hs[96];
-            heap_split(hs, sizeof hs);
-            std::fprintf(stderr, "[rss-alarm] %s b=%d phase=%s rss=%.0fMB %s\n", S.tag.c_str(), b,
-                         path.c_str(), rss, hs);
-            std::fflush(stderr);
-            while (static_cast<double>(S.alarm_next) <= rss) S.alarm_next += 20000;
-        }
+  SamplerState &S = st();
+  std::unique_lock<std::mutex> lk(S.mu);
+  while (!S.stop) {
+    S.cv.wait_for(lk, std::chrono::milliseconds(S.period_ms),
+                  [&] { return S.stop; });
+    if (S.stop)
+      break;
+    lk.unlock();
+    const double rss = read_statm_mb();
+    const std::string path = current_path();
+    const int b = S.bond.load(std::memory_order_relaxed);
+    lk.lock();
+    fold_peak(rss);
+    double &sp = S.sweep_peaks[path];
+    if (rss > sp)
+      sp = rss;
+    double &bp = S.bond_peaks[path];
+    if (rss > bp)
+      bp = rss;
+    if (S.limit > 0 && rss >= static_cast<double>(S.limit)) {
+      char hs[96];
+      heap_split(hs, sizeof hs);
+      std::fprintf(stderr,
+                   "[rss-limit] %s b=%d phase=%s rss=%.0fMB >= "
+                   "DMRG_RSS_LIMIT_MB=%ld (%s) — "
+                   "exiting before the kernel OOM killer does\n",
+                   S.tag.c_str(), b, path.c_str(), rss, S.limit, hs);
+      std::fflush(stderr);
+      std::_Exit(3);
     }
-    S.running = false;
-    S.cv.notify_all();
+    if (S.alarm_next > 0 && rss >= static_cast<double>(S.alarm_next)) {
+      char hs[96];
+      heap_split(hs, sizeof hs);
+      std::fprintf(stderr, "[rss-alarm] %s b=%d phase=%s rss=%.0fMB %s\n",
+                   S.tag.c_str(), b, path.c_str(), rss, hs);
+      std::fflush(stderr);
+      while (static_cast<double>(S.alarm_next) <= rss)
+        S.alarm_next += 20000;
+    }
+  }
+  S.running = false;
+  S.cv.notify_all();
 }
-}  // namespace
+} // namespace
 
 double rss_vmrss_mb() { return read_proc_kb("VmRSS:"); }
 double rss_vmhwm_mb() { return read_proc_kb("VmHWM:"); }
@@ -155,74 +181,81 @@ double rss_vmhwm_mb() { return read_proc_kb("VmHWM:"); }
 void rss_mark() { fold_peak(rss_vmrss_mb()); }
 
 void rss_reset() {
-    g_peak_mb.store(0.0);
-    SamplerState& S = st();
-    std::lock_guard<std::mutex> lk(S.mu);
-    S.sweep_peaks.clear();
+  g_peak_mb.store(0.0);
+  SamplerState &S = st();
+  std::lock_guard<std::mutex> lk(S.mu);
+  S.sweep_peaks.clear();
 }
 
 double rss_peak_mb() { return g_peak_mb.load(); }
 
-void rss_phase_push(const char* name) {
-    PhaseStack& s = t_stack;
-    const int d = s.depth.load(std::memory_order_relaxed);
-    if (d < kMaxDepth) s.names[d] = name;
-    s.depth.store(d + 1, std::memory_order_release);
+void rss_phase_push(const char *name) {
+  PhaseStack &s = t_stack;
+  const int d = s.depth.load(std::memory_order_relaxed);
+  if (d < kMaxDepth)
+    s.names[d] = name;
+  s.depth.store(d + 1, std::memory_order_release);
 }
 
 void rss_phase_pop() {
-    PhaseStack& s = t_stack;
-    const int d = s.depth.load(std::memory_order_relaxed);
-    if (d > 0) s.depth.store(d - 1, std::memory_order_release);
+  PhaseStack &s = t_stack;
+  const int d = s.depth.load(std::memory_order_relaxed);
+  if (d > 0)
+    s.depth.store(d - 1, std::memory_order_release);
 }
 
 void rss_phase_clear() { t_stack.depth.store(0, std::memory_order_release); }
 
-void rss_sampler_start(const std::string& tag, long alarm_mb, long limit_mb, int period_ms) {
-    g_sampled.store(&t_stack, std::memory_order_release);
-    SamplerState& S = st();
-    std::lock_guard<std::mutex> lk(S.mu);
-    S.tag = tag;
-    S.alarm_next = alarm_mb;
-    S.limit = limit_mb;
-    S.period_ms = period_ms > 0 ? period_ms : 100;
-    if (!S.atexit_set) {  // a run that ends by exception never reaches rss_sampler_stop
-        std::atexit(rss_sampler_stop);
-        S.atexit_set = true;
-    }
-    if (S.running) return;
-    S.running = true;
-    S.stop = false;
-    std::thread(sampler_loop).detach();  // ended via the stop flag (rss_sampler_stop waits for it)
+void rss_sampler_start(const std::string &tag, long alarm_mb, long limit_mb,
+                       int period_ms) {
+  g_sampled.store(&t_stack, std::memory_order_release);
+  SamplerState &S = st();
+  std::lock_guard<std::mutex> lk(S.mu);
+  S.tag = tag;
+  S.alarm_next = alarm_mb;
+  S.limit = limit_mb;
+  S.period_ms = period_ms > 0 ? period_ms : 100;
+  if (!S.atexit_set) { // a run that ends by exception never reaches
+                       // rss_sampler_stop
+    std::atexit(rss_sampler_stop);
+    S.atexit_set = true;
+  }
+  if (S.running)
+    return;
+  S.running = true;
+  S.stop = false;
+  std::thread(sampler_loop)
+      .detach(); // ended via the stop flag (rss_sampler_stop waits for it)
 }
 
 void rss_sampler_stop() {
-    SamplerState& S = st();
-    std::unique_lock<std::mutex> lk(S.mu);
-    if (!S.running) return;
-    S.stop = true;
-    S.cv.notify_all();
-    S.cv.wait(lk, [&] { return !S.running; });
-    S.stop = false;
+  SamplerState &S = st();
+  std::unique_lock<std::mutex> lk(S.mu);
+  if (!S.running)
+    return;
+  S.stop = true;
+  S.cv.notify_all();
+  S.cv.wait(lk, [&] { return !S.running; });
+  S.stop = false;
 }
 
 void rss_set_bond(int b) {
-    SamplerState& S = st();
-    S.bond.store(b, std::memory_order_relaxed);
-    std::lock_guard<std::mutex> lk(S.mu);
-    S.bond_peaks.clear();
+  SamplerState &S = st();
+  S.bond.store(b, std::memory_order_relaxed);
+  std::lock_guard<std::mutex> lk(S.mu);
+  S.bond_peaks.clear();
 }
 
 RssPeaks rss_phase_peaks_sweep() {
-    SamplerState& S = st();
-    std::lock_guard<std::mutex> lk(S.mu);
-    return sorted(S.sweep_peaks);
+  SamplerState &S = st();
+  std::lock_guard<std::mutex> lk(S.mu);
+  return sorted(S.sweep_peaks);
 }
 
 RssPeaks rss_phase_peaks_bond() {
-    SamplerState& S = st();
-    std::lock_guard<std::mutex> lk(S.mu);
-    return sorted(S.bond_peaks);
+  SamplerState &S = st();
+  std::lock_guard<std::mutex> lk(S.mu);
+  return sorted(S.bond_peaks);
 }
 
-}  // namespace dmrg
+} // namespace dmrg
