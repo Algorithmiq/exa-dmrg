@@ -295,7 +295,7 @@ double davidson_ground_bs(
       W.clear();
       V.push_back(x);
       W.push_back(Hx);
-    }                                    // restart
+    } // restart
     for (int pass = 0; pass < 2; ++pass) // modified Gram–Schmidt, twice
       for (const auto &u : V) {
         const double c = dot(t, u);
