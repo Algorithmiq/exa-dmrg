@@ -67,6 +67,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache-suffix: ${{ matrix.artifact-suffix }}
+          use-cuda: ${{ matrix.use-cuda }}
 
       - name: Show toolchain information
         shell: bash
