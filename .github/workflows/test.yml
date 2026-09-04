@@ -1,0 +1,124 @@
+name: Build and test
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_COLOR: 3
+  COLUMNS: 120
+
+jobs:
+  build-test:
+    name: Test ${{ matrix.name }}
+    runs-on: ${{ matrix.runs_on }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-24.04 cpu
+            runs_on: [ubuntu-24.04]
+            python-version: "3.11"
+            use-cuda: "OFF"
+            cmake-extra-args: ""
+            artifact-suffix: ubuntu-cpu
+            timeout-minutes: 45
+          - name: ubuntu-24.04-arm cpu
+            runs_on: [ubuntu-24.04-arm]
+            python-version: "3.11"
+            use-cuda: "OFF"
+            cmake-extra-args: ""
+            artifact-suffix: ubuntu-arm64-cpu
+            timeout-minutes: 45
+          - name: macos-15 cpu
+            runs_on: [macos-15]
+            python-version: "3.11"
+            use-cuda: "OFF"
+            cmake-extra-args: ""
+            artifact-suffix: macos-cpu
+            timeout-minutes: 45
+          - name: linux t4 cuda
+            runs_on: [gpu-t4-4-core-custom]
+            python-version: "3.11"
+            use-cuda: "ON"
+            cmake-extra-args: "-DDMRG_CUDA_ARCH=75"
+            artifact-suffix: linux-t4-cuda
+            timeout-minutes: 45
+
+    timeout-minutes: ${{ matrix.timeout-minutes }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up the build environment
+        uses: ./.github/actions/setup
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache-suffix: ${{ matrix.artifact-suffix }}
+          use-cuda: ${{ matrix.use-cuda }}
+
+      - name: Show toolchain information
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --version
+          ninja --version
+          "${CXX:-c++}" --version
+          python --version
+          mpirun --version | head -n 1
+
+      - name: Show CUDA environment
+        if: matrix.use-cuda == 'ON'
+        shell: bash
+        run: |
+          set -euo pipefail
+          nvcc --version
+          nvidia-smi
+
+      - name: Configure
+        shell: bash
+        env:
+          CMAKE_EXTRA_ARGS: ${{ matrix.cmake-extra-args }}
+        run: |
+          set -euo pipefail
+          args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DUSE_CUDA=${{ matrix.use-cuda }}")
+          if [[ -n "$CMAKE_EXTRA_ARGS" ]]; then
+            args+=("$CMAKE_EXTRA_ARGS")
+          fi
+          cmake "${args[@]}"
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build
+
+      - name: Run tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctest --test-dir build --output-on-failure --no-tests=error --output-junit build/ctest-results.xml
+
+      - name: Upload test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact-suffix }}
+          if-no-files-found: ignore
+          path: |
+            build/ctest-results.xml
+            build/Testing/**
+            build/CMakeFiles/CMakeOutput.log
+            build/CMakeFiles/CMakeError.log
