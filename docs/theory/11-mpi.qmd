@@ -108,6 +108,11 @@ Device-side collectives choose among three transports, in order of preference: *
 **host-staged MPI** (device–host copies around a host collective). The NCCL bootstrap is
 collectively voted — device-per-rank uniqueness and successful initialization are agreed by
 all ranks, and any failure degrades all ranks together to the next transport, never fatally.
+Uniqueness is decided on each device's **PCI bus id**, not its ordinal: under
+`CUDA_VISIBLE_DEVICES` — one of the two standard ways to give a rank its own card, and the one
+most launchers use — every rank's card is ordinal 0, so ordinals cannot separate a correct 1:1
+binding from two ranks sharing a card. When NCCL is skipped, the rank that saw the collision
+says so and names the card; `nccl_skip_reason()` exposes the same string.
 Host-side data can also ride the device transport (staged through a cached pinned bounce
 buffer) when NCCL is available, which accelerates the block-sparse merges. The chosen
 transport is printed once at run start. The toggle is `device_mpi`
