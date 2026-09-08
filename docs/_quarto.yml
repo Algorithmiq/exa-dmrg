@@ -44,6 +44,7 @@ website:
             - theory/11-mpi.qmd
             - theory/12-profiling.qmd
             - theory/13-measurements.qmd
+            - theory/14-starting-guesses.qmd
     - id: pyscf
       title: "PySCF interface"
       contents:
