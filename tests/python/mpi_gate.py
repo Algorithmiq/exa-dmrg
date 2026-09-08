@@ -75,7 +75,13 @@ def multinode_skip_reason(nodes):
     if have < nodes:
         return ('the allocation has %d node(s), this gate needs %d — submit with -N %d'
                 % (have, nodes, nodes))
-    if os.environ.get('SLURM_STEP_ID') is not None:
+    # An srun-LAUNCHED step, which is not the same as a step id. Measured on Slurm 25.05: the
+    # batch step sets SLURM_PROCID/LOCALID/NODEID/TASK_PID and no SLURM_STEP_* at all, while srun
+    # adds SLURM_STEP_ID along with its own comm endpoint. The endpoint is the safer key — slurmd
+    # launches the batch step, not srun, so it cannot appear there, whereas a site that does export
+    # SLURM_STEP_ID in the batch step would make this skip from the very place the docstring
+    # recommends running it, silently removing the only cross-node coverage there is.
+    if os.environ.get('SLURM_STEP_LAUNCHER_PORT') or os.environ.get('SLURM_SRUN_COMM_HOST'):
         return ('already inside an srun step; nesting one would deadlock on the step allocation. '
                 'Run ctest from the batch script itself, not under srun')
     return None
