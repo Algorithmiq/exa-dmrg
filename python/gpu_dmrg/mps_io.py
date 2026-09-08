@@ -32,8 +32,8 @@ import numpy as np
 
 from ci_to_mps import QLOC, mps_env_isometries
 
-__all__ = ['FORMAT', 'VERSION', 'blocks_of', 'chain_to_tensors', 'load_chain', 'load_mps',
-           'save_chain', 'save_mps', 'sparsity', 'tensors_to_chain']
+__all__ = ['FORMAT', 'VERSION', 'blocks_of', 'chain_to_tensors', 'check_chain', 'load_chain',
+           'load_mps', 'save_chain', 'save_mps', 'sparsity', 'tensors_to_chain']
 
 FORMAT = 'gpu-dmrg.mps'
 VERSION = 1
@@ -102,14 +102,40 @@ def chain_to_tensors(chain, norb):
     return tensors, bond_qs
 
 
+def check_chain(tensors, bond_qs):
+    """Shapes against the bond tables. Raises, or returns the sites present."""
+    norb = len(tensors)
+    if len(bond_qs) != norb + 1:
+        raise ValueError(f'check_chain: {norb} sites needs {norb + 1} bond tables, '
+                         f'got {len(bond_qs)}')
+    present = [k for k, t in enumerate(tensors) if t is not None]
+    if not present:
+        raise ValueError('check_chain: no sites')
+    for k in present:
+        if bond_qs[k] is None or bond_qs[k + 1] is None:
+            raise ValueError(f'check_chain: site {k} is present but bond {k} or {k + 1} is None')
+        want = (len(bond_qs[k]), 4, len(bond_qs[k + 1]))
+        if np.shape(tensors[k]) != want:
+            raise ValueError(f'check_chain: site {k} is {np.shape(tensors[k])}, but the bond '
+                             f'tables say {want}')
+    return present
+
+
 def tensors_to_chain(tensors, bond_qs):
-    """Site tensors -> the triples `Dmrg.seed_mps` takes. Needs every site: `mps_env_isometries`
-    checks the last bond against `init_renorm_block`'s 4-state basis.
+    """Site tensors -> the triples `Dmrg.seed_mps` takes.
+
+    Needs sites 1..K-2 and bonds 1..K-1, which is exactly what an exported chain holds, so a
+    partial chain converts too -- and gets `mps_env_isometries`'s check that the last bond is
+    `init_renorm_block`'s 4-state basis. Sites 0 and K-1 are never read.
     """
-    if any(t is None for t in tensors):
-        missing = [k for k, t in enumerate(tensors) if t is None]
-        raise ValueError(f'tensors_to_chain: sites {missing} are absent; a partial chain cannot '
-                         'be completed.')
+    norb = len(tensors)
+    missing = [k for k in range(1, norb - 1) if tensors[k] is None]
+    if missing:
+        raise ValueError(f'tensors_to_chain: sites {missing} are absent; a seed chain is sites '
+                         f'1..{norb - 2}')
+    gaps = [k for k in range(1, norb) if bond_qs[k] is None]
+    if gaps:
+        raise ValueError(f'tensors_to_chain: bonds {gaps} are absent')
     return mps_env_isometries(tensors, bond_qs)
 
 
@@ -122,21 +148,13 @@ def save_mps(path, tensors, bond_qs, **meta):
     was. ``norb`` defaults to ``len(tensors)``.
     """
     norb = int(meta.pop('norb', len(tensors)))
-    if len(tensors) != norb or len(bond_qs) != norb + 1:
-        raise ValueError(f'save_mps: {len(tensors)} tensors and {len(bond_qs)} bonds for norb '
-                         f'{norb}; expected {norb} and {norb + 1}')
-    present = [k for k, t in enumerate(tensors) if t is not None]
-    if not present:
-        raise ValueError('save_mps: no sites to write')
+    if len(tensors) != norb:
+        raise ValueError(f'save_mps: {len(tensors)} tensors for norb {norb}')
+    present = check_chain(tensors, bond_qs)
 
     arrays, records, off = [], [], 0
     for k in present:
         t = np.ascontiguousarray(tensors[k], dtype=np.float64)
-        if bond_qs[k] is None or bond_qs[k + 1] is None:
-            raise ValueError(f'save_mps: site {k} is present but bond {k} or {k + 1} is None')
-        if t.shape != (len(bond_qs[k]), 4, len(bond_qs[k + 1])):
-            raise ValueError(f'save_mps: site {k} is {t.shape}, but the bond tables say '
-                             f'{(len(bond_qs[k]), 4, len(bond_qs[k + 1]))}')
         for n, (l0, l1), (r0, r1) in blocks_of(bond_qs[k], bond_qs[k + 1]):
             blk = np.ascontiguousarray(t[l0:l1, n, r0:r1])
             arrays.append(blk.ravel())
@@ -201,7 +219,7 @@ def load_mps(path):
 
 def save_chain(path, chain, norb, **meta):
     """`Dmrg.export_mps()`'s output to a file. Partial by construction -- an exported chain has
-    no site 0 and no site K-1.
+    no site 0, no site K-1 and no centre.
     """
     tensors, bond_qs = chain_to_tensors(chain, norb)
     return save_mps(path, tensors, bond_qs, norb=norb, **meta)
@@ -210,17 +228,7 @@ def save_chain(path, chain, norb, **meta):
 def load_chain(path):
     """Read a file back as `Dmrg.seed_mps`'s triples. Returns ``(chain, meta)``.
 
-    Does not go through `tensors_to_chain`, whose last-bond check needs a complete chain: the
-    sites the engine exports are the sites it seeds.
+    Works on a complete file and on a partial one, since a seed chain only needs sites 1..K-2.
     """
     tensors, bond_qs, head = load_mps(path)
-    present = [k for k, t in enumerate(tensors) if t is not None]
-    if present != list(range(1, head['norb'] - 1)):
-        raise ValueError(f'load_chain: file holds sites {present}, but a seed chain is '
-                         f'{list(range(1, head["norb"] - 1))}. Use load_mps for a partial file.')
-    chain = []
-    for k in present:
-        dl, _, dr = tensors[k].shape
-        c = np.ascontiguousarray(tensors[k].transpose(1, 2, 0).reshape(4 * dr, dl))
-        chain.append((c, list(bond_qs[k + 1]), list(bond_qs[k])))
-    return chain, head
+    return tensors_to_chain(tensors, bond_qs), head

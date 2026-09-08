@@ -451,6 +451,16 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_io.py)
 set_tests_properties(mps_io PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 
+# mps_state — the Mps object over the two. Gates the contract, not the numerics: that an exported
+# chain reports itself partial and refuses to be measured, that a complete one reads its own
+# (n_elec, 2Sz) off bond 0, and that to_fcivec's size guard fires before the work.
+# NAME mps_state, not mps: `mps` is already test_mps.cpp's gate.
+add_test(
+  NAME mps_state
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py)
+set_tests_properties(mps_state PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+
 # pyscf_dmrgci_* — everything, including the cases that actually solve: the RDM conventions
 # against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
 # reference (an independent number, not a self-comparison). Engine-driving cases self-skip
@@ -479,11 +489,12 @@ file(GLOB QOPS_PYTEST_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/python
 # test_contract.py is pyscf_contract's alone: that gate deliberately gets no PYTHONPATH and no
 # target dependency so it cannot be masked by a build failure, and a uniform gate here would hand
 # it the extension and weaken the claim.
-# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason, and test_mps_io.py the
-# mps_io gate's.
+# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason; test_mps_io.py and
+# test_mps_state.py likewise.
 list(REMOVE_ITEM QOPS_PYTEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py
                                    ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py
-                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_io.py)
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_io.py
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py)
 # The one file that must stay threaded: TestIntegralReproducibility is a live sentinel for #6
 # ("if this ever starts passing, the constraint has gone away"). Pinned to 1 it would skip
 # permanently and stop watching.

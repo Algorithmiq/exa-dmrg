@@ -135,15 +135,26 @@ def test_a_seed_chain_survives_the_file(ncas, na, nb, tmp_path):
         assert [tuple(q) for q in x[2]] == [tuple(q) for q in y[2]], f'site {k + 1} kept_qn'
 
 
-def test_a_partial_file_refuses_to_become_a_full_chain(tmp_path):
-    """Sites 0 and K-1 are not in an exported chain, and inventing them would seed a different
-    state than the one that was saved."""
+def test_a_partial_file_still_makes_a_seed_chain(tmp_path):
+    """A seed chain is sites 1..K-2, which is exactly what a partial file holds -- so it converts,
+    and the identical chain comes back. Sites 0 and K-1 are never read."""
     tensors, bond_qs, _ = chain_of(6, 3, 3)
     chain = mps_env_isometries(tensors, bond_qs)
     save_chain(tmp_path / 's.npz', chain, 6)
     got, got_qs, _ = load_mps(tmp_path / 's.npz')
-    with pytest.raises(ValueError, match='absent'):
-        tensors_to_chain(got, got_qs)
+    assert got[0] is None and got[5] is None
+    again = tensors_to_chain(got, got_qs)
+    for k, (x, y) in enumerate(zip(chain, again)):
+        assert np.array_equal(x[0], y[0]), f'site {k + 1} differs'
+
+
+def test_a_gap_inside_the_seed_range_is_refused():
+    """Missing an INTERIOR site is the real defect: the chain the engine walks has a hole in it."""
+    tensors, bond_qs, _ = chain_of(6, 3, 3)
+    holed = list(tensors)
+    holed[3] = None
+    with pytest.raises(ValueError, match=r'sites \[3\] are absent'):
+        tensors_to_chain(holed, bond_qs)
 
 
 def test_truncation_is_stored_as_faithfully_as_the_full_chain(tmp_path):
@@ -174,7 +185,7 @@ def test_a_tampered_block_record_is_rejected(tmp_path):
 def test_a_foreign_file_is_rejected(tmp_path):
     p = tmp_path / 'x.npz'
     np.savez_compressed(p, meta=np.array(json.dumps({'format': 'something.else'})))
-    with pytest.raises(ValueError, match='not a gpu-dmrg.mps file'):
+    with pytest.raises(ValueError, match=r'not a gpu-dmrg\.mps file'):
         load_mps(p)
 
 
