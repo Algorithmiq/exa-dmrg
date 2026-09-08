@@ -9,7 +9,6 @@ and within-process determinism.
 Uses ONLY `_dmrg_qops` directly — no DMRGCI/DMRGSCF, no PySCF interface. PySCF appears
 only as an integral source and an exact FCI oracle. This is a DIAGNOSTIC, not a ctest gate:
 it exits 0 now that the engine is fixed (2026-08-05) and stays a regression diagnostic.
-See SOLVED-qops-rdm-atoms.md.
 
 The defect that was fixed
 -------------------------
@@ -396,7 +395,7 @@ if affected:
     for f in affected:
         print('    %s' % f)
     print('\nAll controls clean. Energies exact and dw == 0 throughout, so this is the\n'
-          'measurement/renormalization path, not the sweep. See SOLVED-qops-rdm-atoms.md.')
+          'measurement/renormalization path, not the sweep.')
     sys.exit(1)
 print('All cases satisfy Sum h.gamma + 1/2 Sum g.Gamma + ecore == E — the defect is FIXED.')
 sys.exit(0)

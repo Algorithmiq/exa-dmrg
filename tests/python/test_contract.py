@@ -393,12 +393,19 @@ class ScratchDirResolution(unittest.TestCase):
 
     def test_pyscf_tmpdir_is_read_at_call_time(self):
         """`lib.param.TMPDIR = ...` in a script must be honoured — reading it at import time
-        would freeze whatever the environment was when the module was first imported."""
+        would freeze whatever the environment was when the module was first imported.
+
+        `clear=True` for the same reason as the sibling above: this asserts the TMPDIR rung of
+        the chain, and `$DMRG_QOPS_SCRATCH` outranks it. Without clearing, the test passes only
+        on a machine where that variable happens to be unset and fails on every cluster that
+        sets it — which is where the variable exists to be used.
+        """
         sol = DMRGCI()
-        with mock.patch.object(gpu_dmrg_scf.lib.param, 'TMPDIR', '/first'):
-            self.assertEqual(sol.resolved_scratch_dir(), os.path.join('/first', 'dmrg'))
-        with mock.patch.object(gpu_dmrg_scf.lib.param, 'TMPDIR', '/second'):
-            self.assertEqual(sol.resolved_scratch_dir(), os.path.join('/second', 'dmrg'))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch.object(gpu_dmrg_scf.lib.param, 'TMPDIR', '/first'):
+                self.assertEqual(sol.resolved_scratch_dir(), os.path.join('/first', 'dmrg'))
+            with mock.patch.object(gpu_dmrg_scf.lib.param, 'TMPDIR', '/second'):
+                self.assertEqual(sol.resolved_scratch_dir(), os.path.join('/second', 'dmrg'))
 
     def test_the_env_gate_is_not_shadowed(self):
         """`$DMRG_QOPS_SCRATCH` is a documented engine gate. Resolving in Python must respect
@@ -431,11 +438,19 @@ class ScratchDirResolution(unittest.TestCase):
     def test_it_does_not_create_the_directory(self):
         """A query, not a side effect: a non-OOC run must leave nothing behind, and
         `dump_flags()` calls this. BlockPager creates the tree recursively, and only when OOC
-        is actually on."""
+        is actually on.
+
+        `clear=True` because the assertion is that resolution has no side effect, and it can
+        only mean that if resolution lands where this test put it. With `$DMRG_QOPS_SCRATCH` set
+        in the ambient environment it outranks TMPDIR, `resolved` is the cluster's scratch
+        directory, and the run's own job script has usually created that already — so the test
+        fails on a directory it never asked for and did not create.
+        """
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(gpu_dmrg_scf.lib.param, 'TMPDIR', tmp):
-                resolved = DMRGCI().resolved_scratch_dir()
-                DMRGCI().dump_flags()
+            with mock.patch.dict(os.environ, {}, clear=True):
+                with mock.patch.object(gpu_dmrg_scf.lib.param, 'TMPDIR', tmp):
+                    resolved = DMRGCI().resolved_scratch_dir()
+                    DMRGCI().dump_flags()
             self.assertFalse(os.path.exists(resolved),
                              'resolving the scratch dir created %s' % resolved)
 
