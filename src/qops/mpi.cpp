@@ -114,7 +114,13 @@ void qops_bcast_double(double& v, int root) {
 }
 
 void qops_nccl_bootstrap() {
-    if (qops_mpi().size <= 1 || qops_nccl_available()) return;  // single rank / already up
+    if (qops_mpi().size <= 1) return;  // single rank: no device collectives to choose
+    // The reason describes THIS attempt. Cleared before every one, because bootstrap runs again
+    // on a second solve in the same process: a stale "share GPU" left over from an attempt that
+    // failed would read as a live verdict while NCCL is up, and that is exactly what
+    // nccl_masked_2rank.py asserts against.
+    g_nccl_skip.clear();
+    if (qops_nccl_available()) return;  // already up
     // NCCL needs a UNIQUE GPU per rank — ncclCommInitRank returns "invalid usage" when two ranks
     // share a device (e.g. a single-GPU multi-rank test). Check node-locally: split into per-node
     // comms, gather each rank's device, skip NCCL if any node has a device collision. COLLECTIVE
