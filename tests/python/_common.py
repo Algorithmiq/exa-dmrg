@@ -39,6 +39,41 @@ def qops_importable():
         return False
 
 
+# --------------------------------------------------- node-local device layout
+#
+# EVERY device claim is NODE-local, and the two helpers below are what keep the launcher
+# gates from saying otherwise. `cuda_device_count()` counts the cards THIS rank can reach on
+# the node it sits on, and `local_rank()` (utils.py:83) counts ranks within the node — so
+# comparing either against the global rank count is correct only when there is one node. On
+# 2 nodes x 2 GPUs, `ndev >= SIZE` reads 2 >= 4 and self-skips (no coverage at all), and a
+# global allgather of the resolved devices returns [0, 1, 0, 1] and calls a perfectly
+# correct layout a duplicate. Both are the test being weaker than the code it guards:
+# `_check_one_gpu_per_rank` (utils.py:140) already splits on COMM_TYPE_SHARED and compares
+# per node. These bring the gates in line with it.
+#
+# Both are collective on `comm` and free the node communicator they create, so callers
+# cannot leak one.
+
+def node_rank_count(comm):
+    """How many ranks of `comm` share this rank's node."""
+    from mpi4py import MPI
+    node = comm.Split_type(MPI.COMM_TYPE_SHARED, comm.Get_rank())
+    try:
+        return node.Get_size()
+    finally:
+        node.Free()
+
+
+def node_gather(comm, value):
+    """`value` from every rank on this rank's node, in node-local rank order."""
+    from mpi4py import MPI
+    node = comm.Split_type(MPI.COMM_TYPE_SHARED, comm.Get_rank())
+    try:
+        return node.allgather(value)
+    finally:
+        node.Free()
+
+
 HAVE_CUDA = cuda_device_count() > 0
 HAVE_QOPS = qops_importable()
 
@@ -65,7 +100,7 @@ def rdm_energy_residual(mc):
     `Sum h.gamma + 1/2 Sum g.Gamma + ecore == E` is a documented engine invariant
     (docs/api.md). It needs no reference wavefunction, which is what makes it usable at
     active-space sizes where no oracle exists, and it is the only check that catches every
-    case of SOLVED-qops-rdm-atoms.md — <S^2> and the entropies do not.
+    case of the retained-state defect fixed on 2026-08-05 — <S^2> and the entropies do not.
 
     Both conventions, because the unrestricted path never spin-traces: UCASSCF uses
     `make_rdm12s` exclusively (umc1step.py:262). The spin-resolved expression is
@@ -116,7 +151,7 @@ def assert_entanglement_consistent(case, mc, atol=1e-10):
     must equal the binary entropy of the matching `make_rdm1s` diagonal. That ties the
     entropy pass to the RDM pass, and it is the only assertion here with teeth: every
     structural bound below also holds on a run where the RDMs are wrong (verified either
-    side of the BeH2 bracket in SOLVED-qops-rdm-atoms.md), so they cannot detect that defect.
+    side of the BeH2 bracket of the retained-state defect), so they cannot detect it.
     """
     import numpy
     sol, norb = mc.fcisolver, mc.ncas
