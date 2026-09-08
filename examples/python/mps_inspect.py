@@ -63,8 +63,8 @@ for k in mps.sites:
     dense = int(numpy.prod(t.shape))
     tot_b += el
     tot_d += dense
-    nl = len({q for q in mps.bond_qs[k]})
-    nr = len({q for q in mps.bond_qs[k + 1]})
+    nl = len(set(mps.bond_qs[k]))
+    nr = len(set(mps.bond_qs[k + 1]))
     print('%-5d %-16s %-7d %-8d %-8s %d / %d'
           % (k, '%dx4x%d' % (t.shape[0], t.shape[2]), len(blocks), el,
              '%.1f%%' % (100 * el / dense), nl, nr))

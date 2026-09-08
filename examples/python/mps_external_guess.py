@@ -36,13 +36,16 @@ from utils import _import_qops                   # noqa: E402
 def cuda_device_count():
     """Driver API, the same check tests/python/_common.py uses. The engine is GPU-only, and a
     CUDA build with no visible card still runs — on the CPU fallback (issue #19), which would
-    make the numbers below meaningless. Any failure means no usable device."""
+    make the numbers below meaningless. Any failure means no usable device.
+    """
     try:
         lib_ = ctypes.CDLL('libcuda.so.1')
         if lib_.cuInit(0) != 0:
             return 0
         n = ctypes.c_int(0)
-        return n.value if lib_.cuDeviceGetCount(ctypes.byref(n)) else n.value
+        if lib_.cuDeviceGetCount(ctypes.byref(n)) != 0:   # non-zero is a CUDA error
+            return 0
+        return n.value
     except (OSError, AttributeError):
         return 0
 
