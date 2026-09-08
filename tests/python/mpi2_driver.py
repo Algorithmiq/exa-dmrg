@@ -306,6 +306,13 @@ def main():
     mcscf_run = DMRGSCF(m, ncas, nelecas)
     mcscf_run.fcisolver.max_bond, mcscf_run.fcisolver.n_sweeps = max_bond, 8
     mcscf_run.fcisolver.warmup_bond = max_bond // 2
+    # #27: the micro-iteration count must come from rank 0, or each rank decides it from its own
+    # drifting floats. _sync_micro_ wraps rotate_orb_cc to do that and returns quietly if pyscf
+    # renames it, so check the wrapper is really on. Waiting for the ranks to drift apart takes
+    # ~14 macroiterations and is a race.
+    check('rotate_orb_cc' in vars(mcscf_run),
+          'the micro-iteration count is rank-0 authoritative (#27): _sync_micro_ wrapped '
+          'rotate_orb_cc')
     # Manual reproducer, not used by any gate: cap the macroiterations to keep a run short.
     macro_cap = int(os.environ.get('DMRG_TEST_MACRO', '0'))
     if macro_cap:

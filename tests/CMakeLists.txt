@@ -622,7 +622,8 @@ set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
 
 # No separate CASSCF gate for #27: reproducing the divergence takes ~14 macroiterations and is a
 # race. The design is the guarantee instead, with rank 0 deciding anything nondeterministic and
-# broadcasting it. DMRG_TEST_MACRO caps the macroiterations for a manual reproducer.
+# broadcasting it, and mpi2_driver.py section [6] checks that the wrapper enforcing it is still
+# installed. DMRG_TEST_MACRO caps the macroiterations for a manual reproducer.
 
 # twogpu_2rank — ONE GPU PER RANK, on a run large enough for that claim to have content.
 # pyscf_dmrgci_mpi2 above gates correctness on a CAS(4,4) chosen to be fast, where the device
@@ -638,6 +639,27 @@ add_test(NAME twogpu_2rank
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_2rank PROPERTIES
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+
+# nccl_masked_2rank — the OTHER way to bind one card per rank must reach the same transport
+# (issue #9). twogpu_2rank above binds by ordinal, the whole node visible; this one masks with
+# CUDA_VISIBLE_DEVICES=$LOCAL_RANK, which is what most launchers and container runtimes do and
+# which leaves every rank's card at ordinal 0. Comparing ordinals could not tell that correct
+# 1:1 binding from two ranks on one card, so the engine called it a collision and silently
+# dropped NCCL: measured here as 20.8 GB/s of device collectives becoming 0.8, with a correct
+# answer and no failure of any kind. Identity is now the PCI bus id, on both the C++ NCCL check
+# and the Python one-GPU-per-rank preflight, and this is the only launch that distinguishes the
+# two keys. Armed here and not in the section that adds python/utils.py: the preflight
+# gpu_dmrg_scf.py actually calls compares ordinals until this section, so the gate is red one
+# section earlier. Calibrated: with the ordinal key restored the gate fails on exactly the check
+# named below, and exits 1. Asserts "not read as a shared card" rather than "NCCL is up" — NCCL
+# can fail to init for host reasons (no CUDA IPC, a 64 MB /dev/shm) that are not a regression,
+# and nccl_skip_reason() separates those, so an unwilling host skips instead of going red. Skips
+# itself unless the two ranks mask to two DISTINCT cards.
+add_test(NAME nccl_masked_2rank
+         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
+                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
+set_tests_properties(nccl_masked_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # --- Across a node boundary. Every MPI gate above runs on one node, because `mpirun -n 2` cannot
@@ -733,7 +755,7 @@ set_tests_properties(
 # node in the allocation. That is why qops_sweep_mpi2 and qops_ooc_mpi2 appear here for the first
 # time: they had no self-skip of their own to declare, and now they do.
 set_tests_properties(
-  pyscf_dmrgci_mpi2 pyscf_dmrgci_mpi2_large twogpu_2rank
+  pyscf_dmrgci_mpi2 pyscf_dmrgci_mpi2_large twogpu_2rank nccl_masked_2rank
   pyscf_dmrgci_multinode pyscf_dmrgci_multinode_small twogpu_multinode
   qops_sweep_mpi2 qops_ooc_mpi2
   qops_gpu qops_gpu_renorm qops_gpu_renorm_oddl cuda_gemm cuda_resident qops_rdm_gpu

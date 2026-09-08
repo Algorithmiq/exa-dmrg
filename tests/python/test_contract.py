@@ -347,7 +347,12 @@ class Normalizers(unittest.TestCase):
 class DeviceResolution(unittest.TestCase):
     """`gpu_device = None` means "decide at run time", which is the multi-GPU footgun in
     python/README.md §8: without a launcher it resolves to -1, the runtime default, so
-    every rank would land on card 0."""
+    every rank would land on card 0.
+
+    Resolution reads the visible device count, so these tests mock it. Left to the host, the
+    local-rank case asserts a different contract on every machine: it passed on a 4-GPU node
+    and on the CPU legs, and failed on CI's single-GPU T4 with 0 != 3.
+    """
 
     def test_none_resolves_to_minus_one_without_a_launcher(self):
         launcher_vars = ('OMPI_COMM_WORLD_LOCAL_RANK', 'SLURM_LOCALID',
@@ -357,11 +362,23 @@ class DeviceResolution(unittest.TestCase):
             self.assertEqual(DMRGCI().resolved_gpu_device(), -1)
 
     def test_none_resolves_to_the_mpi_local_rank(self):
-        with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}):
+        """The whole node is visible, so the local rank is the card to take."""
+        with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}), \
+                mock.patch.object(gpu_dmrg_scf, 'cuda_device_count', return_value=4):
             self.assertEqual(DMRGCI().resolved_gpu_device(), 3)
 
+    def test_one_visible_card_resolves_to_zero(self):
+        """Under `CUDA_VISIBLE_DEVICES=$LOCAL_RANK` a rank sees one card, numbered 0, so the
+        local rank is an ordinal that does not exist."""
+        with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}), \
+                mock.patch.object(gpu_dmrg_scf, 'cuda_device_count', return_value=1):
+            self.assertEqual(DMRGCI().resolved_gpu_device(), 0)
+
     def test_an_explicit_device_wins_over_the_launcher(self):
-        with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}):
+        """The device count is not consulted at all — an explicit index is a placement
+        decision, and one visible card must not rewrite it to 0."""
+        with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}), \
+                mock.patch.object(gpu_dmrg_scf, 'cuda_device_count', return_value=1):
             self.assertEqual(DMRGCI(gpu_device=1).resolved_gpu_device(), 1)
             self.assertEqual(DMRGCI(gpu_device=1)._engine_kwargs()['gpu_device'], 1)
 

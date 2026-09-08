@@ -104,7 +104,8 @@ class Rung:
     # is the single most outcome-determining knob on a strongly correlated cell and a ladder
     # that silently changed it would be comparing different calculations. See `KnownTrap`.
 
-    def __init__(self, ham, max_bond, n_sweeps=N_SWEEPS, e_conv=E_CONV, warmup_bond=0):
+    def __init__(self, ham, max_bond, n_sweeps=N_SWEEPS, e_conv=E_CONV, warmup_bond=0,
+                 noise=None):
         self._ham = ham
         self.max_bond = max_bond
         self.warmup_bond = warmup_bond
@@ -112,6 +113,7 @@ class Rung:
         self.fcisolver = DMRGCI(ham['mol'], max_bond=max_bond, warmup_bond=warmup_bond,
                                 e_conv=e_conv, n_sweeps=n_sweeps)
         self.fcisolver.verbose = 0
+        self.fcisolver.noise = noise
         self.e_tot, self.ci = self.fcisolver.kernel(
             ham['h1e'], ham['eri'], self.ncas, self.nelecas, ecore=ham['ecore'])
         self.dw = self.fcisolver.discarded_weight() or 0.0
@@ -274,7 +276,7 @@ class TruncatedMeasurements(unittest.TestCase):
         Observed ratio is 2-3 on this cell and 1.5-6 across the systems probed, so 50 is
         roughly a decade of headroom. If a change makes the ratio approach 50 the tolerance
         stops discriminating, and the tolerance is what detects the retained-state class of
-        defect (SOLVED-qops-rdm-atoms.md) — there the residual is Ha-scale at dw ~ 0.
+        defect — there the residual is Ha-scale at dw ~ 0.
         """
         for rung in self.rungs:
             with self.subTest(max_bond=rung.max_bond):
@@ -432,9 +434,14 @@ class KnownTrap(unittest.TestCase):
     The clean sets are DISJOINT: {8, 16} for this cell against {56, 64, max} for OH. And
     stretched N2/cc-pVDZ CAS(10,10) at M=64 traps at EVERY seed tried (best 48 at +3.31e-03,
     worst max_bond at +7.73e-02). So there is no seed rule that is safe in general, the
-    default was left at 0, and a reduced seed is a diagnostic to try rather than a fix. A
-    real remedy needs an actual escape mechanism — a perturbative noise term, or a staged
-    schedule that re-optimizes at growing bond dimension — neither of which the engine has.
+    default was left at 0, and a reduced seed is a diagnostic to try rather than a fix.
+
+    THE REMEDY IS THE `noise` SCHEDULE, and `test_a_noise_schedule_escapes_it` measures it on
+    this cell: `[1e-3]*4 + [1e-4]*2 + [1e-5]*2` reaches the exact energy with <S^2> = 0 at
+    M = 24, 32, 48 and 64 — the whole trapped range, from the default seed. Everything above
+    stays true and stays pinned, because the DEFAULT is still noiseless: what the seed
+    experiments show is what happens without a schedule, which is what someone who has not set
+    one will get.
 
       * `test_the_ladder_is_monotone` is an EXPECTED FAILURE scoped to `warmup_bond = 0`,
         the default. It encodes the behaviour we want, so it stays quiet today and turns into
@@ -505,6 +512,34 @@ class KnownTrap(unittest.TestCase):
             self.escaped.e_tot, self.trapped.e_tot - 1e-3,
             'the reduced seed no longer beats seeding at max_bond, so this cell has stopped '
             'demonstrating the effect')
+
+    def test_a_noise_schedule_escapes_it(self):
+        """The remedy, on the cell that motivated wanting one — and from the DEFAULT seed, so
+        it is a fix rather than another way to move the trap around.
+
+        Both trapped bond dimensions of the ladder are checked. The seed escape above works at
+        M=64 and is cell-specific; this must work wherever the trap is, or it is the same kind
+        of luck under a different name.
+
+        The <S^2> bound is 1e-2, not the 1e-6 used at the ceiling: M=24 is BELOW the lossless
+        4**(ncas//2) = 64, so its state is genuinely truncated and carries ~2e-03 of residual
+        contamination even when the energy is exact to 1e-9. What is under test is which spin
+        sector the sweep landed in — 12.0 (septet) against ~0 — and any threshold between the
+        two answers that; demanding purity of a truncated rung would test something else."""
+        sched = [1e-3] * 4 + [1e-4] * 2 + [1e-5] * 2
+        for M in (24, CEILING):
+            with self.subTest(max_bond=M):
+                rung = Rung(self.ham, M, warmup_bond=0, noise=sched)
+                try:
+                    self.assertAlmostEqual(
+                        rung.e_tot, self.exact, delta=1e-9,
+                        msg='M=%d with a noise schedule gives %.12f against exact CI %.12f '
+                            '(%+.3e)' % (M, rung.e_tot, self.exact, rung.e_tot - self.exact))
+                    self.assertLess(rung.s2, 1e-2,
+                                    'escaped the energy but not the spin sector: <S^2> = %.4f '
+                                    '(the trap sits at 12.0)' % rung.s2)
+                finally:
+                    rung.release()
 
     def test_the_trap_is_lossless_and_converged_and_wrong(self):
         """All three at once — that combination is the whole problem. Any single one of them
