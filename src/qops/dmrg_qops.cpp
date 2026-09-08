@@ -1176,6 +1176,15 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
   // sweeps re-optimize in the new basis). The retained chains/pager are moved
   // in below and handed back through the same keep hook at return.
   const bool resume = keep && keep->valid();
+  // RESEED (SessionState::isometries_only): a resume whose retained OPERATOR
+  // blocks are void because the Hamiltonian changed under them — the CASSCF
+  // macroiteration restart (issue #10) and the landing site for an
+  // externally-built MPS. Only the isometry chain carries over, so unlike a
+  // plain resume the warm-up still RUNS; it just takes each CenvBc[k] instead
+  // of deriving it, and grow_renorm_left_bs below rebuilds Rblk against the new
+  // `ints`. That is the whole difference: seeding replaces the SOURCE of the
+  // isometries, never the recursion.
+  const bool reseed = resume && keep->isometries_only;
   if (resume) {
     if (keep->K != K || keep->n_elec != n_elec || keep->two_sz != two_sz)
       throw std::runtime_error(
@@ -1185,7 +1194,17 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
           "run_dmrg_qops: retained MPS has a different OOC mode");
     if (n_sweeps < 1)
       throw std::runtime_error("run_dmrg_qops: resume needs n_sweeps >= 1");
+    if (reseed && static_cast<int>(keep->CenvBc.size()) != K)
+      throw std::runtime_error(
+          "run_dmrg_qops: reseed needs a full-length isometry chain");
   }
+  // A plain resume's FIRST sweep solves in MIXED bases (the side it
+  // re-decimates first is already at the new max_bond while the other is still
+  // in the old one), so its bond energies are not variational and must not set
+  // the sweep minimum. A reseed has no such phase: its warm-up rebuilt the
+  // entire environment chain against the new Hamiltonian, so sweep 0 is an
+  // ordinary first sweep and its energies count.
+  const bool mixed_first = resume && !reseed;
   // Explicit CUDA device selection. Must precede the first CUDA call of the
   // process — the cuBLAS handle and the device pools pin the then-current
   // device (see cuda_gemm.hpp).
@@ -1361,9 +1380,21 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
   }
   if (resume) { // adopt the retained chains (stale entries are overwritten
                 // before any read, exactly as in a continuing multi-sweep run)
-    Lblk = std::move(keep->Lblk);
-    Rblk = std::move(keep->Rblk);
-    CsysBc = std::move(keep->CsysBc);
+    if (!reseed) { // same Hamiltonian: the operator blocks and BOTH isometry
+                   // chains carry over
+      Lblk = std::move(keep->Lblk);
+      Rblk = std::move(keep->Rblk);
+      CsysBc = std::move(keep->CsysBc);
+    } else {
+      // The retained blocks were renormalized against the PREVIOUS Hamiltonian;
+      // keeping them would silently mix two Hamiltonians into one energy.
+      // Release them here rather than at the handoff so the rebuild never pays
+      // for two chains at once. The sys chain is left empty on purpose: sweep 0
+      // builds it exactly as a fresh run's does.
+      keep->Lblk.clear();
+      keep->Rblk.clear();
+      keep->CsysBc.clear();
+    }
     CenvBc = std::move(keep->CenvBc);
   }
   // A/B host-offload (config.hpp ab_offload, AUTO-ON): the grow spills the
@@ -1545,8 +1576,9 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
   // let BLAS use threads here; the sweep resets it to 1. RESUME skips it
   // entirely: the retained state already carries the full block chain of its
   // final sweep (plus the never-truncated edge init blocks from its own
-  // warm-up).
-  if (!resume) {
+  // warm-up). RESEED runs it — the blocks have to be rebuilt for the new
+  // Hamiltonian — but seeds the isometries.
+  if (!resume || reseed) {
     set_blas_threads(omp_get_max_threads());
     Rblk[K - 1] = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
     saveR(K -
@@ -1581,39 +1613,71 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
       // still runs.
       double tp = prof ? now() : 0; // attribute the warm-up to the same phase
                                     // timers as the sweep, so
-      const EnvDotOps Hs = build_env_dotblocks(
-          Xr, k, ints, complement(k, K - 1),           // its summary tree reads
-          /*with_factors=*/false, /*sys_normal=*/true, // the same way
-          /*both=*/true, /*only_h=*/true);
-      if (prof) {
-        tim.build += now() - tp;
-        tp = now();
-      }
-      // The warm-up step is DENSE by design (one (4·dim)² matrix per orbital,
-      // eigen-decomposed whole): dim is the warm-up cap, so an unset
-      // warmup_bond makes it the production bond dimension — 10 GB of matrix
-      // and an O((4M)³) eigensolve per orbital, allreduced on top. Fail with
-      // the reason instead of thrashing into it.
-      if (const std::size_t dd = static_cast<std::size_t>(4 * Xr.dim())) {
-        const double gb = static_cast<double>(dd) * dd * sizeof(double) / 1e9;
-        if (gb > 8.0) {
-          char msg[256];
-          std::snprintf(
-              msg, sizeof msg,
-              "[qops] warm-up: the dense H fold at orbital %d would be %.1f GB "
-              "(4·dim = %zu) — set warmup_bond (a few hundred) so the warm-up "
-              "truncates before the main sweeps grow the bond dimension",
-              k, gb, dd);
-          throw std::runtime_error(msg);
+      if (reseed) {                 // its summary tree reads
+        // SEEDED site: take the supplied right-canonical isometry instead of
+        // deriving one    the from this Hamiltonian's block-H eigenbasis.
+        // Skipping build_env_dotblocks +      same way lowest_h_eigvecs is also
+        // why a reseed's warm-up is much cheaper than a cold one — that dense
+        // per-site eigensolve is the warm-up's dominant cost.
+        if (use_ooc)
+          CenvBc[k] = loadCe(k);
+        // The chain is self-consistent by construction (CenvBc[k].blockDim ==
+        // CenvBc[k+1].keptDim, and 4 at the K-1 edge), so a mismatch means the
+        // seed does not belong to this chain. Hard error, never a silent
+        // renormalization against the wrong basis — the same rule the MPI
+        // device-region layout follows.
+        if (CenvBc[k].empty())
+          throw std::runtime_error(
+              "run_dmrg_qops: reseed is missing the isometry at site " +
+              std::to_string(k));
+        if (CenvBc[k].blockDim != Xr.dim() || CenvBc[k].sysSide)
+          throw std::runtime_error(
+              "run_dmrg_qops: reseed isometry at site " + std::to_string(k) +
+              " is " + (CenvBc[k].sysSide ? "sys-side" : "env-side") +
+              " with blockDim=" + std::to_string(CenvBc[k].blockDim) +
+              ", expected env-side blockDim=" + std::to_string(Xr.dim()));
+      } else {
+        const EnvDotOps Hs =
+            build_env_dotblocks(Xr, k, ints, complement(k, K - 1),
+                                /*with_factors=*/false, /*sys_normal=*/true,
+                                /*both=*/true, /*only_h=*/true);
+        if (prof) {
+          tim.build += now() - tp;
+          tp = now();
+        }
+        // The warm-up step is DENSE by design (one (4·dim)² matrix per orbital,
+        // eigen-decomposed whole): dim is the warm-up cap, so an unset
+        // warmup_bond makes it the production bond dimension — 10 GB of matrix
+        // and an O((4M)³) eigensolve per orbital, allreduced on top. Fail with
+        // the reason instead of thrashing into it.
+        if (const std::size_t dd = static_cast<std::size_t>(4 * Xr.dim())) {
+          const double gb = static_cast<double>(dd) * dd * sizeof(double) / 1e9;
+          if (gb > 8.0) {
+            char msg[256];
+            std::snprintf(
+                msg, sizeof msg,
+                "[qops] warm-up: the dense H fold at orbital %d would be %.1f "
+                "GB "
+                "(4·dim = %zu) — set warmup_bond (a few hundred) so the "
+                "warm-up "
+                "truncates before the main sweeps grow the bond dimension",
+                k, gb, dd);
+            throw std::runtime_error(msg);
+          }
+        }
+        // Multi-rank: the H fold above is PARTIAL (zero-weighted off-owner
+        // contributions in the builders) — complete the dense matrix so every
+        // rank derives the identical basis.
+        DenseMatrix Hd = materialize_env(Hs.H);
+        qops_allreduce_sum(Hd.data().data(), Hd.data().size());
+        const DenseMatrix Cd =
+            lowest_h_eigvecs(Hd, warmup_cap, Hs.qn, n_target);
+        CenvBc[k] = blockc_from_dense(Cd, Hs.qn, Xr.dim(), /*sysSide=*/false);
+        if (dbg_warm) {
+          rawqn = Hs.qn;
+          rawdim = static_cast<int>(Hs.qn.size());
         }
       }
-      // Multi-rank: the H fold above is PARTIAL (zero-weighted off-owner
-      // contributions in the builders) — complete the dense matrix so every
-      // rank derives the identical basis.
-      DenseMatrix Hd = materialize_env(Hs.H);
-      qops_allreduce_sum(Hd.data().data(), Hd.data().size());
-      const DenseMatrix Cd = lowest_h_eigvecs(Hd, warmup_cap, Hs.qn, n_target);
-      CenvBc[k] = blockc_from_dense(Cd, Hs.qn, Xr.dim(), /*sysSide=*/false);
       if (prof) {
         tim.decimate += now() - tp;
         tp = now();
@@ -1622,11 +1686,8 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
           grow_renorm_left_bs(Xr, k, ints, complement(k, K - 1), CenvBc[k]);
       if (prof)
         tim.grow += now() - tp;
-      if (dbg_warm) {
-        rawqn = Hs.qn;
-        rawdim = static_cast<int>(Hs.qn.size());
-      }
-      if (dbg_warm) { // warm-up sector-coverage diagnostic
+      if (dbg_warm && !rawqn.empty()) { // warm-up sector-coverage diagnostic
+                                        // (derived sites only)
         auto nrange = [](const std::vector<SZ> &qn) {
           int lo = 1 << 30, hi = -(1 << 30);
           for (const SZ &q : qn) {
@@ -1771,8 +1832,15 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
   // Energy-convergence criterion (opts.e_conv > 0 = active): the run stops
   // early once the per-sweep energy (min over the sweep's bonds) moves less
   // than e_conv between consecutive sweeps; if it never does within n_sweeps, a
-  // warning is printed after the loop.
+  // warning is printed after the loop. A NOISY sweep can never satisfy it. dE
+  // spans two sweeps, so both must be clean: a perturbed sweep's energy is not
+  // a converged variational number, and two of them can sit within e_conv of
+  // each other while the state is still being moved. Stopping there would
+  // retain a perturbed state and, worse, silently truncate the schedule — the
+  // whole point of decaying amplitudes is the clean sweeps that follow them.
   const double e_conv = opts.e_conv;
+  double prev_noise_lam =
+      0.0; // previous sweep's amplitude (dE's other endpoint)
   double prev_sweep_e = std::numeric_limits<double>::quiet_NaN();
   double last_de =
       std::numeric_limits<double>::quiet_NaN(); // last sweep's dE (for the
@@ -1785,7 +1853,13 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
   // bases) and reused as the Davidson initial guess on the next sweep
   // (block-sparse DotBlockVec).
   std::vector<DotBlockVec> guessFbv(K), guessBbv(K);
-  if (resume && !use_ooc && static_cast<int>(keep->guessF.size()) == K) {
+  // A reseed drops the cross-sweep warm starts: they were converged against the
+  // previous Hamiltonian at bonds whose L-side basis no longer exists (the sys
+  // chain is rebuilt from scratch). solve_bond would dim-check and discard most
+  // of them anyway; carrying them would just spend RAM to feed the first sweep
+  // stale vectors.
+  if (resume && !reseed && !use_ooc &&
+      static_cast<int>(keep->guessF.size()) == K) {
     // In-RAM warm starts of the retained run (with OOC they come from the pager
     // instead).
     guessFbv = std::move(keep->guessF);
@@ -1794,8 +1868,11 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
   // Sweep-direction offset: a fresh run starts FORWARD; a resumed run starts
   // OPPOSITE to the half its retained state ended on (ended forward at bond K-2
   // → continue backward from there, and vice versa) — the same alternation a
-  // longer original run would have.
-  const int dir0 = (resume && keep->psi_fwd) ? 1 : 0;
+  // longer original run would have. A RESEED always starts FORWARD from bond 0
+  // regardless of where the retained state ended: its warm-up rebuilt the
+  // environment chain right-to-left and left the sys chain empty, which is
+  // exactly a fresh run's starting configuration.
+  const int dir0 = (resume && !reseed && keep->psi_fwd) ? 1 : 0;
   // Measurement-sweep contract (MeasureHook): the hook fires on the run's LAST
   // sweep, which must be a forward half, and the run must not stop early — the
   // caller (the session's measurement sweep) sizes n_sweeps accordingly and
@@ -1806,12 +1883,18 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
   if (measure && opts.e_conv > 0)
     throw std::runtime_error(
         "run_dmrg_qops: the measurement hook requires e_conv off");
-  if (resume) {
-    // Seed the resumed run's FIRST bond with the retained converged Ψ — it is
-    // exact in the current bases (saved at that very bond). Every later bond is
-    // seeded by the White prediction chain; any stale cross-sweep guess a bond
-    // loads instead is dim-checked and dropped in solve_bond (match_structure),
-    // exactly as in a continuing run.
+  // Seed the resumed run's FIRST bond with the retained converged Ψ — it is
+  // exact in the current bases (saved at that very bond). Every later bond is
+  // seeded by the White prediction chain; any stale cross-sweep guess a bond
+  // loads instead is dim-checked and dropped in solve_bond (match_structure),
+  // exactly as in a continuing run. A RESEED restarts forward from bond 0
+  // whatever end the retained state finished on, so it can only use a Ψ that
+  // already sits there. When it does, the vector is structurally valid: bond
+  // 0's L side is the (Hamiltonian-independent) single-site init block and its
+  // R side was rebuilt from the very isometries the state was expressed in, so
+  // the bases line up. The VALUES are the previous Hamiltonian's — that is
+  // precisely the point, it is a guess.
+  if (resume && (!reseed || keep->psi_bond == 0)) {
     const bool start_fwd = dir0 == 0;
     const char *gtag = start_fwd ? "Gf" : "Gb";
     const int gb = start_fwd ? 0 : K - 2;
@@ -1821,8 +1904,10 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
     else
       (start_fwd ? guessFbv : guessBbv)[static_cast<std::size_t>(gb)] =
           std::move(keep->psi0);
-    keep->psi0 = DotBlockVec();
   }
+  if (resume)
+    keep->psi0 =
+        DotBlockVec(); // consumed above, or unusable at this end — drop it
   // Warm-start streaming: load a bond's cross-sweep guess at the top of its
   // iteration, save+free it at the bottom (it is only reused by the same
   // bond/direction one sweep later). tag Gf/Gb.
@@ -2106,8 +2191,9 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
           // re-decimated to the new max_bond, the other still in the previous
           // run's) — its energies are not valid for the new bond dimension, so
           // they are excluded from the returned minimum (unless it is the only
-          // sweep).
-          if (!(resume && sweep == 0 && n_sweeps > 1))
+          // sweep). `mixed_first`, not `resume`: a RESEED rebuilt the whole
+          // environment chain in its warm-up, so its sweep 0 is a normal one.
+          if (!(mixed_first && sweep == 0 && n_sweeps > 1))
             best = std::min(best, eb);
           sweep_e = std::min(sweep_e, eb);
         }
@@ -2326,7 +2412,7 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
           bond_e = eb;
           if (opts.cfg.debug && root)
             std::fprintf(stderr, "  [E] B s=%d b=%d eb=%.10f\n", sweep, b, eb);
-          if (!(resume && sweep == 0 &&
+          if (!(mixed_first && sweep == 0 &&
                 n_sweeps > 1)) // mixed-basis sweep — see forward
             best = std::min(best, eb);
           sweep_e = std::min(sweep_e, eb);
@@ -2468,7 +2554,13 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
     prev_sweep_e = sweep_e;
     last_de = de;
     last_sweep = sweep;
-    int conv = (e_conv > 0 && sweep > 0 && std::fabs(de) < e_conv) ? 1 : 0;
+    // Both endpoints of `de` must be noise-free (see e_conv above). noise_lam
+    // is rank-uniform by construction (opts.noise is broadcast), so this keeps
+    // the stop decision collective.
+    const bool clean = (noise_lam == 0.0 && prev_noise_lam == 0.0);
+    prev_noise_lam = noise_lam;
+    int conv =
+        (e_conv > 0 && sweep > 0 && clean && std::fabs(de) < e_conv) ? 1 : 0;
     qops_allreduce_min(conv);
     converged = conv != 0;
     g_last_dw = sweep_dw; // the LAST sweep's max pairs with the returned energy
@@ -2570,6 +2662,8 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
     keep->max_bond = max_bond;
     keep->use_ooc = use_ooc;
     keep->vac = vac;
+    keep->isometries_only =
+        false; // the run rebuilt the blocks — a complete state again
     // The final state sits at the END of the last EXECUTED sweep (early
     // convergence stops before n_sweeps - 1): bond K-2 after a forward half,
     // bond 0 after a backward one.
