@@ -5,6 +5,9 @@ session from that file — first on the same Hamiltonian, then on a rotated one,
 CASSCF macroiteration case. Only the isometries travel: the renormalized operator blocks were
 built against the old integrals and are always rebuilt.
 
+The file is `mps_io`'s block-sparse format: charge-allowed blocks plus the bond
+quantum-number tables, ~10% of the dense elements.
+
 `mps_restart.py` is the same idea without the file, `restart()` inside one process.
 
     OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build \\
@@ -27,33 +30,12 @@ import numpy
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
 
+from gpu_dmrg.mps_io import load_chain, save_chain
 from gpu_dmrg.utils import _import_qops
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
 NCAS, NELECAS, DIST = 8, 8, 1.6
 M, SWEEPS, E_CONV = 32, 20, 1e-9
-
-
-def save_chain(path, chain):
-    """One .npz per chain. There is no MPS file format in the repo; this is all it takes."""
-    data = {"n": numpy.array([len(chain)])}
-    for i, (c, block_qn, kept_qn) in enumerate(chain):
-        data["C%d" % i] = numpy.ascontiguousarray(c)
-        data["b%d" % i] = numpy.asarray(block_qn, dtype=numpy.int32)
-        data["k%d" % i] = numpy.asarray(kept_qn, dtype=numpy.int32)
-    numpy.savez(path, **data)
-
-
-def load_chain(path):
-    z = numpy.load(path)
-    return [
-        (
-            numpy.ascontiguousarray(z["C%d" % i]),  # entries must be tuples
-            [(int(n), int(s)) for n, s in z["b%d" % i]],  # and the QNs lists of int pairs
-            [(int(n), int(s)) for n, s in z["k%d" % i]],
-        )
-        for i in range(int(z["n"][0]))
-    ]
 
 
 def rotate(h1, g2, theta=0.05):
@@ -90,7 +72,7 @@ src = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)
 e_ref, _ = src.compute(M, SWEEPS, warmup_bond=M // 2, e_conv=E_CONV)
 chain = src.export_mps()  # sites 1..K-2, right-canonical
 path = os.path.join(tempfile.gettempdir(), "n2_chain.npz")
-save_chain(path, chain)
+save_chain(path, chain, NCAS, n_elec=NELECAS, two_sz=0, source="converged sweep")
 
 print("converged            : E = %.12f  (%d sweeps)" % (e_ref, src.sweeps_done()))
 print("exported             : %d sites, C shapes %s" % (len(chain), ", ".join("%dx%d" % c.shape for c, _, _ in chain)))
@@ -99,7 +81,7 @@ print("saved                : %s  (%.0f KiB)" % (path, os.path.getsize(path) / 1
 
 # ---- same Hamiltonian, one sweep each: does the state survive the file?
 s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)  # a session that never computed anything
-e_trial1, _ = s.trial_mps(load_chain(path), M, 1)
+e_trial1, _ = s.trial_mps(load_chain(path)[0], M, 1)
 s.cleanup()
 s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)
 e_cold1, _ = s.compute(M, 1, M // 2)
@@ -122,7 +104,7 @@ sw_restart = src.sweeps_done()
 src.cleanup()
 
 s = q.Dmrg(h1r, g2r, ecore, NELECAS, 0, gpu=True)
-e_file, _ = s.trial_mps(load_chain(path), M, SWEEPS, e_conv=E_CONV)
+e_file, _ = s.trial_mps(load_chain(path)[0], M, SWEEPS, e_conv=E_CONV)
 s.cleanup()
 os.remove(path)
 
