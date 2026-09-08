@@ -3,9 +3,10 @@
 `Mps` is a façade: `mps_io` owns the file and `ci_to_mps` owns the CI conversion, and both have
 their own gates. So what is checked here is the CONTRACT, which is where a façade goes wrong:
 
-  * COMPLETENESS. `Dmrg.export_mps()` gives sites 1..K-2, which seeds but is not a state. If
-    `to_fcivec` or `amplitude` ran on one they would silently contract a chain with two sites
-    missing and return a plausible number.
+  * WHAT IT IS. `Dmrg.export_mps()` gives the environment isometries, which seed but are not a
+    wavefunction. If `to_fcivec` or `amplitude` ran on one they would contract a chain that is
+    not a state and return a plausible number. The refusal is on `origin`, not on the site
+    count, so a hand-completed environment chain stays blocked and an engine state will not be.
   * THE QUANTUM NUMBERS. A complete chain carries ``(n_elec, 2Sz)`` on bond 0, so they are read
     off the state. If that were taken from metadata instead, a caller could disagree with the
     tensors and nothing would notice.
@@ -22,6 +23,7 @@ import numpy as np
 import pytest
 
 import ci_to_mps
+import mps_state
 from mps_state import Mps
 
 CASES = [(4, 2, 2), (6, 3, 3), (6, 4, 2), (8, 4, 4)]
@@ -113,14 +115,61 @@ def test_an_exported_chain_is_partial_and_says_so(ncas, na, nb):
     assert partial.tensors[0] is None and partial.tensors[ncas - 1] is None
 
 
-@pytest.mark.parametrize('method,args', [('to_fcivec', ()), ('amplitude', ([0, 1, 2, 3, 0, 0],)),
-                                         ('canonical_error', ())])
-def test_a_partial_state_refuses_to_be_measured(method, args):
-    """It is an environment basis. Contracting it would return a plausible wrong number."""
+@pytest.mark.parametrize('method,args', [('to_fcivec', ()), ('amplitude', ([0, 1, 2, 3, 0, 0],))])
+def test_an_engine_env_chain_refuses_to_be_measured(method, args):
+    """It is an environment basis. Contracting it would return a plausible wrong number, so the
+    refusal names what it is and what would have to change."""
     m, _, _ = mps_of(6, 3, 3)
     partial = Mps.from_chain(m.to_chain(), 6, n_elec=6, two_sz=0)
-    with pytest.raises(ValueError, match='are absent'):
+    assert not partial.is_measurable
+    with pytest.raises(ValueError, match='environment isometries'):
         getattr(partial, method)(*args)
+
+
+def test_canonical_error_only_needs_completeness():
+    """It is a structural check, not a measurement, so it refuses on the site count instead."""
+    m, _, _ = mps_of(6, 3, 3)
+    partial = Mps.from_chain(m.to_chain(), 6)
+    with pytest.raises(ValueError, match='are absent'):
+        partial.canonical_error()
+
+
+# ------------------------------------------------------------------------------------- origin
+
+def test_origin_is_recorded_by_the_constructors():
+    m, dets, _ = mps_of(6, 3, 3)
+    assert Mps.from_ci((dets, np.ones(len(dets)) / np.sqrt(len(dets))), 6).origin == mps_state.CI
+    assert Mps.from_chain(m.to_chain(), 6).origin == mps_state.ENGINE_ENV
+    assert m.origin is None, 'a hand-built chain records nothing'
+
+
+def test_an_unrecorded_origin_falls_back_to_completeness():
+    """Where we do not know, do not guess: a complete hand-built chain is measurable."""
+    m, dets, vals = mps_of(6, 3, 3)
+    assert m.origin is None
+    assert m.is_measurable
+    assert abs(m.amplitude(dets[0]) - vals[0]) < 1e-12
+
+
+def test_origin_survives_the_file(tmp_path):
+    """Otherwise a reloaded engine chain would look measurable."""
+    m, _, _ = mps_of(6, 3, 3)
+    partial = Mps.from_chain(m.to_chain(), 6, n_elec=6, two_sz=0)
+    partial.save(tmp_path / 's.npz')
+    back = Mps.load(tmp_path / 's.npz')
+    assert back.origin == mps_state.ENGINE_ENV
+    assert not back.is_measurable
+    with pytest.raises(ValueError, match='environment isometries'):
+        back.to_fcivec()
+
+
+def test_engine_origin_is_the_escape_hatch():
+    """Reserved for a chain whose centre travels with it. Nothing produces one yet, so this is
+    what the day it does will look like."""
+    m, dets, vals = mps_of(6, 3, 3)
+    completed = Mps(m.tensors, m.bond_qs, origin=mps_state.ENGINE)
+    assert completed.is_measurable
+    assert abs(completed.amplitude(dets[0]) - vals[0]) < 1e-12
 
 
 @pytest.mark.parametrize('ncas,na,nb', CASES)

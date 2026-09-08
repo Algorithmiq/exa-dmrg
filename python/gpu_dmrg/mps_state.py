@@ -15,10 +15,13 @@ interface over them, so there is one code path under the gates.
     mps.to_fcivec()                    a PySCF FCI-shaped array, size permitting
     mps.amplitude(occ)                 one coefficient
 
-COMPLETE OR NOT. `Dmrg.export_mps()` gives sites 1..K-2 -- site 0 is never a block, site K-1 is
-the untruncated `init_renorm_block` edge, and the retained centre is not exported. Such an `Mps`
-seeds and saves, and `to_fcivec`/`amplitude` refuse it, because it is a basis rather than a
-state. `is_complete` says which one you have.
+WHAT IT IS, AND WHETHER IT CAN BE MEASURED. `Dmrg.export_mps()` gives the environment
+isometries -- sites 1..K-2, no edges, and not the retained centre. That seeds, and it saves, but
+it is not a wavefunction, so `to_fcivec`/`amplitude` refuse it. The refusal is on `origin`
+(`ENGINE_ENV`) rather than on the site count, because being a basis is a fact about where the
+tensors came from: a hand-completed chain would pass a site count and still not be a state, and
+an engine state will pass `origin` the day the centre travels with it. `is_measurable` answers
+the question directly.
 
 A complete chain carries its own quantum numbers: bond 0 is one-dimensional and holds
 ``(n_elec, 2Sz)``, so `n_elec` and `two_sz` are read off the state rather than passed in and
@@ -34,7 +37,19 @@ import numpy as np
 import ci_to_mps
 import mps_io
 
-__all__ = ['Mps']
+__all__ = ['CI', 'ENGINE', 'ENGINE_ENV', 'Mps']
+
+CI = 'ci'
+"""Built from a determinant list. The whole wavefunction, so it can be measured."""
+
+ENGINE_ENV = 'engine-env'
+"""`Dmrg.export_mps()`: the environment isometries, no centre and no edges. Seeds, does not
+measure -- and that is a property of where it came from, not of how many sites happen to be
+there, so it is recorded rather than inferred."""
+
+ENGINE = 'engine'
+"""Reserved: an engine state whose centre travels with it. Nothing produces one yet -- either
+`psi0` starts being exported, or the amplitudes come from sampling."""
 
 _FCI_DIM_CAP = 100_000
 """`to_fcivec` walks the chain once per (alpha, beta) string pair. Measured: 4,900 pairs 0.13 s,
@@ -70,8 +85,18 @@ class Mps:
 
     @property
     def is_complete(self):
-        """All ``norb`` sites present, so this is a state and not just an environment basis."""
+        """All ``norb`` sites present. Necessary for measurement, not sufficient -- see `origin`."""
         return all(t is not None for t in self.tensors)
+
+    @property
+    def origin(self):
+        """Where the tensors came from: `CI`, `ENGINE_ENV`, `ENGINE`, or None if unrecorded."""
+        return self.meta.get('origin')
+
+    @property
+    def is_measurable(self):
+        """Whether `to_fcivec`/`amplitude` will run: complete, and not an environment basis."""
+        return self.is_complete and self.origin != ENGINE_ENV
 
     @property
     def bond_dims(self):
@@ -120,16 +145,21 @@ class Mps:
         q = self.qtot
         what = 'complete' if self.is_complete else f'sites {self.sites[0]}..{self.sites[-1]}'
         who = '' if q is None else f', {q[0]}e 2Sz={q[1]}'
-        return f'<Mps norb={self.norb}{who}, max_bond={self.max_bond}, {what}>'
+        src = '' if self.origin is None else f', {self.origin}'
+        return f'<Mps norb={self.norb}{who}, max_bond={self.max_bond}, {what}{src}>'
 
     # --------------------------------------------------------------------------- construction
 
     @classmethod
     def from_chain(cls, chain, norb, **meta):
-        """From `Dmrg.export_mps()`'s ``(C, block_qn, kept_qn)`` triples. Partial: pass
+        """From `Dmrg.export_mps()`'s ``(C, block_qn, kept_qn)`` triples.
+
+        ``origin`` defaults to ``ENGINE_ENV``, which is what blocks measurement -- pass
+        ``origin=ENGINE`` only once the centre travels with the chain. Pass
         ``n_elec=``/``two_sz=`` if you want the file to record them.
         """
         tensors, bond_qs = mps_io.chain_to_tensors(chain, norb)
+        meta.setdefault('origin', ENGINE_ENV)
         return cls(tensors, bond_qs, **meta)
 
     @classmethod
@@ -138,10 +168,12 @@ class Mps:
 
         ``dets`` is either encoding `ci_to_mps.as_dets` accepts -- PySCF bit strings, or
         ``(occ, coeff)``. `ci_to_mps.cisd_dets` produces one from a (U)CISD without inflating a
-        dense vector. The discarded weight lands in ``meta['discarded']``.
+        dense vector. The discarded weight lands in ``meta['discarded']``, and ``origin`` in
+        ``CI``: this route builds the whole wavefunction, so it may be measured.
         """
         occ, coeff = ci_to_mps.ci_encoding(dets, norb)
         tensors, bond_qs, disc = ci_to_mps.dets_to_mps(occ, coeff, norb, Dmax=Dmax, tol=tol)
+        meta.setdefault('origin', CI)
         return cls(tensors, bond_qs, discarded=float(disc), **meta)
 
     @classmethod
@@ -184,11 +216,10 @@ class Mps:
     def to_fcivec(self, max_dim=_FCI_DIM_CAP):
         """A PySCF FCI-shaped array, for handing to `pyscf.fci` or comparing against a CI vector.
 
-        Needs pyscf, and needs the whole chain: the amplitude of a determinant is a product over
-        every site. Refuses above ``max_dim`` string pairs rather than running for minutes --
+        Needs pyscf. Refuses above ``max_dim`` string pairs rather than running for minutes --
         `fci_dim` is that number.
         """
-        self._require_complete('to_fcivec')
+        self._require_measurable('to_fcivec')
         ne = self.nelec
         if ne is None:
             raise ValueError('Mps.to_fcivec: no electron count; construct with n_elec=')
@@ -200,7 +231,7 @@ class Mps:
 
     def amplitude(self, occ):
         """The coefficient of one occupation string (0/1/2/3 per orbital = empty/a/b/doubly)."""
-        self._require_complete('amplitude')
+        self._require_measurable('amplitude')
         if len(occ) != self.norb:
             raise ValueError(f'Mps.amplitude: {len(occ)} occupations for {self.norb} orbitals')
         return ci_to_mps.mps_amplitude(self.tensors, occ)
@@ -210,6 +241,8 @@ class Mps:
     def canonical_error(self, side='right'):
         """Max |X - I| per site. Right-canonicality is what the engine's reseed path depends on;
         a nonzero value here does not crash, it returns a wrong energy.
+
+        Structural, so an environment basis is fine to check -- it just has to be complete.
         """
         self._require_complete('canonical_error')
         return ci_to_mps.mps_canonical_error(self.tensors, side=side)
@@ -221,5 +254,22 @@ class Mps:
     def _require_complete(self, what):
         if not self.is_complete:
             absent = [k for k, t in enumerate(self.tensors) if t is None]
-            raise ValueError(f'Mps.{what}: sites {absent} are absent, so this is an environment '
-                             'basis and not a state. An exported chain seeds; it does not measure.')
+            raise ValueError(f'Mps.{what}: sites {absent} are absent')
+
+    def _require_measurable(self, what):
+        """`origin` decides, not the site count.
+
+        An `ENGINE_ENV` chain is an environment basis: contracting it would return a plausible
+        number that is not an amplitude of anything. Blocking on `is_complete` instead would let
+        a hand-completed one through, and would block an engine state the day the centre starts
+        travelling with it.
+        """
+        if self.origin == ENGINE_ENV:
+            raise ValueError(
+                f'Mps.{what}: this came from Dmrg.export_mps(), which exports the environment '
+                'isometries — sites 1..K-2, no edges and no retained centre. It seeds; it is not '
+                'a wavefunction. Two ways out, neither built yet: export psi0 and the two edge '
+                'tensors so the chain is a state, or sample the amplitudes the way block2 does. '
+                f'Use Mps.from_ci(...) for a state today, or pass origin={ENGINE!r} if you have '
+                'completed the chain yourself.')
+        self._require_complete(what)
