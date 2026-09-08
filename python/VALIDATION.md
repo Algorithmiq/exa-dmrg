@@ -1,10 +1,12 @@
 # Validation — PySCF `fcisolver` interface (`gpu_dmrg_scf`)
 
-A single-file DMRGCI/DMRGSCF interface letting stock `mcscf.CASCI` / `CASSCF` / `UCASCI` /
+A pure-Python DMRGCI/DMRGSCF interface letting stock `mcscf.CASCI` / `CASSCF` / `UCASCI` /
 `UCASSCF` drive the `qops` GPU DMRG engine, as [pyscf/dmrgscf](https://github.com/pyscf/dmrgscf)
 does for Block/StackBlock.
 
-- `python/gpu_dmrg_scf.py` (529 lines) — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
+- `python/gpu_dmrg_scf.py` — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
+- `python/{utils,ci_to_mps,ci_guess,dmrg_analysis}.py` — everything that is not the fcisolver
+  contract (see `python/README.md` §2 for the split)
 - `examples/python/dmrgscf_h8.py` (108 lines) — upstream dmrgscf self-test, adapted
 
 Backend is **in-process**: it imports `_dmrg_qops` lazily and keeps the session (and its MPS)
@@ -23,7 +25,7 @@ produced the energy. `gpu=True` is passed explicitly to `q.Dmrg(...)` rather tha
 
 ## 1. Contract verified against the pyscf source
 
-Every claim in [plan.md](../plan.md) §2 was checked against the *installed* pyscf 2.14.0 before
+Every claim about the fcisolver contract was checked against the *installed* pyscf 2.14.0 before
 writing code. All of it holds:
 
 | claim | site in pyscf 2.14.0 |
@@ -156,7 +158,7 @@ Four Block-specific knobs of the original have no counterpart:
 |---|---|
 | `settings.MPIPREFIX = ''` | no `settings` module — in-process, no child to launch |
 | `mc.fcisolver.tol = 1e-9` | `mc.fcisolver.e_conv = 1e-9` |
-| `mc.fcisolver.scheduleSweeps = []` | no analogue — `max_bond`/`n_sweeps`/`warmup_bond`, no noise term |
+| `mc.fcisolver.scheduleSweeps = []` | split apart — `max_bond`/`n_sweeps`/`warmup_bond`, `e_conv`, `noise` |
 | `symmetry = True` | kept; ignored with a one-shot warning, engine targets `(N, 2Sz)` |
 
 `symmetry = True` was kept deliberately — it is what makes PySCF write `fcisolver.orbsym`, and it
@@ -176,9 +178,6 @@ Two in the deliverable, both found by running rather than reading:
    `or self.orbsym` truthiness raised and killed `mc2step()`. Fixed with `_requests_symmetry()`,
    which handles arrays via `numpy.size`, strings via emptiness, and `wfnsym` via `is not None` —
    irrep 0 is a real request that `if wfnsym` would have silently swallowed.
-
-   **Note for [plan.md](../plan.md):** point 6's sample code contains exactly this bug
-   (`if kwargs.get('orbsym') or self.groupname:`). Worth correcting there.
 
 Two more were defects in the validation harness itself, not the interface: an ill-posed
 `ao2mo.restore(4)` on a non-4-fold-symmetric array, and an invalid O2 CAS choice
@@ -241,7 +240,7 @@ OMP_NUM_THREADS=4 QOPS_MODULEPATH=$PWD/build python -u python/gpu_dmrg_scf.py
 
 ## 8. Scope — deliberately not in this change
 
-Per [plan.md](../plan.md) §5, all by design:
+All by design:
 
 | dmrgscf feature | status | why |
 |---|---|---|
@@ -249,7 +248,8 @@ Per [plan.md](../plan.md) §5, all by design:
 | point-group symmetry (`orbsym`, `wfnsym`, `irrep`) | ignored, warned | no irrep gate in qops |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine; omitting `nevpt_intermediate` is what makes `mrpt.NEVPT(mc)` unavailable |
 | MPS restart / `fullrestart` | not implemented | needs portable MPS save/load in C++ |
-| `noise`, `twodot_to_onedot` | n/a | two-site only, no noise term |
+| `noise` | supported | per-sweep schedule; deterministic, no RNG |
+| `twodot_to_onedot` | n/a | two-site only |
 | S²-adapted (SU(2)) solve | never | SZ only — ⟨S²⟩ is *measured*, not imposed |
 | running without a GPU | unsupported | GPU-only by design |
 
@@ -262,14 +262,14 @@ sweep schedule *and* an exact RDM pass. Keep `mc.max_cycle_macro` modest, lean o
 `approx_n_sweeps`, or prefer CASCI on already-good orbitals. `mc.verbose >= 4` additionally
 measures ⟨S²⟩ every macroiteration — `want_s2 = False` opts out.
 
-**Deviations from plan.md, both intentional:** the 5-module package
+**Deviations from the original design, both intentional:** the 5-module package
 (`protocol.py`/`server.py`/`settings.py`/`_fcistub.py`) is collapsed to one file, and the
 `subprocess` backend is dropped — with no child process there is no wire format to encode. RDMs
-are also **lazy** rather than eagerly computed alongside the energy; the plan's eager design
-(point 12) existed only because the npz protocol kills the MPS with the child process, which the
-in-process backend does not.
+are also **lazy** rather than eagerly computed alongside the energy; the original eager design
+existed only because the npz protocol kills the MPS with the child process, which the in-process
+backend does not.
 
-**Follow-up work this change does not include:** the `subprocess` backend, and
-plan.md §0.3's GPU coverage gap for `test_qops_{project,measure,rdm,conv}` — which construct
+**Follow-up work this change does not include:** the `subprocess` backend, and the GPU
+coverage gap for `test_qops_{project,measure,rdm,conv}` — which construct
 `QopsSession` with a hardcoded `QopsOptions{}` (`gpu=false`) and so still have no GPU gate on the
 very surface this interface drives.
