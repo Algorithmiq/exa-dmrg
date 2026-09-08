@@ -48,8 +48,24 @@ measure -- and that is a property of where it came from, not of how many sites h
 there, so it is recorded rather than inferred."""
 
 ENGINE = 'engine'
-"""Reserved: an engine state whose centre travels with it. Nothing produces one yet -- either
-`psi0` starts being exported, or the amplitudes come from sampling."""
+"""Reserved: an engine state whose centre travels with it. Nothing produces one yet."""
+
+# WHAT WOULD HAVE TO CHANGE for an engine chain to be measurable, since the refusal below points
+# here. Two jobs, and they are not alternatives:
+#
+#   1. THE CENTRE, which is what makes it a state at all. `QopsSession::export_mps`
+#      (src/qops/session.cpp) returns `st_.CenvBc[k]` for k = 1..K-2 and nothing else. The pieces
+#      it leaves behind are all in the session already: `st_.psi0` with `st_.psi_bond` and
+#      `st_.psi_fwd` (include/qops/session.hpp), site 0, and site K-1's untruncated
+#      `init_renorm_block` edge. `MpsSite` would carry them and `mps_io`'s `center` slot store
+#      them, so the file format does not change version. Then `from_chain` gets `origin=ENGINE`
+#      and `to_fcivec` works on an engine state.
+#   2. SAMPLING, which is a different problem: `to_fcivec` enumerates every (alpha, beta) string
+#      pair, so it stops being possible long before DMRG does. block2 samples determinants with
+#      probability |c|^2 instead. That needs amplitudes, and amplitudes need the complete chain
+#      -- so it comes after (1), and it replaces enumeration rather than the missing tensors.
+#
+# Until (1) lands, ENGINE_ENV is what says so out loud instead of returning a plausible number.
 
 _FCI_DIM_CAP = 100_000
 """`to_fcivec` walks the chain once per (alpha, beta) string pair. Measured: 4,900 pairs 0.13 s,

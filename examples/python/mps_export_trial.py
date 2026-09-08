@@ -5,8 +5,9 @@ session from that file — first on the same Hamiltonian, then on a rotated one,
 CASSCF macroiteration case. Only the isometries travel: the renormalized operator blocks were
 built against the old integrals and are always rebuilt.
 
-The file is `mps_io`'s block-sparse format: charge-allowed blocks plus the bond
-quantum-number tables, ~10% of the dense elements.
+The file is `mps_io`'s block-sparse format, through `Mps`: charge-allowed blocks plus the bond
+quantum-number tables, ~10% of the dense elements. What travels is the environment chain, so the
+loaded `Mps` reports `origin='engine-env'` and refuses to be measured — see `mps_object.py`.
 
 `mps_restart.py` is the same idea without the file, `restart()` inside one process.
 
@@ -30,7 +31,7 @@ import numpy
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
 
-from gpu_dmrg.mps_io import load_chain, save_chain
+from gpu_dmrg.mps_state import Mps
 from gpu_dmrg.utils import _import_qops
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
@@ -72,16 +73,17 @@ src = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)
 e_ref, _ = src.compute(M, SWEEPS, warmup_bond=M // 2, e_conv=E_CONV)
 chain = src.export_mps()  # sites 1..K-2, right-canonical
 path = os.path.join(tempfile.gettempdir(), "n2_chain.npz")
-save_chain(path, chain, NCAS, n_elec=NELECAS, two_sz=0, source="converged sweep")
+Mps.from_chain(chain, NCAS, n_elec=NELECAS, two_sz=0, source="converged sweep").save(path)
 
 print("converged            : E = %.12f  (%d sweeps)" % (e_ref, src.sweeps_done()))
 print("exported             : %d sites, C shapes %s" % (len(chain), ", ".join("%dx%d" % c.shape for c, _, _ in chain)))
 print("saved                : %s  (%.0f KiB)" % (path, os.path.getsize(path) / 1024))
+print("reloaded             : %r" % Mps.load(path))
 
 
 # ---- same Hamiltonian, one sweep each: does the state survive the file?
 s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)  # a session that never computed anything
-e_trial1, _ = s.trial_mps(load_chain(path)[0], M, 1)
+e_trial1, _ = s.trial_mps(Mps.load(path).to_chain(), M, 1)
 s.cleanup()
 s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)
 e_cold1, _ = s.compute(M, 1, M // 2)
@@ -104,7 +106,7 @@ sw_restart = src.sweeps_done()
 src.cleanup()
 
 s = q.Dmrg(h1r, g2r, ecore, NELECAS, 0, gpu=True)
-e_file, _ = s.trial_mps(load_chain(path)[0], M, SWEEPS, e_conv=E_CONV)
+e_file, _ = s.trial_mps(Mps.load(path).to_chain(), M, SWEEPS, e_conv=E_CONV)
 s.cleanup()
 os.remove(path)
 
