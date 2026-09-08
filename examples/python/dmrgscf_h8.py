@@ -42,9 +42,9 @@ Four knobs of the original have no counterpart here:
 ``mc.fcisolver.tol = 1e-9``
     Spelled ``e_conv`` (Ha, on the per-sweep energy change), the engine's own name.
 ``mc.fcisolver.scheduleSweeps = []``
-    Block's explicit per-sweep schedule of (bond dimension, noise, tolerance). This
-    engine has no noise term and takes ``max_bond`` / ``n_sweeps`` / ``warmup_bond``
-    instead, so an empty schedule has no analogue — the defaults are the schedule.
+    Block's explicit per-sweep schedule of (bond dimension, noise, tolerance). Here the
+    three are separate: ``max_bond`` / ``n_sweeps`` / ``warmup_bond`` for the ramp,
+    ``e_conv`` for the tolerance, and ``noise`` for the per-sweep amplitudes.
 ``symmetry = True``
     Kept, deliberately: it makes PySCF write ``mc.fcisolver.orbsym`` (casci.py:385),
     which exercises the one-shot "point-group symmetry is ignored" warning. The

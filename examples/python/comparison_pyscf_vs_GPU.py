@@ -19,10 +19,10 @@ meaningful. Four sections, in increasing order of how much can confound them:
   4. An oracle-free check that needs no reference at all: the RDMs must reconstruct the
      energy they were measured from. Worth running on any case whose RDMs you intend to use:
      it needs no reference wavefunction, so it works where no oracle exists, and it is the
-     check that localised the retained-state defect fixed on 2026-08-05
-     (tests/python/SOLVED-qops-rdm-atoms.md) — a run whose reported energy was exact while the
-     RETAINED state was an excited eigenstate. Nothing else in the output distinguished those
-     runs: the energy, dw and the 1-RDM traces all looked right.
+     check that localised the retained-state defect fixed on 2026-08-05 — a run whose
+     reported energy was exact while the RETAINED state was an excited eigenstate. Nothing
+     else in the output distinguished those runs: the energy, dw and the 1-RDM traces all
+     looked right.
 
 On `max_bond`: CAS(6,8) has 6 orbitals, so the largest USEFUL bond dimension is
 4**(6/2) = 64 — at that point the MPS is exact and dw == 0. Asking for more does not improve
@@ -118,13 +118,13 @@ print('     The DMRG energy being lower than pyscf\'s just makes it the tighter 
 print('     loose bounds: the gap is ~1/1000 of the 1e-7 either solver promised, and its')
 print('     sign flips with any nudge to the geometry, starting orbitals or max_bond.')
 print('     Below the minimum WOULD be real — that is what a wrong RDM fed to the orbital')
-print('     gradient looks like (see tests/python/SOLVED-qops-rdm-atoms.md).')
+print('     gradient looks like.')
 
 
 # ============================== 4. the oracle-free check
 #
 # WHY THIS IS WORTH RUNNING, not just a formality: it is what caught the retained-state
-# defect fixed on 2026-08-05 (tests/python/SOLVED-qops-rdm-atoms.md). In that regime
+# defect fixed on 2026-08-05. In that regime
 # make_rdm1/make_rdm2 described a state that was NOT the one the reported energy belonged to
 # — exact sweep energy, dw == 0, exact integral traces, and yet E_rec off by up to ~15 Ha,
 # which was the excitation energy to the state actually retained. The four atoms in
@@ -137,7 +137,7 @@ print('     gradient looks like (see tests/python/SOLVED-qops-rdm-atoms.md).')
 # property or an orbital gradient on the RDMs.
 print('\n=== 4. Oracle-free: the RDMs must reconstruct the energy they came from ===')
 print('  NOTE: a necessary condition, not a guarantee — but it is what caught the')
-print('        retained-state defect in tests/python/SOLVED-qops-rdm-atoms.md.')
+print('        retained-state defect fixed on 2026-08-05.')
 h1e, ecore = sc_gpu.get_h1eff()
 g2e = ao2mo.restore(1, sc_gpu.get_h2eff(), NCAS)
 dm1, dm2 = sc_gpu.fcisolver.make_rdm12(sc_gpu.ci, NCAS, sc_gpu.nelecas)

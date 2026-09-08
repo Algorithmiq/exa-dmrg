@@ -19,7 +19,7 @@ it.
 WHAT EACH REFERENCE CHANGES
 ---------------------------
 The reference type picks the CAS class, and the CAS class picks the whole integral and RDM
-convention the solver sees (plan.md §2.6):
+convention the solver sees:
 
     RHF / ROHF  ->  mcscf.CASCI    ncore is an int    ERI arrives 4-fold PACKED
     UHF         ->  mcscf.UCASCI   ncore is a tuple   ERI arrives as 3 DENSE norb**4 blocks
@@ -39,9 +39,9 @@ EVERY ROW SELF-CHECKS ITS RDMs, AND WHY
 `Σh·γ + ½Σg·Γ + ecore == E` must hold for RDMs measured on the state whose energy is `E`.
 It needs no reference wavefunction, which makes it the one check that works at any system
 size — and it is not decoration. It is what caught the retained-state defect fixed on
-2026-08-05 (tests/python/SOLVED-qops-rdm-atoms.md): a fully lossless warm-up left the first
-sweep with no White transport, so every bond cold-started, and the cold start could converge
-onto an EXCITED eigenstate that later sweeps reproduced self-consistently. The reported
+2026-08-05: a fully lossless warm-up left the first sweep with no White transport, so every
+bond cold-started, and the cold start could converge onto an EXCITED eigenstate that later
+sweeps reproduced self-consistently. The reported
 energy was the ground state's, `dw` was 0 and the 1-RDM traces were exact — nothing else in
 the output distinguished such a run, while a singlet's ⟨S²⟩ came back as exactly 2.0000.
 
@@ -58,7 +58,7 @@ WHY CASCI AND NOT CASSCF
 CASCI at fixed orbitals is the only comparison that isolates the CI solver, and it is
 deterministic. Orbital optimization adds a second, independent question — which local minimum
 the optimizer found — which is a property of the system, not the solver; see
-tests/python/NOTE-casscf-local-minima.md and examples/python/uhf_based_ucasscf.py. Here
+examples/python/uhf_based_ucasscf.py. Here
 `max_bond = 4**(ncas//2) = 64` is the exact ceiling for a 6-orbital active space, so the MPS
 is exact (`dw = 0`) and every energy should match pyscf to ~1e-13. Anything larger is a bug,
 not truncation.
@@ -155,8 +155,8 @@ def run_one(label, atom, spin, nelecas, ref_name):
               % (resid, RDM_TOL))
         print('        The energy above is still exact; the MEASUREMENT is not. That split')
         print('        -- an exact energy whose own RDMs do not reproduce it -- is the')
-        print('        signature of the retained-state defect fixed on 2026-08-05; see')
-        print('        tests/python/SOLVED-qops-rdm-atoms.md. dw == 0 here, so the invariant')
+        print('        signature of the retained-state defect fixed on 2026-08-05.')
+        print('        dw == 0 here, so the invariant')
         print('        should hold to ~1e-14: if this fires now, it is a regression.')
     return row
 
@@ -201,7 +201,7 @@ if bad:
         print('       %-11s %-5s  residual %.2e  (should be ~1e-14)'
               % (r['label'], r['ref'], r['resid']))
     print('       Known engine defect, intermittent run to run — see')
-    print('       tests/python/SOLVED-qops-rdm-atoms.md and repro_qops_rdm_atoms.py.')
+    print('       tests/python/repro_qops_rdm_atoms.py.')
 
 print('\n--- 1. "RHF" is not available for an open shell ---')
 for r in rows:
