@@ -444,6 +444,10 @@ set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 # make_rdm1s ATOM cases were expectedFailure against a retained-state engine defect until it was
 # fixed (2026-08-05) and are now its regression gate; tests/python/SOLVED-qops-rdm-atoms.md
 # records it, and repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now).
+# test_ci_seed.py is the JOIN between ci_to_mps and qops_seed — those two gate the conversion
+# and the engine separately, and neither answers whether a chain pyscf produced gives the right
+# energy AT SEED TIME. It needs pyscf and a device, so it is generated here, not beside
+# ci_to_mps.
 #
 # One gate per file, not one for the directory (issue #20). As a single invocation the whole
 # directory dominated the suite and printed nothing until it finished, which was read as a hang.
