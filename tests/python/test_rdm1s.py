@@ -5,8 +5,7 @@ Same four atoms (Li, Be, N, F), same active spaces, same assertions: the spin-re
 1-RDM from DMRG-CASCI must match the CASCI one, carry the right electron counts, and be
 symmetric.
 
-Two adaptations forced by scope, plus a note on what these four cases now
-gate:
+Two adaptations forced by scope, plus a note on what these four cases now gate:
 
 - **`nroots > 1` is unsupported** — the engine is single-root. Upstream selects root 0 of 2
   for Li and root 3 of 4 for F. Here every case is the *ground* state of its `(N, 2Sz)`

@@ -376,21 +376,18 @@ set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 # fixed (2026-08-05) and are now its regression gate; tests/python/SOLVED-qops-rdm-atoms.md
 # records it, and repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now).
 #
-# ONE GATE PER FILE, not one for the directory (issue #20). As a single invocation this was 519 s
-# of a 769 s suite, and ctest captures a test's output, so the suite printed nothing for 8.6
-# minutes and was reported as a hang. CONFIGURE_DEPENDS keeps what the directory glob was chosen
-# for: a new test file re-runs configure by itself, still no CMake edit. The pyscf_dmrgci_ prefix
-# keeps `ctest -R pyscf_dmrgci` selecting the whole family.
+# One gate per file, not one for the directory (issue #20). As a single invocation the whole
+# directory dominated the suite and printed nothing until it finished, which was read as a hang.
+# CONFIGURE_DEPENDS keeps what the glob was chosen for: a new test file re-runs configure by
+# itself. The pyscf_dmrgci_ prefix keeps `ctest -R pyscf_dmrgci` selecting the whole family.
 #
-# THREADS ARE PINNED PER FILE, and that is a fix, not tidying. Three files document being
-# single-threaded because get_h1eff is not byte-reproducible under threaded BLAS (#6) and their
-# cells sit near basin boundaries — but only test_noise_escape.py pins (lib.num_threads(1), module
-# scope). The other two were single-threaded ONLY because pytest imports every module in the
-# directory during collection, so that one pin was in force process-wide: measured, the directory
-# at OMP_NUM_THREADS=4 runs pyscf at 1 thread, test_project_ladder.py alone at 4 runs at 4.
-# Splitting without pinning here hands those two back the coin flip their docstrings measured (1
-# failure in 5 isolated runs, 1 in 2 full-suite). MKL_NUM_THREADS too — lib.num_threads reaches
-# pyscf's OpenMP, not MKL's reductions inside numpy, so the accidental pin was never complete.
+# Threads are pinned per file, and that is a fix rather than tidying. Three files need single
+# threads because get_h1eff is not byte-reproducible under threaded BLAS (#6) and their cells sit
+# near basin boundaries, but only test_noise_escape.py pins it (lib.num_threads(1), module scope).
+# The other two were single-threaded only because pytest imports every module in the directory
+# during collection, so that one pin was in force process-wide. Without pinning here they get
+# their coin flip back (1 failure in 5 isolated runs). MKL_NUM_THREADS too: lib.num_threads
+# reaches pyscf's OpenMP, not MKL's reductions inside numpy.
 file(GLOB QOPS_PYTEST_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/python/test_*.py)
 # test_contract.py is pyscf_contract's alone: that gate deliberately gets no PYTHONPATH and no
 # target dependency so it cannot be masked by a build failure, and a uniform gate here would hand
@@ -413,10 +410,9 @@ foreach(f IN LISTS QOPS_PYTEST_FILES)
   add_test(NAME pyscf_dmrgci_${stem}
            COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --durations=5 ${f})
   # A file whose every case skipped reports Skipped, not green (issue #13). pytest orders its
-  # summary failed, passed, skipped, ..., so "= N skipped" can only be the FIRST category when
-  # nothing passed or failed; a mixed run reads "= 6 passed, 2 skipped in ...", where the count is
-  # preceded by ", " and does not match. Set here, not in the block at the end of this file,
-  # because the gate names are generated.
+  # summary failed, passed, skipped, so "= N skipped" is the first category only when nothing
+  # passed or failed; a mixed run reads "= 6 passed, 2 skipped in ..." and does not match. Set
+  # here rather than in the block at the end of the file because the gate names are generated.
   set_tests_properties(pyscf_dmrgci_${stem} PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;${qops_pytest_threads}"
     SKIP_REGULAR_EXPRESSION "= [0-9]+ skipped")
@@ -428,17 +424,14 @@ endforeach()
 # settings; the GPU variant falls back to the CPU executor on machines without a device. The
 # root-as-user overrides are inert outside root containers.
 #
-# EVERY MULTI-RANK GATE GOES THROUGH python/mpi_gate.py, which is not a wrapper for its own sake:
-#   - a box whose launcher does not work now SKIPS instead of going red. `mpirun` present is not
-#     `mpirun` working — inside a Slurm allocation, from inside a container, OpenMPI selects its
-#     Slurm RAS/PLM and dies in ras_base_allocate.c before any test code runs, and eight gates
-#     failed for that with nothing to say about the engine;
-#   - it bounds the run, so a DEADLOCK fails in minutes instead of sitting on ctest's 1500 s
-#     default. #25 is a hang, not a crash, which is the failure mode that needs this most;
-#   - it is what lets a gate ask for more than one NODE (--nodes), and say precisely why it
-#     cannot have one. See the *_multinode gates below.
-# The launcher still comes from CMake's own MPI discovery — the shim is told which one to use
-# rather than looking for its own.
+# Every multi-rank gate goes through python/mpi_gate.py, for three things:
+#   - a box whose launcher does not work skips instead of going red. Inside a Slurm allocation,
+#     from inside a container, OpenMPI dies in ras_base_allocate.c before any test code runs;
+#     eight gates failed for that, with nothing to say about the engine;
+#   - it bounds the run, so a deadlock fails in minutes rather than sitting on ctest's 1500 s
+#     default. #25 is a hang, not a crash;
+#   - it lets a gate ask for more than one node (--nodes) and say why it cannot have one.
+# The launcher still comes from CMake's own MPI discovery.
 set(QOPS_MPI_ENV
     "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 # `--flag=value`, not `--flag value`: MPIEXEC_NUMPROC_FLAG is `-n`, and argparse reads a
@@ -509,22 +502,20 @@ add_test(NAME pyscf_dmrgci_mpi2
 set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
-# No separate CASSCF gate for #27. Reproducing the divergence by letting the ranks drift apart
-# takes ~14 macroiterations and 5 minutes, and it is a race, so it does not belong in the suite.
-# The design is the guarantee instead: rank 0 decides anything nondeterministic and broadcasts it,
-# as block2 does. mpi2_driver.py section [6] checks the wrapper that enforces it is installed,
-# which is what would silently go missing. DMRG_TEST_MACRO stays as a manual reproducer.
+# No separate CASSCF gate for #27: reproducing the divergence takes ~14 macroiterations and is a
+# race. The design is the guarantee instead, with rank 0 deciding anything nondeterministic and
+# broadcasting it, and mpi2_driver.py section [6] checks that the wrapper enforcing it is still
+# installed. DMRG_TEST_MACRO caps the macroiterations for a manual reproducer.
 
 # twogpu_2rank — ONE GPU PER RANK, on a run large enough for that claim to have content.
 # pyscf_dmrgci_mpi2 above gates correctness on a CAS(4,4) chosen to be fast, where the device
 # pool peaks around 0.1 MiB; it can honestly say "the GPU executor was reached" and no more.
 # This runs CAS(10,10) at M=400, where each rank allocates hundreds of MiB, and asserts the
-# property that adding a card is supposed to buy: the working set DISTRIBUTES (~600 MiB on one
-# GPU becomes ~300 MiB on each of two). The single-GPU reference is measured in-run over a
-# rank-0 self-communicator rather than pinned, so it tracks the engine instead of going stale.
-# Deliberately asserts NO timing: at this size the per-Davidson-iteration collectives dominate
-# and fp64 on consumer Ampere is 1/64 rate, so np=2 is legitimately a shade slower than np=1
-# (10.3 s vs 9.6 s measured) — gating a speedup would encode a hardware accident. Skips itself
+# property that adding a card is supposed to buy: the working set distributes. The single-GPU
+# reference is measured in-run over a rank-0 self-communicator rather than pinned, so it tracks
+# the engine instead of going stale.
+# Asserts no timing: at this size the per-Davidson-iteration collectives dominate, so more ranks
+# can be slower than one and gating a speedup would encode a property of the machine. Skips itself
 # unless it sees >= 2 CUDA devices, so it stays green on 1-GPU and CPU-only machines.
 add_test(NAME twogpu_2rank
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
@@ -532,34 +523,30 @@ add_test(NAME twogpu_2rank
 set_tests_properties(twogpu_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
-# --- ACROSS A NODE BOUNDARY. The two gates above and every MPI gate before them run on ONE node,
-# because `mpirun -n 2` cannot do otherwise — and that is not a small gap. Both faces of #25 live
-# strictly beyond the boundary: the default P/Q mode DEADLOCKS cross-node on cells that are fine
-# on one node, and the run that does complete there passed every cross-rank consistency assertion
-# in the suite while holding a wrong number. Neither was reachable by any gate that existed.
+# --- Across a node boundary. Every MPI gate above runs on one node, because `mpirun -n 2` cannot
+# do otherwise, and both faces of #25 live strictly beyond the boundary: the default P/Q mode
+# deadlocks cross-node on cells that are fine on one node, and the run that does complete there
+# passed every cross-rank consistency assertion in the suite while holding a wrong number.
 #
-# THESE WILL USUALLY SKIP, and that is the honest outcome rather than a defeat. A cross-node
-# layout has to be created from OUTSIDE the container — `srun` wraps `singularity exec`, and the
-# image ships no srun — so a gate running inside the image cannot make one and says exactly that.
-# What it must never do is quietly not exist, which is the state that let #25 hide.
-# To arm them: ctest from a batch script (NOT under srun — nesting deadlocks) in an allocation
-# with >= 2 nodes and >= 4 tasks each. tests/multinode/ is the launch that does this on a site
-# where the suite itself runs in a container.
+# These will usually skip, which is honest: a cross-node layout has to be created from outside
+# the container (`srun` wraps `singularity exec`, and an image ships no batch-system client), so a
+# gate inside the image cannot make one and says so. To arm them, run ctest from a batch script
+# (not under srun, which nests and deadlocks) in a job with >= 2 nodes and >= 4 tasks each.
+# mpi_gate.py places the ranks with srun or with mpirun and a hostfile, whichever the site
+# provides; tests/multinode/ is the same thing outside ctest.
 #
-# THE CELL FOLLOWS THE RANK COUNT (mpi2_driver.py cell_for): at np=8 these run CAS(10,10) M=1024,
-# not the CAS(4,4) the 2-rank gates use. Four orbitals over 8 ranks is fewer bonds than ranks —
-# no rank owns anything, and the answer is measurably wrong there for that reason alone. The
-# scaled cell also avoids CAS(8,8), which deadlocks cross-node in the default mode (#25); this
-# gate is for correctness across the boundary, and the deadlock has its own reproducer.
+# The cell follows the rank count (mpi2_driver.py cell_for): at np=8 these run CAS(10,10) M=1024,
+# not the CAS(4,4) the 2-rank gates use, because four orbitals is fewer bonds than ranks, no rank
+# owns anything, and the answer is measurably wrong there for that reason alone. It also avoids
+# CAS(8,8), which deadlocks cross-node in the default mode (#25).
 add_test(NAME pyscf_dmrgci_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
-# The distribution claim, across the boundary. twogpu_2rank's bound is already np-generic —
-# worst < (0.5 + 0.5/np) * solo — and its device-distinctness check is already node-scoped, so
-# this needs no new assertion: it is the same gate given a layout it could never previously see.
+# The distribution claim, across the boundary. No new assertion: twogpu_2rank's bound is already
+# np-generic — worst < (0.5 + 0.5/np) * solo — and its device check is already node-scoped.
 add_test(NAME twogpu_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)

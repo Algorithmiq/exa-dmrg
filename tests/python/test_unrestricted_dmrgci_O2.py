@@ -28,8 +28,7 @@ WHY THIS ACTIVE SPACE
 ---------------------
 `(4, (4,2))` is the one pyscf's own `examples/mcscf/60-uhf_based_ucasscf.py` uses, and it was
 chosen here after measuring stability, because UHF-based orbital optimization does not have
-one minimum in general. Four candidates, `mc1step` vs `mc2step`
-from the same reference:
+one minimum in general. Four candidates, `mc1step` vs `mc2step` from the same reference:
 
     O2 cc-pVDZ CAS(4,(4,2))   |dE| 1.3e-10   <S^2> 3.9105 / 3.9105    stable   <- chosen
     O2 cc-pVDZ CAS(4,4)       |dE| 3.6e-04   <S^2> 4.0110 / 3.9880    SPLITS

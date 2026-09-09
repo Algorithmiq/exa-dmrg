@@ -395,10 +395,9 @@ class ScratchDirResolution(unittest.TestCase):
         """`lib.param.TMPDIR = ...` in a script must be honoured — reading it at import time
         would freeze whatever the environment was when the module was first imported.
 
-        `clear=True` for the same reason as the sibling above: this asserts the TMPDIR rung of
-        the chain, and `$DMRG_QOPS_SCRATCH` outranks it. Without clearing, the test passes only
-        on a machine where that variable happens to be unset and fails on every cluster that
-        sets it — which is where the variable exists to be used.
+        `clear=True` because this asserts the TMPDIR rung and `$DMRG_QOPS_SCRATCH` outranks it:
+        without clearing, the test passes where that variable is unset and fails on every
+        cluster that sets it.
         """
         sol = DMRGCI()
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -440,11 +439,10 @@ class ScratchDirResolution(unittest.TestCase):
         `dump_flags()` calls this. BlockPager creates the tree recursively, and only when OOC
         is actually on.
 
-        `clear=True` because the assertion is that resolution has no side effect, and it can
-        only mean that if resolution lands where this test put it. With `$DMRG_QOPS_SCRATCH` set
-        in the ambient environment it outranks TMPDIR, `resolved` is the cluster's scratch
-        directory, and the run's own job script has usually created that already — so the test
-        fails on a directory it never asked for and did not create.
+        `clear=True` because the claim is that resolution has no side effect, which only means
+        anything if resolution lands where this test put it. With `$DMRG_QOPS_SCRATCH` set it
+        outranks TMPDIR and `resolved` is the cluster's scratch directory, which the job script
+        has usually created already.
         """
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict(os.environ, {}, clear=True):
