@@ -815,7 +815,16 @@ mps.sparsity()      mps.canonical_error()  mps.fci_dim()
 ```
 
 It reimplements nothing — `mps_io` owns the file, `ci_to_mps` owns the conversion — so there is
-one code path under the gates. Of the three checkers, `sparsity()` returns
+one code path under the gates.
+
+**One class covers both, because they are all MPS.** A wavefunction and an environment basis have
+the same tensors, the same bond tables, the same canonical form and the same file on disk;
+everything structural above works on either. What differs is whether the collection is a state or
+a frame of isometries — which is not visible in the tensors, so `origin` records it and
+`is_measurable` reads it. That is why only `to_fcivec` and `amplitude`, the two operations that
+actually need a wavefunction, are gated at all.
+
+Of the three checkers, `sparsity()` returns
 `(block elements, dense elements)`, `canonical_error()` returns `max |X − I|` **per site** (take
 the max yourself, as `mps_inspect.py` does) and `fci_dim()` is the string-pair count `to_fcivec`
 would walk. `canonical_error` needs a *complete* chain: the check is structural, but an exported

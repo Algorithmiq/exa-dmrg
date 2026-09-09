@@ -87,6 +87,14 @@ class Mps:
 
     ``tensors`` has one entry per orbital, ``None`` where a site is absent, so ``tensors[k]`` is
     always the site index. ``bond_qs`` has ``norb + 1`` entries on the same convention.
+
+    THEY ARE ALL MPS. A wavefunction and an environment basis have the same tensors, the same
+    bond tables, the same canonical form and the same file on disk -- one class covers both, and
+    everything structural (`to_chain`, `save`, `sparsity`, `canonical_error`, `bond_dims`) works
+    on either. What differs is whether the collection is a state or a frame of isometries, and
+    that is not visible in the tensors: `origin` records it and `is_measurable` reads it, which
+    is why only the two measurements that need a wavefunction -- `to_fcivec` and `amplitude` --
+    are gated at all.
     """
 
     def __init__(self, tensors, bond_qs, **meta):
