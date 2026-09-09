@@ -721,3 +721,187 @@ def test_the_packed_sector_key_reproduces_qkey_order():
     qs = [(n, sz) for n in range(2 * ncas + 1) for sz in range(-min(n, 2 * ncas - n), min(n, 2 * ncas - n) + 1, 2)]
     packed = sorted(qs, key=lambda q: q[0] * span + (2 * ncas - q[1]))
     assert packed == sorted(qs, key=ci_to_mps._qkey)
+
+
+# ----------------------------------------------------------------------------- right_canonicalize
+#
+# The re-gauge exists for one caller: a DMRG sweep half that ends going FORWARD leaves the chain
+# left-canonical (`Dmrg.export_state()`, sys_fresh), and every reader here wants right-canonical.
+# It has to change the gauge and NOT the state, so each case below asserts both halves of that:
+# the canonical error afterwards, and that the amplitudes are the ones it started with.
+
+
+def gauge_scramble(tensors, bond_qs, seed=0):
+    """Push a random invertible, SECTOR-DIAGONAL matrix through every bond. Same state in a
+    different gauge -- which is exactly what a left-canonical chain is -- and staying inside the
+    sectors is what keeps the bond labels meaningful."""
+    rng = np.random.default_rng(seed)
+    out = [t.copy() for t in tensors]
+    for b in range(1, len(tensors)):
+        d = len(bond_qs[b])
+        g = np.zeros((d, d))
+        for q in set(bond_qs[b]):                      # one dense block per charge
+            idx = np.array([i for i, x in enumerate(bond_qs[b]) if x == q])
+            m = rng.standard_normal((len(idx), len(idx))) + 2.0 * np.eye(len(idx))
+            g[np.ix_(idx, idx)] = m
+        out[b - 1] = np.einsum('lnm,mj->lnj', out[b - 1], g)
+        out[b] = np.einsum('jk,knr->jnr', np.linalg.inv(g), out[b])
+    return out
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_regauging_restores_right_canonical_form(ncas, na, nb):
+    """The load-bearing case: scramble the gauge, sweep, and both properties come back."""
+    dets, vals = sector_dets(ncas, na, nb, seed=7)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, ncas)
+    amps = [mps_amplitude(tensors, d) for d in dets]
+
+    scrambled = gauge_scramble(tensors, bond_qs, seed=ncas)
+    assert max(mps_canonical_error(scrambled, 'right')) > 1e-6, 'the scramble did nothing'
+
+    fixed, newq, dropped = ci_to_mps.right_canonicalize(scrambled, bond_qs)
+    assert max(mps_canonical_error(fixed, 'right')) < 1e-10
+    assert dropped < 1e-18, f'a re-gauge discarded {dropped:.3e}'
+    err = max(abs(mps_amplitude(fixed, d) - a) for d, a in zip(dets, amps))
+    assert err < 1e-10, f'the state moved: max amplitude error {err:.3e}'
+    assert newq[0] == [qtot_of(dets)] and newq[ncas] == [(0, 0)]
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_regauging_a_right_canonical_chain_is_a_no_op_on_the_state(ncas, na, nb):
+    """Already right-canonical in, still right-canonical out, same amplitudes. The bond BASES may
+    be replaced by equivalent ones -- an SVD is free to pick any of them within a degenerate
+    sector -- so this asserts on the state and the dimensions, not on the tensors."""
+    dets, vals = sector_dets(ncas, na, nb, seed=3)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, ncas)
+    fixed, newq, dropped = ci_to_mps.right_canonicalize(tensors, bond_qs)
+    assert dropped < 1e-18
+    assert [len(q) for q in newq] == [len(q) for q in bond_qs]
+    err = max(abs(mps_amplitude(fixed, d) - v) for d, v in zip(dets, vals))
+    assert err < 1e-11, f'max amplitude error {err:.3e}'
+
+
+def test_regauging_from_a_site_leaves_the_bonds_above_it_alone():
+    """`from_site` is not an optimization detail: `Mps.from_engine` uses it so a backward-ending
+    state keeps the engine's OWN env bases instead of equivalent ones an SVD happened to pick."""
+    dets, vals = sector_dets(6, 3, 3, seed=4)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
+    scrambled = gauge_scramble(tensors, bond_qs, seed=9)
+    # Put site 4 and up back by hand, so only sites 1..3 are out of gauge.
+    for k in range(4, 6):
+        scrambled[k] = tensors[k].copy()
+
+    fixed, newq, _ = ci_to_mps.right_canonicalize(scrambled, bond_qs, from_site=3)
+    for b in range(4, 7):
+        assert newq[b] == bond_qs[b], f'bond {b} was rewritten'
+    for k in range(4, 6):
+        assert np.array_equal(fixed[k], tensors[k]), f'site {k} was rewritten'
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_schmidt_weights_are_a_normalized_spectrum_at_every_bond(ncas, na, nb):
+    """A bipartition of a normalized state, so each bond's weights sum to 1 -- and `dets_to_mps`
+    trims to the rank, so every bond state carries some."""
+    dets, vals = sector_dets(ncas, na, nb, seed=11)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, ncas)
+    weights = ci_to_mps.mps_schmidt_weights(tensors)
+    assert len(weights) == ncas + 1
+    for b, w in enumerate(weights):
+        assert abs(float(w.sum()) - 1.0) < 1e-10, f'bond {b} sums to {w.sum()}'
+        assert len(w) == len(bond_qs[b])
+        assert int((w > 1e-14).sum()) == len(bond_qs[b]), f'bond {b} has a weightless state'
+
+
+def test_schmidt_weights_see_a_padded_bond_that_a_regauge_cannot():
+    """The distinction this function exists for. A bond wider than the state's rank is invisible to
+    a re-gauge -- a right-canonical tensor's singular values are all 1, so the sweep orthonormalizes
+    it and drops nothing -- because the missing weight is in the tensors to its LEFT. The Schmidt
+    spectrum is where it shows up. This is the engine's case: a decimation keeps the states it was
+    asked for whether or not they carry weight.
+    """
+    ncas = 6
+    dets, vals = sector_dets(ncas, 3, 3, seed=12)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, ncas)
+
+    # One extra kept state at some bond, exactly as a decimation would leave it: a direction from
+    # a sector's NULL space, so it is orthogonal to every existing row -- inside its own sector by
+    # construction, outside it because sectors share no columns -- which keeps the chain
+    # right-canonical. Reached by a zero column from the left, so no weight gets there.
+    def sector_map(b):
+        dr = tensors[b].shape[2]
+        rows, cols = {}, {}
+        for l, q in enumerate(bond_qs[b]):
+            rows.setdefault(q, []).append(l)
+        for n, (dn, dsz) in enumerate(QLOC):
+            for r, q in enumerate(bond_qs[b + 1]):
+                cols.setdefault((q[0] + dn, q[1] + dsz), []).append(n * dr + r)
+        return rows, cols
+
+    for b in range(1, ncas):
+        rows, cols = sector_map(b)
+        slack = [q for q in rows if len(cols.get(q, [])) > len(rows[q])]
+        if slack:
+            break
+    else:
+        pytest.fail('no bond has a sector with room for another kept state')
+
+    dl, _, dr = tensors[b].shape
+    ri = np.asarray(rows[slack[0]])
+    ci = np.asarray(cols[slack[0]])
+    flat = tensors[b].reshape(dl, 4 * dr)
+    vh = np.linalg.svd(flat[np.ix_(ri, ci)], full_matrices=True)[2]
+    row = np.zeros(4 * dr)
+    row[ci] = vh[len(ri)]                          # the first direction beyond the sector's rank
+
+    wide = list(tensors)
+    wide[b - 1] = np.concatenate([tensors[b - 1], np.zeros((tensors[b - 1].shape[0], 4, 1))],
+                                 axis=2)
+    wide[b] = np.concatenate([tensors[b], row.reshape(1, 4, dr)], axis=0)
+    qs = list(bond_qs)
+    qs[b] = bond_qs[b] + [slack[0]]
+
+    assert max(mps_canonical_error(wide, 'right')) < 1e-10, 'the padded chain is not canonical'
+    w = ci_to_mps.mps_schmidt_weights(wide)[b]
+    assert len(w) == len(bond_qs[b]) + 1
+    assert int((w > 1e-14).sum()) == len(bond_qs[b]), 'the padding carries weight'
+    assert abs(float(w.sum()) - 1.0) < 1e-10
+
+    # ... and the re-gauge leaves the width alone, which is the half people get wrong.
+    _, newq, dropped = ci_to_mps.right_canonicalize(wide, qs)
+    assert len(newq[b]) == len(bond_qs[b]) + 1, 'the sweep trimmed a bond it cannot see into'
+    assert dropped < 1e-18
+
+
+def test_regauging_needs_every_site():
+    """A gauge is pushed THROUGH the chain, so a hole is not something to sweep past."""
+    dets, vals = sector_dets(4, 2, 2, seed=5)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, 4)
+    tensors[2] = None
+    with pytest.raises(ValueError, match='absent'):
+        ci_to_mps.right_canonicalize(tensors, bond_qs)
+
+
+def test_regauging_drops_a_bond_state_the_chain_did_not_need():
+    """A bond wider than the state's Schmidt rank comes back at the rank, not at the width -- the
+    re-gauge is where a padded bond gets found. The state is unchanged, so `dropped` stays ~0: the
+    dependent direction carries a zero singular value, which is the point."""
+    dets, vals = sector_dets(4, 2, 2, seed=6)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, 4)
+    amps = [mps_amplitude(tensors, d) for d in dets]
+    # Split bond state 0 across two PARALLEL bond states, halving each: the same state over a
+    # bond one wider than its rank. Appending a copy instead would double-count that channel.
+    b = 2
+    grown = list(tensors)
+    left = tensors[b - 1].copy()
+    left[:, :, 0] *= 0.5
+    grown[b - 1] = np.concatenate([left, left[:, :, :1]], axis=2)
+    grown[b] = np.concatenate([tensors[b], tensors[b][:1]], axis=0)
+    qs = list(bond_qs)
+    qs[b] = bond_qs[b] + [bond_qs[b][0]]
+
+    fixed, newq, dropped = ci_to_mps.right_canonicalize(grown, qs)
+    assert len(newq[b]) == len(bond_qs[b]), 'the dependent bond state survived the re-gauge'
+    assert dropped < 1e-18
+    assert max(mps_canonical_error(fixed, 'right')) < 1e-10
+    err = max(abs(mps_amplitude(fixed, d) - a) for d, a in zip(dets, amps))
+    assert err < 1e-10, f'the state moved: max amplitude error {err:.3e}'

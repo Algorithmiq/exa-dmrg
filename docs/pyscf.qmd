@@ -670,7 +670,8 @@ process, and this is how one leaves it.
 ```python
 from mps_state import Mps
 
-mps = Mps.from_ci(dets, ncas, Dmax=64)     # or .from_chain(drv.export_mps(), ncas)
+mps = Mps.from_engine(drv.export_state())  # the engine's own converged state
+mps = Mps.from_ci(dets, ncas, Dmax=64)     # ... or one built from a CI wavefunction
 mps.save('n2.mps.npz')
 
 chain = Mps.load('n2.mps.npz').to_chain()  # another process, a fresh session
@@ -684,22 +685,36 @@ plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header. On CISD ch
 10–17% of the dense elements, and the round trip is bit-exact.
 
 **Whether a chain can be measured is a fact about where it came from, so it is recorded rather
-than inferred.** `export_mps()` gives the environment isometries — sites $1..K-2$, no edges, and
-not the retained centre. That seeds and it stores, but it is not a wavefunction, so `to_fcivec()`
-and `amplitude()` refuse it, on the recorded `origin` rather than on the site count: a
-hand-completed chain would pass a site count and still not be a state, and an engine chain will
-pass `origin` the day the centre travels with it. `is_measurable` answers it without raising.
+than inferred.** There are two engine routes and they are not interchangeable. `export_mps()`
+gives the environment isometries — sites $1..K-2$, no edges, and not the retained centre: that
+seeds and it stores, but it is not a wavefunction, so `to_fcivec()` and `amplitude()` refuse it
+(`origin` `engine-env`). `export_state()` adds the two-site centre, and `Mps.from_engine()` turns
+that into an `engine` state which measures like a CI-built one. The refusal is on `origin` rather
+than on the site count because a hand-completed chain would pass a site count and still not be a
+state; `is_measurable` answers it without raising.
 
-So a CI-built chain can be contracted back to a PySCF FCI vector and an engine-exported one
-cannot — not a limitation of the format but of `export_mps()`, which emits neither `psi0` nor the
-two edge tensors. The format reserves `center` for them, so that lands without a version bump.
+**Which isometry chain is fresh depends on the parity of the sweep count**, and `from_engine`
+absorbs that so callers do not have to. A sweep half updates one chain and leaves the other
+belonging to the previous half: an odd `n_sweeps` ends going forward, leaving the centre at bond
+$K-2$ and the *system* chain fresh, which is LEFT-canonical; an even one ends backward, centre at
+bond 0, *environment* chain fresh, already right-canonical. The left-canonical case is re-gauged
+by a sweep of per-sector SVDs, so what comes back is the same right-canonical form either way.
+
+What makes the export exact is that a retained centre always sits at a chain **end**, where the
+side not exported is empty rather than stale. Transporting the centre along the chain would go
+through the driver's White prediction — a starting guess projected onto the retained bases, not a
+change of gauge — so `export_state()` refuses a centre anywhere else instead of returning a
+projection.
 
 `to_fcivec()` walks the chain once per $(\alpha, \beta)$ string pair — 4,900 pairs in 0.13 s,
 63,504 in 13 s — so it is capped at 100,000 pairs; `max_dim=` overrides, `fci_dim()` is the number.
-Past that the answer is sampling, which needs the complete chain first.
+Past that the answer is sampling, which is the one piece still missing: it needs amplitudes, and
+amplitudes needed the complete chain.
 
 `python/README.md` has the free functions, the header contents and what truncation costs at each
-bond dimension. Gates: `ctest -R mps_io`, `ctest -R mps_state`.
+bond dimension; `examples/python/mps_engine_state.py` runs the engine route at both parities and
+checks the exported state against pyscf's FCI and the engine's own RDMs. Gates:
+`ctest -R mps_io`, `ctest -R mps_state`, `ctest -R 'mps_engine_state'`.
 
 ## Checking a run before you trust it
 
@@ -836,7 +851,8 @@ Install, troubleshooting and the full validation record are in
 Runnable examples — plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
 `UCASSCF`, a PySCF-vs-GPU comparison, for the two starting guesses `mps_restart.py`,
 `mps_export_trial.py` and `ci_guess_cisd.py`, and for MPS storage `mps_object.py`,
-`mps_inspect.py`, `mps_truncation_cost.py` and `mps_external_guess.py` — live in
+`mps_inspect.py`, `mps_truncation_cost.py`, `mps_external_guess.py` and `mps_engine_state.py` —
+live in
 [`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python).
 The gates are
 [`tests/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests/python).

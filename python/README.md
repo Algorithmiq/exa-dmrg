@@ -714,11 +714,18 @@ stores and what `restart()` adopts. `mps_env_isometries(tensors, bond_qs)` retur
 engine's own layout — the `(4·blockDim × keptDim)` matrices for `CenvBc[1..K-2]`, row index
 `c*blockDim + r` — which is eq. 11 transposed and needs no re-canonicalization step.
 
-Three checkers come with it, and they are worth using: `mps_amplitude(tensors, occ)` contracts the
+Four checkers come with it, and they are worth using: `mps_amplitude(tensors, occ)` contracts the
 chain down to one determinant's coefficient, `mps_canonical_error(tensors, side)` reports
-`max |Σ_n T_n T_nᵀ − I|` per site, and `mps_to_fcivec(tensors, norb, nelec)` contracts the whole
-chain back to a PySCF FCI-shaped array. All the failure modes here are silent — a left-canonical
-chain has correct shapes everywhere, and so does one with the two env row indices transposed.
+`max |Σ_n T_n T_nᵀ − I|` per site, `mps_to_fcivec(tensors, norb, nelec)` contracts the whole
+chain back to a PySCF FCI-shaped array, and `mps_schmidt_weights(tensors)` gives the squared
+Schmidt values per bond (assuming right-canonical form, which is what makes it cheap). All the
+failure modes here are silent — a left-canonical chain has correct shapes everywhere, and so does
+one with the two env row indices transposed.
+
+`right_canonicalize(tensors, bond_qs, from_site=None)` is the repair rather than a check: it
+re-gauges a chain into the form above by a sweep of per-sector SVDs, keeping V† and pushing Uσ
+left. Its caller is the engine export below — a sweep half that ends going forward hands over a
+left-canonical chain, which is the same state in the wrong gauge.
 
 **Check the energy, not just the amplitudes.** The eq. 13 sign convention is the one error the
 other checkers cannot see: dropping it leaves the discarded weight, the amplitude reconstruction
@@ -820,20 +827,59 @@ disagreeing with it. A partial chain takes them from the header if they were rec
 **Whether it can be measured is a fact about where it came from, so it is recorded, not
 inferred.** `Dmrg.export_mps()` gives the environment isometries — sites 1..K−2, no edges, and not
 the retained centre. That seeds and it stores, but it is not a wavefunction, so `to_fcivec` and
-`amplitude` refuse it. The refusal is on `origin` (`'engine-env'`) rather than on the site count:
-a hand-completed chain would pass a site count and still not be a state, and an engine chain will
-pass `origin` the day the centre travels with it. `is_measurable` answers the question without
-raising.
+`amplitude` refuse it (`origin` `'engine-env'`). The refusal is on `origin` rather than on the
+site count because a hand-completed chain would pass a site count and still not be a state.
+`is_measurable` answers the question without raising.
+
+**`Dmrg.export_state()` is the route that does carry the centre**, and `Mps.from_engine` turns it
+into an `'engine'` state that measures like a CI-built one:
+
+```python
+drv.compute(max_bond=64, n_sweeps=8)
+mps = Mps.from_engine(drv.export_state())     # the retained state, centre included
+mps.to_fcivec()                               # works — this one is a wavefunction
+mps.save('converged.mps.npz')
+```
+
+The subtlety is which chain is fresh. A sweep half updates one isometry chain and leaves the other
+belonging to the previous half, so it depends on the **parity of the sweep count**: an odd
+`n_sweeps` ends going forward, leaving the centre at bond K−2 and the *system* chain fresh
+(left-canonical); an even one ends backward, centre at bond 0, *environment* chain fresh (already
+right-canonical). `from_engine` takes the fresh side either way and re-gauges when it has to, so
+what you get back is always the same right-canonical form — `meta['regauged']` says whether the
+sweep was needed.
+
+What makes that exact is that a retained centre always sits at a chain **end**, where the side
+being ignored is empty rather than stale. Transporting the centre along the chain instead would go
+through the driver's White prediction, which is a starting guess projected onto the retained bases,
+not a change of gauge. `export_state()` refuses a centre anywhere else rather than returning a
+projection of the state.
+
+**The bond widths depend on the parity; the state does not.** A decimation keeps
+`min(4M, max_bond)` states whether or not the last of them carry weight, so the engine's chains can
+be wider than the state's Schmidt ranks. A backward-ending run comes back at the engine's env
+widths, because re-gauging an already right-canonical chain can trim nothing — read as a matrix
+such a tensor has every singular value exactly 1, and the weight that never reaches those
+directions lives in the tensors to their *left*. A forward-ending run comes back at the Schmidt
+ranks, because the same sweep does trim a left-canonical chain. On H2O/STO-3G at `max_bond = 64`
+that is `[1, 4, 64, 64, 64, 16, 4, 1]` against `[1, 4, 16, 29, 19, 16, 4, 1]` for the same state.
+
+Both are right-canonical and both are the same wavefunction — the energies agree to 1e-14 and the
+Schmidt spectra agree bond for bond. `ci_to_mps.mps_schmidt_weights(tensors)` is what shows the
+padding: zeros at the tail of a bond's spectrum, with the count above threshold the true rank.
+Keeping the engine's bases where they survive is deliberate, since those are what the engine holds
+and `to_chain()` handing them back is what makes the seed round trip faithful.
 
 **`to_fcivec` also has a size guard**, because it walks the chain once per (α, β) string pair —
 4,900 pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` overrides it,
 and `fci_dim()` is the number it checks.
 
-**Not possible yet: measuring an engine-produced state.** `export_mps()` emits neither `psi0` nor
-the two edge tensors, so the pieces that make an engine chain a state are still in the session.
-The format reserves `center` for them, so that lands without a version bump. Sampling — block2's
-answer to an FCI space too large to enumerate — is a separate job that comes *after* it, since
-sampling needs amplitudes and amplitudes need the complete chain.
+**Still not here: sampling.** `to_fcivec` enumerates every (α, β) string pair, so it stops being
+possible long before DMRG does; block2 samples determinants with probability |c|² instead. That
+needs amplitudes and amplitudes need the complete chain, so it was always after the centre — and
+it replaces the enumeration rather than any missing tensor. The `center` slot in the file stays
+reserved and unused: a canonicalized state carries its weight in site 0, so an engine state is an
+ordinary complete chain on disk and the format needs no version bump.
 
 **What truncation actually costs.** N2/STO-3G, all 10 orbitals active so pyscf's own CISD is the
 reference, the same wavefunction converted, stored and read back at each `Dmax`
@@ -854,8 +900,9 @@ Runnable: [`examples/python/mps_object.py`](../examples/python/mps_object.py) fo
 its refusals, [`mps_inspect.py`](../examples/python/mps_inspect.py) for reading a file back and
 looking at the bonds, [`mps_truncation_cost.py`](../examples/python/mps_truncation_cost.py) for the
 table above, [`mps_external_guess.py`](../examples/python/mps_external_guess.py) for a guess built
-outside pyscf, and [`mps_export_seed.py`](../examples/python/mps_export_seed.py) for the round trip
-through the engine.
+outside pyscf, [`mps_export_seed.py`](../examples/python/mps_export_seed.py) for the round trip
+through the engine, and [`mps_engine_state.py`](../examples/python/mps_engine_state.py) for the
+engine's own state measured outside it, at both sweep parities.
 
 Gates: `ctest -R mps_io` and `ctest -R mps_state`. Both are pure numpy and take ~1.5 s, and they
 are registered on their own rather than through the pytest directory loop for the same reason

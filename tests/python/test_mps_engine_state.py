@@ -1,0 +1,327 @@
+"""Gate for `Dmrg.export_state()` -> `Mps.from_engine()`: is the exported chain the engine's state?
+
+`export_mps()` exports a BASIS. This path exports a STATE, and the difference is a two-site centre
+plus the two chain edges. Nothing about that is checkable by shape: a wrong index convention, a
+mislabelled sector or the wrong isometry side all produce a plausible normalized chain with a
+different wavefunction in it. So the assertions here are on numbers the engine produces
+independently.
+
+THE SUBTLETY THIS FILE EXISTS FOR. A sweep half updates one isometry chain and leaves the other
+belonging to the previous half, so which side is fresh depends on the PARITY of the sweep count:
+
+    n_sweeps odd   ends forward    centre at bond K-2, the SYS chain fresh, left-canonical
+    n_sweeps even  ends backward   centre at bond 0,   the ENV chain fresh, right-canonical
+
+Both are exported, and both must come back in the right-canonical form `ci_to_mps` defines --
+identical states, so identical energies and identical RDMs. Every test below runs at both
+parities, because a convention error on one side is invisible from the other.
+
+The sharpest check is not the energy: `compute()` returns the lowest sweep energy, which for a
+converged run is the retained state's energy but is not the same quantity. The engine's own
+`make_rdm1()` is measured FROM the retained state, so comparing it against the 1-RDM of the
+exported vector tests the state itself, and does so whether or not the run converged.
+
+Needs the built extension; skips without it.
+"""
+
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import HAVE_CUDA, HAVE_QOPS                     # noqa: E402
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                '..', '..', 'python'))
+import ci_to_mps                                             # noqa: E402
+import mps_io                                                # noqa: E402
+from mps_state import CI, ENGINE, ENGINE_ENV, Mps            # noqa: E402
+
+# `_common.requires_engine` is a unittest decorator and this file is plain pytest, so the same
+# condition is spelled as a mark rather than reused.
+pytestmark = pytest.mark.skipif(
+    not (HAVE_CUDA and HAVE_QOPS),
+    reason='needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is '
+           'not a valid stand-in — its energies differ)')
+
+PARITY = [pytest.param(1, True, id='odd-forward'), pytest.param(2, False, id='even-backward')]
+
+
+LOSSLESS = 64          # above every Schmidt rank of a 7-orbital state, so E == E(FCI) exactly
+TRUNCATED = 4          # a state the engine picked and nothing else knows
+
+
+@pytest.fixture(scope='module')
+def cell():
+    """H2O/STO-3G, all 7 orbitals active: FCI is 441 determinants, so it is the exact reference
+    and `LOSSLESS` holds the ground state exactly -- which is what lets the energy assertions be
+    equalities. A closed-shell equilibrium geometry on purpose: nothing here should be testing
+    the engine's basin behaviour (issue #5) at the same time as its export."""
+    from pyscf import ao2mo, fci, gto, lib, scf
+    from pyscf.fci import direct_spin1
+    mol = gto.M(atom='O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', basis='sto-3g', verbose=0)
+    mf = scf.RHF(mol).run()
+    norb = mf.mo_coeff.shape[1]
+    # issue #6: threaded integral transforms are not bit-reproducible, and everything here is
+    # compared against numbers built from these same arrays.
+    with lib.with_omp_threads(1):
+        h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
+        eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
+    e_fci, _ = fci.FCI(mf).kernel()
+    return {
+        'h1e': h1e, 'eri': eri, 'ecore': float(mol.energy_nuc()),
+        'norb': norb, 'nelec': mol.nelec, 'e_fci': float(e_fci),
+        'h2e': direct_spin1.absorb_h1e(h1e, eri, norb, mol.nelec, .5),
+    }
+
+
+def run(cell, max_bond, n_sweeps):
+    """(the engine's energy, its 1-RDMs, the exported state) for one run. The state is exported
+    BEFORE anything is measured, so a measurement pass cannot be what makes it agree."""
+    import _dmrg_qops
+    s = _dmrg_qops.Dmrg(cell['h1e'], cell['eri'], cell['ecore'], sum(cell['nelec']), 0, gpu=True)
+    try:
+        e = s.compute(max_bond, n_sweeps)[0]
+        state = s.export_state()
+        mps = Mps.from_engine(state)
+        return float(e), s.make_rdm1(), mps, state
+    finally:
+        s.cleanup()
+
+
+def rayleigh(cell, vec):
+    """<v|H|v>/<v|v> + E_nuc through pyscf's own contraction -- no engine in this number."""
+    from pyscf.fci import direct_spin1
+    hc = direct_spin1.contract_2e(cell['h2e'], vec, cell['norb'], cell['nelec'])
+    v = vec.ravel()
+    return float(v @ hc.ravel()) / float(v @ v) + cell['ecore']
+
+
+# ------------------------------------------------------------------------------ what came back
+
+
+@pytest.mark.parametrize('n_sweeps,fwd', PARITY)
+def test_the_exported_state_is_right_canonical_at_both_parities(cell, n_sweeps, fwd):
+    """The form is the whole request: whichever side the sweep left fresh, what comes out is the
+    one canonical form this engine defines. A forward-ending half hands over a LEFT-canonical
+    chain, so on that parity the assertion below holds only because it was re-gauged."""
+    _, _, mps, state = run(cell, LOSSLESS, n_sweeps)
+    assert state['sys_fresh'] is fwd, 'the sweep parity did not decide the fresh side'
+    assert state['center_bond'] == (cell['norb'] - 2 if fwd else 0)
+    assert mps.meta['regauged'] is fwd
+    assert mps.is_complete and mps.sites == list(range(cell['norb']))
+    err = max(mps.canonical_error('right'))
+    assert err < 1e-10, f'right-canonical error {err:.3e}'
+    # ... and not left-canonical, or the re-gauge did nothing on the parity that needs it.
+    assert max(mps.canonical_error('left')) > 1e-6
+
+
+@pytest.mark.parametrize('n_sweeps,fwd', PARITY)
+def test_a_re_gauge_discards_nothing(cell, n_sweeps, fwd):
+    """The re-gauge is exact or it is not a re-gauge. `gauge_dropped` is what says the chain had
+    the ranks its bond tables claimed -- a projection would show up here first."""
+    _, _, mps, _ = run(cell, LOSSLESS, n_sweeps)
+    assert mps.meta['gauge_dropped'] < 1e-18, f"dropped {mps.meta['gauge_dropped']:.3e}"
+
+
+@pytest.mark.parametrize('n_sweeps,fwd', PARITY)
+def test_the_state_is_normalized_and_carries_its_own_quantum_numbers(cell, n_sweeps, fwd):
+    _, _, mps, _ = run(cell, LOSSLESS, n_sweeps)
+    assert mps.origin == ENGINE and mps.is_measurable
+    assert mps.n_elec == sum(cell['nelec']) and mps.two_sz == 0
+    assert tuple(mps.nelec) == tuple(cell['nelec'])
+    assert mps.bond_qs[0] == [(sum(cell['nelec']), 0)]
+    vec = mps.to_fcivec()
+    assert abs(float(vec.ravel() @ vec.ravel()) - 1.0) < 1e-10
+
+
+# --------------------------------------------------------------- is it the state, though
+
+
+@pytest.mark.parametrize('n_sweeps,fwd', PARITY)
+def test_the_exported_state_has_the_engine_energy(cell, n_sweeps, fwd):
+    """At a lossless bond dimension the engine holds the exact ground state, so three numbers
+    computed three ways must agree: the engine's energy, pyscf's FCI, and <Psi|H|Psi> of the
+    exported chain contracted by pyscf. A wrong convention lands ABOVE -- a different state in a
+    different space cannot be the exact ground state."""
+    e_engine, _, mps, _ = run(cell, LOSSLESS, n_sweeps)
+    e_exported = rayleigh(cell, mps.to_fcivec())
+    assert abs(e_engine - cell['e_fci']) < 1e-9, f'the run itself: {e_engine} vs {cell["e_fci"]}'
+    assert abs(e_exported - e_engine) < 1e-9, f'exported {e_exported} vs engine {e_engine}'
+
+
+@pytest.mark.parametrize('n_sweeps,fwd', PARITY)
+def test_the_exported_state_has_the_engine_rdms(cell, n_sweeps, fwd):
+    """The check that does not depend on convergence, and the sharpest one here. `make_rdm1()` is
+    measured by the engine from its retained state; the 1-RDM of the exported vector is the same
+    observable computed outside. They are the same state or they are not.
+
+    Truncated on purpose: at a lossless M every correct-ish path lands on the exact ground state,
+    so agreement there is weak evidence. M=4 is a state the engine picked and nothing else knows.
+    """
+    from pyscf.fci import direct_spin1
+    _, (dm1a, dm1b), mps, _ = run(cell, TRUNCATED, n_sweeps)
+    a, b = direct_spin1.make_rdm1s(mps.to_fcivec(), cell['norb'], cell['nelec'])
+    ea = float(np.abs(a - np.asarray(dm1a).reshape(a.shape)).max())
+    eb = float(np.abs(b - np.asarray(dm1b).reshape(b.shape)).max())
+    assert max(ea, eb) < 1e-8, f'1-RDM differs by {max(ea, eb):.3e} (alpha {ea:.3e}, beta {eb:.3e})'
+
+
+@pytest.mark.parametrize('n_sweeps,fwd', PARITY)
+def test_a_truncated_state_is_above_fci_and_still_exact_as_a_state(cell, n_sweeps, fwd):
+    """A truncated chain is a worse wavefunction, not a broken one: its energy sits above FCI, and
+    it is still normalized and right-canonical. Catches a re-gauge that only works when the bonds
+    are lossless."""
+    _, _, mps, _ = run(cell, TRUNCATED, n_sweeps)
+    e = rayleigh(cell, mps.to_fcivec())
+    assert e > cell['e_fci'] - 1e-9, f'a truncated state below FCI: {e} vs {cell["e_fci"]}'
+    assert max(mps.canonical_error('right')) < 1e-10
+    assert mps.meta['gauge_dropped'] < 1e-18
+
+
+# --------------------------------------------------------------------------- it behaves like one
+
+
+@pytest.mark.parametrize('n_sweeps,fwd', PARITY)
+def test_it_round_trips_through_a_file(cell, n_sweeps, fwd, tmp_path):
+    """An engine state is an ordinary complete chain once canonicalized, so it needs nothing new
+    from the format -- `center` stays reserved and unused."""
+    _, _, mps, _ = run(cell, LOSSLESS, n_sweeps)
+    p = str(tmp_path / 'engine.mps.npz')
+    mps.save(p, source='compute')
+    back = Mps.load(p)
+    assert back.origin == ENGINE and back.is_measurable
+    assert max(float(np.abs(x - y).max()) for x, y in zip(mps.tensors, back.tensors)) == 0.0
+    assert back.n_elec == mps.n_elec and back.bond_qs == mps.bond_qs
+    assert mps_io.load_mps(p)[2]['center'] is None
+
+
+@pytest.mark.parametrize('n_sweeps,fwd', PARITY)
+def test_it_seeds_a_fresh_session_with_its_own_energy(cell, n_sweeps, fwd):
+    """The state's chain is still a seed chain: sites 1..K-2 of it are what `seed_mps` takes, so
+    a fresh session seeded from the exported state must reproduce the energy at seed time. This is
+    also the check that the re-gauged bases are the engine's own convention and not merely
+    self-consistent -- `seed_mps` validates sector ordering, sector purity and C^T C = 1, and
+    refuses anything else."""
+    import _dmrg_qops
+    e_engine, _, mps, _ = run(cell, LOSSLESS, n_sweeps)
+    s = _dmrg_qops.Dmrg(cell['h1e'], cell['eri'], cell['ecore'], sum(cell['nelec']), 0, gpu=True)
+    try:
+        e_seeded = s.seed_mps(mps.to_chain(), LOSSLESS, 1)[0]
+    finally:
+        s.cleanup()
+    assert abs(e_seeded - e_engine) < 1e-8, f'seeded {e_seeded} vs exported-from {e_engine}'
+
+
+def test_the_two_parities_give_the_same_state_at_different_widths(cell):
+    """They agree on the state and NOT on the bond widths, and both halves of that are expected.
+
+    A forward-ending half hands over a left-canonical chain, and re-gauging one of those DOES
+    trim: a left-canonical tensor read as a matrix has no reason to have unit singular values, so
+    the zero-weight directions fall out on the way past. A backward-ending half is already
+    right-canonical, where the same sweep can trim nothing, so the engine's env widths survive.
+
+    Same state either way -- the energies and the Schmidt spectra below are what say so -- but a
+    caller comparing `bond_dims` across two runs should know why they differ.
+    """
+    e_fwd, _, fwd, _ = run(cell, LOSSLESS, 1)
+    e_bwd, _, bwd, _ = run(cell, LOSSLESS, 2)
+    assert abs(rayleigh(cell, fwd.to_fcivec()) - rayleigh(cell, bwd.to_fcivec())) < 1e-9
+
+    wf = ci_to_mps.mps_schmidt_weights(fwd.tensors)
+    wb = ci_to_mps.mps_schmidt_weights(bwd.tensors)
+    for b, (a, c) in enumerate(zip(wf, wb)):
+        ka, kc = a[a > 1e-14], c[c > 1e-14]
+        assert len(ka) == len(kc), f'bond {b}: ranks {len(ka)} vs {len(kc)}'
+        assert float(np.abs(ka - kc).max()) < 1e-9, f'bond {b}: spectra differ'
+
+    assert fwd.bond_dims == [len(a[a > 1e-14]) for a in wf], 'the re-gauge did not trim'
+    assert max(b - f for f, b in zip(fwd.bond_dims, bwd.bond_dims)) > 0, \
+        'the backward parity did not keep the engine widths'
+
+
+def test_an_env_chain_is_still_refused(cell):
+    """The negative control for the whole file: `export_mps()` has not changed meaning. Its chain
+    is a basis, so it is still ENGINE_ENV and still refuses to be measured -- what got added is a
+    second route, not a relaxation of this one."""
+    import _dmrg_qops
+    s = _dmrg_qops.Dmrg(cell['h1e'], cell['eri'], cell['ecore'], sum(cell['nelec']), 0, gpu=True)
+    try:
+        s.compute(LOSSLESS, 2)
+        env = Mps.from_chain(s.export_mps(), cell['norb'])
+    finally:
+        s.cleanup()
+    assert env.origin == ENGINE_ENV and not env.is_measurable
+    with pytest.raises(ValueError, match='from_engine'):
+        env.to_fcivec()
+
+
+def test_export_state_needs_a_retained_state(cell):
+    import _dmrg_qops
+    s = _dmrg_qops.Dmrg(cell['h1e'], cell['eri'], cell['ecore'], sum(cell['nelec']), 0, gpu=True)
+    try:
+        with pytest.raises(RuntimeError, match='no retained MPS'):
+            s.export_state()
+    finally:
+        s.cleanup()
+
+
+def test_the_two_engine_routes_describe_the_same_chain(cell):
+    """`export_mps()` and `export_state()` read the same retained state, so on a backward-ending
+    run -- where the env chain is the fresh one -- the state's sites 2..K-2 must be the exported
+    chain's, tensor for tensor. That is what pins `from_engine`'s env branch to `from_chain`'s
+    layout rather than to an equivalent-looking one."""
+    import _dmrg_qops
+    s = _dmrg_qops.Dmrg(cell['h1e'], cell['eri'], cell['ecore'], sum(cell['nelec']), 0, gpu=True)
+    try:
+        s.compute(LOSSLESS, 2)
+        state = Mps.from_engine(s.export_state())
+        env = Mps.from_chain(s.export_mps(), cell['norb'])
+    finally:
+        s.cleanup()
+    for k in range(2, cell['norb'] - 1):
+        assert np.abs(state.tensors[k] - env.tensors[k]).max() == 0.0, f'site {k} differs'
+        assert state.bond_qs[k] == env.bond_qs[k]
+
+
+def test_a_ci_state_and_an_engine_state_are_the_same_kind_of_object(cell):
+    """Both are complete right-canonical chains that measure, and the only difference the rest of
+    the module should see is `origin`. `LOSSLESS` is above every Schmidt rank here, so the engine's
+    state IS the FCI ground state and a CI-built chain of the same vector has to agree on it.
+
+    What they do NOT agree on is the bond dimensions, and that is not a defect on either side. The
+    engine keeps the states it was ASKED to keep -- min(4M, max_bond) per decimation, zero-weight
+    directions included -- while `dets_to_mps` drops anything at or below `tol`. So an exported
+    state can be wider than its own Schmidt ranks, carrying orthonormal directions with no
+    amplitude in them. `from_engine` keeps them on purpose: those bases are the engine's, and
+    `to_chain()` handing them back is what makes the seed round trip faithful.
+
+    Note where that padding is and is not visible. A re-gauge sweep will NOT find it: a
+    right-canonical tensor read as a matrix has every singular value exactly 1, so orthonormalizing
+    it drops nothing. The weight that never reaches those directions lives in the tensors to their
+    left, which is what `mps_schmidt_weights` sees.
+    """
+    from pyscf import fci, gto, scf
+    _, _, mps, _ = run(cell, LOSSLESS, 2)
+    mol = gto.M(atom='O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', basis='sto-3g',
+                verbose=0)
+    _, fcivec = fci.FCI(scf.RHF(mol).run()).kernel()
+    ci_mps = Mps.from_ci(ci_to_mps.ci_to_dets(fcivec, cell['norb'], cell['nelec'], tol=1e-12),
+                         cell['norb'])
+    assert ci_mps.origin == CI and mps.origin == ENGINE
+    e_ci = rayleigh(cell, ci_mps.to_fcivec())
+    assert abs(e_ci - rayleigh(cell, mps.to_fcivec())) < 1e-9
+
+    padded = [e - c for e, c in zip(mps.bond_dims, ci_mps.bond_dims)]
+    assert min(padded) >= 0, f'the engine state is NARROWER than the state needs: {padded}'
+    assert max(padded) > 0, 'no padding here; this cell no longer exercises the case'
+
+    # And the padding really is weightless: the Schmidt spectrum at each bond has exactly the CI
+    # chain's rank above threshold, and the tail is zero. That the two agree bond by bond is the
+    # statement that these are the same state described over different-sized bases.
+    for b, w in enumerate(ci_to_mps.mps_schmidt_weights(mps.tensors)):
+        rank = int((w > 1e-14).sum())
+        assert rank == ci_mps.bond_dims[b], f'bond {b}: rank {rank}, CI says {ci_mps.bond_dims[b]}'
+        assert abs(float(w.sum()) - 1.0) < 1e-10, f'bond {b}: weights sum to {w.sum()}'

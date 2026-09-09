@@ -160,6 +160,65 @@ std::vector<MpsSite> QopsSession::export_mps() const {
     return chain;
 }
 
+MpsState QopsSession::export_state() {
+    if (!st_.valid() || st_.psi0.empty())
+        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+    const int K = st_.K;
+    const int b = st_.psi_bond;
+    if (K < 4)
+        throw std::runtime_error("QopsSession: export_state needs at least 4 orbitals, got " +
+                                 std::to_string(K));
+    // The centre has to sit at a chain END, or the side this does NOT export is a stale chain
+    // rather than an empty one and what comes back is a projection of the state, not the state.
+    if (b != (st_.psi_fwd ? K - 2 : 0))
+        throw std::runtime_error("QopsSession: export_state expects the retained centre at bond " +
+                                 std::to_string(st_.psi_fwd ? K - 2 : 0) + " after a " +
+                                 (st_.psi_fwd ? "forward" : "backward") + " half, found bond " +
+                                 std::to_string(b));
+
+    MpsState out;
+    out.norb = K;
+    out.center_bond = b;
+    out.sys_fresh = st_.psi_fwd;
+    out.target = SZ(st_.n_elec, st_.two_sz);
+
+    // load_L/load_R hand back a reference to the SAME scratch slot under OOC ("replaced at the
+    // next load"), so this copies out of the first before asking for the second.
+    const RenormBlock& L = load_L(b);
+    out.l_qn = L.qn;
+    const int ML = L.dim();
+    const RenormBlock& R = load_R(b);
+    out.r_qn = R.qn;
+    const int MR = R.dim();
+    out.psi = st_.psi0.to_dense(4 * ML, 4 * MR);
+
+    const bool want_sys = st_.psi_fwd;
+    const char* tag = want_sys ? "Cs" : "Ce";
+    auto load = [&](int j) -> BlockC {
+        if (st_.use_ooc) return st_.pager->load_blockc(tag, j);
+        const std::vector<BlockC>& v = want_sys ? st_.CsysBc : st_.CenvBc;
+        return v[static_cast<std::size_t>(j)];
+    };
+    // sys: C[j] maps (basis of 0..j-1) ⊗ orbital j onto the basis of 0..j, so the state needs
+    // j = 1..b-1 (j = 0 is the edge identity). env: k = b+2..K-2, mirrored.
+    const int first = want_sys ? 1 : b + 2;
+    const int last = want_sys ? b - 1 : K - 2;
+    for (int j = first; j <= last; ++j) {
+        const BlockC bc = load(j);
+        if (bc.empty() || bc.sysSide != want_sys)
+            throw std::runtime_error(std::string("QopsSession: export_state has no ") +
+                                     (want_sys ? "sys" : "env") + " isometry at site " +
+                                     std::to_string(j));
+        MpsSite s;
+        s.site = j;
+        s.c = bc.to_dense();
+        s.block_qn = expand_secs(bc.blockSecs, bc.blockDim);
+        s.kept_qn = expand_secs(bc.keptSecs, bc.keptDim);
+        out.chain.push_back(std::move(s));
+    }
+    return out;
+}
+
 double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
                               int max_bond,
                               int n_sweeps,

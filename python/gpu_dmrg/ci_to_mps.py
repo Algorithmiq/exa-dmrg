@@ -65,8 +65,10 @@ __all__ = [
     "mps_amplitude",
     "mps_canonical_error",
     "mps_env_isometries",
+    "mps_schmidt_weights",
     "mps_to_fcivec",
     "reorder_dets",
+    "right_canonicalize",
 ]
 
 # The shapes this module passes around, named once so the signatures here and the ones in
@@ -453,6 +455,118 @@ def mps_canonical_error(tensors: list[np.ndarray], side: str = "right") -> list[
         x = np.einsum("anb,cnb->ac", t, t) if side == "right" else np.einsum("anb,anc->bc", t, t)
         out.append(float(np.abs(x - np.eye(x.shape[0])).max()))
     return out
+
+
+def mps_schmidt_weights(tensors):
+    """Squared Schmidt values per bond, one array per bond, descending.
+
+    ASSUMES the chain is RIGHT-canonical -- which is the form everything here produces, and the
+    assumption is what makes this cheap. With the right half orthonormal, the bond-b reduced
+    density matrix of the left half is just the left Gram matrix swept in from site 0, so this
+    costs D^3 per site instead of the 4^b of contracting the half chain.
+
+    What it is for: a bond can be WIDER than the state's Schmidt rank -- an engine decimation
+    keeps min(4M, max_bond) states whether or not the last of them carry weight -- and a
+    right-canonical tensor cannot reveal that on its own. Read as a (D_k x 4*D_k+1) matrix its
+    singular values are all exactly 1, so a re-gauge sweep orthonormalizes it and finds nothing.
+    The weight that never reaches those directions is in the tensors to their LEFT, and this is
+    where it shows up: a padded bond comes back with zeros at the tail.
+    """
+    e = np.ones((1, 1))
+    out = [np.ones(1)]
+    for t in tensors:
+        e = np.einsum('ab,anm,bnc->mc', e, t, t)
+        out.append(np.clip(np.linalg.eigvalsh(e)[::-1], 0.0, None))
+    return out
+
+
+def right_canonicalize(tensors, bond_qs, from_site=None, tol=1e-12):
+    """Re-gauge a complete chain into the RIGHT-canonical form, exactly.
+
+    Same form ``dets_to_mps`` returns and the engine's ``CenvBc`` stores: every site from 1 up is
+    right-orthonormal and the norm sits in site 0. A gauge change, not an approximation -- the
+    state is untouched, only the bond bases move -- so it is what turns the engine's own retained
+    state into a chain this module's other functions can read.
+
+    Needed because a DMRG sweep half leaves the chain LEFT-canonical (the system isometries) when
+    it ends going forward. Those tensors describe the same state; they are simply the wrong gauge
+    for everything downstream here, and re-gauging is a sweep of per-sector SVDs rather than a
+    reconversion.
+
+    Sweeps right to left, keeping V^dagger as the site tensor and pushing U*sigma into the
+    neighbour -- the same move as ``dets_to_mps``'s inner loop, one site at a time instead of over
+    a coefficient matrix. Each bond is rebuilt sector-contiguous in ``_qkey`` order, which is the
+    sector-ordered layout the engine assumes.
+
+    Args:
+        tensors:   ``tensors[k]`` of shape ``(D_k, 4, D_{k+1})``; every site must be present.
+        bond_qs:   ``norb + 1`` bond tables, ``(N, 2Sz)`` of the part to the RIGHT of the bond.
+        from_site: sweep from here leftward; ``None`` = the last site. A chain already
+                   right-canonical from site ``j`` on only needs ``from_site=j-1``, and passing
+                   that leaves the bonds above it -- and their bases -- untouched.
+        tol:       singular values at or below this are dropped as numerical zeros.
+
+    Returns ``(tensors, bond_qs, dropped)``, all new objects. ``dropped`` is the summed squared
+    weight thrown away; on a re-gauge it is the one number that says the input really was an exact
+    MPS of a state -- anything but ~0 means the chain did not have the ranks its bonds claimed.
+    """
+    tensors = [None if t is None else np.array(t, dtype=float) for t in tensors]
+    bond_qs = [None if q is None else [(int(a), int(b)) for a, b in q] for q in bond_qs]
+    norb = len(tensors)
+    absent = [k for k, t in enumerate(tensors) if t is None]
+    if absent:
+        raise ValueError(f'right_canonicalize: sites {absent} are absent; canonicalizing needs '
+                         'the whole chain, since the gauge is pushed through it')
+    if from_site is None:
+        from_site = norb - 1
+    dropped = 0.0
+
+    for k in range(from_site, 0, -1):
+        dl, _, dr = tensors[k].shape
+        a = tensors[k].reshape(dl, 4 * dr)              # column n*dr + r, the engine's env layout
+
+        # A row l carries bond_qs[k][l]; a column (n, r) carries QLOC[n] + bond_qs[k+1][r]. The
+        # charge rule q_left = q_phys + q_right makes those the SAME label, so one row group and
+        # one column group of a given charge are the whole block -- no search.
+        rows, cols = {}, {}
+        for l, q in enumerate(bond_qs[k]):
+            rows.setdefault(q, []).append(l)
+        for n, (dn, dsz) in enumerate(QLOC):
+            for r, q in enumerate(bond_qs[k + 1]):
+                cols.setdefault((q[0] + dn, q[1] + dsz), []).append(n * dr + r)
+
+        pieces = []
+        for q in sorted(set(rows) & set(cols), key=_qkey):
+            ri = np.asarray(rows[q])
+            ci = np.asarray(cols[q])
+            sub = a[np.ix_(ri, ci)]
+            if not np.any(sub):
+                continue
+            u, s, vh = np.linalg.svd(sub, full_matrices=False)
+            keep = int((s > tol).sum())
+            dropped += float((s[keep:] ** 2).sum())
+            if keep:
+                pieces.append((q, ri, ci, u[:, :keep] * s[:keep], vh[:keep]))
+        if not pieces:
+            raise ValueError(f'right_canonicalize: site {k} has no symmetry-allowed block above '
+                             f'tol={tol:g}; its bond tables and its entries disagree')
+
+        tot = sum(p[4].shape[0] for p in pieces)
+        t = np.zeros((tot, 4 * dr))
+        carry = np.zeros((dl, tot))                     # old left index -> new bond state
+        newq, off = [], 0
+        for q, ri, ci, us, vh in pieces:
+            m = vh.shape[0]
+            t[np.ix_(np.arange(off, off + m), ci)] = vh
+            carry[np.ix_(ri, np.arange(off, off + m))] = us
+            newq.extend([q] * m)
+            off += m
+
+        tensors[k] = t.reshape(tot, 4, dr)
+        bond_qs[k] = newq
+        tensors[k - 1] = np.einsum('lnm,mj->lnj', tensors[k - 1], carry)
+
+    return tensors, bond_qs, dropped
 
 
 def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) -> np.ndarray:

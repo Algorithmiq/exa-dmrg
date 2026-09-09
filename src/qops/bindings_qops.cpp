@@ -566,6 +566,44 @@ NB_MODULE(_dmrg_qops, m) {
             "[(N, 2Sz), ...]. Read-only. Feeding it back to trial_mps() on a fresh session is the "
             "round trip that gates the trial path itself. Throws without a retained MPS.")
         .def(
+            "export_state",
+            [](QopsSession& s) {
+                MpsState st;
+                {
+                    nb::gil_scoped_release rel;
+                    st = s.export_state();
+                }
+                nb::list chain;
+                for (const MpsSite& m : st.chain)
+                    chain.append(nb::make_tuple(m.site, dense_to_numpy(m.c),
+                                                qn_to_pairs(m.block_qn), qn_to_pairs(m.kept_qn)));
+                nb::dict d;
+                d["norb"] = st.norb;
+                d["center_bond"] = st.center_bond;
+                d["sys_fresh"] = st.sys_fresh;
+                d["target"] = nb::make_tuple(st.target.n, st.target.two_sz);
+                d["psi"] = dense_to_numpy(st.psi);
+                d["l_qn"] = qn_to_pairs(st.l_qn);
+                d["r_qn"] = qn_to_pairs(st.r_qn);
+                d["chain"] = chain;
+                return d;
+            },
+            "Export the retained MPS as a complete STATE, which export_mps()'s chain is not: it "
+            "carries the two-site centre, so what comes back can be contracted and measured "
+            "outside the engine. Returns a dict: 'psi' the centre as (4*|l_qn|, 4*|r_qn|) with "
+            "row = l*4 + c1 and col = c2*|r_qn| + r; 'l_qn'/'r_qn' the bases it couples "
+            "(orbitals 0..bond-1 and bond+2..norb-1); 'center_bond'; 'sys_fresh'; 'target' the "
+            "state's (N, 2Sz); 'norb'; and 'chain', (site, C, block_qn, kept_qn) tuples for the "
+            "FRESH isometry side only. A sweep half leaves one side fresh and the other belongs "
+            "to the previous half, so which one you get depends on the parity of the sweep count: "
+            "sys_fresh=True gives sites 1..bond-1 with rows l*4+c1 and QNs labelled by the LEFT "
+            "charge (orbitals 0..site-1 / 0..site), sys_fresh=False gives sites bond+2..norb-2 in "
+            "export_mps()'s env form. The export is exact because the centre always sits at a "
+            "chain end, where the side not exported is empty. The two edge isometries are 4x4 "
+            "identities and are not sent. python/mps_state.py's Mps.from_engine() assembles all "
+            "of this into the right-canonical form and is what you should normally call. Throws "
+            "without a retained MPS, and on a centre that is not at a chain end.")
+        .def(
             "trial_mps",
             [](QopsSession& s,
                nb::list chain,
