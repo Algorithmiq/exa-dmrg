@@ -1,37 +1,37 @@
 #!/usr/bin/env python
-"""Launch a multi-rank gate, or SKIP with a reason the reader can act on.
+"""Launch a multi-rank gate, or skip with a reason the reader can act on.
 
     python mpi_gate.py --np 2 -- <cmd...>                    one node, via mpirun
-    python mpi_gate.py --np 8 --nodes 2 -- <cmd...>          across nodes, via srun
+    python mpi_gate.py --np 8 --nodes 2 -- <cmd...>          across nodes, via srun or a hostfile
 
-Every multi-rank gate in tests/CMakeLists.txt goes through this. It exists for two reasons, and
-the second is the one that was missing:
+Every multi-rank gate in tests/CMakeLists.txt goes through this. It does three things:
 
-1. A BOX WITHOUT A WORKING LAUNCHER SHOULD SKIP, NOT FAIL. `mpirun` present is not `mpirun`
-   working: inside a Slurm allocation OpenMPI selects its Slurm RAS/PLM components and then, from
-   inside a container, cannot read the allocation — it dies in ras_base_allocate.c before any test
-   code runs. Eight gates went red for that, which says nothing about the engine. They now skip.
+1. Skips instead of failing when the launcher does not work. `mpirun` present is not `mpirun`
+   working: inside a Slurm allocation OpenMPI selects its Slurm RAS/PLM and then, from inside a
+   container, cannot read the allocation, dying in ras_base_allocate.c before any test code
+   runs. Eight gates went red for that. They now skip.
 
-2. MULTI-NODE COVERAGE HAS TO BE ABLE TO SAY WHY IT IS ABSENT. Every multi-rank gate in this
-   suite ran on ONE node, because `mpirun -n 2` cannot span a boundary — which is why a cross-node
-   deadlock (#25) and a cross-node wrong energy both went unnoticed by CI. A gate that self-skips
-   with "not a multi-node allocation" is honest; one that silently never existed is not.
+2. Bounds the run, so a deadlock fails in minutes instead of sitting on ctest's 1500 s default.
+   Issue #25 deadlocks rather than crashing, so a timeout is always a failure, never a skip.
 
-WHY MULTI-NODE NEEDS srun, AND WHY IT OFTEN SKIPS. On a Slurm site the layout comes from outside
-the container: `srun` wraps `singularity exec`, never the other way round, and the image ships no
-`srun` at all (measured: mpirun and mpiexec, no srun/sbatch/scontrol). So a ctest gate running
-inside the image CANNOT create a cross-node layout and must say so. The launch that does work is
-in tests/multinode/ — run it from the batch script, outside the container.
+3. Lets a gate ask for more than one node (--nodes), and say why it cannot have one. Every
+   multi-rank gate here ran on one node, because `mpirun -n 2` cannot span a boundary, and that
+   is how a cross-node deadlock and a cross-node wrong energy both went unnoticed (issue #25).
 
-THE PROBE'S LIMIT, stated so it is not mistaken for more. It launches `true` under the launcher,
-which catches everything that fails before user code — a missing or misconfigured launcher, the
-RAS/PLM case above, a layout the allocation cannot satisfy. It does NOT call MPI_Init, so a
-transport that only fails there (an unbound PMIx socket, say) reaches the gate as a failure rather
-than a skip. That is the right side to err on: a launcher that starts processes but cannot wire
-them is a real defect on a box that claims MPI.
+Multi-node is not tied to one batch system. Two mechanisms cover the field: a resource-manager
+launcher that knows the allocation on its own (srun), and a hostfile handed to mpirun or mpiexec,
+which is what PBS, LSF and a bare cluster provide (DMRG_TEST_HOSTFILE names one directly). The
+candidates are probed in order, so a site whose flag spellings differ falls through to the next
+rather than failing the gate, and DMRG_TEST_MULTINODE=srun|hostfile forces one.
 
-A TIMEOUT IS A FAILURE, NEVER A SKIP. #25 deadlocks rather than crashing, and ctest's default
-1500 s per test would let one hang the suite before reporting anything useful.
+It still usually skips, because a cross-node layout has to be created from outside a container
+(`srun` wraps `singularity exec`, and an image ships no Slurm client), so a gate running inside
+the image cannot make one. The launch that works is in tests/multinode/, from a batch script.
+
+The probe launches `true`, so it catches anything that fails before user code: a missing or
+misconfigured launcher, the RAS/PLM case, a layout the allocation cannot satisfy. It does not
+call MPI_Init, so a transport that only fails there reaches the gate as a failure rather than a
+skip, which is the right side to err on.
 """
 
 import argparse
@@ -60,31 +60,114 @@ def _int_env(*names):
     return 0
 
 
-def multinode_skip_reason(nodes):
-    """Why a cross-node launch is impossible here, or None if it is possible.
+# Where a batch system leaves the list of nodes this job owns, one host per line. Checked in
+# order, and DMRG_TEST_HOSTFILE first so a site with none of the others can still say what to use.
+HOSTFILE_ENV = ('DMRG_TEST_HOSTFILE', 'PBS_NODEFILE', 'LSB_DJOB_HOSTFILE', 'HOSTFILE')
 
-    Deliberately checks the ALLOCATION rather than the machine. Whether a second node exists on
-    the cluster is not the question; whether this job was given one is.
+# Node counts the same systems export, for the case where the hostfile is absent but a count is
+# not. Slurm exports a count and a compressed nodelist that only `scontrol` can expand, which is
+# one reason the Slurm path uses srun rather than a hostfile.
+NODECOUNT_ENV = ('SLURM_JOB_NUM_NODES', 'SLURM_NNODES', 'PBS_NUM_NODES', 'NHOSTS')
+
+
+def hostfile():
+    """(path, source variable) of a hostfile listing this job's nodes, or (None, None)."""
+    for name in HOSTFILE_ENV:
+        path = os.environ.get(name)
+        if path and os.path.exists(path):
+            return path, name
+    return None, None
+
+
+def hosts_in(path):
+    """The distinct hostnames in a hostfile. One per line, possibly with trailing slot fields."""
+    try:
+        with open(path) as fh:
+            return sorted({ln.split()[0] for ln in fh if ln.strip()
+                           and not ln.startswith('#')})
+    except OSError:
+        return []
+
+
+def node_count():
+    """How many nodes this job owns, from a hostfile if there is one, else from a count."""
+    path, _ = hostfile()
+    if path:
+        found = len(hosts_in(path))
+        if found:
+            return found
+    return _int_env(*NODECOUNT_ENV)
+
+
+def in_slurm_step():
+    """Whether this process is already inside an srun step, which srun must not be nested in.
+
+    Keyed off srun's own comm endpoint rather than SLURM_STEP_ID. Measured on Slurm 25.05: the
+    batch step sets SLURM_PROCID/LOCALID/NODEID/TASK_PID and no SLURM_STEP_* at all, while srun
+    adds SLURM_STEP_ID plus the endpoint. slurmd launches the batch step, so the endpoint cannot
+    appear there, whereas a site that exports SLURM_STEP_ID in the batch step would make the gate
+    skip from the place it is meant to be run.
     """
-    if not shutil.which('srun'):
-        return ('no srun on PATH — a cross-node layout cannot be created from here (a container '
-                'ships no Slurm client). Launch multi-node from outside: see tests/multinode/')
-    if not os.environ.get('SLURM_JOB_ID'):
-        return 'not inside a Slurm allocation, so there is no second node to reach'
-    have = _int_env('SLURM_JOB_NUM_NODES', 'SLURM_NNODES')
-    if have < nodes:
-        return ('the allocation has %d node(s), this gate needs %d — submit with -N %d'
-                % (have, nodes, nodes))
-    # An srun-LAUNCHED step, which is not the same as a step id. Measured on Slurm 25.05: the
-    # batch step sets SLURM_PROCID/LOCALID/NODEID/TASK_PID and no SLURM_STEP_* at all, while srun
-    # adds SLURM_STEP_ID along with its own comm endpoint. The endpoint is the safer key — slurmd
-    # launches the batch step, not srun, so it cannot appear there, whereas a site that does export
-    # SLURM_STEP_ID in the batch step would make this skip from the very place the docstring
-    # recommends running it, silently removing the only cross-node coverage there is.
-    if os.environ.get('SLURM_STEP_LAUNCHER_PORT') or os.environ.get('SLURM_SRUN_COMM_HOST'):
-        return ('already inside an srun step; nesting one would deadlock on the step allocation. '
-                'Run ctest from the batch script itself, not under srun')
-    return None
+    return bool(os.environ.get('SLURM_STEP_LAUNCHER_PORT')
+                or os.environ.get('SLURM_SRUN_COMM_HOST'))
+
+
+def multinode_launches(np_, nodes, launcher):
+    """Candidate launcher argvs for `np_` ranks over `nodes` nodes, best first.
+
+    Not tied to one batch system. Two mechanisms cover the field: a resource-manager launcher
+    that knows the allocation on its own (srun), and a hostfile handed to mpirun/mpiexec, which
+    is what PBS, LSF and a bare cluster provide. Whichever candidates are possible here are
+    returned in preference order and probed by the caller, so a site whose flag spellings differ
+    falls through to the next rather than failing the gate.
+
+    DMRG_TEST_MULTINODE=srun|hostfile forces one mechanism.
+    """
+    want = os.environ.get('DMRG_TEST_MULTINODE', '').strip().lower()
+    per_node = -(-np_ // nodes)              # ceil, so an uneven split still fills
+    out = []
+
+    # srun first where it applies: on a Slurm site the layout has to come from outside the
+    # container, and srun is the only thing that can make one there.
+    if want in ('', 'srun') and shutil.which('srun') and _int_env(
+            'SLURM_JOB_NUM_NODES', 'SLURM_NNODES') >= nodes and not in_slurm_step():
+        srun = ['srun', '--nodes=%d' % nodes, '--ntasks=%d' % np_,
+                '--ntasks-per-node=%d' % per_node, '--label']
+        # Site-specific and overridable; an empty value asks srun for its own default rather than
+        # forcing a PMI flavour that may not be built in.
+        pmi = os.environ.get('DMRG_TEST_SRUN_MPI', 'pmix_v3')
+        out.append(srun + (['--mpi=%s' % pmi] if pmi else []))
+
+    path, _ = hostfile()
+    if want in ('', 'hostfile') and path and len(hosts_in(path)) >= nodes:
+        mpi = launcher or shutil.which('mpirun') or shutil.which('mpiexec')
+        if mpi:
+            # OpenMPI, then MPICH/Intel, then the flags every launcher takes. Placement matters:
+            # without it a launcher is free to pack every rank onto the first node, which is the
+            # single-node layout the gate already has.
+            out.append([mpi, '-np', str(np_), '--hostfile', path,
+                        '--map-by', 'ppr:%d:node' % per_node, '--bind-to', 'none'])
+            out.append([mpi, '-n', str(np_), '-f', path, '-ppn', str(per_node)])
+            out.append([mpi, '-np', str(np_), '--hostfile', path])
+    return out
+
+
+def multinode_skip_reason(nodes):
+    """Why no cross-node launch can be built here, for the skip message."""
+    have = node_count()
+    if have and have < nodes:
+        return ('this job owns %d node(s) and the gate needs %d' % (have, nodes))
+    if in_slurm_step():
+        return ('already inside an srun step, and nesting one would deadlock on the step '
+                'allocation. Run ctest from the batch script itself, not under srun')
+    if not have:
+        return ('no allocation to reach a second node with: none of %s names a hostfile and '
+                'none of %s a node count. Launch multi-node from outside the suite instead, '
+                'see tests/multinode/'
+                % ('/'.join(HOSTFILE_ENV), '/'.join(NODECOUNT_ENV)))
+    return ('no usable multi-node launcher: srun is absent or unusable here and no hostfile is '
+            'exported (%s), so mpirun cannot be told which nodes to use. See tests/multinode/'
+            % '/'.join(HOSTFILE_ENV))
 
 
 def launcher_probe_failure(argv, timeout=120):
@@ -104,12 +187,12 @@ def launcher_probe_failure(argv, timeout=120):
     if done.returncode != 0:
         tail = done.stdout.decode('utf-8', 'replace').strip().splitlines()
         detail = tail[-1] if tail else 'no output'
-        return 'the launcher exited %d on a `true` probe — %s' % (done.returncode, detail)
+        return 'the launcher exited %d on a `true` probe: %s' % (done.returncode, detail)
     return None
 
 
 def run(argv, timeout):
-    """Launch, propagating the exit code. A timeout is a FAILURE — see the module docstring."""
+    """Launch, propagating the exit code. A timeout is a failure, see the module docstring."""
     print('[mpi_gate] %s' % ' '.join(argv), flush=True)
     # start_new_session so the whole rank tree can be signalled: killing the launcher alone
     # leaves orphaned ranks holding the GPUs for every gate that follows.
@@ -117,7 +200,7 @@ def run(argv, timeout):
     try:
         return proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        print('[mpi_gate] FAILED: no exit after %d s — killing the rank tree. A hang here is a '
+        print('[mpi_gate] FAILED: no exit after %d s, killing the rank tree. A hang here is a '
               'deadlock, not slowness; see issue #25.' % timeout, flush=True)
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
@@ -132,8 +215,8 @@ def run(argv, timeout):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--np', type=int, required=True, help='total ranks')
-    ap.add_argument('--nodes', type=int, default=1, help='nodes to span; > 1 requires srun')
-    ap.add_argument('--timeout', type=int, default=900, help='seconds before the gate FAILS')
+    ap.add_argument('--nodes', type=int, default=1, help='nodes to span; > 1 needs an allocation')
+    ap.add_argument('--timeout', type=int, default=900, help='seconds before the gate fails')
     ap.add_argument('--launcher', default='', help='mpiexec, as CMake found it')
     ap.add_argument('--numproc-flag', default='-n', help='its rank-count flag, as CMake found it')
     ap.add_argument('cmd', nargs=argparse.REMAINDER)
@@ -145,38 +228,38 @@ def main():
         return 2
 
     if args.nodes > 1:
-        reason = multinode_skip_reason(args.nodes)
-        if reason is not None:
-            return skip('%d ranks over %d nodes — %s' % (args.np, args.nodes, reason))
-        per_node = -(-args.np // args.nodes)          # ceil, so an uneven split still fills
-        launch = ['srun', '--nodes=%d' % args.nodes, '--ntasks=%d' % args.np,
-                  '--ntasks-per-node=%d' % per_node, '--label']
-        # Site-specific and overridable: Leonardo needs pmix_v3, other sites differ, and an empty
-        # value asks srun for its own default rather than forcing one that may not be built in.
-        pmi = os.environ.get('DMRG_TEST_SRUN_MPI', 'pmix_v3')
-        if pmi:
-            launch.append('--mpi=%s' % pmi)
+        candidates = multinode_launches(args.np, args.nodes, args.launcher)
+        if not candidates:
+            return skip('%d ranks over %d nodes: %s'
+                        % (args.np, args.nodes, multinode_skip_reason(args.nodes)))
+        launch, reason = None, None
+        for cand in candidates:
+            reason = launcher_probe_failure(cand)
+            if reason is None:
+                launch = cand
+                break
+            print('[mpi_gate] %s rejected the layout, trying the next spelling: %s'
+                  % (cand[0], reason), flush=True)
     else:
         launcher = args.launcher or shutil.which('mpirun') or shutil.which('mpiexec')
         if not launcher:
-            return skip('%d ranks — no MPI launcher found (mpirun/mpiexec)' % args.np)
+            return skip('%d ranks: no MPI launcher found (mpirun/mpiexec)' % args.np)
         # --oversubscribe so a 2-rank gate runs on a 1-core CI box; --bind-to none keeps OpenMP
-        # off a single core. Both are what the gates used before this shim existed, and both are
-        # OpenMPI spellings — hence the fallback below rather than a hard assumption.
+        # off a single core. Both are OpenMPI spellings, hence the fallback below.
         launch = [launcher, args.numproc_flag, str(args.np), '--bind-to', 'none', '--oversubscribe']
 
-    reason = launcher_probe_failure(launch)
-    if reason is not None and args.nodes == 1:
-        # Retry bare before giving up: on MPICH (or any launcher that is not OpenMPI) the two
-        # flags above are what failed, not the launcher, and skipping there would quietly drop
-        # coverage on a box whose MPI works perfectly well.
-        bare = launch[:3]
-        if launcher_probe_failure(bare) is None:
-            print('[mpi_gate] launcher rejected --bind-to/--oversubscribe; running bare',
-                  flush=True)
-            launch, reason = bare, None
-    if reason is not None:
-        return skip('%d rank(s) over %d node(s) — %s' % (args.np, args.nodes, reason))
+        reason = launcher_probe_failure(launch)
+        if reason is not None:
+            # Retry bare before giving up: on MPICH (or any non-OpenMPI launcher) the two flags
+            # above are what failed, not the launcher, and skipping would drop coverage on a
+            # working box.
+            bare = launch[:3]
+            if launcher_probe_failure(bare) is None:
+                print('[mpi_gate] launcher rejected --bind-to/--oversubscribe; running bare',
+                      flush=True)
+                launch, reason = bare, None
+    if launch is None or reason is not None:
+        return skip('%d rank(s) over %d node(s): %s' % (args.np, args.nodes, reason))
 
     return run(launch + cmd, args.timeout)
 
