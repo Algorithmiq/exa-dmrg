@@ -504,8 +504,7 @@ set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
 
 # No separate CASSCF gate for #27: reproducing the divergence takes ~14 macroiterations and is a
 # race. The design is the guarantee instead, with rank 0 deciding anything nondeterministic and
-# broadcasting it, and mpi2_driver.py section [6] checks that the wrapper enforcing it is still
-# installed. DMRG_TEST_MACRO caps the macroiterations for a manual reproducer.
+# broadcasting it. DMRG_TEST_MACRO caps the macroiterations for a manual reproducer.
 
 # twogpu_2rank — ONE GPU PER RANK, on a run large enough for that claim to have content.
 # pyscf_dmrgci_mpi2 above gates correctness on a CAS(4,4) chosen to be fast, where the device
