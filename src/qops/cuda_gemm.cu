@@ -533,6 +533,13 @@ int gpu_current_device() {
     return d;
 }
 
+bool gpu_device_pci_bus_id(char* out, int len) {
+    if (len <= 0) return false;
+    out[0] = '\0';
+    const int d = gpu_current_device();
+    return d >= 0 && cudaDeviceGetPCIBusId(out, len, d) == cudaSuccess;
+}
+
 // Current FREE device memory (bytes), 0 if no CUDA — the resident-forming backoff gate.
 std::size_t gpu_free_vram_bytes() {
     std::size_t fr = 0, tt = 0;

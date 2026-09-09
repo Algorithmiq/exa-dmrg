@@ -17,6 +17,10 @@ bool gpu_set_device(int) { return false; }
 const char* gpu_set_device_error(int) { return "built without CUDA"; }
 int gpu_device_count() { return 0; }
 int gpu_current_device() { return -1; }
+bool gpu_device_pci_bus_id(char* out, int len) {
+    if (len > 0) out[0] = '\0';
+    return false;
+}
 
 void gpu_allreduce_region(double*, std::size_t) {}  // GPU regions never exist without CUDA
 void gpu_allreduce_host_region(double*, std::size_t) {

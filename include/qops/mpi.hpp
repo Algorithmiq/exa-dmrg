@@ -79,4 +79,9 @@ bool qops_mpi_cuda_aware();
 // with >1 rank. No-op when built without NCCL (→ gpu_allreduce_region stays on the MPI path).
 void qops_nccl_bootstrap();
 
+// Why the device collectives are NOT on NCCL — "" when they are, or when it was never attempted
+// (1 rank, no GPU, DMRG_QOPS_DEVICE_MPI=0). Rank-local observation; distinguishes a shared card
+// from an init failure, which is what a gate needs to tell a regression from an unwilling host.
+const char* qops_nccl_skip_reason();
+
 }  // namespace dmrg

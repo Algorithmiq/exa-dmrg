@@ -10,7 +10,9 @@
 #include <vector>
 
 #include "qops/cuda_comp.hpp"  // gpu_bs_{vram,pool}_peak_bytes()
+#include "qops/cuda_gemm.hpp"  // qops_nccl_available — the device-collective transport readout
 #include "qops/measure.hpp"    // qops_measurements — run-end observables
+#include "qops/mpi.hpp"        // qops_mpi_cuda_aware / qops_nccl_skip_reason
 #include "qops/session.hpp"    // QopsSession — the Dmrg compute-then-measure driver
 #include "common/fcidump.hpp"
 #include "common/version.hpp"
@@ -382,4 +384,16 @@ NB_MODULE(_dmrg_qops, m) {
     // (e.g. from a timeout/SIGTERM handler) since the peak is reached at the first full-M bonds.
     m.def("gpu_vram_peak_mib", [] { return gpu_bs_vram_peak_bytes() / 1048576.0; });
     m.def("gpu_pool_peak_mib", [] { return gpu_bs_pool_peak_bytes() / 1048576.0; });
+
+    // Which transport the device collectives actually chose, and why it is not NCCL. Meaningful
+    // only after a solve has run (the bootstrap happens there) and only at >1 rank. Observation
+    // only — the toggle is DMRG_QOPS_DEVICE_MPI. The reason distinguishes "this launch shares a
+    // card" from "this host cannot init NCCL", which no banner line lets a caller tell apart.
+    // tests/python/nccl_masked_2rank.py is the gate that reads both (issue #9).
+    m.def("device_collective_transport", [] {
+        return std::string(qops_nccl_available()   ? "nccl"
+                           : qops_mpi_cuda_aware() ? "cuda-aware-mpi"
+                                                   : "host-staged");
+    });
+    m.def("nccl_skip_reason", [] { return std::string(qops_nccl_skip_reason()); });
 }

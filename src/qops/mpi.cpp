@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace dmrg {
@@ -24,6 +25,7 @@ MPI_Comm g_comm = MPI_COMM_WORLD;
 MpiCtx g_ctx;
 bool g_active = false;           // g_comm/g_ctx valid (set or lazily defaulted)
 bool g_we_initialized = false;   // this library called MPI_Init → it must finalize
+std::string g_nccl_skip;         // why the device collectives are not on NCCL ("" = they are)
 
 void finalize_if_ours() {
     int fin = 0;
@@ -112,26 +114,63 @@ void qops_bcast_double(double& v, int root) {
 }
 
 void qops_nccl_bootstrap() {
-    if (qops_mpi().size <= 1 || qops_nccl_available()) return;  // single rank / already up
+    if (qops_mpi().size <= 1) return;  // single rank: no device collectives to choose
+    // The reason describes THIS attempt. Cleared before every one, because bootstrap runs again
+    // on a second solve in the same process: a stale "share GPU" left over from an attempt that
+    // failed would read as a live verdict while NCCL is up, and that is exactly what
+    // nccl_masked_2rank.py asserts against.
+    g_nccl_skip.clear();
+    if (qops_nccl_available()) return;  // already up
     // NCCL needs a UNIQUE GPU per rank — ncclCommInitRank returns "invalid usage" when two ranks
     // share a device (e.g. a single-GPU multi-rank test). Check node-locally: split into per-node
     // comms, gather each rank's device, skip NCCL if any node has a device collision. COLLECTIVE
-    // (allreduce-min over the whole comm) so every rank takes the same branch (no deadlock).
+    // (allreduce-minloc over the whole comm) so every rank takes the same branch (no deadlock).
+    //
+    // The identity compared is the PCI BUS ID, not the ordinal. Under CUDA_VISIBLE_DEVICES — the
+    // standard 1:1 rank→card binding, and what several launchers and container runtimes do by
+    // default — every rank's own card is ordinal 0, so ordinals reported a collision for the one
+    // configuration that is actually correct and NCCL was silently skipped (issue #9).
     int unique = 1;
+    std::string why;
     {
+        char bus[kGpuPciBusIdBytes] = {};
+        const bool have_dev = gpu_device_pci_bus_id(bus, sizeof bus);
         MPI_Comm local = MPI_COMM_NULL;
         MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, g_ctx.rank, MPI_INFO_NULL, &local);
         int lsize = 1;
         MPI_Comm_size(local, &lsize);
-        std::vector<int> devs(static_cast<std::size_t>(lsize), -1);
-        int dev = gpu_current_device();
-        MPI_Allgather(&dev, 1, MPI_INT, devs.data(), 1, MPI_INT, local);
+        std::vector<char> all(static_cast<std::size_t>(lsize) * kGpuPciBusIdBytes, '\0');
+        MPI_Allgather(bus, kGpuPciBusIdBytes, MPI_CHAR, all.data(), kGpuPciBusIdBytes, MPI_CHAR,
+                      local);
         MPI_Comm_free(&local);
-        std::sort(devs.begin(), devs.end());
-        if (dev < 0 || std::adjacent_find(devs.begin(), devs.end()) != devs.end()) unique = 0;
+        std::vector<std::string> ids;
+        ids.reserve(static_cast<std::size_t>(lsize));
+        for (int i = 0; i < lsize; ++i)
+            ids.emplace_back(&all[static_cast<std::size_t>(i) * kGpuPciBusIdBytes]);
+        std::sort(ids.begin(), ids.end());
+        const auto dup = std::adjacent_find(ids.begin(), ids.end());
+        if (!have_dev) {
+            unique = 0;
+            why = "this rank has no CUDA device";
+        } else if (dup != ids.end()) {
+            unique = 0;
+            why = std::to_string(std::count(ids.begin(), ids.end(), *dup)) + " of the " +
+                  std::to_string(lsize) + " ranks on this node share GPU " + *dup;
+        }
     }
-    MPI_Allreduce(MPI_IN_PLACE, &unique, 1, MPI_INT, MPI_MIN, g_comm);
-    if (!unique) return;  // shared GPU somewhere → stay on the CUDA-aware-MPI / host-staged path
+    // MINLOC, not MIN: the reason is node-local knowledge, so the diagnostic has to come from a rank
+    // that actually saw the collision — rank 0 may sit on a perfectly bound node. Lowest such rank
+    // reports, so the message is deterministic and printed once.
+    int vote[2] = {unique, g_ctx.rank};
+    MPI_Allreduce(MPI_IN_PLACE, vote, 1, MPI_2INT, MPI_MINLOC, g_comm);
+    if (!vote[0]) {  // shared GPU somewhere → stay on the CUDA-aware-MPI / host-staged path
+        g_nccl_skip = why.empty() ? "a shared GPU on another node" : why;
+        if (g_ctx.rank == vote[1])
+            std::fprintf(stderr, "[qops] NCCL skipped: %s — device collectives fall back to %s\n",
+                         g_nccl_skip.c_str(),
+                         qops_mpi_cuda_aware() ? "CUDA-aware MPI" : "host-staged MPI");
+        return;
+    }
     char id[kQopsNcclIdBytes];
     if (qops_mpi().rank == 0) qops_nccl_gen_unique_id(id);
     qops_bcast_bytes(id, kQopsNcclIdBytes, 0);
@@ -144,6 +183,7 @@ void qops_nccl_bootstrap() {
     MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, g_comm);
     if (!ok) {
         qops_nccl_finalize();  // tear down where it DID init (the rest are already null)
+        g_nccl_skip = "ncclCommInitRank failed";
         if (g_ctx.rank == 0)
             std::fprintf(stderr, "[qops] NCCL CommInitRank failed — falling back to %s (NCCL_DEBUG=INFO "
                          "to diagnose; DMRG_QOPS_DEVICE_MPI=0 skips NCCL up front)\n",
@@ -152,6 +192,8 @@ void qops_nccl_bootstrap() {
     }
     std::atexit(qops_nccl_finalize);  // LIFO before finalize_if_ours' MPI_Finalize
 }
+
+const char* qops_nccl_skip_reason() { return g_nccl_skip.c_str(); }
 
 bool qops_mpi_cuda_aware() {
     const int ov = qops_cfg().device_mpi;
