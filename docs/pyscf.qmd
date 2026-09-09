@@ -11,7 +11,8 @@ gradients, scanners — then works unchanged, with an MPS where the CI vector us
 
 It is pure Python —
 [`python/gpu_dmrg/scf.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg/scf.py)
-is the whole interface, with `utils`, `ci_to_mps`, `ci_guess` and `analysis` beside it in the
+is the whole interface, with `utils`, `ci_to_mps`, `ci_guess`, `analysis`, `mps_io` and
+`mps_state` beside it in the
 `gpu_dmrg` package for what is not part of the fcisolver contract (see `python/README.md` for
 the split);
 the compute lives in the `_dmrg_qops` extension documented in [Python API](api.md). The backend
@@ -659,6 +660,47 @@ Two reasons it is the session and not the fcisolver:
   ~1e-8 under threaded BLAS), so re-deriving integrals per rung puts every rung on a slightly
   different Hamiltonian. Computing them once is the only way a ladder compares like with like.
 
+## Storing an MPS {#sec-mps-io}
+
+`mps_io` is a file format for a chain and `mps_state.Mps` is the object over it — pure numpy, so
+a chain can be written, read and inspected on a machine with neither pyscf nor the extension.
+Neither is part of the fcisolver contract: `mps_restart` (@sec-restart) keeps a state *inside* a
+process, and this is how one leaves it.
+
+```python
+from mps_state import Mps
+
+mps = Mps.from_ci(dets, ncas, Dmax=64)     # or .from_chain(drv.export_mps(), ncas)
+mps.save('n2.mps.npz')
+
+chain = Mps.load('n2.mps.npz').to_chain()  # another process, a fresh session
+e, dw = drv.seed_mps(chain, max_bond=64, n_sweeps=4)
+```
+
+**Block-sparse, because the symmetry already says most of the array is zero.**
+$q_\text{left} = q_\text{phys} + q_\text{right}$, so a left sector plus a physical index fixes the
+right sector and everything outside that is exactly zero. The file holds the charge-allowed blocks
+plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header. On CISD chains that is
+10–17% of the dense elements, and the round trip is bit-exact.
+
+**Whether a chain can be measured is a fact about where it came from, so it is recorded rather
+than inferred.** `export_mps()` gives the environment isometries — sites $1..K-2$, no edges, and
+not the retained centre. That seeds and it stores, but it is not a wavefunction, so `to_fcivec()`
+and `amplitude()` refuse it, on the recorded `origin` rather than on the site count: a
+hand-completed chain would pass a site count and still not be a state, and an engine chain will
+pass `origin` the day the centre travels with it. `is_measurable` answers it without raising.
+
+So a CI-built chain can be contracted back to a PySCF FCI vector and an engine-exported one
+cannot — not a limitation of the format but of `export_mps()`, which emits neither `psi0` nor the
+two edge tensors. The format reserves `center` for them, so that lands without a version bump.
+
+`to_fcivec()` walks the chain once per $(\alpha, \beta)$ string pair — 4,900 pairs in 0.13 s,
+63,504 in 13 s — so it is capped at 100,000 pairs; `max_dim=` overrides, `fci_dim()` is the number.
+Past that the answer is sampling, which needs the complete chain first.
+
+`python/README.md` has the free functions, the header contents and what truncation costs at each
+bond dimension. Gates: `ctest -R mps_io`, `ctest -R mps_state`.
+
 ## Checking a run before you trust it
 
 Call `analyze_convergence(mc)` after `kernel()`. It collects every partial indicator that exists
@@ -792,8 +834,9 @@ Install, troubleshooting and the full validation record are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md) and
 [`python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/VALIDATION.md).
 Runnable examples — plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
-`UCASSCF`, a PySCF-vs-GPU comparison, and for the two starting guesses `mps_restart.py`,
-`mps_export_trial.py` and `ci_guess_cisd.py` — live in
+`UCASSCF`, a PySCF-vs-GPU comparison, for the two starting guesses `mps_restart.py`,
+`mps_export_trial.py` and `ci_guess_cisd.py`, and for MPS storage `mps_object.py`,
+`mps_inspect.py`, `mps_truncation_cost.py` and `mps_external_guess.py` — live in
 [`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python).
 The gates are
 [`tests/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests/python).

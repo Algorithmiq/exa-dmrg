@@ -76,7 +76,7 @@ VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 keeps `__file__` pointing at `python/gpu_dmrg/`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
 
-**One package, six modules.** The split rule is that code stays in `gpu_dmrg.scf` only if it
+**One package, eight modules.** The split rule is that code stays in `gpu_dmrg.scf` only if it
 touches a PySCF API *and* is part of the fcisolver surface; everything else has its own file,
 so the interface module is the interface and nothing else.
 
@@ -88,12 +88,14 @@ so the interface module is the interface and nothing else.
 | `gpu_dmrg.ci_guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
 | `gpu_dmrg.analysis` | `spin_square`, `analyze_convergence`, `rdm_energy_residual` | yes |
 | `gpu_dmrg.unrestricted_fcidump` | writing an active space out for an external SCI solver | no |
+| `gpu_dmrg.mps_io` | the block-sparse MPS file — save/load a chain | no |
+| `gpu_dmrg.mps_state` | the `Mps` object over the tensors and the QN tables | no |
 
 `gpu_dmrg` re-exports the fcisolver surface, so `from gpu_dmrg import DMRGCI, spin_square`
 resolves. `gpu_dmrg.scf` re-exports the public names of `utils` and `analysis`, so
 `from gpu_dmrg.scf import local_rank, spin_square, analyze_convergence` does too.
-`utils` and `ci_to_mps` import neither `pyscf` nor `_dmrg_qops` at module scope and can be used
-and tested on a machine with neither.
+`utils`, `ci_to_mps`, `mps_io` and `mps_state` import neither `pyscf` nor `_dmrg_qops` at module
+scope and can be used and tested on a machine with neither.
 
 `gpu_dmrg_scf` stays as a top-level shim: it rebinds `sys.modules` to `gpu_dmrg.scf`, so
 `import gpu_dmrg_scf` hands back that same module object and every existing import, attribute
@@ -565,7 +567,8 @@ would catch.
 Runnable: [`examples/python/mps_restart.py`](../examples/python/mps_restart.py) for the in-process
 restart (the engine call, then the same DMRGSCF with and without the flag), and
 [`examples/python/mps_export_trial.py`](../examples/python/mps_export_trial.py) for taking the chain
-*out* of the session — `export_mps()` to a file and `trial_mps()` back on a fresh one.
+*out* of the session — `export_mps()` to a file and `trial_mps()` back on a fresh one. That file is
+the block-sparse format under [Storing an MPS](#storing-an-mps).
 
 ### CI starting guess
 
@@ -758,6 +761,105 @@ an invariant). The numpy energy check above is the only place that error is ever
 Gates: `ctest -R ci_to_mps` for the decomposition (pure numpy — neither a GPU nor the built
 extension), `ctest -R qops_trial` for the engine side (no pyscf), and `test_ci_trial.py` for the
 join.
+
+### Storing an MPS
+
+`mps_io` is the file and `mps_state.Mps` is the object over it. Both are pure numpy, so a chain
+can be written, read and inspected on a machine with neither pyscf nor the extension.
+
+**Block-sparse, because the symmetry already says most of the array is zero.**
+`q_left = q_phys + q_right`, so a left sector plus a physical index fixes the right sector and
+everything outside that is exactly zero. The file stores the charge-allowed blocks plus one
+`(N, 2Sz)` table per bond, as an `.npz` with a JSON header — numpy only, no new dependency. On
+CISD chains that is 10–17% of the dense elements. On disk the saving grows with the bond
+dimension (1.0× at `Dmax = 4`, 5.6× at `Dmax = 32` in the table below): at a few KiB the JSON
+header and the compressor's own overhead are most of the file.
+
+```python
+from mps_io import save_mps, load_mps, save_chain, load_chain
+
+save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)     # dets_to_mps's output
+tensors, bond_qs, meta = load_mps(path)
+
+save_chain(path, drv.export_mps(), norb)                  # the engine's env chain
+chain, meta = load_chain(path)                            # ready for seed_mps
+```
+
+`tensors` is a list of length `norb` with `None` at absent sites, so `tensors[k]` is always site
+`k` and a gap stays visible. Extra keywords go into the header verbatim, and come back in `meta`.
+
+Round trips are **bit-exact**: blocks are stored and replaced verbatim, with no re-sorting on load
+— which is deliberate, since re-sorting a bond table renames every kept state while leaving all
+the dimensions lining up. The loader re-derives the charge rule from the tables in the same file
+rather than trusting the block records, and refuses a physical basis that is not this build's
+`QLOC`, because then the site index means something else.
+
+**The object.**
+
+```python
+from mps_state import Mps
+
+mps = Mps.from_ci(dets, norb, Dmax=64)     # or .from_chain(export_mps(), norb), or .load(path)
+mps.to_chain()      mps.save(path)         # what seed_mps takes; the file
+mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
+mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
+mps.sparsity()      mps.canonical_error()  mps.fci_dim()
+```
+
+It reimplements nothing — `mps_io` owns the file, `ci_to_mps` owns the conversion — so there is
+one code path under the gates. Of the three checkers, `sparsity()` returns
+`(block elements, dense elements)`, `canonical_error()` returns `max |X − I|` **per site** (take
+the max yourself, as `mps_inspect.py` does) and `fci_dim()` is the string-pair count `to_fcivec`
+would walk. `canonical_error` needs a *complete* chain: the check is structural, but an exported
+env chain has no site 0 to start from.
+
+**A complete chain describes itself.** Bond 0 is one-dimensional and holds `(n_elec, 2Sz)`, so
+`n_elec`/`two_sz`/`nelec` are read *off the state* instead of being passed in and possibly
+disagreeing with it. A partial chain takes them from the header if they were recorded.
+
+**Whether it can be measured is a fact about where it came from, so it is recorded, not
+inferred.** `Dmrg.export_mps()` gives the environment isometries — sites 1..K−2, no edges, and not
+the retained centre. That seeds and it stores, but it is not a wavefunction, so `to_fcivec` and
+`amplitude` refuse it. The refusal is on `origin` (`'engine-env'`) rather than on the site count:
+a hand-completed chain would pass a site count and still not be a state, and an engine chain will
+pass `origin` the day the centre travels with it. `is_measurable` answers the question without
+raising.
+
+**`to_fcivec` also has a size guard**, because it walks the chain once per (α, β) string pair —
+4,900 pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` overrides it,
+and `fci_dim()` is the number it checks.
+
+**Not possible yet: measuring an engine-produced state.** `export_mps()` emits neither `psi0` nor
+the two edge tensors, so the pieces that make an engine chain a state are still in the session.
+The format reserves `center` for them, so that lands without a version bump. Sampling — block2's
+answer to an FCI space too large to enumerate — is a separate job that comes *after* it, since
+sampling needs amplitudes and amplitudes need the complete chain.
+
+**What truncation actually costs.** N2/STO-3G, all 10 orbitals active so pyscf's own CISD is the
+reference, the same wavefunction converted, stored and read back at each `Dmax`
+(`mps_truncation_cost.py`):
+
+| `Dmax` | discarded | fill | file | vs dense | dE from CISD |
+|---|---|---|---|---|---|
+| 4 | 4.4e-02 | 16.7% | 3.8 KiB | 1.0× | +6.05e-02 |
+| 8 | 8.7e-03 | 16.5% | 5.2 KiB | 2.3× | +7.87e-03 |
+| 16 | 4.6e-04 | 14.3% | 7.0 KiB | 3.9× | +5.20e-04 |
+| 32 | 3.4e-25 | 12.1% | 9.3 KiB | 5.6× | −1.42e-14 |
+
+The energy error tracks the discarded weight, and the fill barely moves: *which* blocks exist is
+decided by (N, 2Sz) conservation, not by the bond dimension. Truncation makes the blocks smaller,
+not fewer — which is why the file shrinks while the fill does not.
+
+Runnable: [`examples/python/mps_object.py`](../examples/python/mps_object.py) for the object and
+its refusals, [`mps_inspect.py`](../examples/python/mps_inspect.py) for reading a file back and
+looking at the bonds, [`mps_truncation_cost.py`](../examples/python/mps_truncation_cost.py) for the
+table above, [`mps_external_guess.py`](../examples/python/mps_external_guess.py) for a guess built
+outside pyscf, and [`mps_export_seed.py`](../examples/python/mps_export_seed.py) for the round trip
+through the engine.
+
+Gates: `ctest -R mps_io` and `ctest -R mps_state`. Both are pure numpy and take ~1.5 s, and they
+are registered on their own rather than through the pytest directory loop for the same reason
+`ci_to_mps` is: a build failure must not be able to mask them.
 
 ### Bond-dimension ladders: drive the session, not the solver
 
