@@ -7,7 +7,8 @@ number to check against.
     python -u <repo>/examples/python/mps_object.py
 
 What you should get: the chain reproduces E(CISD) to ~1e-13, the file round trips bit-exactly,
-and the environment chain the engine would export refuses to be measured.
+and the environment chain the engine would export refuses to be measured. For the engine's own
+state, which does measure, see mps_engine_state.py.
 """
 
 import os
@@ -90,8 +91,8 @@ print('   same energy     %+.2e' % (rayleigh(mf, back.to_fcivec(), norb, mol.nel
 
 # ---- 4. the engine's form, and why it cannot be measured
 chain = mps.to_chain()                             # what Dmrg.seed_mps() takes
-env = Mps.from_chain(chain, norb, n_elec=mol.nelectron, two_sz=0)
-print('\n4. to_chain / from_chain')
+env = Mps.from_env_chain(chain, norb, n_elec=mol.nelectron, two_sz=0)
+print('\n4. to_chain / from_env_chain')
 print('   chain           %d entries, C shapes %s'
       % (len(chain), ', '.join('%dx%d' % c.shape for c, _, _ in chain)))
 print('   %r' % env)
@@ -110,5 +111,10 @@ print('   still seeds     %s'
 os.remove(path)
 
 print('\nA chain from Dmrg.export_mps() is the environment isometries: sites 1..K-2, no edges')
-print('and no retained centre. It seeds and it stores; it is not a wavefunction.')
-print('mps_export_seed.py runs that path against the real engine; mps_inspect.py reads a file.')
+print('and no retained centre. It seeds and it stores; it is not a wavefunction — hence')
+print('from_env_chain rather than from_chain, and hence origin=engine-env.')
+print('\nFor the engine\'s state as a wavefunction, Dmrg.export_state() carries the centre and')
+print('Mps.from_engine() assembles it: mps_engine_state.py. The two do not compose — the centre')
+print('spans orbitals 0 and 1, so a state\'s site 1 IS the centre, while the chain\'s site 1 is')
+print('an isometry onto the truncated basis of orbitals 1..K-1.')
+print('mps_export_seed.py runs the seed path against the real engine; mps_inspect.py reads a file.')

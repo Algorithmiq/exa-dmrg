@@ -73,7 +73,7 @@ src = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)
 e_ref, _ = src.compute(M, SWEEPS, warmup_bond=M // 2, e_conv=E_CONV)
 chain = src.export_mps()  # sites 1..K-2, right-canonical
 path = os.path.join(tempfile.gettempdir(), "n2_chain.npz")
-Mps.from_chain(chain, NCAS, n_elec=NELECAS, two_sz=0, source="converged sweep").save(path)
+Mps.from_env_chain(chain, NCAS, n_elec=NELECAS, two_sz=0, source="converged sweep").save(path)
 
 print("converged            : E = %.12f  (%d sweeps)" % (e_ref, src.sweeps_done()))
 print("exported             : %d sites, C shapes %s" % (len(chain), ", ".join("%dx%d" % c.shape for c, _, _ in chain)))

@@ -6,15 +6,21 @@ interface over them, so there is one code path under the gates.
 
     from mps_state import Mps
 
-    Mps.from_ci(dets, norb)            a determinant list (`ci_to_mps.cisd_dets`, an SCI code)
-    Mps.from_engine(drv.export_state())  the engine's retained state, centre included
-    Mps.from_chain(chain, norb)        `Dmrg.export_mps()`'s triples -- a basis, not a state
-    Mps.load(path)                     a file
+    Mps.from_ci(dets, norb)              a determinant list (`ci_to_mps.cisd_dets`, an SCI code)
+    Mps.from_engine(drv.export_state())  the engine's retained STATE, centre included
+    Mps.from_env_chain(chain, norb)      `Dmrg.export_mps()`'s triples: a BASIS, not a state
+    Mps.load(path)                       a file
 
-    mps.to_chain()                     the triples `Dmrg.seed_mps` takes
-    mps.save(path)                     the block-sparse file
-    mps.to_fcivec()                    a PySCF FCI-shaped array, size permitting
-    mps.amplitude(occ)                 one coefficient
+    mps.to_chain()                       the triples `Dmrg.seed_mps` takes
+    mps.save(path)                       the block-sparse file
+    mps.to_fcivec()                      a PySCF FCI-shaped array, size permitting
+    mps.amplitude(occ)                   one coefficient
+
+TWO ENGINE ROUTES, and the names say which is which. `from_env_chain` is deliberately not called
+`from_chain`: what `export_mps()` hands over is an isometry chain -- a change of basis -- and an
+object built from it is not a wavefunction however complete it looks. `from_engine` is the one
+that gives a state. The two are not steps of each other; see `from_env_chain` for why a centre
+cannot simply be attached to an exported chain.
 
 WHAT IT IS, AND WHETHER IT CAN BE MEASURED. `Dmrg.export_mps()` gives the environment
 isometries -- sites 1..K-2, no edges, and not the retained centre. That seeds, and it saves, but
@@ -171,12 +177,25 @@ class Mps:
     # --------------------------------------------------------------------------- construction
 
     @classmethod
-    def from_chain(cls, chain, norb, **meta):
-        """From `Dmrg.export_mps()`'s ``(C, block_qn, kept_qn)`` triples.
+    def from_env_chain(cls, chain, norb, **meta):
+        """From `Dmrg.export_mps()`'s ``(C, block_qn, kept_qn)`` triples: an environment BASIS.
 
-        ``origin`` defaults to ``ENGINE_ENV``, which is what blocks measurement -- pass
-        ``origin=ENGINE`` only once the centre travels with the chain. Pass
-        ``n_elec=``/``two_sz=`` if you want the file to record them.
+        Named for what it holds rather than for the call it came from, because the object it
+        returns is not a wavefunction: sites 1..K-2, right-canonical isometries, no centre and no
+        edges. ``origin`` is ``ENGINE_ENV``, so `to_fcivec`/`amplitude` refuse it. For the state,
+        use `from_engine` off ``Dmrg.export_state()``.
+
+        WHY THIS IS NOT ONE PIECE SHORT OF A STATE, since it looks like it should be. The obvious
+        idea is to take this chain and attach the centre to it. It does not compose: the state's
+        centre at bond 0 spans orbitals 0 AND 1, so the state's site 1 IS the centre, while this
+        chain's site 1 is an isometry onto the truncated basis of orbitals 1..K-1. Same site,
+        different objects, and gluing them would double-count it. `export_state()` therefore
+        exports its own chain -- sites bond+2..K-2, the ones the centre does not cover -- rather
+        than reusing this one, and `from_engine` assembles from that.
+
+        Pass ``n_elec=``/``two_sz=`` if you want the file to record them (a partial chain cannot
+        read them off bond 0). ``origin=ENGINE`` is accepted for a chain you have completed
+        yourself, which is a promise this cannot check.
         """
         tensors, bond_qs = mps_io.chain_to_tensors(chain, norb)
         meta.setdefault('origin', ENGINE_ENV)
@@ -186,7 +205,7 @@ class Mps:
     def from_engine(cls, state, tol=1e-12, **meta):
         """From `Dmrg.export_state()`: the engine's own converged state, as a wavefunction.
 
-        This is the route `from_chain` cannot be. An exported chain is a BASIS -- no centre, no
+        This is the route `from_env_chain` cannot be. An exported chain is a BASIS -- no centre, no
         edges -- so it seeds and nothing more; `export_state()` adds the two-site centre, which is
         what the state was missing, and `origin` comes out `ENGINE`. Everything on this object
         then works, `to_fcivec` included.

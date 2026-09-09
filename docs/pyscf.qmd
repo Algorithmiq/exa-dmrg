@@ -688,10 +688,17 @@ plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header. On CISD ch
 than inferred.** There are two engine routes and they are not interchangeable. `export_mps()`
 gives the environment isometries — sites $1..K-2$, no edges, and not the retained centre: that
 seeds and it stores, but it is not a wavefunction, so `to_fcivec()` and `amplitude()` refuse it
-(`origin` `engine-env`). `export_state()` adds the two-site centre, and `Mps.from_engine()` turns
-that into an `engine` state which measures like a CI-built one. The refusal is on `origin` rather
-than on the site count because a hand-completed chain would pass a site count and still not be a
-state; `is_measurable` answers it without raising.
+(`origin` `engine-env`, and the constructor is `Mps.from_env_chain`, named for what it holds).
+`export_state()` adds the two-site centre, and `Mps.from_engine()` turns that into an `engine`
+state which measures like a CI-built one. The refusal is on `origin` rather than on the site count
+because a hand-completed chain would pass a site count and still not be a state;
+`is_measurable` answers it without raising.
+
+The two routes are alternatives, not steps: a centre cannot be attached to an exported chain,
+because the centre at bond 0 spans orbitals 0 *and* 1, so a state's site 1 **is** the centre while
+the chain's site 1 is an isometry onto the truncated basis of orbitals $1..K-1$. `export_state()`
+therefore ships its own chain — the sites the centre does not cover — rather than reusing the
+other one.
 
 **Which isometry chain is fresh depends on the parity of the sweep count**, and `from_engine`
 absorbs that so callers do not have to. A sweep half updates one chain and leaves the other

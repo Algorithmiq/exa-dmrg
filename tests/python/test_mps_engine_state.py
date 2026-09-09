@@ -250,7 +250,7 @@ def test_an_env_chain_is_still_refused(cell):
     s = _dmrg_qops.Dmrg(cell['h1e'], cell['eri'], cell['ecore'], sum(cell['nelec']), 0, gpu=True)
     try:
         s.compute(LOSSLESS, 2)
-        env = Mps.from_chain(s.export_mps(), cell['norb'])
+        env = Mps.from_env_chain(s.export_mps(), cell['norb'])
     finally:
         s.cleanup()
     assert env.origin == ENGINE_ENV and not env.is_measurable
@@ -268,22 +268,35 @@ def test_export_state_needs_a_retained_state(cell):
         s.cleanup()
 
 
-def test_the_two_engine_routes_describe_the_same_chain(cell):
+def test_the_two_engine_routes_overlap_from_site_two_and_not_at_site_one(cell):
     """`export_mps()` and `export_state()` read the same retained state, so on a backward-ending
     run -- where the env chain is the fresh one -- the state's sites 2..K-2 must be the exported
-    chain's, tensor for tensor. That is what pins `from_engine`'s env branch to `from_chain`'s
-    layout rather than to an equivalent-looking one."""
+    chain's, tensor for tensor. That is what pins `from_engine`'s env branch to
+    `from_env_chain`'s layout rather than to an equivalent-looking one.
+
+    Site 1 must NOT match, and that is the load-bearing half. It is why the two routes cannot be
+    composed -- why you cannot take `export_mps()`'s chain, attach a centre and call it a state.
+    The centre at bond 0 spans orbitals 0 and 1, so the state's site 1 IS the centre; the chain's
+    site 1 is an isometry onto the truncated basis of orbitals 1..K-1. Same site, two different
+    objects. If this ever started matching, `from_env_chain`'s docstring would be wrong and so
+    would `export_state()`'s decision to export its own chain.
+    """
     import _dmrg_qops
     s = _dmrg_qops.Dmrg(cell['h1e'], cell['eri'], cell['ecore'], sum(cell['nelec']), 0, gpu=True)
     try:
         s.compute(LOSSLESS, 2)
         state = Mps.from_engine(s.export_state())
-        env = Mps.from_chain(s.export_mps(), cell['norb'])
+        env = Mps.from_env_chain(s.export_mps(), cell['norb'])
     finally:
         s.cleanup()
     for k in range(2, cell['norb'] - 1):
         assert np.abs(state.tensors[k] - env.tensors[k]).max() == 0.0, f'site {k} differs'
         assert state.bond_qs[k] == env.bond_qs[k]
+
+    assert env.tensors[1].shape != state.tensors[1].shape \
+        or np.abs(env.tensors[1] - state.tensors[1]).max() > 1e-6, \
+        'site 1 agrees, so the chain and the centre no longer overlap — check the docstrings'
+    assert env.origin == ENGINE_ENV and state.origin == ENGINE
 
 
 def test_a_ci_state_and_an_engine_state_are_the_same_kind_of_object(cell):

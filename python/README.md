@@ -806,7 +806,8 @@ rather than trusting the block records, and refuses a physical basis that is not
 ```python
 from mps_state import Mps
 
-mps = Mps.from_ci(dets, norb, Dmax=64)     # or .from_chain(export_mps(), norb), or .load(path)
+mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or .load(path)
+Mps.from_env_chain(export_mps(), norb)     # a BASIS — see below; it will not measure
 mps.to_chain()      mps.save(path)         # what seed_mps takes; the file
 mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
@@ -830,6 +831,15 @@ the retained centre. That seeds and it stores, but it is not a wavefunction, so 
 `amplitude` refuse it (`origin` `'engine-env'`). The refusal is on `origin` rather than on the
 site count because a hand-completed chain would pass a site count and still not be a state.
 `is_measurable` answers the question without raising.
+
+The constructor for it is `Mps.from_env_chain`, named for what it holds rather than for the call
+it came from — an object built out of isometries is a change of basis, not a state, however
+complete it looks. **The two engine routes do not compose**, which is the reason there are two of
+them rather than a chain plus an optional centre: the centre at bond 0 spans orbitals 0 *and* 1,
+so a state's site 1 **is** the centre, while `export_mps()`'s site 1 is an isometry onto the
+truncated basis of orbitals 1..K−1. Same site, different objects — gluing them would double-count
+it. So `export_state()` exports its own chain (the sites the centre does not cover) instead of
+reusing that one.
 
 **`Dmrg.export_state()` is the route that does carry the centre**, and `Mps.from_engine` turns it
 into an `'engine'` state that measures like a CI-built one:
