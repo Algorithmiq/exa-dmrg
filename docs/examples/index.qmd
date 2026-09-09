@@ -2,6 +2,51 @@
 title: "Examples"
 ---
 
-Illustrative quantum-chemistry examples covering the full API surface.
+Runnable examples live in
+[`examples/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples). They assume the
+interface is importable — either `pip install -e python/` once, or `PYTHONPATH=<repo>/python` for
+the command — and the ones that drive the engine need a CUDA device, printing `SKIP` and exiting
+0 without one rather than running on the CPU stubs, whose energies differ (issue #19).
 
-*(under construction)*
+## The PySCF interface
+
+[`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python) — swap
+the solver into an ordinary pyscf calculation and go.
+
+| | |
+|---|---|
+| `simple_casci.py`, `simple_casscf.py` | the smallest thing that works |
+| `simple_casci_noise.py`, `simple_casscf_noise.py` | the same with a perturbative-noise schedule |
+| `defined_caslst.py` | choosing the active orbitals by hand |
+| `spin_multiplicities.py` | a spin ladder, and what ⟨Ŝ²⟩ says about it |
+| `uhf_based_ucasscf.py` | the unrestricted path |
+| `comparison_pyscf_vs_GPU.py` | against pyscf's own FCI solver |
+| `n2_6e6o_ccpvdz.py`, `dmrgscf_h8.py` | fuller cells |
+| `orbital_analysis.py` | entropies and mutual information after a run |
+| `ci_guess_cisd.py` | seeding the sweeps from a CI wavefunction |
+| `mps_restart.py`, `mps_export_seed.py` | reusing a converged MPS, in process and through a file |
+
+## MPS storage
+
+[`examples/python/mps/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python/mps) —
+short, one idea each, all on H2O/STO-3G. **[MPS: determinants, chains and states](mps.qmd)** is
+the same material as prose, and worth reading first: it draws the distinction that decides what
+each of these can do with a chain.
+
+| | |
+|---|---|
+| `00-save_and_load.py` | build an MPS from a CISD wavefunction, write it, read it back |
+| `01-inspect_a_file.py` | what is in a file: bonds, quantum numbers, how full the blocks are |
+| `02-state_or_isometries.py` | a state and a basis are both MPS; only one is a wavefunction |
+| `03-truncation_cost.py` | what truncation costs: discarded weight, file size, energy |
+| `04-guess_from_determinants.py` | a guess written by hand, and the one constraint on it |
+| `05-seed_a_run_from_a_file.py` | seed a fresh run from a stored chain, against a cold start |
+| `06-export_the_engine_state.py` | take the engine's converged state out and measure it |
+
+## The engine directly
+
+[`examples/qops/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/qops) drives
+`_dmrg_qops` with no pyscf in the loop — bond-dimension ladders (`convergence_ladder.py`),
+restart traps (`restart_trap_sweep.py`), orbital reordering, and the block2 comparisons.
+[`examples/mpo/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/mpo) is the MPO side.
+The calls themselves are documented in [Python API](../api.md).

@@ -718,10 +718,11 @@ projection.
 Past that the answer is sampling, which is the one piece still missing: it needs amplitudes, and
 amplitudes needed the complete chain.
 
-`python/README.md` has the free functions, the header contents and what truncation costs at each
-bond dimension; `examples/python/mps_engine_state.py` runs the engine route at both parities and
-checks the exported state against pyscf's FCI and the engine's own RDMs. Gates:
-`ctest -R mps_io`, `ctest -R mps_state`, `ctest -R 'mps_engine_state'`.
+[MPS: determinants, chains and states](examples/mps.qmd) is this section as prose, with what each
+of the three things is and which one measures; `examples/python/mps/` runs it, seven short
+examples on one cell. `python/README.md` has the free functions, the header contents and what
+truncation costs at each bond dimension. Gates:
+`ctest -R 'mps_io|mps_state|mps_engine_state'`.
 
 ## Checking a run before you trust it
 
@@ -856,11 +857,12 @@ Install, troubleshooting and the full validation record are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md) and
 [`python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/VALIDATION.md).
 Runnable examples — plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
-`UCASSCF`, a PySCF-vs-GPU comparison, for the two starting guesses `mps_restart.py`,
-`mps_export_trial.py` and `ci_guess_cisd.py`, and for MPS storage `mps_object.py`,
-`mps_inspect.py`, `mps_truncation_cost.py`, `mps_external_guess.py` and `mps_engine_state.py` —
-live in
-[`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python).
+`UCASSCF`, a PySCF-vs-GPU comparison, and for the starting guesses `mps_restart.py`,
+`mps_export_trial.py` and `ci_guess_cisd.py` — live in
+[`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python), with MPS
+storage in
+[`examples/python/mps/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python/mps)
+and all of them indexed under [Examples](examples/index.qmd).
 The gates are
 [`tests/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests/python).
 :::

@@ -7,7 +7,8 @@ built against the old integrals and are always rebuilt.
 
 The file is `mps_io`'s block-sparse format, through `Mps`: charge-allowed blocks plus the bond
 quantum-number tables, ~10% of the dense elements. What travels is the environment chain, so the
-loaded `Mps` reports `origin='engine-env'` and refuses to be measured — see `mps_object.py`.
+loaded `Mps` reports `origin='engine-env'` and refuses to be measured — see
+`mps/02-state_or_isometries.py`.
 
 `mps_restart.py` is the same idea without the file, `restart()` inside one process.
 

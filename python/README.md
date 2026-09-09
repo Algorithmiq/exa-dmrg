@@ -826,7 +826,7 @@ actually need a wavefunction, are gated at all.
 
 Of the three checkers, `sparsity()` returns
 `(block elements, dense elements)`, `canonical_error()` returns `max |X − I|` **per site** (take
-the max yourself, as `mps_inspect.py` does) and `fci_dim()` is the string-pair count `to_fcivec`
+the max yourself, as `mps/01-inspect_a_file.py` does) and `fci_dim()` is the string-pair count `to_fcivec`
 would walk. `canonical_error` needs a *complete* chain: the check is structural, but an exported
 env chain has no site 0 to start from.
 
@@ -902,7 +902,7 @@ ordinary complete chain on disk and the format needs no version bump.
 
 **What truncation actually costs.** N2/STO-3G, all 10 orbitals active so pyscf's own CISD is the
 reference, the same wavefunction converted, stored and read back at each `Dmax`
-(`mps_truncation_cost.py`):
+(`mps/03-truncation_cost.py`):
 
 | `Dmax` | discarded | fill | file | vs dense | dE from CISD |
 |---|---|---|---|---|---|
@@ -915,13 +915,10 @@ The energy error tracks the discarded weight, and the fill barely moves: *which*
 decided by (N, 2Sz) conservation, not by the bond dimension. Truncation makes the blocks smaller,
 not fewer — which is why the file shrinks while the fill does not.
 
-Runnable: [`examples/python/mps_object.py`](../examples/python/mps_object.py) for the object and
-its refusals, [`mps_inspect.py`](../examples/python/mps_inspect.py) for reading a file back and
-looking at the bonds, [`mps_truncation_cost.py`](../examples/python/mps_truncation_cost.py) for the
-table above, [`mps_external_guess.py`](../examples/python/mps_external_guess.py) for a guess built
-outside pyscf, [`mps_export_seed.py`](../examples/python/mps_export_seed.py) for the round trip
-through the engine, and [`mps_engine_state.py`](../examples/python/mps_engine_state.py) for the
-engine's own state measured outside it, at both sweep parities.
+Runnable: [`examples/python/mps/`](../examples/python/mps/) — seven short ones, all on
+H2O/STO-3G, from `00-save_and_load.py` through `06-export_the_engine_state.py`. Read
+`02-state_or_isometries.py` first if you only read one. `docs/examples/mps.qmd` is the same
+material as prose.
 
 Gates: `ctest -R mps_io` and `ctest -R mps_state`. Both are pure numpy and take ~1.5 s, and they
 are registered on their own rather than through the pytest directory loop for the same reason

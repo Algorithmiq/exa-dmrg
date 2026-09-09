@@ -1,0 +1,36 @@
+# MPS storage examples
+
+Short, one idea each, all on the same cell — H2O/STO-3G with every orbital active, so pyscf's own
+CISD and FCI are available as independent references.
+
+They import `mps_state` / `ci_to_mps` directly, so either install the interface once
+
+```bash
+pip install -e python/
+```
+
+or point `PYTHONPATH` at it for the command:
+
+```bash
+PYTHONPATH=<repo>/python python examples/python/mps/00-save_and_load.py
+```
+
+| | | needs a GPU |
+|---|---|---|
+| `00-save_and_load.py` | build an MPS from a CISD wavefunction, write it, read it back | |
+| `01-inspect_a_file.py` | what is in a file: bonds, quantum numbers, how full the blocks are | |
+| `02-state_or_isometries.py` | **a state and a basis are both MPS**; only one is a wavefunction | |
+| `03-truncation_cost.py` | what truncation costs: discarded weight, file size, energy | |
+| `04-guess_from_determinants.py` | a guess written by hand, and the one constraint on it | |
+| `05-seed_a_run_from_a_file.py` | seed a fresh run from a stored chain, against a cold start | yes |
+| `06-export_the_engine_state.py` | take the engine's converged state out and measure it | yes |
+
+Start with `02` if you only read one: the distinction it draws is the one that decides what every
+other example can and cannot do with a chain.
+
+The engine is GPU-only. `05` and `06` print `SKIP` and exit 0 without a CUDA device rather than
+running on the CPU stubs, whose energies differ (issue #19).
+
+Reference documentation: [`python/README.md`](../../../python/README.md) for the format and the
+API, [`docs/examples/mps.qmd`](../../../docs/examples/mps.qmd) for the same walkthrough as prose.
+Gates: `ctest -R 'mps_io|mps_state|mps_engine_state|ci_to_mps'`.
