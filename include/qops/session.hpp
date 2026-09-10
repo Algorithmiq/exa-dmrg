@@ -55,7 +55,7 @@ struct SessionState {
     std::vector<DotBlockVec> guessF, guessB;
     int psi_bond = 0;
     bool psi_fwd = false;  // true = the last half was forward (isometries fresh on the L side)
-    // SEED mode. Set by restart()/seed_mps(): only the right-canonical isometry chain (CenvBc)
+    // TRIAL mode. Set by restart()/trial_mps(): only the right-canonical isometry chain (CenvBc)
     // is meaningful — Lblk/Rblk/CsysBc belong to a DIFFERENT Hamiltonian (or were never built,
     // for an imported chain) and must be rebuilt. The driver then runs its warm-up with every
     // CenvBc[k] TAKEN rather than derived from this Hamiltonian's block-H eigenbasis; the grow
@@ -68,9 +68,9 @@ struct SessionState {
 // One site of the right-canonical environment chain in EXCHANGE form: the dense truncation
 // matrix plus the quantum numbers of the two bases it connects — a BlockC stripped of the
 // engine's internal block structure, so a chain can be built, inspected or checked OUTSIDE the
-// engine. python/utils.py's mps_env_isometries emits exactly this from a CI wavefunction
+// engine. Section 4's python/ci_to_mps.py emits exactly this from a CI wavefunction
 // (Li 2021 §2.2), which is what makes a CI starting guess a data handoff rather than an engine
-// change: seed_mps() rebuilds the block structure from the QNs.
+// change: trial_mps() rebuilds the block structure from the QNs.
 //
 // `c` is (4·blockDim) × keptDim in the ENV row order the engine stores env isometries in,
 // row = a·blockDim + r (dot index MAJOR): |a⟩ is orbital `site`, |r⟩ the renormalized basis of
@@ -118,7 +118,7 @@ class QopsSession {
     // renormalized against the old integrals — so only the MPS *shape* carries over. That is the
     // CASSCF macroiteration path (issue #10): after an orbital rotation the active-space
     // Hamiltonian changes but the correlation structure barely moves, so the previous chain is a
-    // far better starting point than a cold block-Hamiltonian warm-up, and the seeded warm-up is
+    // far better starting point than a cold block-Hamiltonian warm-up, and the trial warm-up is
     // itself cheaper (it skips the dense per-site eigensolve that dominates a cold one).
     //
     // `fd` must describe the SAME active space (norb / n_elec / 2Sz) — a different one is a hard
@@ -127,7 +127,7 @@ class QopsSession {
     // otherwise: the resulting state REPLACES the retained MPS and energy/dw/sweeps_done/
     // converged all update. Throws without a retained state.
     // `noise` is the per-sweep schedule of compute(); it applies here for the same reason it
-    // exists — a reseeded run starts inside the previous chain's basin by construction, which is
+    // exists — a restarted run starts inside the previous chain's basin by construction, which is
     // the point when the orbitals barely moved and a liability when the retained state was itself
     // trapped.
     double restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv = 0.0,
@@ -135,9 +135,9 @@ class QopsSession {
 
     // EXPORT the retained MPS's right-canonical environment chain (sites 1..K-2, ascending) in
     // the exchange form above. Read-only — nothing about the session changes. Its reason to
-    // exist is the round trip: exporting a converged chain and seeding a FRESH session with it
+    // exist is the round trip: exporting a converged chain and starting a FRESH session from it
     // must reproduce the same energy, and that gate runs on a chain the engine itself built, so
-    // it isolates a seed_mps() bug from a converter bug. Throws without a retained state.
+    // it isolates a trial_mps() bug from a converter bug. Throws without a retained state.
     std::vector<MpsSite> export_mps() const;
 
     // SEED a chain built OUTSIDE the engine and sweep from it. Downstream this is restart()'s
@@ -160,13 +160,13 @@ class QopsSession {
     //    Cᵀ O C projection under it is meaningless. Also what rules out a zero column, for which
     //    the dominant-row rule would pick row 0 arbitrarily.
     // `tol` is the absolute threshold for the last two (both are O(1)-normalized). Under MPI the
-    // per-rank chains are checksummed and required to agree — ranks seeded differently would
+    // per-rank chains are checksummed and required to agree — ranks given different chains would
     // build different bases and Allreduce partial σ across them.
     //
     // OOC is supported: the chain is written into a freshly created pager scratch, which is where
-    // the reseeding warm-up reads its isometries from. Like compute(), a previously retained MPS
+    // the trial-start warm-up reads its isometries from. Like compute(), a previously retained MPS
     // is dropped first. Returns the lowest sweep energy; dw/sweeps_done/converged update the same.
-    double seed_mps(const std::vector<MpsSite>& chain, int max_bond, int n_sweeps,
+    double trial_mps(const std::vector<MpsSite>& chain, int max_bond, int n_sweeps,
                     double e_conv = 0.0, double tol = 1e-10, std::vector<double> noise = {});
 
     // On-demand observables of the retained MPS (one shared measurement pass, run lazily and

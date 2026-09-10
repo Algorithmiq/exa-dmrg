@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -56,8 +57,8 @@ using Arr4 = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
 
 // ---- MPS exchange form (QopsSession::MpsSite) <-> Python -----------------------------------
 // A chain is a LIST of (C, block_qn, kept_qn) triples, ascending in site, the site index carried
-// by the position — which is verbatim what python/ci_to_mps.py's dets_to_chain() returns for a
-// CI wavefunction, so a converted chain goes straight into seed_mps() with no adapter. QNs are
+// by the position — verbatim what section 4's python/ci_to_mps.py dets_to_chain() returns for a
+// CI wavefunction, so a converted chain goes straight into trial_mps() with no adapter. QNs are
 // [(N, 2Sz), ...] lists on the Python side, matching that module's bond_qs.
 using QnList = std::vector<std::pair<int, int>>;
 
@@ -76,11 +77,12 @@ QnList qn_to_pairs(const std::vector<SZ>& q) {
 // Row-major DenseMatrix → an owning numpy array (the buffer is copied; the capsule frees it).
 nb::ndarray<nb::numpy, double> dense_to_numpy(const DenseMatrix& m) {
     const std::size_t n = m.data().size();
-    double* buf = new double[n];
-    std::copy(m.data().begin(), m.data().end(), buf);
-    nb::capsule owner(buf, [](void* p) noexcept { delete[] (double*)p; });
+    auto buf = std::make_unique<double[]>(n);
+    std::copy(m.data().begin(), m.data().end(), buf.get());
+    nb::capsule owner(buf.get(), [](void* p) noexcept { delete[] (double*)p; });
+    double* raw = buf.release();  // the capsule owns it from here
     return nb::ndarray<nb::numpy, double>(
-        buf, {static_cast<std::size_t>(m.rows()), static_cast<std::size_t>(m.cols())}, owner);
+        raw, {static_cast<std::size_t>(m.rows()), static_cast<std::size_t>(m.cols())}, owner);
 }
 // Unpack a Python chain. Runs with the GIL held, before the sweep releases it.
 std::vector<MpsSite> chain_from_list(const nb::list& chain) {
@@ -91,11 +93,11 @@ std::vector<MpsSite> chain_from_list(const nb::list& chain) {
         try {
             t = nb::cast<nb::tuple>(chain[i]);
         } catch (const nb::cast_error&) {
-            throw std::runtime_error("seed_mps: chain entry " + std::to_string(i) +
+            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i) +
                                      " is not a (C, block_qn, kept_qn) tuple");
         }
         if (t.size() != 3)
-            throw std::runtime_error("seed_mps: chain entry " + std::to_string(i) + " has " +
+            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i) + " has " +
                                      std::to_string(t.size()) +
                                      " fields, expected 3 (C, block_qn, kept_qn)");
         const Arr2 c = nb::cast<Arr2>(t[0]);
@@ -350,10 +352,10 @@ NB_MODULE(_dmrg_qops, m) {
             "have to be — they were renormalized against the old one), so only the MPS shape "
             "carries over. This is the CASSCF macroiteration path: after an orbital rotation the "
             "correlation structure barely moves, so the previous chain beats a cold warm-up, and "
-            "the seeded warm-up is itself cheaper (no per-site block-Hamiltonian eigensolve). The "
+            "the trial warm-up is itself cheaper (no per-site block-Hamiltonian eigensolve). The "
             "active space (norb / n_elec / two_sz) must match the retained MPS. Returns "
             "(energy, discarded_weight) like compute(). Throws without a retained MPS. `noise` "
-            "is compute()'s per-sweep schedule and matters MORE here: reseeding starts inside "
+            "is compute()'s per-sweep schedule and matters MORE here: trial-start starts inside "
             "the previous chain's basin by construction, which is the point when the orbitals "
             "barely moved and a liability when the retained state was itself trapped.")
         .def(
@@ -393,33 +395,34 @@ NB_MODULE(_dmrg_qops, m) {
             },
             "Export the retained MPS's right-canonical environment chain as a list of "
             "(C, block_qn, kept_qn) triples for sites 1..K-2 in ascending order — the same "
-            "exchange form python/ci_to_mps.py's dets_to_chain() produces from a CI "
+            "exchange form the CI->MPS converter's dets_to_chain() produces from a CI "
             "wavefunction. C is (4*|block_qn|, |kept_qn|), row = dot*|block_qn| + block; QNs are "
-            "[(N, 2Sz), ...]. Read-only. Feeding it back to seed_mps() on a fresh session is the "
-            "round trip that gates the seeding path itself. Throws without a retained MPS.")
+            "[(N, 2Sz), ...]. Read-only. Feeding it back to trial_mps() on a fresh session is the "
+            "round trip that gates the trial path itself. Throws without a retained MPS.")
         .def(
-            "seed_mps",
+            "trial_mps",
             [](QopsSession& s, nb::list chain, int max_bond, int n_sweeps, double e_conv,
                double tol, std::vector<double> noise) {
                 std::vector<MpsSite> sites = chain_from_list(chain);  // needs the GIL
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
-                    e = s.seed_mps(sites, max_bond, n_sweeps, e_conv, tol, std::move(noise));
+                    e = s.trial_mps(sites, max_bond, n_sweeps, e_conv, tol, std::move(noise));
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
             nb::arg("chain"), nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
             nb::arg("tol") = 1e-10, nb::arg("noise") = std::vector<double>(),
-            "Seed the sweeps from an externally built right-canonical chain (export_mps()'s "
-            "format) — the CI/CISD starting guess. The renormalized blocks are still built by "
-            "the warm-up against this session's integrals; only the isometries are taken, so "
-            "what carries over is the correlation STRUCTURE. The chain is validated first "
+            "Take an externally built right-canonical chain as the TRIAL MPS and sweep "
+            "from it (export_mps()'s format) — the CI/CISD starting guess. The renormalized "
+            "blocks are still built by the warm-up against this session's integrals; only "
+            "the isometries are taken, so what carries over is the correlation STRUCTURE. "
+            "The chain is validated first "
             "(shape, adjacent-site agreement, sector-ordering, sector purity of every kept "
             "state, and C^T C = 1 to `tol`) and a bad one raises instead of renormalizing "
             "against a mislabelled basis. Drops a previously retained MPS like compute(). "
             "Returns (energy, discarded_weight). Under MPI every rank must pass the same chain. "
-            "`noise` is compute()'s per-sweep schedule: a seed CHOOSES the starting basin, it "
+            "`noise` is compute()'s per-sweep schedule: a trial MPS CHOOSES the starting basin, it "
             "does not give the sweeps a way to leave one.")
         .def(
             "make_rdm1",

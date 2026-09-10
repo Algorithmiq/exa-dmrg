@@ -75,7 +75,7 @@ double QopsSession::restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_con
     if (n_sweeps < 1) throw std::runtime_error("QopsSession: restart needs n_sweeps >= 1");
     // The isometry chain is indexed by chain site, so a different orbital count cannot describe
     // the same chain. Reject rather than let the driver's per-site dimension check report it as a
-    // corrupt seed — the caller passed the wrong active space, and saying so is more useful.
+    // corrupt trial chain — the caller passed the wrong active space, and saying so is more useful.
     if (fd.norb != st_.K)
         throw std::runtime_error("QopsSession: restart integrals span " + std::to_string(fd.norb) +
                                  " orbitals, the retained MPS " + std::to_string(st_.K));
@@ -94,9 +94,9 @@ double QopsSession::restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_con
     QopsOptions o = opts_;
     o.e_conv = e_conv;
     o.noise = std::move(noise);
-    // isometries_only makes the driver RESEED: it runs the warm-up (the blocks must be rebuilt
+    // isometries_only makes the driver TRIAL START: it runs the warm-up (the blocks must be rebuilt
     // for the new integrals) but takes each isometry from the retained chain instead of deriving
-    // it from this Hamiltonian's block-H eigenbasis. See the `reseed` flag in dmrg_qops.cpp.
+    // it from this Hamiltonian's block-H eigenbasis. See the `trial start` flag in dmrg_qops.cpp.
     st_.isometries_only = true;
     const double e = run_dmrg_qops(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
     dw_ = qops_last_dw();
@@ -144,22 +144,32 @@ std::vector<MpsSite> QopsSession::export_mps() const {
     return chain;
 }
 
-double QopsSession::seed_mps(const std::vector<MpsSite>& chain, int max_bond, int n_sweeps,
+double QopsSession::trial_mps(const std::vector<MpsSite>& chain, int max_bond, int n_sweeps,
                              double e_conv, double tol, std::vector<double> noise) {
     const int K = fd_.norb;
-    if (n_sweeps < 1) throw std::runtime_error("QopsSession: seed_mps needs n_sweeps >= 1");
+    if (n_sweeps < 1) throw std::runtime_error("QopsSession: trial_mps needs n_sweeps >= 1");
     const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
     // Sites 1..K-2, each exactly once, ascending — the order the warm-up consumes them in, so an
     // out-of-order chain is a caller mistake worth naming rather than sorting away.
     const int want = std::max(0, K - 2);
     if (static_cast<int>(chain.size()) != want)
-        bad("seed_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) +
+        bad("trial_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) +
             ") for " + std::to_string(K) + " orbitals, got " + std::to_string(chain.size()));
     for (int i = 0; i < want; ++i)
         if (chain[static_cast<std::size_t>(i)].site != i + 1)
-            bad("seed_mps site " + std::to_string(i) + " of the chain is labelled " +
+            bad("trial_mps site " + std::to_string(i) + " of the chain is labelled " +
                 std::to_string(chain[static_cast<std::size_t>(i)].site) + ", expected " +
                 std::to_string(i + 1) + " (the chain must be ascending, sites 1..K-2)");
+    // fabs(NaN) > tol is false, so every check below waves a non-finite entry through. It also
+    // breaks the checksum compare (NaN != NaN), which would report a rank disagreement that
+    // is not one.
+    for (const MpsSite& s : chain) {
+        const std::vector<double>& d = s.c.data();
+        for (std::size_t i = 0; i < d.size(); ++i)
+            if (!std::isfinite(d[i]))
+                bad("trial_mps site " + std::to_string(s.site) + ": C element " +
+                    std::to_string(i) + " is not finite");
+    }
     // Under MPI every rank must seed the IDENTICAL chain: the isometries fix the renormalized
     // bases, ranks that disagree build different block structures and the per-Davidson-iteration
     // Allreduce then sums partial σ of different operators. Checksum + compare against rank 0
@@ -178,7 +188,7 @@ double QopsSession::seed_mps(const std::vector<MpsSite>& chain, int max_bond, in
         qops_bcast_double(root);
         int differs = (sum == root) ? 0 : 1;
         qops_allreduce_max(differs);
-        if (differs) bad("seed_mps was given a different chain on different ranks");
+        if (differs) bad("trial_mps was given a different chain on different ranks");
     }
     // Build (and check) every BlockC BEFORE touching the session: a rejected chain must leave a
     // retained MPS intact, so nothing below this loop can throw.
@@ -186,7 +196,7 @@ double QopsSession::seed_mps(const std::vector<MpsSite>& chain, int max_bond, in
     std::vector<BlockC> env(static_cast<std::size_t>(K));
     for (int k = 1; k <= K - 2; ++k) {
         const MpsSite& s = chain[static_cast<std::size_t>(k - 1)];
-        const std::string at = "seed_mps site " + std::to_string(k) + ": ";
+        const std::string at = "trial_mps site " + std::to_string(k) + ": ";
         const int bd = static_cast<int>(s.block_qn.size()), kd = static_cast<int>(s.kept_qn.size());
         if (kd == 0 || bd == 0) bad(at + "empty basis (blockDim/keptDim must be > 0)");
         if (s.c.rows() != 4 * bd || s.c.cols() != kd)
@@ -283,14 +293,15 @@ double QopsSession::seed_mps(const std::vector<MpsSite>& chain, int max_bond, in
     st_.use_ooc = opts_.ooc;
     st_.CenvBc = std::move(env);
     // The seed carries isometries and nothing else: no operator blocks (there was no previous
-    // Hamiltonian to renormalize any against) and no Ψ. That is exactly restart()'s reseed
+    // Hamiltonian to renormalize any against) and no Ψ. That is exactly restart()'s trial start
     // contract, so the driver's existing path applies unchanged — an empty psi0 lands in an
     // already-empty guess slot and the first bond starts from Davidson's deterministic seed.
     st_.isometries_only = true;
     if (st_.use_ooc) {
-        // The reseeding warm-up reads CenvBc[k] back from the pager under OOC, so the chain has
+        // The trial-start warm-up reads CenvBc[k] back from the pager under OOC, so the chain has
         // to be THERE, not just in RAM. Creating the scratch here (instead of letting the driver
-        // create it, which it only does for a non-resume run) is the one piece a fresh seed needs
+        // create it, which it only does for a non-resume run) is the one piece a fresh trial
+        // start needs
         // that a restart() gets for free from the previous run's pager.
         st_.pager = std::make_unique<BlockPager>(
             opts_.scratch_dir.empty() ? ooc_scratch_root() : opts_.scratch_dir);

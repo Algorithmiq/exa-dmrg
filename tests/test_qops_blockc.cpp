@@ -9,7 +9,7 @@
 //                             included -- the §2b export/seed exchange format. That one compares
 //                             the stored slices, sector lists and dims, not just the densification:
 //                             two BlockCs can densify identically while carrying different block
-//                             structure, and a seeded chain renormalizes against the STRUCTURE.
+//                             structure, and a trial chain renormalizes against the STRUCTURE.
 //                             Getting it wrong is silent -- the shapes still line up and the sweep
 //                             still runs, against a basis that merely resembles the exported one.
 //
@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
 
         // block -> dense -> block: the §2b export/seed direction. `qn` and blockDim are exactly the
         // metadata the exchange format carries alongside the dense matrix, so this re-import is the
-        // one seed_mps() will perform on a chain that came from outside the engine.
+        // one trial_mps() will perform on a chain that came from outside the engine.
         std::string wsys = "-", wenv = "-";
         const bool rs = bc_identical(bcs, blockc_from_dense(bcs.to_dense(), fh.sys.qn, fh.ML,
                                                             /*sysSide=*/true), wsys);

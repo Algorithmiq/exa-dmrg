@@ -145,15 +145,16 @@ add_test(NAME qops_project COMMAND test_qops_project
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 # MPS restart (session restart): the blocks are REBUILT against a new Hamiltonian while the
 # retained isometry chain is reused as the warm-up seed — the CASSCF macroiteration path, and the
-# seeding primitive an external MPS import lands on. Oracle: the exact energy is invariant under an
-# orthogonal orbital rotation, so on lossless H4 cold(rotated) == seeded(rotated) == FCI. Truncated
-# N2 then gates what invariance cannot: one seeded sweep recovers a converged energy (the rebuild
-# is the same state), a restart is never worse than what it resumes from, and seeding changes only
+# trial-MPS primitive an external import lands on. Oracle: the exact energy is invariant under an
+# orthogonal orbital rotation, so on lossless H4 cold(rotated) == trial(rotated) == FCI. Truncated
+# N2 then gates what invariance cannot: one trial sweep recovers a converged energy (the rebuild
+# is the same state), a restart is never worse than what it resumes from, and a trial start
+# changes only
 # how fast a run converges, not where. Both retention paths + the guard rails.
 add_executable(test_qops_restart test_qops_restart.cpp)
 target_link_libraries(test_qops_restart PRIVATE dmrg_qops)
 # M=96 / 12 sweeps for the truncated N2 half: BELOW that the cell traps (issue #5) and cold vs
-# seeded measures the trapping, not the restart — 1.7e-02 apart at M=24, 1.3e-04 at M=48, 2e-11 at
+# trial measures the trapping, not the restart — 1.7e-02 apart at M=24, 1.3e-04 at M=48, 2e-11 at
 # M=96. The binary asserts convergence rather than assuming it, so a regression here reports "did
 # not converge" instead of a misleading energy gap.
 add_test(NAME qops_restart COMMAND test_qops_restart
@@ -161,10 +162,10 @@ add_test(NAME qops_restart COMMAND test_qops_restart
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 96 12)
 set_tests_properties(qops_restart PROPERTIES
                      ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
-# MPS seeding (session export_mps/seed_mps): a right-canonical chain built OUTSIDE the engine
+# Trial MPS (session export_mps/trial_mps): a right-canonical chain built OUTSIDE the engine
 # becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
-# python/ci_to_mps.py produces. Oracle: restart(). Both routes reseed the driver with the same chain,
-# one passing the BlockC through and one round-tripping it via dense + quantum numbers, and
+# section 4's ci_to_mps.py produces. Oracle: restart(). Both routes trial start the driver with the
+# same chain, one passing the BlockC through and one round-tripping it via dense + QNs, and
 # qops_blockc already proves that round trip bit-identical — so the gate is EQUALITY, no
 # tolerance. A tolerance would hide precisely the failures that matter here (a permuted sector
 # list, a mislabelled kept state) since they move the energy by less than any convergence
@@ -173,11 +174,11 @@ set_tests_properties(qops_restart PROPERTIES
 # chain normalized, orthonormal, sector-ordered, correctly labelled and even dominant-row
 # identical — so blockc_from_dense's QN inference cannot see it — and the test asserts both that
 # it is rejected and that disarming the check changes the energy.
-add_executable(test_qops_seed test_qops_seed.cpp)
-target_link_libraries(test_qops_seed PRIVATE dmrg_qops)
-add_test(NAME qops_seed COMMAND test_qops_seed
+add_executable(test_qops_trial test_qops_trial.cpp)
+target_link_libraries(test_qops_trial PRIVATE dmrg_qops)
+add_test(NAME qops_trial COMMAND test_qops_trial
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 24 3)
-set_tests_properties(qops_seed PROPERTIES
+set_tests_properties(qops_trial PROPERTIES
                      ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 # Same sweep through the device-resident GpuComp path (DMRG_QOPS_GPU). On a machine without a GPU
 # the gate falls back to the CPU CompBatched, so this stays green everywhere; on a GPU it exercises
@@ -511,6 +512,15 @@ add_test(NAME qops_ooc_mpi2
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_qops_ooc> ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 set_tests_properties(qops_ooc_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
+# trial_mps validation at 2 ranks. The single-rank gate cannot reach the cross-rank checksum, and
+# that is where a non-finite chain is worst: NaN == NaN is false, so `sum == root` fails on every
+# rank at once and the chain is reported as a rank DISAGREEMENT, which it is not. Gates both
+# directions — a non-finite chain named as non-finite, a genuinely per-rank one still caught.
+add_test(NAME qops_trial_mpi2
+         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
+                 $<TARGET_FILE:test_qops_trial>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 24 3)
+set_tests_properties(qops_trial_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
 
 # pyscf_dmrgci_mpi2 — the PySCF interface at 2 ranks. Everything above it is C++; nothing in
 # the suite drove gpu_dmrg_scf.py above one rank, which is where its distinctive failure lives:

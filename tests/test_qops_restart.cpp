@@ -7,20 +7,20 @@
 //
 // The oracle that makes this checkable without trusting the engine twice: the EXACT ground-state
 // energy is INVARIANT under an orthogonal rotation of the orbitals. So on H4/STO-3G, where M=64 is
-// lossless, a cold run on the rotated Hamiltonian, a seeded run on it, and the unrotated FCI must
-// all be the same number — and any error in the seeding, the rebuild, or the rotation itself
+// lossless, a cold run on the rotated Hamiltonian, a trial run on it, and the unrotated FCI must
+// all be the same number — and any error in the trial start, the rebuild, or the rotation itself
 // breaks that equality. The truncated gates on N2 then test what the invariance cannot:
 //
-//  (a) H4 lossless — cold(rotated) == seeded(rotated) == FCI(unrotated). The rotation oracle.
-//  (b) N2 truncated — ONE seeded sweep on the SAME Hamiltonian already recovers the converged
-//      energy. The sharp rebuild test: the seeded chain IS the converged state's chain, so bond 0
+//  (a) H4 lossless — cold(rotated) == trial(rotated) == FCI(unrotated). The rotation oracle.
+//  (b) N2 truncated — ONE trial sweep on the SAME Hamiltonian already recovers the converged
+//      energy. The sharp rebuild test: the trial chain IS the converged state's chain, so bond 0
 //      solves against exactly the blocks the converged run last saw. A rebuild against a wrong or
 //      shifted basis cannot land there by accident, and it is orders of magnitude cheaper than
 //      the cold sweeps it replaces.
 //  (c) N2 truncated — a restart is NEVER WORSE than the state it resumes from (variational). It
 //      is deliberately NOT required to be identical: below the ceiling the seed starts in a
 //      different, better basin, which is the entire point.
-//  (d) N2 truncated — seeded and cold agree on the ROTATED Hamiltonian. A better starting point
+//  (d) N2 truncated — trial and cold agree on the ROTATED Hamiltonian. A better starting point
 //      must not change WHERE a converged run lands, only how fast it gets there.
 //  (e) the guard rails throw: no retained MPS, wrong orbital count, n_sweeps < 1.
 //
@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
     }
     const FCIDUMP h4 = read_fcidump(argv[1]);
     const FCIDUMP n2 = read_fcidump(argv[2]);
-    // The truncated gates need a cell that actually CONVERGES — below that, cold and seeded runs
+    // The truncated gates need a cell that actually CONVERGES — below that, cold and trial runs
     // sit in different basins (issue #5) and their gap measures the trapping, not the restart.
     // Exposed as arguments so the cell can be re-tuned without editing the binary, the way the
     // reference energies of the other gates are.
@@ -144,17 +144,17 @@ int main(int argc, char** argv) {
         QopsOptions so;
         so.ooc = ooc;
         QopsSession sess(h4, h4.nelec, 0, so);
-        // restart before compute must throw (nothing to seed from).
+        // restart before compute must throw (nothing to start from).
         if (!threw([&] { sess.restart(h4, 64, 2); })) {
             std::printf("  restart without a retained MPS did not throw (ooc=%d)\n", ooc ? 1 : 0);
             ++failures;
         }
         sess.compute(64, 3);
-        const double e_seeded = sess.restart(h4r, 64, 3);
-        std::printf("H4 seeded restart onto the rotated Hamiltonian (ooc=%d): %.12f  (dE %+.2e)\n",
-                    ooc ? 1 : 0, e_seeded, e_seeded - e_fci);
-        if (std::fabs(e_seeded - e_fci) > 1e-9) {
-            std::printf("  seeded run missed the invariant FCI energy\n");
+        const double e_trial = sess.restart(h4r, 64, 3);
+        std::printf("H4 trial restart onto the rotated Hamiltonian (ooc=%d): %.12f  (dE %+.2e)\n",
+                    ooc ? 1 : 0, e_trial, e_trial - e_fci);
+        if (std::fabs(e_trial - e_fci) > 1e-9) {
+            std::printf("  trial run missed the invariant FCI energy\n");
             ++failures;
         }
         sess.cleanup();
@@ -164,7 +164,8 @@ int main(int argc, char** argv) {
     // e_conv, and the convergence flag is ASSERTED rather than assumed. Below the bond dimension
     // where this cell converges the sweep traps (issue #5) — N2/STO-3G sits 1.7e-02 from its own
     // restart at M=24 and 1.3e-04 at M=48 — and two trapped runs differ by a margin that has
-    // nothing to do with seeding. Comparing them would gate the trapping, not the restart, so the
+    // nothing to do with the trial start. Comparing them would gate the trapping, not the
+    // restart, so the
     // test refuses to draw that conclusion and says which it is.
     const double E_CONV = 1e-9;
     auto converged_cold = [&](const FCIDUMP& fd, QopsSession& s, const char* what) {
@@ -180,12 +181,12 @@ int main(int argc, char** argv) {
     {
         QopsSession sess(n2, n2.nelec, 0, QopsOptions{});
         const double e_cold = converged_cold(n2, sess, "same-H reference");
-        // ONE seeded sweep must already recover it — the rebuild-correctness gate.
+        // ONE trial sweep must already recover it — the rebuild-correctness gate.
         const double e_one = sess.restart(n2, M, 1);
-        std::printf("N2 M=%d: cold(<=%d sweeps) %.12f  seeded(1 sweep) %.12f  (dE %+.2e)\n", M,
+        std::printf("N2 M=%d: cold(<=%d sweeps) %.12f  trial(1 sweep) %.12f  (dE %+.2e)\n", M,
                     NSWEEP, e_cold, e_one, e_one - e_cold);
         if (e_one - e_cold > 1e-6) {
-            std::printf("  one seeded sweep did NOT recover the converged energy — the rebuilt "
+            std::printf("  one trial sweep did NOT recover the converged energy — the rebuilt "
                         "blocks are not the same state\n");
             ++failures;
         }
@@ -219,9 +220,9 @@ int main(int argc, char** argv) {
 
     // ---------------------------------------------------------- (d) truncated, N2, rotated H
     // A better starting point must not change WHERE a converged run lands. Both runs get the same
-    // sweep budget; the seeded one may legitimately come out slightly LOWER (a better basin), so
-    // the gate is two-sided but asymmetric — a seeded run above cold by more than the tolerance
-    // means the seeding lost information, which is the failure this catches.
+    // sweep budget; the trial one may legitimately come out slightly LOWER (a better basin), so
+    // the gate is two-sided but asymmetric — a trial run above cold by more than the tolerance
+    // means the trial start lost information, which is the failure this catches.
     const FCIDUMP n2r = rotate_fcidump(n2, givens_chain(n2.norb, 0.05));
     {
         QopsSession cold(n2r, n2r.nelec, 0, QopsOptions{});
@@ -230,11 +231,12 @@ int main(int argc, char** argv) {
 
         QopsSession sess(n2, n2.nelec, 0, QopsOptions{});
         sess.compute(M, NSWEEP, /*warmup_bond=*/0, E_CONV);
-        const double e_seeded = sess.restart(n2r, M, NSWEEP, E_CONV);
-        std::printf("N2 M=%d rotated: cold %.12f  seeded %.12f  (dE %+.2e)\n", M, e_cold, e_seeded,
-                    e_seeded - e_cold);
-        if (e_seeded - e_cold > 1e-7) {
-            std::printf("  the seeded run converged ABOVE cold — seeding lost information\n");
+        const double e_trial = sess.restart(n2r, M, NSWEEP, E_CONV);
+        std::printf("N2 M=%d rotated: cold %.12f  trial %.12f  (dE %+.2e)\n", M, e_cold, e_trial,
+                    e_trial - e_cold);
+        if (e_trial - e_cold > 1e-7) {
+            std::printf("  the trial run converged ABOVE cold — the trial start lost "
+                        "information\n");
             ++failures;
         }
         sess.cleanup();
