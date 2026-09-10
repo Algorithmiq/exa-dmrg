@@ -543,9 +543,9 @@ set_tests_properties(twogpu_2rank PROPERTIES
 # mpi_gate.py places the ranks with srun or with mpirun and a hostfile, whichever the site
 # provides; tests/multinode/ is the same thing outside ctest.
 #
-# Both cells at 8 ranks, named by the gate. CAS(4,4) is expected to skip there: four orbitals
-# cannot cover eight ranks, so no rank owns part of the chain. Registered anyway rather than
-# omitted, so the limit is reported by the run instead of asserted in a comment.
+# Both cells at 8 ranks, named by the gate. CAS(4,4) is expected to skip there: measured, it is
+# correct to 5 ranks and hangs at 6 and above in the default P/Q mode (#25, #42). Registered
+# anyway rather than omitted, so the limit is reported by the run instead of asserted here.
 add_test(NAME pyscf_dmrgci_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)

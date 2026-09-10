@@ -8,7 +8,7 @@ Covers `gpu_dmrg_scf` above one rank: the integral broadcast, the device mapping
 both RDM families, out-of-core, orbital synchronization, and a CASSCF through the
 micro-iteration path. Every check is written over the rank count with an allreduce or an
 allgather, so any np works. The cell comes from DMRG_TEST_CELL, set by the gate, and the run
-skips when it has fewer orbitals than ranks.
+skips above ncas ranks, where small cells stop being reliable (#25, #42).
 
 Expects, at every rank count: the DMRG-CASCI energy equal to pyscf's own CASCI for the same
 cell, the same energy and RDMs on every rank bit for bit, the out-of-core energy equal to the
@@ -125,13 +125,15 @@ def main():
         print('SKIP: needs at least 2 ranks; launch with mpirun -n 2', flush=True)
         return 0
 
-    # Fewer orbitals than ranks leaves some rank owning no part of the chain: the run hangs, or
-    # returns a wrong non-deterministic energy (#25, five CAS(4,4) samples at np=8 spanning
-    # 2.8 mHa, all below exact CASCI). Not a defect this gate owns. Every rank reads the same
+    # Small cells stop working as ranks are added, and that is #25, not a defect this gate owns.
+    # Measured for CAS(4,4) M=200 on 2 nodes, one rank per card: the default P/Q mode is correct
+    # to np=5 and hangs at 6, 7 and 8; pq_stored=1 is correct to 7 and wrong by 2.5 mHa at 8.
+    # ncas is the guard, one rank tighter than that onset. Not a claim about the work split,
+    # which is over spin-orbital pairs and never starves a rank (#42). Every rank reads the same
     # CELL and SIZE, so the skip is unanimous.
     if SIZE > CELL[0]:
-        print('SKIP: CAS(%d,%d) over %d ranks: %d orbitals cannot cover %d ranks'
-              % (CELL[0], CELL[1], SIZE, CELL[0], SIZE), flush=True)
+        print('SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks (#25)'
+              % (CELL[0], CELL[1], SIZE), flush=True)
         return 0
 
     # The skip decision must be unanimous: one rank skipping while another proceeds into a

@@ -99,8 +99,8 @@ rung() {
 
 # ---------------------------------------------------------------------------------- correctness
 # Both cells, named here as the ctest gates name them. Everything the single-node gate proves,
-# on a layout where the integral broadcast crosses the fabric. The small one skips: four
-# orbitals cannot cover eight ranks.
+# on a layout where the integral broadcast crosses the fabric. The small one skips: CAS(4,4)
+# hangs at 6 ranks and above in the default P/Q mode (#25).
 rung mpi2       900 DMRG_TEST_CELL=10,10,512 -- "$TESTS/mpi2_driver.py"
 rung mpi2_small 900 DMRG_TEST_CELL=4,4,200   -- "$TESTS/mpi2_driver.py"
 

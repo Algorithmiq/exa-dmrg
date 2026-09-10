@@ -71,12 +71,23 @@ does not finish inside a 420 s cap in the default mode completes in seconds with
 ## The cell
 
 Each gate names its own cell in `DMRG_TEST_CELL="ncas,nelecas,M"`, so what is tested does not
-depend on how it is run. Both cells run at every rank count, and the driver skips when the cell
-has fewer orbitals than ranks.
+depend on how it is run. The driver skips above `ncas` ranks, where small cells stop being
+reliable.
 
-CAS(4,4) is that case at np=8: four orbitals cannot cover eight ranks, no rank owns anything
-(`working_ranks = 0/8`, ~0.1 MiB each), and the answer measurably *is* wrong for that reason
-alone. The gate is still registered, so the run reports the limit rather than hiding it.
+CAS(4,4) is that case at np=8. Measured on 2 nodes, one rank per card, against an exact CASCI of
+-108.889674445633:
+
+| np | default P/Q | `PQ_STORED=1` |
+|---|---|---|
+| 2, 3, 4, 5 | correct | correct |
+| 6, 7 | **hung** at a 120 s cap | correct |
+| 8 | **hung** | completes, wrong by 2.5 mHa |
+
+That is [#25](https://github.com/Algorithmiq/gpu-dmrg/issues/25) on a second cell, not something
+this gate owns. The `ncas` guard is one rank tighter than the onset, and no gate runs at 5, 6 or
+7. It is not a claim about the work split, which is over spin-orbital pairs and leaves no rank
+empty ([#42](https://github.com/Algorithmiq/gpu-dmrg/issues/42)). The gate stays registered, so
+the run reports the limit rather than hiding it.
 
 CAS(10,10) rather than the obvious CAS(8,8): it passes at np=8 in *both* P/Q modes, while
 CAS(8,8) deadlocks (#25 — ncas 4, 8 and 12 hang at np=8; 6, 10 and 14 do not), so CAS(8,8)
