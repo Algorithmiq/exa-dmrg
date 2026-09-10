@@ -3,10 +3,11 @@
 `Mps` is a façade: `mps_io` owns the file and `ci_to_mps` owns the CI conversion, and both have
 their own gates. So what is checked here is the CONTRACT, which is where a façade goes wrong:
 
-  * WHAT IT IS. `Dmrg.export_mps()` gives the environment isometries, which seed but are not a
-    wavefunction. If `to_fcivec` or `amplitude` ran on one they would contract a chain that is
-    not a state and return a plausible number. The refusal is on `origin`, not on the site
-    count, so a hand-completed environment chain stays blocked and an engine state will not be.
+  * WHAT IT IS. `Dmrg.export_mps()` gives the environment isometries, which are a trial start
+    but not a wavefunction. If `to_fcivec` or `amplitude` ran on one they would contract a chain
+    that is not a state and return a plausible number. The refusal is on `origin`, not on the
+    site count, so a hand-completed environment chain stays blocked and an engine state will
+    not be.
   * THE QUANTUM NUMBERS. A complete chain carries ``(n_elec, 2Sz)`` on bond 0, so they are read
     off the state. If that were taken from metadata instead, a caller could disagree with the
     tensors and nothing would notice.
@@ -173,7 +174,7 @@ def test_engine_origin_is_the_escape_hatch():
 
 
 @pytest.mark.parametrize('ncas,na,nb', CASES)
-def test_a_partial_state_still_seeds(ncas, na, nb):
+def test_a_partial_state_is_still_a_trial_chain(ncas, na, nb):
     """`to_chain` needs sites 1..K-2 only, so it gives back the identical chain."""
     m, _, _ = mps_of(ncas, na, nb)
     chain = m.to_chain()

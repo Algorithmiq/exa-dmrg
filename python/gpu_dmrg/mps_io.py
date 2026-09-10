@@ -12,8 +12,8 @@ convert both ways.
 
 An exported chain covers sites 1..K-2 only: site 0 is never a block, site K-1 is the untruncated
 `init_renorm_block` edge, and the retained centre is not exported. A file records which sites it
-holds, and `center` is reserved for when the engine can emit it. A partial file seeds; it is not
-a state you can measure.
+holds, and `center` is reserved for when the engine can emit it. A partial file is a trial
+chain; it is not a state you can measure.
 
     from mps_io import save_mps, load_mps
     save_mps('n2.mps.npz', tensors, bond_qs, n_elec=14, two_sz=0)
@@ -122,7 +122,7 @@ def check_chain(tensors, bond_qs):
 
 
 def tensors_to_chain(tensors, bond_qs):
-    """Site tensors -> the triples `Dmrg.seed_mps` takes.
+    """Site tensors -> the triples `Dmrg.trial_mps` takes.
 
     Needs sites 1..K-2 and bonds 1..K-1, which is exactly what an exported chain holds, so a
     partial chain converts too -- and gets `mps_env_isometries`'s check that the last bond is
@@ -131,7 +131,7 @@ def tensors_to_chain(tensors, bond_qs):
     norb = len(tensors)
     missing = [k for k in range(1, norb - 1) if tensors[k] is None]
     if missing:
-        raise ValueError(f'tensors_to_chain: sites {missing} are absent; a seed chain is sites '
+        raise ValueError(f'tensors_to_chain: sites {missing} are absent; a trial chain is sites '
                          f'1..{norb - 2}')
     gaps = [k for k in range(1, norb) if bond_qs[k] is None]
     if gaps:
@@ -226,9 +226,9 @@ def save_chain(path, chain, norb, **meta):
 
 
 def load_chain(path):
-    """Read a file back as `Dmrg.seed_mps`'s triples. Returns ``(chain, meta)``.
+    """Read a file back as `Dmrg.trial_mps`'s triples. Returns ``(chain, meta)``.
 
-    Works on a complete file and on a partial one, since a seed chain only needs sites 1..K-2.
+    Works on a complete file and on a partial one, since a trial chain only needs sites 1..K-2.
     """
     tensors, bond_qs, head = load_mps(path)
     return tensors_to_chain(tensors, bond_qs), head

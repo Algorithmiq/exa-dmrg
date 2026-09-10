@@ -1,6 +1,6 @@
-"""Seed a fresh DMRG run from a stored chain: the file is a starting guess, not a result.
+"""Start a fresh DMRG run from a stored chain: the file is a starting guess, not a result.
 
-    OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build python 05-seed_a_run_from_a_file.py
+    OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build python 05-start_a_run_from_a_file.py
 
 Needs a GPU. What you should see: one sweep from the file lands closer to the converged energy
 than one cold sweep. Only the isometries travel -- the renormalized operator blocks are always
@@ -8,7 +8,7 @@ rebuilt against this session's integrals, so what carries over is the correlatio
 any operator.
 
 The interesting case is the same trick on ROTATED orbitals, which is what a CASSCF
-macroiteration hands the solver; `examples/python/mps_export_seed.py` does that one, against the
+macroiteration hands the solver; `examples/python/mps_export_trial.py` does that one, against the
 in-process `restart()`.
 """
 
@@ -40,13 +40,13 @@ with lib.with_omp_threads(1):                    # issue #6: threaded transforms
 ecore = float(mol.energy_nuc())
 
 # ---- write a CISD chain
-path = os.path.join(tempfile.gettempdir(), 'seed.mps.npz')
+path = os.path.join(tempfile.gettempdir(), 'trial.mps.npz')
 Mps.from_ci(cisd_dets(ci.CISD(mf).run()), norb, Dmax=M).save(path, source='CISD')
 chain = Mps.load(path).to_chain()
 
 # ---- one sweep from it, against one sweep cold
 s = q.Dmrg(h1e, eri, ecore, mol.nelectron, 0, gpu=True)
-e_seed, _ = s.seed_mps(chain, M, 1)
+e_trial, _ = s.trial_mps(chain, M, 1)
 s.cleanup()
 
 s = q.Dmrg(h1e, eri, ecore, mol.nelectron, 0, gpu=True)
@@ -60,7 +60,7 @@ os.remove(path)
 
 print('\nH2O/STO-3G, max_bond %d' % M)
 print('converged             E = %.12f' % e_conv)
-print('1 sweep from the file E = %.12f  (%+.2e)' % (e_seed, e_seed - e_conv))
+print('1 sweep from the file E = %.12f  (%+.2e)' % (e_trial, e_trial - e_conv))
 print('1 sweep cold          E = %.12f  (%+.2e)' % (e_cold, e_cold - e_conv))
-print('\nA seed chooses which basin the sweeps start in; it does not give them a way to leave')
-print('one (issue #5). Pass noise= to seed_mps() for that.')
+print('\nA trial chain chooses which basin the sweeps start in; it does not give them a way')
+print('to leave one (issue #5). Pass noise= to trial_mps() for that.')

@@ -675,7 +675,7 @@ mps = Mps.from_ci(dets, ncas, Dmax=64)     # ... or one built from a CI wavefunc
 mps.save('n2.mps.npz')
 
 chain = Mps.load('n2.mps.npz').to_chain()  # another process, a fresh session
-e, dw = drv.seed_mps(chain, max_bond=64, n_sweeps=4)
+e, dw = drv.trial_mps(chain, max_bond=64, n_sweeps=4)
 ```
 
 **Block-sparse, because the symmetry already says most of the array is zero.**
@@ -687,7 +687,7 @@ plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header. On CISD ch
 **Whether a chain can be measured is a fact about where it came from, so it is recorded rather
 than inferred.** There are two engine routes and they are not interchangeable. `export_mps()`
 gives the environment isometries — sites $1..K-2$, no edges, and not the retained centre: that
-seeds and it stores, but it is not a wavefunction, so `to_fcivec()` and `amplitude()` refuse it
+is a trial start and it stores, but it is not a wavefunction, so `to_fcivec()` and `amplitude()` refuse it
 (`origin` `engine-env`, and the constructor is `Mps.from_env_chain`, named for what it holds).
 `export_state()` adds the two-site centre, and `Mps.from_engine()` turns that into an `engine`
 state which measures like a CI-built one. The refusal is on `origin` rather than on the site count

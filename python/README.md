@@ -789,7 +789,7 @@ save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)     # dets_to_mps's output
 tensors, bond_qs, meta = load_mps(path)
 
 save_chain(path, drv.export_mps(), norb)                  # the engine's env chain
-chain, meta = load_chain(path)                            # ready for seed_mps
+chain, meta = load_chain(path)                            # ready for trial_mps
 ```
 
 `tensors` is a list of length `norb` with `None` at absent sites, so `tensors[k]` is always site
@@ -808,7 +808,7 @@ from mps_state import Mps
 
 mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or .load(path)
 Mps.from_env_chain(export_mps(), norb)     # a BASIS — see below; it will not measure
-mps.to_chain()      mps.save(path)         # what seed_mps takes; the file
+mps.to_chain()      mps.save(path)         # what trial_mps takes; the file
 mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
 mps.sparsity()      mps.canonical_error()  mps.fci_dim()
@@ -836,7 +836,7 @@ disagreeing with it. A partial chain takes them from the header if they were rec
 
 **Whether it can be measured is a fact about where it came from, so it is recorded, not
 inferred.** `Dmrg.export_mps()` gives the environment isometries — sites 1..K−2, no edges, and not
-the retained centre. That seeds and it stores, but it is not a wavefunction, so `to_fcivec` and
+the retained centre. That is a trial start and it stores, but it is not a wavefunction, so `to_fcivec` and
 `amplitude` refuse it (`origin` `'engine-env'`). The refusal is on `origin` rather than on the
 site count because a hand-completed chain would pass a site count and still not be a state.
 `is_measurable` answers the question without raising.
@@ -887,7 +887,7 @@ Both are right-canonical and both are the same wavefunction — the energies agr
 Schmidt spectra agree bond for bond. `ci_to_mps.mps_schmidt_weights(tensors)` is what shows the
 padding: zeros at the tail of a bond's spectrum, with the count above threshold the true rank.
 Keeping the engine's bases where they survive is deliberate, since those are what the engine holds
-and `to_chain()` handing them back is what makes the seed round trip faithful.
+and `to_chain()` handing them back is what makes the trial round trip faithful.
 
 **`to_fcivec` also has a size guard**, because it walks the chain once per (α, β) string pair —
 4,900 pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` overrides it,

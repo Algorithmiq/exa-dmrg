@@ -199,20 +199,20 @@ def test_it_round_trips_through_a_file(cell, n_sweeps, fwd, tmp_path):
 
 
 @pytest.mark.parametrize('n_sweeps,fwd', PARITY)
-def test_it_seeds_a_fresh_session_with_its_own_energy(cell, n_sweeps, fwd):
-    """The state's chain is still a seed chain: sites 1..K-2 of it are what `seed_mps` takes, so
-    a fresh session seeded from the exported state must reproduce the energy at seed time. This is
-    also the check that the re-gauged bases are the engine's own convention and not merely
-    self-consistent -- `seed_mps` validates sector ordering, sector purity and C^T C = 1, and
-    refuses anything else."""
+def test_it_starts_a_fresh_session_with_its_own_energy(cell, n_sweeps, fwd):
+    """The state's chain is still a trial chain: sites 1..K-2 of it are what `trial_mps` takes, so
+    a fresh session started from the exported state must reproduce the energy at export time.
+    This is also the check that the re-gauged bases are the engine's own convention and not
+    merely self-consistent -- `trial_mps` validates sector ordering, sector purity and C^T C = 1,
+    and refuses anything else."""
     import _dmrg_qops
     e_engine, _, mps, _ = run(cell, LOSSLESS, n_sweeps)
     s = _dmrg_qops.Dmrg(cell['h1e'], cell['eri'], cell['ecore'], sum(cell['nelec']), 0, gpu=True)
     try:
-        e_seeded = s.seed_mps(mps.to_chain(), LOSSLESS, 1)[0]
+        e_trial = s.trial_mps(mps.to_chain(), LOSSLESS, 1)[0]
     finally:
         s.cleanup()
-    assert abs(e_seeded - e_engine) < 1e-8, f'seeded {e_seeded} vs exported-from {e_engine}'
+    assert abs(e_trial - e_engine) < 1e-8, f'trial {e_trial} vs exported-from {e_engine}'
 
 
 def test_the_two_parities_give_the_same_state_at_different_widths(cell):
@@ -309,7 +309,7 @@ def test_a_ci_state_and_an_engine_state_are_the_same_kind_of_object(cell):
     directions included -- while `dets_to_mps` drops anything at or below `tol`. So an exported
     state can be wider than its own Schmidt ranks, carrying orthonormal directions with no
     amplitude in them. `from_engine` keeps them on purpose: those bases are the engine's, and
-    `to_chain()` handing them back is what makes the seed round trip faithful.
+    `to_chain()` handing them back is what makes the trial round trip faithful.
 
     Note where that padding is and is not visible. A re-gauge sweep will NOT find it: a
     right-canonical tensor read as a matrix has every singular value exactly 1, so orthonormalizing

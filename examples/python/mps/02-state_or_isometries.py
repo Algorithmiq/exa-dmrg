@@ -8,7 +8,7 @@ from, and that is recorded in `origin`:
 
     ci          built from a determinant list        the whole wavefunction    measures
     engine      Dmrg.export_state(), centre included the whole wavefunction    measures
-    engine-env  Dmrg.export_mps(), sites 1..K-2       isometries, no centre     seeds only
+    engine-env  Dmrg.export_mps(), sites 1..K-2       isometries, no centre     trial only
 
 The third one is a frame, not a vector in it: any unit vector of coefficients on its bond 1
 gives a valid normalized chain in that basis, so the chain cannot say which state was meant.
@@ -31,7 +31,7 @@ print('            to_fcivec   %s array, %d string pairs'
       % (state.to_fcivec().shape, state.fci_dim()))
 
 # ---- the same state as the engine's exchange form: isometries for sites 1..K-2
-chain = state.to_chain()                     # what Dmrg.seed_mps() takes
+chain = state.to_chain()                     # what Dmrg.trial_mps() takes
 basis = Mps.from_env_chain(chain, norb, n_elec=mol.nelectron, two_sz=0)
 print('\nbasis       %r' % basis)
 print('            is_measurable %s   sites %s' % (basis.is_measurable, basis.sites))
@@ -44,4 +44,4 @@ print('\nsites 1..%d are the same tensors in both: max |dT| = %.1e'
       % (norb - 2, max(abs(state.tensors[k] - basis.tensors[k]).max()
                        for k in range(1, norb - 1))))
 print('What the basis is missing is site 0 -- the amplitudes -- and it cannot be derived from')
-print('the isometries. Dmrg.export_state() carries it (see 06); seed_mps() re-solves for it.')
+print('the isometries. Dmrg.export_state() carries it (see 06); trial_mps() re-solves for it.')

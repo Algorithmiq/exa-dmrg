@@ -19,7 +19,7 @@ empty / α / β / doubly, one row per determinant, plus a coefficient each. An S
 they share every line of code below this point — and therefore every test.
 
 **A chain** is the engine's exchange form: one truncation matrix per site, sites $1..K-2$, in the
-layout `Dmrg.seed_mps()` consumes and `Dmrg.export_mps()` emits. It is a change of basis.
+layout `Dmrg.trial_mps()` consumes and `Dmrg.export_mps()` emits. It is a change of basis.
 
 **A state** is a wavefunction — every site present, the amplitudes included. `to_fcivec()` and
 `amplitude()` work on one.
@@ -61,9 +61,9 @@ So there are three ways to get a state, and they are not the same operation:
 |---|---|
 | a chain | a basis — a subspace, no state |
 | a chain + the centre (`export_state()`) | **the** state, exactly |
-| a chain + a Hamiltonian + a sweep (`seed_mps()`) | *a* state, re-derived in that basis |
+| a chain + a Hamiltonian + a sweep (`trial_mps()`) | *a* state, re-derived in that basis |
 
-The third is the seeding path, and it is why a chain is worth storing at all. After a converged
+The third is the trial-start path, and it is why a chain is worth storing at all. After a converged
 run on the same Hamiltonian it lands very close to the original; on a rotated one it deliberately
 gives you a different state, which is the CASSCF macroiteration case.
 

@@ -10,7 +10,7 @@ Three things here fail silently, so they are what the assertions are on.
     indices permutes a square-ish matrix: right shape, still an isometry, silently wrong. Gated
     elementwise on the index map, not on shapes.
   * THE BOND INDEX ORDER. Bonds are sector-contiguous in `ci_to_mps._qkey` order and the engine
-    chains onto that order. A loader that re-sorted would give a chain that seeds against a
+    chains onto that order. A loader that re-sorted would give a chain that starts against a
     mislabelled basis. Gated by requiring the tables back verbatim.
 
 And an ENERGY, which is the only check that sees the Eq. (13) sign convention -- a CISD
@@ -84,7 +84,7 @@ def test_round_trip_is_exact(ncas, na, nb, tmp_path):
 
 @pytest.mark.parametrize('ncas,na,nb', CASES)
 def test_bond_tables_come_back_verbatim(ncas, na, nb, tmp_path):
-    """Sector-contiguous `_qkey` order, index for index. A re-sorting loader seeds against a
+    """Sector-contiguous `_qkey` order, index for index. A re-sorting loader starts against a
     mislabelled basis and nothing else here would notice."""
     tensors, bond_qs, _ = chain_of(ncas, na, nb)
     save_mps(tmp_path / 'c.npz', tensors, bond_qs)
@@ -121,8 +121,8 @@ def test_tensors_to_chain_round_trips(ncas, na, nb):
 
 
 @pytest.mark.parametrize('ncas,na,nb', CASES)
-def test_a_seed_chain_survives_the_file(ncas, na, nb, tmp_path):
-    """`Dmrg.export_mps()` -> file -> `Dmrg.seed_mps()`, which is the path a user takes."""
+def test_a_trial_chain_survives_the_file(ncas, na, nb, tmp_path):
+    """`Dmrg.export_mps()` -> file -> `Dmrg.trial_mps()`, which is the path a user takes."""
     tensors, bond_qs, _ = chain_of(ncas, na, nb)
     chain = mps_env_isometries(tensors, bond_qs)
     save_chain(tmp_path / 's.npz', chain, ncas, n_elec=na + nb, two_sz=na - nb)
@@ -135,8 +135,8 @@ def test_a_seed_chain_survives_the_file(ncas, na, nb, tmp_path):
         assert [tuple(q) for q in x[2]] == [tuple(q) for q in y[2]], f'site {k + 1} kept_qn'
 
 
-def test_a_partial_file_still_makes_a_seed_chain(tmp_path):
-    """A seed chain is sites 1..K-2, which is exactly what a partial file holds -- so it converts,
+def test_a_partial_file_still_makes_a_trial_chain(tmp_path):
+    """A trial chain is sites 1..K-2, which is exactly what a partial file holds -- so it converts,
     and the identical chain comes back. Sites 0 and K-1 are never read."""
     tensors, bond_qs, _ = chain_of(6, 3, 3)
     chain = mps_env_isometries(tensors, bond_qs)
@@ -148,7 +148,7 @@ def test_a_partial_file_still_makes_a_seed_chain(tmp_path):
         assert np.array_equal(x[0], y[0]), f'site {k + 1} differs'
 
 
-def test_a_gap_inside_the_seed_range_is_refused():
+def test_a_gap_inside_the_trial_range_is_refused():
     """Missing an INTERIOR site is the real defect: the chain the engine walks has a hole in it."""
     tensors, bond_qs, _ = chain_of(6, 3, 3)
     holed = list(tensors)

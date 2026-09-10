@@ -23,8 +23,8 @@ the solver into an ordinary pyscf calculation and go.
 | `comparison_pyscf_vs_GPU.py` | against pyscf's own FCI solver |
 | `n2_6e6o_ccpvdz.py`, `dmrgscf_h8.py` | fuller cells |
 | `orbital_analysis.py` | entropies and mutual information after a run |
-| `ci_guess_cisd.py` | seeding the sweeps from a CI wavefunction |
-| `mps_restart.py`, `mps_export_seed.py` | reusing a converged MPS, in process and through a file |
+| `ci_guess_cisd.py` | starting the sweeps from a CI wavefunction |
+| `mps_restart.py`, `mps_export_trial.py` | reusing a converged MPS, in process and through a file |
 
 ## MPS storage
 
@@ -40,7 +40,7 @@ each of these can do with a chain.
 | `02-state_or_isometries.py` | a state and a basis are both MPS; only one is a wavefunction |
 | `03-truncation_cost.py` | what truncation costs: discarded weight, file size, energy |
 | `04-guess_from_determinants.py` | a guess written by hand, and the one constraint on it |
-| `05-seed_a_run_from_a_file.py` | seed a fresh run from a stored chain, against a cold start |
+| `05-start_a_run_from_a_file.py` | start a fresh run from a stored chain, against a cold start |
 | `06-export_the_engine_state.py` | take the engine's converged state out and measure it |
 
 ## The engine directly

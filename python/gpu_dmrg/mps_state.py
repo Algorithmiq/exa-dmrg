@@ -11,7 +11,7 @@ interface over them, so there is one code path under the gates.
     Mps.from_env_chain(chain, norb)      `Dmrg.export_mps()`'s triples: a BASIS, not a state
     Mps.load(path)                       a file
 
-    mps.to_chain()                       the triples `Dmrg.seed_mps` takes
+    mps.to_chain()                       the triples `Dmrg.trial_mps` takes
     mps.save(path)                       the block-sparse file
     mps.to_fcivec()                      a PySCF FCI-shaped array, size permitting
     mps.amplitude(occ)                   one coefficient
@@ -23,10 +23,11 @@ that gives a state. The two are not steps of each other; see `from_env_chain` fo
 cannot simply be attached to an exported chain.
 
 WHAT IT IS, AND WHETHER IT CAN BE MEASURED. `Dmrg.export_mps()` gives the environment
-isometries -- sites 1..K-2, no edges, and not the retained centre. That seeds, and it saves, but
-it is not a wavefunction, so `to_fcivec`/`amplitude` refuse it. The refusal is on `origin`
-(`ENGINE_ENV`) rather than on the site count, because being a basis is a fact about where the
-tensors came from: a hand-completed chain would pass a site count and still not be a state.
+isometries -- sites 1..K-2, no edges, and not the retained centre. That is a trial start, and it
+saves, but it is not a wavefunction, so `to_fcivec`/`amplitude` refuse it. The refusal is on
+`origin` (`ENGINE_ENV`) rather than on the site count, because being a basis is a fact about
+where the tensors came from: a hand-completed chain would pass a site count and still not be a
+state.
 `Dmrg.export_state()` is the route that does carry the centre, and `Mps.from_engine` turns it
 into a measurable `ENGINE` state. `is_measurable` answers the question directly.
 
@@ -50,7 +51,7 @@ CI = 'ci'
 """Built from a determinant list. The whole wavefunction, so it can be measured."""
 
 ENGINE_ENV = 'engine-env'
-"""`Dmrg.export_mps()`: the environment isometries, no centre and no edges. Seeds, does not
+"""`Dmrg.export_mps()`: the environment isometries, no centre and no edges. Starts a run, does not
 measure -- and that is a property of where it came from, not of how many sites happen to be
 there, so it is recorded rather than inferred."""
 
@@ -214,9 +215,9 @@ class Mps:
         """From `Dmrg.export_state()`: the engine's own converged state, as a wavefunction.
 
         This is the route `from_env_chain` cannot be. An exported chain is a BASIS -- no centre, no
-        edges -- so it seeds and nothing more; `export_state()` adds the two-site centre, which is
-        what the state was missing, and `origin` comes out `ENGINE`. Everything on this object
-        then works, `to_fcivec` included.
+        edges -- so it is a trial start and nothing more; `export_state()` adds the two-site
+        centre, which is what the state was missing, and `origin` comes out `ENGINE`. Everything
+        on this object then works, `to_fcivec` included.
 
         Two shapes arrive here, decided by the parity of the sweep count, and the difference is
         not cosmetic:
@@ -250,7 +251,7 @@ class Mps:
         the padded case as zeros at the tail of a bond's spectrum, and the two parities agree
         spectrum for spectrum. Keeping the engine's bases where they survive is deliberate: they
         are what the engine holds, and handing them back through ``to_chain()`` is what makes the
-        seed round trip faithful.
+        trial round trip faithful.
         """
         norb = int(state['norb'])
         bond = int(state['center_bond'])
@@ -365,10 +366,10 @@ class Mps:
     # --------------------------------------------------------------------------------- export
 
     def to_chain(self):
-        """The ``(C, block_qn, kept_qn)`` triples `Dmrg.seed_mps` takes -- sites 1..K-2.
+        """The ``(C, block_qn, kept_qn)`` triples `Dmrg.trial_mps` takes -- sites 1..K-2.
 
         Checks the last bond against `init_renorm_block`'s 4-state basis on the way out, so a
-        chain that could not be seeded raises here rather than inside the engine.
+        chain that could not be a trial start raises here rather than inside the engine.
         """
         return mps_io.tensors_to_chain(self.tensors, self.bond_qs)
 
@@ -418,8 +419,8 @@ class Mps:
     # --------------------------------------------------------------------------------- checks
 
     def canonical_error(self, side='right'):
-        """Max |X - I| per site. Right-canonicality is what the engine's reseed path depends on;
-        a nonzero value here does not crash, it returns a wrong energy.
+        """Max |X - I| per site. Right-canonicality is what the engine's trial-start path
+        depends on; a nonzero value here does not crash, it returns a wrong energy.
 
         Structural, so an environment basis is fine to check -- it just has to be complete.
         """
@@ -446,8 +447,9 @@ class Mps:
         if self.origin == ENGINE_ENV:
             raise ValueError(
                 f'Mps.{what}: this came from Dmrg.export_mps(), which exports the environment '
-                'isometries — sites 1..K-2, no edges and no retained centre. It seeds; it is not '
-                'a wavefunction. Use Mps.from_engine(drv.export_state()) instead: same retained '
-                'state, with the centre, so it measures. (Or pass origin=' + repr(ENGINE) +
+                'isometries — sites 1..K-2, no edges and no retained centre. It is a trial '
+                'start; it is not a wavefunction. Use Mps.from_engine(drv.export_state()) '
+                'instead: same retained state, with the centre, so it measures. (Or pass '
+                'origin=' + repr(ENGINE) +
                 ' if you have completed the chain yourself.)')
         self._require_complete(what)

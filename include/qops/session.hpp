@@ -71,8 +71,8 @@ struct MpsSite {
     std::vector<SZ> kept_qn;  // basis of orbitals site..K-1     (== block_qn of site-1)
 };
 
-// The retained MPS as a STATE, where export_mps() gives only the chain that seeds one. What that
-// chain leaves out is exactly what makes an MPS a wavefunction: the two-site centre Ψ.
+// The retained MPS as a STATE, where export_mps() gives only the chain a trial start uses. What
+// that chain leaves out is exactly what makes an MPS a wavefunction: the two-site centre Ψ.
 //
 // A sweep half leaves ONE isometry chain fresh — the other belongs to the previous half — so this
 // exports the fresh side and says which it is. Transporting Ψ along the chain instead would go

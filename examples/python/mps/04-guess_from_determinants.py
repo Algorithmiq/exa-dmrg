@@ -1,4 +1,4 @@
-"""A guess written by hand: determinants -> MPS -> the chain the engine seeds from.
+"""A guess written by hand: determinants -> MPS -> the chain the engine starts from.
 
     python 04-guess_from_determinants.py
 
@@ -9,8 +9,8 @@ is pyscf's. One row per determinant, one occupation per orbital:
     0 = empty      1 = alpha      2 = beta      3 = doubly
 
 One constraint, and it is the only one: the LAST orbital must appear in all four occupations
-across the list, because the engine chains a seed onto a block whose basis is exactly those four
-states. A guess that never populates it is refused rather than renormalized against a
+across the list, because the engine chains a trial chain onto a block whose basis is exactly
+those four states. A guess that never populates it is refused rather than renormalized against a
 mislabelled basis.
 """
 
@@ -49,4 +49,4 @@ print('              to_chain OK, %d sites, C shapes %s'
       % (len(chain), ', '.join('%dx%d' % c.shape for c, _, _ in chain)))
 print('              canonical %.1e   discarded %.1e'
       % (max(mps.canonical_error()), mps.meta['discarded']))
-print('\nHand it to a fresh session with Dmrg.seed_mps(chain, max_bond, n_sweeps) -- see 05.')
+print('\nHand it to a fresh session with Dmrg.trial_mps(chain, max_bond, n_sweeps) -- see 05.')
