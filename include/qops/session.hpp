@@ -140,7 +140,7 @@ class QopsSession {
     // it isolates a trial_mps() bug from a converter bug. Throws without a retained state.
     std::vector<MpsSite> export_mps() const;
 
-    // SEED a chain built OUTSIDE the engine and sweep from it. Downstream this is restart()'s
+    // TAKE a chain built OUTSIDE the engine and sweep from it. Downstream this is restart()'s
     // machinery — the warm-up rebuilds every renormalized block against fd_ and only the
     // isometries are taken (SessionState::isometries_only) — but the chain comes from the caller
     // instead of a previous run, so it cannot be trusted the way a retained one can and is

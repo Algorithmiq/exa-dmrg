@@ -6,7 +6,7 @@
 // It gates BOTH directions, which are different claims:
 //   dense -> block -> dense   the reconstruction is faithful (the original stage-C2.2 check);
 //   block -> dense -> block   an EXPORTED BlockC re-imports to the IDENTICAL object, structure
-//                             included -- the §2b export/seed exchange format. That one compares
+//                             included -- the §2b export/trial exchange format. That one compares
 //                             the stored slices, sector lists and dims, not just the densification:
 //                             two BlockCs can densify identically while carrying different block
 //                             structure, and a trial chain renormalizes against the STRUCTURE.
@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
         const BlockC bce = blockc_from_dense(Ce, fh.env.qn, fh.MR, /*sysSide=*/false);
         const double de = maxdiff(bce.to_dense(), Ce);
 
-        // block -> dense -> block: the §2b export/seed direction. `qn` and blockDim are exactly the
+        // block -> dense -> block: the §2b export/trial direction. `qn` and blockDim are exactly the
         // metadata the exchange format carries alongside the dense matrix, so this re-import is the
         // one trial_mps() will perform on a chain that came from outside the engine.
         std::string wsys = "-", wenv = "-";

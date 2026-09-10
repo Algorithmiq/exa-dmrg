@@ -18,7 +18,7 @@
 //      shifted basis cannot land there by accident, and it is orders of magnitude cheaper than
 //      the cold sweeps it replaces.
 //  (c) N2 truncated — a restart is NEVER WORSE than the state it resumes from (variational). It
-//      is deliberately NOT required to be identical: below the ceiling the seed starts in a
+//      is deliberately NOT required to be identical: below the ceiling the trial starts in a
 //      different, better basin, which is the entire point.
 //  (d) N2 truncated — trial and cold agree on the ROTATED Hamiltonian. A better starting point
 //      must not change WHERE a converged run lands, only how fast it gets there.

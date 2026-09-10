@@ -1182,8 +1182,8 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
   // externally-built MPS. Only the isometry chain carries over, so unlike a
   // plain resume the warm-up still RUNS; it just takes each CenvBc[k] instead
   // of deriving it, and grow_renorm_left_bs below rebuilds Rblk against the new
-  // `ints`. That is the whole difference: seeding replaces the SOURCE of the
-  // isometries, never the recursion.
+  // `ints`. That is the whole difference: a trial start replaces the SOURCE
+  // of the isometries, never the recursion.
   const bool trial_start = resume && keep->isometries_only;
   if (resume) {
     if (keep->K != K || keep->n_elec != n_elec || keep->two_sz != two_sz)
@@ -1577,7 +1577,7 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
   // entirely: the retained state already carries the full block chain of its
   // final sweep (plus the never-truncated edge init blocks from its own
   // warm-up). TRIAL START runs it — the blocks have to be rebuilt for the new
-  // Hamiltonian — but seeds the isometries.
+  // Hamiltonian — but takes the isometries.
   if (!resume || trial_start) {
     set_blas_threads(omp_get_max_threads());
     Rblk[K - 1] = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
@@ -1614,16 +1614,16 @@ double run_dmrg_qops(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond,
       double tp = prof ? now() : 0; // attribute the warm-up to the same phase
                                     // timers as the sweep, so
       if (trial_start) {                 // its summary tree reads
-        // SEEDED site: take the supplied right-canonical isometry instead of
-        // deriving one    the from this Hamiltonian's block-H eigenbasis.
-        // Skipping build_env_dotblocks +      same way lowest_h_eigvecs is also
-        // why a trial start's warm-up is much cheaper than a cold one — that dense
-        // per-site eigensolve is the warm-up's dominant cost.
+        // TRIAL site: take the supplied right-canonical isometry instead of
+        // deriving one from this Hamiltonian's block-H eigenbasis. Skipping
+        // build_env_dotblocks + lowest_h_eigvecs is also why a trial start's
+        // warm-up is much cheaper than a cold one — that dense per-site
+        // eigensolve is the warm-up's dominant cost.
         if (use_ooc)
           CenvBc[k] = loadCe(k);
         // The chain is self-consistent by construction (CenvBc[k].blockDim ==
         // CenvBc[k+1].keptDim, and 4 at the K-1 edge), so a mismatch means the
-        // seed does not belong to this chain. Hard error, never a silent
+        // trial chain does not belong to this run. Hard error, never a silent
         // renormalization against the wrong basis — the same rule the MPI
         // device-region layout follows.
         if (CenvBc[k].empty())

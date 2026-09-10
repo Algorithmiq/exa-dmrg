@@ -170,7 +170,7 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain, int max_bond, i
                 bad("trial_mps site " + std::to_string(s.site) + ": C element " +
                     std::to_string(i) + " is not finite");
     }
-    // Under MPI every rank must seed the IDENTICAL chain: the isometries fix the renormalized
+    // Under MPI every rank must pass the IDENTICAL chain: the isometries fix the renormalized
     // bases, ranks that disagree build different block structures and the per-Davidson-iteration
     // Allreduce then sums partial σ of different operators. Checksum + compare against rank 0
     // rather than broadcast the chain — this is a caller bug (each rank converted its own CI
@@ -292,7 +292,7 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain, int max_bond, i
     st_.max_bond = max_bond;
     st_.use_ooc = opts_.ooc;
     st_.CenvBc = std::move(env);
-    // The seed carries isometries and nothing else: no operator blocks (there was no previous
+    // The trial chain carries isometries and nothing else: no operator blocks (there was no previous
     // Hamiltonian to renormalize any against) and no Ψ. That is exactly restart()'s trial start
     // contract, so the driver's existing path applies unchanged — an empty psi0 lands in an
     // already-empty guess slot and the first bond starts from Davidson's deterministic seed.

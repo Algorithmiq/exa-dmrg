@@ -95,7 +95,7 @@ int main(int argc, char** argv) {
     const int NSWEEP = argc > 3 ? std::atoi(argv[3]) : 3;
     int failures = 0;
 
-    // ------------------------------------------------- (a) fresh-session seed == restart, exactly
+    // ------------------------------------------------- (a) fresh-session trial == restart, exactly
     QopsSession ref(n2, n2.nelec, 0, QopsOptions{});
     const double e_cold = ref.compute(M, NSWEEP, /*warmup_bond=*/4);
     const std::vector<MpsSite> chain = ref.export_mps();
