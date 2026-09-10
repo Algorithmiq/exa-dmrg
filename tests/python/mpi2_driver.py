@@ -12,7 +12,7 @@ skips when it has fewer orbitals than ranks.
 
 Expects, at every rank count: the DMRG-CASCI energy equal to pyscf's own CASCI for the same
 cell, the same energy and RDMs on every rank bit for bit, the out-of-core energy equal to the
-in-memory one, and a converged CASSCF at or below the fixed-orbital CASCI.
+in-memory one, and a converged CASSCF equal to pyscf's own CASSCF for the same cell.
 
 Catches:
 
@@ -310,19 +310,23 @@ def main():
         mcscf_run.max_cycle_macro = macro_cap
         say('       max_cycle_macro = %d, lockstep only, convergence not asserted' % macro_cap)
     e_scf = mcscf_run.kernel()[0]
-    # The absolute reference is cell-specific. dmrgscf publishes a number for CAS(4,4) of this
-    # system, so that stays the check; the scaled cell has none, and computing one with
-    # mcscf.CASSCF would gate on which basin pyscf's optimizer finds (#4). There the check is the
-    # variational inequality instead: optimizing the orbitals cannot leave the energy above the
-    # fixed-orbital CASCI at the same bond dimension.
-    E_REF = -108.913786407955       # dmrgscf's published reference for CAS(4,4) of this system
+    # pyscf's own CASSCF on the same mean field, measured once and pinned. Pinned and not
+    # computed here: calling mcscf.CASSCF would gate on which basin its optimizer finds (#4).
+    # An unlisted cell keeps the variational bound instead.
+    E_SCF_REF = {
+        (4, 4): -108.913786407955,        # dmrgscf's published reference for this system
+        (10, 10): -109.014807335891,      # pyscf CASSCF, N2/cc-pVDZ at 1.4 A
+    }
+    ref = E_SCF_REF.get((ncas, nelecas))
     if macro_cap:
         # No energy claim: a capped run is not at its optimum. The agree() calls below carry the
         # claim that matters here: every rank did the same work and holds the same answer.
         say('       E = %.12f (not a converged value; capped run)' % e_scf)
-    elif (ncas, nelecas) == (4, 4):
-        check(abs(e_scf - E_REF) < 1e-7, 'DMRGSCF reaches the published reference',
-              'E = %.12f, dE = %+.3e' % (e_scf, e_scf - E_REF))
+    elif ref is not None:
+        check(bool(mcscf_run.converged), 'DMRGSCF converged')
+        # 1e-7 and no tighter: two rank counts of the same cell differ from each other by 2e-08.
+        check(abs(e_scf - ref) < 1e-7, 'DMRGSCF reaches the pyscf CASSCF reference',
+              'E = %.12f, dE = %+.3e' % (e_scf, e_scf - ref))
     else:
         check(bool(mcscf_run.converged), 'DMRGSCF converged')
         check(e_scf <= e_casci + 1e-8,
