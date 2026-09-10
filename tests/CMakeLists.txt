@@ -500,7 +500,16 @@ add_test(NAME pyscf_dmrgci_mpi2
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+
+# The same 2 ranks on the large cell. M=512 is the cheapest point that still reproduces pyscf's
+# CASCI: M=128 misses it by 1.4e-04, and 256, 512 and 1024 agree with each other to 4e-14 while
+# 512 is the smallest that converges every solve in 2 sweeps (82 s, against 100 s and 128 s).
+add_test(NAME pyscf_dmrgci_mpi2_large
+         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
+                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
+    ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # No separate CASSCF gate for #27: reproducing the divergence takes ~14 macroiterations and is a
 # race. The design is the guarantee instead, with rank 0 deciding anything nondeterministic and
@@ -534,15 +543,20 @@ set_tests_properties(twogpu_2rank PROPERTIES
 # mpi_gate.py places the ranks with srun or with mpirun and a hostfile, whichever the site
 # provides; tests/multinode/ is the same thing outside ctest.
 #
-# The cell follows the rank count (mpi2_driver.py cell_for): at np=8 these run CAS(10,10) M=1024,
-# not the CAS(4,4) the 2-rank gates use, because four orbitals is fewer bonds than ranks, no rank
-# owns anything, and the answer is measurably wrong there for that reason alone. It also avoids
-# CAS(8,8), which deadlocks cross-node in the default mode (#25).
+# Both cells at 8 ranks, named by the gate. CAS(4,4) is expected to skip there: four orbitals
+# cannot cover eight ranks, so no rank owns part of the chain. Registered anyway rather than
+# omitted, so the limit is reported by the run instead of asserted in a comment.
 add_test(NAME pyscf_dmrgci_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
+    ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
+
+add_test(NAME pyscf_dmrgci_multinode_small
+         COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
+                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+set_tests_properties(pyscf_dmrgci_multinode_small PROPERTIES
+    ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
 # The distribution claim, across the boundary. No new assertion: twogpu_2rank's bound is already
 # np-generic — worst < (0.5 + 0.5/np) * solo — and its device check is already node-scoped.
@@ -610,8 +624,8 @@ set_tests_properties(
 # node in the allocation. That is why qops_sweep_mpi2 and qops_ooc_mpi2 appear here for the first
 # time: they had no self-skip of their own to declare, and now they do.
 set_tests_properties(
-  pyscf_dmrgci_mpi2 twogpu_2rank
-  pyscf_dmrgci_multinode twogpu_multinode
+  pyscf_dmrgci_mpi2 pyscf_dmrgci_mpi2_large twogpu_2rank
+  pyscf_dmrgci_multinode pyscf_dmrgci_multinode_small twogpu_multinode
   qops_sweep_mpi2 qops_ooc_mpi2
   qops_gpu qops_gpu_renorm qops_gpu_renorm_oddl cuda_gemm cuda_resident
   qops_sweep_gpu qops_sweep_gpu_rolling qops_sweep_gpu_mpi2 qops_sweep_gpu_devred_mpi2

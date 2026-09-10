@@ -7,7 +7,8 @@
 Covers `gpu_dmrg_scf` above one rank: the integral broadcast, the device mapping, the energy and
 both RDM families, out-of-core, orbital synchronization, and a CASSCF through the
 micro-iteration path. Every check is written over the rank count with an allreduce or an
-allgather, so any np works; the cell follows it, see cell_for().
+allgather, so any np works. The cell comes from DMRG_TEST_CELL, set by the gate, and the run
+skips when it has fewer orbitals than ranks.
 
 Expects, at every rank count: the DMRG-CASCI energy equal to pyscf's own CASCI for the same
 cell, the same energy and RDMs on every rank bit for bit, the out-of-core energy equal to the
@@ -108,33 +109,11 @@ def corrupt(x, scale=1e-3):
     return y
 
 
-def cell_for(size):
-    """The active space, chosen so the ranks have something to own. Returns (ncas, nelecas, M).
-
-      np <= 4   CAS(4,4)   M=200    unchanged, bit for bit, so the published DMRGSCF reference
-                                    stays the check.
-      np >  4   CAS(10,10) M=1024   M = 4**(ncas//2) is the exact bond dimension, so the pyscf
-                                    CASCI comparison stays an equality rather than a tolerance.
-
-    CAS(4,4) is three bonds, so above four ranks there are more ranks than bonds, no rank owns
-    part of the partition, and the answer comes back wrong and non-deterministically so (issue
-    #25): five samples spanning 2.8 mHa, all below exact CASCI and so variationally impossible.
-    A gate cannot tell "the engine is broken" from "this cell cannot spread over these ranks".
-
-    Not the obvious CAS(8,8): it is one of the cells that deadlocks across nodes in the default
-    P/Q mode (issue #25, where ncas 4, 8 and 12 hang at np=8 and 6, 10 and 14 do not), which
-    would make this gate red for a reason it does not own.
-
-    DMRG_TEST_CELL="ncas,nelecas,M" overrides all of it. The gates never set it; tests/multinode/
-    does, to point this file at a cell chosen to hang rather than to pass.
-    """
-    spec = os.environ.get('DMRG_TEST_CELL', '').strip()
-    if spec:
-        ncas, nelecas, bond = (int(f) for f in spec.split(','))
-        return ncas, nelecas, bond
-    if size <= 4:
-        return 4, 4, 200
-    return 10, 10, 1024
+# The cell, named by the gate and not derived from the rank count, so what is tested does not
+# depend on how it is run. "ncas,nelecas,M"; CAS(8,8) is avoided because it deadlocks across
+# nodes in the default P/Q mode (#25, where ncas 4, 8 and 12 hang at np=8 and 6, 10 and 14 do
+# not), which would make this gate red for a reason it does not own.
+CELL = tuple(int(f) for f in os.environ.get('DMRG_TEST_CELL', '4,4,200').split(','))
 
 
 def main():
@@ -144,6 +123,15 @@ def main():
 
     if SIZE < 2:
         print('SKIP: needs at least 2 ranks; launch with mpirun -n 2', flush=True)
+        return 0
+
+    # Fewer orbitals than ranks leaves some rank owning no part of the chain: the run hangs, or
+    # returns a wrong non-deterministic energy (#25, five CAS(4,4) samples at np=8 spanning
+    # 2.8 mHa, all below exact CASCI). Not a defect this gate owns. Every rank reads the same
+    # CELL and SIZE, so the skip is unanimous.
+    if SIZE > CELL[0]:
+        print('SKIP: CAS(%d,%d) over %d ranks: %d orbitals cannot cover %d ranks'
+              % (CELL[0], CELL[1], SIZE, CELL[0], SIZE), flush=True)
         return 0
 
     # The skip decision must be unanimous: one rank skipping while another proceeds into a
@@ -168,7 +156,7 @@ def main():
     from gpu_dmrg_scf import DMRGCI, DMRGSCF, local_rank
 
     # ---------------------------------------------------------------- the system
-    # N2/cc-pVDZ, active space chosen by rank count: see cell_for().
+    # N2/cc-pVDZ, active space from CELL.
     b = 1.4
     mol = gto.Mole()
     mol.build(verbose=0, output=None,
@@ -178,7 +166,7 @@ def main():
     m.conv_tol = 1e-12
     m.scf()
 
-    ncas, nelecas, max_bond = cell_for(SIZE)
+    ncas, nelecas, max_bond = CELL
     say('\ncell: CAS(%d,%d) M=%d  (%d rank(s))' % (ncas, nelecas, max_bond, SIZE))
 
     # ------------------------------------------------- 2. one GPU per rank, GPU taken
@@ -352,9 +340,8 @@ def main():
     #
     # Across rank counts the agreement is to a tolerance, not bitwise: the ownership map is
     # `mod n_p` (@eq-owner), so a different np deals the pairs into different groups and the
-    # sigma allreduce sums a different grouping of partials. ncas/M are on the line because
-    # cell_for() makes them a function of np, so two RESULT lines only compare when they name
-    # the same cell.
+    # sigma allreduce sums a different grouping of partials. ncas/M are on the line so two
+    # RESULT lines only compare when they name the same cell.
     say('RESULT np=%d nodes=%d ncas=%d M=%d E_casci=%.17g E_scf=%.17g'
         % (SIZE, len(set(COMM.allgather(MPI.Get_processor_name()))),
            ncas, max_bond, e_casci, e_scf))

@@ -68,15 +68,17 @@ than a result of the run. Delete both deadlock rungs when the issue closes.
 The last two are a pair, and the pairing is what gives the first one meaning: the same cell that
 does not finish inside a 420 s cap in the default mode completes in seconds with `pq_stored=1`.
 
-## Why the cell changes with the rank count
+## The cell
 
-`mpi2_driver.cell_for()` picks CAS(4,4) at np ≤ 4 and CAS(10,10) above it. Four orbitals is three
-bonds, so at np=8 there are more ranks than bonds, no rank owns anything (`working_ranks = 0/8`,
-~0.1 MiB each), and the answer measurably *is* wrong there for that reason alone.
+Each gate names its own cell in `DMRG_TEST_CELL="ncas,nelecas,M"`, so what is tested does not
+depend on how it is run. Both cells run at every rank count, and the driver skips when the cell
+has fewer orbitals than ranks.
 
-CAS(10,10) rather than the obvious CAS(8,8): `M = 4**5 = 1024` is the exact bond dimension, so the
-PySCF CASCI oracle stays a hard equality, and it passes at np=8 in *both* P/Q modes. CAS(8,8) is
-one of the cells that deadlocks (#25 — ncas 4, 8 and 12 hang at np=8; 6, 10 and 14 do not), so it
-belongs in the reproducer, not in a gate meant to be green.
+CAS(4,4) is that case at np=8: four orbitals cannot cover eight ranks, no rank owns anything
+(`working_ranks = 0/8`, ~0.1 MiB each), and the answer measurably *is* wrong for that reason
+alone. The gate is still registered, so the run reports the limit rather than hiding it.
 
-`DMRG_TEST_CELL="ncas,nelecas,M"` overrides the choice; the ctest gates never set it.
+CAS(10,10) rather than the obvious CAS(8,8): it passes at np=8 in *both* P/Q modes, while
+CAS(8,8) deadlocks (#25 — ncas 4, 8 and 12 hang at np=8; 6, 10 and 14 do not), so CAS(8,8)
+belongs in the reproducer, not in a gate meant to be green. `M=512` reproduces the PySCF CASCI
+oracle to 3e-09 and is the cheapest point that does.

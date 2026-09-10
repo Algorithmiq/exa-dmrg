@@ -98,9 +98,11 @@ rung() {
 }
 
 # ---------------------------------------------------------------------------------- correctness
-# The scaled cell (mpi2_driver.cell_for: CAS(10,10) M=1024 above np=4). Everything the single-node
-# gate proves, on a layout where the integral broadcast crosses the fabric.
-rung mpi2 900 -- "$TESTS/mpi2_driver.py"
+# Both cells, named here as the ctest gates name them. Everything the single-node gate proves,
+# on a layout where the integral broadcast crosses the fabric. The small one skips: four
+# orbitals cannot cover eight ranks.
+rung mpi2       900 DMRG_TEST_CELL=10,10,512 -- "$TESTS/mpi2_driver.py"
+rung mpi2_small 900 DMRG_TEST_CELL=4,4,200   -- "$TESTS/mpi2_driver.py"
 
 # The working set must still distribute when the ranks are not on one box. Bound is np-generic.
 rung distrib 900 -- "$TESTS/twogpu_2rank.py"
