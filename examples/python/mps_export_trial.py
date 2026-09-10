@@ -1,4 +1,4 @@
-"""Export the MPS to a file and restart from it: `Dmrg.export_mps()` / `Dmrg.seed_mps()`.
+"""Export the MPS to a file and restart from it: `Dmrg.export_mps()` / `Dmrg.trial_mps()`.
 
 N2/cc-pVDZ CAS(8,8). Converge once, write the isometry chain to an .npz, then seed a FRESH
 session from that file — first on the same Hamiltonian, then on a rotated one, which is the
@@ -8,7 +8,7 @@ built against the old integrals and are always rebuilt.
 `mps_restart.py` is the same idea without the file, `restart()` inside one process.
 
     OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build \\
-        python -u <repo>/examples/python/mps_export_seed.py
+        python -u <repo>/examples/python/mps_export_trial.py
 
 OMP_NUM_THREADS=1 because `get_h1eff()` is not reproducible under threaded BLAS (issue #6) and
 the runs below must see identical integrals.
@@ -94,7 +94,7 @@ print('saved                : %s  (%.0f KiB)' % (path, os.path.getsize(path) / 1
 
 # ---- same Hamiltonian, one sweep each: does the state survive the file?
 s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)    # a session that never computed anything
-e_seed1, _ = s.seed_mps(load_chain(path), M, 1)
+e_seed1, _ = s.trial_mps(load_chain(path), M, 1)
 s.cleanup()
 s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)
 e_cold1, _ = s.compute(M, 1, M // 2)
@@ -118,15 +118,15 @@ sw_restart = src.sweeps_done()
 src.cleanup()
 
 s = q.Dmrg(h1r, g2r, ecore, NELECAS, 0, gpu=True)
-e_file, _ = s.seed_mps(load_chain(path), M, SWEEPS, e_conv=E_CONV)
+e_file, _ = s.trial_mps(load_chain(path), M, SWEEPS, e_conv=E_CONV)
 s.cleanup()
 os.remove(path)
 
 print('\nrotated H, cold       : E = %.12f  (%d sweeps)' % (e_cold, sw_cold))
 print('rotated H, restart()  : E = %.12f  (%d sweeps)' % (e_restart, sw_restart))
 print('rotated H, from file  : E = %.12f  (%+.2e vs restart)' % (e_file, e_file - e_restart))
-print('\nrestart() and seed_mps() are the same reseed; any residual between them is the retained')
+print('\nrestart() and trial_mps() are the same trial start; any residual between them is the retained')
 print('Psi that restart() passes to the first Davidson solve and a fresh seed does not have.')
 print('Cold and seeded need not agree at a truncated M — a seed decides which fixed point a')
 print('noiseless sweep finds (issue #5), which is why both restart flags are opt-in. Pass a')
-print('noise= schedule to seed_mps()/restart() to let the sweeps leave the basin they land in.')
+print('noise= schedule to trial_mps()/restart() to let the sweeps leave the basin they land in.')

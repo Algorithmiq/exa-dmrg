@@ -552,8 +552,8 @@ would catch.
 
 Runnable: [`examples/python/mps_restart.py`](../examples/python/mps_restart.py) for the in-process
 restart (the engine call, then the same DMRGSCF with and without the flag), and
-[`examples/python/mps_export_seed.py`](../examples/python/mps_export_seed.py) for taking the chain
-*out* of the session — `export_mps()` to a file and `seed_mps()` back on a fresh one.
+[`examples/python/mps_export_trial.py`](../examples/python/mps_export_trial.py) for taking the chain
+*out* of the session — `export_mps()` to a file and `trial_mps()` back on a fresh one.
 
 ### CI starting guess
 
@@ -640,7 +640,7 @@ from ci_to_mps import as_dets, cisd_dets, ci_to_dets, dets_to_chain
 
 dets = cisd_dets(myci)                         # (U)CISD amplitudes, no dense FCI vector
 dets = ci_to_dets(civec, norb, nelec)          # ... or a dense CI/CASCI vector, or an SCIvector
-chain, disc = dets_to_chain(dets, ncas, Dmax=64)          # ready for Dmrg.seed_mps
+chain, disc = dets_to_chain(dets, ncas, Dmax=64)          # ready for Dmrg.trial_mps
 ```
 
 `as_dets` accepts **two encodings of that list** and normalizes them to one:
@@ -720,7 +720,7 @@ e    = back.ravel() @ direct_spin1.contract_2e(h2e, back, norb, nelec).ravel() +
 Untruncated that reproduces the source wavefunction's energy exactly (1.8e-15 on a LiH/STO-3G
 CISD); truncated, it degrades in step with the discarded weight.
 
-**Hand it to the engine** with `Dmrg.seed_mps(chain, max_bond, n_sweeps)`. It takes exactly what
+**Hand it to the engine** with `Dmrg.trial_mps(chain, max_bond, n_sweeps)`. It takes exactly what
 `mps_env_isometries` returns, works on a *fresh* session (nothing needs to be retained first), and
 rides the same reseed path as `restart()`: the renormalized blocks are still built by the warm-up
 against this session's integrals, so what carries over is the correlation structure, not any
@@ -728,7 +728,7 @@ operator. `Dmrg.export_mps()` is the inverse and emits the same format.
 
 ```python
 chain, disc = dets_to_chain(dets, ncas, Dmax=64)
-e, dw = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).seed_mps(chain, max_bond=64, n_sweeps=4)
+e, dw = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(chain, max_bond=64, n_sweeps=4)
 ```
 
 The chain is validated before the session is touched — sector-ordering, sector purity of every
@@ -740,11 +740,11 @@ cold start at the same bond dimension is 2.5e-03.
 One thing the engine side deliberately cannot check: **the eq. 13 phase is invisible to it.**
 Bipartitioned at a bond the phase factorizes into a diagonal ±1 gauge on the renormalized states,
 so it changes the basis vectors but never their span, never the singular values, and therefore
-never the seeded energy (`test_ci_seed.test_the_seed_is_blind_to_the_eq13_phase` asserts this as
+never the seeded energy (`test_ci_trial.test_the_seed_is_blind_to_the_eq13_phase` asserts this as
 an invariant). The numpy energy check above is the only place that error is ever visible.
 
 Gates: `ctest -R ci_to_mps` for the decomposition (pure numpy — neither a GPU nor the built
-extension), `ctest -R qops_seed` for the engine side (no pyscf), and `test_ci_seed.py` for the
+extension), `ctest -R qops_trial` for the engine side (no pyscf), and `test_ci_trial.py` for the
 join.
 
 ### Bond-dimension ladders: drive the session, not the solver

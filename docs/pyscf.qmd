@@ -248,8 +248,8 @@ twice, identical but for the flag:
 
 `examples/python/mps_restart.py` runs both halves of that — the engine call directly, then the
 same DMRGSCF with and without the flag — on a cell sized for about two minutes. The state never
-leaves the process there; `examples/python/mps_export_seed.py` is the other half, taking the
-chain out through `export_mps()` to a file and back in through `seed_mps()` on a fresh session.
+leaves the process there; `examples/python/mps_export_trial.py` is the other half, taking the
+chain out through `export_mps()` to a file and back in through `trial_mps()` on a fresh session.
 
 ::: {.callout-warning title="Off by default: on a hard cell the seed costs accuracy"}
 Take the energies in that table with care. A full-CASSCF comparison confounds two things, the
@@ -341,13 +341,13 @@ different orbital. On N₂/STO-3G it moves the energy by 1.6e-01 Ha.
 #### The seed's bond dimension {.unnumbered}
 
 `ci_guess_bond` is **the seeded run's warm-up dimension**, not an internal detail of the
-conversion. The reseed path adopts each supplied isometry verbatim instead of deriving one from
+conversion. The trial-start path adopts each supplied isometry verbatim instead of deriving one from
 a block-Hamiltonian eigenbasis, so the chain's bond dimensions *are* the environment block
 dimensions and **`warmup_bond` does not apply**.
 
 It defaults to `max_bond`, not to `warmup_bond`, which is the less obvious choice and worth the
 sentence: `warmup_bond` exists to bound the dense per-site eigensolve — the warm-up's dominant
-cost, growing as $\dim^2$ through the lossless knee — and a reseed does not perform that
+cost, growing as $\dim^2$ through the lossless knee — and a trial start does not perform that
 eigensolve at all. Capping the seed would pay for a cost that is not incurred, and measurably:
 at `warmup_bond`, H₂O/6-31g CAS(8,8) lands at +1.31e-03 in 12 sweeps against +1.13e-03 in 6.
 Nor is the wider cap usually expensive, because a CI wavefunction's exact MPS rank is small —
@@ -788,7 +788,7 @@ Install, troubleshooting and the full validation record are in
 [`python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/VALIDATION.md).
 Runnable examples — plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
 `UCASSCF`, a PySCF-vs-GPU comparison, and for the two starting guesses `mps_restart.py`,
-`mps_export_seed.py` and `ci_guess_cisd.py` — live in
+`mps_export_trial.py` and `ci_guess_cisd.py` — live in
 [`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python).
 The gates are
 [`tests/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests/python).

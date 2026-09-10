@@ -78,7 +78,7 @@ for Dmax in (16, 8, 4):
           % (Dmax, dc, e_d, e_d - myci.e_tot))
 
 
-# ---- 2. the engine: seed_mps against a cold start
+# ---- 2. the engine: trial_mps against a cold start
 q = _import_qops()
 chain, _ = ci_to_mps.dets_to_chain(dets, norb, Dmax=M)
 
@@ -86,7 +86,7 @@ chain, _ = ci_to_mps.dets_to_chain(dets, norb, Dmax=M)
 def engine(seeded, n_sweeps, e_conv=0.0):
     s = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True)
     try:
-        e = (s.seed_mps(chain, M, n_sweeps, e_conv=e_conv) if seeded
+        e = (s.trial_mps(chain, M, n_sweeps, e_conv=e_conv) if seeded
              else s.compute(M, n_sweeps, 0, e_conv))[0]     # warmup_bond = 0: best cold start
         return e, s.sweeps_done()
     finally:

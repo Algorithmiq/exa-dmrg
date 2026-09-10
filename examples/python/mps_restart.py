@@ -18,7 +18,7 @@ that dominates a cold warm-up is exactly the part that disappears.
 
 Note this is a RUNTIME restart — the state never leaves the process. To take the chain OUT of
 the session (to a file, to another process, or from a CI wavefunction that no session produced),
-see `mps_export_seed.py` for `export_mps()`/`seed_mps()` and `ci_guess_cisd.py` for the CI route.
+see `mps_export_trial.py` for `export_mps()`/`trial_mps()` and `ci_guess_cisd.py` for the CI route.
 
 Do not confuse it with `project()`, its mirror image:
 

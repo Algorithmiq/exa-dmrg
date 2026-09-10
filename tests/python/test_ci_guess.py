@@ -60,7 +60,7 @@ class StubDmrg:
     """Enough of `_dmrg_qops.Dmrg` for `_solve` to complete, recording every call.
 
     Same shape as `test_approx_schedule.StubDmrg` and for the same reason — a real object keeps
-    the recorded arguments readable in a failure message — plus `seed_mps`, which is the call
+    the recorded arguments readable in a failure message — plus `trial_mps`, which is the call
     this file exists to observe.
     """
 
@@ -74,8 +74,8 @@ class StubDmrg:
                                    warmup_bond=warmup_bond, e_conv=e_conv, noise=list(noise)))
         return -7.88, 3e-4
 
-    def seed_mps(self, chain, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=()):
-        StubDmrg.calls.append(dict(kind='seed_mps', chain=chain, max_bond=max_bond,
+    def trial_mps(self, chain, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=()):
+        StubDmrg.calls.append(dict(kind='trial_mps', chain=chain, max_bond=max_bond,
                                    n_sweeps=n_sweeps, e_conv=e_conv, noise=list(noise)))
         return -7.88, 3e-4
 
@@ -126,7 +126,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
             setattr(s, k, v)
         s.kernel(self.h1e, self.eri, self.norb, self.nelec, ci0=ci0, ecore=0.0)
         self.last_solver = s
-        return [c for c in StubDmrg.calls if c['kind'] in ('compute', 'seed_mps')][0]
+        return [c for c in StubDmrg.calls if c['kind'] in ('compute', 'trial_mps')][0]
 
     # ---------------------------------------------------------------- the default
 
@@ -169,7 +169,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         for label, guess in (('cisd', 'cisd'), ('dets', self.dets), ('occ', occ),
                              ('civec', self.civec), ('chain', chain0)):
             call = self.solve(ci_guess=guess)
-            self.assertEqual(call['kind'], 'seed_mps', msg=f'{label} did not seed')
+            self.assertEqual(call['kind'], 'trial_mps', msg=f'{label} did not seed')
             seen[label] = call['chain']
 
         ref = seen['cisd']
@@ -184,7 +184,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
                                  (list(map(tuple, qb)), list(map(tuple, kb))),
                                  msg=f'{label}: site {k} quantum numbers differ')
 
-    def test_the_chain_is_shaped_the_way_seed_mps_requires(self):
+    def test_the_chain_is_shaped_the_way_trial_mps_requires(self):
         """`C` is (4*|block_qn|, |kept_qn|) and adjacent sites name the same basis. The engine
         re-validates all of this, but a failure there is a raise from C++ with none of the
         Python context that says which guess produced it."""
@@ -216,7 +216,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         pays +1.8e-04 and six extra sweeps for it.
         """
         call = self.solve(ci_guess='cisd')
-        self.assertEqual(call['kind'], 'seed_mps')
+        self.assertEqual(call['kind'], 'trial_mps')
         self.assertGreater(max(self._bond_dims(call)), WARMUP_BOND,
                            'the seed was capped at warmup_bond, which does not apply here')
         self.assertLessEqual(max(self._bond_dims(call)), MAX_BOND)
@@ -266,20 +266,20 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         """The case the previous test exists to protect: a CASSCF macroiteration passes the
         token AND `ci_guess` is set. The seed must still happen."""
         call = self.solve(ci_guess='cisd', _ci0=7)
-        self.assertEqual(call['kind'], 'seed_mps')
+        self.assertEqual(call['kind'], 'trial_mps')
 
     def test_ci0_overrides_the_attribute_for_one_call(self):
         call = self.solve(ci_guess=None, _ci0=self.dets)
-        self.assertEqual(call['kind'], 'seed_mps')
+        self.assertEqual(call['kind'], 'trial_mps')
 
     def test_an_unknown_policy_string_raises(self):
         """A string is unambiguous user intent, so a typo must not silently start cold."""
         with self.assertRaisesRegex(ValueError, 'ci_guess must be'):
             self.solve(ci_guess='ccsd')
 
-    def test_unrestricted_integrals_reach_seed_mps(self):
+    def test_unrestricted_integrals_reach_trial_mps(self):
         """The tuple convention — `(h_a, h_b)` and `(g_aa, g_ab, g_bb)` from UCASCI — has its own
-        route through `_build_seed`, and the doubled-AO mean-field it needs is not exercised by
+        route through `_build_trial`, and the doubled-AO mean-field it needs is not exercised by
         any restricted case. `InternalCisdIsTheMolecularCisd` proves that construction is the
         right Hamiltonian; this proves the solver actually takes it there.
         """
@@ -297,12 +297,12 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         s.max_bond, s.warmup_bond, s.n_sweeps = 16, 8, 4
         s.ci_guess = 'cisd'
         s.kernel(h1e, eri, 5, (4, 2), ecore=ecore)
-        call = [c for c in StubDmrg.calls if c['kind'] in ('compute', 'seed_mps')][0]
-        self.assertEqual(call['kind'], 'seed_mps')
+        call = [c for c in StubDmrg.calls if c['kind'] in ('compute', 'trial_mps')][0]
+        self.assertEqual(call['kind'], 'trial_mps')
         self.assertEqual(len(call['chain']), 3)          # sites 1..norb-2
 
     def test_the_noise_schedule_reaches_the_seeded_path(self):
-        """`ci_guess` routes to `seed_mps` instead of `compute`, so it is its own chance to drop
+        """`ci_guess` routes to `trial_mps` instead of `compute`, so it is its own chance to drop
         the schedule — and a seeded run that silently lost it looks exactly like one where the
         schedule did not help. The seed picks the basin, the schedule is what can leave it."""
         sched = [1e-3, 1e-4]
@@ -327,7 +327,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         permutation wiring, so the amplitudes are held fixed.
         """
         call = self.solve(ci_guess=self.dets, reorder='fiedler')
-        self.assertEqual(call['kind'], 'seed_mps')
+        self.assertEqual(call['kind'], 'trial_mps')
         order = self.last_solver._order
         self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
 

@@ -95,7 +95,7 @@ from utils import (_bcast_integrals, _c, _check_one_gpu_per_rank,  # noqa: F401
                    device_pci_bus_id, exchange_interaction_matrix, fiedler_order,
                    invert_order, launcher_size,
                    local_rank, ordering_cost, reorder_integrals, spin_orbital_index)
-from ci_guess import build_seed, looks_like_ci_guess
+from ci_guess import build_trial, looks_like_ci_guess
 from dmrg_analysis import (analyze_convergence, rdm_energy_residual,  # noqa: F401
                            spin_square)
 
@@ -340,11 +340,11 @@ class DMRGCI(lib.StreamObject):
         # `ci_guess` seeds from a CI wavefunction instead, on the branch that would otherwise
         # start cold. `'cisd'` runs (U)CISD on the active space internally; see `ci_guess`.
         #
-        # `ci_guess_bond` IS THE SEEDED RUN'S WARM-UP DIMENSION: the reseed branch of
+        # `ci_guess_bond` IS THE SEEDED RUN'S WARM-UP DIMENSION: the trial-start branch of
         # `run_dmrg_qops` takes each supplied isometry verbatim instead of deriving one from a
         # block-H eigenbasis, so the chain's bond dimensions ARE the environment block
         # dimensions and `warmup_bond` does not apply. It defaults to max_bond rather than
-        # warmup_bond because that cap exists to bound the dense per-site eigensolve a reseed
+        # warmup_bond because that cap exists to bound the dense per-site eigensolve a trial start
         # skips; carrying it over costs H2O/6-31g CAS(8,8) +1.8e-04 and six extra sweeps.
         self.ci_guess = None                # None/'off' | 'cisd' | dets | CI vector | chain
         self.ci_guess_bond = None           # seed bond dim = the warm-up's; None = max_bond
@@ -354,7 +354,7 @@ class DMRGCI(lib.StreamObject):
         # `noise` is the third answer to #5 and the only one that lets a sweep LEAVE a basin
         # rather than choose which one it starts in — per-sweep perturbative amplitudes, sweep s
         # at noise[s], later sweeps clean. Applies to every path (`compute`, `restart`,
-        # `seed_mps`, the 'fiedler-mi' probe), so a run cannot end up partly noisy. Off by
+        # `trial_mps`, the 'fiedler-mi' probe), so a run cannot end up partly noisy. Off by
         # default: it changes the energy of every non-converged sweep, and the schedule has to be
         # chosen for the cell. Typical: [1e-4]*4 + [1e-5]*2. See `_noise_schedule`.
         self.noise = None                   # None/[] = off | per-sweep amplitudes
@@ -488,7 +488,7 @@ class DMRGCI(lib.StreamObject):
 
         ``ci0`` is honoured when it is a starting guess this solver understands — a
         dense CI/CASCI vector, an ``SCIvector``, a determinant list, an isometry
-        chain, or ``'cisd'`` — and IGNORED otherwise (see `_build_seed`). The
+        chain, or ``'cisd'`` — and IGNORED otherwise (see `_build_trial`). The
         persistent equivalent is the ``ci_guess`` attribute, which is what to set
         for CASSCF. ``verbose`` arrives as a Logger, and
         ``tol``/``max_memory``/``max_cycle`` as kwargs; all are swallowed.
@@ -587,7 +587,7 @@ class DMRGCI(lib.StreamObject):
         else:
             # A retained MPS beats any CI guess, so the seed is only ever built on the branch
             # that would otherwise start cold — the two never compete.
-            chain = self._build_seed(ci0, h0, g0, norb, (na, nb), log)
+            chain = self._build_trial(ci0, h0, g0, norb, (na, nb), log)
             self.cleanup()                  # the session holds at most one MPS
             self._drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
             if chain is None:
@@ -595,13 +595,13 @@ class DMRGCI(lib.StreamObject):
                                           warmup_bond=self.warmup_bond, e_conv=e_conv,
                                           noise=noise)
             else:
-                e, dw = self._drv.seed_mps(chain, self.max_bond, n_sweeps, e_conv=e_conv,
+                e, dw = self._drv.trial_mps(chain, self.max_bond, n_sweeps, e_conv=e_conv,
                                            noise=noise)
         self._mps_key = key
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
 
-    def _build_seed(self, ci0, h, g, norb, nelec, log):
-        """Resolve ``ci0``/``ci_guess`` and hand it to `ci_guess.build_seed`. Chain, or None.
+    def _build_trial(self, ci0, h, g, norb, nelec, log):
+        """Resolve ``ci0``/``ci_guess`` and hand it to `ci_guess.build_trial`. Chain, or None.
 
         ``ci0`` wins over the attribute when it is a guess this solver understands, and is
         otherwise IGNORED — PySCF passes ``mc.ci`` back as ``ci0`` on every CASSCF
@@ -621,7 +621,7 @@ class DMRGCI(lib.StreamObject):
                       '(PySCF hands back our own opaque token)', type(ci0).__name__)
 
         Dmax = min(self.ci_guess_bond or self.max_bond, self.max_bond)
-        chain, ndet, disc = build_seed(
+        chain, ndet, disc = build_trial(
             guess, h, g, norb, nelec, Dmax, tol=self.ci_guess_tol,
             max_dets=self.ci_guess_max_dets,
             order=None if self._order is None else self._order,

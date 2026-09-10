@@ -22,7 +22,7 @@ freely. It does not rank them: which guess suits which cell is still an open que
 | lever | what it changes | cost | interface |
 |---|---|---|---|
 | orbital order | the chain layout, before anything runs | free, or one small solve | `reorder` |
-| a retained MPS | the *source* of the warm-up isometries | cheaper than the warm-up it replaces | `mps_restart`, `seed_mps` |
+| a retained MPS | the *source* of the warm-up isometries | cheaper than the warm-up it replaces | `mps_restart`, `trial_mps` |
 | a CI wavefunction | the isometries, built from a CI vector | one CI solve | `ci_guess` |
 
 The perturbative `noise` schedule is deliberately **not** one of them. It perturbs the sweep
@@ -79,7 +79,7 @@ rather than to seeding:
 | `restart()` | the isometries | the Hamiltonian | CASSCF macroiterations |
 
 Usage is in [MPS restart across macroiterations](../pyscf.qmd#sec-restart); an externally
-built chain enters through the same door via `export_mps`/`seed_mps`.
+built chain enters through the same door via `export_mps`/`trial_mps`.
 
 ## A CI wavefunction
 
@@ -101,7 +101,7 @@ adaptation layer:
   need. A left-canonical chain has identical tensor shapes at every site, would pass any
   dimension check, and would then renormalize the operators against a non-orthonormal basis —
   a wrong energy rather than an exception. Chapter 3 spells out the shape convention.
-- **the bond dimensions come from the chain.** The reseed branch *adopts* each supplied
+- **the bond dimensions come from the chain.** The trial-start branch *adopts* each supplied
   isometry rather than deriving one, so the seeded chain's bonds are the warm-up's block
   dimensions.
 

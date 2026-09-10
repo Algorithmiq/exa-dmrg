@@ -87,7 +87,7 @@ wavefunction into an MPS (their eq. 11), which is why that decomposition drops o
 point without a re-canonicalization step; `ci_to_mps.dets_to_mps` implements it.
 
 One consequence worth stating explicitly, because it is easy to read the seed as a mere
-initialization: the reseed branch **adopts** each supplied isometry rather than deriving one, so
+initialization: the trial-start branch **adopts** each supplied isometry rather than deriving one, so
 the chain's bond dimensions *are* the warm-up's environment block dimensions. The warm-up cap
 (`warmup_bond`) is not applied on that path — there is no per-site eigensolve for it to bound —
 and the decomposition's own $D_{\max}$ takes its place. The SVD is exact for the same reason the
@@ -96,9 +96,9 @@ which an approximate factorization would have to restore with a QR anyway. It is
 truncating, since a CI wavefunction of bounded excitation rank has a small exact MPS rank — 197
 for the 20543-determinant CISD of C₂H₄/cc-pVDZ, at which point the decomposition is lossless.
 
-`QopsSession::seed_mps` is that entry point: it takes the chain as dense matrices plus the
+`QopsSession::trial_mps` is that entry point: it takes the chain as dense matrices plus the
 quantum numbers of the two bases each one connects, rebuilds the block structure, and hands the
-result to the same `reseed` branch. A chain from a previous run cannot be wrong in the ways an
+result to the same trial-start branch. A chain from a previous run cannot be wrong in the ways an
 external one can, so seeding validates before it commits — sector-ordering, adjacent sites naming
 the same basis, and, the load-bearing one, **sector purity**. `blockc_from_dense` infers each kept
 state's quantum number from its column's dominant row, which is exact for anything the engine
@@ -121,8 +121,8 @@ there — and measured across the traps this repo documents, that change is not 
 improvement: on stretched N$_2$/cc-pVDZ CAS(10,10) the seeded run converges consistently
 $1.5$–$2 \times 10^{-4}$ **above** a cold one, at every bond dimension tried. The engines that
 restart routinely (block2) pair it with a perturbative noise term. This engine now has one too
-(`noise`, a per-sweep schedule on `compute`/`project`/`restart`/`seed_mps`), which is what makes a
-restart safe to lean on; the restart itself stays opt-in, since a reseed with no schedule still
+(`noise`, a per-sweep schedule on `compute`/`project`/`restart`/`trial_mps`), which is what makes a
+restart safe to lean on; the restart itself stays opt-in, since a trial start with no schedule still
 inherits whichever basin the incoming chain sat in.
 
 ## Step 1 — Solve the bond eigenproblem
@@ -281,8 +281,8 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 | prediction | — | `predict_forward_bs`, `predict_backward_bs` | `src/qops/renorm_bs.cpp` |
 | sweep driver, `e_conv` | — | `run_dmrg_qops` | `src/qops/dmrg_qops.cpp` |
 | extrapolation ladder | @eq-extrapolation | `QopsSession::project` | `src/qops/session.cpp` |
-| MPS seed / restart on a new $H$ | — | `QopsSession::restart`, the `reseed` branch of the warm-up | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
-| Seeding an externally built chain | Li [-@li2021] eqs. 5–13 | `QopsSession::export_mps` / `seed_mps`, `ci_to_mps.dets_to_mps` | `src/qops/session.cpp`, `python/ci_to_mps.py` |
+| MPS seed / restart on a new $H$ | — | `QopsSession::restart`, the trial-start branch of the warm-up | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
+| Seeding an externally built chain | Li [-@li2021] eqs. 5–13 | `QopsSession::export_mps` / `trial_mps`, `ci_to_mps.dets_to_mps` | `src/qops/session.cpp`, `python/ci_to_mps.py` |
 
 ## References {.unnumbered}
 
