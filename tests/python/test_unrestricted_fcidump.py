@@ -2,7 +2,7 @@
 """`unrestricted_FCIDUMP` — does the file say what the integrals said?
 
 This writer is the outbound half of the starting-guess path: an
-active space leaves here as a file and comes back as an SCI wavefunction that seeds the
+active space leaves here as a file and comes back as an SCI wavefunction that starts the
 sweep. Its whole difficulty is one function, `_interleaved` — SBD's `_UHF` build reads
 spin-orbital labels that alternate spin every index (1,2 = orbital 0 alpha/beta; 3,4 =
 orbital 1 alpha/beta), *not* the contiguous alpha-block-then-beta-block layout Qiskit and

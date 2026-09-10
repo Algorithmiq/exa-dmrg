@@ -1,11 +1,11 @@
 """Gate for the CI -> right-canonical MPS converter (`ci_to_mps.dets_to_mps`).
 
 The converter implements Li 2021, Electron. Struct. 3 014001 §2.2, and its output is meant to be
-handed to the engine's reseed path as the environment isometry chain. Two properties carry all
+handed to the engine's trial-start path as the environment isometry chain. Two properties carry all
 the risk, and neither one crashes when it breaks:
 
   * RIGHT-canonicality. `CenvBc[k]` is a truncation matrix; if its columns are not orthonormal the
-    seeded warm-up renormalizes the operators against a non-orthonormal basis and returns a wrong
+    trial warm-up renormalizes the operators against a non-orthonormal basis and returns a wrong
     energy, quietly. A left-canonical chain -- which is what a left-to-right SVD sweep produces,
     and what this function used to return -- has exactly this failure mode, and its tensors have
     plausible shapes throughout.
@@ -122,7 +122,8 @@ def test_bond_quantum_numbers(ncas, na, nb):
 
 def test_single_site_bond_matches_engine_site_order():
     """The last bond spans one orbital, so it must come out as the 4 site states in the engine's
-    kSiteQN order -- that is what `init_renorm_block` builds and what the seed chains onto."""
+    kSiteQN order -- that is what `init_renorm_block` builds and what the trial chain
+    attaches to."""
     dets, vals = sector_dets(6, 3, 3, seed=3)
     _, bond_qs, _ = dets_to_mps(dets, vals, 6)
     assert [tuple(q) for q in bond_qs[5]] == QLOC
@@ -146,7 +147,7 @@ def test_env_isometry_layout(ncas, na, nb):
                 np.testing.assert_allclose(C[n * Dr + r, :], tensors[k][:, n, r], atol=0, rtol=0)
         np.testing.assert_allclose(C.T @ C, np.eye(Dl), atol=1e-11)
 
-    # blockDim of CenvBc[k] is keptDim of CenvBc[k+1] -- the self-consistency the reseed path
+    # blockDim of CenvBc[k] is keptDim of CenvBc[k+1] -- the self-consistency the trial-start path
     # validates with a hard error.
     for j in range(len(isos) - 1):
         assert isos[j][0].shape[0] // 4 == isos[j + 1][0].shape[1]
@@ -216,7 +217,7 @@ def test_pyscf_fci():
     assert err < 1e-11, f'max amplitude error {err:.3e}'
     assert max(mps_canonical_error(tensors, 'right')) < 1e-10
     assert [tuple(q) for q in bond_qs[0]] == [(sum(mol.nelec), mol.nelec[0] - mol.nelec[1])]
-    mps_env_isometries(tensors, bond_qs)          # must not raise: the chain can seed the engine
+    mps_env_isometries(tensors, bond_qs)          # must not raise: the chain can start the engine
 
 
 def _rayleigh(mf, vec, norb, nelec):
@@ -264,7 +265,7 @@ def test_cisd_energy_survives_the_conversion():
     np.testing.assert_allclose(back, fcivec, atol=1e-10)      # signs included, element by element
     e_mps = _rayleigh(mf, back, norb, mol.nelec)
     assert abs(e_mps - e_ref) < 1e-9, f'energy moved by {e_mps - e_ref:.3e} through the conversion'
-    mps_env_isometries(tensors, bond_qs)          # and it is still a chain the engine can seed
+    mps_env_isometries(tensors, bond_qs)          # and it is still a chain the engine can start
 
 
 def test_the_energy_gate_detects_a_sign_error():
@@ -411,7 +412,7 @@ def test_a_scattered_frozen_set_is_refused():
 
 # ------------------------------------------------- reorder_dets: the fermionic sign
 #
-# Determinants name ORBITALS; a seeded chain names SITES. With `DMRGCI.reorder` active those
+# Determinants name ORBITALS; a trial chain names SITES. With `DMRGCI.reorder` active those
 # differ, and renaming orbital i to site inv[i] leaves each spin string's creation operators
 # out of ascending order. Restoring it costs the parity of the induced permutation. Dropping
 # that sign leaves every |coefficient|, the norm, and every sector population untouched.
@@ -604,7 +605,7 @@ def test_the_threshold_and_the_budget_are_different_cuts():
 
 
 def test_dmax_is_a_hard_cap_even_with_degenerate_singular_values():
-    """`Dmax` is the seeded run's warm-up dimension, so overshooting it is a run that starts
+    """`Dmax` is the trial run's warm-up dimension, so overshooting it is a run that starts
     wider than asked for. A per-sector `s >= threshold` count does overshoot whenever the
     smallest kept singular value is degenerate across sectors -- which a symmetric wavefunction
     produces at almost every bond, so this is the common case, not a corner.

@@ -6,7 +6,7 @@ alpha/beta) two-body integrals could be fed into SBD's `_UHF` build.
 Here it is the **outbound half of the starting-guess path**: the active space an
 `mcscf.UCASCI`/`UCASSCF` hands us is exactly `(h1e_a, h1e_b)` + `(eri_aa, eri_ab, eri_bb)`
 from `get_h1eff()`/`get_h2eff()`, and this is how that same active space reaches an external
-SCI solver whose wavefunction then seeds the sweep. So it is
+SCI solver whose wavefunction then starts the sweep. So it is
 installed code, not a scratch script — but it is a module of its own rather than part of
 `gpu_dmrg_scf`, because it shares nothing with the fcisolver: no engine import, no session,
 no MPI, and the format it writes is *SBD's*, not one the engine reads.

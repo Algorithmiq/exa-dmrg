@@ -28,10 +28,11 @@ from gpu_dmrg_scf import DMRGCI                               # noqa: E402
 
 MAX_BOND = 16
 WARMUP_BOND = 8
-SEED_BOND = MAX_BOND   # The seed REPLACES the warm-up — the reseed path takes each isometry
-                       # verbatim rather than deriving one — so the chain's bond dimension IS the
-                       # warm-up's. It still defaults to max_bond, not warmup_bond: see
-                       # test_the_seed_bond_dimension_is_max_bond_not_the_warm_up_one.
+TRIAL_BOND = MAX_BOND  # The trial REPLACES the warm-up — the trial-start path takes each
+                       # isometry verbatim rather than deriving one — so the chain's bond
+                       # dimension IS the warm-up's. It still defaults to max_bond, not
+                       # warmup_bond: see
+                       # test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one.
 
 
 class InternalCisdIsTheMolecularCisd(unittest.TestCase):

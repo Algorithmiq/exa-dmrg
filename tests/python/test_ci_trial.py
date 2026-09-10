@@ -11,7 +11,7 @@ The two halves of this path are gated separately and neither one alone is enough
 
 What is left, and what this file is, is the JOIN: hand the engine a chain that pyscf produced and
 ask whether the state it starts from is the state the chain describes. The criterion is the one
-that matters -- the energy has to be right AT SEED TIME. A trial run converging to the right
+that matters -- the energy has to be right ON THE FIRST SWEEP. A trial run converging to the right
 answer proves nothing, because a cold run gets there too.
 
 The measured payoff, LiH/STO-3G at 1.6 A, one sweep each, against the FAIREST cold reference

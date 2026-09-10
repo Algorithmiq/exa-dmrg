@@ -417,7 +417,7 @@ set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 # Registered separately for the same reason as pyscf_contract: pure numpy, no CUDA device and no
 # built extension, so a build failure cannot mask it. ~1 s.
 # What it proves, all of it silent-failure territory: the chain is RIGHT-canonical and provably
-# not left-canonical (a left-canonical chain has the right shapes everywhere and would seed the
+# not left-canonical (a left-canonical chain has the right shapes everywhere and would start the
 # env warm-up against a non-orthonormal basis — wrong energy, no crash); the env row index really
 # is c*blockDim + r, checked element by element rather than by shape, since swapping the two
 # indices leaves an isometry of the same size; bonds are sector-CONTIGUOUS and in kSiteQN order,
@@ -446,7 +446,7 @@ set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 # records it, and repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now).
 # test_ci_trial.py is the JOIN between ci_to_mps and qops_trial — those two gate the conversion
 # and the engine separately, and neither answers whether a chain pyscf produced gives the right
-# energy AT SEED TIME. It needs pyscf and a device, so it is generated here, not beside
+# energy ON THE FIRST SWEEP. It needs pyscf and a device, so it is generated here, not beside
 # ci_to_mps.
 #
 # One gate per file, not one for the directory (issue #20). As a single invocation the whole

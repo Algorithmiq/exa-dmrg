@@ -236,7 +236,7 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
                PySCF's (alpha-string, beta-string) ordering to occupation-number ordering.
         dvals: (ndet,) coefficients matching ``dets``.
         Dmax:  HARD bond-dimension cap; ``None`` keeps every state above ``tol``.
-               THIS IS THE SEEDED RUN'S STARTING BOND DIMENSION, not just a conversion detail:
+               THIS IS THE TRIAL RUN'S STARTING BOND DIMENSION, not just a conversion detail:
                ``run_dmrg_qops``' trial-start path takes each ``CenvBc[k]`` verbatim instead of
                deriving it from a block-H eigenbasis, so the chain's bond dimensions ARE the
                warm-up's environment dimensions and ``warmup_bond`` is bypassed entirely.
