@@ -413,7 +413,7 @@ add_test(
 set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 
 # ci_to_mps — ci_to_mps.dets_to_mps, the CI wavefunction -> right-canonical MPS decomposition
-# (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the reseed path its isometry chain.
+# (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the trial-start path its isometry chain.
 # Registered separately for the same reason as pyscf_contract: pure numpy, no CUDA device and no
 # built extension, so a build failure cannot mask it. ~1 s.
 # What it proves, all of it silent-failure territory: the chain is RIGHT-canonical and provably
@@ -444,7 +444,7 @@ set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 # make_rdm1s ATOM cases were expectedFailure against a retained-state engine defect until it was
 # fixed (2026-08-05) and are now its regression gate; tests/python/SOLVED-qops-rdm-atoms.md
 # records it, and repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now).
-# test_ci_seed.py is the JOIN between ci_to_mps and qops_seed — those two gate the conversion
+# test_ci_trial.py is the JOIN between ci_to_mps and qops_trial — those two gate the conversion
 # and the engine separately, and neither answers whether a chain pyscf produced gives the right
 # energy AT SEED TIME. It needs pyscf and a device, so it is generated here, not beside
 # ci_to_mps.

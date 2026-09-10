@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""The CI starting guess: a CI wavefunction -> the isometry chain ``Dmrg.seed_mps`` takes.
+"""The CI starting guess: a CI wavefunction -> the isometry chain ``Dmrg.trial_mps`` takes.
 
 `ci_to_mps` does the conversion and imports no pyscf; this is the layer above it that does —
 running (U)CISD on the active-space Hamiltonian, and recognizing the forms a caller may hand
@@ -17,13 +17,13 @@ from pyscf import ao2mo
 
 from ci_to_mps import ci_to_dets, cisd_dets, dets_to_chain
 
-__all__ = ['build_seed', 'looks_like_ci_guess']
+__all__ = ['build_trial', 'looks_like_ci_guess']
 
 
 # ------------------------------------------------------------------ form recognition
 
 def _looks_like_chain(x):
-    """``[(C, block_qn, kept_qn), ...]`` — what `Dmrg.export_mps` returns and `seed_mps` takes."""
+    """``[(C, block_qn, kept_qn), ...]`` — what `Dmrg.export_mps` returns and `trial_mps` takes."""
     if not isinstance(x, (list, tuple)) or not len(x):
         return False
     e = x[0]
@@ -48,7 +48,7 @@ def _looks_like_dets(x):
 
 
 def looks_like_ci_guess(x):
-    """Is ``x`` something `build_seed` can use?
+    """Is ``x`` something `build_trial` can use?
 
     Applied to PySCF's ``ci0`` only, never to the ``ci_guess`` attribute: an explicit attribute
     is user intent and may fail loudly, while ``ci0`` is whatever CASSCF hands back — for this
@@ -139,7 +139,7 @@ def _cas_cisd_dets(h, g, norb, nelec, tol=1e-8, max_dets=None, log=None):
 
     The same format an external solver would hand in, so nothing downstream knows where the
     guess came from. Never materializes a dense FCI vector. The list is in the INCOMING orbital
-    order; `build_seed` permutes it into chain order.
+    order; `build_trial` permutes it into chain order.
     """
     from pyscf import ci
     mf = _cas_mean_field(h, g, norb, nelec)
@@ -150,7 +150,7 @@ def _cas_cisd_dets(h, g, norb, nelec, tol=1e-8, max_dets=None, log=None):
     dets = cisd_dets(myci, tol=tol, max_dets=max_dets)
     if log is not None:
         if not myci.converged:
-            log.warn('ci_guess = cisd: the internal CISD did not converge; seeding from it '
+            log.warn('ci_guess = cisd: the internal CISD did not converge; the trial from it '
                      'anyway, but the guess may be poor')
         # The aufbau reference is an assumption about the incoming orbital order, so measure it
         # rather than trust it.
@@ -160,15 +160,15 @@ def _cas_cisd_dets(h, g, norb, nelec, tol=1e-8, max_dets=None, log=None):
         if ref < 0.5:
             log.warn('ci_guess = cisd: the largest CISD amplitude is %.3f, so the aufbau '
                      'reference is not dominant in this orbital order. CISD is a poor '
-                     'description here and the seed will reflect that.', ref)
+                     'description here and the trial will reflect that.', ref)
     return dets
 
 
-# ------------------------------------------------------------------------ the seed
+# ------------------------------------------------------------------------ the trial
 
-def build_seed(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None,
+def build_trial(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None,
                order=None, comm=None, log=None):
-    """``guess`` → an isometry chain for `Dmrg.seed_mps`, or None for ``'off'``.
+    """``guess`` → an isometry chain for `Dmrg.trial_mps`, or None for ``'off'``.
 
     ``guess`` is ``'cisd'``, a determinant list in either encoding, a dense CI vector or
     ``SCIvector``, or an already-built chain (returned as is: it is already in SITE order and
@@ -193,9 +193,9 @@ def build_seed(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None,
                          "vector or an isometry chain; got %r" % guess)
 
     if isinstance(guess, str):
-        # CISD is an iterative solve, so rank 0's is everyone's — ranks seeded differently
+        # CISD is an iterative solve, so rank 0's is everyone's — ranks given different chains
         # build different bases, and Allreducing a partial sigma across those is silent
-        # nonsense. `seed_mps` checksums the chain, and this keeps that a backstop rather than
+        # nonsense. `trial_mps` checksums the chain, and this keeps that a backstop rather than
         # the common case. The DETERMINANTS travel: a chain at M = 1000 is gigabytes.
         dets = (_cas_cisd_dets(h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log)
                 if comm is None or comm.Get_rank() == 0 else None)

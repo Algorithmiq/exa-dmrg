@@ -12,7 +12,7 @@ chain of formats, each one the input of the next:
       -> `ci_encoding`                       occupation-number form + the paper's Eq. (13) phase
       -> `dets_to_mps`                       per-sector SVD sweep (Li 2021 §2.2)
       -> `mps_env_isometries`                the layout `CenvBc` stores
-      -> `Dmrg.seed_mps`
+      -> `Dmrg.trial_mps`
 
 `dets_to_chain` is that whole tail in one call. The determinant list is the interchange format
 on purpose: an internally computed (U)CISD and a determinant list handed in from outside are
@@ -130,7 +130,7 @@ def as_dets(dets, ncas, max_dets=None, min_coeff=0.0):
 
     Dropping determinants is not free and not hidden by the later SVD truncation: measured, the
     fidelity loss against the untruncated chain is exactly HALF the coefficient weight dropped,
-    independent of ``Dmax``. It is still usually the right trade for a seed — on C2H4/cc-pVDZ
+    independent of ``Dmax``. It is still usually the right trade for a trial — on C2H4/cc-pVDZ
     CISD the top 5000 of 20543 determinants carry 99.69 % of the weight, costing 1.5e-3 in
     fidelity where the chain's own Dmax = 50 truncation already costs 2.1e-2.
     """
@@ -199,7 +199,7 @@ def ci_encoding(dets, ncas, verbose=False) -> tuple[np.ndarray, np.ndarray]:
 # Sector order within a bond. Ascending (N, -2Sz), which on a single orbital reproduces QLOC —
 # and therefore the engine's kSiteQN (include/qops/blocksparse.hpp) — exactly. That is not
 # cosmetic: the last bond of the chain has to line up index-for-index with the 4-state basis
-# `init_renorm_block` builds, or the seed cannot be chained onto it. See mps_env_isometries.
+# `init_renorm_block` builds, or the trial cannot be chained onto it. See mps_env_isometries.
 def _qkey(q):
     return (q[0], -q[1])
 
@@ -207,9 +207,9 @@ def _qkey(q):
 def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
     """CI wavefunction -> RIGHT-canonical MPS, per Li 2021 (Electron. Struct. 3 014001) §2.2.
 
-    Right-canonical because that is the form this engine seeds. The DMRG warm-up builds the
+    Right-canonical because that is the form this engine takes. The DMRG warm-up builds the
     environment chain leftward from orbital K-1 and stores one isometry per site in ``CenvBc``
-    (``src/qops/dmrg_qops.cpp``); the reseed path adopts those isometries verbatim and rebuilds
+    (``src/qops/dmrg_qops.cpp``); the trial-start path adopts those isometries verbatim and rebuilds
     every operator block around them. A left-canonical chain -- what the previous version of this
     function returned, and what a naive left-to-right SVD sweep gives you -- describes the system
     side and cannot be handed to that path without re-canonicalizing first.
@@ -237,7 +237,7 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
         dvals: (ndet,) coefficients matching ``dets``.
         Dmax:  HARD bond-dimension cap; ``None`` keeps every state above ``tol``.
                THIS IS THE SEEDED RUN'S STARTING BOND DIMENSION, not just a conversion detail:
-               ``run_dmrg_qops``' reseed path takes each ``CenvBc[k]`` verbatim instead of
+               ``run_dmrg_qops``' trial-start path takes each ``CenvBc[k]`` verbatim instead of
                deriving it from a block-H eigenbasis, so the chain's bond dimensions ARE the
                warm-up's environment dimensions and ``warmup_bond`` is bypassed entirely.
         tol:   singular values at or below this are discarded.
@@ -245,7 +245,7 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
     WHY THE SVD IS EXACT rather than approximate or randomized, since a starting guess does not
     obviously need machine precision. Three reasons, and the third is the one that settles it:
 
-      * `seed_mps` validates C^T C = 1 per sector to 1e-10 and REJECTS the chain otherwise. The
+      * `trial_mps` validates C^T C = 1 per sector to 1e-10 and REJECTS the chain otherwise. The
         output has to be an exact isometry, so an approximate factorization would need a QR
         after it -- the same cost class, with the truncation quality given away for nothing.
       * The kept states have to be labelled with quantum numbers, which means truncating by
@@ -267,7 +267,7 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
     Sites 1..ncas-1 are right-orthonormal to machine precision regardless of the input norm; the
     remaining normalization is folded into site 0, so the chain reproduces the input amplitudes
     exactly rather than a rescaled copy. Site 0 is therefore an isometry iff ``dvals`` is
-    normalized. The engine only ever seeds sites 1..ncas-2, which are in the exact set.
+    normalized. The engine only ever takes sites 1..ncas-2, which are in the exact set.
     """
     dets = np.asarray(dets, dtype=np.int64)
     dvals = np.asarray(dvals, dtype=float)
@@ -362,7 +362,7 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
         # Global selection across sectors, by INDEX rather than by a threshold value. A scalar
         # threshold plus a per-sector `s >= thr` count overshoots `Dmax` whenever the smallest
         # kept singular value is degenerate across sectors — and a wavefunction with any spatial
-        # symmetry has such degeneracies at almost every bond. Since Dmax IS the seeded run's
+        # symmetry has such degeneracies at almost every bond. Since Dmax IS the trial run's
         # warm-up dimension, an overshoot is a run that silently starts wider than asked for,
         # and one that depends on 1e-16 differences between two sources of the same CI vector.
         # Selecting indices makes the cap hard and the shape a function of the input alone.
@@ -426,7 +426,7 @@ def mps_canonical_error(tensors, side='right'):
     """Max |X - I| per site, X = sum_n T_n T_n^T (right) or sum_n T_n^T T_n (left).
 
     The invariant the engine depends on. A right-canonical chain is what ``CenvBc`` stores, so a
-    nonzero error here means the seeded warm-up would renormalize against a non-orthonormal
+    nonzero error here means the trial warm-up would renormalize against a non-orthonormal
     basis -- which does not crash, it just returns a wrong energy."""
     out = []
     for t in tensors:
@@ -663,7 +663,7 @@ def reorder_dets(dets, order):
     """Permute determinants into a new orbital order, carrying the fermionic sign.
 
     ``order[k]`` is the orbital that sits at site k -- the same convention as
-    `reorder_integrals`, so a seed and the integrals it seeds are permuted by the SAME array.
+    `reorder_integrals`, so a trial and the integrals it goes with are permuted by the SAME array.
     FORMAT PRESERVING: a string list comes back a string list, an ``(occ, coeff)`` pair comes
     back an ``(occ, coeff)`` pair. That is what makes reordering composable -- it applies
     equally to an internally computed CISD and to a determinant list handed in from outside,
@@ -710,7 +710,7 @@ def reorder_dets(dets, order):
 
 
 def dets_to_chain(dets, ncas, Dmax=None, tol=1e-12, order=None, max_dets=None, min_coeff=0.0):
-    """A determinant list -> the chain `Dmrg.seed_mps` takes. Either encoding (`as_dets`).
+    """A determinant list -> the chain `Dmrg.trial_mps` takes. Either encoding (`as_dets`).
 
     The whole conversion in one call: the coefficient cuts (`as_dets`), the paper's Eq. (13)
     phase (`ci_encoding`), the per-sector SVD sweep (`dets_to_mps`), and the isometry layout the
@@ -718,10 +718,10 @@ def dets_to_chain(dets, ncas, Dmax=None, tol=1e-12, order=None, max_dets=None, m
     ``(chain, discarded_weight)``.
 
     ``order`` permutes the determinants into chain order first, with the fermionic sign -- pass
-    the SAME array used to permute the integrals, or the seed describes a different orbital at
+    the SAME array used to permute the integrals, or the trial describes a different orbital at
     every site while every dimension still lines up.
 
-    ``Dmax`` is the seeded run's STARTING bond dimension, not an internal detail -- see
+    ``Dmax`` is the trial run's STARTING bond dimension, not an internal detail -- see
     `dets_to_mps`. ``max_dets``/``min_coeff`` are the two ways to shorten the input list; see
     `as_dets` for which to reach for.
     """
@@ -758,7 +758,7 @@ if __name__ == '__main__':
     print('MPS tensor shapes:', [t.shape for t in tensors])
     print('discarded weight:', disc)
 
-    # The invariants the engine seed depends on, checked rather than asserted in prose.
+    # The invariants the engine trial depends on, checked rather than asserted in prose.
     d, dv = encoded
     print('max |MPS(det) - coeff|:',
           max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv)))

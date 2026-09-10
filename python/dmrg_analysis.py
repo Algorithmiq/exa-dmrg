@@ -290,7 +290,7 @@ def _reseed_energy(mc, seed, log):
     undercut it — the check reports "no lower state" and the trap goes unseen. Both directions
     are wrong, this one silently.
 
-    ``ci_guess`` is deliberately NOT inherited: a CI seed REPLACES the warm-up, so every probe
+    ``ci_guess`` is deliberately NOT inherited: a CI trial REPLACES the warm-up, so every probe
     would build the same chain and the spread would be vacuous.
     """
     # deferred: gpu_dmrg_scf imports this module
