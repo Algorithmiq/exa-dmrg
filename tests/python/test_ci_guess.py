@@ -132,7 +132,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_no_guess_still_calls_compute(self):
         """The default must be bit-identical to having none of this code: `compute`, with the
-        warm-up bond dimension intact. A seed changes which basin a noiseless sweep settles in
+        warm-up bond dimension intact. A trial changes which basin a noiseless sweep settles in
         (issue #5), so switching it on by accident would silently change results, not just
         timings."""
         call = self.solve()
@@ -143,7 +143,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         for guess in (None, 'off', 'OFF'):
             StubDmrg.calls = []
             self.assertEqual(self.solve(ci_guess=guess)['kind'], 'compute',
-                             msg=f'ci_guess={guess!r} should mean no seed')
+                             msg=f'ci_guess={guess!r} should mean no trial')
 
     # ------------------------------------------------ the four accepted forms
 
@@ -169,7 +169,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         for label, guess in (('cisd', 'cisd'), ('dets', self.dets), ('occ', occ),
                              ('civec', self.civec), ('chain', chain0)):
             call = self.solve(ci_guess=guess)
-            self.assertEqual(call['kind'], 'trial_mps', msg=f'{label} did not seed')
+            self.assertEqual(call['kind'], 'trial_mps', msg=f'{label} did not take a trial')
             seen[label] = call['chain']
 
         ref = seen['cisd']
@@ -198,35 +198,35 @@ class CiGuessReachesTheEngine(unittest.TestCase):
                 self.assertEqual(list(map(tuple, chain[k - 1][1])), list(map(tuple, kept_qn)),
                                  msg=f'site {k} kept_qn != site {k-1} block_qn')
 
-    # ------------------------------------------- the seed's bond dimension, and the two cuts
+    # ------------------------------------------- the trial's bond dimension, and the two cuts
 
     def _bond_dims(self, call):
         """Kept dimension per chain site — the environment block dimensions the warm-up gets."""
         return [len(kept_qn) for _, _, kept_qn in call['chain']]
 
-    def test_the_seed_bond_dimension_is_max_bond_not_the_warm_up_one(self):
-        """The chain's bond dimension IS the seeded run's warm-up dimension — the reseed branch
+    def test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one(self):
+        """The chain's bond dimension IS the trial run's warm-up dimension — the trial-start branch
         of `run_dmrg_qops` adopts each `CenvBc[k]` instead of deriving one from a block-H
         eigenbasis, so `warmup_bond` is bypassed and this number replaces it — and it defaults
         to `max_bond`, not to `warmup_bond`.
 
         That is the surprising half, so it is the half under test. `warmup_bond` exists to bound
-        the dense per-site eigensolve, which a reseed does not perform, so carrying it over
-        would cap the seed to save a cost that is not incurred; measured, H2O/6-31g CAS(8,8)
+        the dense per-site eigensolve, which a trial start does not perform, so carrying it over
+        would cap the trial to save a cost that is not incurred; measured, H2O/6-31g CAS(8,8)
         pays +1.8e-04 and six extra sweeps for it.
         """
         call = self.solve(ci_guess='cisd')
         self.assertEqual(call['kind'], 'trial_mps')
         self.assertGreater(max(self._bond_dims(call)), WARMUP_BOND,
-                           'the seed was capped at warmup_bond, which does not apply here')
+                           'the trial was capped at warmup_bond, which does not apply here')
         self.assertLessEqual(max(self._bond_dims(call)), MAX_BOND)
         self.assertEqual(call['max_bond'], MAX_BOND,
-                         'the SWEEPS still run at max_bond; only the warm-up is the seed')
+                         'the SWEEPS still run at max_bond; only the warm-up takes the trial')
 
     def test_ci_guess_bond_narrows_it_and_max_bond_caps_it(self):
         narrow = self.solve(ci_guess='cisd', ci_guess_bond=WARMUP_BOND)
         self.assertLessEqual(max(self._bond_dims(narrow)), WARMUP_BOND,
-                             'ci_guess_bond did not narrow the seed')
+                             'ci_guess_bond did not narrow the trial')
         # Above max_bond is not a chain the sweeps could hold, so it is clamped rather than
         # honoured — the same rule `warmup_cap` follows on the cold path.
         over = self.solve(ci_guess='cisd', ci_guess_bond=4 * MAX_BOND)
@@ -234,7 +234,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_the_two_cuts_shorten_the_determinant_list(self):
         """`ci_guess_tol` is a THRESHOLD and `ci_guess_max_dets` a BUDGET. Both must reach the
-        conversion; neither may be silently ignored, because a seed built from the wrong subset
+        conversion; neither may be silently ignored, because a trial built from the wrong subset
         is still a perfectly well-formed chain."""
         shapes = lambda chain: [C.shape for C, _, _ in chain]
         full = self.solve(ci_guess=self.dets)['chain']
@@ -243,9 +243,9 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)['chain']
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
             numpy.testing.assert_allclose(Ca, Cb, atol=1e-12, rtol=0,
-                                          err_msg=f'site {k}: max_dets did not reach the seed')
+                                          err_msg=f'site {k}: max_dets did not reach the trial')
         self.assertNotEqual(shapes(got), shapes(full),
-                            'a 12-determinant seed should not match the full 35-determinant one')
+                            'a 12-determinant trial should not match the full 35-determinant one')
 
         # The threshold expressed so it keeps the same 12 — the two cuts are different questions
         # ("how good" vs "how many") that happen to have a common answer on any given list, which
@@ -264,7 +264,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_an_ignored_ci0_does_not_disable_the_attribute(self):
         """The case the previous test exists to protect: a CASSCF macroiteration passes the
-        token AND `ci_guess` is set. The seed must still happen."""
+        token AND `ci_guess` is set. The trial must still happen."""
         call = self.solve(ci_guess='cisd', _ci0=7)
         self.assertEqual(call['kind'], 'trial_mps')
 
@@ -301,25 +301,25 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         self.assertEqual(call['kind'], 'trial_mps')
         self.assertEqual(len(call['chain']), 3)          # sites 1..norb-2
 
-    def test_the_noise_schedule_reaches_the_seeded_path(self):
+    def test_the_noise_schedule_reaches_the_trial_path(self):
         """`ci_guess` routes to `trial_mps` instead of `compute`, so it is its own chance to drop
-        the schedule — and a seeded run that silently lost it looks exactly like one where the
-        schedule did not help. The seed picks the basin, the schedule is what can leave it."""
+        the schedule — and a trial run that silently lost it looks exactly like one where the
+        schedule did not help. The trial picks the basin, the schedule is what can leave it."""
         sched = [1e-3, 1e-4]
         self.assertEqual(self.solve(ci_guess='cisd', noise=sched)['noise'], sched)
         self.assertEqual(self.solve(ci_guess=None, noise=sched)['noise'], sched)   # cold too
 
     # --------------------------------------------------------- the reordering join
 
-    def test_the_seed_is_permuted_into_chain_order(self):
-        """With `reorder` on, the seed must go through the SAME permutation as the integrals.
+    def test_the_trial_is_permuted_into_chain_order(self):
+        """With `reorder` on, the trial must go through the SAME permutation as the integrals.
 
         Determinants name orbitals, the chain names sites. Skipping this leaves every dimension
         correct and every site describing a different orbital, which nothing downstream can
         detect. Asserted by construction — the delivered chain must equal the one built with the
         permutation applied, and must NOT equal the unpermuted one.
 
-        Seeded from an explicit determinant LIST rather than `'cisd'` so that both sides consume
+        Started from an explicit determinant LIST rather than `'cisd'` so that both sides consume
         byte-identical amplitudes. The internal CISD agrees with the molecular one to ~1e-16,
         and under a permutation that is enough to flip the sign of a singular vector wherever
         two singular values are degenerate — a gauge choice, not a difference in the state, but
@@ -338,7 +338,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
             numpy.testing.assert_allclose(
                 Ca, Cb, atol=1e-12, rtol=0,
-                err_msg=f'site {k}: the seed was not permuted into chain order')
+                err_msg=f'site {k}: the trial was not permuted into chain order')
         # ...and the control, so this cannot pass by the permutation being the identity.
         if not numpy.array_equal(order, numpy.arange(self.norb)):
             self.assertFalse(
@@ -467,7 +467,7 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
     LiH/STO-3G CAS(4,6) at M=8 is chosen because it is a documented-style TRAP, not because it
     is easy: a noiseless two-site sweep has no mechanism to leave a basin, so where a run ends
     up is decided by where it starts (issue #5). The cold run settles ~1.7e-01 above the exact
-    answer and stays there; the CISD seed starts in the right basin and lands ~1e-05 out. That
+    answer and stays there; the CISD trial starts in the right basin and lands ~1e-05 out. That
     is a change of RESULT, which is exactly why `ci_guess` is off by default.
 
     The trap premise is checked rather than described, so the test cannot quietly go vacuous —
@@ -495,19 +495,19 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
             mc.fcisolver.cleanup()
         return abs(e - exact), sweeps
 
-    def test_a_cisd_seed_escapes_a_basin_the_cold_start_does_not(self):
+    def test_a_cisd_trial_escapes_a_basin_the_cold_start_does_not(self):
         err_cold, sweeps_cold = self._run(None)
-        err_seed, sweeps_seed = self._run('cisd')
+        err_trial, sweeps_trial = self._run('cisd')
 
         if err_cold <= 1e-2:
             self.skipTest(
                 f'the cold run landed {err_cold:.3e} from exact, so this cell does not trap '
                 'here and the comparison below would prove nothing — see issue #15')
-        self.assertLess(err_seed, 1e-4, msg=(
-            f'the seeded run landed {err_seed:.3e} from exact (cold: {err_cold:.3e}, '
-            f'{sweeps_cold} sweeps vs {sweeps_seed})'))
-        self.assertLessEqual(sweeps_seed, sweeps_cold, msg=(
-            f'the seed cost sweeps rather than saving them: {sweeps_seed} vs {sweeps_cold}'))
+        self.assertLess(err_trial, 1e-4, msg=(
+            f'the trial run landed {err_trial:.3e} from exact (cold: {err_cold:.3e}, '
+            f'{sweeps_cold} sweeps vs {sweeps_trial})'))
+        self.assertLessEqual(sweeps_trial, sweeps_cold, msg=(
+            f'the trial cost sweeps rather than saving them: {sweeps_trial} vs {sweeps_cold}'))
 
 
 if __name__ == '__main__':

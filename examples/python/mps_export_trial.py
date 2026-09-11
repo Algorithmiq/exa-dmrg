@@ -1,6 +1,6 @@
 """Export the MPS to a file and restart from it: `Dmrg.export_mps()` / `Dmrg.trial_mps()`.
 
-N2/cc-pVDZ CAS(8,8). Converge once, write the isometry chain to an .npz, then seed a FRESH
+N2/cc-pVDZ CAS(8,8). Converge once, write the isometry chain to an .npz, then start a FRESH
 session from that file — first on the same Hamiltonian, then on a rotated one, which is the
 CASSCF macroiteration case. Only the isometries travel: the renormalized operator blocks were
 built against the old integrals and are always rebuilt.
@@ -13,8 +13,8 @@ built against the old integrals and are always rebuilt.
 OMP_NUM_THREADS=1 because `get_h1eff()` is not reproducible under threaded BLAS (issue #6) and
 the runs below must see identical integrals.
 
-What you should get: one seeded sweep lands ~1000x closer to the converged energy than one cold
-sweep, and seeding from the file matches the in-process `restart()` to the last few bits.
+What you should get: one trial sweep lands ~1000x closer to the converged energy than one cold
+sweep, and starting from the file matches the in-process `restart()` to the last few bits.
 """
 
 import os
@@ -94,14 +94,14 @@ print('saved                : %s  (%.0f KiB)' % (path, os.path.getsize(path) / 1
 
 # ---- same Hamiltonian, one sweep each: does the state survive the file?
 s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)    # a session that never computed anything
-e_seed1, _ = s.trial_mps(load_chain(path), M, 1)
+e_trial1, _ = s.trial_mps(load_chain(path), M, 1)
 s.cleanup()
 s = q.Dmrg(h1, g2, ecore, NELECAS, 0, gpu=True)
 e_cold1, _ = s.compute(M, 1, M // 2)
 s.cleanup()
 
 print('\nsame H, 1 sweep from the file : E = %.12f  (%+.2e from converged)'
-      % (e_seed1, e_seed1 - e_ref))
+      % (e_trial1, e_trial1 - e_ref))
 print('same H, 1 sweep cold          : E = %.12f  (%+.2e)' % (e_cold1, e_cold1 - e_ref))
 
 
@@ -126,7 +126,7 @@ print('\nrotated H, cold       : E = %.12f  (%d sweeps)' % (e_cold, sw_cold))
 print('rotated H, restart()  : E = %.12f  (%d sweeps)' % (e_restart, sw_restart))
 print('rotated H, from file  : E = %.12f  (%+.2e vs restart)' % (e_file, e_file - e_restart))
 print('\nrestart() and trial_mps() are the same trial start; any residual between them is the retained')
-print('Psi that restart() passes to the first Davidson solve and a fresh seed does not have.')
-print('Cold and seeded need not agree at a truncated M — a seed decides which fixed point a')
+print('Psi that restart() passes to the first Davidson solve and a fresh trial start does not have.')
+print('Cold and trial need not agree at a truncated M — a trial decides which fixed point a')
 print('noiseless sweep finds (issue #5), which is why both restart flags are opt-in. Pass a')
 print('noise= schedule to trial_mps()/restart() to let the sweeps leave the basin they land in.')

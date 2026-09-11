@@ -97,7 +97,7 @@ top-level name in whatever environment it lands in — fine in a dedicated venv,
 before putting it in a shared one.
 
 `unrestricted_FCIDUMP` is the outbound half of the starting-guess path: it writes an active
-space to an FCIDUMP file for an external SCI solver, whose wavefunction then seeds the
+space to an FCIDUMP file for an external SCI solver, whose wavefunction then starts the
 sweep. Same active space the solver itself consumes — the `(h1e_a, h1e_b)`
 and `(eri_aa, eri_ab, eri_bb)` that `UCASCI.get_h1eff()`/`get_h2eff()` return, no reshaping in
 between.
@@ -327,7 +327,7 @@ budget, or the retained MPS comes off a noisy sweep and is not the optimum of it
 (refused, not warned). Detection did not improve: `analyze_convergence` still cannot see the trap
 that the schedule removes.
 
-**How it combines with the two seeds was measured, and the two answers differ.** With `ci_guess`
+**How it combines with the two starting guesses was measured, and the two answers differ.** With `ci_guess`
 it composes — N2/STO-3G, all 10 orbitals, M = 16, distance to FCI:
 
 | | no schedule | with schedule |
@@ -335,9 +335,9 @@ it composes — N2/STO-3G, all 10 orbitals, M = 16, distance to FCI:
 | cold | +2.998e-01, 7 sweeps | +4.341e-02, 6 sweeps |
 | `ci_guess = 'cisd'` | +1.166e-02, 4 sweeps | +1.083e-02, 4 sweeps |
 
-The schedule improves the cold run 7x and still does not catch the seeded one. It composes with
+The schedule improves the cold run 7x and still does not catch the trial one. It composes with
 `mps_restart` too, but the first measurement said otherwise and the correction is the useful
-part. On N2/cc-pVDZ CAS(10,10) at r = 2.0, M = 64 the seeded column came back in a quintet
+part. On N2/cc-pVDZ CAS(10,10) at r = 2.0, M = 64 the trial column came back in a quintet
 (+2.9e-02, `<S²>` = 6.00) at every amplitude from 1e-3 to 1e-6. Noising one solve at a time
 shows the restart is not the cause: with noise on the **restart only** it lands +2.390e-03,
 `<S²>` = 0 — just below the noiseless restart's +2.406e-03. The quintet is produced by the
@@ -350,7 +350,7 @@ So the caution belongs on `noise` alone: that cold run goes from +3.4e-03 (`<S²
 Block2 at the same bond dimension, forced to `SymmetryTypes.SZ` so it has the same freedom to
 leave the singlet, does not — same schedule, `<S²>` = 0, slightly improved. The two engines
 agree to 3e-04 on this cell without noise. `examples/qops/restart_trap_sweep.py` reruns the
-comparison (`NOISE=1e-3,1e-3,...`) and reports the seed's own on-H energy as its own column, so
+comparison (`NOISE=1e-3,1e-3,...`) and reports the trial's own on-H energy as its own column, so
 a trapped precondition cannot be misread as a restart effect again.
 
 Note also that `<S²>` is **not** a universal detector even though it is the best one
@@ -529,19 +529,19 @@ eigensolve that dominates a cold warm-up, so it is cheaper than the warm-up it r
 
 On N₂/cc-pVDZ CAS(10,10) at 1.6 Å, `max_bond = 64`, 8 macroiterations: **462 s → 217 s (2.1×)**.
 
-It is **off by default because on a hard cell the seed costs accuracy.** A seed decides which
+It is **off by default because on a hard cell the trial costs accuracy.** A trial decides which
 basin a noiseless sweep settles into (issue #5), so it changes *where* a run converges, not just
 how fast it gets there. `examples/qops/restart_trap_sweep.py` measures that directly — converge
-on `H`, rotate the orbitals, solve `H'` cold and seeded, compare both to the rotation-invariant
+on `H`, rotate the orbitals, solve `H'` cold and from a trial, compare both to the rotation-invariant
 exact energy. Over ten cells including every documented trap: 6 identical, 1 trapped identically
-either way (stretched N₂/STO-3G at +5.4e-02, ⟨S²⟩ = 12 — a septet), and **3 where the seeded run
+either way (stretched N₂/STO-3G at +5.4e-02, ⟨S²⟩ = 12 — a septet), and **3 where the trial run
 converged higher**, by +1.5e-04 to +2.1e-04. All three are N₂/cc-pVDZ CAS(10,10), same sign every
 time, and the bias survives to M = 96. Zero escapes.
 
 A systematic 2e-04 feeding a CASSCF orbital gradient is a poor trade for wall time, and the cells
 where it bites are the large stretched active spaces production runs look like. Note also that a
 full-CASSCF timing comparison does *not* settle this: it confounds the DMRG solve with the orbital
-trajectory, and on this very cell it reports the seeded run 5.2e-04 *lower* while the controlled
+trajectory, and on this very cell it reports the trial run 5.2e-04 *lower* while the controlled
 probe reports it higher.
 
 The solver refuses a restart automatically when it would be meaningless: different active space,
@@ -557,7 +557,7 @@ restart (the engine call, then the same DMRGSCF with and without the flag), and
 
 ### CI starting guess
 
-`mps_restart` needs a previous run to reuse; `ci_guess` covers the first one, seeding the sweeps
+`mps_restart` needs a previous run to reuse; `ci_guess` covers the first one, starting the sweeps
 from a CI wavefunction instead of from the warm-up's own block-Hamiltonian eigenvectors.
 
 ```python
@@ -584,16 +584,16 @@ PySCF's `ci0` takes the same forms and overrides the attribute for one call; any
 token. With `reorder` active the guess is permuted into chain order automatically, fermionic
 sign included.
 
-Three knobs shape the seed:
+Three knobs shape the trial:
 
 | attribute | default | meaning |
 |---|---|---|
-| `ci_guess_bond` | `max_bond` | the seeded run's **warm-up dimension** — the reseed path adopts each isometry verbatim, so the chain's bond dimensions replace `warmup_bond`, which does not apply. Hard cap, clamped to `max_bond` |
+| `ci_guess_bond` | `max_bond` | the trial run's **warm-up dimension** — the trial-start path adopts each isometry verbatim, so the chain's bond dimensions replace `warmup_bond`, which does not apply. Hard cap, clamped to `max_bond` |
 | `ci_guess_tol` | `1e-8` | threshold: keep determinants with \|c\| above it |
 | `ci_guess_max_dets` | `None` | budget: keep at most this many, largest \|c\| first |
 
 `ci_guess_bond` defaults to `max_bond` rather than `warmup_bond` because `warmup_bond` bounds a
-dense per-site eigensolve the reseed path never performs; capping the seed for it costs
+dense per-site eigensolve the trial-start path never performs; capping the trial for it costs
 +1.8e-04 and six extra sweeps on H₂O/6-31g CAS(8,8) and saves nothing.
 
 Fidelity lost by dropping determinants is exactly half the coefficient weight dropped, and is
@@ -610,18 +610,18 @@ Measured against the exact CASCI of the same space, `warmup_bond` set on both si
 | N₂/6-31g CAS(10,8) 2.4 Å | 24 | fiedler | +4.02e-06 | +3.41e-06 | 5 → 3 |
 | H₂O/6-31g CAS(8,8) | 16 | off | +1.48e-03 | +1.13e-03 | 12 → 6 |
 
-Under a full CASSCF the seed fires on every macro- and micro-iteration, and it pays: N₂/6-31g
+Under a full CASSCF the trial fires on every macro- and micro-iteration, and it pays: N₂/6-31g
 CAS(10,8) at M = 64 reaches the **same converged energy to 12 digits** in **51.5 s against
 167.2 s** (3.2×), because every solve in the chain converges in fewer sweeps.
 
 **Off by default**, on the same reasoning as `mps_restart`: the LiH row is a cold run *trapping*
-1.7e-01 above the exact answer while the seed starts in a different basin, so this changes
+1.7e-01 above the exact answer while the trial starts in a different basin, so this changes
 results and not only timings. It is only consulted on the branch that would otherwise start
 cold, so it never competes with a retained MPS.
 
 Runnable: [`examples/python/ci_guess_cisd.py`](../examples/python/ci_guess_cisd.py) walks the
 whole path on N₂/STO-3G — the determinants, the check that the MPS built from them *is* the CISD
-wavefunction (same energy to 1e-13), the seeded engine call, and both ways of handing the guess
+wavefunction (same energy to 1e-13), the trial engine call, and both ways of handing the guess
 in: `'cisd'` computed internally, and a determinant list written to a file and passed back.
 
 ### CI wavefunction → MPS
@@ -722,7 +722,7 @@ CISD); truncated, it degrades in step with the discarded weight.
 
 **Hand it to the engine** with `Dmrg.trial_mps(chain, max_bond, n_sweeps)`. It takes exactly what
 `mps_env_isometries` returns, works on a *fresh* session (nothing needs to be retained first), and
-rides the same reseed path as `restart()`: the renormalized blocks are still built by the warm-up
+rides the same trial-start path as `restart()`: the renormalized blocks are still built by the warm-up
 against this session's integrals, so what carries over is the correlation structure, not any
 operator. `Dmrg.export_mps()` is the inverse and emits the same format.
 
@@ -734,13 +734,13 @@ e, dw = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(chain, max_bo
 The chain is validated before the session is touched — sector-ordering, sector purity of every
 kept state, adjacent sites naming the same basis, `CᵀC = 1` — and a bad one raises rather than
 renormalizing against a mislabelled basis, which would be a wrong energy with no crash. What it
-buys, LiH/STO-3G after **one** sweep: a CISD chain seeds within 5.4e-06 of FCI, where the best
+buys, LiH/STO-3G after **one** sweep: a CISD chain lands within 5.4e-06 of FCI, where the best
 cold start at the same bond dimension is 2.5e-03.
 
 One thing the engine side deliberately cannot check: **the eq. 13 phase is invisible to it.**
 Bipartitioned at a bond the phase factorizes into a diagonal ±1 gauge on the renormalized states,
 so it changes the basis vectors but never their span, never the singular values, and therefore
-never the seeded energy (`test_ci_trial.test_the_seed_is_blind_to_the_eq13_phase` asserts this as
+never the trial energy (`test_ci_trial.test_the_trial_is_blind_to_the_eq13_phase` asserts this as
 an invariant). The numpy energy check above is the only place that error is ever visible.
 
 Gates: `ctest -R ci_to_mps` for the decomposition (pure numpy — neither a GPU nor the built

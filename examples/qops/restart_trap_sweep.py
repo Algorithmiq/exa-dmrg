@@ -1,20 +1,20 @@
 #!/usr/bin/env python
 """Does an MPS restart ever converge to a WORSE state than a cold start?
 
-The measurement that decides whether `DMRGCI.mps_restart` can default to True. A seed changes
+The measurement that decides whether `DMRGCI.mps_restart` can default to True. A trial changes
 which basin a noiseless two-site sweep settles into (issue #5), so the risk of restarting is
 not "slower" — it is "converges somewhere else". Wall-clock benchmarks cannot answer that; this
 can.
 
 THE PROBE. Per cell: converge cold on H, apply a small orthogonal rotation of the active
-orbitals to get H', then solve H' twice — once cold, once seeded from the converged H state.
+orbitals to get H', then solve H' twice — once cold, once started from the converged H state.
 That is exactly one CASSCF macroiteration. The exact CASCI energy is INVARIANT under the
 rotation, so it is the same ground truth for both runs and every column below is a distance
 from it rather than from the other run.
 
-    FAIL           seeded lands above cold by more than TOL  <- the counter-example being hunted
-    ESCAPE         seeded reaches exact where cold trapped
-    trap (both)    both land above exact; the cell traps either way, seeding is not the cause
+    FAIL           the trial lands above cold by more than TOL  <- the counter-example being hunted
+    ESCAPE         the trial reaches exact where cold trapped
+    trap (both)    both land above exact; the cell traps either way, the trial is not the cause
     same           indistinguishable
 
 <S^2> is reported alongside because the sharpest known trap (stretched N2/STO-3G) converges
@@ -23,8 +23,8 @@ into a SEPTET — an energy alone would not say what went wrong.
 WHY A ROTATION-BASED PROBE RATHER THAN A FULL CASSCF. A DMRGSCF comparison confounds two
 things: the DMRG solve and the orbital trajectory. Run with and without the restart, the two
 CASSCFs take different orbital steps and end in different places, so a difference in the final
-energy does not isolate the seed. Measured on N2/cc-pVDZ CAS(10,10): the full-CASSCF
-comparison reports the SEEDED run 5.2e-04 *lower*, while this controlled single-step probe on
+energy does not isolate the trial. Measured on N2/cc-pVDZ CAS(10,10): the full-CASSCF
+comparison reports the TRIAL run 5.2e-04 *lower*, while this controlled single-step probe on
 the same cell reports it 1.7e-04 *higher*. Both numbers are real; only this one answers the
 question that was asked.
 
@@ -33,7 +33,7 @@ WHAT IT FOUND (2026-08-18, RTX 3090, the table below reproduced verbatim):
     3 of 10 cells FAIL, all of them N2/cc-pVDZ CAS(10,10) — issue #5's "traps at every seed
     tried" cell — by +1.5e-04 to +2.1e-04, same sign every time, and the bias PERSISTS at
     M = 96 where that cell is nearly converged. Zero escapes: the septet trap is bit-identical
-    either way (+5.413e-02, <S^2> = 12.00). Seeding does not address issue #5, and on the most
+    either way (+5.413e-02, <S^2> = 12.00). A trial does not address issue #5, and on the most
     production-like cell here (a large stretched active space) it costs accuracy.
 
     Hence `mps_restart` defaults to OFF. It is a real 2-3x speedup and worth opting into on a
@@ -44,15 +44,15 @@ RERUN WITH A NOISE SCHEDULE (2026-08-19, NOISE=1e-3,1e-3,1e-3,1e-3,1e-4,1e-4,1e-
 fixes the COLD traps — every previously trapped small cell (N2 stretched septet, both OH rows)
 now lands on exact for both runs — while the restart bias survives:
 
-    N2 ccpvdz traps-always M=64   cold +2.26e-03 (S2 0.00)   seeded +2.93e-02 (S2 6.00)
-    N2 ccpvdz stretch M=48        cold +2.82e-03             seeded +3.00e-03
-    N2 ccpvdz stretch M=96        cold +5.41e-04             seeded +4.22e-04  (seeded better)
+    N2 ccpvdz traps-always M=64   cold +2.26e-03 (S2 0.00)   trial +2.93e-02 (S2 6.00)
+    N2 ccpvdz stretch M=48        cold +2.82e-03             trial +3.00e-03
+    N2 ccpvdz stretch M=96        cold +5.41e-04             trial +4.22e-04  (trial better)
 
-READ THE FIRST ROW CAREFULLY — it is the reason this harness now prints the seed's own on-H
+READ THE FIRST ROW CAREFULLY — it is the reason this harness now prints the trial's own on-H
 column. It looks like a restart failure and is not one. NOISE applies to all three solves, and
 noising them one at a time (M=64, S = the schedule above) puts the blame elsewhere:
 
-    noise on            cold on H'          seed's compute on H   restarted on H'
+    noise on            cold on H'          trial's compute on H  restarted on H'
     nothing             +2.200e-03 (S2 0)   +3.365e-03 (S2 0)     +2.406e-03 (S2 0)
     all three           +2.260e-03 (S2 0)   +2.929e-02 (S2 6)     +2.929e-02 (S2 6)
     the RESTART only    +2.200e-03 (S2 0)   +3.365e-03 (S2 0)     +2.390e-03 (S2 0)
@@ -80,7 +80,7 @@ two halves needs a kill switch that does not exist yet.
 docstring: +1.5e-04 to +2.1e-04 of systematic bias, unrelated to any of the above.
 
 Contrast `ci_guess` (N2/STO-3G, all 10 orbitals, M=16, distance to FCI): cold +2.998e-01 ->
-+4.341e-02 with the schedule, seeded +1.166e-02 -> +1.083e-02, so the seed still wins by 4x and
++4.341e-02 with the schedule, trial +1.166e-02 -> +1.083e-02, so the trial still wins by 4x and
 by 2 sweeps.
 
 A CAVEAT ON THE METHOD, because it makes some rows vacuous rather than wrong. The rotation
@@ -100,7 +100,7 @@ wins over it, so an explicit PYTHONPATH is honoured, but leaving both unset fall
 OMP_NUM_THREADS=1 is mandatory, not a tuning suggestion: `get_h1eff()` is not byte-reproducible
 under threaded BLAS (issue #6), and the two runs must see identical integrals or the difference
 between them is integral noise. Exits nonzero if any cell FAILs. Check the onH column before
-reading a FAIL as a restart effect: a seed that was already trapped on H is a failed
+reading a FAIL as a restart effect: a trial that was already trapped on H is a failed
 precondition, not a counter-example.
 """
 
@@ -131,8 +131,8 @@ TOL = 1e-7          # below this the two runs are the same state
 THETA = float(os.environ.get('THETA', 0.05))
 NSWEEP = int(os.environ.get('NSWEEP', 30))
 E_CONV = 1e-10
-# NOISE applies to all THREE solves — the cold one, the seed's own convergence on H, and the
-# restart on H'. Noising only the restart would compare a clean run against one reseeded from a
+# NOISE applies to all THREE solves — the cold one, the trial's own convergence on H, and the
+# restart on H'. Noising only the restart would compare a clean run against one restarted from a
 # possibly-trapped chain, which is a different question.
 #     NOISE=1e-3,1e-3,1e-3,1e-3,1e-4,1e-4,1e-5,1e-5
 NOISE = [float(x) for x in os.environ.get('NOISE', '').replace(' ', '').split(',') if x]
@@ -158,7 +158,7 @@ CELLS = [
 
 def givens(n, theta):
     """Orthogonal to machine precision by construction. An approximate matrix exponential would
-    leak into the rotation-invariance ground truth and be indistinguishable from a seed effect."""
+    leak into the rotation-invariance ground truth and be indistinguishable from a trial effect."""
     u = numpy.eye(n)
     c, s = numpy.cos(theta), numpy.sin(theta)
     for p in range(n - 1):
@@ -175,7 +175,7 @@ def rotate(h1, g2, u):
 
 rows = []
 print('%-24s %5s  %13s %13s %13s  %10s  %5s %5s %5s  %s'
-      % ('cell', 'M', 'cold-exact', 'onH-exact', 'seed-exact', 'seed-cold',
+      % ('cell', 'M', 'cold-exact', 'onH-exact', 'trial-exact', 'trial-cold',
          'S2c', 'S2h', 'S2s', 'verdict'))
 print('-' * 132)
 
@@ -202,45 +202,45 @@ for label, atom, basis, spin, ncas, nelec, M in CELLS:
     s2_cold = cold.measure_s2()
     cold.cleanup()
 
-    seed = q.Dmrg(h1, g2, ecore, na + nb, na - nb, **kw)
+    trial = q.Dmrg(h1, g2, ecore, na + nb, na - nb, **kw)
     # Converge the ORIGINAL H first, and REPORT it: e_exact is rotation-invariant, so this
-    # column is on the same scale as the other two. Without it a seed run that was already
+    # column is on the same scale as the other two. Without it a trial run that was already
     # trapped on H reads as a restart failure — which is exactly how the NOISE rerun was first
     # misread (see the docstring).
-    e_onH, _ = seed.compute(M, NSWEEP, e_conv=E_CONV, noise=NOISE)
-    s2_onH = seed.measure_s2()
-    e_seed, _ = seed.restart(h1r, g2r, ecore, na + nb, na - nb, M, NSWEEP, e_conv=E_CONV,
+    e_onH, _ = trial.compute(M, NSWEEP, e_conv=E_CONV, noise=NOISE)
+    s2_onH = trial.measure_s2()
+    e_trial, _ = trial.restart(h1r, g2r, ecore, na + nb, na - nb, M, NSWEEP, e_conv=E_CONV,
                              noise=NOISE)
-    s2_seed = seed.measure_s2()
-    seed.cleanup()
+    s2_trial = trial.measure_s2()
+    trial.cleanup()
 
-    d_cold, d_seed, d_rel = e_cold - e_exact, e_seed - e_exact, e_seed - e_cold
+    d_cold, d_trial, d_rel = e_cold - e_exact, e_trial - e_exact, e_trial - e_cold
     if d_rel > TOL:
-        verdict = 'FAIL seeded is HIGHER'
-    elif d_cold > 1e-6 and d_seed < 1e-6:
+        verdict = 'FAIL trial is HIGHER'
+    elif d_cold > 1e-6 and d_trial < 1e-6:
         verdict = 'ESCAPE'
-    elif d_cold > 1e-6 and d_seed > 1e-6:
-        verdict = 'trap (both)' + (' seeded better' if d_rel < -TOL else '')
+    elif d_cold > 1e-6 and d_trial > 1e-6:
+        verdict = 'trap (both)' + (' trial better' if d_rel < -TOL else '')
     elif d_rel < -TOL:
-        verdict = 'seeded better'
+        verdict = 'trial better'
     else:
         verdict = 'same'
     rows.append((label, verdict, d_rel))
     print('%-24s %5d  %+13.3e %+13.3e %+13.3e  %+10.2e  %5.2f %5.2f %5.2f  %s'
-          % (label, M, d_cold, e_onH - e_exact, d_seed, d_rel, s2_cold, s2_onH, s2_seed,
+          % (label, M, d_cold, e_onH - e_exact, d_trial, d_rel, s2_cold, s2_onH, s2_trial,
              verdict))
 
 print('-' * 132)
 fails = [r for r in rows if r[1].startswith('FAIL')]
-print('%d cells; %d escapes, %d seeded-better, %d FAIL'
+print('%d cells; %d escapes, %d trial-better, %d FAIL'
       % (len(rows),
          sum(1 for r in rows if r[1] == 'ESCAPE'),
-         sum(1 for r in rows if 'seeded better' in r[1]),
+         sum(1 for r in rows if 'trial better' in r[1]),
          len(fails)))
 if fails:
     print()
     print('COUNTER-EXAMPLES — mps_restart must stay opt-in:')
     for label, _, d in fails:
-        print('  %-24s seeded landed %+.3e above cold' % (label, d))
+        print('  %-24s the trial landed %+.3e above cold' % (label, d))
     sys.exit(1)
-print('No cell where seeding landed higher than a cold start.')
+print('No cell where a trial landed higher than a cold start.')

@@ -116,35 +116,35 @@ print('    cold run on the rotated H : E = %.10f  sweeps = %2d  %6.1fs'
 drv = q.Dmrg(h1, g2, ecore, na + nb, 0, gpu=True)
 drv.compute(M, 20, warmup_bond=16, e_conv=1e-9)     # converge the ORIGINAL Hamiltonian
 
-# One sweep, seeded. The chain it starts from is the converged state's own, so bond 0 solves
+# One sweep, from a trial. The chain it starts from is the converged state's own, so bond 0 solves
 # against exactly the blocks that state last saw -- which is why a single sweep is enough.
 t = time.time()
 e_one, _ = drv.restart(h1r, g2r, ecore, na + nb, 0, M, 1)
 t_one = time.time() - t
-print('    seeded, ONE sweep         : E = %.10f  sweeps =  1  %6.1fs   (dE %+.2e)'
+print('    trial, ONE sweep          : E = %.10f  sweeps =  1  %6.1fs   (dE %+.2e)'
       % (e_one, t_one, e_one - e_cold))
 
 t = time.time()
-e_seed, dw_seed = drv.restart(h1r, g2r, ecore, na + nb, 0, M, 20, e_conv=1e-9)
-print('    seeded, to convergence    : E = %.10f  sweeps = %2d  %6.1fs   (dE %+.2e)'
-      % (e_seed, drv.sweeps_done(), time.time() - t, e_seed - e_cold))
+e_trial, dw_trial = drv.restart(h1r, g2r, ecore, na + nb, 0, M, 20, e_conv=1e-9)
+print('    trial, to convergence     : E = %.10f  sweeps = %2d  %6.1fs   (dE %+.2e)'
+      % (e_trial, drv.sweeps_done(), time.time() - t, e_trial - e_cold))
 drv.cleanup()
 print('    speedup to the cold energy: %.1fs -> %.1fs  (%.1fx, one sweep instead of %d)'
       % (t_cold, max(t_one, 1e-9), t_cold / max(t_one, 1e-9), sw_cold))
 # The EXACT energy is invariant under an orthogonal rotation, so at a lossless bond dimension
-# cold and seeded must agree to roundoff. Below it they need not: both are truncated, and a
+# cold and trial must agree to roundoff. Below it they need not: both are truncated, and a
 # starting point decides which basin a noiseless two-site sweep settles into (issue #5).
-if abs(e_seed - e_cold) < 1e-9:
-    print('    Cold and seeded agree to %.1e — two routes to the same answer, as they must be'
-          % abs(e_seed - e_cold))
-    print('    at a bond dimension where the run converges: the seed changes how fast, not where.')
+if abs(e_trial - e_cold) < 1e-9:
+    print('    Cold and trial agree to %.1e — two routes to the same answer, as they must be'
+          % abs(e_trial - e_cold))
+    print('    at a bond dimension where the run converges: the trial changes how fast, not where.')
 else:
-    print('    Cold and seeded differ by %+.2e. The EXACT energy is invariant under this'
-          % (e_seed - e_cold))
+    print('    Cold and trial differ by %+.2e. The EXACT energy is invariant under this'
+          % (e_trial - e_cold))
     print('    rotation, so at a lossless bond dimension they would agree to roundoff — at')
     print('    M = %d they do not, because both are truncated and each settled into a' % M)
-    print('    different basin. %s' % ('The seed found the better one.' if e_seed < e_cold
-                                        else 'The seed found the worse one; it is a heuristic.'))
+    print('    different basin. %s' % ('The trial found the better one.' if e_trial < e_cold
+                                         else 'The trial found the worse one; it is a heuristic.'))
 print()
 
 

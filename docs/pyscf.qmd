@@ -243,7 +243,7 @@ twice, identical but for the flag:
 | `mps_restart = False` | 462 s | −108.9175366 |
 | `mps_restart = True` | 217 s | −108.9180571 |
 
-**2.1× faster.** In isolation the speedup is larger still: on the same cell one seeded sweep
+**2.1× faster.** In isolation the speedup is larger still: on the same cell one trial sweep
 (1.1 s) reached an energy a cold run needed 14 sweeps and 17.5 s to reach.
 
 `examples/python/mps_restart.py` runs both halves of that — the engine call directly, then the
@@ -251,26 +251,26 @@ same DMRGSCF with and without the flag — on a cell sized for about two minutes
 leaves the process there; `examples/python/mps_export_trial.py` is the other half, taking the
 chain out through `export_mps()` to a file and back in through `trial_mps()` on a fresh session.
 
-::: {.callout-warning title="Off by default: on a hard cell the seed costs accuracy"}
+::: {.callout-warning title="Off by default: on a hard cell the trial costs accuracy"}
 Take the energies in that table with care. A full-CASSCF comparison confounds two things, the
 DMRG solve and the orbital trajectory: run with and without the restart, the two optimizations
 take different orbital steps and end somewhere different, so their energy difference does not
-isolate the seed. On that cell it happens to favour the restart (−5.2e-04); a *controlled*
+isolate the trial. On that cell it happens to favour the restart (−5.2e-04); a *controlled*
 probe on the same cell says the opposite.
 
 `examples/qops/restart_trap_sweep.py` is that probe — converge on $H$, rotate the orbitals,
-solve $H'$ cold and seeded, and measure both against the rotation-invariant exact energy. Over
+solve $H'$ cold and from a trial, and measure both against the rotation-invariant exact energy. Over
 ten cells, including every trap this repo documents:
 
 | | |
 |---|---|
 | 6 cells | identical (agree to ~1e-14) |
 | 1 cell | trapped identically either way — stretched N₂/STO-3G, +5.4e-02 at ⟨S²⟩ = 12, a **septet** |
-| **3 cells** | **seeded converged HIGHER**, by +1.5e-04 to +2.1e-04 |
+| **3 cells** | **the trial converged HIGHER**, by +1.5e-04 to +2.1e-04 |
 
 All three failures are N₂/cc-pVDZ CAS(10,10), issue #5's "traps at every seed tried" cell —
 same sign every time, and the bias survives to $M = 96$ where that cell is nearly converged.
-There were **zero escapes**: seeding does not address issue #5.
+There were **zero escapes**: a trial does not address issue #5.
 
 So the flag stays opt-in. It is a real speedup and worth taking on a well-conditioned cell, but
 a systematic 2e-04 feeding a CASSCF orbital gradient is a poor trade for wall time, and the
@@ -290,7 +290,7 @@ would catch it, so the solver refuses rather than checks.
 
 ### CI starting guess {#sec-ciguess}
 
-`mps_restart` needs a *previous* run to reuse. `ci_guess` covers the first one: it seeds the
+`mps_restart` needs a *previous* run to reuse. `ci_guess` covers the first one: it starts the
 sweeps from a CI wavefunction instead of from the warm-up's own block-Hamiltonian eigenvectors,
 following [Li 2021](https://doi.org/10.1088/2516-1075/abe192) §2.2 — bipartition at each bond,
 SVD per $(N, 2S_z)$ sector, keep the right renormalized states.
@@ -331,16 +331,16 @@ at all.
 `examples/python/ci_guess_cisd.py` walks the whole path on N₂/STO-3G with every orbital active,
 where FCI is an exact reference: the determinant list, the check that the MPS built from it *is*
 the CISD wavefunction (same energy to 1e-13 — the only check that sees the sign conventions), the
-seeded engine call against a cold one, and both ways of supplying the guess.
+trial engine call against a cold one, and both ways of supplying the guess.
 
 With `reorder` active (@sec-reorder) the guess is permuted into chain order automatically,
 carrying the fermionic sign. That sign is not decoration: determinants name *orbitals* and the
 chain names *sites*, and dropping it leaves every dimension correct while every site describes a
 different orbital. On N₂/STO-3G it moves the energy by 1.6e-01 Ha.
 
-#### The seed's bond dimension {.unnumbered}
+#### The trial's bond dimension {.unnumbered}
 
-`ci_guess_bond` is **the seeded run's warm-up dimension**, not an internal detail of the
+`ci_guess_bond` is **the trial run's warm-up dimension**, not an internal detail of the
 conversion. The trial-start path adopts each supplied isometry verbatim instead of deriving one from
 a block-Hamiltonian eigenbasis, so the chain's bond dimensions *are* the environment block
 dimensions and **`warmup_bond` does not apply**.
@@ -348,7 +348,7 @@ dimensions and **`warmup_bond` does not apply**.
 It defaults to `max_bond`, not to `warmup_bond`, which is the less obvious choice and worth the
 sentence: `warmup_bond` exists to bound the dense per-site eigensolve — the warm-up's dominant
 cost, growing as $\dim^2$ through the lossless knee — and a trial start does not perform that
-eigensolve at all. Capping the seed would pay for a cost that is not incurred, and measurably:
+eigensolve at all. Capping the trial would pay for a cost that is not incurred, and measurably:
 at `warmup_bond`, H₂O/6-31g CAS(8,8) lands at +1.31e-03 in 12 sweeps against +1.13e-03 in 6.
 Nor is the wider cap usually expensive, because a CI wavefunction's exact MPS rank is small —
 197 on C₂H₄/cc-pVDZ CISD, at which point the decomposition is lossless and a larger cap is not
@@ -357,7 +357,7 @@ even binding.
 It is a **hard** cap: a tie among singular values degenerate across sectors used to push the kept
 count past it, which made the chain's shape depend on 1e-16 differences between two sources of
 the same CI vector. The sweeps still run at `max_bond` either way; only the starting basis is
-the seed's.
+the trial's.
 
 #### Shortening the determinant list {.unnumbered}
 
@@ -374,7 +374,7 @@ compose — threshold first, then budget.
 
 Dropping determinants is not free, and it is *not* absorbed by the later SVD truncation: measured,
 the fidelity loss against the untruncated chain is exactly **half the coefficient weight dropped,
-independent of `ci_guess_bond`**. It is still usually the right trade for a seed. On C₂H₄/cc-pVDZ
+independent of `ci_guess_bond`**. It is still usually the right trade for a trial. On C₂H₄/cc-pVDZ
 CISD the top 5000 of 20543 determinants carry 99.69 % of the weight, costing $1.5\times10^{-3}$ in
 fidelity where the chain's own truncation at $M = 50$ already costs $2.1\times10^{-2}$.
 
@@ -393,12 +393,12 @@ Measured, `warmup_bond` set on both sides, energies against the exact CASCI of t
 | H₂O/6-31g CAS(8,8) | 16 | off | +1.48e-03 | +1.13e-03 | 12 → 6 |
 
 The LiH row is the interesting one: the cold run **traps** 1.7e-01 above the exact answer and
-stays there, and the seed starts in a different basin. That is a change of *result*, not only of
+stays there, and the trial starts in a different basin. That is a change of *result*, not only of
 speed — which is exactly why this is off by default, on the same reasoning as `mps_restart`. A
 noiseless two-site sweep has no mechanism to leave a basin, so the starting point decides where
 it ends up (issue #5); a better one is not a safety net.
 
-Under a full CASSCF the seed fires on every macro- *and* micro-iteration, and it pays: on
+Under a full CASSCF the trial fires on every macro- *and* micro-iteration, and it pays: on
 N₂/6-31g CAS(10,8) at $M = 64$, `ci_guess = 'cisd'` reaches the **same converged energy to 12
 digits** (−108.8606141224, +3.9e-09 from PySCF's own CASSCF) in **51.5 s against 167.2 s** —
 3.2× — because every solve in the chain converges in fewer sweeps. That is the case where a
@@ -453,7 +453,7 @@ $3\times10^{-14}$ — so six amplitudes never ran and the run called itself conv
 *not* guarded is `n_sweeps`: budget it above the schedule with room for the clean sweeps to
 converge in, and `DMRGCI` refuses a schedule that would not fit.
 
-#### How it composes with the two seeds
+#### How it composes with the two starting guesses
 
 Both were measured rather than reasoned about, and they come out opposite ways.
 
@@ -464,16 +464,16 @@ Both were measured rather than reasoned about, and they come out opposite ways.
 | cold | $+2.998\times10^{-1}$, 7 sweeps | $+4.341\times10^{-2}$, 6 sweeps |
 | `ci_guess = 'cisd'` | $+1.166\times10^{-2}$, 4 sweeps | $+1.083\times10^{-2}$, 4 sweeps |
 
-The schedule improves the cold run sevenfold and still does not catch the seeded one, which
-stays 4× closer and two sweeps cheaper. Seed *and* schedule is the best cell in the table.
+The schedule improves the cold run sevenfold and still does not catch the trial one, which
+stays 4× closer and two sweeps cheaper. Trial *and* schedule is the best cell in the table.
 
 **With `mps_restart` it also composes, but finding that out took a second experiment.**
-`restart_trap_sweep.py` applies the schedule to all three of its solves, and the seeded column
+`restart_trap_sweep.py` applies the schedule to all three of its solves, and the trial column
 came back in a quintet, $+2.9\times10^{-2}$ with $\langle \hat S^2\rangle = 6$, at every
 amplitude from $10^{-3}$ to $10^{-6}$. Noising one solve at a time on that cell (N2/cc-pVDZ
 CAS(10,10) at $r = 2.0$, $M = 64$) says the restart is not what breaks:
 
-| noise applied to | cold on H′ | the seed's own `compute()` on H | restarted on H′ |
+| noise applied to | cold on H′ | the trial's own `compute()` on H | restarted on H′ |
 |---|---|---|---|
 | nothing | $+2.200\times10^{-3}$, $S^2 = 0$ | $+3.365\times10^{-3}$, $0$ | $+2.406\times10^{-3}$, $0$ |
 | all three solves | $+2.260\times10^{-3}$, $0$ | $\mathbf{+2.929\times10^{-2}}$, $\mathbf{6.00}$ | $+2.929\times10^{-2}$, $6.00$ |
@@ -489,14 +489,14 @@ finished, and 22 clean sweeps do not bring it back out.
 
 So the standing caution belongs on `noise`, not on the combination — see
 [the cold-run caveat](#sec-noise-caveat) below. `examples/qops/restart_trap_sweep.py` reruns
-the comparison (`NOISE=...`) and now reports the seed's own on-H energy as its own column, so
+the comparison (`NOISE=...`) and now reports the trial's own on-H energy as its own column, so
 a trapped precondition is visible instead of being read as a restart effect.
 
 #### A cell where the schedule makes things worse {#sec-noise-caveat}
 
 The row above is worth stating on its own, because it is a caution about `noise` and it was
 found while investigating something else. It is tracked as issue #15. On N2/cc-pVDZ CAS(10,10) at $r = 2.0$ in canonical
-RHF orbitals, $M = 64$, an ordinary cold `compute()` — no seed, no restart — goes from
+RHF orbitals, $M = 64$, an ordinary cold `compute()` — no trial, no restart — goes from
 $+3.4\times10^{-3}$ and $\langle \hat S^2\rangle = 0$ without a schedule to
 $+2.9\times10^{-2}$ and $\langle \hat S^2\rangle = 6$ with one. Tenfold worse, in a quintet,
 and it stays there through 22 clean sweeps. Every amplitude from $10^{-3}$ to $10^{-6}$ does

@@ -195,8 +195,8 @@ class DmrgciNoise(unittest.TestCase):
                 self.assertLess(abs(self._casci(bd, NOISE) - self.e_casci), 1e-8)
 
     def test_it_reaches_the_ci_guess_path_too(self):
-        """`ci_guess` and `noise` answer issue #5 in different ways and must compose: the seed
-        picks the starting basin, the schedule is what can still leave it. A seeded solve that
+        """`ci_guess` and `noise` answer issue #5 in different ways and must compose: the trial
+        picks the starting basin, the schedule is what can still leave it. A trial solve that
         quietly dropped the schedule would trap exactly where a cold one does."""
         self.assertLess(abs(self._casci(32, NOISE, ci_guess='cisd') - self.e_casci), 1e-8)
 

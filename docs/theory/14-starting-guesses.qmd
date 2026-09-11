@@ -51,16 +51,16 @@ function $\sum_{pq} I_{pq}\lvert p-q\rvert$: canonical 6.159, `'fiedler'` 5.465 
 $-108.8175$ against $-108.8205$ exact — the reordering recovers 177 of the 180 mHa the
 canonical order was missing, at that bond dimension, for free.
 
-Order acts before the other two levers: it changes the chain they are seeding *into*.
+Order acts before the other two levers: it changes the chain they are loaded *into*.
 
 ## A retained MPS
 
 The warm-up builds environment blocks by growing leftward from the last orbital, and each
 step does two separable things — it *derives* an isometry $C_k$, and it *renormalizes the
 operators into it*. Only the second half depends on the Hamiltonian. So a chain from an
-earlier calculation can be seeded in by replacing the source of $C_k$ and leaving the
+earlier calculation can be taken in by replacing the source of $C_k$ and leaving the
 recursion untouched; it rebuilds against whatever integrals it is handed. Chapter 3 develops
-this in [Seeding the chain from an existing MPS](03-algorithm.qmd), including why the seed
+this in [Starting the chain from an existing MPS](03-algorithm.qmd), including why the trial
 carries **isometries only** and why they must be right-canonical.
 
 This is the entry point a CASSCF macroiteration uses. After an orbital rotation the
@@ -71,7 +71,7 @@ the warm-up this way is also cheaper than running it, because the dense per-site
 `lowest_h_eigvecs` that dominates a cold warm-up is exactly the part that disappears.
 
 Keep this distinct from `project()`, which is the mirror image and belongs to extrapolation
-rather than to seeding:
+rather than to starting guesses:
 
 | | keeps | changes | for |
 |---|---|---|---|
@@ -93,7 +93,7 @@ pipeline (`python/ci_to_mps.py`, gated by `tests/python/test_ci_to_mps.py`) impl
 vectorized over determinants rather than looping. Truncating the CI expansion before
 converting is what makes it cheap, and the convention followed is Li [-@li2021]'s.
 
-Two properties make this drop onto the seed point of the previous section without an
+Two properties make this drop onto the trial point of the previous section without an
 adaptation layer:
 
 - **the canonicalization matches.** `dets_to_mps` produces a right-canonical chain,
@@ -102,7 +102,7 @@ adaptation layer:
   dimension check, and would then renormalize the operators against a non-orthonormal basis —
   a wrong energy rather than an exception. Chapter 3 spells out the shape convention.
 - **the bond dimensions come from the chain.** The trial-start branch *adopts* each supplied
-  isometry rather than deriving one, so the seeded chain's bonds are the warm-up's block
+  isometry rather than deriving one, so the trial chain's bonds are the warm-up's block
   dimensions.
 
 `ci_guess` wires this to a CISD (or other CI) solve on the active space, so the whole path is

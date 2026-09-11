@@ -4,14 +4,14 @@ N2/STO-3G with every orbital active, so pyscf's own CISD *is* the active-space C
 available as the exact reference. The example does three things:
 
   1. converts the CISD determinants to an MPS and checks the MPS has the CISD energy,
-  2. seeds the engine with that chain and compares against a cold start,
+  2. starts the engine from that chain and compares against a cold start,
   3. runs DMRGCI with the guess computed internally ('cisd') and with the same determinants
      written to a file and handed back — the route an external selected-CI code would take.
 
     OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build \\
         python -u <repo>/examples/python/ci_guess_cisd.py
 
-What you should get: the MPS energy equals E(CISD) to ~1e-13, and at max_bond = 16 the seeded
+What you should get: the MPS energy equals E(CISD) to ~1e-13, and at max_bond = 16 the trial
 run converges ~26x closer to FCI than the cold one, in fewer sweeps.
 """
 
@@ -70,7 +70,7 @@ print('<H> of the MPS, contracted back: %.12f' % rayleigh(ci_to_mps.mps_to_fcive
     tensors, norb, nelec)))
 print('The energy is the check that sees the sign conventions; shapes and norms do not.')
 
-print('\ntruncating the seed (this is `ci_guess_bond`):')
+print('\ntruncating the trial (this is `ci_guess_bond`):')
 for Dmax in (16, 8, 4):
     ts, _, dc = ci_to_mps.dets_to_mps(*ci_to_mps.ci_encoding(dets, norb), norb, Dmax=Dmax)
     e_d = rayleigh(ci_to_mps.mps_to_fcivec(ts, norb, nelec))
@@ -83,10 +83,10 @@ q = _import_qops()
 chain, _ = ci_to_mps.dets_to_chain(dets, norb, Dmax=M)
 
 
-def engine(seeded, n_sweeps, e_conv=0.0):
+def engine(trial, n_sweeps, e_conv=0.0):
     s = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True)
     try:
-        e = (s.trial_mps(chain, M, n_sweeps, e_conv=e_conv) if seeded
+        e = (s.trial_mps(chain, M, n_sweeps, e_conv=e_conv) if trial
              else s.compute(M, n_sweeps, 0, e_conv))[0]     # warmup_bond = 0: best cold start
         return e, s.sweeps_done()
     finally:
@@ -94,11 +94,11 @@ def engine(seeded, n_sweeps, e_conv=0.0):
 
 
 e_s1, e_c1 = engine(True, 1)[0], engine(False, 1)[0]
-print('\nengine, 1 sweep    : seeded %.12f (%+.3e from FCI)' % (e_s1, e_s1 - e_fci))
+print('\nengine, 1 sweep    : trial %.12f (%+.3e from FCI)' % (e_s1, e_s1 - e_fci))
 print('                     cold   %.12f (%+.3e)' % (e_c1, e_c1 - e_fci))
 e_s, sw_s = engine(True, SWEEPS, E_CONV)
 e_c, sw_c = engine(False, SWEEPS, E_CONV)
-print('engine, converged  : seeded %.12f (%+.3e, %d sweeps)' % (e_s, e_s - e_fci, sw_s))
+print('engine, converged  : trial %.12f (%+.3e, %d sweeps)' % (e_s, e_s - e_fci, sw_s))
 print('                     cold   %.12f (%+.3e, %d sweeps)' % (e_c, e_c - e_fci, sw_c))
 
 
@@ -123,9 +123,9 @@ for label, guess in (('off (cold)', None),
     sol.cleanup()
 os.remove(path)
 
-print('\nThe two seeded runs land in the same basin, %.0e apart: the internal and external CISD'
+print('\nThe two trial runs land in the same basin, %.0e apart: the internal and external CISD'
       % abs(rows[1] - rows[2]))
 print('agree to 5e-16, enough to reorder N2\'s degenerate pi amplitudes, and the per-sector SVD')
 print('then picks a different basis for the same state. The cold run is trapped here (issue #5)')
-print('— a seed changes which fixed point a noiseless sweep finds, which is why it is opt-in.')
+print('— a trial changes which fixed point a noiseless sweep finds, which is why it is opt-in.')
 print('To LEAVE a basin rather than pick one, set fcisolver.noise (docs/pyscf.qmd @sec-noise).')

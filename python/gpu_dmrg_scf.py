@@ -62,11 +62,11 @@ basin the sweeps begin in, so they change results and not only speed. ``mps_rest
 reuses the previous macroiteration's MPS as the warm-up seed (worth 2-3x, but ~2e-04 *above*
 a cold run on N₂/cc-pVDZ CAS(10,10) at every bond dimension tried —
 ``examples/qops/restart_trap_sweep.py`` — and a noise schedule does not remove that bias).
-``ci_guess = 'cisd'`` seeds the first run from a CI wavefunction instead; see
+``ci_guess = 'cisd'`` starts the first run from a CI wavefunction instead; see
 ``docs/pyscf.qmd`` @sec-ciguess. The third, ``noise``, is different in kind: a per-sweep
 perturbative schedule that lets the sweeps LEAVE a basin rather than pick one, which is the
 only one of the three that can escape a trap it did not anticipate. It composes with both
-seeds, but it is not universally safe — one measured cell converges to a QUINTET with a
+starting guesses, but it is not universally safe — one measured cell converges to a QUINTET with a
 schedule and to the correct singlet without one, where block2 given the same SZ freedom does
 neither; @sec-noise-caveat has it.
 ``mc.verbose >= 4`` additionally measures ⟨S²⟩ every macroiteration — ``want_s2 = False``
@@ -325,7 +325,7 @@ class DMRGCI(lib.StreamObject):
         self.reorder_bond = None            # 'fiedler-mi' probe M; None = max(16, max_bond//8)
 
         # --- the two starting guesses, both OFF by default ---
-        # A seed decides which basin a noiseless sweep settles into (issue #5), so either one
+        # A trial decides which basin a noiseless sweep settles into (issue #5), so either one
         # changes WHERE a run converges, not only how fast it gets there. That is the whole
         # reason both are opt-in; the measured payoff of each is in python/README.md and
         # docs/pyscf.qmd @sec-ciguess.
@@ -337,17 +337,17 @@ class DMRGCI(lib.StreamObject):
         # zero escapes; a systematic 2e-04 into a CASSCF orbital gradient is a poor trade.
         self.mps_restart = False
 
-        # `ci_guess` seeds from a CI wavefunction instead, on the branch that would otherwise
+        # `ci_guess` starts from a CI wavefunction instead, on the branch that would otherwise
         # start cold. `'cisd'` runs (U)CISD on the active space internally; see `ci_guess`.
         #
-        # `ci_guess_bond` IS THE SEEDED RUN'S WARM-UP DIMENSION: the trial-start branch of
+        # `ci_guess_bond` IS THE TRIAL RUN'S WARM-UP DIMENSION: the trial-start branch of
         # `run_dmrg_qops` takes each supplied isometry verbatim instead of deriving one from a
         # block-H eigenbasis, so the chain's bond dimensions ARE the environment block
         # dimensions and `warmup_bond` does not apply. It defaults to max_bond rather than
         # warmup_bond because that cap exists to bound the dense per-site eigensolve a trial start
         # skips; carrying it over costs H2O/6-31g CAS(8,8) +1.8e-04 and six extra sweeps.
         self.ci_guess = None                # None/'off' | 'cisd' | dets | CI vector | chain
-        self.ci_guess_bond = None           # seed bond dim = the warm-up's; None = max_bond
+        self.ci_guess_bond = None           # trial bond dim = the warm-up's; None = max_bond
         self.ci_guess_tol = 1e-8            # threshold: drop determinants with |c| <= this
         self.ci_guess_max_dets = None       # budget: keep at most this many, largest |c| first
 
@@ -574,7 +574,7 @@ class DMRGCI(lib.StreamObject):
         args = (h + g) if isinstance(h, tuple) else (h, g)
         self._ncall += 1
 
-        # A retained MPS is only a legal seed on the SAME chain — same active space, same spin
+        # A retained MPS is only a legal trial on the SAME chain — same active space, same spin
         # sector, same orbital ORDER. A re-derived permutation makes every isometry describe a
         # different orbital with the dimensions still lining up, which the engine cannot
         # detect; hence the key rather than a bare has_mps() check.
@@ -585,7 +585,7 @@ class DMRGCI(lib.StreamObject):
             e, dw = self._drv.restart(*args, float(ecore), na + nb, na - nb,
                                       self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
         else:
-            # A retained MPS beats any CI guess, so the seed is only ever built on the branch
+            # A retained MPS beats any CI guess, so the trial is only ever built on the branch
             # that would otherwise start cold — the two never compete.
             chain = self._build_trial(ci0, h0, g0, norb, (na, nb), log)
             self.cleanup()                  # the session holds at most one MPS
@@ -609,7 +609,7 @@ class DMRGCI(lib.StreamObject):
         Rejecting it, or letting it override the attribute with "no guess", would make
         ``ci_guess`` unusable underneath CASSCF.
 
-        The seed REPLACES the warm-up, so ``ci_guess_bond`` is the dimension the run starts at
+        The trial REPLACES the warm-up, so ``ci_guess_bond`` is the dimension the run starts at
         and ``warmup_bond`` does not apply. Clamped to ``max_bond``: a chain wider than that is
         not one the sweeps could hold.
         """
@@ -629,9 +629,9 @@ class DMRGCI(lib.StreamObject):
         if chain is None:
             return None
         if ndet is None:
-            log.debug('ci_guess: seeding from a pre-built isometry chain (%d sites)', len(chain))
+            log.debug('ci_guess: starting from a pre-built isometry chain (%d sites)', len(chain))
         else:
-            log.info('ci_guess = %s: %d determinants -> seed chain at M = %d, '
+            log.info('ci_guess = %s: %d determinants -> trial chain at M = %d, '
                      'discarded weight %.3e',
                      guess if isinstance(guess, str) else 'determinants', ndet, Dmax, disc)
         return chain
