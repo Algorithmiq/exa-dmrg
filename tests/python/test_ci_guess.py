@@ -163,7 +163,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         comparing them element-wise means nothing. Truncation has its own tests; this one is
         about the five forms agreeing, so the ambiguity is removed rather than tolerated.
         """
-        chain0, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=SEED_BOND)
+        chain0, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
         occ = ci_to_mps.as_dets(self.dets, self.norb)
         seen = {}
         for label, guess in (('cisd', 'cisd'), ('dets', self.dets), ('occ', occ),
@@ -239,7 +239,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         shapes = lambda chain: [C.shape for C, _, _ in chain]
         full = self.solve(ci_guess=self.dets)['chain']
 
-        want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=SEED_BOND, max_dets=12)
+        want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12)
         got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)['chain']
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
             numpy.testing.assert_allclose(Ca, Cb, atol=1e-12, rtol=0,
@@ -331,8 +331,8 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         order = self.last_solver._order
         self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
 
-        want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=SEED_BOND, order=order)
-        plain, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=SEED_BOND)
+        want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND, order=order)
+        plain, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
         got = call['chain']
 
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
