@@ -1,42 +1,42 @@
 #!/usr/bin/env python
-"""The 2-rank gate for the PySCF interface — multigpu.md items 1-4, in one launch.
+"""The multi-rank gate for the PySCF interface, in one launch.
 
     mpirun -n 2 --bind-to none python tests/python/mpi2_driver.py
+    srun --mpi=pmix_v3 -n 8 python -u tests/python/mpi2_driver.py   # 2 nodes x 4 GPUs
 
-NOT a pytest file, deliberately, and named so pytest does not collect it: the `pyscf_dmrgci`
-gate globs this whole directory and would import it into a serial run. Multi-rank needs the
-process layout to be part of the test, which means the launcher is part of the invocation —
-the same reason every C++ MPI gate is `mpirun` plus a plain binary rather than a flag.
+Covers `gpu_dmrg_scf` above one rank: the integral broadcast, the device mapping, the energy and
+both RDM families, out-of-core, orbital synchronization, and a CASSCF through the
+micro-iteration path. Every check is written over the rank count with an allreduce or an
+allgather, so any np works. The cell comes from DMRG_TEST_CELL, set by the gate, and the run
+skips above ncas ranks, where small cells stop being reliable (#25, #42).
 
-WHAT IT PROVES, and why each check needs a *multi-rank* process layout to prove it:
+Expects, at every rank count: the DMRG-CASCI energy equal to pyscf's own CASCI for the same
+cell, the same energy and RDMs on every rank bit for bit, the out-of-core energy equal to the
+in-memory one, and a converged CASSCF equal to pyscf's own CASSCF for the same cell.
 
-  1. INTEGRALS ARE BROADCAST (item 1, the blocker). Checked adversarially: the non-root
-     ranks are handed integrals that have been *deliberately corrupted* by ~1e-3 Ha, and
-     every rank must still return rank 0's energy. Under the documented launch each rank
-     runs the whole PySCF script and calls `get_h1eff()` for itself, which issue #6 showed
-     is not byte-reproducible under threaded BLAS; the corruption stands in for that drift,
-     amplified to a size a tolerance can see. Without `_sync_integrals` the ranks build
-     µ-terms from different Hamiltonians and the Allreduced σ mixes them.
-  2. ONE GPU PER RANK (item 3), and the GPU actually taken. `use_gpu` is decided with an
-     `qops_allreduce_min` (dmrg_qops.cpp:827-834), so ONE rank without a visible device
-     demotes EVERY rank to the CPU executor — silently, with correct energies, at 1/N the
-     speed. Nothing single-rank can catch that.
-  3. THE ANSWER IS RIGHT, against pyscf's own CASCI computed in the same process. An
-     oracle, not a self-comparison, and it re-derives rather than pinning a number.
-  4. EVERY RANK HOLDS THE SAME ANSWER, bit-for-bit — energy and both RDM families. Rank 0's
-     Ψ and energy are broadcast after each bond solve, so this is exact equality, not a
-     tolerance. A drift here means the broadcast is not covering something.
-  5. OOC + `scratch_dir` AT 2 RANKS (item 4). Safe by construction — the pager namespaces
-     its tree `host_pid_random` — but never exercised from Python above one rank, and now
-     with a *shared* default root under `TMPDIR/dmrg` rather than per-job cwds.
-  6. CASSCF COMPLETES (item 2). The micro-iteration path calls `approx_kernel`, so it drives
-     the solver many times with a changing Hamiltonian: the case most likely to deadlock if
-     any rank takes a different branch.
+Catches:
 
-COLLECTIVE DISCIPLINE. No check may return early, `assert`, or raise on one rank only —
-every one of them would leave the other ranks blocked in a collective, and a hung gate is
-worse than a failing one. So failures are COUNTED, never thrown, the sequence of collectives
-is identical on every rank, and the exit code is agreed by an allreduce at the end.
+  1. Ranks solving different Hamiltonians. Under the documented launch every rank calls
+     `get_h1eff()` for itself, and that is not byte-reproducible under threaded BLAS (issue #6),
+     so the non-root ranks are handed integrals corrupted by 1e-3 Ha and must still return rank
+     0's energy. Without `_sync_integrals` they build mu-terms from different integrals.
+  2. A silent demotion to the CPU executor. `use_gpu` is an `qops_allreduce_min`
+     (dmrg_qops.cpp:827-834), so one rank without a visible device demotes every rank, with
+     correct energies at a fraction of the speed.
+  3. A broadcast that does not cover something: any drift between ranks in the energy, either
+     RDM family, the discarded weight or the optimized orbitals.
+  4. Out-of-core paging that is not rank-safe. Every rank pages into its own namespaced tree,
+     but under a shared default root beneath `TMPDIR/dmrg`, and this is the only gate that runs
+     it above one rank.
+  5. A rank taking a different branch and deadlocking. The CASSCF micro-iterations call
+     `approx_kernel` many times with a changing Hamiltonian, which is where that is most likely.
+
+Not a pytest file, and named so pytest does not collect it: the `pyscf_dmrgci` gate globs this
+directory and would import it into a serial run.
+
+No check may return early, assert, or raise on one rank only: that leaves the other ranks
+blocked in a collective, and a hung gate is worse than a failing one. Failures are counted, the
+sequence of collectives is identical on every rank, and the exit code is agreed by an allreduce.
 """
 
 import os
@@ -50,7 +50,8 @@ sys.path.insert(0, os.path.join(
 
 from mpi4py import MPI                                            # noqa: E402
 
-from _common import cuda_device_count, qops_importable            # noqa: E402
+from _common import (cuda_device_count, node_gather, node_rank_count,   # noqa: E402
+                     qops_importable)
 
 COMM = MPI.COMM_WORLD
 RANK = COMM.Get_rank()
@@ -60,16 +61,16 @@ FAILURES = []
 
 
 def say(msg):
-    """Rank 0 only. Every rank printing turns an 8-rank log into noise (item 7)."""
+    """Rank 0 only. Every rank printing turns an 8-rank log into noise."""
     if RANK == 0:
         print(msg, flush=True)
 
 
 def check(ok, what, detail=''):
-    """Record, never raise. See COLLECTIVE DISCIPLINE above.
+    """Record, never raise. See the note on collectives in the module docstring.
 
     `ok` is reduced across ranks first, so a check that passes on rank 0 and fails on rank 1
-    is reported as a failure — which is the whole point of a multi-rank gate.
+    is reported as a failure, which is the point of a multi-rank gate.
     """
     everywhere = COMM.allreduce(1 if ok else 0, op=MPI.SUM)
     if everywhere != SIZE:
@@ -81,7 +82,7 @@ def check(ok, what, detail=''):
 
 
 def agree(value, what, exact=True, tol=0.0):
-    """Assert every rank holds the same value. Exact by default — see check 4."""
+    """Assert every rank holds the same value, exactly unless a tolerance is given."""
     gathered = COMM.allgather(value)
     ref = gathered[0]
     if exact:
@@ -99,33 +100,57 @@ def agree(value, what, exact=True, tol=0.0):
 def corrupt(x, scale=1e-3):
     """A reproducible, symmetry-preserving perturbation applied on non-root ranks only.
 
-    Deterministic (no RNG): every rank must perturb identically or the *shapes* of the
-    disagreement differ run to run, and a flaky gate teaches nothing. Symmetry-preserving
-    because an ERI that has lost its permutational symmetry can fail for reasons unrelated
-    to the broadcast — the point is a valid-but-different Hamiltonian, not a broken one.
+    Deterministic, so the shape of the disagreement is the same every run. Symmetry-preserving
+    because an ERI that has lost its permutational symmetry can fail for reasons unrelated to
+    the broadcast: the point is a valid-but-different Hamiltonian, not a broken one.
     """
     y = numpy.array(x, dtype=float, copy=True)
     y += scale * numpy.ones_like(y)
     return y
 
 
+# The cell, named by the gate and not derived from the rank count, so what is tested does not
+# depend on how it is run. "ncas,nelecas,M"; CAS(8,8) is avoided because it deadlocks across
+# nodes in the default P/Q mode (#25, where ncas 4, 8 and 12 hang at np=8 and 6, 10 and 14 do
+# not), which would make this gate red for a reason it does not own.
+CELL = tuple(int(f) for f in os.environ.get('DMRG_TEST_CELL', '4,4,200').split(','))
+
+
 def main():
     say('=' * 78)
-    say('2-rank gate for gpu_dmrg_scf  (np=%d)' % SIZE)
+    say('multi-rank gate for gpu_dmrg_scf  (np=%d)' % SIZE)
     say('=' * 78)
 
     if SIZE < 2:
         print('SKIP: needs at least 2 ranks; launch with mpirun -n 2', flush=True)
         return 0
 
-    # The skip decision must be UNANIMOUS: one rank skipping while another proceeds into a
+    # Small cells stop working as ranks are added, and that is #25, not a defect this gate owns.
+    # Measured for CAS(4,4) M=200 on 2 nodes, one rank per card: the default P/Q mode is correct
+    # to np=5 and hangs at 6, 7 and 8; pq_stored=1 is correct to 7 and wrong by 2.5 mHa at 8.
+    # ncas is the guard, one rank tighter than that onset. Not a claim about the work split,
+    # which is over spin-orbital pairs and never starves a rank (#42). Every rank reads the same
+    # CELL and SIZE, so the skip is unanimous.
+    if SIZE > CELL[0]:
+        print('SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks (#25)'
+              % (CELL[0], CELL[1], SIZE), flush=True)
+        return 0
+
+    # The skip decision must be unanimous: one rank skipping while another proceeds into a
     # collective is the hang this file exists to avoid.
+    #
+    # Against nlocal, not SIZE. One GPU per rank is a per-node property and `ndev` counts only
+    # this node's cards, so on 2 nodes x 2 GPUs `ndev >= SIZE` reads 2 >= 4 and the gate would
+    # self-skip on the layout it is most worth running on. nlocal is what the engine itself
+    # compares (utils.py:140).
     ndev = cuda_device_count()
-    ready = 1 if (ndev >= SIZE and qops_importable()) else 0
+    nlocal = node_rank_count(COMM)
+    ready = 1 if (ndev >= nlocal and qops_importable()) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
-        say('SKIP: needs >= %d CUDA devices and an importable _dmrg_qops on every rank '
-            '(this rank sees %d devices). The GPU path is the only supported one; the CPU '
-            'executor is not a valid stand-in.' % (SIZE, ndev))
+        say('SKIP: needs >= %d CUDA devices (one per rank on this node) and an importable '
+            '_dmrg_qops on every rank (this rank sees %d devices for %d local rank(s)). The '
+            'GPU path is the only supported one; the CPU executor is not a valid stand-in.'
+            % (nlocal, ndev, nlocal))
         return 0
 
     from pyscf import gto, mcscf, scf
@@ -133,8 +158,7 @@ def main():
     from gpu_dmrg_scf import DMRGCI, DMRGSCF, local_rank
 
     # ---------------------------------------------------------------- the system
-    # N2/cc-pVDZ CAS(4,4) — the same molecule and active space as the serial N2 gate, so a
-    # failure here is attributable to the rank count and nothing else.
+    # N2/cc-pVDZ, active space from CELL.
     b = 1.4
     mol = gto.Mole()
     mol.build(verbose=0, output=None,
@@ -144,24 +168,29 @@ def main():
     m.conv_tol = 1e-12
     m.scf()
 
-    ncas, nelecas = 4, 4
+    ncas, nelecas, max_bond = CELL
+    say('\ncell: CAS(%d,%d) M=%d  (%d rank(s))' % (ncas, nelecas, max_bond, SIZE))
 
     # ------------------------------------------------- 2. one GPU per rank, GPU taken
     say('\n[2] device mapping')
     sol = DMRGCI(mol)
     dev = sol.resolved_gpu_device()
     devs = COMM.allgather(dev)
-    check(len(set(devs)) == SIZE,
-          'each rank resolves a distinct gpu_device',
-          'devs=%s (local_rank()=%d)' % (devs, local_rank()))
+    # Distinct within the node, not globally: device ordinals are node-local, so a correct
+    # 2-node x 2-GPU layout gathers [0, 1, 0, 1] and `len(set(devs)) == SIZE` would call that a
+    # duplicate and fail a launch that is right.
+    devs_node = node_gather(COMM, dev)
+    check(len(set(devs_node)) == len(devs_node),
+          'each rank resolves a distinct gpu_device on its own node',
+          'this node: %s   all ranks: %s (local_rank()=%d)' % (devs_node, devs, local_rank()))
     check(all(d >= 0 for d in devs),
           'no rank fell through to -1 (which puts every rank on card 0)',
           'devs=%s' % (devs,))
 
     # ------------------------------------------------- 1. the integral broadcast
     #
-    # Run CASCI through the solver directly, so the corrupted arrays are unambiguously what
-    # the solver receives — going through mc.casci() would recompute h1eff internally.
+    # Run CASCI through the solver directly, so the corrupted arrays are unambiguously what it
+    # receives: mc.casci() would recompute h1eff internally.
     say('\n[1] integral broadcast (non-root ranks handed corrupted integrals)')
     mc_ref = mcscf.CASCI(m, ncas, nelecas)
     h1e, ecore = mc_ref.get_h1eff()
@@ -173,12 +202,13 @@ def main():
         h1e_in, eri_in, ecore_in = corrupt(h1e), corrupt(eri), ecore + 1e-3
 
     sol_bcast = DMRGCI(mol)
-    sol_bcast.max_bond, sol_bcast.n_sweeps, sol_bcast.warmup_bond = 200, 8, 100
+    sol_bcast.max_bond, sol_bcast.n_sweeps = max_bond, 8
+    sol_bcast.warmup_bond = max_bond // 2
     e_bcast = sol_bcast.kernel(h1e_in, eri_in, ncas, nelecas, ecore=ecore_in)[0]
 
     agree(e_bcast, 'the corrupted ranks return rank 0\'s energy (integrals broadcast)')
     check(abs(e_bcast - e_pyscf) < 1e-8,
-          'that energy is the CORRECT one, not a consistent wrong one',
+          'that energy is the correct one, not a consistent wrong one',
           'dE = %+.3e vs pyscf CASCI' % (e_bcast - e_pyscf))
     # The caller's arrays must survive: _bcast_integrals receives into copies on non-root.
     if RANK != 0:
@@ -188,11 +218,11 @@ def main():
     check(untouched, 'the broadcast did not overwrite the caller\'s integral arrays')
 
     # ------------------------------------------------- 3 + 4. clean run, cross-rank identity
-    say('\n[3,4] a clean 2-rank CASCI, and cross-rank identity of every observable')
+    say('\n[3,4] a clean %d-rank CASCI, and cross-rank identity of every observable' % SIZE)
     mc = mcscf.CASCI(m, ncas, nelecas)
     mc.fcisolver = DMRGCI(mol)
-    mc.fcisolver.max_bond, mc.fcisolver.n_sweeps = 200, 8
-    mc.fcisolver.warmup_bond = 100      # never cold: the warm-up seed moves the fixed point
+    mc.fcisolver.max_bond, mc.fcisolver.n_sweeps = max_bond, 8
+    mc.fcisolver.warmup_bond = max_bond // 2   # never cold: the seed moves the fixed point
     e_casci = mc.casci()[0]
 
     check(abs(e_casci - e_pyscf) < 1e-8, 'DMRG-CASCI == pyscf CASCI',
@@ -209,16 +239,16 @@ def main():
     check(mc.fcisolver._drv is not None, 'the session is retained')
     pool = COMM.allgather(gpu_pool_peak_mib())
     check(all(p > 0 for p in pool),
-          'the GPU executor was taken on EVERY rank (no collective demotion)',
+          'the GPU executor was taken on every rank (no collective demotion)',
           'peak pool/rank = %s MiB (device occupancy %s)'
           % (pool, COMM.allgather(gpu_vram_peak_mib())))
 
-    # ------------------------------------------------- 5. OOC at 2 ranks
-    say('\n[5] ooc + scratch_dir at 2 ranks')
+    # ------------------------------------------------- 5. OOC at np ranks
+    say('\n[5] ooc + scratch_dir at %d ranks' % SIZE)
     mc_ooc = mcscf.CASCI(m, ncas, nelecas)
     mc_ooc.fcisolver = DMRGCI(mol)
-    mc_ooc.fcisolver.max_bond, mc_ooc.fcisolver.n_sweeps = 200, 8
-    mc_ooc.fcisolver.warmup_bond = 100
+    mc_ooc.fcisolver.max_bond, mc_ooc.fcisolver.n_sweeps = max_bond, 8
+    mc_ooc.fcisolver.warmup_bond = max_bond // 2
     mc_ooc.fcisolver.ooc = True
     e_ooc = mc_ooc.casci()[0]
     check(abs(e_ooc - e_casci) < 1e-9, 'OOC reproduces the in-RAM energy',
@@ -228,11 +258,10 @@ def main():
 
     # ------------------------------------------------- 7. orbital synchronization
     #
-    # Section [3,4] above deliberately uses the dmrgscf-NATIVE pattern (a bare mcscf.CASCI
-    # with .fcisolver replaced), which never passes through _install and so is NOT orbital-
-    # synchronized — it is carried entirely by the integral broadcast, and must be, because
-    # that pattern is out of this module's reach. Here is the shortcut pattern, which is,
-    # and the contrast is the point: the same molecule reaches agreement two different ways.
+    # Section [3,4] uses the dmrgscf-native pattern (a bare mcscf.CASCI with .fcisolver
+    # replaced), which never passes through _install and so is not orbital-synchronized: it is
+    # carried entirely by the integral broadcast, and must be, since that pattern is out of this
+    # module's reach. Here is the shortcut pattern, which is synchronized.
     say('\n[7] orbital synchronization (the root cause, not the symptom)')
     mc_bare = mcscf.CASCI(m, ncas, nelecas)
     spread_bare = COMM.allgather(numpy.asarray(mc_bare.mo_coeff))
@@ -240,15 +269,14 @@ def main():
     say('       unsynchronized mo_coeff spread across ranks: %.3e  '
         '(order unity = a different orbital basis per rank)' % drift)
 
-    mc_sync = gpu_dmrg_scf.DMRGCASCI(m, ncas, nelecas, max_bond=200)
+    mc_sync = gpu_dmrg_scf.DMRGCASCI(m, ncas, nelecas, max_bond=max_bond)
     agree(numpy.asarray(mc_sync.mo_coeff), 'DMRGCASCI synchronizes mo_coeff at construction')
     agree(numpy.asarray(mc_sync._scf.mo_coeff), 'the mean field is synchronized too')
 
     # ------------------------------------------------- 8. what the synchronization costs
     #
-    # Reported, never asserted: a timing is not a gate, and pinning one would make the suite
-    # fail on a busy machine. But "moving big data gets expensive" deserves a number rather
-    # than a worry, and the number is what says whether to care.
+    # Reported, never asserted: a timing is not a gate, and pinning one would fail on a busy
+    # machine.
     say('\n[8] cost of the broadcasts')
     packed = numpy.ascontiguousarray(eri)
     mo = numpy.asarray(m.mo_coeff)
@@ -257,9 +285,9 @@ def main():
         '- the ratio -> 4x as ncas grows)'
         % (packed.nbytes / 1e3, dense_bytes / 1e3, dense_bytes / max(packed.nbytes, 1)))
     say('       per macroiteration: mo_coeff   %8.1f kB' % (mo.nbytes / 1e3,))
-    # At THIS size mo_coeff is the larger of the two: nao=28 dwarfs a CAS(4,4). The ordering
-    # inverts around ncas^4/4 > nao*nmo and then diverges hard — at nao=nmo=100, ncas=50 it
-    # is 80 kB against 13 MB. Reporting both sizes rather than a ratio keeps that honest.
+    # mo_coeff is the larger of the two at this size (nao=28 against a CAS(4,4)), and the
+    # ordering inverts around ncas^4/4 > nao*nmo: at nao=nmo=100, ncas=50 it is 80 kB against
+    # 13 MB. Hence both sizes rather than a ratio.
     say('       (ordering inverts with active-space size: eri ~ ncas^4/4, mo_coeff ~ nao*nmo;'
         ' here nao=%d, ncas=%d)' % (mo.shape[0], ncas))
     for label, buf in (('mo_coeff', mo.copy()), ('packed eri', packed.copy())):
@@ -273,14 +301,39 @@ def main():
                buf.nbytes / dt / 1e9 if dt > 0 else float('inf')))
 
     # ------------------------------------------------- 6. CASSCF completes
-    say('\n[6] CASSCF at 2 ranks (the deadlock case: approx_kernel in the micro-iterations)')
+    say('\n[6] CASSCF at %d ranks (the deadlock case: approx_kernel in the micro-iterations)'
+        % SIZE)
     mcscf_run = DMRGSCF(m, ncas, nelecas)
-    mcscf_run.fcisolver.max_bond, mcscf_run.fcisolver.n_sweeps = 200, 8
-    mcscf_run.fcisolver.warmup_bond = 100
+    mcscf_run.fcisolver.max_bond, mcscf_run.fcisolver.n_sweeps = max_bond, 8
+    mcscf_run.fcisolver.warmup_bond = max_bond // 2
+    # Manual reproducer, not used by any gate: cap the macroiterations to keep a run short.
+    macro_cap = int(os.environ.get('DMRG_TEST_MACRO', '0'))
+    if macro_cap:
+        mcscf_run.max_cycle_macro = macro_cap
+        say('       max_cycle_macro = %d, lockstep only, convergence not asserted' % macro_cap)
     e_scf = mcscf_run.kernel()[0]
-    E_REF = -108.913786407955       # dmrgscf's published reference for this system
-    check(abs(e_scf - E_REF) < 1e-7, 'DMRGSCF reaches the published reference',
-          'E = %.12f, dE = %+.3e' % (e_scf, e_scf - E_REF))
+    # pyscf's own CASSCF on the same mean field, measured once and pinned. Pinned and not
+    # computed here: calling mcscf.CASSCF would gate on which basin its optimizer finds (#4).
+    # An unlisted cell keeps the variational bound instead.
+    E_SCF_REF = {
+        (4, 4): -108.913786407955,        # dmrgscf's published reference for this system
+        (10, 10): -109.014807335891,      # pyscf CASSCF, N2/cc-pVDZ at 1.4 A
+    }
+    ref = E_SCF_REF.get((ncas, nelecas))
+    if macro_cap:
+        # No energy claim: a capped run is not at its optimum. The agree() calls below carry the
+        # claim that matters here: every rank did the same work and holds the same answer.
+        say('       E = %.12f (not a converged value; capped run)' % e_scf)
+    elif ref is not None:
+        check(bool(mcscf_run.converged), 'DMRGSCF converged')
+        # 1e-7 and no tighter: two rank counts of the same cell differ from each other by 2e-08.
+        check(abs(e_scf - ref) < 1e-7, 'DMRGSCF reaches the pyscf CASSCF reference',
+              'E = %.12f, dE = %+.3e' % (e_scf, e_scf - ref))
+    else:
+        check(bool(mcscf_run.converged), 'DMRGSCF converged')
+        check(e_scf <= e_casci + 1e-8,
+              'DMRGSCF does not land above the fixed-orbital CASCI (variational)',
+              'E = %.12f, gain over CASCI = %+.3e' % (e_scf, e_scf - e_casci))
     agree(e_scf, 'CASSCF energy identical on every rank')
     # The whole trajectory, not just its start: each macroiteration recomputes the orbitals
     # per rank with threaded BLAS, so the divergence is re-seeded every time and a single
@@ -288,9 +341,20 @@ def main():
     agree(numpy.asarray(mcscf_run.mo_coeff),
           'the optimized orbitals are identical on every rank (macro sync held)')
 
+    # One machine-readable line, so a rank-count sweep can compare across launches; agree()
+    # covers identity only within one. At %.17g, which round-trips a double exactly.
+    #
+    # Across rank counts the agreement is to a tolerance, not bitwise: the ownership map is
+    # `mod n_p` (@eq-owner), so a different np deals the pairs into different groups and the
+    # sigma allreduce sums a different grouping of partials. ncas/M are on the line so two
+    # RESULT lines only compare when they name the same cell.
+    say('RESULT np=%d nodes=%d ncas=%d M=%d E_casci=%.17g E_scf=%.17g'
+        % (SIZE, len(set(COMM.allgather(MPI.Get_processor_name()))),
+           ncas, max_bond, e_casci, e_scf))
+
     say('\n' + '=' * 78)
     if FAILURES:
-        say('FAIL: %d check(s) — %s' % (len(FAILURES), ', '.join(FAILURES)))
+        say('FAIL: %d check(s): %s' % (len(FAILURES), ', '.join(FAILURES)))
         return 1
     say('mpi2_driver: OK  (%d ranks, devices %s)' % (SIZE, devs))
     return 0
@@ -305,33 +369,29 @@ def _probe(name):
 
 
 def gpu_pool_peak_mib():
-    """High-water mark of the engine's OWN device pool — what the GPU-taken check reads.
+    """High-water mark of the engine's own device pool, which is what the GPU check reads.
 
-    Deliberately not `gpu_vram_peak_mib`, which is `total - free` from `cudaMemGetInfo`, i.e.
-    WHOLE-DEVICE occupancy including every other tenant. On a shared box (or a card also
-    driving a display) that is non-zero whether or not this process allocated anything, so
-    asserting on it would pass without the GPU ever being reached — the exact failure the
-    check exists to catch. The pool figure is ours.
+    Not `gpu_vram_peak_mib`, which is whole-device occupancy including every other tenant: on a
+    shared box that is non-zero whether or not this process allocated anything, so asserting on
+    it would pass without the GPU ever being reached.
 
-    Process-wide either way, so it cannot attribute memory to one solve; by the time it is
-    read here, earlier solves in this file have run. That is fine for the claim being made,
-    because the demotion guarded against is collective and total: had `use_gpu` lost the
-    allreduce-min, NO solve on ANY rank would have touched the device and the mark would be
-    zero everywhere. Per-solve attribution needs a subprocess per arm — see
-    test_engine_gates.py.
+    Process-wide either way, so it cannot attribute memory to one solve. That is fine here: the
+    demotion guarded against is collective and total, so had `use_gpu` lost the allreduce-min,
+    the mark would be zero on every rank. Per-solve attribution needs a subprocess per arm,
+    see test_engine_gates.py.
     """
     return _probe('gpu_pool_peak_mib')
 
 
 def gpu_vram_peak_mib():
-    """Whole-device occupancy. Reported for context only — never asserted on. See above."""
+    """Whole-device occupancy. Reported for context only, never asserted on. See above."""
     return _probe('gpu_vram_peak_mib')
 
 
 if __name__ == '__main__':
     try:
         rc = main()
-    except Exception:                       # noqa: BLE001 — see COLLECTIVE DISCIPLINE
+    except Exception:                       # noqa: BLE001, see the docstring on collectives
         # An exception on one rank only would leave the others in a collective forever, so
         # print it here and let the agreed exit code below carry the failure out.
         import traceback

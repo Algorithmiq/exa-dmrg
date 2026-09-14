@@ -2,8 +2,8 @@
 """O2 triplet CAS(4,(4,2))/cc-pVDZ — the UNRESTRICTED fcisolver path.
 
 Companion to test_restricted_dmrgci_N2.py, and a separate file rather than another case
-there because a UHF reference drives the solver through a genuinely different contract
-(plan.md §2.6) — four asymmetries, each a place a silent wrong answer can hide:
+there because a UHF reference drives the solver through a genuinely different contract —
+four asymmetries, each a place a silent wrong answer can hide:
 
 - the integrals arrive as `(h1e_a, h1e_b)` and `(eri_aa, eri_ab, eri_bb)`, and the ERI blocks
   are **already dense** `norb**4` (`ucasci.get_h2eff` does its own `restore(1)`), so the
@@ -28,8 +28,7 @@ WHY THIS ACTIVE SPACE
 ---------------------
 `(4, (4,2))` is the one pyscf's own `examples/mcscf/60-uhf_based_ucasscf.py` uses, and it was
 chosen here after measuring stability, because UHF-based orbital optimization does not have
-one minimum in general (NOTE-casscf-local-minima.md). Four candidates, `mc1step` vs `mc2step`
-from the same reference:
+one minimum in general. Four candidates, `mc1step` vs `mc2step` from the same reference:
 
     O2 cc-pVDZ CAS(4,(4,2))   |dE| 1.3e-10   <S^2> 3.9105 / 3.9105    stable   <- chosen
     O2 cc-pVDZ CAS(4,4)       |dE| 3.6e-04   <S^2> 4.0110 / 3.9880    SPLITS
@@ -83,7 +82,7 @@ mol.build()
 m = scf.UHF(mol)
 # Converge the reference decisively. Not boilerplate: at pyscf's default the UHF can stop on
 # the bifurcation between two solutions, and the two CASSCF implementations then take
-# different first steps (NOTE-casscf-local-minima.md).
+# different first steps.
 m.conv_tol = 1e-12
 m.conv_tol_grad = 1e-8
 m.scf()
