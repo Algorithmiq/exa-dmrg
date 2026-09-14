@@ -24,7 +24,7 @@ own Hamiltonian. CISD rather than a random vector because its sign structure is 
 because pyscf will independently tell us what energy the vector is supposed to have.
 
 Nothing below needs the built extension; the pyscf cases skip without it, everything else is pure
-numpy.
+np.
 """
 
 import itertools

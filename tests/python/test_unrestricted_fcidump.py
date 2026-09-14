@@ -27,9 +27,9 @@ import re
 import tempfile
 import unittest
 
-import numpy
+import numpy as np
 
-from unrestricted_FCIDUMP import TOL, _interleaved, unrestricted_FCIDUMP
+from unrestricted_fcidump import TOL, _interleaved, unrestricted_FCIDUMP
 
 
 # --------------------------------------------------------------- independent reader
@@ -52,10 +52,10 @@ def _parse(path, ncas):
     exactly (alpha, alpha | beta, beta), so anything else is a writer bug and is surfaced
     rather than quietly ignored.
     """
-    h1 = [numpy.zeros((ncas, ncas)), numpy.zeros((ncas, ncas))]
-    g = {'aa': numpy.zeros((ncas,) * 4),
-         'ab': numpy.zeros((ncas,) * 4),
-         'bb': numpy.zeros((ncas,) * 4)}
+    h1 = [np.zeros((ncas, ncas)), np.zeros((ncas, ncas))]
+    g = {'aa': np.zeros((ncas,) * 4),
+         'ab': np.zeros((ncas,) * 4),
+         'bb': np.zeros((ncas,) * 4)}
     ecore = None
     stray = []
 
@@ -135,7 +135,7 @@ def _eri(rng, n, naux, other=None):
     left = rng.standard_normal((n, n, naux))
     left = left + left.transpose(1, 0, 2)
     right = left if other is None else other
-    return numpy.einsum('pqP,rsP->pqrs', left, right)
+    return np.einsum('pqP,rsP->pqrs', left, right)
 
 
 def _factor(rng, n, naux):
@@ -154,7 +154,7 @@ class SyntheticRoundTrip(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        rng = numpy.random.default_rng(20260814)
+        rng = np.random.default_rng(20260814)
         n = cls.NCAS
         cls.h1 = (_sym(rng, n), _sym(rng, n))
         cls.g = (_eri(rng, n, 6),
@@ -176,14 +176,14 @@ class SyntheticRoundTrip(unittest.TestCase):
 
     def test_one_body_blocks_round_trip(self):
         (a, b), _, _, _ = _parse(self.path, self.NCAS)
-        numpy.testing.assert_allclose(a, self.h1[0], atol=1e-13)
-        numpy.testing.assert_allclose(b, self.h1[1], atol=1e-13)
+        np.testing.assert_allclose(a, self.h1[0], atol=1e-13)
+        np.testing.assert_allclose(b, self.h1[1], atol=1e-13)
 
     def test_two_body_blocks_round_trip(self):
         _, (aa, ab, bb), _, _ = _parse(self.path, self.NCAS)
-        numpy.testing.assert_allclose(aa, self.g[0], atol=1e-13)
-        numpy.testing.assert_allclose(ab, self.g[1], atol=1e-13)
-        numpy.testing.assert_allclose(bb, self.g[2], atol=1e-13)
+        np.testing.assert_allclose(aa, self.g[0], atol=1e-13)
+        np.testing.assert_allclose(ab, self.g[1], atol=1e-13)
+        np.testing.assert_allclose(bb, self.g[2], atol=1e-13)
 
     def test_alpha_and_beta_are_not_interchanged(self):
         """The round trip above already fails if aa/bb or the ab pairs are swapped — but
@@ -264,11 +264,11 @@ class PyscfActiveSpace(unittest.TestCase):
     def test_round_trips(self):
         (a, b), (aa, ab, bb), ecore, stray = _parse(self.path, self.NCAS)
         self.assertEqual(stray, [])
-        numpy.testing.assert_allclose(a, self.h1[0], atol=1e-13)
-        numpy.testing.assert_allclose(b, self.h1[1], atol=1e-13)
-        numpy.testing.assert_allclose(aa, self.g[0], atol=1e-13)
-        numpy.testing.assert_allclose(ab, self.g[1], atol=1e-13)
-        numpy.testing.assert_allclose(bb, self.g[2], atol=1e-13)
+        np.testing.assert_allclose(a, self.h1[0], atol=1e-13)
+        np.testing.assert_allclose(b, self.h1[1], atol=1e-13)
+        np.testing.assert_allclose(aa, self.g[0], atol=1e-13)
+        np.testing.assert_allclose(ab, self.g[1], atol=1e-13)
+        np.testing.assert_allclose(bb, self.g[2], atol=1e-13)
         self.assertAlmostEqual(ecore, self.ecore, places=12)
 
     def test_pyscf_hands_over_dense_chemist_blocks(self):
@@ -287,7 +287,7 @@ class Rejections(unittest.TestCase):
     error deep inside the writer, after the output file has already been created."""
 
     def setUp(self):
-        rng = numpy.random.default_rng(3)
+        rng = np.random.default_rng(3)
         self.h1 = (_sym(rng, 3), _sym(rng, 3))
         self.g = (_eri(rng, 3, 4), _eri(rng, 3, 4, other=_factor(rng, 3, 4)), _eri(rng, 3, 4))
         self.tmp = tempfile.TemporaryDirectory()
@@ -307,7 +307,7 @@ class Rejections(unittest.TestCase):
 
 class Tolerance(unittest.TestCase):
     def setUp(self):
-        rng = numpy.random.default_rng(11)
+        rng = np.random.default_rng(11)
         self.h1 = (_sym(rng, 3), _sym(rng, 3))
         self.g = (_eri(rng, 3, 4), _eri(rng, 3, 4, other=_factor(rng, 3, 4)), _eri(rng, 3, 4))
         self.tmp = tempfile.TemporaryDirectory()

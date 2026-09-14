@@ -10,7 +10,7 @@ The subject throughout is issue #5: a DMRG sweep can settle on a non-global fixe
 alternating optimization and report every sign of health.
 """
 
-import numpy
+import numpy as np
 from pyscf.lib import logger
 
 from utils import _c, reorder_integrals
@@ -42,7 +42,7 @@ def spin_square(mc, mo_coeff=None, ci=None, ovlp=None):
 
     # Restricted: Cα = Cβ (the same-basis convention is already physical) and a
     # doubly-occupied core carries no spin.
-    if isinstance(ncore, (int, numpy.integer)):
+    if isinstance(ncore, (int, np.integer)):
         return sol.spin_square(ci, ncas, mc.nelecas)
 
     # Unrestricted: mirror pyscf/mcscf/addons.py:828-839 — active + core — but take the active
@@ -60,13 +60,13 @@ def spin_square(mc, mo_coeff=None, ci=None, ovlp=None):
     mocore = (mo_coeff[0][:, :ncore[0]], mo_coeff[1][:, :ncore[1]])
     ss_core = mc._scf.spin_square(mocore, ovlp)[0]
     ss = ss_cas + ss_core
-    s = numpy.sqrt(ss + .25) - .5
+    s = np.sqrt(ss + .25) - .5
     return ss, s * 2 + 1
 
 
 def _is_unrestricted(mc):
     """How PySCF itself decides: ``ncore`` is an int for CASCI/CASSCF, a pair for U*."""
-    return not isinstance(mc.ncore, (int, numpy.integer))
+    return not isinstance(mc.ncore, (int, np.integer))
 
 
 def rdm_energy_residual(mc):
@@ -91,15 +91,15 @@ def rdm_energy_residual(mc):
     g2e = mc.get_h2eff()
     if _is_unrestricted(mc):
         (d1a, d1b), (d2aa, d2ab, d2bb) = sol.make_rdm12s(mc.ci, norb, mc.nelecas)
-        e_rec = (numpy.einsum('pq,pq->', h1e[0], d1a)
-                 + numpy.einsum('pq,pq->', h1e[1], d1b)
-                 + 0.5 * numpy.einsum('pqrs,pqrs->', g2e[0], d2aa)
-                 + 0.5 * numpy.einsum('pqrs,pqrs->', g2e[2], d2bb)
-                 + numpy.einsum('pqrs,pqrs->', g2e[1], d2ab) + float(ecore))
+        e_rec = (np.einsum('pq,pq->', h1e[0], d1a)
+                 + np.einsum('pq,pq->', h1e[1], d1b)
+                 + 0.5 * np.einsum('pqrs,pqrs->', g2e[0], d2aa)
+                 + 0.5 * np.einsum('pqrs,pqrs->', g2e[2], d2bb)
+                 + np.einsum('pqrs,pqrs->', g2e[1], d2ab) + float(ecore))
     else:
         dm1, dm2 = sol.make_rdm12(mc.ci, norb, mc.nelecas)
-        e_rec = (numpy.einsum('pq,pq->', h1e, dm1)
-                 + 0.5 * numpy.einsum('pqrs,pqrs->', _ao2mo.restore(1, g2e, norb), dm2)
+        e_rec = (np.einsum('pq,pq->', h1e, dm1)
+                 + 0.5 * np.einsum('pqrs,pqrs->', _ao2mo.restore(1, g2e, norb), dm2)
                  + float(ecore))
     return abs(e_rec - mc.e_tot)
 
@@ -178,7 +178,7 @@ def analyze_convergence(mc, reseed=False, verbose=True):
         add('orb_grad', 'n/a', '-', 'no get_grad (UCASSCF upstream, or a CASCI object)')
     else:
         try:
-            gnorm = float(numpy.linalg.norm(mc.get_grad()))
+            gnorm = float(np.linalg.norm(mc.get_grad()))
             tol = max(1e-4, 50.0 * dw)
             add('orb_grad', 'ok' if gnorm < tol else 'FAIL', '%.3e' % gnorm,
                 'threshold %.1e (dw-aware)' % tol)
@@ -193,7 +193,7 @@ def analyze_convergence(mc, reseed=False, verbose=True):
         else:
             sz = 0.5 * (na - nb)
             want = sz * (sz + 1.0)
-            s_meas = 0.5 * (numpy.sqrt(max(0.0, 1.0 + 4.0 * ss)) - 1.0)
+            s_meas = 0.5 * (np.sqrt(max(0.0, 1.0 + 4.0 * ss)) - 1.0)
             steps = abs(s_meas - sz)
             add('s2', 'ok' if steps < 0.5 else 'FAIL', '%.6f' % ss,
                 'expected %.3f for 2Sz=%d; S = %.2f vs %.2f%s'

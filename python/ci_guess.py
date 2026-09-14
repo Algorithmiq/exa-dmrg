@@ -12,7 +12,7 @@ every line below them, and therefore every test. See `python/README.md` and
 `docs/pyscf.qmd` @sec-ciguess for the user-facing description and the measured payoff.
 """
 
-import numpy
+import numpy as np
 from pyscf import ao2mo
 
 from ci_to_mps import ci_to_dets, cisd_dets, dets_to_chain
@@ -27,7 +27,7 @@ def _looks_like_chain(x):
     if not isinstance(x, (list, tuple)) or not len(x):
         return False
     e = x[0]
-    return (isinstance(e, (list, tuple)) and len(e) == 3 and numpy.ndim(e[0]) == 2
+    return (isinstance(e, (list, tuple)) and len(e) == 3 and np.ndim(e[0]) == 2
             and isinstance(e[1], (list, tuple)))
 
 
@@ -38,13 +38,13 @@ def _looks_like_dets(x):
     sequence.
     """
     if isinstance(x, tuple) and len(x) == 2 and getattr(x[0], 'ndim', None) == 2:
-        return numpy.ndim(x[1]) == 1                      # (occ, coeff)
+        return np.ndim(x[1]) == 1                      # (occ, coeff)
     if not isinstance(x, (list, tuple)) or not len(x):
         return False
     e = x[0]
     return (isinstance(e, (list, tuple)) and len(e) == 2
             and isinstance(e[0], (list, tuple)) and len(e[0]) == 2
-            and numpy.isscalar(e[1]))
+            and np.isscalar(e[1]))
 
 
 def looks_like_ci_guess(x):
@@ -59,7 +59,7 @@ def looks_like_ci_guess(x):
         return False
     if isinstance(x, str) or hasattr(x, '_strs'):      # policy name, or a PySCF SCIvector
         return True
-    if isinstance(x, numpy.ndarray):
+    if isinstance(x, np.ndarray):
         return x.ndim >= 2
     return _looks_like_chain(x) or _looks_like_dets(x)
 
@@ -94,40 +94,40 @@ def _cas_mean_field(h, g, norb, nelec):
     mol.nao = nao
     mol.incore_anyway = True
 
-    eye = numpy.eye(norb)
+    eye = np.eye(norb)
     if unrestricted:
         n = norb
-        hcore = numpy.zeros((nao, nao))
+        hcore = np.zeros((nao, nao))
         hcore[:n, :n], hcore[n:, n:] = h
         gaa, gab, gbb = g
-        aoeri = numpy.zeros((nao,) * 4)
+        aoeri = np.zeros((nao,) * 4)
         aoeri[:n, :n, :n, :n] = gaa
         aoeri[n:, n:, n:, n:] = gbb
         aoeri[:n, :n, n:, n:] = gab
         aoeri[n:, n:, :n, :n] = gab.transpose(2, 3, 0, 1)
-        mo = numpy.array([numpy.vstack([eye, numpy.zeros((n, n))]),
-                          numpy.vstack([numpy.zeros((n, n)), eye])])
+        mo = np.array([np.vstack([eye, np.zeros((n, n))]),
+                          np.vstack([np.zeros((n, n)), eye])])
     else:
-        hcore = numpy.asarray(h)
-        aoeri = numpy.asarray(g)
-        mo = numpy.array([eye, eye])
+        hcore = np.asarray(h)
+        aoeri = np.asarray(g)
+        mo = np.array([eye, eye])
 
     mf = scf.RHF(mol) if (na == nb and not unrestricted) else scf.UHF(mol)
     mf.get_hcore = lambda *args: hcore
-    mf.get_ovlp = lambda *args: numpy.eye(nao)
+    mf.get_ovlp = lambda *args: np.eye(nao)
     mf._eri = ao2mo.restore(8, aoeri, nao)
     mf.converged = True
 
     if isinstance(mf, scf.uhf.UHF):
         mf.mo_coeff = mo
-        mf.mo_occ = numpy.array([[1.0] * na + [0.0] * (norb - na),
+        mf.mo_occ = np.array([[1.0] * na + [0.0] * (norb - na),
                                  [1.0] * nb + [0.0] * (norb - nb)])
         fock = mf.get_fock()
-        mf.mo_energy = numpy.array([numpy.diag(c.T @ f @ c) for c, f in zip(mo, fock)])
+        mf.mo_energy = np.array([np.diag(c.T @ f @ c) for c, f in zip(mo, fock)])
     else:
         mf.mo_coeff = eye
-        mf.mo_occ = numpy.array([2.0] * na + [0.0] * (norb - na))
-        mf.mo_energy = numpy.diag(mf.get_fock())
+        mf.mo_occ = np.array([2.0] * na + [0.0] * (norb - na))
+        mf.mo_energy = np.diag(mf.get_fock())
     # Never iterated, so e_tot is unset and CISD reports `mf.e_tot + e_corr` — the determinants
     # would be right and the energy short by the whole reference energy.
     mf.e_tot = mf.energy_tot()
@@ -143,7 +143,7 @@ def _cas_cisd_dets(h, g, norb, nelec, tol=1e-8, max_dets=None, log=None):
     """
     from pyscf import ci
     mf = _cas_mean_field(h, g, norb, nelec)
-    myci = ci.UCISD(mf) if isinstance(mf.mo_coeff, numpy.ndarray) and mf.mo_coeff.ndim == 3 \
+    myci = ci.UCISD(mf) if isinstance(mf.mo_coeff, np.ndarray) and mf.mo_coeff.ndim == 3 \
         else ci.CISD(mf)
     myci.verbose = 0
     myci.kernel()

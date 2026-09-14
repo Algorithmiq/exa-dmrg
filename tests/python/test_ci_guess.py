@@ -14,7 +14,7 @@ import sys
 import unittest
 from unittest import mock
 
-import numpy
+import numpy as np
 
 from _common import requires_engine
 

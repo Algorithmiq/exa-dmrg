@@ -26,7 +26,7 @@ import os
 import sys
 import unittest
 
-import numpy
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine                          # noqa: E402
@@ -53,8 +53,8 @@ class CiTrial(unittest.TestCase):
         # compared against a numpy energy built from the SAME arrays, so a wobble would show up
         # as a spurious disagreement rather than as noise.
         with lib.with_omp_threads(1):
-            cls.h1e = numpy.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-            cls.eri = numpy.ascontiguousarray(
+            cls.h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
+            cls.eri = np.ascontiguousarray(
                 ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), cls.norb))
         cls.ecore = float(mol.energy_nuc())
         cls._h2e = direct_spin1.absorb_h1e(cls.h1e, cls.eri, cls.norb, cls.nelec, .5)
@@ -178,7 +178,7 @@ class CiTrial(unittest.TestCase):
         """
         dets = ci_to_mps.ci_to_dets(self.cisdvec, self.norb, self.nelec, tol=1e-12)
         occ, signed = ci_to_mps.ci_encoding(dets, self.norb)
-        unsigned = numpy.array([c for _, c in dets])  # the same determinants, phase dropped
+        unsigned = np.array([c for _, c in dets])  # the same determinants, phase dropped
 
         trial = []
         for dvals in (signed, unsigned):
@@ -205,7 +205,7 @@ class CiTrial(unittest.TestCase):
         chain is inspected at all rather than trusted."""
         chain, M, _ = self.chain_of(self.cisdvec)
         c, block_qn, kept_qn = chain[0]
-        broken = [(numpy.array(c) * numpy.where(numpy.arange(c.shape[1]) == 0, 1.5, 1.0),
+        broken = [(np.array(c) * np.where(np.arange(c.shape[1]) == 0, 1.5, 1.0),
                    block_qn, kept_qn)] + list(chain[1:])
         with self.assertRaises(RuntimeError):
             self.trial(broken, M)

@@ -66,7 +66,7 @@ import os
 import sys
 import tempfile
 
-import numpy
+import numpy as np
 from pyscf import ao2mo, lib
 from pyscf.lib import logger
 
@@ -177,7 +177,7 @@ def sync_orbitals(obj, comm=None):
         if val is None:
             continue
         blocks = list(val) if isinstance(val, (tuple, list)) else [val]
-        if not all(isinstance(b, numpy.ndarray) and b.dtype == numpy.double
+        if not all(isinstance(b, np.ndarray) and b.dtype == np.double
                    for b in blocks):
             continue            # not a plain fp64 array (complex/None/unset) — leave it
         shapes = [b.shape for b in blocks]
@@ -192,7 +192,7 @@ def sync_orbitals(obj, comm=None):
                 # Bcast needs a contiguous buffer, and ascontiguousarray would hand it a
                 # COPY — the result would be discarded and `b` left un-synchronized, which
                 # is the silent version of this whole class of bug. Stage and write back.
-                buf = numpy.ascontiguousarray(b)
+                buf = np.ascontiguousarray(b)
                 comm.Bcast(buf, root=0)
                 b[...] = buf
     return obj
@@ -203,7 +203,7 @@ def sync_orbitals(obj, comm=None):
 
 def _unpack_nelec(nelec, spin=0):
     """``(na, nb)``. CASCI/CASSCF always pass a tuple; accept an int for direct calls."""
-    if isinstance(nelec, (int, numpy.integer)):
+    if isinstance(nelec, (int, np.integer)):
         nb = (int(nelec) - abs(int(spin))) // 2
         na = int(nelec) - nb
         return (na, nb) if spin >= 0 else (nb, na)
@@ -224,7 +224,7 @@ def _requests_symmetry(*vals):
         if isinstance(v, str):
             if v:
                 return True
-        elif numpy.size(v):
+        elif np.size(v):
             return True
     return False
 
@@ -254,7 +254,7 @@ def _normalize_integrals(h1e, eri, norb):
                                  'got %s for norb=%d' % (x.shape, norb))
         return h, g
     # restricted: restore(1) unpacks 4-fold symmetry and passes a dense array through
-    return _c(h1e), _c(ao2mo.restore(1, numpy.asarray(eri), norb))
+    return _c(h1e), _c(ao2mo.restore(1, np.asarray(eri), norb))
 
 # --------------------------------------------------- sweep schedules (NOT WIRED UP YET)
 #
@@ -766,7 +766,7 @@ class DMRGCI(lib.StreamObject):
             ss = drv.measure_s2()
         else:
             ss = drv.measure_s2(ab_ovlp=_c(self.ab_ovlp))
-        s = 0.5 * (numpy.sqrt(1.0 + 4.0 * ss) - 1.0)
+        s = 0.5 * (np.sqrt(1.0 + 4.0 * ss) - 1.0)
         return ss, 2.0 * s + 1.0
 
     # ------------------------------------------------- entanglement diagnostics
@@ -892,7 +892,7 @@ def _sync_macro_(mc):
 
     def _bcast_mo(comm, mo):
         for b in (mo if isinstance(mo, (tuple, list)) else [mo]):
-            if isinstance(b, numpy.ndarray) and b.dtype == numpy.double \
+            if isinstance(b, np.ndarray) and b.dtype == np.double \
                     and b.flags['C_CONTIGUOUS']:
                 comm.Bcast(b, root=0)       # in place: see the docstring
 

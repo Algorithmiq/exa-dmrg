@@ -17,7 +17,7 @@
 #   ci_guess              the internal (U)CISD and the `ci_guess` form adapter above it
 #   dmrg_analysis         spin_square / analyze_convergence / rdm_energy_residual — post-run
 #                         diagnostics PySCF never calls
-#   unrestricted_FCIDUMP  the OUTBOUND half of the starting-guess path: an active space
+#   unrestricted_fcidump  the OUTBOUND half of the starting-guess path: an active space
 #                         written for an external SCI solver, in SBD's interleaved
 #                         spin-orbital convention rather than anything this engine reads
 #
@@ -48,4 +48,4 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "pyscf>=2.5"]
 
 [tool.setuptools]
-py-modules = ["gpu_dmrg_scf", "utils", "ci_to_mps", "ci_guess", "dmrg_analysis", "unrestricted_FCIDUMP"]
+py-modules = ["gpu_dmrg_scf", "utils", "ci_to_mps", "ci_guess", "dmrg_analysis", "unrestricted_fcidump"]

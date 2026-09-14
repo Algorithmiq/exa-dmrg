@@ -22,9 +22,6 @@ working.
 import os
 import sys
 import numpy as np
-
-import numpy
-from typing import TYPE_CHECKING
 __all__ = ['local_rank', 'launcher_size', 'cuda_device_count', 'device_pci_bus_id',
            'fiedler_order', 'ordering_cost', 'exchange_interaction_matrix',
            'reorder_integrals', 'invert_order', 'spin_orbital_index']
@@ -246,7 +243,7 @@ def _resolve_comm(comm=None):
 
 def _c(a):
     """Dense, C-contiguous, fp64 — what the nanobind signatures take."""
-    return numpy.ascontiguousarray(a, dtype=numpy.double)
+    return np.ascontiguousarray(a, dtype=np.double)
 
 
 def _bcast_integrals(comm, h, g, ecore):
@@ -283,7 +280,7 @@ def _bcast_integrals(comm, h, g, ecore):
 
     Non-root ranks receive into **copies**, and the copies are what the caller gets back.
     ``Bcast`` writes into its receive buffer and ``_c`` does not necessarily own its output —
-    ``numpy.ascontiguousarray`` returns its argument unchanged when it is already contiguous
+    ``np.ascontiguousarray`` returns its argument unchanged when it is already contiguous
     fp64 — so receiving in place would silently overwrite PySCF's own ``get_h1eff()`` result
     mid-CASSCF. Rank 0 needs no copy: it is the send side and its buffer is only read.
     """
@@ -356,12 +353,12 @@ def fiedler_order(interaction_matrix):
     matrix, and to 5e-09 in cost on N2/6-31g, where the residual is the degenerate pi pairs
     being tied differently by the two eigensolvers. A reversed order is the same chain.
     """
-    mi = numpy.asarray(interaction_matrix, dtype=float)
+    mi = np.asarray(interaction_matrix, dtype=float)
     if mi.ndim != 2 or mi.shape[0] != mi.shape[1]:
         raise ValueError('interaction matrix must be square; got %s' % (mi.shape,))
-    laplacian = numpy.diag(mi.sum(axis=1)) - mi
-    _, vecs = numpy.linalg.eigh(laplacian)
-    return numpy.argsort(vecs[:, 1])
+    laplacian = np.diag(mi.sum(axis=1)) - mi
+    _, vecs = np.linalg.eigh(laplacian)
+    return np.argsort(vecs[:, 1])
 
 
 def ordering_cost(interaction_matrix, order=None):
@@ -370,11 +367,11 @@ def ordering_cost(interaction_matrix, order=None):
     The number to watch when comparing orderings: lower means less entanglement has to cross
     any given cut, which is what sets the bond dimension a chain needs.
     """
-    mi = numpy.asarray(interaction_matrix, dtype=float)
+    mi = np.asarray(interaction_matrix, dtype=float)
     if order is not None:
-        order = numpy.asarray(order, dtype=int)
-        mi = mi[numpy.ix_(order, order)]
-    dist = numpy.abs(numpy.subtract.outer(numpy.arange(len(mi)), numpy.arange(len(mi))))
+        order = np.asarray(order, dtype=int)
+        mi = mi[np.ix_(order, order)]
+    dist = np.abs(np.subtract.outer(np.arange(len(mi)), np.arange(len(mi))))
     return float((mi * dist).sum())
 
 
@@ -399,15 +396,15 @@ def exchange_interaction_matrix(h1e, eri):
     the same ordering, not a discrepancy.
     """
     if isinstance(h1e, (tuple, list)):
-        h = numpy.asarray(h1e[0]) + numpy.asarray(h1e[1])
-        g = (numpy.asarray(eri[0]) + 2.0 * numpy.asarray(eri[1]) + numpy.asarray(eri[2]))
+        h = np.asarray(h1e[0]) + np.asarray(h1e[1])
+        g = (np.asarray(eri[0]) + 2.0 * np.asarray(eri[1]) + np.asarray(eri[2]))
     else:
-        h, g = numpy.asarray(h1e), numpy.asarray(eri)
+        h, g = np.asarray(h1e), np.asarray(eri)
     if g.ndim != 4:
         raise ValueError('exchange_interaction_matrix needs a dense norb**4 ERI; got %s. '
                          'Restricted integrals straight from get_h2eff() are 4-fold packed — '
                          'pass them through _normalize_integrals first.' % (g.shape,))
-    return numpy.abs(h) * 1e-7 + numpy.abs(numpy.einsum('ijji->ij', g, optimize=True))
+    return np.abs(h) * 1e-7 + np.abs(np.einsum('ijji->ij', g, optimize=True))
 
 
 def reorder_integrals(h1e, eri, order):
@@ -420,26 +417,26 @@ def reorder_integrals(h1e, eri, order):
 
     Bit-identical to Block2's `FCIDUMP.reorder` on the restricted path.
     """
-    order = numpy.asarray(order, dtype=int)
-    ix2, ix4 = numpy.ix_(order, order), numpy.ix_(order, order, order, order)
+    order = np.asarray(order, dtype=int)
+    ix2, ix4 = np.ix_(order, order), np.ix_(order, order, order, order)
     if isinstance(h1e, (tuple, list)):
-        return (tuple(_c(numpy.asarray(x)[ix2]) for x in h1e),
-                tuple(_c(numpy.asarray(x)[ix4]) for x in eri))
-    return _c(numpy.asarray(h1e)[ix2]), _c(numpy.asarray(eri)[ix4])
+        return (tuple(_c(np.asarray(x)[ix2]) for x in h1e),
+                tuple(_c(np.asarray(x)[ix4]) for x in eri))
+    return _c(np.asarray(h1e)[ix2]), _c(np.asarray(eri)[ix4])
 
 
 def invert_order(order):
     """The permutation that pulls engine-order results back to the caller's orbital order.
 
     With `order[i]` = the original orbital sitting at chain site `i`, a spatial quantity comes
-    back as `X_eng[i,j] = X[order[i], order[j]]`, so `X = X_eng[numpy.ix_(inv, inv)]` with
+    back as `X_eng[i,j] = X[order[i], order[j]]`, so `X = X_eng[np.ix_(inv, inv)]` with
     `inv = argsort(order)`. Spin-orbital quantities are indexed `p*2+s` (s = 0 is alpha), so
     the same permutation lifts as `2*inv[p]+s` — see `spin_orbital_index`.
     """
-    return numpy.argsort(numpy.asarray(order, dtype=int))
+    return np.argsort(np.asarray(order, dtype=int))
 
 
 def spin_orbital_index(inv):
     """`inv` lifted to spin-orbital indexing `p*2+s`, for use as a fancy index."""
-    inv = numpy.asarray(inv, dtype=int)
-    return (2 * inv[:, None] + numpy.arange(2)[None, :]).ravel()
+    inv = np.asarray(inv, dtype=int)
+    return (2 * inv[:, None] + np.arange(2)[None, :]).ravel()

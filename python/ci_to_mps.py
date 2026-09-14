@@ -52,8 +52,6 @@ import warnings
 
 import numpy as np
 
-import numpy
-
 from utils import invert_order
 
 __all__ = ['QLOC', 'as_dets', 'ci_encoding', 'dets_to_mps', 'mps_amplitude',
@@ -533,10 +531,10 @@ def _leading_frozen(frozen):
     """
     if frozen is None:
         return 0
-    if isinstance(frozen, (int, numpy.integer)):
+    if isinstance(frozen, (int, np.integer)):
         return int(frozen)
-    f = [sorted(int(x) for x in numpy.ravel(s)) for s in
-         (frozen if numpy.ndim(frozen[0]) > 0 else (frozen,))]
+    f = [sorted(int(x) for x in np.ravel(s)) for s in
+         (frozen if np.ndim(frozen[0]) > 0 else (frozen,))]
     if len(f) == 2 and f[0] != f[1]:
         raise NotImplementedError(
             f'cisd_dets: alpha and beta frozen sets differ ({f[0]} vs {f[1]}); the alpha and '
@@ -598,7 +596,7 @@ def cisd_dets(myci, civec=None, tol=1e-8, ncore=0, max_dets=None):
 
     civec = myci.ci if civec is None else civec
     ncore += _leading_frozen(getattr(myci, 'frozen', None))
-    unrestricted = numpy.ndim(myci.nocc) > 0
+    unrestricted = np.ndim(myci.nocc) > 0
 
     if unrestricted:
         from pyscf.ci import ucisd
@@ -624,7 +622,7 @@ def cisd_dets(myci, civec=None, tol=1e-8, ncore=0, max_dets=None):
     t1addra, t1signa = rcisd.tn_addrs_signs(nmoa, nocca, 1)
     t1addrb, t1signb = rcisd.tn_addrs_signs(nmob, noccb, 1)
     strs = lambda nmo, nocc, addr: cistring.addrs2str(
-        nmo, nocc, numpy.asarray(addr, dtype=numpy.int64))
+        nmo, nocc, np.asarray(addr, dtype=np.int64))
     refa = int(strs(nmoa, nocca, [0])[0])
     refb = int(strs(nmob, noccb, [0])[0])
     s1a = strs(nmoa, nocca, t1addra)
@@ -637,15 +635,15 @@ def cisd_dets(myci, civec=None, tol=1e-8, ncore=0, max_dets=None):
     for s, v in zip(s1b, c1b.ravel() * t1signb):
         out.append((det(refa, s), float(v)))
 
-    ab = numpy.einsum('i,j,ij->ij', t1signa, t1signb,
+    ab = np.einsum('i,j,ij->ij', t1signa, t1signb,
                       c2ab.transpose(0, 2, 1, 3).reshape(nocca * nvira, -1))
-    for i, j in zip(*numpy.where(abs(ab) > tol)):
+    for i, j in zip(*np.where(abs(ab) > tol)):
         out.append((det(s1a[i], s1b[j]), float(ab[i, j])))
 
     def same_spin(caa, nmo, nocc, nvir):
         if nocc < 2 or nvir < 2:
             return [], []
-        oo, vv = numpy.tril_indices(nocc, -1), numpy.tril_indices(nvir, -1)
+        oo, vv = np.tril_indices(nocc, -1), np.tril_indices(nvir, -1)
         addr, sign = rcisd.tn_addrs_signs(nmo, nocc, 2)
         return strs(nmo, nocc, addr), caa[oo][:, vv[0], vv[1]].ravel() * sign
 
@@ -681,7 +679,7 @@ def reorder_dets(dets, order):
     ``inv[i] > inv[j]``. As a quadratic form ``occ . W . occ`` with W fixed by the permutation,
     that is one GEMM over the whole determinant list rather than a Python loop per determinant.
     """
-    order = numpy.asarray(order, dtype=int)
+    order = np.asarray(order, dtype=int)
     ncas = len(order)
     if sorted(order.tolist()) != list(range(ncas)):
         raise ValueError(f'reorder_dets: `order` is not a permutation of 0..{ncas - 1}')
@@ -694,14 +692,14 @@ def reorder_dets(dets, order):
     inv = invert_order(order)                       # inv[orbital] = site
     # W[i, j] = 1 iff i < j and the permutation inverts the pair -- the only thing that
     # depends on `order`, so it is built once and shared by every determinant.
-    W = ((numpy.arange(ncas)[:, None] < numpy.arange(ncas)[None, :])
+    W = ((np.arange(ncas)[:, None] < np.arange(ncas)[None, :])
          & (inv[:, None] > inv[None, :])).astype(float)
 
-    sign = numpy.ones(len(coeff))
+    sign = np.ones(len(coeff))
     for shift in (0, 1):                            # alpha, then beta -- the two never cross
         x = ((occ >> shift) & 1).astype(float)
-        sign *= 1.0 - 2.0 * (numpy.einsum('di,ij,dj->d', x, W, x) % 2.0)
-    newocc = numpy.ascontiguousarray(occ[:, order])
+        sign *= 1.0 - 2.0 * (np.einsum('di,ij,dj->d', x, W, x) % 2.0)
+    newocc = np.ascontiguousarray(occ[:, order])
     if not string_form:
         return newocc, coeff * sign
     a = _strings_from_occ(newocc & 1)
