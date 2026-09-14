@@ -156,9 +156,9 @@ default cannot do. It just needs to stop firing when it is not needed.
   above says no. Settles whether the jitter is doing something genuinely useful or covering for a
   weak density implementation.
 - **Noise against different starting points.** Only `restart()` has been measured (in issue #15).
-  Cold, `ci_guess='cisd'` / `seed_mps`, and `project()` have not. The mechanism story makes a
+  Cold, `ci_guess='cisd'` / `trial_mps`, and `project()` have not. The mechanism story makes a
   specific prediction: a better guess means smaller residuals, so more solves stall, so the jitter
-  fires more often — a CISD seed could be more trap-prone, not less.
+  fires more often — a CISD trial could be more trap-prone, not less.
 
 ## Status
 
