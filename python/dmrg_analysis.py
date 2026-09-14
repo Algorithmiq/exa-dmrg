@@ -156,7 +156,28 @@ def analyze_convergence(mc, reseed=False, verbose=True):
     log = logger.new_logger(mc, mc.verbose)
     sol = mc.fcisolver
     last = getattr(sol, '_last', {}) or {}
-    checks = []          # (name, status, value-string, note)
+    dw = float(last.get('dw', 0.0) or 0.0)
+
+    checks = _static_checks(mc, sol, last, dw)
+    e_reseed = None
+    if reseed:
+        entry, e_reseed = _reseed_check(mc, sol, reseed, log)
+        checks.append(entry)
+
+    failed = [c[0] for c in checks if c[1] == 'FAIL']
+    verdict = ('no evidence of trapping or non-convergence' if not failed
+               else 'SUSPECT: ' + ', '.join(failed))
+    if verbose:
+        _report(log, mc, checks, verdict, failed)
+
+    return dict(verdict=verdict, failed=failed, energy=float(mc.e_tot), dw=dw,
+                checks={c[0]: dict(status=c[1], value=c[2], note=c[3]) for c in checks},
+                reseed_energy=e_reseed)
+
+
+def _static_checks(mc, sol, last, dw):
+    """The checks that read the finished run. Returns (name, status, value, note) entries."""
+    checks = []
 
     def add(name, status, value, note=''):
         checks.append((name, status, value, note))
@@ -173,7 +194,6 @@ def analyze_convergence(mc, reseed=False, verbose=True):
         add('solver', 'n/a', 'True (vacuous)',
             'e_conv is off, so the flag is True unconditionally and means nothing')
 
-    dw = float(last.get('dw', 0.0) or 0.0)
     if not hasattr(mc, 'get_grad'):
         add('orb_grad', 'n/a', '-', 'no get_grad (UCASSCF upstream, or a CASCI object)')
     else:
@@ -212,43 +232,41 @@ def analyze_convergence(mc, reseed=False, verbose=True):
 
     add('dw', 'info', '%.3e' % dw,
         'not capacity-limited' if dw == 0.0 else 'truncating')
+    return checks
 
-    e_reseed = None
-    if reseed:
-        seeds = _reseed_seeds(sol, reseed)
-        results = [(s, _reseed_energy(mc, s, log)) for s in seeds]
-        results = [(s, e) for s, e in results if e is not None]
-        if not results:
-            add('reseed', 'n/a', '-', 'could not re-solve')
-        else:
-            best_seed, e_reseed = min(results, key=lambda se: se[1])
-            gap = mc.e_tot - e_reseed
-            # Variational: a LOWER energy from ANY seed proves this run was trapped. The
-            # converse does not hold — see the blind spot in the docstring.
-            add('reseed', 'FAIL' if gap > 1e-8 else 'ok', '%+.3e' % gap,
-                'seed %d found a LOWER energy — this run IS trapped' % best_seed
-                if gap > 1e-8 else
-                'no lower state among seeds %s (evidence, not proof)'
-                % ([s for s, _ in results],))
 
-    failed = [c[0] for c in checks if c[1] == 'FAIL']
-    verdict = ('no evidence of trapping or non-convergence' if not failed
-               else 'SUSPECT: ' + ', '.join(failed))
+def _reseed_check(mc, sol, reseed, log):
+    """Re-solve from other seeds. Returns (check entry, lowest energy found or None).
 
-    if verbose:
-        log.note('')
-        log.note('convergence analysis  (E = %.12f)', mc.e_tot)
-        log.note('  %-9s %-5s %-14s %s', 'check', '', 'value', 'note')
-        for name, status, value, note in checks:
-            log.note('  %-9s %-5s %-14s %s', name, status, value, note)
-        log.note('  -> %s', verdict)
-        if not failed:
-            log.note('  A clean report is EVIDENCE, not proof: a trapped run reports every')
-            log.note('  sign of health (issue #5). Only reseed=True can conclude.')
+    The only check that can CONCLUDE: a lower energy from any seed proves this run was
+    trapped. The converse does not hold — see the blind spot in analyze_convergence's
+    docstring.
+    """
+    seeds = _reseed_seeds(sol, reseed)
+    results = [(s, _reseed_energy(mc, s, log)) for s in seeds]
+    results = [(s, e) for s, e in results if e is not None]
+    if not results:
+        return ('reseed', 'n/a', '-', 'could not re-solve'), None
 
-    return dict(verdict=verdict, failed=failed, energy=float(mc.e_tot), dw=dw,
-                checks={c[0]: dict(status=c[1], value=c[2], note=c[3]) for c in checks},
-                reseed_energy=e_reseed)
+    best_seed, e_reseed = min(results, key=lambda se: se[1])
+    gap = mc.e_tot - e_reseed
+    note = ('seed %d found a LOWER energy — this run IS trapped' % best_seed if gap > 1e-8
+            else 'no lower state among seeds %s (evidence, not proof)'
+                 % ([s for s, _ in results],))
+    return ('reseed', 'FAIL' if gap > 1e-8 else 'ok', '%+.3e' % gap, note), e_reseed
+
+
+def _report(log, mc, checks, verdict, failed):
+    """Print the table. Diagnostic output only — nothing here feeds the returned dict."""
+    log.note('')
+    log.note('convergence analysis  (E = %.12f)', mc.e_tot)
+    log.note('  %-9s %-5s %-14s %s', 'check', '', 'value', 'note')
+    for name, status, value, note in checks:
+        log.note('  %-9s %-5s %-14s %s', name, status, value, note)
+    log.note('  -> %s', verdict)
+    if not failed:
+        log.note('  A clean report is EVIDENCE, not proof: a trapped run reports every')
+        log.note('  sign of health (issue #5). Only reseed=True can conclude.')
 
 
 def _reseed_seeds(sol, reseed):
