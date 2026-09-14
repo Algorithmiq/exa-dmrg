@@ -177,7 +177,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         for label, chain in seen.items():
             self.assertEqual(len(chain), len(ref), msg=f'{label}: wrong chain length')
             for k, ((Ca, qa, ka), (Cb, qb, kb)) in enumerate(zip(ref, chain)):
-                numpy.testing.assert_allclose(
+                np.testing.assert_allclose(
                     Ca, Cb, atol=1e-12, rtol=0,
                     err_msg=f'{label}: site {k} differs from the internal-CISD chain')
                 self.assertEqual((list(map(tuple, qa)), list(map(tuple, ka))),
@@ -242,7 +242,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12)
         got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)['chain']
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
-            numpy.testing.assert_allclose(Ca, Cb, atol=1e-12, rtol=0,
+            np.testing.assert_allclose(Ca, Cb, atol=1e-12, rtol=0,
                                           err_msg=f'site {k}: max_dets did not reach the trial')
         self.assertNotEqual(shapes(got), shapes(full),
                             'a 12-determinant trial should not match the full 35-determinant one')
@@ -336,13 +336,13 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         got = call['chain']
 
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
-            numpy.testing.assert_allclose(
+            np.testing.assert_allclose(
                 Ca, Cb, atol=1e-12, rtol=0,
                 err_msg=f'site {k}: the trial was not permuted into chain order')
         # ...and the control, so this cannot pass by the permutation being the identity.
-        if not numpy.array_equal(order, numpy.arange(self.norb)):
+        if not np.array_equal(order, np.arange(self.norb)):
             self.assertFalse(
-                all(a.shape == b.shape and numpy.allclose(a, b)
+                all(a.shape == b.shape and np.allclose(a, b)
                     for (a, _, _), (b, _, _) in zip(plain, got)),
                 'the delivered chain equals the UNPERMUTED one; the permutation was skipped')
 

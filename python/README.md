@@ -76,7 +76,7 @@ VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 keeps `__file__` pointing at `python/gpu_dmrg_scf.py`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
 
-**Five modules are installed, not one.** The split rule is that code stays in `gpu_dmrg_scf`
+**Six modules are installed, not one.** The split rule is that code stays in `gpu_dmrg_scf`
 only if it touches a PySCF API *and* is part of the fcisolver surface; everything else has its
 own file, so the interface module is the interface and nothing else.
 
@@ -87,7 +87,7 @@ own file, so the interface module is the interface and nothing else.
 | `ci_to_mps` | CI wavefunction → right-canonical isometry chain | no |
 | `ci_guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
 | `dmrg_analysis` | `spin_square`, `analyze_convergence`, `rdm_energy_residual` | yes |
-| `unrestricted_FCIDUMP` | writing an active space out for an external SCI solver | no |
+| `unrestricted_fcidump` | writing an active space out for an external SCI solver | no |
 
 `gpu_dmrg_scf` re-exports the public names of `utils` and `dmrg_analysis`, so
 `from gpu_dmrg_scf import local_rank, spin_square, analyze_convergence` still resolves.
@@ -103,7 +103,7 @@ and `(eri_aa, eri_ab, eri_bb)` that `UCASCI.get_h1eff()`/`get_h2eff()` return, n
 between.
 
 ```python
-from unrestricted_FCIDUMP import unrestricted_FCIDUMP
+from unrestricted_fcidump import unrestricted_FCIDUMP
 
 mc = mcscf.UCASCI(mf, ncas, nelecas)
 h1, ecore = mc.get_h1eff()
