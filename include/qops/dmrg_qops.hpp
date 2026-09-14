@@ -38,12 +38,16 @@ struct QopsOptions {
                                 // stop once |E_sweep − E_prev_sweep| < e_conv (per-sweep min bond
                                 // energies, consecutive sweeps = opposite directions); n_sweeps
                                 // becomes the MAXIMUM. A run that exhausts n_sweeps without
-                                // meeting the criterion prints a warning.
+                                // meeting the criterion prints a warning. NEVER fires while
+                                // `noise` is active: the difference spans two sweeps and both
+                                // must be clean, so the earliest sweep that can converge is
+                                // noise.size() + 2 (1-based).
     // Per-sweep perturbative-noise schedule (issue #5): sweep s mixes the per-operator noise
     // density into every decimation with amplitude noise[s] (relative to tr ρ); sweeps beyond
     // the array run noise-free. Deterministic (built from the block operators, no RNG). The
     // standard escape from the two-site fixed points that are not the ground state; MUST decay
-    // to zero before the last sweeps or the final state is not variational. Empty = off,
+    // to zero before the last sweeps or the final state is not variational — e_conv will not
+    // cut a schedule short, but n_sweeps still can. Empty = off,
     // byte-identical to a build without the feature. Typical schedule: a few sweeps at
     // 1e-4…1e-5, then zeros. Broadcast with the rank-0 options (rank-uniform λ per sweep).
     std::vector<double> noise;

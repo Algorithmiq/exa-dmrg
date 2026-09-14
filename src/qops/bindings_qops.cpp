@@ -1,12 +1,17 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "qops/cuda_comp.hpp"  // gpu_bs_{vram,pool}_peak_bytes()
@@ -49,6 +54,63 @@ QopsOptions make_options(const std::optional<bool>& gpu, const std::optional<boo
 
 using Arr2 = nb::ndarray<const double, nb::ndim<2>, nb::c_contig>;
 using Arr4 = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
+
+// ---- MPS exchange form (QopsSession::MpsSite) <-> Python -----------------------------------
+// A chain is a LIST of (C, block_qn, kept_qn) triples, ascending in site, the site index carried
+// by the position — verbatim what section 4's python/ci_to_mps.py dets_to_chain() returns for a
+// CI wavefunction, so a converted chain goes straight into trial_mps() with no adapter. QNs are
+// [(N, 2Sz), ...] lists on the Python side, matching that module's bond_qs.
+using QnList = std::vector<std::pair<int, int>>;
+
+std::vector<SZ> qn_from_pairs(const QnList& p) {
+    std::vector<SZ> q;
+    q.reserve(p.size());
+    for (const auto& [n, tsz] : p) q.push_back(SZ{n, tsz});
+    return q;
+}
+QnList qn_to_pairs(const std::vector<SZ>& q) {
+    QnList p;
+    p.reserve(q.size());
+    for (const SZ& s : q) p.push_back({s.n, s.two_sz});
+    return p;
+}
+// Row-major DenseMatrix → an owning numpy array (the buffer is copied; the capsule frees it).
+nb::ndarray<nb::numpy, double> dense_to_numpy(const DenseMatrix& m) {
+    const std::size_t n = m.data().size();
+    auto buf = std::make_unique<double[]>(n);
+    std::copy(m.data().begin(), m.data().end(), buf.get());
+    nb::capsule owner(buf.get(), [](void* p) noexcept { delete[] (double*)p; });
+    double* raw = buf.release();  // the capsule owns it from here
+    return nb::ndarray<nb::numpy, double>(
+        raw, {static_cast<std::size_t>(m.rows()), static_cast<std::size_t>(m.cols())}, owner);
+}
+// Unpack a Python chain. Runs with the GIL held, before the sweep releases it.
+std::vector<MpsSite> chain_from_list(const nb::list& chain) {
+    std::vector<MpsSite> out;
+    out.reserve(chain.size());
+    for (std::size_t i = 0; i < chain.size(); ++i) {
+        nb::tuple t;
+        try {
+            t = nb::cast<nb::tuple>(chain[i]);
+        } catch (const nb::cast_error&) {
+            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i) +
+                                     " is not a (C, block_qn, kept_qn) tuple");
+        }
+        if (t.size() != 3)
+            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i) + " has " +
+                                     std::to_string(t.size()) +
+                                     " fields, expected 3 (C, block_qn, kept_qn)");
+        const Arr2 c = nb::cast<Arr2>(t[0]);
+        MpsSite s;
+        s.site = static_cast<int>(i) + 1;  // positional: the chain covers sites 1..K-2
+        s.c = DenseMatrix(static_cast<int>(c.shape(0)), static_cast<int>(c.shape(1)),
+                          std::vector<double>(c.data(), c.data() + c.shape(0) * c.shape(1)));
+        s.block_qn = qn_from_pairs(nb::cast<QnList>(t[1]));
+        s.kept_qn = qn_from_pairs(nb::cast<QnList>(t[2]));
+        out.push_back(std::move(s));
+    }
+    return out;
+}
 
 // Dense integral arrays → FCIDUMP (chemist notation). Shared by the free-function entries and
 // the Dmrg session class.
@@ -270,6 +332,98 @@ NB_MODULE(_dmrg_qops, m) {
             "e_conv and noise work as in compute(). WARNING: projecting UP preserves the current "
             "basin (issue #5) — without a noise schedule it is only sound from a state already "
             "known to be converged. Throws without a retained MPS.")
+        .def(
+            "restart",
+            [](QopsSession& s, Arr2 h1e, Arr4 g2e, double ecore, int n_elec, int two_sz,
+               int max_bond, int n_sweeps, double e_conv, std::vector<double> noise) {
+                FCIDUMP fd = fd_from_arrays(h1e, g2e, ecore, n_elec, two_sz);
+                double e = 0.0;
+                {
+                    nb::gil_scoped_release rel;
+                    e = s.restart(std::move(fd), max_bond, n_sweeps, e_conv, std::move(noise));
+                }
+                return nb::make_tuple(e, s.discarded_weight());
+            },
+            nb::arg("h1e"), nb::arg("g2e"), nb::arg("ecore"), nb::arg("n_elec"),
+            nb::arg("two_sz"), nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
+            nb::arg("noise") = std::vector<double>(),
+            "Restart on NEW integrals, reusing the retained MPS's isometry chain as the warm-up "
+            "seed. The renormalized operator blocks are rebuilt from the new Hamiltonian (they "
+            "have to be — they were renormalized against the old one), so only the MPS shape "
+            "carries over. This is the CASSCF macroiteration path: after an orbital rotation the "
+            "correlation structure barely moves, so the previous chain beats a cold warm-up, and "
+            "the trial warm-up is itself cheaper (no per-site block-Hamiltonian eigensolve). The "
+            "active space (norb / n_elec / two_sz) must match the retained MPS. Returns "
+            "(energy, discarded_weight) like compute(). Throws without a retained MPS. `noise` "
+            "is compute()'s per-sweep schedule and matters MORE here: trial-start starts inside "
+            "the previous chain's basin by construction, which is the point when the orbitals "
+            "barely moved and a liability when the retained state was itself trapped.")
+        .def(
+            "restart",  // UHF overload — mirrors the unrestricted constructor
+            [](QopsSession& s, Arr2 h1e_a, Arr2 h1e_b, Arr4 g2e_aa, Arr4 g2e_ab, Arr4 g2e_bb,
+               double ecore, int n_elec, int two_sz, int max_bond, int n_sweeps, double e_conv,
+               std::vector<double> noise) {
+                FCIDUMP fd = fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore,
+                                                n_elec, two_sz);
+                double e = 0.0;
+                {
+                    nb::gil_scoped_release rel;
+                    e = s.restart(std::move(fd), max_bond, n_sweeps, e_conv, std::move(noise));
+                }
+                return nb::make_tuple(e, s.discarded_weight());
+            },
+            nb::arg("h1e_a"), nb::arg("h1e_b"), nb::arg("g2e_aa"), nb::arg("g2e_ab"),
+            nb::arg("g2e_bb"), nb::arg("ecore"), nb::arg("n_elec"), nb::arg("two_sz"),
+            nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
+            nb::arg("noise") = std::vector<double>(),
+            "Unrestricted restart(): separate alpha/beta blocks, otherwise identical to the "
+            "restricted overload. The retained MPS must itself come from an unrestricted "
+            "session — restart() cannot switch flavour.")
+        .def(
+            "export_mps",
+            [](const QopsSession& s) {
+                std::vector<MpsSite> chain;
+                {
+                    nb::gil_scoped_release rel;
+                    chain = s.export_mps();
+                }
+                nb::list out;
+                for (const MpsSite& m : chain)
+                    out.append(nb::make_tuple(dense_to_numpy(m.c), qn_to_pairs(m.block_qn),
+                                              qn_to_pairs(m.kept_qn)));
+                return out;
+            },
+            "Export the retained MPS's right-canonical environment chain as a list of "
+            "(C, block_qn, kept_qn) triples for sites 1..K-2 in ascending order — the same "
+            "exchange form the CI->MPS converter's dets_to_chain() produces from a CI "
+            "wavefunction. C is (4*|block_qn|, |kept_qn|), row = dot*|block_qn| + block; QNs are "
+            "[(N, 2Sz), ...]. Read-only. Feeding it back to trial_mps() on a fresh session is the "
+            "round trip that gates the trial path itself. Throws without a retained MPS.")
+        .def(
+            "trial_mps",
+            [](QopsSession& s, nb::list chain, int max_bond, int n_sweeps, double e_conv,
+               double tol, std::vector<double> noise) {
+                std::vector<MpsSite> sites = chain_from_list(chain);  // needs the GIL
+                double e = 0.0;
+                {
+                    nb::gil_scoped_release rel;
+                    e = s.trial_mps(sites, max_bond, n_sweeps, e_conv, tol, std::move(noise));
+                }
+                return nb::make_tuple(e, s.discarded_weight());
+            },
+            nb::arg("chain"), nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
+            nb::arg("tol") = 1e-10, nb::arg("noise") = std::vector<double>(),
+            "Take an externally built right-canonical chain as the TRIAL MPS and sweep "
+            "from it (export_mps()'s format) — the CI/CISD starting guess. The renormalized "
+            "blocks are still built by the warm-up against this session's integrals; only "
+            "the isometries are taken, so what carries over is the correlation STRUCTURE. "
+            "The chain is validated first "
+            "(shape, adjacent-site agreement, sector-ordering, sector purity of every kept "
+            "state, and C^T C = 1 to `tol`) and a bad one raises instead of renormalizing "
+            "against a mislabelled basis. Drops a previously retained MPS like compute(). "
+            "Returns (energy, discarded_weight). Under MPI every rank must pass the same chain. "
+            "`noise` is compute()'s per-sweep schedule: a trial MPS CHOOSES the starting basin, it "
+            "does not give the sweeps a way to leave one.")
         .def(
             "make_rdm1",
             [](QopsSession& s) {
