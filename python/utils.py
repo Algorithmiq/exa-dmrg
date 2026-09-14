@@ -1,22 +1,10 @@
 #!/usr/bin/env python
 """Helpers for ``gpu_dmrg_scf`` that are not about PySCF.
 
-The split rule, so this stays reviewable: **a function lives here unless it touches a PySCF
-API or is part of the fcisolver interface's public surface.** So finding the built extension,
-reading the launcher's environment, counting CUDA devices, broadcasting arrays over MPI and the
-orbital-reordering algebra are all here; the integral conventions, ``default_scratch_root``,
-``sync_orbitals`` and ``DMRGCI`` itself stay in ``gpu_dmrg_scf``, and the starting guess and
-the post-run diagnostics have modules of their own (``ci_to_mps`` + ``ci_guess``,
-``dmrg_analysis``). ``ci_to_mps`` imports ``invert_order`` from here, not the other way round.
-
+A function lives here unless it touches a PySCF API or is part of the fcisolver interface.
 Nothing here imports ``pyscf``, and nothing imports ``_dmrg_qops`` at module scope, so these
-can be used and tested on a machine with neither. Two imports are deliberately deferred into
-the functions that need them — ``mpi4py`` because importing it calls ``MPI_Init_thread`` and a
-serial run must not pay that (see ``launcher_size``), and ``ctypes``/``libcuda`` because the
-device probe has to run before any CUDA context exists.
-
-``gpu_dmrg_scf`` re-exports everything below, so ``from gpu_dmrg_scf import local_rank`` keeps
-working.
+work on a machine with neither; ``mpi4py`` and ``ctypes``/``libcuda`` are imported inside the
+functions that need them. ``gpu_dmrg_scf`` re-exports everything below.
 """
 
 import os
@@ -137,32 +125,16 @@ def device_pci_bus_id(ordinal):
 
 
 def _check_one_gpu_per_rank(comm, device):
-    """**One GPU per rank is a contract, not a preference.** Fail loudly when it is broken.
+    """Raise unless every rank holds its own GPU. Collective.
 
-    Collective. Raises on every rank or none — the flag is allreduced first, because an
-    exception on one rank alone leaves the others in the next collective forever, which is
-    the failure this check exists to replace.
+    Without it the engine falls back to the default device and several ranks pile onto card 0,
+    which hangs rather than running slowly. The flag is allreduced so every rank raises or none
+    — a lone exception would leave the others in the next collective forever.
 
-    WHAT GOES WRONG WITHOUT IT, measured on 2 x RTX 3090 with ``mpirun -n 4``: ``local_rank()``
-    hands back 0,1,2,3; devices 2 and 3 do not exist; ``gpu_set_device`` fails and the engine
-    warns and **falls back to the default device** (dmrg_qops.cpp:802-804). Three ranks then
-    pile onto card 0 — observed as 813 MiB on GPU 0 against 270 MiB on GPU 1 — NCCL switches
-    itself off because the duplicate-device check fires, and the run **hangs**: two ranks
-    spinning at 99% CPU in the MPI progress loop, two idle at 3%, 0% GPU utilisation on both
-    cards, for minutes, where the same job at 2 ranks finished in 10 seconds.
-
-    Every part of that is silent. The `cudaSetDevice` warning goes to stderr among the launcher
-    noise, and nothing else says the layout is wrong. On a cluster that is a wasted allocation
-    with no diagnosis, so a message at startup is worth strictly more than a fallback.
-
-    An explicit ``gpu_device`` is left alone: passing one is a deliberate statement about
-    placement, and this module should not overrule it.
-
-    TWO distinct ways the layout breaks, and they need different messages. An ordinal outside
-    the visible set is the case above. A valid ordinal on a card another rank already holds is
-    the other, and it is invisible to an ordinal comparison: under ``CUDA_VISIBLE_DEVICES``
-    every rank's card is ordinal 0, whether the binding is a correct 1:1 or two ranks masked
-    onto the same card. The identity compared here is therefore the PCI bus id (issue #9).
+    Two ways the layout breaks: an ordinal outside the visible set, and a valid ordinal on a
+    card another rank already holds. The second is invisible to an ordinal comparison, since
+    under ``CUDA_VISIBLE_DEVICES`` every rank's card is ordinal 0, so the identity compared
+    here is the PCI bus id (issue #9). An explicit ``gpu_device`` is left alone.
     """
     from mpi4py import MPI       # already imported: the caller resolved a communicator
 
@@ -202,16 +174,11 @@ def _check_one_gpu_per_rank(comm, device):
 def launcher_size():
     """Number of ranks according to the launcher's environment, or 1 when not under one.
 
-    Read from the environment rather than from ``mpi4py``, deliberately: importing
-    ``mpi4py.MPI`` calls ``MPI_Init_thread``, and a serial run must not pay that (nor
-    acquire a second owner of ``MPI_Finalize``) merely to discover it is serial. The
-    engine's own ``MPI_Initialized`` check makes either order safe once we do import it
-    (``src/qops/mpi.cpp:38``), so this is about not importing at all.
+    Read from the environment, not from ``mpi4py``: importing ``mpi4py.MPI`` calls
+    ``MPI_Init_thread``, and a serial run must not pay that merely to discover it is serial.
 
-    A launcher that sets none of these reads as size 1, which under-reports rather than
-    over-reports: the consequence is that ``_solve`` skips the integral broadcast, leaving
-    exactly the behaviour that existed before it. Add variables here, never a default of
-    "assume parallel".
+    An unrecognized launcher reads as size 1, which under-reports rather than over-reports —
+    the run just skips the integral broadcast. Add variables here, never assume parallel.
     """
     for var in ('OMPI_COMM_WORLD_SIZE', 'PMI_SIZE', 'SLURM_NTASKS',
                 'MV2_COMM_WORLD_SIZE'):
@@ -249,40 +216,17 @@ def _c(a):
 def _bcast_integrals(comm, h, g, ecore):
     """Replace the active-space integrals with rank 0's. Collective. Returns ``(h, g, ecore)``.
 
-    WHY THIS EXISTS. Under the documented launch — ``srun --mpi=pmix -n <ranks> ... python
-    driver.py`` — every rank is an independent Python process that runs the whole script, so
-    every rank derives its own active-space integrals, and nothing makes them agree. See
-    ``gpu_dmrg_scf.sync_orbitals`` for the measured size of that disagreement: it is
-    milli-Hartree, not round-off, because a degenerate active space leaves the orbital basis
-    itself undetermined.
+    Every rank runs the whole driver and derives its own integrals, which disagree at the
+    milli-Hartree level when the active space is degenerate. ``sync_orbitals`` fixes the cause;
+    this is the backstop that makes the Hamiltonian bit-identical, since each rank still runs
+    its own threaded ao2mo and that is not byte-reproducible (issue #6).
 
-    THIS IS THE BACKSTOP, NOT THE PRIMARY FIX. ``sync_orbitals`` addresses the cause and
-    moves O(nao·nmo) numbers; this moves O(ncas⁴) and addresses the symptom. It is kept
-    because it is the only thing that makes the Hamiltonian *bit*-identical across ranks —
-    synchronized orbitals still leave each rank running its own threaded ao2mo, which issue
-    #6 showed is not byte-reproducible — and bit-determinism is a guaranteed property of this
-    repo, not a nice-to-have. With orbitals synchronized the arrays it moves are already
-    equal to ~1e-13, so it is insurance whose cost is bandwidth, not correctness.
+    Called before ``_normalize_integrals``, while the restricted ERI is still 4-fold packed —
+    ~4x less to move for the same result. Shapes are checked first: a mismatch means the ranks
+    disagree about the active space, and an unchecked ``Bcast`` would corrupt memory silently.
 
-    CALLED ON THE INTEGRALS AS PYSCF HANDS THEM OVER, before ``_normalize_integrals``. That
-    is deliberate and it is where the volume goes: CASCI/CASSCF pass a 4-fold-packed
-    ``(npair, npair)`` ERI, and normalization is what expands it to a dense ``ncas⁴``.
-    Broadcasting the packed form moves **~4× less** — at ncas = 50, 13 MB rather than 50 MB
-    — for exactly the same result, since ``restore(1)`` is a deterministic reshape every rank
-    can do for itself. The UHF blocks arrive already dense, so they are unchanged by this.
-
-    The shapes are checked before the payload rather than assumed. A shape disagreement means
-    the ranks disagree about the active space itself, which no broadcast can repair — and an
-    unchecked ``Bcast`` into a differently-sized buffer is a memory error or silent
-    truncation, so the check is what turns a corrupt run into a message. It is also the only
-    cross-rank consistency check on the Hamiltonian that exists; ``qops_all_agree_u64``
-    covers block-set structure only.
-
-    Non-root ranks receive into **copies**, and the copies are what the caller gets back.
-    ``Bcast`` writes into its receive buffer and ``_c`` does not necessarily own its output —
-    ``np.ascontiguousarray`` returns its argument unchanged when it is already contiguous
-    fp64 — so receiving in place would silently overwrite PySCF's own ``get_h1eff()`` result
-    mid-CASSCF. Rank 0 needs no copy: it is the send side and its buffer is only read.
+    Non-root ranks receive into copies, because ``_c`` may return its argument unchanged and
+    receiving in place would overwrite PySCF's own ``get_h1eff()`` result mid-CASSCF.
     """
     def parts(x):
         return [_c(v) for v in x] if isinstance(x, (tuple, list)) else [_c(x)]
@@ -311,34 +255,18 @@ def _bcast_integrals(comm, h, g, ecore):
 
 # ------------------------------------------------------------------ orbital reordering
 #
-# DMRG represents a 1D chain, so the bond dimension needed at a cut is set by the entanglement
-# ACROSS that cut and putting strongly entangled orbitals far apart is expensive. Orbital order
-# is not physics — permuting the orbitals leaves the exact CI energy invariant — so any gain at
-# fixed `max_bond` is free.
+# DMRG is a 1D chain, so the bond dimension at a cut is set by the entanglement across it and
+# distant strongly-entangled orbitals are expensive. Order is not physics, so any gain at fixed
+# `max_bond` is free.
 #
-# The engine has no ordering concept: the chain order IS the integral index order
-# (docs/theory/04-molecules.qmd:28). There is no site-order vector in FCIDUMP, in `QopsConfig`
-# (which must stay trivially copyable for the MPI byte-broadcast) or in `SessionState`. So a
-# permutation can only be applied to `h1e`/`eri` BEFORE the session is built — and undone on
-# every quantity the session hands back, which is the half that can go silently wrong.
-# `DMRGCI._reorder_integrals` / `DMRGCI._pull_back` are the two ends of that.
+# The engine has no ordering concept — the chain order IS the integral index order — so a
+# permutation is applied to `h1e`/`eri` before the session is built and undone on everything it
+# hands back (`DMRGCI._reorder_integrals` / `._pull_back`).
 #
-# TWO SOURCES for the interaction matrix the ordering is derived from. They are a genuine
-# trade, not a default and a fallback:
-#
-#   `exchange_interaction_matrix`   K_pq = |(pq|qp)| straight from the integrals. Free.
-#   a converged/probe MI            `session.mutual_information()`. Costs one extra DMRG.
-#
-# Measured on N2/6-31g CAS(10e,8o) stretched to 1.6 A (`examples/qops/reorder_vs_block2.py`),
-# judged by the converged MI's own cost function `sum I_pq |p-q|`: canonical 6.159, exchange
-# surrogate 5.465 (-11.3%), true MI 4.853 (-21.2%). At `max_bond = 24` that is
-# E = -108.6406 canonical, -108.6748 surrogate, -108.8175 MI, against -108.8205 exact — the
-# ordering recovers 177 of the 180 mHa the canonical order was missing. One cell, so read it as
-# an existence proof rather than a rule, but the surrogate is clearly not a free substitute for
-# the MI: it bought a fifth of what the MI bought.
-#
-# Both the Fiedler implementation and the permutation are gated against Block2 in that script
-# (`OrbitalOrdering.fiedler` and `FCIDUMP.reorder` respectively); the integrals compare exactly.
+# Two sources for the interaction matrix, a genuine trade rather than a fallback:
+# `exchange_interaction_matrix` is free, a converged/probe MI costs one extra DMRG. Measured on
+# stretched N2/6-31g CAS(10,8), the surrogate recovers about a fifth of what the MI does; see
+# `examples/qops/reorder_vs_block2.py`, which also gates both against Block2.
 
 
 def fiedler_order(interaction_matrix):
@@ -378,22 +306,14 @@ def ordering_cost(interaction_matrix, order=None):
 def exchange_interaction_matrix(h1e, eri):
     """The DMRG-free stand-in for the mutual information: `K_pq = |(pq|qp)|`.
 
-    The exchange integral is large exactly for the orbital pairs that exchange electrons,
-    which is what makes them mutually entangled — so it correlates with the MI without
-    needing a state. `|h1e| * 1e-7` is a tie-break rather than physics: it only orders pairs
-    whose exchange is numerically zero.
+    Exchange is large for exactly the orbital pairs that are mutually entangled, so it tracks
+    the MI without needing a state. `|h1e| * 1e-7` is a tie-break for pairs whose exchange is
+    numerically zero, not physics.
 
     Takes restricted `(h1e, eri)` or unrestricted `((h_a, h_b), (g_aa, g_ab, g_bb))`. The
-    unrestricted reduction is Block2's (`DMRGDriver.orbital_reordering`): spin-sum the
-    one-body part and combine the two-body blocks as `g_aa + 2 g_ab + g_bb`, the total-density
-    combination — the ab block counts twice because `g_ba` is its transpose and contributes
-    the same exchange. One ordering for both spin channels is the only option anyway: the
-    engine has a single chain, so alpha and beta share it.
-
-    Verified equal to Block2's `FCIDUMP.abs_exchange_matrix()` to 0.0 on the restricted path.
-    Uniform rescaling does not move a Fiedler order (the Laplacian scales, its eigenvectors do
-    not), so the unrestricted branch reducing to 4x the restricted one on RHF-like input is
-    the same ordering, not a discrepancy.
+    unrestricted reduction is Block2's: spin-sum the one-body part and take
+    `g_aa + 2 g_ab + g_bb` (the ab block twice, since `g_ba` is its transpose). Matches
+    Block2's `FCIDUMP.abs_exchange_matrix()` exactly on the restricted path.
     """
     if isinstance(h1e, (tuple, list)):
         h = np.asarray(h1e[0]) + np.asarray(h1e[1])

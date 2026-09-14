@@ -1,15 +1,12 @@
 #!/usr/bin/env python
 """The CI starting guess: a CI wavefunction -> the isometry chain ``Dmrg.trial_mps`` takes.
 
-`ci_to_mps` does the conversion and imports no pyscf; this is the layer above it that does —
-running (U)CISD on the active-space Hamiltonian, and recognizing the forms a caller may hand
-in as ``DMRGCI.ci_guess`` / PySCF's ``ci0``. Split out of ``gpu_dmrg_scf`` because none of it
-is part of the fcisolver contract.
+The pyscf-facing layer above `ci_to_mps`: runs (U)CISD on the active-space Hamiltonian and
+recognizes the forms a caller may pass as ``DMRGCI.ci_guess`` / PySCF's ``ci0``.
 
-Five forms, one internal currency: everything except an already-built chain is funnelled
-through the determinant list, so an internal CISD and a list from an external SCI solver share
-every line below them, and therefore every test. See `python/README.md` and
-`docs/pyscf.qmd` @sec-ciguess for the user-facing description and the measured payoff.
+Everything except an already-built chain is funnelled through the determinant list, so an
+internal CISD and an external SCI solver share every line below. See `docs/pyscf.qmd`
+@sec-ciguess for the user-facing description.
 """
 
 import numpy as np
@@ -69,19 +66,14 @@ def looks_like_ci_guess(x):
 def _cas_mean_field(h, g, norb, nelec):
     """A PySCF mean-field carrying the ACTIVE-SPACE Hamiltonian, in the SITE orbital basis.
 
-    Same idiom as ``pyscf.tools.fcidump.to_scf`` — an empty ``Mole`` with ``get_hcore`` /
-    ``get_ovlp`` / ``_eri`` overridden — and never iterated: ``mo_coeff`` stays the identity,
-    because the MPS sites ARE the active orbitals and a CISD in any rotated basis would
-    describe different sites. The reference is therefore the aufbau occupation of the incoming
-    orbital order, which is why the caller must build this BEFORE any Fiedler permutation and
-    permute the determinants afterwards.
+    ``pyscf.tools.fcidump.to_scf``'s idiom, never iterated: ``mo_coeff`` stays the identity
+    because the MPS sites ARE the active orbitals. So the caller must build this BEFORE any
+    Fiedler permutation and permute the determinants afterwards.
 
-    Unrestricted integrals go through a DOUBLED AO space: block A holds the α orbitals, block B
-    the β ones, and the AO ERI is zero except ``AAAA = g_aa``, ``BBBB = g_bb``, ``AABB = g_ab``
-    and its transpose. That gives UCISD every block it asks for (``ovov`` → AAAA, ``ovOV`` →
-    AABB, ``OVOV`` → BBBB) while the αβ *exchange* block it must never see is structurally
-    absent rather than merely unused. 8-fold symmetry survives, so ``restore(8)`` accepts it; it
-    costs 16× the ERI storage, megabytes for an active space.
+    Unrestricted integrals go through a doubled AO space — block A the α orbitals, block B the
+    β ones, ERI zero except ``AAAA = g_aa``, ``BBBB = g_bb``, ``AABB = g_ab`` and its
+    transpose. UCISD gets every block it asks for, and the αβ exchange block it must never see
+    is structurally absent. Costs 16x the ERI storage: megabytes for an active space.
     """
     from pyscf import gto, scf
     na, nb = nelec

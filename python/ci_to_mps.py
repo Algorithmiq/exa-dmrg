@@ -1,9 +1,7 @@
 #!/usr/bin/env python
 """CI wavefunction -> right-canonical MPS, the engine's starting-guess path.
 
-Split out of ``utils`` because it is one pipeline with one purpose, and it had grown past the
-point where it belonged in a grab bag. Everything here moves a wavefunction along a single
-chain of formats, each one the input of the next:
+One pipeline: every step moves a wavefunction to the format the next one takes.
 
     a determinant list                       <- `cisd_dets` / `ci_to_dets`, or an external
                                                 solver (Dice/Arrow, a hand-built guess)
@@ -15,11 +13,10 @@ chain of formats, each one the input of the next:
       -> `Dmrg.trial_mps`
 
 `dets_to_chain` is that whole tail in one call. The determinant list is the interchange format
-on purpose: an internally computed (U)CISD and a determinant list handed in from outside are
-the same object from there on, so neither path gets a private code route that the other's tests
-do not cover.
+on purpose: an internal (U)CISD and one handed in from outside are the same object from there
+on, so neither path gets a code route the other's tests miss.
 
-TWO ENCODINGS OF THAT LIST, one meaning (`as_dets` accepts either):
+Two encodings of that list, one meaning (`as_dets` accepts either):
 
     [((alpha_str, beta_str), coeff), ...]    bit strings, PySCF's own format. Capped at 64
                                              orbitals -- and at 63 through PySCF, whose
@@ -31,21 +28,17 @@ TWO ENCODINGS OF THAT LIST, one meaning (`as_dets` accepts either):
                                              No width limit; this is what an SCI code emits and
                                              what everything below `ci_encoding` already used.
 
-The two are the SAME wavefunction in both cases: coefficients are read in PySCF's spin-grouped
-convention (all a+ then all b+), and the Eq. (13) phase to occupation-number ordering is applied
-by `ci_encoding` to either one identically. `dets_to_mps` is the entry point BELOW that phase --
-what it takes is `ci_encoding`'s output, not a caller's raw amplitudes.
+Coefficients are read in PySCF's spin-grouped convention (all a+ then all b+) and `ci_encoding`
+applies the Eq. (13) phase to either encoding identically. `dets_to_mps` sits BELOW that phase:
+it takes `ci_encoding`'s output, not raw amplitudes.
 
-WHAT IS DANGEROUS HERE, and why the tests look the way they do: every sign convention on this
-path fails SILENTLY. A wrong Eq. (13) phase, a dropped reordering sign, a transposed isometry
-index — each one leaves a normalized, right-canonical, correctly shaped chain that reproduces
-every |amplitude| and describes a different state. Shape and norm assertions cannot see any of
-it. That is why `tests/python/test_ci_to_mps.py` gates on an ENERGY, evaluated with pyscf's own
-contraction, and carries explicit negative controls that break each convention on purpose and
-assert the energy moves.
+Every sign convention here fails SILENTLY — a wrong phase, a dropped reordering sign or a
+transposed isometry index all leave a normalized, correctly shaped chain describing a different
+state. That is why `test_ci_to_mps.py` gates on an ENERGY and carries negative controls that
+break each convention on purpose.
 
-Two deferred imports, as in `utils`: ``pyscf`` is pulled in inside the functions that need it,
-so this module stays importable — and most of it testable — on a machine without it.
+``pyscf`` is imported inside the functions that need it, so this module stays importable
+without it.
 """
 
 import warnings
@@ -205,28 +198,15 @@ def _qkey(q):
 def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
     """CI wavefunction -> RIGHT-canonical MPS, per Li 2021 (Electron. Struct. 3 014001) §2.2.
 
-    Right-canonical because that is the form this engine takes. The DMRG warm-up builds the
-    environment chain leftward from orbital K-1 and stores one isometry per site in ``CenvBc``
-    (``src/qops/dmrg_qops.cpp``); the trial-start path adopts those isometries verbatim and rebuilds
-    every operator block around them. A left-canonical chain -- what the previous version of this
-    function returned, and what a naive left-to-right SVD sweep gives you -- describes the system
-    side and cannot be handed to that path without re-canonicalizing first.
+    Right-canonical because that is the form the engine takes: its warm-up builds the environment
+    chain leftward and the trial-start path adopts those isometries verbatim. A left-canonical
+    chain describes the system side and cannot be handed to that path.
 
-    The paper's algorithm, and the correspondence to what is computed below:
-
-      Eq. (5)   bipartition at each bond into |n_l> (orbitals 0..i-1) and |n_r> (orbitals i..K-1)
-      Eq. (6)   SVD of the coefficient matrix, Psi^lr = U sigma V^dagger
-      Eq. (9)   |v_alpha> = sum_r |n_r> V*_{r alpha}  -- the RIGHT renormalized states
-      Eq. (11)  T^{n_i}_{alpha_l alpha_r} = <n_i v_{alpha_r} | v_{alpha_l}>, the site tensor
-
-    Choosing {|v_alpha>} on every bond is what the paper calls the right canonical form. It gives
-    sum_{n,r} T[l,n,r] T[l',n,r] = <v_l|v_l'> = delta, i.e. ``tensors[i]`` is an isometry read as
-    a (4*Dr x Dl) matrix -- exactly the condition on a ``BlockC`` truncation matrix.
-
-    Because Psi is an eigenfunction of N and Sz, the SVD is done per (N, 2Sz) sector, so every
-    bond state carries a definite quantum number (the paper makes the same observation for the
-    reduced density matrix). Bonds come out sector-CONTIGUOUS and in ``_qkey`` order, which is the
-    sector-ordered basis layout the block-sparse engine assumes.
+    The algorithm is Li 2021 §2.2: bipartition at each bond (Eq. 5), SVD the coefficient matrix
+    (Eq. 6), keep the right renormalized states (Eq. 9), and read off the site tensor (Eq. 11).
+    Psi is an eigenfunction of N and Sz, so the SVD runs per (N, 2Sz) sector and every bond state
+    carries a definite quantum number; bonds come out sector-contiguous in ``_qkey`` order, the
+    layout the block-sparse engine assumes.
 
     Args:
         dets:  (ndet, ncas) occupations in {0, 1, 2, 3} == {empty, a, b, doubly}, as returned by
@@ -240,19 +220,10 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
                warm-up's environment dimensions and ``warmup_bond`` is bypassed entirely.
         tol:   singular values at or below this are discarded.
 
-    WHY THE SVD IS EXACT rather than approximate or randomized, since a starting guess does not
-    obviously need machine precision. Three reasons, and the third is the one that settles it:
-
-      * `trial_mps` validates C^T C = 1 per sector to 1e-10 and REJECTS the chain otherwise. The
-        output has to be an exact isometry, so an approximate factorization would need a QR
-        after it -- the same cost class, with the truncation quality given away for nothing.
-      * The kept states have to be labelled with quantum numbers, which means truncating by
-        singular value WITHIN a symmetry sector. That is the decomposition, not a use of it.
-      * At the sizes this meets, it is not truncating at all. A CI wavefunction of bounded
-        excitation rank has a small exact MPS rank: measured on C2H4/cc-pVDZ CISD (48 orbitals,
-        20543 determinants) the exact profile peaks at 197 and the discarded weight at
-        ``Dmax=None`` is 1e-33. Approximating a decomposition that is already lossless at
-        ``Dmax=200`` would buy nothing and cost the isometry.
+    The SVD is exact, not approximate: `trial_mps` rejects a chain whose sectors are not
+    orthonormal to 1e-10, the kept states must be truncated WITHIN a symmetry sector to carry
+    quantum numbers, and at these sizes it barely truncates anyway (C2H4/cc-pVDZ CISD, 48
+    orbitals: exact rank peaks at 197, discarded weight 1e-33).
 
     Returns:
         ``(tensors, bond_qs, disc)``
@@ -551,36 +522,18 @@ def _leading_frozen(frozen):
 def cisd_dets(myci, civec=None, tol=1e-8, ncore=0, max_dets=None):
     """(U)CISD amplitudes -> ``[((alpha_str, beta_str), coeff), ...]``. No dense FCI vector.
 
-    Same output contract as `ci_to_dets` -- and the same format `dets_to_chain` takes -- so an
-    internally computed CISD and an externally supplied determinant list are interchangeable
-    from here on.
+    Same output contract as `ci_to_dets`, so an internal CISD and an external determinant list
+    are interchangeable from here on.
 
-    WHY THIS EXISTS rather than ``ci_to_dets(ci.cisd.to_fcivec(...))``. ``to_fcivec`` inflates
-    the O(N^2 V^2) amplitude vector to the FULL FCI dimension purely so the nonzeros can be
-    pulled back out of it. Measured: on N2/6-31g -- 18 orbitals, a small case -- that
-    intermediate is 7.7 GB and the extraction takes 5 s to recover 2002 determinants, 2e-4 % of
-    the array. On N2/cc-pVDZ it is 10 TB, so the conversion is not slow, it is impossible. The
-    same 6364 determinants come out of here in 0.02 s.
+    Exists because ``ci_to_dets(to_fcivec(...))`` inflates the amplitude vector to the full FCI
+    dimension just to pull the nonzeros back out: 7.7 GB and 5 s on N2/6-31g, 10 TB on
+    N2/cc-pVDZ. ``to_fcivec`` writes into five known address patterns (reference, singles,
+    opposite- and same-spin doubles), none overlapping, so ``cistring.addrs2str`` can produce
+    each bit string directly. Signs come from PySCF's ``tn_addrs_signs`` rather than being
+    re-derived, and the output is gated bit-for-bit against the dense path.
 
-    What makes it easy is that ``to_fcivec`` writes into exactly five ADDRESS patterns:
-
-        (0, 0)                        c0
-        (t1addr, 0), (0, t1addr)      singles            * t1sign
-        (t1addr, t1addr)              opposite-spin doubles * t1sign (x) t1sign
-        (t2addr, 0), (0, t2addr)      same-spin doubles  * t2sign
-
-    and every one of them is a known address, so ``cistring.addrs2str`` produces the bit string
-    without ever building the array. None of the five overlaps another (address 0 is the
-    reference and appears in no t1addr/t2addr list), so there is no ordering subtlety either.
-
-    The SIGNS come from PySCF's own ``tn_addrs_signs``, not re-derived here. That is the point:
-    there is nothing new in this function to get wrong, and `test_ci_to_mps` gates its output
-    bit-for-bit against the dense path on every cell where the dense path is still possible.
-
-    THE STRING FORMAT IS THE LIMIT HERE, and it is PySCF's rather than ours: this returns bit
-    strings because ``cistring.addrs2str`` produces bit strings, and that function refuses
-    ``norb >= 64`` outright. There is no >63-orbital (U)CISD to convert -- so the occupation
-    encoding `as_dets` also accepts exists for external sources, not for this one.
+    Returns bit strings because ``addrs2str`` does, which caps it at 63 orbitals; the occupation
+    encoding `as_dets` also accepts is for external sources, not this one.
 
     Args:
         myci:     a converged ``pyscf.ci.CISD`` or ``pyscf.ci.UCISD``.
@@ -660,24 +613,17 @@ def cisd_dets(myci, civec=None, tol=1e-8, ncore=0, max_dets=None):
 def reorder_dets(dets, order):
     """Permute determinants into a new orbital order, carrying the fermionic sign.
 
-    ``order[k]`` is the orbital that sits at site k -- the same convention as
-    `reorder_integrals`, so a trial and the integrals it goes with are permuted by the SAME array.
-    FORMAT PRESERVING: a string list comes back a string list, an ``(occ, coeff)`` pair comes
-    back an ``(occ, coeff)`` pair. That is what makes reordering composable -- it applies
-    equally to an internally computed CISD and to a determinant list handed in from outside,
-    in whichever encoding that source uses.
+    ``order[k]`` is the orbital at site k, the same convention as `reorder_integrals`, so a trial
+    and its integrals are permuted by the same array. Format preserving, so it applies equally to
+    either encoding.
 
-    THE SIGN IS NOT COSMETIC. A determinant in PySCF's format is
-    ``a+_{i1} ... a+_{ina} b+_{j1} ... b+_{jnb} |0>`` with each index list ASCENDING. Renaming
-    orbital i to site ``inv[i]`` leaves those operators out of order, and restoring ascending
-    site order costs the parity of the induced permutation -- separately per spin, because the
-    two strings are already grouped and moving within one never crosses the other. Dropping it
-    leaves every |coefficient|, the norm, and the sector populations unchanged: it moves weight
-    between determinants of one sector, which is a different state of exactly the same shape.
+    The sign is not cosmetic. PySCF's determinants keep each spin's indices ascending; renaming
+    orbitals leaves them out of order, and restoring it costs the parity of the induced
+    permutation, per spin. Dropping it leaves every |coefficient|, the norm and the sector
+    populations unchanged — a different state of exactly the same shape.
 
-    Computed as an inversion count: over occupied orbitals i < j, the pair is inverted iff
-    ``inv[i] > inv[j]``. As a quadratic form ``occ . W . occ`` with W fixed by the permutation,
-    that is one GEMM over the whole determinant list rather than a Python loop per determinant.
+    Computed as an inversion count, as the quadratic form ``occ . W . occ``: one GEMM for the
+    whole list rather than a Python loop per determinant.
     """
     order = np.asarray(order, dtype=int)
     ncas = len(order)

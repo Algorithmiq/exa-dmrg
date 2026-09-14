@@ -1,13 +1,9 @@
 #!/usr/bin/env python
 """Post-run diagnostics for a DMRG-CASSCF/CASCI object: total ⟨S²⟩, and did it converge?
 
-None of this is part of the fcisolver contract — PySCF never calls it — which is why it is not
-in ``gpu_dmrg_scf``. ``gpu_dmrg_scf`` re-exports all three public names, so
-``from gpu_dmrg_scf import spin_square, analyze_convergence, rdm_energy_residual`` keeps
-working.
-
-The subject throughout is issue #5: a DMRG sweep can settle on a non-global fixed point of the
-alternating optimization and report every sign of health.
+PySCF never calls any of this, which is why it is not in ``gpu_dmrg_scf`` (which re-exports the
+three public names). Throughout, the subject is issue #5: a sweep can settle on a non-global
+fixed point and report every sign of health.
 """
 
 import numpy as np
@@ -21,17 +17,10 @@ __all__ = ['spin_square', 'rdm_energy_residual', 'analyze_convergence']
 def spin_square(mc, mo_coeff=None, ci=None, ovlp=None):
     """``(⟨S²⟩, 2S+1)`` of a whole CAS wavefunction — a drop-in for ``mcscf.spin_square``.
 
-    ``mcscf.spin_square(mc)`` cannot be used with an MPS solver: it calls
-    ``fci.spin_op.spin_square(ci, ncas, nelecas, mocas, ovlp)`` *without* ``fcisolver``
-    (pyscf/mcscf/addons.py:833), so pyscf treats ``mc.ci`` as a dense CI vector and ours is an
-    opaque token. This affects any external solver, dmrgscf included.
-
-    Over ``DMRGCI.spin_square()`` it adds the two corrections needed for the physical total,
-    both large with a UHF reference (O2 triplet, CAS(4,(4,2)), cc-pVDZ): the bare value is
-    2.000000, physical-active 2.903709, plus a 1.006814 core term = 3.910522 against
-    ``mcscf.spin_square``'s 3.910533. The bare value reads as a textbook-clean triplet and
-    hides the contamination entirely. Both corrections vanish for a restricted reference, which
-    is handled below, so this is safe on either path.
+    PySCF's own cannot be used with an MPS solver: it treats ``mc.ci`` as a dense CI vector and
+    ours is an opaque token. Over ``DMRGCI.spin_square()`` this adds the active-space and core
+    corrections needed for the physical total, both large with a UHF reference and both zero
+    for a restricted one (O2 triplet cc-pVDZ: bare 2.00 vs physical 3.91).
     """
     ncore, ncas = mc.ncore, mc.ncas
     if ci is None:
@@ -107,51 +96,23 @@ def rdm_energy_residual(mc):
 def analyze_convergence(mc, reseed=False, verbose=True):
     """Did this CASSCF/CASCI actually converge, or did it stop somewhere? Returns a dict.
 
-    Not just ``mc.converged``: on OH/6-31G CAS(6,7) a run lands 2.6 mHa above CASCI with
-    ``dw == 0`` exactly, the correct ⟨S²⟩, a converged flag, and RDMs that reconstruct the
-    energy perfectly — because they faithfully describe the state that was found. **Nothing
-    reported by a single run distinguishes that from a correct answer** (issue #5). So this
-    collects the partial indicators that do exist and says which ones fired.
+    A trapped run reports every sign of health — converged flags, dw == 0, correct ⟨S²⟩, RDMs
+    that reconstruct the energy — because they describe the state it actually found (issue #5).
+    So a clean report here is evidence, never proof. The only proof is disagreement, which is
+    what ``reseed`` buys: a lower energy from another seed means this run was trapped.
 
-    Read it the right way round: **a clean report is evidence, never proof.** The only proof
-    available without an oracle is *disagreement* — two runs differing means the higher one is
-    trapped, by variationality. That is what ``reseed=True`` buys, and the one check here that
-    can conclude rather than merely fail to object.
+    ``macro`` / ``solver``  the convergence flags; ``solver`` is vacuous when ``e_conv == 0``.
+    ``orb_grad``  ``‖mc.get_grad()‖``, dw-aware threshold. Absent for UCASSCF and CASCI.
+    ``s2``  the best oracle-free trap detector: many #5 traps are a different spin state.
+            Compared by multiplicity step, since a UHF reference is legitimately contaminated.
+    ``rdm``  the energy-reconstruction invariant. Catches retained-state bugs, not trapping.
+    ``dw``  context only: 0 is the signature of an exact answer AND of a trapped one.
+    ``reseed``  opt-in and conclusive. One full DMRG run per seed.
 
-    ``macro`` / ``solver``
-        the two convergence flags. ``solver`` is vacuous when ``e_conv == 0``, since
-        ``DMRGCI.converged`` is then True unconditionally.
-    ``orb_grad``
-        ``‖mc.get_grad()‖``, the CASSCF stationarity condition — the sharpest single number
-        when available, which is neither for ``UCASSCF`` (no upstream ``get_grad``) nor for
-        CASCI. Threshold tied to ``dw``: the RDMs carry a truncation error, so the gradient has
-        a noise floor and a flat bound would flag ordinary truncation.
-    ``s2``
-        the best oracle-free trap detector there is — several traps in #5 are septets or
-        sextets reached from a 2Sz = 0 request, the engine being SZ-only. Compared by
-        multiplicity STEP, not absolute deviation, since a UHF reference is legitimately
-        contaminated (O2 triplet: 3.91 against a nominal 2.0).
-    ``rdm``
-        the energy-reconstruction invariant, ``dw``-aware. Catches the retained-state family,
-        not trapping.
-    ``dw``
-        context only, never a verdict: ``dw == 0`` is the signature of an exact answer *and* of
-        a trapped one.
-    ``reseed``
-        opt-in and conclusive. Re-solves on FRESH solvers at other warm-up seeds, in the run's
-        own chain order; a lower energy proves the original was trapped. ``True`` tries a
-        default spread, ``N`` tries N, a list is used verbatim. Costs one full DMRG run per
-        seed.
+    Known blind spot: on OH/6-31G CAS(6,7) at M = 32 every check passes and #5's clean seeds
+    are above the bond dimension, so ``reseed`` cannot conclude either.
 
-    **A known blind spot**, stated because it is the headline case of #5: on OH/6-31G CAS(6,7)
-    at M = 32 or 40 every check here passes, and #5's clean seeds for that cell are all ABOVE
-    the bond dimension, so ``reseed`` cannot conclude either. This raises the floor; it does not
-    close the gap. Detecting a trap and escaping one are separate problems: ``DMRGCI.noise``
-    solves the second on this very cell (`test_noise_escape.py::DmrgciNoise`) and nothing here
-    got better at seeing the first. If a run matters and you cannot afford to be wrong, run the
-    schedule rather than trust a clean report.
-
-    Collective above one rank, and ``reseed`` runs full solves.
+    Collective above one rank.
     """
     log = logger.new_logger(mc, mc.verbose)
     sol = mc.fcisolver
