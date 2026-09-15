@@ -262,6 +262,19 @@ class Guards(unittest.TestCase):
         self.assertIs(sol.dump_flags(), sol)
         self.assertIn('max_bond', sol.stdout.getvalue())
 
+    def test_dump_flags_takes_every_noise_form_the_solver_takes(self):
+        """`noise` accepts a scalar and an array as well as a list, and CASSCF dumps flags
+        BEFORE the solve — so a form only `_noise_schedule` handled would raise here, on the
+        way in, and never reach the run it was set for."""
+        for noise in (1e-4, [1e-3, 1e-4], numpy.array([1e-3, 1e-4]), numpy.float64(1e-4)):
+            with self.subTest(noise=noise):
+                sol = DMRGCI()
+                sol.noise = noise
+                sol.stdout = io.StringIO()
+                sol.verbose = lib.logger.INFO
+                sol.dump_flags()
+                self.assertIn('noise', sol.stdout.getvalue())
+
 
 class Normalizers(unittest.TestCase):
     """`_normalize_integrals` is the one place a silent wrong answer is a one-line edit
@@ -526,6 +539,56 @@ class Shortcuts(unittest.TestCase):
         self.assertEqual(mc.fcisolver.e_conv, 1e-9)
         self.assertEqual(mc.fcisolver.profiling, 2)
         self.assertEqual(mc.fcisolver.tuning, {'dav_rtol': 1e-9})
+
+
+class SyncHookInstall(unittest.TestCase):
+    """Whether the two rank-synchronization hooks get installed at all.
+
+    They are gated on the communicator the solve will actually run on, not on the launcher
+    environment. An explicit ``solver_kwargs={'comm': ...}`` is a supported way to be
+    multi-rank, and `launcher_size()` reads an unrecognized launcher as serial on purpose --
+    either would skip the hooks on a run that is really parallel, and the ranks would then
+    diverge in exactly the two places #27 and the orbital sync exist to hold together.
+
+    What runs here is the install decision alone; the hooks themselves need 2 ranks and are
+    measured by `mpi2_driver.py`.
+    """
+
+    class Comm:
+        def __init__(self, size):
+            self._size = size
+
+        def Get_size(self):
+            return self._size
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mol = gto.M(atom='H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7',
+                        basis='sto-3g', verbose=0)
+        cls.mf = scf.RHF(cls.mol).run()
+
+    def mc(self, comm):
+        with mock.patch.dict(os.environ, {}, clear=True):      # no launcher, anywhere
+            mc = DMRGSCF(self.mf, NORB, 4, solver_kwargs={'comm': comm})
+        path = getattr(mc, 'chkfile', None)
+        if path and path != getattr(mc._scf, 'chkfile', None) and os.path.isfile(path):
+            self.addCleanup(os.remove, path)
+        return mc
+
+    def test_an_explicit_communicator_installs_them_with_no_launcher(self):
+        mc = self.mc(self.Comm(2))
+        self.assertIn('rotate_orb_cc', vars(mc), '_sync_micro_ did not install (#27)')
+        self.assertIn('callback', vars(mc), '_sync_macro_ did not install')
+
+    def test_a_size_one_communicator_is_serial(self):
+        """The documented way to run a single-rank reference inside a bigger job. Nothing to
+        synchronize, so nothing is wrapped."""
+        mc = self.mc(self.Comm(1))
+        self.assertNotIn('rotate_orb_cc', vars(mc))
+
+    def test_no_communicator_and_no_launcher_is_serial(self):
+        mc = self.mc(None)
+        self.assertNotIn('rotate_orb_cc', vars(mc))
 
 
 class StockPyscfHelpers(unittest.TestCase):

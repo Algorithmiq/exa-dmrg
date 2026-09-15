@@ -316,7 +316,7 @@ orbitals, and at 63 through PySCF**, whose `cistring.addrs2str` refuses `norb >=
 whose `make_strings` returns occupation *lists* above it; passing a wider one warns. The
 occupation array has no width limit, and is what an external SCI code emits anyway.
 
-PySCF's own `ci0` argument accepts the same four and overrides the attribute for one call. It is
+PySCF's own `ci0` argument accepts the same five and overrides the attribute for one call. It is
 **ignored** when it is anything else, because CASSCF hands `mc.ci` straight back as `ci0` and for
 this solver that is an opaque token — raising would make `ci_guess` unusable under CASSCF, which
 is where it matters most.
@@ -736,7 +736,8 @@ Deliberately out, all by design:
 | `nroots > 1`, state-average, state-specific | raises | single-root engine (but `state_average_mix_()` with one root per solver works) |
 | point-group symmetry | ignored, warned once | no irrep gate in `qops` |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine |
-| MPS restart / `fullrestart` | not implemented | needs portable MPS save/load in C++ — this is also why every CASSCF macroiteration pays a full warm-up |
+| in-process MPS restart | supported, opt-in | `mps_restart`, @sec-restart — a CASSCF macroiteration reuses the previous chain instead of warming up cold |
+| dmrgscf's `fullrestart` | not implemented | that restarts from block2's MPS **files**; `export_mps()` hands the chain to Python, but there is no portable on-disk format in C++ |
 | `noise` | supported | per-sweep schedule, @sec-noise — deterministic (no RNG), so bit-reproducibility survives |
 | `twodot_to_onedot` | n/a | two-site only |
 | S²-adapted (SU(2)) solve | never | SZ only — $\langle \hat S^2\rangle$ is *measured*, not imposed |

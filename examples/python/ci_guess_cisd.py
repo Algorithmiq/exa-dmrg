@@ -121,6 +121,7 @@ for label, guess in (('off (cold)', None),
     print('  ci_guess = %-25s E = %.12f  (%+.3e from FCI, %d sweeps)'
           % (label, e, e - e_fci, sol.sweeps_done()))
     sol.cleanup()
+z.close()                                          # before the unlink, not after
 os.remove(path)
 
 print('\nThe two trial runs land in the same basin, %.0e apart: the internal and external CISD'

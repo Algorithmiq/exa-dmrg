@@ -861,6 +861,11 @@ if rank == 0:
     e = mc.casci()[0]
 ```
 
+Through the shortcuts, pass it at construction — `DMRGCASCI(mf, ncas, nelecas,
+solver_kwargs={'comm': sub})`. `_install` decides the orbital sync and the two rank hooks from
+the solver's communicator, and it builds the solver itself, so a comm assigned afterwards arrives
+after those decisions are made.
+
 Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 
 | helper | works | notes |

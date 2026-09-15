@@ -149,6 +149,30 @@ class RestartEligibility(unittest.TestCase):
         self.solve(sol, nelec=(3, 1))
         self.assertEqual(self.kinds(), ['init', 'compute', 'init', 'compute'])
 
+    def test_switching_integral_flavour_does_not_restart(self):
+        """`restart()` cannot switch flavour: its two overloads take different arguments, so a
+        reused solver would hand the unrestricted one a session built restricted. Everything
+        else about the chain -- norb, the sector, the order -- is unchanged, so the key is the
+        only thing that can tell the two calls apart."""
+        sol = DMRGCI()
+        sol.mps_restart = True
+        self.solve(sol, nelec=(2, 2))                       # restricted
+        h = numpy.zeros((NORB, NORB))
+        g = numpy.zeros((NORB,) * 4)
+        sol.kernel((h, h), (g, g, g), NORB, (2, 2), ecore=0.0)
+        self.assertEqual(self.kinds(), ['init', 'compute', 'init', 'compute'])
+
+    def test_the_same_flavour_twice_still_restarts(self):
+        """The complement, so the refusal above is about the switch and not about the
+        unrestricted path being ineligible on its own."""
+        sol = DMRGCI()
+        sol.mps_restart = True
+        h = numpy.zeros((NORB, NORB))
+        g = numpy.zeros((NORB,) * 4)
+        for _ in range(2):
+            sol.kernel((h, h), (g, g, g), NORB, (2, 2), ecore=0.0)
+        self.assertEqual(self.kinds(), ['init', 'compute', 'restart'])
+
     def test_cleanup_makes_the_next_call_cold(self):
         sol = DMRGCI()
         sol.mps_restart = True

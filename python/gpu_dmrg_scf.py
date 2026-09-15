@@ -295,7 +295,7 @@ class DMRGCI(lib.StreamObject):
 
     def __init__(self, mol=None, max_bond=1000, e_conv=1e-7, n_sweeps=20,
                  warmup_bond=0, ooc=None, n_threads=None, gpu_device=None,
-                 profiling=0, scratch_dir=None, tuning=None):
+                 profiling=0, scratch_dir=None, tuning=None, comm=None):
         self.mol = mol
         if mol is None:
             self.stdout = sys.stdout
@@ -368,7 +368,10 @@ class DMRGCI(lib.StreamObject):
         self.pq_stored = None
         self.scratch_dir = scratch_dir
         self.tuning = {} if tuning is None else dict(tuning)
-        self.comm = None                    # mpi4py comm; None = MPI_COMM_WORLD
+        # Taken at construction as well as by assignment, because `_install` decides the rank
+        # synchronization from it -- and it builds the solver, so an afterwards-assigned comm
+        # arrives too late for that decision.
+        self.comm = comm                    # mpi4py comm; None = MPI_COMM_WORLD
         self.module_path = os.environ.get('QOPS_MODULEPATH', '')
 
         # --- what to measure alongside the energy ---
@@ -390,7 +393,7 @@ class DMRGCI(lib.StreamObject):
         self._drv = None                    # the live session; holds the MPS
         self._order = None                  # chain site i holds original orbital _order[i]
         self._order_inv = None              # argsort(_order); pulls engine results back
-        self._mps_key = None                # (norb, na, nb, order) the retained MPS describes
+        self._mps_key = None                # (norb, na, nb, order, uhf) the retained MPS describes
         self._last = {}
         self._ncall = 0
         self._warned_sym = False
@@ -409,8 +412,11 @@ class DMRGCI(lib.StreamObject):
                  self.n_sweeps, self.e_conv)
         log.info('approx_kernel: n_sweeps = %d  e_conv = %g',
                  self.approx_n_sweeps, self.approx_e_conv)
-        if self.noise:
-            log.info('noise = %s  (per-sweep; later sweeps clean)', list(self.noise))
+        # Normalized, not tested raw: `noise` takes a scalar or an array as well as a list, and
+        # both break here — `if array:` raises, `list(scalar)` raises.
+        noise = [] if self.noise is None else list(np.ravel(self.noise))
+        if noise:
+            log.info('noise = %s  (per-sweep; later sweeps clean)', noise)
         if self.reorder != 'off':
             probe = ('' if self.reorder != 'fiedler-mi' else
                      '  probe_bond = %d' % min(self.reorder_bond
@@ -575,10 +581,14 @@ class DMRGCI(lib.StreamObject):
         self._ncall += 1
 
         # A retained MPS is only a legal trial on the SAME chain — same active space, same spin
-        # sector, same orbital ORDER. A re-derived permutation makes every isometry describe a
-        # different orbital with the dimensions still lining up, which the engine cannot
-        # detect; hence the key rather than a bare has_mps() check.
-        key = (norb, na, nb, None if self._order is None else tuple(self._order.tolist()))
+        # sector, same orbital ORDER, same integral flavour. A re-derived permutation makes every
+        # isometry describe a different orbital with the dimensions still lining up, which the
+        # engine cannot detect; hence the key rather than a bare has_mps() check. The flavour is
+        # in the key because restart() cannot switch it: the two overloads take different
+        # arguments, so a restricted-then-unrestricted reuse of one solver would hand the UHF
+        # overload a session built restricted.
+        key = (norb, na, nb, None if self._order is None else tuple(self._order.tolist()),
+               isinstance(h, tuple))
         if self.mps_restart and self._drv is not None and self._mps_key == key \
                 and self._drv.has_mps():
             log.debug('mps_restart: reusing the retained isometry chain as the warm-up seed')
@@ -970,6 +980,16 @@ class DMRGCI(lib.StreamObject):
 
 # --------------------------------------------------------------------- shortcuts
 
+def _solver_comm(mc):
+    """The communicator ``mc``'s solve will run on, or ``None`` when it is serial.
+
+    What the two sync hooks gate on. ``launcher_size()`` alone is not it: an explicit
+    ``solver_kwargs={'comm': ...}`` is a supported way to run multi-rank, and an unrecognized
+    launcher reads as serial by design, so either would leave the ranks free to diverge.
+    """
+    return _resolve_comm(getattr(getattr(mc, 'fcisolver', None), 'comm', None))
+
+
 def _sync_macro_(mc):
     """Keep the orbitals rank-0-authoritative for a whole run, not just its start.
     Collective; a no-op at one rank. Returns ``mc``.
@@ -997,8 +1017,14 @@ def _sync_macro_(mc):
     is user-facing. Nothing is installed at all in a serial run. Both hooks are instance
     attributes on objects this module constructed, so nothing on the `StockPyscfHelpers` list
     is shadowed; python/README.md §7 records them anyway.
+
+    The install gate asks the solver's own communicator, not the launcher: an explicit
+    multi-rank ``comm`` is supported by ``_resolve_comm``, and ``launcher_size()`` deliberately
+    under-reports an unrecognized launcher, so gating on it alone would skip the hooks on a run
+    that is really parallel. ``_resolve_comm(None)`` still answers serial without importing
+    mpi4py.
     """
-    if launcher_size() < 2:
+    if _solver_comm(mc) is None:
         return mc
 
     def _bcast_mo(comm, mo):
@@ -1074,7 +1100,7 @@ def _sync_micro_(mc):
     ~2 MB at nao = 500 — against the orbital-rotation work every non-root rank now skips. It is a
     saving, not an overhead: those ranks were computing N-1 copies and throwing them away.
     """
-    if launcher_size() < 2 or not hasattr(mc, 'rotate_orb_cc'):
+    if _solver_comm(mc) is None or not hasattr(mc, 'rotate_orb_cc'):
         return mc
 
     prior = mc.rotate_orb_cc          # BOUND, so the replacement takes no self — as in _sync_macro_
@@ -1115,9 +1141,10 @@ def _install(mc, mol, max_bond, e_conv, **kwargs):
     # Rank 0's mean field is the one everybody solves against. Done here rather than left to
     # the driver because the failure it prevents is silent and milli-Hartree — see
     # sync_orbitals. `mc` carries mo_coeff from the mean field at construction, so this
-    # covers CASCI too, where there is no macroiteration to hook.
-    sync_orbitals(mc._scf)
-    sync_orbitals(mc)
+    # covers CASCI too, where there is no macroiteration to hook. Over the solver's own
+    # communicator: a sub-communicator solve synchronized over world agrees the wrong ranks.
+    sync_orbitals(mc._scf, mc.fcisolver.comm)
+    sync_orbitals(mc, mc.fcisolver.comm)
     _sync_macro_(mc)        # ... and keep them synchronized: macroiterations, canonicalization
     _sync_micro_(mc)        # ... and the micro-iteration COUNT, which is issue #27
     # CASSCF inherits the SCF's chkfile (a NamedTemporaryFile that is deleted with

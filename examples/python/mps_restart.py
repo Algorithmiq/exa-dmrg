@@ -64,6 +64,12 @@ M = int(os.environ.get('M', 32))
 DIST = float(os.environ.get('DIST', 1.6))          # stretched: genuinely correlated
 MACRO = int(os.environ.get('MACRO', 4))
 
+# The engine calls below run the closed-shell sector, na = nb = NELECAS // 2. An odd count would
+# build the PySCF CAS with one electron and the engine with one fewer, and the comparison would
+# be between two different systems.
+if NELECAS % 2 or not 0 < NELECAS <= 2 * NCAS:
+    raise SystemExit('NELECAS must be even and within CAS(%d); got %d' % (NCAS, NELECAS))
+
 mol = gto.M(atom='N 0 0 0; N 0 0 %f' % DIST, basis='cc-pvdz', verbose=0)
 mf = scf.RHF(mol).run()
 print('N2 cc-pVDZ CAS(%de,%do) at %.2f A,  max_bond = %d' % (NELECAS, NCAS, DIST, M))

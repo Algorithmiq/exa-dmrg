@@ -247,7 +247,8 @@ All by design:
 | `nroots > 1`, `weights`, state-average, state-specific | raises | single-root engine |
 | point-group symmetry (`orbsym`, `wfnsym`, `irrep`) | ignored, warned | no irrep gate in qops |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine; omitting `nevpt_intermediate` is what makes `mrpt.NEVPT(mc)` unavailable |
-| MPS restart / `fullrestart` | not implemented | needs portable MPS save/load in C++ |
+| in-process MPS restart | supported, opt-in | `DMRGCI.mps_restart`; reuses the retained chain across CASSCF macroiterations |
+| dmrgscf's `fullrestart` | not implemented | it restarts from block2's MPS files; no portable on-disk format in C++ |
 | `noise` | supported | per-sweep schedule; deterministic, no RNG |
 | `twodot_to_onedot` | n/a | two-site only |
 | S²-adapted (SU(2)) solve | never | SZ only — ⟨S²⟩ is *measured*, not imposed |
