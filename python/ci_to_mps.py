@@ -267,6 +267,16 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
     cum = np.zeros((ndet, ncas + 1, 2), dtype=np.int32)
     np.cumsum(_QN[ds], axis=1, dtype=np.int32, out=cum[:, 1:])
 
+    # One sector for the whole list. The bond labels below are built as qtot minus the prefix,
+    # with qtot read off the first determinant, so a determinant from another sector is filed
+    # under a label it does not carry -- the chain still builds, with wrong bond tables. An
+    # external list is how a mixed one arrives; an internal CISD cannot be.
+    off = (cum[:, ncas] != qtot).any(axis=1)
+    if off.any():
+        q = cum[int(np.flatnonzero(off)[0]), ncas]
+        raise ValueError('dets_to_mps: the determinants span more than one (N, 2Sz) sector -- '
+                         f'({qtot[0]}, {qtot[1]}) and ({q[0]}, {q[1]})')
+
     # Pack (N, 2Sz) into one integer whose ASCENDING order is `_qkey`'s, so grouping a bond into
     # sectors is a sort rather than a dict of tuples. 0 <= 2*ncas - 2Sz < span for any reachable
     # state, so the two fields never collide.

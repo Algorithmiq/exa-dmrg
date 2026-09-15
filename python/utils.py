@@ -124,6 +124,24 @@ def device_pci_bus_id(ordinal):
         return ''
 
 
+def _layout_faults(peers, nlocal):
+    """Classify one node's ``(rank, device, ndev, bus)`` claims into the three ways it breaks.
+
+    Pure, so the classification is gated without MPI or a GPU -- see `test_launcher_env.py`.
+    Every fault here is silent at run time: the launch proceeds and hangs.
+    """
+    over = [p for p in peers if p[2] > 0 and p[1] >= p[2]]
+    held = [p[3] for p in peers if p[3]]
+    dup = sorted({b for b in held if held.count(b) > 1})
+    # A rank that cannot name its card is not a clean rank. Both device = -1 (a communicator
+    # with no launcher rank to derive an ordinal from) and a driver reporting no devices come
+    # back with an empty bus id, and the engine then defaults every one of them to card 0 --
+    # the pile-up this check exists to catch, passing as a clean layout. Only when the node
+    # holds more than one rank, since a lone rank shares with nobody.
+    blind = [p for p in peers if not p[3]] if nlocal > 1 else []
+    return over, dup, blind
+
+
 def _check_one_gpu_per_rank(comm, device):
     """Raise unless every rank holds its own GPU. Collective.
 
@@ -131,10 +149,16 @@ def _check_one_gpu_per_rank(comm, device):
     which hangs rather than running slowly. The flag is allreduced so every rank raises or none
     — a lone exception would leave the others in the next collective forever.
 
-    Two ways the layout breaks: an ordinal outside the visible set, and a valid ordinal on a
-    card another rank already holds. The second is invisible to an ordinal comparison, since
-    under ``CUDA_VISIBLE_DEVICES`` every rank's card is ordinal 0, so the identity compared
-    here is the PCI bus id (issue #9). An explicit ``gpu_device`` is left alone.
+    Three ways the layout breaks: an ordinal outside the visible set, a valid ordinal on a card
+    another rank already holds, and a rank that cannot name its card at all. The second is
+    invisible to an ordinal comparison, since under ``CUDA_VISIBLE_DEVICES`` every rank's card
+    is ordinal 0, so the identity compared here is the PCI bus id (issue #9). An explicit
+    ``gpu_device`` is left alone.
+
+    Issue #42: this is one preflight on one path, reached only when the integrals are broadcast.
+    The rank layout needs enforcing across the interface and the engine, not just here -- a
+    launch whose rank count is wrong for the active space fails the same way, quietly or by
+    hanging, and nothing else checks it.
     """
     from mpi4py import MPI       # already imported: the caller resolved a communicator
 
@@ -147,10 +171,8 @@ def _check_one_gpu_per_rank(comm, device):
     peers = local.allgather((comm.Get_rank(), device, ndev, bus))
     local.Free()
 
-    over = [p for p in peers if p[2] > 0 and p[1] >= p[2]]
-    held = [p[3] for p in peers if p[3]]
-    dup = sorted({b for b in held if held.count(b) > 1})
-    if comm.allreduce(1 if (over or dup) else 0, op=MPI.MAX) == 0:
+    over, dup, blind = _layout_faults(peers, nlocal)
+    if comm.allreduce(1 if (over or dup or blind) else 0, op=MPI.MAX) == 0:
         return
 
     if over:
@@ -159,6 +181,9 @@ def _check_one_gpu_per_rank(comm, device):
     elif dup:
         what = '; '.join('GPU %s is held by ranks %s'
                          % (b, [p[0] for p in peers if p[3] == b]) for b in dup)
+    elif blind:
+        what = '; '.join('rank %d could not name its card (gpu_device=%d, %d device(s) visible)'
+                         % p[:3] for p in blind)
     else:
         # A clean node in a launch that is broken elsewhere: raise anyway (the allreduce above
         # already committed every rank to it) but do not invent a local cause.

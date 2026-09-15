@@ -243,8 +243,10 @@ def _reseed_seeds(sol, reseed):
     if isinstance(reseed, (list, tuple)):
         want = [int(s) for s in reseed]
     else:
-        n = 3 if reseed is True else max(1, int(reseed))
-        want = [8, M // 4, M // 2, M, M // 8, 16][:n + 1]
+        # True keeps the four-seed spread that was measured; an integer asks for that many
+        # seeds, not one more.
+        spread = [8, M // 4, M // 2, M, M // 8, 16]
+        want = spread[:4] if reseed is True else spread[:max(1, int(reseed))]
     cur = int(getattr(sol, 'warmup_bond', 0) or 0)
     out = []
     for s in want:
@@ -282,6 +284,12 @@ def _reseed_energy(mc, seed, log):
         probe.warmup_bond = seed
         probe.tuning = dict(sol.tuning)
         probe.comm = sol.comm
+        # The execution options come across too, or the probe is not measuring the same run:
+        # another card, or out of core when the run was in memory, is a different measurement,
+        # and module_path is what lets the probe find the extension at all.
+        for k in ('gpu', 'ooc', 'n_threads', 'gpu_device', 'pq_stored', 'scratch_dir',
+                  'module_path'):
+            setattr(probe, k, getattr(sol, k))
         h1e, ecore = mc.get_h1eff()
         eri = mc.get_h2eff()
         order = getattr(sol, '_order', None)

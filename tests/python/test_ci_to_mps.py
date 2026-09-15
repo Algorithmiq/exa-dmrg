@@ -197,6 +197,23 @@ def test_rejects_malformed_input():
         dets_to_mps(np.vstack([dets, dets[:1]]), np.append(vals, vals[0]), 4)
 
 
+def test_rejects_a_mixed_sector_list():
+    """Two sectors in one list has to raise, not build.
+
+    `qtot` comes off the first determinant and every bond label is qtot minus the prefix, so a
+    determinant from another sector gets filed under a label it does not carry. Nothing
+    downstream notices: the tensors have the right shapes, the chain is right-canonical, and
+    the bond tables are simply wrong. An external SCI list is how this arrives.
+    """
+    a, va = sector_dets(4, 2, 2, seed=8)
+    b, vb = sector_dets(4, 2, 1, seed=9)          # one electron fewer, so a different (N, 2Sz)
+    with pytest.raises(ValueError, match='more than one'):
+        dets_to_mps(np.vstack([a, b]), np.append(va, vb), 4)
+    # and each half on its own is fine, so the refusal is about the mixture
+    dets_to_mps(a, va, 4)
+    dets_to_mps(b, vb, 4)
+
+
 def test_pyscf_fci():
     """End to end from a real FCI vector, through `ci_to_dets` and `ci_encoding` -- so the paper's
     Eq. (13) phase convention is in the loop, not bypassed as in the synthetic cases."""
@@ -357,6 +374,7 @@ _CISD_CELLS = [
 
 
 def _cisd_cell(atom, basis, spin):
+    pytest.importorskip('pyscf')
     from pyscf import gto, scf, ci, lib
     mol = gto.M(atom=atom, basis=basis, spin=spin, verbose=0)
     # Threaded BLAS makes the integral transform non-reproducible (issue #6). It does not
@@ -379,6 +397,7 @@ def test_cisd_dets_matches_the_dense_path_bit_for_bit(atom, basis, spin):
     tolerance would hide the small ones — which are the plausible bugs, since a coefficient
     landing on a neighbouring determinant of the same sector leaves the norm untouched.
     """
+    pytest.importorskip('pyscf')
     from pyscf import ci
     mol, mf, myci, norb = _cisd_cell(atom, basis, spin)
     tof = ci.ucisd.to_fcivec if spin else ci.cisd.to_fcivec
@@ -401,6 +420,7 @@ def test_a_scattered_frozen_set_is_refused():
     it wrong flips signs on a subset of determinants, which is a different state of the same
     shape. So: raise, never guess.
     """
+    pytest.importorskip('pyscf')
     from pyscf import gto, scf, ci, lib
     mol = gto.M(atom='N 0 0 0; N 0 0 1.6', basis='sto-3g', verbose=0)
     with lib.with_omp_threads(1):
@@ -419,6 +439,7 @@ def test_a_scattered_frozen_set_is_refused():
 
 
 def _reorder_cell(atom, basis):
+    pytest.importorskip('pyscf')
     from pyscf import gto, scf, ci, ao2mo, lib
     mol = gto.M(atom=atom, basis=basis, verbose=0)
     with lib.with_omp_threads(1):
