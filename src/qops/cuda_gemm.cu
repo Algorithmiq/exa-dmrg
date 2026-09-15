@@ -4,7 +4,16 @@
 #include "common/cuda_util.cuh"
 #include "qops/config.hpp"          // qops_cfg — gemm_prof / gemm_chunk_doubles
 #include "qops/mpi.hpp"             // qops_allreduce_sum / cuda-aware — gpu_allreduce_region
+#include "qops/commledger.hpp"     // per-collective volume/time/skew accounting
+#include "common/cprof.hpp"        // prof_level — the lane report
 
+namespace dmrg {
+// Depth bound of the region pipelines: how many slab completions may be in flight while one more
+// slab is being formed. It sizes the collective ticket ring and the slab scratch slots alike.
+constexpr int kMaxInflight = 8;
+}  // namespace dmrg
+
+#include <cusolverDn.h>
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #ifdef QOPS_USE_NCCL
@@ -80,7 +89,9 @@ void* bg_get(int slot, std::size_t bytes) {
 // 1=d_res (GEMM result blocks), 2/3/4 = A/B/C device-pointer arrays, 5=d_out (weighted-reduction
 // output pool), 6=red src ptrs, 7=red group dsts, 8=red group meta, 9=red weight,
 // 10=red transpose, 11=red rows, 12=red cols. Grow-only, reused across calls.
-BgSlot g_res[13];
+// 13-18 = the block-dot descriptors (operator pointers, specs, weights, transpose flags,
+// slot starts, outputs).
+BgSlot g_res[19];
 
 void* res_get(int slot, std::size_t bytes) {
     BgSlot& s = g_res[slot];
@@ -131,6 +142,7 @@ void gpu_region_copy(double* dst, const double* src, const std::vector<std::arra
 static_assert(NCCL_UNIQUE_ID_BYTES == kQopsNcclIdBytes, "ncclUniqueId size drift");
 namespace {
 ncclComm_t g_nccl = nullptr;  // per-process comm over the qops MPI communicator (one rank ↔ one GPU)
+ncclComm_t g_nccl_node = nullptr;  // the same, restricted to the ranks sharing this host
 void check_nccl(ncclResult_t r, const char* what) {
     if (r != ncclSuccess) throw std::runtime_error(std::string("NCCL: ") + what + ": " + ncclGetErrorString(r));
 }
@@ -148,17 +160,61 @@ void qops_nccl_comm_init(int rank, int size, const char* id128) {
     std::memcpy(&id, id128, sizeof id);
     if (ncclCommInitRank(&g_nccl, size, id, rank) != ncclSuccess) g_nccl = nullptr;
 }
+void qops_nccl_node_comm_init(int local_rank, int local_size, const char* id128) {
+    if (local_size <= 1 || !cuda_available()) return;  // alone on this host → nothing to scope
+    ncclUniqueId id;
+    std::memcpy(&id, id128, sizeof id);
+    if (ncclCommInitRank(&g_nccl_node, local_size, id, local_rank) != ncclSuccess)
+        g_nccl_node = nullptr;
+}
+// Preferred over the id-based init: a communicator created from its own unique id allocates its own
+// channels, buffers and proxy threads, and then competes with the global communicator for them —
+// the cost lands on whichever collective moves the most bytes, not on the one that caused it. A
+// split derives the sub-communicator from the parent and shares those resources instead. COLLECTIVE
+// over the parent: every rank of the global comm must call it, passing NCCL_SPLIT_NOCOLOR when it
+// wants no sub-communicator.
+bool qops_nccl_node_comm_split(int color, int key) {
+#if defined(NCCL_VERSION_CODE) && NCCL_VERSION_CODE >= 21800
+    if (!g_nccl || !cuda_available()) return false;
+    if (ncclCommSplit(g_nccl, color, key, &g_nccl_node, nullptr) != ncclSuccess)
+        g_nccl_node = nullptr;
+    return g_nccl_node != nullptr;
+#else
+    (void)color;
+    (void)key;
+    return false;
+#endif
+}
 bool qops_nccl_available() { return g_nccl != nullptr; }
+bool qops_nccl_node_available() { return g_nccl_node != nullptr; }
+// Contract in cuda_gemm.hpp: the node leader is local rank 0.
+void gpu_bcast_region_node(double* d_region, std::size_t n) {
+    if (!g_nccl_node || n == 0) return;
+    // The second half of a directed completion: the owner's node leader hands the result to its
+    // local peers. Charged separately so the directed path's node-local cost is visible next to the
+    // inter-node reduce it replaces.
+    const double t0 = gemm_now();
+    check_nccl(ncclBroadcast(d_region, d_region, n, ncclDouble, 0, g_nccl_node, 0),
+               "Broadcast (node)");
+    check_cuda(cudaStreamSynchronize(0), "sync node bcast");
+    const double d = gemm_now() - t0;
+    comm_record_at("compSg/bcast-node", n * sizeof(double), d, d, 0.0);
+}
 void qops_nccl_finalize() {
     // ncclCommAbort (not Destroy): a NON-collective teardown — safe both at clean process exit and
     // in the collective-fallback path where init failed on some ranks (Destroy would block waiting
     // for peers that never entered it). Nulls the handle so qops_nccl_available() flips off.
+    if (g_nccl_node) { ncclCommAbort(g_nccl_node); g_nccl_node = nullptr; }
     if (g_nccl) { ncclCommAbort(g_nccl); g_nccl = nullptr; }
 }
 #else
 void qops_nccl_gen_unique_id(char* out) { std::memset(out, 0, kQopsNcclIdBytes); }
 void qops_nccl_comm_init(int, int, const char*) {}
+void qops_nccl_node_comm_init(int, int, const char*) {}
+bool qops_nccl_node_comm_split(int, int) { return false; }
 bool qops_nccl_available() { return false; }
+bool qops_nccl_node_available() { return false; }
+void gpu_bcast_region_node(double*, std::size_t) {}
 void qops_nccl_finalize() {}
 #endif
 
@@ -172,19 +228,53 @@ void region_host_staged(double* d_region, std::size_t n, Op&& op) {
     std::vector<double> h(std::min(n, CH));
     for (std::size_t off = 0; off < n; off += CH) {
         const std::size_t m = std::min(CH, n - off);
-        check_cuda(cudaMemcpy(h.data(), d_region + off, m * sizeof(double), cudaMemcpyDeviceToHost),
-                   "D2H region");
+        if (cudaMemcpy(h.data(), d_region + off, m * sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess) {
+            cudaPointerAttributes at{};
+            const cudaError_t pe = cudaPointerGetAttributes(&at, d_region);
+            char msg[200];
+            std::snprintf(msg, sizeof msg, "D2H region (ptr=%p off=%zu m=%zu n=%zu ptr-type=%d/%s)",
+                          static_cast<const void*>(d_region), off, m, n, pe == cudaSuccess ? (int)at.type : -1,
+                          cudaGetErrorString(pe));
+            check_cuda(cudaGetLastError(), msg);
+        }
         op(h.data(), m);
         check_cuda(cudaMemcpy(d_region + off, h.data(), m * sizeof(double), cudaMemcpyHostToDevice),
                    "H2D region");
     }
+    // A host-to-device copy from pageable memory returns once the source is staged, not when the
+    // DMA has landed; only work on the legacy stream is ordered behind it. The region's consumers
+    // (the executors' GEMM streams, the download lane) are non-blocking streams, so the transport
+    // completes here — the same fence the download lane keeps against this stream.
+    check_cuda(cudaStreamSynchronize(0), "region H2D landed");
 }
+// Ledger bracket for a BLOCKING transport: optionally rendezvous first (so the wait for the
+// latest rank is booked as skew rather than as transfer), then charge the whole call to the
+// caller's label. A destructor, because every transport has fallback paths that return early.
+struct CommTime {
+    std::size_t bytes;
+    double skew = 0.0, t0 = 0.0;
+    explicit CommTime(std::size_t b) : bytes(b) {
+        if (comm_skew_probe()) {
+            const double s0 = gemm_now();
+            qops_barrier();
+            skew = gemm_now() - s0;
+        }
+        t0 = gemm_now();
+    }
+    ~CommTime() {
+        const double d = gemm_now() - t0;
+        comm_record(bytes, d, d, skew);
+    }
+    CommTime(const CommTime&) = delete;
+    CommTime& operator=(const CommTime&) = delete;
+};
 }  // namespace
 
 // Contract in cuda_gemm.hpp: rank-sum of the forming's partial union region (identical layout on
 // every rank). Transport: NCCL (NVLink/GPUDirect) → CUDA-aware MPI (device-direct) → host staging.
 void gpu_allreduce_region(double* d_region, std::size_t n) {
     if (qops_mpi().size <= 1 || n == 0) return;
+    CommTime _ct(n * sizeof(double));
 #ifdef QOPS_USE_NCCL
     if (qops_nccl_available()) {
         // NCCL counts are size_t; a single all-reduce (well under any practical limit). Default
@@ -200,6 +290,195 @@ void gpu_allreduce_region(double* d_region, std::size_t n) {
         return;
     }
     region_host_staged(d_region, n, [](double* p, std::size_t m) { qops_allreduce_sum(p, m); });
+}
+
+// Contract in cuda_gemm.hpp. The host-staged fallbacks stage in chunks so the bounce stays
+// bounded at production vector sizes: reduce-scatter falls back to an all-reduce of the whole
+// vector followed by taking this rank's block (identical result, and the fallback path is the one
+// where wire volume is not the binding cost anyway), allgather stages one chunk of the local
+// block at a time and scatters the gathered copies into place.
+void gpu_reduce_scatter_region(const double* d_send, double* d_recv, std::size_t n_loc) {
+    if (!cuda_available()) throw std::runtime_error("gpu_reduce_scatter_region: no CUDA device");
+    const int np = qops_mpi().size;
+    if (np <= 1 || n_loc == 0) {
+        if (n_loc && d_recv != d_send)
+            check_cuda(cudaMemcpy(d_recv, d_send, n_loc * sizeof(double), cudaMemcpyDeviceToDevice),
+                       "D2D reduce-scatter singleton");
+        return;
+    }
+    CommTime _ct(n_loc * sizeof(double));
+#ifdef QOPS_USE_NCCL
+    if (qops_nccl_available()) {
+        check_nccl(ncclReduceScatter(d_send, d_recv, n_loc, ncclDouble, ncclSum, g_nccl, 0),
+                   "ReduceScatter");
+        check_cuda(cudaStreamSynchronize(0), "sync nccl reduce-scatter");
+        return;
+    }
+#endif
+    if (qops_mpi_cuda_aware()) {
+        check_cuda(cudaDeviceSynchronize(), "sync reduce-scatter");
+        qops_reduce_scatter_doubles(d_send, d_recv, n_loc);
+        return;
+    }
+    const std::size_t total = n_loc * static_cast<std::size_t>(np);
+    std::vector<double> h(total);
+    check_cuda(cudaMemcpy(h.data(), d_send, total * sizeof(double), cudaMemcpyDeviceToHost),
+               "D2H reduce-scatter");
+    qops_allreduce_sum(h.data(), total);
+    check_cuda(cudaMemcpy(d_recv, h.data() + static_cast<std::size_t>(qops_mpi().rank) * n_loc,
+                          n_loc * sizeof(double), cudaMemcpyHostToDevice),
+               "H2D reduce-scatter");
+    check_cuda(cudaStreamSynchronize(0), "reduce-scatter H2D landed");  // see region_host_staged
+}
+
+void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_loc) {
+    if (!cuda_available()) throw std::runtime_error("gpu_allgather_region: no CUDA device");
+    const int np = qops_mpi().size;
+    if (np <= 1 || n_loc == 0) {
+        if (n_loc && d_recv != d_send)
+            check_cuda(cudaMemcpy(d_recv, d_send, n_loc * sizeof(double), cudaMemcpyDeviceToDevice),
+                       "D2D allgather singleton");
+        return;
+    }
+    CommTime _ct(n_loc * sizeof(double));
+#ifdef QOPS_USE_NCCL
+    if (qops_nccl_available()) {
+        check_nccl(ncclAllGather(d_send, d_recv, n_loc, ncclDouble, g_nccl, 0), "AllGather");
+        check_cuda(cudaStreamSynchronize(0), "sync nccl allgather");
+        return;
+    }
+#endif
+    if (qops_mpi_cuda_aware()) {
+        check_cuda(cudaDeviceSynchronize(), "sync allgather");
+        qops_allgather_doubles(d_send, d_recv, n_loc);
+        return;
+    }
+    constexpr std::size_t CH = std::size_t{8} << 20;  // doubles of the local block per stage
+    std::vector<double> hs(std::min(n_loc, CH));
+    std::vector<double> hr(std::min(n_loc, CH) * static_cast<std::size_t>(np));
+    for (std::size_t off = 0; off < n_loc; off += CH) {
+        const std::size_t m = std::min(CH, n_loc - off);
+        check_cuda(cudaMemcpy(hs.data(), d_send + off, m * sizeof(double), cudaMemcpyDeviceToHost),
+                   "D2H allgather");
+        qops_allgather_doubles(hs.data(), hr.data(), m);
+        for (int r = 0; r < np; ++r)
+            check_cuda(cudaMemcpy(d_recv + static_cast<std::size_t>(r) * n_loc + off,
+                                  hr.data() + static_cast<std::size_t>(r) * m, m * sizeof(double),
+                                  cudaMemcpyHostToDevice),
+                       "H2D allgather");
+    }
+    check_cuda(cudaStreamSynchronize(0), "allgather H2D landed");  // see region_host_staged
+}
+
+namespace {
+#ifdef QOPS_USE_NCCL
+cudaStream_t g_red_stream = nullptr;      // the collective's own lane, so forming overlaps it
+cudaEvent_t g_red_done[kMaxInflight] = {};
+int g_red_next = 0;
+// The lane is created at the device's GREATEST stream priority. The forming it overlaps saturates
+// memory bandwidth with gather kernels; at equal priority the collective's kernels are scheduled
+// alongside them and the whole ring waits at the pace of its most-starved participant. Priority
+// lets the collective's blocks be scheduled first whenever both are runnable.
+void ensure_red_stream() {
+    if (g_red_stream) return;
+    int least = 0, greatest = 0;
+    check_cuda(cudaDeviceGetStreamPriorityRange(&least, &greatest), "stream priority range");
+    const int prio = qops_cfg().red_priority != 0 ? greatest : 0;
+    check_cuda(cudaStreamCreateWithPriority(&g_red_stream, cudaStreamNonBlocking, prio),
+               "create reduce stream");
+    if (qops_mpi().rank == 0 && prof_level() >= 3)
+        std::fprintf(stderr, "[nccl] collective lane at stream priority %d (range %d..%d)\n", prio, least, greatest);
+    for (auto& e : g_red_done)
+        check_cuda(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "create reduce event");
+}
+// Ledger state per outstanding ticket: when it was issued, how many bytes it carries, and which
+// phase issued it. The wait at the end is the EXPOSED cost; issue-to-completion minus that wait is
+// what the forming managed to hide.
+double g_red_t0[kMaxInflight] = {};
+double g_red_skew[kMaxInflight] = {};
+std::size_t g_red_bytes[kMaxInflight] = {};
+const char* g_red_lbl[kMaxInflight] = {};
+#endif
+}  // namespace
+
+// Contract in cuda_gemm.hpp: the async begin/end pair around ncclAllReduce. Up to kMaxInflight-1
+// tickets may be outstanding; a caller ends a slab's ticket before it reuses that slab's buffer.
+// Contract in cuda_gemm.hpp. Shares the all-reduce's stream and ticket pair — at most two
+// collectives are outstanding, and the caller ends one before it reuses that buffer.
+int gpu_reduce_region_begin(double* d_region, std::size_t n, int root) {
+    if (qops_mpi().size <= 1 || n == 0) return -1;
+#ifdef QOPS_USE_NCCL
+    if (qops_nccl_available()) {
+        ensure_red_stream();
+        const int t = g_red_next;
+        g_red_next = (g_red_next + 1) % kMaxInflight;
+        // No rendezvous ahead of an ASYNCHRONOUS completion: a barrier here would serialise the
+        // collective against its producer and destroy the very overlap that "hidden" measures. The
+        // exposed/hidden split already says what this transfer costs; skew is probed only where a
+        // barrier changes nothing, i.e. ahead of the blocking transports.
+        g_red_skew[t] = 0.0;
+        g_red_t0[t] = gemm_now();
+        g_red_bytes[t] = n * sizeof(double);
+        g_red_lbl[t] = comm_label_top();
+        check_cuda(cudaEventRecord(g_red_done[t], 0), "record producer fence");
+        check_cuda(cudaStreamWaitEvent(g_red_stream, g_red_done[t], 0), "order after producer");
+        check_nccl(ncclReduce(d_region, d_region, n, ncclDouble, ncclSum, root, g_nccl, g_red_stream),
+                   "Reduce (async)");
+        check_cuda(cudaEventRecord(g_red_done[t], g_red_stream), "record reduce done");
+        return t;
+    }
+#endif
+    if (qops_mpi_cuda_aware()) {  // blocking device-direct
+        check_cuda(cudaDeviceSynchronize(), "sync region");
+        qops_reduce_doubles(d_region, n, root);
+        return -1;
+    }
+    region_host_staged(d_region, n, [root](double* p, std::size_t m) {
+        qops_reduce_doubles(p, m, root);
+    });
+    return -1;
+}
+
+int gpu_allreduce_region_begin(double* d_region, std::size_t n) {
+    if (qops_mpi().size <= 1 || n == 0) return -1;
+#ifdef QOPS_USE_NCCL
+    if (qops_nccl_available()) {
+        ensure_red_stream();
+        const int t = g_red_next;
+        g_red_next = (g_red_next + 1) % kMaxInflight;
+        // No rendezvous ahead of an ASYNCHRONOUS completion: a barrier here would serialise the
+        // collective against its producer and destroy the very overlap that "hidden" measures. The
+        // exposed/hidden split already says what this transfer costs; skew is probed only where a
+        // barrier changes nothing, i.e. ahead of the blocking transports.
+        g_red_skew[t] = 0.0;
+        g_red_t0[t] = gemm_now();
+        g_red_bytes[t] = n * sizeof(double);
+        g_red_lbl[t] = comm_label_top();
+        // Order the collective after the producer's stream-0 work, then let it run beside the
+        // next slab's forming. The same event is re-recorded below as the completion marker.
+        check_cuda(cudaEventRecord(g_red_done[t], 0), "record producer fence");
+        check_cuda(cudaStreamWaitEvent(g_red_stream, g_red_done[t], 0), "order after producer");
+        check_nccl(ncclAllReduce(d_region, d_region, n, ncclDouble, ncclSum, g_nccl, g_red_stream),
+                   "AllReduce (async)");
+        check_cuda(cudaEventRecord(g_red_done[t], g_red_stream), "record reduce done");
+        return t;
+    }
+#endif
+    gpu_allreduce_region(d_region, n);  // blocking fallbacks (CUDA-aware MPI / host staging)
+    return -1;
+}
+void gpu_allreduce_region_end(int ticket) {
+    if (ticket < 0) return;
+#ifdef QOPS_USE_NCCL
+    const double w0 = gemm_now();
+    check_cuda(cudaEventSynchronize(g_red_done[ticket]), "wait reduce done");
+    const double now = gemm_now();
+    // Blocked = what the wait actually cost. Window = issue to completion, so window − blocked is
+    // the share the producer's own work covered.
+    comm_record_at(g_red_lbl[ticket], g_red_bytes[ticket], now - w0, now - g_red_t0[ticket],
+                   g_red_skew[ticket]);
+    g_red_lbl[ticket] = nullptr;
+#endif
 }
 
 namespace {
@@ -238,6 +517,25 @@ void hr_copy(double* dst, const double* src, std::size_t doubles) {
     }
 }
 }  // namespace
+
+// Contract in cuda_gemm.hpp. The H2D mirror of gpu_region_download, sharing the cached pinned
+// bounce: parallel copy-in per chunk + one DMA -- a pageable cudaMemcpy of the same stream runs
+// at roughly half the rate and stalls the calling thread throughout.
+void gpu_region_upload(double* dev, const double* host, std::size_t n) {
+    if (n == 0) return;
+    hr_ensure(n);
+    if (!g_hr_pin) {
+        check_cuda(cudaMemcpy(dev, host, n * sizeof(double), cudaMemcpyHostToDevice),
+                   "region upload (pageable)");
+        return;
+    }
+    for (std::size_t o = 0; o < n; o += kHrChunk) {
+        const std::size_t c = std::min(kHrChunk, n - o);
+        hr_copy(g_hr_pin, host + o, c);
+        check_cuda(cudaMemcpy(dev + o, g_hr_pin, c * sizeof(double), cudaMemcpyHostToDevice),
+                   "region upload (pinned chunk)");
+    }
+}
 
 // Contract in cuda_gemm.hpp: rank-sum a HOST buffer through the device collective. Chunked staging
 // bounds the VRAM footprint at any operator size; the chunk count derives from `n`, which is
@@ -330,6 +628,45 @@ __global__ void region_transpose_kernel(double* base, const long* sseg, int nseg
         __syncthreads();
     }
 }
+
+// Batched block gather into a uniform stack (the stack-GEMM S former): segment g copies the
+// (R x C) row-major block at src[g] to dst + doff[g], transposed when tr[g] is set, and writes
+// zeros when src[g] is null (a block the operator does not carry). Tiled through shared memory
+// like region_transpose_kernel; work unit = one 32x32 tile, located by binary search.
+__global__ void stack_gather_kernel(const double* const* src, double* dst, const long* doff,
+                                    const int* rows, const int* cols, const int* tr, int nseg,
+                                    const int* tile0, long ntile) {
+    __shared__ double tile[32][33];
+    for (long t = blockIdx.x; t < ntile; t += gridDim.x) {
+        int lo = 0, hi = nseg - 1;
+        while (lo < hi) { const int mid = (lo + hi + 1) / 2; if (tile0[mid] <= t) lo = mid; else hi = mid - 1; }
+        const int g = lo;
+        const double* sp = src[g];
+        double* dp = dst + doff[g];
+        const int R = rows[g], C = cols[g];
+        const int tiles_c = (C + 31) / 32;
+        const long lt = t - tile0[g];
+        const int tr_ = static_cast<int>(lt / tiles_c), tc = static_cast<int>(lt % tiles_c);
+        if (!tr[g]) {  // straight copy (or zero fill), coalesced on both sides
+            for (int i = threadIdx.y; i < 32; i += blockDim.y) {
+                const int r = tr_ * 32 + i, c = tc * 32 + threadIdx.x;
+                if (r < R && c < C)
+                    dp[static_cast<long>(r) * C + c] = sp ? sp[static_cast<long>(r) * C + c] : 0.0;
+            }
+            continue;
+        }
+        for (int i = threadIdx.y; i < 32; i += blockDim.y) {
+            const int r = tr_ * 32 + i, c = tc * 32 + threadIdx.x;
+            tile[i][threadIdx.x] = (r < R && c < C && sp) ? sp[static_cast<long>(r) * C + c] : 0.0;
+        }
+        __syncthreads();
+        for (int i = threadIdx.y; i < 32; i += blockDim.y) {
+            const int c = tc * 32 + i, r = tr_ * 32 + threadIdx.x;
+            if (r < R && c < C) dp[static_cast<long>(c) * R + r] = tile[threadIdx.x][i];
+        }
+        __syncthreads();
+    }
+}
 }  // namespace
 
 // Contract in cuda_gemm.hpp: transpose many blocks inside one device region (the distributed
@@ -373,6 +710,7 @@ void gpu_bcast_region(double* d_region, std::size_t n, int root) {
     if (qops_mpi().size <= 1 || n == 0) return;
     g_bcast_bytes += static_cast<double>(n) * sizeof(double);
     ++g_bcast_calls;
+    CommTime _ct(n * sizeof(double));
 #ifdef QOPS_USE_NCCL
     if (qops_nccl_available()) {
         check_nccl(ncclBroadcast(d_region, d_region, n, ncclDouble, root, g_nccl, 0), "Broadcast");
@@ -391,14 +729,365 @@ void gpu_bcast_region(double* d_region, std::size_t n, int root) {
 
 // Contract in cuda_gemm.hpp: cached zeroed device scratch (the per-bond matvec-S region — a fresh
 // cudaMalloc/cudaFree pair per bond cost tens of ms each; now one cudaMemset).
-namespace { double* g_region_scratch = nullptr; std::size_t g_region_scratch_cap = 0; }
-double* gpu_region_scratch(std::size_t n) {
-    if (n > g_region_scratch_cap) {
-        if (g_region_scratch) check_cuda(cudaFree(g_region_scratch), "free region scratch");
-        g_region_scratch = nullptr;  // the cache is gone — keep the state consistent if the alloc throws
-        g_region_scratch_cap = 0;
+// Slab scratch slots for the region pipelines, one per slab that may be alive at once.
+namespace {
+double* g_region_scratch[kMaxInflight] = {};
+std::size_t g_region_scratch_cap[kMaxInflight] = {};
+}  // namespace
+int gpu_region_max_inflight() { return kMaxInflight; }
+namespace { double* g_stack_scratch = nullptr; std::size_t g_stack_cap = 0; }
+
+// Contract in cuda_gemm.hpp (grow-only, no zeroing — every byte is written before it is read).
+double gpu_pinned_h2d_gbs() {
+    static double rate = -1.0;
+    if (rate >= 0.0) return rate;
+    rate = 0.0;
+    if (!cuda_available()) return rate;
+    constexpr std::size_t kProbe = std::size_t{64} << 20;  // bytes
+    void* h = nullptr;
+    double* d = nullptr;
+    if (cudaMallocHost(&h, kProbe) != cudaSuccess) { cudaGetLastError(); return rate; }
+    if (cudaMalloc(&d, kProbe) != cudaSuccess) {
+        cudaGetLastError();
+        cudaFreeHost(h);
+        return rate;
+    }
+    std::memset(h, 0, kProbe);
+    cudaMemcpy(d, h, kProbe, cudaMemcpyHostToDevice);  // warm the path
+    cudaStreamSynchronize(0);
+    const double t0 = gemm_now();
+    constexpr int kReps = 4;
+    for (int i = 0; i < kReps; ++i) cudaMemcpy(d, h, kProbe, cudaMemcpyHostToDevice);
+    cudaStreamSynchronize(0);
+    const double dt = gemm_now() - t0;
+    cudaGetLastError();
+    cudaFree(d);
+    cudaFreeHost(h);
+    if (dt > 0) rate = kReps * static_cast<double>(kProbe) / dt / 1e9;
+    return rate;
+}
+
+// ---- Owned-key download lane ----------------------------------------------------------------
+// The comp-S pipeline moves each slab's OWNED keys to the host after the slab's completion. Done
+// synchronously between one completion's end and the next one's issue, that download is
+// rank-dependent work on the critical path of every slab (each rank owns a different share of a
+// slab), so the next collective is issued late by exactly the slowest rank's download. Here it is
+// queued on its own lane into pinned staging and the host only rebuilds after the whole pipeline —
+// per bond every rank owns the same share, so the deferred work carries no skew.
+namespace {
+cudaStream_t g_dl_stream = nullptr;
+cudaEvent_t g_dl_done[kMaxInflight] = {};
+cudaEvent_t g_dl_order = nullptr;  // orders a download after everything queued on stream 0
+double* g_stage = nullptr;      // pinned staging for the owned keys of one completion
+std::size_t g_stage_cap = 0;    // doubles
+void ensure_dl_stream() {
+    if (g_dl_stream) return;
+    check_cuda(cudaStreamCreateWithFlags(&g_dl_stream, cudaStreamNonBlocking), "create download lane");
+    for (auto& e : g_dl_done)
+        check_cuda(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "create download event");
+    check_cuda(cudaEventCreateWithFlags(&g_dl_order, cudaEventDisableTiming), "create download order event");
+}
+}  // namespace
+double* gpu_pinned_stage(std::size_t doubles) {
+    if (doubles <= g_stage_cap) return g_stage;
+    if (g_stage) check_cuda(cudaFreeHost(g_stage), "free pinned stage");
+    g_stage = nullptr;
+    g_stage_cap = 0;
+    check_cuda(cudaMallocHost(&g_stage, (doubles ? doubles : 1) * sizeof(double)), "alloc pinned stage");
+    g_stage_cap = doubles;
+    return g_stage;
+}
+std::size_t gpu_pinned_stage_bytes() { return g_stage_cap * sizeof(double); }
+void gpu_region_download_async(double* host_pinned, const double* dev, std::size_t n, int slot) {
+    if (n == 0) return;
+    ensure_dl_stream();
+    // The lane is non-blocking, so it has no implicit ordering against the legacy stream — and a
+    // slab completed by the blocking transports arrives through a pageable host-to-device copy on
+    // that stream, which returns to the host BEFORE its DMA has landed. Fence the download behind
+    // whatever stream 0 still holds, or it reads the slab mid-transfer.
+    check_cuda(cudaEventRecord(g_dl_order, 0), "record stream-0 order");
+    check_cuda(cudaStreamWaitEvent(g_dl_stream, g_dl_order, 0), "order download after stream 0");
+    check_cuda(cudaMemcpyAsync(host_pinned, dev, n * sizeof(double), cudaMemcpyDeviceToHost, g_dl_stream),
+               "async D2H owned keys");
+    check_cuda(cudaEventRecord(g_dl_done[slot], g_dl_stream), "record download done");
+}
+void gpu_region_slot_reuse_fence(int slot) {
+    if (!g_dl_stream) return;  // nothing was ever queued from this slot
+    // Stream 0 (the slab zeroing and the next forming) waits for the download that still reads
+    // the slot; a fence on an event that was never recorded is a no-op.
+    check_cuda(cudaStreamWaitEvent(0, g_dl_done[slot], 0), "fence slot reuse on download");
+}
+void gpu_region_download_drain() {
+    if (g_dl_stream) check_cuda(cudaStreamSynchronize(g_dl_stream), "drain download lane");
+}
+
+// ---- Dedicated ticket for the cre/des hydration -------------------------------------------------
+// The hydration's collective runs beside the P/Q forming, whose own completions rotate through the
+// shared ticket ring; a ring slot re-recorded under it would make the wait fall on a later
+// collective. Its own event keeps the wait — and the ledger entry — on the right transfer.
+namespace {
+#ifdef QOPS_USE_NCCL
+cudaEvent_t g_cd_done = nullptr;
+double g_cd_t0 = 0.0;
+std::size_t g_cd_bytes = 0;
+bool g_cd_pending = false;
+#endif
+}  // namespace
+bool gpu_cd_allreduce_begin(double* d_region, std::size_t n) {
+    if (qops_mpi().size <= 1 || n == 0) return false;
+#ifdef QOPS_USE_NCCL
+    if (qops_nccl_available()) {
+        ensure_red_stream();
+        if (!g_cd_done) check_cuda(cudaEventCreateWithFlags(&g_cd_done, cudaEventDisableTiming), "create cd event");
+        g_cd_t0 = gemm_now();
+        g_cd_bytes = n * sizeof(double);
+        check_cuda(cudaEventRecord(g_cd_done, 0), "record cd producer fence");
+        check_cuda(cudaStreamWaitEvent(g_red_stream, g_cd_done, 0), "order cd after producer");
+        check_nccl(ncclAllReduce(d_region, d_region, n, ncclDouble, ncclSum, g_nccl, g_red_stream),
+                   "AllReduce (cd, async)");
+        check_cuda(cudaEventRecord(g_cd_done, g_red_stream), "record cd done");
+        g_cd_pending = true;
+        return true;
+    }
+#endif
+    gpu_allreduce_region(d_region, n);  // blocking transports: nothing to wait for later
+    return false;
+}
+void gpu_cd_allreduce_end() {
+#ifdef QOPS_USE_NCCL
+    if (!g_cd_pending) return;
+    const double w0 = gemm_now();
+    check_cuda(cudaEventSynchronize(g_cd_done), "wait cd done");
+    const double now = gemm_now();
+    comm_record_at("cd/reduce", g_cd_bytes, now - w0, now - g_cd_t0, 0.0);
+    g_cd_pending = false;
+#endif
+}
+
+// ---- weighted Frobenius traces against a resident region (contract in cuda_gemm.hpp) ----------
+namespace {
+__global__ void block_dots_kernel(const double* reg, const double* const* ops, const long* spec,
+                                  const double* w, const char* tr, const int* beg, double* out) {
+    __shared__ double sh[256];
+    const int slot = blockIdx.x;
+    double tot = 0.0;
+    for (int i = beg[slot]; i < beg[slot + 1]; ++i) {
+        const long off = spec[3 * i], rows = spec[3 * i + 1], cols = spec[3 * i + 2];
+        const double* W = reg + off;
+        const double* A = ops[i];
+        double acc = 0.0;
+        if (!A) {  // identity side: the block's diagonal
+            for (long d = threadIdx.x; d < rows; d += blockDim.x) acc += W[d * cols + d];
+        } else if (!tr[i]) {
+            const long n = rows * cols;
+            for (long e = threadIdx.x; e < n; e += blockDim.x) acc += A[e] * W[e];
+        } else {  // the device copy holds the operator transposed
+            const long n = rows * cols;
+            for (long e = threadIdx.x; e < n; e += blockDim.x) {
+                const long a = e / cols;
+                acc += A[(e - a * cols) * rows + a] * W[e];
+            }
+        }
+        sh[threadIdx.x] = acc;
+        __syncthreads();
+        for (int s = static_cast<int>(blockDim.x) / 2; s > 0; s >>= 1) {
+            if (static_cast<int>(threadIdx.x) < s) sh[threadIdx.x] += sh[threadIdx.x + s];
+            __syncthreads();
+        }
+        if (threadIdx.x == 0) tot += w[i] * sh[0];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) out[slot] = tot;
+}
+}  // namespace
+
+void gpu_block_dots(const double* d_region, const std::vector<const double*>& ops,
+                    const std::vector<std::array<long, 3>>& spec, const std::vector<double>& weight,
+                    const std::vector<char>& trans, const std::vector<int>& beg,
+                    std::vector<double>& out) {
+    const int nslot = static_cast<int>(beg.size()) - 1;
+    if (nslot <= 0) return;
+    out.assign(static_cast<std::size_t>(nslot), 0.0);
+    if (spec.empty()) return;
+    const std::size_t nd = spec.size();
+    auto up = [](int slot, const void* src, std::size_t bytes) {
+        void* d = res_get(slot, bytes);
+        check_cuda(cudaMemcpy(d, src, bytes, cudaMemcpyHostToDevice), "H2D block-dot descriptors");
+        return d;
+    };
+    const double** d_ops =
+        static_cast<const double**>(up(13, ops.data(), nd * sizeof(const double*)));
+    const long* d_spec = static_cast<const long*>(up(14, spec.data(), nd * 3 * sizeof(long)));
+    const double* d_w = static_cast<const double*>(up(15, weight.data(), nd * sizeof(double)));
+    const char* d_tr = static_cast<const char*>(up(16, trans.data(), nd * sizeof(char)));
+    const int* d_beg = static_cast<const int*>(up(17, beg.data(), beg.size() * sizeof(int)));
+    double* d_out =
+        static_cast<double*>(res_get(18, static_cast<std::size_t>(nslot) * sizeof(double)));
+    block_dots_kernel<<<nslot, 256>>>(d_region, d_ops, d_spec, d_w, d_tr, d_beg, d_out);
+    check_cuda(cudaGetLastError(), "block-dot kernel launch");
+    check_cuda(cudaMemcpy(out.data(), d_out, static_cast<std::size_t>(nslot) * sizeof(double),
+                          cudaMemcpyDeviceToHost),
+               "D2H block dots");
+}
+
+void gpu_sync_for_profile() {
+    if (cuda_available()) check_cuda(cudaStreamSynchronize(0), "profile sync");
+}
+void gpu_stack_scratch_release() {
+    if (g_stack_scratch) check_cuda(cudaFree(g_stack_scratch), "free stack scratch");
+    g_stack_scratch = nullptr;
+    g_stack_cap = 0;
+}
+double* gpu_stack_scratch(std::size_t n) {
+    if (n > g_stack_cap) {
+        if (g_stack_scratch) check_cuda(cudaFree(g_stack_scratch), "free stack scratch");
+        g_stack_scratch = nullptr;
+        g_stack_cap = 0;
+        check_cuda(cudaMalloc(&g_stack_scratch, (n ? n : 1) * sizeof(double)), "alloc stack scratch");
+        g_stack_cap = n;
+    }
+    return g_stack_scratch;
+}
+
+// Contract in cuda_gemm.hpp: the batched gather (see stack_gather_kernel).
+void gpu_stack_gather(const std::vector<const double*>& src, double* dst,
+                      const std::vector<std::array<long, 4>>& segs) {
+    if (segs.empty() || !cuda_available()) return;
+    const int n = static_cast<int>(segs.size());
+    std::vector<long> doff(n);
+    std::vector<int> geo(static_cast<std::size_t>(3) * n), t0(n);
+    long ntile = 0;
+    for (int i = 0; i < n; ++i) {
+        doff[i] = segs[i][0];
+        geo[i] = static_cast<int>(segs[i][1]);
+        geo[n + i] = static_cast<int>(segs[i][2]);
+        geo[2 * n + i] = static_cast<int>(segs[i][3]);
+        t0[i] = static_cast<int>(ntile);
+        ntile += static_cast<long>((segs[i][1] + 31) / 32) * ((segs[i][2] + 31) / 32);
+    }
+    const double** d_src = static_cast<const double**>(res_get(10, src.size() * sizeof(double*)));
+    long* d_off = static_cast<long*>(res_get(11, doff.size() * sizeof(long)));
+    int* d_geo = static_cast<int*>(res_get(12, geo.size() * sizeof(int)));
+    int* d_t0 = static_cast<int*>(res_get(14, t0.size() * sizeof(int)));
+    check_cuda(cudaMemcpy(d_src, src.data(), src.size() * sizeof(double*), cudaMemcpyHostToDevice), "gather src h2d");
+    check_cuda(cudaMemcpy(d_off, doff.data(), doff.size() * sizeof(long), cudaMemcpyHostToDevice), "gather off h2d");
+    check_cuda(cudaMemcpy(d_geo, geo.data(), geo.size() * sizeof(int), cudaMemcpyHostToDevice), "gather geo h2d");
+    check_cuda(cudaMemcpy(d_t0, t0.data(), t0.size() * sizeof(int), cudaMemcpyHostToDevice), "gather t0 h2d");
+    const int blocks = static_cast<int>(std::min<long>(ntile, 65535));
+    stack_gather_kernel<<<blocks, dim3(32, 8)>>>(d_src, dst, d_off, d_geo, d_geo + n, d_geo + 2 * n,
+                                                  n, d_t0, ntile);
+    check_cuda(cudaGetLastError(), "stack gather");
+}
+
+// Piece scatter (see cuda_gemm.hpp): element (i, k) of block b — located by binary search over
+// the blocks' row offsets — is added once into its slab slot.
+__global__ void stack_scatter_kernel(const long* rowoff, const int* elems, const long* dstoff,
+                                     const double* alpha, int nblk, const double* t, long ld_t,
+                                     int nkeys, long total, double* out, long col_stride) {
+    for (long idx = blockIdx.x * static_cast<long>(blockDim.x) + threadIdx.x; idx < total * nkeys;
+         idx += static_cast<long>(gridDim.x) * blockDim.x) {
+        const int k = static_cast<int>(idx / total);
+        const long r = idx - static_cast<long>(k) * total;
+        int lo = 0, hi = nblk - 1;
+        while (lo < hi) { const int mid = (lo + hi + 1) / 2; if (rowoff[mid] <= r) lo = mid; else hi = mid - 1; }
+        const long i = r - rowoff[lo];
+        if (i >= elems[lo]) continue;  // padding between blocks never happens, guard anyway
+        out[dstoff[lo] + static_cast<long>(k) * col_stride + i] += alpha[lo] * t[r + static_cast<long>(k) * ld_t];
+    }
+}
+void gpu_stack_scatter(const std::vector<long>& rowoff, const std::vector<int>& elems,
+                       const std::vector<long>& dstoff, const std::vector<double>& alpha,
+                       const double* t, long ld_t, int nkeys, double* out, long col_stride) {
+    const int n = static_cast<int>(rowoff.size());
+    if (n == 0 || nkeys == 0 || !cuda_available()) return;
+    const long total = rowoff.back() + elems.back();
+    if (total == 0) return;
+    long* d_ro = static_cast<long*>(res_get(15, rowoff.size() * sizeof(long)));
+    int* d_el = static_cast<int*>(res_get(16, elems.size() * sizeof(int)));
+    long* d_do = static_cast<long*>(res_get(17, dstoff.size() * sizeof(long)));
+    double* d_al = static_cast<double*>(res_get(18, alpha.size() * sizeof(double)));
+    check_cuda(cudaMemcpy(d_ro, rowoff.data(), rowoff.size() * sizeof(long), cudaMemcpyHostToDevice), "scatter ro h2d");
+    check_cuda(cudaMemcpy(d_el, elems.data(), elems.size() * sizeof(int), cudaMemcpyHostToDevice), "scatter el h2d");
+    check_cuda(cudaMemcpy(d_do, dstoff.data(), dstoff.size() * sizeof(long), cudaMemcpyHostToDevice), "scatter do h2d");
+    check_cuda(cudaMemcpy(d_al, alpha.data(), alpha.size() * sizeof(double), cudaMemcpyHostToDevice), "scatter al h2d");
+    const long work = total * nkeys;
+    const int blocks = static_cast<int>(std::min<long>((work + 255) / 256, 65535));
+    stack_scatter_kernel<<<blocks, 256>>>(d_ro, d_el, d_do, d_al, n, t, ld_t, nkeys, total, out, col_stride);
+    check_cuda(cudaGetLastError(), "stack scatter");
+}
+
+// ---- GpuDenseBatch (contract in cuda_gemm.hpp) ----
+GpuDenseBatch::~GpuDenseBatch() {
+    if (dev_) cudaFree(dev_);
+}
+
+int GpuDenseBatch::host(const double* p, std::size_t n) {
+    for (std::size_t i = 0; i < ops_.size(); ++i)
+        if (ops_[i].host == p && ops_[i].n == n) return static_cast<int>(i);
+    ops_.push_back({p, n, -1});
+    return static_cast<int>(ops_.size()) - 1;
+}
+int GpuDenseBatch::out(std::size_t n) {
+    ops_.push_back({nullptr, n, -1});
+    return static_cast<int>(ops_.size()) - 1;
+}
+void GpuDenseBatch::gemm(int A, bool tA, int lda, int B, bool tB, int ldb, int m, int n, int k,
+                         int C, long c_off, int ldc, double alpha) {
+    tasks_.push_back({A, B, C, tA, tB, lda, ldb, ldc, m, n, k, c_off, alpha});
+    flops_ += 2.0 * m * n * k;
+}
+void GpuDenseBatch::run() {
+    if (!cuda_available()) throw std::runtime_error("GpuDenseBatch: no CUDA device available");
+    total_ = 0;
+    for (Op& o : ops_) { o.off = static_cast<long>(total_); total_ += o.n; }
+    if (dev_) check_cuda(cudaFree(dev_), "free dense batch");
+    dev_ = nullptr;
+    check_cuda(cudaMalloc(&dev_, (total_ ? total_ : 1) * sizeof(double)), "alloc dense batch");
+    for (const Op& o : ops_) {
+        if (!o.n) continue;
+        if (o.host)
+            gpu_region_upload(dev_ + o.off, o.host, o.n);
+        else
+            check_cuda(cudaMemset(dev_ + o.off, 0, o.n * sizeof(double)), "zero dense out");
+    }
+    // Row-major C = op(A)·op(B) is column-major Cᵀ = op(B)ᵀ·op(A)ᵀ. The memory of a row-major
+    // block IS its column-major transpose, so op(B)ᵀ is the stored B itself when B enters plain
+    // (op N) and its transpose when B enters transposed (op T) — same for A — with the operand
+    // order swapped and each leading dimension the stored row length (the executor's mapping).
+    const double one = 1.0;
+    for (const Task& t : tasks_) {
+        check_cublas(cublasDgemm(cublas_handle(), t.tB ? CUBLAS_OP_T : CUBLAS_OP_N,
+                                 t.tA ? CUBLAS_OP_T : CUBLAS_OP_N, t.n, t.m, t.k, &t.alpha,
+                                 dev_ + ops_[t.B].off, t.ldb, dev_ + ops_[t.A].off, t.lda, &one,
+                                 dev_ + ops_[t.C].off + t.c_off, t.ldc),
+                     "dense batch gemm");
+    }
+    check_cuda(cudaStreamSynchronize(0), "dense batch sync");
+}
+void GpuDenseBatch::download(int id, double* dst, std::size_t n) const {
+    if (!n) return;
+    gpu_region_download(dst, dev_ + ops_[static_cast<std::size_t>(id)].off, n);
+}
+
+// Contract in cuda_gemm.hpp: one accumulating column-major DGEMM (beta = 1 — the slab region is
+// pre-zeroed and every run adds into it in a fixed order; cuBLAS DGEMM is run-to-run
+// deterministic for fixed shapes).
+void gpu_stack_gemm(int elems, int nkeys, int nc, double alpha, const double* stack, long ld_stack,
+                    const double* v, double* out, long ld_out, double beta) {
+    check_cublas(cublasDgemm(cublas_handle(), CUBLAS_OP_N, CUBLAS_OP_N, elems, nkeys, nc, &alpha,
+                             stack, static_cast<int>(ld_stack), v, nc, &beta, out,
+                             static_cast<int>(ld_out)),
+                 "stack gemm");
+}
+double* gpu_region_scratch_slot(std::size_t n, int slot) {
+    double*& buf = g_region_scratch[slot];
+    std::size_t& cap = g_region_scratch_cap[slot];
+    if (n > cap) {
+        if (buf) check_cuda(cudaFree(buf), "free region scratch");
+        buf = nullptr;  // the cache is gone — keep the state consistent if the alloc throws
+        cap = 0;
         const std::size_t bytes = (n ? n : 1) * sizeof(double);
-        const cudaError_t e = cudaMalloc(&g_region_scratch, bytes);
+        const cudaError_t e = cudaMalloc(&buf, bytes);
         if (e != cudaSuccess) {  // report the request against what the device had (as the res pool does)
             std::size_t fr = 0, tt = 0;
             cudaMemGetInfo(&fr, &tt);
@@ -407,19 +1096,27 @@ double* gpu_region_scratch(std::size_t n) {
                           bytes / 1073741824.0, fr / 1073741824.0, tt / 1073741824.0);
             check_cuda(e, msg);
         }
-        g_region_scratch_cap = n;
+        cap = n;
     }
-    if (n) check_cuda(cudaMemset(g_region_scratch, 0, n * sizeof(double)), "zero region scratch");
-    return g_region_scratch;
+    if (n) check_cuda(cudaMemset(buf, 0, n * sizeof(double)), "zero region scratch");
+    return buf;
 }
-std::size_t gpu_region_scratch_bytes() { return g_region_scratch_cap * sizeof(double); }
+double* gpu_region_scratch(std::size_t n) { return gpu_region_scratch_slot(n, 0); }
+std::size_t gpu_region_scratch_bytes() {  // every slab slot + the stack-GEMM scratch
+    std::size_t n = g_stack_cap;
+    for (int sl = 0; sl < kMaxInflight; ++sl) n += g_region_scratch_cap[sl];
+    return n * sizeof(double);
+}
 // Contract in cuda_gemm.hpp: drop the cached scratch when it exceeds keep_bytes (the CN-bond P/Q
 // forming regions must not stay resident through the sweep).
 void gpu_region_scratch_trim(std::size_t keep_bytes) {
-    if (!g_region_scratch || g_region_scratch_cap * sizeof(double) <= keep_bytes) return;
-    check_cuda(cudaFree(g_region_scratch), "free region scratch (trim)");
-    g_region_scratch = nullptr;
-    g_region_scratch_cap = 0;
+    for (int sl = 0; sl < kMaxInflight; ++sl) {
+        if (!g_region_scratch[sl] || g_region_scratch_cap[sl] * sizeof(double) <= keep_bytes)
+            continue;
+        check_cuda(cudaFree(g_region_scratch[sl]), "free region scratch (trim)");
+        g_region_scratch[sl] = nullptr;
+        g_region_scratch_cap[sl] = 0;
+    }
 }
 std::size_t gpu_hr_staging_bytes() { return g_hr_cap * sizeof(double); }
 
@@ -449,12 +1146,17 @@ namespace {
 // chunk (pinned DMA, ~2-3× the pageable per-block rate) + a parallel host split into the block
 // vectors. A block larger than the pin cap copies directly (pageable, rare); no pinned buffer at
 // all → the parallel per-block pageable path.
+// skip (optional): blocks flagged there stay on the device (empty host vector) — and they BREAK
+// the bounce spans, so their bytes never cross PCIe (the routed grow S/H are the large blocks).
 void download_blocks(std::vector<std::vector<double>>& out, const std::vector<int>& sizes,
-                     const double* d_src, const std::vector<std::size_t>& offs) {
+                     const double* d_src, const std::vector<std::size_t>& offs,
+                     const std::vector<char>* skip = nullptr) {
     const long n = static_cast<long>(sizes.size());
     out.assign(sizes.size(), {});
+    const auto skipped = [&](long j) { return skip && (*skip)[static_cast<std::size_t>(j)] != 0; };
     std::size_t total = 0;
-    for (long j = 0; j < n; ++j) total += static_cast<std::size_t>(sizes[j]);
+    for (long j = 0; j < n; ++j)
+        if (!skipped(j)) total += static_cast<std::size_t>(sizes[j]);
     if (!total) return;
     hr_ensure(total);
     if (!g_hr_pin) {  // pageable fallback: per-block copies, parallel (errors collected — no
@@ -462,7 +1164,7 @@ void download_blocks(std::vector<std::vector<double>>& out, const std::vector<in
         cudaError_t err = cudaSuccess;
 #pragma omp parallel for schedule(dynamic, 64) if (n > 128)
         for (long j = 0; j < n; ++j) {
-            if (!sizes[j]) continue;
+            if (!sizes[j] || skipped(j)) continue;
             out[j].resize(sizes[j]);
             const cudaError_t e = cudaMemcpy(out[j].data(), d_src + offs[j],
                                              static_cast<std::size_t>(sizes[j]) * sizeof(double),
@@ -476,7 +1178,7 @@ void download_blocks(std::vector<std::vector<double>>& out, const std::vector<in
     }
     long j = 0;
     while (j < n) {
-        if (!sizes[j]) { ++j; continue; }
+        if (!sizes[j] || skipped(j)) { ++j; continue; }
         if (static_cast<std::size_t>(sizes[j]) > g_hr_cap) {  // oversized single block: direct
             out[j].resize(sizes[j]);
             check_cuda(cudaMemcpy(out[j].data(), d_src + offs[j],
@@ -489,7 +1191,7 @@ void download_blocks(std::vector<std::vector<double>>& out, const std::vector<in
         const long j0 = j;
         const std::size_t base = offs[j0];
         std::size_t end = base;
-        while (j < n && offs[j] + static_cast<std::size_t>(sizes[j]) - base <= g_hr_cap) {
+        while (j < n && !skipped(j) && offs[j] + static_cast<std::size_t>(sizes[j]) - base <= g_hr_cap) {
             end = offs[j] + static_cast<std::size_t>(sizes[j]);
             ++j;
         }
@@ -558,6 +1260,69 @@ void gpu_download_diag(const double* dev_block, int len, int cols, double* host_
 
 // TOTAL device memory (bytes), 0 if no CUDA. Bounds the resident A,B stash (leaving room for the
 // following matvec's d_op + U/V) so it auto-backs-off where VRAM is tight.
+// Contract in cuda_gemm.hpp. One lazily created handle + grow-only device buffers (the
+// decimation calls this once per LARGE sector, sequentially): upload rho, syevd in place,
+// download w and the eigenvector columns. devInfo != 0 falls back to the host eigh.
+namespace {
+cusolverDnHandle_t g_eig_handle = nullptr;
+double* g_eig_a = nullptr;
+double* g_eig_w = nullptr;
+int* g_eig_info = nullptr;
+double* g_eig_work = nullptr;
+std::size_t g_eig_cap = 0;   // doubles of g_eig_a
+std::size_t g_eig_wcap = 0;  // doubles of g_eig_work
+}  // namespace
+
+bool gpu_eigh(int n, const double* a, double* w, double* v) {
+    if (n <= 0) return false;
+    int ndev = 0;
+    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
+        cudaGetLastError();
+        return false;
+    }
+    if (!g_eig_handle && cusolverDnCreate(&g_eig_handle) != CUSOLVER_STATUS_SUCCESS) {
+        g_eig_handle = nullptr;
+        return false;
+    }
+    const std::size_t nn = static_cast<std::size_t>(n) * n;
+    if (nn > g_eig_cap) {
+        if (g_eig_a) check_cuda(cudaFree(g_eig_a), "free eig a");
+        if (g_eig_w) check_cuda(cudaFree(g_eig_w), "free eig w");
+        if (g_eig_info) check_cuda(cudaFree(g_eig_info), "free eig info");
+        g_eig_a = nullptr;
+        g_eig_cap = 0;
+        check_cuda(cudaMalloc(&g_eig_a, nn * sizeof(double)), "alloc eig a");
+        check_cuda(cudaMalloc(&g_eig_w, static_cast<std::size_t>(n) * sizeof(double)), "alloc eig w");
+        check_cuda(cudaMalloc(&g_eig_info, sizeof(int)), "alloc eig info");
+        g_eig_cap = nn;
+    }
+    check_cuda(cudaMemcpy(g_eig_a, a, nn * sizeof(double), cudaMemcpyHostToDevice), "eig upload");
+    int lwork = 0;
+    if (cusolverDnDsyevd_bufferSize(g_eig_handle, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER,
+                                    n, g_eig_a, n, g_eig_w, &lwork) != CUSOLVER_STATUS_SUCCESS)
+        return false;
+    if (static_cast<std::size_t>(lwork) > g_eig_wcap) {
+        if (g_eig_work) check_cuda(cudaFree(g_eig_work), "free eig work");
+        g_eig_work = nullptr;
+        g_eig_wcap = 0;
+        check_cuda(cudaMalloc(&g_eig_work, static_cast<std::size_t>(lwork) * sizeof(double)),
+                   "alloc eig work");
+        g_eig_wcap = static_cast<std::size_t>(lwork);
+    }
+    if (cusolverDnDsyevd(g_eig_handle, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, n, g_eig_a,
+                         n, g_eig_w, g_eig_work, lwork, g_eig_info) != CUSOLVER_STATUS_SUCCESS)
+        return false;
+    int info = -1;
+    check_cuda(cudaMemcpy(&info, g_eig_info, sizeof(int), cudaMemcpyDeviceToHost), "eig info");
+    if (info != 0) return false;  // host eigh fallback decides the failure handling
+    check_cuda(cudaMemcpy(w, g_eig_w, static_cast<std::size_t>(n) * sizeof(double),
+                          cudaMemcpyDeviceToHost),
+               "eig w download");
+    check_cuda(cudaMemcpy(v, g_eig_a, nn * sizeof(double), cudaMemcpyDeviceToHost),
+               "eig v download");
+    return true;
+}
+
 std::size_t gpu_total_vram_bytes() {
     std::size_t fr = 0, tt = 0;
     if (!cuda_available() || cudaMemGetInfo(&fr, &tt) != cudaSuccess) return 0;
@@ -718,7 +1483,7 @@ void gpu_batched_gemm(const std::vector<BatchGemm>& batch) {
         check_cuda(cudaMemcpy(dAp, hAp.data(), cnt * sizeof(double*), cudaMemcpyHostToDevice), "H2D Aptr");
         check_cuda(cudaMemcpy(dBp, hBp.data(), cnt * sizeof(double*), cudaMemcpyHostToDevice), "H2D Bptr");
         check_cuda(cudaMemcpy(dCp, hCp.data(), cnt * sizeof(double*), cudaMemcpyHostToDevice), "H2D Cptr");
-        if (prof) { check_cuda(cudaDeviceSynchronize(), "prof prep"); t_prep += gemm_now() - tp0; }
+        if (prof) { check_cuda(cudaStreamSynchronize(0), "prof prep"); t_prep += gemm_now() - tp0; }
 
         // cuBLAS is column-major; row-major C(m,n)=op(A)·op(B) is C^T(n,m)=op(B)·op(A) (operands
         // swapped). Within the (shape-sorted) chunk each maximal equal-shape run is one batched call.
@@ -738,7 +1503,7 @@ void gpu_batched_gemm(const std::vector<BatchGemm>& batch) {
             ++ngroup_tot;
             r0 = r1;
         }
-        if (prof) { check_cuda(cudaDeviceSynchronize(), "prof gemm"); t_gemm += gemm_now() - tg0; }
+        if (prof) { check_cuda(cudaStreamSynchronize(0), "prof gemm"); t_gemm += gemm_now() - tg0; }
 
         const double td0 = prof ? gemm_now() : 0;
         if (Ctot) {  // bulk D2H of the chunk, then scatter row-by-row into each host C (honouring ldc)
@@ -752,10 +1517,10 @@ void gpu_batched_gemm(const std::vector<BatchGemm>& batch) {
                               sc + static_cast<std::size_t>(r) * b.n + b.n, b.C + static_cast<std::size_t>(r) * b.ldc);
             }
         }
-        if (prof) { check_cuda(cudaDeviceSynchronize(), "prof d2h"); t_d2h += gemm_now() - td0; }
+        if (prof) { check_cuda(cudaStreamSynchronize(0), "prof d2h"); t_d2h += gemm_now() - td0; }
         s = e;
     }
-    check_cuda(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
+    check_cuda(cudaStreamSynchronize(0), "batched gemm drain");
     if (prof)
         std::fprintf(stderr, "[GEMMPROF] ngemm=%zu ngroup=%zu prep=%.3fs gemm=%.3fs d2h=%.3fs\n",
                      batch.size(), ngroup_tot, t_prep, t_gemm, t_d2h);
@@ -788,6 +1553,7 @@ struct GpuBondCtx::Impl {
     // Process-wide LAST-RESORT context (the per-bond distributed cre/des device region): every
     // chain ends here, so the region needs no per-call-site wiring. Guarded against self-lookup.
     static Impl* cd;
+    static Impl* ab;  // frozen-side A/B region (see set_ab) -- second chain-tail fallback
     // Live-Impl registry for stale-key purging: every ctx registry is keyed by HOST pointers, and
     // a host block that dies while a registry entry survives leaves a key a recycled heap address
     // can false-hit later (OOC frees blocks mid-run, so malloc reuse is routine there). Producers
@@ -828,7 +1594,9 @@ struct GpuBondCtx::Impl {
     }
     bool has(const double* h) const {  // resident here (own off) or in the parent chain — no finalize
         if (off.count(h) != 0 || (parent && parent->has(h))) return true;
-        return cd && cd != this && !parent && cd->off.count(h) != 0;
+        if (parent) return false;  // the process-wide regions are checked once, at the chain tail
+        return (cd && cd != this && cd->off.count(h) != 0) ||
+               (ab && ab != this && ab->off.count(h) != 0);
     }
     void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes) {
         for (std::size_t i = 0; i < blocks.size(); ++i) {
@@ -921,17 +1689,21 @@ struct GpuBondCtx::Impl {
             return d + it->second;
         }
         if (parent) return parent->device(host, transposed);  // the predecessor's resident stash
-        if (cd && cd != this) {  // chain end → the distributed cre/des region (no finalize: filled externally)
-            auto ic = cd->off.find(host);
-            if (ic != cd->off.end()) {
-                if (transposed) *transposed = cd->tr_keys.count(host) != 0;
-                return cd->d + ic->second;
+        // Chain end: the process-wide regions (distributed cre/des, frozen-side A/B). Both are
+        // filled externally (no finalize) and checked once, at the tail of the parent chain.
+        for (Impl* rg : {cd, ab}) {
+            if (!rg || rg == this) continue;
+            auto ic = rg->off.find(host);
+            if (ic != rg->off.end()) {
+                if (transposed) *transposed = rg->tr_keys.count(host) != 0;
+                return rg->d + ic->second;
             }
         }
         return nullptr;
     }
 };
 GpuBondCtx::Impl* GpuBondCtx::Impl::cd = nullptr;
+GpuBondCtx::Impl* GpuBondCtx::Impl::ab = nullptr;
 std::mutex GpuBondCtx::Impl::reg_mtx;
 std::unordered_set<GpuBondCtx::Impl*> GpuBondCtx::Impl::live;
 GpuBondCtx::GpuBondCtx() : impl_(new Impl) {}
@@ -946,7 +1718,17 @@ void GpuBondCtx::register_resident(const double* host, std::size_t o, bool trans
     if (transposed) impl_->tr_keys.insert(host);
 }
 void GpuBondCtx::set_parent(const GpuBondCtx* p) { impl_->parent = p ? p->impl_ : nullptr; }
-void GpuBondCtx::set_cd(GpuBondCtx* ctx) { Impl::cd = ctx ? ctx->impl_ : nullptr; }
+namespace { GpuBondCtx* g_cd_owner = nullptr; }  // the installed region's owning object
+void GpuBondCtx::set_cd(GpuBondCtx* ctx) {
+    Impl::cd = ctx ? ctx->impl_ : nullptr;
+    g_cd_owner = ctx;
+}
+GpuBondCtx* qops_cd_ctx_get() { return g_cd_owner; }
+bool qops_cd_region_empty() { return !g_cd_owner || g_cd_owner->resident_bytes() == 0; }
+std::size_t qops_cd_region_bytes() { return g_cd_owner ? g_cd_owner->resident_bytes() : 0; }
+void qops_cd_region_release() {
+    if (g_cd_owner) g_cd_owner->release_buffer();
+}
 void qops_cd_ctx_set(GpuBondCtx* ctx) { GpuBondCtx::set_cd(ctx); }
 const double* GpuBondCtx::cd_lookup(const double* h, bool* transposed) {
     if (transposed) *transposed = false;
@@ -959,6 +1741,20 @@ const double* GpuBondCtx::cd_lookup(const double* h, bool* transposed) {
 }
 const double* qops_cd_lookup(const double* h, bool* transposed) {
     return GpuBondCtx::cd_lookup(h, transposed);
+}
+void GpuBondCtx::set_ab(GpuBondCtx* ctx) { Impl::ab = ctx ? ctx->impl_ : nullptr; }
+void qops_ab_ctx_set(GpuBondCtx* ctx) { GpuBondCtx::set_ab(ctx); }
+const double* GpuBondCtx::ab_lookup(const double* h, bool* transposed) {
+    if (transposed) *transposed = false;
+    Impl* ab = Impl::ab;
+    if (!ab) return nullptr;
+    auto it = ab->off.find(h);
+    if (it == ab->off.end()) return nullptr;
+    if (transposed) *transposed = ab->tr_keys.count(h) != 0;
+    return ab->d + it->second;
+}
+const double* qops_ab_lookup(const double* h, bool* transposed) {
+    return GpuBondCtx::ab_lookup(h, transposed);
 }
 // Contract in cuda_gemm.hpp: called by every producer of dying block data (block free, stubbing,
 // hydration value swaps) so no live registry keeps a key a recycled allocation can false-hit.
@@ -1074,7 +1870,8 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                std::vector<std::vector<double>>& out, const std::vector<int>& out_size,
                                const std::vector<ResidentRed>& reds, const GpuBondCtx* ctx,
                                const std::vector<ResidentRed>& pre_reds, double* keep_dev,
-                               const std::vector<std::array<long, 5>>& keep, bool keep_only) {
+                               const std::vector<std::array<long, 5>>& keep, bool keep_only,
+                               const std::vector<std::pair<int, double*>>* route) {
     if (!cuda_available())
         throw std::runtime_error("gpu_resident_batched_gemm: no CUDA device available");
     ++g_res_calls;
@@ -1118,6 +1915,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         bool tr = false;
         const double* c = ctx ? ctx->device(op_data[i], &tr) : nullptr;
         if (!c) c = qops_cd_lookup(op_data[i], &tr);  // distributed cre/des device region
+        if (!c) c = qops_ab_lookup(op_data[i], &tr);  // frozen-side A/B device region
         if (tr) op_tr[i] = 1;  // slot holds the block's transpose (des on its cre slot)
         if (c) op_dptr[i] = c;
         else { upoff[i] = uptot; uptot += op_size[i]; }
@@ -1327,7 +2125,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             check_cuda(cudaGetLastError(), "resident_red_gather_kernel");
         }
         if (g_res_prof) {
-            check_cuda(cudaDeviceSynchronize(), "sync red");
+            check_cuda(cudaStreamSynchronize(0), "sync red");
             const double dt = gemm_now() - _tk2;
             g_res_t[2] += dt;  // kern (the gather kernels alone)
             g_kern_split[hp_bucket == 4 ? 1 : 2] += dt;
@@ -1401,7 +2199,11 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             "cublasDgemmBatched");
         r0 = r1;
     }
-    check_cuda(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
+    // Stream-scoped, not device-wide: every executor phase (cuBLAS, the gather/reduce kernels, the
+    // staging copies) runs on the default stream, while the region collectives run on their own
+    // non-blocking stream. A device-wide sync here would drain an in-flight collective and book its
+    // wire time as executor time — the overlap would still happen, but it would be unmeasurable.
+    check_cuda(cudaStreamSynchronize(0), "executor gemm drain");
     if (g_res_prof) g_res_t[1] += gemm_now() - tg;  // gemm (cuBLAS batched)
 
     if (reds.empty()) {  // no reduction: download the res pool directly
@@ -1503,7 +2305,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         }
         // Ordering against the following work is the stream's job; sync only to time the bracket.
         if (g_res_prof) {
-            check_cuda(cudaDeviceSynchronize(), "sync keep");
+            check_cuda(cudaStreamSynchronize(0), "sync keep");
             const double dt = gemm_now() - _tk;
             g_res_t[2] += dt;  // kern (device-resident stash accumulate)
             g_kern_split[3] += dt;
@@ -1511,8 +2313,23 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
     }
 
     if (keep_only) return;  // resident-output mode: the keep pass placed everything on device
+    // Routed outputs: device-side accumulate into the caller's region (one axpy per block, in
+    // list order — deterministic) and leave them out of the download.
+    std::vector<char> skip;
+    if (route && !route->empty()) {
+        skip.assign(out_size.size(), 0);
+        const double one = 1.0;
+        for (const auto& r : *route) {
+            const std::size_t i = static_cast<std::size_t>(r.first);
+            if (!out_size[i]) continue;
+            check_cublas(cublasDaxpy(cublas_handle(), out_size[i], &one, d_out + outoff[i], 1,
+                                     r.second, 1),
+                         "route axpy");
+            skip[i] = 1;
+        }
+    }
     const double td = g_res_prof ? gemm_now() : 0.0;
-    download_blocks(out, out_size, d_out, outoff);  // direct per-block D2H (no host split, no hout buffer)
+    download_blocks(out, out_size, d_out, outoff, skip.empty() ? nullptr : &skip);
     if (g_res_prof) g_res_t[3] += gemm_now() - td;  // d2h (out-split fused in — [HPSPLIT] out-split→0)
 }
 

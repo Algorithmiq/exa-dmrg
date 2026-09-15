@@ -542,6 +542,45 @@ bool qops_cd_device_mode() {
 // are registered — every GpuBondCtx chain resolves them as its last resort, so the matvec plan and
 // the grow executor read the region while the host stores stay stubs for good. alloc_resident
 // re-zeroes the region and clears the registry, so one call per bond covers both blocks.
+namespace { bool g_cd_pending = false; }  // an issued hydration collective not yet waited for
+void qops_hydrate_cd_wait() {
+    if (!g_cd_pending) return;
+    CProfScope _w("bond/hydrate_cd-wait");
+    gpu_cd_allreduce_end();
+    g_cd_pending = false;
+}
+// Each block is downloaded into its true dimensions; a des key registered on its cre slot
+// (des = creᵀ, see the hydration) arrives transposed and is transposed back on the host.
+// SINGLE-THREADED BY CONTRACT: the download bounces through one shared pinned staging buffer, so
+// concurrent calls would read each other's bytes. Callers that need many operators materialize
+// them in a serial pass before starting their threads.
+BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
+    BlockSparseOp out = stub;
+    out.vrows.clear();
+    out.vcols.clear();
+    for (int x = 0; x < stub.nblocks(); ++x) {
+        const int r = stub.brows(x), c = stub.bcols(x);
+        const std::size_t n = static_cast<std::size_t>(r) * static_cast<std::size_t>(c);
+        DenseMatrix m(r, c, 0.0);
+        if (n) {
+            bool tr = false;
+            const double* dev =
+                GpuBondCtx::cd_lookup(stub.blk[static_cast<std::size_t>(x)].data().data(), &tr);
+            if (!dev)
+                throw std::runtime_error(
+                    "qops_cd_fetch_host: operator block is not in the cre/des device window");
+            if (!tr) {
+                gpu_region_download(m.data().data(), dev, n);
+            } else {
+                DenseMatrix t(c, r, 0.0);
+                gpu_region_download(t.data().data(), dev, n);
+                m = transpose(t);
+            }
+        }
+        out.blk[static_cast<std::size_t>(x)] = std::move(m);
+    }
+    return out;
+}
 void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd) {
     if (const char* cr = std::getenv("CD_REG"))
         if (std::strcmp(cr, "skip") == 0) return;  // debug: no region at all (pure stub solve)
@@ -561,6 +600,16 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
     // creᵀ is exact (the grow's own invariant), and both executors XOR their per-operand transpose
     // flag for a slot registered this way, so no consumer changes.
     const bool des_t = qops_cd_des_transposed();
+    // Phase marks. A collective's wall time mixes wire time with the wait for the latest rank, and
+    // the fills, the region zeroing and the layout walk all land in the same scope otherwise —
+    // splitting them is the only way to tell a bandwidth problem from a load-imbalance one.
+    const bool cd_prof = cprof_on() && prof_level() >= 3;
+    const auto cd_mark = [cd_prof](const char* name, double t0) {
+        if (!cd_prof) return;
+        gpu_sync_for_profile();
+        cprof_add(name, cprof_now() - t0);
+    };
+    const double t_layout = cd_prof ? cprof_now() : 0.0;
     auto walk = [&](bool des_pass) {
         for (const RenormBlock* Xp : bl) {
             if (!Xp || Xp->dim() == 0) continue;
@@ -615,17 +664,48 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
         if (!des_t && k != tsegs.size())
             throw std::runtime_error("qops_hydrate_cd_device: cre/des slot walks disagree");
     }
+    if (cd_prof) cprof_add("cd/layout (host)", cprof_now() - t_layout);
     if (prof_level() >= 3 && qops_mpi().rank == 0)
         std::fprintf(stderr,
                      "    [cd] region %.2f MB (cre %.2f + des %.2f) · %s\n", tot * 8 / 1048576.0,
                      cre_tot * 8 / 1048576.0, (tot - cre_tot) * 8 / 1048576.0,
                      des_t ? "des = creᵀ on read" : "des materialized");
-    cd.alloc_resident(tot);  // zeroes + clears the registry (fresh bond)
+    {
+        const double t0 = cd_prof ? cprof_now() : 0.0;
+        cd.alloc_resident(tot);  // zeroes + clears the registry (fresh bond)
+        cd_mark("cd/alloc (zero)", t0);
+    }
     if (!tot) return;
     double* base = cd.resident_base();
-    for (const Fill& f : fills) gpu_region_h2d(base, f.off, f.host, f.n);
-    gpu_allreduce_region(base, cre_tot);  // disjoint owner slots + zeros = exact broadcast
-    if (!des_t) gpu_region_transpose(base, tsegs);  // transposed mode derives des on read instead
+    std::size_t fill_n = 0;
+    {
+        const double t0 = cd_prof ? cprof_now() : 0.0;
+        for (const Fill& f : fills) { gpu_region_h2d(base, f.off, f.host, f.n); fill_n += f.n; }
+        cd_mark("cd/fill (owner H2D)", t0);
+    }
+    // Disjoint owner slots + zeros: the sum IS the union. One collective over the whole prefix,
+    // not one per owner run — a collective's cost at scale is dominated by the wire volume of the
+    // aggregate, and NCCL's all-reduce aggregates inside the node before anything crosses the
+    // network, which a sequence of small per-owner broadcasts cannot.
+    // Its own scope, so the completion is charged to "cd/reduce" in the collective ledger (volume,
+    // exposed time, arrival skew, achieved rate) rather than to the whole hydration. Issued
+    // asynchronously when nothing here needs the values yet: the transpose pass and the content
+    // check read them, so those keep the blocking form. The values are then first read by the
+    // comp-S forming, and qops_hydrate_cd_wait() is called ahead of it — the P/Q forming in between
+    // is what the transfer hides behind.
+    const bool async_ok = qops_cfg().cd_async != 0 && des_t && !std::getenv("CD_VERIFY");
+    g_cd_pending = false;
+    { CProfScope _r("cd/reduce");
+      if (async_ok) g_cd_pending = gpu_cd_allreduce_begin(base, cre_tot);
+      else gpu_allreduce_region(base, cre_tot); }
+    if (cd_prof && qops_mpi().rank == 0)
+        std::fprintf(stderr, "    [cd] fill %zu slots / %.2f MB\n", fills.size(),
+                     fill_n * 8 / 1048576.0);
+    if (!des_t) {
+        const double t0 = cd_prof ? cprof_now() : 0.0;
+        gpu_region_transpose(base, tsegs);  // transposed mode derives des on read instead
+        cd_mark("cd/transpose", t0);
+    }
     // Debug bisection (CD_REG=cre|des): register only one family's pointers — the other falls
     // back to the host-upload path, isolating which family's consumption breaks.
     const char* creg = std::getenv("CD_REG");
@@ -975,17 +1055,38 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
     // and the next grow); it READS in_ctx (the predecessor block's resident A,B) instead of
     // re-uploading them. abctx is the caller's out_ctx (persists to the next grow) when given,
     // else a local (dies here).
+    // The matvec may have handed the solve window's cre/des region to the Davidson
+    // (DMRG_QOPS_CD_RELEASE): the projection's recipes read X's stored cre/des through that
+    // region, so rebuild it here for X's side alone (half the solve hydration's volume). A live
+    // region makes this a no-op; the policy is rank-uniform, so the collective stays aligned.
+    if (qops_mpi().size > 1 && qops_cd_device_mode()) {
+        // The release may be rank-local (the plan arms it from per-rank VRAM state), and the
+        // hydration is collective — agree first, then rebuild together (a rank with a live
+        // region re-hydrates over it; alloc_resident starts fresh either way).
+        int need = qops_cd_region_empty() ? 1 : 0;
+        qops_allreduce_max(need);
+        if (need) {
+            CProfScope _rh("grow/cd-rehydrate");
+            if (GpuBondCtx* cd = qops_cd_ctx_get()) qops_hydrate_cd_device(&X, nullptr, *cd);
+        }
+    }
     GpuBondCtx local_abctx;
     GpuBondCtx& abctx = out_ctx ? *out_ctx : local_abctx;  // reset above; refilled by the projection
     std::map<std::array<int, 7>, std::size_t> ab_layout;
     std::map<std::array<int, 5>, BlockSparseOp> R;
+    // Multi-rank: complete the projected S/H on the device (ShDevice) — owned S keys and H come
+    // back finished, foreign S keys as stubs; the host merge below is then skipped.
+    ShDevice shd;
+    shd.externals = externals;
+    shd.out_secs = Y.secs;
+    const bool sh_dev = qops_mpi().size > 1 && qops_cfg().sh_device != 0;
     {
         CProfScope _t("grow/gpu_proj");
         // ab_spill ⇒ the offload is active: lift the stash's perf budget (the stash gates the spill).
         R = sysSide ? form_project_all_sys_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx,
-                                               ab_spill != nullptr)
+                                               ab_spill != nullptr, sh_dev ? &shd : nullptr)
                     : form_project_all_env_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx,
-                                               ab_spill != nullptr);
+                                               ab_spill != nullptr, sh_dev ? &shd : nullptr);
     }
     // X's host data is fully consumed by the projection (everything below reads R / Y / abctx);
     // let the caller free the old block NOW instead of holding it next to the fully-built Y.
@@ -1007,9 +1108,15 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
                     if (gi * 2 + s < gj * 2 + t) Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
                     if (gi * 2 + s <= gj * 2 + t) Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
                 }
-    for (int i : externals)
-        for (int s = 0; s < 2; ++s) Y.S.set({i, s}, take({3, i, s, 0, 0}));
-    Y.H = take({4, 0, 0, 0, 0});
+    if (shd.used) {
+        for (int i : externals)
+            for (int s = 0; s < 2; ++s) Y.S.set({i, s}, std::move(shd.S.at({i, s})));
+        Y.H = std::move(shd.H);
+    } else {
+        for (int i : externals)
+            for (int s = 0; s < 2; ++s) Y.S.set({i, s}, take({3, i, s, 0, 0}));
+        Y.H = take({4, 0, 0, 0, 0});
+    }
     if (qops_cfg().pq_stored)  // mode A: the recursive P/Q outputs (families 5/6), owned share
         for (int gi : externals)
             for (int gj : externals)
@@ -1037,8 +1144,10 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
     // Multi-rank: complete the partial S/H (contribution-distributed). The A/B stores stay
     // OWNED-SHARE — every consumer is ownership-aligned (terms, forming sources, the next
     // grow's same-pair inputs); foreign pairs keep their empty entries.
-    { CProfScope _t("grow/mpi_reduceSH");
-      allreduce_grow_sh(Y, /*stub_foreign=*/(qops_dist_stores_mask() & 2) != 0); }
+    if (!shd.used) {  // the device completion already delivered complete S/H (foreign S as stubs)
+        CProfScope _t("grow/mpi_reduceSH");
+        allreduce_grow_sh(Y, /*stub_foreign=*/(qops_dist_stores_mask() & 2) != 0);
+    }
     poison_foreign_ops(Y);
     distribute_stores(Y);
     return Y;

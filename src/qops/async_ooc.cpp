@@ -1,3 +1,4 @@
+#include "common/rssmark.hpp"  // RssPhase — a per-thread phase name for the crash report
 #include "qops/async_ooc.hpp"
 
 #include <chrono>
@@ -30,6 +31,9 @@ AsyncOoc::~AsyncOoc() {
 // the load past its hide window. Each queue stays FIFO; on stop a worker drains its remaining tasks
 // (saves must reach disk) before exiting.
 void AsyncOoc::worker_loop(bool saves) {
+    // The phase stack is per thread: a fault in this worker would otherwise be reported with no
+    // phase at all. The name says which worker, the thread id in the report says it was not main.
+    RssPhase _w(saves ? "ooc/save-worker" : "ooc/load-worker");
     std::deque<Task>& q = saves ? qs_ : ql_;
     std::condition_variable& cv = saves ? cv_save_ : cv_load_;
     for (;;) {

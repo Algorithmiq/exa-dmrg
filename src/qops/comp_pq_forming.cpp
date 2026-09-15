@@ -23,6 +23,7 @@
 #include "qops/mpi.hpp"        // qops_pair_owner — the per-rank source split
 #include "qops/mpi_ops.hpp"    // qops_allreduce_bsops — rank merge of the host partials
 #include "qops/cuda_gemm.hpp"
+#include "qops/cuda_comp.hpp"  // gpu_bs_clean_free_bytes -- the piped slab-budget cap
 
 namespace dmrg {
 
@@ -273,8 +274,16 @@ void form_group_slabbed(const std::vector<Slab>& slabs, const std::vector<long>&
                      slabs.size(), ranged, max_slab_doubles(slabs) * 8 / 1e9, hi - lo);
     }
     std::vector<long> soff(static_cast<std::size_t>(nsec) * nsec, -1);
-    std::vector<std::array<long, 3>> segs;
-    for (const Slab& sl : slabs) {
+    // Pipeline over the slabs (the compS twin): slab k's completion runs on the collective's own
+    // stream WHILE slab k+1 forms into the other scratch slot; the drain (wait + owned-segment
+    // copy) happens one slab later. The visible "complete" time is what the forming could not
+    // hide; the non-NCCL fallbacks finish inside begin(), degrading to the old serial order.
+    long prev = -1;
+    int prev_ticket = -1, cur = 0;
+    std::vector<double*> sfb(slabs.size(), nullptr);
+    std::vector<std::vector<std::array<long, 3>>> ssegs(slabs.size());
+    for (std::size_t si = 0; si < slabs.size(); ++si) {
+        const Slab& sl = slabs[si];
         // One range per slab is the contract: the single form() call slices the weight rows to it,
         // and every entry's compaction is computed against it. An entry with a different range
         // would be formed partially and copied from the wrong offsets — silently wrong operators.
@@ -282,7 +291,7 @@ void form_group_slabbed(const std::vector<Slab>& slabs, const std::vector<long>&
             if (en.k0 != sl.k0 || en.k1 != sl.k1)
                 throw std::runtime_error("form_group_slabbed: slab entry outside the slab's output range");
         std::fill(soff.begin(), soff.end(), -1L);
-        segs.clear();
+        std::vector<std::array<long, 3>>& segs = ssegs[si];
         long t = 0;
         const long nform = sl.k1 - sl.k0;  // outputs this slab forms per pair
         for (const SlabEntry& en : sl.e) {
@@ -296,17 +305,49 @@ void form_group_slabbed(const std::vector<Slab>& slabs, const std::vector<long>&
                                 t + static_cast<long>(a - en.k0) * bs, static_cast<long>(b - a) * bs});
             t += nform * bs;
         }
-        double* fb = gpu_region_scratch(static_cast<std::size_t>(t));  // zeroed
-        form(fb, soff, sl.k0, sl.k1);
+        // Bracketed one by one: the slab zeroing and the owned-segment copy are synchronous
+        // stream-0 operations that run beside the in-flight completion, so their cost is where a
+        // collective competing for the device would show up.
+        double* fb = nullptr;
+        { CProfScope _z("formPQ/slab-zero");
+          fb = gpu_region_scratch_slot(static_cast<std::size_t>(t), cur); }  // zeroed
+        { CProfScope _f("formPQ/form"); form(fb, soff, sl.k0, sl.k1); }
+        sfb[si] = fb;
+        if (prev >= 0) {
+            { CProfScope _c("formPQ/complete"); gpu_allreduce_region_end(prev_ticket); }
+            if (!ssegs[static_cast<std::size_t>(prev)].empty()) {
+                CProfScope _o("formPQ/own-copy");
+                gpu_region_copy(out_ctx->resident_base(), sfb[static_cast<std::size_t>(prev)],
+                                ssegs[static_cast<std::size_t>(prev)]);
+            }
+        }
         { CProfScope _c("formPQ/complete");
-          gpu_allreduce_region(fb, static_cast<std::size_t>(t)); }
-        if (!segs.empty()) gpu_region_copy(out_ctx->resident_base(), fb, segs);
+          prev_ticket = gpu_allreduce_region_begin(fb, static_cast<std::size_t>(t)); }
+        prev = static_cast<long>(si);
+        cur ^= 1;
+    }
+    if (prev >= 0) {  // the last slab's completion has nothing left to hide behind
+        { CProfScope _c("formPQ/complete"); gpu_allreduce_region_end(prev_ticket); }
+        if (!ssegs[static_cast<std::size_t>(prev)].empty()) {
+            CProfScope _o("formPQ/own-copy");
+            gpu_region_copy(out_ctx->resident_base(), sfb[static_cast<std::size_t>(prev)],
+                            ssegs[static_cast<std::size_t>(prev)]);
+        }
     }
 }
 
 // The collective resident decision failed at np>1 under the automatic policy: the classic path would
 // complete FULL-UNION host partials on every rank (no /np) — at scale the host OOM. Stop with the
 // numbers instead; DMRG_FORMPQ_RESIDENT=0 forces the classic path explicitly.
+// The forming slab budget under the ping-pong pipeline (two live slots): the configured budget,
+// capped so both slots together stay within half the clean-free baseline.
+long piped_slab_budget() {
+    long b = static_cast<long>(qops_forming_budget_doubles());
+    if (const std::size_t cf = gpu_bs_clean_free_bytes())
+        b = std::min(b, static_cast<long>(cf / sizeof(double) / 4));
+    return b;
+}
+
 [[noreturn]] void throw_no_resident(const char* fn, long need, long ctotal, long max_slab) {
     char msg[320];
     std::snprintf(msg, sizeof msg,
@@ -743,7 +784,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
                 total += C.gtotal;
                 if (qops_mpi().size > 1) {
                     C.slabs = slab_partition(C.off, X.secs, static_cast<int>(C.outs.size()),
-                                             static_cast<long>(qops_forming_budget_doubles()));
+                                             piped_slab_budget());
                     max_slab = std::max(max_slab, max_slab_doubles(C.slabs));
                 }
             }
@@ -767,9 +808,9 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X, const Integral
     // COLLECTIVE resident decision: the two modes complete their partials with DIFFERENT
     // collectives (device-region Allreduce vs allgather merge) — diverging ranks would deadlock.
     // The device need = the persistent share + the slab scratch + the wastack's res pool (mpi).
-    const long need = mpi ? ctotal + max_slab + static_cast<long>(qops_forming_budget_doubles()) : total;
+    const long need = mpi ? ctotal + max_slab + piped_slab_budget() : total;
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
-    qops_allreduce_min(res_vote);
+    { CProfScope _v("formPQ/vote"); qops_allreduce_min(res_vote); }  // the bond's first blocking rendezvous
     const bool resident = res_vote != 0;
     if (mpi && !resident && out_ctx && total > 0 && qops_cfg().formpq_resident < 0)
         throw_no_resident("form_comp_P_gpu", need, ctotal, max_slab);
@@ -942,7 +983,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
                 total += C.gtotal;
                 if (qops_mpi().size > 1) {
                     C.slabs = slab_partition(C.off, X.secs, static_cast<int>(C.outs.size()),
-                                             static_cast<long>(qops_forming_budget_doubles()));
+                                             piped_slab_budget());
                     max_slab = std::max(max_slab, max_slab_doubles(C.slabs));
                 }
             }
@@ -958,9 +999,9 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X, const Integral
                 compact_group_plan(stc[st].outs, externals, st / 2, st % 2, stc[st].off, X.secs,
                                    ctotal, stc[st].coff, stc[st].lo, stc[st].hi);
     // COLLECTIVE resident decision (see form_comp_P_gpu).
-    const long need = mpi ? ctotal + max_slab + static_cast<long>(qops_forming_budget_doubles()) : total;
+    const long need = mpi ? ctotal + max_slab + piped_slab_budget() : total;
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
-    qops_allreduce_min(res_vote);
+    { CProfScope _v("formPQ/vote"); qops_allreduce_min(res_vote); }  // the bond's first blocking rendezvous
     const bool resident = res_vote != 0;
     if (mpi && !resident && out_ctx && total > 0 && qops_cfg().formpq_resident < 0)
         throw_no_resident("form_comp_Q_gpu", need, ctotal, max_slab);

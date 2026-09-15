@@ -40,11 +40,49 @@ bool gpu_device_pci_bus_id(char* out, int len);
 // GPUDirect) if a comm was bootstrapped, else CUDA-aware MPI (device pointers direct), else host
 // staging. No-op at 1 rank / n == 0.
 void gpu_allreduce_region(double* d_region, std::size_t n);
+// Depth bound of the region pipelines (slab scratch slots and collective tickets alike).
+int gpu_region_max_inflight();
+// Owned-key download lane (see cuda_gemm.cu): pinned staging (grow-only), an asynchronous D2H
+// from a slab slot tagged with that slot, a stream-0 fence before the slot is written again, and
+// a drain before the host reads the staging.
+double* gpu_pinned_stage(std::size_t doubles);
+std::size_t gpu_pinned_stage_bytes();
+void gpu_region_download_async(double* host_pinned, const double* dev, std::size_t n, int slot);
+void gpu_region_slot_reuse_fence(int slot);
+void gpu_region_download_drain();
+// The cre/des hydration's collective on its own ticket: begin returns true when it was issued
+// asynchronously (NCCL) and end must be called before the region's VALUES are read; false means
+// it completed inside begin (blocking transports).
+bool gpu_cd_allreduce_begin(double* d_region, std::size_t n);
+void gpu_cd_allreduce_end();
+// Asynchronous variant (the compS slab pipeline): begin() enqueues the NCCL sum on a dedicated
+// stream, ordered after the producer's stream-0 work, and returns a ticket; end() waits it out.
+// The non-NCCL fallbacks are blocking inside begin() and return -1 (end(-1) is a no-op) -- the
+// pipeline degrades to the blocking transports' serial order, never to a wrong sum.
+int gpu_allreduce_region_begin(double* d_region, std::size_t n);
+// Directed variant: the sum lands on `root` only, so the collective moves half of what an
+// all-reduce moves. Use it wherever a single rank consumes the region. Same ticket protocol —
+// gpu_allreduce_region_end waits for either begin.
+int gpu_reduce_region_begin(double* d_region, std::size_t n, int root);
+void gpu_allreduce_region_end(int ticket);
 
 // Broadcast a device-resident region from `root` in place — the device-Davidson Krylov vector each
 // iteration (rank 0 authoritative → the subspaces stay in lockstep). Same transport preference as
 // gpu_allreduce_region: NCCL → CUDA-aware MPI → host staging. No-op at 1 rank / n == 0.
 void gpu_bcast_region(double* d_region, std::size_t n, int root = 0);
+// Broadcast within this rank's HOST only, from its node leader. Pairs with a directed reduce to
+// that leader: the two together complete a region for one node at half an all-reduce's wire cost,
+// and the second hop stays on the node's own links. True only when the node-local device
+// communicator came up (else the caller must fall back to an all-reduce).
+bool qops_nccl_node_available();
+void gpu_bcast_region_node(double* d_region, std::size_t n);
+// Distributed-vector pair of the region collectives, same transports (NCCL → CUDA-aware MPI →
+// host-staged): reduce-scatter sums n_loc·size device doubles and leaves this rank's block in
+// d_recv; allgather concatenates every rank's n_loc doubles into d_recv (n_loc·size long). At one
+// rank both are a device-to-device copy. The distributed Davidson subspace uses them in place of
+// the σ all-reduce and the Krylov broadcast — same wire volume, 1/size of the memory.
+void gpu_reduce_scatter_region(const double* d_send, double* d_recv, std::size_t n_loc);
+void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_loc);
 
 // Sum a HOST buffer across MPI ranks THROUGH the device collective: stage a chunk H2D, NCCL-sum it
 // on the device (NVLink/GPUDirect), stage back — the flat rank-merges of host-assembled operators
@@ -72,12 +110,18 @@ void gpu_region_copy(double* dst, const double* src, const std::vector<std::arra
 // Plain D2H copy of a device region (n doubles) into a host buffer — the matvec-S device-region
 // reduce downloads the reduced full S back to host DotOps (§4.1-2). No-op / caller-zeroed without CUDA.
 void gpu_region_download(double* host, const double* dev, std::size_t n);
+// The H2D mirror of gpu_region_download: host -> cached pinned bounce (parallel copy-in) -> one
+// DMA per chunk into a resident region; pageable direct when pinning is unavailable.
+void gpu_region_upload(double* dev, const double* host, std::size_t n);
 
 // Cached, ZEROED device scratch region of n doubles (process lifetime, grow-only — like the
 // executor pools). The matvec-S region reduce needs a fresh zeroed region EVERY bond; a per-call
 // cudaMalloc/cudaFree pair costs tens of ms each (Free device-syncs) — the cached buffer reduces
 // that to one cudaMemset. Contents are invalidated by the next call. Throws without CUDA.
 double* gpu_region_scratch(std::size_t n);
+// Same cache, two independent slots (the compS slab pipeline's ping-pong: slab k+1 forms into
+// one while slab k reduces out of the other). Slot 0 IS gpu_region_scratch's buffer.
+double* gpu_region_scratch_slot(std::size_t n, int slot);
 // Release the cached region scratch when it grew past keep_bytes (0 = always release). The cache
 // avoids per-bond cudaMalloc churn for the ~GB comp-S regions — but the P/Q forming regions at a
 // CN bond reach tens of GB, and RETAINING that through the rest of the sweep starves the
@@ -95,6 +139,11 @@ std::size_t gpu_free_vram_bytes();
 // Strided D2H of a square device block's diagonal (len doubles) — the Q diag for the shells.
 void gpu_download_diag(const double* dev_block, int len, int cols, double* host_diag);
 std::size_t gpu_total_vram_bytes();  // total device memory (bytes), 0 without CUDA (stash-gate bound)
+// Dense symmetric eigensolve on the device (cusolverDnDsyevd): ascending eigenvalues in w[n],
+// eigenvectors as COLUMNS of the column-major v[n*n] (the CPU eigh's LAPACK convention). `a` is
+// read as column-major, which equals the row-major bytes for a symmetric matrix. Returns false
+// without a device -- the caller falls back to the host eigh. Deterministic per device model.
+bool gpu_eigh(int n, const double* a, double* w, double* v);
 
 // Resident-executor (the GROW's GPU work) device-time profiling — the analogue of the matvec's [BSGPU].
 // Enable accumulation (driven by DMRG_QOPS_PROF), then read the cumulative seconds [h2d, gemm, kern, d2h]
@@ -122,6 +171,18 @@ void qops_cd_ctx_set(GpuBondCtx* ctx);  // implemented as GpuBondCtx::set_cd (fr
 // Direct lookup in the process-wide cd region (nullptr on miss / when unset) — the fallback for
 // resolution sites that run WITHOUT a per-bond ctx object.
 const double* qops_cd_lookup(const double* h, bool* transposed = nullptr);
+// Second process-wide fallback region, same contract as the cre/des pair above: the frozen
+// solve block's owned A/B, streamed disk->device per bond (the host store keeps its stubs).
+// Every GpuBondCtx chain falls through to it, so consumers need no per-call-site wiring.
+void qops_ab_ctx_set(GpuBondCtx* ctx);
+const double* qops_ab_lookup(const double* h, bool* transposed = nullptr);
+// The installed cre/des region as an object: the matvec's deferred release (the Davidson-phase
+// VRAM handback, DMRG_QOPS_CD_RELEASE) and the grow's re-hydration need its owner, emptiness
+// and size. All rank-uniform by construction (the region layout is).
+GpuBondCtx* qops_cd_ctx_get();
+bool qops_cd_region_empty();
+std::size_t qops_cd_region_bytes();
+void qops_cd_region_release();
 // Scrub dying host keys from EVERY live ctx registry (resolution maps and pending uploads). All
 // registries key device residency by host block pointers, so any producer of dying block data —
 // block frees, stubbing, hydration value swaps — must purge, or a recycled heap address can
@@ -130,6 +191,65 @@ void qops_gpu_purge_host_keys(const std::vector<const double*>& keys);
 // Transpose many blocks inside one device region ({src_off, dst_off, rows, cols} per segment):
 // dst = srcᵀ — derives every des block from its cre block device-side during the hydration.
 void gpu_region_transpose(double* base, const std::vector<std::array<long, 4>>& segs);
+// Stack-GEMM support (the S former in grow_gpu): a grow-only scratch for the gathered stack and
+// the weight matrices, a batched block gather into it (segs = {dst_off, rows, cols, transpose};
+// a null source zero-fills its block), and one column-major accumulating DGEMM
+// C[elems x nkeys] += alpha * Stack[elems x nc](ld_stack) * V[nc x nkeys].
+double* gpu_stack_scratch(std::size_t doubles);
+void gpu_stack_scratch_release();
+// Block until the work queued on the DEFAULT stream is done. Device launches are asynchronous, so
+// a wall-clock scope around them measures only the launch unless the scope also waits — call this
+// at the end of a scope that is meant to time GPU work. Deliberately not a device-wide sync: the
+// region collectives run on their own stream so a phase's timing must not absorb — nor serialize —
+// a collective that is meant to overlap it. No-op without CUDA.
+void gpu_sync_for_profile();
+// Measured host-to-device rate over a PINNED staging buffer, in GB/s (0 when it cannot be
+// measured). One probe per process, cached. This is the rate that decides whether an operator set
+// held in host memory can be streamed to the device per solve iteration instead of being resident.
+double gpu_pinned_h2d_gbs();  // the forming is per bond; nothing lingers into the solve
+void gpu_stack_gather(const std::vector<const double*>& src, double* dst,
+                      const std::vector<std::array<long, 4>>& segs);
+void gpu_stack_gemm(int elems, int nkeys, int nc, double alpha, const double* stack,
+                    long ld_stack, const double* v, double* out, long ld_out, double beta = 1.0);
+// Scatter-add of a piece product T[sum × nkeys] (column-major, ld = sum) into the slab region:
+// block b's rows [rowoff_b, rowoff_b + elems_b) of every key column k go to
+// out + dstoff_b + k·col_stride, scaled by alpha_b. One writer per element (deterministic).
+void gpu_stack_scatter(const std::vector<long>& rowoff, const std::vector<int>& elems,
+                       const std::vector<long>& dstoff, const std::vector<double>& alpha,
+                       const double* t, long ld_t, int nkeys, double* out, long col_stride);
+
+// A batch of dense ROW-MAJOR GEMMs with host operands, run on the device in one pass: register
+// the host blocks (uploaded once each), declare zero-initialized device outputs, queue
+// C[m×n](ldc) += alpha · op(A)[m×k] · op(B)[k×n] with A/B/C any registered host block or output
+// (outputs feed later GEMMs device-side — the two-stage prediction never round-trips), run, and
+// download the outputs you need. Accumulation into a target happens in queue order, so the
+// per-element summation order is fixed (deterministic); the GEMM's own inner order differs from
+// the host BLAS, so results match the host path to roundoff, not bitwise. The decimation's ρ
+// build and the White prediction use it where the host BLAS would run single-threaded on a
+// handful of large blocks per rank. The device memory lives with the batch object (freed by the
+// destructor), so nothing lingers into the solve window's VRAM budget.
+class GpuDenseBatch {
+  public:
+    GpuDenseBatch() = default;
+    ~GpuDenseBatch();
+    GpuDenseBatch(const GpuDenseBatch&) = delete;
+    GpuDenseBatch& operator=(const GpuDenseBatch&) = delete;
+    int host(const double* p, std::size_t n);   // operand id for a host block (dedup by pointer)
+    int out(std::size_t n);                      // zeroed device output, operand id
+    void gemm(int A, bool tA, int lda, int B, bool tB, int ldb, int m, int n, int k, int C,
+              long c_off, int ldc, double alpha);
+    double flops() const { return flops_; }
+    void run();                                  // upload, execute in order, keep outputs resident
+    void download(int id, double* dst, std::size_t n) const;
+  private:
+    struct Op { const double* host; std::size_t n; long off; };
+    struct Task { int A, B, C; bool tA, tB; int lda, ldb, ldc, m, n, k; long c_off; double alpha; };
+    std::vector<Op> ops_;
+    std::vector<Task> tasks_;
+    double flops_ = 0.0;
+    double* dev_ = nullptr;
+    std::size_t total_ = 0;
+};
 // Plain H2D into a device region at an offset (doubles) — the hydration's owner-slot fill.
 void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size_t n);
 
@@ -230,6 +350,9 @@ class GpuBondCtx {
     // cre/des region — see qops_cd_ctx_set). Static: affects every chain's fallback.
     static void set_cd(GpuBondCtx* ctx);
     static const double* cd_lookup(const double* h, bool* transposed = nullptr);  // see qops_cd_lookup
+    // The frozen-side A/B region â see qops_ab_ctx_set. Same static-fallback mechanics as set_cd.
+    static void set_ab(GpuBondCtx* ctx);
+    static const double* ab_lookup(const double* h, bool* transposed = nullptr);  // see qops_ab_lookup
     // Scrub dying host keys from EVERY live ctx registry (see qops_gpu_purge_host_keys).
     static void purge_host_keys(const std::vector<const double*>& keys);
     bool empty() const;
@@ -258,6 +381,17 @@ class GpuBondCtx {
 // blocks into a caller-owned persistent device buffer — keep[i] = {out_idx, offset_doubles}. Lets the grow
 // stash the just-formed A,B outputs device-resident (for the complementary P,Q forming) without a host
 // round-trip; the accumulate is correct even if an output block spans chunks. No-op if keep_dev is null.
+// Weighted Frobenius traces against a resident region. For output slot i the entries
+// [beg[i], beg[i+1]) are summed IN ORDER, each contributing weight·Σ_ab op[a,b]·W[a,b], where W is
+// the (rows × cols) block at region offset spec[0] and spec = {offset, rows, cols}. A null operator
+// sums the block's diagonal instead (an identity side), and trans reads the operator transposed (a
+// des key riding on its cre slot). One thread block per slot with a fixed reduction tree, so the
+// result does not depend on the launch order; `out` is sized to the slot count and downloaded once.
+void gpu_block_dots(const double* d_region, const std::vector<const double*>& ops,
+                    const std::vector<std::array<long, 3>>& spec, const std::vector<double>& weight,
+                    const std::vector<char>& trans, const std::vector<int>& beg,
+                    std::vector<double>& out);
+
 void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                const std::vector<int>& op_size, const std::vector<int>& res_size,
                                const std::vector<ResidentGemm>& gemms,
@@ -272,6 +406,12 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                // STRIDED placement: row r of width out_size/height goes to
                                // dst_off + r·dst_pitch — the resident wastack's oi-interleaving)
                                const std::vector<std::array<long, 5>>& keep = {},
-                               bool keep_only = false);  // true ⇒ resident outputs only (no D2H)
+                               bool keep_only = false,  // true ⇒ resident outputs only (no D2H)
+                               // route (optional): {out_idx, device dst} — those output blocks are
+                               // ACCUMULATED device-side into dst (a pre-zeroed region; a key that
+                               // spans chunks sums up across calls) and EXCLUDED from the host
+                               // download, so a distributed completion can run on the device
+                               // (the grow's S/H) instead of the K·M² round-trip per bond.
+                               const std::vector<std::pair<int, double*>>* route = nullptr);
 
 }  // namespace dmrg

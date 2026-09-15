@@ -322,14 +322,34 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X, int p, const Integrals& ints
 // ab_offload: the A/B host-offload is ACTIVE for this grow (the caller will spill stash-covered
 // A/B to disk). The stash then GATES the RAM saving, so its budget is the VRAM-aware cap alone —
 // the moderate 8-GB perf default would cut the offload off exactly where the blocks get big.
+// Device-resident S/H completion of the grow (multi-rank): the projected S and H output blocks
+// are accumulated into rank-uniform device regions (slabs of whole keys, laid out from the
+// output basis by Δq), completed with a device allreduce, and only this rank's owned S keys
+// plus the replicated H come back to the host — the per-bond K·M² download of every partial
+// and the host union merge disappear. Foreign S keys return as structural stubs. The caller
+// fills `externals` and `out_secs` (the kept basis); `used` reports that the device path ran
+// (else the outputs are in the returned map and need the host merge as before).
+struct ShDevice {
+    std::vector<int> externals;
+    std::vector<SecRange> out_secs;
+    std::map<std::array<int, 2>, BlockSparseOp> S;
+    BlockSparseOp H;
+    bool used = false;
+};
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const RenormBlock& X, int p, const Integrals& ints, const std::vector<int>& externals, const BlockC& C,
     GpuBondCtx* ab_ctx = nullptr, std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
-    const GpuBondCtx* src_ctx = nullptr, bool ab_offload = false);
+    const GpuBondCtx* src_ctx = nullptr, bool ab_offload = false, ShDevice* shd = nullptr);
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RenormBlock& X, int p, const Integrals& ints, const std::vector<int>& externals, const BlockC& C,
     GpuBondCtx* ab_ctx = nullptr, std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
-    const GpuBondCtx* src_ctx = nullptr, bool ab_offload = false);
+    const GpuBondCtx* src_ctx = nullptr, bool ab_offload = false, ShDevice* shd = nullptr);
+
+// Per-sweep counters of the comp-S stack former, for the profile's forming rows: 0 = gather
+// pieces, 1 = gather segments, 2 = doubles gathered, 3 = entries left to the executor (thin +
+// unresolved), 4 = executor residual calls. Accumulated in comp_S_region_reduce; the per-sweep
+// print takes deltas.
+void comps_form_counts(double out[8]);
 
 // Reassemble a DotOp into the full 4M×4M operator (for gating). materialize: dot is
 // the LEAST significant factor (system, X⊗dot); materialize_env: dot MOST significant

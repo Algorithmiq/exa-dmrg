@@ -191,8 +191,12 @@ struct GpuDavidsonFallback : std::runtime_error {
 // rank-synchronized (rank 0's residual norms, restart by all-rank vote). Gram-Schmidt is
 // classical-twice (CGS2) vs the host's modified-twice — equally robust, last-digit numeric
 // differences (the GPU path is tolerance-gated anyway).
+// diag_partial: h_diag holds only this rank's TERM SHARE of the preconditioner diagonal, and the
+// solver completes it across the ranks itself — into the slice it actually preconditions with, so
+// the completion costs a reduce-scatter instead of an all-reduce plus a host pack round-trip. Pass
+// false when the caller already summed it.
 double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h_psi,
-                           int max_it, int maxdim, double rtol);
+                           int max_it, int maxdim, double rtol, bool diag_partial = false);
 // Iteration count of the most recent gpu_davidson_ground solve (the driver's [bondT] line).
 int gpu_davidson_last_iters();
 
@@ -204,7 +208,54 @@ std::size_t gpu_bs_vram_peak_bytes();
 double gpu_comp_gemm_flops();  // cumulative 2mnk executed by GpuCompBs::apply (TFLOPS counter)
 std::size_t gpu_bs_op_peak_bytes();  // running max d_op (resident operator pool) — the meaningful
                                      // operator VRAM (total VRAM is dominated by the dynamic U/V budget)
-std::size_t gpu_bs_clean_free_bytes();  // free VRAM baseline captured before the pool grew (0 = no device)
+// The device Davidson's hard minimum subspace: below this it falls back to the host (see the
+// fit check in gpu_davidson_ground). The PLAN reserves VRAM for exactly this many Krylov
+// vectors — the runtime clamp then grows the subspace opportunistically into whatever is
+// really free, so the reserve needs no per-system tuning.
+inline constexpr int kDavMinSubspace = 8;
+// VRAM the device Davidson leaves untouched next to its subspace: library workspaces (cuBLAS,
+// NCCL) and allocator granularity. The plan reserves it together with the minimum subspace, and
+// the runtime fit subtracts it from the free VRAM — the two must agree, or the plan hands U/V a
+// budget that the solve cannot live in.
+constexpr std::size_t kDavVramMarginBytes = std::size_t{1} << 30;
+// The device Davidson distributes its subspace by ROWS: every rank owns one contiguous slice of
+// each vector, so the replicated V/W cost (2·dim·n per rank) becomes 2·dim·n/np. The packed
+// length is padded up to a multiple of np — the tail entries are zero everywhere and drop out of
+// every dot product — so all slices have equal length and the collectives take equal counts.
+// Above one rank the solver additionally holds two FULL vectors: the matvec reads a whole input
+// and writes a whole partial output. At one rank there is no slicing and no full pair (the
+// Krylov columns are passed to the matvec directly).
+inline std::size_t dav_slice_len(int n, int np) {
+    return np <= 1 ? static_cast<std::size_t>(n)
+                   : (static_cast<std::size_t>(n) + np - 1) / static_cast<std::size_t>(np);
+}
+// Working-set bytes of a `dim`-vector subspace: V+W slices, the six work vectors on the slice,
+// the full pair above one rank, and the library margin. The plan reserves this for the minimum
+// subspace and the solver's fit rule inverts it — one formula, so a plan that promises residency
+// always leaves the solve room to live in.
+inline std::size_t dav_working_bytes(int dim, int n, int np) {
+    const std::size_t nl = dav_slice_len(n, np);
+    const std::size_t full = np <= 1 ? std::size_t{0} : 2 * nl * static_cast<std::size_t>(np);
+    return ((2 * static_cast<std::size_t>(dim) + 6) * nl + full) * sizeof(double) +
+           kDavVramMarginBytes;
+}
+// Largest subspace dimension whose working set fits `free_bytes` (0 when even one does not).
+inline long dav_fit_dim(std::size_t free_bytes, int n, int np) {
+    const std::size_t base = dav_working_bytes(0, n, np);
+    if (free_bytes <= base) return 0;
+    return static_cast<long>((free_bytes - base) / (2 * dav_slice_len(n, np) * sizeof(double)));
+}
+std::size_t gpu_bs_clean_free_bytes();  // LIVE free VRAM + the matvec's own pool holds (0 = no device)
+std::size_t gpu_bs_pool_bytes();        // the matvec pool's current holds (VRAM accounting)
+// Plan-driven cre/des-region release: the plan arms it when formed-set residency fails by no
+// more than the region's size; the matvec ctor takes the arming and frees the region before
+// its U/V allocation (its region operands were copied into d_op). Cleared every bond.
+void gpu_bs_cd_release_arm();
+bool gpu_bs_cd_release_take();
+// Matvec kernel split (process-cumulative, profiling mode): seconds per class
+// [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
+// [applies | chunk iterations | forming launches | zeta launches].
+void gpu_mv_kern_split(double out[4], long cnt[4]);  // free VRAM baseline captured before the pool grew (0 = no device)
 std::size_t gpu_bs_dop_slot_doubles();  // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
 
 // Free the matvec device-buffer pool (between the matvec and the grow) so the matvec and grow phases
@@ -219,5 +270,15 @@ void gpu_bs_release_matvec_buffers();
 // 16M floor) when there is no device or d_op + ψ/σ already (nearly) fill the card; the GpuCompBs ctor
 // then decides plain-vs-managed on the EXACT op_tot. DMRG_COMP_GPU_CHUNK overrides it.
 std::size_t gpu_adaptive_uv_budget_doubles(std::size_t reserve_doubles);
+// Ledger of the resident device buffers that live OUTSIDE the executor pool through the solve
+// window (formed P/Q outputs, the cre/des and A/B regions, the A/B stash, the forming scratch).
+// The driver sets it before each bond's GPU plan; the plan reserves it next to d_op, Ψ/σ and
+// the Davidson subspace so the U/V budget never hands out VRAM these buffers already hold.
+void gpu_bs_set_external_resident_bytes(std::size_t bytes);
+std::size_t gpu_bs_external_resident_bytes();
+// Largest per-bond FORMED operator set seen so far (bytes). This is the set a solve either holds
+// resident on the device or would have to stream in per apply, so it is the numerator of the
+// streaming bandwidth demand the profile reports.
+std::size_t gpu_bs_formed_peak_bytes();
 
 }  // namespace dmrg

@@ -3,6 +3,7 @@
 #include <string>
 
 #include "qops/blockvec.hpp"
+#include "qops/cuda_gemm.hpp"
 #include "qops/qops.hpp"
 #include "qops/renorm_bs.hpp"
 
@@ -45,6 +46,14 @@ class BlockPager {
     void save_ab(char side, int idx,
                  const std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& ops) const;
     void load_ab(char side, int idx, RenormBlock& b) const;
+    // Device hydration (A/B host-offload + GPU): stream the spill file straight into the
+    // process-wide A/B device region -- the host store KEEPS its stubs. Each full operator is
+    // a bounded transient (read -> pinned upload -> freed); its blocks land at `cursor`
+    // (doubles) in `dev` and are registered on the stub's block pointers, so every GPU
+    // consumer resolves them through the region fallback (qops_ab_ctx_set). Returns the
+    // advanced cursor.
+    std::size_t load_ab_device(char side, int idx, RenormBlock& b, GpuBondCtx& reg,
+                               double* dev, std::size_t cursor) const;
     bool has_ab(char side, int idx) const;
 
     const std::string& dir() const { return dir_; }

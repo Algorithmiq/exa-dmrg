@@ -23,12 +23,24 @@ double rss_vmhwm_mb();  // peak VmRSS (VmHWM) in MB — kernel high-water, monot
 void rss_mark();       // fold the current VmRSS into the sweep peak (the sampler does this too)
 void rss_reset();      // per sweep: reset the sweep peak and the per-phase sweep table
 double rss_peak_mb();  // peak VmRSS since the last rss_reset (marks + samples)
+// Host memory of the MACHINE, in MB (0 if /proc is unavailable): total installed and currently
+// available. A cache that must not push a rank into swap sizes itself against a share of these.
+double rss_mem_total_mb();
+double rss_mem_available_mb();
 
 // Phase stack. Thread-local: the sampler reads the stack of the thread that called
 // rss_sampler_start (the sweep driver's thread); other threads' pushes are inert.
 void rss_phase_push(const char* name);  // `name` must outlive the phase (string literals)
 void rss_phase_pop();
 void rss_phase_clear();  // run entry: drop stale entries left by an exception unwinding past a push
+// Innermost active phase name, nullptr when none. Any accounting that happens deep inside a shared
+// helper (a transport, an allocator) can name the phase that is actually paying for it without the
+// caller having to thread a label through.
+const char* rss_phase_top();
+// Fatal-signal report: on SIGSEGV/SIGBUS print the tag, the innermost phase, the faulting address
+// and the call stack, then let the default action run (the process still dies with the signal,
+// so the launcher sees it). Without it a launcher shows only which task died, not where.
+void rss_install_crash_handler(const std::string& tag);
 struct RssPhase {
     explicit RssPhase(const char* n) { rss_phase_push(n); }
     ~RssPhase() { rss_phase_pop(); }

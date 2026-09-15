@@ -12,6 +12,8 @@
 #include "qops/session.hpp"
 
 #include <algorithm>
+#include "common/rssmark.hpp" // RssPhase — names the post-sweep completions for the crash report
+
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -19,7 +21,7 @@
 #include <string>
 #include <utility>
 
-#include "qops/blocksparse.hpp"  // kSiteQN — the trivial edge-isometry quantum numbers
+#include "qops/blocksparse.hpp" // kSiteQN — the trivial edge-isometry quantum numbers
 #include "qops/mpi.hpp"
 
 namespace dmrg {
@@ -31,26 +33,25 @@ QopsSession::QopsSession(FCIDUMP fd, int n_elec, int two_sz, QopsOptions opts)
       two_sz_(two_sz),
       dw_(std::numeric_limits<double>::quiet_NaN()) {}
 
-double QopsSession::compute(int max_bond, int n_sweeps, int warmup_bond, double e_conv,
-                            std::vector<double> noise) {
-    cleanup();  // at most ONE retained MPS — drop the previous state (and its scratch) first
+double QopsSession::compute(int max_bond, int n_sweeps, int warmup_bond, double e_conv, std::vector<double> noise) {
+    cleanup(); // at most ONE retained MPS — drop the previous state (and its scratch) first
     QopsOptions o = opts_;
     o.warmup_bond = warmup_bond;
     o.e_conv = e_conv;
     o.noise = std::move(noise);
     const double e = run_dmrg_qops(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
-    dw_ = qops_last_dw();  // the final sweep's max — pairs with `e` for extrapolation
+    dw_ = qops_last_dw(); // the final sweep's max — pairs with `e` for extrapolation
     sweeps_done_ = qops_last_sweeps();
     converged_ = qops_last_converged();
     return e;
 }
 
-double QopsSession::project(int max_bond, int n_sweeps, double e_conv,
-                            std::vector<double> noise) {
+double QopsSession::project(int max_bond, int n_sweeps, double e_conv, std::vector<double> noise) {
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
-    if (n_sweeps < 1) throw std::runtime_error("QopsSession: project needs n_sweeps >= 1");
-    measured_ = false;  // the projected state replaces the measured one
+    if (n_sweeps < 1)
+        throw std::runtime_error("QopsSession: project needs n_sweeps >= 1");
+    measured_ = false; // the projected state replaces the measured one
     meas_ = Measurements();
     rdm_done_ = false;
     rdm_ = RdmResults();
@@ -68,20 +69,19 @@ double QopsSession::project(int max_bond, int n_sweeps, double e_conv,
     return e;
 }
 
-double QopsSession::restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv,
-                            std::vector<double> noise) {
+double QopsSession::restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv, std::vector<double> noise) {
     if (!st_.valid())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
-    if (n_sweeps < 1) throw std::runtime_error("QopsSession: restart needs n_sweeps >= 1");
+    if (n_sweeps < 1)
+        throw std::runtime_error("QopsSession: restart needs n_sweeps >= 1");
     // The isometry chain is indexed by chain site, so a different orbital count cannot describe
     // the same chain. Reject rather than let the driver's per-site dimension check report it as a
     // corrupt trial chain — the caller passed the wrong active space, and saying so is more useful.
     if (fd.norb != st_.K)
-        throw std::runtime_error("QopsSession: restart integrals span " + std::to_string(fd.norb) +
-                                 " orbitals, the retained MPS " + std::to_string(st_.K));
+        throw std::runtime_error("QopsSession: restart integrals span " + std::to_string(fd.norb)
+                                 + " orbitals, the retained MPS " + std::to_string(st_.K));
     if (fd.uhf != fd_.uhf)
-        throw std::runtime_error(
-            "QopsSession: restart cannot switch between restricted and unrestricted integrals");
+        throw std::runtime_error("QopsSession: restart cannot switch between restricted and unrestricted integrals");
     // The retained observables describe the OLD Hamiltonian's state — drop them before the state
     // they belong to disappears, exactly as project() does.
     measured_ = false;
@@ -112,7 +112,8 @@ namespace {
 std::vector<SZ> expand_secs(const std::vector<SecRange>& secs, int dim) {
     std::vector<SZ> qn(static_cast<std::size_t>(dim));
     for (const SecRange& s : secs)
-        for (int i = 0; i < s.len; ++i) qn[static_cast<std::size_t>(s.start + i)] = s.q;
+        for (int i = 0; i < s.len; ++i)
+            qn[static_cast<std::size_t>(s.start + i)] = s.q;
     return qn;
 }
 // std::to_string prints 6 decimals, so every violation near a 1e-10 tolerance would read
@@ -122,18 +123,16 @@ std::string sci(double v) {
     std::snprintf(buf, sizeof buf, "%.3e", v);
     return buf;
 }
-}  // namespace
+} // namespace
 
 std::vector<MpsSite> QopsSession::export_mps() const {
     if (!st_.valid())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
     std::vector<MpsSite> chain;
     for (int k = 1; k <= st_.K - 2; ++k) {
-        const BlockC bc = st_.use_ooc ? st_.pager->load_blockc("Ce", k)
-                                      : st_.CenvBc[static_cast<std::size_t>(k)];
+        const BlockC bc = st_.use_ooc ? st_.pager->load_blockc("Ce", k) : st_.CenvBc[static_cast<std::size_t>(k)];
         if (bc.empty() || bc.sysSide)
-            throw std::runtime_error("QopsSession: export_mps has no env isometry at site " +
-                                     std::to_string(k));
+            throw std::runtime_error("QopsSession: export_mps has no env isometry at site " + std::to_string(k));
         MpsSite s;
         s.site = k;
         s.c = bc.to_dense();
@@ -144,22 +143,27 @@ std::vector<MpsSite> QopsSession::export_mps() const {
     return chain;
 }
 
-double QopsSession::trial_mps(const std::vector<MpsSite>& chain, int max_bond, int n_sweeps,
-                             double e_conv, double tol, std::vector<double> noise) {
+double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
+                              int max_bond,
+                              int n_sweeps,
+                              double e_conv,
+                              double tol,
+                              std::vector<double> noise) {
     const int K = fd_.norb;
-    if (n_sweeps < 1) throw std::runtime_error("QopsSession: trial_mps needs n_sweeps >= 1");
+    if (n_sweeps < 1)
+        throw std::runtime_error("QopsSession: trial_mps needs n_sweeps >= 1");
     const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
     // Sites 1..K-2, each exactly once, ascending — the order the warm-up consumes them in, so an
     // out-of-order chain is a caller mistake worth naming rather than sorting away.
     const int want = std::max(0, K - 2);
     if (static_cast<int>(chain.size()) != want)
-        bad("trial_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) +
-            ") for " + std::to_string(K) + " orbitals, got " + std::to_string(chain.size()));
+        bad("trial_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) + ") for "
+            + std::to_string(K) + " orbitals, got " + std::to_string(chain.size()));
     for (int i = 0; i < want; ++i)
         if (chain[static_cast<std::size_t>(i)].site != i + 1)
-            bad("trial_mps site " + std::to_string(i) + " of the chain is labelled " +
-                std::to_string(chain[static_cast<std::size_t>(i)].site) + ", expected " +
-                std::to_string(i + 1) + " (the chain must be ascending, sites 1..K-2)");
+            bad("trial_mps site " + std::to_string(i) + " of the chain is labelled "
+                + std::to_string(chain[static_cast<std::size_t>(i)].site) + ", expected " + std::to_string(i + 1)
+                + " (the chain must be ascending, sites 1..K-2)");
     // fabs(NaN) > tol is false, so every check below waves a non-finite entry through. It also
     // breaks the checksum compare (NaN != NaN), which would report a rank disagreement that
     // is not one.
@@ -167,8 +171,7 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain, int max_bond, i
         const std::vector<double>& d = s.c.data();
         for (std::size_t i = 0; i < d.size(); ++i)
             if (!std::isfinite(d[i]))
-                bad("trial_mps site " + std::to_string(s.site) + ": C element " +
-                    std::to_string(i) + " is not finite");
+                bad("trial_mps site " + std::to_string(s.site) + ": C element " + std::to_string(i) + " is not finite");
     }
     // Under MPI every rank must pass the IDENTICAL chain: the isometries fix the renormalized
     // bases, ranks that disagree build different block structures and the per-Davidson-iteration
@@ -177,18 +180,22 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain, int max_bond, i
     // vector), and reporting it beats papering over it.
     if (qops_mpi().size > 1) {
         double sum = 0.0;
-        for (const MpsSite& s : chain) {  // fixed traversal → deterministic summation order
+        for (const MpsSite& s : chain) { // fixed traversal → deterministic summation order
             sum += s.site + 7.0 * s.c.rows() + 13.0 * s.c.cols();
             const std::vector<double>& d = s.c.data();
-            for (std::size_t i = 0; i < d.size(); ++i) sum += d[i] * static_cast<double>(i % 97 + 1);
-            for (const SZ& q : s.block_qn) sum += 3.0 * q.n + 5.0 * q.two_sz;
-            for (const SZ& q : s.kept_qn) sum += 11.0 * q.n + 17.0 * q.two_sz;
+            for (std::size_t i = 0; i < d.size(); ++i)
+                sum += d[i] * static_cast<double>(i % 97 + 1);
+            for (const SZ& q : s.block_qn)
+                sum += 3.0 * q.n + 5.0 * q.two_sz;
+            for (const SZ& q : s.kept_qn)
+                sum += 11.0 * q.n + 17.0 * q.two_sz;
         }
         double root = sum;
         qops_bcast_double(root);
         int differs = (sum == root) ? 0 : 1;
         qops_allreduce_max(differs);
-        if (differs) bad("trial_mps was given a different chain on different ranks");
+        if (differs)
+            bad("trial_mps was given a different chain on different ranks");
     }
     // Build (and check) every BlockC BEFORE touching the session: a rejected chain must leave a
     // retained MPS intact, so nothing below this loop can throw.
@@ -198,44 +205,42 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain, int max_bond, i
         const MpsSite& s = chain[static_cast<std::size_t>(k - 1)];
         const std::string at = "trial_mps site " + std::to_string(k) + ": ";
         const int bd = static_cast<int>(s.block_qn.size()), kd = static_cast<int>(s.kept_qn.size());
-        if (kd == 0 || bd == 0) bad(at + "empty basis (blockDim/keptDim must be > 0)");
+        if (kd == 0 || bd == 0)
+            bad(at + "empty basis (blockDim/keptDim must be > 0)");
         if (s.c.rows() != 4 * bd || s.c.cols() != kd)
-            bad(at + "C is " + std::to_string(s.c.rows()) + "x" + std::to_string(s.c.cols()) +
-                ", expected " + std::to_string(4 * bd) + "x" + std::to_string(kd) +
-                " (4*|block_qn| x |kept_qn|)");
-        if (kd > 4 * bd) bad(at + "keeps more states than the grown basis has");
+            bad(at + "C is " + std::to_string(s.c.rows()) + "x" + std::to_string(s.c.cols()) + ", expected "
+                + std::to_string(4 * bd) + "x" + std::to_string(kd) + " (4*|block_qn| x |kept_qn|)");
+        if (kd > 4 * bd)
+            bad(at + "keeps more states than the grown basis has");
         // The two names of one basis must agree: site k's block basis IS site k+1's kept basis,
         // and the chain terminates on init_renorm_block, whose basis is exactly kSiteQN. A
         // dimension-only check (what the driver does) passes on two different bases of equal size.
-        const std::vector<SZ>& below =
-            (k == K - 2) ? edge_qn : chain[static_cast<std::size_t>(k)].kept_qn;
+        const std::vector<SZ>& below = (k == K - 2) ? edge_qn : chain[static_cast<std::size_t>(k)].kept_qn;
         if (s.block_qn != below)
-            bad(at + (k == K - 2
-                          ? "block basis is not the 4-state site basis the chain terminates on"
-                          : "block basis disagrees with site " + std::to_string(k + 1) +
-                                "'s kept basis"));
+            bad(at
+                + (k == K - 2 ? "block basis is not the 4-state site basis the chain terminates on"
+                              : "block basis disagrees with site " + std::to_string(k + 1) + "'s kept basis"));
         // Sector-ORDERED: each distinct QN one contiguous run. sector_ranges() groups maximal
         // runs, so an interleaved basis becomes duplicate sectors — structurally valid, wrong.
         for (int m = 1; m < kd; ++m)
-            if (!(s.kept_qn[static_cast<std::size_t>(m)] ==
-                  s.kept_qn[static_cast<std::size_t>(m - 1)]))
+            if (!(s.kept_qn[static_cast<std::size_t>(m)] == s.kept_qn[static_cast<std::size_t>(m - 1)]))
                 for (int p = 0; p < m - 1; ++p)
-                    if (s.kept_qn[static_cast<std::size_t>(p)] ==
-                        s.kept_qn[static_cast<std::size_t>(m)])
-                        bad(at + "kept basis is not sector-ordered (sector of state " +
-                            std::to_string(m) + " reappears after an interruption)");
+                    if (s.kept_qn[static_cast<std::size_t>(p)] == s.kept_qn[static_cast<std::size_t>(m)])
+                        bad(at + "kept basis is not sector-ordered (sector of state " + std::to_string(m)
+                            + " reappears after an interruption)");
         // Sector purity, and with it the validity of blockc_from_dense's dominant-row inference:
         // all of column m's weight must sit on rows whose QN is kept_qn[m].
         for (int a = 0; a < 4; ++a)
             for (int r = 0; r < bd; ++r) {
                 const SZ q = kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)];
                 for (int m = 0; m < kd; ++m) {
-                    if (q == s.kept_qn[static_cast<std::size_t>(m)]) continue;
+                    if (q == s.kept_qn[static_cast<std::size_t>(m)])
+                        continue;
                     const double v = s.c(a * bd + r, m);
                     if (std::fabs(v) > tol)
-                        bad(at + "kept state " + std::to_string(m) + " is labelled " +
-                            s.kept_qn[static_cast<std::size_t>(m)].str() + " but carries weight " +
-                            sci(v) + " in sector " + q.str());
+                        bad(at + "kept state " + std::to_string(m) + " is labelled "
+                            + s.kept_qn[static_cast<std::size_t>(m)].str() + " but carries weight " + sci(v)
+                            + " in sector " + q.str());
                 }
             }
         // CᵀC = 1, evaluated PER SECTOR. Two reasons, and the second is the real one:
@@ -260,19 +265,18 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain, int max_bond, i
                         const int row = a * bd + r;
                         for (int m = 0; m < sec.len; ++m) {
                             const double v = s.c(row, sec.start + m);
-                            if (v == 0.0) continue;
+                            if (v == 0.0)
+                                continue;
                             for (int n = m; n < sec.len; ++n)
-                                g[static_cast<std::size_t>(m) * sec.len + n] +=
-                                    v * s.c(row, sec.start + n);
+                                g[static_cast<std::size_t>(m) * sec.len + n] += v * s.c(row, sec.start + n);
                         }
                     }
                 for (int m = 0; m < sec.len; ++m)
                     for (int n = m; n < sec.len; ++n) {
                         const double ov = g[static_cast<std::size_t>(m) * sec.len + n];
                         if (std::fabs(ov - (m == n ? 1.0 : 0.0)) > tol)
-                            bad(at + "C is not orthonormal: <" +
-                                std::to_string(sec.start + m) + "|" +
-                                std::to_string(sec.start + n) + "> = " + sci(ov));
+                            bad(at + "C is not orthonormal: <" + std::to_string(sec.start + m) + "|"
+                                + std::to_string(sec.start + n) + "> = " + sci(ov));
                     }
             }
         }
@@ -280,12 +284,11 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain, int max_bond, i
         std::vector<SZ> qn(static_cast<std::size_t>(4 * bd));
         for (int a = 0; a < 4; ++a)
             for (int r = 0; r < bd; ++r)
-                qn[static_cast<std::size_t>(a * bd + r)] =
-                    kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)];
+                qn[static_cast<std::size_t>(a * bd + r)] = kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)];
         env[static_cast<std::size_t>(k)] = blockc_from_dense(s.c, qn, bd, /*sysSide=*/false);
     }
 
-    cleanup();  // at most ONE retained MPS, exactly as compute() does
+    cleanup(); // at most ONE retained MPS, exactly as compute() does
     st_.K = K;
     st_.n_elec = n_elec_;
     st_.two_sz = two_sz_;
@@ -303,8 +306,7 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain, int max_bond, i
         // create it, which it only does for a non-resume run) is the one piece a fresh trial
         // start needs
         // that a restart() gets for free from the previous run's pager.
-        st_.pager = std::make_unique<BlockPager>(
-            opts_.scratch_dir.empty() ? ooc_scratch_root() : opts_.scratch_dir);
+        st_.pager = std::make_unique<BlockPager>(opts_.scratch_dir.empty() ? ooc_scratch_root() : opts_.scratch_dir);
         st_.ooc = std::make_unique<AsyncOoc>(*st_.pager, opts_.cfg.async_ooc);
         for (int k = 1; k <= K - 2; ++k)
             st_.pager->save_blockc("Ce", k, st_.CenvBc[static_cast<std::size_t>(k)]);
@@ -325,21 +327,25 @@ namespace {
 // onto the init block's basis is the 4×4 identity (the init basis is the site basis).
 BlockC edge_blockc(bool sysSide) {
     DenseMatrix I4(4, 4, 0.0);
-    for (int i = 0; i < 4; ++i) I4(i, i) = 1.0;
+    for (int i = 0; i < 4; ++i)
+        I4(i, i) = 1.0;
     const std::vector<SZ> qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
     return blockc_from_dense(I4, qn, /*blockDim=*/1, sysSide);
 }
 
-double vn_entropy(std::vector<double> ev) {  // von-Neumann entropy of a spectrum (nats)
+double vn_entropy(std::vector<double> ev) { // von-Neumann entropy of a spectrum (nats)
     double S = 0.0;
     for (double p : ev)
-        if (p > 1e-15) S -= p * std::log(p);
+        if (p > 1e-15)
+            S -= p * std::log(p);
     return S;
 }
 double binary_entropy(double p) {
     double S = 0.0;
-    if (p > 1e-15) S -= p * std::log(p);
-    if (1.0 - p > 1e-15) S -= (1.0 - p) * std::log(1.0 - p);
+    if (p > 1e-15)
+        S -= p * std::log(p);
+    if (1.0 - p > 1e-15)
+        S -= (1.0 - p) * std::log(1.0 - p);
     return S;
 }
 
@@ -353,21 +359,26 @@ struct SweepMeasureHook final : MeasureHook {
     RdmPass* rdm = nullptr;
     SpatialMiPass* mi = nullptr;
     int K = 0;
-    void bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb, int b,
-              const BlockC* cs) override {
-        if (meas) meas->bond(psi, Lb, b);
-        if (rdm) rdm->bond(psi, Lb, Rb, b);
+    // Only the RDM pass reads the environment block: the energy and mutual-information passes
+    // take the system block alone (MeasureSweep::bond / SpatialMiPass::bond).
+    bool needs_env_ab() const override { return rdm != nullptr; }
+    void bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb, int b, const BlockC* cs) override {
+        if (meas)
+            meas->bond(psi, Lb, b);
+        if (rdm)
+            rdm->bond(psi, Lb, Rb, b);
         if (mi) {
             if (b == 0) {
                 const BlockC e = edge_blockc(/*sysSide=*/true);
                 mi->bond(psi, Lb, b, K > 2 ? &e : nullptr);
-            } else {
+            }
+            else {
                 mi->bond(psi, Lb, b, b < K - 2 ? cs : nullptr);
             }
         }
     }
 };
-}  // namespace
+} // namespace
 
 void QopsSession::measurement_sweep(bool want_rdm, bool want_mi) {
     if (!st_.valid() || st_.psi0.empty())
@@ -377,16 +388,18 @@ void QopsSession::measurement_sweep(bool want_rdm, bool want_mi) {
     const int nswp = st_.psi_fwd ? 2 : 1;
     MeasureSweep meas(true, st_.K, fd_.uhf);
     std::unique_ptr<RdmPass> rdm;
-    if (want_rdm) rdm = std::make_unique<RdmPass>(st_.K);
+    if (want_rdm)
+        rdm = std::make_unique<RdmPass>(st_.K, opts_.gpu);
     std::unique_ptr<SpatialMiPass> mi;
-    if (want_mi) mi = std::make_unique<SpatialMiPass>(st_.K);
+    if (want_mi)
+        mi = std::make_unique<SpatialMiPass>(st_.K);
     SweepMeasureHook hook;
     hook.meas = &meas;
     hook.rdm = rdm.get();
     hook.mi = mi.get();
     hook.K = st_.K;
     QopsOptions o = opts_;
-    o.e_conv = 0.0;  // the hooked run must execute exactly nswp sweeps (driver contract)
+    o.e_conv = 0.0; // the hooked run must execute exactly nswp sweeps (driver contract)
     // The measurement must not alter compute()'s reported figures — the state advances by one
     // (variationally never worse) sweep, but E/DW/sweeps/converged keep describing the compute.
     const double dw_keep = dw_;
@@ -396,14 +409,19 @@ void QopsSession::measurement_sweep(bool want_rdm, bool want_mi) {
     dw_ = dw_keep;
     sweeps_done_ = sweeps_keep;
     converged_ = conv_keep;
-    meas.finish();  // completes the cross-rank partials, publishes + logs (rank 0)
-    meas_ = qops_measurements();
-    measured_ = true;
+    { // Named phases, so a fault in these completions is reported against them.
+        RssPhase _m("measure/finish");
+        meas.finish(); // completes the cross-rank partials, publishes + logs (rank 0)
+        meas_ = qops_measurements();
+        measured_ = true;
+    }
     if (rdm) {
+        RssPhase _r("measure/rdm-finish");
         rdm_ = rdm->finish();
         rdm_done_ = true;
     }
     if (mi) {
+        RssPhase _i("measure/mi-finish");
         mi_s2_ = mi->finish();
         mi_done_ = true;
     }
@@ -415,7 +433,7 @@ std::vector<double> QopsSession::mutual_information(bool spin_orbital) {
         return g[((static_cast<std::size_t>(p) * K + q) * K + r) * K + s];
     };
     if (spin_orbital) {
-        ensure_rdm();  // this variant assembles exactly from the 1-/2-RDMs
+        ensure_rdm(); // this variant assembles exactly from the 1-/2-RDMs
         // Two-SPIN-orbital RDMs assemble EXACTLY from the 1-/2-RDMs: in a fixed (N, 2Sz) sector
         // the 4×4 pair matrix is diagonal except the single-occupation off-diagonal γ^σ_pq (only
         // for equal spins). Eigenvalues: ⟨nn⟩, 1−n_u−n_v+⟨nn⟩, and the 2×2 block
@@ -426,9 +444,11 @@ std::vector<double> QopsSession::mutual_information(bool spin_orbital) {
             const std::vector<double>& d = sp == 0 ? rdm_.dm1a : rdm_.dm1b;
             return d[static_cast<std::size_t>(p) * K + p];
         };
-        auto nn = [&](int p, int sp, int q, int sq) {  // ⟨n_{pσ} n_{qτ}⟩
-            if (sp == 0 && sq == 0) return d2(rdm_.dm2aa, p, p, q, q);
-            if (sp == 1 && sq == 1) return d2(rdm_.dm2bb, p, p, q, q);
+        auto nn = [&](int p, int sp, int q, int sq) { // ⟨n_{pσ} n_{qτ}⟩
+            if (sp == 0 && sq == 0)
+                return d2(rdm_.dm2aa, p, p, q, q);
+            if (sp == 1 && sq == 1)
+                return d2(rdm_.dm2bb, p, p, q, q);
             return sp == 0 ? d2(rdm_.dm2ab, p, p, q, q) : d2(rdm_.dm2ab, q, q, p, p);
         };
         for (int u = 0; u < n; ++u)
@@ -452,7 +472,8 @@ std::vector<double> QopsSession::mutual_information(bool spin_orbital) {
     // ---- Spatial: two-orbital RDMs via the aux-transition pass (rdm.hpp). Measurement-sweep
     // mode evaluates the pass during the sweep (hook) and caches the pair entropies.
     if (opts_.cfg.measure_sweep != 0) {
-        if (!mi_done_) measurement_sweep(/*want_rdm=*/rdm_done_, /*want_mi=*/true);
+        if (!mi_done_)
+            measurement_sweep(/*want_rdm=*/rdm_done_, /*want_mi=*/true);
         std::vector<double> I(static_cast<std::size_t>(K) * K, 0.0);
         for (int p = 0; p < K; ++p)
             for (int qq = p + 1; qq < K; ++qq) {
@@ -466,13 +487,15 @@ std::vector<double> QopsSession::mutual_information(bool spin_orbital) {
     }
     // Legacy walk: the pass must run FORWARD (its aux recursion grows the L side), so a
     // forward-ending run's state is first transported silently back to bond 0.
-    ensure_measured();  // S1 per spatial orbital (the dot-probability pass)
+    ensure_measured(); // S1 per spatial orbital (the dot-probability pass)
     auto loadCs = [&](int b) -> BlockC {
-        if (!st_.use_ooc) return st_.CsysBc[static_cast<std::size_t>(b)];
+        if (!st_.use_ooc)
+            return st_.CsysBc[static_cast<std::size_t>(b)];
         return st_.pager->load_blockc("Cs", b);
     };
     auto loadCe = [&](int b) -> BlockC {
-        if (!st_.use_ooc) return st_.CenvBc[static_cast<std::size_t>(b)];
+        if (!st_.use_ooc)
+            return st_.CenvBc[static_cast<std::size_t>(b)];
         return st_.pager->load_blockc("Ce", b);
     };
     auto check = [](const DotBlockVec& psi) {
@@ -492,7 +515,8 @@ std::vector<double> QopsSession::mutual_information(bool spin_orbital) {
     for (int b = 0; b <= K - 2; ++b) {
         // Cs[b] carries the transport to bond b+1 AND the aux absorption of orbital b.
         BlockC cs;
-        if (b < K - 2) cs = (b == 0) ? edge_blockc(/*sysSide=*/true) : loadCs(b);
+        if (b < K - 2)
+            cs = (b == 0) ? edge_blockc(/*sysSide=*/true) : loadCs(b);
         pass.bond(psi, load_L(b), b, b < K - 2 ? &cs : nullptr);
         if (b < K - 2) {
             const BlockC ce = (b + 2 <= K - 2) ? loadCe(b + 2) : edge_blockc(/*sysSide=*/false);
@@ -514,7 +538,7 @@ std::vector<double> QopsSession::mutual_information(bool spin_orbital) {
 }
 
 void QopsSession::cleanup() {
-    st_ = SessionState();  // ooc drains, then the pager removes the scratch directory
+    st_ = SessionState(); // ooc drains, then the pager removes the scratch directory
     measured_ = false;
     meas_ = Measurements();
     rdm_done_ = false;
@@ -539,20 +563,26 @@ std::vector<double> QopsSession::spin_orbital_entropy() {
 }
 
 const RenormBlock& QopsSession::load_L(int b) {
-    if (b == 0) return st_.vac;
-    if (!st_.use_ooc) return st_.Lblk[static_cast<std::size_t>(b - 1)];
-    scratch_blk_ = st_.ooc->ensure('L', b - 1);  // transient — replaced at the next load
+    if (b == 0)
+        return st_.vac;
+    if (!st_.use_ooc)
+        return st_.Lblk[static_cast<std::size_t>(b - 1)];
+    scratch_blk_ = st_.ooc->ensure('L', b - 1); // transient — replaced at the next load
     // A/B host-offload: the stored block carries stubs — hydrate from the pager spill (the
     // measurement/RDM passes read B/A values).
-    if (scratch_blk_.ab_stub) st_.pager->load_ab('L', b - 1, scratch_blk_);
+    if (scratch_blk_.ab_stub)
+        st_.pager->load_ab('L', b - 1, scratch_blk_);
     return scratch_blk_;
 }
 
 const RenormBlock& QopsSession::load_R(int b) {
-    if (b == st_.K - 2) return st_.vac;
-    if (!st_.use_ooc) return st_.Rblk[static_cast<std::size_t>(b + 2)];
+    if (b == st_.K - 2)
+        return st_.vac;
+    if (!st_.use_ooc)
+        return st_.Rblk[static_cast<std::size_t>(b + 2)];
     scratch_blk_ = st_.ooc->ensure('R', b + 2);
-    if (scratch_blk_.ab_stub) st_.pager->load_ab('R', b + 2, scratch_blk_);
+    if (scratch_blk_.ab_stub)
+        st_.pager->load_ab('R', b + 2, scratch_blk_);
     return scratch_blk_;
 }
 
@@ -563,11 +593,13 @@ void QopsSession::walk_bonds(const std::function<void(const DotBlockVec&, int)>&
 
     // Isometry access, OOC-transparent. Loaded copies are per-bond transients.
     auto loadCs = [&](int b) -> BlockC {
-        if (!st_.use_ooc) return st_.CsysBc[static_cast<std::size_t>(b)];
+        if (!st_.use_ooc)
+            return st_.CsysBc[static_cast<std::size_t>(b)];
         return st_.pager->load_blockc("Cs", b);
     };
     auto loadCe = [&](int b) -> BlockC {
-        if (!st_.use_ooc) return st_.CenvBc[static_cast<std::size_t>(b)];
+        if (!st_.use_ooc)
+            return st_.CenvBc[static_cast<std::size_t>(b)];
         return st_.pager->load_blockc("Ce", b);
     };
     auto check = [](const DotBlockVec& psi) {
@@ -587,7 +619,8 @@ void QopsSession::walk_bonds(const std::function<void(const DotBlockVec&, int)>&
             check(psi);
             visit(psi, b);
         }
-    } else {
+    }
+    else {
         // Retained at bond K-2 (forward-ending run) → transport BACKWARD: Ψ_{b-1} =
         // predict_backward_bs(Ψ_b, Cs[b-1], Ce[b+1]). The Cs chain is FRESH from the run's last
         // (forward) half — consistent with the stored L blocks the measurement reads.
@@ -602,7 +635,8 @@ void QopsSession::walk_bonds(const std::function<void(const DotBlockVec&, int)>&
 }
 
 void QopsSession::ensure_measured() {
-    if (measured_) return;
+    if (measured_)
+        return;
     if (opts_.cfg.measure_sweep != 0) {
         // Refresh every already-cached pass in the same sweep so all results describe one state.
         measurement_sweep(/*want_rdm=*/rdm_done_, /*want_mi=*/mi_done_);
@@ -610,13 +644,14 @@ void QopsSession::ensure_measured() {
     }
     MeasureSweep meas(true, st_.K, fd_.uhf);
     walk_bonds([&](const DotBlockVec& psi, int b) { meas.bond(psi, load_L(b), b); });
-    meas.finish();  // completes the cross-rank partials, publishes + logs (rank 0)
+    meas.finish(); // completes the cross-rank partials, publishes + logs (rank 0)
     meas_ = qops_measurements();
     measured_ = true;
 }
 
 void QopsSession::ensure_rdm() {
-    if (rdm_done_) return;
+    if (rdm_done_)
+        return;
     // Multi-rank: NO store is ever completed or transferred. The element→bond assignment
     // guarantees at most ONE owned-share object per element (the R-side A/B pair; the L side
     // uses replicated cre/des only), so RdmPass evaluates each element on that pair's owner
@@ -631,7 +666,7 @@ void QopsSession::ensure_rdm() {
     walk_bonds([&](const DotBlockVec& psi, int b) {
         // load_R first: load_L and load_R share the OOC scratch slot, and RdmPass reads both —
         // hold the R block in a local copy for the bond.
-        const RenormBlock Rb = load_R(b);  // copy (transient under OOC anyway)
+        const RenormBlock Rb = load_R(b); // copy (transient under OOC anyway)
         pass.bond(psi, load_L(b), Rb, b);
     });
     rdm_ = pass.finish();
@@ -673,11 +708,11 @@ double QopsSession::measure_s2_ovlp(const std::vector<double>& ab_ovlp) {
         for (int j = 0; j < K; ++j)
             for (int kk = 0; kk < K; ++kk)
                 for (int l = 0; l < K; ++l) {
-                    sxy -= at(dab, kk, j, i, l) * W(j, i) * W(kk, l);  // baab · ovlpba · ovlpab
-                    sxy -= at(dab, i, l, kk, j) * W(i, j) * W(l, kk);  // abba · ovlpab · ovlpba
+                    sxy -= at(dab, kk, j, i, l) * W(j, i) * W(kk, l); // baab · ovlpba · ovlpab
+                    sxy -= at(dab, i, l, kk, j) * W(i, j) * W(l, kk); // abba · ovlpab · ovlpba
                 }
     const double ssxy = 0.5 * (sxy + na + nb);
     return ssz + ssxy;
 }
 
-}  // namespace dmrg
+} // namespace dmrg

@@ -42,6 +42,9 @@ struct RdmResults {
     int K = 0;
     std::vector<double> dm1a, dm1b;           // K·K, pyscf layout (see header comment)
     std::vector<double> dm2aa, dm2ab, dm2bb;  // K⁴, pyscf layout
+    // Largest deviation of the grouped evaluation from the per-element reference over every
+    // element and rank; -1 unless the cross-check (config rdm_verify) ran.
+    double verify_max_dev = -1.0;
     bool valid() const { return K > 0; }
 };
 
@@ -72,7 +75,9 @@ int rdm_bond(const std::vector<ElemOp>& ops, int K);
 // allreduces the partial arrays, so every rank returns the full result.
 class RdmPass {
   public:
-    explicit RdmPass(int K);
+    // device: evaluate the grouped sandwich on the GPU (the run's own GPU mode; the host
+    // evaluator stays the reference and runs whenever this is false).
+    explicit RdmPass(int K, bool device = false);
     void bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb, int b);
     RdmResults finish();
 
@@ -83,6 +88,12 @@ class RdmPass {
     // Only elements with (p,q,r,s) ≤ its hermitian mirror (s,r,q,p) are evaluated; finish()
     // fills the rest (real wavefunction).
     std::vector<double> g1_[2], g2_[3];
+    // Pass statistics (this rank): operators fetched out of the cre/des device region, and the
+    // group and demand counts that set the grouped sandwich's cost.
+    double fetch_n_ = 0.0, fetch_doubles_ = 0.0;
+    double group_n_ = 0.0, demand_n_ = 0.0;
+    double verify_max_ = 0.0;  // cross-check: worst |grouped - reference| so far (this rank)
+    bool device_ = false;
 };
 
 // ---- Spatial two-orbital RDMs / mutual information ------------------------------------------

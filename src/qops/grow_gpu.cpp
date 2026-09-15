@@ -5,6 +5,10 @@
 #include "qops/dotblocks.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <deque>
+#include <functional>
+#include <cmath>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -264,7 +268,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const std::vector<SContrib>& recipe, const std::vector<DenseMatrix>& dots,
     const std::vector<SecRange>& secs, const BlockC& C, GpuBondCtx* ab_ctx = nullptr,
     std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr, const GpuBondCtx* src_ctx = nullptr,
-    bool ab_offload = false) {
+    bool ab_offload = false, ShDevice* shd = nullptr) {
     auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
     // Group the recipe by (family, output operator key). The family tag keeps e.g. S {i,s,0,0} distinct
     // from A {i,0,0,0} in the UNIFIED call. keyList is SORTED so a chunk is a contiguous range of operators
@@ -312,6 +316,188 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
 
     std::map<std::array<int, 5>, BlockSparseOp> result;
     for (const auto& k : keyList) result[k];  // ensure every operator key is present (maybe empty)
+
+    // ---- Device-resident S/H completion (ShDevice; see dotblocks.hpp) --------------------------
+    // Rank-uniform key set (externals × spin, then H) and region layout over the OUTPUT basis:
+    // S(i,s) holds every Δq-allowed sector pair (Δq = one annihilated electron of spin s), H the
+    // diagonal ones. Keys pack into slabs of whole keys (H alone — it accumulates until the last
+    // chunk); a slab's completion starts on the collective stream as soon as this rank's plans
+    // have passed its keys (the plan list is key-sorted, so completion is monotone and every
+    // rank issues the collectives in the same slab order), and it drains — owned keys down, the
+    // rest as stubs — before its scratch slot is needed again. No chunk may span more than two
+    // slabs (the ping-pong pair); the chunk cut below enforces that.
+    const bool sh_dev = shd && qops_mpi().size > 1 && qops_cfg().sh_device != 0;
+    struct ShKey {
+        std::array<int, 5> key;               // the family-3/4 output key
+        std::map<std::array<int, 2>, long> slot;  // (bra,ket) → offset inside the key
+        std::vector<std::array<int, 4>> blocks;   // bra, ket, rows, cols in slot order
+        long off = 0, len = 0;                // region offset / length (doubles)
+        int slab = -1;
+    };
+    struct ShSlab {
+        int k0 = 0, k1 = 0;   // sh key range
+        long off0 = 0, len = 0;
+        double* buf = nullptr;
+        int ticket = -1;
+        bool begun = false, drained = false;
+    };
+    std::vector<ShKey> shk;
+    std::vector<ShSlab> shs;
+    std::unordered_map<std::array<int, 5>, int, ArrayHash> sh_index;  // output key → sh key
+    if (sh_dev) {
+        const std::vector<SecRange>& os = shd->out_secs;
+        const int nos = static_cast<int>(os.size());
+        auto add_key = [&](std::array<int, 5> key) {
+            ShKey k;
+            k.key = key;
+            for (int ob = 0; ob < nos; ++ob)
+                for (int ok = 0; ok < nos; ++ok) {
+                    bool allowed;
+                    if (key[0] == 3) {
+                        const SZ dq(-1, key[2] == 0 ? -1 : +1);
+                        allowed = os[ob].q == os[ok].q + dq;
+                    } else {
+                        allowed = ob == ok;
+                    }
+                    if (!allowed) continue;
+                    k.slot[{ob, ok}] = k.len;
+                    k.blocks.push_back({ob, ok, os[ob].len, os[ok].len});
+                    k.len += static_cast<long>(os[ob].len) * os[ok].len;
+                }
+            sh_index[key] = static_cast<int>(shk.size());
+            shk.push_back(std::move(k));
+        };
+        std::vector<int> ext(shd->externals);
+        std::sort(ext.begin(), ext.end());
+        for (int i : ext)
+            for (int sp = 0; sp < 2; ++sp) add_key({3, i, sp, 0, 0});
+        add_key({4, 0, 0, 0, 0});
+        // Slab budget: the configured comp-S slab, capped so the ping-pong pair stays within half
+        // the clean-free baseline (the same rule the forming slabs use).
+        long budget = static_cast<long>(qops_comps_slab_doubles());
+        if (const std::size_t cf = gpu_bs_clean_free_bytes())
+            budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
+        long off = 0;
+        for (std::size_t q = 0; q < shk.size(); ++q) {
+            const bool isH = shk[q].key[0] == 4;
+            if (shs.empty() || isH || shk[shs.back().k0].key[0] == 4 ||
+                shs.back().len + shk[q].len > budget) {
+                ShSlab sl;
+                sl.k0 = static_cast<int>(q);
+                sl.off0 = off;
+                shs.push_back(sl);
+            }
+            shk[q].off = off;
+            shk[q].slab = static_cast<int>(shs.size()) - 1;
+            shs.back().k1 = static_cast<int>(q) + 1;
+            shs.back().len += shk[q].len;
+            off += shk[q].len;
+        }
+        if (prof_level() >= 3 && qops_mpi().rank == 0)
+            std::fprintf(stderr, "    [growSH] device completion: %zu keys · %.0f MB in %zu slab(s)\n",
+                         shk.size(), off * 8 / 1048576.0, shs.size());
+    }
+    // Owned-key staging for the whole completion: every owned S key and the H key at a fixed
+    // pinned offset, so a slab's download is queued to the download lane the moment its
+    // completion ends and the host rebuild runs once, after the last slab. Between one completion's
+    // end and the next slab's issue nothing rank-dependent remains on the critical path.
+    std::vector<long> sh_stage_off(shk.size(), -1);
+    long sh_stage_total = 0;
+    for (std::size_t q = 0; q < shk.size(); ++q) {
+        const ShKey& k = shk[q];
+        const bool owned = k.key[0] == 4 || qops_s_term_owner(k.key[1], k.key[2]) == qops_mpi().rank;
+        if (!owned || k.len == 0) continue;
+        sh_stage_off[q] = sh_stage_total;
+        sh_stage_total += k.len;
+    }
+    double* sh_stage = gpu_pinned_stage(static_cast<std::size_t>(std::max(sh_stage_total, 1L)));
+    std::unique_ptr<double[]> sh_stage_fallback;  // no pinned memory: plain host + synchronous copies
+    if (!sh_stage) {
+        sh_stage_fallback.reset(new double[static_cast<std::size_t>(std::max(sh_stage_total, 1L))]);
+        sh_stage = sh_stage_fallback.get();
+    }
+    // Drain slab j: wait its completion and queue its owned keys to the download lane.
+    auto sh_drain = [&](int j) {
+        ShSlab& sl = shs[static_cast<std::size_t>(j)];
+        if (sl.drained) return;
+        { CProfScope _w("grow/sh_reduce");
+          gpu_allreduce_region_end(sl.ticket); }
+        CProfScope _u("grow/sh_unpack");
+        for (int q = sl.k0; q < sl.k1; ++q) {
+            const long o = sh_stage_off[static_cast<std::size_t>(q)];
+            if (o < 0) continue;  // foreign key: no values land here
+            const ShKey& k = shk[static_cast<std::size_t>(q)];
+            if (sh_stage_fallback)
+                gpu_region_download(sh_stage + o, sl.buf + (k.off - sl.off0), static_cast<std::size_t>(k.len));
+            else
+                gpu_region_download_async(sh_stage + o, sl.buf + (k.off - sl.off0),
+                                          static_cast<std::size_t>(k.len), j & 1);
+        }
+        sl.buf = nullptr;
+        sl.drained = true;
+    };
+    // After the last slab: materialize owned S keys / H on the host from the staging and stub the
+    // foreign S keys (rank-uniform structure: every Δq-allowed block, zeros included).
+    auto sh_rebuild_all = [&]() {
+        CProfScope _u("grow/sh_unpack");
+        gpu_region_download_drain();
+        for (std::size_t q = 0; q < shk.size(); ++q) {
+            const ShKey& k = shk[q];
+            const long o0 = sh_stage_off[q];
+            const bool owned = k.key[0] == 4 || qops_s_term_owner(k.key[1], k.key[2]) == qops_mpi().rank;
+            BlockSparseOp bs;
+            if (owned) {
+                for (const auto& b : k.blocks) {
+                    const long o = k.slot.at({b[0], b[1]});
+                    DenseMatrix m(b[2], b[3], 0.0);
+                    if (o0 >= 0)
+                        std::copy(sh_stage + o0 + o, sh_stage + o0 + o + static_cast<long>(b[2]) * b[3],
+                                  m.data().begin());
+                    bs.bra.push_back(b[0]);
+                    bs.ket.push_back(b[1]);
+                    bs.blk.push_back(std::move(m));
+                }
+            } else {
+                for (const auto& b : k.blocks) {
+                    bs.bra.push_back(b[0]);
+                    bs.ket.push_back(b[1]);
+                    bs.vrows.push_back(b[2]);
+                    bs.vcols.push_back(b[3]);
+                    bs.blk.emplace_back(std::min(b[2], b[3]), 1, 0.0);
+                }
+            }
+            if (k.key[0] == 4) shd->H = std::move(bs);
+            else shd->S[{k.key[1], k.key[2]}] = std::move(bs);
+        }
+    };
+    // Make slab j's buffer live (zeroed); the slot it takes belonged to slab j-2, which must be
+    // complete by then (the two-slab chunk cut guarantees it is). A rank whose recipe never
+    // touched slab j-2 still owes the collective its zero contribution, so that slab is given a
+    // buffer, begun and drained here before its slot is reused. Begins stay in slab order on every
+    // rank (the completion loop below also begins in slab order), so the collectives match.
+    std::function<void(int)> sh_ensure = [&](int j) {
+        ShSlab& sl = shs[static_cast<std::size_t>(j)];
+        if (sl.buf) return;
+        if (j >= 2) {
+            ShSlab& prev = shs[static_cast<std::size_t>(j) - 2];
+            if (!prev.drained) {
+                if (!prev.buf) sh_ensure(j - 2);
+                if (!prev.begun) {
+                    prev.ticket = gpu_allreduce_region_begin(prev.buf, static_cast<std::size_t>(prev.len));
+                    prev.begun = true;
+                }
+                sh_drain(j - 2);
+            }
+        }
+        gpu_region_slot_reuse_fence(j & 1);  // slab j-2's download may still read the slot
+        sl.buf = gpu_region_scratch_slot(static_cast<std::size_t>(std::max(sl.len, 1L)), j & 1);
+    };
+    // sh key of a plan's output key, or -1 for the other families.
+    auto sh_of = [&](int keyidx) -> int {
+        if (!sh_dev) return -1;
+        const auto it = sh_index.find(keyList[keyidx]);
+        return it == sh_index.end() ? -1 : it->second;
+    };
 
     // Per-bond device-resident operator context (paper Fig. 1c): upload the bond's stored-qop SOURCE blocks
     // (referenced by every fac's pre_reds) and the 4 C.slice blocks ONCE, resident, so each chunk's executor
@@ -709,6 +895,17 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         int hi = lo;
         std::size_t rr = 0;
         while (hi < nplan) { rr += plans[hi].res_doubles; ++hi; if (rr >= RES_BUDGET) break; }  // ≥1 sub-plan
+        if (sh_dev) {  // never span more than two S/H slabs (the ping-pong pair)
+            int first = -1;
+            for (int p = lo; p < hi; ++p) {
+                const int q = sh_of(plans[p].keyidx);
+                if (q < 0) continue;
+                const int sl = shk[static_cast<std::size_t>(q)].slab;
+                if (first < 0) first = sl;
+                if (sl > first + 1) { hi = p; break; }
+            }
+            if (hi == lo) hi = lo + 1;  // a single plan always fits
+        }
         int C1MAX = 1;  // chunk-global stage-2 color base (= max stage-1 occurrence over the chunk)
         for (int p = lo; p < hi; ++p) C1MAX = std::max(C1MAX, plans[p].c1max);
 
@@ -772,13 +969,32 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                     1, 0, 0});
             }
 
+        // Device-resident S/H: route those output blocks into their slab regions (D2D accumulate,
+        // no host download). The region layout enumerates every Δq-allowed block, so a projected
+        // block outside it means a wrong operator — fail loud.
+        std::vector<std::pair<int, double*>> route;
+        if (sh_dev) {
+            for (const Unp& u : unp) {
+                const int q = sh_of(u.keyidx);
+                if (q < 0) continue;
+                const ShKey& k = shk[static_cast<std::size_t>(q)];
+                sh_ensure(k.slab);
+                const auto it = k.slot.find({u.bra, u.ket});
+                if (it == k.slot.end())
+                    throw std::runtime_error("grow S/H: projected block outside the Δq layout");
+                const ShSlab& sl = shs[static_cast<std::size_t>(k.slab)];
+                route.push_back({u.outidx, sl.buf + (k.off - sl.off0) + it->second});
+            }
+        }
         // Executor call for this chunk: pre_reds (form facs) → GEMMs (project) → reds (R += dot·M).
         std::vector<std::vector<double>> out;
         { CProfScope _e("grow/fap_exec");
           gpu_resident_batched_gemm(op_data, op_size, res_size, gemms, out, out_size, reds, &ctx, pre_reds,
-                                    ab_stashed ? ab_ctx->stash_buffer() : nullptr, keep); }
+                                    ab_stashed ? ab_ctx->stash_buffer() : nullptr, keep, false,
+                                    route.empty() ? nullptr : &route); }
         { CProfScope _u("grow/fap_unpack");
           for (const Unp& u : unp) {
+              if (sh_dev && sh_of(u.keyidx) >= 0) continue;  // routed to the device region
               BlockSparseOp& bs = result[keyList[u.keyidx]];
               const std::array<int, 3> ak{u.keyidx, u.bra, u.ket};
               auto it = accmap.find(ak);
@@ -795,7 +1011,39 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                   for (std::size_t e = 0; e < src.size(); ++e) dst[e] += src[e];
               }
           } }
+        if (sh_dev) {
+            // Slabs whose last key lies before the next chunk's first key are complete here.
+            int next_q = static_cast<int>(shk.size());
+            if (hi < nplan) {
+                next_q = -1;
+                for (int p = hi; p < nplan && next_q < 0; ++p) next_q = sh_of(plans[p].keyidx);
+                if (next_q < 0) next_q = static_cast<int>(shk.size());
+            }
+            for (std::size_t j = 0; j < shs.size(); ++j) {
+                ShSlab& sl = shs[j];
+                if (sl.k1 > next_q) break;
+                if (sl.begun) continue;
+                sh_ensure(static_cast<int>(j));  // a slab this rank never touched still joins the sum
+                CProfScope _b("grow/sh_reduce");
+                sl.ticket = gpu_allreduce_region_begin(sl.buf, static_cast<std::size_t>(sl.len));
+                sl.begun = true;
+            }
+        }
         lo = hi;
+    }
+    if (sh_dev) {  // finish: every slab completes (untouched ones as zeros) and drains in order
+        for (std::size_t j = 0; j < shs.size(); ++j) {
+            ShSlab& sl = shs[j];
+            if (!sl.begun) {
+                sh_ensure(static_cast<int>(j));
+                CProfScope _b("grow/sh_reduce");
+                sl.ticket = gpu_allreduce_region_begin(sl.buf, static_cast<std::size_t>(sl.len));
+                sl.begun = true;
+            }
+        }
+        for (std::size_t j = 0; j < shs.size(); ++j) sh_drain(static_cast<int>(j));
+        sh_rebuild_all();
+        shd->used = true;
     }
     if (qops_cfg().debug && qops_mpi().rank == 0) {
         double t = 0.0;
@@ -956,6 +1204,9 @@ void comp_S_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
 }
 
 namespace {
+// Counters of the comp-S stack former for the profile's forming rows (contract in
+// dotblocks.hpp): the phase times only mean something next to the volume they moved.
+double g_csf_cnt[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 // Repack the PROJECTED map (from form_and_project_facs_gpu, keyed {family, i,s,0,0}) into the {i,s}
 // renormalized-S map (family 3 = S), with an empty block for any (external i, spin s) absent.
 std::map<std::array<int, 2>, BlockSparseOp> comp_S_repack_proj(
@@ -1033,10 +1284,48 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
 // that still delivers each rank only its share (a reduce-scatter), and that in turn needs a layout
 // carrying one equal-sized piece per rank inside every slab — a layout redesign, not a swap of
 // collective. Until then the allreduce's bandwidth beats the reduce's latency.
+void comps_form_counts(double out[8]) { for (int i = 0; i < 8; ++i) out[i] = g_csf_cnt[i]; }
+
 std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(
     const RenormBlock& X, std::vector<SContrib>& recipe, const std::vector<DenseMatrix>& dots,
     const std::vector<SecRange>& secs, int M, const std::vector<int>& externals,
-    const GpuBondCtx* ctx) {
+    const GpuBondCtx* ctx_in) {
+    // Sources the recipe references but no bond context can resolve — the block's own S(i,s)
+    // (the carry-over of the frozen side's complementary operators, host-resident on the owner),
+    // the parity operator of the one-body carry-over, an A/B block the device window did not
+    // keep — each took the executor's host-upload path, once per ENTRY, and unevenly across ranks
+    // (a rank owning many or large such keys formed far longer than one owning few: the arrival
+    // skew the slab collectives then waited for). They are uploaded here once per call, distinct
+    // sources only, within a budget; whatever exceeds it stays on the executor path. Zero-weight
+    // entries (foreign keys kept for the rank-uniform structure) carry no values and are skipped.
+    GpuBondCtx s_ctx;
+    s_ctx.set_parent(ctx_in);  // cre/des, the A/B stash and window resolve through the chain
+    {
+        constexpr std::size_t kSrcBudget = std::size_t{1} << 28;  // doubles (2 GB)
+        std::set<const BlockSparseOp*> seen;
+        std::vector<const double*> sb;
+        std::vector<int> ss;
+        std::size_t used = 0;
+        for (const SContrib& c : recipe) {
+            if (c.w == 0.0 || !c.src->nblocks() || c.src->shell()) continue;
+            if (!seen.insert(c.src).second) continue;
+            const double* h0 = c.src->blk[0].data().data();
+            if ((ctx_in && ctx_in->has(h0)) || qops_cd_lookup(h0) || qops_ab_lookup(h0)) continue;
+            std::size_t n = 0;
+            for (int x = 0; x < c.src->nblocks(); ++x) n += c.src->blk[x].data().size();
+            if (used + n > kSrcBudget) continue;
+            for (int x = 0; x < c.src->nblocks(); ++x) {
+                sb.push_back(c.src->blk[x].data().data());
+                ss.push_back(static_cast<int>(c.src->blk[x].data().size()));
+            }
+            used += n;
+        }
+        if (!sb.empty()) s_ctx.add(sb, ss);
+        if (prof_level() >= 3 && qops_mpi().rank == 0 && !sb.empty())
+            std::fprintf(stderr, "    [compS] residual sources made resident: %zu blocks · %.2f GB\n",
+                         sb.size(), used * 8 / 1e9);
+    }
+    const GpuBondCtx* ctx = &s_ctx;
     const int nsec = static_cast<int>(secs.size());
     struct Slot { int did, ob, ok; long off; int rows, cols; };
     std::map<std::array<int, 2>, std::vector<Slot>> layout;
@@ -1066,22 +1355,33 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(
       recipe.erase(std::remove_if(recipe.begin(), recipe.end(),
                                   [&](const SContrib& c) { return dotZero[c.did] != 0; }),
                    recipe.end());
-      // (i,s) → dids present in the recipe (rank-uniform — zero-weight keeps every contribution).
-      std::map<std::array<int, 2>, std::set<int>> didsPer;
-      for (const SContrib& c : recipe) didsPer[{c.key[0], c.key[1]}].insert(c.did);
+      // Keys and the UNION of dids over ALL keys (rank-uniform — zero-weight keeps every
+      // contribution). The union — not the per-key did set — keeps every key's slot pattern
+      // IDENTICAL, so consecutive keys sit a constant stride apart: the stack-GEMM former writes
+      // all keys of a (did, sector-pair) block with ONE strided GEMM column dimension. A did a
+      // key never contributes to (e.g. h(i,p,s) = 0 drops its dot) just forms as zeros and is
+      // dropped on unpack like any genuinely-zero pair; the region grows by a few percent.
+      std::set<std::array<int, 2>> keysIn;
+      std::set<int> didsAll;
+      for (const SContrib& c : recipe) {
+          keysIn.insert({c.key[0], c.key[1]});
+          didsAll.insert(c.did);
+      }
 
       // Rank-uniform region layout: per (i,s, did), every Δq-allowed (ob,ok) sector-pair block.
       // dqS = comp-S annihilation QN (ΔN=-1, Δ2Sz=-cre); block Δq = dqS - dq(dot). Genuinely-zero
       // Δq-allowed pairs (no contribution anywhere) form as zeros and are dropped on unpack.
-      for (const auto& kv : didsPer) {
-          const int i = kv.first[0], s = kv.first[1];
+      // NOTE the s-dependence of dqS: the slot PATTERN is uniform only within one spin — the
+      // former groups its GEMM columns per spin (the key stride within a spin stays constant).
+      for (const auto& key : keysIn) {
+          const int s = key[1];
           const SZ dqS(-1, s == 0 ? -1 : +1);  // = -dq_cre(s)
-          for (int did : kv.second) {
+          for (int did : didsAll) {
               const SZ dqB = dqS - dqDot[did];
               for (int ob = 0; ob < nsec; ++ob)
                   for (int ok = 0; ok < nsec; ++ok)
                       if (secs[ob].q == secs[ok].q + dqB) {
-                          layout[kv.first].push_back({did, ob, ok, total, secs[ob].len, secs[ok].len});
+                          layout[key].push_back({did, ob, ok, total, secs[ob].len, secs[ok].len});
                           total += static_cast<long>(secs[ob].len) * secs[ok].len;
                       }
           }
@@ -1110,16 +1410,62 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(
     };
     struct RSlab {
         long len = 0;
+        int host = 0;  // leader rank of the host that consumes this slab's keys (directed mode)
         std::vector<RKey> keys;
     };
     std::vector<RSlab> slabs;
-    const long budget = static_cast<long>(qops_comps_slab_doubles());
-    for (const auto& kv : layout) {
-        const Slot& last = kv.second.back();
-        const long klen = last.off + static_cast<long>(last.rows) * last.cols - kv.second.front().off;
-        if (slabs.empty() || (slabs.back().len > 0 && slabs.back().len + klen > budget))
-            slabs.push_back({0, {}});
-        slabs.back().keys.push_back({&kv.first, slabs.back().len});
+    long budget = static_cast<long>(qops_comps_slab_doubles());
+    // The pipeline holds TWO slab buffers (ping-pong): cap the slab so both together stay within
+    // half the clean-free baseline -- on a large card the configured budget wins, on a small one
+    // the slabs shrink instead of the two slots overrunning VRAM.
+    if (const std::size_t cf = gpu_bs_clean_free_bytes())
+        budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
+    // Key order of the partition. Only ONE rank ever reads a key's values (qops_s_term_owner —
+    // the same function build_comp keys the µ S-coupling terms by), so grouping the keys by owner
+    // makes every slab the property of a single rank: its completion is then a DIRECTED reduce to
+    // that owner instead of an all-reduce over everybody, which halves the wire volume of the
+    // whole comp-S completion. Within an owner the keys stay ordered by (spin, external), which is
+    // what the stack former needs — it forms one GEMM column per key of a spin and requires those
+    // keys at a constant stride, and keys of one spin all carry the same slot pattern, hence the
+    // same length. Serially the owner is always this rank, so the map order is kept and the
+    // partition (and with it the forming's summation order) is exactly the serial one.
+    // Mode 2 alternates per call, which puts both completions in the same run (and the same
+    // sweep) under otherwise identical conditions — the two profile rows then compare directly.
+    static long s_call = 0;
+    const int s_mode = qops_cfg().s_complete;
+    const bool s_directed =
+        (s_mode == 1 || (s_mode == 2 && (s_call++ & 1) != 0)) && qops_nccl_node_available();
+    // Directed completion (see config s_complete): only ONE rank ever reads a key's values
+    // (qops_s_term_owner — the same map build_comp keys the µ S-coupling terms by), so grouping
+    // the keys by their owner's HOST makes every slab the property of a single host. Its
+    // completion is then a reduce to that host's leader plus a node-local broadcast, which moves
+    // half of what an all-reduce moves while still aggregating inside every host first. Grouping
+    // by host rather than by rank keeps the slabs as large as before — a per-rank grouping would
+    // cut them into a handful of keys each and multiply the collective count instead.
+    const bool directed = qops_mpi().size > 1 && s_directed;
+    std::vector<const std::array<int, 2>*> korder;
+    korder.reserve(layout.size());
+    for (const auto& kv : layout) korder.push_back(&kv.first);
+    const auto host_of = [](const std::array<int, 2>* k) {
+        return qops_node_leader(qops_s_term_owner((*k)[0], (*k)[1]));
+    };
+    if (directed)
+        std::stable_sort(korder.begin(), korder.end(),
+                         [&](const std::array<int, 2>* a, const std::array<int, 2>* b) {
+                             const int ha = host_of(a), hb = host_of(b);
+                             if (ha != hb) return ha < hb;
+                             if ((*a)[1] != (*b)[1]) return (*a)[1] < (*b)[1];
+                             return (*a)[0] < (*b)[0];
+                         });
+    for (const std::array<int, 2>* kp : korder) {
+        const std::vector<Slot>& sl = layout.at(*kp);
+        const Slot& last = sl.back();
+        const long klen = last.off + static_cast<long>(last.rows) * last.cols - sl.front().off;
+        const int hst = directed ? host_of(kp) : 0;
+        if (slabs.empty() || slabs.back().host != hst ||
+            (slabs.back().len > 0 && slabs.back().len + klen > budget))
+            slabs.push_back({0, hst, {}});
+        slabs.back().keys.push_back({kp, slabs.back().len});
         slabs.back().len += klen;
     }
     // Bucket the contributions by slab (recipe order preserved within each bucket — see above).
@@ -1152,42 +1498,53 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(
     std::map<std::array<int, 2>, DotOp> Sout;
     for (int i : externals)
         for (int s = 0; s < 2; ++s) { DotOp O; O.secs = secs; O.M = M; Sout[{i, s}] = std::move(O); }
-    // One host buffer for the largest slab, reused (only owned ranges are ever touched, so it stays
-    // deliberately UNINITIALIZED).
-    long max_len = 1;
-    for (const RSlab& sb : slabs) max_len = std::max(max_len, sb.len);
-    std::unique_ptr<double[]> host(new double[static_cast<std::size_t>(max_len)]);
-
-    for (std::size_t si = 0; si < slabs.size(); ++si) {
-        const RSlab& sb = slabs[si];
-        // Slab-local layout: the same {i,s,0,0,did,ob,ok} keys, offsets rebased to the slab.
-        std::map<std::array<int, 7>, long> off_slab;
+    // Owned-key staging for the whole call: one compact pinned area, every owned key at a fixed
+    // offset, so a slab's download never waits for another slab's and the host rebuild can run
+    // once, after the pipeline. Per call every rank owns the same share (region/np), so that
+    // deferred rebuild is uniform across ranks — the per-slab share is not, which is why it must
+    // not sit between one completion's end and the next one's issue.
+    std::map<const std::array<int, 2>*, long> own_off;
+    long own_total = 0;
+    for (const RSlab& sb : slabs)
         for (const RKey& rk : sb.keys) {
-            const std::vector<Slot>& sls = layout.at(*rk.key);
-            const long kbeg = sls.front().off;
-            for (const Slot& sl : sls)
-                off_slab[{(*rk.key)[0], (*rk.key)[1], 0, 0, sl.did, sl.ob, sl.ok}] =
-                    rk.slab_off + (sl.off - kbeg);
+            if (qops_mpi().size > 1 &&
+                qops_s_term_owner((*rk.key)[0], (*rk.key)[1]) != qops_mpi().rank)
+                continue;
+            const std::vector<Slot>& sl = layout.at(*rk.key);
+            const long len = sl.back().off + static_cast<long>(sl.back().rows) * sl.back().cols -
+                             sl.front().off;
+            own_off[rk.key] = own_total;
+            own_total += len;
         }
-        // Form owner-partial into the slab → cross-rank complete → download this rank's owned keys.
-        double* base = nullptr;
-        { CProfScope _f("compSg/form");  // cached zeroed region + the GPU forming reduction
-          base = gpu_region_scratch(static_cast<std::size_t>(std::max(sb.len, 1L)));
-          reduce_facs_gpu(bySlab[si], dots, secs, M, /*pad_facs=*/false, /*keep_dev=*/base, &off_slab,
-                          /*keep_only=*/true, ctx); }
-        { CProfScope _rd("compSg/reduce");
-          gpu_allreduce_region(base, static_cast<std::size_t>(sb.len)); }
-        CProfScope _u("compSg/unpack");  // owned-range D2H + host DotOp rebuild (to slab end)
-        // OWNED-ONLY download + unpack: only qops_s_term_owner(i,s)'s rank ever reads S(i,s) VALUES
-        // (the µ S-coupling terms are keyed by the same function in build_comp; the plan's term
-        // slice, the host-matvec fallback slice and the term-sliced diagonal all follow it). Foreign
-        // (i,s) stay pre-created EMPTY DotOps — their emit produces no Quads on this rank. Each
-        // key's sub-region is contiguous, so the download is one D2H per owned key.
-        // OWNED-ONLY download + unpack: only qops_s_term_owner(i,s)'s rank ever reads S(i,s) VALUES
-        // (the µ S-coupling terms are keyed by the same function in build_comp; the plan's term
-        // slice, the host-matvec fallback slice and the term-sliced diagonal all follow it). Foreign
-        // (i,s) stay pre-created EMPTY DotOps — their emit produces no Quads on this rank.
-        std::vector<std::pair<const std::array<int, 2>*, long>> items;
+    double* stage = gpu_pinned_stage(static_cast<std::size_t>(std::max(own_total, 1L)));
+    std::unique_ptr<double[]> stage_fallback;  // no pinned memory: plain host + synchronous copies
+    if (!stage) {
+        stage_fallback.reset(new double[static_cast<std::size_t>(std::max(own_total, 1L))]);
+        stage = stage_fallback.get();
+    }
+    std::vector<std::pair<const std::array<int, 2>*, long>> own_items;  // (key, stage offset)
+    long call_unres = 0;      // residual entries whose source had no device copy, this call
+    long call_unres_val = 0;  // of those, the ones whose source carries values (a host upload each)
+    // The value-carrying unresolved sources by IDENTITY (the recipe's family tag names the recipe,
+    // not the source): the block's own S store, its cre/des, its A/B, or anything else.
+    long call_unres_kind[4] = {0, 0, 0, 0};  // S, cre/des, A/B, other
+    std::set<const BlockSparseOp*> src_S, src_cd, src_AB;
+    for (const auto& kv : X.S.m) src_S.insert(&kv.second);
+    for (const auto& v : X.cre) for (const auto& o : v) src_cd.insert(&o);
+    for (const auto& v : X.des) for (const auto& o : v) src_cd.insert(&o);
+    for (const auto& kv : X.A.m) src_AB.insert(&kv.second);
+    for (const auto& kv : X.B.m) src_AB.insert(&kv.second);
+    auto finish_slab = [&](const RSlab& sb, double* base) {
+        if (directed && base) gpu_bcast_region_node(base, static_cast<std::size_t>(sb.len));
+    };
+    // Queue one completed slab's OWNED keys to the download lane. Only qops_s_term_owner(i,s)'s
+    // rank ever reads S(i,s) VALUES (the µ S-coupling terms are keyed by the same function in
+    // build_comp; the plan's term slice, the host-matvec fallback slice and the term-sliced diagonal
+    // all follow it). Foreign (i,s) stay pre-created EMPTY DotOps — their emit produces no Quads on
+    // this rank. Each key's sub-region is contiguous, so it is one D2H per owned key.
+    auto queue_download = [&](const RSlab& sb, const double* base, int slot) {
+        if (directed && sb.host != qops_node_leader(qops_mpi().rank))
+            return;  // another host's keys: nothing landed here
         for (const RKey& rk : sb.keys) {
             if (qops_mpi().size > 1 &&
                 qops_s_term_owner((*rk.key)[0], (*rk.key)[1]) != qops_mpi().rank)
@@ -1195,32 +1552,47 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(
             const std::vector<Slot>& sl = layout.at(*rk.key);
             const long len = sl.back().off + static_cast<long>(sl.back().rows) * sl.back().cols -
                              sl.front().off;
-            gpu_region_download(host.get() + rk.slab_off, base + rk.slab_off,
-                                static_cast<std::size_t>(len));
-            items.push_back({rk.key, rk.slab_off});
+            if (rk.slab_off < 0 || rk.slab_off + len > sb.len) {
+                char msg[160];
+                std::snprintf(msg, sizeof msg,
+                              "comp_S_region_reduce: key {%d,%d} span %ld+%ld outside its slab (%ld)",
+                              (*rk.key)[0], (*rk.key)[1], rk.slab_off, len, sb.len);
+                throw std::runtime_error(msg);
+            }
+            const long o = own_off.at(rk.key);
+            if (stage_fallback)
+                gpu_region_download(stage + o, base + rk.slab_off, static_cast<std::size_t>(len));
+            else
+                gpu_region_download_async(stage + o, base + rk.slab_off, static_cast<std::size_t>(len),
+                                          slot);
+            own_items.push_back({rk.key, o});
         }
-        // Parallel rebuild over the owned (i,s) keys: every Sout entry is pre-created above, each
-        // iteration writes only its OWN DotOp (no map mutation, and a key lives in ONE slab), and
-        // the per-key slot order is sequential → bit-identical output regardless of the schedule.
+    };
+    // Parallel rebuild over the owned (i,s) keys of the whole call: every Sout entry is pre-created
+    // above, each iteration writes only its OWN DotOp (no map mutation, and a key lives in ONE
+    // slab), and the per-key slot order is sequential → bit-identical output regardless of the
+    // schedule.
+    auto rebuild_all = [&]() {
+        gpu_region_download_drain();
         long nz_slots = 0, all_slots = 0;
 #pragma omp parallel for schedule(dynamic, 1) reduction(+ : nz_slots, all_slots)
-        for (long li = 0; li < static_cast<long>(items.size()); ++li) {
-            DotOp& O = Sout.at(*items[li].first);  // key ⊂ externals×2 by construction of the recipe
-            const long kbeg = layout.at(*items[li].first).front().off;
-            const long sbase = items[li].second;
+        for (long li = 0; li < static_cast<long>(own_items.size()); ++li) {
+            DotOp& O = Sout.at(*own_items[li].first);  // key ⊂ externals×2 by construction of the recipe
+            const long kbeg = layout.at(*own_items[li].first).front().off;
+            const long sbase = own_items[li].second;
             std::map<int, Fac> facByDid;
-            for (const Slot& sl : layout.at(*items[li].first)) {
+            for (const Slot& sl : layout.at(*own_items[li].first)) {
                 const long o = sbase + (sl.off - kbeg);
                 const long n = static_cast<long>(sl.rows) * sl.cols;
                 bool nz = false;
-                for (long e = 0; e < n && !nz; ++e) nz = host[o + e] != 0.0;
+                for (long e = 0; e < n && !nz; ++e) nz = stage[o + e] != 0.0;
                 ++all_slots;
                 if (!nz) continue;
                 ++nz_slots;
                 Fac& f = facByDid[sl.did];
                 if (f.block.nblocks() == 0) { f.dot = dots[sl.did]; f.coeff = 1.0; }
                 DenseMatrix m(sl.rows, sl.cols, 0.0);
-                std::copy(host.get() + o, host.get() + o + n, m.data().begin());
+                std::copy(stage + o, stage + o + n, m.data().begin());
                 f.block.bra.push_back(sl.ob);
                 f.block.ket.push_back(sl.ok);
                 f.block.blk.push_back(std::move(m));
@@ -1233,13 +1605,447 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(
         // of the sweep.
         if (prof_level() >= 3 && qops_mpi().rank == 0 && all_slots)
             std::fprintf(stderr, "    [compS] owned slots %ld of %ld nonzero (%.0f%%)\n", nz_slots,
-                         all_slots, 100.0 * static_cast<double>(nz_slots) / static_cast<double>(all_slots));
+                         all_slots, 100.0 * nz_slots / all_slots);
+    };
+    // Deep-profile marks of the forming's device phases: each phase's scope must contain a
+    // device sync (the launches are asynchronous), which itself costs time — so the marks only
+    // happen at the deep level. The counters run always: they are what the phase times have to
+    // be read against (a gather that dominates is a volume problem, a residual that dominates is
+    // a coverage problem).
+    const bool sg_prof = cprof_on() && prof_level() >= 3;
+    const auto sg_mark = [sg_prof](const char* name, double t0) {
+        if (!sg_prof) return;
+        gpu_sync_for_profile();
+        cprof_add(name, cprof_now() - t0);
+    };
+    const auto sg_t0 = [sg_prof]() { return sg_prof ? cprof_now() : 0.0; };
+
+    // ---------------- Stack-GEMM S forming (DMRG_QOPS_S_STACKGEMM) ----------------------------
+    // The fat S contributions are, per (dot, spin, transpose class, parity class), a weighted sum
+    // of operators of ONE family:  S(i,s)[x] += Σ_c V[c,(i,s)] · op(src_c[x]).
+    // The gather-reduce executor realizes that as one scaled read of every source block PER
+    // ENTRY — a few percent of HBM on transpose-heavy, tile-poor access, and the dominant build
+    // cost. Here the same recipe entries execute as DGEMMs: the bucket's operators are gathered
+    // ONCE into a uniform stack (their logical blocks are block-sparse and data-dependent, so the
+    // gather unions the block structure and zero-fills what an operator does not carry, applying
+    // each operator's own transpose), then per sector block x one column-major GEMM
+    //     C[elems_x × nkeys] += α_x · Stack_x[elems_x × n_c] · V[n_c × nkeys]
+    // covers every output key of one spin at once (the union layout gives those keys a constant
+    // stride). Sources are read once; the per-output factor becomes arithmetic. Entries whose
+    // source has no resident device copy, and buckets too thin for a GEMM, stay with the
+    // executor; the split is per entry and the residual keeps the recipe order, so the two paths
+    // together sum exactly the recipe (GEMM part first — a fixed, but different, summation order
+    // than the pure executor, hence the self-check mode). DMRG_QOPS_S_STACKGEMM: 0 = off, 2 =
+    // form both per slab and report the difference.
+    const int sg_mode = qops_cfg().s_stackgemm;  // 0 = off, 2 = form both + compare
+    const auto sec_par = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
+    struct SgOp {  // one distinct source operator inside a bucket
+        const double* p0;             // device address of its first block
+        const BlockSparseOp* src;
+        bool str;                     // the device copy holds the transpose of the logical block
+        std::vector<const SContrib*> es;
+    };
+    struct SgBucket {
+        int did = 0, spin = 0;
+        bool ctr = false, parBra = false, parKet = false;
+        std::vector<SgOp> ops;        // address order
+        std::map<std::array<int, 2>, int> ux;   // (bra,ket) → union block index
+        std::vector<std::array<int, 4>> ublk;   // per union block: bra, ket, rows, cols
+        std::vector<long> xoff;       // stack offset of union block x (nc × elems_x each)
+        long stack_total = 0;
+        std::vector<double> V;        // nc × nkeys(spin), column-major
+        std::vector<int> piece;   // gather piece of each union block (bounded stack)
+        std::vector<long> psum;   // rows (Σ elems) of each piece
+};
+    // Forms one slab's GEMM-able share into `base`; returns the residual entries (recipe order).
+    const long kStackBudget = std::max(1L, qops_cfg().stack_budget_doubles);  // doubles per gather piece
+    auto form_slab_stack = [&](const std::vector<SContrib>& entries, const RSlab& sb,
+                               double* base) -> std::vector<SContrib> {
+        std::vector<SContrib> residual;
+        std::set<const SContrib*> taken;
+        // Column geometry per spin: the slab's keys of that spin at a constant stride.
+        long first_off[2] = {-1, -1}, col_stride[2] = {0, 0}, key_front[2] = {-1, -1};
+        int nkeys_s[2] = {0, 0};
+        std::map<std::array<int, 2>, int> keycol;
+        bool uniform = true;
+        for (const RKey& rk : sb.keys) {
+            const int sp = (*rk.key)[1];
+            if (nkeys_s[sp] == 0) {
+                first_off[sp] = rk.slab_off;
+                key_front[sp] = layout.at(*rk.key).front().off;
+            } else {
+                const long d = rk.slab_off - first_off[sp];
+                if (nkeys_s[sp] == 1) col_stride[sp] = d;
+                else if (d != col_stride[sp] * nkeys_s[sp]) uniform = false;
+            }
+            keycol[*rk.key] = nkeys_s[sp]++;
+        }
+        if (!uniform) return entries;  // fall back whole (should not happen under the union layout)
+        std::map<std::array<int, 3>, long> intra[2];  // (did, ob, ok) → offset from the key front
+        for (int sp = 0; sp < 2; ++sp) {
+            if (nkeys_s[sp] == 0) continue;
+            for (const RKey& rk : sb.keys)
+                if ((*rk.key)[1] == sp) {
+                    for (const Slot& sl : layout.at(*rk.key))
+                        intra[sp][{sl.did, sl.ob, sl.ok}] = sl.off - key_front[sp];
+                    break;
+                }
+        }
+        // Buckets: (did, spin, logical transpose, parities) → distinct operators by address.
+        std::map<std::array<int, 5>, std::map<const double*, SgOp>> buckets;
+        long n_unres = 0;
+        for (const SContrib& c : entries) {
+            const double* p0 = nullptr;
+            bool str = false;
+            if (c.src->nblocks()) {
+                const double* h0 = c.src->blk[0].data().data();
+                p0 = ctx ? ctx->device(h0, &str) : nullptr;
+                if (!p0) p0 = qops_cd_lookup(h0, &str);
+                if (!p0) p0 = qops_ab_lookup(h0, &str);
+            }
+            if (!p0) {  // unresolved source: stays residual
+                ++n_unres;
+                // Only a source that carries VALUES costs the executor a host upload; a foreign key's
+                // shell (structure only) or an empty store contributes nothing and is counted apart,
+                // or the figure would mix zero-work entries into the forming-imbalance signal.
+                const bool values = c.src->nblocks() && !c.src->shell();
+                if (values) {
+                    ++call_unres_val;
+                    const int kind = src_S.count(c.src) ? 0 : src_cd.count(c.src) ? 1 : src_AB.count(c.src) ? 2 : 3;
+                    ++call_unres_kind[kind];
+                }
+                continue;
+            }
+            SgOp& op = buckets[{c.did, c.key[1], c.tr ? 1 : 0, c.parBra ? 1 : 0, c.parKet ? 1 : 0}][p0];
+            if (!op.p0) { op.p0 = p0; op.src = c.src; op.str = str; }
+            op.es.push_back(&c);
+        }
+        constexpr int kMinOps = 4;  // below this the GEMM buys nothing over the executor
+        std::vector<SgBucket> bks;
+        long n_thin = 0, vneed = 0, stack_max = 0, t_max = 0;
+        for (auto& kv : buckets) {
+            const int sp = kv.first[1];
+            if (static_cast<int>(kv.second.size()) < kMinOps || nkeys_s[sp] == 0) {
+                for (const auto& o : kv.second) n_thin += static_cast<long>(o.second.es.size());
+                continue;
+            }
+            SgBucket b;
+            b.did = kv.first[0]; b.spin = sp;
+            b.ctr = kv.first[2] != 0; b.parBra = kv.first[3] != 0; b.parKet = kv.first[4] != 0;
+            for (auto& o : kv.second) b.ops.push_back(std::move(o.second));
+            // Union block structure over the bucket's operators (logical sectors and dims).
+            for (const SgOp& o : b.ops)
+                for (int x = 0; x < o.src->nblocks(); ++x) {
+                    const std::array<int, 2> k{o.src->bra[x], o.src->ket[x]};
+                    if (!b.ux.count(k)) {
+                        b.ux[k] = static_cast<int>(b.ublk.size());
+                        b.ublk.push_back({k[0], k[1], o.src->brows(x), o.src->bcols(x)});
+                    }
+                }
+            const int nc = static_cast<int>(b.ops.size());
+            // The stack is gathered in PIECES of union blocks bounded by kStackBudget (one union
+            // block at least). A piece is ONE column-major matrix [sum × nc] (block x at rows
+            // rowoff_x, every operator a column), so the piece forms with a single GEMM into
+            // T[sum × nkeys] and a scatter-add puts each block's rows into its slab slot: three
+            // launches per piece instead of one GEMM per union block.
+            b.xoff.resize(b.ublk.size());  // row offset of block x inside its piece
+            b.piece.assign(b.ublk.size(), 0);
+            b.psum.clear();
+            long piece_rows = 0;
+            int npiece = 0;
+            for (std::size_t x = 0; x < b.ublk.size(); ++x) {
+                const long rows = static_cast<long>(b.ublk[x][2]) * b.ublk[x][3];
+                if (piece_rows > 0 && (piece_rows + rows) * nc > kStackBudget) {
+                    b.psum.push_back(piece_rows);
+                    piece_rows = 0;
+                    ++npiece;
+                }
+                b.xoff[x] = piece_rows;
+                b.piece[x] = npiece;
+                piece_rows += rows;
+            }
+            b.psum.push_back(piece_rows);
+            for (long ps : b.psum) {
+                stack_max = std::max(stack_max, ps * nc);
+                t_max = std::max(t_max, ps * nkeys_s[sp]);
+            }
+            b.stack_total = piece_rows;
+            b.V.assign(static_cast<std::size_t>(nc) * nkeys_s[sp], 0.0);
+            for (int c = 0; c < nc; ++c)
+                for (const SContrib* e : b.ops[c].es) {
+                    taken.insert(e);
+                    b.V[static_cast<std::size_t>(c) +
+                        static_cast<std::size_t>(nc) * keycol.at({e->key[0], e->key[1]})] += e->w;
+                }
+            vneed += static_cast<long>(b.V.size());
+            bks.push_back(std::move(b));
+        }
+        for (const SContrib& c : entries)
+            if (!taken.count(&c)) residual.push_back(c);
+        g_csf_cnt[3] += static_cast<double>(entries.size() - taken.size());
+        // Residual VOLUME, so the per-entry cost can be read against device bandwidth: an entry is
+        // a weighted accumulation of one source operator's blocks into one key's slot, so the
+        // source's element count is what it has to move at minimum.
+        for (const SContrib& c : residual) {
+            long n = 0;
+            for (int x = 0; x < c.src->nblocks(); ++x)
+                n += static_cast<long>(c.src->brows(x)) * c.src->bcols(x);
+            g_csf_cnt[5] += static_cast<double>(n);
+        }
+        g_csf_cnt[6] += static_cast<double>(n_thin);
+        g_csf_cnt[7] += static_cast<double>(n_unres);
+        if (prof_level() >= 3 && qops_mpi().rank == 0)
+            std::fprintf(stderr,
+                         "    [compS] stack-GEMM split: %zu entries · %zu taken in %zu buckets · "
+                         "unresolved %ld · thin %ld · stack %.0f MB\n",
+                         entries.size(), taken.size(), bks.size(), n_unres, n_thin,
+                         stack_max * 8 / 1048576.0);
+        call_unres += n_unres;
+        if (bks.empty()) return residual;
+        // One scratch: the largest bucket's stack (reused bucket by bucket) + every V, uploaded once.
+        double* scr = gpu_stack_scratch(static_cast<std::size_t>(stack_max + t_max + vneed));
+        double* tbuf = scr + stack_max;
+        double* vbase = tbuf + t_max;
+        {
+            const double t = sg_t0();
+            std::vector<double> vpack;
+            vpack.reserve(static_cast<std::size_t>(vneed));
+            for (const SgBucket& b : bks) vpack.insert(vpack.end(), b.V.begin(), b.V.end());
+            gpu_region_upload(vbase, vpack.data(), vpack.size());
+            sg_mark("compSg/form/weights", t);
+        }
+        long voff = 0;
+        for (const SgBucket& b : bks) {
+            const int nc = static_cast<int>(b.ops.size());
+            // Per operator: block index of each union slot (-1 = absent → zero-fill) and the
+            // block's offset inside the operator's data.
+            std::vector<std::vector<int>> blk_of(static_cast<std::size_t>(nc), std::vector<int>(b.ublk.size(), -1));
+            std::vector<std::vector<long>> boff(static_cast<std::size_t>(nc));
+            for (int c = 0; c < nc; ++c) {
+                const SgOp& o = b.ops[c];
+                boff[c].resize(static_cast<std::size_t>(o.src->nblocks()));
+                long off = 0;
+                for (int x = 0; x < o.src->nblocks(); ++x) {
+                    blk_of[c][static_cast<std::size_t>(b.ux.at({o.src->bra[x], o.src->ket[x]}))] = x;
+                    boff[c][x] = off;
+                    off += static_cast<long>(o.src->brows(x)) * o.src->bcols(x);
+                }
+            }
+            const int npiece = static_cast<int>(b.psum.size());
+            for (int pc = 0; pc < npiece; ++pc) {
+                const long sum = b.psum[static_cast<std::size_t>(pc)];
+                if (sum == 0) continue;
+                // Gather this piece: block x's op(block) of operator c at rows [xoff_x, +elems)
+                // of column c; absent blocks zero.
+                std::vector<const double*> src;
+                std::vector<std::array<long, 4>> segs;
+                std::vector<long> rowoff, dstoff;
+                std::vector<int> pel;
+                std::vector<double> palpha;
+                for (std::size_t ux = 0; ux < b.ublk.size(); ++ux) {
+                    if (b.piece[ux] != pc) continue;
+                    const long elems = static_cast<long>(b.ublk[ux][2]) * b.ublk[ux][3];
+                    if (elems == 0) continue;
+                    for (int c = 0; c < nc; ++c) {
+                        const SgOp& o = b.ops[c];
+                        const int x = blk_of[c][ux];
+                        if (x < 0) {
+                            src.push_back(nullptr);
+                            segs.push_back({b.xoff[ux] + static_cast<long>(c) * sum, b.ublk[ux][2],
+                                            b.ublk[ux][3], 0});
+                            continue;
+                        }
+                        const bool tr = b.ctr != o.str;
+                        // Stored dims: (brows, bcols) plain, (bcols, brows) when the slot holds
+                        // the transpose; the kernel reads those and writes op(block) in the
+                        // output's row-major (ob × ok) layout.
+                        const long R = o.str ? o.src->bcols(x) : o.src->brows(x);
+                        const long C = o.str ? o.src->brows(x) : o.src->bcols(x);
+                        src.push_back(o.p0 + boff[c][x]);
+                        segs.push_back({b.xoff[ux] + static_cast<long>(c) * sum, R, C, tr ? 1 : 0});
+                    }
+                    const int bra = b.ublk[ux][0], ket = b.ublk[ux][1];
+                    const int ob = b.ctr ? ket : bra, ok = b.ctr ? bra : ket;
+                    const auto it = intra[b.spin].find({b.did, ob, ok});
+                    if (it == intra[b.spin].end())
+                        throw std::runtime_error(
+                            "comp_S_region_reduce: stack-GEMM output block outside the Δq layout");
+                    double alpha = 1.0;
+                    if (b.parBra) alpha *= sec_par(bra);
+                    if (b.parKet) alpha *= sec_par(ket);
+                    rowoff.push_back(b.xoff[ux]);
+                    pel.push_back(static_cast<int>(elems));
+                    dstoff.push_back(it->second);
+                    palpha.push_back(alpha);
+                }
+                double t = sg_t0();
+                gpu_stack_gather(src, scr, segs);
+                sg_mark("compSg/form/gather", t);
+                t = sg_t0();
+                gpu_stack_gemm(static_cast<int>(sum), nkeys_s[b.spin], nc, 1.0, scr, sum, vbase + voff,
+                               tbuf, sum, 0.0);
+                sg_mark("compSg/form/gemm", t);
+                t = sg_t0();
+                gpu_stack_scatter(rowoff, pel, dstoff, palpha, tbuf, sum, nkeys_s[b.spin],
+                                  base + first_off[b.spin],
+                                  col_stride[b.spin] > 0 ? col_stride[b.spin] : sum);
+                sg_mark("compSg/form/scatter", t);
+                g_csf_cnt[0] += 1.0;
+                g_csf_cnt[1] += static_cast<double>(segs.size());
+                g_csf_cnt[2] += static_cast<double>(sum) * nc;
+            }
+            voff += static_cast<long>(b.V.size());
+        }
+        return residual;
+    };
+
+    // Pipeline over the slabs: slab k's completion (wire + per-call overhead + the wait on the
+    // slowest rank's forming) runs on the collective's own stream WHILE slab k+1 forms — the
+    // ping-pong scratch slots keep the in-flight buffer untouched. The visible "reduce" time
+    // below is only what the forming could not hide. The non-NCCL fallbacks complete inside
+    // begin() (ticket -1), so the loop degrades to the old serial order, never to a wrong sum.
+    // Pipeline depth: `depth` slab buffers, up to depth-1 completions in flight while the next
+    // slab forms. Deeper than the ping-pong amortises rank-to-rank jitter in the forming — one
+    // slow slab on one rank does not hold every rank at the very next collective.
+    const int depth = std::max(2, std::min(qops_cfg().s_inflight, gpu_region_max_inflight()));
+    const bool serialize = qops_cfg().s_serialize != 0;
+    std::deque<std::pair<long, int>> inflight;  // (slab, ticket), oldest first
+    int cur = 0;
+    std::vector<double*> sbase(slabs.size(), nullptr);
+    // Arrival-skew probe: when each rank ISSUED each slab's collective (wall clock, comparable
+    // across hosts to the precision of their clock agreement) and how long its forming took. The
+    // cross-rank spread of the issue time is what the collective waits for beyond its wire time.
+    std::vector<double> t_issue(slabs.size(), 0.0), t_form(slabs.size(), 0.0);
+    const auto wall_now = [] {
+        return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+    };
+    // Retire the oldest in-flight completion: wait, hand the result on (directed mode), queue the
+    // owned keys to the download lane. Its slot is reusable once that download has passed.
+    auto retire_front = [&]() {
+        const long p = inflight.front().first;
+        const int tk = inflight.front().second;
+        inflight.pop_front();
+        { CProfScope _rd(directed ? "compSg/reduce-dir" : "compSg/reduce");
+          gpu_allreduce_region_end(tk);
+          finish_slab(slabs[static_cast<std::size_t>(p)], sbase[static_cast<std::size_t>(p)]); }
+        CProfScope _u("compSg/unpack");
+        queue_download(slabs[static_cast<std::size_t>(p)], sbase[static_cast<std::size_t>(p)],
+                       static_cast<int>(static_cast<std::size_t>(p) % static_cast<std::size_t>(depth)));
+    };
+
+
+    for (std::size_t si = 0; si < slabs.size(); ++si) {
+        const RSlab& sb = slabs[si];
+        // Slab-local layout: the same {i,s,0,0,did,ob,ok} keys, offsets rebased to the slab.
+        std::map<std::array<int, 7>, long> off_slab;
+        for (const RKey& rk : sb.keys) {
+            const std::vector<Slot>& sls = layout.at(*rk.key);
+            const long kbeg = sls.front().off;
+            for (const Slot& sl : sls)
+                off_slab[{(*rk.key)[0], (*rk.key)[1], 0, 0, sl.did, sl.ob, sl.ok}] =
+                    rk.slab_off + (sl.off - kbeg);
+        }
+        // Form owner-partial into the slab; the cross-rank completion is started here and
+        // drained one slab later (see the pipeline note above the loop).
+        double* base = nullptr;
+        const double tf0 = cprof_now();
+        gpu_region_slot_reuse_fence(cur);  // the slot's previous slab may still be downloading
+        { CProfScope _f("compSg/form");  // cached zeroed region + the GPU forming
+          const double tz = sg_t0();
+          base = gpu_region_scratch_slot(static_cast<std::size_t>(std::max(sb.len, 1L)), cur);
+          sg_mark("compSg/form/zero", tz);
+          std::vector<double> ref_vals;  // self-check: the pure-executor slab
+          if (sg_mode == 2) {
+              reduce_facs_gpu(bySlab[si], dots, secs, M, /*pad_facs=*/false, /*keep_dev=*/base,
+                              &off_slab, /*keep_only=*/true, ctx);
+              ref_vals.resize(static_cast<std::size_t>(sb.len));
+              gpu_region_download(ref_vals.data(), base, ref_vals.size());
+              base = gpu_region_scratch_slot(static_cast<std::size_t>(std::max(sb.len, 1L)), cur);
+          }
+          if (sg_mode != 0) {
+              std::vector<SContrib> rest = form_slab_stack(bySlab[si], sb, base);
+              if (!rest.empty()) {
+                  const double tr = sg_t0();
+                  reduce_facs_gpu(rest, dots, secs, M, /*pad_facs=*/false, /*keep_dev=*/base,
+                                  &off_slab, /*keep_only=*/true, ctx);
+                  sg_mark("compSg/form/residual", tr);
+                  g_csf_cnt[4] += 1.0;
+              }
+          } else {
+              const double tr = sg_t0();
+              reduce_facs_gpu(bySlab[si], dots, secs, M, /*pad_facs=*/false, /*keep_dev=*/base,
+                              &off_slab, /*keep_only=*/true, ctx);
+              sg_mark("compSg/form/residual", tr);
+              g_csf_cnt[4] += 1.0;
+          }
+          if (sg_mode == 2) {
+              std::vector<double> got(static_cast<std::size_t>(sb.len));
+              gpu_region_download(got.data(), base, got.size());
+              double md = 0.0, mn = 0.0;
+              for (std::size_t e = 0; e < got.size(); ++e) {
+                  md = std::max(md, std::fabs(got[e] - ref_vals[e]));
+                  mn = std::max(mn, std::fabs(ref_vals[e]));
+              }
+              std::fprintf(stderr,
+                           "    [compS] stack-GEMM self-check rank %d slab %zu: max|Δ| %.3e "
+                           "(scale %.3e)\n",
+                           qops_mpi().rank, si, md, mn);
+          }
+        }
+        t_form[si] = cprof_now() - tf0;
+        sbase[si] = base;
+        while (static_cast<int>(inflight.size()) >= depth - 1) retire_front();
+        { CProfScope _rd(directed ? "compSg/reduce-dir" : "compSg/reduce");
+          t_issue[si] = wall_now();
+          const int tk = directed
+                             ? gpu_reduce_region_begin(base, static_cast<std::size_t>(sb.len), sb.host)
+                             : gpu_allreduce_region_begin(base, static_cast<std::size_t>(sb.len));
+          inflight.push_back({static_cast<long>(si), tk}); }
+        if (serialize) retire_front();  // diagnostic: the completion never overlaps a forming
+        cur = static_cast<int>((si + 1) % static_cast<std::size_t>(depth));
+    }
+    while (!inflight.empty()) retire_front();  // the tail has nothing left to hide behind
+    { CProfScope _u("compSg/unpack"); rebuild_all(); }
+    if (qops_mpi().size > 1 && cprof_on() && !slabs.empty()) {
+        // Two small vector reductions per call: the per-slab issue-time spread and the forming
+        // spread across ranks, reported as sums over the call's slabs.
+        std::vector<double> imax(t_issue), imin(t_issue), fmax(t_form), fmin(t_form);
+        qops_allreduce_max_doubles(imax.data(), imax.size());
+        qops_allreduce_min_doubles(imin.data(), imin.size());
+        qops_allreduce_max_doubles(fmax.data(), fmax.size());
+        qops_allreduce_min_doubles(fmin.data(), fmin.size());
+        double skew = 0.0, worst = 0.0, f_here = 0.0, f_max = 0.0, f_min = 0.0;
+        for (std::size_t i = 0; i < slabs.size(); ++i) {
+            const double d = imax[i] - imin[i];
+            skew += d;
+            worst = std::max(worst, d);
+            f_here += t_form[i];
+            f_max += fmax[i];
+            f_min += fmin[i];
+        }
+        double ur[4] = {static_cast<double>(call_unres), -static_cast<double>(call_unres),
+                        static_cast<double>(call_unres_val), -static_cast<double>(call_unres_val)};
+        qops_allreduce_max_doubles(ur, 4);
+        double uf[4];
+        for (int f = 0; f < 4; ++f) uf[f] = static_cast<double>(call_unres_kind[f]);
+        qops_allreduce_max_doubles(uf, 4);  // the worst rank's split by source identity
+        cprof_add("compSg/skew-issue", skew);
+        cprof_add("compSg/form-imbalance", f_max - f_min);
+        if (prof_level() >= 3 && qops_mpi().rank == 0)
+            std::fprintf(stderr,
+                         "    [compS-skew] %zu slabs · issue spread Σ(max−min) %.2f s · worst %.0f ms"
+                         " · form Σ min/here/max %.1f/%.1f/%.1f s · unresolved entries min/max %.0f/%.0f"
+                         " of which WITH VALUES min/max %.0f/%.0f [max by source S/cd/AB/other %.0f/%.0f/%.0f/%.0f]"
+                         " (wall-clock issue times: host clocks must agree to ~ms)\n",
+                         slabs.size(), skew, worst * 1e3, f_min, f_here, f_max, -ur[1], ur[0], -ur[3], ur[2],
+                         uf[0], uf[1], uf[2], uf[3]);
     }
     // Release the S/H region back to the pool: the scratch is a grow-only cache, and this region
     // scales with M² of the freshly grown block (~33 GB at M=6000) — retained, it starves the
     // NEXT bond's P/Q forming and the matvec's adaptive U/V budget (the n16 BD=6000 OOM at the
     // first CN bond: 33 GB captive + 14 GB free < the ML=6000 forming ctx).
     gpu_region_scratch_trim(std::size_t(4) << 30);
+    gpu_stack_scratch_release();  // per-bond transient: nothing lingers into the solve
     return Sout;
 }
 
@@ -1705,7 +2511,7 @@ void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool 
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const RenormBlock& X, int p, const Integrals& ints, const std::vector<int>& externals,
     const BlockC& C, GpuBondCtx* ab_ctx, std::map<std::array<int, 7>, std::size_t>* ab_layout,
-    const GpuBondCtx* src_ctx, bool ab_offload) {
+    const GpuBondCtx* src_ctx, bool ab_offload, ShDevice* shd) {
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
     std::vector<SContrib> recipe;
@@ -1719,12 +2525,12 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
       filter_sh_recipe(recipe, X); }  // multi-rank: partial S/H (owned contributions only)
     gpu_bs_release_matvec_buffers();  // matvec done for this bond → free its pool so the grow reuses the VRAM
     return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx,
-                                      ab_offload);
+                                      ab_offload, shd);
 }
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RenormBlock& X, int p, const Integrals& ints, const std::vector<int>& externals,
     const BlockC& C, GpuBondCtx* ab_ctx, std::map<std::array<int, 7>, std::size_t>* ab_layout,
-    const GpuBondCtx* src_ctx, bool ab_offload) {
+    const GpuBondCtx* src_ctx, bool ab_offload, ShDevice* shd) {
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
     std::vector<SContrib> recipe;
@@ -1738,7 +2544,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
       filter_sh_recipe(recipe, X); }  // multi-rank: partial S/H (owned contributions only)
     gpu_bs_release_matvec_buffers();  // matvec done for this bond → free its pool so the grow reuses the VRAM
     return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx,
-                                      ab_offload);
+                                      ab_offload, shd);
 }
 
 }  // namespace dmrg

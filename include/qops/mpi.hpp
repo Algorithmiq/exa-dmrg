@@ -56,8 +56,38 @@ inline int qops_s_term_owner(int i, int s) { return qops_pair_owner(i * 2 + s, i
 // Collectives on the active communicator. All are no-ops when qops_mpi().size == 1, so the
 // single-rank path stays bit-identical to a serial run. Counts above INT_MAX are chunked.
 void qops_allreduce_sum(double* data, std::size_t n);  // in-place elementwise sum
+// Sum n_loc·size doubles across the communicator and keep only this rank's block: rank r gets
+// Σ_ranks send[r·n_loc … (r+1)·n_loc). The distributed Davidson completes its σ this way — each
+// rank only ever needs its own slice, so the received volume is 1/size of an all-reduce.
+// Sum n doubles across the communicator, in place, leaving the result on `root` only. Half the
+// wire volume of an all-reduce, and the right primitive whenever exactly one rank consumes the
+// result — the renormalized comp-S region is completed this way, one directed reduce per owner.
+void qops_reduce_doubles(double* data, std::size_t n, int root);
+// Node topology of the active communicator: which ranks share a host. A collective whose result
+// only one rank consumes costs half an all-reduce on the wire, but only if it can still aggregate
+// inside the node first — so a directed completion targets the OWNER'S NODE LEADER and the node
+// hands the result on over its local links.
+int qops_node_leader(int rank);  // the lowest rank sharing `rank`'s host (itself when alone)
+int qops_node_local_rank();      // this rank's index within its host
+int qops_node_local_size();      // ranks sharing this host
+void qops_reduce_scatter_doubles(const double* send, double* recv, std::size_t n_loc);
+// Assemble the concatenation of every rank's n_loc doubles: recv[r·n_loc … ) = rank r's send.
+// The inverse of the above — how the distributed Davidson rebuilds a full Krylov vector for the
+// matvec, which needs the whole input.
+void qops_allgather_doubles(const double* send, double* recv, std::size_t n_loc);
 void qops_allreduce_min(int& v);
+void qops_allreduce_min(double& v);
 void qops_allreduce_max(int& v);
+// Rendezvous with no payload. A collective's measured duration mixes two unrelated costs: the wire
+// time of its own volume, and the time the earliest rank spends waiting for the latest one to
+// arrive. Timing a bare barrier immediately before a collective separates them — the barrier holds
+// the arrival SKEW, what follows is the transfer.
+void qops_barrier();
+// Elementwise max / min of n doubles across the communicator, in place. The comp-S pipeline
+// reduces its per-slab issue timestamps and forming seconds this way: the spread across ranks
+// is the arrival skew each slab's collective absorbs, measured without a barrier.
+void qops_allreduce_max_doubles(double* data, std::size_t n);
+void qops_allreduce_min_doubles(double* data, std::size_t n);
 // True iff every rank passed the SAME value (min == max across the communicator). Used to check
 // that a block-sparse structure is rank-uniform before taking a flat (layout-aligned) reduction.
 bool qops_all_agree_u64(unsigned long long v);
@@ -78,6 +108,12 @@ bool qops_mpi_cuda_aware();
 // already-set GPU. Collective — call on every rank, after gpu_set_device, only on the GPU path
 // with >1 rank. No-op when built without NCCL (→ gpu_allreduce_region stays on the MPI path).
 void qops_nccl_bootstrap();
+// Device communicator restricted to the ranks sharing one host (see qops_nccl_node_available).
+void qops_nccl_node_comm_init(int local_rank, int local_size, const char* id128);
+// The same, derived from the global communicator so the two share channels and buffers instead of
+// competing for them. Collective over the global comm; NCCL_SPLIT_NOCOLOR (-1) asks for no comm.
+// False when the NCCL in use predates ncclCommSplit — the caller then falls back to the id path.
+bool qops_nccl_node_comm_split(int color, int key);
 
 // Why the device collectives are NOT on NCCL — "" when they are, or when it was never attempted
 // (1 rank, no GPU, DMRG_QOPS_DEVICE_MPI=0). Rank-local observation; distinguishes a shared card

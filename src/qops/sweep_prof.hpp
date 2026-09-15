@@ -51,6 +51,11 @@ std::size_t dbv_doubles(const DotBlockVec& v);
 // The driver's own cumulative phase accumulators (wall seconds since run start). The global
 // profiling counters (cprof buckets, bsprof phases, GPU executor brackets, GEMM flops) are read
 // directly by prof_take_snap.
+// Per-sweep peak of the resident device buffers outside the executor pool (the [vram2] line's
+// components) and the minimum free VRAM seen — the figures a projection to a larger system scales.
+void sweep_vram2_note(const double mb[9]);
+void sweep_vram2_report_and_reset();
+
 struct SweepTimers {
     double build = 0, mv = 0, decimate = 0, grow = 0, predict = 0;
     // Measurement-hook wall (the frozen sweep's per-bond RDM/observable evaluation) and its
@@ -85,13 +90,33 @@ struct ProfSnap {
     double b_csm = 0;  // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
     double fq_prep = 0, fq_cmp = 0;  // formPQ host internals (sources+outs+W+layout / MPI completion)
     double fq_wait = 0, fq_desc = 0;  // formPQ: async-OOC save wait / wastack host descriptors+Wsub
-    double g_hyd = 0;                 // grow: distributed cre/des hydration windows (collective)
+    double g_hyd = 0;  // grow: distributed cre/des hydration windows (collective)
+    double g_reh = 0;  // grow: cre/des region rebuilt after the solve released it
+    double b_hyd = 0;  // per-bond solve-window cre/des hydration (device region)
+    // Hydration sub-phases. The completion's wall time is only interpretable once the layout walk,
+    // the region zeroing, the owner uploads, the arrival skew and the transfer are separated.
+    double cd_lay = 0, cd_alloc = 0, cd_fill = 0, cd_red = 0, cd_tr = 0;
+    double cd_wait = 0;
+    double fq_zero = 0, fq_form = 0, fq_copy = 0;
+    double fq_vote = 0;  // the resident-decision vote: the first blocking collective of the bond  // formPQ slab zeroing, per-slab forming call, owned-segment copy  // the asynchronous hydration's completion, waited for ahead of the build
+    // comp-S arrival skew: per-slab issue-time spread across ranks (wall clock) and the spread of
+    // the forming seconds — what each slab collective waits for beyond its wire time.
+    double csg_skew = 0, csg_fimb = 0;
+    double formed_pk = 0;  // largest per-bond formed operator set (bytes) — streaming numerator
     double ks[4] = {0, 0, 0, 0};      // exec-kern split [zero|gather|reduce|accumulate]
+    double mks[4] = {0, 0, 0, 0};     // matvec kern split [form|memsetU|memsetV|zeta]
+    double mkc[4] = {0, 0, 0, 0};     // matvec kern counters [applies|chunks|form-launch|zeta-launch]
     double bc_bytes = 0;              // region-broadcast bytes / collectives posted (all callers)
     double bc_calls = 0;
     double b_csfg = 0;  // build/compS-form-gpu (MPI-GPU: device-form the matvec-S + region reduce)
     double csg_bsb = 0;               // compS-form-gpu: the bs_block store walk
-    double csg_rec = 0, csg_form = 0, csg_red = 0, csg_unp = 0;  // its sub-splits (recipe/form/reduce/unpack)
+    double csg_rec = 0, csg_form = 0, csg_red = 0, csg_unp = 0;
+    double csg_rdir = 0;  // the directed (per-host) variant of the region completion  // its sub-splits (recipe/form/reduce/unpack)
+    // The forming's own device phases (deep level only — they need syncs) and the volume they
+    // moved: gather / piece GEMM / scatter / weight upload / region zero / executor residual,
+    // then pieces, gather segments, doubles gathered, entries left to the executor, residual calls.
+    double csg_f[6] = {0, 0, 0, 0, 0, 0};
+    double csg_c[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     double cs_bs = 0, cs_rec = 0, cs_mat = 0, cq_bs = 0, cq_mat = 0;  // forming sub-splits
     double cq_fold = 0, cq_pump = 0, cq_emit = 0;  // compPQ/match internals (fold caches/pump/emit)
     double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0, g_sh = 0;  // g_sh: grow S/H rank-merge (MPI)

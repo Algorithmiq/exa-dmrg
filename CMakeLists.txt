@@ -102,6 +102,7 @@ add_library(dmrg_qops STATIC
   src/qops/mpi_ops.cpp
   src/qops/dmrg_qops.cpp
   src/qops/sweep_prof.cpp
+  src/qops/commledger.cpp
 )
 target_link_libraries(dmrg_qops PUBLIC dmrg_common MPI::MPI_CXX)
 set_target_properties(dmrg_qops PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -127,7 +128,7 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   target_compile_definitions(dmrg_common PUBLIC DMRG_USE_CUDA)
   # qops complementary-operator GPU backend.
   target_sources(dmrg_qops PRIVATE src/qops/cuda_gemm.cu src/qops/cuda_comp_bs.cu src/qops/cuda_davidson.cu)
-  target_link_libraries(dmrg_qops PUBLIC CUDA::cublas CUDA::cudart)
+  target_link_libraries(dmrg_qops PUBLIC CUDA::cublas CUDA::cusolver CUDA::cudart)
   target_compile_definitions(dmrg_qops PUBLIC DMRG_USE_CUDA)
   set_target_properties(dmrg_qops PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
   # NCCL (optional): NVLink/GPUDirect GPU collectives, INDEPENDENT of the MPI's CUDA-awareness — the

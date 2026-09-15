@@ -55,6 +55,11 @@ QopsConfig QopsConfig::from_env() {
         else c.dist_stores = std::atoi(dv);
     }
     c.cd_device = env_tristate("DMRG_QOPS_CD_DEVICE");
+    c.rdm_device = env_tristate("DMRG_QOPS_RDM_DEVICE");
+    c.rdm_batch_mb = env_long("DMRG_QOPS_RDM_BATCH_MB", c.rdm_batch_mb);
+    c.rdm_verify = env_flag("DMRG_QOPS_RDM_VERIFY");
+    c.comm_skew = static_cast<int>(env_long("DMRG_QOPS_COMM_SKEW", 0));
+    c.crash_trace = env_tristate("DMRG_QOPS_CRASH_TRACE");
     if (const char* pf = std::getenv("DMRG_QOPS_POISON_FOREIGN")) {
         if (std::strcmp(pf, "cd") == 0) c.poison_foreign = 1;
         else if (std::strcmp(pf, "s") == 0) c.poison_foreign = 2;
@@ -78,8 +83,30 @@ QopsConfig QopsConfig::from_env() {
     c.resident_chunk_doubles = env_long("DMRG_RESIDENT_CHUNK", c.resident_chunk_doubles);
     c.formpq_resident = env_tristate("DMRG_FORMPQ_RESIDENT");
     c.wastack_chunk_doubles = env_long("DMRG_WASTACK_CHUNK", c.wastack_chunk_doubles);
+    c.node_comm_split = env_int("DMRG_QOPS_NODE_COMM_SPLIT", c.node_comm_split);
+    c.s_inflight = env_int("DMRG_QOPS_S_INFLIGHT", c.s_inflight);
+    c.s_serialize = env_int("DMRG_QOPS_S_SERIALIZE", c.s_serialize);
+    c.cd_async = env_int("DMRG_QOPS_CD_ASYNC", c.cd_async);
+    c.red_priority = env_int("DMRG_QOPS_RED_PRIORITY", c.red_priority);
     c.comps_slab_doubles = env_long("DMRG_COMPS_SLAB", c.comps_slab_doubles);
     c.cd_des_transposed = env_tristate("DMRG_QOPS_CD_DES_T");
+    c.ab_device = env_tristate("DMRG_QOPS_AB_DEVICE");
+    c.cd_release = env_tristate("DMRG_QOPS_CD_RELEASE");
+    c.gpu_eigh = env_tristate("DMRG_QOPS_GPU_EIGH");
+    c.mv_overlap = env_tristate("DMRG_QOPS_MV_OVERLAP");
+    if (c.mv_overlap < 0) c.mv_overlap = 0;  // tristate env, but the default is OFF
+    c.dav_reserve_dim = env_int("DMRG_QOPS_DAV_RESERVE_DIM", c.dav_reserve_dim);
+    c.s_stackgemm = env_tristate("DMRG_QOPS_S_STACKGEMM");
+    c.sh_device = env_tristate("DMRG_QOPS_SH_DEVICE");
+    c.s_complete = static_cast<int>(env_long("DMRG_QOPS_S_COMPLETE", c.s_complete));
+    c.form_cache_bytes = env_long("DMRG_QOPS_FORM_CACHE", c.form_cache_bytes);
+    c.prof_level_env = static_cast<int>(env_long("DMRG_QOPS_PROF", c.prof_level_env));
+    c.stack_budget_doubles = env_long("DMRG_QOPS_STACK_BUDGET", c.stack_budget_doubles);
+    c.gpu_dense = env_tristate("DMRG_QOPS_GPU_DENSE");
+    if (const char* gd = std::getenv("DMRG_QOPS_GPU_DENSE"))
+        if (std::atoi(gd) == 2) c.gpu_dense = 2;  // self-check mode (tristate folds it to 1)
+    if (const char* sg = std::getenv("DMRG_QOPS_S_STACKGEMM"))
+        if (std::atoi(sg) == 2) c.s_stackgemm = 2;  // self-check mode (tristate folds it to 1)
     c.grow_res_chunk_doubles = env_long("DMRG_GROW_RES_CHUNK", c.grow_res_chunk_doubles);
     c.ab_stash_doubles = env_long("DMRG_AB_STASH", c.ab_stash_doubles);
     c.ab_offload = env_tristate("DMRG_QOPS_AB_OFFLOAD");

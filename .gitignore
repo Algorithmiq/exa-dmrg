@@ -49,3 +49,4 @@ nodex/
 # Quarto site build (docs/ renders in CI; see .github/workflows/docs.yml)
 docs/_site/
 docs/.quarto/
+build_rel/

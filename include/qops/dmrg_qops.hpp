@@ -105,6 +105,11 @@ struct BlockC;
 struct MeasureHook {
     virtual void bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb,
                       int b, const BlockC* cs) = 0;
+    // Whether any attached pass reads the ENVIRONMENT block's stored pairs. Under the A/B
+    // host-offload that decides whether the sweep reads that block's spill back per bond, which is
+    // the frozen sweep's largest disk cost — so a hook that only measures the system side says no.
+    // Conservative default: a hook that does not answer gets the hydration.
+    virtual bool needs_env_ab() const { return true; }
     virtual ~MeasureHook() = default;
 };
 

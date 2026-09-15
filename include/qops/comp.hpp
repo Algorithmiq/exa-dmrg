@@ -145,7 +145,7 @@ struct CompBatched {
     // (residual-only stop at rtol — the driver's per-sweep value, default 1e-7 — and maxdim
     // clamped to VRAM).
     double davidson_bs_gpu(const DotBlockVec& diag, DotBlockVec& psi, int max_it = 120,
-                           double rtol = 1e-7) const;
+                           double rtol = 1e-7, bool diag_partial = false) const;
 
     // Export the block-sparse matvec (apply_bs) as a GpuCompBsPlan — Ψ/σ/U/V packed
     // per (sector,sector) block (VRAM ~S× smaller than a flat per-term layout). apply_bs_via_plan

@@ -329,6 +329,15 @@ void qops_purge_block_keys(const RenormBlock& X);
 // host stores stay stubs permanently — the cre/des share leaves the host peak entirely.
 bool qops_cd_device_mode();
 void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd);
+// Complete a hydration that qops_hydrate_cd_device issued asynchronously. Must run before the
+// region's VALUES are read (the comp-S forming, the matvec plan); a no-op when nothing is pending.
+void qops_hydrate_cd_wait();
+// A host copy of ONE device-resident cre/des operator whose store entry is a structure-only stub:
+// the values sit in the open device window (qops_hydrate_cd_device). O(M²) per call — how a
+// host-side consumer reads single operators without hydrating the K·M² union on the host.
+// SINGLE-THREADED BY CONTRACT: the download bounces through one shared pinned staging buffer.
+// A caller that needs many operators materializes them in a serial pass before its threads start.
+BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub);
 
 RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
                                const std::vector<int>& externals, const BlockC& C,

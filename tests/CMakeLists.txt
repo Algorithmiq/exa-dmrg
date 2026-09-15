@@ -127,6 +127,13 @@ add_test(NAME qops_rdm COMMAND test_qops_rdm
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/beh2_631g_cas44.fcidump)
+# The same RDMs on the DEVICE path (grouped sandwich on the GPU, gpu + out-of-core + A/B offload),
+# every element cross-checked against the per-element reference, once with the automatic batch
+# budget and once with a 1 MB budget so the batch boundaries are exercised. Skips without CUDA.
+add_executable(test_qops_rdm_gpu test_qops_rdm_gpu.cpp)
+target_link_libraries(test_qops_rdm_gpu PRIVATE dmrg_qops)
+add_test(NAME qops_rdm_gpu COMMAND test_qops_rdm_gpu
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
 # Energy-convergence criterion (e_conv): early stop at the reference energy with the measurement
 # pass finished, an unreachable criterion exhausts n_sweeps (warning path), and the session
 # retains the early-stopped state correctly.
@@ -506,6 +513,26 @@ add_test(NAME qops_sweep_gpu_slabmix_mpi2
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_gpu_slabmix_mpi2 PROPERTIES
     ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_QOPS_S_DEVICE_REDUCE=1;DMRG_WASTACK_CHUNK=32;${QOPS_MPI_ENV}")
+# The Davidson VRAM handback + the slab pipelines together: the matvec ctor copies its cre/des
+# region operands into d_op and frees the region every bond (CD_RELEASE=1 forces what the auto
+# policy reserves for large regions), the grow re-hydrates its side, and the tiny slab budgets
+# drive both pipelined completions (comp-S and P/Q) through multi-slab ping-pong.
+add_test(NAME qops_sweep_gpu_handback_mpi2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 $<TARGET_FILE:test_qops_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_handback_mpi2 PROPERTIES
+    ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_QOPS_S_DEVICE_REDUCE=1;DMRG_QOPS_CD_RELEASE=1;DMRG_WASTACK_CHUNK=32;DMRG_COMPS_SLAB=2048;${QOPS_MPI_ENV}")
+# The distributed Davidson subspace: at np=2 every rank owns half of each Krylov vector, so the
+# matvec input comes from an all-gather and σ from a reduce-scatter. The energy must match the
+# single-rank reference — the slicing changes which rank sums which rows, and the completions are
+# exact sums, so the sweep still lands on the same state.
+add_test(NAME qops_sweep_gpu_davdist_mpi2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+                 $<TARGET_FILE:test_qops_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_davdist_mpi2 PROPERTIES
+    ENVIRONMENT "DMRG_QOPS_GPU=1;DMRG_QOPS_S_DEVICE_REDUCE=1;DMRG_QOPS_DAV_RESERVE_DIM=4;${QOPS_MPI_ENV}")
 # OOC under MPI: every rank pages its own replica into its own (host_pid_token) scratch dir; the
 # in-memory and OOC energies must stay bit-identical per rank.
 add_test(NAME qops_ooc_mpi2
@@ -673,7 +700,8 @@ set_tests_properties(
   pyscf_dmrgci_mpi2 pyscf_dmrgci_mpi2_large twogpu_2rank
   pyscf_dmrgci_multinode pyscf_dmrgci_multinode_small twogpu_multinode
   qops_sweep_mpi2 qops_ooc_mpi2
-  qops_gpu qops_gpu_renorm qops_gpu_renorm_oddl cuda_gemm cuda_resident
+  qops_gpu qops_gpu_renorm qops_gpu_renorm_oddl cuda_gemm cuda_resident qops_rdm_gpu
   qops_sweep_gpu qops_sweep_gpu_rolling qops_sweep_gpu_mpi2 qops_sweep_gpu_devred_mpi2
-  qops_sweep_gpu_slabmix_mpi2 qops_sweep_gpu_modeA qops_sweep_gpu_modeA_mpi2
+  qops_sweep_gpu_slabmix_mpi2 qops_sweep_gpu_handback_mpi2 qops_sweep_gpu_davdist_mpi2
+  qops_sweep_gpu_modeA qops_sweep_gpu_modeA_mpi2
   PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")

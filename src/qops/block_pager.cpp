@@ -1,3 +1,4 @@
+#include "common/rssmark.hpp"  // RssPhase
 #include "qops/block_pager.hpp"
 
 #include <unistd.h>  // getpid, gethostname
@@ -140,6 +141,7 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
     std::ifstream is(p, std::ios::binary);
     if (!is) throw std::runtime_error("BlockPager: missing A/B spill " + p);
     const auto n = rd_raw<std::int64_t>(is);
+    std::vector<const double*> dying;  // replaced stub payloads (see the purge below)
     for (std::int64_t i = 0; i < n; ++i) {
         const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
         std::array<int, 4> k;
@@ -150,9 +152,48 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
         const auto it = store.m.find(k);
         if (it == store.m.end())
             throw std::runtime_error("BlockPager: A/B spill key not in the block");
+        for (const auto& m : it->second.blk)
+            if (!m.data().empty()) dying.push_back(m.data().data());
         it->second = std::move(op);  // replace the stub with the real operator
     }
+    // The stubs' payload vectors died on replacement -- scrub their pointers from every live GPU
+    // registry (a device-hydrated bond registered them; a later allocation could false-hit).
+    qops_gpu_purge_host_keys(dying);
     b.ab_stub = false;
+}
+
+std::size_t BlockPager::load_ab_device(char side, int idx, RenormBlock& b, GpuBondCtx& reg,
+                                       double* dev, std::size_t cursor) const {
+    const std::string p = path(ab_tag(side), idx);
+    std::ifstream is(p, std::ios::binary);
+    if (!is) throw std::runtime_error("BlockPager: missing A/B spill " + p);
+    const auto n = rd_raw<std::int64_t>(is);
+    for (std::int64_t i = 0; i < n; ++i) {
+        const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
+        std::array<int, 4> k;
+        for (int e = 0; e < 4; ++e)
+            k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
+        BlockSparseOp op = read_bsop(is);  // full values -- ONE operator lives at a time
+        const auto& store = fam == 1 ? b.A : b.B;
+        const auto it = store.m.find(k);
+        if (it == store.m.end())
+            throw std::runtime_error("BlockPager: A/B spill key not in the block");
+        const BlockSparseOp& stub = it->second;
+        if (stub.nblocks() != op.nblocks())
+            throw std::runtime_error("BlockPager: A/B spill block count differs from the stub");
+        for (int x = 0; x < op.nblocks(); ++x) {
+            const std::size_t nel = op.blk[x].data().size();
+            const std::size_t vel =
+                static_cast<std::size_t>(stub.brows(x)) * static_cast<std::size_t>(stub.bcols(x));
+            if (nel != vel)
+                throw std::runtime_error("BlockPager: A/B spill block shape differs from the stub");
+            if (nel == 0) continue;  // an empty payload has no stable pointer to register
+            gpu_region_upload(dev + cursor, op.blk[x].data().data(), nel);
+            reg.register_resident(stub.blk[x].data().data(), cursor);
+            cursor += nel;
+        }
+    }
+    return cursor;
 }
 
 bool BlockPager::has_ab(char side, int idx) const { return fs::exists(path(ab_tag(side), idx)); }
@@ -172,6 +213,7 @@ struct AbWriter::Impl {
 
     explicit Impl(const BlockPager& p) : pager(p) {
         th = std::thread([this] {
+            RssPhase _w("ooc/ab-writer");  // per-thread phase name for the crash report
             std::unique_lock<std::mutex> lk(mu);
             for (;;) {
                 cv.wait(lk, [this] { return stop || busy; });

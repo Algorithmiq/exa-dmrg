@@ -3,7 +3,8 @@
 #include "common/cprof.hpp"  // prof_level() — gate the per-bond [BSMEM] VRAM line at profiling>=2
 #include "qops/bsprof.hpp"
 #include "qops/config.hpp"   // qops_cfg — gpu_managed override
-#include "qops/mpi.hpp"      // qops_mpi — the distribution audit names its rank
+#include "common/rssmark.hpp"  // rss_mem_total_mb — the host-memory share the form cache may take
+#include "qops/mpi.hpp"      // qops_mpi / qops_node_local_size — rank id and ranks per host
 #include "qops/cuda_gemm.hpp"  // GpuBondCtx (device-resident operator reference)
 #include "common/cuda_runtime.hpp"  // cuda_available()
 #include "common/cuda_util.cuh"
@@ -159,6 +160,31 @@ struct GemmStreams {
 };
 GemmStreams g_gs;
 
+// The zeta reduction's own lane (mv_overlap): chunk k's reduction runs here while stream 0 and
+// the GEMM streams process chunk k+1's stages on the other U/V half. All reductions stay on this
+// ONE stream in chunk order, so every sigma element accumulates in the serial order (bit-identical).
+struct ZetaStream {
+    cudaStream_t z = nullptr;                        // the reduction lane
+    cudaStream_t f = nullptr;                        // the rolling-forming lane (window ping-pong)
+    cudaEvent_t stage_done[2] = {nullptr, nullptr};  // per buffer half: stages finished (stream 0)
+    cudaEvent_t zeta_done[2] = {nullptr, nullptr};   // per buffer half: reduction finished (z)
+    cudaEvent_t form_done[2] = {nullptr, nullptr};   // per window half: forming finished (f)
+    bool ok = false, tried = false;
+    bool ensure() {
+        if (tried) return ok;
+        tried = true;
+        ok = cudaStreamCreateWithFlags(&z, cudaStreamNonBlocking) == cudaSuccess &&
+             cudaStreamCreateWithFlags(&f, cudaStreamNonBlocking) == cudaSuccess;
+        for (int i = 0; i < 2 && ok; ++i)
+            ok = cudaEventCreateWithFlags(&stage_done[i], cudaEventDisableTiming) == cudaSuccess &&
+                 cudaEventCreateWithFlags(&zeta_done[i], cudaEventDisableTiming) == cudaSuccess &&
+                 cudaEventCreateWithFlags(&form_done[i], cudaEventDisableTiming) == cudaSuccess;
+        if (!ok) cudaGetLastError();
+        return ok;
+    }
+};
+ZetaStream g_zeta;
+
 // Grow-only device-buffer pool. In the sweep exactly one GpuCompBs is alive at a time, so it can
 // reuse a process-global set of buffers across bonds — killing the per-bond cudaMalloc/cudaFree
 // churn (a dominant build cost). Each slot grows monotonically to the largest size requested;
@@ -287,6 +313,13 @@ void pool_release(int slot) {  // drop a plain pool slot when a bond switches to
 // is the first plan build / first bond ctor, before any pool allocation. Because the device-buffer
 // pool is grow-only and REUSED across bonds, the peak per-bond footprint (d_op + U/V + Ψ/σ + descriptor
 // arrays) is what must fit here. 0 without a device. FREE (not TOTAL) is the MPI/MPS-safe baseline.
+// The ONCE-CACHED baseline free VRAM. Deliberately not live: a live figure (free + the matvec's
+// own pool holds) collapses the U/V and window budgets once the pool holds most of the card — the reserves are
+// worst-case overestimates that the downstream mechanisms absorb (the Davidson clamps its
+// subspace, the U/V pool shrink-fits, managed is the last resort), so subtracting the live
+// regions on top double-punishes and drove the rolling window to ~1000 chunks per apply. The one
+// true overcommit hole — the Davidson subspace abort — is healed AT that check instead (it
+// releases the cre/des region and re-measures before giving up).
 std::size_t clean_free_bytes() {
     static bool done = false;
     static std::size_t free_cached = 0;
@@ -308,6 +341,18 @@ std::size_t gpu_bs_op_peak_bytes() { return g_dop_reserve; }  // running max d_o
 
 // Clean free VRAM baseline (exposed for the [BSMEM] diagnostic in the ctor / dmrg_qops profiler).
 std::size_t gpu_bs_clean_free_bytes() { return clean_free_bytes(); }
+std::size_t gpu_bs_pool_bytes() {
+    std::size_t pool = 0;
+    for (const PoolSlot& sl : g_pool) pool += sl.cap;
+    return pool;
+}
+namespace { bool g_cd_release_armed = false; }
+void gpu_bs_cd_release_arm() { g_cd_release_armed = true; }
+bool gpu_bs_cd_release_take() {
+    const bool a = g_cd_release_armed;
+    g_cd_release_armed = false;
+    return a;
+}
 // Current d_op pool-slot capacity in doubles (grow-only running max of op_tot). make_gpu_comp_plan_bs
 // reserves this — not just the current bond's d_op — so the U/V budget leaves room for the LARGEST
 // d_op the grow-only slot will hold (d_op grows over the sweeps as the basis converges). 0 = slot empty.
@@ -335,16 +380,49 @@ void gpu_bs_release_matvec_buffers() {
 // d_op + Ψ/σ already (nearly) fills the card — the ctor then decides plain-vs-managed on the exact
 // op_tot. The clean free is the right baseline because the device-buffer pool is grow-only and reused
 // across bonds, so the peak per-bond footprint is what must fit. DMRG_COMP_GPU_CHUNK overrides this.
+namespace { std::size_t g_external_resident = 0; std::size_t g_formed_peak = 0; }
+void gpu_bs_set_external_resident_bytes(std::size_t bytes) { g_external_resident = bytes; }
+std::size_t gpu_bs_external_resident_bytes() { return g_external_resident; }
+std::size_t gpu_bs_formed_peak_bytes() { return g_formed_peak; }
+
 std::size_t gpu_adaptive_uv_budget_doubles(std::size_t reserve_doubles) {
     const std::size_t freeB = clean_free_bytes();
     if (freeB == 0) return 0;  // no device → caller keeps the fixed floor, plain
-    const std::size_t reserve_b = reserve_doubles * sizeof(double) + freeB / 8;
+    // Headroom on top of the caller's reserve: library workspaces, descriptor buffers and
+    // allocator fragmentation. The caller's reserve names the resident buffers explicitly (d_op
+    // slot, Davidson subspace, Ψ/σ, the out-of-pool ledger), so this is a fragmentation cushion,
+    // not a stand-in for unknown consumers — a fraction of the card with a floor for small cards.
+    const std::size_t cushion = std::max<std::size_t>(freeB / 16, std::size_t{2} << 30);
+    const std::size_t reserve_b = reserve_doubles * sizeof(double) + cushion;
     if (reserve_b >= freeB) return 0;  // d_op + Ψ/σ ~ fills the card → floor U/V; ctor picks plain/managed
     return (freeB - reserve_b) / 2 / sizeof(double);
 }
 
+// Matvec kernel split (see cuda_comp.hpp): what the apply's "kern" bucket is made of, plus how
+// often each kernel class launches -- the chunk count per apply is the lever the VRAM budget
+// pulls, and this split says which class actually pays for it.
+namespace {
+double g_mv_kern[4] = {0, 0, 0, 0};
+long g_mv_cnt[4] = {0, 0, 0, 0};
+}  // namespace
+void gpu_mv_kern_split(double out[4], long cnt[4]) {
+    for (int i = 0; i < 4; ++i) { out[i] = g_mv_kern[i]; cnt[i] = g_mv_cnt[i]; }
+}
+
 struct GpuCompBs::Impl {
     int total_psi = 0, total_U = 0, total_V = 0, total_sig = 0;
+    bool uv_pp = false;   // U/V ping-pong halves (mv_overlap): chunk parity picks the buffer set
+    bool win_pp = false;  // rolling mode: the forming window ping-pongs too (its own lane)
+    long win_half = 0;    // doubles between the two window halves (== the plan's window size)
+    // Pinned-host copy of the rolling window (config form_cache_bytes). The formed comp-op set is
+    // a function of the BOND only — it does not depend on Ψ — so re-forming it inside every apply
+    // is repeated work. The first apply keeps each chunk's window in host memory and the later
+    // ones copy it back over the link, which is the same trade as holding the set resident except
+    // that the memory is host memory. Chunks that did not fit the budget keep re-forming.
+    double* h_cache = nullptr;
+    std::size_t cache_cap = 0;
+    std::vector<long> cache_off;  // per chunk: offset into h_cache, or -1 (not cached)
+    bool cache_filled = false;
 
     double* d_op = nullptr;
     double* d_psi = nullptr;
@@ -461,6 +539,12 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // ld == (trans ? k : cols) for stage 1, ld == (trans ? rows : k) for stage 2 makes that
     // derivable from the entry itself).
     std::vector<char> op_tr_(plan.op_data.size(), 0);
+    // cre/des-region hits are COPIED into d_op (D2D after the host uploads) instead of referenced:
+    // the region may be handed to this bond's Davidson (DMRG_QOPS_CD_RELEASE) once the plan holds
+    // no live pointer into it. The rank's stored cre/des slice is small (its 1-index term share);
+    // at np=1 the region is never released, so the reference stays the cheaper choice there.
+    std::vector<char> cd_copy_(plan.op_data.size(), 0);
+    std::vector<std::pair<std::size_t, const double*>> cd_copies;
     std::size_t op_tot = 0;
     for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
         if (is_formed(i)) {
@@ -471,8 +555,19 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             continue;
         }
         bool tr = false;
-        const double* c = op_ctx ? op_ctx->device(plan.op_data[i], &tr) : nullptr;
-        if (!c) c = qops_cd_lookup(plan.op_data[i], &tr);  // distributed cre/des device region
+        // The region lookup runs FIRST: a chained ctx falls through to the same region, and a hit
+        // must take the copy route above all reference routes.
+        const double* c = qops_cd_lookup(plan.op_data[i], &tr);
+        if (c && qops_mpi().size > 1) {
+            if (tr) op_tr_[i] = 1;  // the D2D copy preserves the slot's (transposed) layout
+            cd_copy_[i] = 1;
+            cd_copies.emplace_back(i, c);
+            opoff[i] = op_tot;
+            op_tot += static_cast<std::size_t>(plan.op_size[i]);
+            continue;
+        }
+        if (!c && op_ctx) c = op_ctx->device(plan.op_data[i], &tr);
+        if (!c) c = qops_ab_lookup(plan.op_data[i], &tr);  // frozen-side A/B device region
         if (tr) op_tr_[i] = 1;  // the slot stores this block TRANSPOSED (a des key on its cre slot)
         if (c) { op_ctxptr[i] = c; continue; }
         if (std::getenv("CD_REG")) {
@@ -484,6 +579,12 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         }
         opoff[i] = op_tot;
         op_tot += static_cast<std::size_t>(plan.op_size[i]);
+    }
+    {  // the formed operator set of this bond, wherever it lives (d_op resident or the window)
+        std::size_t formed_b = 0;
+        for (std::size_t i = 0; i < plan.op_data.size(); ++i)
+            if (is_formed(i)) formed_b += static_cast<std::size_t>(plan.op_size[i]) * sizeof(double);
+        if (formed_b > g_formed_peak) g_formed_peak = formed_b;
     }
     if (qops_cfg().debug) {
         std::size_t nctx = 0;
@@ -517,12 +618,18 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         cudaMemGetInfo(&cf, &ct);  // current free (reveals pool occupancy vs the clean baseline)
         cudaGetLastError();
         const double fmb = sizeof(double) / 1048576.0;  // doubles → MB
-        std::fprintf(stderr, "  [vram] op %.0fMB[a%.0f A%.0f B%.0f S%.0f P%.0f Q%.0f H%.0f] · win %.0fMB · "
+        // The family split covers the PLAN's operator set, so it sums to more than d_op by
+        // exactly the blocks the ctor resolved in a resident context (formed P/Q outputs, the A/B
+        // stash, the cre/des and A/B regions) — those occupy no d_op space. ctx-ref names that gap.
+        std::size_t ctx_ref = 0;
+        for (std::size_t i = 0; i < op_ctxptr.size(); ++i)
+            if (op_ctxptr[i]) ctx_ref += static_cast<std::size_t>(plan.op_size[i]);
+        std::fprintf(stderr, "  [vram] op %.0fMB[a%.0f A%.0f B%.0f S%.0f P%.0f Q%.0f H%.0f] · ctx-ref %.0fMB · win %.0fMB · "
                      "formRes %.0fMB · U/V %.0fMB · psi/sig %.0fMB · pool-peak %.0fMB · free %.0f→%.0f/%.0fMB [%s]\n",
                      op_bytes / 1048576.0,
                      plan.op_fam[0] * fmb, plan.op_fam[1] * fmb, plan.op_fam[2] * fmb, plan.op_fam[3] * fmb,
                      plan.op_fam[4] * fmb, plan.op_fam[5] * fmb, plan.op_fam[6] * fmb,
-                     win_bytes / 1048576.0, form_res_b / 1048576.0,
+                     ctx_ref * fmb, win_bytes / 1048576.0, form_res_b / 1048576.0,
                      (static_cast<std::size_t>(im.total_U) + im.total_V) * sizeof(double) / 1048576.0,
                      (static_cast<std::size_t>(im.total_psi) + im.total_sig) * sizeof(double) / 1048576.0,
                      g_pool_peak / 1048576.0, clean_free / 1048576.0, cf / 1048576.0, ct / 1048576.0,
@@ -564,7 +671,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             filled = 0;
         };
         for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
-            if (op_ctxptr[i] || is_formed(i)) { flush(); continue; }  // ctx-ref or formed → not uploaded
+            if (op_ctxptr[i] || is_formed(i) || cd_copy_[i]) { flush(); continue; }  // ctx-ref, formed or D2D-copied below
             const std::size_t sz = plan.op_size[i];
             if (qops_cfg().poison_foreign || std::getenv("CD_REG")) {  // audit: NaN uploads
                 bool bad = false;
@@ -590,6 +697,40 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             cudaGetLastError();
         }
     }
+
+    // cre/des-region operands land in their d_op slots by device copy (see the resolution loop);
+    // afterwards nothing in this plan points into the region.
+    for (const auto& cc : cd_copies)
+        check_cuda(cudaMemcpy(im.d_op + opoff[cc.first], cc.second,
+                              static_cast<std::size_t>(plan.op_size[cc.first]) * sizeof(double),
+                              cudaMemcpyDeviceToDevice),
+                   "cd operand D2D");
+    // The copies run on the legacy stream; the plan's GEMM and reduction streams are non-blocking
+    // and take no implicit order from it. Without this drain an apply can read a d_op slot before
+    // its copy has landed — the host upload above ends in the same drain for the same reason.
+    if (!cd_copies.empty()) check_cuda(cudaDeviceSynchronize(), "cd operand D2D landed");
+    // Hand the region to the Davidson (see config.hpp cd_release). Rank-uniform: the policy is
+    // config, and the region's size is the rank-uniform union layout -- so the grow-side
+    // re-hydration collective stays aligned across ranks.
+    if (qops_mpi().size > 1 && qops_cfg().cd_release != 0) {
+        const std::size_t rb = qops_cd_region_bytes();
+        // Released when forced, when the region is a large slice of the card, or when the PLAN
+        // armed it (residency failed by no more than the region's size — see the form_res block).
+        // The reason is reported: the plan's own marker only shows its arming, and a release by
+        // size would otherwise happen silently.
+        const bool forced = qops_cfg().cd_release == 1;
+        const bool armed = gpu_bs_cd_release_take();
+        const bool by_size = rb * 8 >= gpu_total_vram_bytes();
+        if (rb && (forced || armed || by_size)) {
+            qops_cd_region_release();
+            if (prof_level() >= 3 && qops_mpi().rank == 0)
+                std::fprintf(stderr, "    [cd] region released before the solve: %.2f GB (%s)\n",
+                             rb / 1e9, forced ? "forced" : armed ? "plan-armed" : "size >= VRAM/8");
+        } else if (rb && prof_level() >= 3 && qops_mpi().rank == 0) {
+            std::fprintf(stderr, "    [cd] region kept through the solve: %.2f GB\n", rb / 1e9);
+        }
+    }
+    gpu_bs_cd_release_take();  // an arming that could not fire must not leak into the next bond
 
     // Device pointer of each operator block: the resident ctx address or its d_op slot.
     // The GEMM pointer arrays below index this instead of (im.d_op + opoff[...]) so ctx and d_op blocks mix.
@@ -621,8 +762,17 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     double form_time = 0.0;  // CtorForm: isolated from CtorAlloc (subtracted below) for the profiler
     const double t_form0 = prof ? bsprof_now() : 0.0;
     im.form_resident = plan.form_resident;
+    // Ping-pong halves (mv_overlap; the plan halved the corresponding budgets, so each pair
+    // keeps the single serial buffer's footprint). A single-chunk plan has nothing to overlap.
+    // Decided HERE, before anything derived from it exists: the window allocation below, the
+    // forming-destination bake and the wmap bake must all see the same answer — a late decision
+    // left the window single-sized while the odd chunks were baked into a second half.
+    im.uv_pp = qops_cfg().mv_overlap != 0 && plan.chunks.size() > 1;
+    im.win_pp = im.uv_pp && !plan.form_resident && plan.window_doubles > 0;
+    im.win_half = im.win_pp ? plan.window_doubles : 0;
     im.d_win = (!plan.form_resident && plan.window_doubles)
-                   ? static_cast<double*>(pool_get(22, static_cast<std::size_t>(plan.window_doubles)
+                   ? static_cast<double*>(pool_get(22, (im.win_pp ? 2u : 1u) *
+                                                           static_cast<std::size_t>(plan.window_doubles)
                                                            * sizeof(double)))
                    : nullptr;
     {
@@ -667,7 +817,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 for (int j = plan.chunks[c].f_lo; j < plan.chunks[c].f_hi; ++j) {
                     const auto& f = plan.cform[j];
                     if (j == plan.chunks[c].f_lo || plan.cform[j - 1].out_off != f.out_off)
-                        open_group(im.d_win + f.out_off, f.rows, f.cols);
+                        open_group(im.d_win + ((im.win_pp && (c & 1)) ? im.win_half : 0) + f.out_off,
+                                   f.rows, f.cols);
                     // The storage orientation composes with the forming entry's own transpose.
             add_entry(op_dev[f.src_op], f.w,
                       f.transpose != (op_tr_[static_cast<std::size_t>(f.src_op)] != 0));
@@ -746,8 +897,9 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // U/V use the EXACT-FIT allocator (shrink as well as grow): the reserve-aware budget reserves the
     // grow-only d_op slot, so as d_op grows over the sweeps the U/V budget shrinks and these buffers
     // must shrink too, else a retained U/V peak + the grown d_op overruns VRAM (the M=3000 sweep-2 OOM).
-    im.d_U = static_cast<double*>(pool_get_shrink(2, static_cast<std::size_t>(im.total_U) * sizeof(double)));
-    im.d_V = static_cast<double*>(pool_get_shrink(3, static_cast<std::size_t>(im.total_V) * sizeof(double)));
+    const std::size_t uv_f = im.uv_pp ? 2 : 1;
+    im.d_U = static_cast<double*>(pool_get_shrink(2, uv_f * static_cast<std::size_t>(im.total_U) * sizeof(double)));
+    im.d_V = static_cast<double*>(pool_get_shrink(3, uv_f * static_cast<std::size_t>(im.total_V) * sizeof(double)));
     im.d_sig = pd(4, im.total_sig);
 
     im.chunks.resize(plan.chunks.size());
@@ -759,6 +911,58 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         im.chunks[c].win_doubles = plan.form_resident ? 0 : plan.chunks[c].win_doubles;
         im.chunks[c].u_used = plan.chunks[c].u_used;
         im.chunks[c].v_used = plan.chunks[c].v_used;
+    }
+    // Pinned-host cache of the rolling window, chunk by chunk while the budget lasts: the formed
+    // set is a function of the bond, so the applies after the first read it back instead of
+    // re-forming it. A chunk that does not fit keeps re-forming, which costs what the uncached window costs —
+    // so a small budget degrades gracefully instead of failing.
+    im.cache_off.clear();
+    im.cache_filled = false;
+    if (!plan.form_resident) {
+        // Budget: an explicit byte count, or a conservative share of THIS RANK's slice of the
+        // machine's memory. The cache is held for the process lifetime while the rest of the
+        // working set still grows with the bond dimension, so the share is taken from the total
+        // (a fraction of what is momentarily available would grow with how early it is asked).
+        const long cfg = qops_cfg().form_cache_bytes;
+        std::size_t budget = static_cast<std::size_t>(cfg > 0 ? cfg : 0);
+        if (cfg < 0) {
+            const double tot_mb = rss_mem_total_mb();
+            const int per_host = std::max(1, qops_node_local_size());
+            budget = tot_mb > 0 ? static_cast<std::size_t>(tot_mb / per_host / 8.0) * 1048576ull
+                                : (std::size_t{8} << 30);
+        }
+        std::size_t need = 0;
+        im.cache_off.assign(im.chunks.size(), -1);
+        for (std::size_t c = 0; c < im.chunks.size(); ++c) {
+            const std::size_t w = static_cast<std::size_t>(im.chunks[c].win_doubles);
+            if (!w || (need + w) * sizeof(double) > budget) continue;
+            im.cache_off[c] = static_cast<long>(need);
+            need += w;
+        }
+        if (need > im.cache_cap) {  // grow-only, pinned so the copies are real DMA
+            if (im.h_cache) cudaFreeHost(im.h_cache);
+            im.h_cache = nullptr;
+            im.cache_cap = 0;
+            if (cudaMallocHost(&im.h_cache, need * sizeof(double)) != cudaSuccess) {
+                cudaGetLastError();
+                im.h_cache = nullptr;
+                im.cache_off.assign(im.chunks.size(), -1);  // no cache: re-form as before
+            } else {
+                im.cache_cap = need;
+            }
+        }
+        if (prof_level() >= 3 && qops_mpi().rank == 0) {
+            std::size_t cached = 0, total_w = 0;
+            for (std::size_t c = 0; c < im.chunks.size(); ++c) {
+                total_w += static_cast<std::size_t>(im.chunks[c].win_doubles);
+                if (im.cache_off[c] >= 0) cached += static_cast<std::size_t>(im.chunks[c].win_doubles);
+            }
+            std::fprintf(stderr,
+                         "    [formcache] %.2f of %.2f GB of the rolling window in host memory "
+                         "(budget %.1f GB · host %.0f/%.0f GB free/total)\n",
+                         cached * 8 / 1e9, total_w * 8 / 1e9, budget / 1e9,
+                         rss_mem_available_mb() / 1024.0, rss_mem_total_mb() / 1024.0);
+        }
     }
     // ζ-reduction descriptors, GROUPED BY OUTPUT σ BLOCK (the deterministic gather kernel). Per
     // chunk, plan.red entries are bucketed by s_off in first-occurrence order with the original
@@ -886,13 +1090,19 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             std::unordered_map<int, const double*> wmap;
             if (!plan.form_resident)
                 for (int w = plan.chunks[c].w_lo; w < plan.chunks[c].w_hi; ++w)
-                    wmap.emplace(plan.cwin_op[w], im.d_win + plan.cwin_off[w]);
+                    wmap.emplace(plan.cwin_op[w],
+                                 im.d_win + ((im.win_pp && (c & 1)) ? im.win_half : 0) +
+                                     plan.cwin_off[w]);
             auto opres = [&](int id) -> const double* {
                 if (!plan.form_resident && static_cast<std::size_t>(id) < plan.op_formed.size() &&
                     plan.op_formed[static_cast<std::size_t>(id)] == 1)
                     return wmap.at(id);  // rolling-window block → this chunk's window offset
                 return op_dev[id];       // uploaded, ctx-resident or ctor-formed (d_op slot)
             };
+            // Ping-pong bases: every descriptor of this chunk is used by this chunk alone, so the
+            // buffer half bakes in here -- the apply pays nothing for the alternation.
+            double* const ub = im.d_U + ((im.uv_pp && (c & 1)) ? im.total_U : 0);
+            double* const vb = im.d_V + ((im.uv_pp && (c & 1)) ? im.total_V : 0);
             // Sort-based grouping (ascending Key order, entries within a key in original i order
             // via stable_sort — the same order a std::map would give, without the per-entry node
             // allocations that dominate the host time at millions of g1/g2 entries).
@@ -957,12 +1167,12 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                         const auto& e = plan.g1[i];
                         L.A.push_back(im.d_psi + e.a_off);
                         L.B.push_back(opres(e.b_op));
-                        L.C.push_back(im.d_U + e.u_off);
+                        L.C.push_back(ub + e.u_off);
                     } else {
                         const auto& e = plan.g2[i];
                         L.A.push_back(opres(e.a_op));
-                        L.B.push_back((e.b_psi ? im.d_psi : im.d_U) + e.b_off);
-                        L.C.push_back(im.d_V + e.v_off);
+                        L.B.push_back((e.b_psi ? im.d_psi : ub) + e.b_off);
+                        L.C.push_back(vb + e.v_off);
                     }
                 }
                 lpos += grp.cnt;
@@ -1077,7 +1287,7 @@ void GpuCompBs::pipeline_() {
     // The label names the PRECEDING async phase — an illegal-access fault surfacing at this sync
     // then identifies the faulting kernel (async errors are reported at the next sync point).
     auto mark = [&](const char* phase) -> double {
-        if (prof) check_cuda(cudaDeviceSynchronize(), phase);
+        if (prof) check_cuda(cudaStreamSynchronize(0), phase);
         return prof ? bsprof_now() : 0.0;
     };
     double tp = prof ? bsprof_now() : 0.0;
@@ -1085,41 +1295,98 @@ void GpuCompBs::pipeline_() {
     // σ accumulates across chunks → zero it once, up front.
     check_cuda(cudaMemset(im.d_sig, 0, im.total_sig * sizeof(double)), "memset sig");
 
+    // Overlap mode (mv_overlap, U/V ping-pong baked in the ctor): chunk k's zeta reduction runs
+    // on its own stream while stream 0 + the GEMM streams process chunk k+1 on the other buffer
+    // half. Every reduction stays on that ONE stream in chunk order → σ accumulates in the serial
+    // order, bit-identical. The per-phase profiling marks stay serial-mode only (each one is a
+    // device sync — running them here would serialize exactly what the overlap hides); the
+    // overlapped GPU time books as one gemm-bucket sync at the end.
+    const bool overlap = im.uv_pp && g_zeta.ensure();
+    const bool pser = prof && !overlap;
+
     // Process terms chunk-by-chunk, REUSING the bounded U/V buffers (the VRAM fix): per chunk, zero
     // U/V, run the chunk's identity copies + colored GEMMs (stage 1 → U, stage 2 → V), then
     // accumulate ζ·V into σ. Equivalent to the old all-terms pass, but VRAM ~ one chunk, not nterm.
-    for (const Impl::CExec& c : im.chunks) {
+    for (std::size_t kc = 0; kc < im.chunks.size(); ++kc) {
+        const Impl::CExec& c = im.chunks[kc];
+        const int pb = static_cast<int>(kc & 1);
+        double* const ub = im.d_U + ((im.uv_pp && pb) ? im.total_U : 0);
+        double* const vb = im.d_V + ((im.uv_pp && pb) ? im.total_V : 0);
+        // This buffer half frees when ITS previous reduction (chunk kc-2) completes. A never-
+        // recorded event satisfies the wait immediately (the first two chunks).
+        if (overlap) check_cuda(cudaStreamWaitEvent(0, g_zeta.zeta_done[pb], 0), "wait uv half");
         // Rolling forming (resident mode: win_doubles == 0 and fg ranges empty → no-ops):
         // zero the chunk's window prefix (covers zero-contribution outputs), then re-form this
         // chunk's comp-op blocks (grouped kernel, register accumulation). Runs inside EVERY
-        // apply, same stream ⇒ ordered before the GEMMs that read the window.
-        if (c.win_doubles)
-            check_cuda(cudaMemset(im.d_win, 0, static_cast<std::size_t>(c.win_doubles) * sizeof(double)),
-                       "memset win");
+        // apply. With the window ping-pong it runs on the FORMING LANE into this parity's half,
+        // concurrent with the OTHER half's stages/reduction; its half was last read by chunk
+        // kc-2's stages, so the lane waits that half's stage event first. Serial mode keeps the
+        // old stream-0 order (the bases still alternate — they are baked into the descriptors).
+        const bool fl = overlap && im.win_pp;  // forming on its own lane this chunk
+        double* const wb = im.d_win + ((im.win_pp && pb) ? im.win_half : 0);
         const int nfo = c.fg_hi - c.fg_lo;
-        if (nfo) {
-            form_grouped_kernel<<<dim3(nfo, std::min(im.fg_max_rows, 128)), 128>>>(
-                im.d_fg_dst + c.fg_lo, im.d_fg_elems + c.fg_lo, im.d_fg_rows + c.fg_lo,
-                im.d_fg_cols + c.fg_lo, im.d_fg_clo + c.fg_lo, im.d_fg_chi + c.fg_lo,
-                im.d_cf_src, im.d_cf_w, im.d_cf_tr, nfo);
+        if (fl && (c.win_doubles || nfo))
+            check_cuda(cudaStreamWaitEvent(g_zeta.f, g_zeta.stage_done[pb], 0), "form wait readers");
+        // Cached window (see Impl::h_cache): once this chunk's window has been formed, later
+        // applies copy it back instead of re-forming it. The copy rides the same lane and the same
+        // events as the forming it replaces, so the stage ordering below is unchanged.
+        const long coff = (im.cache_off.size() > kc) ? im.cache_off[kc] : -1;
+        const bool from_cache = im.cache_filled && coff >= 0 && c.win_doubles > 0;
+        if (from_cache) {
+            check_cuda(cudaMemcpyAsync(wb, im.h_cache + coff,
+                                       static_cast<std::size_t>(c.win_doubles) * sizeof(double),
+                                       cudaMemcpyHostToDevice, fl ? g_zeta.f : cudaStream_t{0}),
+                       "H2D cached window");
+        } else {
+            if (c.win_doubles)
+                check_cuda(cudaMemsetAsync(wb, 0, static_cast<std::size_t>(c.win_doubles) * sizeof(double),
+                                           fl ? g_zeta.f : cudaStream_t{0}),
+                           "memset win");
+            if (nfo) {
+                form_grouped_kernel<<<dim3(nfo, std::min(im.fg_max_rows, 128)), 128, 0,
+                                      fl ? g_zeta.f : cudaStream_t{0}>>>(
+                    im.d_fg_dst + c.fg_lo, im.d_fg_elems + c.fg_lo, im.d_fg_rows + c.fg_lo,
+                    im.d_fg_cols + c.fg_lo, im.d_fg_clo + c.fg_lo, im.d_fg_chi + c.fg_lo,
+                    im.d_cf_src, im.d_cf_w, im.d_cf_tr, nfo);
+            }
+            if (coff >= 0 && c.win_doubles > 0)  // first pass: keep it for the applies to come
+                check_cuda(cudaMemcpyAsync(im.h_cache + coff, wb,
+                                           static_cast<std::size_t>(c.win_doubles) * sizeof(double),
+                                           cudaMemcpyDeviceToHost, fl ? g_zeta.f : cudaStream_t{0}),
+                           "D2H window cache");
         }
+        if (fl && (c.win_doubles || nfo)) {  // the stages of THIS chunk read the fresh window half
+            check_cuda(cudaEventRecord(g_zeta.form_done[pb], g_zeta.f), "form done");
+            check_cuda(cudaStreamWaitEvent(0, g_zeta.form_done[pb], 0), "stages wait forming");
+        }
+        { double t = pser ? mark("prof sync (forming)") : 0.0;
+          if (pser) { bsprof_add(BsPhase::Kern, t - tp); g_mv_kern[0] += t - tp; tp = t; } }
         // Stage 1: U = sgn · Ψ_block · op(O^R). (Identity-O^R terms have no stage-1 entries —
         // their stage-2 GEMMs read the packed Ψ directly.) Zero only THIS chunk's U extent.
-        if (c.u_used) check_cuda(cudaMemset(im.d_U, 0, c.u_used * sizeof(double)), "memset U");
-        { double t = mark("prof sync (forming/memset)"); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
+        if (c.u_used) check_cuda(cudaMemsetAsync(ub, 0, c.u_used * sizeof(double), 0), "memset U");
+        { double t = pser ? mark("prof sync (memset U)") : 0.0;
+          if (pser) { bsprof_add(BsPhase::Kern, t - tp); g_mv_kern[1] += t - tp; tp = t; } }
         run_stage(im.g1, c.g1g_lo, c.g1g_hi, im.d_A1, im.d_B1, im.d_C1);
-        { double t = mark("prof sync (stage-1 gemm)"); if (prof) { bsprof_add(BsPhase::Gemm, t - tp); tp = t; } }
+        { double t = pser ? mark("prof sync (stage-1 gemm)") : 0.0;
+          if (pser) { bsprof_add(BsPhase::Gemm, t - tp); tp = t; } }
 
         // Stage 2: V = op(O^L) · (U | packed Ψ). (Identity-O^L terms have no stage-2 entries —
         // the reduction reads their U slots directly.) Zero only THIS chunk's V extent.
-        if (c.v_used) check_cuda(cudaMemset(im.d_V, 0, c.v_used * sizeof(double)), "memset V");
-        { double t = mark("prof sync (memset V)"); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
+        if (c.v_used) check_cuda(cudaMemsetAsync(vb, 0, c.v_used * sizeof(double), 0), "memset V");
+        { double t = pser ? mark("prof sync (memset V)") : 0.0;
+          if (pser) { bsprof_add(BsPhase::Kern, t - tp); g_mv_kern[2] += t - tp; tp = t; } }
         run_stage(im.g2, c.g2g_lo, c.g2g_hi, im.d_A2, im.d_B2, im.d_C2);
-        { double t = mark("prof sync (stage-2 gemm)"); if (prof) { bsprof_add(BsPhase::Gemm, t - tp); tp = t; } }
+        { double t = pser ? mark("prof sync (stage-2 gemm)") : 0.0;
+          if (pser) { bsprof_add(BsPhase::Gemm, t - tp); tp = t; } }
 
         // ζ-reduction: σ += Σ ζ·(V | U), one gather group per σ block (deterministic — see the
         // kernel). The entry ranges (e_lo/e_hi) index the permuted arrays absolutely; only the
-        // group descriptors are chunk-sliced.
+        // group descriptors are chunk-sliced. In overlap mode it runs on the zeta lane, ordered
+        // after this chunk's stages by event.
+        if (overlap) {
+            check_cuda(cudaEventRecord(g_zeta.stage_done[pb], 0), "stage done");
+            check_cuda(cudaStreamWaitEvent(g_zeta.z, g_zeta.stage_done[pb], 0), "zeta wait stages");
+        }
         const int nrg = c.rg_hi - c.rg_lo;
         if (nrg) {
             // Adaptive element tiles: parallelism is nrg×tiles×128 threads — few-σ-block bonds
@@ -1127,13 +1394,33 @@ void GpuCompBs::pipeline_() {
             // (each element is still owned by exactly one thread).
             const long nchunk = im.h_rg_cpre[c.rg_hi] - im.h_rg_cpre[c.rg_lo];
             const int blocks = static_cast<int>(std::min<long>(nchunk > 0 ? nchunk : 1, 131072));
-            red_gather_kernel<<<blocks, 128>>>(
-                im.d_V, im.d_U, im.d_sig, im.d_rg_soff + c.rg_lo, im.d_rg_len + c.rg_lo,
+            red_gather_kernel<<<blocks, 128, 0, overlap ? g_zeta.z : cudaStream_t{0}>>>(
+                vb, ub, im.d_sig, im.d_rg_soff + c.rg_lo, im.d_rg_len + c.rg_lo,
                 im.d_rg_elo + c.rg_lo, im.d_rg_ehi + c.rg_lo, im.d_rg_cpre + c.rg_lo,
                 im.d_red_voff, im.d_red_zeta, nrg, nchunk);
         }
-        { double t = mark("prof sync (zeta reduction)"); if (prof) { bsprof_add(BsPhase::Kern, t - tp); tp = t; } }
+        if (overlap) check_cuda(cudaEventRecord(g_zeta.zeta_done[pb], g_zeta.z), "zeta done");
+        { double t = pser ? mark("prof sync (zeta reduction)") : 0.0;
+          if (pser) { bsprof_add(BsPhase::Kern, t - tp); g_mv_kern[3] += t - tp; tp = t; } }
+        if (prof) {
+            ++g_mv_cnt[1];
+            if (nfo) ++g_mv_cnt[2];
+            if (nrg) ++g_mv_cnt[3];
+        }
     }
+    if (overlap)  // σ complete only when the zeta lane drained; the caller's D2H rides stream 0
+        for (int pb = 0; pb < 2; ++pb)
+            check_cuda(cudaStreamWaitEvent(0, g_zeta.zeta_done[pb], 0), "drain zeta lane");
+    if (prof && overlap) {  // the overlapped GPU time, booked coarsely (per-class needs serial mode)
+        double t = mark("prof sync (overlapped pipeline)");
+        bsprof_add(BsPhase::Gemm, t - tp);
+        tp = t;
+    }
+    if (prof) ++g_mv_cnt[0];
+    // The window copies are queued on the forming lane; the next apply's H2D reads them from the
+    // same lane, so the ordering holds without an extra fence. From here on the cached chunks are
+    // served from host memory.
+    if (!im.cache_off.empty()) im.cache_filled = true;
     check_cuda(cudaGetLastError(), "bs kernel launch");
 }
 
@@ -1143,7 +1430,7 @@ void GpuCompBs::apply(const double* psi, double* sig) {
     const bool prof = bsprof_on();
     double tp = prof ? bsprof_now() : 0.0;
     check_cuda(cudaMemcpy(im.d_psi, psi, im.total_psi * sizeof(double), cudaMemcpyHostToDevice), "H2D psi");
-    if (prof) { check_cuda(cudaDeviceSynchronize(), "prof sync"); const double t = bsprof_now();
+    if (prof) { check_cuda(cudaStreamSynchronize(0), "prof sync"); const double t = bsprof_now();
                 bsprof_add(BsPhase::H2D, t - tp); }
     pipeline_();
     if (std::getenv("CD_REG")) {  // stage-level NaN localization (audit only, one scan per apply)
@@ -1203,7 +1490,7 @@ void GpuCompBs::apply(const double* psi, double* sig) {
     }
     tp = prof ? bsprof_now() : 0.0;
     check_cuda(cudaMemcpy(sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToHost), "D2H sig");
-    check_cuda(cudaDeviceSynchronize(), "sync");
+    check_cuda(cudaStreamSynchronize(0), "apply drain");
     if (prof) bsprof_add(BsPhase::D2H, bsprof_now() - tp);
 }
 

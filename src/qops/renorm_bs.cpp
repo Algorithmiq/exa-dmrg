@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <utility>
 
@@ -52,6 +53,39 @@ void acc_block(BMap& M, std::pair<int, int> key, const DenseMatrix& P) {
     auto& d = it->second.data();
     const auto& s = P.data();
     for (std::size_t n = 0; n < d.size(); ++n) d[n] += s[n];
+}
+
+// Device dense GEMM batches (GpuDenseBatch) for the ρ build and the prediction: the host BLAS runs
+// these as a handful of large single-threaded GEMMs per rank once the sectors/blocks are
+// owner-partitioned, so they do not shrink with the rank count. The batch runs where its GEMM work
+// is worth the transfer (auto threshold), keeping small systems on the bit-stable host path.
+constexpr double kGpuDenseMinFlop = 1e8;
+bool gpu_dense_wanted(double flops) {
+    const int mode = qops_cfg().gpu_dense;
+    if (mode == 0) return false;
+    if (mode > 0) return true;
+    return flops >= kGpuDenseMinFlop;
+}
+// Self-check mode (DMRG_QOPS_GPU_DENSE=2): the host path runs as well and the worst deviation is
+// reported — the device result is kept.
+bool gpu_dense_selfcheck() { return qops_cfg().gpu_dense == 2; }
+void set_gpu_dense_mode(int mode) {
+    QopsConfig c = qops_cfg();
+    c.gpu_dense = mode;
+    qops_cfg_set(c);
+}
+void gpu_dense_report(const char* what, double maxabs, double maxref) {
+    std::fprintf(stderr, "[gpudense] %s self-check: max|dev-host| %.3e (max|host| %.3e)\n", what, maxabs, maxref);
+}
+double dense_maxabs(const DenseMatrix& a, const DenseMatrix& b) {
+    double m = 0.0;
+    for (std::size_t n = 0; n < a.data().size(); ++n) m = std::max(m, std::abs(a.data()[n] - b.data()[n]));
+    return m;
+}
+double dense_maxref(const DenseMatrix& a) {
+    double m = 0.0;
+    for (double x : a.data()) m = std::max(m, std::abs(x));
+    return m;
 }
 
 // dense slice a of C: sys → C(l*4+a, m); env → C(a*blockDim+r, m). [blockDim × keptDim]
@@ -185,12 +219,41 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB, const QnGroups& g, const st
       // the sector-parallel loop over 1-thread eighs. Deterministic for a fixed thread count; the
       // 512 threshold is where threaded dsyev clearly beats the parallel-loop slot it would occupy.
       constexpr int kBigDim = 512;
+      // Device tier (DMRG_QOPS_GPU_EIGH): the dominant sectors go to cusolver -- same ascending
+      // order and column convention as the host dsyevd, but a different backend rotates
+      // degenerate subspaces differently, so the auto threshold starts above every local gate's
+      // sector size. gpu_eigh returning false (no device, solver failure) falls back per sector.
+      const int eig_mode = qops_cfg().gpu_eigh;
+      const int gpu_dim = eig_mode == 0 ? std::numeric_limits<int>::max()
+                                        : (eig_mode == 1 ? 64 : 1024);  // 1 = force (A/B + tests)
+      // The force mode pulls the big-tier boundary down with it: a sector must LEAVE the
+      // parallel small-eigh loop to reach the device branch at all.
+      const int big_cut = std::min(kBigDim, gpu_dim);
       std::vector<int> small;
       blas_set_threads(omp_get_max_threads());
       for (int s = 0; s < nsec; ++s) {
           if (owner[s] != rank) continue;
-          if (static_cast<int>(g.idx[s].size()) >= kBigDim) eigh(rhoB[s], ws[s], &Vs[s]);  // ascending
-          else small.push_back(s);
+          const int d = static_cast<int>(g.idx[s].size());
+          if (d < big_cut) {
+              small.push_back(s);
+              continue;
+          }
+          bool done = false;
+          if (d >= gpu_dim) {
+              ws[s].assign(d, 0.0);
+              Vs[s] = DenseMatrix(d, d, 0.0);
+              std::vector<double> vcol(static_cast<std::size_t>(d) * d);
+              if (gpu_eigh(d, rhoB[s].data().data(), ws[s].data(), vcol.data())) {
+                  DenseMatrix& V = Vs[s];  // column-major -> the host convention V(i,j) = v[i + j*d]
+                  for (int j = 0; j < d; ++j)
+                      for (int i = 0; i < d; ++i)
+                          V(i, j) = vcol[static_cast<std::size_t>(j) * d + i];
+                  done = true;
+                  if (qops_cfg().debug)
+                      std::fprintf(stderr, "[dec] gpu eigh d=%d\n", d);
+              }
+          }
+          if (!done) eigh(rhoB[s], ws[s], &Vs[s]);  // ascending
       }
       blas_set_threads(1);
 #pragma omp parallel for schedule(dynamic, 1)
@@ -479,6 +542,50 @@ BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
                           bySec[g.sec_of[ba.r0 * 4 + c1]].push_back({&ba, &bb, c1, c1p});
                       }
               }
+      // Device path: every owned sector's tasks as one GEMM batch straight into the sector
+      // matrices — a task's rows (r0+a)·4+c1 map to consecutive sector positions (the four dot
+      // states carry distinct QNs, so no other state interleaves), hence each product is a
+      // contiguous sub-block accumulate at (pos[row0], pos[col0]) with ldc = the sector dim.
+      double flops = 0.0;
+      for (int s = 0; s < (int)g.sq.size(); ++s)
+          if (owner[s] == rank)
+              for (const Task& t : bySec[s])
+                  flops += 2.0 * t.ba->m.rows() * t.bb->m.rows() * t.ba->m.cols();
+      if (gpu_dense_wanted(flops)) {
+          GpuDenseBatch gb;
+          std::vector<int> rid(g.sq.size(), -1);
+          for (int s = 0; s < (int)g.sq.size(); ++s) {
+              if (owner[s] != rank) continue;
+              const int dim = rhoB[s].rows();
+              rid[s] = gb.out(static_cast<std::size_t>(dim) * dim);
+              for (const Task& t : bySec[s]) {
+                  const int La = t.ba->m.rows(), Lb = t.bb->m.rows(), K = t.ba->m.cols();
+                  const int pr = g.pos[(t.ba->r0) * 4 + t.c1], pc = g.pos[(t.bb->r0) * 4 + t.c1p];
+                  gb.gemm(gb.host(t.ba->m.data().data(), t.ba->m.data().size()), false, K,
+                          gb.host(t.bb->m.data().data(), t.bb->m.data().size()), true, K, La, Lb, K,
+                          rid[s], static_cast<long>(pr) * dim + pc, dim, 1.0);
+              }
+          }
+          gb.run();
+          for (int s = 0; s < (int)g.sq.size(); ++s)
+              if (rid[s] >= 0) gb.download(rid[s], rhoB[s].data().data(), rhoB[s].data().size());
+          if (gpu_dense_selfcheck()) {
+              double ma = 0.0, mr = 0.0;
+              for (int s = 0; s < (int)g.sq.size(); ++s) {
+                  if (rid[s] < 0) continue;
+                  DenseMatrix ref(rhoB[s].rows(), rhoB[s].cols(), 0.0);
+                  for (const Task& t : bySec[s]) {
+                      const DenseMatrix P = matmul(t.ba->m, transpose(t.bb->m));
+                      for (int a = 0; a < P.rows(); ++a)
+                          for (int b = 0; b < P.cols(); ++b)
+                              ref(g.pos[(t.ba->r0 + a) * 4 + t.c1], g.pos[(t.bb->r0 + b) * 4 + t.c1p]) += P(a, b);
+                  }
+                  ma = std::max(ma, dense_maxabs(ref, rhoB[s]));
+                  mr = std::max(mr, dense_maxref(ref));
+              }
+              gpu_dense_report("rho(sys)", ma, mr);
+          }
+      } else {
 #pragma omp parallel for schedule(dynamic, 1)
       for (int s = 0; s < (int)g.sq.size(); ++s) {
           if (owner[s] != rank) continue;  // F3: build only this rank's sectors' ρ (eigh'd here too)
@@ -492,6 +599,7 @@ BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
                       rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
                   }
           }
+      }
       }
     }
     if (noise && noise->lambda > 0.0 && noise->secs) {  // COLLECTIVE when active (rank-uniform λ)
@@ -526,6 +634,47 @@ BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
                           bySec[g.sec_of[c2 * MR + ba.c0]].push_back({&ba, &bb, c2, c2p});
                       }
               }
+      // Device path (see decimate_sys_bs): rows c2·MR + c0 + a are consecutive sector positions.
+      double flops = 0.0;
+      for (int s = 0; s < (int)g.sq.size(); ++s)
+          if (owner[s] == rank)
+              for (const Task& t : bySec[s])
+                  flops += 2.0 * t.ba->m.cols() * t.bb->m.cols() * t.ba->m.rows();
+      if (gpu_dense_wanted(flops)) {
+          GpuDenseBatch gb;
+          std::vector<int> rid(g.sq.size(), -1);
+          for (int s = 0; s < (int)g.sq.size(); ++s) {
+              if (owner[s] != rank) continue;
+              const int dim = rhoB[s].rows();
+              rid[s] = gb.out(static_cast<std::size_t>(dim) * dim);
+              for (const Task& t : bySec[s]) {
+                  const int Ra = t.ba->m.cols(), Rb = t.bb->m.cols(), K = t.ba->m.rows();
+                  const int pr = g.pos[t.c2 * MR + t.ba->c0], pc = g.pos[t.c2p * MR + t.bb->c0];
+                  gb.gemm(gb.host(t.ba->m.data().data(), t.ba->m.data().size()), true, Ra,
+                          gb.host(t.bb->m.data().data(), t.bb->m.data().size()), false, Rb, Ra, Rb, K,
+                          rid[s], static_cast<long>(pr) * dim + pc, dim, 1.0);
+              }
+          }
+          gb.run();
+          for (int s = 0; s < (int)g.sq.size(); ++s)
+              if (rid[s] >= 0) gb.download(rid[s], rhoB[s].data().data(), rhoB[s].data().size());
+          if (gpu_dense_selfcheck()) {
+              double ma = 0.0, mr = 0.0;
+              for (int s = 0; s < (int)g.sq.size(); ++s) {
+                  if (rid[s] < 0) continue;
+                  DenseMatrix ref(rhoB[s].rows(), rhoB[s].cols(), 0.0);
+                  for (const Task& t : bySec[s]) {
+                      const DenseMatrix P = matmul(transpose(t.ba->m), t.bb->m);
+                      for (int a = 0; a < P.rows(); ++a)
+                          for (int b = 0; b < P.cols(); ++b)
+                              ref(g.pos[t.c2 * MR + t.ba->c0 + a], g.pos[t.c2p * MR + t.bb->c0 + b]) += P(a, b);
+                  }
+                  ma = std::max(ma, dense_maxabs(ref, rhoB[s]));
+                  mr = std::max(mr, dense_maxref(ref));
+              }
+              gpu_dense_report("rho(env)", ma, mr);
+          }
+      } else {
 #pragma omp parallel for schedule(dynamic, 1)
       for (int s = 0; s < (int)g.sq.size(); ++s) {
           if (owner[s] != rank) continue;  // F3: build only this rank's sectors' ρ
@@ -539,6 +688,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
                       rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
                   }
           }
+      }
       }
     }
     if (noise && noise->lambda > 0.0 && noise->secs) {  // COLLECTIVE when active (rank-uniform λ)
@@ -569,8 +719,26 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
         for (int c2p = 0; c2p < 4; ++c2p)
             if (predict_owner(c1p, c2p) == rank) needG[c1p] = true;
 
+    // The two stages as ONE device batch when the work warrants it: stage 1 writes the G blocks
+    // as device outputs, stage 2 reads them there (no round-trip), only σ comes down. Non-owned
+    // blocks stay zero-shaped on the host exactly as in the host path.
+    double flops = 0.0;
+    for (int c1p = 0; c1p < 4; ++c1p)
+        for (int c1 = 0; c1 < 4; ++c1) {
+            const BlockSparseOp& S = Csys.slice[c1];
+            const BlockVec& P = psi.blk[c1 * 4 + c1p];
+            if (!needG[c1p]) continue;
+            for (int o = 0; o < S.nblocks(); ++o)
+                for (const BlockVec::Blk& pb : P.blocks)
+                    if (pb.r0 == Csys.blockSecs[S.bra[o]].start)
+                        flops += 2.0 * S.blk[o].cols() * pb.m.cols() * S.blk[o].rows();
+        }
+    const bool dev = gpu_dense_wanted(flops * 2.0);  // stage 2 is of the same order
+    GpuDenseBatch gb;
+
     // Stage 1: G[c1'](Lnew, Rold) = Σ_{c1} Csys_c1ᵀ · Ψ[c1*4+c1'].  (contract the old sys sector)
     std::array<BMap, 4> G;
+    std::array<std::map<std::pair<int, int>, int>, 4> Gid;  // device-path: G block → batch output
     for (int c1p = 0; c1p < 4; ++c1p)
         for (int c1 = 0; c1 < 4; ++c1) {
             const BlockSparseOp& S = Csys.slice[c1];
@@ -579,31 +747,85 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
                 const int loStart = Csys.blockSecs[S.bra[o]].start;  // old L sector
                 const int lnStart = Csys.keptSecs[S.ket[o]].start;   // new (kept) L sector
                 for (const BlockVec::Blk& pb : P.blocks)
-                    if (pb.r0 == loStart)
-                        acc_block(G[c1p], {lnStart, pb.c0},
-                                  needG[c1p] ? matmul(transpose(S.blk[o]), pb.m)
-                                             : DenseMatrix(S.blk[o].cols(), pb.m.cols(), 0.0));
+                    if (pb.r0 == loStart) {
+                        const int rows = S.blk[o].cols(), cols = pb.m.cols(), K = S.blk[o].rows();
+                        if (!needG[c1p] || !dev) {
+                            acc_block(G[c1p], {lnStart, pb.c0},
+                                      needG[c1p] ? matmul(transpose(S.blk[o]), pb.m)
+                                                 : DenseMatrix(rows, cols, 0.0));
+                            continue;
+                        }
+                        const std::pair<int, int> key{lnStart, pb.c0};
+                        auto it = Gid[c1p].find(key);
+                        if (it == Gid[c1p].end()) {
+                            it = Gid[c1p].emplace(key, gb.out(static_cast<std::size_t>(rows) * cols)).first;
+                            G[c1p].emplace(key, DenseMatrix(rows, cols, 0.0));  // shape holder
+                        }
+                        gb.gemm(gb.host(S.blk[o].data().data(), S.blk[o].data().size()), true, rows,
+                                gb.host(pb.m.data().data(), pb.m.data().size()), false, cols, rows,
+                                cols, K, it->second, 0, cols, 1.0);
+                    }
             }
         }
 
     // Stage 2: σ[c1'*4+c2'](Lnew, Renew) = G[c1'] · Cenv_c2'ᵀ.  (expand the old env sector)
+    struct OutRef { int c, key_r, key_c; int id; };
+    std::vector<OutRef> outs;
     for (int c1p = 0; c1p < 4; ++c1p)
         for (int c2p = 0; c2p < 4; ++c2p) {
             const BlockSparseOp& E = Cenv.slice[c2p];
             const bool mine = predict_owner(c1p, c2p) == rank;
             BMap acc;
+            std::map<std::pair<int, int>, int> aid;
             for (const auto& [key, Gm] : G[c1p])
                 for (int o = 0; o < E.nblocks(); ++o) {
                     const int reStart = Cenv.blockSecs[E.bra[o]].start;  // new env sector
                     const int roStart = Cenv.keptSecs[E.ket[o]].start;   // old env sector (kept)
-                    if (roStart == key.second)
+                    if (roStart != key.second) continue;
+                    const int rows = Gm.rows(), cols = E.blk[o].rows(), K = E.blk[o].cols();
+                    if (!mine || !dev) {
                         acc_block(acc, {key.first, reStart},
-                                  mine ? matmul(Gm, transpose(E.blk[o]))
-                                       : DenseMatrix(Gm.rows(), E.blk[o].rows(), 0.0));
+                                  mine ? matmul(Gm, transpose(E.blk[o])) : DenseMatrix(rows, cols, 0.0));
+                        continue;
+                    }
+                    const std::pair<int, int> okey{key.first, reStart};
+                    auto it = aid.find(okey);
+                    if (it == aid.end()) {
+                        it = aid.emplace(okey, gb.out(static_cast<std::size_t>(rows) * cols)).first;
+                        acc.emplace(okey, DenseMatrix(rows, cols, 0.0));
+                        outs.push_back({c1p * 4 + c2p, okey.first, okey.second, it->second});
+                    }
+                    gb.gemm(Gid[c1p].at(key), false, Gm.cols(),
+                            gb.host(E.blk[o].data().data(), E.blk[o].data().size()), true, K, rows,
+                            cols, K, it->second, 0, cols, 1.0);
                 }
             for (auto& [key, m] : acc)
                 out.blk[c1p * 4 + c2p].blocks.push_back({key.first, key.second, std::move(m)});
         }
+    if (dev && !outs.empty()) {
+        gb.run();
+        for (const OutRef& r : outs)
+            for (BlockVec::Blk& b : out.blk[r.c].blocks)
+                if (b.r0 == r.key_r && b.c0 == r.key_c) {
+                    gb.download(r.id, b.m.data().data(), b.m.data().size());
+                    break;
+                }
+        if (gpu_dense_selfcheck()) {  // host recomputation of this rank's blocks (before the share)
+            set_gpu_dense_mode(0);
+            const DotBlockVec ref = predict_forward_bs(psi, Csys, Cenv);
+            set_gpu_dense_mode(2);
+            double ma = 0.0, mr = 0.0;
+            for (const OutRef& r : outs)
+                for (const BlockVec::Blk& b : out.blk[r.c].blocks)
+                    if (b.r0 == r.key_r && b.c0 == r.key_c)
+                        for (const BlockVec::Blk& rb : ref.blk[r.c].blocks)
+                            if (rb.r0 == b.r0 && rb.c0 == b.c0) {
+                                ma = std::max(ma, dense_maxabs(rb.m, b.m));
+                                mr = std::max(mr, dense_maxref(rb.m));
+                            }
+            gpu_dense_report("predict(fwd)", ma, mr);
+        }
+    }
     if (qops_mpi().size > 1) { CProfScope _p("pred/share"); allreduce_dbv_flat(out); }
     return out;
 }
@@ -617,8 +839,25 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
         for (int c1 = 0; c1 < 4; ++c1)
             if (predict_owner(c1pp, c1) == rank) needH[c1] = true;
 
+    // Device batch (mirror of predict_forward_bs): stage 1 outputs H device-resident, stage 2
+    // reads them there; only σ comes down.
+    double flops = 0.0;
+    for (int c1 = 0; c1 < 4; ++c1)
+        for (int c2 = 0; c2 < 4; ++c2) {
+            if (!needH[c1]) continue;
+            const BlockSparseOp& E = Cenv.slice[c2];
+            const BlockVec& P = psi.blk[c1 * 4 + c2];
+            for (const BlockVec::Blk& pb : P.blocks)
+                for (int o = 0; o < E.nblocks(); ++o)
+                    if (pb.c0 == Cenv.blockSecs[E.bra[o]].start)
+                        flops += 2.0 * pb.m.rows() * E.blk[o].cols() * pb.m.cols();
+        }
+    const bool dev = gpu_dense_wanted(flops * 2.0);
+    GpuDenseBatch gb;
+
     // Stage 1: H[c1](Lold, Rnew) = Σ_{c2} Ψ[c1*4+c2] · Cenv_c2.  (contract the old env sector)
     std::array<BMap, 4> H;
+    std::array<std::map<std::pair<int, int>, int>, 4> Hid;
     for (int c1 = 0; c1 < 4; ++c1)
         for (int c2 = 0; c2 < 4; ++c2) {
             const BlockSparseOp& E = Cenv.slice[c2];
@@ -627,32 +866,83 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
                 for (int o = 0; o < E.nblocks(); ++o) {
                     const int roStart = Cenv.blockSecs[E.bra[o]].start;  // old env sector
                     const int rnStart = Cenv.keptSecs[E.ket[o]].start;   // new (kept) env sector
-                    if (pb.c0 == roStart)
+                    if (pb.c0 != roStart) continue;
+                    const int rows = pb.m.rows(), cols = E.blk[o].cols(), K = pb.m.cols();
+                    if (!needH[c1] || !dev) {
                         acc_block(H[c1], {pb.r0, rnStart},
-                                  needH[c1] ? matmul(pb.m, E.blk[o])
-                                            : DenseMatrix(pb.m.rows(), E.blk[o].cols(), 0.0));
+                                  needH[c1] ? matmul(pb.m, E.blk[o]) : DenseMatrix(rows, cols, 0.0));
+                        continue;
+                    }
+                    const std::pair<int, int> key{pb.r0, rnStart};
+                    auto it = Hid[c1].find(key);
+                    if (it == Hid[c1].end()) {
+                        it = Hid[c1].emplace(key, gb.out(static_cast<std::size_t>(rows) * cols)).first;
+                        H[c1].emplace(key, DenseMatrix(rows, cols, 0.0));  // shape holder
+                    }
+                    gb.gemm(gb.host(pb.m.data().data(), pb.m.data().size()), false, K,
+                            gb.host(E.blk[o].data().data(), E.blk[o].data().size()), false, cols, rows,
+                            cols, K, it->second, 0, cols, 1.0);
                 }
         }
 
     // Stage 2: σ[c1''*4 + c1](Lnew, Rnew) = Csys_c1'' · H[c1].  (expand the old sys sector; the old
     // sys dot c1 becomes the new env dot c2'.)
+    struct OutRef { int c, key_r, key_c; int id; };
+    std::vector<OutRef> outs;
     for (int c1pp = 0; c1pp < 4; ++c1pp)
         for (int c1 = 0; c1 < 4; ++c1) {
             const BlockSparseOp& S = Csys.slice[c1pp];
             const bool mine = predict_owner(c1pp, c1) == rank;
             BMap acc;
+            std::map<std::pair<int, int>, int> aid;
             for (const auto& [key, Hm] : H[c1])
                 for (int o = 0; o < S.nblocks(); ++o) {
                     const int lnStart = Csys.blockSecs[S.bra[o]].start;  // new sys sector
                     const int loStart = Csys.keptSecs[S.ket[o]].start;   // old sys sector (kept)
-                    if (loStart == key.first)
+                    if (loStart != key.first) continue;
+                    const int rows = S.blk[o].rows(), cols = Hm.cols(), K = Hm.rows();
+                    if (!mine || !dev) {
                         acc_block(acc, {lnStart, key.second},
-                                  mine ? matmul(S.blk[o], Hm)
-                                       : DenseMatrix(S.blk[o].rows(), Hm.cols(), 0.0));
+                                  mine ? matmul(S.blk[o], Hm) : DenseMatrix(rows, cols, 0.0));
+                        continue;
+                    }
+                    const std::pair<int, int> okey{lnStart, key.second};
+                    auto it = aid.find(okey);
+                    if (it == aid.end()) {
+                        it = aid.emplace(okey, gb.out(static_cast<std::size_t>(rows) * cols)).first;
+                        acc.emplace(okey, DenseMatrix(rows, cols, 0.0));
+                        outs.push_back({c1pp * 4 + c1, okey.first, okey.second, it->second});
+                    }
+                    gb.gemm(gb.host(S.blk[o].data().data(), S.blk[o].data().size()), false, K,
+                            Hid[c1].at(key), false, cols, rows, cols, K, it->second, 0, cols, 1.0);
                 }
             for (auto& [key, m] : acc)
                 out.blk[c1pp * 4 + c1].blocks.push_back({key.first, key.second, std::move(m)});
         }
+    if (dev && !outs.empty()) {
+        gb.run();
+        for (const OutRef& r : outs)
+            for (BlockVec::Blk& b : out.blk[r.c].blocks)
+                if (b.r0 == r.key_r && b.c0 == r.key_c) {
+                    gb.download(r.id, b.m.data().data(), b.m.data().size());
+                    break;
+                }
+        if (gpu_dense_selfcheck()) {  // host recomputation of this rank's blocks (before the share)
+            set_gpu_dense_mode(0);
+            const DotBlockVec ref = predict_backward_bs(psi, Csys, Cenv);
+            set_gpu_dense_mode(2);
+            double ma = 0.0, mr = 0.0;
+            for (const OutRef& r : outs)
+                for (const BlockVec::Blk& b : out.blk[r.c].blocks)
+                    if (b.r0 == r.key_r && b.c0 == r.key_c)
+                        for (const BlockVec::Blk& rb : ref.blk[r.c].blocks)
+                            if (rb.r0 == b.r0 && rb.c0 == b.c0) {
+                                ma = std::max(ma, dense_maxabs(rb.m, b.m));
+                                mr = std::max(mr, dense_maxref(rb.m));
+                            }
+            gpu_dense_report("predict(bwd)", ma, mr);
+        }
+    }
     if (qops_mpi().size > 1) { CProfScope _p("pred/share"); allreduce_dbv_flat(out); }
     return out;
 }

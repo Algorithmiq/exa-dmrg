@@ -9,8 +9,12 @@
 
 #include "qops/mpi.hpp"
 
+#include "common/cprof.hpp"        // cprof_now — the ledger's clock
+#include "qops/commledger.hpp"     // per-collective volume/time/skew accounting
+
 #include <algorithm>
 #include <climits>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -18,6 +22,29 @@
 #include <vector>
 
 namespace dmrg {
+namespace {
+// Ledger bracket for the host-side collectives. Mirrors the device-side one in cuda_gemm.cu: an
+// optional rendezvous separates the wait for the latest rank from the transfer, and the whole call
+// is charged to the caller's label.
+struct MpiCommTime {
+    std::size_t bytes;
+    double skew = 0.0, t0 = 0.0;
+    explicit MpiCommTime(std::size_t b, MPI_Comm comm) : bytes(b) {
+        if (comm_skew_probe()) {
+            const double s0 = cprof_now();
+            MPI_Barrier(comm);
+            skew = cprof_now() - s0;
+        }
+        t0 = cprof_now();
+    }
+    ~MpiCommTime() {
+        const double d = cprof_now() - t0;
+        comm_record(bytes, d, d, skew);
+    }
+    MpiCommTime(const MpiCommTime&) = delete;
+    MpiCommTime& operator=(const MpiCommTime&) = delete;
+};
+}  // namespace
 
 namespace {
 
@@ -68,11 +95,76 @@ void qops_mpi_set(long comm_f) {
 
 void qops_allreduce_sum(double* data, std::size_t n) {
     if (qops_mpi().size <= 1) return;
+    MpiCommTime _ct(n * sizeof(double), g_comm);
     const std::size_t CH = 1u << 30;  // MPI counts are int — chunk far below INT_MAX
     for (std::size_t off = 0; off < n; off += CH) {
         const int cnt = static_cast<int>(std::min(CH, n - off));
         MPI_Allreduce(MPI_IN_PLACE, data + off, cnt, MPI_DOUBLE, MPI_SUM, g_comm);
     }
+}
+
+namespace {
+std::vector<int> g_leader_of;  // rank → the lowest rank on its host
+int g_local_rank = 0, g_local_size = 1;
+bool g_topo = false;
+void topo_init() {
+    if (g_topo) return;
+    g_topo = true;
+    const int np = qops_mpi().size;
+    g_leader_of.assign(static_cast<std::size_t>(np), 0);
+    if (np <= 1) return;
+    MPI_Comm local = MPI_COMM_NULL;
+    MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, qops_mpi().rank, MPI_INFO_NULL, &local);
+    MPI_Comm_rank(local, &g_local_rank);
+    MPI_Comm_size(local, &g_local_size);
+    int leader = qops_mpi().rank;
+    MPI_Allreduce(MPI_IN_PLACE, &leader, 1, MPI_INT, MPI_MIN, local);  // lowest global rank here
+    MPI_Comm_free(&local);
+    MPI_Allgather(&leader, 1, MPI_INT, g_leader_of.data(), 1, MPI_INT, g_comm);
+}
+}  // namespace
+
+int qops_node_leader(int rank) {
+    topo_init();
+    return g_leader_of.empty() ? rank : g_leader_of[static_cast<std::size_t>(rank)];
+}
+int qops_node_local_rank() { topo_init(); return g_local_rank; }
+int qops_node_local_size() { topo_init(); return g_local_size; }
+
+void qops_reduce_doubles(double* data, std::size_t n, int root) {
+    if (qops_mpi().size <= 1) return;
+    MpiCommTime _ct(n * sizeof(double), g_comm);
+    const std::size_t CH = 1u << 30;  // MPI counts are int — chunk far below INT_MAX
+    for (std::size_t off = 0; off < n; off += CH) {
+        const int cnt = static_cast<int>(std::min(CH, n - off));
+        if (qops_mpi().rank == root)
+            MPI_Reduce(MPI_IN_PLACE, data + off, cnt, MPI_DOUBLE, MPI_SUM, root, g_comm);
+        else
+            MPI_Reduce(data + off, nullptr, cnt, MPI_DOUBLE, MPI_SUM, root, g_comm);
+    }
+}
+
+void qops_reduce_scatter_doubles(const double* send, double* recv, std::size_t n_loc) {
+    if (qops_mpi().size <= 1) {
+        if (recv != send) std::memcpy(recv, send, n_loc * sizeof(double));
+        return;
+    }
+    if (n_loc > static_cast<std::size_t>(INT_MAX))
+        throw std::runtime_error("qops_reduce_scatter_doubles: block exceeds the MPI int count");
+    MpiCommTime _ct(n_loc * sizeof(double), g_comm);
+    MPI_Reduce_scatter_block(send, recv, static_cast<int>(n_loc), MPI_DOUBLE, MPI_SUM, g_comm);
+}
+
+void qops_allgather_doubles(const double* send, double* recv, std::size_t n_loc) {
+    if (qops_mpi().size <= 1) {
+        if (recv != send) std::memcpy(recv, send, n_loc * sizeof(double));
+        return;
+    }
+    if (n_loc > static_cast<std::size_t>(INT_MAX))
+        throw std::runtime_error("qops_allgather_doubles: block exceeds the MPI int count");
+    MpiCommTime _ct(n_loc * sizeof(double), g_comm);
+    MPI_Allgather(send, static_cast<int>(n_loc), MPI_DOUBLE, recv, static_cast<int>(n_loc),
+                  MPI_DOUBLE, g_comm);
 }
 
 void qops_gather_double(const double* send, int n, double* recv, int root) {
@@ -84,15 +176,39 @@ void qops_gather_double(const double* send, int n, double* recv, int root) {
 }
 
 void qops_allreduce_min(int& v) {
-    if (qops_mpi().size > 1) MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MIN, g_comm);
+    if (qops_mpi().size <= 1) return;
+    MpiCommTime _ct(sizeof v, g_comm);  // a decision vote: its cost is the wait, not the bytes
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MIN, g_comm);
+}
+
+void qops_allreduce_min(double& v) {
+    if (qops_mpi().size <= 1) return;
+    MpiCommTime _ct(sizeof v, g_comm);
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_DOUBLE, MPI_MIN, g_comm);
+}
+
+void qops_barrier() {
+    if (qops_mpi().size > 1) MPI_Barrier(g_comm);
+}
+
+void qops_allreduce_max_doubles(double* data, std::size_t n) {
+    if (qops_mpi().size <= 1 || n == 0) return;
+    MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MAX, g_comm);
+}
+void qops_allreduce_min_doubles(double* data, std::size_t n) {
+    if (qops_mpi().size <= 1 || n == 0) return;
+    MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MIN, g_comm);
 }
 
 void qops_allreduce_max(int& v) {
-    if (qops_mpi().size > 1) MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MAX, g_comm);
+    if (qops_mpi().size <= 1) return;
+    MpiCommTime _ct(sizeof v, g_comm);
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MAX, g_comm);
 }
 
 bool qops_all_agree_u64(unsigned long long v) {
     if (qops_mpi().size <= 1) return true;
+    MpiCommTime _ct(sizeof v, g_comm);  // structure agreement ahead of a flat reduction
     unsigned long long mn = v, mx = v;
     MPI_Allreduce(MPI_IN_PLACE, &mn, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN, g_comm);
     MPI_Allreduce(MPI_IN_PLACE, &mx, 1, MPI_UNSIGNED_LONG_LONG, MPI_MAX, g_comm);
@@ -101,6 +217,7 @@ bool qops_all_agree_u64(unsigned long long v) {
 
 void qops_bcast_bytes(void* data, std::size_t bytes, int root) {
     if (qops_mpi().size <= 1) return;
+    MpiCommTime _ct(bytes, g_comm);
     char* p = static_cast<char*>(data);
     const std::size_t CH = 1u << 30;
     for (std::size_t off = 0; off < bytes; off += CH) {
@@ -189,6 +306,36 @@ void qops_nccl_bootstrap() {
                          "to diagnose; DMRG_QOPS_DEVICE_MPI=0 skips NCCL up front)\n",
                          qops_mpi_cuda_aware() ? "CUDA-aware MPI" : "host-staged MPI");
         return;
+    }
+    // Node-scoped device communicator on top, ONLY where a directed completion will use it: a
+    // second communicator over the same devices shares channels and buffers with the first, and
+    // the largest collectives are the ones that suffer for it — so it is not created unless the
+    // configuration actually asks for the directed path. Each host's leader draws its own id.
+    if (qops_cfg().s_complete != 0) {
+        MPI_Comm local = MPI_COMM_NULL;
+        MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, g_ctx.rank, MPI_INFO_NULL, &local);
+        int lr = 0, ls = 1;
+        MPI_Comm_rank(local, &lr);
+        MPI_Comm_size(local, &ls);
+        // Splitting the global communicator is collective over it, so EVERY rank calls it — the
+        // ones alone on a host ask for nothing (NCCL_SPLIT_NOCOLOR). The host's lowest global rank
+        // is the colour. Only an NCCL too old for the split needs the per-host id broadcast.
+        int colour = g_ctx.rank;
+        MPI_Allreduce(MPI_IN_PLACE, &colour, 1, MPI_INT, MPI_MIN, local);
+        const bool want_split = qops_cfg().node_comm_split != 0;
+        const bool split_ok =
+            want_split && qops_nccl_node_comm_split(ls > 1 ? colour : -1, lr);
+        if (!split_ok && ls > 1) {
+            char nid[kQopsNcclIdBytes];
+            if (lr == 0) qops_nccl_gen_unique_id(nid);
+            MPI_Bcast(nid, kQopsNcclIdBytes, MPI_BYTE, 0, local);
+            qops_nccl_node_comm_init(lr, ls, nid);
+        }
+        if (g_ctx.rank == 0 && ls > 1)
+            std::fprintf(stderr, "[nccl] node comm via %s\n",
+                         split_ok ? "ncclCommSplit (shares the global comm's resources)"
+                                  : "a fresh unique id (own channels)");
+        MPI_Comm_free(&local);
     }
     std::atexit(qops_nccl_finalize);  // LIFO before finalize_if_ours' MPI_Finalize
 }
