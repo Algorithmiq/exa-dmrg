@@ -778,9 +778,9 @@ can be written, read and inspected on a machine with neither pyscf nor the exten
 `q_left = q_phys + q_right`, so a left sector plus a physical index fixes the right sector and
 everything outside that is exactly zero. The file stores the charge-allowed blocks plus one
 `(N, 2Sz)` table per bond, as an `.npz` with a JSON header — numpy only, no new dependency. On
-CISD chains that is 10–17% of the dense elements. On disk the saving grows with the bond
-dimension (1.0× at `Dmax = 4`, 5.6× at `Dmax = 32` in the table below): at a few KiB the JSON
-header and the compressor's own overhead are most of the file.
+CISD chains that is 13–20% of the dense elements (the table below). At these sizes the JSON header
+and the compressor's own overhead are most of the file, so the fill is the number that describes
+the format and the KiB is not.
 
 ```python
 from mps_io import save_mps, load_mps, save_chain, load_chain
@@ -807,7 +807,7 @@ rather than trusting the block records, and refuses a physical basis that is not
 from mps_state import Mps
 
 mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or .load(path)
-Mps.from_env_chain(export_mps(), norb)     # a BASIS — see below; it will not measure
+Mps.from_env_chain(export_mps(), norb)     # a basis — see below; it will not measure
 mps.to_chain()      mps.save(path)         # what trial_mps takes; the file
 mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
@@ -834,23 +834,15 @@ env chain has no site 0 to start from.
 `n_elec`/`two_sz`/`nelec` are read *off the state* instead of being passed in and possibly
 disagreeing with it. A partial chain takes them from the header if they were recorded.
 
-**Whether it can be measured is a fact about where it came from, so it is recorded, not
-inferred.** `Dmrg.export_mps()` gives the environment isometries — sites 1..K−2, no edges, and not
-the retained centre. That is a trial start and it stores, but it is not a wavefunction, so `to_fcivec` and
-`amplitude` refuse it (`origin` `'engine-env'`). The refusal is on `origin` rather than on the
-site count because a hand-completed chain would pass a site count and still not be a state.
-`is_measurable` answers the question without raising.
+**Whether it can be measured is a fact about where it came from, so it is recorded rather than
+inferred.** `Dmrg.export_mps()` gives the environment isometries — sites 1..K−2, no edges and no
+retained centre. That stores and starts a run, but it is not a wavefunction, so `to_fcivec` and
+`amplitude` refuse it (`origin` `'engine-env'`); `is_measurable` answers without raising. The
+refusal is on `origin` and not on the site count, because a hand-completed chain would pass a
+site count and still not be a state. `Mps.from_env_chain` is the constructor, named for what it
+holds rather than for the call it came from.
 
-The constructor for it is `Mps.from_env_chain`, named for what it holds rather than for the call
-it came from — an object built out of isometries is a change of basis, not a state, however
-complete it looks. **The two engine routes do not compose**, which is the reason there are two of
-them rather than a chain plus an optional centre: the centre at bond 0 spans orbitals 0 *and* 1,
-so a state's site 1 **is** the centre, while `export_mps()`'s site 1 is an isometry onto the
-truncated basis of orbitals 1..K−1. Same site, different objects — gluing them would double-count
-it. So `export_state()` exports its own chain (the sites the centre does not cover) instead of
-reusing that one.
-
-**`Dmrg.export_state()` is the route that does carry the centre**, and `Mps.from_engine` turns it
+**`Dmrg.export_state()` is the route that carries the centre**, and `Mps.from_engine` turns it
 into an `'engine'` state that measures like a CI-built one:
 
 ```python
@@ -860,60 +852,44 @@ mps.to_fcivec()                               # works — this one is a wavefunc
 mps.save('converged.mps.npz')
 ```
 
-The subtlety is which chain is fresh. A sweep half updates one isometry chain and leaves the other
-belonging to the previous half, so it depends on the **parity of the sweep count**: an odd
-`n_sweeps` ends going forward, leaving the centre at bond K−2 and the *system* chain fresh
-(left-canonical); an even one ends backward, centre at bond 0, *environment* chain fresh (already
-right-canonical). `from_engine` takes the fresh side either way and re-gauges when it has to, so
-what you get back is always the same right-canonical form — `meta['regauged']` says whether the
-sweep was needed.
+The two routes do not compose into one, which is why there are two rather than a chain plus an
+optional centre. `from_engine` also absorbs a parity: an odd `n_sweeps` ends going forward and
+leaves the centre at bond K−2 with the *system* chain fresh (left-canonical), an even one ends
+backward at bond 0 with the *environment* chain fresh (already right-canonical). Either way what
+comes back is the same right-canonical form, and `meta['regauged']` says whether the re-gauge was
+needed. [`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasoning behind both.
 
-What makes that exact is that a retained centre always sits at a chain **end**, where the side
-being ignored is empty rather than stale. Transporting the centre along the chain instead would go
-through the driver's White prediction, which is a starting guess projected onto the retained bases,
-not a change of gauge. `export_state()` refuses a centre anywhere else rather than returning a
-projection of the state.
+**The bond widths depend on that parity; the state does not.** A decimation keeps
+`min(4M, max_bond)` states whether or not the last of them carry weight, so a backward-ending run
+comes back at the engine's env widths and a forward-ending one at the Schmidt ranks — on
+H2O/STO-3G at `max_bond = 64` that is `[1, 4, 64, 64, 64, 16, 4, 1]` against
+`[1, 4, 16, 29, 19, 16, 4, 1]` for the same state. Both are right-canonical, the energies agree to
+1e-14 and the Schmidt spectra agree bond for bond; `ci_to_mps.mps_schmidt_weights(tensors)` shows
+the padding as zeros at the tail of a bond.
 
-**The bond widths depend on the parity; the state does not.** A decimation keeps
-`min(4M, max_bond)` states whether or not the last of them carry weight, so the engine's chains can
-be wider than the state's Schmidt ranks. A backward-ending run comes back at the engine's env
-widths, because re-gauging an already right-canonical chain can trim nothing — read as a matrix
-such a tensor has every singular value exactly 1, and the weight that never reaches those
-directions lives in the tensors to their *left*. A forward-ending run comes back at the Schmidt
-ranks, because the same sweep does trim a left-canonical chain. On H2O/STO-3G at `max_bond = 64`
-that is `[1, 4, 64, 64, 64, 16, 4, 1]` against `[1, 4, 16, 29, 19, 16, 4, 1]` for the same state.
+**`to_fcivec` has a size guard**, because it walks the chain once per (α, β) string pair — 4,900
+pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` overrides it, and
+`fci_dim()` is the number it checks. Sampling, which is what replaces the enumeration once the FCI
+space is too large to walk, is not here yet. The file's `center` slot stays reserved and unused: a
+canonicalized state carries its weight in site 0, so an engine state is an ordinary complete chain
+on disk and the format needs no version bump.
 
-Both are right-canonical and both are the same wavefunction — the energies agree to 1e-14 and the
-Schmidt spectra agree bond for bond. `ci_to_mps.mps_schmidt_weights(tensors)` is what shows the
-padding: zeros at the tail of a bond's spectrum, with the count above threshold the true rank.
-Keeping the engine's bases where they survive is deliberate, since those are what the engine holds
-and `to_chain()` handing them back is what makes the trial round trip faithful.
+**What truncation actually costs.** H2O/STO-3G, all 7 orbitals active so pyscf's own CISD is the
+reference (E(CISD) = −75.011941214207), the same wavefunction converted, stored and read back at
+each `Dmax` (`mps/03-truncation_cost.py`):
 
-**`to_fcivec` also has a size guard**, because it walks the chain once per (α, β) string pair —
-4,900 pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` overrides it,
-and `fci_dim()` is the number it checks.
-
-**Still not here: sampling.** `to_fcivec` enumerates every (α, β) string pair, so it stops being
-possible long before DMRG does; block2 samples determinants with probability |c|² instead. That
-needs amplitudes and amplitudes need the complete chain, so it was always after the centre — and
-it replaces the enumeration rather than any missing tensor. The `center` slot in the file stays
-reserved and unused: a canonicalized state carries its weight in site 0, so an engine state is an
-ordinary complete chain on disk and the format needs no version bump.
-
-**What truncation actually costs.** N2/STO-3G, all 10 orbitals active so pyscf's own CISD is the
-reference, the same wavefunction converted, stored and read back at each `Dmax`
-(`mps/03-truncation_cost.py`):
-
-| `Dmax` | discarded | fill | file | vs dense | dE from CISD |
+| `Dmax` | max bond | discarded | fill | file | dE from CISD |
 |---|---|---|---|---|---|
-| 4 | 4.4e-02 | 16.7% | 3.8 KiB | 1.0× | +6.05e-02 |
-| 8 | 8.7e-03 | 16.5% | 5.2 KiB | 2.3× | +7.87e-03 |
-| 16 | 4.6e-04 | 14.3% | 7.0 KiB | 3.9× | +5.20e-04 |
-| 32 | 3.4e-25 | 12.1% | 9.3 KiB | 5.6× | −1.42e-14 |
+| 2 | 2 | 1.3e-02 | 20% | 2.4 KiB | +2.59e-02 |
+| 4 | 4 | 6.2e-03 | 20% | 2.8 KiB | +1.49e-02 |
+| 8 | 8 | 5.1e-04 | 15% | 3.7 KiB | +9.59e-04 |
+| 16 | 13 | 7.1e-36 | 13% | 4.1 KiB | −2.84e-14 |
+| none | 13 | 7.1e-36 | 13% | 4.1 KiB | −2.84e-14 |
 
 The energy error tracks the discarded weight, and the fill barely moves: *which* blocks exist is
-decided by (N, 2Sz) conservation, not by the bond dimension. Truncation makes the blocks smaller,
-not fewer — which is why the file shrinks while the fill does not.
+decided by (N, 2Sz) conservation, not by the bond dimension, so truncation makes the blocks
+smaller rather than fewer. The last two rows are the same file because this state's widest
+Schmidt rank is 13 — above that `Dmax` stops binding.
 
 Runnable: [`examples/python/mps/`](../examples/python/mps/) — seven short ones, all on
 H2O/STO-3G, from `00-save_and_load.py` through `06-export_the_engine_state.py`. Read

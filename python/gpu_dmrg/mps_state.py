@@ -1,14 +1,13 @@
 """`Mps` -- a matrix product state with (N, 2Sz) bond labels, and the conversions on it.
 
-One object instead of a `(tensors, bond_qs)` pair and a handful of free functions. Nothing here
-reimplements anything: `mps_io` owns the file, `ci_to_mps` owns the CI conversion, and this is the
-interface over them, so there is one code path under the gates.
+One object instead of a `(tensors, bond_qs)` pair and a handful of free functions. `mps_io` owns
+the file, `ci_to_mps` owns the CI conversion, and this is the interface over them.
 
     from mps_state import Mps
 
     Mps.from_ci(dets, norb)              a determinant list (`ci_to_mps.cisd_dets`, an SCI code)
-    Mps.from_engine(drv.export_state())  the engine's retained STATE, centre included
-    Mps.from_env_chain(chain, norb)      `Dmrg.export_mps()`'s triples: a BASIS, not a state
+    Mps.from_engine(drv.export_state())  the engine's retained state, centre included
+    Mps.from_env_chain(chain, norb)      `Dmrg.export_mps()`'s triples: a basis, not a state
     Mps.load(path)                       a file
 
     mps.to_chain()                       the triples `Dmrg.trial_mps` takes
@@ -16,24 +15,14 @@ interface over them, so there is one code path under the gates.
     mps.to_fcivec()                      a PySCF FCI-shaped array, size permitting
     mps.amplitude(occ)                   one coefficient
 
-TWO ENGINE ROUTES, and the names say which is which. `from_env_chain` is deliberately not called
-`from_chain`: what `export_mps()` hands over is an isometry chain -- a change of basis -- and an
-object built from it is not a wavefunction however complete it looks. `from_engine` is the one
-that gives a state. The two are not steps of each other; see `from_env_chain` for why a centre
-cannot simply be attached to an exported chain.
-
-WHAT IT IS, AND WHETHER IT CAN BE MEASURED. `Dmrg.export_mps()` gives the environment
-isometries -- sites 1..K-2, no edges, and not the retained centre. That is a trial start, and it
-saves, but it is not a wavefunction, so `to_fcivec`/`amplitude` refuse it. The refusal is on
-`origin` (`ENGINE_ENV`) rather than on the site count, because being a basis is a fact about
-where the tensors came from: a hand-completed chain would pass a site count and still not be a
-state.
-`Dmrg.export_state()` is the route that does carry the centre, and `Mps.from_engine` turns it
-into a measurable `ENGINE` state. `is_measurable` answers the question directly.
+Two engine routes. `export_mps()` gives the environment isometries -- sites 1..K-2, no edges and
+no centre. That is a change of basis, so it starts a run, but `to_fcivec`/`amplitude` refuse it.
+`export_state()` carries the centre, and `from_engine` turns that into a state that measures.
+`is_measurable` says which one you have; `origin` records it, since being a basis is a fact about
+where the tensors came from rather than about how many sites are present.
 
 A complete chain carries its own quantum numbers: bond 0 is one-dimensional and holds
-``(n_elec, 2Sz)``, so `n_elec` and `two_sz` are read off the state rather than passed in and
-possibly wrong. A partial one takes them from the file header if they were recorded.
+``(n_elec, 2Sz)``. A partial one takes them from the file header if they were recorded.
 """
 
 from __future__ import annotations
@@ -48,35 +37,23 @@ import mps_io
 __all__ = ['CI', 'ENGINE', 'ENGINE_ENV', 'Mps']
 
 CI = 'ci'
-"""Built from a determinant list. The whole wavefunction, so it can be measured."""
+"""Built from a determinant list. A whole wavefunction, so it measures."""
 
 ENGINE_ENV = 'engine-env'
-"""`Dmrg.export_mps()`: the environment isometries, no centre and no edges. Starts a run, does not
-measure -- and that is a property of where it came from, not of how many sites happen to be
-there, so it is recorded rather than inferred."""
+"""`Dmrg.export_mps()`: the environment isometries, no centre and no edges. Starts a run, does
+not measure."""
 
 ENGINE = 'engine'
-"""An engine state whose centre travels with it: `Mps.from_engine`, off `Dmrg.export_state()`.
-The whole wavefunction, so it can be measured."""
+"""`Dmrg.export_state()` through `Mps.from_engine`: the centre travels with it, so it measures."""
 
-# WHERE THE CENTRE COMES FROM, since this is the difference between the two engine origins.
-# `QopsSession::export_mps` returns `st_.CenvBc[k]` for k = 1..K-2 and nothing else, which is a
-# basis; `QopsSession::export_state` (src/qops/session.cpp) adds `st_.psi0` — the retained
-# two-site centre — plus the basis its two indices live in, and says which isometry chain the
-# last sweep half left FRESH. That last part is the whole subtlety: a half-sweep updates one
-# chain and leaves the other belonging to the previous half, so `from_engine` takes the fresh
-# side and, when that side is the system one, re-gauges the chain to right-canonical. The
-# alternative — transporting psi0 along the chain — would go through the driver's White
-# prediction, which is a starting guess projected onto the retained bases, not a re-gauge.
+# Where the centre comes from, since that is the difference between the two engine origins.
+# `QopsSession::export_mps` returns `st_.CenvBc[k]` for k = 1..K-2, which is a basis;
+# `QopsSession::export_state` (src/qops/session.cpp) adds `st_.psi0` — the retained two-site
+# centre — plus the basis its indices live in, and says which isometry chain the last sweep half
+# left fresh. `from_engine` takes that side, re-gauging it when it is the system one.
 #
-# The `center` slot `mps_io` reserves stays unused and reserved: a state that has been
-# canonicalized carries its weight in site 0, so the file is an ordinary complete chain and the
-# format needs no version bump.
-#
-# STILL NOT HERE: sampling. `to_fcivec` enumerates every (alpha, beta) string pair, so it stops
-# being possible long before DMRG does; block2 samples determinants with probability |c|^2
-# instead. That needs amplitudes, and amplitudes needed the complete chain — so it was always
-# after this, and it replaces the enumeration rather than the missing tensors.
+# The `center` slot `mps_io` reserves stays unused: a canonicalized state carries its weight in
+# site 0, so the file is an ordinary complete chain and the format needs no version bump.
 
 _FCI_DIM_CAP = 100_000
 """`to_fcivec` walks the chain once per (alpha, beta) string pair. Measured: 4,900 pairs 0.13 s,
@@ -89,13 +66,11 @@ class Mps:
     ``tensors`` has one entry per orbital, ``None`` where a site is absent, so ``tensors[k]`` is
     always the site index. ``bond_qs`` has ``norb + 1`` entries on the same convention.
 
-    THEY ARE ALL MPS. A wavefunction and an environment basis have the same tensors, the same
-    bond tables, the same canonical form and the same file on disk -- one class covers both, and
-    everything structural (`to_chain`, `save`, `sparsity`, `canonical_error`, `bond_dims`) works
-    on either. What differs is whether the collection is a state or a frame of isometries, and
-    that is not visible in the tensors: `origin` records it and `is_measurable` reads it, which
-    is why only the two measurements that need a wavefunction -- `to_fcivec` and `amplitude` --
-    are gated at all.
+    A wavefunction and an environment basis have the same tensors, the same bond tables, the same
+    canonical form and the same file, so one class covers both and everything structural
+    (`to_chain`, `save`, `sparsity`, `canonical_error`, `bond_dims`) works on either. Which of the
+    two it is is not visible in the tensors -- `origin` records it -- so only `to_fcivec` and
+    `amplitude`, the two that need a wavefunction, are gated.
     """
 
     def __init__(self, tensors, bond_qs, **meta):
@@ -187,20 +162,17 @@ class Mps:
 
     @classmethod
     def from_env_chain(cls, chain, norb, **meta):
-        """From `Dmrg.export_mps()`'s ``(C, block_qn, kept_qn)`` triples: an environment BASIS.
+        """From `Dmrg.export_mps()`'s ``(C, block_qn, kept_qn)`` triples: an environment basis.
 
-        Named for what it holds rather than for the call it came from, because the object it
-        returns is not a wavefunction: sites 1..K-2, right-canonical isometries, no centre and no
-        edges. ``origin`` is ``ENGINE_ENV``, so `to_fcivec`/`amplitude` refuse it. For the state,
-        use `from_engine` off ``Dmrg.export_state()``.
+        Sites 1..K-2, right-canonical isometries, no centre and no edges. ``origin`` is
+        ``ENGINE_ENV``, so `to_fcivec`/`amplitude` refuse it; `from_engine` off
+        ``Dmrg.export_state()`` is the route that gives a state.
 
-        WHY THIS IS NOT ONE PIECE SHORT OF A STATE, since it looks like it should be. The obvious
-        idea is to take this chain and attach the centre to it. It does not compose: the state's
-        centre at bond 0 spans orbitals 0 AND 1, so the state's site 1 IS the centre, while this
-        chain's site 1 is an isometry onto the truncated basis of orbitals 1..K-1. Same site,
-        different objects, and gluing them would double-count it. `export_state()` therefore
-        exports its own chain -- sites bond+2..K-2, the ones the centre does not cover -- rather
-        than reusing this one, and `from_engine` assembles from that.
+        Attaching a centre to this chain does not compose, which is why that route exists: the
+        state's centre at bond 0 spans orbitals 0 and 1, so the state's site 1 is the centre while
+        this chain's site 1 is an isometry onto the basis of orbitals 1..K-1. Same site, different
+        objects. `export_state()` exports its own chain -- sites bond+2..K-2, the ones the centre
+        does not cover -- rather than reusing this one.
 
         Pass ``n_elec=``/``two_sz=`` if you want the file to record them (a partial chain cannot
         read them off bond 0). ``origin=ENGINE`` is accepted for a chain you have completed
@@ -212,46 +184,29 @@ class Mps:
 
     @classmethod
     def from_engine(cls, state, tol=1e-12, **meta):
-        """From `Dmrg.export_state()`: the engine's own converged state, as a wavefunction.
+        """From `Dmrg.export_state()`: the engine's converged state, centre included.
 
-        This is the route `from_env_chain` cannot be. An exported chain is a BASIS -- no centre, no
-        edges -- so it is a trial start and nothing more; `export_state()` adds the two-site
-        centre, which is what the state was missing, and `origin` comes out `ENGINE`. Everything
-        on this object then works, `to_fcivec` included.
+        ``origin`` comes out `ENGINE`, so everything on the object works, `to_fcivec` included.
+        Two shapes arrive, decided by the parity of the sweep count:
 
-        Two shapes arrive here, decided by the parity of the sweep count, and the difference is
-        not cosmetic:
+          * a backward-ending half leaves the centre at bond 0 and the env chain fresh, which is
+            already right-canonical -- only sites 0 and 1 come out of the centre.
+          * a forward-ending half leaves the centre at bond K-2 and the sys chain fresh, which is
+            left-canonical: the same state in the wrong gauge, so `ci_to_mps.right_canonicalize`
+            sweeps it back.
 
-          * a BACKWARD-ending half leaves the centre at bond 0 and the env chain fresh, which is
-            already the right-canonical form -- only sites 0 and 1 have to be split out of the
-            centre.
-          * a FORWARD-ending half leaves the centre at bond K-2 and the SYS chain fresh, which is
-            LEFT-canonical. The same state, the wrong gauge, so it is re-canonicalized by
-            `ci_to_mps.right_canonicalize`.
+        ``meta['regauged']`` records which case it was, ``meta['gauge_dropped']`` the weight the
+        re-gauge threw away (~1e-30) -- that number is what says the chain had the ranks its bond
+        tables claimed.
 
-        Either way what comes back is in the one canonical form the engine and this module agree
-        on. ``meta['regauged']`` records whether the sweep was needed, and
-        ``meta['gauge_dropped']`` the weight it threw away -- ~1e-30, and a real number rather
-        than a formality: it is what says the left-canonical chain had the ranks its bond tables
-        claimed.
-
-        THE BOND WIDTHS DEPEND ON THE PARITY; the state does not. A decimation keeps
-        ``min(4M, max_bond)`` states whether or not the last of them carry any weight, so the
-        engine's chains can be wider than the state's Schmidt ranks, with orthonormal directions
-        that have no amplitude in them.
-
-          * backward-ending: already right-canonical, and re-gauging one of those can trim
-            nothing -- read as a matrix such a tensor has every singular value exactly 1, and the
-            weight that never reaches those directions is in the tensors to their LEFT. So the
-            engine's env widths come through as they are.
-          * forward-ending: left-canonical, where the same sweep does trim, because there is no
-            reason for those singular values to be 1. It comes back at the Schmidt ranks.
-
-        Neither is wrong and both are right-canonical -- ``ci_to_mps.mps_schmidt_weights`` shows
-        the padded case as zeros at the tail of a bond's spectrum, and the two parities agree
-        spectrum for spectrum. Keeping the engine's bases where they survive is deliberate: they
-        are what the engine holds, and handing them back through ``to_chain()`` is what makes the
-        trial round trip faithful.
+        The bond widths depend on the parity; the state does not. A decimation keeps
+        ``min(4M, max_bond)`` states whether or not the last of them carry weight, so a
+        backward-ending chain comes through padded -- re-gauging a right-canonical tensor trims
+        nothing, since every singular value of one is exactly 1 -- while a forward-ending one
+        comes back at the Schmidt ranks. Both are right-canonical and describe the same state;
+        ``ci_to_mps.mps_schmidt_weights`` shows the padding as zeros at the tail of a bond.
+        Keeping the engine's own bases where they survive is what makes ``to_chain()`` round trip
+        faithfully.
         """
         norb = int(state['norb'])
         bond = int(state['center_bond'])
@@ -277,9 +232,9 @@ class Mps:
             if have != list(want):
                 raise ValueError(f'from_engine: {what} is {have}, but the rest of the state says '
                                  f'{list(want)}')
-        # Bond tables here are the charge of the part to the RIGHT of the bond, which is what
-        # `ci_to_mps` and the env chain use. The engine's SYS bases are labelled by the charge to
-        # the LEFT, so those get subtracted from the total on the way in.
+        # Bond tables here are the charge of the part to the right of the bond, which is what
+        # `ci_to_mps` and the env chain use. The engine's system bases are labelled by the charge
+        # to the left, so those get subtracted from the total on the way in.
         right = [(qtot[0] - n, qtot[1] - s) for n, s in ci_to_mps.QLOC]
         bond_qs[0] = [qtot]
         bond_qs[norb] = [(0, 0)]
@@ -307,7 +262,7 @@ class Mps:
             agree('the centre\'s right basis', r_qn, [(0, 0)])
         else:
             # The centre over sites 0, 1 then B[2..norb-2]. Site 0 carries no truncation, so the
-            # centre's whole left index IS orbital 0's site basis.
+            # centre's whole left index is orbital 0's site basis.
             tensors[0] = edge.reshape(1, 4, 4)
             bond_qs[1] = right
             agree('the centre\'s left basis', l_qn, [(0, 0)])
@@ -437,12 +392,8 @@ class Mps:
             raise ValueError(f'Mps.{what}: sites {absent} are absent')
 
     def _require_measurable(self, what):
-        """`origin` decides, not the site count.
-
-        An `ENGINE_ENV` chain is an environment basis: contracting it would return a plausible
-        number that is not an amplitude of anything. Blocking on `is_complete` instead would let
-        a hand-completed one through, and would block an `ENGINE` state -- which is a real case
-        now that the centre does travel.
+        """`origin` decides, not the site count: contracting an environment basis would return a
+        plausible number that is not an amplitude of anything, and a site count cannot see that.
         """
         if self.origin == ENGINE_ENV:
             raise ValueError(

@@ -460,17 +460,13 @@ def mps_canonical_error(tensors: list[np.ndarray], side: str = "right") -> list[
 def mps_schmidt_weights(tensors):
     """Squared Schmidt values per bond, one array per bond, descending.
 
-    ASSUMES the chain is RIGHT-canonical -- which is the form everything here produces, and the
-    assumption is what makes this cheap. With the right half orthonormal, the bond-b reduced
-    density matrix of the left half is just the left Gram matrix swept in from site 0, so this
-    costs D^3 per site instead of the 4^b of contracting the half chain.
+    Assumes the chain is right-canonical, which is what makes it cheap: with the right half
+    orthonormal the bond-b reduced density matrix is the left Gram matrix swept in from site 0,
+    D^3 per site instead of the 4^b of contracting the half chain.
 
-    What it is for: a bond can be WIDER than the state's Schmidt rank -- an engine decimation
-    keeps min(4M, max_bond) states whether or not the last of them carry weight -- and a
-    right-canonical tensor cannot reveal that on its own. Read as a (D_k x 4*D_k+1) matrix its
-    singular values are all exactly 1, so a re-gauge sweep orthonormalizes it and finds nothing.
-    The weight that never reaches those directions is in the tensors to their LEFT, and this is
-    where it shows up: a padded bond comes back with zeros at the tail.
+    Use it to find bonds wider than the state's Schmidt rank -- an engine decimation keeps
+    min(4M, max_bond) states whether or not the last of them carry weight, and a right-canonical
+    tensor cannot show that on its own. A padded bond comes back with zeros at the tail.
     """
     e = np.ones((1, 1))
     out = [np.ones(1)]
@@ -481,34 +477,33 @@ def mps_schmidt_weights(tensors):
 
 
 def right_canonicalize(tensors, bond_qs, from_site=None, tol=1e-12):
-    """Re-gauge a complete chain into the RIGHT-canonical form, exactly.
+    """Re-gauge a complete chain into the right-canonical form, exactly.
 
     Same form ``dets_to_mps`` returns and the engine's ``CenvBc`` stores: every site from 1 up is
-    right-orthonormal and the norm sits in site 0. A gauge change, not an approximation -- the
-    state is untouched, only the bond bases move -- so it is what turns the engine's own retained
-    state into a chain this module's other functions can read.
+    right-orthonormal and the norm sits in site 0. A gauge change, not an approximation -- only
+    the bond bases move -- so it is what turns the engine's retained state into a chain this
+    module's other functions can read.
 
-    Needed because a DMRG sweep half leaves the chain LEFT-canonical (the system isometries) when
-    it ends going forward. Those tensors describe the same state; they are simply the wrong gauge
-    for everything downstream here, and re-gauging is a sweep of per-sector SVDs rather than a
-    reconversion.
+    Needed because a sweep half that ends going forward leaves the chain left-canonical (the
+    system isometries). Those tensors describe the same state in the wrong gauge for everything
+    downstream here, and re-gauging is a sweep of per-sector SVDs rather than a reconversion.
 
     Sweeps right to left, keeping V^dagger as the site tensor and pushing U*sigma into the
     neighbour -- the same move as ``dets_to_mps``'s inner loop, one site at a time instead of over
-    a coefficient matrix. Each bond is rebuilt sector-contiguous in ``_qkey`` order, which is the
-    sector-ordered layout the engine assumes.
+    a coefficient matrix. Each bond is rebuilt sector-contiguous in ``_qkey`` order, the layout
+    the engine assumes.
 
     Args:
         tensors:   ``tensors[k]`` of shape ``(D_k, 4, D_{k+1})``; every site must be present.
-        bond_qs:   ``norb + 1`` bond tables, ``(N, 2Sz)`` of the part to the RIGHT of the bond.
+        bond_qs:   ``norb + 1`` bond tables, ``(N, 2Sz)`` of the part to the right of the bond.
         from_site: sweep from here leftward; ``None`` = the last site. A chain already
                    right-canonical from site ``j`` on only needs ``from_site=j-1``, and passing
                    that leaves the bonds above it -- and their bases -- untouched.
         tol:       singular values at or below this are dropped as numerical zeros.
 
     Returns ``(tensors, bond_qs, dropped)``, all new objects. ``dropped`` is the summed squared
-    weight thrown away; on a re-gauge it is the one number that says the input really was an exact
-    MPS of a state -- anything but ~0 means the chain did not have the ranks its bonds claimed.
+    weight thrown away; on a re-gauge anything but ~0 means the chain did not have the ranks its
+    bond tables claimed.
     """
     tensors = [None if t is None else np.array(t, dtype=float) for t in tensors]
     bond_qs = [None if q is None else [(int(a), int(b)) for a, b in q] for q in bond_qs]
@@ -526,7 +521,7 @@ def right_canonicalize(tensors, bond_qs, from_site=None, tol=1e-12):
         a = tensors[k].reshape(dl, 4 * dr)              # column n*dr + r, the engine's env layout
 
         # A row l carries bond_qs[k][l]; a column (n, r) carries QLOC[n] + bond_qs[k+1][r]. The
-        # charge rule q_left = q_phys + q_right makes those the SAME label, so one row group and
+        # charge rule q_left = q_phys + q_right makes those the same label, so one row group and
         # one column group of a given charge are the whole block -- no search.
         rows, cols = {}, {}
         for l, q in enumerate(bond_qs[k]):

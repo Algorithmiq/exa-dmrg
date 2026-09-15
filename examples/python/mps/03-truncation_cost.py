@@ -3,7 +3,7 @@
     python 03-truncation_cost.py
 
 Three numbers per row and they move differently. The energy error tracks the discarded weight.
-The file grows with the bond dimension. The FILL barely moves -- which blocks exist is decided
+The file grows with the bond dimension. The fill barely moves -- which blocks exist is decided
 by (N, 2Sz) conservation, not by how hard you truncate, so truncation makes the blocks smaller
 rather than fewer.
 """

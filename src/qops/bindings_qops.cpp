@@ -588,21 +588,19 @@ NB_MODULE(_dmrg_qops, m) {
                 d["chain"] = chain;
                 return d;
             },
-            "Export the retained MPS as a complete STATE, which export_mps()'s chain is not: it "
-            "carries the two-site centre, so what comes back can be contracted and measured "
-            "outside the engine. Returns a dict: 'psi' the centre as (4*|l_qn|, 4*|r_qn|) with "
-            "row = l*4 + c1 and col = c2*|r_qn| + r; 'l_qn'/'r_qn' the bases it couples "
-            "(orbitals 0..bond-1 and bond+2..norb-1); 'center_bond'; 'sys_fresh'; 'target' the "
-            "state's (N, 2Sz); 'norb'; and 'chain', (site, C, block_qn, kept_qn) tuples for the "
-            "FRESH isometry side only. A sweep half leaves one side fresh and the other belongs "
-            "to the previous half, so which one you get depends on the parity of the sweep count: "
-            "sys_fresh=True gives sites 1..bond-1 with rows l*4+c1 and QNs labelled by the LEFT "
-            "charge (orbitals 0..site-1 / 0..site), sys_fresh=False gives sites bond+2..norb-2 in "
-            "export_mps()'s env form. The export is exact because the centre always sits at a "
-            "chain end, where the side not exported is empty. The two edge isometries are 4x4 "
-            "identities and are not sent. python/mps_state.py's Mps.from_engine() assembles all "
-            "of this into the right-canonical form and is what you should normally call. Throws "
-            "without a retained MPS, and on a centre that is not at a chain end.")
+            "Export the retained MPS as a complete state: unlike export_mps()'s chain it carries "
+            "the two-site centre, so what comes back can be contracted and measured outside the "
+            "engine. Returns a dict: 'psi' the centre as (4*|l_qn|, 4*|r_qn|) with row = l*4 + c1 "
+            "and col = c2*|r_qn| + r; 'l_qn'/'r_qn' the bases it couples (orbitals 0..bond-1 and "
+            "bond+2..norb-1); 'center_bond'; 'sys_fresh'; 'target' the state's (N, 2Sz); 'norb'; "
+            "and 'chain', (site, C, block_qn, kept_qn) tuples for the fresh isometry side only. "
+            "Which side that is depends on the parity of the sweep count: sys_fresh=True gives "
+            "sites 1..bond-1 with rows l*4+c1 and QNs labelled by the left charge (orbitals "
+            "0..site-1 / 0..site), sys_fresh=False gives sites bond+2..norb-2 in export_mps()'s "
+            "env form. The two edge isometries are 4x4 identities and are not sent. "
+            "python/mps_state.py's Mps.from_engine() assembles all of this into the "
+            "right-canonical form and is what you should normally call. Throws without a retained "
+            "MPS, and on a centre that is not at a chain end.")
         .def(
             "trial_mps",
             [](QopsSession& s,

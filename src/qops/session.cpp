@@ -168,8 +168,8 @@ MpsState QopsSession::export_state() {
     if (K < 4)
         throw std::runtime_error("QopsSession: export_state needs at least 4 orbitals, got " +
                                  std::to_string(K));
-    // The centre has to sit at a chain END, or the side this does NOT export is a stale chain
-    // rather than an empty one and what comes back is a projection of the state, not the state.
+    // The centre has to sit at a chain end, or the side this does not export is a stale chain
+    // rather than an empty one, and what comes back is a projection of the state, not the state.
     if (b != (st_.psi_fwd ? K - 2 : 0))
         throw std::runtime_error("QopsSession: export_state expects the retained centre at bond " +
                                  std::to_string(st_.psi_fwd ? K - 2 : 0) + " after a " +
@@ -182,8 +182,8 @@ MpsState QopsSession::export_state() {
     out.sys_fresh = st_.psi_fwd;
     out.target = SZ(st_.n_elec, st_.two_sz);
 
-    // load_L/load_R hand back a reference to the SAME scratch slot under OOC ("replaced at the
-    // next load"), so this copies out of the first before asking for the second.
+    // Under OOC load_L/load_R hand back a reference to the same scratch slot, so this copies out
+    // of the first before asking for the second.
     const RenormBlock& L = load_L(b);
     out.l_qn = L.qn;
     const int ML = L.dim();

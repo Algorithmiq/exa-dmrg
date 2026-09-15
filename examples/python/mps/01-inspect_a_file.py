@@ -3,7 +3,7 @@
     python 01-inspect_a_file.py [file.mps.npz]
 
 With no argument it writes a CISD chain and reads that back. Every bond is labelled by the
-(N, 2Sz) of the part of the chain to its RIGHT, which is what makes the blocks sparse: a left
+(N, 2Sz) of the part of the chain to its right, which is what makes the blocks sparse: a left
 sector plus a physical index fixes the right sector.
 """
 

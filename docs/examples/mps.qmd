@@ -73,7 +73,7 @@ Block-sparse, because the symmetry already says most of the array is zero:
 $q_\text{left} = q_\text{phys} + q_\text{right}$, so a left sector plus a physical index fixes the
 right sector and everything outside that is exactly zero. The file holds the charge-allowed blocks
 plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header — numpy only, no new
-dependency. On CISD chains that is 10–17% of the dense elements, and the round trip is bit-exact.
+dependency. On CISD chains that is 13–20% of the dense elements, and the round trip is bit-exact.
 
 ```python
 from mps_state import Mps

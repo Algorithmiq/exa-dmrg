@@ -71,18 +71,16 @@ struct MpsSite {
     std::vector<SZ> kept_qn;  // basis of orbitals site..K-1     (== block_qn of site-1)
 };
 
-// The retained MPS as a STATE, where export_mps() gives only the chain a trial start uses. What
-// that chain leaves out is exactly what makes an MPS a wavefunction: the two-site centre Ψ.
+// The retained MPS as a state: export_mps()'s chain plus the two-site centre Ψ, which is what
+// makes an MPS a wavefunction rather than a basis.
 //
-// A sweep half leaves ONE isometry chain fresh — the other belongs to the previous half — so this
-// exports the fresh side and says which it is. Transporting Ψ along the chain instead would go
-// through predict_*_bs, and that is White's PREDICTION (a guess projected onto the retained
-// bases), not an exact re-gauge. What makes the export exact is that a retained centre always
-// sits at a chain END, where the stale side is EMPTY:
+// A sweep half leaves one isometry chain fresh and the other belonging to the previous half, so
+// this exports the fresh side and says which it is. The export is exact because a retained centre
+// always sits at a chain end, where the side not exported is empty:
 //     backward half   Ψ at bond 0      ⊗  CenvBc[2..K-2]     env fresh, nothing to its left
 //     forward  half   CsysBc[1..K-3]   ⊗  Ψ at bond K-2      sys fresh, nothing to its right
-// A centre anywhere else would need both chains and only one of them is the current state's, so
-// export_state() refuses it rather than returning a projection.
+// A centre anywhere else would need both chains, so export_state() refuses it rather than
+// transporting Ψ through predict_*_bs — that is a projected guess, not a re-gauge.
 //
 // The two chain-edge isometries are 4×4 identities (the init blocks are never decimated, so no
 // BlockC is stored for them) and are not sent. python/mps_state.py rebuilds them, assembles the
@@ -90,7 +88,7 @@ struct MpsSite {
 struct MpsState {
     int norb = 0;
     int center_bond = 0;         // 0 after a backward half, norb-2 after a forward one
-    bool sys_fresh = false;      // true = the LEFT (system) isometries are the fresh ones
+    bool sys_fresh = false;      // true = the left (system) isometries are the fresh ones
     DenseMatrix psi;             // the centre, (4·|l_qn|) × (4·|r_qn|): row = l*4 + c1,
                                  // col = c2·|r_qn| + r — blockvec.hpp's dense Ψ layout
     std::vector<SZ> l_qn, r_qn;  // the bases Ψ couples: orbitals 0..bond-1 / bond+2..norb-1
@@ -147,9 +145,9 @@ public:
     // exchange form above. Read-only. Throws without a retained state.
     std::vector<MpsSite> export_mps() const;
 
-    // Export the retained MPS as a complete state — the centre plus the fresh isometry side
-    // (MpsState). `export_mps()` returns the basis; this returns the wavefunction, so what comes
-    // out can be contracted and measured outside the engine. Not const: the OOC path loads
+    // The retained MPS as a complete state — the centre plus the fresh isometry side (see
+    // MpsState). Where `export_mps()` gives a basis, this gives a wavefunction, so what comes
+    // back can be contracted and measured outside the engine. Not const: the OOC path loads
     // blocks through the session's scratch slot.
     MpsState export_state();
 

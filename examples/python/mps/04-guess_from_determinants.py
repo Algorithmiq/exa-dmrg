@@ -8,7 +8,7 @@ is pyscf's. One row per determinant, one occupation per orbital:
 
     0 = empty      1 = alpha      2 = beta      3 = doubly
 
-One constraint, and it is the only one: the LAST orbital must appear in all four occupations
+One constraint, and it is the only one: the last orbital must appear in all four occupations
 across the list, because the engine chains a trial chain onto a block whose basis is exactly
 those four states. A guess that never populates it is refused rather than renormalized against a
 mislabelled basis.

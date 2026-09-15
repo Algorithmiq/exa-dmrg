@@ -7,7 +7,7 @@ than one cold sweep. Only the isometries travel -- the renormalized operator blo
 rebuilt against this session's integrals, so what carries over is the correlation structure, not
 any operator.
 
-The interesting case is the same trick on ROTATED orbitals, which is what a CASSCF
+The interesting case is the same trick on rotated orbitals, which is what a CASSCF
 macroiteration hands the solver; `examples/python/mps_export_trial.py` does that one, against the
 in-process `restart()`.
 """

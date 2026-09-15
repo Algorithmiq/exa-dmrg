@@ -3,11 +3,11 @@
     OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build python 06-export_the_engine_state.py
 
 Needs a GPU. `export_mps()` gives a basis (see 02); `export_state()` adds the retained two-site
-centre, so what comes back IS the wavefunction and `to_fcivec()` works on it.
+centre, so what comes back is the wavefunction and `to_fcivec()` works on it.
 
 Run twice on purpose. A sweep half updates one isometry chain and leaves the other belonging to
-the previous half, so which side is fresh depends on the PARITY of the sweep count: an odd count
-ends forward and hands over a LEFT-canonical chain, an even one ends backward and hands over a
+the previous half, so which side is fresh depends on the parity of the sweep count: an odd count
+ends forward and hands over a left-canonical chain, an even one ends backward and hands over a
 right-canonical one. `from_engine` re-gauges the first case, so both give back the same form.
 
 max_bond 64 is above every Schmidt rank of a 7-orbital state, so the run is exact and pyscf's

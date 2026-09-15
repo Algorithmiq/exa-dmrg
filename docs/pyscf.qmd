@@ -703,7 +703,7 @@ other one.
 **Which isometry chain is fresh depends on the parity of the sweep count**, and `from_engine`
 absorbs that so callers do not have to. A sweep half updates one chain and leaves the other
 belonging to the previous half: an odd `n_sweeps` ends going forward, leaving the centre at bond
-$K-2$ and the *system* chain fresh, which is LEFT-canonical; an even one ends backward, centre at
+$K-2$ and the *system* chain fresh, which is left-canonical; an even one ends backward, centre at
 bond 0, *environment* chain fresh, already right-canonical. The left-canonical case is re-gauged
 by a sweep of per-sector SVDs, so what comes back is the same right-canonical form either way.
 
