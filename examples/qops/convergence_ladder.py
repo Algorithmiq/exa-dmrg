@@ -1,26 +1,26 @@
 """Is this DMRG run converged, or is it stuck? — a bond-dimension convergence harness.
 
-WHY THIS EXISTS. Every other example in this directory pins `max_bond` at or above
+Why this exists. Every other example in this directory pins `max_bond` at or above
 `4**(ncas//2)`, where the MPS can represent the full CI space exactly: the discarded weight
 is 0, the energy is the FCI energy, and two sweeps converge it. That regime is comfortable
 and completely uninformative — it exercises DMRG as an expensive exact diagonalization.
 Real active spaces are *always* truncated, and truncation is where the two failure modes
 live:
 
-  1. TRUNCATION ERROR — the honest one. `dw > 0`, the energy is above the exact one by
+  1. Truncation error — the honest one. `dw > 0`, the energy is above the exact one by
      O(dw), and both shrink as `M` grows. This is a controlled approximation and it is what
      the dw-extrapolation below is for.
-  2. TRAPPING — the dishonest one. Two-site DMRG run without noise has fixed
+  2. Trapping — the dishonest one. Two-site DMRG run without noise has fixed
      points of the alternating optimization that are not the global minimum. The sweep
      converges, `dw` goes to 0, `converged()` returns True, and the energy is simply wrong.
-     `dw == 0` does NOT imply you found the ground state (repo issue #5).
+     `dw == 0` does not imply you found the ground state (repo issue #5).
 
 Mode 2 is invisible from inside a single run: every diagnostic the engine reports looks
 healthy. It only shows up as a *shape* across bond dimensions — a ladder that stalls on a
 plateau, or is non-monotone, or hits `dw ~ 0` at an energy above what a larger `M` finds.
 So the ladder is the diagnostic, and this script runs it.
 
-WHAT IT IS FOR. The engine now HAS an escaping mechanism — the `noise` schedule — and the
+What it is for. The engine now has an escaping mechanism — the `noise` schedule — and the
 question a ladder answers is "does it actually escape?", which is a comparison between two
 ladders. That question outlives any one method, so:
 
@@ -29,7 +29,7 @@ ladders. That question outlives any one method, so:
   * `--baseline` prints that diff, per bond dimension, so a method that improves the
     plateau is distinguishable from one that just moves noise around.
 
-THE BIGGEST LEVER IS `warmup_bond`, AND IT MOVES THE TRAP RATHER THAN REMOVING IT. `DMRGCI`
+The biggest lever is `warmup_bond`, and it moves the trap rather than removing it. `DMRGCI`
 defaults it to 0, which the engine reads as "seed the warm-up at `max_bond`": the sweep is
 handed the full variational manifold from the first bond and can settle into a stationary
 point of it. A different seed finds a different fixed point, and the spread is large — at
@@ -39,7 +39,7 @@ M = 64, sweeping the seed across 8, 16, 24, 32, 40, 48, 56, 64, max_bond:
     OH/6-31G   CAS(7,6)         clean at 56, 64, max only; 8-48 give +2.64e-03
     N2/ccpVDZ CAS(10,10) r=2.0  NO clean seed; best 48 at +3.31e-03, max at +7.73e-02
 
-The first two have DISJOINT clean sets, so there is no seed value — and no seed rule — that
+The first two have disjoint clean sets, so there is no seed value — and no seed rule — that
 is safe in general. Sweeping `--warmup` is therefore a *diagnostic*: if two seeds disagree,
 the higher energy is trapped; if they agree, that is evidence. The `cold` (seed = max_bond)
 and `warm` (seed = `--warmup`) strategies are that comparison, and it is the default output.
@@ -51,14 +51,14 @@ The `ramp` strategy is a second candidate: it projects the retained MPS up the l
 this script:
 
     n2-sto3g-stretch   cold traps at M >= 24 (+5.4e-02, dw = 0); ramp is monotone and
-                       reaches exact CI. Ramping ESCAPES.
+                       reaches exact CI. Ramping escapes.
     n2-ccpvdz-stretch  cold M=256 is exact; ramping 32 -> ... -> 256 ends 77 mHa high at
-                       dw = 0. Ramping LOCKS THE TRAP IN.
+                       dw = 0. Ramping locks the trap in.
 
 Same knob, opposite sign, and no way to tell which you got without running both ladders.
 That is the kind of thing this harness exists to make legible rather than surprising.
 
-ONE CAVEAT ON `--baseline`. Both strategies inside a single invocation share one active-space
+One caveat on `--baseline`. Both strategies inside a single invocation share one active-space
 Hamiltonian, so they are exactly comparable. Across invocations they are not quite:
 `mc.get_h1eff()` is not byte-reproducible for a fixed `mf` (the core-energy contraction
 reduces in a thread-dependent order), and on a cell that traps, a last-bit difference in the

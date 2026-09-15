@@ -5,16 +5,16 @@ The two published reproducers, used as the regression gate for the `noise` sched
 `Dmrg.compute()`:
 
 - OH doublet / 6-31G / CAS(6,7). Without noise, a band of bond dimensions converges to a
-  fixed point 2.641 mHa ABOVE CASCI with `dw == 0` — a lossless representation of the wrong
+  fixed point 2.641 mHa above CASCI with `dw == 0` — a lossless representation of the wrong
   state, invisible in every reported quantity. The trap is a Davidson artifact as much as a
   basis one: the transported guess is an (almost) exact excited eigenvector of the bond's
   H_eff, its residual is ~0, and the solve accepts it without ever expanding — which is why
   neither more sweeps nor a tighter `dav_rtol` can help, and why the noise must jitter the
-  GUESS as well as enrich the density matrix. With a decaying schedule, every bond dimension
+  Guess as well as enrich the density matrix. With a decaying schedule, every bond dimension
   in the issue's table must reach CASCI to eigh-level accuracy.
 
 - N2 / STO-3G / CAS(6,6) at bd = 8, a heavily truncated regime with several competing
-  basins. No schedule makes M = 8 exact; the gate is that noise finds a strictly LOWER
+  basins. No schedule makes M = 8 exact; the gate is that noise finds a strictly lower
   fixed point than the noiseless run (variationally comparable — every result is an upper
   bound), rather than a specific number.
 
@@ -84,7 +84,7 @@ class OhTrapBand(unittest.TestCase):
 
     def test_deterministic(self):
         # No RNG state anywhere: the same schedule is the same run, to the bit. The bond dimension
-        # is NOT a cost knob here, which is worth recording because it looks like one: measured at
+        # is not a cost knob here, though it looks like one: measured at
         # 16 instead of 40 this test moved 57.3 s -> 56.9 s. The schedule forces >= len(NOISE) + 2
         # sweeps whatever M is, and on a 7-orbital cell the per-bond work is far below the
         # per-launch overhead, so the sweep count is the cost and M is noise in it.
@@ -113,14 +113,14 @@ class N2HardTruncation(unittest.TestCase):
 class EConvWaitsOutTheSchedule(unittest.TestCase):
     """`e_conv` must not stop a run inside its noise schedule.
 
-    The criterion compares two consecutive sweeps, so a perturbed sweep at EITHER end makes the
+    The criterion compares two consecutive sweeps, so a perturbed sweep at either end makes the
     difference meaningless — two noisy sweeps can sit within `e_conv` of each other while the
     state is still being moved. Stopping there retains a perturbed MPS (not the variational
     optimum of its own basis, which is why a schedule ending on the final sweep is refused
     outright) and silently truncates the schedule: decaying amplitudes are worthless without the
     clean sweeps they decay into.
 
-    Not hypothetical. On this cell the criterion fired at sweep 2 of an 8-entry schedule at EVERY
+    Not hypothetical. On this cell the criterion fired at sweep 2 of an 8-entry schedule at every
     `e_conv` down to 1e-10 — the first two noisy sweeps happened to land on the same energy to
     2.8e-14 — so six entries never ran and the run reported itself converged.
     """
@@ -184,10 +184,10 @@ class DmrgciNoise(unittest.TestCase):
             mc.fcisolver.cleanup()
 
     def test_the_trapped_band_escapes_through_the_solver(self):
-        # One trapped rung and one clean one, NOT the whole band: 16 traps at +2.64e-03 without a
+        # One trapped rung and one clean one, not the whole band: 16 traps at +2.64e-03 without a
         # schedule and 24 is already exact, so this still shows the schedule fixing a trap without
         # degrading a clean point. The full 16/24/32/40/48 ladder is OhTrapBand's job — that gate
-        # owns the claim about the band, this one owns the claim that the attribute REACHES the
+        # owns the claim about the band, this one owns the claim that the attribute reaches the
         # engine, and re-running the other three rungs through a second path cost 110 s to
         # re-prove something already proven.
         for bd in (16, 24):

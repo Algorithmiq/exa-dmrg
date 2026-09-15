@@ -2,19 +2,19 @@
 
 Two layers, gated separately because they fail in different ways:
 
-  * THE WIRING (`CiGuessReachesTheEngine`). Which engine call a given guess produces, and with
+  * The wiring (`CiGuessReachesTheEngine`). Which engine call a given guess produces, and with
     what chain. Runs against a recording stub, so it needs neither a GPU nor the extension —
     the point is the routing decision, not the numbers it produces.
-  * THE INTERNAL CISD (`InternalCisdIsTheMolecularCisd`). `ci_guess = 'cisd'` runs (U)CISD on
+  * The internal CISD (`InternalCisdIsTheMolecularCisd`). `ci_guess = 'cisd'` runs (U)CISD on
     the active-space Hamiltonian through a mean-field this module fabricates: identity orbitals,
-    never iterated, and for unrestricted integrals a DOUBLED AO space that reproduces g_aa /
+    never iterated, and for unrestricted integrals a doubled AO space that reproduces g_aa /
     g_ab / g_bb. Nothing about that construction is checked by the wiring tests, and a wrong
     Coulomb or exchange block there yields a perfectly ordinary CISD of the wrong Hamiltonian.
-    So the gate takes the WHOLE MOLECULE as the active space, where the answer is independently
+    So the gate takes the whole molecule as the active space, where the answer is independently
     known: it must reproduce `ci.CISD(mf)` exactly.
 
 The routing rule with the least obvious motivation, and the one most likely to be "fixed" into
-a bug: an unrecognized `ci0` is IGNORED, not rejected. CASSCF hands `mc.ci` back as `ci0` on
+a bug: an unrecognized `ci0` is ignored, not rejected. CASSCF hands `mc.ci` back as `ci0` on
 every macroiteration, and for this solver `mc.ci` is the opaque integer token `_finish` returns.
 Raising on it would make `ci_guess` unusable underneath CASSCF, which is where it matters most.
 """
@@ -47,7 +47,7 @@ TRIAL_BOND = MAX_BOND  # The trial REPLACES the warm-up — the trial-start path
 
 def _lih():
     """LiH/STO-3G: 6 orbitals, (2, 2) electrons. Small enough that the dense CI route — the
-    ORACLE for the sparse one — is still computable, which is the whole reason for this cell."""
+    Oracle for the sparse one — is still computable, which is the whole reason for this cell."""
     from pyscf import gto, scf, ci, lib
     mol = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='sto-3g', verbose=0)
     with lib.with_omp_threads(1):        # issue #6: threaded get_h1eff is not reproducible
@@ -117,7 +117,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def solve(self, **attrs):
         ci0 = attrs.pop('_ci0', None)          # before the setattr loop: `_keys` is frozen
-        StubDmrg.calls = []                    # per CALL, not per test: several tests solve twice
+        StubDmrg.calls = []                    # per call, not per test: several tests solve twice
         s = DMRGCI(self.mol)
         s.max_bond = MAX_BOND
         s.warmup_bond = WARMUP_BOND
@@ -148,17 +148,17 @@ class CiGuessReachesTheEngine(unittest.TestCase):
     # ------------------------------------------------ the four accepted forms
 
     def test_every_input_form_produces_the_same_chain(self):
-        """Internal CISD, a determinant list in EITHER encoding, a dense CI vector and a
-        pre-built chain must all arrive at the engine as the SAME chain.
+        """Internal CISD, a determinant list in either encoding, a dense CI vector and a
+        pre-built chain must all arrive at the engine as the same chain.
 
         This is the property that makes the determinant list a real interchange format rather
         than four parallel code paths that happen to work: if they can diverge, only one of them
         is covered by the conversion's own tests.
 
-        Runs at the default bond dimension, which for LiH is NON-TRUNCATING (its exact CISD rank
+        Runs at the default bond dimension, which for LiH is non-truncating (its exact CISD rank
         peaks at 11, below MAX_BOND) — and that matters. The internal active-space CISD and the
         molecular one agree only to ~1e-16, and where a truncation boundary falls on singular
-        values degenerate ACROSS SECTORS, that is enough to decide which of two equally valid
+        values degenerate across sectors, that is enough to decide which of two equally valid
         states is kept. The resulting chains are different gauges of the same state, and
         comparing them element-wise means nothing. Truncation has its own tests; this one is
         about the five forms agreeing, so the ambiguity is removed rather than tolerated.
@@ -193,7 +193,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
             self.assertEqual(C.shape, (4 * len(block_qn), len(kept_qn)), msg=f'site {k}')
             if k:
                 # Entry k covers chain site k+1, whose kept basis (orbitals k+1..K-1) is the
-                # previous entry's BLOCK basis. The two name the same thing, so a mismatch
+                # previous entry's block basis. The two name the same thing, so a mismatch
                 # means the chain does not join up.
                 self.assertEqual(list(map(tuple, chain[k - 1][1])), list(map(tuple, kept_qn)),
                                  msg=f'site {k} kept_qn != site {k-1} block_qn')
@@ -205,7 +205,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         return [len(kept_qn) for _, _, kept_qn in call['chain']]
 
     def test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one(self):
-        """The chain's bond dimension IS the trial run's warm-up dimension — the trial-start branch
+        """The chain's bond dimension is the trial run's warm-up dimension — the trial-start branch
         of `run_dmrg_qops` adopts each `CenvBc[k]` instead of deriving one from a block-H
         eigenbasis, so `warmup_bond` is bypassed and this number replaces it — and it defaults
         to `max_bond`, not to `warmup_bond`.
@@ -221,7 +221,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
                            'the trial was capped at warmup_bond, which does not apply here')
         self.assertLessEqual(max(self._bond_dims(call)), MAX_BOND)
         self.assertEqual(call['max_bond'], MAX_BOND,
-                         'the SWEEPS still run at max_bond; only the warm-up takes the trial')
+                         'the sweeps still run at max_bond; only the warm-up takes the trial')
 
     def test_ci_guess_bond_narrows_it_and_max_bond_caps_it(self):
         narrow = self.solve(ci_guess='cisd', ci_guess_bond=WARMUP_BOND)
@@ -233,7 +233,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         self.assertLessEqual(max(self._bond_dims(over)), MAX_BOND)
 
     def test_the_two_cuts_shorten_the_determinant_list(self):
-        """`ci_guess_tol` is a THRESHOLD and `ci_guess_max_dets` a BUDGET. Both must reach the
+        """`ci_guess_tol` is a threshold and `ci_guess_max_dets` a budget. Both must reach the
         conversion; neither may be silently ignored, because a trial built from the wrong subset
         is still a perfectly well-formed chain."""
         shapes = lambda chain: [C.shape for C, _, _ in chain]
@@ -264,7 +264,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_an_ignored_ci0_does_not_disable_the_attribute(self):
         """The case the previous test exists to protect: a CASSCF macroiteration passes the
-        token AND `ci_guess` is set. The trial must still happen."""
+        token and `ci_guess` is set. The trial must still happen."""
         call = self.solve(ci_guess='cisd', _ci0=7)
         self.assertEqual(call['kind'], 'trial_mps')
 
@@ -312,14 +312,14 @@ class CiGuessReachesTheEngine(unittest.TestCase):
     # --------------------------------------------------------- the reordering join
 
     def test_the_trial_is_permuted_into_chain_order(self):
-        """With `reorder` on, the trial must go through the SAME permutation as the integrals.
+        """With `reorder` on, the trial must go through the same permutation as the integrals.
 
         Determinants name orbitals, the chain names sites. Skipping this leaves every dimension
         correct and every site describing a different orbital, which nothing downstream can
         detect. Asserted by construction — the delivered chain must equal the one built with the
-        permutation applied, and must NOT equal the unpermuted one.
+        permutation applied, and must not equal the unpermuted one.
 
-        Started from an explicit determinant LIST rather than `'cisd'` so that both sides consume
+        Started from an explicit determinant list rather than `'cisd'` so that both sides consume
         byte-identical amplitudes. The internal CISD agrees with the molecular one to ~1e-16,
         and under a permutation that is enough to flip the sign of a singular vector wherever
         two singular values are degenerate — a gauge choice, not a difference in the state, but
@@ -344,7 +344,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
             self.assertFalse(
                 all(a.shape == b.shape and np.allclose(a, b)
                     for (a, _, _), (b, _, _) in zip(plain, got)),
-                'the delivered chain equals the UNPERMUTED one; the permutation was skipped')
+                'the delivered chain equals the unpermuted one; the permutation was skipped')
 
 
 class InternalCisdIsTheMolecularCisd(unittest.TestCase):
@@ -464,11 +464,11 @@ class TolCutsOnlyWhatThisModuleDerived(unittest.TestCase):
 class CiGuessBeatsAColdStart(unittest.TestCase):
     """The payoff, through the whole DMRGCI path on the real engine.
 
-    LiH/STO-3G CAS(4,6) at M=8 is chosen because it is a documented-style TRAP, not because it
+    LiH/STO-3G CAS(4,6) at M=8 is chosen because it is a documented-style trap, not because it
     is easy: a noiseless two-site sweep has no mechanism to leave a basin, so where a run ends
     up is decided by where it starts (issue #5). The cold run settles ~1.7e-01 above the exact
     answer and stays there; the CISD trial starts in the right basin and lands ~1e-05 out. That
-    is a change of RESULT, which is exactly why `ci_guess` is off by default.
+    is a change of result, which is exactly why `ci_guess` is off by default.
 
     The trap premise is checked rather than described, so the test cannot quietly go vacuous —
     but it skips instead of failing, because the cell traps on Leonardo and on CI's three CPU

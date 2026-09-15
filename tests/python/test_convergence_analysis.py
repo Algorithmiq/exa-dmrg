@@ -3,7 +3,7 @@
 
 The point of the function is that a DMRG sweep can settle on a non-global fixed point and
 report every sign of health (issue #5), so a diagnostic that passes everything is worthless.
-These cells are chosen so each one exercises a DIFFERENT detector, and one of them is the
+These cells are chosen so each one exercises a different detector, and one of them is the
 documented blind spot, asserted as such. The `noise` schedule has since made that cell
 escapable, which did not make it detectable — the blind-spot class now gates both halves, and
 the distinction is the reason this file did not shrink when the escape landed.
@@ -125,12 +125,12 @@ class SeptetTrapIsCaught(unittest.TestCase):
 
 @requires_engine
 class TheDocumentedBlindSpot(unittest.TestCase):
-    """OH/6-31G CAS(6,7) at M=32 is trapped 2.6 mHa high, and EVERY detector passes: the
+    """OH/6-31G CAS(6,7) at M=32 is trapped 2.6 mHa high, and every detector passes: the
     converged flags, <S^2> = 0.75 (correct), RDM residual 0, dw = 0. The clean seeds measured
     for this cell in #5 are {56, 64, max}, all above the bond dimension, so reseed has nowhere
     to escape to either.
 
-    The escape mechanism HAS since landed — `DMRGCI.noise` fixes this exact cell at every bond
+    The escape mechanism has since landed — `DMRGCI.noise` fixes this exact cell at every bond
     dimension of the issue's ladder (`test_noise_escape.py::DmrgciNoise`). What did not change
     is this class's subject: a noiseless run still traps here, and `analyze_convergence` still
     cannot see it. So the two halves are gated together — the miss, and the fact that a
@@ -185,9 +185,9 @@ class TheDocumentedBlindSpot(unittest.TestCase):
 
 @requires_engine
 class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
-    """The reseed probe must vary the SEED and nothing else — in particular not the orbital
+    """The reseed probe must vary the seed and nothing else — in particular not the orbital
     order. Stretched N2/STO-3G CAS(6,6) at M=12 with `reorder = 'fiedler'`: the run traps 13.6
-    mHa above what its own order reaches at seed 4, while every probe run in the CALLER's order
+    mHa above what its own order reaches at seed 4, while every probe run in the caller's order
     is ~24 mHa worse than the run and so can never undercut it. Probing in the caller's order
     therefore reports `ok` on a trapped run — the exact failure this function exists to prevent,
     and silent, since a clean report is what a correct run looks like too."""

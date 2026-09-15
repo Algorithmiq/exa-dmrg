@@ -416,44 +416,44 @@ class KnownTrap(unittest.TestCase):
     inside a single run can tell you it is wrong, and no amount of extra sweeping or tighter
     `e_conv` helps, because the sweep is already stationary.
 
-    THE WARM-UP SEED MOVES THE TRAP — IT DOES NOT REMOVE IT. `warmup_bond` caps the warm-up
+    The warm-up seed moves the trap — it does not remove it. `warmup_bond` caps the warm-up
     seed dimension, and `0` (the `DMRGCI` default) means "seed at `max_bond`", handing the
     sweep the whole variational manifold at the first bond. Changing it changes which fixed
-    point the sweep finds, dramatically. On THIS cell at M=64 a reduced seed is the cure:
+    point the sweep finds, dramatically. On this cell at M=64 a reduced seed is the cure:
 
-        seed = max_bond, 24, 32, 40, 48, 56, 64   +5.41e-02, <S^2> = 12.0 (a SEPTET)
+        seed = max_bond, 24, 32, 40, 48, 56, 64   +5.41e-02, <S^2> = 12.0 (a septet)
         seed = 8 or 16                             0.00e+00, <S^2> =  0.0
 
     It is tempting to conclude that a reduced seed is simply the right default. It is not,
     and the counter-example is in this very suite — OH/6-31G CAS(7,6), also at M=64, the cell
     `test_spin_multiplicities.py` gates:
 
-        seed = 8, 16, 24, 32, 40, 48   +2.64e-03      <-- reduced seed TRAPS here
+        seed = 8, 16, 24, 32, 40, 48   +2.64e-03      <-- reduced seed traps here
         seed = 56, 64, max_bond         0.00e+00
 
-    The clean sets are DISJOINT: {8, 16} for this cell against {56, 64, max} for OH. And
-    stretched N2/cc-pVDZ CAS(10,10) at M=64 traps at EVERY seed tried (best 48 at +3.31e-03,
+    The clean sets are disjoint: {8, 16} for this cell against {56, 64, max} for OH. And
+    stretched N2/cc-pVDZ CAS(10,10) at M=64 traps at every seed tried (best 48 at +3.31e-03,
     worst max_bond at +7.73e-02). So there is no seed rule that is safe in general, the
     default was left at 0, and a reduced seed is a diagnostic to try rather than a fix.
 
-    THE REMEDY IS THE `noise` SCHEDULE, and `test_a_noise_schedule_escapes_it` measures it on
+    The remedy is the `noise` schedule, and `test_a_noise_schedule_escapes_it` measures it on
     this cell: `[1e-3]*4 + [1e-4]*2 + [1e-5]*2` reaches the exact energy with <S^2> = 0 at
     M = 24, 32, 48 and 64 — the whole trapped range, from the default seed. Everything above
-    stays true and stays pinned, because the DEFAULT is still noiseless: what the seed
+    stays true and stays pinned, because the default is still noiseless: what the seed
     experiments show is what happens without a schedule, which is what someone who has not set
     one will get.
 
-      * `test_the_ladder_is_monotone` is an EXPECTED FAILURE scoped to `warmup_bond = 0`,
+      * `test_the_ladder_is_monotone` is an expected failure scoped to `warmup_bond = 0`,
         the default. It encodes the behaviour we want, so it stays quiet today and turns into
         an "unexpected success" — a suite failure — the moment a real escape lands. A skip
         would be silent forever.
-      * `test_a_different_warmup_seed_escapes_on_this_cell` PASSES and pins the effect's
+      * `test_a_different_warmup_seed_escapes_on_this_cell` passes and pins the effect's
         magnitude, so that "the seed decides the answer" stays a measured claim.
       * the rest characterize the trap so a change in its shape is visible. <S^2> is the
         load-bearing one: spin contamination in a 2Sz = 0 run is a trap detector that needs
         no reference energy, so it works at sizes where nothing else does. It tracks severity
         exactly here — 12.0 (septet) trapped, 2.0 (triplet) partly, 0.0 escaped. Note it is
-        NOT universal either: the OH trap above sits at the correct <S^2> = 0.75 throughout.
+        Not universal either: the OH trap above sits at the correct <S^2> = 0.75 throughout.
 
     `examples/qops/convergence_ladder.py` runs this comparison interactively as its `cold`
     and `warm` strategies.
@@ -514,14 +514,14 @@ class KnownTrap(unittest.TestCase):
             'demonstrating the effect')
 
     def test_a_noise_schedule_escapes_it(self):
-        """The remedy, on the cell that motivated wanting one — and from the DEFAULT seed, so
+        """The remedy, on the cell that motivated wanting one — and from the default seed, so
         it is a fix rather than another way to move the trap around.
 
         Both trapped bond dimensions of the ladder are checked. The seed escape above works at
         M=64 and is cell-specific; this must work wherever the trap is, or it is the same kind
         of luck under a different name.
 
-        The <S^2> bound is 1e-2, not the 1e-6 used at the ceiling: M=24 is BELOW the lossless
+        The <S^2> bound is 1e-2, not the 1e-6 used at the ceiling: M=24 is below the lossless
         4**(ncas//2) = 64, so its state is genuinely truncated and carries ~2e-03 of residual
         contamination even when the energy is exact to 1e-9. What is under test is which spin
         sector the sweep landed in — 12.0 (septet) against ~0 — and any threshold between the

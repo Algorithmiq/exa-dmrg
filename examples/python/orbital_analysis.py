@@ -3,7 +3,7 @@
 `orbital_entropy()`, `spin_orbital_entropy()` and `mutual_information()` are forwarded from
 the engine for two concrete jobs, and this example does both on one system.
 
-1. WHICH ORBITALS EARN THEIR PLACE IN THE CAS. The single-orbital entropy S1_p is 0 for an
+1. Which orbitals earn their place in the CAS. The single-orbital entropy S1_p is 0 for an
    orbital that is a plain occupied or virtual spin-orbital pair in every determinant with
    weight, and it grows with how multireference that orbital is. So the S1 profile says
    which orbitals are doing correlation work: a near-zero S1 on an *occupied* orbital means
@@ -11,10 +11,10 @@ the engine for two concrete jobs, and this example does both on one system.
    *virtual* one means it stays empty and could be dropped. Both shrink the active space
    without changing the answer, which is the only reliable way to make a CAS affordable.
 
-2. WHAT ORDER TO PUT THEM IN. DMRG represents a 1D chain: the bond dimension needed at a cut
-   is set by the entanglement ACROSS that cut, so putting strongly entangled orbitals far
+2. What order to put them in. DMRG represents a 1D chain: the bond dimension needed at a cut
+   is set by the entanglement across that cut, so putting strongly entangled orbitals far
    apart is expensive. The mutual information I_pq is exactly the pairwise entanglement, and
-   the standard fix is the FIEDLER ordering — sort by the second eigenvector of the graph
+   the standard fix is the fiedler ordering — sort by the second eigenvector of the graph
    Laplacian of I, which minimizes a weighted sum of |p - q| * I_pq. Orbital order is not
    physics: permuting the orbitals leaves the FCI energy invariant, so any improvement at
    fixed `max_bond` is a pure win. This example measures that improvement.
@@ -24,8 +24,8 @@ The engine takes the orbital order as given by the integrals, so reordering mean
 side; in ordinary use you set `DMRGCI.reorder` and the solver does it for you, pulling every
 result back into your orbital order (`docs/pyscf.qmd`).
 
-ONE CAVEAT, and it is why this example prints the energy check first. All three quantities
-describe whatever state the sweep RETAINED, and none of them has a self-check: every
+One caveat, and it is why this example prints the energy check first. All three quantities
+describe whatever state the sweep retained, and none of them has a self-check: every
 structural bound they satisfy (non-negativity, `S1 <= ln 4`, MI symmetric with zero diagonal)
 holds just as well on a wrong state. A trapped or mis-measured run gives a confidently wrong
 entanglement picture. The energy-reconstruction invariant is the check that has teeth, so run
@@ -87,7 +87,7 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
 
 # ------------------------------------------------------------------------ Fiedler ordering
 #
-# The ordering algebra is NOT redefined here. It ships in `python/utils.py` and is what
+# The ordering algebra is not redefined here. It ships in `python/utils.py` and is what
 # `DMRGCI.reorder` uses, gated against Block2 by `examples/qops/reorder_vs_block2.py` and by
 # `tests/python/test_orbital_reordering.py`. An example that carried its own copy would be
 # demonstrating something other than what the solver does.

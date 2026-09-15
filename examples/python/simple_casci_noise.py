@@ -18,7 +18,7 @@ import pyscf
 
 from gpu_dmrg_scf import DMRGCASCI
 
-# Must be SHORTER than n_sweeps (default 20) or the solver raises: the retained MPS of a
+# Must be shorter than n_sweeps (default 20) or the solver raises: the retained MPS of a
 # noisy final sweep is not the variational optimum of its own basis, and the RDMs are
 # measured on that state. `e_conv` will not cut it short either — it compares consecutive
 # sweeps and both must be clean, so the earliest sweep that can converge is len(NOISE) + 2.

@@ -4,23 +4,23 @@ This is the harness behind `DMRGCI.reorder` (`python/utils.py`, documented in `d
 Three things have to be right before an ordering is worth trusting, and they are checked in this
 order because each one is only meaningful if the previous one held:
 
-  1. THE ENTANGLEMENT MEASUREMENT.  `orbital_entropy()` and `mutual_information()` are what the
-     ordering is computed FROM. Run both engines at the exact-CI ceiling so they hold the SAME
+  1. The entanglement measurement.  `orbital_entropy()` and `mutual_information()` are what the
+     ordering is computed from. Run both engines at the exact-CI ceiling so they hold the same
      state, then S1, S2 and I_pq must agree to solver precision. If they do not, everything
      downstream is ordering noise. Note the engine has no public two-orbital entropy: we recover
      it as S2_pq = S1_p + S1_q - 2 I_pq, which inverts `session.cpp:203` exactly and therefore
      does test the internal `mi_s2_` rather than restating the MI.
 
-  2. THE ORDERING ALGORITHM.  `fiedler_order` is the second eigenvector of the MI graph
+  2. The ordering algorithm.  `fiedler_order` is the second eigenvector of the MI graph
      Laplacian; Block2's `OrbitalOrdering.fiedler` is an independent C++ implementation of the
      same idea. Feed both the same matrix and compare the permutations.
 
-  3. THE PERMUTATION APPLIED TO THE INTEGRALS.  `numpy.ix_` on `h1e`/`eri` versus Block2's
+  3. The permutation applied to the integrals.  `numpy.ix_` on `h1e`/`eri` versus Block2's
      `FCIDUMP.reorder`. A wrong convention here (inverse permutation, or transposing only some
      ERI axes) still gives a valid Hamiltonian on a valid orbital set — it just is not the one
      the ordering asked for, and the energy at finite M is then wrong for no visible reason.
 
-Then the question that decides which mode to use: does the CHEAP surrogate — the
+Then the question that decides which mode to use: does the cheap surrogate — the
 exchange-integral interaction matrix, Block2's `orbital_reordering` cost, computable with no
 DMRG at all — pick the same order as the true MI from a converged run? That is what
 `reorder='fiedler'` buys over `reorder='fiedler-mi'`: it skips the probe sweep, which for a
@@ -54,7 +54,7 @@ from utils import (exchange_interaction_matrix, fiedler_order,  # noqa: E402
                    ordering_cost as cost, reorder_integrals as reorder)
 
 # name -> (atom, basis, ncas, nelecas). Both engines run at the exact ceiling 4**(ncas//2), so
-# keep ncas small: the point is that the two states are IDENTICAL, not that they are big.
+# keep ncas small: the point is that the two states are identical, not that they are big.
 SYSTEMS = {
     'n2-631g': ('N 0 0 0; N 0 0 1.6', '6-31g', 8, 10),
     'n2-sto3g': ('N 0 0 0; N 0 0 1.6', 'sto-3g', 6, 6),
@@ -167,7 +167,7 @@ def main():
     ap.add_argument('--system', default='n2-631g', choices=sorted(SYSTEMS))
     ap.add_argument('--sweeps', type=int, default=24)
     ap.add_argument('--trunc', type=int, default=0,
-                    help='also compare the orderings at this max_bond (0 = skip). Must be BELOW '
+                    help='also compare the orderings at this max_bond (0 = skip). Must be below '
                          'the exact ceiling or every order gives the same energy.')
     ap.add_argument('--cpu', action='store_true', help='run qops on the CPU path')
     args = ap.parse_args()
@@ -185,7 +185,7 @@ def main():
 
     # ---- 0. same Hamiltonian, same ansatz, same M -> the two states must coincide -----------
     print('\n[0] Both engines at the exact ceiling M = %d, so both are FCI and the states are '
-          'the SAME.\n    Everything below is a gate only if this line is ~0.' % ceiling)
+          'the same.\n    Everything below is a gate only if this line is ~0.' % ceiling)
     e_q, s1_q, mi_q = run_qops(h1e, eri, ecore, nelec, two_sz, ceiling, args.sweeps, warmup,
                                not args.cpu)
     e_b, s1_b, s2_b, mi_b = run_block2(h1e, eri, ecore, nelec, two_sz, ceiling, args.sweeps,
@@ -195,11 +195,11 @@ def main():
     print('    dE        = %+.3e' % (e_q - e_b))
     same_state = abs(e_q - e_b) < 1e-9
     if not same_state:
-        print('    *** THE TWO ENGINES ARE NOT ON THE SAME STATE. At the exact ceiling both are '
+        print('    *** the two engines are not on the same state. At the exact ceiling both are '
               'variational\n        over the full CI space, so a positive dE means qops settled '
               'on a non-global fixed point\n        (issue #5) — Block2 escapes it with its '
               'perturbative noise term, and `noise=` is ours. Sections [1]\n        and [3] below then '
-              'measure that gap, NOT the correctness of the entropy code, and are\n        not '
+              'measure that gap, not the correctness of the entropy code, and are\n        not '
               'gates. Pick a cell where this line is ~0 before reading them.')
 
     # ---- 1. the entanglement measurement ----------------------------------------------------
@@ -270,7 +270,7 @@ def main():
           % (list(map(int, o_approx_b2)), verdict(o_approx_b2, o_approx, mi_q)))
     print('    order from the true MI = %s' % list(map(int, ref)))
     print('    surrogate vs true MI: %s' % verdict(o_approx, ref, mi_q))
-    print('\n    Judged by the TRUE MI, which is the only fair yardstick — sum I_pq|p-q|:')
+    print('\n    Judged by the true MI, which is the only fair yardstick — sum I_pq|p-q|:')
     for label, o in (('canonical', numpy.arange(ncas)), ('true-MI Fiedler', ref),
                      ('surrogate Fiedler', o_approx), ('surrogate, block2', o_approx_b2)):
         c = cost(mi_q, o)
@@ -295,12 +295,12 @@ def main():
             rows.append((label, e_t))
             print('      %-18s E = %.12f   dE vs canonical = %+.3e'
                   % (label, e_t, e_t - rows[0][1]))
-        print('      Exact CI is invariant under all three, so a NEGATIVE dE is a free '
+        print('      Exact CI is invariant under all three, so a negative dE is a free '
               'improvement.\n      A positive one means the heuristic misfired on this case; it '
               'is a heuristic.')
 
     # ---- summary -----------------------------------------------------------------------------
-    # Tolerances: the integrals and the ordering are pure index algebra and must be EXACT. The
+    # Tolerances: the integrals and the ordering are pure index algebra and must be exact. The
     # entropies are not — both engines converge the energy to ~1e-13, but the energy is
     # variational (second order in the state error) while an entropy is first order, so a
     # state error of ~1e-6 shows as 1e-13 in E and ~1e-7 in S1. 1e-5 is loose enough to be a
@@ -312,7 +312,7 @@ def main():
         ('S1   qops vs block2', d_s1, 1e-5),
         ('S2   qops vs block2', d_s2, 1e-5),
         ('I_pq qops vs block2', d_mi, 1e-5),
-        ('Fiedler cost, RELATIVE spread over 4 implementations/inputs', d_order, 1e-6),
+        ('Fiedler cost, relative spread over 4 implementations/inputs', d_order, 1e-6),
         ('reordered integrals, numpy.ix_ vs FCIDUMP.reorder', d_int, 0.0),
         ('energy invariance under the permutation', abs(e_qr - e_q), 1e-9),
     ]

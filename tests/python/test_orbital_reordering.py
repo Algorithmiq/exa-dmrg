@@ -3,19 +3,19 @@
 
 Two things are being gated here and they fail in completely different ways:
 
-THE ORDERING is a heuristic. It cannot be gated on "is this the best order" because there is
+The ordering is a heuristic. It cannot be gated on "is this the best order" because there is
 no such reference — only on structural properties (it is a permutation, it lowers the cost
 function it claims to minimize) and on agreement with Block2's independent implementation of
 the same algorithm. That is `OrderingPrimitives`, which needs neither a GPU nor the engine.
 
-THE PULL-BACK is not a heuristic, and it is where this feature can do real damage. The engine
-indexes everything it returns by CHAIN SITE. If a reordered run hands those back unpermuted,
+The pull-back is not a heuristic, and it is where this feature can do real damage. The engine
+indexes everything it returns by chain site. If a reordered run hands those back unpermuted,
 the shapes are right, the traces are right, the entropies satisfy every bound they have, and a
 CASSCF orbital gradient built from them is silently for a different molecule. So the gates that
-matter compare a REORDERED run against a CANONICAL one element for element, at a bond dimension
+matter compare a reordered run against a canonical one element for element, at a bond dimension
 where both are exact: same energy, same RDMs, same entropies, same mutual information.
 
-    ONE PRECONDITION on the cells used for that. Both orders must reach the SAME state. At
+    One precondition on the cells used for that: both orders must reach the same state. At
     `max_bond = 4**(ncas//2)` the MPS can represent the full CI space, but representable is not
     reached: run without a `noise` schedule, a sweep can sit on a non-global fixed
     point (issue #5). N2/STO-3G CAS(6,6) stretched to 1.6 A does exactly that — canonical
@@ -32,7 +32,7 @@ from pyscf import ao2mo, gto, lib, mcscf, scf
 
 from _common import requires_engine
 from gpu_dmrg_scf import DMRGCI
-# The primitives are imported from where they LIVE, not through gpu_dmrg_scf's re-export, so
+# The primitives are imported from where they live, not through gpu_dmrg_scf's re-export, so
 # this file breaks if the split ever silently un-splits.
 from utils import (exchange_interaction_matrix, fiedler_order, invert_order, ordering_cost,
                    reorder_integrals, spin_orbital_index)
@@ -48,7 +48,7 @@ requires_block2 = unittest.skipUnless(
 
 # Tolerance for "the reordered run and the canonical run measured the same state".
 #
-# It is NOT the energy tolerance, and it must not be tightened to match one. The energy is
+# It is not the energy tolerance, and it must not be tightened to match one. The energy is
 # variational — second order in the state error — while an RDM element or an entropy is first
 # order, so an energy converged to 1e-11 still leaves a state error of order 1e-6 and RDM
 # elements that disagree at ~1e-7. Measured on the O2 cell below: the diagonals of dm1b agree
@@ -141,7 +141,7 @@ class OrderingPrimitives(unittest.TestCase):
             numpy.testing.assert_array_equal(a, b)
 
     def test_exchange_matrix_agrees_restricted_and_unrestricted(self):
-        """Handing the unrestricted branch identical spin blocks must give an EQUIVALENT order.
+        """Handing the unrestricted branch identical spin blocks must give an equivalent order.
 
         Not the same matrix, and not even proportional. The unrestricted reduction is
         `g_aa + 2 g_ab + g_bb`, which is 4x the restricted exchange on identical blocks, while
@@ -149,16 +149,16 @@ class OrderingPrimitives(unittest.TestCase):
         `K_u = 4 K_r - 2 |h1e| 1e-7`, and both halves are pinned separately: the exchange part
         is the physics and must be exactly proportional, the tie-break is at 1e-7.
 
-        A Fiedler order is invariant under a UNIFORM rescaling, so the 4x is not a discrepancy.
-        The tie-break is *not* uniform, and on a molecule with DEGENERATE orbitals that matters:
+        A Fiedler order is invariant under a uniform rescaling, so the 4x is not a discrepancy.
+        The tie-break is *not* uniform, and on a molecule with degenerate orbitals that matters:
         N2's pi pair has identical exchange structure, so its two Fiedler components come out
         exactly tied and the 1e-7 term is the only thing separating them — entering the two
-        branches with different weight. The orders can then differ WITHIN the degenerate set.
+        branches with different weight. The orders can then differ within the degenerate set.
         Both are equally optimal, and that is what is asserted here; strict equality lives on
         the non-degenerate cell below, where it is actually true.
 
         Two things worth recording, because the failure mode looks alarming and is not.
-        `fiedler_order` IS deterministic: 6/6 identical across separate processes at
+        `fiedler_order` is deterministic: 6/6 identical across separate processes at
         OMP_NUM_THREADS=4 on a frozen matrix, so nothing downstream of a fixed set of integrals
         moves, and `DMRGCI` — which is handed integrals — is unaffected. What does move run to
         run is `mf.mo_coeff`: RHF may return any rotation within a degenerate subspace and a
@@ -178,8 +178,8 @@ class OrderingPrimitives(unittest.TestCase):
         k_u = exchange_interaction_matrix((h1e, h1e), (eri, eri, eri))
         tie = numpy.abs(h1e) * 1e-7
         numpy.testing.assert_allclose(k_u - 2.0 * tie, 4.0 * (k_r - tie), rtol=0, atol=1e-14)
-        # Both orders scored on the SAME matrix, so this compares the orders and nothing else.
-        # Equal cost is the statement that has content — it is what an ordering is FOR.
+        # Both orders scored on the same matrix, so this compares the orders and nothing else.
+        # Equal cost is the statement that has content — it is what an ordering is for.
         o_r, o_u = fiedler_order(k_r), fiedler_order(k_u)
         numpy.testing.assert_allclose(
             ordering_cost(k_r, o_u), ordering_cost(k_r, o_r), rtol=0, atol=1e-9,
@@ -189,8 +189,8 @@ class OrderingPrimitives(unittest.TestCase):
         """The strict form of the test above, on a cell where it is actually true.
 
         H2O in C2v has no degenerate valence orbitals, so no two Fiedler components are tied,
-        the 1e-7 tie-break separates nothing, and the two branches must return the SAME
-        permutation rather than merely an equally good one. Keeping BOTH cells is the point:
+        the 1e-7 tie-break separates nothing, and the two branches must return the same
+        permutation rather than merely an equally good one. Keeping both cells is the point:
         dropping the degenerate one to make a strict assertion pass everywhere would drop
         coverage of exactly the molecules this feature is aimed at.
 
@@ -229,7 +229,7 @@ class OrderingPrimitives(unittest.TestCase):
         theirs = numpy.array(list(block2.OrbitalOrdering.fiedler(
             7, block2.VectorDouble(self.mi.ravel()))), dtype=int)
         # Fiedler fixes the chain only up to direction, and degenerate orbitals are tied by
-        # whichever eigensolver ran — so the COST is the invariant, not the permutation.
+        # whichever eigensolver ran — so the cost is the invariant, not the permutation.
         self.assertAlmostEqual(ordering_cost(self.mi, ours),
                                ordering_cost(self.mi, theirs), places=10)
 

@@ -1,13 +1,13 @@
 """MPS restart across solver calls (`DMRGCI.mps_restart`, engine `Dmrg.restart`).
 
 The engine gate for the restart itself is `qops_restart` (tests/test_qops_restart.cpp), which
-proves the rebuild against the rotation-invariance oracle. What is tested here is the SOLVER
+proves the rebuild against the rotation-invariance oracle. What is tested here is the solver
 policy on top of it: when a restart is legal, when it must not happen, and that turning it on
 does not change the answer.
 
 The "must not happen" half is the load-bearing one. The retained MPS is a chain, and chain site
-i holds orbital `_order[i]`; reusing it for a Hamiltonian on a DIFFERENT orbital order makes
-every isometry describe a different orbital, and the engine CANNOT detect that -- the dimensions
+i holds orbital `_order[i]`; reusing it for a Hamiltonian on a different orbital order makes
+every isometry describe a different orbital, and the engine cannot detect that -- the dimensions
 still line up, the sweep still converges, and the energy is silently for a different chain. So
 the eligibility key is checked here with a recording stub rather than inferred from timings.
 """
@@ -189,7 +189,7 @@ class RestartEligibility(unittest.TestCase):
         sol.mps_restart = True
         sol.reorder = 'fiedler'
         # A non-trivial exchange matrix so 'fiedler' produces a real permutation, and a
-        # DIFFERENT one on the second call.
+        # different one on the second call.
         eri1 = numpy.zeros((NORB,) * 4)
         eri2 = numpy.zeros((NORB,) * 4)
         for i in range(NORB):
@@ -226,7 +226,7 @@ class RestartEligibility(unittest.TestCase):
 
 @requires_engine
 class RestartAgreesWithCold(unittest.TestCase):
-    """A restart changes the ROUTE, not the answer.
+    """A restart changes the route, not the answer.
 
     N2/6-31g CAS(6,6) at 1.1 A -- the cell the reordering gates use, chosen there because it
     reaches FCI in every mode, so both runs below are at the variational limit and their

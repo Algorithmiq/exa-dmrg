@@ -264,7 +264,7 @@ class Guards(unittest.TestCase):
 
     def test_dump_flags_takes_every_noise_form_the_solver_takes(self):
         """`noise` accepts a scalar and an array as well as a list, and CASSCF dumps flags
-        BEFORE the solve — so a form only `_noise_schedule` handled would raise here, on the
+        before the solve — so a form only `_noise_schedule` handled would raise here, on the
         way in, and never reach the run it was set for."""
         for noise in (1e-4, [1e-3, 1e-4], numpy.array([1e-3, 1e-4]), numpy.float64(1e-4)):
             with self.subTest(noise=noise):

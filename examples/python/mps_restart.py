@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Runtime MPS restart: reuse a converged chain as the warm-up seed for a NEW Hamiltonian.
+"""Runtime MPS restart: reuse a converged chain as the warm-up seed for a new Hamiltonian.
 
 Every DMRG run normally begins with a warm-up — grow each block by one orbital, diagonalize
 the block Hamiltonian, keep the lowest states — which is a mean-field-quality guess. After a
@@ -8,15 +8,15 @@ converged chain is a far better starting point than a fresh block-Hamiltonian es
 
 What can and cannot carry over is the whole story:
 
-  * the ISOMETRY CHAIN (the shape of the MPS) carries over,
-  * the RENORMALIZED OPERATOR BLOCKS cannot. They were renormalized against the old orbitals,
+  * the isometry chain (the shape of the MPS) carries over,
+  * the renormalized operator blocks cannot. They were renormalized against the old orbitals,
     and reusing them would silently mix two Hamiltonians into one energy.
 
 So `restart()` rebuilds the blocks from the new integrals and takes the isometries as given.
 That rebuild is *cheaper* than the warm-up it replaces, because the dense per-site eigensolve
 that dominates a cold warm-up is exactly the part that disappears.
 
-Note this is a RUNTIME restart — the state never leaves the process. To take the chain OUT of
+Note this is a runtime restart — the state never leaves the process. To take the chain out of
 the session (to a file, to another process, or from a CI wavefunction that no session produced),
 see `mps_export_trial.py` for `export_mps()`/`trial_mps()` and `ci_guess_cisd.py` for the CI route.
 
@@ -79,7 +79,7 @@ print()
 
 # ===================================================================== [1] the engine level
 # `Dmrg.restart` directly, so the mechanism is visible without CASSCF in the way. Converge
-# once, then hand the SAME session a rotated Hamiltonian and let it reuse the chain.
+# once, then hand the same session a rotated Hamiltonian and let it reuse the chain.
 
 q = _import_qops()
 
@@ -120,14 +120,14 @@ print('    cold run on the rotated H : E = %.10f  sweeps = %2d  %6.1fs'
       % (e_cold, sw_cold, t_cold))
 
 drv = q.Dmrg(h1, g2, ecore, na + nb, 0, gpu=True)
-drv.compute(M, 20, warmup_bond=16, e_conv=1e-9)     # converge the ORIGINAL Hamiltonian
+drv.compute(M, 20, warmup_bond=16, e_conv=1e-9)     # converge the original Hamiltonian
 
 # One sweep, from a trial. The chain it starts from is the converged state's own, so bond 0 solves
 # against exactly the blocks that state last saw -- which is why a single sweep is enough.
 t = time.time()
 e_one, _ = drv.restart(h1r, g2r, ecore, na + nb, 0, M, 1)
 t_one = time.time() - t
-print('    trial, ONE sweep          : E = %.10f  sweeps =  1  %6.1fs   (dE %+.2e)'
+print('    trial, one sweep          : E = %.10f  sweeps =  1  %6.1fs   (dE %+.2e)'
       % (e_one, t_one, e_one - e_cold))
 
 t = time.time()
@@ -137,7 +137,7 @@ print('    trial, to convergence     : E = %.10f  sweeps = %2d  %6.1fs   (dE %+.
 drv.cleanup()
 print('    speedup to the cold energy: %.1fs -> %.1fs  (%.1fx, one sweep instead of %d)'
       % (t_cold, max(t_one, 1e-9), t_cold / max(t_one, 1e-9), sw_cold))
-# The EXACT energy is invariant under an orthogonal rotation, so at a lossless bond dimension
+# The exact energy is invariant under an orthogonal rotation, so at a lossless bond dimension
 # cold and trial must agree to roundoff. Below it they need not: both are truncated, and a
 # starting point decides which basin a noiseless two-site sweep settles into (issue #5).
 if abs(e_trial - e_cold) < 1e-9:
@@ -145,7 +145,7 @@ if abs(e_trial - e_cold) < 1e-9:
           % abs(e_trial - e_cold))
     print('    at a bond dimension where the run converges: the trial changes how fast, not where.')
 else:
-    print('    Cold and trial differ by %+.2e. The EXACT energy is invariant under this'
+    print('    Cold and trial differ by %+.2e. The exact energy is invariant under this'
           % (e_trial - e_cold))
     print('    rotation, so at a lossless bond dimension they would agree to roundoff — at')
     print('    M = %d they do not, because both are truncated and each settled into a' % M)
@@ -182,7 +182,7 @@ if n_off != n_on:
     print('     steps — a per-solve cost of %.1fs vs %.1fs is the like-for-like number)'
           % (t_off / n_off, t_on / n_on))
 if not (conv_off and conv_on):
-    print('    NOTE: max_cycle_macro = %d did not converge the ORBITALS, so the energies above'
+    print('    NOTE: max_cycle_macro = %d did not converge the orbitals, so the energies above'
           % MACRO)
     print('          are not final — raise MACRO to compare converged ones. The timing')
     print('          comparison stands on the per-solve cost either way.')
@@ -191,5 +191,5 @@ if abs(e_on - e_off) > 1e-6:
     print('    The two runs disagree by more than 1e-6. That is not an error in either: a')
     print('    starting point decides which basin a noiseless two-site sweep settles into')
     print('    (issue #5), and here they landed in different ones. It is also exactly why')
-    print('    mps_restart is OFF by default — it is a real speedup, but it is not a')
+    print('    mps_restart is off by default — it is a real speedup, but it is not a')
     print('    bit-identity-preserving change, and nothing here should silently move an energy.')

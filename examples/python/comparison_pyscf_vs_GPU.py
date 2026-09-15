@@ -6,25 +6,25 @@
 (`2>/dev/null` drops the engine's per-run `[qops]` progress lines, which go to stderr and
 are not silenced by `mc.verbose = 0`.)
 
-The point of this example is not "the numbers agree" — it is knowing WHICH comparison is
+The point of this example is not "the numbers agree" — it is knowing which comparison is
 meaningful. Four sections, in increasing order of how much can confound them:
 
-  1. CASCI at FIXED orbitals. The only comparison that isolates the thing this interface is
+  1. CASCI at fixed orbitals. The only comparison that isolates the thing this interface is
      responsible for: the CI solver. Agreement here should be ~1e-13.
   2. CASSCF at default tolerances. Now the orbital optimizer is in the loop, and the two
      runs stop at slightly different points on the same surface.
-  3. "The DMRG energy came out BELOW the reference — is that a variational violation?" No.
-     Both default-tolerance runs sit ABOVE the true CASSCF minimum; tightening pyscf's own
+  3. "The DMRG energy came out below the reference — is that a variational violation?" No.
+     Both default-tolerance runs sit above the true CASSCF minimum; tightening pyscf's own
      convergence walks it below both. Demonstrated here, not asserted.
   4. An oracle-free check that needs no reference at all: the RDMs must reconstruct the
      energy they were measured from. Worth running on any case whose RDMs you intend to use:
      it needs no reference wavefunction, so it works where no oracle exists, and it is the
      check that localised the retained-state defect fixed on 2026-08-05 — a run whose
-     reported energy was exact while the RETAINED state was an excited eigenstate. Nothing
+     reported energy was exact while the retained state was an excited eigenstate. Nothing
      else in the output distinguished those runs: the energy, dw and the 1-RDM traces all
      looked right.
 
-On `max_bond`: CAS(6,8) has 6 orbitals, so the largest USEFUL bond dimension is
+On `max_bond`: CAS(6,8) has 6 orbitals, so the largest useful bond dimension is
 4**(6/2) = 64 — at that point the MPS is exact and dw == 0. Asking for more does not improve
 the energy, it just inflates every per-sector density matrix and eigenproblem (max_bond=500
 here costs ~7.6x the wall time for an identical answer).

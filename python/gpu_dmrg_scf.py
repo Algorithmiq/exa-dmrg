@@ -40,7 +40,7 @@ Limitations, all deliberate:
 
 ===============================================  ==================================
 ``nroots > 1``, ``state_average_``,              unsupported (single-root engine).
-``state_specific_``                              But ``state_average_mix_`` with ONE
+``state_specific_``                              But ``state_average_mix_`` with one
                                                  root per solver *does* work — see
                                                  ``test_multistate_boundary.py``
 ``fci.addons.fix_spin_``                         rejected — it injects a
@@ -57,18 +57,15 @@ S²-adapted (SU(2)) solve                         never: SZ only, ⟨S²⟩ is *
 running without a GPU                            unsupported
 ===============================================  ==================================
 
-Three knobs for issue #5, all off by default. Two are starting guesses — they decide which
-basin the sweeps begin in, so they change results and not only speed. ``mps_restart = True``
-reuses the previous macroiteration's MPS as the warm-up seed (worth 2-3x, but ~2e-04 *above*
-a cold run on N₂/cc-pVDZ CAS(10,10) at every bond dimension tried —
-``examples/qops/restart_trap_sweep.py`` — and a noise schedule does not remove that bias).
-``ci_guess = 'cisd'`` starts the first run from a CI wavefunction instead; see
-``docs/pyscf.qmd`` @sec-ciguess. The third, ``noise``, is different in kind: a per-sweep
-perturbative schedule that lets the sweeps LEAVE a basin rather than pick one, which is the
-only one of the three that can escape a trap it did not anticipate. It composes with both
-starting guesses, but it is not universally safe — one measured cell converges to a QUINTET with a
-schedule and to the correct singlet without one, where block2 given the same SZ freedom does
-neither; @sec-noise-caveat has it.
+Three knobs for issue #5, all off by default:
+
+- ``mps_restart`` reuses the previous macroiteration's MPS as the warm-up seed. 2-3x, but it
+  can land above a cold run and a noise schedule does not remove that.
+- ``ci_guess = 'cisd'`` starts from a CI wavefunction instead. ``docs/pyscf.qmd`` @sec-ciguess.
+- ``noise`` is a per-sweep perturbative schedule. The other two choose which basin a run
+  starts in; this is the one that can leave a basin. Not universally safe —
+  @sec-noise-caveat has a cell where it converges to the wrong spin state.
+
 ``mc.verbose >= 4`` additionally measures ⟨S²⟩ every macroiteration — ``want_s2 = False``
 skips it.
 
@@ -125,26 +122,21 @@ def default_scratch_root():
 def sync_orbitals(obj, comm=None):
     """Make rank 0's orbitals everyone's. Collective; a no-op at one rank. Returns ``obj``.
 
-    THE ROOT CAUSE, where ``_bcast_integrals`` is the backstop. Every rank solves its own SCF,
-    which converges to the same *physics* but not the same *basis*. Measured 2026-08-07,
-    N2/cc-pVDZ, two ranks, same box, same script: RHF energy and MO energies agree to 1e-14,
-    ``mo_coeff`` differs by **1.25**, and the unsynchronized 2-rank DMRG energy is off by
-    4.8e-03 Ha. The mechanism is DEGENERACY, not round-off — eigenvectors within a degenerate
-    subspace are not determined by the eigenproblem at all, so LAPACK's rounding-settled choice
-    amplifies issue #6's 1e-13 drift into an arbitrary rotation of the active orbitals. Near
-    degeneracy is *why one reaches for DMRG*, so this gets likelier with active-space size, not
-    less; ``OMP_NUM_THREADS=1`` removes the seed on one node but not the amplification.
+    The root cause that ``_bcast_integrals`` backstops. Every rank solves its own SCF and
+    converges to the same physics in a different basis: degenerate eigenvectors are not fixed
+    by the eigenproblem, so issue #6's 1e-13 drift becomes an arbitrary rotation of the active
+    orbitals. Measured at two ranks on N2/cc-pVDZ, ``mo_coeff`` differed by 1.25 and the DMRG
+    energy by 4.8e-03 Ha.
 
-    Orbitals rather than only integrals, because broadcasting integrals makes the *solver*
-    agree while each rank still computes its orbital gradient from rank 0's RDMs against its
-    OWN ``mo_coeff`` — RDMs in rank 0's active basis, orbitals not, so every rank but 0 takes a
-    meaningless step. (It also moves ~100x less: ``mo_coeff`` is O(nao·nmo) against O(ncas⁴).)
+    Orbitals and not only integrals: broadcasting integrals makes the solver agree while each
+    rank still takes its orbital gradient from rank 0's RDMs against its own ``mo_coeff``, so
+    every rank but 0 takes a meaningless step.
 
     Takes a mean field, a CASCI/CASSCF object, or anything carrying ``mo_coeff`` /
-    ``mo_energy`` / ``mo_occ``, restricted or not. Arrays are received IN PLACE — unlike the
-    integral path these attributes are the object's own state.
+    ``mo_energy`` / ``mo_occ``, restricted or not. Arrays are written in place — unlike the
+    integral path, these attributes are the object's own state.
 
-    **COLLECTIVE above one rank, which makes the shortcut constructors collective too**
+    Collective above one rank, which makes the shortcut constructors collective too
     (``_install`` calls it): building one inside ``if rank == 0:`` deadlocks. python/README.md
     §7 has the sub-communicator pattern for a genuinely single-rank object.
     """
@@ -256,11 +248,10 @@ class DMRGCI(lib.StreamObject):
         ``noise`` = per-sweep amplitudes (``None`` = off), sweep *s* at ``noise[s]``
         and later sweeps clean — the escape from the two-site fixed points of issue
         #5. Applies to every path a solve can take (cold, ``mps_restart``,
-        ``ci_guess``, and the ``'fiedler-mi'`` probe). Must be SHORTER than the sweep
-        budget or ``_noise_schedule`` raises: a noisy final sweep leaves a retained
-        MPS that is not the variational optimum of its own basis, and the RDMs and
-        the CASSCF gradient are measured on that state. Typical:
-        ``[1e-4]*4 + [1e-5]*2``.
+        ``ci_guess``, and the ``'fiedler-mi'`` probe). Must be shorter than the sweep
+        budget or ``_noise_schedule`` raises: a noisy final sweep leaves an MPS that
+        is not the variational optimum of its own basis, and the RDMs and the CASSCF
+        gradient are measured on that state. Typical: ``[1e-4]*4 + [1e-5]*2``.
 
     Orbital reordering
         ``reorder`` = ``'off'`` (default), ``'fiedler'`` (order from the exchange
@@ -307,13 +298,10 @@ class DMRGCI(lib.StreamObject):
         # --- run schedule (dmrgscf: maxM / tol / maxIter) ---
         self.max_bond = max_bond
         self.e_conv = e_conv
-        # Both sweep counts are CAPS set high enough that `e_conv` binds first: a binding cap
-        # turns a controlled approximation into an arbitrary one. Free where the solve is easy
-        # (N2/cc-pVDZ CAS(10,10) at max_bond=256 converges in 2 sweeps whatever the cap) and
-        # load-bearing where it is not (at max_bond=128 it needs 10, and the old approx cap of
-        # 4 stopped at +5.1e-04 against +1.05e-04 converged). Invisible at
-        # max_bond = 4**(ncas//2), where every physics gate in the suite sits.
-        self.n_sweeps = n_sweeps            # MAXIMUM; e_conv can stop earlier
+        # Both sweep counts are caps set high enough that `e_conv` binds first. A binding cap
+        # turns a controlled approximation into an arbitrary one: the old approx cap of 4
+        # stopped at +5.1e-04 where converging reaches +1.05e-04.
+        self.n_sweeps = n_sweeps            # a maximum; e_conv can stop earlier
         self.warmup_bond = warmup_bond      # 0 = max_bond
         self.approx_n_sweeps = 8            # approx_kernel: fewer sweeps ...
         self.approx_e_conv = 1e-5           # ... and a looser criterion (this is the real lever)
@@ -324,39 +312,33 @@ class DMRGCI(lib.StreamObject):
         self.reorder = 'off'                # 'off' | 'fiedler' | 'fiedler-mi'
         self.reorder_bond = None            # 'fiedler-mi' probe M; None = max(16, max_bond//8)
 
-        # --- the two starting guesses, both OFF by default ---
+        # --- the two starting guesses, both off by default ---
         # A trial decides which basin a noiseless sweep settles into (issue #5), so either one
-        # changes WHERE a run converges, not only how fast it gets there. That is the whole
-        # reason both are opt-in; the measured payoff of each is in python/README.md and
-        # docs/pyscf.qmd @sec-ciguess.
+        # changes where a run converges, not only how fast. That is why both are opt-in; the
+        # measured payoff is in python/README.md and docs/pyscf.qmd @sec-ciguess.
         #
-        # `mps_restart` reuses the retained MPS's isometry chain as the warm-up seed of the next
-        # solve (blocks are rebuilt from the new integrals — they must be). Worth 2-3x after a
-        # small orbital rotation, but examples/qops/restart_trap_sweep.py finds 3 of 10 cells
-        # converging +1.5e-04 to +2.1e-04 HIGHER, same sign every time, surviving to M=96, with
-        # zero escapes; a systematic 2e-04 into a CASSCF orbital gradient is a poor trade.
+        # `mps_restart` reuses the retained chain as the next solve's warm-up seed (the blocks
+        # are rebuilt from the new integrals — they must be). Worth 2-3x after a small orbital
+        # rotation, but restart_trap_sweep.py finds 3 of 10 cells converging ~2e-04 higher, same
+        # sign every time, with no escapes. That is a poor trade against a CASSCF gradient.
         self.mps_restart = False
 
         # `ci_guess` starts from a CI wavefunction instead, on the branch that would otherwise
         # start cold. `'cisd'` runs (U)CISD on the active space internally; see `ci_guess`.
         #
-        # `ci_guess_bond` IS THE TRIAL RUN'S WARM-UP DIMENSION: the trial-start branch of
-        # `run_dmrg_qops` takes each supplied isometry verbatim instead of deriving one from a
-        # block-H eigenbasis, so the chain's bond dimensions ARE the environment block
-        # dimensions and `warmup_bond` does not apply. It defaults to max_bond rather than
-        # warmup_bond because that cap exists to bound the dense per-site eigensolve a trial start
-        # skips; carrying it over costs H2O/6-31g CAS(8,8) +1.8e-04 and six extra sweeps.
+        # `ci_guess_bond` is the trial run's warm-up dimension: a trial start takes each
+        # isometry verbatim, so the chain's bonds are the environment block dimensions and
+        # `warmup_bond` does not apply. It defaults to max_bond because `warmup_bond` exists to
+        # bound the dense per-site eigensolve a trial start skips.
         self.ci_guess = None                # None/'off' | 'cisd' | dets | CI vector | chain
         self.ci_guess_bond = None           # trial bond dim = the warm-up's; None = max_bond
         self.ci_guess_tol = 1e-8            # threshold: drop determinants with |c| <= this
         self.ci_guess_max_dets = None       # budget: keep at most this many, largest |c| first
 
-        # `noise` is the third answer to #5 and the only one that lets a sweep LEAVE a basin
-        # rather than choose which one it starts in — per-sweep perturbative amplitudes, sweep s
-        # at noise[s], later sweeps clean. Applies to every path (`compute`, `restart`,
-        # `trial_mps`, the 'fiedler-mi' probe), so a run cannot end up partly noisy. Off by
-        # default: it changes the energy of every non-converged sweep, and the schedule has to be
-        # chosen for the cell. Typical: [1e-4]*4 + [1e-5]*2. See `_noise_schedule`.
+        # `noise` is the third answer to #5, and the only one that lets a sweep leave a basin
+        # rather than choose where it starts. Per-sweep amplitudes, sweep s at noise[s], later
+        # sweeps clean. Applies to every path, so a run cannot end up partly noisy. Off by
+        # default: it moves every non-converged sweep and the schedule is per-cell.
         self.noise = None                   # None/[] = off | per-sweep amplitudes
 
         # --- engine gates (docs/api.md) ---
@@ -494,7 +476,7 @@ class DMRGCI(lib.StreamObject):
 
         ``ci0`` is honoured when it is a starting guess this solver understands — a
         dense CI/CASCI vector, an ``SCIvector``, a determinant list, an isometry
-        chain, or ``'cisd'`` — and IGNORED otherwise (see `_build_trial`). The
+        chain, or ``'cisd'`` — and ignored otherwise (see `_build_trial`). The
         persistent equivalent is the ``ci_guess`` attribute, which is what to set
         for CASSCF. ``verbose`` arrives as a Logger, and
         ``tol``/``max_memory``/``max_cycle`` as kwargs; all are swallowed.
@@ -530,7 +512,7 @@ class DMRGCI(lib.StreamObject):
                 'state_average_() and state_specific_() are out of scope; '
                 'state_average_mix_() with ONE root per solver does work.' % self.nroots)
         if hasattr(self, 'contract_2e'):
-            # Its ABSENCE is load-bearing: PySCF probes for it and reroutes into dense CI
+            # Its absence is load-bearing: PySCF probes for it and reroutes into dense CI
             # algebra when present. So its presence means something patched this object, and
             # the only common patcher is fci.addons.fix_spin_ — which asks for an S^2 penalty
             # the engine structurally cannot apply and then leaves the solve silently
@@ -549,7 +531,7 @@ class DMRGCI(lib.StreamObject):
         if norb < 2:
             # Below one bond the engine does not fail: it retains no MPS and returns a
             # sentinel 1e18 while has_mps() still reports True, which a direct kernel() call
-            # or CASSCF with canonicalization off would take as the energy. Logged at ERROR
+            # or CASSCF with canonicalization off would take as the energy. Logged at error
             # (pyscf writes that to stderr unconditionally) as well as raised.
             msg = ('the qops engine sweeps two sites at a time and needs at least one '
                    'bond, i.e. at least 2 active orbitals; got norb = %d. A CAS(n,1) '
@@ -573,15 +555,15 @@ class DMRGCI(lib.StreamObject):
 
         q = _import_qops(self.module_path)
         noise = self._noise_schedule(n_sweeps, e_conv, log)   # before the reorder probe uses it
-        # Keep the PRE-permutation integrals: an internal CISD reference is an aufbau
+        # Keep the pre-permutation integrals: an internal CISD reference is an aufbau
         # occupation, which only means anything in the order the orbitals arrived in.
         h0, g0 = h, g
         h, g = self._reorder_integrals(q, h, g, norb, na, nb, ecore, tag, log, noise)
         args = (h + g) if isinstance(h, tuple) else (h, g)
         self._ncall += 1
 
-        # A retained MPS is only a legal trial on the SAME chain — same active space, same spin
-        # sector, same orbital ORDER, same integral flavour. A re-derived permutation makes every
+        # A retained MPS is only a legal trial on the same chain — same active space, same spin
+        # sector, same orbital order, same integral flavour. A re-derived permutation makes every
         # isometry describe a different orbital with the dimensions still lining up, which the
         # engine cannot detect; hence the key rather than a bare has_mps() check. The flavour is
         # in the key because restart() cannot switch it: the two overloads take different
@@ -614,12 +596,12 @@ class DMRGCI(lib.StreamObject):
         """Resolve ``ci0``/``ci_guess`` and hand it to `ci_guess.build_trial`. Chain, or None.
 
         ``ci0`` wins over the attribute when it is a guess this solver understands, and is
-        otherwise IGNORED — PySCF passes ``mc.ci`` back as ``ci0`` on every CASSCF
+        otherwise ignored — PySCF passes ``mc.ci`` back as ``ci0`` on every CASSCF
         macroiteration, and for this solver that is the opaque token `_finish` returns.
         Rejecting it, or letting it override the attribute with "no guess", would make
         ``ci_guess`` unusable underneath CASSCF.
 
-        The trial REPLACES the warm-up, so ``ci_guess_bond`` is the dimension the run starts at
+        The trial replaces the warm-up, so ``ci_guess_bond`` is the dimension the run starts at
         and ``warmup_bond`` does not apply. Clamped to ``max_bond``: a chain wider than that is
         not one the sweeps could hold.
         """
@@ -649,12 +631,12 @@ class DMRGCI(lib.StreamObject):
     def _noise_schedule(self, n_sweeps, e_conv, log):
         """Validate ``self.noise`` against this call's sweep budget. Returns a list (``[]`` = off).
 
-        The schedule must END before the sweeps do: a noisy sweep's decimation keeps states the
+        The schedule must end before the sweeps do: a noisy sweep's decimation keeps states the
         Hamiltonian did not ask for, so its retained MPS is not the variational optimum of its own
         basis, and everything downstream — the RDMs, the CASSCF gradient, `discarded_weight` — is
         measured on that state. `len(noise) >= n_sweeps` is therefore an error, not a warning.
 
-        A LOOSE `e_conv` used to be able to stop the run inside the noisy phase, which no length
+        A loose `e_conv` used to be able to stop the run inside the noisy phase, which no length
         check here can prevent. The engine now refuses to converge on a sweep whose `dE` has a
         perturbed endpoint, so the two knobs no longer interact: the schedule always runs to the
         end, and `e_conv` binds on the clean sweeps after it.
@@ -669,7 +651,7 @@ class DMRGCI(lib.StreamObject):
             raise ValueError('noise amplitudes must be finite and >= 0; got %r' % (noise,))
         if len(noise) >= n_sweeps:
             raise ValueError(
-                'noise schedule has %d entries but only %d sweeps will run, so the FINAL sweep '
+                'noise schedule has %d entries but only %d sweeps will run, so the final sweep '
                 'would be noisy and its retained MPS is not the variational optimum of its own '
                 'basis. Shorten the schedule or raise n_sweeps%s.'
                 % (len(noise), n_sweeps,
@@ -691,7 +673,7 @@ class DMRGCI(lib.StreamObject):
         the orbital optimizer — and for ``'fiedler-mi'`` buy an extra DMRG each time, the cost
         ``approx_kernel`` exists to avoid.
 
-        COLLECTIVE: the probe solve is an ordinary engine call, run in lockstep, but the
+        Collective: the probe solve is an ordinary engine call, run in lockstep, but the
         resulting order is still pinned to rank 0 and broadcast — two ranks tying a pair of
         degenerate orbitals differently would build different Hamiltonians.
         """
@@ -713,7 +695,7 @@ class DMRGCI(lib.StreamObject):
             probe = self.reorder_bond or max(16, self.max_bond // 8)
             probe = min(int(probe), self.max_bond)
             log.info('reorder: probe solve at max_bond = %d for the mutual information', probe)
-            # Drop any retained MPS BEFORE building the probe session: two live sessions would
+            # Drop any retained MPS before building the probe session: two live sessions would
             # hold two scratch trees and two sets of device buffers at once, and the retained one
             # is about to be invalidated anyway — a freshly derived permutation reorders the
             # chain, which is exactly the case mps_restart must not reuse.
@@ -748,7 +730,7 @@ class DMRGCI(lib.StreamObject):
     def _pull_back(self, x, spin_orbital=False):
         """Undo the chain permutation on an engine result, into the caller's orbital order.
 
-        Everything the session returns is indexed by CHAIN SITE, and a CASSCF orbital gradient
+        Everything the session returns is indexed by chain site, and a CASSCF orbital gradient
         built from RDMs in the wrong orbital order is not an approximation but a different
         molecule — with nothing in the shapes or the trace to show it. Applies to every axis,
         so it covers 1-RDMs, 2-RDMs and MI matrices alike.
@@ -859,7 +841,7 @@ class DMRGCI(lib.StreamObject):
         return self._drv
 
     def make_rdm1s(self, state, norb, nelec, **kwargs):
-        """``(dm1a, dm1b)``, ``dm1[p,q] = <a^+_q a_p>``, in the CALLER's orbital order."""
+        """``(dm1a, dm1b)``, ``dm1[p,q] = <a^+_q a_p>``, in the caller's orbital order."""
         dm1a, dm1b = self._session().make_rdm1()
         return self._pull_back(dm1a), self._pull_back(dm1b)
 
@@ -909,7 +891,7 @@ class DMRGCI(lib.StreamObject):
         if self.ab_ovlp is None:
             ss = drv.measure_s2()
         else:
-            # ab_ovlp is given in the CALLER's orbital order, and the engine contracts it
+            # ab_ovlp is given in the caller's orbital order, and the engine contracts it
             # against RDMs indexed by chain site — so it has to go IN through the forward
             # permutation, not the inverse. Silent otherwise: <S^2> stays finite and plausible.
             w = np.asarray(self.ab_ovlp)
@@ -925,9 +907,9 @@ class DMRGCI(lib.StreamObject):
     # `(state, norb, nelec)` and are plain passthroughs. Types and conventions are the
     # engine's, per docs/api.md.
     #
-    # SHARED CAVEAT: all three describe whatever state the sweep RETAINED and have no
+    # shared caveat: all three describe whatever state the sweep retained and have no
     # self-check of their own. While the retained-state defect fixed on 2026-08-05
-    # was open, BeH2 CAS(4,4) gave a 52x inflated entanglement picture with EVERY
+    # was open, BeH2 CAS(4,4) gave a 52x inflated entanglement picture with every
     # structural invariant (non-negativity, zero MI diagonal, MI symmetry, S1 <= ln 4)
     # satisfied. Run `dmrg_analysis.rdm_energy_residual` before an ordering or
     # active-space decision; a value of exactly ln 2 = 0.693147 — an occupation pinned at
@@ -999,10 +981,10 @@ def _sync_macro_(mc):
     1. **The CASSCF macroiteration** recomputes the orbitals per rank under threaded BLAS, so
        the divergence is re-seeded each time. The hook is ``mc.callback(locals())``, called by
        both ``mc1step`` and ``mc2step`` after ``rotate_mo``; the new orbitals arrive as the
-       live ``locals()['mo']`` array, so writing into it IN PLACE propagates back into the
+       live ``locals()['mo']`` array, so writing into it in place propagates back into the
        loop — rebinding the name would not, ``locals()`` being a snapshot dict.
     2. **Canonicalization**, which is the one that bites. Both classes finish by diagonalizing
-       the generalized Fock matrix, another per-rank degenerate eigenproblem, AFTER the last
+       the generalized Fock matrix, another per-rank degenerate eigenproblem, after the last
        callback has fired. Measured: with only the callback, ``mc.mo_coeff`` still disagreed
        across ranks at the end of a CASSCF.
 
@@ -1056,54 +1038,37 @@ def _sync_macro_(mc):
 
 
 def _sync_micro_(mc):
-    """Rank 0 decides how many CASSCF MICRO-iterations there are. Collective; no-op at 1 rank.
+    """Rank 0 decides how many CASSCF micro-iterations there are. Collective; no-op at 1 rank.
 
-    ``_sync_macro_`` above makes the orbitals rank-0-authoritative once per MACROiteration,
-    because that is where its hook fires. The solves happen in the micro loop, and nothing
-    synchronized that — which is issue #27, and it breaks an ordinary run at TWO ranks on ONE
-    node. ``mc1step.kernel`` (mc1step.py:388-424):
+    Issue #27, which breaks an ordinary run at two ranks on one node. ``_sync_macro_`` above
+    syncs the orbitals once per macroiteration, but the solves happen in the micro loop
+    (``mc1step.py:388-424``):
 
         rota = casscf.rotate_orb_cc(mo, lambda:fcivec, ..., eris, r0, ...)
         for u, g_orb, njk, r0 in rota:
             ...
             casdm1, casdm2, gci, fcivec = casscf.update_casdm(mo, u, fcivec, e_cas, eris, ...)
 
-    **How many times ``rota`` yields is how many DMRG solves this rank performs**, and inside
-    ``rotate_orb_cc`` that count comes out of per-rank floating-point comparisons —
-    ``norm_gorb < conv_tol_grad*.3``, ``norm_gorb > norm_gkf*ah_grad_trust_region``,
-    ``norm_dg > norm_gorb*ah_grad_trust_region``. Under threaded BLAS those norms are not
-    byte-reproducible (#6, which measures the drift between repeat calls in ONE process), so two
-    ranks land on opposite sides of a comparison, run a different number of micro-iterations, and
-    issue a different number of collectives. Measured: at 8 threads one rank ran 110 solves inside
-    a single macroiteration where the 1-thread run took 76 across two. Everything after the
-    divergence is mismatched, and ``_bcast_integrals``' shape check is what notices.
+    How many times ``rota`` yields is how many DMRG solves this rank performs, and
+    ``rotate_orb_cc`` decides that from per-rank float comparisons on ``norm_gorb`` and friends.
+    Those are not byte-reproducible under threaded BLAS (#6), so two ranks take different
+    numbers of micro-iterations and issue different numbers of collectives. Measured at 8
+    threads: 110 solves on one rank against 76 on the other.
 
-    So rank 0 runs the generator and broadcasts each step; every other rank receives it. That is
-    the rule the whole interface follows — only the solve is parallel, every decision is rank 0's
-    — applied to the one place that still broke it.
+    So rank 0 runs the generator and broadcasts each step. That is the interface's rule — only
+    the solve is parallel, every decision is rank 0's — applied to the last place that broke it.
 
-    THIS CLOSES THE LOOP rather than patching one symptom, and the reason is worth recording. Once
-    ``u`` and ``g_orb`` come from rank 0, every quantity that feeds a control-flow decision is
-    rank-0-derived: the micro break tests ``norm_t``/``norm_gorb``/``norm_ddm``, the macro
-    convergence test adds ``de`` and ``max_offdiag_u``, and the remaining inputs — ``e_tot`` and
-    ``casdm1`` — come from this solver, whose energy and RDMs are already bit-identical on every
-    rank. The one thing still computed per rank, ``eris = casscf.ao2mo(mo)``, reaches a decision
-    only through ``update_casdm`` -> ``approx_kernel`` -> ``_sync_integrals``, which broadcasts
-    from rank 0, so its drift is washed out before it can matter.
+    Limits: ``mc2step`` and the state-average solvers have their own loops and are not covered,
+    which is what ``hasattr`` keeps this to. ``_bcast_integrals``' shape guard stays as the
+    backstop for a future PySCF that decides something from a quantity nobody broadcasts.
 
-    That is an argument from reading ``mc1step``, not a proof, and it is why the shape guard stays:
-    a future PySCF that decides something from a non-broadcast quantity would surface there — as a
-    message, not as a wrong number. ``mc2step`` and the state-average solvers have their own loops
-    and are not covered; ``hasattr`` is what keeps this to the class that has the method.
-
-    Cost is one ``bcast`` of ``(u, g_orb, njk, r0)`` per micro-iteration — ``u`` is nmo x nmo, so
-    ~2 MB at nao = 500 — against the orbital-rotation work every non-root rank now skips. It is a
-    saving, not an overhead: those ranks were computing N-1 copies and throwing them away.
+    Costs one ``bcast`` of ``(u, g_orb, njk, r0)`` per micro-iteration against the orbital
+    rotation every non-root rank now skips — a saving, not an overhead.
     """
     if _solver_comm(mc) is None or not hasattr(mc, 'rotate_orb_cc'):
         return mc
 
-    prior = mc.rotate_orb_cc          # BOUND, so the replacement takes no self — as in _sync_macro_
+    prior = mc.rotate_orb_cc          # bound, so the replacement takes no self — as in _sync_macro_
 
     def _rota(*args, **kwargs):
         comm = _resolve_comm(getattr(mc.fcisolver, 'comm', None))
@@ -1146,7 +1111,7 @@ def _install(mc, mol, max_bond, e_conv, **kwargs):
     sync_orbitals(mc._scf, mc.fcisolver.comm)
     sync_orbitals(mc, mc.fcisolver.comm)
     _sync_macro_(mc)        # ... and keep them synchronized: macroiterations, canonicalization
-    _sync_micro_(mc)        # ... and the micro-iteration COUNT, which is issue #27
+    _sync_micro_(mc)        # ... and the micro-iteration count, which is issue #27
     # CASSCF inherits the SCF's chkfile (a NamedTemporaryFile that is deleted with
     # the SCF object); move off it so the MCSCF result survives. CASCI/UCASCI have
     # no chkfile attribute at all and UCASSCF defaults it to None — hence getattr.

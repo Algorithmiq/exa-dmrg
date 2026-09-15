@@ -1,6 +1,6 @@
 """Export the MPS to a file and restart from it: `Dmrg.export_mps()` / `Dmrg.trial_mps()`.
 
-N2/cc-pVDZ CAS(8,8). Converge once, write the isometry chain to an .npz, then start a FRESH
+N2/cc-pVDZ CAS(8,8). Converge once, write the isometry chain to an .npz, then start a fresh
 session from that file — first on the same Hamiltonian, then on a rotated one, which is the
 CASSCF macroiteration case. Only the isometries travel: the renormalized operator blocks were
 built against the old integrals and are always rebuilt.
