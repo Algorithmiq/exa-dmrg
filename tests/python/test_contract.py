@@ -555,11 +555,21 @@ class SyncHookInstall(unittest.TestCase):
     """
 
     class Comm:
+        """One process standing in for the whole communicator, so it is always root: `bcast`
+        hands back what it was given and `Bcast` leaves the buffer alone. Enough for the
+        orbital sync `_install` runs on the way to the hooks under test."""
+
         def __init__(self, size):
             self._size = size
 
         def Get_size(self):
             return self._size
+
+        def bcast(self, obj, root=0):
+            return obj
+
+        def Bcast(self, buf, root=0):
+            return buf
 
     @classmethod
     def setUpClass(cls):
