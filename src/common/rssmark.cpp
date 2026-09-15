@@ -3,16 +3,20 @@
 
 #include <dlfcn.h>    // dladdr: module + symbol of the faulting instruction
 #include <execinfo.h> // backtrace / backtrace_symbols_fd: the crash report
+#include <pthread.h>
 #include <signal.h>
-#include <sys/syscall.h>
-#include <ucontext.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h> // SYS_gettid: the faulting thread in the crash report
+#include <ucontext.h>    // the faulting instruction from the signal context
+#endif
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -265,13 +269,22 @@ void crash_report(int sig, siginfo_t *si, void *uc_) {
     char buf[400];
     const char *ph = rss_phase_top();
     void *pc = nullptr;
-#if defined(__x86_64__)
+#if defined(__linux__) && defined(__x86_64__)
     if (uc_)
         pc = reinterpret_cast<void *>(static_cast<ucontext_t *>(uc_)->uc_mcontext.gregs[REG_RIP]);
+#elif defined(__linux__) && defined(__aarch64__)
+    if (uc_)
+        pc = reinterpret_cast<void *>(static_cast<ucontext_t *>(uc_)->uc_mcontext.pc);
 #endif
     Dl_info dli;
     const bool have = pc && dladdr(pc, &dli) != 0;
+#if defined(__linux__)
     const long tid = static_cast<long>(syscall(SYS_gettid));
+#else
+    uint64_t tid64 = 0;
+    pthread_threadid_np(nullptr, &tid64);
+    const long tid = static_cast<long>(tid64);
+#endif
     int n =
         snprintf(buf,
                  sizeof buf,

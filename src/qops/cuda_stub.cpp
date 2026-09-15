@@ -82,7 +82,11 @@ double* gpu_region_scratch_slot(std::size_t, int) {
 }
 void qops_nccl_gen_unique_id(char* out) { for (int i = 0; i < kQopsNcclIdBytes; ++i) out[i] = 0; }
 void qops_nccl_comm_init(int, int, const char*) {}
+void qops_nccl_node_comm_init(int, int, const char*) {}
+bool qops_nccl_node_comm_split(int, int) { return false; }
 bool qops_nccl_available() { return false; }
+bool qops_nccl_node_available() { return false; }
+void gpu_bcast_region_node(double*, std::size_t) {}
 void qops_nccl_finalize() {}
 
 void gpu_batched_gemm(const std::vector<BatchGemm>&) {
@@ -130,6 +134,7 @@ void GpuCompBs::apply_dev(const double*, double*) {
     throw std::runtime_error("GpuCompBs: built without CUDA support");
 }
 void GpuCompBs::pipeline_() {}
+std::size_t gpu_bs_formed_peak_bytes() { return 0; }
 double gpu_davidson_ground(GpuCompBs&, int, const double*, double*, int, int, double, bool) {
     throw std::runtime_error("gpu_davidson_ground: built without CUDA support");
 }
