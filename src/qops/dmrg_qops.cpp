@@ -1208,14 +1208,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // sweeps re-optimize in the new basis). The retained chains/pager are moved
     // in below and handed back through the same keep hook at return.
     const bool resume = keep && keep->valid();
-    // TRIAL START (SessionState::isometries_only): a resume whose retained OPERATOR
-    // blocks are void because the Hamiltonian changed under them — the CASSCF
-    // macroiteration restart (issue #10) and the landing site for an
-    // externally-built MPS. Only the isometry chain carries over, so unlike a
-    // plain resume the warm-up still RUNS; it just takes each CenvBc[k] instead
-    // of deriving it, and grow_renorm_left_bs below rebuilds Rblk against the new
-    // `ints`. That is the whole difference: a trial start replaces the SOURCE
-    // of the isometries, never the recursion.
+    // A trial start is a resume whose retained operator blocks are void because the
+    // Hamiltonian changed under them. Only the isometry chain carries over, so the
+    // warm-up still runs — it takes each CenvBc[k] instead of deriving it, and
+    // grow_renorm_left_bs below rebuilds Rblk against the new `ints`.
     const bool trial_start = resume && keep->isometries_only;
     if (resume) {
         if (keep->K != K || keep->n_elec != n_elec || keep->two_sz != two_sz)
@@ -1227,12 +1223,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
         if (trial_start && static_cast<int>(keep->CenvBc.size()) != K)
             throw std::runtime_error("run_dmrg_qops: a trial start needs a full-length isometry chain");
     }
-    // A plain resume's FIRST sweep solves in MIXED bases (the side it
-    // re-decimates first is already at the new max_bond while the other is still
-    // in the old one), so its bond energies are not variational and must not set
-    // the sweep minimum. A trial start has no such phase: its warm-up rebuilt the
-    // entire environment chain against the new Hamiltonian, so sweep 0 is an
-    // ordinary first sweep and its energies count.
+    // A plain resume's first sweep solves in mixed bases — the side it re-decimates
+    // first is already at the new max_bond while the other is still in the old one —
+    // so its bond energies are not variational and must not set the sweep minimum.
+    // A trial start rebuilt the whole environment chain, so its sweep 0 counts.
     const bool mixed_first = resume && !trial_start;
     // Explicit CUDA device selection. Must precede the first CUDA call of the
     // process — the cuBLAS handle and the device pools pin the then-current
@@ -1414,18 +1408,16 @@ double run_dmrg_qops(const FCIDUMP &fd,
     }
     if (resume) {           // adopt the retained chains (stale entries are overwritten
                             // before any read, exactly as in a continuing multi-sweep run)
-        if (!trial_start) { // same Hamiltonian: the operator blocks and BOTH isometry
-                            // chains carry over
+        if (!trial_start) { // same Hamiltonian: blocks and both chains carry over
             Lblk = std::move(keep->Lblk);
             Rblk = std::move(keep->Rblk);
             CsysBc = std::move(keep->CsysBc);
         }
         else {
-            // The retained blocks were renormalized against the PREVIOUS Hamiltonian;
-            // keeping them would silently mix two Hamiltonians into one energy.
-            // Release them here rather than at the handoff so the rebuild never pays
-            // for two chains at once. The sys chain is left empty on purpose: sweep 0
-            // builds it exactly as a fresh run's does.
+            // These were renormalized against the previous Hamiltonian, so keeping them
+            // would mix two Hamiltonians into one energy. Released here, not at the
+            // handoff, so the rebuild never holds two chains at once. The sys chain
+            // stays empty: sweep 0 builds it as a fresh run does.
             keep->Lblk.clear();
             keep->Rblk.clear();
             keep->CsysBc.clear();
@@ -1672,11 +1664,9 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // each freshly grown (4*M) block back to M via the block-Hamiltonian
     // low-energy basis. This keeps the warm-up O(M) instead of the intractable
     // lossless 4^(K-k). This is the dense path (not yet OpenMP-parallelized), so
-    // let BLAS use threads here; the sweep resets it to 1. RESUME skips it
-    // entirely: the retained state already carries the full block chain of its
-    // final sweep (plus the never-truncated edge init blocks from its own
-    // warm-up). TRIAL START runs it — the blocks have to be rebuilt for the new
-    // Hamiltonian — but takes the isometries.
+    // let BLAS use threads here; the sweep resets it to 1. A plain resume skips it
+    // entirely — the retained state already carries the full block chain. A trial
+    // start runs it, rebuilding the blocks, but takes the isometries.
     if (!resume || trial_start) {
         set_blas_threads(omp_get_max_threads());
         Rblk[K - 1] = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
@@ -1711,18 +1701,15 @@ double run_dmrg_qops(const FCIDUMP &fd,
             double tp = prof ? now() : 0; // attribute the warm-up to the same phase
                                           // timers as the sweep, so
             if (trial_start) {            // its summary tree reads
-                // TRIAL site: take the supplied right-canonical isometry instead of
-                // deriving one from this Hamiltonian's block-H eigenbasis. Skipping
-                // build_env_dotblocks + lowest_h_eigvecs is also why a trial start's
-                // warm-up is much cheaper than a cold one — that dense per-site
-                // eigensolve is the warm-up's dominant cost.
+                // Take the supplied isometry instead of deriving one from this
+                // Hamiltonian's block-H eigenbasis. Skipping build_env_dotblocks +
+                // lowest_h_eigvecs is what makes a trial warm-up cheaper than a cold one.
                 if (use_ooc)
                     CenvBc[k] = loadCe(k);
                 // The chain is self-consistent by construction (CenvBc[k].blockDim ==
-                // CenvBc[k+1].keptDim, and 4 at the K-1 edge), so a mismatch means the
-                // trial chain does not belong to this run. Hard error, never a silent
-                // renormalization against the wrong basis — the same rule the MPI
-                // device-region layout follows.
+                // CenvBc[k+1].keptDim, 4 at the K-1 edge), so a mismatch means the chain
+                // does not belong to this run. Hard error, not a silent renormalization
+                // against the wrong basis.
                 if (CenvBc[k].empty())
                     throw std::runtime_error("run_dmrg_qops: the trial chain is missing the isometry at site "
                                              + std::to_string(k));
@@ -1745,11 +1732,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
                     tim.build += now() - tp;
                     tp = now();
                 }
-                // The warm-up step is DENSE by design (one (4·dim)² matrix per orbital,
-                // eigen-decomposed whole): dim is the warm-up cap, so an unset
-                // warmup_bond makes it the production bond dimension — 10 GB of matrix
-                // and an O((4M)³) eigensolve per orbital, allreduced on top. Fail with
-                // the reason instead of thrashing into it.
+                // The warm-up step is dense by design: one (4·dim)² matrix per orbital,
+                // eigen-decomposed whole. dim is the warm-up cap, so an unset warmup_bond
+                // makes it the production bond dimension — 10 GB of matrix and an O((4M)³)
+                // eigensolve per orbital. Fail with the reason instead of thrashing.
                 if (const std::size_t dd = static_cast<std::size_t>(4 * Xr.dim())) {
                     const double gb = static_cast<double>(dd) * dd * sizeof(double) / 1e9;
                     if (gb > 8.0) {
@@ -1767,9 +1753,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
                         throw std::runtime_error(msg);
                     }
                 }
-                // Multi-rank: the H fold above is PARTIAL (zero-weighted off-owner
-                // contributions in the builders) — complete the dense matrix so every
-                // rank derives the identical basis.
+                // Multi-rank: the H fold above is partial (off-owner contributions are
+                // zero-weighted), so complete it — every rank must derive the same basis.
                 DenseMatrix Hd = materialize_env(Hs.H);
                 qops_allreduce_sum(Hd.data().data(), Hd.data().size());
                 const DenseMatrix Cd = lowest_h_eigvecs(Hd, warmup_cap, Hs.qn, n_target);
@@ -1939,12 +1924,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // Energy-convergence criterion (opts.e_conv > 0 = active): the run stops
     // early once the per-sweep energy (min over the sweep's bonds) moves less
     // than e_conv between consecutive sweeps; if it never does within n_sweeps, a
-    // warning is printed after the loop. A NOISY sweep can never satisfy it. dE
-    // spans two sweeps, so both must be clean: a perturbed sweep's energy is not
-    // a converged variational number, and two of them can sit within e_conv of
-    // each other while the state is still being moved. Stopping there would
-    // retain a perturbed state and, worse, silently truncate the schedule — the
-    // whole point of decaying amplitudes is the clean sweeps that follow them.
+    // warning is printed after the loop. A noisy sweep can never satisfy it: dE
+    // spans two sweeps and both must be clean, since a perturbed sweep's energy is
+    // not a converged variational number. Stopping there would retain a perturbed
+    // state and silently truncate the noise schedule.
     const double e_conv = opts.e_conv;
     double prev_noise_lam = 0.0; // previous sweep's amplitude (dE's other endpoint)
     double prev_sweep_e = std::numeric_limits<double>::quiet_NaN();
@@ -1958,24 +1941,19 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // bases) and reused as the Davidson initial guess on the next sweep
     // (block-sparse DotBlockVec).
     std::vector<DotBlockVec> guessFbv(K), guessBbv(K);
-    // A trial start drops the cross-sweep warm starts: they were converged against the
-    // previous Hamiltonian at bonds whose L-side basis no longer exists (the sys
-    // chain is rebuilt from scratch). solve_bond would dim-check and discard most
-    // of them anyway; carrying them would just spend RAM to feed the first sweep
-    // stale vectors.
+    // A trial start drops the cross-sweep warm starts: they were converged against
+    // the previous Hamiltonian at bonds whose L-side basis no longer exists.
+    // solve_bond would dim-check and discard most of them anyway.
     if (resume && !trial_start && !use_ooc && static_cast<int>(keep->guessF.size()) == K) {
         // In-RAM warm starts of the retained run (with OOC they come from the pager
         // instead).
         guessFbv = std::move(keep->guessF);
         guessBbv = std::move(keep->guessB);
     }
-    // Sweep-direction offset: a fresh run starts FORWARD; a resumed run starts
-    // OPPOSITE to the half its retained state ended on (ended forward at bond K-2
-    // → continue backward from there, and vice versa) — the same alternation a
-    // longer original run would have. A TRIAL START always starts FORWARD from bond 0
-    // regardless of where the retained state ended: its warm-up rebuilt the
-    // environment chain right-to-left and left the sys chain empty, which is
-    // exactly a fresh run's starting configuration.
+    // Sweep-direction offset: a fresh run starts forward; a resumed run starts
+    // opposite to the half its retained state ended on, continuing the alternation.
+    // A trial start always begins forward from bond 0 — its warm-up rebuilt the env
+    // chain right-to-left and left the sys chain empty, a fresh run's configuration.
     const int dir0 = (resume && !trial_start && keep->psi_fwd) ? 1 : 0;
     // Measurement-sweep contract (MeasureHook): the hook fires on the run's LAST
     // sweep, which must be a forward half, and the run must not stop early — the
@@ -1986,17 +1964,14 @@ double run_dmrg_qops(const FCIDUMP &fd,
                                  "last sweep to be forward");
     if (measure && opts.e_conv > 0)
         throw std::runtime_error("run_dmrg_qops: the measurement hook requires e_conv off");
-    // Seed the resumed run's FIRST bond with the retained converged Ψ — it is
-    // exact in the current bases (saved at that very bond). Every later bond is
-    // seeded by the White prediction chain; any stale cross-sweep guess a bond
-    // loads instead is dim-checked and dropped in solve_bond (match_structure),
-    // exactly as in a continuing run. A TRIAL START restarts forward from bond 0
-    // whatever end the retained state finished on, so it can only use a Ψ that
-    // already sits there. When it does, the vector is structurally valid: bond
-    // 0's L side is the (Hamiltonian-independent) single-site init block and its
-    // R side was rebuilt from the very isometries the state was expressed in, so
-    // the bases line up. The VALUES are the previous Hamiltonian's — that is
-    // precisely the point, it is a guess.
+    // Seed the resumed run's first bond with the retained converged Ψ — exact in the
+    // current bases, since it was saved at that bond. Later bonds are seeded by the
+    // White prediction chain; a stale cross-sweep guess is dim-checked and dropped
+    // in solve_bond. A trial start restarts forward from bond 0, so it can only use
+    // a Ψ already sitting there; that one is structurally valid because bond 0's L
+    // side is the Hamiltonian-independent init block and its R side was rebuilt from
+    // the same isometries. Its values are the previous Hamiltonian's, which is fine
+    // for a guess.
     if (resume && (!trial_start || keep->psi_bond == 0)) {
         const bool start_fwd = dir0 == 0;
         const char *gtag = start_fwd ? "Gf" : "Gb";
@@ -2329,12 +2304,9 @@ double run_dmrg_qops(const FCIDUMP &fd,
                     bond_e = eb;
                     if (opts.cfg.debug && root)
                         std::fprintf(stderr, "  [E] F s=%d b=%d eb=%.10f\n", sweep, b, eb);
-                    // The FIRST resumed sweep solves in MIXED bases (one side
-                    // re-decimated to the new max_bond, the other still in the previous
-                    // run's) — its energies are not valid for the new bond dimension, so
-                    // they are excluded from the returned minimum (unless it is the only
-                    // sweep). `mixed_first`, not `resume`: a TRIAL START rebuilt the whole
-                    // environment chain in its warm-up, so its sweep 0 is a normal one.
+                    // The first resumed sweep solves in mixed bases, so its energies are not
+                    // valid for the new bond dimension and are excluded from the returned
+                    // minimum (unless it is the only sweep). See `mixed_first` above.
                     if (!(mixed_first && sweep == 0 && n_sweeps > 1))
                         best = std::min(best, eb);
                     sweep_e = std::min(sweep_e, eb);
