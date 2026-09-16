@@ -282,7 +282,7 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 | sweep driver, `e_conv` | — | `run_dmrg_qops` | `src/qops/dmrg_qops.cpp` |
 | extrapolation ladder | @eq-extrapolation | `QopsSession::project` | `src/qops/session.cpp` |
 | MPS trial / restart on a new $H$ | — | `QopsSession::restart`, the trial-start branch of the warm-up | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
-| Taking an externally built chain | Li [-@li2021] eqs. 5–13 | `QopsSession::export_mps` / `trial_mps`, `ci_to_mps.dets_to_mps` | `src/qops/session.cpp`, `python/ci_to_mps.py` |
+| Taking an externally built chain | Li [-@li2021] eqs. 5–13 | `QopsSession::export_mps` / `trial_mps`, `ci_to_mps.dets_to_mps` | `src/qops/session.cpp`, `python/gpu_dmrg/ci_to_mps.py` |
 
 ## References {.unnumbered}
 

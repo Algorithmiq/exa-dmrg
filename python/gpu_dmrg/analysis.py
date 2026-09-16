@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Post-run diagnostics for a DMRG-CASSCF/CASCI object: total ⟨S²⟩, and did it converge?
 
-PySCF never calls any of this, which is why it is not in ``gpu_dmrg_scf`` (which re-exports the
+PySCF never calls any of this, which is why it is not in ``gpu_dmrg.scf`` (which re-exports the
 three public names). Throughout, the subject is issue #5: a sweep can settle on a non-global
 fixed point and report every sign of health.
 """
@@ -9,7 +9,7 @@ fixed point and report every sign of health.
 import numpy as np
 from pyscf.lib import logger
 
-from utils import _c, reorder_integrals
+from .utils import _c, reorder_integrals
 
 __all__ = ['spin_square', 'rdm_energy_residual', 'analyze_convergence']
 
@@ -274,8 +274,8 @@ def _reseed_energy(mc, seed, log):
     ``ci_guess`` is deliberately NOT inherited: a CI trial REPLACES the warm-up, so every probe
     would build the same chain and the spread would be vacuous.
     """
-    # deferred: gpu_dmrg_scf imports this module
-    from gpu_dmrg_scf import DMRGCI, _normalize_integrals
+    # deferred: scf imports this module
+    from .scf import DMRGCI, _normalize_integrals
     sol = mc.fcisolver
     try:
         probe = DMRGCI(getattr(mc, 'mol', None), max_bond=sol.max_bond,

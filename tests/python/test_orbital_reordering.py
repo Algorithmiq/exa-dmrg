@@ -34,7 +34,7 @@ from _common import requires_engine
 from gpu_dmrg_scf import DMRGCI
 # The primitives are imported from where they live, not through gpu_dmrg_scf's re-export, so
 # this file breaks if the split ever silently un-splits.
-from utils import (exchange_interaction_matrix, fiedler_order, invert_order, ordering_cost,
+from gpu_dmrg.utils import (exchange_interaction_matrix, fiedler_order, invert_order, ordering_cost,
                    reorder_integrals, spin_orbital_index)
 
 try:

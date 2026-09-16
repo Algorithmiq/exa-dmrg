@@ -27,9 +27,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 from pyscf import gto, scf, ci, fci, ao2mo, lib    # noqa: E402
 from pyscf.fci import direct_spin1                 # noqa: E402
 
-import ci_to_mps                                   # noqa: E402
+from gpu_dmrg import ci_to_mps                                   # noqa: E402
 from gpu_dmrg_scf import DMRGCI                     # noqa: E402
-from utils import _import_qops                      # noqa: E402
+from gpu_dmrg.utils import _import_qops                      # noqa: E402
 
 DIST, M, SWEEPS, E_CONV = 1.3, 16, 20, 1e-9
 

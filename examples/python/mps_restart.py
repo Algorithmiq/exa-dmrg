@@ -52,7 +52,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 from pyscf import gto, scf, mcscf, ao2mo, lib      # noqa: E402
 
 import gpu_dmrg_scf                                # noqa: E402
-from utils import _import_qops                     # noqa: E402
+from gpu_dmrg.utils import _import_qops                     # noqa: E402
 
 # Defaults sized to run in ~2 minutes while still showing the effect. The cell is stretched on
 # purpose: at equilibrium N2 converges in 2 sweeps whatever you do, and a restart that replaces

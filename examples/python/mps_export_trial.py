@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 from pyscf import gto, scf, mcscf, ao2mo, lib      # noqa: E402
 
-from utils import _import_qops                     # noqa: E402
+from gpu_dmrg.utils import _import_qops                     # noqa: E402
 
 NCAS, NELECAS, DIST = 8, 8, 1.6
 M, SWEEPS, E_CONV = 32, 20, 1e-9

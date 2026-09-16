@@ -49,7 +49,7 @@ e4, dw4 = drv.compute(max_bond=1500, n_sweeps=2)   # compute = fresh run; drops 
 # restart() keeps isometries + changes H. The CASSCF macroiteration path.
 e5, dw5 = drv.restart(h1e_new, g2e_new, ecore, n_elec, two_sz, max_bond=1500, n_sweeps=4)
 # Take a chain built OUTSIDE the engine — a CI/CISD starting guess, converted by
-# python/ci_to_mps.py. Same trial start as restart(), but nothing needs to be retained first.
+# python/gpu_dmrg/ci_to_mps.py. Same trial start as restart(), but nothing needs to be retained first.
 chain = drv.export_mps()                              # or ci_to_mps.dets_to_chain(...)
 e6, dw6 = q.Dmrg(...).trial_mps(chain, max_bond=1500, n_sweeps=4)
 drv.cleanup()

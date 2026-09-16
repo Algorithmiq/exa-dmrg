@@ -32,10 +32,10 @@ import itertools
 import numpy as np
 import pytest
 
-import ci_to_mps
-from ci_to_mps import (QLOC, dets_to_mps, mps_amplitude, mps_canonical_error,
+from gpu_dmrg import ci_to_mps
+from gpu_dmrg.ci_to_mps import (QLOC, dets_to_mps, mps_amplitude, mps_canonical_error,
                        mps_env_isometries)
-from utils import invert_order, reorder_integrals
+from gpu_dmrg.utils import invert_order, reorder_integrals
 
 
 def sector_dets(ncas, na, nb, seed=0, drop=None):

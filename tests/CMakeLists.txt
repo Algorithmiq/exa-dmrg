@@ -390,7 +390,7 @@ add_test(
 set_tests_properties(driver PROPERTIES
   ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
 
-# gpu_dmrg_scf: the PySCF fcisolver interface (python/gpu_dmrg_scf.py) driving the qops GPU
+# gpu_dmrg_scf: the PySCF fcisolver interface (python/gpu_dmrg/scf.py) driving the qops GPU
 # engine through stock mcscf.CASCI/CASSCF/UCASCI/UCASSCF. Two gates, split by what they need.
 #
 # pyscf_contract — the duck-typed fcisolver contract, mechanically. PySCF has no ABC for a
@@ -649,7 +649,7 @@ set_tests_properties(twogpu_2rank PROPERTIES
 # dropped NCCL: measured here as 20.8 GB/s of device collectives becoming 0.8, with a correct
 # answer and no failure of any kind. Identity is now the PCI bus id, on both the C++ NCCL check
 # and the Python one-GPU-per-rank preflight, and this is the only launch that distinguishes the
-# two keys. Armed here and not in the section that adds python/utils.py: the preflight
+# two keys. Armed here and not in the section that adds python/gpu_dmrg/utils.py: the preflight
 # gpu_dmrg_scf.py actually calls compares ordinals until this section, so the gate is red one
 # section earlier. Calibrated: with the ordinal key restored the gate fails on exactly the check
 # named below, and exits 1. Asserts "not read as a shared card" rather than "NCCL is up" — NCCL

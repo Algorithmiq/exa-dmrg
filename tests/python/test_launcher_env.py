@@ -35,7 +35,7 @@ import unittest
 from unittest import mock
 
 from gpu_dmrg_scf import _resolve_comm, launcher_size, local_rank
-from utils import _layout_faults
+from gpu_dmrg.utils import _layout_faults
 
 
 def _env(**kw):
