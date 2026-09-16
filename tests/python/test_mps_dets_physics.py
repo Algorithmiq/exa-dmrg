@@ -10,6 +10,21 @@ rank, so the two are representations of the same vector and the comparison is an
 than a convergence claim. The energy is asserted against FCI first: without that, a solve that
 landed in the wrong basin would be compared determinant by determinant against a state it is not.
 
+TWO THINGS THAT DECIDE THE TOLERANCES AND THE CELL LIST.
+
+The energy is variational, so it is second order in the state error while a coefficient is first
+order -- the same relation `test_orbital_reordering.py` records for RDM elements. A solve whose
+energy matches FCI to 1e-9 still has coefficients agreeing to about 1e-7, so comparing them at
+1e-10 would be asserting something about the Davidson tolerance, not about this code. Measured
+here: energies to <1e-8, coefficients to ~4e-8.
+
+And the ground state has to be non-degenerate, or there is no single vector to compare against.
+OH is the natural sto-3g doublet and is exactly what this rules out: its X2Pi ground state is
+orbitally degenerate, the two solvers pick different members of the pair, and the leading
+determinant comes back as 2222a0 against pyscf's 222a20 -- correct physics, incomparable lists.
+BeH is here instead because its X2Sigma+ ground state is not degenerate. The gap to the first
+excited root is asserted, so a cell that is degenerate says so rather than failing downstream.
+
 WHY THE MULTIPLICITIES. The interleave sign counts, for each occupied beta orbital, the occupied
 alpha orbitals above it. When na == nb and the wavefunction is dominated by closed shells most
 orbitals have occ == 3, where the alpha and beta bits coincide and a whole class of sign errors
@@ -47,13 +62,17 @@ pytestmark = pytest.mark.skipif(
 CELLS = [
     ('lih-singlet', 'Li 0 0 0; H 0 0 1.6', 0, 256),
     ('h2o-singlet', 'O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', 0, 256),
-    ('oh-doublet', 'O 0 0 0; H 0 0 .97', 1, 256),
+    ('beh-doublet', 'Be 0 0 0; H 0 0 1.34', 1, 256),
     ('nh-triplet', 'N 0 0 0; H 0 0 1.04', 2, 256),
     ('o2-triplet', 'O 0 0 .604; O 0 0 -.604', 2, 512),
     ('n2-singlet', 'N 0 0 0; N 0 0 1.1', 0, 512),
 ]
 
 SWEEPS = 12
+
+# A coefficient is first order in the state error where the energy is second, so this is the
+# floor a solve converged to 1e-8 in energy can support. See the module docstring.
+ATOL = 1e-6
 
 
 def build(atom, spin):
@@ -69,9 +88,13 @@ def build(atom, spin):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
         eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
     ecore = float(mol.energy_nuc())
-    e_fci, fcivec = direct_spin1.kernel(h1e, eri, norb, mol.nelec, ecore=ecore)
+    # Two roots, because the gap is a precondition rather than a curiosity: a degenerate ground
+    # state gives the two solvers different vectors of the same energy and nothing below is then
+    # well posed.
+    es, cs = direct_spin1.kernel(h1e, eri, norb, mol.nelec, ecore=ecore, nroots=2)
     return {'h1e': h1e, 'eri': eri, 'ecore': ecore, 'norb': norb, 'nelec': mol.nelec,
-            'two_sz': mol.nelec[0] - mol.nelec[1], 'e_fci': float(e_fci), 'fcivec': fcivec}
+            'two_sz': mol.nelec[0] - mol.nelec[1], 'e_fci': float(es[0]), 'fcivec': cs[0],
+            'gap': float(es[1] - es[0])}
 
 
 _CACHE = {}
@@ -106,12 +129,21 @@ def reference(cell, cutoff):
 
 
 @pytest.mark.parametrize('name,atom,spin,bond', CELLS, ids=[c[0] for c in CELLS])
-def test_the_solve_is_exact(name, atom, spin, bond):
-    """The precondition for everything below. If this fails the chain is not the FCI state and no
-    determinant comparison against it means anything."""
+def test_the_solve_is_exact_and_the_state_is_unique(name, atom, spin, bond):
+    """The precondition for everything below: the chain is the FCI state, and there is only one.
+
+    The gap is the half people forget. A degenerate ground state is not a failure of either
+    solver -- they simply pick different members of the multiplet -- but it makes a
+    determinant-by-determinant comparison meaningless, and it fails far downstream with a
+    confusing message if it is not caught here.
+    """
     cell, mps, e = cell_and_mps(name, atom, spin, bond)
     assert abs(e - cell['e_fci']) < 1e-8, f'engine {e:.10f} vs FCI {cell["e_fci"]:.10f}'
     assert max(mps.canonical_error('right')) < 1e-9
+    assert cell['gap'] > 1e-6, (
+        f'{name}: the FCI ground state is degenerate (gap {cell["gap"]:.2e}), so pyscf and the '
+        'engine can hold different vectors of the same energy. Pick a cell whose ground state is '
+        'not orbitally degenerate — this is why OH is not in the list.')
 
 
 @pytest.mark.parametrize('name,atom,spin,bond', CELLS, ids=[c[0] for c in CELLS])
@@ -136,11 +168,12 @@ def test_matches_pyscfs_distribution(name, atom, spin, bond):
     lead = occ_of(ref_occ[0])
     sign = np.sign(got[lead] * want[lead])
     for det, c in want.items():
-        assert abs(sign * got[det] - c) < 1e-6, f'{det}: {sign * got[det]:.9f} vs {c:.9f}'
+        assert abs(sign * got[det] - c) < ATOL, f'{det}: {sign * got[det]:.9f} vs {c:.9f}'
 
     np.testing.assert_allclose(np.sort(coeff ** 2)[::-1], np.sort(ref_coeff ** 2)[::-1],
-                               atol=1e-10)
-    np.testing.assert_allclose(np.cumsum(coeff ** 2), np.cumsum(ref_coeff ** 2), atol=1e-9)
+                               rtol=0, atol=ATOL)
+    np.testing.assert_allclose(np.cumsum(coeff ** 2), np.cumsum(ref_coeff ** 2),
+                               rtol=0, atol=ATOL)
 
 
 @pytest.mark.parametrize('name,atom,spin,bond', CELLS, ids=[c[0] for c in CELLS])
@@ -151,8 +184,14 @@ def test_the_leading_determinant_is_the_reference(name, atom, spin, bond):
     cell, mps, _ = cell_and_mps(name, atom, spin, bond)
     occ, coeff = mps.dets(max_dets=1)
     ref_occ, ref_coeff = reference(cell, 1e-8)
-    assert occ_of(occ[0]) == occ_of(ref_occ[0])
-    assert abs(abs(coeff[0]) - abs(ref_coeff[0])) < 1e-6
+
+    # Against every reference determinant carrying the top weight, not just the first of them.
+    # Ties are broken by argsort, so demanding a particular one would be asserting a sort order
+    # rather than the physics -- and the cells here are chosen so the top weight is unique anyway.
+    top = {occ_of(r) for r, c in zip(ref_occ, ref_coeff)
+           if abs(abs(c) - abs(ref_coeff[0])) < ATOL}
+    assert occ_of(occ[0]) in top, f'{occ_of(occ[0])} is not among {sorted(top)}'
+    assert abs(abs(coeff[0]) - abs(ref_coeff[0])) < ATOL
 
 
 @pytest.mark.parametrize('name,atom,spin,bond', CELLS, ids=[c[0] for c in CELLS])
