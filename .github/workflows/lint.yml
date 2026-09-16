@@ -27,6 +27,8 @@ jobs:
         uses: j178/prek-action@v3.0.0
         env:
           RUFF_OUTPUT_FORMAT: github
+          # no-commit-to-branch guards LOCAL commits to main; in the workflow the checkout IS main.
+          SKIP: no-commit-to-branch
         with:
           # A pull request lints its own commits; a push to main has no base/head pair, so it
           # lints the whole tree (an empty --from-ref makes prek exit before running any hook).
