@@ -6,6 +6,32 @@
 # Editable on purpose: this is developed in-tree, and an editable install keeps `__file__`
 # pointing at python/gpu_dmrg_scf.py so edits take effect with no reinstall.
 #
+# SIX MODULES, deliberately separate rather than one. The rule: code stays in `gpu_dmrg_scf`
+# only if it touches a PySCF API AND is part of the fcisolver surface, so that module is the
+# interface and nothing else. `gpu_dmrg_scf` re-exports the public names of `utils` and
+# `dmrg_analysis`, so existing imports still resolve.
+#
+#   utils                 not about PySCF at all — locating the built extension, the
+#                         launcher/device layout, MPI array broadcasts, the reordering algebra
+#   ci_to_mps             CI wavefunction -> right-canonical isometry chain (pure numpy)
+#   ci_guess              the internal (U)CISD and the `ci_guess` form adapter above it
+#   dmrg_analysis         spin_square / analyze_convergence / rdm_energy_residual — post-run
+#                         diagnostics PySCF never calls
+#   unrestricted_fcidump  the OUTBOUND half of the starting-guess path: an active space
+#                         written for an external SCI solver, in SBD's interleaved
+#                         spin-orbital convention rather than anything this engine reads
+#
+# `utils` and `ci_to_mps` import neither `pyscf` nor `_dmrg_qops` at module scope, which is
+# what lets them be tested on a machine with neither.
+#
+# CAVEAT ON THE NAMES: these are installed FLAT, so this claims top-level `utils` (and
+# `ci_guess`, `ci_to_mps`, `dmrg_analysis`) in whatever environment it lands in. Fine in a
+# dedicated venv, a collision waiting to happen in a shared one.
+#
+# The fix is a real package, `python/gpu_dmrg/`, with `gpu_dmrg_scf` kept as a compatibility
+# shim. That is also what makes this pip-installable later. It lands on the starting-guesses
+# branch rather than here, where the module list is already longer.
+#
 # `_dmrg_qops` is deliberately NOT a dependency here — it is a CMake build artifact, not a
 # distributable wheel. The module finds it via, in order: an ordinary import (PYTHONPATH),
 # `DMRGCI.module_path`, `$QOPS_MODULEPATH`, then a `build/` directory next to the repo's
@@ -25,4 +51,4 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "pyscf>=2.5"]
 
 [tool.setuptools]
-py-modules = ["gpu_dmrg_scf"]
+py-modules = ["gpu_dmrg_scf", "utils", "ci_to_mps", "ci_guess", "dmrg_analysis", "unrestricted_fcidump"]

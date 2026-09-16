@@ -35,6 +35,7 @@ import unittest
 from unittest import mock
 
 from gpu_dmrg_scf import _resolve_comm, launcher_size, local_rank
+from utils import _layout_faults
 
 
 def _env(**kw):
@@ -140,6 +141,52 @@ class SerialNeverTouchesMPI(unittest.TestCase):
                 return 2
         comm = _Comm()
         self.assertIs(_resolve_comm(comm), comm)
+
+
+class LayoutFaults(unittest.TestCase):
+    """`_layout_faults` — the classification behind the one-GPU-per-rank preflight.
+
+    The collective around it needs MPI; this does not, and the classification is where the
+    check can be wrong. Every case below is a launch that runs and hangs, so a fault missed
+    here costs an allocation with no diagnosis.
+
+    A peer is ``(rank, device, ndev, bus)``.
+    """
+
+    def test_a_clean_two_rank_node_has_no_faults(self):
+        peers = [(0, 0, 2, '0000:1a:00.0'), (1, 1, 2, '0000:1b:00.0')]
+        self.assertEqual(_layout_faults(peers, 2), ([], [], []))
+
+    def test_an_ordinal_past_the_visible_set(self):
+        peers = [(0, 0, 1, '0000:1a:00.0'), (1, 1, 1, '')]
+        over, _, _ = _layout_faults(peers, 2)
+        self.assertEqual([p[0] for p in over], [1])
+
+    def test_two_ranks_on_one_card(self):
+        """Ordinals differ, the card does not. Under CUDA_VISIBLE_DEVICES the ordinals are
+        both 0 and only the bus id tells the two apart (issue #9)."""
+        peers = [(0, 0, 2, '0000:1a:00.0'), (1, 0, 2, '0000:1a:00.0')]
+        _, dup, _ = _layout_faults(peers, 2)
+        self.assertEqual(dup, ['0000:1a:00.0'])
+
+    def test_unresolved_devices_are_a_fault_not_a_clean_node(self):
+        """device = -1 on every rank: no launcher variable to derive an ordinal from. The bus
+        ids come back empty, so this used to fall through every filter and report a clean
+        layout, after which the engine puts all of them on card 0."""
+        peers = [(0, -1, 2, ''), (1, -1, 2, '')]
+        over, dup, blind = _layout_faults(peers, 2)
+        self.assertEqual((over, dup), ([], []))
+        self.assertEqual([p[0] for p in blind], [0, 1])
+
+    def test_a_driver_reporting_no_devices_is_a_fault_too(self):
+        peers = [(0, 0, 0, ''), (1, 1, 0, '')]
+        _, _, blind = _layout_faults(peers, 2)
+        self.assertEqual([p[0] for p in blind], [0, 1])
+
+    def test_a_lone_rank_cannot_share_a_card(self):
+        """One rank on the node shares with nobody, so an unnamed card is not a fault: a
+        single-rank run landing on the default device is the ordinary case."""
+        self.assertEqual(_layout_faults([(0, -1, 0, '')], 1), ([], [], []))
 
 
 if __name__ == '__main__':

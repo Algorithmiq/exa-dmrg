@@ -412,6 +412,36 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py)
 set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 
+# ci_to_mps — ci_to_mps.dets_to_mps, the CI wavefunction -> right-canonical MPS decomposition
+# (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the trial-start path its isometry chain.
+# Registered separately for the same reason as pyscf_contract: pure numpy, no CUDA device and no
+# built extension, so a build failure cannot mask it. ~1 s.
+# What it proves, all of it silent-failure territory: the chain is RIGHT-canonical and provably
+# not left-canonical (a left-canonical chain has the right shapes everywhere and would start the
+# env warm-up against a non-orthonormal basis — wrong energy, no crash); the env row index really
+# is c*blockDim + r, checked element by element rather than by shape, since swapping the two
+# indices leaves an isometry of the same size; bonds are sector-CONTIGUOUS and in kSiteQN order,
+# which is what makes the last bond chain onto init_renorm_block's 4-state basis; and a CI vector
+# that does not reach all 4 gets the missing states back as zero rows, each at its own index in
+# that basis, rather than being renormalized against a smaller block. Also gates that truncation keeps the isometry and that output is deterministic.
+# And an ENERGY: a real CISD wavefunction is encoded, decoded through mps_to_fcivec and contracted
+# with pyscf's own Hamiltonian, untruncated (an equality, 1.8e-15) and truncated (degrading in
+# step with the discarded weight). That is not redundant with the checks above — it is the ONLY
+# one that sees the Eq. 13 sign convention. Dropping that phase leaves the discarded weight, the
+# amplitude reconstruction and the right-canonicality BIT-FOR-BIT identical while moving the
+# energy by 1.18e-02 Ha, which test_the_energy_gate_detects_a_sign_error asserts as a negative
+# control so that weakening the energy check fails the suite. The pyscf cases skip without pyscf.
+# No PYTHONPATH is passed, deliberately: tests/python/conftest.py puts <root>/python on sys.path,
+# which is what makes `import ci_to_mps` resolve here and under a bare `pytest tests/python`. An
+# editable install of python/ is not required; where one exists it points at the same files.
+add_test(
+  NAME ci_to_mps
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py)
+# MKL too, not just OMP: this gate runs pyscf SCF/CISD and an integral transform, and
+# lib.num_threads(1) reaches pyscf's OpenMP but not MKL's reductions inside numpy (#6).
+set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+
 # pyscf_dmrgci_* — everything, including the cases that actually solve: the RDM conventions
 # against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
 # reference (an independent number, not a self-comparison). Engine-driving cases self-skip
@@ -419,6 +449,10 @@ set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 # make_rdm1s ATOM cases were expectedFailure against a retained-state engine defect until it was
 # fixed (2026-08-05) and are now its regression gate; tests/python/SOLVED-qops-rdm-atoms.md
 # records it, and repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now).
+# test_ci_trial.py is the JOIN between ci_to_mps and qops_trial — those two gate the conversion
+# and the engine separately, and neither answers whether a chain pyscf produced gives the right
+# energy ON THE FIRST SWEEP. It needs pyscf and a device, so it is generated here, not beside
+# ci_to_mps.
 #
 # One gate per file, not one for the directory (issue #20). As a single invocation the whole
 # directory dominated the suite and printed nothing until it finished, which was read as a hang.
@@ -436,7 +470,9 @@ file(GLOB QOPS_PYTEST_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/python
 # test_contract.py is pyscf_contract's alone: that gate deliberately gets no PYTHONPATH and no
 # target dependency so it cannot be masked by a build failure, and a uniform gate here would hand
 # it the extension and weaken the claim.
-list(REMOVE_ITEM QOPS_PYTEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py)
+# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason.
+list(REMOVE_ITEM QOPS_PYTEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py)
 # The one file that must stay threaded: TestIntegralReproducibility is a live sentinel for #6
 # ("if this ever starts passing, the constraint has gone away"). Pinned to 1 it would skip
 # permanently and stop watching.
