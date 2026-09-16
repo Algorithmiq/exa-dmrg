@@ -83,6 +83,11 @@ ctest --test-dir build                            # energy vs Full-CI / the MPO 
 
 A [`.devcontainer/`](.devcontainer) is provided for VS Code / Docker.
 
+Formatting is enforced by the pre-commit hooks in [`prek.toml`](prek.toml) (`clang-format` for
+C/C++/CUDA, `ruff` for Python); `prek install` runs them on every commit. The repository-wide
+reformat commits are listed in [`.git-blame-ignore-revs`](.git-blame-ignore-revs) — run
+`git config blame.ignoreRevsFile .git-blame-ignore-revs` once so `git blame` looks through them.
+
 ## Documentation
 
 The rendered documentation site (internal GitHub Pages) is built from [`docs/`](docs)
