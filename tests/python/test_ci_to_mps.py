@@ -153,14 +153,49 @@ def test_env_isometry_layout(ncas, na, nb):
         assert isos[j][0].shape[0] // 4 == isos[j + 1][0].shape[1]
 
 
-def test_env_isometries_reject_a_short_final_bond():
-    """An (na, 0) sector can never doubly-occupy the last orbital, so the chain cannot terminate
-    on init_renorm_block's 4-state basis. The dimensions would still line up against a smaller
-    block, so this has to be refused rather than trusted."""
+def test_a_short_final_bond_is_padded_onto_the_init_block():
+    """An (na, 0) sector can never doubly-occupy the last orbital, so the chain does not reach
+    init_renorm_block's 4-state basis on its own. The missing states carry no weight, so they go
+    back as zero rows rather than the whole chain being refused.
+
+    Checked against the unpadded matrix rather than by shape: the padding has to put each
+    surviving block state at ITS OWN index in QLOC, within its dot-index run. Getting that
+    wrong leaves a matrix of the right size whose rows name the wrong occupations, which is the
+    silent renormalization the old refusal existed to avoid.
+    """
     dets, vals = sector_dets(4, 2, 0, seed=5)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 4)
-    assert [tuple(q) for q in bond_qs[3]] != QLOC
-    with pytest.raises(ValueError, match='init_renorm_block'):
+    short = [tuple(q) for q in bond_qs[3]]
+    assert short != QLOC and set(short) < set(QLOC), 'this cell no longer has a short last bond'
+
+    isos = mps_env_isometries(tensors, bond_qs)
+    C, block_qs, _ = isos[-1]
+    assert block_qs == QLOC
+    assert C.shape == (4 * len(QLOC), tensors[2].shape[0])
+
+    # every surviving row, where the padding says it now lives; everything else exactly zero
+    Dl, _, Dr = tensors[2].shape
+    ref = np.transpose(tensors[2], (1, 2, 0)).reshape(4 * Dr, Dl)
+    seen = set()
+    for r, q in enumerate(short):
+        for n in range(4):
+            row = n * len(QLOC) + QLOC.index(q)
+            assert np.array_equal(C[row], ref[n * Dr + r]), f'row for (n={n}, {q}) moved wrongly'
+            seen.add(row)
+    for row in set(range(4 * len(QLOC))) - seen:
+        assert not C[row].any(), f'row {row} is a state the CI vector never populated'
+
+    # the isometry is what the engine relies on, and zero rows must not have disturbed it
+    assert np.allclose(C.T @ C, np.eye(Dl), atol=1e-12)
+
+
+def test_env_isometries_still_refuse_a_last_bond_that_is_not_single_orbital():
+    """Padding is for states a CI vector did not reach. A bond carrying something that is not a
+    single-orbital state at all is a different failure and must stay an error."""
+    dets, vals = sector_dets(4, 2, 0, seed=5)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, 4)
+    bond_qs[3] = [(9, 9)] * len(bond_qs[3])
+    with pytest.raises(ValueError, match='not states of a single orbital'):
         mps_env_isometries(tensors, bond_qs)
 
 

@@ -422,8 +422,8 @@ set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 # is c*blockDim + r, checked element by element rather than by shape, since swapping the two
 # indices leaves an isometry of the same size; bonds are sector-CONTIGUOUS and in kSiteQN order,
 # which is what makes the last bond chain onto init_renorm_block's 4-state basis; and a CI vector
-# that cannot terminate on those 4 states is refused instead of silently renormalized against a
-# smaller block. Also gates that truncation keeps the isometry and that output is deterministic.
+# that does not reach all 4 gets the missing states back as zero rows, each at its own index in
+# that basis, rather than being renormalized against a smaller block. Also gates that truncation keeps the isometry and that output is deterministic.
 # And an ENERGY: a real CISD wavefunction is encoded, decoded through mps_to_fcivec and contracted
 # with pyscf's own Hamiltonian, untruncated (an equality, 1.8e-15) and truncated (degrading in
 # step with the discarded weight). That is not redundant with the checks above — it is the ONLY

@@ -199,6 +199,45 @@ class CiTrial(unittest.TestCase):
                         f'the trial energies differ ({e_good!r} vs {e_bad!r}) — the phase is '
                         f'NOT a pure gauge here and this invariant needs rewriting')
 
+    def test_a_chain_with_a_short_final_bond_trials(self):
+        """The padded last block, end to end. `mps_env_isometries` puts back the occupations of
+        the final orbital a CI vector never reached, as zero rows; this is the check that the
+        engine takes the result rather than just that the matrix has the right shape.
+
+        A state built only from determinants leaving the last orbital EMPTY gives the shortest
+        possible final bond -- one state where the engine wants four -- so the padding is doing
+        the most work it ever has to. The engine has to accept it and start no worse than the
+        state it was handed.
+        """
+        keep = np.zeros_like(self.fcivec)
+        last = 1 << (self.norb - 1)
+        from pyscf.fci import cistring
+        na, nb = self.nelec
+        strsa = cistring.make_strings(range(self.norb), na)
+        strsb = cistring.make_strings(range(self.norb), nb)
+        for ia, sa in enumerate(strsa):
+            for ib, sb in enumerate(strsb):
+                if not (int(sa) & last) and not (int(sb) & last):
+                    keep[ia, ib] = self.fcivec[ia, ib]
+        self.assertGreater(abs(keep).max(), 0.5, 'nothing survived the projection')
+
+        dets = ci_to_mps.ci_to_dets(keep, self.norb, self.nelec, tol=1e-12)
+        d, dvals = ci_to_mps.ci_encoding(dets, self.norb)
+        tensors, bond_qs, _ = ci_to_mps.dets_to_mps(d, dvals, self.norb)
+        self.assertNotEqual([tuple(q) for q in bond_qs[self.norb - 1]], ci_to_mps.QLOC,
+                            'the last bond is already full — this test is not exercising padding')
+
+        chain = ci_to_mps.mps_env_isometries(tensors, bond_qs)
+        self.assertEqual(chain[-1][1], ci_to_mps.QLOC)
+        M = max([t.shape[0] for t in tensors] + [tensors[-1].shape[2]])
+        e_chain = self.rayleigh(ci_to_mps.mps_to_fcivec(tensors, self.norb, self.nelec))
+
+        e = self.trial(chain, M)
+        self.assertLess(e, e_chain + 1e-8,
+                        f'trialling from the padded chain ({e!r}) started worse than the state '
+                        f'it encodes ({e_chain!r})')
+        self.assertGreater(e, self.e_fci - 1e-8, 'below FCI, which is not possible')
+
     def test_a_malformed_chain_is_rejected_by_the_engine(self):
         """The validation is reachable from Python, not just from C++ (qops_trial gates what it
         checks). Scaling a column breaks C^T C = 1, which is the cheapest way to be sure the

@@ -458,26 +458,44 @@ def mps_env_isometries(tensors, bond_qs):
     Only k = 1..K-2 is returned: the warm-up loop runs ``for k = K-2 down to 1``, site K-1 being
     the untruncated ``init_renorm_block`` edge and site 0 never a block.
 
+    The last block is that edge, so it has to be all 4 states of one orbital in kSiteQN order. A
+    CI vector that never populates some occupation of the final orbital gives a shorter bond;
+    `_pad_to_init_block` puts the missing states back as zero rows.
+
     Returns a list of ``(C, block_qs, kept_qs)`` for k = 1..K-2, in that order.
     """
     K = len(tensors)
     if len(bond_qs) != K + 1:
         raise ValueError(f'mps_env_isometries: expected {K + 1} bonds, got {len(bond_qs)}')
-    # The chain has to terminate on init_renorm_block's basis: one orbital, all 4 states, in
-    # kSiteQN order. A CI vector that never populates some occupation of the last orbital gives a
-    # shorter bond, and the dimensions would still line up against a smaller block -- a silent
-    # renormalization against the wrong basis. Refuse it here instead.
-    if [tuple(q) for q in bond_qs[K - 1]] != QLOC:
-        raise ValueError(
-            f'mps_env_isometries: last bond is {[tuple(q) for q in bond_qs[K - 1]]}, but the '
-            f'engine chains onto init_renorm_block, whose basis is exactly {QLOC}. The CI '
-            'wavefunction does not span all 4 occupations of the final orbital.')
     out = []
     for k in range(1, K - 1):
         Dl, _, Dr = tensors[k].shape
         C = np.ascontiguousarray(np.transpose(tensors[k], (1, 2, 0)).reshape(4 * Dr, Dl))
-        out.append((C, list(bond_qs[k + 1]), list(bond_qs[k])))
+        block_qs = [tuple(q) for q in bond_qs[k + 1]]
+        if k == K - 2 and block_qs != QLOC:
+            C, block_qs = _pad_to_init_block(C, block_qs), list(QLOC)
+        out.append((C, list(block_qs), list(bond_qs[k])))
     return out
+
+
+def _pad_to_init_block(C, block_qs):
+    """(4*len(block_qs) x keptDim) -> (4*4 x keptDim) on `init_renorm_block`'s 4-state basis.
+
+    The row index is ``n*blockDim + r``, so each dot index n owns a contiguous run and a block
+    state only moves within it. The states the CI vector never populated carry no weight and go
+    in as zero rows, which leave ``C.T @ C`` untouched -- so the isometry survives the padding.
+    """
+    unknown = [q for q in block_qs if q not in QLOC]
+    if unknown:
+        raise ValueError(f'mps_env_isometries: last bond carries {unknown}, which are not states '
+                         f'of a single orbital; expected a subset of {QLOC} in kSiteQN order.')
+    Dr, nq = len(block_qs), len(QLOC)
+    out = np.zeros((4 * nq, C.shape[1]), dtype=C.dtype)
+    for r, q in enumerate(block_qs):
+        rp = QLOC.index(q)
+        for n in range(4):
+            out[n * nq + rp] = C[n * Dr + r]
+    return np.ascontiguousarray(out)
 
 def ci_to_dets(civec, norb, nelec, ncore=0, tol=1e-8, max_dets=None):
     if hasattr(civec, '_strs'):          # SCIvector
