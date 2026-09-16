@@ -62,6 +62,7 @@ __all__ = [
     "cisd_dets",
     "dets_to_isometries",
     "dets_to_mps",
+    "interleave_sign",
     "mps_amplitude",
     "mps_canonical_error",
     "mps_env_isometries",
@@ -188,6 +189,21 @@ def as_dets(dets: Dets, ncas: int, max_dets: int | None = None, min_coeff: float
     return occ, coeff
 
 
+def interleave_sign(occ: np.ndarray) -> np.ndarray:
+    """The +-1 that carries PySCF's spin-grouped operator order into site order, per determinant.
+
+    Takes ``occ``, an (ndet, ncas) array of 0/1/2/3, and returns an (ndet,) array of +-1. Its own
+    inverse, so the same call converts either way -- `ci_encoding` applies it going in and
+    `mps_to_fcivec` and `mps_dets` apply it coming out.
+    """
+    occ = np.asarray(occ, dtype=np.uint8)
+    a = (occ & 1).astype(np.int64)
+    b = (occ >> 1).astype(np.int64)
+    suffix = np.cumsum(a[:, ::-1], axis=1)[:, ::-1] - a  # strictly p > q
+    nperm = np.einsum("dq,dq->d", b, suffix)
+    return 1.0 - 2.0 * (nperm & 1)
+
+
 def ci_encoding(dets: Dets, ncas: int, verbose: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Determinant list -> ``(occ, dvals)``, applying the paper's Eq. (13) phase.
 
@@ -197,25 +213,23 @@ def ci_encoding(dets: Dets, ncas: int, verbose: bool = False) -> tuple[np.ndarra
         nperm = sum over occupied BETA orbitals q of #{occupied ALPHA orbitals p > q}
 
     which is one contraction of the beta occupations against the exclusive suffix sum of the
-    alpha occupations. That is the whole conversion, and it is why passing raw amplitudes
-    straight to `dets_to_mps` is wrong: `dets_to_mps` lives BELOW this phase.
+    alpha occupations — `interleave_sign`. That is the whole conversion, and it is why passing
+    raw amplitudes straight to `dets_to_mps` is wrong: `dets_to_mps` lives BELOW this phase.
 
     `verbose` prints the per-determinant table (alpha bits, beta bits, occupation string,
     incoming coefficient) — a debugging aid on a handful of determinants, not a run mode.
     """
     occ, coeff = as_dets(dets, ncas)
-    a = (occ & 1).astype(np.int64)
-    b = (occ >> 1).astype(np.int64)
-    suffix = np.cumsum(a[:, ::-1], axis=1)[:, ::-1] - a  # strictly p > q
-    nperm = np.einsum("dq,dq->d", b, suffix)
     if verbose:
+        a = (occ & 1).astype(np.int64)
+        b = (occ >> 1).astype(np.int64)
         print("Alpha\tBeta\tDET\tCoeff")  # noqa: T201
         for k in range(len(coeff)):
             s = "".join("0ab2"[x] for x in occ[k])
             print(  # noqa: T201
                 f"{''.join(str(x) for x in a[k][::-1])}\t{''.join(str(x) for x in b[k][::-1])}\t{s[::-1]}\t{coeff[k]}"
             )
-    return occ, coeff * (1.0 - 2.0 * (nperm & 1))
+    return occ, coeff * interleave_sign(occ)
 
 
 # Sector order within a bond. Ascending (N, -2Sz), which on a single orbital reproduces QLOC —
@@ -603,7 +617,7 @@ def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) 
     stays the right shape, reproduces every |amplitude| -- and has a different <Psi|H|Psi>. Round
     tripping to an FCI vector lets pyscf's own contraction supply that number.
 
-    The phase is +-1 and therefore its own inverse, so undoing it is the same expression
+    The phase is +-1 and therefore its own inverse, so undoing it is the same `interleave_sign`
     ``ci_encoding`` applies. pyscf is imported here rather than at module scope for the reason in
     the module docstring.
     """
@@ -618,8 +632,8 @@ def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) 
         for ib in range(len(strsb)):
             sb = int(strsb[ib])
             occ = [(1 if sa >> i & 1 else 0) + (2 if sb >> i & 1 else 0) for i in range(norb)]
-            nperm = sum(bin(sa >> (q + 1)).count("1") for q in range(norb) if sb & (1 << q))
-            vec[ia, ib] = mps_amplitude(tensors, occ) * (-1.0) ** nperm
+            sign = interleave_sign(np.array([occ], dtype=np.uint8))[0]
+            vec[ia, ib] = mps_amplitude(tensors, occ) * sign
     return vec
 
 

@@ -613,6 +613,17 @@ add_test(
 set_tests_properties(mps_quimb PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1"
                      SKIP_REGULAR_EXPRESSION "no tests ran|= [0-9]+ skipped")
 
+# mps_dets — the chain read back out as determinants. The pruning claims to lose nothing above
+# the cutoff, which holds only because the chain is right-canonical, so the set is checked against
+# brute force: every determinant of the sector, one amplitude each, no pruning. The bound is then
+# broken on purpose and required to lose determinants, or that comparison proves nothing. The
+# interleave sign is invisible to all of it and carries its own energy gate and negative control.
+add_test(
+  NAME mps_dets
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_dets.py)
+set_tests_properties(mps_dets PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+
 # pyscf_dmrgci_* — everything, including the cases that actually solve: the RDM conventions
 # against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
 # reference (an independent number, not a self-comparison). Engine-driving cases self-skip

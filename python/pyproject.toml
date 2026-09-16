@@ -6,7 +6,7 @@
 # Editable on purpose: this is developed in-tree, and an editable install keeps `__file__`
 # pointing at python/gpu_dmrg/ so edits take effect with no reinstall.
 #
-# One package, eight modules, deliberately separate rather than one. The rule: code stays in
+# One package, nine modules, deliberately separate rather than one. The rule: code stays in
 # `scf` only if it touches a PySCF API AND is part of the fcisolver surface, so that module is
 # the interface and nothing else. `gpu_dmrg` re-exports the fcisolver names from `scf`.
 #
@@ -21,9 +21,10 @@
 #                         spin-orbital convention rather than anything this engine reads
 #   mps_io                the block-sparse MPS file — save/load a chain (pure numpy)
 #   mps_state             the Mps object over the tensors and the QN tables
+#   mps_dets              a converged chain read back out as its leading determinants
 #
-# `utils`, `ci_to_mps`, `mps_io` and `mps_state` import neither `pyscf` nor `_dmrg_qops` at
-# module scope, which is what lets them be tested on a machine with neither.
+# `utils`, `ci_to_mps`, `mps_io`, `mps_state` and `mps_dets` import neither `pyscf` nor
+# `_dmrg_qops` at module scope, which is what lets them be tested on a machine with neither.
 #
 # `gpu_dmrg_scf` is the one top-level name, a shim rebinding `sys.modules` to `gpu_dmrg.scf`.
 # Before this the six modules installed FLAT and claimed top-level `utils`, `ci_guess`,
