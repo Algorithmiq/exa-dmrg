@@ -19,6 +19,7 @@ every macroiteration, and for this solver `mc.ci` is the opaque integer token `_
 Raising on it would make `ci_guess` unusable underneath CASSCF, which is where it matters most.
 """
 
+import io
 import os
 import sys
 import unittest
@@ -265,6 +266,31 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         cut = abs(self.dets[12][1])
         self.assertEqual(shapes(self.solve(ci_guess=self.dets, ci_guess_tol=cut)['chain']),
                          shapes(self.solve(ci_guess=self.dets, ci_guess_tol=1e-10)['chain']))
+
+    def _chain_under_reorder(self, reorder):
+        """Feed a pre-built chain to a run whose orbitals this solver permutes, and return
+        what it logged on the way."""
+        from pyscf import lib
+        chain0, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
+        s = DMRGCI(self.mol)
+        s.max_bond, s.warmup_bond, s.n_sweeps = MAX_BOND, WARMUP_BOND, 4
+        s.reorder, s.ci_guess = reorder, chain0
+        s.stdout, s.verbose = io.StringIO(), lib.logger.INFO
+        StubDmrg.calls = []
+        s.kernel(self.h1e, self.eri, self.norb, self.nelec, ecore=0.0)
+        return s.stdout.getvalue()
+
+    def test_a_pre_built_chain_under_a_reorder_is_warned_about(self):
+        """A chain is taken in site order and never permuted. One exported from a `reorder='off'`
+        run then describes a different orbital at every site, and the engine sees only the
+        dimensions, which still line up — so nothing downstream can catch it."""
+        out = self._chain_under_reorder('fiedler')
+        self.assertIn('pre-built chain', out)
+        self.assertIn('fiedler', out)
+
+    def test_and_not_warned_about_when_nothing_was_permuted(self):
+        """The negative control: no permutation, no warning, or it is noise on the common path."""
+        self.assertNotIn('pre-built chain is used as given', self._chain_under_reorder('off'))
 
     # ------------------------------------------------------------ the ci0 channel
 

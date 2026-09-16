@@ -275,6 +275,33 @@ class Guards(unittest.TestCase):
                 sol.dump_flags()
                 self.assertIn('noise', sol.stdout.getvalue())
 
+    def _schedule(self, noise, n_sweeps, **kw):
+        sol = DMRGCI()
+        sol.noise = noise
+        sol.stdout = io.StringIO()
+        sol.verbose = lib.logger.INFO
+        got = sol._noise_schedule(n_sweeps, 0.0, lib.logger.new_logger(sol), **kw)
+        return got, sol.stdout.getvalue()
+
+    def test_a_schedule_too_long_for_the_sweeps_is_refused(self):
+        with self.assertRaises(ValueError):
+            self._schedule([1e-4] * 8, 8)
+
+    def test_but_the_micro_iterations_cut_it_to_fit_instead(self):
+        """`approx_kernel` runs `approx_n_sweeps`, which is shorter than `n_sweeps`. Raising
+        there would fail a CASSCF mid-run, after the first `kernel()` already succeeded — the
+        schedule is sized for the full budget and the micro-iterations get less of it."""
+        got, out = self._schedule([1e-4] * 8, 8, truncate=True)
+        self.assertEqual(len(got), 7, 'the cut must still leave the final sweep clean')
+        self.assertIn('do not fit', out, 'the truncation has to be visible in the log')
+
+    def test_a_schedule_that_already_fits_is_untouched_either_way(self):
+        """The negative control: `truncate` must not shorten a schedule that fits."""
+        for kw in ({}, {'truncate': True}):
+            with self.subTest(**kw):
+                got, _ = self._schedule([1e-3, 1e-4], 8, **kw)
+                self.assertEqual(got, [1e-3, 1e-4])
+
 
 class Normalizers(unittest.TestCase):
     """`_normalize_integrals` is the one place a silent wrong answer is a one-line edit
@@ -599,6 +626,68 @@ class SyncHookInstall(unittest.TestCase):
     def test_no_communicator_and_no_launcher_is_serial(self):
         mc = self.mc(None)
         self.assertNotIn('rotate_orb_cc', vars(mc))
+
+
+class SyncMicroUnderMpi(unittest.TestCase):
+    """`_sync_micro_` runs `rotate_orb_cc` on rank 0 and broadcasts each step. A failure there
+    has to travel too: the other ranks are blocked in that `bcast`, not running the generator."""
+
+    class Comm:
+        """A rank, and a bcast that hands back what root put in. `reply` stands in for root's
+        message on a non-root rank."""
+
+        def __init__(self, rank, reply=None):
+            self.rank, self.reply = rank, reply
+
+        def Get_size(self):
+            return 2
+
+        def Get_rank(self):
+            return self.rank
+
+        def bcast(self, obj, root=0):
+            return obj if self.rank == root else self.reply
+
+    def mc(self, comm, rota):
+        mc = mock.Mock(spec=['fcisolver', 'rotate_orb_cc'])
+        mc.fcisolver = mock.Mock(spec=['comm'])
+        mc.fcisolver.comm = comm
+        mc.rotate_orb_cc = rota
+        return gpu_dmrg_scf._sync_micro_(mc)
+
+    def test_a_failure_on_rank_0_raises_there(self):
+        def rota(*a, **k):
+            raise RuntimeError('boom')
+            yield                                    # noqa: unreachable — makes it a generator
+
+        mc = self.mc(self.Comm(0), rota)
+        with self.assertRaises(RuntimeError) as cm:
+            list(mc.rotate_orb_cc())
+        self.assertIn('boom', str(cm.exception))
+
+    def test_a_failure_on_rank_0_raises_on_the_other_ranks_too(self):
+        """The half that used to hang: a rank that never ran the generator still has to fail,
+        not carry on with the None it would otherwise have received."""
+        def rota(*a, **k):
+            raise AssertionError('a non-root rank must not run the orbital rotation')
+            yield
+
+        mc = self.mc(self.Comm(1, reply=('RuntimeError: boom', None)), rota)
+        with self.assertRaises(RuntimeError) as cm:
+            list(mc.rotate_orb_cc())
+        self.assertIn('boom', str(cm.exception))
+
+    def test_an_ordinary_run_still_yields_every_step_then_stops(self):
+        """The negative control: the sentinel path must be untouched by the failure path.
+
+        A generator, not `iter([...])` — the wrapper closes the inner one in its `finally`, and
+        only a generator has `close()`. So does pyscf's `rotate_orb_cc`."""
+        def rota(*a, **k):
+            yield ('u', 1)
+            yield ('u', 2)
+
+        mc = self.mc(self.Comm(0), rota)
+        self.assertEqual(list(mc.rotate_orb_cc()), [('u', 1), ('u', 2)])
 
 
 class StockPyscfHelpers(unittest.TestCase):

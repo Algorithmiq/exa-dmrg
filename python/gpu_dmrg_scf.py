@@ -555,7 +555,9 @@ class DMRGCI(lib.StreamObject):
         h, g = _normalize_integrals(h1e, eri, norb)
 
         q = _import_qops(self.module_path)
-        noise = self._noise_schedule(n_sweeps, e_conv, log)   # before the reorder probe uses it
+        # before the reorder probe uses it. approx_kernel runs the shorter approx_n_sweeps, so a
+        # schedule sized for n_sweeps is cut to fit rather than failing the CASSCF mid-run.
+        noise = self._noise_schedule(n_sweeps, e_conv, log, truncate=(tag == 'approx_kernel'))
         # Keep the pre-permutation integrals: an internal CISD reference is an aufbau
         # occupation, which only means anything in the order the orbitals arrived in.
         h0, g0 = h, g
@@ -623,19 +625,32 @@ class DMRGCI(lib.StreamObject):
             return None
         if ndet is None:
             log.debug('ci_guess: starting from a pre-built isometry chain (%d sites)', len(chain))
+            if self._order is not None:
+                # A chain is taken in site order and never permuted, so one exported under a
+                # different `reorder` describes a different orbital at every site. The engine
+                # sees only dimensions, which still line up.
+                log.warn('ci_guess: a pre-built chain is used as given, but reorder=%r permuted '
+                         'the orbitals for this run. Unless the chain was exported under the '
+                         'same order, every site now describes a different orbital and nothing '
+                         'downstream can detect it.', self.reorder)
         else:
             log.info('ci_guess = %s: %d determinants -> trial chain at M = %d, '
                      'discarded weight %.3e',
                      guess if isinstance(guess, str) else 'determinants', ndet, Dmax, disc)
         return chain
 
-    def _noise_schedule(self, n_sweeps, e_conv, log):
+    def _noise_schedule(self, n_sweeps, e_conv, log, truncate=False):
         """Validate ``self.noise`` against this call's sweep budget. Returns a list (``[]`` = off).
 
         The schedule must end before the sweeps do: a noisy sweep's decimation keeps states the
         Hamiltonian did not ask for, so its retained MPS is not the variational optimum of its own
         basis, and everything downstream — the RDMs, the CASSCF gradient, `discarded_weight` — is
         measured on that state. `len(noise) >= n_sweeps` is therefore an error, not a warning.
+
+        ``truncate`` cuts the schedule to fit instead of raising, for the calls that run on
+        ``approx_n_sweeps`` rather than ``n_sweeps``: a schedule sized for the full budget is
+        longer than the micro-iteration one, and raising there fails mid-CASSCF after the first
+        `kernel()` succeeded. The `'fiedler-mi'` probe cuts the same way.
 
         A loose `e_conv` used to be able to stop the run inside the noisy phase, which no length
         check here can prevent. The engine now refuses to converge on a sweep whose `dE` has a
@@ -651,12 +666,20 @@ class DMRGCI(lib.StreamObject):
         if any(x < 0.0 or not np.isfinite(x) for x in noise):
             raise ValueError('noise amplitudes must be finite and >= 0; got %r' % (noise,))
         if len(noise) >= n_sweeps:
-            raise ValueError(
-                'noise schedule has %d entries but only %d sweeps will run, so the final sweep '
-                'would be noisy and its retained MPS is not the variational optimum of its own '
-                'basis. Shorten the schedule or raise n_sweeps%s.'
-                % (len(noise), n_sweeps,
-                   '' if n_sweeps == self.n_sweeps else '/approx_n_sweeps'))
+            if truncate:
+                kept = noise[:max(0, n_sweeps - 1)]
+                log.info('noise: %d entries do not fit %d sweeps, using the first %d',
+                         len(noise), n_sweeps, len(kept))
+                noise = kept
+                if not noise:
+                    return []
+            else:
+                raise ValueError(
+                    'noise schedule has %d entries but only %d sweeps will run, so the final '
+                    'sweep would be noisy and its retained MPS is not the variational optimum of '
+                    'its own basis. Shorten the schedule or raise n_sweeps%s.'
+                    % (len(noise), n_sweeps,
+                       '' if n_sweeps == self.n_sweeps else '/approx_n_sweeps'))
         if e_conv > 0:
             log.info('noise = %s over %d sweeps; e_conv = %g can bind from sweep %d on',
                      noise, n_sweeps, e_conv, len(noise) + 2)
@@ -1082,13 +1105,20 @@ def _sync_micro_(mc):
         gen = prior(*args, **kwargs) if root else None
         try:
             while True:
-                step = None
+                # The failure has to travel with the step. Raising on rank 0 alone leaves every
+                # other rank waiting in this bcast for a message that is never sent.
+                sent = None
                 if root:
                     try:
-                        step = next(gen)
+                        sent = (None, next(gen))
                     except StopIteration:
-                        step = None         # None is the sentinel: the generator is exhausted
-                step = comm.bcast(step, root=0)
+                        sent = (None, None)     # None is the sentinel: the generator is exhausted
+                    except Exception as exc:
+                        sent = ('%s: %s' % (type(exc).__name__, exc), None)
+                failure, step = comm.bcast(sent, root=0)
+                if failure is not None:
+                    raise RuntimeError(
+                        '_sync_micro_: rotate_orb_cc failed on rank 0 (%s)' % failure)
                 if step is None:
                     return
                 yield step

@@ -166,7 +166,7 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # 
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `215 passed, 1 xfailed` — occasionally with one or two *skips* from
+Expect one `xfailed` and no failures — occasionally with one or two *skips* from
 `test_convergence_analysis.py`, whose trap cells are only deterministic single-threaded: the
 last-bit integral drift of #6 can move the fixed point those tests are about, so they skip with
 a reason rather than assert flakily. The two invocations above are no longer expected to agree
