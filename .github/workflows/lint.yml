@@ -28,4 +28,6 @@ jobs:
         env:
           RUFF_OUTPUT_FORMAT: github
         with:
-          extra-args: --from-ref ${{ github.event.pull_request.base.sha }} --to-ref ${{ github.event.pull_request.head.sha }}
+          # A pull request lints its own commits; a push to main has no base/head pair, so it
+          # lints the whole tree (an empty --from-ref makes prek exit before running any hook).
+          extra-args: ${{ github.event_name == 'pull_request' && format('--from-ref {0} --to-ref {1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '--all-files' }}
