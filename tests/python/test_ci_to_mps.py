@@ -361,13 +361,18 @@ def test_truncated_cisd_energy_tracks_the_discarded_weight():
 # would be 10 TB. So the tests below are not about speed — the sparse route is the only route
 # that reaches the systems this feature exists for, and the dense one is the ORACLE wherever
 # it is still computable.
+#
+# Every cell here is compared against that dense oracle, so every cell has to be one a laptop
+# and a CI runner can hold. N2/6-31g is exactly the case that is not: its 7.7 GB intermediate
+# is the number quoted above, and it was dropped for that. H2O/6-31g keeps a double-zeta basis
+# in the comparison at 13 MB.
 
 _CISD_CELLS = [
     ('H 0 0 0; H 0 0 0.74', 'sto-3g', 0),
     ('Li 0 0 0; H 0 0 1.6', 'sto-3g', 0),
     ('N 0 0 0; N 0 0 1.6', 'sto-3g', 0),
     ('O 0 0 0; H 0 0 0.97; H 0 0.93 -0.26', 'sto-3g', 0),
-    ('N 0 0 0; N 0 0 1.6', '6-31g', 0),
+    ('O 0 0 0; H 0 0 0.97; H 0 0.93 -0.26', '6-31g', 0),
     ('O 0 0 0; O 0 0 1.21', 'sto-3g', 2),        # UCISD
     ('N 0 0 0; H 0 0 1.04', 'sto-3g', 2),        # UCISD
 ]
@@ -409,6 +414,16 @@ def test_cisd_dets_matches_the_dense_path_bit_for_bit(atom, basis, spin):
         f'{len(set(new) - set(ref))} only in the sparse one')
     off = {k: (ref[k], new[k]) for k in ref if ref[k] != new[k]}
     assert not off, f'{len(off)} coefficients differ, e.g. {list(off.items())[:3]}'
+
+
+def test_a_mis_shaped_ci_vector_is_refused():
+    """A ValueError, not an assert: `python -O` strips asserts, and the shape is the one thing
+    here a caller supplies. With the check gone, a wrong vector indexes out of bounds — or, for
+    a shape that still fits, reads the wrong determinants and says nothing."""
+    pytest.importorskip('pyscf')
+    norb, nelec = 6, (3, 3)
+    with pytest.raises(ValueError, match='CI vector is'):
+        ci_to_mps.ci_to_dets(np.zeros((7, 7)), norb, nelec)
 
 
 def test_a_scattered_frozen_set_is_refused():

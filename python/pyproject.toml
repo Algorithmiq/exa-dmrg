@@ -26,8 +26,11 @@
 #
 # CAVEAT ON THE NAMES: these are installed FLAT, so this claims top-level `utils` (and
 # `ci_guess`, `ci_to_mps`, `dmrg_analysis`) in whatever environment it lands in. Fine in a
-# dedicated venv, a collision waiting to happen in a shared one. Renaming is a one-line change
-# here plus the import lines; the alternative is turning python/ into a real package.
+# dedicated venv, a collision waiting to happen in a shared one.
+#
+# The fix is a real package, `python/gpu_dmrg/`, with `gpu_dmrg_scf` kept as a compatibility
+# shim. That is also what makes this pip-installable later. It lands on the starting-guesses
+# branch rather than here, where the module list is already longer.
 #
 # `_dmrg_qops` is deliberately NOT a dependency here — it is a CMake build artifact, not a
 # distributable wheel. The module finds it via, in order: an ordinary import (PYTHONPATH),

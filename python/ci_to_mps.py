@@ -491,7 +491,12 @@ def ci_to_dets(civec, norb, nelec, ncore=0, tol=1e-8, max_dets=None):
         strsa = cistring.make_strings(range(norb), na)
         strsb = cistring.make_strings(range(norb), nb)
     arr = np.asarray(civec)
-    assert arr.shape == (len(strsa), len(strsb))
+    # Not an assert: python -O strips those, and the shape is the one thing here that a caller
+    # can get wrong from outside.
+    if arr.shape != (len(strsa), len(strsb)):
+        raise ValueError(
+            f'ci_to_dets: CI vector is {arr.shape}, expected '
+            f'{(len(strsa), len(strsb))} for norb={norb}, nelec={tuple(nelec)}')
     core = (1 << ncore) - 1
     dets = [(((int(strsa[ia]) << ncore) | core,
             (int(strsb[ib]) << ncore) | core), arr[ia, ib])

@@ -170,8 +170,13 @@ def build_trial(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None,
     ORBITALS, the chain names SITES. `dets_to_chain` carries the fermionic sign with it;
     skipping it leaves every dimension correct and every site describing the wrong orbital.
 
+    ``tol`` cuts the determinants this function derives — from CISD, or from a CI vector. A
+    determinant list passed in directly is kept whole, so nothing the caller chose to include
+    is dropped.
+
     Collective when ``comm`` is given: ``guess`` is validated on every rank BEFORE anything
-    rank-dependent, since a raise on rank 0 alone is a hang rather than an error.
+    rank-dependent, since a raise on rank 0 alone is a hang rather than an error. A CISD that
+    fails on rank 0 is broadcast as a failure for the same reason, and every rank raises.
 
     Returns ``(chain, ndet, discarded_weight)``; ``ndet`` is None for a pre-built chain, which
     was not converted here.
@@ -184,23 +189,38 @@ def build_trial(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None,
         raise ValueError("ci_guess must be 'off', 'cisd', a determinant list, a dense CI "
                          "vector or an isometry chain; got %r" % guess)
 
+    from_caller = False
     if isinstance(guess, str):
         # CISD is an iterative solve, so rank 0's is everyone's — ranks given different chains
         # build different bases, and Allreducing a partial sigma across those is silent
         # nonsense. `trial_mps` checksums the chain, and this keeps that a backstop rather than
         # the common case. The DETERMINANTS travel: a chain at M = 1000 is gigabytes.
-        dets = (_cas_cisd_dets(h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log)
-                if comm is None or comm.Get_rank() == 0 else None)
-        if comm is not None:
-            dets = comm.bcast(dets, root=0)
+        if comm is None:
+            dets = _cas_cisd_dets(h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log)
+        else:
+            # The failure has to travel too. Raising on rank 0 alone leaves every other rank
+            # waiting in this bcast for a message that is never sent.
+            sent = None
+            if comm.Get_rank() == 0:
+                try:
+                    sent = (None, _cas_cisd_dets(h, g, norb, nelec, tol=tol,
+                                                 max_dets=max_dets, log=log))
+                except Exception as exc:
+                    sent = ('%s: %s' % (type(exc).__name__, exc), None)
+            failure, dets = comm.bcast(sent, root=0)
+            if failure is not None:
+                raise RuntimeError('ci_guess: CISD failed on rank 0 (%s)' % failure)
     elif _looks_like_dets(guess):
         dets = guess if isinstance(guess, tuple) else list(guess)
+        from_caller = True
     else:
         # Derived per rank rather than broadcast: a pure function of a value the caller already
         # set identically everywhere, so computing it locally keeps any error in it collective.
         dets = ci_to_dets(guess, norb, nelec, tol=tol)
 
-    chain, disc = dets_to_chain(dets, norb, Dmax=Dmax, tol=1e-12, order=order,
-                                max_dets=max_dets, min_coeff=tol)
+    # `tol` is the cut on determinants this function derived. A list the caller passed in is
+    # theirs, and dropping entries below 1e-8 from it would discard coefficients they chose.
+    chain, disc = dets_to_chain(dets, norb, Dmax=Dmax, tol=1e-12, order=order, max_dets=max_dets,
+                                min_coeff=0.0 if from_caller else tol)
     ndet = len(dets[1]) if isinstance(dets, tuple) else len(dets)
     return chain, ndet, disc

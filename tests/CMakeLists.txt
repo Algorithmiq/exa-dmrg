@@ -431,11 +431,16 @@ set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 # amplitude reconstruction and the right-canonicality BIT-FOR-BIT identical while moving the
 # energy by 1.18e-02 Ha, which test_the_energy_gate_detects_a_sign_error asserts as a negative
 # control so that weakening the energy check fails the suite. The pyscf cases skip without pyscf.
+# No PYTHONPATH is passed, deliberately: tests/python/conftest.py puts <root>/python on sys.path,
+# which is what makes `import ci_to_mps` resolve here and under a bare `pytest tests/python`. An
+# editable install of python/ is not required; where one exists it points at the same files.
 add_test(
   NAME ci_to_mps
   COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py)
-set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+# MKL too, not just OMP: this gate runs pyscf SCF/CISD and an integral transform, and
+# lib.num_threads(1) reaches pyscf's OpenMP but not MKL's reductions inside numpy (#6).
+set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 
 # pyscf_dmrgci_* — everything, including the cases that actually solve: the RDM conventions
 # against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published

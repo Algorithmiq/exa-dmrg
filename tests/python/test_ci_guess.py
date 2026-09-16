@@ -94,5 +94,59 @@ class InternalCisdIsTheMolecularCisd(unittest.TestCase):
                         'CISD is nowhere near CASCI; the fabricated Hamiltonian is likely wrong')
 
 
+class _Comm:
+    """Enough of an MPI communicator for `build_trial`: a rank, and a bcast that hands back
+    what root put in (`reply` stands in for root's message on a non-root rank)."""
+
+    def __init__(self, rank, reply=None):
+        self.rank, self.reply = rank, reply
+
+    def Get_rank(self):
+        return self.rank
+
+    def bcast(self, obj, root=0):
+        return obj if self.rank == root else self.reply
+
+
+class BuildTrialUnderMpi(unittest.TestCase):
+    """The two ways `build_trial` used to be wrong without crashing."""
+
+    ARGS = dict(h=np.zeros((2, 2)), g=np.zeros((2, 2, 2, 2)), norb=2, nelec=(1, 1), Dmax=4)
+
+    def test_a_cisd_failure_on_rank_0_raises_there(self):
+        """It used to raise on rank 0 only, leaving every other rank in the bcast forever."""
+        with mock.patch.object(ci_guess, '_cas_cisd_dets', side_effect=RuntimeError('boom')):
+            with self.assertRaises(RuntimeError) as cm:
+                ci_guess.build_trial('cisd', comm=_Comm(0), **self.ARGS)
+        self.assertIn('boom', str(cm.exception))
+
+    def test_a_cisd_failure_on_rank_0_raises_on_the_other_ranks_too(self):
+        """The other half: a rank that never ran CISD still has to fail, not carry on with the
+        None it would otherwise have received."""
+        comm = _Comm(1, reply=('RuntimeError: boom', None))
+        with self.assertRaises(RuntimeError) as cm:
+            ci_guess.build_trial('cisd', comm=comm, **self.ARGS)
+        self.assertIn('boom', str(cm.exception))
+
+
+class TolCutsOnlyWhatThisModuleDerived(unittest.TestCase):
+    """`tol` is the cut on determinants `build_trial` produced. A list handed in is the
+    caller's, and silently dropping coefficients below 1e-8 from it loses their data."""
+
+    ARGS = dict(h=np.zeros((2, 2)), g=np.zeros((2, 2, 2, 2)), norb=2, nelec=(1, 1), Dmax=4)
+
+    def _min_coeff_for(self, guess, **kw):
+        with mock.patch.object(ci_guess, 'dets_to_chain', return_value=([], 0.0)) as chain:
+            ci_guess.build_trial(guess, tol=1e-8, **dict(self.ARGS, **kw))
+        return chain.call_args.kwargs['min_coeff']
+
+    def test_a_caller_supplied_list_is_kept_whole(self):
+        self.assertEqual(self._min_coeff_for([((1, 1), 1.0), ((2, 2), 1e-10)]), 0.0)
+
+    def test_cisd_determinants_are_still_cut_at_tol(self):
+        with mock.patch.object(ci_guess, '_cas_cisd_dets', return_value=[((1, 1), 1.0)]):
+            self.assertEqual(self._min_coeff_for('cisd'), 1e-8)
+
+
 if __name__ == '__main__':
     unittest.main()
