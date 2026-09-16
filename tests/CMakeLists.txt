@@ -652,13 +652,15 @@ file(GLOB QOPS_PYTEST_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/python
 # test_contract.py is pyscf_contract's alone: that gate deliberately gets no PYTHONPATH and no
 # target dependency so it cannot be masked by a build failure, and a uniform gate here would hand
 # it the extension and weaken the claim.
-# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason; test_mps_io.py and
-# test_mps_state.py likewise.
+# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason; test_mps_io.py,
+# test_mps_state.py and test_mps_dets.py likewise. test_mps_dets_physics.py stays in the glob:
+# it drives the engine, so it belongs with the family that needs a device.
 list(REMOVE_ITEM QOPS_PYTEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py
                                    ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py
                                    ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_io.py
                                    ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_quimb.py
-                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py)
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_dets.py)
 # The one file that must stay threaded: TestIntegralReproducibility is a live sentinel for #6
 # ("if this ever starts passing, the constraint has gone away"). Pinned to 1 it would skip
 # permanently and stop watching.
