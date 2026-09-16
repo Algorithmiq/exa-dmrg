@@ -14,7 +14,6 @@ struct MinVertexCover {
 
 // Minimum vertex cover of the bipartite graph with `nu` left vertices, `nv`
 // right vertices, and adjacency adj[u] = right vertices adjacent to u.
-MinVertexCover min_vertex_cover(int nu, int nv,
-                                const std::vector<std::vector<int>>& adj);
+MinVertexCover min_vertex_cover(int nu, int nv, const std::vector<std::vector<int>>& adj);
 
-}  // namespace dmrg
+} // namespace dmrg

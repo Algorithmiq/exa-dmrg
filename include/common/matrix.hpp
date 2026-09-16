@@ -9,7 +9,7 @@ namespace dmrg {
 // Minimal dense, row-major matrix of doubles. Naive arithmetic is fine for the
 // small systems in M1; performance-critical paths move to BLAS/GPU later.
 class DenseMatrix {
-  public:
+public:
     DenseMatrix() = default;
     DenseMatrix(int rows, int cols, double init = 0.0)
         : rows_(rows),
@@ -17,8 +17,7 @@ class DenseMatrix {
           data_(static_cast<std::size_t>(rows) * cols, init) {}
     // Adopt an existing row-major buffer (must hold exactly rows*cols doubles) by MOVE — no copy, no
     // zero-fill. Used to hand a GPU download straight into a block without the intermediate std::copy.
-    DenseMatrix(int rows, int cols, std::vector<double>&& data)
-        : rows_(rows), cols_(cols), data_(std::move(data)) {}
+    DenseMatrix(int rows, int cols, std::vector<double>&& data) : rows_(rows), cols_(cols), data_(std::move(data)) {}
 
     int rows() const { return rows_; }
     int cols() const { return cols_; }
@@ -30,31 +29,43 @@ class DenseMatrix {
     const std::vector<double>& data() const { return data_; }
     std::vector<double>& data() { return data_; }
 
-  private:
-    std::size_t idx(int i, int j) const {
-        return static_cast<std::size_t>(i) * cols_ + j;
-    }
+private:
+    std::size_t idx(int i, int j) const { return static_cast<std::size_t>(i) * cols_ + j; }
     int rows_ = 0;
     int cols_ = 0;
     std::vector<double> data_;
 };
 
 // C = beta*C + alpha*A*B  (A: m x k, B: k x n, C: m x n). Backed by BLAS dgemm.
-void gemm(double alpha, const DenseMatrix& A, const DenseMatrix& B, double beta,
-          DenseMatrix& C);
+void gemm(double alpha, const DenseMatrix& A, const DenseMatrix& B, double beta, DenseMatrix& C);
 
 // C = beta*C + alpha*op(A)*op(B), op(X)=X^T if the trans flag is set. Row-major,
 // backed by cblas_dgemm. Shapes implied by C and the trans flags.
-void gemm(double alpha, const DenseMatrix& A, bool transA, const DenseMatrix& B,
-          bool transB, double beta, DenseMatrix& C);
+void gemm(double alpha,
+          const DenseMatrix& A,
+          bool transA,
+          const DenseMatrix& B,
+          bool transB,
+          double beta,
+          DenseMatrix& C);
 
 // Row-major GEMM on raw strided sub-blocks: C(m x n) = beta*C + alpha*op(A)*op(B),
 // op(X)=X^T if the trans flag is set. lda/ldb/ldc are the row strides (number of
 // columns of the storage each sub-block lives in), so A/B/C may point at an offset
 // inside a larger matrix. Backed by cblas_dgemm.
-void gemm_raw(bool transA, bool transB, int m, int n, int k, double alpha,
-              const double* A, int lda, const double* B, int ldb, double beta,
-              double* C, int ldc);
+void gemm_raw(bool transA,
+              bool transB,
+              int m,
+              int n,
+              int k,
+              double alpha,
+              const double* A,
+              int lda,
+              const double* B,
+              int ldb,
+              double beta,
+              double* C,
+              int ldc);
 
 // One row-major GEMM in a batch: C(m x n) = alpha*op(A)*op(B) + beta*C, where
 // op(A)=A^T if transA (A then k x m), op(B)=B^T if transB (B then n x k). lda/
@@ -90,8 +101,7 @@ struct BatchedPlan {
 };
 BatchedPlan plan_batched_gemm(const std::vector<BatchGemm>& batch);
 // A/B/C are flattened pointer arrays of length plan.total, in plan order.
-void run_batched_gemm(const BatchedPlan& plan, const double** A, const double** B,
-                      double** C);
+void run_batched_gemm(const BatchedPlan& plan, const double** A, const double** B, double** C);
 
 inline DenseMatrix matmul(const DenseMatrix& A, const DenseMatrix& B) {
     DenseMatrix C(A.rows(), B.cols(), 0.0);
@@ -102,7 +112,8 @@ inline DenseMatrix matmul(const DenseMatrix& A, const DenseMatrix& B) {
 inline DenseMatrix transpose(const DenseMatrix& A) {
     DenseMatrix T(A.cols(), A.rows(), 0.0);
     for (int i = 0; i < A.rows(); ++i)
-        for (int j = 0; j < A.cols(); ++j) T(j, i) = A(i, j);
+        for (int j = 0; j < A.cols(); ++j)
+            T(j, i) = A(i, j);
     return T;
 }
 
@@ -112,7 +123,8 @@ inline DenseMatrix kron(const DenseMatrix& A, const DenseMatrix& B) {
     for (int ia = 0; ia < A.rows(); ++ia)
         for (int ja = 0; ja < A.cols(); ++ja) {
             const double av = A(ia, ja);
-            if (av == 0.0) continue;
+            if (av == 0.0)
+                continue;
             for (int ib = 0; ib < B.rows(); ++ib)
                 for (int jb = 0; jb < B.cols(); ++jb)
                     C(ia * B.rows() + ib, ja * B.cols() + jb) = av * B(ib, jb);
@@ -120,4 +132,4 @@ inline DenseMatrix kron(const DenseMatrix& A, const DenseMatrix& B) {
     return C;
 }
 
-}  // namespace dmrg
+} // namespace dmrg

@@ -78,8 +78,6 @@ MPO build_qc_bipartite_mpo(const FCIDUMP& fd);
 // Each operator is (site, kind) with kind: 0 = a^dag_up, 1 = a^dag_dn,
 // 2 = a_up, 3 = a_dn. Jordan-Wigner strings are applied automatically. Used for
 // the spin operators and the RDM/measurement operator strings.
-MPO build_sum_of_strings(
-    int norb,
-    const std::vector<std::pair<double, std::vector<std::pair<int, int>>>>& terms);
+MPO build_sum_of_strings(int norb, const std::vector<std::pair<double, std::vector<std::pair<int, int>>>>& terms);
 
-}  // namespace dmrg
+} // namespace dmrg

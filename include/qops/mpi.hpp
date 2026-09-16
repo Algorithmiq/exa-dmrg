@@ -42,7 +42,11 @@ void qops_mpi_set(long comm_f);
 // the SAME rank (device-residency/stash locality, no cross-rank operand traffic). With a
 // 1-rank communicator everything is owned locally.
 inline int qops_pair_owner(int mi, int mj) {
-    if (mi > mj) { const int t = mi; mi = mj; mj = t; }
+    if (mi > mj) {
+        const int t = mi;
+        mi = mj;
+        mj = t;
+    }
     return static_cast<int>((static_cast<long long>(mj) * (mj + 1) / 2 + mi) % qops_mpi().size);
 }
 
@@ -51,11 +55,13 @@ inline int qops_pair_owner(int mi, int mj) {
 // so the S-value ownership is known WHERE the S is formed (comp_S_region_reduce downloads and
 // unpacks only the owned (i,s) sub-regions — the plan's term slice reads no other S values).
 // build_comp's assembly and the region unpack MUST use this same function.
-inline int qops_s_term_owner(int i, int s) { return qops_pair_owner(i * 2 + s, i * 2 + s); }
+inline int qops_s_term_owner(int i, int s) {
+    return qops_pair_owner(i * 2 + s, i * 2 + s);
+}
 
 // Collectives on the active communicator. All are no-ops when qops_mpi().size == 1, so the
 // single-rank path stays bit-identical to a serial run. Counts above INT_MAX are chunked.
-void qops_allreduce_sum(double* data, std::size_t n);  // in-place elementwise sum
+void qops_allreduce_sum(double* data, std::size_t n); // in-place elementwise sum
 // Sum n_loc·size doubles across the communicator and keep only this rank's block: rank r gets
 // Σ_ranks send[r·n_loc … (r+1)·n_loc). The distributed Davidson completes its σ this way — each
 // rank only ever needs its own slice, so the received volume is 1/size of an all-reduce.
@@ -67,9 +73,9 @@ void qops_reduce_doubles(double* data, std::size_t n, int root);
 // only one rank consumes costs half an all-reduce on the wire, but only if it can still aggregate
 // inside the node first — so a directed completion targets the OWNER'S NODE LEADER and the node
 // hands the result on over its local links.
-int qops_node_leader(int rank);  // the lowest rank sharing `rank`'s host (itself when alone)
-int qops_node_local_rank();      // this rank's index within its host
-int qops_node_local_size();      // ranks sharing this host
+int qops_node_leader(int rank); // the lowest rank sharing `rank`'s host (itself when alone)
+int qops_node_local_rank();     // this rank's index within its host
+int qops_node_local_size();     // ranks sharing this host
 void qops_reduce_scatter_doubles(const double* send, double* recv, std::size_t n_loc);
 // Assemble the concatenation of every rank's n_loc doubles: recv[r·n_loc … ) = rank r's send.
 // The inverse of the above — how the distributed Davidson rebuilds a full Krylov vector for the
@@ -120,4 +126,4 @@ bool qops_nccl_node_comm_split(int color, int key);
 // from an init failure, which is what a gate needs to tell a regression from an unwilling host.
 const char* qops_nccl_skip_reason();
 
-}  // namespace dmrg
+} // namespace dmrg

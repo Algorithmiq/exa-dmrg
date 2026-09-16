@@ -12,9 +12,9 @@
 #include <cstdio>
 #include <vector>
 
-#include "common/cuda_runtime.hpp"  // cuda_available
-#include "qops/cuda_gemm.hpp"
+#include "common/cuda_runtime.hpp" // cuda_available
 #include "common/matrix.hpp"
+#include "qops/cuda_gemm.hpp"
 
 using namespace dmrg;
 
@@ -22,27 +22,33 @@ namespace {
 DenseMatrix rnd(int r, int c, unsigned long& seed) {
     DenseMatrix M(r, c, 0.0);
     for (int i = 0; i < r * c; ++i) {
-        seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
         M.data()[i] = static_cast<double>(seed % 20001) / 10000.0 - 1.0;
     }
     return M;
 }
 double maxdiff(const std::vector<double>& a, const DenseMatrix& b) {
-    if (a.size() != b.data().size()) return 1e9;
+    if (a.size() != b.data().size())
+        return 1e9;
     double d = 0.0;
-    for (std::size_t i = 0; i < a.size(); ++i) d = std::max(d, std::fabs(a[i] - b.data()[i]));
+    for (std::size_t i = 0; i < a.size(); ++i)
+        d = std::max(d, std::fabs(a[i] - b.data()[i]));
     return d;
 }
-}  // namespace
+} // namespace
 
 int main() {
-    if (!cuda_available()) { std::printf("SKIP: test_cuda_resident (no CUDA device)\n"); return 0; }
+    if (!cuda_available()) {
+        std::printf("SKIP: test_cuda_resident (no CUDA device)\n");
+        return 0;
+    }
     unsigned long seed = 12345u;
 
     // Operator pool (uploaded once, single copy each): A(3x4), B(4x5), C(5x3), D(3x2).
     const DenseMatrix A = rnd(3, 4, seed), B = rnd(4, 5, seed), C = rnd(5, 3, seed), D = rnd(3, 2, seed);
-    const std::vector<const double*> op_data = {A.data().data(), B.data().data(), C.data().data(),
-                                                D.data().data()};
+    const std::vector<const double*> op_data = {A.data().data(), B.data().data(), C.data().data(), D.data().data()};
     const std::vector<int> op_size = {12, 20, 15, 6};
 
     // Result pool: res0(3x5), res1(5x5), res2(3x5), res3(4x2).
@@ -65,7 +71,9 @@ int main() {
     const DenseMatrix AB = matmul(A, B);
     const double d0 = maxdiff(res[0], AB);
     const double d1 = maxdiff(res[1], matmul(C, AB));
-    DenseMatrix AB2 = AB; for (double& x : AB2.data()) x *= 2.0;
+    DenseMatrix AB2 = AB;
+    for (double& x : AB2.data())
+        x *= 2.0;
     const double d2 = maxdiff(res[2], AB2);
     const double d3 = maxdiff(res[3], matmul(transpose(A), D));
 
@@ -78,8 +86,12 @@ int main() {
     std::vector<ResidentRed> reds = {{0, 0, 0.5}, {2, 0, -2.0}, {1, 1, 3.0}};
     std::vector<std::vector<double>> out;
     gpu_resident_batched_gemm(op_data, op_size, res_size, gemms, out, out_size, reds);
-    DenseMatrix exp0 = AB; for (double& x : exp0.data()) x *= -3.5;
-    DenseMatrix exp1 = matmul(C, AB); for (double& x : exp1.data()) x *= 3.0;
+    DenseMatrix exp0 = AB;
+    for (double& x : exp0.data())
+        x *= -3.5;
+    DenseMatrix exp1 = matmul(C, AB);
+    for (double& x : exp1.data())
+        x *= 3.0;
     const double r0 = maxdiff(out[0], exp0), r1 = maxdiff(out[1], exp1);
     std::printf("red out0(-3.5·AB)=%.1e out1(3·C·AB)=%.1e\n", r0, r1);
 
@@ -92,23 +104,26 @@ int main() {
     gpu_resident_batched_gemm(op_data, op_size, res_size, gemms, outC, out_size, reds, &ctx);
     double cg = 0.0;
     for (std::size_t i = 0; i < res.size(); ++i)
-        for (std::size_t e = 0; e < res[i].size(); ++e) cg = std::max(cg, std::fabs(res[i][e] - resC[i][e]));
+        for (std::size_t e = 0; e < res[i].size(); ++e)
+            cg = std::max(cg, std::fabs(res[i][e] - resC[i][e]));
     double cr = std::max(maxdiff(outC[0], exp0), maxdiff(outC[1], exp1));
     std::printf("ctx gemm=%.1e ctx red=%.1e\n", cg, cr);
 
     // FORM-on-GPU fusion (pre_reds): form res[0] = 2·A via a pre-reduction (op A → res), then a GEMM
     // res[1] = res[0]·B reads the FORMED res[0] — no host round-trip. res[1] must equal 2·A·B.
-    const std::vector<int> fres_size = {12, 15};  // res[0]=3x4 (=2A), res[1]=3x5 (=2A·B)
-    const std::vector<ResidentGemm> fgemms = {{false, false, 3, 5, 4, 1, 0, 0, 1, 1, 0.0, 0}};  // res[0]·B
-    const std::vector<ResidentRed> preds = {{0, 0, 2.0, 0, false, 0, 0}};  // res[0] += 2·op[A]
+    const std::vector<int> fres_size = {12, 15}; // res[0]=3x4 (=2A), res[1]=3x5 (=2A·B)
+    const std::vector<ResidentGemm> fgemms = {{false, false, 3, 5, 4, 1, 0, 0, 1, 1, 0.0, 0}}; // res[0]·B
+    const std::vector<ResidentRed> preds = {{0, 0, 2.0, 0, false, 0, 0}};                      // res[0] += 2·op[A]
     std::vector<std::vector<double>> fout;
     gpu_resident_batched_gemm(op_data, op_size, fres_size, fgemms, fout, {}, {}, nullptr, preds);
-    DenseMatrix AB2f = AB; for (double& x : AB2f.data()) x *= 2.0;
+    DenseMatrix AB2f = AB;
+    for (double& x : AB2f.data())
+        x *= 2.0;
     const double dpre = maxdiff(fout[1], AB2f);
     std::printf("pre_red(res[1]=2A·B)=%.1e\n", dpre);
 
-    const bool ok = d0 < 1e-10 && d1 < 1e-10 && d2 < 1e-10 && d3 < 1e-10 && r0 < 1e-10 && r1 < 1e-10 &&
-                    cg < 1e-12 && cr < 1e-10 && dpre < 1e-10;
+    const bool ok = d0 < 1e-10 && d1 < 1e-10 && d2 < 1e-10 && d3 < 1e-10 && r0 < 1e-10 && r1 < 1e-10 && cg < 1e-12
+                    && cr < 1e-10 && dpre < 1e-10;
     std::printf("test_cuda_resident: %s\n", ok ? "OK" : "FAIL");
     return ok ? 0 : 1;
 }

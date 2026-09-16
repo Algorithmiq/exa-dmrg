@@ -11,7 +11,7 @@
 #include "common/matrix.hpp"
 #include "common/quantum_number.hpp"
 #include "qops/blocksparse.hpp"
-#include "qops/renorm_bs.hpp"  // BlockC (block-sparse truncation matrix) for grow_renorm_bs
+#include "qops/renorm_bs.hpp" // BlockC (block-sparse truncation matrix) for grow_renorm_bs
 
 // Core operator layer of the complementary-operator ("qops") engine: the explicit small-block
 // operator algebra (dense 4^m Fock space — the exact reference the whole engine is unit-tested
@@ -33,9 +33,7 @@ enum SpinLabel { ALPHA = 0, BETA = 1 };
 struct Integrals {
     const FCIDUMP* fd = nullptr;
     double h(int p, int q, int sp = 0) const { return fd->h1(p, q, sp); }
-    double v(int p, int q, int r, int s, int s1 = 0, int s2 = 0) const {
-        return fd->h2(p, q, r, s, s1, s2);
-    }
+    double v(int p, int q, int r, int s, int s1 = 0, int s2 = 0) const { return fd->h2(p, q, r, s, s1, s2); }
 };
 
 // Elementary second-quantized operators of one block (a contiguous set of
@@ -44,8 +42,8 @@ struct Integrals {
 // convention matches build_full_hamiltonian: the first orbital of the block is the
 // most significant tensor factor, the parity string sits on orbitals to the left.
 struct ExplicitBlock {
-    std::vector<int> orbs;  // global orbital indices, ascending
-    int dim = 0;            // 4^orbs.size()
+    std::vector<int> orbs; // global orbital indices, ascending
+    int dim = 0;           // 4^orbs.size()
 
     // des[i][s] = a_{orbs[i], s}; cre[i][s] = a†_{orbs[i], s}  (dim x dim).
     std::vector<std::array<DenseMatrix, 2>> des;
@@ -70,8 +68,7 @@ ExplicitBlock build_explicit_block(const std::vector<int>& orbs);
 // P^L = diag((-1)^N). For a TRUNCATED/renormalized L the basis index is NOT an
 // occupation pattern, so the caller MUST pass the qn-derived N here; nullptr falls
 // back to decoding the index (valid only for an untruncated, occupation-indexed L).
-ExplicitBlock grow_block(const ExplicitBlock& L, int new_orb,
-                         const std::vector<int>* NL = nullptr);
+ExplicitBlock grow_block(const ExplicitBlock& L, int new_orb, const std::vector<int>* NL = nullptr);
 
 // Block Hamiltonian on a block X (only the orbitals in the block contribute):
 //   H^X = Σ_{ij∈X,σ} h_ij a†_iσ a_jσ
@@ -93,10 +90,8 @@ std::vector<int> block_particle_numbers(const ExplicitBlock& blk);
 //   Q_ij^{X,στ} = δ_στ Σ_{kl∈X,λ} (ij|kl) a†_kλ a_lλ − Σ_{kl∈X} (il|kj) a†_kτ a_lσ
 //                (the δ_στ on the Coulomb term: it pairs only with the equal-spin B^{σσ})
 DenseMatrix comp_S(const ExplicitBlock& X, const Integrals& ints, int i, int sigma);
-DenseMatrix comp_P(const ExplicitBlock& X, const Integrals& ints, int i, int j,
-                   int s, int t);
-DenseMatrix comp_Q(const ExplicitBlock& X, const Integrals& ints, int i, int j,
-                   int s, int t);
+DenseMatrix comp_P(const ExplicitBlock& X, const Integrals& ints, int i, int j, int s, int t);
+DenseMatrix comp_Q(const ExplicitBlock& X, const Integrals& ints, int i, int j, int s, int t);
 
 // Operator family and its quantum-number selection rule (the STRUCTURAL block-sparsity
 // pattern; no magnitude tolerance). a† adds (ΔN,Δ2Sz) = (+1, σ), with σ(↑)=+1, σ(↓)=−1.
@@ -104,29 +99,43 @@ DenseMatrix comp_Q(const ExplicitBlock& X, const Integrals& ints, int i, int j,
 //   Q = Σ_λ a†_λ a_λ − a†_t a_s : {(0,0), (0, σt−σs)}  (two shifts unless s=t)   H : (0,0)
 enum class OpKind { A, B, P, Q, S, H };
 
-inline int two_sz_of_spin(int s) { return s == 0 ? +1 : -1; }
+inline int two_sz_of_spin(int s) {
+    return s == 0 ? +1 : -1;
+}
 
 inline std::vector<SZ> op_allowed_dq(OpKind kind, int s, int t) {
     const int ss = two_sz_of_spin(s);
     switch (kind) {
-        case OpKind::A: return {SZ(+2, ss + two_sz_of_spin(t))};
-        case OpKind::B: return {SZ(0, ss - two_sz_of_spin(t))};
-        case OpKind::P: return {SZ(-2, -ss - two_sz_of_spin(t))};
-        case OpKind::S: return {SZ(-1, -ss)};
+        case OpKind::A:
+            return {SZ(+2, ss + two_sz_of_spin(t))};
+        case OpKind::B:
+            return {SZ(0, ss - two_sz_of_spin(t))};
+        case OpKind::P:
+            return {SZ(-2, -ss - two_sz_of_spin(t))};
+        case OpKind::S:
+            return {SZ(-1, -ss)};
         case OpKind::Q: {
             std::vector<SZ> v{SZ(0, 0)};
             const SZ d(0, two_sz_of_spin(t) - ss);
-            if (!(d == v[0])) v.push_back(d);
+            if (!(d == v[0]))
+                v.push_back(d);
             return v;
         }
-        case OpKind::H: return {SZ(0, 0)};
+        case OpKind::H:
+            return {SZ(0, 0)};
     }
     return {};
 }
 
 // Spins carried by an operator key: A/B/P/Q keys are (gi,gj,s,t); S keys are (gi,s).
-inline void op_key_spins(const std::array<int, 4>& k, int& s, int& t) { s = k[2]; t = k[3]; }
-inline void op_key_spins(const std::array<int, 2>& k, int& s, int& t) { s = k[1]; t = 0; }
+inline void op_key_spins(const std::array<int, 4>& k, int& s, int& t) {
+    s = k[2];
+    t = k[3];
+}
+inline void op_key_spins(const std::array<int, 2>& k, int& s, int& t) {
+    s = k[1];
+    t = 0;
+}
 
 // Block-sparse store for a family of operators that all share ONE renormalized
 // basis on both indices (bra == ket): the block's (N,2Sz)-sectored M-dim basis.
@@ -138,9 +147,9 @@ inline void op_key_spins(const std::array<int, 2>& k, int& s, int& t) { s = k[1]
 template <class Key>
 struct OpStore {
     std::map<Key, BlockSparseOp> m;
-    std::vector<SecRange> secs;  // sector ranges of the (shared) bra=ket basis
-    int dim = 0;                 // M (basis dimension)
-    OpKind kind = OpKind::H;     // operator family → QN selection rule
+    std::vector<SecRange> secs; // sector ranges of the (shared) bra=ket basis
+    int dim = 0;                // M (basis dimension)
+    OpKind kind = OpKind::H;    // operator family → QN selection rule
 
     void setbasis(std::vector<SecRange> s, int d, OpKind k) {
         secs = std::move(s);
@@ -162,7 +171,9 @@ struct OpStore {
 
 // QN selection shifts of the elementary site operators (braS.q − ketS.q):
 // cre = a†_σ adds an electron of spin σ (α→+1, β→−1).
-inline SZ dq_cre(int s) { return SZ(+1, s == 0 ? +1 : -1); }
+inline SZ dq_cre(int s) {
+    return SZ(+1, s == 0 ? +1 : -1);
+}
 
 // A renormalized DMRG block: the operators carried by a block of orbitals in its
 // (possibly truncated, M-dimensional) renormalized many-body basis. Normal
@@ -171,17 +182,17 @@ inline SZ dq_cre(int s) { return SZ(+1, s == 0 ? +1 : -1); }
 // All operators are stored block-sparse. INVARIANT: des = cre^T exactly (every producer
 // constructs it that way), which lets the serializer regenerate des on load.
 struct RenormBlock {
-    ExplicitBlock e;          // orbs, dim; e.des/e.cre are the DENSE explicit ops, populated only
-                              // during the explicit construction (init m=1) — NOT for renormalized
-                              // blocks, which carry the block-sparse cre/des/H below.
-    std::vector<SZ> qn;       // SZ quantum number of each basis state (length dim)
-    std::vector<SecRange> secs;               // sector ranges of the renormalized basis
-    OpStore<std::array<int, 4>> A, B, P, Q;  // (gi,gj,s,t)
-    OpStore<std::array<int, 2>> S;            // (gi,s)
+    ExplicitBlock e;                        // orbs, dim; e.des/e.cre are the DENSE explicit ops, populated only
+                                            // during the explicit construction (init m=1) — NOT for renormalized
+                                            // blocks, which carry the block-sparse cre/des/H below.
+    std::vector<SZ> qn;                     // SZ quantum number of each basis state (length dim)
+    std::vector<SecRange> secs;             // sector ranges of the renormalized basis
+    OpStore<std::array<int, 4>> A, B, P, Q; // (gi,gj,s,t)
+    OpStore<std::array<int, 2>> S;          // (gi,s)
     // Block-sparse renormalized site operators (the M²-scaling storage, kept block-sparse so a
     // renormalized block is ~M²/S, not dense M²). cre[i][s] = a†, des[i][s] = a, over `secs`.
     std::vector<std::array<BlockSparseOp, 2>> cre, des;
-    BlockSparseOp H;          // block H, block-sparse (Δq = 0)
+    BlockSparseOp H; // block H, block-sparse (Δq = 0)
     // A/B host-offload marker: the A/B stores hold compact STUBS (diag column + true dims,
     // bs_to_stub) — the real data lives in the pager's per-op AB file and/or the device stash.
     // Consumers that read A/B VALUES from the host must hydrate first (driver hydrate rule /
@@ -233,16 +244,20 @@ inline Fetched2 fetch2(const OpStore<std::array<int, 4>>& S, std::array<int, 4> 
         return {it == S.m.end() ? nullptr : &it->second, 1.0, false};
     }
     const auto it = S.m.find({k[1], k[0], k[3], k[2]});
-    if (it == S.m.end()) return {nullptr, 1.0, false};
+    if (it == S.m.end())
+        return {nullptr, 1.0, false};
     return anti ? Fetched2{&it->second, -1.0, false} : Fetched2{&it->second, 1.0, true};
 }
-inline Fetched2 fetch_A(const RenormBlock& X, std::array<int, 4> k) { return fetch2(X.A, k, true); }
-inline Fetched2 fetch_B(const RenormBlock& X, std::array<int, 4> k) { return fetch2(X.B, k, false); }
+inline Fetched2 fetch_A(const RenormBlock& X, std::array<int, 4> k) {
+    return fetch2(X.A, k, true);
+}
+inline Fetched2 fetch_B(const RenormBlock& X, std::array<int, 4> k) {
+    return fetch2(X.B, k, false);
+}
 
 // Initial single-orbital block (explicit), with complementary operators built for
 // the given external orbitals.
-RenormBlock init_renorm_block(int orb, const Integrals& ints,
-                              const std::vector<int>& externals);
+RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<int>& externals);
 
 // Vacuum boundary block (dim 1, |0>, no orbitals): the "L block" before bond 0 and the
 // "R block" after bond K-2, so edge bonds become regular dot-block builds and the matvec
@@ -259,15 +274,21 @@ RenormBlock init_vacuum_block(const std::vector<int>& externals);
 // 4·dim materialization) and renormalized by the factored truncation
 //     O_Y = Σ_{a,b} C_aᵀ O_{ab} C_b ,   C_a[x,m] = C[x*4 + a, m]
 // which equals Cᵀ·(4·dim operator)·C bit-for-bit but never forms it.
-RenormBlock grow_renorm(const RenormBlock& X, int p, const Integrals& ints,
-                        const std::vector<int>& externals, const DenseMatrix& C);
+RenormBlock grow_renorm(const RenormBlock& X,
+                        int p,
+                        const Integrals& ints,
+                        const std::vector<int>& externals,
+                        const DenseMatrix& C);
 
 // Grow a block to the LEFT by orbital p (must be smaller than all of X.e.orbs):
 // X' = {p} ⊗ X, with p the most-significant (leftmost) tensor factor. The mirror of
 // grow_renorm — the environment block of a backward two-site sweep. Same C / externals
 // conventions; env dot slices are C_c[r,m] = C[c*dim + r, m] (dot most significant).
-RenormBlock grow_renorm_left(const RenormBlock& X, int p, const Integrals& ints,
-                             const std::vector<int>& externals, const DenseMatrix& C);
+RenormBlock grow_renorm_left(const RenormBlock& X,
+                             int p,
+                             const Integrals& ints,
+                             const std::vector<int>& externals,
+                             const DenseMatrix& C);
 
 // Block-sparse counterparts of grow_renorm / grow_renorm_left: the truncation is a BlockC
 // (the 4 dot-slices of C, block-sparse) and the renormalized A/B/P/Q/S operators are formed by
@@ -276,12 +297,18 @@ RenormBlock grow_renorm_left(const RenormBlock& X, int p, const Integrals& ints,
 // projection are FUSED: each dot-extended operator is projected into the result the moment it
 // is built, so the full 4·M operator set never coexists in RAM. An empty C (lossless) delegates
 // to the dense grow_renorm (warm-up only, block dim ≤ max_bond). Bit-exact to the dense grow.
-RenormBlock grow_renorm_bs(const RenormBlock& X, int p, const Integrals& ints,
-                           const std::vector<int>& externals, const BlockC& C);
-RenormBlock grow_renorm_left_bs(const RenormBlock& X, int p, const Integrals& ints,
-                                const std::vector<int>& externals, const BlockC& C);
+RenormBlock grow_renorm_bs(const RenormBlock& X,
+                           int p,
+                           const Integrals& ints,
+                           const std::vector<int>& externals,
+                           const BlockC& C);
+RenormBlock grow_renorm_left_bs(const RenormBlock& X,
+                                int p,
+                                const Integrals& ints,
+                                const std::vector<int>& externals,
+                                const BlockC& C);
 
-class GpuBondCtx;  // per-bond device-resident operator context (qops/cuda_gemm.hpp)
+class GpuBondCtx; // per-bond device-resident operator context (qops/cuda_gemm.hpp)
 
 // GPU renormalization: same result as grow_renorm_bs / grow_renorm_left_bs, but ALL operator
 // families (cre/A/B + S + H) are formed directly from X's stored qops and projected in one
@@ -339,15 +366,23 @@ void qops_hydrate_cd_wait();
 // A caller that needs many operators materializes them in a serial pass before its threads start.
 BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub);
 
-RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
-                               const std::vector<int>& externals, const BlockC& C,
-                               const GpuBondCtx* in_ctx = nullptr, GpuBondCtx* out_ctx = nullptr,
+RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,
+                               int p,
+                               const Integrals& ints,
+                               const std::vector<int>& externals,
+                               const BlockC& C,
+                               const GpuBondCtx* in_ctx = nullptr,
+                               GpuBondCtx* out_ctx = nullptr,
                                const std::function<void()>& on_sources_done = {},
                                bool form_pq = true,
                                std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill = nullptr);
-RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
-                                    const std::vector<int>& externals, const BlockC& C,
-                                    const GpuBondCtx* in_ctx = nullptr, GpuBondCtx* out_ctx = nullptr,
+RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
+                                    int p,
+                                    const Integrals& ints,
+                                    const std::vector<int>& externals,
+                                    const BlockC& C,
+                                    const GpuBondCtx* in_ctx = nullptr,
+                                    GpuBondCtx* out_ctx = nullptr,
                                     const std::function<void()>& on_sources_done = {},
                                     bool form_pq = true,
                                     std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill = nullptr);
@@ -356,5 +391,4 @@ RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals
 // O -> Cᵀ O C. Used by the warm-up to cap a freshly grown (untruncated) block at M.
 RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C);
 
-
-}  // namespace dmrg
+} // namespace dmrg

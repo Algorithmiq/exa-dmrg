@@ -11,48 +11,57 @@
 #include <map>
 #include <vector>
 
-#include "common/cprof.hpp"  // prof_level — per-bond [COMPB] term-count line at profiling>=2
-#include "qops/bsprof.hpp"
-#include "qops/mpi.hpp"      // qops_mpi — the per-rank term slice
+#include "common/cprof.hpp" // prof_level — per-bond [COMPB] term-count line at profiling>=2
 #include "comp_internal.hpp"
+#include "qops/bsprof.hpp"
+#include "qops/mpi.hpp" // qops_mpi — the per-rank term slice
 
 namespace dmrg {
 
 namespace {
 // Dot-state transitions (c_in → c_out, value) of a 4×4 centre-site operator (or the
 // identity if O is null): tr=hc ⇒ O(c_in,c_out), else O(c_out,c_in).
-void dot_transitions(const DenseMatrix* O, bool hc, std::vector<std::array<int, 2>>& io,
-                     std::vector<double>& val) {
+void dot_transitions(const DenseMatrix* O, bool hc, std::vector<std::array<int, 2>>& io, std::vector<double>& val) {
     io.clear();
     val.clear();
     if (!O) {
-        for (int c = 0; c < 4; ++c) { io.push_back({c, c}); val.push_back(1.0); }
+        for (int c = 0; c < 4; ++c) {
+            io.push_back({c, c});
+            val.push_back(1.0);
+        }
         return;
     }
     for (int cout = 0; cout < 4; ++cout)
         for (int cin = 0; cin < 4; ++cin) {
             const double v = hc ? (*O)(cin, cout) : (*O)(cout, cin);
-            if (v != 0.0) { io.push_back({cin, cout}); val.push_back(v); }
+            if (v != 0.0) {
+                io.push_back({cin, cout});
+                val.push_back(v);
+            }
         }
 }
 
 // Per-dot-pair input lookup: in[c1*4+c2][(l-sector, r-sector)] → Ψ block. Blocks whose
 // sectors are not in this bond's basis are skipped: a stale cross-sweep guess lives in a
 // different (re-grown) basis — those blocks just don't contribute; Davidson refines the guess.
-std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> psi_block_lookup(
-    const DotBlockVec& psi, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs) {
-    std::map<int, int> lOf, rOf;  // sector start offset → sector index
-    for (int i = 0; i < static_cast<int>(Ls.size()); ++i) lOf[Ls[i].start] = i;
-    for (int j = 0; j < static_cast<int>(Rs.size()); ++j) rOf[Rs[j].start] = j;
+std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> psi_block_lookup(const DotBlockVec& psi,
+                                                                                   const std::vector<SecRange>& Ls,
+                                                                                   const std::vector<SecRange>& Rs) {
+    std::map<int, int> lOf, rOf; // sector start offset → sector index
+    for (int i = 0; i < static_cast<int>(Ls.size()); ++i)
+        lOf[Ls[i].start] = i;
+    for (int j = 0; j < static_cast<int>(Rs.size()); ++j)
+        rOf[Rs[j].start] = j;
     std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> in;
     for (int cc = 0; cc < 16; ++cc)
         for (const BlockVec::Blk& bk : psi.blk[cc].blocks) {
             const auto li = lOf.find(bk.r0), ri = rOf.find(bk.c0);
-            if (li != lOf.end() && ri != rOf.end()) in[cc][{li->second, ri->second}] = &bk.m;
+            if (li != lOf.end() && ri != rOf.end())
+                in[cc][{li->second, ri->second}] = &bk.m;
         }
     return in;
 }
-}  // namespace
+} // namespace
 
 void CompBatched::build(CompH&& src) {
     h = std::move(src);
@@ -67,13 +76,16 @@ void CompBatched::build(CompH&& src) {
         for (std::size_t a = 0; a < io1.size(); ++a)
             for (std::size_t b = 0; b < io2.size(); ++b) {
                 const double w = q.coeff * v1[a] * v2[b];
-                if (w == 0.0) continue;
+                if (w == 0.0)
+                    continue;
                 Term t;
-                t.c1 = io1[a][0]; t.c1p = io1[a][1];
-                t.c2 = io2[b][0]; t.c2p = io2[b][1];
+                t.c1 = io1[a][0];
+                t.c1p = io1[a][1];
+                t.c2 = io2[b][0];
+                t.c2p = io2[b][1];
                 t.w = w;
-                t.OL = q.OL;   // M_L×M_L block-sparse (nullptr = identity on l)
-                t.OR = q.ORr;  // M_R×M_R block-sparse (nullptr = identity on r)
+                t.OL = q.OL;  // M_L×M_L block-sparse (nullptr = identity on l)
+                t.OR = q.ORr; // M_R×M_R block-sparse (nullptr = identity on r)
                 t.hc = q.hc;
                 t.odd = q.odd;
                 t.owner = q.owner;
@@ -89,10 +101,11 @@ void CompBatched::build(CompH&& src) {
     // pointing at the ORIGINAL operator — no parity-scaled operator copies exist anywhere.
     // Only the c1'-dot part of the parity is constant per TERM, so it folds into the weight here.
     {
-        const double sdot[4] = {1.0, -1.0, -1.0, 1.0};  // (-1)^{N_dot(c)}
+        const double sdot[4] = {1.0, -1.0, -1.0, 1.0}; // (-1)^{N_dot(c)}
         for (int t = 0; t < nterm; ++t) {
             Term& tm = terms[t];
-            if (tm.hc && tm.odd && tm.OL) tm.w *= sdot[tm.c1p];
+            if (tm.hc && tm.odd && tm.OL)
+                tm.w *= sdot[tm.c1p];
         }
     }
 
@@ -107,47 +120,56 @@ void CompBatched::build(CompH&& src) {
     // within each owner. Single rank ⇒ untouched list, [0, nterm) — bit-identical serial path.
     const MpiCtx& mpi = qops_mpi();
     if (mpi.size > 1)
-        std::stable_sort(terms.begin(), terms.end(),
-                         [](const Term& a, const Term& b) { return a.owner < b.owner; });
+        std::stable_sort(terms.begin(), terms.end(), [](const Term& a, const Term& b) { return a.owner < b.owner; });
     t_lo = t_hi = 0;
     for (int t = 0; t < nterm; ++t) {
-        if (terms[t].owner < mpi.rank) t_lo = t + 1;
-        if (terms[t].owner <= mpi.rank) t_hi = t + 1;
+        if (terms[t].owner < mpi.rank)
+            t_lo = t + 1;
+        if (terms[t].owner <= mpi.rank)
+            t_hi = t + 1;
     }
-    if (prof_level() >= 2)  // per-bond term-count diagnostic (with the other per-bond blocks)
+    if (prof_level() >= 2) // per-bond term-count diagnostic (with the other per-bond blocks)
         std::fprintf(stderr, "[COMPB] ML=%d MR=%d mu=%zu nterm=%d\n", ML, MR, h.mu.size(), nterm);
 }
 
 DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
-    if (use_gpu_) {  // block-sparse device executor (plan + GpuCompBs built once per bond)
+    if (use_gpu_) { // block-sparse device executor (plan + GpuCompBs built once per bond)
         const bool prof = bsprof_on();
         ensure_gpu_bs();
         const double t0 = prof ? bsprof_now() : 0.0;
         std::vector<double> ppsi = pack_psi(*bsplan_, psi);
         std::vector<double> psig(bsplan_->total_sig, 0.0);
-        if (prof) bsprof_add(BsPhase::Pack, bsprof_now() - t0);
-        gpu_bs_->apply(ppsi.data(), psig.data());  // H2D / Gemm / Kern / D2H timed inside
+        if (prof)
+            bsprof_add(BsPhase::Pack, bsprof_now() - t0);
+        gpu_bs_->apply(ppsi.data(), psig.data()); // H2D / Gemm / Kern / D2H timed inside
         const double t2 = prof ? bsprof_now() : 0.0;
         DotBlockVec out = unpack_sig(*bsplan_, psig);
-        if (prof) bsprof_add(BsPhase::Unpack, bsprof_now() - t2);
+        if (prof)
+            bsprof_add(BsPhase::Unpack, bsprof_now() - t2);
         return out;
     }
-    const std::vector<SecRange>& Ls = h.sysSecs;  // L-block sectors (O^L bra/ket index)
-    const std::vector<SecRange>& Rs = h.envSecs;  // R-block sectors (O^R bra/ket index)
+    const std::vector<SecRange>& Ls = h.sysSecs; // L-block sectors (O^L bra/ket index)
+    const std::vector<SecRange>& Rs = h.envSecs; // R-block sectors (O^R bra/ket index)
     const auto in = psi_block_lookup(psi, Ls, Rs);
 
     using BMap = std::map<std::pair<int, int>, DenseMatrix>;
     auto acc = [](BMap& M, std::pair<int, int> key, const DenseMatrix& P) {
         auto it = M.find(key);
-        if (it == M.end()) { M.emplace(key, P); return; }
+        if (it == M.end()) {
+            M.emplace(key, P);
+            return;
+        }
         auto& d = it->second.data();
         const auto& s = P.data();
-        for (std::size_t e = 0; e < d.size(); ++e) d[e] += s[e];
+        for (std::size_t e = 0; e < d.size(); ++e)
+            d[e] += s[e];
     };
     auto scaled = [](const DenseMatrix& A, double s) {
-        if (s == 1.0) return A;
+        if (s == 1.0)
+            return A;
         DenseMatrix B = A;
-        for (double& x : B.data()) x *= s;
+        for (double& x : B.data())
+            x *= s;
         return B;
     };
     std::array<BMap, 16> out;
@@ -157,19 +179,22 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
     for (int t = t_lo; t < t_hi; ++t) {
         const Term& tm = terms[t];
         const int cc = tm.c1 * 4 + tm.c2, ccp = tm.c1p * 4 + tm.c2p;
-        const bool negIn = tm.odd && !tm.hc;  // input sys-coupling parity (else on the output side)
+        const bool negIn = tm.odd && !tm.hc; // input sys-coupling parity (else on the output side)
 
         // stage 1: U(l-sec, r'-sec) = op(O^R) on input(l-sec, r-sec), with the input parity sign.
         BMap U;
         for (const auto& [key, mp] : in[cc]) {
             const int li = key.first, rj = key.second;
             const double sgn = (negIn && ((Ls[li].q.n + kSiteN[tm.c1]) & 1)) ? -1.0 : 1.0;
-            if (!tm.OR) { acc(U, {li, rj}, scaled(*mp, sgn)); continue; }
+            if (!tm.OR) {
+                acc(U, {li, rj}, scaled(*mp, sgn));
+                continue;
+            }
             const BlockSparseOp& O = *tm.OR;
             for (int o = 0; o < O.nblocks(); ++o) {
-                if (!tm.hc && O.ket[o] == rj)  // op = O^Rᵀ : out r' = bra, contract ket
+                if (!tm.hc && O.ket[o] == rj) // op = O^Rᵀ : out r' = bra, contract ket
                     acc(U, {li, O.bra[o]}, scaled(matmul(*mp, transpose(O.blk[o])), sgn));
-                else if (tm.hc && O.bra[o] == rj)  // op = O^R : out r' = ket, contract bra
+                else if (tm.hc && O.bra[o] == rj) // op = O^R : out r' = ket, contract bra
                     acc(U, {li, O.ket[o]}, scaled(matmul(*mp, O.blk[o]), sgn));
             }
         }
@@ -179,19 +204,23 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
         BMap V;
         for (const auto& [key, Um] : U) {
             const int li = key.first, rj = key.second;
-            if (!tm.OL) { acc(V, {li, rj}, Um); continue; }
+            if (!tm.OL) {
+                acc(V, {li, rj}, Um);
+                continue;
+            }
             const BlockSparseOp& O = *tm.OL;
             for (int o = 0; o < O.nblocks(); ++o) {
-                if (!tm.hc && O.ket[o] == li)  // op = O^L : out l' = bra, contract ket
+                if (!tm.hc && O.ket[o] == li) // op = O^L : out l' = bra, contract ket
                     acc(V, {O.bra[o], rj}, matmul(O.blk[o], Um));
-                else if (tm.hc && O.bra[o] == li) {  // op = O^Lᵀ : out l' = ket, contract bra
+                else if (tm.hc && O.bra[o] == li) { // op = O^Lᵀ : out l' = ket, contract bra
                     const double s2 = (sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0;
                     acc(V, {O.ket[o], rj}, scaled(matmul(transpose(O.blk[o]), Um), s2));
                 }
             }
         }
         // reduction (Eq. 13): σ(c1',c2')(l'-sec, r'-sec) += ζ_t · V.
-        for (const auto& [key, Vm] : V) acc(out[ccp], key, scaled(Vm, tm.w));
+        for (const auto& [key, Vm] : V)
+            acc(out[ccp], key, scaled(Vm, tm.w));
     }
 
     // Emit the CANONICAL target-sector structure (all allowed (l-sec, r-sec) blocks per output dot
@@ -204,8 +233,7 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
         if (it != M.end())
             sig.blk[cc].blocks.push_back({Ls[li].start, Rs[rj].start, std::move(it->second)});
         else
-            sig.blk[cc].blocks.push_back(
-                {Ls[li].start, Rs[rj].start, DenseMatrix(Ls[li].len, Rs[rj].len, 0.0)});
+            sig.blk[cc].blocks.push_back({Ls[li].start, Rs[rj].start, DenseMatrix(Ls[li].len, Rs[rj].len, 0.0)});
     });
     return sig;
 }
@@ -263,8 +291,7 @@ DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotB
                 for (int j = 0; j < e.cols; ++j) {
                     double s = 0.0;
                     for (int kk = 0; kk < e.k; ++kk)
-                        s += A[i * e.a_ld + kk] *
-                             (e.transB ? B[j * e.b_ld + kk] : B[kk * e.b_ld + j]);
+                        s += A[i * e.a_ld + kk] * (e.transB ? B[j * e.b_ld + kk] : B[kk * e.b_ld + j]);
                     C[i * e.cols + j] += e.sgn * s;
                 }
         }
@@ -288,7 +315,8 @@ DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotB
             const GpuCompBsPlan::Red& r = plan.red[ri];
             const double* Vp = (r.from_u ? U.data() : V.data()) + r.v_off;
             double* Sp = S.data() + r.s_off;
-            for (int i = 0; i < r.rows * r.cols; ++i) Sp[i] += r.zeta * Vp[i];
+            for (int i = 0; i < r.rows * r.cols; ++i)
+                Sp[i] += r.zeta * Vp[i];
         }
     }
     return unpack_sig(plan, S);
@@ -301,7 +329,7 @@ DotBlockVec CompBatched::diagonal_bs() const {
     auto bsdiag = [](const BlockSparseOp* p, const std::vector<SecRange>& secs, int dim, bool par) {
         std::vector<double> v(dim, 0.0);
         if (!p) {
-            std::fill(v.begin(), v.end(), 1.0);  // identity
+            std::fill(v.begin(), v.end(), 1.0); // identity
             return v;
         }
         for (int i = 0; i < p->nblocks(); ++i)
@@ -310,7 +338,7 @@ DotBlockVec CompBatched::diagonal_bs() const {
                 const double sg = (par && (sr.q.n & 1)) ? -1.0 : 1.0;
                 for (int x = 0; x < sr.len; ++x)
                     v[sr.start + x] =
-                        sg * (p->shell() ? p->blk[i](x, 0) : p->blk[i](x, x));  // compact shell: blk IS the diag
+                        sg * (p->shell() ? p->blk[i](x, 0) : p->blk[i](x, x)); // compact shell: blk IS the diag
             }
         return v;
     };
@@ -329,8 +357,8 @@ DotBlockVec CompBatched::diagonal_bs() const {
     // Canonical target structure (== apply_bs's output block set), zeroed.
     DotBlockVec dv;
     for_each_canonical_block(h.target, h.sysSecs, h.envSecs, [&](int cc, int li, int rj) {
-        dv.blk[cc].blocks.push_back({h.sysSecs[li].start, h.envSecs[rj].start,
-                                     DenseMatrix(h.sysSecs[li].len, h.envSecs[rj].len, 0.0)});
+        dv.blk[cc].blocks.push_back(
+            {h.sysSecs[li].start, h.envSecs[rj].start, DenseMatrix(h.sysSecs[li].len, h.envSecs[rj].len, 0.0)});
     });
     // Accumulate the diagonal terms straight into the blocks. PARALLEL OVER BLOCKS: group the
     // diagonal dot-transition terms per cc and pre-fill the diag caches sequentially (the maps
@@ -342,14 +370,16 @@ DotBlockVec CompBatched::diagonal_bs() const {
     std::array<std::vector<const Term*>, 16> diag_terms;
     for (int ti = t_lo; ti < t_hi; ++ti) {
         const Term& t = terms[ti];
-        if (t.c1 != t.c1p || t.c2 != t.c2p) continue;  // only diagonal dot transitions
-        getL(t.OL, t.hc && t.odd && t.OL);  // pre-fill the caches (sequential)
+        if (t.c1 != t.c1p || t.c2 != t.c2p)
+            continue;                      // only diagonal dot transitions
+        getL(t.OL, t.hc && t.odd && t.OL); // pre-fill the caches (sequential)
         getR(t.OR);
         diag_terms[t.c1 * 4 + t.c2].push_back(&t);
     }
     for (int cc = 0; cc < 16; ++cc) {
         const std::vector<const Term*>& tl = diag_terms[cc];
-        if (tl.empty()) continue;
+        if (tl.empty())
+            continue;
         BlockVec& bv = dv.blk[cc];
 #pragma omp parallel for schedule(dynamic, 1)
         for (std::size_t bi = 0; bi < bv.blocks.size(); ++bi) {
@@ -360,8 +390,10 @@ DotBlockVec CompBatched::diagonal_bs() const {
                 const std::vector<double>& OR = getR(t.OR);
                 for (int i = 0; i < blk.m.rows(); ++i) {
                     const double wl = t.w * OL[blk.r0 + i];
-                    if (wl == 0.0) continue;
-                    for (int j = 0; j < blk.m.cols(); ++j) blk.m(i, j) += wl * OR[blk.c0 + j];
+                    if (wl == 0.0)
+                        continue;
+                    for (int j = 0; j < blk.m.cols(); ++j)
+                        blk.m(i, j) += wl * OR[blk.c0 + j];
                 }
             }
         }
@@ -369,4 +401,4 @@ DotBlockVec CompBatched::diagonal_bs() const {
     return dv;
 }
 
-}  // namespace dmrg
+} // namespace dmrg

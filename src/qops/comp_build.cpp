@@ -11,23 +11,30 @@
 #include <vector>
 
 #include "common/cprof.hpp"
-#include "common/site.hpp"  // make_site_operators (centre-site parity dot for the relocated coupling)
-#include "qops/config.hpp"  // qops_cfg().s_device_reduce — broadcast force flag (rank-uniform)
-#include "qops/cuda_gemm.hpp"  // qops_nccl_available — device-region-reduce transport gate
-#include "qops/mpi.hpp"   // qops_pair_owner / qops_mpi — µ-term ownership
-#include "qops/mpi_ops.hpp"  // qops_allreduce_bsops — the matvec-S fac completion
+#include "common/site.hpp"    // make_site_operators (centre-site parity dot for the relocated coupling)
+#include "qops/config.hpp"    // qops_cfg().s_device_reduce — broadcast force flag (rank-uniform)
+#include "qops/cuda_gemm.hpp" // qops_nccl_available — device-region-reduce transport gate
+#include "qops/mpi.hpp"       // qops_pair_owner / qops_mpi — µ-term ownership
+#include "qops/mpi_ops.hpp"   // qops_allreduce_bsops — the matvec-S fac completion
 
 namespace dmrg {
 
-CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
-                   const Integrals& ints, int n_elec, int two_sz, bool sys_normal, bool comp_shell,
-                   const GpuBondCtx* ab_ctx) {
-
+CompH build_comp(const RenormBlock& Lb,
+                 int c1,
+                 const RenormBlock& Rb,
+                 int c2,
+                 const Integrals& ints,
+                 int n_elec,
+                 int two_sz,
+                 bool sys_normal,
+                 bool comp_shell,
+                 const GpuBondCtx* ab_ctx) {
     CompH h;
     h.target = SZ{n_elec, two_sz};
     // sys externals = env orbitals {c2}∪R; env externals = sys orbitals L∪{c1}.
     std::vector<int> sysExt = {c2};
-    for (int o : Rb.e.orbs) sysExt.push_back(o);
+    for (int o : Rb.e.orbs)
+        sysExt.push_back(o);
     std::vector<int> envExt = Lb.e.orbs;
     envExt.push_back(c1);
     // comp_shell (GPU path only): build the complementary-op facs as zero-filled SHELLS — the GPU forms
@@ -40,15 +47,39 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
     // The comp-S facs below are replaced wholesale by the device-formed S whenever that path runs
     // (np>1 with comp_shell — see the block after these two builds), so do not materialize them.
     const bool s_replaced = qops_mpi().size > 1 && comp_shell;
-    { CProfScope _s("build/sys");
-      h.sys = build_sys_dotblocks(Lb, c1, ints, sysExt, /*with_factors=*/true, sys_normal, /*both=*/false,
-                                  /*projC=*/nullptr, /*projOut=*/nullptr, /*keep_h_fold=*/false,
-                                  /*skip_pq=*/false, comp_shell, /*skip_s=*/s_replaced); }
-    { CProfScope _e("build/env");
-      h.env = build_env_dotblocks(Rb, c2, ints, envExt, /*with_factors=*/true, sys_normal, /*both=*/false,
-                                  /*only_h=*/false, /*projC=*/nullptr, /*projOut=*/nullptr,
-                                  /*keep_h_fold=*/false, /*skip_pq=*/false, comp_shell,
-                                  /*skip_s=*/s_replaced); }
+    {
+        CProfScope _s("build/sys");
+        h.sys = build_sys_dotblocks(Lb,
+                                    c1,
+                                    ints,
+                                    sysExt,
+                                    /*with_factors=*/true,
+                                    sys_normal,
+                                    /*both=*/false,
+                                    /*projC=*/nullptr,
+                                    /*projOut=*/nullptr,
+                                    /*keep_h_fold=*/false,
+                                    /*skip_pq=*/false,
+                                    comp_shell,
+                                    /*skip_s=*/s_replaced);
+    }
+    {
+        CProfScope _e("build/env");
+        h.env = build_env_dotblocks(Rb,
+                                    c2,
+                                    ints,
+                                    envExt,
+                                    /*with_factors=*/true,
+                                    sys_normal,
+                                    /*both=*/false,
+                                    /*only_h=*/false,
+                                    /*projC=*/nullptr,
+                                    /*projOut=*/nullptr,
+                                    /*keep_h_fold=*/false,
+                                    /*skip_pq=*/false,
+                                    comp_shell,
+                                    /*skip_s=*/s_replaced);
+    }
     // Multi-rank GPU (comp_shell): the comp-S facs built above are cheap SHELLS (no host bs_axpy).
     // Replace them with the DEVICE-FORMED S — the ~O(K³) host materialization (build/sys+env, the
     // dominant np>1 build regression at ~360 s) becomes a GPU reduction over the stored ops.
@@ -62,15 +93,15 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
     //     and the host qops_allreduce_bsops merge below completes it (Component 1 — no transfer win
     //     but no regression when the MPI is not CUDA-aware).
     // CPU np>1 (comp_shell=false) keeps the real host-materialized facs above → both skipped.
-    const bool s_dev_reduce = qops_mpi().size > 1 && comp_shell &&
-                              (qops_nccl_available() || qops_mpi_cuda_aware() ||
-                               qops_cfg().s_device_reduce);
+    const bool s_dev_reduce = qops_mpi().size > 1 && comp_shell
+                              && (qops_nccl_available() || qops_mpi_cuda_aware() || qops_cfg().s_device_reduce);
     if (qops_mpi().size > 1 && comp_shell) {
         CProfScope _sf("build/compS-form-gpu");
         if (s_dev_reduce) {
             h.sys.S = build_comp_S_facs_sys_gpu_reduced(Lb, c1, ints, sysExt, ab_ctx);
             h.env.S = build_comp_S_facs_env_gpu_reduced(Rb, c2, ints, envExt, ab_ctx);
-        } else {
+        }
+        else {
             h.sys.S = build_comp_S_facs_sys_gpu(Lb, c1, ints, sysExt, ab_ctx);
             h.env.S = build_comp_S_facs_env_gpu(Rb, c2, ints, envExt, ab_ctx);
         }
@@ -83,7 +114,8 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
         std::vector<BlockSparseOp*> ops;
         auto collect = [&](auto& S) {
             for (auto& kv : S)
-                for (Fac& f : kv.second.facs) ops.push_back(&f.block);
+                for (Fac& f : kv.second.facs)
+                    ops.push_back(&f.block);
         };
         collect(h.sys.S);
         collect(h.env.S);
@@ -99,22 +131,25 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
         const auto fe = build_comp_S_forming(Rb, c2, ints, envExt, /*sys=*/false, h.env.S, h.comp_src);
         h.comp_forms.insert(fe.begin(), fe.end());
     }
-    { CProfScope _cpqf("build/compPQ-form");
+    {
+        CProfScope _cpqf("build/compPQ-form");
         // comp-P/Q live on ONE side only (build_{sys,env}_dotblocks builds them on the complementary
         // block): sys_normal ⇒ env carries P/Q, else sys does. Form whichever side was built.
         const auto fpq = sys_normal
-            ? build_comp_PQ_forming(Rb, c2, ints, envExt, /*sys=*/false, h.env.P, h.env.Q, h.comp_src)
-            : build_comp_PQ_forming(Lb, c1, ints, sysExt, /*sys=*/true, h.sys.P, h.sys.Q, h.comp_src);
+                             ? build_comp_PQ_forming(Rb, c2, ints, envExt, /*sys=*/false, h.env.P, h.env.Q, h.comp_src)
+                             : build_comp_PQ_forming(Lb, c1, ints, sysExt, /*sys=*/true, h.sys.P, h.sys.Q, h.comp_src);
         h.comp_forms.insert(fpq.begin(), fpq.end());
     }
-    CProfScope _asm("build/assembly");  // secs setup + the sys⊗env μ-term emission (to fn return)
+    CProfScope _asm("build/assembly"); // secs setup + the sys⊗env μ-term emission (to fn return)
     h.ML = h.sys.M;
     h.MR = h.env.M;
     // Sector ranges of the L block (qn_L(l) = sys.qn[l*4]) and R block (qn_R(r) = env.qn[r]) —
     // the bases the block-sparse O^L / O^R factors live on.
     std::vector<SZ> lq(h.ML), rq(h.MR);
-    for (int l = 0; l < h.ML; ++l) lq[l] = h.sys.qn[l * 4];
-    for (int r = 0; r < h.MR; ++r) rq[r] = h.env.qn[r];
+    for (int l = 0; l < h.ML; ++l)
+        lq[l] = h.sys.qn[l * 4];
+    for (int r = 0; r < h.MR; ++r)
+        rq[r] = h.env.qn[r];
     h.sysSecs = sector_ranges(lq);
     h.envSecs = sector_ranges(rq);
 
@@ -126,29 +161,30 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
     int rrobin = 0;
     auto rr_owner = [&] { return rrobin++ % nranks; };
 
-    const DenseMatrix oPmu = make_site_operators().parity.to_dense();  // the oddL dot·oP fold
+    const DenseMatrix oPmu = make_site_operators().parity.to_dense(); // the oddL dot·oP fold
 
     // sys⊗env factor product → Quad. contract + optional h.c. Fac::ptr() is borrow-transparent:
     // a borrow-fac contributes the STORED operator pointer — the plan's add_op dedups by
     // host pointer, so every fac sharing a stored block uploads it once.
-    auto emit = [&](const std::vector<Fac>& sf, const std::vector<Fac>& ef, double sign,
-                    bool odd, bool with_hc, int owner) {
-        for (const Fac& s : sf)
-            for (const Fac& e : ef) {
-                const double c = sign * s.coeff * e.coeff;
-                // oddL borrow: (src·PX) ⊗ dot ≡ odd flag + dot·oP (the c1-coupling identity).
-                // The oP-folded dot lives in mu_dots (deque — stable addresses) so the fac's own
-                // dot stays pure for the factor projection.
-                const bool q_odd = odd != s.oddL;
-                const DenseMatrix* sd = &s.dot;
-                if (s.oddL) {
-                    h.mu_dots.push_back(matmul(s.dot, oPmu));
-                    sd = &h.mu_dots.back();
+    auto emit =
+        [&](const std::vector<Fac>& sf, const std::vector<Fac>& ef, double sign, bool odd, bool with_hc, int owner) {
+            for (const Fac& s : sf)
+                for (const Fac& e : ef) {
+                    const double c = sign * s.coeff * e.coeff;
+                    // oddL borrow: (src·PX) ⊗ dot ≡ odd flag + dot·oP (the c1-coupling identity).
+                    // The oP-folded dot lives in mu_dots (deque — stable addresses) so the fac's own
+                    // dot stays pure for the factor projection.
+                    const bool q_odd = odd != s.oddL;
+                    const DenseMatrix* sd = &s.dot;
+                    if (s.oddL) {
+                        h.mu_dots.push_back(matmul(s.dot, oPmu));
+                        sd = &h.mu_dots.back();
+                    }
+                    h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, false, q_odd, owner});
+                    if (with_hc)
+                        h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, true, q_odd, owner});
                 }
-                h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, false, q_odd, owner});
-                if (with_hc) h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, true, q_odd, owner});
-            }
-    };
+        };
 
     // H^S ⊗ 1  and  1 ⊗ H^E (one side identity → null operators)
     for (const Fac& s : h.sys.H.facs)
@@ -173,7 +209,7 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
                 const BlockSparseOp* cre = &Lb.cre[a][s];
                 h.mu_dots.push_back(matmul(comp_S(dpc1, ints, Lb.e.orbs[a], s), oP));
                 const DenseMatrix* d = &h.mu_dots.back();
-                const int ow = qops_s_term_owner(Lb.e.orbs[a], s);  // keyed: reads stored cre(a,s)
+                const int ow = qops_s_term_owner(Lb.e.orbs[a], s); // keyed: reads stored cre(a,s)
                 h.mu.push_back({cre, d, nullptr, nullptr, 1.0, false, true, ow});
                 h.mu.push_back({cre, d, nullptr, nullptr, 1.0, true, true, ow});
             }
@@ -198,7 +234,8 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
                         const int mi = gi * 2 + s, mj = gj * 2 + t;
-                        if (mi > mj) continue;  // canonical half only
+                        if (mi > mj)
+                            continue; // canonical half only
                         const std::array<int, 4> k{gi, gj, s, t};
                         const int ow = qops_pair_owner(mi, mj);
                         if (mi < mj) {
@@ -212,7 +249,8 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
                         h.mu_dots.push_back(comp_Q(dpc1, ints, gi, gj, s, t));
                         const DenseMatrix* Qd = &h.mu_dots.back();
                         h.mu.push_back({B, Qd, nullptr, nullptr, 1.0, false, false, ow});
-                        if (mi < mj) h.mu.push_back({B, Qd, nullptr, nullptr, 1.0, true, false, ow});
+                        if (mi < mj)
+                            h.mu.push_back({B, Qd, nullptr, nullptr, 1.0, true, false, ow});
                     }
     }
     // env mirror: c2↔Rb internal coupling. O^R reuses Rb's STORED cre/S/A/B (disk-streamable); env is
@@ -226,11 +264,11 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
                 const BlockSparseOp* cre = &Rb.cre[a][s];
                 h.mu_dots.push_back(matmul(oP, comp_S(dpc2, ints, Rb.e.orbs[a], s)));
                 const DenseMatrix* d = &h.mu_dots.back();
-                const int ow = qops_s_term_owner(Rb.e.orbs[a], s);  // keyed: reads stored cre(a,s)
+                const int ow = qops_s_term_owner(Rb.e.orbs[a], s); // keyed: reads stored cre(a,s)
                 h.mu.push_back({nullptr, nullptr, d, cre, 1.0, false, false, ow});
                 h.mu.push_back({nullptr, nullptr, d, cre, 1.0, true, false, ow});
             }
-        for (int s = 0; s < 2; ++s) {  // keyed owner — see the sys S(c1) coupling above
+        for (int s = 0; s < 2; ++s) { // keyed owner — see the sys S(c1) coupling above
             const BlockSparseOp* S = &Rb.S.m.at({c2, s});
             h.mu_dots.push_back(matmul(dpc2.cre[0][s], oP));
             const DenseMatrix* d = &h.mu_dots.back();
@@ -244,7 +282,8 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
                         const int mi = gi * 2 + s, mj = gj * 2 + t;
-                        if (mi > mj) continue;  // canonical half only
+                        if (mi > mj)
+                            continue; // canonical half only
                         const std::array<int, 4> k{gi, gj, s, t};
                         const int ow = qops_pair_owner(mi, mj);
                         if (mi < mj) {
@@ -258,7 +297,8 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
                         h.mu_dots.push_back(comp_Q(dpc2, ints, gi, gj, s, t));
                         const DenseMatrix* Qd = &h.mu_dots.back();
                         h.mu.push_back({nullptr, nullptr, Qd, B, 1.0, false, false, ow});
-                        if (mi < mj) h.mu.push_back({nullptr, nullptr, Qd, B, 1.0, true, false, ow});
+                        if (mi < mj)
+                            h.mu.push_back({nullptr, nullptr, Qd, B, 1.0, true, false, ow});
                     }
     }
     // a†_i^S · S_i^E + h.c.   (i ∈ sys). KEYED owner (qops_s_term_owner, not round-robin): the
@@ -269,13 +309,11 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
     // would have cut — collectives never key on the µ list (σ/diag are element-wise allreduces).
     for (int i : h.sys.orbs)
         for (int s = 0; s < 2; ++s)
-            emit(h.sys.cre.at({i, s}).facs, h.env.S.at({i, s}).facs, +1.0, true, true,
-                 qops_s_term_owner(i, s));
+            emit(h.sys.cre.at({i, s}).facs, h.env.S.at({i, s}).facs, +1.0, true, true, qops_s_term_owner(i, s));
     // −(S_i^S · a†_i^E + h.c.)   (i ∈ env) — same keyed owner (see above).
     for (int i : h.env.orbs)
         for (int s = 0; s < 2; ++s)
-            emit(h.sys.S.at({i, s}).facs, h.env.cre.at({i, s}).facs, -1.0, true, true,
-                 qops_s_term_owner(i, s));
+            emit(h.sys.S.at({i, s}).facs, h.env.cre.at({i, s}).facs, -1.0, true, true, qops_s_term_owner(i, s));
     // 2-index family (dynamic NC/CN). NC: normal A,B on sys, complementary P,Q on env,
     // indexed by sys orbitals (k_sys² terms). CN: flip — complementary P,Q on sys, normal
     // A,B on env, indexed by env orbitals (k_env² terms). Pick the shorter block.
@@ -287,25 +325,26 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
     //         with_hc=true (the h.c. Quad IS the (q,p) term), and the diagonal μ_i=μ_j once without h.c.
     // Summing the canonical half this way is exactly the all-ordered-pairs sum; only the stored
     // operator set halves. NC/CN swap which side holds the normal (A,B) vs complementary (P,Q) factor.
-    auto two_index = [&](const auto& Asf, const auto& Aef, const auto& Bsf, const auto& Bef,
-                         const std::vector<int>& orbs) {
-        for (int i : orbs)
-            for (int j : orbs)
-                for (int s = 0; s < 2; ++s)
-                    for (int t = 0; t < 2; ++t) {
-                        const int mi = i * 2 + s, mj = j * 2 + t;
-                        if (mi > mj) continue;  // (i,j) partner covered by the ×2 / h.c. of (j,i)
-                        const std::array<int, 4> k{i, j, s, t};
-                        const int ow = qops_pair_owner(mi, mj);
-                        if (mi < mj)  // A⊗P: A_pp=P_pp=0 → strict off-diagonal only, ×2 + h.c.
-                            emit(Asf.at(k).facs, Aef.at(k).facs, +2.0, false, true, ow);
-                        // B⊗Q: off-diagonal with h.c. (covers (q,p)); diagonal once without h.c.
-                        emit(Bsf.at(k).facs, Bef.at(k).facs, +1.0, false, mi < mj, ow);
-                    }
-    };
-    if (sys_normal)  // normal A,B on sys; complementary P,Q on env
+    auto two_index =
+        [&](const auto& Asf, const auto& Aef, const auto& Bsf, const auto& Bef, const std::vector<int>& orbs) {
+            for (int i : orbs)
+                for (int j : orbs)
+                    for (int s = 0; s < 2; ++s)
+                        for (int t = 0; t < 2; ++t) {
+                            const int mi = i * 2 + s, mj = j * 2 + t;
+                            if (mi > mj)
+                                continue; // (i,j) partner covered by the ×2 / h.c. of (j,i)
+                            const std::array<int, 4> k{i, j, s, t};
+                            const int ow = qops_pair_owner(mi, mj);
+                            if (mi < mj) // A⊗P: A_pp=P_pp=0 → strict off-diagonal only, ×2 + h.c.
+                                emit(Asf.at(k).facs, Aef.at(k).facs, +2.0, false, true, ow);
+                            // B⊗Q: off-diagonal with h.c. (covers (q,p)); diagonal once without h.c.
+                            emit(Bsf.at(k).facs, Bef.at(k).facs, +1.0, false, mi < mj, ow);
+                        }
+        };
+    if (sys_normal) // normal A,B on sys; complementary P,Q on env
         two_index(h.sys.A, h.env.P, h.sys.B, h.env.Q, h.sys.orbs);
-    else             // complementary P,Q on sys; normal A,B on env
+    else // complementary P,Q on sys; normal A,B on env
         two_index(h.sys.P, h.env.A, h.sys.Q, h.env.B, h.env.orbs);
 
     // op_family for the [BSMEM] d_op breakdown (consumed by make_gpu_comp_plan_bs::add_op). Tag the
@@ -317,37 +356,49 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
         auto tagbs = [&](const BlockSparseOp& o, signed char fam) {
             for (const DenseMatrix& m : o.blk) {
                 h.op_family[m.data().data()] = fam;
-                if (qops_cfg().poison_foreign)  // audit: locate the store still carrying NaN
+                if (qops_cfg().poison_foreign) // audit: locate the store still carrying NaN
                     for (double v : m.data())
                         if (std::isnan(v)) {
-                            std::fprintf(stderr, "[poison] rank %d NaN in tagged store fam=%d\n",
-                                         qops_mpi().rank, fam);
+                            std::fprintf(stderr, "[poison] rank %d NaN in tagged store fam=%d\n", qops_mpi().rank, fam);
                             break;
                         }
             }
         };
         auto tagdot = [&](const DotOp& d, signed char fam) {
-            for (const Fac& f : d.facs) tagbs(f.ref(), fam);  // borrow-transparent: ref() = stored block
+            for (const Fac& f : d.facs)
+                tagbs(f.ref(), fam); // borrow-transparent: ref() = stored block
         };
         auto tag_sysenv = [&](const auto& X) {
-            for (const auto& kv : X.cre) tagdot(kv.second, 0);
-            for (const auto& kv : X.A) tagdot(kv.second, 1);
-            for (const auto& kv : X.B) tagdot(kv.second, 2);
-            for (const auto& kv : X.S) tagdot(kv.second, 3);
-            for (const auto& kv : X.P) tagdot(kv.second, 4);
-            for (const auto& kv : X.Q) tagdot(kv.second, 5);
+            for (const auto& kv : X.cre)
+                tagdot(kv.second, 0);
+            for (const auto& kv : X.A)
+                tagdot(kv.second, 1);
+            for (const auto& kv : X.B)
+                tagdot(kv.second, 2);
+            for (const auto& kv : X.S)
+                tagdot(kv.second, 3);
+            for (const auto& kv : X.P)
+                tagdot(kv.second, 4);
+            for (const auto& kv : X.Q)
+                tagdot(kv.second, 5);
             tagdot(X.H, 6);
         };
         tag_sysenv(h.sys);
         tag_sysenv(h.env);
         auto tag_block = [&](const RenormBlock& B) {
             for (const auto& cc : B.cre)
-                for (const BlockSparseOp& o : cc) tagbs(o, 0);
-            for (const auto& kv : B.A.m) tagbs(kv.second, 1);
-            for (const auto& kv : B.B.m) tagbs(kv.second, 2);
-            for (const auto& kv : B.S.m) tagbs(kv.second, 3);
-            for (const auto& kv : B.P.m) tagbs(kv.second, 4);
-            for (const auto& kv : B.Q.m) tagbs(kv.second, 5);
+                for (const BlockSparseOp& o : cc)
+                    tagbs(o, 0);
+            for (const auto& kv : B.A.m)
+                tagbs(kv.second, 1);
+            for (const auto& kv : B.B.m)
+                tagbs(kv.second, 2);
+            for (const auto& kv : B.S.m)
+                tagbs(kv.second, 3);
+            for (const auto& kv : B.P.m)
+                tagbs(kv.second, 4);
+            for (const auto& kv : B.Q.m)
+                tagbs(kv.second, 5);
             tagbs(B.H, 6);
         };
         tag_block(Lb);
@@ -356,4 +407,4 @@ CompH build_comp(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
     return h;
 }
 
-}  // namespace dmrg
+} // namespace dmrg

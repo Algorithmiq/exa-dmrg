@@ -16,7 +16,7 @@ double max_abs_diff(const DenseMatrix& a, const DenseMatrix& b) {
         m = std::max(m, std::fabs(a.data()[n] - b.data()[n]));
     return m;
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     for (int k = 1; k < argc; ++k) {
@@ -27,10 +27,9 @@ int main(int argc, char** argv) {
         // not K^4) and must still equal the full Hamiltonian (lossless).
         const MPO m = build_qc_mpo(fd);
         const double d = max_abs_diff(mpo_to_dense(m), fullH);
-        std::printf("%-24s bond %d (K=%d)   max|MPO - fullH| = %.2e\n", argv[k],
-                    mpo_max_bond(m), fd.norb, d);
+        std::printf("%-24s bond %d (K=%d)   max|MPO - fullH| = %.2e\n", argv[k], mpo_max_bond(m), fd.norb, d);
         CHECK_CLOSE(d, 0.0, 1e-9);
-        CHECK(mpo_max_bond(m) <= 16 * fd.norb * fd.norb);  // O(K^2), not K^4
+        CHECK(mpo_max_bond(m) <= 16 * fd.norb * fd.norb); // O(K^2), not K^4
 
         // Re-compressing is lossless and does not grow the bond dimension.
         const MPO c = compress_mpo(m);

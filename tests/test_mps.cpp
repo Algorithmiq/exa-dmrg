@@ -27,7 +27,7 @@ int main() {
 
     // Scaling one site tensor scales the state: norm and overlaps track linearly.
     MPS a2 = a;
-    a2.tensors[0].blocks[{0, 3}](0, 0) = 2.0;  // was 1.0
+    a2.tensors[0].blocks[{0, 3}](0, 0) = 2.0; // was 1.0
     CHECK_CLOSE(overlap(a2, a2), 4.0, 1e-12);
     CHECK_CLOSE(overlap(a, a2), 2.0, 1e-12);
     CHECK_CLOSE(norm(a2), 2.0, 1e-12);

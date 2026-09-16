@@ -18,4 +18,4 @@ DenseMatrix full_hamiltonian_in_sector(const FCIDUMP& fd, int n_elec, int two_sz
 // without sector restriction. Used to verify the MPO contraction.
 DenseMatrix build_full_hamiltonian(const FCIDUMP& fd);
 
-}  // namespace dmrg
+} // namespace dmrg

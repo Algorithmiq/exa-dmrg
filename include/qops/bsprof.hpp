@@ -23,13 +23,13 @@ namespace dmrg {
 //               d_op from the stored ops). Split out of CtorAlloc so the forming cost is visible.
 enum class BsPhase { Pack = 0, H2D, Gemm, Kern, D2H, Unpack, Krylov, PlanEnum, CtorAlloc, CtorGroup, CtorForm };
 
-constexpr int kBsPhases = 11;  // number of BsPhase slots (array size for bsprof_snapshot)
+constexpr int kBsPhases = 11; // number of BsPhase slots (array size for bsprof_snapshot)
 
-bool bsprof_on();                       // profiling active? (override via bsprof_set_enabled, else env)
-void bsprof_set_enabled(bool on);       // force profiling on/off from the caller (QopsOptions.profile),
-                                        // overriding the DMRG_QOPS_PROF environment variable
-double bsprof_now();                    // steady-clock seconds
+bool bsprof_on();                 // profiling active? (override via bsprof_set_enabled, else env)
+void bsprof_set_enabled(bool on); // force profiling on/off from the caller (QopsOptions.profile),
+                                  // overriding the DMRG_QOPS_PROF environment variable
+double bsprof_now();              // steady-clock seconds
 void bsprof_add(BsPhase phase, double seconds);
-void bsprof_snapshot(double out[kBsPhases]);  // copy the phase accumulators (for per-sweep deltas)
+void bsprof_snapshot(double out[kBsPhases]); // copy the phase accumulators (for per-sweep deltas)
 
-}  // namespace dmrg
+} // namespace dmrg

@@ -16,7 +16,7 @@ double max_abs_diff(const DenseMatrix& a, const DenseMatrix& b) {
         m = std::max(m, std::fabs(a.data()[n] - b.data()[n]));
     return m;
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     for (int k = 1; k < argc; ++k) {
@@ -28,7 +28,10 @@ int main(int argc, char** argv) {
         const double d_full = max_abs_diff(mpo_to_dense(bip), build_full_hamiltonian(fd));
         const double d_ref = max_abs_diff(mpo_to_dense(bip), mpo_to_dense(build_qc_mpo(fd)));
         std::printf("%-22s bipartite bond=%-4d  max|MPO-fullH|=%.2e  max|MPO-ref|=%.2e\n",
-                    argv[k], mpo_max_bond(bip), d_full, d_ref);
+                    argv[k],
+                    mpo_max_bond(bip),
+                    d_full,
+                    d_ref);
         CHECK_CLOSE(d_full, 0.0, 1e-10);
         CHECK_CLOSE(d_ref, 0.0, 1e-10);
     }

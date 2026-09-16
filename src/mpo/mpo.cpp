@@ -7,9 +7,9 @@
 #include <utility>
 #include <vector>
 
-#include "mpo/bipartite.hpp"
 #include "common/linalg.hpp"
 #include "common/site.hpp"
+#include "mpo/bipartite.hpp"
 
 namespace dmrg {
 
@@ -27,7 +27,8 @@ SZ op_qn_change(const DenseMatrix& op) {
     const auto& pq = phys_qn();
     for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 4; ++c)
-            if (op(r, c) != 0.0) return pq[r] - pq[c];
+            if (op(r, c) != 0.0)
+                return pq[r] - pq[c];
     return SZ(0, 0);
 }
 
@@ -36,18 +37,19 @@ void add_into(MPOTensor& t, int row, int col, const DenseMatrix& src) {
     auto it = t.ops.find({row, col});
     if (it == t.ops.end()) {
         t.ops.emplace(std::pair<int, int>{row, col}, src);
-    } else {
+    }
+    else {
         DenseMatrix& dst = it->second;
         for (std::size_t n = 0; n < dst.data().size(); ++n)
             dst.data()[n] += src.data()[n];
     }
 }
 
-}  // namespace
+} // namespace
 
 MPO product_operator_mpo(const std::vector<DenseMatrix>& locals) {
     MPO m;
-    SZ acc(0, 0);  // accumulated operator quantum number (vacuum on the left)
+    SZ acc(0, 0); // accumulated operator quantum number (vacuum on the left)
     for (const auto& op : locals) {
         MPOTensor t;
         t.dl = 1;
@@ -75,7 +77,7 @@ MPO mpo_multiply(const MPO& a, const MPO& b) {
             for (const auto& [kb, ob] : Tb.ops) {
                 const int row = ka.first * Tb.dl + kb.first;
                 const int col = ka.second * Tb.dr + kb.second;
-                add_into(Tc, row, col, matmul(oa, ob));  // physical: apply b then a
+                add_into(Tc, row, col, matmul(oa, ob)); // physical: apply b then a
             }
         c.tensors.push_back(std::move(Tc));
     }
@@ -95,7 +97,8 @@ MPO mpo_add(const MPO& a, const MPO& b) {
         Tc.dl = first ? 1 : Ta.dl + Tb.dl;
         Tc.dr = last ? 1 : Ta.dr + Tb.dr;
 
-        for (const auto& [k, op] : Ta.ops) add_into(Tc, k.first, k.second, op);
+        for (const auto& [k, op] : Ta.ops)
+            add_into(Tc, k.first, k.second, op);
         for (const auto& [k, op] : Tb.ops) {
             const int row = first ? k.first : Ta.dl + k.first;
             const int col = last ? k.second : Ta.dr + k.second;
@@ -109,7 +112,8 @@ MPO mpo_add(const MPO& a, const MPO& b) {
 void mpo_scale(MPO& m, double s) {
     // Scaling any single tensor scales the whole operator; use the first.
     for (auto& [k, op] : m.tensors[0].ops)
-        for (double& x : op.data()) x *= s;
+        for (double& x : op.data())
+            x *= s;
 }
 
 DenseMatrix mpo_to_dense(const MPO& m) {
@@ -125,12 +129,14 @@ DenseMatrix mpo_to_dense(const MPO& m) {
         for (const auto& [k, op] : T.ops) {
             const int a = k.first;
             const int b = k.second;
-            if (a >= static_cast<int>(cur.size()) || cur[a].empty()) continue;
+            if (a >= static_cast<int>(cur.size()) || cur[a].empty())
+                continue;
             const DenseMatrix contrib = kron(cur[a], op);
             if (!has[b]) {
                 next[b] = contrib;
                 has[b] = true;
-            } else {
+            }
+            else {
                 DenseMatrix& dst = next[b];
                 for (std::size_t n = 0; n < dst.data().size(); ++n)
                     dst.data()[n] += contrib.data()[n];
@@ -152,8 +158,10 @@ struct Elem {
 // Local operators of a product term: at each site, the ordered product of the
 // per-operator factors (parity P left of an operator, the operator on its site,
 // identity to the right) -- matching the verified `embed` convention.
-std::vector<DenseMatrix> term_locals(int K, const std::vector<Elem>& elems,
-                                     const DenseMatrix& P, const DenseMatrix& I,
+std::vector<DenseMatrix> term_locals(int K,
+                                     const std::vector<Elem>& elems,
+                                     const DenseMatrix& P,
+                                     const DenseMatrix& I,
                                      double coeff) {
     std::vector<DenseMatrix> loc(K);
     for (int j = 0; j < K; ++j) {
@@ -166,7 +174,8 @@ std::vector<DenseMatrix> term_locals(int K, const std::vector<Elem>& elems,
         }
         loc[j] = acc;
     }
-    for (double& x : loc[0].data()) x *= coeff;  // fold coefficient into site 0
+    for (double& x : loc[0].data())
+        x *= coeff; // fold coefficient into site 0
     return loc;
 }
 
@@ -177,34 +186,46 @@ std::vector<DenseMatrix> term_locals(int K, const std::vector<Elem>& elems,
 // it (key to consistent structural MPO entries). Sets `g` to the global +/-1
 // relating this clean product to the true Jordan-Wigner operator (fold it into
 // the term coefficient, placed once). Returns false if the term vanishes.
-bool clean_term(int K, const std::vector<std::pair<int, int>>& ops,
-                const std::array<DenseMatrix, 4>& kop, const DenseMatrix& P,
-                const DenseMatrix& I, std::vector<DenseMatrix>& loc, double& g) {
+bool clean_term(int K,
+                const std::vector<std::pair<int, int>>& ops,
+                const std::array<DenseMatrix, 4>& kop,
+                const DenseMatrix& P,
+                const DenseMatrix& I,
+                std::vector<DenseMatrix>& loc,
+                double& g) {
     std::vector<Elem> el;
     el.reserve(ops.size());
-    for (const auto& [site, kind] : ops) el.push_back({site, &kop[kind]});
+    for (const auto& [site, kind] : ops)
+        el.push_back({site, &kop[kind]});
     const std::vector<DenseMatrix> tru = term_locals(K, el, P, I, 1.0);
 
     loc.assign(K, DenseMatrix());
     for (int s = 0; s < K; ++s) {
         std::vector<int> kinds;
         for (const auto& [site, kind] : ops)
-            if (site == s) kinds.push_back(kind);
+            if (site == s)
+                kinds.push_back(kind);
         std::sort(kinds.begin(), kinds.end());
         DenseMatrix acc = I;
         for (std::size_t j = 0; j < kinds.size(); ++j)
             acc = j == 0 ? kop[kinds[j]] : matmul(acc, kop[kinds[j]]);
         int nright = 0;
         for (const auto& [site, kind] : ops)
-            if (site > s) ++nright;
-        if (nright & 1) acc = matmul(acc, P);
+            if (site > s)
+                ++nright;
+        if (nright & 1)
+            acc = matmul(acc, P);
         loc[s] = acc;
     }
     for (const auto& m : loc) {
         bool nz = false;
         for (double x : m.data())
-            if (x != 0.0) { nz = true; break; }
-        if (!nz) return false;
+            if (x != 0.0) {
+                nz = true;
+                break;
+            }
+        if (!nz)
+            return false;
     }
     g = 1.0;
     for (int s = 0; s < K; ++s) {
@@ -212,7 +233,8 @@ bool clean_term(int K, const std::vector<std::pair<int, int>>& ops,
         const auto& td = tru[s].data();
         for (std::size_t n = 0; n < cd.size(); ++n)
             if (cd[n] != 0.0) {
-                if ((cd[n] < 0.0) != (td[n] < 0.0)) g = -g;
+                if ((cd[n] < 0.0) != (td[n] < 0.0))
+                    g = -g;
                 break;
             }
     }
@@ -248,7 +270,7 @@ void append_term(MPO& H, const std::vector<DenseMatrix>& loc) {
     }
 }
 
-}  // namespace
+} // namespace
 
 MPO build_qc_mpo(const FCIDUMP& fd) {
     const int K = fd.norb;
@@ -256,9 +278,10 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
     const DenseMatrix I = so.identity.to_dense();
     const DenseMatrix P = so.parity.to_dense();
     // Elementary operators indexed by kind: 0=a^dag_up,1=a^dag_dn,2=a_up,3=a_dn.
-    const std::array<DenseMatrix, 4> kop = {
-        so.cre_up.to_dense(), so.cre_dn.to_dense(), so.des_up.to_dense(),
-        so.des_dn.to_dense()};
+    const std::array<DenseMatrix, 4> kop = {so.cre_up.to_dense(),
+                                            so.cre_dn.to_dense(),
+                                            so.des_up.to_dense(),
+                                            so.des_dn.to_dense()};
     const std::array<SZ, 4> kqn = {SZ(1, 1), SZ(1, -1), SZ(-1, -1), SZ(-1, 1)};
 
     // Symbolic Fork/Merge bond label (Keller-Reiher, arXiv:1510.02026, Sec.
@@ -269,16 +292,15 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
     // coefficient placed at the single fork->merge transition, every label
     // carries at most two operator positions, giving an O(K^2) bond dimension.
     struct Label {
-        char t;                                 // 'F' (left) or 'M' (right)
-        std::vector<std::pair<int, int>> ops;   // sorted (site, kind)
-        bool operator<(const Label& o) const {
-            return t != o.t ? t < o.t : ops < o.ops;
-        }
+        char t;                               // 'F' (left) or 'M' (right)
+        std::vector<std::pair<int, int>> ops; // sorted (site, kind)
+        bool operator<(const Label& o) const { return t != o.t ? t < o.t : ops < o.ops; }
     };
     auto label_qn = [&](const Label& L) {
         SZ q(0, 0);
-        for (const auto& [site, kind] : L.ops) q = q + kqn[kind];
-        return L.t == 'F' ? q : SZ(0, 0) - q;  // merge: applied-left = total - right
+        for (const auto& [site, kind] : L.ops)
+            q = q + kqn[kind];
+        return L.t == 'F' ? q : SZ(0, 0) - q; // merge: applied-left = total - right
     };
 
     // Per-bond label -> contiguous index; per-site summed operator entries.
@@ -286,7 +308,8 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
     std::vector<std::map<std::pair<int, int>, DenseMatrix>> went(K);
     auto bond_idx = [&](int b, const Label& L) {
         auto it = lab[b].find(L);
-        if (it != lab[b].end()) return it->second;
+        if (it != lab[b].end())
+            return it->second;
         const int idx = static_cast<int>(lab[b].size());
         lab[b].emplace(L, idx);
         return idx;
@@ -295,8 +318,7 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
     // substrings: fork-start, carries, fork-extension, merge-close). These two
     // entry classes never alias the same (site,row,col), so the rule is simply:
     // sum at the transition site, set everywhere else.
-    auto add_op = [](std::map<std::pair<int, int>, DenseMatrix>& w, int r, int cc,
-                     const DenseMatrix& op) {
+    auto add_op = [](std::map<std::pair<int, int>, DenseMatrix>& w, int r, int cc, const DenseMatrix& op) {
         auto it = w.find({r, cc});
         if (it == w.end())
             w.emplace(std::pair<int, int>{r, cc}, op);
@@ -304,8 +326,9 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
             for (std::size_t n = 0; n < it->second.data().size(); ++n)
                 it->second.data()[n] += op.data()[n];
     };
-    auto set_op = [](std::map<std::pair<int, int>, DenseMatrix>& w, int r, int cc,
-                     const DenseMatrix& op) { w[{r, cc}] = op; };
+    auto set_op = [](std::map<std::pair<int, int>, DenseMatrix>& w, int r, int cc, const DenseMatrix& op) {
+        w[{r, cc}] = op;
+    };
 
     // Encode one product term as a path through the MPO, summing its local
     // operators into the shared W entries (exact, lossless merging by label).
@@ -313,7 +336,8 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
         const int m = static_cast<int>(elems.size());
         std::vector<Elem> el;
         el.reserve(m);
-        for (const auto& [site, kind] : elems) el.push_back({site, &kop[kind]});
+        for (const auto& [site, kind] : elems)
+            el.push_back({site, &kop[kind]});
         // Reference operator with the true (interspersed) Jordan-Wigner string.
         const std::vector<DenseMatrix> tru = term_locals(K, el, P, I, 1.0);
 
@@ -328,24 +352,31 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
         // it is folded into the summed transition site, where signs are safe.
         std::vector<DenseMatrix> loc(K);
         for (int s = 0; s < K; ++s) {
-            std::vector<int> kinds;  // on-site ops in canonical (sorted) order
+            std::vector<int> kinds; // on-site ops in canonical (sorted) order
             for (const auto& [site, kind] : elems)
-                if (site == s) kinds.push_back(kind);
+                if (site == s)
+                    kinds.push_back(kind);
             std::sort(kinds.begin(), kinds.end());
             DenseMatrix acc = I;
             for (std::size_t j = 0; j < kinds.size(); ++j)
                 acc = j == 0 ? kop[kinds[j]] : matmul(acc, kop[kinds[j]]);
             int nright = 0;
             for (const auto& [site, kind] : elems)
-                if (site > s) ++nright;
-            if (nright & 1) acc = matmul(acc, P);
+                if (site > s)
+                    ++nright;
+            if (nright & 1)
+                acc = matmul(acc, P);
             loc[s] = acc;
         }
-        for (const auto& mm : loc) {  // skip identically-zero product terms
+        for (const auto& mm : loc) { // skip identically-zero product terms
             bool nz = false;
             for (double x : mm.data())
-                if (x != 0.0) { nz = true; break; }
-            if (!nz) return;
+                if (x != 0.0) {
+                    nz = true;
+                    break;
+                }
+            if (!nz)
+                return;
         }
         // Global +/-1 relating the clean product to the true JW operator.
         double g = 1.0;
@@ -354,7 +385,8 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
             const auto& td = tru[s].data();
             for (std::size_t n = 0; n < cd.size(); ++n)
                 if (cd[n] != 0.0) {
-                    if ((cd[n] < 0.0) != (td[n] < 0.0)) g = -g;
+                    if ((cd[n] < 0.0) != (td[n] < 0.0))
+                        g = -g;
                     break;
                 }
         }
@@ -364,29 +396,34 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
         std::sort(elems.begin(), elems.end());
         const int tcount = m / 2;
         const int trans_site = elems[tcount].first;
-        for (double& x : loc[trans_site].data()) x *= g * coeff;
+        for (double& x : loc[trans_site].data())
+            x *= g * coeff;
 
         auto label_at = [&](int b) {
             Label L;
             if (b <= trans_site) {
                 L.t = 'F';
                 for (int i = 0; i < tcount; ++i)
-                    if (elems[i].first < b) L.ops.push_back(elems[i]);
-            } else {
+                    if (elems[i].first < b)
+                        L.ops.push_back(elems[i]);
+            }
+            else {
                 L.t = 'M';
                 for (int i = tcount + 1; i < m; ++i)
-                    if (elems[i].first >= b) L.ops.push_back(elems[i]);
+                    if (elems[i].first >= b)
+                        L.ops.push_back(elems[i]);
             }
-            return L;  // elems sorted by site => L.ops already sorted
+            return L; // elems sorted by site => L.ops already sorted
         };
 
         std::vector<int> bi(K + 1);
-        for (int b = 0; b <= K; ++b) bi[b] = bond_idx(b, label_at(b));
+        for (int b = 0; b <= K; ++b)
+            bi[b] = bond_idx(b, label_at(b));
         for (int s = 0; s < K; ++s) {
             if (s == trans_site)
-                add_op(went[s], bi[s], bi[s + 1], loc[s]);  // block D / local sum
+                add_op(went[s], bi[s], bi[s + 1], loc[s]); // block D / local sum
             else
-                set_op(went[s], bi[s], bi[s + 1], loc[s]);  // shared structural
+                set_op(went[s], bi[s], bi[s + 1], loc[s]); // shared structural
         }
     };
 
@@ -394,8 +431,10 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
     for (int p = 0; p < K; ++p)
         for (int q = 0; q < K; ++q) {
             const double h = fd.h1(p, q);
-            if (h == 0.0) continue;
-            for (int s = 0; s < 2; ++s) process({{p, s}, {q, 2 + s}}, h);
+            if (h == 0.0)
+                continue;
+            for (int s = 0; s < 2; ++s)
+                process({{p, s}, {q, 2 + s}}, h);
         }
 
     // Two-electron: 1/2 sum_{pqrc,st} (pq|rc) a^dag_{p,s} a^dag_{r,t} a_{c,t} a_{q,s}.
@@ -404,11 +443,11 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
             for (int r = 0; r < K; ++r)
                 for (int cc = 0; cc < K; ++cc) {
                     const double v = fd.h2(p, q, r, cc);
-                    if (v == 0.0) continue;
+                    if (v == 0.0)
+                        continue;
                     for (int s = 0; s < 2; ++s)
                         for (int tt = 0; tt < 2; ++tt)
-                            process({{p, s}, {r, tt}, {cc, 2 + tt}, {q, 2 + s}},
-                                    0.5 * v);
+                            process({{p, s}, {r, tt}, {cc, 2 + tt}, {q, 2 + s}}, 0.5 * v);
                 }
 
     // Assemble MPO tensors from the deduplicated labels and summed operators.
@@ -419,9 +458,11 @@ MPO build_qc_mpo(const FCIDUMP& fd) {
         t.dl = static_cast<int>(lab[s].size());
         t.dr = static_cast<int>(lab[s + 1].size());
         t.left_q.resize(t.dl);
-        for (const auto& [L, idx] : lab[s]) t.left_q[idx] = label_qn(L);
+        for (const auto& [L, idx] : lab[s])
+            t.left_q[idx] = label_qn(L);
         t.right_q.resize(t.dr);
-        for (const auto& [L, idx] : lab[s + 1]) t.right_q[idx] = label_qn(L);
+        for (const auto& [L, idx] : lab[s + 1])
+            t.right_q[idx] = label_qn(L);
         t.ops = std::move(went[s]);
     }
     return H;
@@ -432,16 +473,17 @@ MPO build_qc_bipartite_mpo(const FCIDUMP& fd) {
     const SiteOperators so = make_site_operators();
     const DenseMatrix I = so.identity.to_dense();
     const DenseMatrix P = so.parity.to_dense();
-    const std::array<DenseMatrix, 4> kop = {
-        so.cre_up.to_dense(), so.cre_dn.to_dense(), so.des_up.to_dense(),
-        so.des_dn.to_dense()};
+    const std::array<DenseMatrix, 4> kop = {so.cre_up.to_dense(),
+                                            so.cre_dn.to_dense(),
+                                            so.des_up.to_dense(),
+                                            so.des_dn.to_dense()};
     const std::array<SZ, 4> kqn = {SZ(1, 1), SZ(1, -1), SZ(-1, -1), SZ(-1, 1)};
 
     // 1. Enumerate Hamiltonian terms with clean per-site operators.
     struct Term {
-        double coeff;                          // gamma * g, placed once (at fold)
-        std::vector<std::pair<int, int>> ops;  // sorted (site, kind)
-        std::vector<DenseMatrix> loc;          // clean per-site operator
+        double coeff;                         // gamma * g, placed once (at fold)
+        std::vector<std::pair<int, int>> ops; // sorted (site, kind)
+        std::vector<DenseMatrix> loc;         // clean per-site operator
     };
     std::vector<Term> terms;
     auto add_term = [&](std::vector<std::pair<int, int>> ops, double gamma) {
@@ -449,26 +491,29 @@ MPO build_qc_bipartite_mpo(const FCIDUMP& fd) {
         // afterwards for the left/right state keys used in the sweep.
         std::vector<DenseMatrix> loc;
         double g;
-        if (!clean_term(K, ops, kop, P, I, loc, g)) return;
+        if (!clean_term(K, ops, kop, P, I, loc, g))
+            return;
         std::sort(ops.begin(), ops.end());
         terms.push_back({gamma * g, std::move(ops), std::move(loc)});
     };
     for (int p = 0; p < K; ++p)
         for (int q = 0; q < K; ++q) {
             const double h = fd.h1(p, q);
-            if (h == 0.0) continue;
-            for (int s = 0; s < 2; ++s) add_term({{p, s}, {q, 2 + s}}, h);
+            if (h == 0.0)
+                continue;
+            for (int s = 0; s < 2; ++s)
+                add_term({{p, s}, {q, 2 + s}}, h);
         }
     for (int p = 0; p < K; ++p)
         for (int q = 0; q < K; ++q)
             for (int r = 0; r < K; ++r)
                 for (int cc = 0; cc < K; ++cc) {
                     const double v = fd.h2(p, q, r, cc);
-                    if (v == 0.0) continue;
+                    if (v == 0.0)
+                        continue;
                     for (int s = 0; s < 2; ++s)
                         for (int tt = 0; tt < 2; ++tt)
-                            add_term({{p, s}, {r, tt}, {cc, 2 + tt}, {q, 2 + s}},
-                                     0.5 * v);
+                            add_term({{p, s}, {r, tt}, {cc, 2 + tt}, {q, 2 + s}}, 0.5 * v);
                 }
     const int T = static_cast<int>(terms.size());
 
@@ -477,34 +522,35 @@ MPO build_qc_bipartite_mpo(const FCIDUMP& fd) {
     struct Key {
         bool comp;
         std::vector<std::pair<int, int>> ops;
-        bool operator<(const Key& o) const {
-            return comp != o.comp ? comp < o.comp : ops < o.ops;
-        }
+        bool operator<(const Key& o) const { return comp != o.comp ? comp < o.comp : ops < o.ops; }
     };
     auto key_qn = [&](const Key& k) {
         SZ q(0, 0);
-        for (const auto& [s, kd] : k.ops) q = q + kqn[kd];
-        return k.comp ? SZ(0, 0) - q : q;  // complementary QN = -(right ops)
+        for (const auto& [s, kd] : k.ops)
+            q = q + kqn[kd];
+        return k.comp ? SZ(0, 0) - q : q; // complementary QN = -(right ops)
     };
-    auto left_of = [](const Term& t, int b) {  // ops at sites < b
+    auto left_of = [](const Term& t, int b) { // ops at sites < b
         std::vector<std::pair<int, int>> v;
         for (const auto& o : t.ops)
-            if (o.first < b) v.push_back(o);
+            if (o.first < b)
+                v.push_back(o);
         return v;
     };
-    auto right_of = [](const Term& t, int b) {  // ops at sites >= b
+    auto right_of = [](const Term& t, int b) { // ops at sites >= b
         std::vector<std::pair<int, int>> v;
         for (const auto& o : t.ops)
-            if (o.first >= b) v.push_back(o);
+            if (o.first >= b)
+                v.push_back(o);
         return v;
     };
 
     // 3. Sequential left-to-right sweep.
     MPO mpo;
     mpo.tensors.resize(K);
-    std::vector<int> cur(T, 0);          // bond-i state index per term
-    std::vector<bool> placed(T, false);  // coefficient already placed (folded)
-    std::vector<Key> bond_keys = {{false, {}}};  // bond 0: just I
+    std::vector<int> cur(T, 0);                 // bond-i state index per term
+    std::vector<bool> placed(T, false);         // coefficient already placed (folded)
+    std::vector<Key> bond_keys = {{false, {}}}; // bond 0: just I
 
     for (int i = 0; i < K; ++i) {
         // Build the bipartite graph over normal (not yet folded) terms with a
@@ -513,10 +559,14 @@ MPO build_qc_bipartite_mpo(const FCIDUMP& fd) {
         std::map<Key, int> uidx, vidx;
         std::vector<std::vector<int>> adj;
         std::set<std::pair<int, int>> edges;
-        struct TI { int o, u, v; bool toH; };
+        struct TI {
+            int o, u, v;
+            bool toH;
+        };
         std::vector<TI> tinfo;
         for (int o = 0; o < T; ++o) {
-            if (placed[o]) continue;  // complementary: carried separately
+            if (placed[o])
+                continue; // complementary: carried separately
             auto r = right_of(terms[o], i + 1);
             if (r.empty()) {
                 tinfo.push_back({o, -1, -1, true});
@@ -530,28 +580,32 @@ MPO build_qc_bipartite_mpo(const FCIDUMP& fd) {
                 u = static_cast<int>(uidx.size());
                 uidx[uk] = u;
                 adj.push_back({});
-            } else
+            }
+            else
                 u = it->second;
             auto jt = vidx.find(vk);
             if (jt == vidx.end()) {
                 v = static_cast<int>(vidx.size());
                 vidx[vk] = v;
-            } else
+            }
+            else
                 v = jt->second;
-            if (edges.insert({u, v}).second) adj[u].push_back(v);
+            if (edges.insert({u, v}).second)
+                adj[u].push_back(v);
             tinfo.push_back({o, u, v, false});
         }
-        const MinVertexCover cov = min_vertex_cover(
-            static_cast<int>(uidx.size()), static_cast<int>(vidx.size()), adj);
+        const MinVertexCover cov = min_vertex_cover(static_cast<int>(uidx.size()), static_cast<int>(vidx.size()), adj);
         std::set<int> coverU(cov.coverU.begin(), cov.coverU.end());
         std::vector<Key> ukey(uidx.size());
-        for (const auto& [k, id] : uidx) ukey[id] = k;
+        for (const auto& [k, id] : uidx)
+            ukey[id] = k;
 
         // Assign each term to its outgoing (bond i+1) state.
         std::map<Key, int> next;
         auto state_id = [&](const Key& k) {
             auto it = next.find(k);
-            if (it != next.end()) return it->second;
+            if (it != next.end())
+                return it->second;
             const int id = static_cast<int>(next.size());
             next[k] = id;
             return id;
@@ -561,38 +615,46 @@ MPO build_qc_bipartite_mpo(const FCIDUMP& fd) {
         std::vector<bool> nplaced = placed;
         for (const auto& ti : tinfo) {
             const int o = ti.o;
-            if (ti.toH) {  // close to H
+            if (ti.toH) { // close to H
                 nxt[o] = state_id({true, {}});
                 nplaced[o] = true;
                 place_here[o] = 1;
-            } else if (coverU.count(ti.u)) {  // keep normal (coeff deferred)
+            }
+            else if (coverU.count(ti.u)) { // keep normal (coeff deferred)
                 nxt[o] = state_id(ukey[ti.u]);
-            } else {  // fold into a complementary operator (coeff placed here)
+            }
+            else { // fold into a complementary operator (coeff placed here)
                 nxt[o] = state_id({true, right_of(terms[o], i + 1)});
                 nplaced[o] = true;
                 place_here[o] = 1;
             }
         }
-        for (int o = 0; o < T; ++o)  // complementary terms carry forward
-            if (placed[o]) nxt[o] = state_id({true, right_of(terms[o], i + 1)});
+        for (int o = 0; o < T; ++o) // complementary terms carry forward
+            if (placed[o])
+                nxt[o] = state_id({true, right_of(terms[o], i + 1)});
 
         // Build the W[i] tensor.
         std::vector<Key> next_keys(next.size());
-        for (const auto& [k, id] : next) next_keys[id] = k;
+        for (const auto& [k, id] : next)
+            next_keys[id] = k;
         MPOTensor& W = mpo.tensors[i];
         W.dl = static_cast<int>(bond_keys.size());
         W.dr = static_cast<int>(next.size());
         W.left_q.resize(W.dl);
-        for (int s = 0; s < W.dl; ++s) W.left_q[s] = key_qn(bond_keys[s]);
+        for (int s = 0; s < W.dl; ++s)
+            W.left_q[s] = key_qn(bond_keys[s]);
         W.right_q.resize(W.dr);
-        for (int s = 0; s < W.dr; ++s) W.right_q[s] = key_qn(next_keys[s]);
+        for (int s = 0; s < W.dr; ++s)
+            W.right_q[s] = key_qn(next_keys[s]);
         for (int o = 0; o < T; ++o) {
             const int r = cur[o], c = nxt[o];
-            if (place_here[o]) {  // accumulate coeff * op (block D / H / fold)
+            if (place_here[o]) { // accumulate coeff * op (block D / H / fold)
                 DenseMatrix v = terms[o].loc[i];
-                for (double& x : v.data()) x *= terms[o].coeff;
+                for (double& x : v.data())
+                    x *= terms[o].coeff;
                 add_into(W, r, c, v);
-            } else {  // structural: set the (consistent) op once
+            }
+            else { // structural: set the (consistent) op once
                 W.ops[{r, c}] = terms[o].loc[i];
             }
         }
@@ -609,12 +671,9 @@ MPO build_qc_h1_mpo(const FCIDUMP& fd) {
     const SiteOperators so = make_site_operators();
     const DenseMatrix I = so.identity.to_dense();
     const DenseMatrix P = so.parity.to_dense();
-    const std::array<DenseMatrix, 2> c = {so.cre_up.to_dense(),
-                                          so.cre_dn.to_dense()};
-    const std::array<DenseMatrix, 2> d = {so.des_up.to_dense(),
-                                          so.des_dn.to_dense()};
-    const std::array<DenseMatrix, 2> nop = {so.n_up.to_dense(),
-                                            so.n_dn.to_dense()};
+    const std::array<DenseMatrix, 2> c = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
+    const std::array<DenseMatrix, 2> d = {so.des_up.to_dense(), so.des_dn.to_dense()};
+    const std::array<DenseMatrix, 2> nop = {so.n_up.to_dense(), so.n_dn.to_dense()};
     // Parity-dressed start operators (Jordan-Wigner): creation thread starts
     // with a^dag * P, annihilation thread with P * a (see derivation).
     const std::array<DenseMatrix, 2> cP = {matmul(c[0], P), matmul(c[1], P)};
@@ -629,7 +688,7 @@ MPO build_qc_h1_mpo(const FCIDUMP& fd) {
     const std::array<SZ, 2> creQ = {SZ(1, 1), SZ(1, -1)};
     const std::array<SZ, 2> desQ = {SZ(-1, -1), SZ(-1, 1)};
 
-    std::vector<SZ> bq(D, SZ(0, 0));  // bond quantum number per state
+    std::vector<SZ> bq(D, SZ(0, 0)); // bond quantum number per state
     for (int p = 0; p < K; ++p)
         for (int s = 0; s < 2; ++s) {
             bq[cidx(p, s)] = creQ[s];
@@ -649,23 +708,26 @@ MPO build_qc_h1_mpo(const FCIDUMP& fd) {
         auto setop = [&](int rowFull, int colFull, const DenseMatrix& op) {
             const int r = first ? (rowFull == IDX_I ? 0 : -1) : rowFull;
             const int cc = last ? (colFull == IDX_H ? 0 : -1) : colFull;
-            if (r < 0 || cc < 0) return;
+            if (r < 0 || cc < 0)
+                return;
             auto it = t.ops.find({r, cc});
             if (it == t.ops.end()) {
                 t.ops.emplace(std::pair<int, int>{r, cc}, op);
-            } else {
+            }
+            else {
                 for (std::size_t n = 0; n < it->second.data().size(); ++n)
                     it->second.data()[n] += op.data()[n];
             }
         };
         auto scaled = [](const DenseMatrix& m, double s) {
             DenseMatrix r = m;
-            for (double& x : r.data()) x *= s;
+            for (double& x : r.data())
+                x *= s;
             return r;
         };
 
-        setop(IDX_I, IDX_I, I);  // carry identity
-        setop(IDX_H, IDX_H, I);  // carry completed Hamiltonian
+        setop(IDX_I, IDX_I, I); // carry identity
+        setop(IDX_H, IDX_H, I); // carry completed Hamiltonian
         // diagonal one-electron: sum_s h_ii n_is
         {
             DenseMatrix op(4, 4, 0.0);
@@ -683,27 +745,28 @@ MPO build_qc_h1_mpo(const FCIDUMP& fd) {
         // carry and close threads started at p < i
         for (int p = 0; p < i; ++p)
             for (int s = 0; s < 2; ++s) {
-                setop(cidx(p, s), cidx(p, s), P);  // carry creation (parity)
-                setop(aidx(p, s), aidx(p, s), P);  // carry annihilation
+                setop(cidx(p, s), cidx(p, s), P); // carry creation (parity)
+                setop(aidx(p, s), aidx(p, s), P); // carry annihilation
                 const double tpi = fd.h1(p, i);
-                if (tpi != 0.0) setop(cidx(p, s), IDX_H, scaled(d[s], tpi));
+                if (tpi != 0.0)
+                    setop(cidx(p, s), IDX_H, scaled(d[s], tpi));
                 const double tip = fd.h1(i, p);
-                if (tip != 0.0) setop(aidx(p, s), IDX_H, scaled(c[s], tip));
+                if (tip != 0.0)
+                    setop(aidx(p, s), IDX_H, scaled(c[s], tip));
             }
         mpo.tensors[i] = std::move(t);
     }
     return mpo;
 }
 
-MPO build_sum_of_strings(
-    int K,
-    const std::vector<std::pair<double, std::vector<std::pair<int, int>>>>& terms) {
+MPO build_sum_of_strings(int K, const std::vector<std::pair<double, std::vector<std::pair<int, int>>>>& terms) {
     const SiteOperators so = make_site_operators();
     const DenseMatrix I = so.identity.to_dense();
     const DenseMatrix P = so.parity.to_dense();
-    const std::array<DenseMatrix, 4> ops = {
-        so.cre_up.to_dense(), so.cre_dn.to_dense(), so.des_up.to_dense(),
-        so.des_dn.to_dense()};
+    const std::array<DenseMatrix, 4> ops = {so.cre_up.to_dense(),
+                                            so.cre_dn.to_dense(),
+                                            so.des_up.to_dense(),
+                                            so.des_dn.to_dense()};
 
     MPO H;
     int last_sz = 0;
@@ -715,10 +778,12 @@ MPO build_sum_of_strings(
     };
 
     for (const auto& [coeff, str] : terms) {
-        if (coeff == 0.0) continue;
+        if (coeff == 0.0)
+            continue;
         std::vector<Elem> elems;
         elems.reserve(str.size());
-        for (const auto& [site, kind] : str) elems.push_back({site, &ops[kind]});
+        for (const auto& [site, kind] : str)
+            elems.push_back({site, &ops[kind]});
         std::vector<DenseMatrix> loc = term_locals(K, elems, P, I, coeff);
         // Skip terms whose operator product vanishes (e.g. two creations on the
         // same spin-orbital): a single zero local makes the whole term zero, and
@@ -727,17 +792,25 @@ MPO build_sum_of_strings(
         for (const DenseMatrix& m : loc) {
             bool all0 = true;
             for (double x : m.data())
-                if (x != 0.0) { all0 = false; break; }
-            if (all0) { is_zero = true; break; }
+                if (x != 0.0) {
+                    all0 = false;
+                    break;
+                }
+            if (all0) {
+                is_zero = true;
+                break;
+            }
         }
-        if (is_zero) continue;
+        if (is_zero)
+            continue;
         append_term(H, loc);
         maybe_compress();
     }
 
-    if (H.tensors.empty()) {  // zero operator: identity scaled by 0
+    if (H.tensors.empty()) { // zero operator: identity scaled by 0
         std::vector<DenseMatrix> loc(K, I);
-        for (double& x : loc[0].data()) x *= 0.0;
+        for (double& x : loc[0].data())
+            x *= 0.0;
         H = product_operator_mpo(loc);
     }
     return compress_mpo(H);
@@ -745,22 +818,25 @@ MPO build_sum_of_strings(
 
 int mpo_max_bond(const MPO& m) {
     int b = 1;
-    for (const auto& t : m.tensors) b = std::max(b, std::max(t.dl, t.dr));
+    for (const auto& t : m.tensors)
+        b = std::max(b, std::max(t.dl, t.dr));
     return b;
 }
 
 namespace {
 
 int svd_rank(const std::vector<double>& sv, double rel) {
-    if (sv.empty()) return 0;
+    if (sv.empty())
+        return 0;
     const double thr = rel * sv.front();
     int r = 0;
     for (double x : sv)
-        if (x > thr) ++r;
+        if (x > thr)
+            ++r;
     return r > 0 ? r : 1;
 }
 
-}  // namespace
+} // namespace
 
 MPO compress_mpo(const MPO& in, double rel_cutoff) {
     const int K = in.size();
@@ -776,13 +852,10 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
         for (const auto& [k, op] : in.tensors[s].ops)
             for (int so = 0; so < 4; ++so)
                 for (int si = 0; si < 4; ++si)
-                    T[s][(((static_cast<std::size_t>(k.first) * 4 + so) * 4 + si) *
-                          dr[s]) +
-                         k.second] = op(so, si);
+                    T[s][(((static_cast<std::size_t>(k.first) * 4 + so) * 4 + si) * dr[s]) + k.second] = op(so, si);
         qL[s] = in.tensors[s].left_q;
         qR[s] = in.tensors[s].right_q;
-        if (static_cast<int>(qL[s].size()) != dl[s] ||
-            static_cast<int>(qR[s].size()) != dr[s])
+        if (static_cast<int>(qL[s].size()) != dl[s] || static_cast<int>(qR[s].size()) != dr[s])
             has_qn = false;
     }
     const auto& pq = phys_qn();
@@ -805,14 +878,14 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
                     bool any = false;
                     for (int so = 0; so < 4; ++so)
                         for (int si = 0; si < 4; ++si) {
-                            const double v = T[s][(((static_cast<std::size_t>(wl) *
-                                                     4 + so) * 4 + si) * dr[s]) + wr];
+                            const double v = T[s][(((static_cast<std::size_t>(wl) * 4 + so) * 4 + si) * dr[s]) + wr];
                             if (v != 0.0) {
                                 op(so, si) = v;
                                 any = true;
                             }
                         }
-                    if (any) t.ops[{wl, wr}] = op;
+                    if (any)
+                        t.ops[{wl, wr}] = op;
                 }
             out.tensors[s] = std::move(t);
         }
@@ -839,7 +912,8 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
             for (int k = 0; k < kb; ++k)
                 for (int wl = 0; wl < dr[s]; ++wl) {
                     const double c = sv[k] * Vt(k, wl);
-                    if (c == 0.0) continue;
+                    if (c == 0.0)
+                        continue;
                     for (int pw = 0; pw < 16 * dn; ++pw)
                         ntn[static_cast<std::size_t>(k) * 16 * dn + pw] +=
                             c * T[s + 1][static_cast<std::size_t>(wl) * 16 * dn + pw];
@@ -867,7 +941,8 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
             for (int rp = 0; rp < dp * 16; ++rp)
                 for (int wr = 0; wr < old; ++wr) {
                     const double t = T[s - 1][static_cast<std::size_t>(rp) * old + wr];
-                    if (t == 0.0) continue;
+                    if (t == 0.0)
+                        continue;
                     for (int k = 0; k < kb; ++k)
                         ntp[static_cast<std::size_t>(rp) * kb + k] += t * U(wr, k) * sv[k];
                 }
@@ -882,13 +957,14 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
     // QN-aware compression: block SVD per quantum number, keeping bond QN labels.
     // Left -> right.
     for (int s = 0; s < K - 1; ++s) {
-        std::map<SZ, std::vector<int>> rows;  // QN -> row flats (wl*16 + p)
+        std::map<SZ, std::vector<int>> rows; // QN -> row flats (wl*16 + p)
         for (int wl = 0; wl < dl[s]; ++wl)
             for (int so = 0; so < 4; ++so)
                 for (int si = 0; si < 4; ++si)
                     rows[qL[s][wl] + pq[so] - pq[si]].push_back(wl * 16 + so * 4 + si);
-        std::map<SZ, std::vector<int>> cols;  // QN -> wr list
-        for (int wr = 0; wr < dr[s]; ++wr) cols[qR[s][wr]].push_back(wr);
+        std::map<SZ, std::vector<int>> cols; // QN -> wr list
+        for (int wr = 0; wr < dr[s]; ++wr)
+            cols[qR[s][wr]].push_back(wr);
 
         struct Blk {
             std::vector<int> rows, cols;
@@ -901,10 +977,10 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
         int newdr = 0;
         for (auto& [q, rlist] : rows) {
             auto it = cols.find(q);
-            if (it == cols.end()) continue;
+            if (it == cols.end())
+                continue;
             const auto& clist = it->second;
-            DenseMatrix B(static_cast<int>(rlist.size()),
-                          static_cast<int>(clist.size()), 0.0);
+            DenseMatrix B(static_cast<int>(rlist.size()), static_cast<int>(clist.size()), 0.0);
             for (int ri = 0; ri < B.rows(); ++ri)
                 for (int ci = 0; ci < B.cols(); ++ci)
                     B(ri, ci) = T[s][static_cast<std::size_t>(rlist[ri]) * dr[s] + clist[ci]];
@@ -938,7 +1014,8 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
         for (int k = 0; k < newdr; ++k)
             for (int wl = 0; wl < dr[s]; ++wl) {
                 const double c = Cmat(k, wl);
-                if (c == 0.0) continue;
+                if (c == 0.0)
+                    continue;
                 for (int pw = 0; pw < 16 * dn; ++pw)
                     ntn[static_cast<std::size_t>(k) * 16 * dn + pw] +=
                         c * T[s + 1][static_cast<std::size_t>(wl) * 16 * dn + pw];
@@ -953,9 +1030,10 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
 
     // Right -> left.
     for (int s = K - 1; s >= 1; --s) {
-        std::map<SZ, std::vector<int>> rows;  // QN -> wl list
-        for (int wl = 0; wl < dl[s]; ++wl) rows[qL[s][wl]].push_back(wl);
-        std::map<SZ, std::vector<int>> cols;  // QN -> col flats (p*dr + wr)
+        std::map<SZ, std::vector<int>> rows; // QN -> wl list
+        for (int wl = 0; wl < dl[s]; ++wl)
+            rows[qL[s][wl]].push_back(wl);
+        std::map<SZ, std::vector<int>> cols; // QN -> col flats (p*dr + wr)
         for (int so = 0; so < 4; ++so)
             for (int si = 0; si < 4; ++si)
                 for (int wr = 0; wr < dr[s]; ++wr)
@@ -972,14 +1050,13 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
         int newdl = 0;
         for (auto& [q, clist] : cols) {
             auto it = rows.find(q);
-            if (it == rows.end()) continue;
+            if (it == rows.end())
+                continue;
             const auto& rlist = it->second;
-            DenseMatrix B(static_cast<int>(rlist.size()),
-                          static_cast<int>(clist.size()), 0.0);
+            DenseMatrix B(static_cast<int>(rlist.size()), static_cast<int>(clist.size()), 0.0);
             for (int ri = 0; ri < B.rows(); ++ri)
                 for (int ci = 0; ci < B.cols(); ++ci)
-                    B(ri, ci) =
-                        T[s][static_cast<std::size_t>(rlist[ri]) * 16 * dr[s] + clist[ci]];
+                    B(ri, ci) = T[s][static_cast<std::size_t>(rlist[ri]) * 16 * dr[s] + clist[ci]];
             Blk b;
             svd(B, b.U, b.sv, b.Vt);
             b.kb = svd_rank(b.sv, rel_cutoff);
@@ -998,8 +1075,7 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
             for (int j = 0; j < b.kb; ++j) {
                 const int kidx = off + j;
                 for (int ci = 0; ci < static_cast<int>(b.cols.size()); ++ci)
-                    nts[static_cast<std::size_t>(kidx) * 16 * dr[s] + b.cols[ci]] =
-                        b.Vt(j, ci);
+                    nts[static_cast<std::size_t>(kidx) * 16 * dr[s] + b.cols[ci]] = b.Vt(j, ci);
                 for (int ri = 0; ri < static_cast<int>(b.rows.size()); ++ri)
                     Cmat(b.rows[ri], kidx) = b.U(ri, j) * b.sv[j];
                 nq.push_back(b.q);
@@ -1011,7 +1087,8 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
         for (int rp = 0; rp < dp * 16; ++rp)
             for (int wr = 0; wr < old; ++wr) {
                 const double t = T[s - 1][static_cast<std::size_t>(rp) * old + wr];
-                if (t == 0.0) continue;
+                if (t == 0.0)
+                    continue;
                 for (int k = 0; k < newdl; ++k)
                     ntp[static_cast<std::size_t>(rp) * newdl + k] += t * Cmat(wr, k);
             }
@@ -1026,4 +1103,4 @@ MPO compress_mpo(const MPO& in, double rel_cutoff) {
     return emit();
 }
 
-}  // namespace dmrg
+} // namespace dmrg

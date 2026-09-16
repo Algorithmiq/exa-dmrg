@@ -25,20 +25,25 @@ namespace {
 std::vector<int> complement(int K, int lo, int hi) {
     std::vector<int> v;
     for (int o = 0; o < K; ++o)
-        if (o < lo || o > hi) v.push_back(o);
+        if (o < lo || o > hi)
+            v.push_back(o);
     return v;
 }
 RenormBlock cap_block(RenormBlock blk, int Mmax) {
-    if (blk.dim() <= Mmax) return blk;
+    if (blk.dim() <= Mmax)
+        return blk;
     const int stride = (blk.dim() + Mmax - 1) / Mmax;
     std::vector<int> keep;
-    for (int i = 0; i < blk.dim(); i += stride) keep.push_back(i);
+    for (int i = 0; i < blk.dim(); i += stride)
+        keep.push_back(i);
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
-    for (int c = 0; c < static_cast<int>(keep.size()); ++c) C(keep[c], c) = 1.0;
+    for (int c = 0; c < static_cast<int>(keep.size()); ++c)
+        C(keep[c], c) = 1.0;
     return truncate_block(blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
-    if (a.rows() != b.rows() || a.cols() != b.cols()) return 1e9;
+    if (a.rows() != b.rows() || a.cols() != b.cols())
+        return 1e9;
     double d = 0.0;
     for (std::size_t n = 0; n < a.data().size(); ++n)
         d = std::max(d, std::fabs(a.data()[n] - b.data()[n]));
@@ -46,10 +51,12 @@ double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
 }
 template <class Store>
 double cmp_store(const Store& a, const Store& b) {
-    if (a.m.size() != b.m.size()) return -1.0;
+    if (a.m.size() != b.m.size())
+        return -1.0;
     double d = 0.0;
     for (const auto& kv : a.m) {
-        if (!b.m.count(kv.first)) return -1.0;
+        if (!b.m.count(kv.first))
+            return -1.0;
         d = std::max(d, maxdiff(a.at(kv.first), b.at(kv.first)));
     }
     return d;
@@ -59,13 +66,15 @@ double cmp_block(const RenormBlock& A, const RenormBlock& B) {
     if (A.e.dim != B.e.dim || A.e.orbs != B.e.orbs || A.qn != B.qn || A.secs.size() != B.secs.size())
         return -1.0;
     double d = 0.0;
-    for (double x : {cmp_store(A.A, B.A), cmp_store(A.B, B.B), cmp_store(A.P, B.P),
-                     cmp_store(A.Q, B.Q), cmp_store(A.S, B.S)}) {
-        if (x < 0) return -1.0;
+    for (double x :
+         {cmp_store(A.A, B.A), cmp_store(A.B, B.B), cmp_store(A.P, B.P), cmp_store(A.Q, B.Q), cmp_store(A.S, B.S)}) {
+        if (x < 0)
+            return -1.0;
         d = std::max(d, x);
     }
     d = std::max(d, maxdiff(A.Hd(), B.Hd()));
-    if (A.cre.size() != B.cre.size() || A.des.size() != B.des.size()) return -1.0;
+    if (A.cre.size() != B.cre.size() || A.des.size() != B.des.size())
+        return -1.0;
     for (std::size_t i = 0; i < A.cre.size(); ++i)
         for (int s = 0; s < 2; ++s) {
             d = std::max(d, maxdiff(A.cred((int)i, s), B.cred((int)i, s)));
@@ -73,7 +82,7 @@ double cmp_block(const RenormBlock& A, const RenormBlock& B) {
         }
     return d;
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) {
@@ -100,10 +109,10 @@ int main(int argc, char** argv) {
         const RenormBlock L2 = read_renorm_block(ss);
 
         const double d = cmp_block(L, L2);
-        const bool ok = (d == 0.0);  // pure copy → bit-identical
-        std::printf("[serialize] L(orbs 0..%d) dim=%3d  maxdiff=%.3e  %s\n", upto, L.dim(), d,
-                    ok ? "OK" : "FAIL");
-        if (!ok) ++failures;
+        const bool ok = (d == 0.0); // pure copy → bit-identical
+        std::printf("[serialize] L(orbs 0..%d) dim=%3d  maxdiff=%.3e  %s\n", upto, L.dim(), d, ok ? "OK" : "FAIL");
+        if (!ok)
+            ++failures;
     }
 
     // BlockPager: same round-trip through a real on-disk file (validates file I/O + dir lifecycle).
@@ -118,11 +127,11 @@ int main(int argc, char** argv) {
             pager.save('L', 3, L);
             const RenormBlock L2 = pager.load('L', 3);
             d = cmp_block(L, L2);
-        }  // pager destructor removes its scratch subdir
+        } // pager destructor removes its scratch subdir
         const bool ok = (d == 0.0);
-        std::printf("[pager] file round-trip dim=%3d  maxdiff=%.3e  %s\n", L.dim(), d,
-                    ok ? "OK" : "FAIL");
-        if (!ok) ++failures;
+        std::printf("[pager] file round-trip dim=%3d  maxdiff=%.3e  %s\n", L.dim(), d, ok ? "OK" : "FAIL");
+        if (!ok)
+            ++failures;
     }
 
     std::printf(failures ? "FAIL (%d)\n" : "PASS\n", failures);

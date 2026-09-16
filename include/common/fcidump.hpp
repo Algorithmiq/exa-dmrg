@@ -14,41 +14,40 @@ namespace dmrg {
 // where (pq|rs) is the two-electron integral in chemist notation and h(p,q) the
 // one-electron integral. Only the restricted (RHF) case is handled in M1.
 struct FCIDUMP {
-    int norb = 0;        // number of spatial orbitals
-    int nelec = 0;       // number of electrons
-    int ms2 = 0;         // 2 * S_z
-    bool uhf = false;    // unrestricted flag (IUHF); not supported in M1
-    double ecore = 0.0;  // constant energy (nuclear repulsion + frozen core)
-    std::vector<int> orbsym;  // point-group irreps (parsed but ignored in M1)
+    int norb = 0;            // number of spatial orbitals
+    int nelec = 0;           // number of electrons
+    int ms2 = 0;             // 2 * S_z
+    bool uhf = false;        // unrestricted flag (IUHF); not supported in M1
+    double ecore = 0.0;      // constant energy (nuclear repulsion + frozen core)
+    std::vector<int> orbsym; // point-group irreps (parsed but ignored in M1)
 
     // One-electron integrals h(p,q): dense norb*norb, symmetric. In the UHF (uhf=true) case h1e is the
     // ALPHA block and h1b holds BETA; in the restricted case h1e is the single block and h1b is empty.
     std::vector<double> h1e;
-    std::vector<double> h1b;  // UHF only: beta one-electron block (dense norb*norb)
+    std::vector<double> h1b; // UHF only: beta one-electron block (dense norb*norb)
     // Two-electron integrals (pq|rs) in chemist notation: dense norb^4, 8-fold real symmetry. In the UHF
     // case h2e is the ALPHA-ALPHA block, h2bb the BETA-BETA block, and h2ab the mixed block with electron-1
     // = alpha and electron-2 = beta (its (pq|rs)^βα is recovered as h2ab(r,s,p,q)); restricted: only h2e.
     std::vector<double> h2e;
-    std::vector<double> h2bb, h2ab;  // UHF only
+    std::vector<double> h2bb, h2ab; // UHF only
 
     // Spin-aware chemist-notation accessors. Restricted (uhf=false): the spin args are ignored (one block).
     // UHF: sp selects h1 α/β; (s1,s2) select the (e1-pair spin, e2-pair spin) of (pq|rs) → αα/ββ/αβ/βα.
-    double h1(int p, int q, int sp = 0) const {
-        return (uhf && sp) ? h1b[index1(p, q)] : h1e[index1(p, q)];
-    }
-    double& h1(int p, int q) { return h1e[index1(p, q)]; }  // restricted / alpha setter
+    double h1(int p, int q, int sp = 0) const { return (uhf && sp) ? h1b[index1(p, q)] : h1e[index1(p, q)]; }
+    double& h1(int p, int q) { return h1e[index1(p, q)]; } // restricted / alpha setter
     double h2(int p, int q, int r, int s, int s1 = 0, int s2 = 0) const {
-        if (!uhf || (s1 == 0 && s2 == 0)) return h2e[index2(p, q, r, s)];  // restricted or αα
-        if (s1 == 1 && s2 == 1) return h2bb[index2(p, q, r, s)];           // ββ
-        if (s1 == 0 && s2 == 1) return h2ab[index2(p, q, r, s)];           // αβ  (e1=α, e2=β)
-        return h2ab[index2(r, s, p, q)];                                  // βα = αβ with electrons swapped
+        if (!uhf || (s1 == 0 && s2 == 0))
+            return h2e[index2(p, q, r, s)]; // restricted or αα
+        if (s1 == 1 && s2 == 1)
+            return h2bb[index2(p, q, r, s)]; // ββ
+        if (s1 == 0 && s2 == 1)
+            return h2ab[index2(p, q, r, s)]; // αβ  (e1=α, e2=β)
+        return h2ab[index2(r, s, p, q)];     // βα = αβ with electrons swapped
     }
-    double& h2(int p, int q, int r, int s) { return h2e[index2(p, q, r, s)]; }  // restricted / αα setter
+    double& h2(int p, int q, int r, int s) { return h2e[index2(p, q, r, s)]; } // restricted / αα setter
 
-  private:
-    std::size_t index1(int p, int q) const {
-        return static_cast<std::size_t>(p) * norb + q;
-    }
+private:
+    std::size_t index1(int p, int q) const { return static_cast<std::size_t>(p) * norb + q; }
     std::size_t index2(int p, int q, int r, int s) const {
         return ((static_cast<std::size_t>(p) * norb + q) * norb + r) * norb + s;
     }
@@ -58,4 +57,4 @@ struct FCIDUMP {
 // features unsupported in M1 (e.g. IUHF=1).
 FCIDUMP read_fcidump(const std::string& path);
 
-}  // namespace dmrg
+} // namespace dmrg

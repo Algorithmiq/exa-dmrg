@@ -13,9 +13,7 @@ DenseMatrix& BlockMatrix::block(int bra_i, int ket_j) {
     const Key key{bra_i, ket_j};
     auto it = blocks_.find(key);
     if (it == blocks_.end())
-        it = blocks_
-                 .emplace(key, DenseMatrix(bra_.dim(bra_i), ket_.dim(ket_j), 0.0))
-                 .first;
+        it = blocks_.emplace(key, DenseMatrix(bra_.dim(bra_i), ket_.dim(ket_j), 0.0)).first;
     return it->second;
 }
 
@@ -37,25 +35,28 @@ DenseMatrix BlockMatrix::to_dense() const {
         const int oi = bra_.offset(key.first);
         const int oj = ket_.offset(key.second);
         for (int r = 0; r < blk.rows(); ++r)
-            for (int c = 0; c < blk.cols(); ++c) M(oi + r, oj + c) = blk(r, c);
+            for (int c = 0; c < blk.cols(); ++c)
+                M(oi + r, oj + c) = blk(r, c);
     }
     return M;
 }
 
 void BlockMatrix::scale(double s) {
     for (auto& [key, blk] : blocks_)
-        for (double& x : blk.data()) x *= s;
+        for (double& x : blk.data())
+            x *= s;
 }
 
 BlockMatrix multiply(const BlockMatrix& A, const BlockMatrix& B) {
     // C maps B.ket -> A.bra; the contracted index is A.ket == B.bra.
     BlockMatrix C(A.bra(), B.ket(), A.delta_q() + B.delta_q());
     for (const auto& [ka, blkA] : A.blocks()) {
-        const int i = ka.first;   // A bra sector
-        const int s = ka.second;  // contracted sector (A ket)
+        const int i = ka.first;  // A bra sector
+        const int s = ka.second; // contracted sector (A ket)
         for (const auto& [kb, blkB] : B.blocks()) {
-            if (kb.first != s) continue;  // match contracted sector (B bra)
-            const int j = kb.second;      // B ket sector
+            if (kb.first != s)
+                continue;            // match contracted sector (B bra)
+            const int j = kb.second; // B ket sector
             DenseMatrix& c = C.block(i, j);
             gemm(1.0, blkA, blkB, 1.0, c);
         }
@@ -75,4 +76,4 @@ BlockMatrix add(const BlockMatrix& A, const BlockMatrix& B) {
     return C;
 }
 
-}  // namespace dmrg
+} // namespace dmrg

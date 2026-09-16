@@ -21,12 +21,15 @@
 using namespace dmrg;
 
 int main(int argc, char** argv) {
-    if (argc < 3) { std::printf("usage: %s <h4 fcidump> <n2 fcidump>\n", argv[0]); return 2; }
+    if (argc < 3) {
+        std::printf("usage: %s <h4 fcidump> <n2 fcidump>\n", argv[0]);
+        return 2;
+    }
     const FCIDUMP fd = read_fcidump(argv[1]);
     int failures = 0;
 
     QopsOptions o;
-    const double e_fci = run_dmrg_qops(fd, fd.nelec, 0, 64, 3, o);  // lossless reference
+    const double e_fci = run_dmrg_qops(fd, fd.nelec, 0, 64, 3, o); // lossless reference
     // Direct truncated reference for the down-projection to land near.
     QopsSession ref(fd, fd.nelec, 0, QopsOptions{});
     const double e_m4 = ref.compute(4, 4);
@@ -41,21 +44,35 @@ int main(int argc, char** argv) {
         bool threw = false;
         try {
             sess.project(4, 2);
-        } catch (const std::exception&) {
+        }
+        catch (const std::exception&) {
             threw = true;
         }
-        if (!threw) { std::printf("  project without MPS did not throw\n"); ++failures; }
+        if (!threw) {
+            std::printf("  project without MPS did not throw\n");
+            ++failures;
+        }
 
         // Lossless run (3 sweeps → ends FORWARD → the projection resumes BACKWARD).
         const double e0 = sess.compute(64, 3);
-        if (std::fabs(e0 - e_fci) > 1e-9) { std::printf("  compute off FCI\n"); ++failures; }
+        if (std::fabs(e0 - e_fci) > 1e-9) {
+            std::printf("  compute off FCI\n");
+            ++failures;
+        }
 
         // DOWN: 64 → 4. Variational (above FCI), positive dw, near the direct M=4 run.
         const double e_dn = sess.project(4, 3);
         std::printf("project down (ooc=%d): E = %.10f  (direct M=4 %.10f, FCI %.10f)  "
                     "dw = %.3e\n",
-                    ooc ? 1 : 0, e_dn, e_m4, e_fci, sess.discarded_weight());
-        if (e_dn < e_fci - 1e-9) { std::printf("  below FCI after projection\n"); ++failures; }
+                    ooc ? 1 : 0,
+                    e_dn,
+                    e_m4,
+                    e_fci,
+                    sess.discarded_weight());
+        if (e_dn < e_fci - 1e-9) {
+            std::printf("  below FCI after projection\n");
+            ++failures;
+        }
         if (!(sess.discarded_weight() > 1e-12)) {
             std::printf("  projection reported no discarded weight\n");
             ++failures;
@@ -67,7 +84,7 @@ int main(int argc, char** argv) {
         // Measurement on the projected state (exercises the keep/transport bookkeeping of the
         // resumed run's actual final sweep).
         const double s2_dn = sess.measure_s2();
-        if (!(std::fabs(s2_dn) < 0.2)) {  // truncated singlet: small but not exact
+        if (!(std::fabs(s2_dn) < 0.2)) { // truncated singlet: small but not exact
             std::printf("  projected-state <S^2> unreasonable (%.3e)\n", s2_dn);
             ++failures;
         }
@@ -76,8 +93,11 @@ int main(int argc, char** argv) {
         // two projections). Two-site sweeps re-grow the bond dimension (×4 per sweep) — H4
         // needs 16, so the first sweep already reaches it; must recover FCI.
         const double e_up = sess.project(64, 4);
-        std::printf("project up   (ooc=%d): E = %.10f  (FCI %.10f)  dw = %.3e\n", ooc ? 1 : 0,
-                    e_up, e_fci, sess.discarded_weight());
+        std::printf("project up   (ooc=%d): E = %.10f  (FCI %.10f)  dw = %.3e\n",
+                    ooc ? 1 : 0,
+                    e_up,
+                    e_fci,
+                    sess.discarded_weight());
         if (std::fabs(e_up - e_fci) > 1e-8) {
             std::printf("  up-projection did not recover FCI\n");
             ++failures;
@@ -87,7 +107,10 @@ int main(int argc, char** argv) {
             std::printf("  recovered-state <S^2> != 0 (%.3e)\n", s2_up);
             ++failures;
         }
-        if (!sess.has_mps()) { std::printf("  no retained MPS after project\n"); ++failures; }
+        if (!sess.has_mps()) {
+            std::printf("  no retained MPS after project\n");
+            ++failures;
+        }
         sess.cleanup();
     }
 
@@ -100,8 +123,11 @@ int main(int argc, char** argv) {
         QopsSession sess(fd2, fd2.nelec, 0, QopsOptions{});
         const double e64 = sess.compute(64, 4);
         const double e8 = sess.project(8, 4);
-        std::printf("N2 64->8: E = %.10f  (direct M=8 %.10f, M=64 %.10f)  dw = %.3e\n", e8,
-                    e8_direct, e64, sess.discarded_weight());
+        std::printf("N2 64->8: E = %.10f  (direct M=8 %.10f, M=64 %.10f)  dw = %.3e\n",
+                    e8,
+                    e8_direct,
+                    e64,
+                    sess.discarded_weight());
         if (!(e8 > e64 + 1e-6)) {
             std::printf("  down-projection did not raise the energy\n");
             ++failures;
@@ -118,7 +144,10 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (failures == 0) { std::printf("test_qops_project: OK\n"); return 0; }
+    if (failures == 0) {
+        std::printf("test_qops_project: OK\n");
+        return 0;
+    }
     std::printf("FAIL\n");
     return 1;
 }

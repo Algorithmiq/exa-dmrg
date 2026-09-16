@@ -50,7 +50,8 @@ namespace {
 bool threw(const std::function<void()>& f, std::string& what) {
     try {
         f();
-    } catch (const std::exception& e) {
+    }
+    catch (const std::exception& e) {
         what = e.what();
         return true;
     }
@@ -80,7 +81,7 @@ void swap_columns(MpsSite& s, int m1, int m2) {
     std::swap(s.kept_qn[static_cast<std::size_t>(m1)], s.kept_qn[static_cast<std::size_t>(m2)]);
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) {
@@ -99,11 +100,15 @@ int main(int argc, char** argv) {
     QopsSession ref(n2, n2.nelec, 0, QopsOptions{});
     const double e_cold = ref.compute(M, NSWEEP, /*warmup_bond=*/4);
     const std::vector<MpsSite> chain = ref.export_mps();
-    std::printf("N2 M=%d: cold(%d sweeps) %.12f, exported %d sites\n", M, NSWEEP, e_cold,
+    std::printf("N2 M=%d: cold(%d sweeps) %.12f, exported %d sites\n",
+                M,
+                NSWEEP,
+                e_cold,
                 static_cast<int>(chain.size()));
     if (static_cast<int>(chain.size()) != n2.norb - 2) {
         std::printf("  exported chain covers %d sites, expected %d (1..K-2)\n",
-                    static_cast<int>(chain.size()), n2.norb - 2);
+                    static_cast<int>(chain.size()),
+                    n2.norb - 2);
         ++failures;
     }
     const double e_restart = ref.restart(n2, M, 1);
@@ -111,11 +116,14 @@ int main(int argc, char** argv) {
     for (const bool ooc : {false, true}) {
         QopsOptions so;
         so.ooc = ooc;
-        QopsSession fresh(n2, n2.nelec, 0, so);  // never computed — nothing to restart FROM
+        QopsSession fresh(n2, n2.nelec, 0, so); // never computed — nothing to restart FROM
         const double e_trial = fresh.trial_mps(chain, M, 1);
         std::printf("  trial-started fresh session (ooc=%d): %.12f  vs restart %.12f  (dE %+.2e)\n",
-                    ooc ? 1 : 0, e_trial, e_restart, e_trial - e_restart);
-        if (e_trial != e_restart) {  // BIT-identical: same chain, same driver path, same arithmetic
+                    ooc ? 1 : 0,
+                    e_trial,
+                    e_restart,
+                    e_trial - e_restart);
+        if (e_trial != e_restart) { // BIT-identical: same chain, same driver path, same arithmetic
             std::printf("  trial_mps and restart disagree — the exchange round trip is not "
                         "exact\n");
             ++failures;
@@ -131,7 +139,8 @@ int main(int argc, char** argv) {
         auto rejects = [&](const char* what, const std::function<void()>& f) {
             if (threw(f, msg)) {
                 std::printf("  rejected %-28s : %s\n", what, msg.c_str());
-            } else {
+            }
+            else {
                 std::printf("  ACCEPTED %-28s — validation gap\n", what);
                 ++failures;
             }
@@ -150,18 +159,18 @@ int main(int argc, char** argv) {
             for (MpsSite& s : bad) {
                 const int kd = static_cast<int>(s.kept_qn.size());
                 for (int m = 1; m + 1 < kd && !built; ++m)
-                    if (s.kept_qn[static_cast<std::size_t>(m)] ==
-                            s.kept_qn[static_cast<std::size_t>(m - 1)] &&
-                        !(s.kept_qn[static_cast<std::size_t>(m)] ==
-                          s.kept_qn[static_cast<std::size_t>(m + 1)])) {
-                        swap_columns(s, m, m + 1);  // a a b -> a b a
+                    if (s.kept_qn[static_cast<std::size_t>(m)] == s.kept_qn[static_cast<std::size_t>(m - 1)]
+                        && !(s.kept_qn[static_cast<std::size_t>(m)] == s.kept_qn[static_cast<std::size_t>(m + 1)])) {
+                        swap_columns(s, m, m + 1); // a a b -> a b a
                         built = true;
                     }
-                if (built) break;
+                if (built)
+                    break;
             }
             if (!built) {
                 std::printf("  (no site had the a-a-b run needed for the ordering case)\n");
-            } else {
+            }
+            else {
                 rejects("an interleaved kept basis", [&] { sess.trial_mps(bad, M, 1); });
             }
         }
@@ -175,7 +184,8 @@ int main(int argc, char** argv) {
         // Not an isometry.
         {
             std::vector<MpsSite> bad = chain;
-            for (int r = 0; r < bad[0].c.rows(); ++r) bad[0].c(r, 0) *= 1.5;
+            for (int r = 0; r < bad[0].c.rows(); ++r)
+                bad[0].c(r, 0) *= 1.5;
             rejects("a non-orthonormal C", [&] { sess.trial_mps(bad, M, 1); });
         }
         // fabs(NaN) > tol is false, so purity and the Gram wave a non-finite entry through.
@@ -193,11 +203,13 @@ int main(int argc, char** argv) {
             if (prow < 0) {
                 std::printf("  (site 1 is dense — the non-finite case needs a zero slot)\n");
                 ++failures;
-            } else {
+            }
+            else {
                 std::vector<MpsSite> big = chain;
                 big[1].c(prow, pcol) = 1.0;
                 rejects("a finite value in a zero slot", [&] { sess.trial_mps(big, M, 1); });
-                for (const double v : {std::nan(""), std::numeric_limits<double>::infinity(),
+                for (const double v : {std::nan(""),
+                                       std::numeric_limits<double>::infinity(),
                                        -std::numeric_limits<double>::infinity()}) {
                     std::vector<MpsSite> bad = chain;
                     bad[1].c(prow, pcol) = v;
@@ -214,7 +226,8 @@ int main(int argc, char** argv) {
         if (!sess.has_mps()) {
             std::printf("  a rejected chain destroyed the retained MPS\n");
             ++failures;
-        } else if (sess.trial_mps(chain, M, 1) != e_ok) {
+        }
+        else if (sess.trial_mps(chain, M, 1) != e_ok) {
             std::printf("  re-running the trial after the rejections did not reproduce the "
                         "first energy\n");
             ++failures;
@@ -244,13 +257,17 @@ int main(int argc, char** argv) {
         }
         if (m1 < 0) {
             std::printf("  (mid-chain site %d has one sector — purity case skipped)\n", site);
-        } else {
+        }
+        else {
             MpsSite& ms = mixed[static_cast<std::size_t>(site)];
             const auto dominant = [&ms](int m) {
                 int best = 0;
                 double bw = -1.0;
                 for (int r = 0; r < ms.c.rows(); ++r)
-                    if (std::fabs(ms.c(r, m)) > bw) { bw = std::fabs(ms.c(r, m)); best = r; }
+                    if (std::fabs(ms.c(r, m)) > bw) {
+                        bw = std::fabs(ms.c(r, m));
+                        best = r;
+                    }
                 return best;
             };
             const int d1 = dominant(m1), d2 = dominant(m2);
@@ -261,17 +278,22 @@ int main(int argc, char** argv) {
             if (dominant(m1) != d1 || dominant(m2) != d2) {
                 std::printf("  the mixing moved a dominant row (%d->%d, %d->%d) — the inference "
                             "would have caught it; lower the angle\n",
-                            d1, dominant(m1), d2, dominant(m2));
+                            d1,
+                            dominant(m1),
+                            d2,
+                            dominant(m2));
                 ++failures;
             }
             std::string msg;
-            if (threw([&] {
-                    QopsSession s(n2, n2.nelec, 0, QopsOptions{});
-                    s.trial_mps(mixed, M, 1);
-                }, msg)) {
-                std::printf("  rejected a sector-mixed chain (site %d, states %d/%d): %s\n", site,
-                            m1, m2, msg.c_str());
-            } else {
+            if (threw(
+                    [&] {
+                        QopsSession s(n2, n2.nelec, 0, QopsOptions{});
+                        s.trial_mps(mixed, M, 1);
+                    },
+                    msg)) {
+                std::printf("  rejected a sector-mixed chain (site %d, states %d/%d): %s\n", site, m1, m2, msg.c_str());
+            }
+            else {
                 std::printf("  ACCEPTED a sector-mixed chain — the purity check is not working\n");
                 ++failures;
             }
@@ -280,8 +302,10 @@ int main(int argc, char** argv) {
             // the purity check would be decoration; it does not, so it is a correctness gate.
             QopsSession s(n2, n2.nelec, 0, QopsOptions{});
             const double e_mixed = s.trial_mps(mixed, M, 1, /*e_conv=*/0.0, /*tol=*/1e3);
-            std::printf("  with the purity check disarmed: %.12f  (dE %+.2e vs %.12f)\n", e_mixed,
-                        e_mixed - e_restart, e_restart);
+            std::printf("  with the purity check disarmed: %.12f  (dE %+.2e vs %.12f)\n",
+                        e_mixed,
+                        e_mixed - e_restart,
+                        e_restart);
             if (e_mixed == e_restart) {
                 std::printf("  a mislabelled chain gave the RIGHT energy — the control proves "
                             "nothing; pick a stronger perturbation\n");
@@ -305,11 +329,12 @@ int main(int argc, char** argv) {
             if (!threw([&] { s.trial_mps(bad, M, 1); }, msg)) {
                 std::printf("r%d: ACCEPTED a NaN chain at %d ranks\n", rk, qops_mpi().size);
                 ++failures;
-            } else if (msg.find("not finite") == std::string::npos) {
-                std::printf("r%d: a NaN chain was rejected as \"%s\" — misreported\n", rk,
-                            msg.c_str());
+            }
+            else if (msg.find("not finite") == std::string::npos) {
+                std::printf("r%d: a NaN chain was rejected as \"%s\" — misreported\n", rk, msg.c_str());
                 ++failures;
-            } else {
+            }
+            else {
                 std::printf("r%d: rejected a NaN chain as non-finite\n", rk);
             }
         }
@@ -319,16 +344,18 @@ int main(int argc, char** argv) {
         {
             std::vector<MpsSite> bad = chain;
             if (rk == 0)
-                for (int r = 0; r < bad[1].c.rows(); ++r) bad[1].c(r, 0) = -bad[1].c(r, 0);
+                for (int r = 0; r < bad[1].c.rows(); ++r)
+                    bad[1].c(r, 0) = -bad[1].c(r, 0);
             QopsSession s(n2, n2.nelec, 0, QopsOptions{});
             if (!threw([&] { s.trial_mps(bad, M, 1); }, msg)) {
                 std::printf("r%d: ACCEPTED chains that differ between ranks\n", rk);
                 ++failures;
-            } else if (msg.find("different chain") == std::string::npos) {
-                std::printf("r%d: a per-rank disagreement was rejected as \"%s\"\n", rk,
-                            msg.c_str());
+            }
+            else if (msg.find("different chain") == std::string::npos) {
+                std::printf("r%d: a per-rank disagreement was rejected as \"%s\"\n", rk, msg.c_str());
                 ++failures;
-            } else {
+            }
+            else {
                 std::printf("r%d: rejected a per-rank disagreement\n", rk);
             }
         }

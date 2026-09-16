@@ -6,10 +6,10 @@
 #include <cstring>
 #include <string>
 
-#include "qops/config.hpp"  // comm_skew
 #include <vector>
+#include "qops/config.hpp" // comm_skew
 
-#include "common/rssmark.hpp"  // rss_phase_top — the enclosing profile scope names the payer
+#include "common/rssmark.hpp" // rss_phase_top — the enclosing profile scope names the payer
 #include "qops/mpi.hpp"
 
 namespace dmrg {
@@ -25,16 +25,20 @@ std::vector<const char*> g_stack;
 
 Entry& slot(const char* name) {
     for (Entry& e : g_led)
-        if (e.name == name) return e;
+        if (e.name == name)
+            return e;
     g_led.push_back(Entry{name, 0, 0, 0, 0, 0});
     return g_led.back();
 }
 
-}  // namespace
+} // namespace
 
-void comm_label_push(const char* name) { g_stack.push_back(name); }
+void comm_label_push(const char* name) {
+    g_stack.push_back(name);
+}
 void comm_label_pop() {
-    if (!g_stack.empty()) g_stack.pop_back();
+    if (!g_stack.empty())
+        g_stack.pop_back();
 }
 
 bool comm_skew_probe() {
@@ -44,7 +48,8 @@ bool comm_skew_probe() {
 
 void comm_record(std::size_t bytes, double blocked, double window, double skew) {
     const char* name = comm_label_top();
-    if (!name) return;
+    if (!name)
+        return;
     Entry& e = slot(name);
     e.calls += 1.0;
     e.bytes += static_cast<double>(bytes);
@@ -53,9 +58,9 @@ void comm_record(std::size_t bytes, double blocked, double window, double skew) 
     e.skew += skew;
 }
 
-void comm_record_at(const char* name, std::size_t bytes, double blocked, double window,
-                    double skew) {
-    if (!name) return;
+void comm_record_at(const char* name, std::size_t bytes, double blocked, double window, double skew) {
+    if (!name)
+        return;
     Entry& e = slot(name);
     e.calls += 1.0;
     e.bytes += static_cast<double>(bytes);
@@ -66,20 +71,36 @@ void comm_record_at(const char* name, std::size_t bytes, double blocked, double 
 
 // An explicit label wins; otherwise the innermost profile scope is the payer, which covers every
 // transport call site already bracketed for the timing report.
-const char* comm_label_top() { return g_stack.empty() ? rss_phase_top() : g_stack.back(); }
+const char* comm_label_top() {
+    return g_stack.empty() ? rss_phase_top() : g_stack.back();
+}
 
-int comm_ledger_size() { return static_cast<int>(g_led.size()); }
+int comm_ledger_size() {
+    return static_cast<int>(g_led.size());
+}
 
-void comm_ledger_row(int i, const char** name, double* calls, double* bytes, double* blocked,
-                     double* window, double* skew) {
-    if (i < 0 || i >= static_cast<int>(g_led.size())) return;
+void comm_ledger_row(int i,
+                     const char** name,
+                     double* calls,
+                     double* bytes,
+                     double* blocked,
+                     double* window,
+                     double* skew) {
+    if (i < 0 || i >= static_cast<int>(g_led.size()))
+        return;
     const Entry& e = g_led[static_cast<std::size_t>(i)];
-    if (name) *name = e.name.c_str();
-    if (calls) *calls = e.calls;
-    if (bytes) *bytes = e.bytes;
-    if (blocked) *blocked = e.blocked;
-    if (window) *window = e.window;
-    if (skew) *skew = e.skew;
+    if (name)
+        *name = e.name.c_str();
+    if (calls)
+        *calls = e.calls;
+    if (bytes)
+        *bytes = e.bytes;
+    if (blocked)
+        *blocked = e.blocked;
+    if (window)
+        *window = e.window;
+    if (skew)
+        *skew = e.skew;
 }
 
 void comm_ledger_report() {
@@ -88,17 +109,25 @@ void comm_ledger_report() {
     struct Clear {
         ~Clear() { g_led.clear(); }
     } _c;
-    if (qops_mpi().rank != 0 || g_led.empty()) return;
+    if (qops_mpi().rank != 0 || g_led.empty())
+        return;
     std::vector<const Entry*> ord;
     ord.reserve(g_led.size());
-    for (const Entry& e : g_led) ord.push_back(&e);
-    std::sort(ord.begin(), ord.end(),
-              [](const Entry* a, const Entry* b) { return a->blocked > b->blocked; });
+    for (const Entry& e : g_led)
+        ord.push_back(&e);
+    std::sort(ord.begin(), ord.end(), [](const Entry* a, const Entry* b) { return a->blocked > b->blocked; });
     std::fprintf(stderr,
                  "    [comm] per-collective ledger (this rank; blocked = exposed cost,"
                  " hidden = ran beside other work)\n");
-    std::fprintf(stderr, "    %-26s %7s %9s %9s %9s %9s %9s\n", "collective", "calls", "GB",
-                 "blocked", "hidden", "skew", "GB/s");
+    std::fprintf(stderr,
+                 "    %-26s %7s %9s %9s %9s %9s %9s\n",
+                 "collective",
+                 "calls",
+                 "GB",
+                 "blocked",
+                 "hidden",
+                 "skew",
+                 "GB/s");
     double t_bl = 0, t_gb = 0, t_sk = 0, t_hd = 0;
     for (const Entry* e : ord) {
         const double gb = e->bytes / 1e9;
@@ -106,19 +135,25 @@ void comm_ledger_report() {
         // Rate over the window the transfer actually had: what the link delivered, whether or not
         // the caller was blocked for it.
         const double rate = e->window > 0 ? gb / e->window : 0.0;
-        std::fprintf(stderr, "    %-26s %7.0f %9.2f %9.1f %9.1f %9.1f %9.2f\n", e->name.c_str(),
-                     e->calls, gb, e->blocked, hidden, e->skew, rate);
+        std::fprintf(stderr,
+                     "    %-26s %7.0f %9.2f %9.1f %9.1f %9.1f %9.2f\n",
+                     e->name.c_str(),
+                     e->calls,
+                     gb,
+                     e->blocked,
+                     hidden,
+                     e->skew,
+                     rate);
         t_bl += e->blocked;
         t_gb += gb;
         t_sk += e->skew;
         t_hd += hidden;
     }
-    std::fprintf(stderr, "    %-26s %7s %9.2f %9.1f %9.1f %9.1f\n", "TOTAL", "", t_gb, t_bl, t_hd,
-                 t_sk);
+    std::fprintf(stderr, "    %-26s %7s %9.2f %9.1f %9.1f %9.1f\n", "TOTAL", "", t_gb, t_bl, t_hd, t_sk);
     if (!comm_skew_probe())
         std::fprintf(stderr,
                      "    [comm] skew column empty: set DMRG_QOPS_COMM_SKEW=1 to rendezvous ahead"
                      " of the blocking transfers (asynchronous ones are never probed)\n");
 }
 
-}  // namespace dmrg
+} // namespace dmrg

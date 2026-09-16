@@ -46,7 +46,8 @@ namespace {
 // approximate expm would leak into the comparison and be indistinguishable from a restart bug.
 std::vector<double> givens_chain(int n, double theta) {
     std::vector<double> u(static_cast<std::size_t>(n) * n, 0.0);
-    for (int i = 0; i < n; ++i) u[static_cast<std::size_t>(i) * n + i] = 1.0;
+    for (int i = 0; i < n; ++i)
+        u[static_cast<std::size_t>(i) * n + i] = 1.0;
     const double c = std::cos(theta), s = std::sin(theta);
     for (int p = 0; p + 1 < n; ++p)
         for (int k = 0; k < n; ++k) {
@@ -73,25 +74,35 @@ FCIDUMP rotate_fcidump(const FCIDUMP& fd, const std::vector<double>& u) {
         for (int j = 0; j < n; ++j) {
             double v = 0.0;
             for (int p = 0; p < n; ++p)
-                for (int q = 0; q < n; ++q) v += U(p, i) * fd.h1e[static_cast<std::size_t>(p) * n + q] * U(q, j);
+                for (int q = 0; q < n; ++q)
+                    v += U(p, i) * fd.h1e[static_cast<std::size_t>(p) * n + q] * U(q, j);
             out.h1e[static_cast<std::size_t>(i) * n + j] = v;
         }
 
     std::vector<double> a = fd.h2e, b(a.size(), 0.0);
-    for (int axis = 0; axis < 4; ++axis) {  // contract index `axis` of (pq|rs) with U
+    for (int axis = 0; axis < 4; ++axis) { // contract index `axis` of (pq|rs) with U
         std::fill(b.begin(), b.end(), 0.0);
         for (int p = 0; p < n; ++p)
             for (int q = 0; q < n; ++q)
                 for (int r = 0; r < n; ++r)
                     for (int s = 0; s < n; ++s) {
                         const double x = a[idx(p, q, r, s)];
-                        if (x == 0.0) continue;
+                        if (x == 0.0)
+                            continue;
                         for (int i = 0; i < n; ++i) {
                             switch (axis) {
-                                case 0: b[idx(i, q, r, s)] += U(p, i) * x; break;
-                                case 1: b[idx(p, i, r, s)] += U(q, i) * x; break;
-                                case 2: b[idx(p, q, i, s)] += U(r, i) * x; break;
-                                default: b[idx(p, q, r, i)] += U(s, i) * x; break;
+                                case 0:
+                                    b[idx(i, q, r, s)] += U(p, i) * x;
+                                    break;
+                                case 1:
+                                    b[idx(p, i, r, s)] += U(q, i) * x;
+                                    break;
+                                case 2:
+                                    b[idx(p, q, i, s)] += U(r, i) * x;
+                                    break;
+                                default:
+                                    b[idx(p, q, r, i)] += U(s, i) * x;
+                                    break;
                             }
                         }
                     }
@@ -104,13 +115,14 @@ FCIDUMP rotate_fcidump(const FCIDUMP& fd, const std::vector<double>& u) {
 bool threw(const std::function<void()>& f) {
     try {
         f();
-    } catch (const std::exception&) {
+    }
+    catch (const std::exception&) {
         return true;
     }
     return false;
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 3) {
@@ -133,8 +145,7 @@ int main(int argc, char** argv) {
     const FCIDUMP h4r = rotate_fcidump(h4, givens_chain(h4.norb, 0.37));
     const double e_fci = run_dmrg_qops(h4, h4.nelec, 0, 64, 3, QopsOptions{});
     const double e_fci_rot = run_dmrg_qops(h4r, h4r.nelec, 0, 64, 3, QopsOptions{});
-    std::printf("H4 FCI: unrotated %.12f  rotated %.12f  (dE %+.2e)\n", e_fci, e_fci_rot,
-                e_fci_rot - e_fci);
+    std::printf("H4 FCI: unrotated %.12f  rotated %.12f  (dE %+.2e)\n", e_fci, e_fci_rot, e_fci_rot - e_fci);
     if (std::fabs(e_fci_rot - e_fci) > 1e-9) {
         std::printf("  the rotation moved the EXACT energy — the oracle itself is broken\n");
         ++failures;
@@ -152,7 +163,9 @@ int main(int argc, char** argv) {
         sess.compute(64, 3);
         const double e_trial = sess.restart(h4r, 64, 3);
         std::printf("H4 trial restart onto the rotated Hamiltonian (ooc=%d): %.12f  (dE %+.2e)\n",
-                    ooc ? 1 : 0, e_trial, e_trial - e_fci);
+                    ooc ? 1 : 0,
+                    e_trial,
+                    e_trial - e_fci);
         if (std::fabs(e_trial - e_fci) > 1e-9) {
             std::printf("  trial run missed the invariant FCI energy\n");
             ++failures;
@@ -173,7 +186,9 @@ int main(int argc, char** argv) {
         if (!s.converged()) {
             std::printf("  N2 M=%d did NOT converge in %d sweeps (%s) — raise M or the sweep "
                         "count; the truncated gates below need a converged cell\n",
-                        M, NSWEEP, what);
+                        M,
+                        NSWEEP,
+                        what);
             ++failures;
         }
         return e;
@@ -183,8 +198,12 @@ int main(int argc, char** argv) {
         const double e_cold = converged_cold(n2, sess, "same-H reference");
         // ONE trial sweep must already recover it — the rebuild-correctness gate.
         const double e_one = sess.restart(n2, M, 1);
-        std::printf("N2 M=%d: cold(<=%d sweeps) %.12f  trial(1 sweep) %.12f  (dE %+.2e)\n", M,
-                    NSWEEP, e_cold, e_one, e_one - e_cold);
+        std::printf("N2 M=%d: cold(<=%d sweeps) %.12f  trial(1 sweep) %.12f  (dE %+.2e)\n",
+                    M,
+                    NSWEEP,
+                    e_cold,
+                    e_one,
+                    e_one - e_cold);
         if (e_one - e_cold > 1e-6) {
             std::printf("  one trial sweep did NOT recover the converged energy — the rebuilt "
                         "blocks are not the same state\n");
@@ -196,8 +215,7 @@ int main(int argc, char** argv) {
         QopsSession sess(n2, n2.nelec, 0, QopsOptions{});
         const double e_cold = converged_cold(n2, sess, "never-worse reference");
         const double e_re = sess.restart(n2, M, NSWEEP, E_CONV);
-        std::printf("N2 M=%d: full identity restart %.12f  (dE %+.2e, must be <= 0)\n", M, e_re,
-                    e_re - e_cold);
+        std::printf("N2 M=%d: full identity restart %.12f  (dE %+.2e, must be <= 0)\n", M, e_re, e_re - e_cold);
         // Tolerance is E_CONV, not something tighter: both runs stopped once |dE| between sweeps
         // fell below it, so two converged energies may legitimately differ by that much. A 1e-10
         // bound passed on an A100 and failed a CPU-only build at +2.17e-10. A restart that is
@@ -207,7 +225,7 @@ int main(int argc, char** argv) {
             ++failures;
         }
         // Guard rails that need a live state.
-        if (!threw([&] { sess.restart(h4, M, 2); })) {  // wrong orbital count
+        if (!threw([&] { sess.restart(h4, M, 2); })) { // wrong orbital count
             std::printf("  restart with a mismatched orbital count did not throw\n");
             ++failures;
         }
@@ -232,8 +250,7 @@ int main(int argc, char** argv) {
         QopsSession sess(n2, n2.nelec, 0, QopsOptions{});
         sess.compute(M, NSWEEP, /*warmup_bond=*/0, E_CONV);
         const double e_trial = sess.restart(n2r, M, NSWEEP, E_CONV);
-        std::printf("N2 M=%d rotated: cold %.12f  trial %.12f  (dE %+.2e)\n", M, e_cold, e_trial,
-                    e_trial - e_cold);
+        std::printf("N2 M=%d rotated: cold %.12f  trial %.12f  (dE %+.2e)\n", M, e_cold, e_trial, e_trial - e_cold);
         if (e_trial - e_cold > 1e-7) {
             std::printf("  the trial run converged ABOVE cold — the trial start lost "
                         "information\n");

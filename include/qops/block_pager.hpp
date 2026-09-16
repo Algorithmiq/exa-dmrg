@@ -19,7 +19,7 @@ namespace dmrg {
 // the scratch root externally). Block (de)serialization is write_renorm_block /
 // read_renorm_block; the format is same-host scratch, NOT a cross-process wire format.
 class BlockPager {
-  public:
+public:
     // Creates "<scratch_root>/qops_ooc_<host>_<pid>_<token>/". Throws if the directory cannot
     // be created.
     explicit BlockPager(const std::string& scratch_root);
@@ -27,7 +27,7 @@ class BlockPager {
     BlockPager(const BlockPager&) = delete;
     BlockPager& operator=(const BlockPager&) = delete;
 
-    void save(char side, int idx, const RenormBlock& b) const;  // side 'L' or 'R'
+    void save(char side, int idx, const RenormBlock& b) const; // side 'L' or 'R'
     RenormBlock load(char side, int idx) const;
 
     // The MPS/renormalization side: truncation matrices (BlockC) and warm-start wavefunctions
@@ -43,8 +43,7 @@ class BlockPager {
     // the spilled full operators (key + shell-capable bsop stream); load_ab replaces the block's
     // A/B stubs with the real operators (hydration). One file per (side, bond); owned-share ops
     // only under MPI (each rank spills what it grew).
-    void save_ab(char side, int idx,
-                 const std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& ops) const;
+    void save_ab(char side, int idx, const std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& ops) const;
     void load_ab(char side, int idx, RenormBlock& b) const;
     // Device hydration (A/B host-offload + GPU): stream the spill file straight into the
     // process-wide A/B device region -- the host store KEEPS its stubs. Each full operator is
@@ -52,13 +51,13 @@ class BlockPager {
     // (doubles) in `dev` and are registered on the stub's block pointers, so every GPU
     // consumer resolves them through the region fallback (qops_ab_ctx_set). Returns the
     // advanced cursor.
-    std::size_t load_ab_device(char side, int idx, RenormBlock& b, GpuBondCtx& reg,
-                               double* dev, std::size_t cursor) const;
+    std::size_t load_ab_device(char side, int idx, RenormBlock& b, GpuBondCtx& reg, double* dev, std::size_t cursor)
+        const;
     bool has_ab(char side, int idx) const;
 
     const std::string& dir() const { return dir_; }
 
-  private:
+private:
     std::string dir_;
     std::string path(char side, int idx) const;
     std::string path(const std::string& tag, int idx) const;
@@ -72,17 +71,16 @@ std::string ooc_scratch_root();
 // until the previous job is on disk, so the transient host copy never stacks across bonds.
 // wait(side, idx) must precede any load_ab of that entry (hydration of a still-pending spill).
 class AbWriter {
-  public:
+public:
     explicit AbWriter(const BlockPager& pager);
-    ~AbWriter();  // drains the in-flight job
-    void submit(char side, int idx,
-                std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>&& ops);
-    void wait(char side, int idx);  // no-op unless (side, idx) is the in-flight job
-    void drain();                   // wait for any in-flight job
+    ~AbWriter(); // drains the in-flight job
+    void submit(char side, int idx, std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>&& ops);
+    void wait(char side, int idx); // no-op unless (side, idx) is the in-flight job
+    void drain();                  // wait for any in-flight job
 
-  private:
+private:
     struct Impl;
     Impl* impl_;
 };
 
-}  // namespace dmrg
+} // namespace dmrg

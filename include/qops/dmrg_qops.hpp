@@ -20,8 +20,8 @@ namespace dmrg {
 // broadcasts rank 0's instance so all ranks compute identical plans — nothing else is read from
 // the environment once the run starts (scratch location aside, which may differ per rank).
 struct QopsOptions {
-    bool gpu = false;           // DMRG_QOPS_GPU — device-resident matvec (falls back to CPU if none)
-    bool ooc = false;           // DMRG_QOPS_OOC — page renorm blocks to disk (out-of-core operator streaming)
+    bool gpu = false; // DMRG_QOPS_GPU — device-resident matvec (falls back to CPU if none)
+    bool ooc = false; // DMRG_QOPS_OOC — page renorm blocks to disk (out-of-core operator streaming)
     // Profiling verbosity (Python kwarg only — no env). 0 = silent (final energy only); 1 = warmup +
     // per-sweep summary (mem/VRAM + a per-sweep timing tree); 2 = + per-bond blocks (##### Bond X #####);
     // 3 = + deep debug (determinism hashes, glibc-arena fragmentation, plan signatures).
@@ -49,24 +49,24 @@ struct QopsOptions {
     // without the feature. Typical: a few sweeps at 1e-4…1e-5, then zeros. Broadcast with the
     // rank-0 options (rank-uniform λ per sweep).
     std::vector<double> noise;
-    int gpu_device = -1;        // DMRG_QOPS_DEVICE — CUDA device index for this process; -1 =
-                                // runtime default (device 0 / CUDA_VISIBLE_DEVICES). Applied
-                                // before the first CUDA call. PER-PROCESS: map local rank →
-                                // device here; this field (like scratch_dir/comm_f) is not part
-                                // of the rank-0 broadcast payload.
-    long comm_f = -1;           // MPI communicator as the FORTRAN handle (mpi4py comm.py2f() /
-                                // MPI_Comm_c2f); < 0 = MPI_COMM_WORLD. The run executes on all
-                                // ranks of this communicator (µ-term-distributed matvec with
-                                // σ-Allreduce); a 1-rank communicator reproduces the serial
-                                // behaviour bit-identically. PER-RANK field.
-    std::string scratch_dir;    // OOC scratch root; empty = default (DMRG_QOPS_SCRATCH / TMPDIR / cwd)
+    int gpu_device = -1;     // DMRG_QOPS_DEVICE — CUDA device index for this process; -1 =
+                             // runtime default (device 0 / CUDA_VISIBLE_DEVICES). Applied
+                             // before the first CUDA call. PER-PROCESS: map local rank →
+                             // device here; this field (like scratch_dir/comm_f) is not part
+                             // of the rank-0 broadcast payload.
+    long comm_f = -1;        // MPI communicator as the FORTRAN handle (mpi4py comm.py2f() /
+                             // MPI_Comm_c2f); < 0 = MPI_COMM_WORLD. The run executes on all
+                             // ranks of this communicator (µ-term-distributed matvec with
+                             // σ-Allreduce); a 1-rank communicator reproduces the serial
+                             // behaviour bit-identically. PER-RANK field.
+    std::string scratch_dir; // OOC scratch root; empty = default (DMRG_QOPS_SCRATCH / TMPDIR / cwd)
     // All remaining tuning knobs (forming/chunk budgets, Davidson cap, debug switches …), one
     // trivially-copyable struct. Defaults to the environment-variable values (see config.hpp) so
     // every construction path keeps the legacy env behaviour; run_dmrg_qops publishes it
     // process-wide (qops_cfg_set) at entry.
     QopsConfig cfg = QopsConfig::from_env();
 
-    static QopsOptions from_env();  // build from the DMRG_QOPS_* / DMRG_COMP_* environment variables
+    static QopsOptions from_env(); // build from the DMRG_QOPS_* / DMRG_COMP_* environment variables
 };
 
 // Sector-resolved decimation eigenvectors: diagonalize the (block-diagonal) matrix A separately in
@@ -101,8 +101,11 @@ struct DotBlockVec;
 struct RenormBlock;
 struct BlockC;
 struct MeasureHook {
-    virtual void bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb,
-                      int b, const BlockC* cs) = 0;
+    virtual void bond(const DotBlockVec& psi,
+                      const RenormBlock& Lb,
+                      const RenormBlock& Rb,
+                      int b,
+                      const BlockC* cs) = 0;
     // Whether any attached pass reads the ENVIRONMENT block's stored pairs. Under the A/B
     // host-offload that decides whether the sweep reads that block's spill back per bond, which is
     // the frozen sweep's largest disk cost — so a hook that only measures the system side says no.
@@ -111,13 +114,17 @@ struct MeasureHook {
     virtual ~MeasureHook() = default;
 };
 
-double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
-                     int n_sweeps, const QopsOptions& opts, SessionState* keep = nullptr,
+double run_dmrg_qops(const FCIDUMP& fd,
+                     int n_elec,
+                     int two_sz,
+                     int max_bond,
+                     int n_sweeps,
+                     const QopsOptions& opts,
+                     SessionState* keep = nullptr,
                      MeasureHook* measure = nullptr);
 
 // Legacy overload: options taken from the environment (QopsOptions::from_env()).
-double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond,
-                     int n_sweeps);
+double run_dmrg_qops(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond, int n_sweeps);
 
 // Max discarded weight of the most recent run's LAST sweep (the truncation error that pairs
 // with the returned energy for bond-dimension extrapolation; NaN before any sweep ran).
@@ -128,4 +135,4 @@ double qops_last_dw();
 int qops_last_sweeps();
 bool qops_last_converged();
 
-}  // namespace dmrg
+} // namespace dmrg

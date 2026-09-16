@@ -3,21 +3,21 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
 
 #include "common/cprof.hpp"
 #include "common/site.hpp"
-#include "qops/cuda_gemm.hpp"  // GpuBondCtx (per-bond device-resident A,B for the P,Q forming)
+#include "qops/config.hpp"    // qops_cfg — pq_stored (mode-A recursive P/Q)
+#include "qops/cuda_gemm.hpp" // GpuBondCtx (per-bond device-resident A,B for the P,Q forming)
 #include "qops/dotblocks.hpp"
-#include "qops/mpi.hpp"        // qops_pair_owner / allgather — distributed-grow A/B replication
-#include "qops/serialize.hpp"  // write_bsop/read_bsop — the A/B allgather wire format
-#include "qops/mpi_ops.hpp"    // qops_allreduce_bsops — S/H partial completion
-#include "qops/config.hpp"     // qops_cfg — pq_stored (mode-A recursive P/Q)
+#include "qops/mpi.hpp"       // qops_pair_owner / allgather — distributed-grow A/B replication
+#include "qops/mpi_ops.hpp"   // qops_allreduce_bsops — S/H partial completion
+#include "qops/serialize.hpp" // write_bsop/read_bsop — the A/B allgather wire format
 
 namespace dmrg {
 
@@ -27,8 +27,7 @@ namespace {
 // parity P on sites to the left (Jordan-Wigner string), the operator at `pos`,
 // identity to the right. Site 0 is the most significant tensor factor. Matches
 // build_full_hamiltonian so the two agree when the block spans all orbitals.
-DenseMatrix embed(const DenseMatrix& op, int pos, int m, const DenseMatrix& P,
-                  const DenseMatrix& I) {
+DenseMatrix embed(const DenseMatrix& op, int pos, int m, const DenseMatrix& P, const DenseMatrix& I) {
     DenseMatrix full;
     bool started = false;
     for (int j = 0; j < m; ++j) {
@@ -36,7 +35,8 @@ DenseMatrix embed(const DenseMatrix& op, int pos, int m, const DenseMatrix& P,
         if (!started) {
             full = f;
             started = true;
-        } else {
+        }
+        else {
             full = kron(full, f);
         }
     }
@@ -48,7 +48,7 @@ void add_scaled(DenseMatrix& dst, const DenseMatrix& src, double s) {
         dst.data()[n] += s * src.data()[n];
 }
 
-}  // namespace
+} // namespace
 
 ExplicitBlock build_explicit_block(const std::vector<int>& orbs) {
     const int m = static_cast<int>(orbs.size());
@@ -58,14 +58,12 @@ ExplicitBlock build_explicit_block(const std::vector<int>& orbs) {
     const SiteOperators so = make_site_operators();
     const DenseMatrix I = so.identity.to_dense();
     const DenseMatrix P = so.parity.to_dense();
-    const std::array<DenseMatrix, 2> cre_site = {so.cre_up.to_dense(),
-                                                 so.cre_dn.to_dense()};
-    const std::array<DenseMatrix, 2> des_site = {so.des_up.to_dense(),
-                                                 so.des_dn.to_dense()};
+    const std::array<DenseMatrix, 2> cre_site = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
+    const std::array<DenseMatrix, 2> des_site = {so.des_up.to_dense(), so.des_dn.to_dense()};
 
     ExplicitBlock blk;
     blk.orbs = orbs;
-    blk.dim = 1 << (2 * m);  // 4^m
+    blk.dim = 1 << (2 * m); // 4^m
     blk.des.resize(m);
     blk.cre.resize(m);
     for (int i = 0; i < m; ++i)
@@ -76,8 +74,7 @@ ExplicitBlock build_explicit_block(const std::vector<int>& orbs) {
     return blk;
 }
 
-ExplicitBlock grow_block(const ExplicitBlock& L, int new_orb,
-                         const std::vector<int>* NL_in) {
+ExplicitBlock grow_block(const ExplicitBlock& L, int new_orb, const std::vector<int>* NL_in) {
     const SiteOperators so = make_site_operators();
     const std::array<DenseMatrix, 2> sc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
     const std::array<DenseMatrix, 2> sd = {so.des_up.to_dense(), so.des_dn.to_dense()};
@@ -88,7 +85,8 @@ ExplicitBlock grow_block(const ExplicitBlock& L, int new_orb,
     // (qn-derived) particle numbers; otherwise fall back to decoding the index.
     const std::vector<int> NL = NL_in ? *NL_in : block_particle_numbers(L);
     DenseMatrix PL(L.dim, L.dim, 0.0);
-    for (int i = 0; i < L.dim; ++i) PL(i, i) = (NL[i] & 1) ? -1.0 : 1.0;
+    for (int i = 0; i < L.dim; ++i)
+        PL(i, i) = (NL[i] & 1) ? -1.0 : 1.0;
 
     ExplicitBlock S;
     S.orbs = L.orbs;
@@ -99,11 +97,11 @@ ExplicitBlock grow_block(const ExplicitBlock& L, int new_orb,
     S.cre.resize(nl + 1);
     for (int i = 0; i < nl; ++i)
         for (int s = 0; s < 2; ++s) {
-            S.des[i][s] = kron(L.des[i][s], Isite);  // a_iσ^L ⊗ I
+            S.des[i][s] = kron(L.des[i][s], Isite); // a_iσ^L ⊗ I
             S.cre[i][s] = kron(L.cre[i][s], Isite);
         }
     for (int s = 0; s < 2; ++s) {
-        S.des[nl][s] = kron(PL, sd[s]);  // P^L ⊗ a_pσ
+        S.des[nl][s] = kron(PL, sd[s]); // P^L ⊗ a_pσ
         S.cre[nl][s] = kron(PL, sc[s]);
     }
     return S;
@@ -119,7 +117,8 @@ DenseMatrix block_hamiltonian(const ExplicitBlock& blk, const Integrals& ints) {
         for (int j = 0; j < m; ++j)
             for (int s = 0; s < 2; ++s) {
                 const double hij = ints.h(blk.orbs[i], blk.orbs[j], s);
-                if (hij != 0.0) add_scaled(H, matmul(blk.cre[i][s], blk.des[j][s]), hij);
+                if (hij != 0.0)
+                    add_scaled(H, matmul(blk.cre[i][s], blk.des[j][s]), hij);
             }
 
     // Two-electron: ½ Σ_{ijkl,στ} (ij|kl)^{στ} a†_iσ a†_kτ a_lτ a_jσ. e1 pair (i,j) → spin σ, e2 pair
@@ -139,13 +138,14 @@ DenseMatrix block_hamiltonian(const ExplicitBlock& blk, const Integrals& ints) {
                     bool any = false;
                     for (int k = 0; k < m; ++k)
                         for (int l = 0; l < m; ++l) {
-                            const double v = ints.v(blk.orbs[i], blk.orbs[j], blk.orbs[k],
-                                                    blk.orbs[l], s, t);
-                            if (v == 0.0) continue;
+                            const double v = ints.v(blk.orbs[i], blk.orbs[j], blk.orbs[k], blk.orbs[l], s, t);
+                            if (v == 0.0)
+                                continue;
                             add_scaled(G, D[Didx(k, l, t)], v);
                             any = true;
                         }
-                    if (any) add_scaled(H, matmul(matmul(blk.cre[i][s], G), blk.des[j][s]), 0.5);
+                    if (any)
+                        add_scaled(H, matmul(matmul(blk.cre[i][s], G), blk.des[j][s]), 0.5);
                 }
 
     return H;
@@ -163,14 +163,14 @@ std::vector<int> block_particle_numbers(const ExplicitBlock& blk) {
     return N;
 }
 
-DenseMatrix comp_S(const ExplicitBlock& X, const Integrals& ints, int i,
-                   int sigma) {
+DenseMatrix comp_S(const ExplicitBlock& X, const Integrals& ints, int i, int sigma) {
     DenseMatrix S(X.dim, X.dim, 0.0);
     const int m = X.nloc();
     // ½ Σ_{j∈X} h_ij^σ a_jσ
     for (int j = 0; j < m; ++j) {
         const double h = ints.h(i, X.orbs[j], sigma);
-        if (h != 0.0) add_scaled(S, X.des[j][sigma], 0.5 * h);
+        if (h != 0.0)
+            add_scaled(S, X.des[j][sigma], 0.5 * h);
     }
     // Σ_{jkl∈X,τ} (ij|kl)^{στ} a†_kτ a_lτ a_jσ. e1 pair (i,j) → σ, e2 pair (k,l) → τ.
     for (int j = 0; j < m; ++j)
@@ -178,14 +178,14 @@ DenseMatrix comp_S(const ExplicitBlock& X, const Integrals& ints, int i,
             for (int l = 0; l < m; ++l)
                 for (int t = 0; t < 2; ++t) {
                     const double v = ints.v(i, X.orbs[j], X.orbs[k], X.orbs[l], sigma, t);
-                    if (v == 0.0) continue;
+                    if (v == 0.0)
+                        continue;
                     add_scaled(S, matmul(matmul(X.cre[k][t], X.des[l][t]), X.des[j][sigma]), v);
                 }
     return S;
 }
 
-DenseMatrix comp_P(const ExplicitBlock& X, const Integrals& ints, int i, int j,
-                   int s, int t) {
+DenseMatrix comp_P(const ExplicitBlock& X, const Integrals& ints, int i, int j, int s, int t) {
     DenseMatrix P(X.dim, X.dim, 0.0);
     const int m = X.nloc();
     // P_ij^{στ} = ½ Σ_{kl∈X} (ik|jl) a_lτ a_kσ. The ½ (flat, NOT KY09's (1−½δ_στ))
@@ -195,14 +195,14 @@ DenseMatrix comp_P(const ExplicitBlock& X, const Integrals& ints, int i, int j,
     for (int k = 0; k < m; ++k)
         for (int l = 0; l < m; ++l) {
             const double v = ints.v(i, X.orbs[k], j, X.orbs[l], s, t);
-            if (v == 0.0) continue;
+            if (v == 0.0)
+                continue;
             add_scaled(P, matmul(X.des[l][t], X.des[k][s]), 0.5 * v);
         }
     return P;
 }
 
-DenseMatrix comp_Q(const ExplicitBlock& X, const Integrals& ints, int i, int j,
-                   int s, int t) {
+DenseMatrix comp_Q(const ExplicitBlock& X, const Integrals& ints, int i, int j, int s, int t) {
     DenseMatrix Q(X.dim, X.dim, 0.0);
     const int m = X.nloc();
     // δ_στ Σ_{kl∈X,λ} (ij|kl) a†_kλ a_lλ   (Coulomb, spin-summed). The δ_στ (pairs
@@ -214,13 +214,15 @@ DenseMatrix comp_Q(const ExplicitBlock& X, const Integrals& ints, int i, int j,
             for (int l = 0; l < m; ++l)
                 for (int lam = 0; lam < 2; ++lam) {
                     const double v = ints.v(i, j, X.orbs[k], X.orbs[l], s, lam);
-                    if (v != 0.0) add_scaled(Q, matmul(X.cre[k][lam], X.des[l][lam]), v);
+                    if (v != 0.0)
+                        add_scaled(Q, matmul(X.cre[k][lam], X.des[l][lam]), v);
                 }
     // − Σ_{kl∈X} (il|kj)^{στ} a†_kτ a_lσ  (exchange): e1 pair (i,l) → σ=s, e2 pair (k,j) → τ=t.
     for (int k = 0; k < m; ++k)
         for (int l = 0; l < m; ++l) {
             const double v = ints.v(i, X.orbs[l], X.orbs[k], j, s, t);
-            if (v == 0.0) continue;
+            if (v == 0.0)
+                continue;
             add_scaled(Q, matmul(X.cre[k][t], X.des[l][s]), -v);
         }
     return Q;
@@ -232,7 +234,8 @@ namespace {
 
 // O' = Cᵀ O C  (truncate). Empty C (rows==0) → keep O unchanged (lossless).
 DenseMatrix trunc(const DenseMatrix& O, const DenseMatrix& C) {
-    if (C.rows() == 0) return O;
+    if (C.rows() == 0)
+        return O;
     return matmul(matmul(transpose(C), O), C);
 }
 
@@ -245,16 +248,18 @@ std::vector<SZ> dominant_qn(const DenseMatrix& C, const std::vector<SZ>& rowQn) 
         int best = 0;
         double bw = -1.0;
         for (int r = 0; r < C.rows(); ++r)
-            if (std::fabs(C(r, m)) > bw) { bw = std::fabs(C(r, m)); best = r; }
+            if (std::fabs(C(r, m)) > bw) {
+                bw = std::fabs(C(r, m));
+                best = r;
+            }
         qn[m] = rowQn[best];
     }
     return qn;
 }
 
-}  // namespace
+} // namespace
 
-RenormBlock init_renorm_block(int orb, const Integrals& ints,
-                              const std::vector<int>& externals) {
+RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<int>& externals) {
     RenormBlock B;
     B.e = build_explicit_block({orb});
     B.qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
@@ -263,17 +268,22 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints,
         for (int t = 0; t < 2; ++t) {
             // Base-only store (KY09 §III.A): same-orbital keys — A canonical iff s<t
             // (A^{ss}_ii = 0), B iff s<=t.
-            if (s < t) B.A.set({orb, orb, s, t}, matmul(B.e.cre[0][s], B.e.cre[0][t]));
-            if (s <= t) B.B.set({orb, orb, s, t}, matmul(B.e.cre[0][s], B.e.des[0][t]));
+            if (s < t)
+                B.A.set({orb, orb, s, t}, matmul(B.e.cre[0][s], B.e.cre[0][t]));
+            if (s <= t)
+                B.B.set({orb, orb, s, t}, matmul(B.e.cre[0][s], B.e.des[0][t]));
         }
     for (int i : externals) {
-        for (int s = 0; s < 2; ++s) B.S.set({i, s}, comp_S(B.e, ints, i, s));
+        for (int s = 0; s < 2; ++s)
+            B.S.set({i, s}, comp_S(B.e, ints, i, s));
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
                     // Base-only store: P antisymmetric like A (strict), Q paired like B.
-                    if (i * 2 + s < j * 2 + t) B.P.set({i, j, s, t}, comp_P(B.e, ints, i, j, s, t));
-                    if (i * 2 + s <= j * 2 + t) B.Q.set({i, j, s, t}, comp_Q(B.e, ints, i, j, s, t));
+                    if (i * 2 + s < j * 2 + t)
+                        B.P.set({i, j, s, t}, comp_P(B.e, ints, i, j, s, t));
+                    if (i * 2 + s <= j * 2 + t)
+                        B.Q.set({i, j, s, t}, comp_Q(B.e, ints, i, j, s, t));
                 }
     }
     B.H = to_blocksparse(block_hamiltonian(B.e, ints), B.secs, B.secs, {SZ(0, 0)});
@@ -298,13 +308,14 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints,
 // has no orbitals). build_sys/env_dotblocks then add only the dot-site contributions.
 RenormBlock init_vacuum_block(const std::vector<int>& externals) {
     RenormBlock B;
-    B.e.orbs = {};   // no orbitals
-    B.e.dim = 1;     // the vacuum state |0>
+    B.e.orbs = {}; // no orbitals
+    B.e.dim = 1;   // the vacuum state |0>
     B.qn = {SZ(0, 0)};
     B.setbasis();
     const DenseMatrix zero(1, 1, 0.0);
     for (int i : externals) {
-        for (int s = 0; s < 2; ++s) B.S.set({i, s}, zero);
+        for (int s = 0; s < 2; ++s)
+            B.S.set({i, s}, zero);
         for (int j : externals)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
@@ -312,15 +323,16 @@ RenormBlock init_vacuum_block(const std::vector<int>& externals) {
                     B.Q.set({i, j, s, t}, zero);
                 }
     }
-    B.H = to_blocksparse(zero, B.secs, B.secs, {SZ(0, 0)});  // 1×1 zero; cre/des empty (no orbitals)
+    B.H = to_blocksparse(zero, B.secs, B.secs, {SZ(0, 0)}); // 1×1 zero; cre/des empty (no orbitals)
     return B;
 }
 
 // Contract in qops.hpp: the resolved store-distribution mask.
 int qops_dist_stores_mask() {
     const int d = qops_cfg().dist_stores;
-    if (qops_mpi().size <= 1) return 0;
-    return d < 0 ? 3 : d;  // auto: everything the audit has cleared (S + cre/des)
+    if (qops_mpi().size <= 1)
+        return 0;
+    return d < 0 ? 3 : d; // auto: everything the audit has cleared (S + cre/des)
 }
 
 namespace {
@@ -338,7 +350,8 @@ namespace {
 // complete, so the resident set SHRINKS as the merge walks it instead of peaking at its full size.
 // H is replicated — every rank keeps it — and rides in the final group.
 void allreduce_grow_sh(RenormBlock& Y, bool stub_foreign = false) {
-    if (qops_mpi().size <= 1) return;
+    if (qops_mpi().size <= 1)
+        return;
     const std::size_t budget = qops_forming_budget_doubles();
     // Group sizes must be RANK-UNIFORM: the partials have divergent structures (that is what the
     // union merge repairs), so the local stored size differs per rank and grouping by it would give
@@ -346,7 +359,7 @@ void allreduce_grow_sh(RenormBlock& Y, bool stub_foreign = false) {
     // read each other's key streams as garbage. The Δq-allowed extent of S(i,s) over the block's
     // sectors depends only on the (rank-uniform) basis, so it is the same measure everywhere.
     const auto uniform_elems = [&Y](const std::array<int, 2>& k) {
-        const SZ dq(-1, k[1] == 0 ? -1 : +1);  // comp-S annihilates one electron of spin k[1]
+        const SZ dq(-1, k[1] == 0 ? -1 : +1); // comp-S annihilates one electron of spin k[1]
         std::size_t n = 0;
         for (std::size_t ob = 0; ob < Y.secs.size(); ++ob)
             for (std::size_t ok = 0; ok < Y.secs.size(); ++ok)
@@ -355,15 +368,15 @@ void allreduce_grow_sh(RenormBlock& Y, bool stub_foreign = false) {
         return n;
     };
     std::vector<BlockSparseOp*> ops;
-    std::vector<std::array<int, 2>> keys;  // parallel to ops; {-1,-1} marks H
+    std::vector<std::array<int, 2>> keys; // parallel to ops; {-1,-1} marks H
     std::size_t acc = 0;
     auto flush = [&]() {
-        if (ops.empty()) return;
+        if (ops.empty())
+            return;
         qops_allreduce_bsops(ops);
         if (stub_foreign)
             for (std::size_t i = 0; i < ops.size(); ++i)
-                if (keys[i][0] >= 0 &&
-                    qops_s_term_owner(keys[i][0], keys[i][1]) != qops_mpi().rank)
+                if (keys[i][0] >= 0 && qops_s_term_owner(keys[i][0], keys[i][1]) != qops_mpi().rank)
                     bs_to_stub(*ops[i]);
         ops.clear();
         keys.clear();
@@ -373,7 +386,8 @@ void allreduce_grow_sh(RenormBlock& Y, bool stub_foreign = false) {
         ops.push_back(&kv.second);
         keys.push_back(kv.first);
         acc += uniform_elems(kv.first);
-        if (acc >= budget) flush();  // group full: complete it and release what this rank drops
+        if (acc >= budget)
+            flush(); // group full: complete it and release what this rank drops
     }
     ops.push_back(&Y.H);
     keys.push_back({-1, -1});
@@ -391,20 +405,22 @@ void allreduce_grow_sh(RenormBlock& Y, bool stub_foreign = false) {
 // has cleared. Applies only to the truncating GPU grow — lossless/warm-up blocks are small and
 // stay replicated.
 
-
 // Distributed store split: foreign-owned entries drop their VALUES and keep a structural stub
 // (keys, dims, diagonal) — the rank-uniform recipe/region enumeration reads only structure, and
 // every value consumer is owner-aligned (proven by the DMRG_QOPS_POISON_FOREIGN audit). The
 // owner keeps the full operator; the union of owners reconstructs everything.
 void distribute_stores(RenormBlock& Y) {
     const int mask = qops_dist_stores_mask();
-    if (!mask) return;
+    if (!mask)
+        return;
     if (mask & 1)
         for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
             for (int s = 0; s < 2; ++s)
                 if (qops_s_term_owner(Y.e.orbs[a], s) != qops_mpi().rank) {
-                    if (a < Y.cre.size()) bs_to_stub(Y.cre[a][s]);
-                    if (a < Y.des.size()) bs_to_stub(Y.des[a][s]);
+                    if (a < Y.cre.size())
+                        bs_to_stub(Y.cre[a][s]);
+                    if (a < Y.des.size())
+                        bs_to_stub(Y.des[a][s]);
                 }
     if (mask & 2)
         for (auto& kv : Y.S.m)
@@ -413,10 +429,15 @@ void distribute_stores(RenormBlock& Y) {
 }
 
 void poison_foreign_ops(RenormBlock& Y) {
-    if (!qops_cfg().poison_foreign || qops_mpi().size <= 1) return;
+    if (!qops_cfg().poison_foreign || qops_mpi().size <= 1)
+        return;
     if (qops_cfg().debug)
-        std::fprintf(stderr, "[poison] rank %d: block nloc=%zu M=%d mask=%d\n", qops_mpi().rank,
-                     Y.e.orbs.size(), Y.dim(), qops_cfg().poison_foreign);
+        std::fprintf(stderr,
+                     "[poison] rank %d: block nloc=%zu M=%d mask=%d\n",
+                     qops_mpi().rank,
+                     Y.e.orbs.size(),
+                     Y.dim(),
+                     qops_cfg().poison_foreign);
     const double qnan = std::numeric_limits<double>::quiet_NaN();
     auto fill = [&](BlockSparseOp& op) {
         for (DenseMatrix& b : op.blk)
@@ -432,15 +453,18 @@ void poison_foreign_ops(RenormBlock& Y) {
                 if (qops_s_term_owner(Y.e.orbs[a], s) != qops_mpi().rank) {
                     // Sub-masks 4/8 poison only cre / only des — the audit's bisection knobs.
                     const int pf = qops_cfg().poison_foreign;
-                    if (a < Y.cre.size() && !(pf & 8)) fill(Y.cre[a][s]);
-                    if (a < Y.des.size() && !(pf & 4)) fill(Y.des[a][s]);
+                    if (a < Y.cre.size() && !(pf & 8))
+                        fill(Y.cre[a][s]);
+                    if (a < Y.des.size() && !(pf & 4))
+                        fill(Y.des[a][s]);
                 }
     if (qops_cfg().poison_foreign & 2)
         for (auto& kv : Y.S.m)
-            if (qops_s_term_owner(kv.first[0], kv.first[1]) != qops_mpi().rank) fill(kv.second);
+            if (qops_s_term_owner(kv.first[0], kv.first[1]) != qops_mpi().rank)
+                fill(kv.second);
 }
 
-}  // namespace
+} // namespace
 
 // Transient rehydration of the distributed cre/des for a consumer window that needs foreign
 // VALUES (the grow's new-site cross terms; the measurement/RDM passes): each entry's owner
@@ -450,11 +474,14 @@ void poison_foreign_ops(RenormBlock& Y) {
 // the audit flag decide identically on every rank.
 void qops_hydrate_cd(RenormBlock& X, bool force_host) {
     const bool audit = (qops_cfg().poison_foreign & 1) != 0;
-    if (qops_mpi().size <= 1 || X.dim() == 0 || !((qops_dist_stores_mask() & 1) || audit)) return;
+    if (qops_mpi().size <= 1 || X.dim() == 0 || !((qops_dist_stores_mask() & 1) || audit))
+        return;
     // Device mode: the per-bond device region covers every executor read — no host window. The
     // measurement hook forces the host path (its passes read host values element-wise).
-    if (!force_host && qops_cd_device_mode()) return;
-    if (X.cd_hydrated) return;  // window already open (the solve's window feeds the grow)
+    if (!force_host && qops_cd_device_mode())
+        return;
+    if (X.cd_hydrated)
+        return; // window already open (the solve's window feeds the grow)
 
     CProfScope _h("grow/hydrate_cd");
     // ONE packed collective, NO serialization: the block STRUCTURE (keys, dims) is rank-uniform —
@@ -475,15 +502,19 @@ void qops_hydrate_cd(RenormBlock& X, bool force_host) {
         }
         off[i + 1] = off[i] + n;
     }
-    if (off[ne] == 0) { X.cd_hydrated = true; return; }
+    if (off[ne] == 0) {
+        X.cd_hydrated = true;
+        return;
+    }
     std::vector<double> region(off[ne], 0.0);
 #pragma omp parallel for schedule(dynamic, 1)
     for (long ii = 0; ii < static_cast<long>(ne); ++ii) {
         const std::size_t i = static_cast<std::size_t>(ii);
-        if (i / 2 >= X.cre.size()) continue;
+        if (i / 2 >= X.cre.size())
+            continue;
         if (qops_s_term_owner(X.e.orbs[i / 2], static_cast<int>(i & 1)) != qops_mpi().rank)
             continue;
-        const BlockSparseOp& op = X.cre[i / 2][i & 1];  // owner's copy is FULL
+        const BlockSparseOp& op = X.cre[i / 2][i & 1]; // owner's copy is FULL
         std::size_t o = off[i];
         for (int x = 0; x < op.nblocks(); ++x) {
             const std::size_t n = op.blk[x].data().size();
@@ -491,39 +522,42 @@ void qops_hydrate_cd(RenormBlock& X, bool force_host) {
             o += n;
         }
     }
-    if (qops_nccl_available()) gpu_allreduce_host_region(region.data(), region.size());
-    else qops_allreduce_sum(region.data(), region.size());
+    if (qops_nccl_available())
+        gpu_allreduce_host_region(region.data(), region.size());
+    else
+        qops_allreduce_sum(region.data(), region.size());
 #pragma omp parallel for schedule(dynamic, 1)
     for (long ii = 0; ii < static_cast<long>(ne); ++ii) {
         const std::size_t i = static_cast<std::size_t>(ii);
-        if (i / 2 >= X.cre.size()) continue;
+        if (i / 2 >= X.cre.size())
+            continue;
         const std::size_t a = i / 2;
         const int s2 = static_cast<int>(i & 1);
-        if (qops_s_term_owner(X.e.orbs[a], s2) == qops_mpi().rank) continue;
+        if (qops_s_term_owner(X.e.orbs[a], s2) == qops_mpi().rank)
+            continue;
         BlockSparseOp& op = X.cre[a][s2];
         std::size_t o = off[i];
-        std::vector<const double*> dying;  // replaced stub vectors — scrub their registry keys
+        std::vector<const double*> dying; // replaced stub vectors — scrub their registry keys
         for (int x = 0; x < op.nblocks(); ++x) {
             const int r = op.brows(x), c = op.bcols(x);
             DenseMatrix m(r, c, 0.0);
-            std::memcpy(m.data().data(), region.data() + o,
-                        static_cast<std::size_t>(r) * c * sizeof(double));
+            std::memcpy(m.data().data(), region.data() + o, static_cast<std::size_t>(r) * c * sizeof(double));
             if (!op.blk[static_cast<std::size_t>(x)].data().empty())
                 dying.push_back(op.blk[static_cast<std::size_t>(x)].data().data());
             op.blk[static_cast<std::size_t>(x)] = std::move(m);
             o += static_cast<std::size_t>(r) * c;
         }
-        op.vrows.clear();  // full again — no longer a stub
+        op.vrows.clear(); // full again — no longer a stub
         op.vcols.clear();
         if (a < X.des.size()) {
             for (const DenseMatrix& b : X.des[a][s2].blk)
-                if (!b.data().empty()) dying.push_back(b.data().data());
+                if (!b.data().empty())
+                    dying.push_back(b.data().data());
             X.des[a][s2] = bs_transpose(op);
         }
         qops_gpu_purge_host_keys(dying);
     }
     X.cd_hydrated = true;
-
 }
 
 // Resolved cd-device mode: hydrate the distributed cre/des into a DEVICE region instead of the
@@ -531,8 +565,9 @@ void qops_hydrate_cd(RenormBlock& X, bool force_host) {
 // distribution is removing the foreign values from host RAM); 0 = host windows as before.
 bool qops_cd_device_mode() {
     const int d = qops_cfg().cd_device;
-    if (!(qops_dist_stores_mask() & 1)) return false;
-    return d < 0 ? true : d != 0;  // auto = ON (validated end to end; 0 = host windows)
+    if (!(qops_dist_stores_mask() & 1))
+        return false;
+    return d < 0 ? true : d != 0; // auto = ON (validated end to end; 0 = host windows)
 }
 
 // Device-side hydration of BOTH solve blocks into one per-bond region (cuda_gemm.hpp
@@ -542,9 +577,12 @@ bool qops_cd_device_mode() {
 // are registered — every GpuBondCtx chain resolves them as its last resort, so the matvec plan and
 // the grow executor read the region while the host stores stay stubs for good. alloc_resident
 // re-zeroes the region and clears the registry, so one call per bond covers both blocks.
-namespace { bool g_cd_pending = false; }  // an issued hydration collective not yet waited for
+namespace {
+bool g_cd_pending = false;
+} // namespace
 void qops_hydrate_cd_wait() {
-    if (!g_cd_pending) return;
+    if (!g_cd_pending)
+        return;
     CProfScope _w("bond/hydrate_cd-wait");
     gpu_cd_allreduce_end();
     g_cd_pending = false;
@@ -564,14 +602,13 @@ BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
         DenseMatrix m(r, c, 0.0);
         if (n) {
             bool tr = false;
-            const double* dev =
-                GpuBondCtx::cd_lookup(stub.blk[static_cast<std::size_t>(x)].data().data(), &tr);
+            const double* dev = GpuBondCtx::cd_lookup(stub.blk[static_cast<std::size_t>(x)].data().data(), &tr);
             if (!dev)
-                throw std::runtime_error(
-                    "qops_cd_fetch_host: operator block is not in the cre/des device window");
+                throw std::runtime_error("qops_cd_fetch_host: operator block is not in the cre/des device window");
             if (!tr) {
                 gpu_region_download(m.data().data(), dev, n);
-            } else {
+            }
+            else {
                 DenseMatrix t(c, r, 0.0);
                 gpu_region_download(t.data().data(), dev, n);
                 m = transpose(t);
@@ -583,16 +620,24 @@ BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
 }
 void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd) {
     if (const char* cr = std::getenv("CD_REG"))
-        if (std::strcmp(cr, "skip") == 0) return;  // debug: no region at all (pure stub solve)
+        if (std::strcmp(cr, "skip") == 0)
+            return; // debug: no region at all (pure stub solve)
     const RenormBlock* bl[2] = {A, B};
     // Layout pass (rank-uniform: stub dims are the true dims). CRE SLOTS FIRST, then the des slots
     // in the same order: only the cre half carries values into the collective (the des half is
     // derived from it by the device transpose afterwards), so the region sum runs over the prefix
     // and half the wire disappears. The two passes walk the blocks in one identical order.
-    struct Slot { const double* host; std::size_t off, n; bool is_des; };
+    struct Slot {
+        const double* host;
+        std::size_t off, n;
+        bool is_des;
+    };
     std::vector<Slot> reg;
     std::vector<std::array<long, 4>> tsegs;
-    struct Fill { const double* host; std::size_t off, n; };
+    struct Fill {
+        const double* host;
+        std::size_t off, n;
+    };
     std::vector<Fill> fills;
     std::size_t tot = 0;
     // des resolved as the TRANSPOSE of its cre slot (config cd_des_transposed): the region then
@@ -605,14 +650,16 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
     // splitting them is the only way to tell a bandwidth problem from a load-imbalance one.
     const bool cd_prof = cprof_on() && prof_level() >= 3;
     const auto cd_mark = [cd_prof](const char* name, double t0) {
-        if (!cd_prof) return;
+        if (!cd_prof)
+            return;
         gpu_sync_for_profile();
         cprof_add(name, cprof_now() - t0);
     };
     const double t_layout = cd_prof ? cprof_now() : 0.0;
     auto walk = [&](bool des_pass) {
         for (const RenormBlock* Xp : bl) {
-            if (!Xp || Xp->dim() == 0) continue;
+            if (!Xp || Xp->dim() == 0)
+                continue;
             const RenormBlock& X = *Xp;
             for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
                 for (int sp = 0; sp < 2; ++sp) {
@@ -620,14 +667,16 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
                     const bool owned = qops_s_term_owner(X.e.orbs[a], sp) == qops_mpi().rank;
                     const BlockSparseOp* des = a < X.des.size() ? &X.des[a][sp] : nullptr;
                     for (int x = 0; x < cre.nblocks(); ++x) {
-                        const std::size_t n =
-                            static_cast<std::size_t>(cre.brows(x)) * cre.bcols(x);
-                        if (!n) continue;
+                        const std::size_t n = static_cast<std::size_t>(cre.brows(x)) * cre.bcols(x);
+                        if (!n)
+                            continue;
                         if (!des_pass) {
                             reg.push_back({cre.blk[x].data().data(), tot, n, false});
-                            if (owned) fills.push_back({cre.blk[x].data().data(), tot, n});
+                            if (owned)
+                                fills.push_back({cre.blk[x].data().data(), tot, n});
                             tot += n;
-                        } else if (des && x < des->nblocks()) {
+                        }
+                        else if (des && x < des->nblocks()) {
                             // Transposed mode: the des key rides on the cre slot (no bytes of its
                             // own, no transpose kernel). Otherwise it gets a slot that
                             // gpu_region_transpose fills from the cre one.
@@ -642,7 +691,7 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
         }
     };
     walk(/*des_pass=*/false);
-    const std::size_t cre_tot = tot;  // the collective covers exactly this prefix
+    const std::size_t cre_tot = tot; // the collective covers exactly this prefix
     walk(/*des_pass=*/true);
     // Pair each des entry with its cre slot: both passes emitted one entry per non-empty block in
     // the same order, so the k-th des entry belongs to the k-th cre slot. In transposed mode that
@@ -651,36 +700,47 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
         std::vector<std::size_t> cre_off;
         cre_off.reserve(reg.size());
         for (const Slot& sl : reg)
-            if (!sl.is_des) cre_off.push_back(sl.off);
+            if (!sl.is_des)
+                cre_off.push_back(sl.off);
         std::size_t k = 0;
         for (Slot& sl : reg) {
-            if (!sl.is_des) continue;
+            if (!sl.is_des)
+                continue;
             if (k >= cre_off.size())
                 throw std::runtime_error("qops_hydrate_cd_device: cre/des slot walks disagree");
-            if (des_t) sl.off = cre_off[k];
-            else tsegs[k][0] = static_cast<long>(cre_off[k]);
+            if (des_t)
+                sl.off = cre_off[k];
+            else
+                tsegs[k][0] = static_cast<long>(cre_off[k]);
             ++k;
         }
         if (!des_t && k != tsegs.size())
             throw std::runtime_error("qops_hydrate_cd_device: cre/des slot walks disagree");
     }
-    if (cd_prof) cprof_add("cd/layout (host)", cprof_now() - t_layout);
+    if (cd_prof)
+        cprof_add("cd/layout (host)", cprof_now() - t_layout);
     if (prof_level() >= 3 && qops_mpi().rank == 0)
         std::fprintf(stderr,
-                     "    [cd] region %.2f MB (cre %.2f + des %.2f) · %s\n", tot * 8 / 1048576.0,
-                     cre_tot * 8 / 1048576.0, (tot - cre_tot) * 8 / 1048576.0,
+                     "    [cd] region %.2f MB (cre %.2f + des %.2f) · %s\n",
+                     tot * 8 / 1048576.0,
+                     cre_tot * 8 / 1048576.0,
+                     (tot - cre_tot) * 8 / 1048576.0,
                      des_t ? "des = creᵀ on read" : "des materialized");
     {
         const double t0 = cd_prof ? cprof_now() : 0.0;
-        cd.alloc_resident(tot);  // zeroes + clears the registry (fresh bond)
+        cd.alloc_resident(tot); // zeroes + clears the registry (fresh bond)
         cd_mark("cd/alloc (zero)", t0);
     }
-    if (!tot) return;
+    if (!tot)
+        return;
     double* base = cd.resident_base();
     std::size_t fill_n = 0;
     {
         const double t0 = cd_prof ? cprof_now() : 0.0;
-        for (const Fill& f : fills) { gpu_region_h2d(base, f.off, f.host, f.n); fill_n += f.n; }
+        for (const Fill& f : fills) {
+            gpu_region_h2d(base, f.off, f.host, f.n);
+            fill_n += f.n;
+        }
         cd_mark("cd/fill (owner H2D)", t0);
     }
     // Disjoint owner slots + zeros: the sum IS the union. One collective over the whole prefix,
@@ -695,15 +755,18 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
     // is what the transfer hides behind.
     const bool async_ok = qops_cfg().cd_async != 0 && des_t && !std::getenv("CD_VERIFY");
     g_cd_pending = false;
-    { CProfScope _r("cd/reduce");
-      if (async_ok) g_cd_pending = gpu_cd_allreduce_begin(base, cre_tot);
-      else gpu_allreduce_region(base, cre_tot); }
+    {
+        CProfScope _r("cd/reduce");
+        if (async_ok)
+            g_cd_pending = gpu_cd_allreduce_begin(base, cre_tot);
+        else
+            gpu_allreduce_region(base, cre_tot);
+    }
     if (cd_prof && qops_mpi().rank == 0)
-        std::fprintf(stderr, "    [cd] fill %zu slots / %.2f MB\n", fills.size(),
-                     fill_n * 8 / 1048576.0);
+        std::fprintf(stderr, "    [cd] fill %zu slots / %.2f MB\n", fills.size(), fill_n * 8 / 1048576.0);
     if (!des_t) {
         const double t0 = cd_prof ? cprof_now() : 0.0;
-        gpu_region_transpose(base, tsegs);  // transposed mode derives des on read instead
+        gpu_region_transpose(base, tsegs); // transposed mode derives des on read instead
         cd_mark("cd/transpose", t0);
     }
     // Debug bisection (CD_REG=cre|des): register only one family's pointers — the other falls
@@ -711,9 +774,12 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
     const char* creg = std::getenv("CD_REG");
     for (std::size_t i = 0; i < reg.size(); ++i) {
         if (creg) {
-            if (std::strcmp(creg, "off") == 0) continue;  // region built, nothing resolved
-            if (std::strcmp(creg, "cre") == 0 && reg[i].is_des) continue;
-            if (std::strcmp(creg, "des") == 0 && !reg[i].is_des) continue;
+            if (std::strcmp(creg, "off") == 0)
+                continue; // region built, nothing resolved
+            if (std::strcmp(creg, "cre") == 0 && reg[i].is_des)
+                continue;
+            if (std::strcmp(creg, "des") == 0 && !reg[i].is_des)
+                continue;
         }
         cd.register_resident(reg[i].host, reg[i].off, /*transposed=*/des_t && reg[i].is_des);
     }
@@ -723,9 +789,10 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
         // des slots are transposed locally — then compare against the device region download.
         // The stub stores are never touched, so the checked bond still runs off the region.
         std::vector<double> exp(tot, 0.0);
-        for (const Fill& f : fills) std::memcpy(exp.data() + f.off, f.host, f.n * sizeof(double));
-        qops_allreduce_sum(exp.data(), cre_tot);  // mirrors the device collective's extent
-        for (const auto& t : tsegs) {  // des slot = transpose of the cre slot (row-major r x c)
+        for (const Fill& f : fills)
+            std::memcpy(exp.data() + f.off, f.host, f.n * sizeof(double));
+        qops_allreduce_sum(exp.data(), cre_tot); // mirrors the device collective's extent
+        for (const auto& t : tsegs) {            // des slot = transpose of the cre slot (row-major r x c)
             // (no tsegs in transposed mode — the loop is then empty and only cre is compared)
             const long r = t[2], c = t[3];
             for (long i = 0; i < r; ++i)
@@ -744,41 +811,62 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
                 ++bad;
                 std::fprintf(stderr,
                              "[cd-verify] rank %d slot %zu (%s) off=%zu n=%zu maxdiff=%.3e\n",
-                             qops_mpi().rank, i, (i & 1) ? "des" : "cre", reg[i].off, reg[i].n, md);
+                             qops_mpi().rank,
+                             i,
+                             (i & 1) ? "des" : "cre",
+                             reg[i].off,
+                             reg[i].n,
+                             md);
             }
         }
         if (bad)
-            std::fprintf(stderr, "[cd-verify] rank %d: %d mismatched slots of %zu\n",
-                         qops_mpi().rank, bad, reg.size());
+            std::fprintf(stderr, "[cd-verify] rank %d: %d mismatched slots of %zu\n", qops_mpi().rank, bad, reg.size());
     }
-    if (std::getenv("CD_REG")) {  // full-region NaN scan (post allreduce + transpose)
+    if (std::getenv("CD_REG")) { // full-region NaN scan (post allreduce + transpose)
         std::vector<double> back(tot);
         gpu_region_download(back.data(), cd.resident_base(), tot);
         std::size_t nan = 0, zero = 0;
         for (double v : back) {
-            if (std::isnan(v)) ++nan;
-            if (v == 0.0) ++zero;
+            if (std::isnan(v))
+                ++nan;
+            if (v == 0.0)
+                ++zero;
         }
-        std::fprintf(stderr, "[cd-dev] rank %d region scan: %zu doubles, nan=%zu zero=%zu\n",
-                     qops_mpi().rank, tot, nan, zero);
+        std::fprintf(stderr,
+                     "[cd-dev] rank %d region scan: %zu doubles, nan=%zu zero=%zu\n",
+                     qops_mpi().rank,
+                     tot,
+                     nan,
+                     zero);
     }
-    if (qops_cfg().debug) {  // region self-check: owner slots must round-trip exactly
+    if (qops_cfg().debug) { // region self-check: owner slots must round-trip exactly
         int bad = 0, checked = 0;
         std::vector<double> back;
         for (const Fill& f : fills) {
-            if (checked >= 8) break;
+            if (checked >= 8)
+                break;
             back.assign(f.n, 0.0);
             gpu_region_download(back.data(), cd.resident_base() + f.off, f.n);
             for (std::size_t e = 0; e < f.n; ++e)
-                if (back[e] != f.host[e]) { ++bad; break; }
+                if (back[e] != f.host[e]) {
+                    ++bad;
+                    break;
+                }
             ++checked;
         }
-        std::fprintf(stderr, "[cd-dev] rank %d region check: %d/%d owner slots mismatch\n",
-                     qops_mpi().rank, bad, checked);
+        std::fprintf(stderr,
+                     "[cd-dev] rank %d region check: %d/%d owner slots mismatch\n",
+                     qops_mpi().rank,
+                     bad,
+                     checked);
     }
     if (qops_cfg().debug)
-        std::fprintf(stderr, "[cd-dev] rank %d: region %.1f MB, %zu blocks registered, %zu owner slots\n",
-                     qops_mpi().rank, tot * 8.0 / 1e6, reg.size(), fills.size());
+        std::fprintf(stderr,
+                     "[cd-dev] rank %d: region %.1f MB, %zu blocks registered, %zu owner slots\n",
+                     qops_mpi().rank,
+                     tot * 8.0 / 1e6,
+                     reg.size(),
+                     fills.size());
 }
 
 // Scrub every stored block-data pointer of a dying RenormBlock from the live GPU registries
@@ -786,19 +874,32 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
 // heap addresses recycle into later blocks; a stale registry entry would then resolve the new
 // block's data to another operator's device values — silently.
 void qops_purge_block_keys(const RenormBlock& X) {
-    if (X.dim() == 0) return;
+    if (X.dim() == 0)
+        return;
     std::vector<const double*> ks;
     auto addop = [&](const BlockSparseOp& op) {
         for (const DenseMatrix& b : op.blk)
-            if (!b.data().empty()) ks.push_back(b.data().data());
+            if (!b.data().empty())
+                ks.push_back(b.data().data());
     };
-    for (const auto& pr : X.cre) { addop(pr[0]); addop(pr[1]); }
-    for (const auto& pr : X.des) { addop(pr[0]); addop(pr[1]); }
-    for (const auto& kv : X.A.m) addop(kv.second);
-    for (const auto& kv : X.B.m) addop(kv.second);
-    for (const auto& kv : X.P.m) addop(kv.second);
-    for (const auto& kv : X.Q.m) addop(kv.second);
-    for (const auto& kv : X.S.m) addop(kv.second);
+    for (const auto& pr : X.cre) {
+        addop(pr[0]);
+        addop(pr[1]);
+    }
+    for (const auto& pr : X.des) {
+        addop(pr[0]);
+        addop(pr[1]);
+    }
+    for (const auto& kv : X.A.m)
+        addop(kv.second);
+    for (const auto& kv : X.B.m)
+        addop(kv.second);
+    for (const auto& kv : X.P.m)
+        addop(kv.second);
+    for (const auto& kv : X.Q.m)
+        addop(kv.second);
+    for (const auto& kv : X.S.m)
+        addop(kv.second);
     addop(X.H);
     qops_gpu_purge_host_keys(ks);
 }
@@ -806,7 +907,8 @@ void qops_purge_block_keys(const RenormBlock& X) {
 // Close a hydration window: foreign values fall back to NaN (audit) and stubs (distribution), so
 // reads outside the window stay loud. Idempotent; no-op when neither mode is active.
 void qops_localize_stores(RenormBlock& X) {
-    if (X.dim() == 0) return;
+    if (X.dim() == 0)
+        return;
     poison_foreign_ops(X);
     distribute_stores(X);
     X.cd_hydrated = false;
@@ -823,7 +925,7 @@ RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, 
     const bool lossless = (C.rows() == 0);
     const int Mnew = lossless ? 4 * Dx : C.cols();
 
-    std::array<DenseMatrix, 4> Ca;  // dot-slices of C (see above)
+    std::array<DenseMatrix, 4> Ca; // dot-slices of C (see above)
     if (!lossless)
         for (int a = 0; a < 4; ++a) {
             Ca[a] = DenseMatrix(Dx, Mnew, 0.0);
@@ -834,11 +936,13 @@ RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, 
     // Factored truncation O_Y = Σ_{a,b} C_aᵀ O_{ab} C_b — equals Cᵀ·(4·dim operator)·C
     // bit-for-bit but never materializes the 4·dim operator.
     auto trunc_dot = [&](const DotOp& O) -> DenseMatrix {
-        if (lossless) return sysSide ? materialize(O) : materialize_env(O);
+        if (lossless)
+            return sysSide ? materialize(O) : materialize_env(O);
         DenseMatrix R(Mnew, Mnew, 0.0);
         for (int a = 0; a < 4; ++a)
             for (int b = 0; b < 4; ++b) {
-                if (!O.has(a, b)) continue;
+                if (!O.has(a, b))
+                    continue;
                 const DenseMatrix blk = O.dense(a, b);
                 add_scaled(R, matmul(transpose(Ca[a]), matmul(blk, Ca[b])), 1.0);
             }
@@ -848,42 +952,66 @@ RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, 
     RenormBlock Y;
     Y.e.orbs = S.orbs;
     Y.e.dim = Mnew;
-    Y.qn = lossless ? S.qn : dominant_qn(C, S.qn);  // lossless: superblock (X ⊗ site) quanta
-    Y.setbasis();  // sector ranges of the renormalized basis (set before storing ops)
+    Y.qn = lossless ? S.qn : dominant_qn(C, S.qn); // lossless: superblock (X ⊗ site) quanta
+    Y.setbasis();                                  // sector ranges of the renormalized basis (set before storing ops)
 
     const int nloc = static_cast<int>(S.orbs.size());
-    Y.cre.resize(nloc);  // block-sparse renormalized site ops (e.cre/des stay empty: no dense store)
+    Y.cre.resize(nloc); // block-sparse renormalized site ops (e.cre/des stay empty: no dense store)
     Y.des.resize(nloc);
     for (int a = 0; a < nloc; ++a) {
         const int g = S.orbs[a];
         for (int s = 0; s < 2; ++s) {
             Y.cre[a][s] = to_blocksparse(trunc_dot(S.cre.at({g, s})), Y.secs, Y.secs, {dq_cre(s)});
-            Y.des[a][s] = bs_transpose(Y.cre[a][s]);  // des = cre† (truncation commutes with ᵀ)
+            Y.des[a][s] = bs_transpose(Y.cre[a][s]); // des = cre† (truncation commutes with ᵀ)
         }
     }
-    for (const auto& kv : S.A) Y.A.set(kv.first, trunc_dot(kv.second));
-    for (const auto& kv : S.B) Y.B.set(kv.first, trunc_dot(kv.second));
-    for (const auto& kv : S.P) Y.P.set(kv.first, trunc_dot(kv.second));
-    for (const auto& kv : S.Q) Y.Q.set(kv.first, trunc_dot(kv.second));
-    for (const auto& kv : S.S) Y.S.set(kv.first, trunc_dot(kv.second));
+    for (const auto& kv : S.A)
+        Y.A.set(kv.first, trunc_dot(kv.second));
+    for (const auto& kv : S.B)
+        Y.B.set(kv.first, trunc_dot(kv.second));
+    for (const auto& kv : S.P)
+        Y.P.set(kv.first, trunc_dot(kv.second));
+    for (const auto& kv : S.Q)
+        Y.Q.set(kv.first, trunc_dot(kv.second));
+    for (const auto& kv : S.S)
+        Y.S.set(kv.first, trunc_dot(kv.second));
     Y.H = to_blocksparse(trunc_dot(S.H), Y.secs, Y.secs, {SZ(0, 0)});
-    { CProfScope _t("grow/mpi_reduceSH"); allreduce_grow_sh(Y); }  // MPI S/H completion (no-op serially)
+    {
+        CProfScope _t("grow/mpi_reduceSH");
+        allreduce_grow_sh(Y);
+    } // MPI S/H completion (no-op serially)
     return Y;
 }
 
-}  // namespace
+} // namespace
 
-RenormBlock grow_renorm(const RenormBlock& X, int p, const Integrals& ints,
-                        const std::vector<int>& externals, const DenseMatrix& C) {
-    const SysDotOps S = build_sys_dotblocks(X, p, ints, externals, /*with_factors=*/false,
-                                            /*sys_normal=*/true, /*both=*/true);
+RenormBlock grow_renorm(const RenormBlock& X,
+                        int p,
+                        const Integrals& ints,
+                        const std::vector<int>& externals,
+                        const DenseMatrix& C) {
+    const SysDotOps S = build_sys_dotblocks(X,
+                                            p,
+                                            ints,
+                                            externals,
+                                            /*with_factors=*/false,
+                                            /*sys_normal=*/true,
+                                            /*both=*/true);
     return grow_renorm_project(S, X.dim(), C, /*sysSide=*/true);
 }
 
-RenormBlock grow_renorm_left(const RenormBlock& X, int p, const Integrals& ints,
-                             const std::vector<int>& externals, const DenseMatrix& C) {
-    const EnvDotOps S = build_env_dotblocks(X, p, ints, externals, /*with_factors=*/false,
-                                            /*sys_normal=*/true, /*both=*/true);
+RenormBlock grow_renorm_left(const RenormBlock& X,
+                             int p,
+                             const Integrals& ints,
+                             const std::vector<int>& externals,
+                             const DenseMatrix& C) {
+    const EnvDotOps S = build_env_dotblocks(X,
+                                            p,
+                                            ints,
+                                            externals,
+                                            /*with_factors=*/false,
+                                            /*sys_normal=*/true,
+                                            /*both=*/true);
     return grow_renorm_project(S, X.dim(), C, /*sysSide=*/false);
 }
 
@@ -897,29 +1025,35 @@ namespace {
 // OpenMP loop is where grow's parallelism comes from. schedule(dynamic) balances uneven operators.
 template <class SrcMap, class DstStore>
 void project_map_bs(const SrcMap& src, DstStore& dst, const BlockC& C) {
-    using Entry = typename SrcMap::value_type;  // std::pair<const Key, DotOp>
+    using Entry = typename SrcMap::value_type; // std::pair<const Key, DotOp>
     std::vector<const Entry*> ents;
     ents.reserve(src.size());
-    for (const Entry& e : src) ents.push_back(&e);
+    for (const Entry& e : src)
+        ents.push_back(&e);
     std::vector<BlockSparseOp> out(ents.size());
 #pragma omp parallel for schedule(dynamic, 1)
     for (long i = 0; i < static_cast<long>(ents.size()); ++i)
         out[i] = trunc_dot_bs(ents[i]->second, C);
-    for (std::size_t i = 0; i < ents.size(); ++i) dst.set(ents[i]->first, std::move(out[i]));
+    for (std::size_t i = 0; i < ents.size(); ++i)
+        dst.set(ents[i]->first, std::move(out[i]));
 }
 // Expand kept-basis sector ranges to a per-state QN vector (sector_ranges(qn) == keptSecs again,
 // since sector_vecs leaves the kept columns sector-contiguous).
 std::vector<SZ> qn_from_secs(const std::vector<SecRange>& secs, int dim) {
     std::vector<SZ> qn(dim);
     for (const SecRange& s : secs)
-        for (int i = 0; i < s.len; ++i) qn[s.start + i] = s.q;
+        for (int i = 0; i < s.len; ++i)
+            qn[s.start + i] = s.q;
     return qn;
 }
-}  // namespace
+} // namespace
 
-RenormBlock grow_renorm_bs(const RenormBlock& X, int p, const Integrals& ints,
-                           const std::vector<int>& externals, const BlockC& C) {
-    if (C.empty())  // lossless (warm-up, block dim ≤ max_bond): dense grow_renorm, ops stored bs
+RenormBlock grow_renorm_bs(const RenormBlock& X,
+                           int p,
+                           const Integrals& ints,
+                           const std::vector<int>& externals,
+                           const BlockC& C) {
+    if (C.empty()) // lossless (warm-up, block dim ≤ max_bond): dense grow_renorm, ops stored bs
         return grow_renorm(X, p, ints, externals, DenseMatrix());
     // FUSED build+project (the full 4·M dot-extended operator set is never materialized — it is
     // the dominant per-bond host transient at large M): set up Y's kept basis, then
@@ -930,20 +1064,34 @@ RenormBlock grow_renorm_bs(const RenormBlock& X, int p, const Integrals& ints,
     Y.e.orbs = X.e.orbs;
     Y.e.orbs.push_back(p);
     Y.e.dim = C.keptDim;
-    Y.qn = qn_from_secs(C.keptSecs, C.keptDim);  // sector_ranges(Y.qn) == C.keptSecs
+    Y.qn = qn_from_secs(C.keptSecs, C.keptDim); // sector_ranges(Y.qn) == C.keptSecs
     Y.setbasis();
     {
-        CProfScope _c("grow/construct");  // build + per-operator project, fused
-        build_sys_dotblocks(X, p, ints, externals, /*with_factors=*/false,
-                            /*sys_normal=*/true, /*both=*/true, &C, &Y);
+        CProfScope _c("grow/construct"); // build + per-operator project, fused
+        build_sys_dotblocks(X,
+                            p,
+                            ints,
+                            externals,
+                            /*with_factors=*/false,
+                            /*sys_normal=*/true,
+                            /*both=*/true,
+                            &C,
+                            &Y);
     }
-    { CProfScope _t("grow/mpi_reduceSH"); allreduce_grow_sh(Y); }  // MPI S/H completion (no-op serially)
+    {
+        CProfScope _t("grow/mpi_reduceSH");
+        allreduce_grow_sh(Y);
+    } // MPI S/H completion (no-op serially)
     return Y;
 }
 
-RenormBlock grow_renorm_left_bs(const RenormBlock& X, int p, const Integrals& ints,
-                                const std::vector<int>& externals, const BlockC& C) {
-    if (C.empty()) return grow_renorm_left(X, p, ints, externals, DenseMatrix());
+RenormBlock grow_renorm_left_bs(const RenormBlock& X,
+                                int p,
+                                const Integrals& ints,
+                                const std::vector<int>& externals,
+                                const BlockC& C) {
+    if (C.empty())
+        return grow_renorm_left(X, p, ints, externals, DenseMatrix());
     // FUSED build+project (see grow_renorm_bs): Y.orbs = {p} ∪ X.orbs (env dot p first), matching
     // build_env_dotblocks's internal orb order for cre/des index alignment.
     RenormBlock Y;
@@ -953,11 +1101,22 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X, int p, const Integrals& in
     Y.qn = qn_from_secs(C.keptSecs, C.keptDim);
     Y.setbasis();
     {
-        CProfScope _c("grow/construct");  // build + per-operator project, fused
-        build_env_dotblocks(X, p, ints, externals, /*with_factors=*/false,
-                            /*sys_normal=*/true, /*both=*/true, /*only_h=*/false, &C, &Y);
+        CProfScope _c("grow/construct"); // build + per-operator project, fused
+        build_env_dotblocks(X,
+                            p,
+                            ints,
+                            externals,
+                            /*with_factors=*/false,
+                            /*sys_normal=*/true,
+                            /*both=*/true,
+                            /*only_h=*/false,
+                            &C,
+                            &Y);
     }
-    { CProfScope _t("grow/mpi_reduceSH"); allreduce_grow_sh(Y); }  // MPI S/H completion (no-op serially)
+    {
+        CProfScope _t("grow/mpi_reduceSH");
+        allreduce_grow_sh(Y);
+    } // MPI S/H completion (no-op serially)
     return Y;
 }
 
@@ -977,13 +1136,14 @@ void register_ops_resident(const RenormBlock& Y,
             const BlockSparseOp& op = kv.second;
             for (int x = 0; x < op.nblocks(); ++x) {
                 auto it = layout.find({fam, k[0], k[1], k[2], k[3], op.bra[x], op.ket[x]});
-                if (it != layout.end()) ctx.register_resident(op.blk[x].data().data(), it->second);
+                if (it != layout.end())
+                    ctx.register_resident(op.blk[x].data().data(), it->second);
             }
         }
     };
     reg(1, Y.A);
     reg(2, Y.B);
-    if (qops_cfg().pq_stored) {  // mode A: the recursive P/Q are stashed too (matvec operands)
+    if (qops_cfg().pq_stored) { // mode A: the recursive P/Q are stashed too (matvec operands)
         reg(5, Y.P);
         reg(6, Y.Q);
     }
@@ -1000,12 +1160,15 @@ void register_ops_resident(const RenormBlock& Y,
 // (the matvec plan, the P/Q forming, the next grow's projection) reads the resident device copy,
 // never host bytes. A grow whose stash did not fit keeps full host A/B (no spill, no saving —
 // graceful degradation, never corruption).
-void spill_ab(RenormBlock& Y, std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& spill,
+void spill_ab(RenormBlock& Y,
+              std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& spill,
               const std::map<std::array<int, 7>, std::size_t>& layout) {
-    if (layout.empty()) return;  // stash skipped (VRAM budget) → keep full host A/B
+    if (layout.empty())
+        return; // stash skipped (VRAM budget) → keep full host A/B
     auto one = [&](int fam, OpStore<std::array<int, 4>>& S) {
         for (auto& kv : S.m) {
-            if (kv.second.nblocks() == 0) continue;  // foreign/empty pairs have nothing to spill
+            if (kv.second.nblocks() == 0)
+                continue; // foreign/empty pairs have nothing to spill
             // The payload MOVES to the spill (the writer streams it to disk) and the block keeps a
             // stub, so the owned A/B share is never resident twice — a copy here doubled it at the
             // grow's host peak. The registry keys are scrubbed because the addresses LEAVE the
@@ -1014,12 +1177,12 @@ void spill_ab(RenormBlock& Y, std::vector<std::pair<std::array<int, 5>, BlockSpa
             std::vector<const double*> leaving;
             leaving.reserve(static_cast<std::size_t>(kv.second.nblocks()));
             for (const DenseMatrix& b : kv.second.blk)
-                if (!b.data().empty()) leaving.push_back(b.data().data());
+                if (!b.data().empty())
+                    leaving.push_back(b.data().data());
             qops_gpu_purge_host_keys(leaving);
             BlockSparseOp full = std::move(kv.second);
             kv.second = bs_stub_of(full);
-            spill.emplace_back(std::array<int, 5>{fam, kv.first[0], kv.first[1], kv.first[2],
-                                                  kv.first[3]},
+            spill.emplace_back(std::array<int, 5>{fam, kv.first[0], kv.first[1], kv.first[2], kv.first[3]},
                                std::move(full));
         }
     };
@@ -1028,23 +1191,29 @@ void spill_ab(RenormBlock& Y, std::vector<std::pair<std::array<int, 5>, BlockSpa
     Y.ab_stub = true;
 }
 
-RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
-                            const std::vector<int>& externals, const BlockC& C,
-                            const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
-                            const std::function<void()>& on_sources_done, bool form_pq,
+RenormBlock grow_renorm_gpu(const RenormBlock& X,
+                            int p,
+                            const Integrals& ints,
+                            const std::vector<int>& externals,
+                            const BlockC& C,
+                            const GpuBondCtx* in_ctx,
+                            GpuBondCtx* out_ctx,
+                            const std::function<void()>& on_sources_done,
+                            bool form_pq,
                             bool sysSide,
                             std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill) {
-    if (out_ctx) out_ctx->reset();  // clear stale ping-pong contents FIRST, so even the early-return
-                                    // (lossless) path leaves out_ctx empty ⇒ the caller sees no valid stash
-    if (C.empty())  // lossless (warm-up): no truncation → dense grow (CPU, ops stored bs)
+    if (out_ctx)
+        out_ctx->reset(); // clear stale ping-pong contents FIRST, so even the early-return
+                          // (lossless) path leaves out_ctx empty ⇒ the caller sees no valid stash
+    if (C.empty())        // lossless (warm-up): no truncation → dense grow (CPU, ops stored bs)
         return sysSide ? grow_renorm(X, p, ints, externals, DenseMatrix())
                        : grow_renorm_left(X, p, ints, externals, DenseMatrix());
     RenormBlock Y;
     Y.e.orbs = X.e.orbs;
     if (sysSide)
-        Y.e.orbs.push_back(p);  // sys dot p last: X.orbs ∪ {p}
+        Y.e.orbs.push_back(p); // sys dot p last: X.orbs ∪ {p}
     else
-        Y.e.orbs.insert(Y.e.orbs.begin(), p);  // env dot p first: {p} ∪ X.orbs
+        Y.e.orbs.insert(Y.e.orbs.begin(), p); // env dot p first: {p} ∪ X.orbs
     Y.e.dim = C.keptDim;
     Y.qn = qn_from_secs(C.keptSecs, C.keptDim);
     Y.setbasis();
@@ -1067,11 +1236,12 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
         qops_allreduce_max(need);
         if (need) {
             CProfScope _rh("grow/cd-rehydrate");
-            if (GpuBondCtx* cd = qops_cd_ctx_get()) qops_hydrate_cd_device(&X, nullptr, *cd);
+            if (GpuBondCtx* cd = qops_cd_ctx_get())
+                qops_hydrate_cd_device(&X, nullptr, *cd);
         }
     }
     GpuBondCtx local_abctx;
-    GpuBondCtx& abctx = out_ctx ? *out_ctx : local_abctx;  // reset above; refilled by the projection
+    GpuBondCtx& abctx = out_ctx ? *out_ctx : local_abctx; // reset above; refilled by the projection
     std::map<std::array<int, 7>, std::size_t> ab_layout;
     std::map<std::array<int, 5>, BlockSparseOp> R;
     // Multi-rank: complete the projected S/H on the device (ShDevice) — owned S keys and H come
@@ -1083,14 +1253,31 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
     {
         CProfScope _t("grow/gpu_proj");
         // ab_spill ⇒ the offload is active: lift the stash's perf budget (the stash gates the spill).
-        R = sysSide ? form_project_all_sys_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx,
-                                               ab_spill != nullptr, sh_dev ? &shd : nullptr)
-                    : form_project_all_env_gpu(X, p, ints, externals, C, &abctx, &ab_layout, in_ctx,
-                                               ab_spill != nullptr, sh_dev ? &shd : nullptr);
+        R = sysSide ? form_project_all_sys_gpu(X,
+                                               p,
+                                               ints,
+                                               externals,
+                                               C,
+                                               &abctx,
+                                               &ab_layout,
+                                               in_ctx,
+                                               ab_spill != nullptr,
+                                               sh_dev ? &shd : nullptr)
+                    : form_project_all_env_gpu(X,
+                                               p,
+                                               ints,
+                                               externals,
+                                               C,
+                                               &abctx,
+                                               &ab_layout,
+                                               in_ctx,
+                                               ab_spill != nullptr,
+                                               sh_dev ? &shd : nullptr);
     }
     // X's host data is fully consumed by the projection (everything below reads R / Y / abctx);
     // let the caller free the old block NOW instead of holding it next to the fully-built Y.
-    if (on_sources_done) on_sources_done();
+    if (on_sources_done)
+        on_sources_done();
     auto take = [&](std::array<int, 5> k) {
         auto it = R.find(k);
         return it != R.end() ? std::move(it->second) : BlockSparseOp();
@@ -1105,25 +1292,32 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
                     // Base-only store (KY09 §III.A): the recipes emit only the canonical half.
-                    if (gi * 2 + s < gj * 2 + t) Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
-                    if (gi * 2 + s <= gj * 2 + t) Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
+                    if (gi * 2 + s < gj * 2 + t)
+                        Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
+                    if (gi * 2 + s <= gj * 2 + t)
+                        Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
                 }
     if (shd.used) {
         for (int i : externals)
-            for (int s = 0; s < 2; ++s) Y.S.set({i, s}, std::move(shd.S.at({i, s})));
+            for (int s = 0; s < 2; ++s)
+                Y.S.set({i, s}, std::move(shd.S.at({i, s})));
         Y.H = std::move(shd.H);
-    } else {
+    }
+    else {
         for (int i : externals)
-            for (int s = 0; s < 2; ++s) Y.S.set({i, s}, take({3, i, s, 0, 0}));
+            for (int s = 0; s < 2; ++s)
+                Y.S.set({i, s}, take({3, i, s, 0, 0}));
         Y.H = take({4, 0, 0, 0, 0});
     }
-    if (qops_cfg().pq_stored)  // mode A: the recursive P/Q outputs (families 5/6), owned share
+    if (qops_cfg().pq_stored) // mode A: the recursive P/Q outputs (families 5/6), owned share
         for (int gi : externals)
             for (int gj : externals)
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
-                        if (gi * 2 + s < gj * 2 + t) Y.P.set({gi, gj, s, t}, take({5, gi, gj, s, t}));
-                        if (gi * 2 + s <= gj * 2 + t) Y.Q.set({gi, gj, s, t}, take({6, gi, gj, s, t}));
+                        if (gi * 2 + s < gj * 2 + t)
+                            Y.P.set({gi, gj, s, t}, take({5, gi, gj, s, t}));
+                        if (gi * 2 + s <= gj * 2 + t)
+                            Y.Q.set({gi, gj, s, t}, take({6, gi, gj, s, t}));
                     }
     // Renormalize the stored complementary qops P,Q (Eq. 19). P,Q are LINEAR in A,B (Eqs. 22-23),
     // so renormalizing them (Eqs. 15-18) equals forming them from the already-renormalized A,B —
@@ -1135,16 +1329,25 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
     // stub allocations outlive the registry: the driver releases the slot's registrations at the
     // same points it frees the block (on_sources_done / the half-boundary g1_reset), so a
     // recycled address can never false-hit a live registry.
-    if (ab_spill) { CProfScope _t("grow/ab_spill"); spill_ab(Y, *ab_spill, ab_layout); }
+    if (ab_spill) {
+        CProfScope _t("grow/ab_spill");
+        spill_ab(Y, *ab_spill, ab_layout);
+    }
     register_ops_resident(Y, ab_layout, abctx);
     if (form_pq) {
-        { CProfScope _t("grow/gpu_formP"); Y.P = form_comp_P_gpu(Y, ints, externals, &abctx); }
-        { CProfScope _t("grow/gpu_formQ"); Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx); }
+        {
+            CProfScope _t("grow/gpu_formP");
+            Y.P = form_comp_P_gpu(Y, ints, externals, &abctx);
+        }
+        {
+            CProfScope _t("grow/gpu_formQ");
+            Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx);
+        }
     }
     // Multi-rank: complete the partial S/H (contribution-distributed). The A/B stores stay
     // OWNED-SHARE — every consumer is ownership-aligned (terms, forming sources, the next
     // grow's same-pair inputs); foreign pairs keep their empty entries.
-    if (!shd.used) {  // the device completion already delivered complete S/H (foreign S as stubs)
+    if (!shd.used) { // the device completion already delivered complete S/H (foreign S as stubs)
         CProfScope _t("grow/mpi_reduceSH");
         allreduce_grow_sh(Y, /*stub_foreign=*/(qops_dist_stores_mask() & 2) != 0);
     }
@@ -1153,25 +1356,52 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X, int p, const Integrals& ints,
     return Y;
 }
 
+} // namespace
 
-}  // namespace
-
-RenormBlock grow_renorm_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
-                               const std::vector<int>& externals, const BlockC& C,
-                               const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
-                               const std::function<void()>& on_sources_done, bool form_pq,
+RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,
+                               int p,
+                               const Integrals& ints,
+                               const std::vector<int>& externals,
+                               const BlockC& C,
+                               const GpuBondCtx* in_ctx,
+                               GpuBondCtx* out_ctx,
+                               const std::function<void()>& on_sources_done,
+                               bool form_pq,
                                std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill) {
-    return grow_renorm_gpu(X, p, ints, externals, C, in_ctx, out_ctx, on_sources_done, form_pq,
-                           /*sysSide=*/true, ab_spill);
+    return grow_renorm_gpu(X,
+                           p,
+                           ints,
+                           externals,
+                           C,
+                           in_ctx,
+                           out_ctx,
+                           on_sources_done,
+                           form_pq,
+                           /*sysSide=*/true,
+                           ab_spill);
 }
 
-RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X, int p, const Integrals& ints,
-                                    const std::vector<int>& externals, const BlockC& C,
-                                    const GpuBondCtx* in_ctx, GpuBondCtx* out_ctx,
-                                    const std::function<void()>& on_sources_done, bool form_pq,
+RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
+                                    int p,
+                                    const Integrals& ints,
+                                    const std::vector<int>& externals,
+                                    const BlockC& C,
+                                    const GpuBondCtx* in_ctx,
+                                    GpuBondCtx* out_ctx,
+                                    const std::function<void()>& on_sources_done,
+                                    bool form_pq,
                                     std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>* ab_spill) {
-    return grow_renorm_gpu(X, p, ints, externals, C, in_ctx, out_ctx, on_sources_done, form_pq,
-                           /*sysSide=*/false, ab_spill);
+    return grow_renorm_gpu(X,
+                           p,
+                           ints,
+                           externals,
+                           C,
+                           in_ctx,
+                           out_ctx,
+                           on_sources_done,
+                           form_pq,
+                           /*sysSide=*/false,
+                           ab_spill);
 }
 
 // Project a pre-built EnvDotOps through C → the renormalized (truncated) block. Shared by the sweep
@@ -1186,9 +1416,9 @@ RenormBlock project_env_dotblocks(const EnvDotOps& S, const BlockC& C) {
     Y.setbasis();
 
     const int nloc = static_cast<int>(S.orbs.size());
-    Y.cre.resize(nloc);  // store the block-sparse projection DIRECTLY (no dense intermediate)
+    Y.cre.resize(nloc); // store the block-sparse projection DIRECTLY (no dense intermediate)
     Y.des.resize(nloc);
-#pragma omp parallel for schedule(dynamic, 1)  // distinct Y.cre[a]/Y.des[a]; S.cre.at = const read
+#pragma omp parallel for schedule(dynamic, 1) // distinct Y.cre[a]/Y.des[a]; S.cre.at = const read
     for (int a = 0; a < nloc; ++a) {
         const int g = S.orbs[a];
         for (int s = 0; s < 2; ++s) {
@@ -1196,23 +1426,27 @@ RenormBlock project_env_dotblocks(const EnvDotOps& S, const BlockC& C) {
             Y.des[a][s] = bs_transpose(Y.cre[a][s]);
         }
     }
-    project_map_bs(S.A, Y.A, C);  // each Cᵀ·O·C projection runs in parallel (see project_map_bs)
+    project_map_bs(S.A, Y.A, C); // each Cᵀ·O·C projection runs in parallel (see project_map_bs)
     project_map_bs(S.B, Y.B, C);
     project_map_bs(S.P, Y.P, C);
     project_map_bs(S.Q, Y.Q, C);
     project_map_bs(S.S, Y.S, C);
     Y.H = trunc_dot_bs(S.H, C);
-    { CProfScope _t("grow/mpi_reduceSH"); allreduce_grow_sh(Y); }  // MPI S/H completion (no-op serially)
+    {
+        CProfScope _t("grow/mpi_reduceSH");
+        allreduce_grow_sh(Y);
+    } // MPI S/H completion (no-op serially)
     return Y;
 }
 
 RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {
-    if (C.rows() == 0) return B;  // lossless
+    if (C.rows() == 0)
+        return B; // lossless
     RenormBlock Y;
     Y.e.orbs = B.e.orbs;
     Y.e.dim = C.cols();
-    Y.qn = dominant_qn(C, B.qn);  // kept-state QN: dominant component of each kept column
-    Y.setbasis();  // sector ranges of the truncated basis (set before storing ops)
+    Y.qn = dominant_qn(C, B.qn); // kept-state QN: dominant component of each kept column
+    Y.setbasis();                // sector ranges of the truncated basis (set before storing ops)
     // Project the block-sparse site ops via dense Cᵀ O C (densify B's ops on read), store block-sparse.
     Y.des.resize(B.e.nloc());
     Y.cre.resize(B.e.nloc());
@@ -1224,13 +1458,18 @@ RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {
             // invariant exact so the serializer can regenerate des on load.
             Y.des[i][s] = bs_transpose(Y.cre[i][s]);
         }
-    for (const auto& kv : B.A.m) Y.A.set(kv.first, trunc(B.A.at(kv.first), C));
-    for (const auto& kv : B.B.m) Y.B.set(kv.first, trunc(B.B.at(kv.first), C));
-    for (const auto& kv : B.P.m) Y.P.set(kv.first, trunc(B.P.at(kv.first), C));
-    for (const auto& kv : B.Q.m) Y.Q.set(kv.first, trunc(B.Q.at(kv.first), C));
-    for (const auto& kv : B.S.m) Y.S.set(kv.first, trunc(B.S.at(kv.first), C));
+    for (const auto& kv : B.A.m)
+        Y.A.set(kv.first, trunc(B.A.at(kv.first), C));
+    for (const auto& kv : B.B.m)
+        Y.B.set(kv.first, trunc(B.B.at(kv.first), C));
+    for (const auto& kv : B.P.m)
+        Y.P.set(kv.first, trunc(B.P.at(kv.first), C));
+    for (const auto& kv : B.Q.m)
+        Y.Q.set(kv.first, trunc(B.Q.at(kv.first), C));
+    for (const auto& kv : B.S.m)
+        Y.S.set(kv.first, trunc(B.S.at(kv.first), C));
     Y.H = to_blocksparse(trunc(B.Hd(), C), Y.secs, Y.secs, {SZ(0, 0)});
     return Y;
 }
 
-}  // namespace dmrg
+} // namespace dmrg

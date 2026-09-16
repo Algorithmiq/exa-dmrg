@@ -1,5 +1,5 @@
-#include "common/rssmark.hpp"  // RssPhase — a per-thread phase name for the crash report
 #include "qops/async_ooc.hpp"
+#include "common/rssmark.hpp" // RssPhase — a per-thread phase name for the crash report
 
 #include <chrono>
 #include <utility>
@@ -14,15 +14,18 @@ AsyncOoc::AsyncOoc(BlockPager& pager, bool async) : pager_(pager), async_(async)
 }
 
 AsyncOoc::~AsyncOoc() {
-    if (!async_) return;
+    if (!async_)
+        return;
     {
         std::lock_guard<std::mutex> lk(m_);
         stop_ = true;
     }
     cv_save_.notify_all();
     cv_load_.notify_all();
-    if (w_save_.joinable()) w_save_.join();  // drains its queue first (pending saves reach disk)
-    if (w_load_.joinable()) w_load_.join();
+    if (w_save_.joinable())
+        w_save_.join(); // drains its queue first (pending saves reach disk)
+    if (w_load_.joinable())
+        w_load_.join();
 }
 
 // Workers: pop a task under the lock, then do the (slow) disk I/O WITHOUT the lock so it overlaps the
@@ -41,18 +44,20 @@ void AsyncOoc::worker_loop(bool saves) {
         {
             std::unique_lock<std::mutex> lk(m_);
             cv.wait(lk, [&] { return stop_ || !q.empty(); });
-            if (q.empty()) return;  // stop requested and the queue is drained
+            if (q.empty())
+                return; // stop requested and the queue is drained
             t = q.front();
             q.pop_front();
         }
         if (t.kind == Task::kSave) {
-            pager_.save(t.side, t.idx, *t.src);  // read the borrowed block → disk (no lock held)
+            pager_.save(t.side, t.idx, *t.src); // read the borrowed block → disk (no lock held)
             {
                 std::lock_guard<std::mutex> lk(m_);
                 saving_.erase(key(t.side, t.idx));
             }
             done_cv_.notify_all();
-        } else {  // kLoad
+        }
+        else { // kLoad
             {
                 // Cross-queue ordering: a pending save of the SAME key must reach disk before the
                 // load reads the file (the old single FIFO serialized this implicitly; two workers
@@ -62,7 +67,7 @@ void AsyncOoc::worker_loop(bool saves) {
                 bump_save(key(t.side, t.idx));
                 done_cv_.wait(lk, [&] { return saving_.find(key(t.side, t.idx)) == saving_.end(); });
             }
-            RenormBlock b = pager_.load(t.side, t.idx);  // disk → block (no lock held)
+            RenormBlock b = pager_.load(t.side, t.idx); // disk → block (no lock held)
             {
                 std::lock_guard<std::mutex> lk(m_);
                 ready_[key(t.side, t.idx)] = std::move(b);
@@ -74,7 +79,10 @@ void AsyncOoc::worker_loop(bool saves) {
 }
 
 void AsyncOoc::save(char side, int idx, const RenormBlock& b) {
-    if (!async_) { pager_.save(side, idx, b); return; }  // synchronous fallback
+    if (!async_) {
+        pager_.save(side, idx, b);
+        return;
+    } // synchronous fallback
     {
         std::lock_guard<std::mutex> lk(m_);
         // A save writes a NEW version → drop any completed prefetch of this key (defensive: in the sweep a
@@ -88,7 +96,8 @@ void AsyncOoc::save(char side, int idx, const RenormBlock& b) {
 }
 
 void AsyncOoc::wait_saved(char side, int idx) {
-    if (!async_) return;  // synchronous fallback: save() already wrote it inline
+    if (!async_)
+        return; // synchronous fallback: save() already wrote it inline
     const auto t0 = std::chrono::steady_clock::now();
     std::unique_lock<std::mutex> lk(m_);
     bump_save(key(side, idx));
@@ -104,10 +113,12 @@ void AsyncOoc::wait_saved(char side, int idx) {
 // (separate files); the FIRST match moves, so two pending writes of the same key (never happens
 // in the sweep, defensively handled) keep their relative order.
 void AsyncOoc::bump_save(const Key& k) {
-    if (!saving_.count(k)) return;
+    if (!saving_.count(k))
+        return;
     for (auto it = qs_.begin(); it != qs_.end(); ++it)
         if (it->kind == Task::kSave && key(it->side, it->idx) == k) {
-            if (it == qs_.begin()) return;
+            if (it == qs_.begin())
+                return;
             const Task t = *it;
             qs_.erase(it);
             qs_.push_front(t);
@@ -116,20 +127,23 @@ void AsyncOoc::bump_save(const Key& k) {
 }
 
 void AsyncOoc::prefetch(char side, int idx) {
-    if (!async_) return;  // synchronous fallback: ensure() will sync-load on demand
+    if (!async_)
+        return; // synchronous fallback: ensure() will sync-load on demand
     std::lock_guard<std::mutex> lk(m_);
     const Key k = key(side, idx);
-    if (loading_.count(k) || ready_.count(k)) return;  // already prefetched (in flight or done)
+    if (loading_.count(k) || ready_.count(k))
+        return; // already prefetched (in flight or done)
     loading_.insert(k);
     ql_.push_back({Task::kLoad, side, idx, nullptr});
     cv_load_.notify_all();
 }
 
 RenormBlock AsyncOoc::ensure(char side, int idx) {
-    if (!async_) return pager_.load(side, idx);  // synchronous fallback
+    if (!async_)
+        return pager_.load(side, idx); // synchronous fallback
     const Key k = key(side, idx);
     std::unique_lock<std::mutex> lk(m_);
-    if (loading_.count(k) || ready_.count(k)) {  // prefetch was issued → wait for it (residual only)
+    if (loading_.count(k) || ready_.count(k)) { // prefetch was issued → wait for it (residual only)
         const auto t0 = std::chrono::steady_clock::now();
         done_cv_.wait(lk, [&] { return ready_.count(k) != 0; });
         load_wait_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -146,15 +160,17 @@ RenormBlock AsyncOoc::ensure(char side, int idx) {
 }
 
 std::size_t AsyncOoc::ready_count() {
-    if (!async_) return 0;
+    if (!async_)
+        return 0;
     std::lock_guard<std::mutex> lk(m_);
     return ready_.size();
 }
 
 std::size_t AsyncOoc::pending_saves() {
-    if (!async_) return 0;
+    if (!async_)
+        return 0;
     std::lock_guard<std::mutex> lk(m_);
     return saving_.size();
 }
 
-}  // namespace dmrg
+} // namespace dmrg

@@ -5,10 +5,10 @@
 
 #include <cstddef>
 
-#include "mpo/dmrg.hpp"
-#include "mpo/dmrg_bs.hpp"
 #include "common/fcidump.hpp"
 #include "common/version.hpp"
+#include "mpo/dmrg.hpp"
+#include "mpo/dmrg_bs.hpp"
 
 namespace nb = nanobind;
 using namespace dmrg;
@@ -16,13 +16,13 @@ using namespace dmrg;
 namespace {
 // Dispatch: block-sparse engine by default; the dense engine for backend==1 and
 // whenever measurements are requested (only the dense engine computes them).
-DMRGResult run_dispatch(const FCIDUMP& fd, int n_elec, int two_sz,
-                        const DMRGParams& p) {
+DMRGResult run_dispatch(const FCIDUMP& fd, int n_elec, int two_sz, const DMRGParams& p) {
     const bool measure = p.want_spin || p.want_rdm1 || p.want_rdm2;
-    if (p.backend == 0 && !measure) return run_dmrg_bs(fd, n_elec, two_sz, p);
+    if (p.backend == 0 && !measure)
+        return run_dmrg_bs(fd, n_elec, two_sz, p);
     return run_dmrg(fd, n_elec, two_sz, p);
 }
-}  // namespace
+} // namespace
 
 NB_MODULE(_dmrg_mpo, m) {
     m.doc() = "gpu-dmrg MPO engine: Block2-like MPO/MPS DMRG (CPU, SZ symmetry)";
@@ -58,13 +58,15 @@ NB_MODULE(_dmrg_mpo, m) {
     // Run DMRG from an FCIDUMP file. n_elec < 0 uses the file's NELEC.
     m.def(
         "run_dmrg_fcidump",
-        [](const std::string& path, int n_elec, int two_sz,
-           const DMRGParams& params) {
+        [](const std::string& path, int n_elec, int two_sz, const DMRGParams& params) {
             FCIDUMP fd = read_fcidump(path);
-            if (n_elec < 0) n_elec = fd.nelec;
+            if (n_elec < 0)
+                n_elec = fd.nelec;
             return run_dispatch(fd, n_elec, two_sz, params);
         },
-        nb::arg("path"), nb::arg("n_elec") = -1, nb::arg("two_sz") = 0,
+        nb::arg("path"),
+        nb::arg("n_elec") = -1,
+        nb::arg("two_sz") = 0,
         nb::arg("params") = DMRGParams());
 
     // Run DMRG directly from integrals (chemist notation), Block2-style.
@@ -73,7 +75,10 @@ NB_MODULE(_dmrg_mpo, m) {
         "run_dmrg",
         [](nb::ndarray<const double, nb::ndim<2>, nb::c_contig> h1e,
            nb::ndarray<const double, nb::ndim<4>, nb::c_contig> g2e,
-           double ecore, int n_elec, int two_sz, const DMRGParams& params) {
+           double ecore,
+           int n_elec,
+           int two_sz,
+           const DMRGParams& params) {
             const int norb = static_cast<int>(h1e.shape(0));
             FCIDUMP fd;
             fd.norb = norb;
@@ -85,12 +90,18 @@ NB_MODULE(_dmrg_mpo, m) {
             fd.h1e.assign(n2, 0.0);
             fd.h2e.assign(n2 * n2, 0.0);
             const double* hp = h1e.data();
-            for (std::size_t i = 0; i < n2; ++i) fd.h1e[i] = hp[i];
+            for (std::size_t i = 0; i < n2; ++i)
+                fd.h1e[i] = hp[i];
             const double* gp = g2e.data();
-            for (std::size_t i = 0; i < n2 * n2; ++i) fd.h2e[i] = gp[i];
+            for (std::size_t i = 0; i < n2 * n2; ++i)
+                fd.h2e[i] = gp[i];
 
             return run_dispatch(fd, n_elec, two_sz, params);
         },
-        nb::arg("h1e"), nb::arg("g2e"), nb::arg("ecore"), nb::arg("n_elec"),
-        nb::arg("two_sz") = 0, nb::arg("params") = DMRGParams());
+        nb::arg("h1e"),
+        nb::arg("g2e"),
+        nb::arg("ecore"),
+        nb::arg("n_elec"),
+        nb::arg("two_sz") = 0,
+        nb::arg("params") = DMRGParams());
 }

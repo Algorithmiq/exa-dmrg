@@ -7,7 +7,7 @@
 
 namespace dmrg {
 
-class GpuBondCtx;  // per-bond device-resident operator context (qops/cuda_gemm.hpp)
+class GpuBondCtx; // per-bond device-resident operator context (qops/cuda_gemm.hpp)
 
 // Block-sparse matvec plan for the device executor: Ψ/σ and the stage intermediates U/V are
 // BLOCK-SPARSE (packed per (sector,sector) block) instead of dense per-term M_L×M_R — VRAM is
@@ -18,22 +18,22 @@ class GpuBondCtx;  // per-bond device-resident operator context (qops/cuda_gemm.
 // element offsets into the packed buffers (GPU-ready). Validated on the CPU
 // (apply_bs_via_plan == apply_bs) before the device executor consumes it.
 struct GpuCompBsPlan {
-    int total_psi = 0, total_U = 0, total_V = 0, total_sig = 0;  // packed buffer sizes (doubles)
+    int total_psi = 0, total_U = 0, total_V = 0, total_sig = 0; // packed buffer sizes (doubles)
 
-    std::vector<const double*> op_data;  // deduped operator blocks (host row-major)
+    std::vector<const double*> op_data; // deduped operator blocks (host row-major)
     std::vector<int> op_size;
     // d_op bytes (doubles) per operator family, for the [BSMEM] diagnostic / VRAM tuning (which
     // family dominates d_op). 0=a(cre) 1=A 2=B 3=S 4=P 5=Q 6=H. Accumulated as each distinct
     // block is added to d_op (post content-dedup), so it sums to op_size.
     long op_fam[7] = {0, 0, 0, 0, 0, 0, 0};
-    std::unordered_map<const double*, signed char> op_fam_dbg;  // audit only: ptr → family
-    std::unordered_map<const double*, int> op_hostsz;  // audit only: SHORT host buffers (stubs)
+    std::unordered_map<const double*, signed char> op_fam_dbg; // audit only: ptr → family
+    std::unordered_map<const double*, int> op_hostsz;          // audit only: SHORT host buffers (stubs)
 
     struct Blk {
         int off, rows, cols;
     };
-    std::vector<Blk> psi_blk;  // packed input layout (DotBlockVec canonical order; ld = cols)
-    std::vector<Blk> sig_blk;  // packed output layout (canonical order)
+    std::vector<Blk> psi_blk; // packed input layout (DotBlockVec canonical order; ld = cols)
+    std::vector<Blk> sig_blk; // packed output layout (canonical order)
 
     // Stage-1: U[u_off] (rows×cols, ld=cols) = sgn · A · op(B). A = packed Ψ block at a_off
     // (rows×k, ld=a_ld); B = op_data[b_op] (b_ld-wide), transB. Identity O^R terms emit NO stage-1
@@ -85,8 +85,8 @@ struct GpuCompBsPlan {
     // the window right before this chunk's GEMMs, inside EVERY apply).
     struct Chunk {
         int g1_lo, g1_hi, g2_lo, g2_hi, red_lo, red_hi;
-        int u_used = 0, v_used = 0;  // this chunk's U/V extents — the executor zeroes only these
-                                     // prefixes (total_U/total_V is the max, most chunks use less)
+        int u_used = 0, v_used = 0; // this chunk's U/V extents — the executor zeroes only these
+                                    // prefixes (total_U/total_V is the max, most chunks use less)
         long win_doubles = 0;
         int w_lo = 0, w_hi = 0, f_lo = 0, f_hi = 0;
     };
@@ -99,8 +99,8 @@ struct GpuCompBsPlan {
     // (P/Q/S = Σ integral·stored-op) done on the GPU from the resident operators — no host
     // materialization, no separate forming-input round-trip. Empty ⇒ every op block is uploaded.
     struct Form {
-        int out_op;   // op_data index of the FORMED block (op_formed[out_op] == 1)
-        int src_op;   // op_data index of an uploaded source block
+        int out_op; // op_data index of the FORMED block (op_formed[out_op] == 1)
+        int src_op; // op_data index of an uploaded source block
         double w;
         int transpose;  // 1 ⇒ out[r,c] += w·src[c,r] (src is cols×rows)
         int rows, cols; // out block dims
@@ -121,23 +121,27 @@ struct GpuCompBsPlan {
     // ctor-formed d_op residents (op_formed == 2) within the spare-VRAM budget, so a block that
     // many chunks reference is formed once per bond, not once per chunk per apply.
     bool form_resident = true;
-    std::vector<int> cwin_op;    // per-chunk formed op ids (sliced by Chunk.w_lo/w_hi)
-    std::vector<long> cwin_off;  // parallel: the op's offset in the chunk window
-    struct CForm {               // per-chunk forming entries (sliced by Chunk.f_lo/f_hi)
-        long out_off;            // window offset of the formed block (chunk-local)
-        int src_op;              // op_data index of an uploaded source block
+    std::vector<int> cwin_op;   // per-chunk formed op ids (sliced by Chunk.w_lo/w_hi)
+    std::vector<long> cwin_off; // parallel: the op's offset in the chunk window
+    struct CForm {              // per-chunk forming entries (sliced by Chunk.f_lo/f_hi)
+        long out_off;           // window offset of the formed block (chunk-local)
+        int src_op;             // op_data index of an uploaded source block
         double w;
         int transpose;
         int rows, cols;
     };
     std::vector<CForm> cform;
-    long window_doubles = 0;     // window buffer size = max over chunks of win_doubles
+    long window_doubles = 0; // window buffer size = max over chunks of win_doubles
 
     // Free the heavy build-time descriptor arrays once the GpuCompBs ctor has uploaded them to
     // the device; pack_psi/unpack_sig only need total_psi/sig + psi_blk/sig_blk afterwards.
     void release_build_arrays() {
-        g1 = {}; g2 = {}; red = {};
-        op_data = {}; op_size = {}; chunks = {};
+        g1 = {};
+        g2 = {};
+        red = {};
+        op_data = {};
+        op_size = {};
+        chunks = {};
     }
 };
 
@@ -148,7 +152,7 @@ struct GpuCompBsPlan {
 // are carried as the per-group GEMM alpha (cublasDgemmBatched shares one alpha, so GEMMs are
 // grouped by sign too).
 class GpuCompBs {
-  public:
+public:
     // op_ctx (optional): operator blocks whose host ptr is in the ctx are REFERENCED at their
     // resident device address instead of being uploaded to d_op — comp-ops formed on the GPU are
     // never host-materialized. nullptr ⇒ upload everything. Bit-identical either way (same
@@ -166,8 +170,8 @@ class GpuCompBs {
     // in/out of them — negligible next to the GEMMs.
     void apply_dev(const double* d_psi, double* d_sig);
 
-  private:
-    void pipeline_();  // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
+private:
+    void pipeline_(); // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
     struct Impl;
     Impl* impl_;
 };
@@ -195,8 +199,14 @@ struct GpuDavidsonFallback : std::runtime_error {
 // solver completes it across the ranks itself — into the slice it actually preconditions with, so
 // the completion costs a reduce-scatter instead of an all-reduce plus a host pack round-trip. Pass
 // false when the caller already summed it.
-double gpu_davidson_ground(GpuCompBs& hx, int n, const double* h_diag, double* h_psi,
-                           int max_it, int maxdim, double rtol, bool diag_partial = false);
+double gpu_davidson_ground(GpuCompBs& hx,
+                           int n,
+                           const double* h_diag,
+                           double* h_psi,
+                           int max_it,
+                           int maxdim,
+                           double rtol,
+                           bool diag_partial = false);
 // Iteration count of the most recent gpu_davidson_ground solve (the driver's [bondT] line).
 int gpu_davidson_last_iters();
 
@@ -205,9 +215,9 @@ int gpu_davidson_last_iters();
 // context — the true VRAM, WSL2-reliable unlike the nvidia-smi CLI). Both in bytes.
 std::size_t gpu_bs_pool_peak_bytes();
 std::size_t gpu_bs_vram_peak_bytes();
-double gpu_comp_gemm_flops();  // cumulative 2mnk executed by GpuCompBs::apply (TFLOPS counter)
-std::size_t gpu_bs_op_peak_bytes();  // running max d_op (resident operator pool) — the meaningful
-                                     // operator VRAM (total VRAM is dominated by the dynamic U/V budget)
+double gpu_comp_gemm_flops();       // cumulative 2mnk executed by GpuCompBs::apply (TFLOPS counter)
+std::size_t gpu_bs_op_peak_bytes(); // running max d_op (resident operator pool) — the meaningful
+                                    // operator VRAM (total VRAM is dominated by the dynamic U/V budget)
 // The device Davidson's hard minimum subspace: below this it falls back to the host (see the
 // fit check in gpu_davidson_ground). The PLAN reserves VRAM for exactly this many Krylov
 // vectors — the runtime clamp then grows the subspace opportunistically into whatever is
@@ -236,17 +246,17 @@ inline std::size_t dav_slice_len(int n, int np) {
 inline std::size_t dav_working_bytes(int dim, int n, int np) {
     const std::size_t nl = dav_slice_len(n, np);
     const std::size_t full = np <= 1 ? std::size_t{0} : 2 * nl * static_cast<std::size_t>(np);
-    return ((2 * static_cast<std::size_t>(dim) + 6) * nl + full) * sizeof(double) +
-           kDavVramMarginBytes;
+    return ((2 * static_cast<std::size_t>(dim) + 6) * nl + full) * sizeof(double) + kDavVramMarginBytes;
 }
 // Largest subspace dimension whose working set fits `free_bytes` (0 when even one does not).
 inline long dav_fit_dim(std::size_t free_bytes, int n, int np) {
     const std::size_t base = dav_working_bytes(0, n, np);
-    if (free_bytes <= base) return 0;
+    if (free_bytes <= base)
+        return 0;
     return static_cast<long>((free_bytes - base) / (2 * dav_slice_len(n, np) * sizeof(double)));
 }
-std::size_t gpu_bs_clean_free_bytes();  // LIVE free VRAM + the matvec's own pool holds (0 = no device)
-std::size_t gpu_bs_pool_bytes();        // the matvec pool's current holds (VRAM accounting)
+std::size_t gpu_bs_clean_free_bytes(); // LIVE free VRAM + the matvec's own pool holds (0 = no device)
+std::size_t gpu_bs_pool_bytes();       // the matvec pool's current holds (VRAM accounting)
 // Plan-driven cre/des-region release: the plan arms it when formed-set residency fails by no
 // more than the region's size; the matvec ctor takes the arming and frees the region before
 // its U/V allocation (its region operands were copied into d_op). Cleared every bond.
@@ -255,8 +265,8 @@ bool gpu_bs_cd_release_take();
 // Matvec kernel split (process-cumulative, profiling mode): seconds per class
 // [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
 // [applies | chunk iterations | forming launches | zeta launches].
-void gpu_mv_kern_split(double out[4], long cnt[4]);  // free VRAM baseline captured before the pool grew (0 = no device)
-std::size_t gpu_bs_dop_slot_doubles();  // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
+void gpu_mv_kern_split(double out[4], long cnt[4]); // free VRAM baseline captured before the pool grew (0 = no device)
+std::size_t gpu_bs_dop_slot_doubles(); // grow-only d_op pool-slot size (doubles); the U/V budget reserves it
 
 // Free the matvec device-buffer pool (between the matvec and the grow) so the matvec and grow phases
 // SHARE VRAM — peak ≈ max(matvec, grow) ≈ operators+U/V, not their sum. Keeps the d_op reserve for the
@@ -281,4 +291,4 @@ std::size_t gpu_bs_external_resident_bytes();
 // streaming bandwidth demand the profile reports.
 std::size_t gpu_bs_formed_peak_bytes();
 
-}  // namespace dmrg
+} // namespace dmrg

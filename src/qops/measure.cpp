@@ -22,17 +22,17 @@
 #include <map>
 #include <utility>
 
-#include "common/cprof.hpp"  // prof_level — the full per-orbital entropy list at profiling>=1
+#include "common/cprof.hpp" // prof_level — the full per-orbital entropy list at profiling>=1
 #include "common/site.hpp"
-#include "qops/blockvec.hpp"  // DotBlockVec — the two-site wavefunction
-#include "qops/mpi.hpp"       // qops_mpi / qops_allreduce_sum — partial completion
+#include "qops/blockvec.hpp" // DotBlockVec — the two-site wavefunction
+#include "qops/mpi.hpp"      // qops_mpi / qops_allreduce_sum — partial completion
 
 namespace dmrg {
 
 Measurements::Measurements() : s2(std::numeric_limits<double>::quiet_NaN()) {}
 
 namespace {
-Measurements g_meas;  // the most recent run's results (see qops_measurements)
+Measurements g_meas; // the most recent run's results (see qops_measurements)
 
 // 4×4 site spin matrices, built from the engine's own second-quantized site operators (so the
 // basis order and sign conventions can never drift): S₊ = a†_↑a_↓, S_z = ½(n_↑ − n_↓),
@@ -49,36 +49,46 @@ const SiteSpin& site_spin() {
         s.sm = transpose(s.sp);
         const DenseMatrix nu = so.n_up.to_dense(), nd = so.n_dn.to_dense();
         s.sz = DenseMatrix(4, 4, 0.0);
-        for (int i = 0; i < 4; ++i) s.sz(i, i) = 0.5 * (nu(i, i) - nd(i, i));
+        for (int i = 0; i < 4; ++i)
+            s.sz(i, i) = 0.5 * (nu(i, i) - nd(i, i));
         s.s2 = matmul(s.sz, s.sz);
         const DenseMatrix mm = matmul(s.sm, s.sp);
         for (int i = 0; i < 4; ++i) {
             s.s2(i, i) += s.sz(i, i);
-            for (int j = 0; j < 4; ++j) s.s2(i, j) += mm(i, j);
+            for (int j = 0; j < 4; ++j)
+                s.s2(i, j) += mm(i, j);
         }
         return s;
     }();
     return d;
 }
-}  // namespace
+} // namespace
 
-const Measurements& qops_measurements() { return g_meas; }
-void qops_measurements_reset() { g_meas = Measurements(); }
+const Measurements& qops_measurements() {
+    return g_meas;
+}
+void qops_measurements_reset() {
+    g_meas = Measurements();
+}
 
 MeasureSweep::MeasureSweep(bool enabled, int K, bool uhf) : on_(enabled), K_(K), uhf_(uhf) {
-    if (on_) p_.assign(static_cast<std::size_t>(K), {0.0, 0.0, 0.0, 0.0});
+    if (on_)
+        p_.assign(static_cast<std::size_t>(K), {0.0, 0.0, 0.0, 0.0});
 }
 
 void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b) {
-    if (!on_) return;
+    if (!on_)
+        return;
     const SiteSpin& d = site_spin();
     const std::vector<SecRange>& Ls = Lb.secs;
-    std::map<int, int> lOf;  // L-sector start offset → sector index
-    for (int i = 0; i < static_cast<int>(Ls.size()); ++i) lOf[Ls[i].start] = i;
+    std::map<int, int> lOf; // L-sector start offset → sector index
+    for (int i = 0; i < static_cast<int>(Ls.size()); ++i)
+        lOf[Ls[i].start] = i;
 
     // ⟨Ψ|Ψ⟩ of this bond's state (the Davidson returns unit vectors; guard against drift).
     const double n2 = dot(psi, psi);
-    if (n2 <= 0.0) return;
+    if (n2 <= 0.0)
+        return;
 
     // ---- Single-orbital occupation probabilities (→ entropies at finish) -------------------
     // p_k(orbital) = Σ ‖Ψ‖² over the blocks whose dot state is k. Orbital b+1 sits at c2 on
@@ -87,16 +97,19 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b) {
     auto blk_n2 = [](const BlockVec& bv) {
         double a = 0.0;
         for (const BlockVec::Blk& bk : bv.blocks)
-            for (const double x : bk.m.data()) a += x * x;
+            for (const double x : bk.m.data())
+                a += x * x;
         return a;
     };
     for (int k = 0; k < 4; ++k) {
         double pc2 = 0.0;
-        for (int c1 = 0; c1 < 4; ++c1) pc2 += blk_n2(psi.blk[c1 * 4 + k]);
+        for (int c1 = 0; c1 < 4; ++c1)
+            pc2 += blk_n2(psi.blk[c1 * 4 + k]);
         p_[static_cast<std::size_t>(b) + 1][k] = pc2 / n2;
         if (b == 0) {
             double pc1 = 0.0;
-            for (int c2 = 0; c2 < 4; ++c2) pc1 += blk_n2(psi.blk[k * 4 + c2]);
+            for (int c2 = 0; c2 < 4; ++c2)
+                pc1 += blk_n2(psi.blk[k * 4 + c2]);
             p_[0][k] = pc1 / n2;
         }
     }
@@ -106,9 +119,12 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b) {
     BlockSparseOp SzL, SpL;
     auto addB = [&](BlockSparseOp& acc, std::array<int, 4> k, double w) {
         const Fetched2 f = fetch_B(Lb, k);
-        if (!f.op || f.op->nblocks() == 0) return;
-        if (f.tr) bs_axpy(acc, bs_transpose(*f.op), w * f.sign);
-        else bs_axpy(acc, *f.op, w * f.sign);
+        if (!f.op || f.op->nblocks() == 0)
+            return;
+        if (f.tr)
+            bs_axpy(acc, bs_transpose(*f.op), w * f.sign);
+        else
+            bs_axpy(acc, *f.op, w * f.sign);
     };
     // Explicit per-component owner gate: grown stores are owned-share (the gate is then a
     // no-op), but the INIT single-orbital blocks are replicated on every rank — without the
@@ -117,11 +133,11 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b) {
     const int np_ = qops_mpi().size, rk_ = qops_mpi().rank;
     auto owned = [&](int mi, int mj) { return np_ == 1 || qops_pair_owner(mi, mj) == rk_; };
     for (int i : Lb.e.orbs) {
-        if (owned(2 * i, 2 * i))          // +½ n_↑  (spin 0 = α by the site-operator convention)
+        if (owned(2 * i, 2 * i)) // +½ n_↑  (spin 0 = α by the site-operator convention)
             addB(SzL, {i, i, 0, 0}, 0.5);
-        if (owned(2 * i + 1, 2 * i + 1))  // −½ n_↓
+        if (owned(2 * i + 1, 2 * i + 1)) // −½ n_↓
             addB(SzL, {i, i, 1, 1}, -0.5);
-        if (owned(2 * i, 2 * i + 1))      // a†_↑a_↓ (canonical key — stored as-is)
+        if (owned(2 * i, 2 * i + 1)) // a†_↑a_↓ (canonical key — stored as-is)
             addB(SpL, {i, i, 0, 1}, 1.0);
     }
     const BlockSparseOp SmL = bs_transpose(SpL);
@@ -129,37 +145,43 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b) {
     // Ψ block lookup per output dot pair, keyed by the (row, col) start offsets.
     std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> in;
     for (int cc = 0; cc < 16; ++cc)
-        for (const BlockVec::Blk& bk : psi.blk[cc].blocks) in[cc][{bk.r0, bk.c0}] = &bk.m;
+        for (const BlockVec::Blk& bk : psi.blk[cc].blocks)
+            in[cc][{bk.r0, bk.c0}] = &bk.m;
 
     // ⟨Ψ| OL ⊗ D1 ⊗ D2 ⊗ I_R |Ψ⟩ (OL = nullptr ⇒ identity). All operators even → no signs.
     double val = 0.0;
     auto frob = [](const DenseMatrix& a, const DenseMatrix& b) {
         double f = 0.0;
-        for (std::size_t e = 0; e < a.data().size(); ++e) f += a.data()[e] * b.data()[e];
+        for (std::size_t e = 0; e < a.data().size(); ++e)
+            f += a.data()[e] * b.data()[e];
         return f;
     };
-    auto term = [&](const BlockSparseOp* OL, const DenseMatrix& D1, const DenseMatrix& D2,
-                    double w) {
+    auto term = [&](const BlockSparseOp* OL, const DenseMatrix& D1, const DenseMatrix& D2, double w) {
         for (int c1p = 0; c1p < 4; ++c1p)
             for (int c1 = 0; c1 < 4; ++c1) {
                 const double w1 = D1(c1p, c1);
-                if (w1 == 0.0) continue;
+                if (w1 == 0.0)
+                    continue;
                 for (int c2p = 0; c2p < 4; ++c2p)
                     for (int c2 = 0; c2 < 4; ++c2) {
                         const double w12 = w * w1 * D2(c2p, c2);
-                        if (w12 == 0.0) continue;
+                        if (w12 == 0.0)
+                            continue;
                         const auto& out = in[c1p * 4 + c2p];
                         for (const BlockVec::Blk& bk : psi.blk[c1 * 4 + c2].blocks) {
                             if (!OL) {
                                 const auto it = out.find({bk.r0, bk.c0});
-                                if (it != out.end()) val += w12 * frob(*it->second, bk.m);
+                                if (it != out.end())
+                                    val += w12 * frob(*it->second, bk.m);
                                 continue;
                             }
                             const int li = lOf.at(bk.r0);
                             for (int o = 0; o < OL->nblocks(); ++o) {
-                                if (OL->ket[o] != li) continue;
+                                if (OL->ket[o] != li)
+                                    continue;
                                 const auto it = out.find({Ls[OL->bra[o]].start, bk.c0});
-                                if (it == out.end()) continue;
+                                if (it == out.end())
+                                    continue;
                                 val += w12 * frob(*it->second, matmul(OL->blk[o], bk.m));
                             }
                         }
@@ -169,9 +191,10 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b) {
 
     // Centre-site-only contributions — counted once globally (rank 0).
     if (qops_mpi().rank == 0) {
-        term(nullptr, d.id, d.s2, 1.0);              // single-orbital S² of c2 = b+1
-        if (b == 0) term(nullptr, d.s2, d.id, 1.0);  // orbital 0 only ever sits at c1 of bond 0
-        term(nullptr, d.sz, d.sz, 2.0);              // pair (c1, c2): 2·S_z S_z + S₊S₋ + S₋S₊
+        term(nullptr, d.id, d.s2, 1.0); // single-orbital S² of c2 = b+1
+        if (b == 0)
+            term(nullptr, d.s2, d.id, 1.0); // orbital 0 only ever sits at c1 of bond 0
+        term(nullptr, d.sz, d.sz, 2.0);     // pair (c1, c2): 2·S_z S_z + S₊S₋ + S₋S₊
         term(nullptr, d.sp, d.sm, 1.0);
         term(nullptr, d.sm, d.sp, 1.0);
     }
@@ -184,7 +207,8 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b) {
 }
 
 void MeasureSweep::finish() {
-    if (!on_) return;
+    if (!on_)
+        return;
     // Complete the ⟨S²⟩ partials (owned-share B stores; centre-site terms on rank 0). The
     // entropies need no reduction (replicated Ψ).
     qops_allreduce_sum(&s2_, 1);
@@ -193,8 +217,10 @@ void MeasureSweep::finish() {
     g_meas.spin_orbital_entropy.assign(static_cast<std::size_t>(K_) * 2, 0.0);
     auto binary_entropy = [](double p) {
         double S = 0.0;
-        if (p > 1e-15) S -= p * std::log(p);
-        if (1.0 - p > 1e-15) S -= (1.0 - p) * std::log(1.0 - p);
+        if (p > 1e-15)
+            S -= p * std::log(p);
+        if (1.0 - p > 1e-15)
+            S -= (1.0 - p) * std::log(1.0 - p);
         return S;
     };
     for (int i = 0; i < K_; ++i) {
@@ -202,7 +228,8 @@ void MeasureSweep::finish() {
         double S1 = 0.0;
         for (int k = 0; k < 4; ++k) {
             const double p = p_[static_cast<std::size_t>(i)][k];
-            if (p > 1e-15) S1 -= p * std::log(p);
+            if (p > 1e-15)
+                S1 -= p * std::log(p);
         }
         g_meas.orbital_entropy[static_cast<std::size_t>(i)] = S1;
         // Spin orbitals: the 2×2 RDM of iσ is diagonal (particle-number symmetry) with
@@ -212,9 +239,13 @@ void MeasureSweep::finish() {
         g_meas.spin_orbital_entropy[static_cast<std::size_t>(i) * 2 + 0] = binary_entropy(pa);
         g_meas.spin_orbital_entropy[static_cast<std::size_t>(i) * 2 + 1] = binary_entropy(pb);
     }
-    if (qops_mpi().rank != 0) return;
+    if (qops_mpi().rank != 0)
+        return;
     const double S = 0.5 * (std::sqrt(std::max(0.0, 1.0 + 4.0 * s2_)) - 1.0);
-    std::fprintf(stderr, "[qops] <S^2> = %.6f  (S = %.4f)%s\n", s2_, S,
+    std::fprintf(stderr,
+                 "[qops] <S^2> = %.6f  (S = %.4f)%s\n",
+                 s2_,
+                 S,
                  uhf_ ? "  [assumes identical alpha/beta spatial orbitals — with UHF orbitals"
                         " this is NOT the physical <S^2>; see qops/measure.hpp]"
                       : "");
@@ -228,18 +259,24 @@ void MeasureSweep::finish() {
         }
     }
     double stot = 0.0;
-    for (const double v : g_meas.spin_orbital_entropy) stot += v;
+    for (const double v : g_meas.spin_orbital_entropy)
+        stot += v;
     std::fprintf(stderr,
                  "[qops] single-orbital entropy: total %.4f · max %.4f @ orbital %d · "
                  "spin-orbital total %.4f\n",
-                 tot, mx, mxi, stot);
-    if (prof_level() >= 1) {  // the full per-orbital list (wrapped, 16 per line)
+                 tot,
+                 mx,
+                 mxi,
+                 stot);
+    if (prof_level() >= 1) { // the full per-orbital list (wrapped, 16 per line)
         std::fprintf(stderr, "[qops] S1 =");
         for (int i = 0; i < K_; ++i)
-            std::fprintf(stderr, " %.3f%s", g_meas.orbital_entropy[static_cast<std::size_t>(i)],
+            std::fprintf(stderr,
+                         " %.3f%s",
+                         g_meas.orbital_entropy[static_cast<std::size_t>(i)],
                          ((i + 1) % 16 == 0 && i + 1 < K_) ? "\n            " : "");
         std::fprintf(stderr, "\n");
     }
 }
 
-}  // namespace dmrg
+} // namespace dmrg

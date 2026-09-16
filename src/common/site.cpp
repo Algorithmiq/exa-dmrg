@@ -4,10 +4,10 @@ namespace dmrg {
 
 Basis site_basis() {
     Basis b;
-    b.add(SZ(0, 0), 1);   // |0>
-    b.add(SZ(1, 1), 1);   // |up>
-    b.add(SZ(1, -1), 1);  // |dn>
-    b.add(SZ(2, 0), 1);   // |updn>
+    b.add(SZ(0, 0), 1);  // |0>
+    b.add(SZ(1, 1), 1);  // |up>
+    b.add(SZ(1, -1), 1); // |dn>
+    b.add(SZ(2, 0), 1);  // |updn>
     return b;
 }
 
@@ -18,7 +18,8 @@ SiteOperators make_site_operators() {
 
     // Identity.
     op.identity = BlockMatrix(b, b, SZ(0, 0));
-    for (int i = 0; i < b.size(); ++i) op.identity.block(i, i)(0, 0) = 1.0;
+    for (int i = 0; i < b.size(); ++i)
+        op.identity.block(i, i)(0, 0) = 1.0;
 
     // Parity (-1)^N = diag(1, -1, -1, 1).
     op.parity = BlockMatrix(b, b, SZ(0, 0));
@@ -59,4 +60,4 @@ SiteOperators make_site_operators() {
     return op;
 }
 
-}  // namespace dmrg
+} // namespace dmrg

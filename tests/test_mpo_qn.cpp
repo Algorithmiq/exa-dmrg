@@ -2,8 +2,8 @@
 #include <cstdio>
 
 #include "common/fcidump.hpp"
-#include "mpo/mpo.hpp"
 #include "common/site.hpp"
+#include "mpo/mpo.hpp"
 #include "test_util.hpp"
 
 using namespace dmrg;
@@ -41,7 +41,8 @@ int main(int argc, char** argv) {
                 const SZ want = t.right_q[key.second] - t.left_q[key.first];
                 for (int so = 0; so < 4; ++so)
                     for (int si = 0; si < 4; ++si)
-                        if (op(so, si) != 0.0) CHECK(pq[so] - pq[si] == want);
+                        if (op(so, si) != 0.0)
+                            CHECK(pq[so] - pq[si] == want);
             }
         }
         std::printf("%-24s QN-consistent MPO, bond=%d\n", argv[k], mpo_max_bond(H));

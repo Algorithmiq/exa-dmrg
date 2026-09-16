@@ -12,7 +12,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "common/cuda_runtime.hpp"  // cuda_available()
+#include "common/cuda_runtime.hpp" // cuda_available()
 #include "common/fcidump.hpp"
 #include "common/matrix.hpp"
 #include "qops/dotblocks.hpp"
@@ -24,20 +24,25 @@ namespace {
 std::vector<int> complement(int K, int lo, int hi) {
     std::vector<int> v;
     for (int o = 0; o < K; ++o)
-        if (o < lo || o > hi) v.push_back(o);
+        if (o < lo || o > hi)
+            v.push_back(o);
     return v;
 }
 RenormBlock cap_block(RenormBlock blk, int Mmax) {
-    if (blk.dim() <= Mmax) return blk;
+    if (blk.dim() <= Mmax)
+        return blk;
     const int stride = (blk.dim() + Mmax - 1) / Mmax;
     std::vector<int> keep;
-    for (int i = 0; i < blk.dim(); i += stride) keep.push_back(i);
+    for (int i = 0; i < blk.dim(); i += stride)
+        keep.push_back(i);
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
-    for (int c = 0; c < static_cast<int>(keep.size()); ++c) C(keep[c], c) = 1.0;
+    for (int c = 0; c < static_cast<int>(keep.size()); ++c)
+        C(keep[c], c) = 1.0;
     return truncate_block(blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
-    if (a.rows() != b.rows() || a.cols() != b.cols()) return 1e9;
+    if (a.rows() != b.rows() || a.cols() != b.cols())
+        return 1e9;
     double d = 0.0;
     for (std::size_t n = 0; n < a.data().size(); ++n)
         d = std::max(d, std::fabs(a.data()[n] - b.data()[n]));
@@ -46,18 +51,23 @@ double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
 // Largest |a - b| over an OpStore's blocks (via at()). -1 on key-set mismatch (structural failure).
 template <class Store>
 double cmp_store(const Store& a, const Store& b) {
-    if (a.m.size() != b.m.size()) return -1.0;
+    if (a.m.size() != b.m.size())
+        return -1.0;
     double d = 0.0;
     for (const auto& kv : a.m) {
-        if (!b.m.count(kv.first)) return -1.0;
+        if (!b.m.count(kv.first))
+            return -1.0;
         d = std::max(d, maxdiff(a.at(kv.first), b.at(kv.first)));
     }
     return d;
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::printf("usage: %s <fcidump>\n", argv[0]); return 2; }
+    if (argc < 2) {
+        std::printf("usage: %s <fcidump>\n", argv[0]);
+        return 2;
+    }
     const FCIDUMP fd = read_fcidump(argv[1]);
     const int K = fd.norb;
     const Integrals ints{&fd};
@@ -95,12 +105,24 @@ int main(int argc, char** argv) {
 
         std::printf("bond %d: P_sys=%.1e Q_sys=%.1e | P_env=%.1e Q_env=%.1e | gpu P/Q sys=%.1e/%.1e "
                     "env=%.1e/%.1e\n",
-                    b, dP, dQ, dPe, dQe, dPg, dQg, dPeg, dQeg);
+                    b,
+                    dP,
+                    dQ,
+                    dPe,
+                    dQe,
+                    dPg,
+                    dQg,
+                    dPeg,
+                    dQeg);
         for (double d : {dP, dQ, dPe, dQe, dPg, dQg, dPeg, dQeg})
-            if (!(d >= 0.0 && d < 1e-10)) ++failures;
+            if (!(d >= 0.0 && d < 1e-10))
+                ++failures;
     }
 
-    if (failures == 0) { std::printf("test_qops_form_comp: OK\n"); return 0; }
+    if (failures == 0) {
+        std::printf("test_qops_form_comp: OK\n");
+        return 0;
+    }
     std::printf("FAIL (%d checks)\n", failures);
     return 1;
 }

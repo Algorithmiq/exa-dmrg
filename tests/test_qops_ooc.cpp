@@ -25,8 +25,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     const FCIDUMP fd = read_fcidump(argv[1]);
-    omp_set_num_threads(1);          // deterministic reductions (no thread-order FP variation)
-    unsetenv("DMRG_QOPS_GPU");       // CPU matvec — deterministic
+    omp_set_num_threads(1);    // deterministic reductions (no thread-order FP variation)
+    unsetenv("DMRG_QOPS_GPU"); // CPU matvec — deterministic
     const int M = 20, sweeps = 3;
 
     unsetenv("DMRG_QOPS_OOC");
@@ -38,8 +38,7 @@ int main(int argc, char** argv) {
     const double e_ooc = run_dmrg_qops(fd, fd.nelec, fd.ms2, M, sweeps);
 
     const double d = std::fabs(e_mem - e_ooc);
-    const bool ok = (d == 0.0);  // deterministic run + bit-identical block serialization → exact
-    std::printf("[ooc] E_inmem=%.12f  E_ooc=%.12f  |dE|=%.2e  %s\n", e_mem, e_ooc, d,
-                ok ? "OK" : "FAIL");
+    const bool ok = (d == 0.0); // deterministic run + bit-identical block serialization → exact
+    std::printf("[ooc] E_inmem=%.12f  E_ooc=%.12f  |dE|=%.2e  %s\n", e_mem, e_ooc, d, ok ? "OK" : "FAIL");
     return ok ? 0 : 1;
 }

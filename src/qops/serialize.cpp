@@ -12,7 +12,7 @@ namespace dmrg {
 
 namespace {
 
-constexpr std::uint32_t kMagic = 0x51425332;  // "QBS2"; des is NOT stored (regenerated as cre^T on load)
+constexpr std::uint32_t kMagic = 0x51425332; // "QBS2"; des is NOT stored (regenerated as cre^T on load)
 
 template <class T>
 void wr(std::ostream& os, const T& v) {
@@ -31,13 +31,15 @@ template <class T>
 void wr_vec(std::ostream& os, const std::vector<T>& v) {
     static_assert(std::is_trivially_copyable_v<T>);
     wr<std::int64_t>(os, static_cast<std::int64_t>(v.size()));
-    if (!v.empty()) os.write(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(T));
+    if (!v.empty())
+        os.write(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(T));
 }
 template <class T>
 std::vector<T> rd_vec(std::istream& is) {
     const auto n = static_cast<std::size_t>(rd<std::int64_t>(is));
     std::vector<T> v(n);
-    if (n) is.read(reinterpret_cast<char*>(v.data()), n * sizeof(T));
+    if (n)
+        is.read(reinterpret_cast<char*>(v.data()), n * sizeof(T));
     return v;
 }
 
@@ -60,7 +62,8 @@ template <std::size_t N, class Store>
 void wr_store(std::ostream& os, const Store& store) {
     wr<std::int64_t>(os, static_cast<std::int64_t>(store.m.size()));
     for (const auto& kv : store.m) {
-        for (std::size_t i = 0; i < N; ++i) wr<std::int32_t>(os, static_cast<std::int32_t>(kv.first[i]));
+        for (std::size_t i = 0; i < N; ++i)
+            wr<std::int32_t>(os, static_cast<std::int32_t>(kv.first[i]));
         write_bsop(os, kv.second);
     }
 }
@@ -69,8 +72,9 @@ void rd_store(std::istream& is, Store& store) {
     const auto cnt = rd<std::int64_t>(is);
     for (std::int64_t e = 0; e < cnt; ++e) {
         std::array<int, N> key{};
-        for (std::size_t i = 0; i < N; ++i) key[i] = rd<std::int32_t>(is);
-        store.set(key, read_bsop(is));  // direct block-sparse set (no dense round-trip)
+        for (std::size_t i = 0; i < N; ++i)
+            key[i] = rd<std::int32_t>(is);
+        store.set(key, read_bsop(is)); // direct block-sparse set (no dense round-trip)
     }
 }
 
@@ -95,7 +99,7 @@ std::vector<SecRange> rd_secs(std::istream& is) {
     return s;
 }
 
-}  // namespace
+} // namespace
 
 void write_bsop(std::ostream& os, const BlockSparseOp& op) {
     // Full operators keep the original format (count, bra, ket, blocks). Shells/stubs (the A/B
@@ -107,13 +111,15 @@ void write_bsop(std::ostream& os, const BlockSparseOp& op) {
         wr_vec<int>(os, op.ket);
         wr_vec<int>(os, op.vrows);
         wr_vec<int>(os, op.vcols);
-        for (const DenseMatrix& b : op.blk) wr_dense(os, b);
+        for (const DenseMatrix& b : op.blk)
+            wr_dense(os, b);
         return;
     }
     wr<std::int64_t>(os, static_cast<std::int64_t>(op.nblocks()));
     wr_vec<int>(os, op.bra);
     wr_vec<int>(os, op.ket);
-    for (const DenseMatrix& b : op.blk) wr_dense(os, b);
+    for (const DenseMatrix& b : op.blk)
+        wr_dense(os, b);
 }
 BlockSparseOp read_bsop(std::istream& is) {
     // See write_bsop: negative count = shell/stub with vrows/vcols.
@@ -128,7 +134,8 @@ BlockSparseOp read_bsop(std::istream& is) {
         op.vcols = rd_vec<int>(is);
     }
     op.blk.reserve(static_cast<std::size_t>(nb));
-    for (std::int64_t i = 0; i < nb; ++i) op.blk.push_back(rd_dense(is));
+    for (std::int64_t i = 0; i < nb; ++i)
+        op.blk.push_back(rd_dense(is));
     return op;
 }
 
@@ -149,17 +156,19 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
     const std::int64_t nl = static_cast<std::int64_t>(rb.cre.size());
     wr<std::int64_t>(os, nl);
     for (std::int64_t a = 0; a < nl; ++a)
-        for (int s = 0; s < 2; ++s) write_bsop(os, rb.cre[static_cast<std::size_t>(a)][s]);
+        for (int s = 0; s < 2; ++s)
+            write_bsop(os, rb.cre[static_cast<std::size_t>(a)][s]);
     // des is NOT written: des = cre^T is a construction invariant of every block producer
     // (grow_renorm_*, project_env_dotblocks, truncate_block), so the reader regenerates it
     // bit-identically instead of paying scratch space and load traffic for it.
     write_bsop(os, rb.H);
-    wr<std::uint8_t>(os, rb.ab_stub ? 1 : 0);  // A/B host-offload marker (stubs in A/B stores)
+    wr<std::uint8_t>(os, rb.ab_stub ? 1 : 0); // A/B host-offload marker (stubs in A/B stores)
 }
 
 RenormBlock read_renorm_block(std::istream& is) {
     RenormBlock rb;
-    if (rd<std::uint32_t>(is) != kMagic) throw std::runtime_error("read_renorm_block: bad magic");
+    if (rd<std::uint32_t>(is) != kMagic)
+        throw std::runtime_error("read_renorm_block: bad magic");
     rb.e.orbs = rd_vec<int>(is);
     rb.e.dim = rd<std::int32_t>(is);
     const auto nq = static_cast<std::size_t>(rd<std::int64_t>(is));
@@ -168,7 +177,7 @@ RenormBlock read_renorm_block(std::istream& is) {
         q.n = rd<std::int32_t>(is);
         q.two_sz = rd<std::int32_t>(is);
     }
-    rb.setbasis();  // rebuild secs + A/B/P/Q/S basis (secs/dim/kind) from qn BEFORE inserting ops
+    rb.setbasis(); // rebuild secs + A/B/P/Q/S basis (secs/dim/kind) from qn BEFORE inserting ops
     rd_store<4>(is, rb.A);
     rd_store<4>(is, rb.B);
     rd_store<4>(is, rb.P);
@@ -180,7 +189,7 @@ RenormBlock read_renorm_block(std::istream& is) {
     for (std::size_t a = 0; a < nl; ++a)
         for (int s = 0; s < 2; ++s) {
             rb.cre[a][s] = read_bsop(is);
-            rb.des[a][s] = bs_transpose(rb.cre[a][s]);  // regenerated, not stored (see writer)
+            rb.des[a][s] = bs_transpose(rb.cre[a][s]); // regenerated, not stored (see writer)
         }
     rb.H = read_bsop(is);
     rb.ab_stub = rd<std::uint8_t>(is) != 0;
@@ -188,7 +197,8 @@ RenormBlock read_renorm_block(std::istream& is) {
 }
 
 void write_blockc(std::ostream& os, const BlockC& c) {
-    for (int a = 0; a < 4; ++a) write_bsop(os, c.slice[a]);
+    for (int a = 0; a < 4; ++a)
+        write_bsop(os, c.slice[a]);
     wr_secs(os, c.blockSecs);
     wr_secs(os, c.keptSecs);
     wr<std::int32_t>(os, static_cast<std::int32_t>(c.blockDim));
@@ -197,7 +207,8 @@ void write_blockc(std::ostream& os, const BlockC& c) {
 }
 BlockC read_blockc(std::istream& is) {
     BlockC c;
-    for (int a = 0; a < 4; ++a) c.slice[a] = read_bsop(is);
+    for (int a = 0; a < 4; ++a)
+        c.slice[a] = read_bsop(is);
     c.blockSecs = rd_secs(is);
     c.keptSecs = rd_secs(is);
     c.blockDim = rd<std::int32_t>(is);
@@ -230,4 +241,4 @@ DotBlockVec read_dotblockvec(std::istream& is) {
     return v;
 }
 
-}  // namespace dmrg
+} // namespace dmrg

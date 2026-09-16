@@ -14,8 +14,8 @@
 #include "common/fcidump.hpp"
 #include "common/matrix.hpp"
 #include "qops/blockvec.hpp"
-#include "qops/dmrg_qops.hpp"  // sector_vecs (dense reference)
 #include "qops/comp.hpp"
+#include "qops/dmrg_qops.hpp" // sector_vecs (dense reference)
 #include "qops/qops.hpp"
 #include "qops/renorm_bs.hpp"
 
@@ -25,20 +25,25 @@ namespace {
 std::vector<int> complement(int K, int lo, int hi) {
     std::vector<int> v;
     for (int o = 0; o < K; ++o)
-        if (o < lo || o > hi) v.push_back(o);
+        if (o < lo || o > hi)
+            v.push_back(o);
     return v;
 }
 RenormBlock cap_block(RenormBlock blk, int Mmax) {
-    if (blk.dim() <= Mmax) return blk;
+    if (blk.dim() <= Mmax)
+        return blk;
     const int stride = (blk.dim() + Mmax - 1) / Mmax;
     std::vector<int> keep;
-    for (int i = 0; i < blk.dim(); i += stride) keep.push_back(i);
+    for (int i = 0; i < blk.dim(); i += stride)
+        keep.push_back(i);
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
-    for (int c = 0; c < static_cast<int>(keep.size()); ++c) C(keep[c], c) = 1.0;
+    for (int c = 0; c < static_cast<int>(keep.size()); ++c)
+        C(keep[c], c) = 1.0;
     return truncate_block(blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
-    if (a.rows() != b.rows() || a.cols() != b.cols()) return 1e9;
+    if (a.rows() != b.rows() || a.cols() != b.cols())
+        return 1e9;
     double d = 0.0;
     for (std::size_t n = 0; n < a.data().size(); ++n)
         d = std::max(d, std::fabs(a.data()[n] - b.data()[n]));
@@ -51,10 +56,13 @@ BlockC ref_sys(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn
 BlockC ref_env(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M) {
     return blockc_from_dense(sector_vecs(density_env(psi, ML, MR), qn, M, false), qn, MR, false);
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::printf("usage: %s <fcidump>\n", argv[0]); return 2; }
+    if (argc < 2) {
+        std::printf("usage: %s <fcidump>\n", argv[0]);
+        return 2;
+    }
     const FCIDUMP fd = read_fcidump(argv[1]);
     const int K = fd.norb;
     const Integrals ints{&fd};
@@ -78,12 +86,15 @@ int main(int argc, char** argv) {
         // QN-allowed (l-sec,r-sec) blocks per dot pair (the structurally-nonzero amplitudes).
         unsigned long seed = 4242u + b;
         auto rnd = [&]() {
-            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
             return static_cast<double>(seed % 20001) / 10000.0 - 1.0;
         };
         DenseMatrix Psi(fourML, fourMR, 0.0);
         for (int i = 0; i < fourML; ++i)
-            for (int j = 0; j < fourMR; ++j) Psi(i, j) = rnd();
+            for (int j = 0; j < fourMR; ++j)
+                Psi(i, j) = rnd();
         const std::vector<SecRange> Lsecs = sector_ranges(L.qn);
         const std::vector<SecRange> Rsecs = sector_ranges(Rb.qn);
         const DotBlockVec psi = DotBlockVec::from_dense(Psi, Lsecs, Rsecs, target);
@@ -96,12 +107,24 @@ int main(int argc, char** argv) {
         const BlockC be = decimate_env_bs(psi, fh.ML, fh.MR, fh.env.qn, Mkeep);
         const double denv = (re.keptDim == be.keptDim) ? maxdiff(re.to_dense(), be.to_dense()) : 1e9;
 
-        std::printf("bond %d: sys ρ %dx%d keep=%d diff=%.1e | env ρ %dx%d keep=%d diff=%.1e\n", b,
-                    fourML, fourML, bs.keptDim, dsys, fourMR, fourMR, be.keptDim, denv);
-        if (dsys > 1e-12 || denv > 1e-12) ++failures;
+        std::printf("bond %d: sys ρ %dx%d keep=%d diff=%.1e | env ρ %dx%d keep=%d diff=%.1e\n",
+                    b,
+                    fourML,
+                    fourML,
+                    bs.keptDim,
+                    dsys,
+                    fourMR,
+                    fourMR,
+                    be.keptDim,
+                    denv);
+        if (dsys > 1e-12 || denv > 1e-12)
+            ++failures;
     }
 
-    if (failures == 0) { std::printf("test_qops_decimate_bs: OK\n"); return 0; }
+    if (failures == 0) {
+        std::printf("test_qops_decimate_bs: OK\n");
+        return 0;
+    }
     std::printf("FAIL (%d bonds)\n", failures);
     return 1;
 }

@@ -16,13 +16,12 @@ namespace dmrg {
 
 inline void check_cuda(cudaError_t e, const char* what) {
     if (e != cudaSuccess)
-        throw std::runtime_error(std::string("CUDA error in ") + what + ": " +
-                                 cudaGetErrorString(e));
+        throw std::runtime_error(std::string("CUDA error in ") + what + ": " + cudaGetErrorString(e));
 }
 inline void check_cublas(cublasStatus_t s, const char* what) {
     if (s != CUBLAS_STATUS_SUCCESS)
-        throw std::runtime_error(std::string("cuBLAS error in ") + what + " (" +
-                                 std::to_string(static_cast<int>(s)) + ")");
+        throw std::runtime_error(std::string("cuBLAS error in ") + what + " (" + std::to_string(static_cast<int>(s))
+                                 + ")");
 }
 
 // Process-wide cuBLAS handle, created on first use (shared across all common/ .cu).
@@ -35,5 +34,4 @@ inline cublasHandle_t cublas_handle() {
     return h;
 }
 
-
-}  // namespace dmrg
+} // namespace dmrg

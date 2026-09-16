@@ -14,14 +14,14 @@
 #include <utility>
 #include <vector>
 
-#include "qops/cuda_comp.hpp"  // gpu_bs_{vram,pool}_peak_bytes()
-#include "qops/cuda_gemm.hpp"  // qops_nccl_available — the device-collective transport readout
-#include "qops/measure.hpp"    // qops_measurements — run-end observables
-#include "qops/mpi.hpp"        // qops_mpi_cuda_aware / qops_nccl_skip_reason
-#include "qops/session.hpp"    // QopsSession — the Dmrg compute-then-measure driver
 #include "common/fcidump.hpp"
 #include "common/version.hpp"
+#include "qops/cuda_comp.hpp" // gpu_bs_{vram,pool}_peak_bytes()
+#include "qops/cuda_gemm.hpp" // qops_nccl_available — the device-collective transport readout
 #include "qops/dmrg_qops.hpp"
+#include "qops/measure.hpp" // qops_measurements — run-end observables
+#include "qops/mpi.hpp"     // qops_mpi_cuda_aware / qops_nccl_skip_reason
+#include "qops/session.hpp" // QopsSession — the Dmrg compute-then-measure driver
 
 namespace nb = nanobind;
 using namespace dmrg;
@@ -30,25 +30,36 @@ namespace {
 // Engine options for the Dmrg session constructor: environment baseline (QopsOptions::from_env,
 // so env-driven scripts keep working) overridden by any explicitly-passed kwarg. Per-run
 // parameters (max_bond, n_sweeps, warmup_bond, e_conv) belong to compute(), not here.
-QopsOptions make_options(const std::optional<bool>& gpu, const std::optional<bool>& ooc,
+QopsOptions make_options(const std::optional<bool>& gpu,
+                         const std::optional<bool>& ooc,
                          const std::optional<int>& profiling,
                          const std::optional<long>& gpu_chunk_doubles,
-                         const std::optional<int>& plan_batch, const std::optional<int>& n_threads,
+                         const std::optional<int>& plan_batch,
+                         const std::optional<int>& n_threads,
                          const std::optional<int>& gpu_device,
                          const std::optional<int>& pq_stored,
                          const std::optional<std::string>& scratch_dir) {
     QopsOptions o = QopsOptions::from_env();
-    if (gpu) o.gpu = *gpu;
-    if (ooc) o.ooc = *ooc;
-    if (profiling) o.profiling = *profiling;
-    if (gpu_chunk_doubles) o.gpu_chunk_doubles = *gpu_chunk_doubles;
-    if (plan_batch) o.plan_batch = *plan_batch;
-    if (n_threads) o.n_threads = *n_threads;
-    if (gpu_device) o.gpu_device = *gpu_device;
+    if (gpu)
+        o.gpu = *gpu;
+    if (ooc)
+        o.ooc = *ooc;
+    if (profiling)
+        o.profiling = *profiling;
+    if (gpu_chunk_doubles)
+        o.gpu_chunk_doubles = *gpu_chunk_doubles;
+    if (plan_batch)
+        o.plan_batch = *plan_batch;
+    if (n_threads)
+        o.n_threads = *n_threads;
+    if (gpu_device)
+        o.gpu_device = *gpu_device;
     // P/Q storage mode (QopsConfig::pq_stored): 0 = formed on demand (mode B, default),
     // 1 = stored/recursively renormalized (mode A — no forming communication under MPI).
-    if (pq_stored) o.cfg.pq_stored = *pq_stored;
-    if (scratch_dir) o.scratch_dir = *scratch_dir;
+    if (pq_stored)
+        o.cfg.pq_stored = *pq_stored;
+    if (scratch_dir)
+        o.scratch_dir = *scratch_dir;
     return o;
 }
 
@@ -65,13 +76,15 @@ using QnList = std::vector<std::pair<int, int>>;
 std::vector<SZ> qn_from_pairs(const QnList& p) {
     std::vector<SZ> q;
     q.reserve(p.size());
-    for (const auto& [n, tsz] : p) q.push_back(SZ{n, tsz});
+    for (const auto& [n, tsz] : p)
+        q.push_back(SZ{n, tsz});
     return q;
 }
 QnList qn_to_pairs(const std::vector<SZ>& q) {
     QnList p;
     p.reserve(q.size());
-    for (const SZ& s : q) p.push_back({s.n, s.two_sz});
+    for (const SZ& s : q)
+        p.push_back({s.n, s.two_sz});
     return p;
 }
 // Row-major DenseMatrix → an owning numpy array (the buffer is copied; the capsule frees it).
@@ -80,9 +93,10 @@ nb::ndarray<nb::numpy, double> dense_to_numpy(const DenseMatrix& m) {
     auto buf = std::make_unique<double[]>(n);
     std::copy(m.data().begin(), m.data().end(), buf.get());
     nb::capsule owner(buf.get(), [](void* p) noexcept { delete[] (double*)p; });
-    double* raw = buf.release();  // the capsule owns it from here
-    return nb::ndarray<nb::numpy, double>(
-        raw, {static_cast<std::size_t>(m.rows()), static_cast<std::size_t>(m.cols())}, owner);
+    double* raw = buf.release(); // the capsule owns it from here
+    return nb::ndarray<nb::numpy, double>(raw,
+                                          {static_cast<std::size_t>(m.rows()), static_cast<std::size_t>(m.cols())},
+                                          owner);
 }
 // Unpack a Python chain. Runs with the GIL held, before the sweep releases it.
 std::vector<MpsSite> chain_from_list(const nb::list& chain) {
@@ -92,18 +106,19 @@ std::vector<MpsSite> chain_from_list(const nb::list& chain) {
         nb::tuple t;
         try {
             t = nb::cast<nb::tuple>(chain[i]);
-        } catch (const nb::cast_error&) {
-            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i) +
-                                     " is not a (C, block_qn, kept_qn) tuple");
+        }
+        catch (const nb::cast_error&) {
+            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i)
+                                     + " is not a (C, block_qn, kept_qn) tuple");
         }
         if (t.size() != 3)
-            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i) + " has " +
-                                     std::to_string(t.size()) +
-                                     " fields, expected 3 (C, block_qn, kept_qn)");
+            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i) + " has " + std::to_string(t.size())
+                                     + " fields, expected 3 (C, block_qn, kept_qn)");
         const Arr2 c = nb::cast<Arr2>(t[0]);
         MpsSite s;
-        s.site = static_cast<int>(i) + 1;  // positional: the chain covers sites 1..K-2
-        s.c = DenseMatrix(static_cast<int>(c.shape(0)), static_cast<int>(c.shape(1)),
+        s.site = static_cast<int>(i) + 1; // positional: the chain covers sites 1..K-2
+        s.c = DenseMatrix(static_cast<int>(c.shape(0)),
+                          static_cast<int>(c.shape(1)),
                           std::vector<double>(c.data(), c.data() + c.shape(0) * c.shape(1)));
         s.block_qn = qn_from_pairs(nb::cast<QnList>(t[1]));
         s.kept_qn = qn_from_pairs(nb::cast<QnList>(t[2]));
@@ -126,8 +141,13 @@ FCIDUMP fd_from_arrays(const Arr2& h1e, const Arr4& g2e, double ecore, int n_ele
     fd.h2e.assign(g2e.data(), g2e.data() + n2 * n2);
     return fd;
 }
-FCIDUMP fd_from_arrays_uhf(const Arr2& h1e_a, const Arr2& h1e_b, const Arr4& g2e_aa,
-                           const Arr4& g2e_ab, const Arr4& g2e_bb, double ecore, int n_elec,
+FCIDUMP fd_from_arrays_uhf(const Arr2& h1e_a,
+                           const Arr2& h1e_b,
+                           const Arr4& g2e_aa,
+                           const Arr4& g2e_ab,
+                           const Arr4& g2e_bb,
+                           double ecore,
+                           int n_elec,
                            int two_sz) {
     const int norb = static_cast<int>(h1e_a.shape(0));
     FCIDUMP fd;
@@ -156,44 +176,70 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
         const std::string key = nb::cast<std::string>(kv.first);
         const nb::handle v = kv.second;
         // --- diagnostics ---
-        if (key == "debug") c.debug = nb::cast<bool>(v);
-        else if (key == "gemm_prof") c.gemm_prof = nb::cast<bool>(v);
+        if (key == "debug")
+            c.debug = nb::cast<bool>(v);
+        else if (key == "gemm_prof")
+            c.gemm_prof = nb::cast<bool>(v);
         // --- Davidson ---
-        else if (key == "dav_maxdim") c.dav_maxdim = nb::cast<int>(v);
-        else if (key == "host_davidson") c.host_davidson = nb::cast<bool>(v);
-        else if (key == "dav_rtol") c.dav_rtol = nb::cast<double>(v);
-        else if (key == "dav_rtol_warm") c.dav_rtol_warm = nb::cast<double>(v);
-        else if (key == "dav_warm_sweeps") c.dav_warm_sweeps = nb::cast<int>(v);
+        else if (key == "dav_maxdim")
+            c.dav_maxdim = nb::cast<int>(v);
+        else if (key == "host_davidson")
+            c.host_davidson = nb::cast<bool>(v);
+        else if (key == "dav_rtol")
+            c.dav_rtol = nb::cast<double>(v);
+        else if (key == "dav_rtol_warm")
+            c.dav_rtol_warm = nb::cast<double>(v);
+        else if (key == "dav_warm_sweeps")
+            c.dav_warm_sweeps = nb::cast<int>(v);
         // --- matvec plan / comp-op forming ---
-        else if (key == "form_chunk_doubles") c.form_chunk_doubles = nb::cast<long>(v);
-        else if (key == "form_resident") c.form_resident = nb::cast<int>(v);
-        else if (key == "form_persist_doubles") c.form_persist_doubles = nb::cast<long>(v);
-        else if (key == "no_compshell") c.no_compshell = nb::cast<bool>(v);
-        else if (key == "gpu_chunk_doubles") c.gpu_chunk_doubles = nb::cast<long>(v);
-        else if (key == "plan_batch") c.plan_batch = nb::cast<int>(v);
-        else if (key == "gemm_streams") c.gemm_streams = nb::cast<int>(v);
+        else if (key == "form_chunk_doubles")
+            c.form_chunk_doubles = nb::cast<long>(v);
+        else if (key == "form_resident")
+            c.form_resident = nb::cast<int>(v);
+        else if (key == "form_persist_doubles")
+            c.form_persist_doubles = nb::cast<long>(v);
+        else if (key == "no_compshell")
+            c.no_compshell = nb::cast<bool>(v);
+        else if (key == "gpu_chunk_doubles")
+            c.gpu_chunk_doubles = nb::cast<long>(v);
+        else if (key == "plan_batch")
+            c.plan_batch = nb::cast<int>(v);
+        else if (key == "gemm_streams")
+            c.gemm_streams = nb::cast<int>(v);
         // --- device memory / chunk budgets ---
-        else if (key == "gpu_managed") c.gpu_managed = nb::cast<int>(v);
-        else if (key == "gemm_chunk_doubles") c.gemm_chunk_doubles = nb::cast<long>(v);
-        else if (key == "resident_chunk_doubles") c.resident_chunk_doubles = nb::cast<long>(v);
-        else if (key == "formpq_resident") c.formpq_resident = nb::cast<int>(v);
-        else if (key == "wastack_chunk_doubles") c.wastack_chunk_doubles = nb::cast<long>(v);
-        else if (key == "grow_res_chunk_doubles") c.grow_res_chunk_doubles = nb::cast<long>(v);
-        else if (key == "ab_stash_doubles") c.ab_stash_doubles = nb::cast<long>(v);
+        else if (key == "gpu_managed")
+            c.gpu_managed = nb::cast<int>(v);
+        else if (key == "gemm_chunk_doubles")
+            c.gemm_chunk_doubles = nb::cast<long>(v);
+        else if (key == "resident_chunk_doubles")
+            c.resident_chunk_doubles = nb::cast<long>(v);
+        else if (key == "formpq_resident")
+            c.formpq_resident = nb::cast<int>(v);
+        else if (key == "wastack_chunk_doubles")
+            c.wastack_chunk_doubles = nb::cast<long>(v);
+        else if (key == "grow_res_chunk_doubles")
+            c.grow_res_chunk_doubles = nb::cast<long>(v);
+        else if (key == "ab_stash_doubles")
+            c.ab_stash_doubles = nb::cast<long>(v);
         // --- P/Q storage mode ---
-        else if (key == "pq_stored") c.pq_stored = nb::cast<int>(v);
+        else if (key == "pq_stored")
+            c.pq_stored = nb::cast<int>(v);
         // --- A/B host-offload ---
-        else if (key == "ab_offload") c.ab_offload = nb::cast<int>(v);
+        else if (key == "ab_offload")
+            c.ab_offload = nb::cast<int>(v);
         // --- MPI transport ---
-        else if (key == "device_mpi") c.device_mpi = nb::cast<int>(v);
-        else if (key == "s_device_reduce") c.s_device_reduce = nb::cast<bool>(v);
+        else if (key == "device_mpi")
+            c.device_mpi = nb::cast<int>(v);
+        else if (key == "s_device_reduce")
+            c.s_device_reduce = nb::cast<bool>(v);
         // --- out-of-core ---
-        else if (key == "async_ooc") c.async_ooc = nb::cast<bool>(v);
+        else if (key == "async_ooc")
+            c.async_ooc = nb::cast<bool>(v);
         // --- measurements ---
-        else if (key == "measure_sweep") c.measure_sweep = nb::cast<int>(v);
+        else if (key == "measure_sweep")
+            c.measure_sweep = nb::cast<int>(v);
         else
-            throw std::runtime_error("Dmrg tuning: unknown gate '" + key +
-                                     "' (see docs/api.md for the gate table)");
+            throw std::runtime_error("Dmrg tuning: unknown gate '" + key + "' (see docs/api.md for the gate table)");
     }
 }
 
@@ -202,11 +248,13 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
 // WITH the GIL held (it calls back into Python) — hence the manual gil_scoped_release in the
 // entry lambdas instead of a call_guard.
 long comm_handle(const std::optional<nb::object>& comm) {
-    if (!comm || comm->is_none()) return -1;
-    if (nb::hasattr(*comm, "py2f")) return nb::cast<long>(comm->attr("py2f")());
+    if (!comm || comm->is_none())
+        return -1;
+    if (nb::hasattr(*comm, "py2f"))
+        return nb::cast<long>(comm->attr("py2f")());
     return nb::cast<long>(*comm);
 }
-}  // namespace
+} // namespace
 
 NB_MODULE(_dmrg_qops, m) {
     m.doc() = "gpu-dmrg qops engine: complementary-operator DMRG (arXiv:2311.02854) — two-site,\n"
@@ -219,39 +267,74 @@ NB_MODULE(_dmrg_qops, m) {
     // so observables run on demand afterwards. The session holds at most ONE MPS (a new
     // compute() drops the previous one); cleanup() (or garbage collection) deletes it. At np>1
     // every method is collective across the run's communicator.
-    auto session_opts = [](std::optional<bool> gpu, std::optional<bool> ooc,
-                           std::optional<int> profiling, std::optional<long> gpu_chunk_doubles,
-                           std::optional<int> plan_batch, std::optional<int> n_threads,
-                           std::optional<int> gpu_device, std::optional<int> pq_stored,
+    auto session_opts = [](std::optional<bool> gpu,
+                           std::optional<bool> ooc,
+                           std::optional<int> profiling,
+                           std::optional<long> gpu_chunk_doubles,
+                           std::optional<int> plan_batch,
+                           std::optional<int> n_threads,
+                           std::optional<int> gpu_device,
+                           std::optional<int> pq_stored,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::object> comm) {
-        QopsOptions o = make_options(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
-                                     n_threads, gpu_device, pq_stored, scratch_dir);
+        QopsOptions o = make_options(gpu,
+                                     ooc,
+                                     profiling,
+                                     gpu_chunk_doubles,
+                                     plan_batch,
+                                     n_threads,
+                                     gpu_device,
+                                     pq_stored,
+                                     scratch_dir);
         o.comm_f = comm_handle(comm);
         return o;
     };
-    nb::class_<QopsSession>(m, "Dmrg",
+    nb::class_<QopsSession>(m,
+                            "Dmrg",
                             "DMRG session: compute(max_bond, n_sweeps[, warmup_bond, e_conv]) retains "
                             "the converged MPS; measure_s2()/orbital_entropy() run on demand; "
                             "cleanup() drops the MPS (also on destruction).")
         .def(
             "__init__",
-            [session_opts](QopsSession* self, Arr2 h1e, Arr4 g2e, double ecore, int n_elec,
-                           int two_sz, std::optional<bool> gpu, std::optional<bool> ooc,
-                           std::optional<int> profiling, std::optional<long> gpu_chunk_doubles,
-                           std::optional<int> plan_batch, std::optional<int> n_threads,
-                           std::optional<int> gpu_device, std::optional<int> pq_stored,
+            [session_opts](QopsSession* self,
+                           Arr2 h1e,
+                           Arr4 g2e,
+                           double ecore,
+                           int n_elec,
+                           int two_sz,
+                           std::optional<bool> gpu,
+                           std::optional<bool> ooc,
+                           std::optional<int> profiling,
+                           std::optional<long> gpu_chunk_doubles,
+                           std::optional<int> plan_batch,
+                           std::optional<int> n_threads,
+                           std::optional<int> gpu_device,
+                           std::optional<int> pq_stored,
                            std::optional<std::string> scratch_dir,
-                           std::optional<nb::dict> tuning, std::optional<nb::object> comm) {
-                QopsOptions o = session_opts(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
-                                             n_threads, gpu_device, pq_stored, scratch_dir, comm);
-                if (tuning) apply_tuning(o.cfg, *tuning);
-                new (self) QopsSession(fd_from_arrays(h1e, g2e, ecore, n_elec, two_sz), n_elec,
-                                       two_sz, std::move(o));
+                           std::optional<nb::dict> tuning,
+                           std::optional<nb::object> comm) {
+                QopsOptions o = session_opts(gpu,
+                                             ooc,
+                                             profiling,
+                                             gpu_chunk_doubles,
+                                             plan_batch,
+                                             n_threads,
+                                             gpu_device,
+                                             pq_stored,
+                                             scratch_dir,
+                                             comm);
+                if (tuning)
+                    apply_tuning(o.cfg, *tuning);
+                new (self) QopsSession(fd_from_arrays(h1e, g2e, ecore, n_elec, two_sz), n_elec, two_sz, std::move(o));
             },
-            nb::arg("h1e"), nb::arg("g2e"), nb::arg("ecore"), nb::arg("n_elec"),
-            nb::arg("two_sz") = 0, nb::arg("gpu") = std::optional<bool>(),
-            nb::arg("ooc") = std::optional<bool>(), nb::arg("profiling") = std::optional<int>(),
+            nb::arg("h1e"),
+            nb::arg("g2e"),
+            nb::arg("ecore"),
+            nb::arg("n_elec"),
+            nb::arg("two_sz") = 0,
+            nb::arg("gpu") = std::optional<bool>(),
+            nb::arg("ooc") = std::optional<bool>(),
+            nb::arg("profiling") = std::optional<int>(),
             nb::arg("gpu_chunk_doubles") = std::optional<long>(),
             nb::arg("plan_batch") = std::optional<int>(),
             nb::arg("n_threads") = std::optional<int>(),
@@ -261,25 +344,54 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("tuning") = std::optional<nb::dict>(),
             nb::arg("comm") = std::optional<nb::object>())
         .def(
-            "__init__",  // UHF overload: separate α/β one- and two-electron blocks
-            [session_opts](QopsSession* self, Arr2 h1e_a, Arr2 h1e_b, Arr4 g2e_aa, Arr4 g2e_ab,
-                           Arr4 g2e_bb, double ecore, int n_elec, int two_sz,
-                           std::optional<bool> gpu, std::optional<bool> ooc,
-                           std::optional<int> profiling, std::optional<long> gpu_chunk_doubles,
-                           std::optional<int> plan_batch, std::optional<int> n_threads,
-                           std::optional<int> gpu_device, std::optional<int> pq_stored,
+            "__init__", // UHF overload: separate α/β one- and two-electron blocks
+            [session_opts](QopsSession* self,
+                           Arr2 h1e_a,
+                           Arr2 h1e_b,
+                           Arr4 g2e_aa,
+                           Arr4 g2e_ab,
+                           Arr4 g2e_bb,
+                           double ecore,
+                           int n_elec,
+                           int two_sz,
+                           std::optional<bool> gpu,
+                           std::optional<bool> ooc,
+                           std::optional<int> profiling,
+                           std::optional<long> gpu_chunk_doubles,
+                           std::optional<int> plan_batch,
+                           std::optional<int> n_threads,
+                           std::optional<int> gpu_device,
+                           std::optional<int> pq_stored,
                            std::optional<std::string> scratch_dir,
-                           std::optional<nb::dict> tuning, std::optional<nb::object> comm) {
-                QopsOptions o = session_opts(gpu, ooc, profiling, gpu_chunk_doubles, plan_batch,
-                                             n_threads, gpu_device, pq_stored, scratch_dir, comm);
-                if (tuning) apply_tuning(o.cfg, *tuning);
-                new (self) QopsSession(fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb,
-                                                          ecore, n_elec, two_sz),
-                                       n_elec, two_sz, std::move(o));
+                           std::optional<nb::dict> tuning,
+                           std::optional<nb::object> comm) {
+                QopsOptions o = session_opts(gpu,
+                                             ooc,
+                                             profiling,
+                                             gpu_chunk_doubles,
+                                             plan_batch,
+                                             n_threads,
+                                             gpu_device,
+                                             pq_stored,
+                                             scratch_dir,
+                                             comm);
+                if (tuning)
+                    apply_tuning(o.cfg, *tuning);
+                new (self) QopsSession(fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore, n_elec, two_sz),
+                                       n_elec,
+                                       two_sz,
+                                       std::move(o));
             },
-            nb::arg("h1e_a"), nb::arg("h1e_b"), nb::arg("g2e_aa"), nb::arg("g2e_ab"),
-            nb::arg("g2e_bb"), nb::arg("ecore"), nb::arg("n_elec"), nb::arg("two_sz") = 0,
-            nb::arg("gpu") = std::optional<bool>(), nb::arg("ooc") = std::optional<bool>(),
+            nb::arg("h1e_a"),
+            nb::arg("h1e_b"),
+            nb::arg("g2e_aa"),
+            nb::arg("g2e_ab"),
+            nb::arg("g2e_bb"),
+            nb::arg("ecore"),
+            nb::arg("n_elec"),
+            nb::arg("two_sz") = 0,
+            nb::arg("gpu") = std::optional<bool>(),
+            nb::arg("ooc") = std::optional<bool>(),
             nb::arg("profiling") = std::optional<int>(),
             nb::arg("gpu_chunk_doubles") = std::optional<long>(),
             nb::arg("plan_batch") = std::optional<int>(),
@@ -291,8 +403,7 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("comm") = std::optional<nb::object>())
         .def(
             "compute",
-            [](QopsSession& s, int max_bond, int n_sweeps, int warmup_bond, double e_conv,
-               std::vector<double> noise) {
+            [](QopsSession& s, int max_bond, int n_sweeps, int warmup_bond, double e_conv, std::vector<double> noise) {
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
@@ -300,8 +411,11 @@ NB_MODULE(_dmrg_qops, m) {
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
-            nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("warmup_bond") = 0,
-            nb::arg("e_conv") = 0.0, nb::arg("noise") = std::vector<double>(),
+            nb::arg("max_bond"),
+            nb::arg("n_sweeps"),
+            nb::arg("warmup_bond") = 0,
+            nb::arg("e_conv") = 0.0,
+            nb::arg("noise") = std::vector<double>(),
             "Run the DMRG and retain the converged MPS (drops a previous one). One sweep = one "
             "direction (Block2/Focus counting); a full round trip is 2 sweeps. Returns "
             "(energy, discarded_weight): the lowest sweep energy (incl. ecore) and the final "
@@ -313,8 +427,7 @@ NB_MODULE(_dmrg_qops, m) {
             "before the final sweeps. Typical: [1e-4]*4 + [1e-5]*2. Empty = off.")
         .def(
             "project",
-            [](QopsSession& s, int max_bond, int n_sweeps, double e_conv,
-               std::vector<double> noise) {
+            [](QopsSession& s, int max_bond, int n_sweeps, double e_conv, std::vector<double> noise) {
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
@@ -322,7 +435,9 @@ NB_MODULE(_dmrg_qops, m) {
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
-            nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
+            nb::arg("max_bond"),
+            nb::arg("n_sweeps"),
+            nb::arg("e_conv") = 0.0,
             nb::arg("noise") = std::vector<double>(),
             "Project the retained MPS to a different bond dimension (up or down) and "
             "re-optimize: resumes sweeping from the retained state (no warm-up) with the new "
@@ -334,8 +449,16 @@ NB_MODULE(_dmrg_qops, m) {
             "known to be converged. Throws without a retained MPS.")
         .def(
             "restart",
-            [](QopsSession& s, Arr2 h1e, Arr4 g2e, double ecore, int n_elec, int two_sz,
-               int max_bond, int n_sweeps, double e_conv, std::vector<double> noise) {
+            [](QopsSession& s,
+               Arr2 h1e,
+               Arr4 g2e,
+               double ecore,
+               int n_elec,
+               int two_sz,
+               int max_bond,
+               int n_sweeps,
+               double e_conv,
+               std::vector<double> noise) {
                 FCIDUMP fd = fd_from_arrays(h1e, g2e, ecore, n_elec, two_sz);
                 double e = 0.0;
                 {
@@ -344,8 +467,14 @@ NB_MODULE(_dmrg_qops, m) {
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
-            nb::arg("h1e"), nb::arg("g2e"), nb::arg("ecore"), nb::arg("n_elec"),
-            nb::arg("two_sz"), nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
+            nb::arg("h1e"),
+            nb::arg("g2e"),
+            nb::arg("ecore"),
+            nb::arg("n_elec"),
+            nb::arg("two_sz"),
+            nb::arg("max_bond"),
+            nb::arg("n_sweeps"),
+            nb::arg("e_conv") = 0.0,
             nb::arg("noise") = std::vector<double>(),
             "Restart on NEW integrals, reusing the retained MPS's isometry chain as the warm-up "
             "seed. The renormalized operator blocks are rebuilt from the new Hamiltonian (they "
@@ -359,12 +488,21 @@ NB_MODULE(_dmrg_qops, m) {
             "the previous chain's basin by construction, which is the point when the orbitals "
             "barely moved and a liability when the retained state was itself trapped.")
         .def(
-            "restart",  // UHF overload — mirrors the unrestricted constructor
-            [](QopsSession& s, Arr2 h1e_a, Arr2 h1e_b, Arr4 g2e_aa, Arr4 g2e_ab, Arr4 g2e_bb,
-               double ecore, int n_elec, int two_sz, int max_bond, int n_sweeps, double e_conv,
+            "restart", // UHF overload — mirrors the unrestricted constructor
+            [](QopsSession& s,
+               Arr2 h1e_a,
+               Arr2 h1e_b,
+               Arr4 g2e_aa,
+               Arr4 g2e_ab,
+               Arr4 g2e_bb,
+               double ecore,
+               int n_elec,
+               int two_sz,
+               int max_bond,
+               int n_sweeps,
+               double e_conv,
                std::vector<double> noise) {
-                FCIDUMP fd = fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore,
-                                                n_elec, two_sz);
+                FCIDUMP fd = fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore, n_elec, two_sz);
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
@@ -372,9 +510,17 @@ NB_MODULE(_dmrg_qops, m) {
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
-            nb::arg("h1e_a"), nb::arg("h1e_b"), nb::arg("g2e_aa"), nb::arg("g2e_ab"),
-            nb::arg("g2e_bb"), nb::arg("ecore"), nb::arg("n_elec"), nb::arg("two_sz"),
-            nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
+            nb::arg("h1e_a"),
+            nb::arg("h1e_b"),
+            nb::arg("g2e_aa"),
+            nb::arg("g2e_ab"),
+            nb::arg("g2e_bb"),
+            nb::arg("ecore"),
+            nb::arg("n_elec"),
+            nb::arg("two_sz"),
+            nb::arg("max_bond"),
+            nb::arg("n_sweeps"),
+            nb::arg("e_conv") = 0.0,
             nb::arg("noise") = std::vector<double>(),
             "Unrestricted restart(): separate alpha/beta blocks, otherwise identical to the "
             "restricted overload. The retained MPS must itself come from an unrestricted "
@@ -389,8 +535,7 @@ NB_MODULE(_dmrg_qops, m) {
                 }
                 nb::list out;
                 for (const MpsSite& m : chain)
-                    out.append(nb::make_tuple(dense_to_numpy(m.c), qn_to_pairs(m.block_qn),
-                                              qn_to_pairs(m.kept_qn)));
+                    out.append(nb::make_tuple(dense_to_numpy(m.c), qn_to_pairs(m.block_qn), qn_to_pairs(m.kept_qn)));
                 return out;
             },
             "Export the retained MPS's right-canonical environment chain as a list of "
@@ -401,9 +546,14 @@ NB_MODULE(_dmrg_qops, m) {
             "round trip that gates the trial path itself. Throws without a retained MPS.")
         .def(
             "trial_mps",
-            [](QopsSession& s, nb::list chain, int max_bond, int n_sweeps, double e_conv,
-               double tol, std::vector<double> noise) {
-                std::vector<MpsSite> sites = chain_from_list(chain);  // needs the GIL
+            [](QopsSession& s,
+               nb::list chain,
+               int max_bond,
+               int n_sweeps,
+               double e_conv,
+               double tol,
+               std::vector<double> noise) {
+                std::vector<MpsSite> sites = chain_from_list(chain); // needs the GIL
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
@@ -411,8 +561,12 @@ NB_MODULE(_dmrg_qops, m) {
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
-            nb::arg("chain"), nb::arg("max_bond"), nb::arg("n_sweeps"), nb::arg("e_conv") = 0.0,
-            nb::arg("tol") = 1e-10, nb::arg("noise") = std::vector<double>(),
+            nb::arg("chain"),
+            nb::arg("max_bond"),
+            nb::arg("n_sweeps"),
+            nb::arg("e_conv") = 0.0,
+            nb::arg("tol") = 1e-10,
+            nb::arg("noise") = std::vector<double>(),
             "Take an externally built right-canonical chain as the TRIAL MPS and sweep "
             "from it (export_mps()'s format) — the CI/CISD starting guess. The renormalized "
             "blocks are still built by the warm-up against this session's integrals; only "
@@ -437,8 +591,9 @@ NB_MODULE(_dmrg_qops, m) {
                     double* buf = new double[v.size()];
                     std::copy(v.begin(), v.end(), buf);
                     nb::capsule owner(buf, [](void* p) noexcept { delete[] (double*)p; });
-                    return nb::ndarray<nb::numpy, double>(
-                        buf, {static_cast<std::size_t>(K), static_cast<std::size_t>(K)}, owner);
+                    return nb::ndarray<nb::numpy, double>(buf,
+                                                          {static_cast<std::size_t>(K), static_cast<std::size_t>(K)},
+                                                          owner);
                 };
                 return nb::make_tuple(out(r->dm1a), out(r->dm1b));
             },
@@ -471,8 +626,7 @@ NB_MODULE(_dmrg_qops, m) {
             [](QopsSession& s, std::optional<Arr2> ab_ovlp) {
                 if (ab_ovlp) {
                     const int K = static_cast<int>(ab_ovlp->shape(0));
-                    std::vector<double> W(ab_ovlp->data(),
-                                          ab_ovlp->data() + static_cast<std::size_t>(K) * K);
+                    std::vector<double> W(ab_ovlp->data(), ab_ovlp->data() + static_cast<std::size_t>(K) * K);
                     nb::gil_scoped_release rel;
                     return s.measure_s2_ovlp(W);
                 }
@@ -492,8 +646,8 @@ NB_MODULE(_dmrg_qops, m) {
                     nb::gil_scoped_release rel;
                     I = s.mutual_information(spin_orbital);
                 }
-                const std::size_t n = spin_orbital ? 2 * static_cast<std::size_t>(s.rdms().K)
-                                                   : static_cast<std::size_t>(s.rdms().K);
+                const std::size_t n =
+                    spin_orbital ? 2 * static_cast<std::size_t>(s.rdms().K) : static_cast<std::size_t>(s.rdms().K);
                 double* buf = new double[I.size()];
                 std::copy(I.begin(), I.end(), buf);
                 nb::capsule owner(buf, [](void* p) noexcept { delete[] (double*)p; });
@@ -519,11 +673,14 @@ NB_MODULE(_dmrg_qops, m) {
             },
             "Single-SPIN-orbital von-Neumann entropies of the retained MPS (nats, 2·norb "
             "values, index i*2+s with s: 0 = alpha, 1 = beta).")
-        .def("discarded_weight", &QopsSession::discarded_weight,
+        .def("discarded_weight",
+             &QopsSession::discarded_weight,
              "Max discarded weight of the last compute()'s final sweep (NaN before any).")
-        .def("sweeps_done", &QopsSession::sweeps_done,
+        .def("sweeps_done",
+             &QopsSession::sweeps_done,
              "Sweeps the last compute() actually executed (< n_sweeps on early convergence).")
-        .def("converged", &QopsSession::converged,
+        .def("converged",
+             &QopsSession::converged,
              "Whether the last compute() met its e_conv criterion (False when e_conv was off).")
         .def(
             "cleanup",
@@ -545,9 +702,7 @@ NB_MODULE(_dmrg_qops, m) {
     // card" from "this host cannot init NCCL", which no banner line lets a caller tell apart.
     // tests/python/nccl_masked_2rank.py is the gate that reads both (issue #9).
     m.def("device_collective_transport", [] {
-        return std::string(qops_nccl_available()   ? "nccl"
-                           : qops_mpi_cuda_aware() ? "cuda-aware-mpi"
-                                                   : "host-staged");
+        return std::string(qops_nccl_available() ? "nccl" : qops_mpi_cuda_aware() ? "cuda-aware-mpi" : "host-staged");
     });
     m.def("nccl_skip_reason", [] { return std::string(qops_nccl_skip_reason()); });
 }

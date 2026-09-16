@@ -35,7 +35,7 @@ void comm_record(std::size_t bytes, double blocked, double window, double skew);
 // Same, under an explicitly named label. An asynchronous completion is charged to the phase that
 // ISSUED it, which is not necessarily the scope that later waits for it.
 void comm_record_at(const char* name, std::size_t bytes, double blocked, double window, double skew);
-const char* comm_label_top();  // innermost active label, nullptr when none
+const char* comm_label_top(); // innermost active label, nullptr when none
 
 // True when the run asks for the arrival-skew probe (DMRG_QOPS_COMM_SKEW): a barrier ahead of each
 // BLOCKING transfer, which moves the wait for the latest rank out of the transfer and into a figure
@@ -45,8 +45,13 @@ const char* comm_label_top();  // innermost active label, nullptr when none
 bool comm_skew_probe();
 
 int comm_ledger_size();
-void comm_ledger_row(int i, const char** name, double* calls, double* bytes, double* blocked,
-                     double* window, double* skew);
-void comm_ledger_report();  // one table to stderr, rank 0, most expensive first
+void comm_ledger_row(int i,
+                     const char** name,
+                     double* calls,
+                     double* bytes,
+                     double* blocked,
+                     double* window,
+                     double* skew);
+void comm_ledger_report(); // one table to stderr, rank 0, most expensive first
 
-}  // namespace dmrg
+} // namespace dmrg

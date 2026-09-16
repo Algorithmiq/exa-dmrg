@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "common/site.hpp"  // SiteOperators (recipe signatures)
+#include "common/site.hpp" // SiteOperators (recipe signatures)
 #include "qops/dotblocks.hpp"
 
 namespace dmrg {
@@ -24,12 +24,12 @@ namespace dmrg {
 struct BSBlock {
     std::vector<SecRange> secs;
     int M = 0;
-    BlockSparseOp IX, PX;  // identity, diag((-1)^N) — owned (built from the QN list)
+    BlockSparseOp IX, PX; // identity, diag((-1)^N) — owned (built from the QN list)
     const BlockSparseOp& H() const { return *Hp; }
     const BlockSparseOp& cre(int l, int s) const { return *crep[l][s]; }
     const BlockSparseOp& des(int l, int s) const { return *desp[l][s]; }
     const BlockSparseOp* Hp = nullptr;
-    std::vector<std::array<const BlockSparseOp*, 2>> crep, desp;  // [loc][spin]
+    std::vector<std::array<const BlockSparseOp*, 2>> crep, desp; // [loc][spin]
 };
 BSBlock bs_block(const RenormBlock& X);
 
@@ -43,13 +43,23 @@ bool dot_eq(const DenseMatrix& a, const DenseMatrix& b);
 
 // Borrow-fac insert (factor mode only): the fac REFERENCES the stored operator instead of
 // copying it. B must outlive the CompH/plan (stored RenormBlock ops, or the build's Y.IX/Y.PX).
-void addf_ref(DotOp& O, const BlockSparseOp& B, const DenseMatrix& D, double coeff,
-              const std::vector<SecRange>& secs, int M);
+void addf_ref(DotOp& O,
+              const BlockSparseOp& B,
+              const DenseMatrix& D,
+              double coeff,
+              const std::vector<SecRange>& secs,
+              int M);
 
 // Shell contribution WITHOUT materializing the operand: structure = src's (bra,ket) (swapped
 // when transposed); diagonal += coeff · sign(sector) · diag(src). See dotblocks_build.cpp.
-void addf_shell(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double coeff,
-                bool transpose, bool netpar, const std::vector<SecRange>& secs, int M);
+void addf_shell(DotOp& O,
+                const BlockSparseOp& src,
+                const DenseMatrix& D,
+                double coeff,
+                bool transpose,
+                bool netpar,
+                const std::vector<SecRange>& secs,
+                int M);
 
 // O += coeff · kron(block, dot) in dot-transfer-block form: O_{ab} += coeff·dot(a,b)·block,
 // accumulated BLOCK-SPARSE (no dense M×M ever formed). Optionally (rec) records the (block,dot)
@@ -60,9 +70,16 @@ void addf_shell(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double
 // layout addf_impl(coeff=0) / adds(coeff=0) would leave, so the fac stays rank-uniform for the
 // flat cross-rank merge while a non-owned S contribution costs ~nothing. Non-shell only (the
 // distributed S is materialized at np>1; shell ops keep the shell path).
-inline void addf_struct(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, bool tr,
-                        const std::vector<SecRange>& secs, int M) {
-    if (O.secs.empty()) { O.secs = secs; O.M = M; }
+inline void addf_struct(DotOp& O,
+                        const BlockSparseOp& src,
+                        const DenseMatrix& D,
+                        bool tr,
+                        const std::vector<SecRange>& secs,
+                        int M) {
+    if (O.secs.empty()) {
+        O.secs = secs;
+        O.M = M;
+    }
     for (Fac& f : O.facs)
         if (dot_eq(f.dot, D)) {
             if (f.src) {
@@ -70,8 +87,10 @@ inline void addf_struct(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D
                 // source (only the diagonal exists on this rank). A borrow on a shell can only
                 // carry weight on the entry's owner (where the store is full), so here the
                 // structure is all the merge needs.
-                if (f.src->shell()) bs_axpy_structure(f.block, *f.src, false);
-                else bs_axpy(f.block, *f.src, f.coeff);
+                if (f.src->shell())
+                    bs_axpy_structure(f.block, *f.src, false);
+                else
+                    bs_axpy(f.block, *f.src, f.coeff);
                 f.src = nullptr;
                 f.coeff = 1.0;
             }
@@ -86,14 +105,25 @@ inline void addf_struct(DotOp& O, const BlockSparseOp& src, const DenseMatrix& D
 }
 
 template <class BlockT>
-void addf_impl(DotOp& O, BlockT&& B, const DenseMatrix& D, double coeff, bool rec,
-               const std::vector<SecRange>& secs, int M) {
-    if (O.secs.empty()) { O.secs = secs; O.M = M; }
+void addf_impl(DotOp& O,
+               BlockT&& B,
+               const DenseMatrix& D,
+               double coeff,
+               bool rec,
+               const std::vector<SecRange>& secs,
+               int M) {
+    if (O.secs.empty()) {
+        O.secs = secs;
+        O.M = M;
+    }
     if (rec) {
         // MPI zero-weight fast path: a non-owned contribution (weight folded to 0 by shwp/shw0)
         // only needs to preserve structure — create the blocks, skip the axpy. Equivalent to
         // bs_axpy(f.block, B, 0.0) but O(nblocks) not O(M²). Shell ops keep their own path.
-        if (coeff == 0.0 && !O.shell_mode) { addf_struct(O, B, D, /*tr=*/false, secs, M); return; }
+        if (coeff == 0.0 && !O.shell_mode) {
+            addf_struct(O, B, D, /*tr=*/false, secs, M);
+            return;
+        }
         // Factor mode (build_comp → the matvec): the σ-vector consumes ONLY .facs (the
         // (block,dot) factor list, via h.mu / Terms). The materialized dot-transfer blocks
         // blk[16] are never read on this path, so skip the bs_axpy that fills them — it is
@@ -122,22 +152,27 @@ void addf_impl(DotOp& O, BlockT&& B, const DenseMatrix& D, double coeff, bool re
                     f.src = nullptr;
                     f.coeff = 1.0;
                 }
-                if (O.shell_mode) bs_axpy_shell(f.block, B, coeff);  // shape + diagonal; GPU forms the rest
-                else bs_axpy(f.block, B, coeff);
+                if (O.shell_mode)
+                    bs_axpy_shell(f.block, B, coeff); // shape + diagonal; GPU forms the rest
+                else
+                    bs_axpy(f.block, B, coeff);
                 return;
             }
         Fac nf;
         nf.dot = D;
         nf.coeff = 1.0;
-        if (O.shell_mode) bs_axpy_shell(nf.block, B, coeff);
-        else bs_axpy(nf.block, B, coeff);  // nf.block = coeff·B (accumulates into the empty block)
+        if (O.shell_mode)
+            bs_axpy_shell(nf.block, B, coeff);
+        else
+            bs_axpy(nf.block, B, coeff); // nf.block = coeff·B (accumulates into the empty block)
         O.facs.push_back(std::move(nf));
         return;
     }
     for (int a = 0; a < 4; ++a)
         for (int b = 0; b < 4; ++b) {
             const double d = D(a, b);
-            if (d == 0.0) continue;
+            if (d == 0.0)
+                continue;
             bs_axpy(O.blk[a * 4 + b], B, coeff * d);
         }
 }
@@ -152,10 +187,10 @@ void addf_impl(DotOp& O, BlockT&& B, const DenseMatrix& D, double coeff, bool re
 struct ArrayHash {
     template <std::size_t N>
     std::size_t operator()(const std::array<int, N>& a) const {
-        std::size_t h = 1469598103934665603ull;  // FNV offset basis
+        std::size_t h = 1469598103934665603ull; // FNV offset basis
         for (int v : a) {
             h ^= static_cast<std::size_t>(static_cast<unsigned int>(v));
-            h *= 1099511628211ull;  // FNV prime
+            h *= 1099511628211ull; // FNV prime
         }
         return h;
     }
@@ -173,7 +208,8 @@ struct OpPool {
     // ctx-resident copy.
     int add_ptr(const double* p, int sz) {
         auto it = idx.find(p);
-        if (it != idx.end()) return it->second;
+        if (it != idx.end())
+            return it->second;
         const int i = static_cast<int>(data.size());
         idx.emplace(p, i);
         data.push_back(p);
@@ -197,9 +233,9 @@ struct SContrib {
     const BlockSparseOp* src;
     double w;
     bool tr, parBra, parKet;
-    int family = 0;  // operator family (cre=0, A=1, B=2, S=3, H=4) — disambiguates keys in the
-                     // UNIFIED fused call (S {i,s,0,0} would collide with A {i,0,0,0}); ignored by
-                     // reduce_facs_gpu (single-family).
+    int family = 0; // operator family (cre=0, A=1, B=2, S=3, H=4) — disambiguates keys in the
+                    // UNIFIED fused call (S {i,s,0,0} would collide with A {i,0,0,0}); ignored by
+                    // reduce_facs_gpu (single-family).
 };
 
 // The complementary-S forming recipe (Eq. 24), env/sys dot order. Env order: the JW parity lives
@@ -207,12 +243,22 @@ struct SContrib {
 // block parity via bs_diag_mul(PX,·) — sector-constant ±1 folded into the weight (parBra/parKet).
 // Both mirror the S loop of the corresponding build_*_dotblocks term-for-term. `bx` must outlive
 // the recipe (it holds the srcs).
-void comp_S_recipe_env(const RenormBlock& X, int p, const Integrals& ints,
-                       const std::vector<int>& externals, const BSBlock& bx, const SiteOperators& so,
-                       std::vector<SContrib>& recipe, std::vector<DenseMatrix>& dots);
-void comp_S_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
-                       const std::vector<int>& externals, const BSBlock& bx, const SiteOperators& so,
-                       std::vector<SContrib>& recipe, std::vector<DenseMatrix>& dots);
+void comp_S_recipe_env(const RenormBlock& X,
+                       int p,
+                       const Integrals& ints,
+                       const std::vector<int>& externals,
+                       const BSBlock& bx,
+                       const SiteOperators& so,
+                       std::vector<SContrib>& recipe,
+                       std::vector<DenseMatrix>& dots);
+void comp_S_recipe_sys(const RenormBlock& X,
+                       int p,
+                       const Integrals& ints,
+                       const std::vector<int>& externals,
+                       const BSBlock& bx,
+                       const SiteOperators& so,
+                       std::vector<SContrib>& recipe,
+                       std::vector<DenseMatrix>& dots);
 
 // Multi-rank owner filter for the S/H (family 3/4) recipe: a 2-index (A/B)-sourced contribution
 // belongs to its pair's OWNER rank, a replicated-sourced one to rank 0 — so every contribution is
@@ -228,4 +274,4 @@ void comp_S_recipe_sys(const RenormBlock& X, int p, const Integrals& ints,
 //     owner-partial (mirrors the host materialization's shw0/shwp + addf_struct).
 void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight = false);
 
-}  // namespace dmrg
+} // namespace dmrg

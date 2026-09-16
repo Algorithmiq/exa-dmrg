@@ -34,12 +34,18 @@ std::size_t dotop_doubles(const DotOp& o);
 template <class DotOps>
 std::size_t dotops_doubles(const DotOps& s) {
     std::size_t n = dotop_doubles(s.H);
-    for (const auto& kv : s.cre) n += dotop_doubles(kv.second);
-    for (const auto& kv : s.S) n += dotop_doubles(kv.second);
-    for (const auto& kv : s.A) n += dotop_doubles(kv.second);
-    for (const auto& kv : s.B) n += dotop_doubles(kv.second);
-    for (const auto& kv : s.P) n += dotop_doubles(kv.second);
-    for (const auto& kv : s.Q) n += dotop_doubles(kv.second);
+    for (const auto& kv : s.cre)
+        n += dotop_doubles(kv.second);
+    for (const auto& kv : s.S)
+        n += dotop_doubles(kv.second);
+    for (const auto& kv : s.A)
+        n += dotop_doubles(kv.second);
+    for (const auto& kv : s.B)
+        n += dotop_doubles(kv.second);
+    for (const auto& kv : s.P)
+        n += dotop_doubles(kv.second);
+    for (const auto& kv : s.Q)
+        n += dotop_doubles(kv.second);
     return n;
 }
 
@@ -73,61 +79,64 @@ struct SweepTimers {
     // P/Q store (this rank's share) — the bytes a stored-P/Q run would carry through every block
     // save/load instead. Feeds the per-sweep [pqform] price line (profiling>=2).
     double fpq_stored_doubles = 0;
-    double ooc_save = 0, ooc_load = 0;  // sync-OOC disk I/O (async runs report residual waits instead)
+    double ooc_save = 0, ooc_load = 0; // sync-OOC disk I/O (async runs report residual waits instead)
 };
 
 // Capture of every cumulative profiling accumulator at a point in time; the summary prints the
 // DELTA between two snapshots, so each block shows only that sweep's (or the warm-up's) cost.
 struct ProfSnap {
     double wall = 0, build = 0, mv = 0, dec = 0, grow = 0, pred = 0, os = 0, ol = 0;
-    double meas = 0, msh = 0;  // measurement hook total / its hydration share
+    double meas = 0, msh = 0; // measurement hook total / its hydration share
     double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
-    double mvf = 0, gwf = 0;  // cumulative FP64 GEMM flops: matvec (GpuCompBs) / grow (resident executor)
-    double fpq[5] = {0}, fpqf = 0;  // formPQ's executor share of rg[] / gwf (grow de-pollution)
-    double fpq_sd = 0;              // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)
-    double csf[5] = {0}, csff = 0;  // comp-S forming's executor share (build_comp capture)
+    double mvf = 0, gwf = 0;       // cumulative FP64 GEMM flops: matvec (GpuCompBs) / grow (resident executor)
+    double fpq[5] = {0}, fpqf = 0; // formPQ's executor share of rg[] / gwf (grow de-pollution)
+    double fpq_sd = 0;             // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)
+    double csf[5] = {0}, csff = 0; // comp-S forming's executor share (build_comp capture)
     double b_sys = 0, b_env = 0, b_cS = 0, b_cPQ = 0, b_asm = 0, b_fpq = 0, b_fp1 = 0;
-    double b_csm = 0;  // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
+    double b_csm = 0;                // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
     double fq_prep = 0, fq_cmp = 0;  // formPQ host internals (sources+outs+W+layout / MPI completion)
-    double fq_wait = 0, fq_desc = 0;  // formPQ: async-OOC save wait / wastack host descriptors+Wsub
-    double g_hyd = 0;  // grow: distributed cre/des hydration windows (collective)
-    double g_reh = 0;  // grow: cre/des region rebuilt after the solve released it
-    double b_hyd = 0;  // per-bond solve-window cre/des hydration (device region)
+    double fq_wait = 0, fq_desc = 0; // formPQ: async-OOC save wait / wastack host descriptors+Wsub
+    double g_hyd = 0;                // grow: distributed cre/des hydration windows (collective)
+    double g_reh = 0;                // grow: cre/des region rebuilt after the solve released it
+    double b_hyd = 0;                // per-bond solve-window cre/des hydration (device region)
     // Hydration sub-phases. The completion's wall time is only interpretable once the layout walk,
     // the region zeroing, the owner uploads, the arrival skew and the transfer are separated.
     double cd_lay = 0, cd_alloc = 0, cd_fill = 0, cd_red = 0, cd_tr = 0;
     double cd_wait = 0;
     double fq_zero = 0, fq_form = 0, fq_copy = 0;
-    double fq_vote = 0;  // the resident-decision vote: the first blocking collective of the bond  // formPQ slab zeroing, per-slab forming call, owned-segment copy  // the asynchronous hydration's completion, waited for ahead of the build
+    double fq_vote = 0; // the resident-decision vote: the first blocking collective of the bond  // formPQ slab
+                        // zeroing, per-slab forming call, owned-segment copy  // the asynchronous hydration's
+                        // completion, waited for ahead of the build
     // comp-S arrival skew: per-slab issue-time spread across ranks (wall clock) and the spread of
     // the forming seconds — what each slab collective waits for beyond its wire time.
     double csg_skew = 0, csg_fimb = 0;
-    double formed_pk = 0;  // largest per-bond formed operator set (bytes) — streaming numerator
-    double ks[4] = {0, 0, 0, 0};      // exec-kern split [zero|gather|reduce|accumulate]
-    double mks[4] = {0, 0, 0, 0};     // matvec kern split [form|memsetU|memsetV|zeta]
-    double mkc[4] = {0, 0, 0, 0};     // matvec kern counters [applies|chunks|form-launch|zeta-launch]
-    double bc_bytes = 0;              // region-broadcast bytes / collectives posted (all callers)
+    double formed_pk = 0;         // largest per-bond formed operator set (bytes) — streaming numerator
+    double ks[4] = {0, 0, 0, 0};  // exec-kern split [zero|gather|reduce|accumulate]
+    double mks[4] = {0, 0, 0, 0}; // matvec kern split [form|memsetU|memsetV|zeta]
+    double mkc[4] = {0, 0, 0, 0}; // matvec kern counters [applies|chunks|form-launch|zeta-launch]
+    double bc_bytes = 0;          // region-broadcast bytes / collectives posted (all callers)
     double bc_calls = 0;
     double b_csfg = 0;  // build/compS-form-gpu (MPI-GPU: device-form the matvec-S + region reduce)
-    double csg_bsb = 0;               // compS-form-gpu: the bs_block store walk
+    double csg_bsb = 0; // compS-form-gpu: the bs_block store walk
     double csg_rec = 0, csg_form = 0, csg_red = 0, csg_unp = 0;
-    double csg_rdir = 0;  // the directed (per-host) variant of the region completion  // its sub-splits (recipe/form/reduce/unpack)
+    double csg_rdir =
+        0; // the directed (per-host) variant of the region completion  // its sub-splits (recipe/form/reduce/unpack)
     // The forming's own device phases (deep level only — they need syncs) and the volume they
     // moved: gather / piece GEMM / scatter / weight upload / region zero / executor residual,
     // then pieces, gather segments, doubles gathered, entries left to the executor, residual calls.
     double csg_f[6] = {0, 0, 0, 0, 0, 0};
     double csg_c[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    double cs_bs = 0, cs_rec = 0, cs_mat = 0, cq_bs = 0, cq_mat = 0;  // forming sub-splits
-    double cq_fold = 0, cq_pump = 0, cq_emit = 0;  // compPQ/match internals (fold caches/pump/emit)
-    double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0, g_sh = 0;  // g_sh: grow S/H rank-merge (MPI)
-    double sh_pk = 0, sh_xf = 0, sh_un = 0;  // flat-merge split (pack/transport/unpack — reduceSH)
-    double sh_sy = 0, sh_uni = 0, sh_pad = 0;  // merge rendezvous / union-fallback / key-union pad
-    double mv_sig = 0, mv_kb = 0;  // the distributed Davidson's per-iteration device collectives
-    double mv_dg = 0, mv_pb = 0;   // per-bond Ψ-sized collectives (diagonal completion, Ψ hand-off)
+    double cs_bs = 0, cs_rec = 0, cs_mat = 0, cq_bs = 0, cq_mat = 0; // forming sub-splits
+    double cq_fold = 0, cq_pump = 0, cq_emit = 0;                    // compPQ/match internals (fold caches/pump/emit)
+    double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0, g_sh = 0;      // g_sh: grow S/H rank-merge (MPI)
+    double sh_pk = 0, sh_xf = 0, sh_un = 0;   // flat-merge split (pack/transport/unpack — reduceSH)
+    double sh_sy = 0, sh_uni = 0, sh_pad = 0; // merge rendezvous / union-fallback / key-union pad
+    double mv_sig = 0, mv_kb = 0;             // the distributed Davidson's per-iteration device collectives
+    double mv_dg = 0, mv_pb = 0;              // per-bond Ψ-sized collectives (diagonal completion, Ψ hand-off)
 
-    double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0;  // decimate sub-splits (ρ/eigh/F3-share/assemble)
-    double d_noi = 0;  // decimate/noise — the perturbative-noise density mix (noisy sweeps only)
-    double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0;  // gpu_proj internals
+    double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0; // decimate sub-splits (ρ/eigh/F3-share/assemble)
+    double d_noi = 0; // decimate/noise — the perturbative-noise density mix (noisy sweeps only)
+    double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0; // gpu_proj internals
 };
 
 // Fill `s` from the timers + the global counters. ooc_save_wait/ooc_load_wait are the values to
@@ -143,8 +152,14 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
 // dw (optional): the sweep's max discarded weight, printed next to the energy (NaN = no line —
 // the warm-up has no wavefunction truncation). de (optional): the energy difference vs the
 // previous sweep (NaN = no line — the first sweep and the warm-up have no predecessor).
-void prof_emit_summary(const char* label, double energy, const ProfSnap& a, const ProfSnap& b,
-                       double ooc_scratch_mb, bool use_ooc, bool deep, double dw,
+void prof_emit_summary(const char* label,
+                       double energy,
+                       const ProfSnap& a,
+                       const ProfSnap& b,
+                       double ooc_scratch_mb,
+                       bool use_ooc,
+                       bool deep,
+                       double dw,
                        double de = std::numeric_limits<double>::quiet_NaN());
 
-}  // namespace dmrg
+} // namespace dmrg

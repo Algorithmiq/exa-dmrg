@@ -10,13 +10,13 @@ namespace dmrg {
 // indexed by slot; block s has dims (slot_rows[s] x slot_cols[s]), row-major.
 struct GpuMatvecPlan {
     int nslots = 0;
-    std::vector<int> slot_rows, slot_cols;  // psi/y block dims, per slot
+    std::vector<int> slot_rows, slot_cols; // psi/y block dims, per slot
 
     // Per task (parallel arrays):
-    std::vector<int> qi, qo;            // slot indices into psi / y
-    std::vector<const double*> lo, ro;  // host pointers to LO/RO block data (row-major)
-    std::vector<int> lo_rows, lo_cols;  // lo block dims (= FL.dim[qo] x FL.dim[qi])
-    std::vector<int> ro_rows, ro_cols;  // ro block dims (= FR.dim[qo] x FR.dim[qi])
+    std::vector<int> qi, qo;           // slot indices into psi / y
+    std::vector<const double*> lo, ro; // host pointers to LO/RO block data (row-major)
+    std::vector<int> lo_rows, lo_cols; // lo block dims (= FL.dim[qo] x FL.dim[qi])
+    std::vector<int> ro_rows, ro_cols; // ro block dims (= FR.dim[qo] x FR.dim[qi])
 
     int ntasks() const { return static_cast<int>(qi.size()); }
 };
@@ -26,7 +26,7 @@ struct GpuMatvecPlan {
 // two batched GEMMs and the segmented reduce entirely on the device, transferring
 // only psi (in) and y (out). Non-copyable; owns device memory.
 class GpuMatvec {
-  public:
+public:
     explicit GpuMatvec(const GpuMatvecPlan& plan);
     ~GpuMatvec();
     GpuMatvec(const GpuMatvec&) = delete;
@@ -38,9 +38,9 @@ class GpuMatvec {
     // y_packed = H_eff * psi_packed; both are host arrays of length packed_size().
     void apply(const double* psi_packed, double* y_packed);
 
-  private:
+private:
     struct Impl;
     Impl* impl_;
 };
 
-}  // namespace dmrg
+} // namespace dmrg

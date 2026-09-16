@@ -24,8 +24,8 @@
 
 #include <vector>
 
-#include "qops/qops.hpp"       // RenormBlock
-#include "qops/renorm_bs.hpp"  // BlockC — the aux-transition recursion isometries
+#include "qops/qops.hpp"      // RenormBlock
+#include "qops/renorm_bs.hpp" // BlockC — the aux-transition recursion isometries
 
 namespace dmrg {
 
@@ -40,8 +40,8 @@ struct ElemOp {
 
 struct RdmResults {
     int K = 0;
-    std::vector<double> dm1a, dm1b;           // K·K, pyscf layout (see header comment)
-    std::vector<double> dm2aa, dm2ab, dm2bb;  // K⁴, pyscf layout
+    std::vector<double> dm1a, dm1b;          // K·K, pyscf layout (see header comment)
+    std::vector<double> dm2aa, dm2ab, dm2bb; // K⁴, pyscf layout
     // Largest deviation of the grouped evaluation from the per-element reference over every
     // element and rank; -1 unless the cross-check (config rdm_verify) ran.
     double verify_max_dev = -1.0;
@@ -52,15 +52,24 @@ struct RdmResults {
 // stored L/R blocks, vacuum blocks at the chain edges). The operator list must satisfy the
 // factorization limits above (≤1 elementary op on L, ≤2 normal-ordered on R); dot operators
 // are unrestricted. Returns 0 for structurally-forbidden patterns (missing sectors/blocks).
-double rdm_eval(const std::vector<ElemOp>& ops, const DotBlockVec& psi, const RenormBlock& Lb,
-                const RenormBlock& Rb, int b, int K);
+double rdm_eval(const std::vector<ElemOp>& ops,
+                const DotBlockVec& psi,
+                const RenormBlock& Lb,
+                const RenormBlock& Rb,
+                int b,
+                int K);
 
 // The shared contraction ⟨Ψ| (P^kL·O_L) ⊗ D1 ⊗ D2 ⊗ (P^kR·O_R) |Ψ⟩ over the block-sparse
 // two-site state (O_L/O_R nullable = identity; P^k = bra-sector parity, the residual of the
 // cross-factor Jordan-Wigner bookkeeping).
-double bond_sandwich(const DotBlockVec& psi, const std::vector<SecRange>& Ls,
-                     const std::vector<SecRange>& Rs, const BlockSparseOp* OL, int kL,
-                     const DenseMatrix& D1, const DenseMatrix& D2, const BlockSparseOp* OR2,
+double bond_sandwich(const DotBlockVec& psi,
+                     const std::vector<SecRange>& Ls,
+                     const std::vector<SecRange>& Rs,
+                     const BlockSparseOp* OL,
+                     int kL,
+                     const DenseMatrix& D1,
+                     const DenseMatrix& D2,
+                     const BlockSparseOp* OR2,
                      int kR);
 
 // The bond an operator list is evaluated at: min(second-smallest orbital, K−2). Repeated
@@ -74,14 +83,14 @@ int rdm_bond(const std::vector<ElemOp>& ops, int K);
 // on its R-pair's owner rank (elements over replicated data round-robin) and finish()
 // allreduces the partial arrays, so every rank returns the full result.
 class RdmPass {
-  public:
+public:
     // device: evaluate the grouped sandwich on the GPU (the run's own GPU mode; the host
     // evaluator stays the reference and runs whenever this is false).
     explicit RdmPass(int K, bool device = false);
     void bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb, int b);
     RdmResults finish();
 
-  private:
+private:
     int K_;
     // Internal accumulation in the NATURAL convention: g1[σ][p·K+q] = ⟨a†_{pσ} a_{qσ}⟩,
     // g2[c][((p·K+q)·K+r)·K+s] = ⟨a†_{pσ} a†_{qτ} a_{rτ} a_{sσ}⟩ with c ∈ {αα, αβ, ββ}.
@@ -92,7 +101,7 @@ class RdmPass {
     // group and demand counts that set the grouped sandwich's cost.
     double fetch_n_ = 0.0, fetch_doubles_ = 0.0;
     double group_n_ = 0.0, demand_n_ = 0.0;
-    double verify_max_ = 0.0;  // cross-check: worst |grouped - reference| so far (this rank)
+    double verify_max_ = 0.0; // cross-check: worst |grouped - reference| so far (this rank)
     bool device_ = false;
 };
 
@@ -106,7 +115,7 @@ class RdmPass {
 // aux operators are what stored families would have been). Fermionic cross-factor parities are
 // tracked exactly as in rdm_eval. Must be driven in FORWARD bond order.
 class SpatialMiPass {
-  public:
+public:
     explicit SpatialMiPass(int K);
     // Evaluate every pair (p, b+1) at bond b (p < b via the aux transitions, p = b on the c1
     // dot), then absorb orbital b into the aux set through cs_next = Cs[b] (the isometry the
@@ -116,11 +125,11 @@ class SpatialMiPass {
     // session's job (it owns the S1 values).
     std::vector<double> finish();
 
-  private:
+private:
     int K_;
-    std::vector<double> s2_;                            // pairwise two-orbital entropies
-    std::vector<std::array<BlockSparseOp, 16>> aux_;    // aux_[p][x*4+y] = E_xy(p) in the L basis
-    std::vector<bool> have_;                            // aux_[p] valid
+    std::vector<double> s2_;                         // pairwise two-orbital entropies
+    std::vector<std::array<BlockSparseOp, 16>> aux_; // aux_[p][x*4+y] = E_xy(p) in the L basis
+    std::vector<bool> have_;                         // aux_[p] valid
 };
 
-}  // namespace dmrg
+} // namespace dmrg

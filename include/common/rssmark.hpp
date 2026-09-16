@@ -17,12 +17,12 @@
 // the RSS-limit abort, so both see within-phase growth as well.
 namespace dmrg {
 
-double rss_vmrss_mb();  // current VmRSS in MB (0 if /proc unavailable)
-double rss_vmhwm_mb();  // peak VmRSS (VmHWM) in MB — kernel high-water, monotonic (0 if unavailable)
+double rss_vmrss_mb(); // current VmRSS in MB (0 if /proc unavailable)
+double rss_vmhwm_mb(); // peak VmRSS (VmHWM) in MB — kernel high-water, monotonic (0 if unavailable)
 
-void rss_mark();       // fold the current VmRSS into the sweep peak (the sampler does this too)
-void rss_reset();      // per sweep: reset the sweep peak and the per-phase sweep table
-double rss_peak_mb();  // peak VmRSS since the last rss_reset (marks + samples)
+void rss_mark();      // fold the current VmRSS into the sweep peak (the sampler does this too)
+void rss_reset();     // per sweep: reset the sweep peak and the per-phase sweep table
+double rss_peak_mb(); // peak VmRSS since the last rss_reset (marks + samples)
 // Host memory of the MACHINE, in MB (0 if /proc is unavailable): total installed and currently
 // available. A cache that must not push a rank into swap sizes itself against a share of these.
 double rss_mem_total_mb();
@@ -30,9 +30,9 @@ double rss_mem_available_mb();
 
 // Phase stack. Thread-local: the sampler reads the stack of the thread that called
 // rss_sampler_start (the sweep driver's thread); other threads' pushes are inert.
-void rss_phase_push(const char* name);  // `name` must outlive the phase (string literals)
+void rss_phase_push(const char* name); // `name` must outlive the phase (string literals)
 void rss_phase_pop();
-void rss_phase_clear();  // run entry: drop stale entries left by an exception unwinding past a push
+void rss_phase_clear(); // run entry: drop stale entries left by an exception unwinding past a push
 // Innermost active phase name, nullptr when none. Any accounting that happens deep inside a shared
 // helper (a transport, an allocator) can name the phase that is actually paying for it without the
 // caller having to thread a label through.
@@ -55,10 +55,10 @@ struct RssPhase {
 // message naming rank, bond and phase instead of a silent cgroup OOM kill).
 void rss_sampler_start(const std::string& tag, long alarm_mb, long limit_mb, int period_ms);
 void rss_sampler_stop();
-void rss_set_bond(int b);  // current bond: alarm/abort lines + reset of the per-bond peak table
+void rss_set_bond(int b); // current bond: alarm/abort lines + reset of the per-bond peak table
 
-using RssPeaks = std::vector<std::pair<std::string, double>>;  // (phase path, peak MB), descending
-RssPeaks rss_phase_peaks_sweep();  // since the last rss_reset
-RssPeaks rss_phase_peaks_bond();   // since the last rss_set_bond
+using RssPeaks = std::vector<std::pair<std::string, double>>; // (phase path, peak MB), descending
+RssPeaks rss_phase_peaks_sweep();                             // since the last rss_reset
+RssPeaks rss_phase_peaks_bond();                              // since the last rss_set_bond
 
-}  // namespace dmrg
+} // namespace dmrg

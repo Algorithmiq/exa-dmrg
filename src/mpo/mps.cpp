@@ -7,7 +7,7 @@ namespace dmrg {
 MPS make_product_mps(const std::vector<int>& occ) {
     const Basis phys = site_basis();
     MPS mps;
-    SZ acc(0, 0);  // accumulated quantum number on the left bond
+    SZ acc(0, 0); // accumulated quantum number on the left bond
     for (int p : occ) {
         MPSTensor t;
         t.phys = phys;
@@ -22,7 +22,8 @@ MPS make_product_mps(const std::vector<int>& occ) {
 }
 
 double overlap(const MPS& bra, const MPS& ket) {
-    if (bra.size() != ket.size()) return 0.0;
+    if (bra.size() != ket.size())
+        return 0.0;
 
     // Transfer environment at the current bond: bond sector q -> matrix of shape
     // (bra bond dim at q) x (ket bond dim at q). Start at the trivial left bond.
@@ -37,12 +38,14 @@ double overlap(const MPS& bra, const MPS& ket) {
         for (const auto& [qL, E] : env) {
             const int aLi = A.left.find(qL);
             const int bLi = B.left.find(qL);
-            if (aLi < 0 || bLi < 0) continue;
+            if (aLi < 0 || bLi < 0)
+                continue;
 
             for (int p = 0; p < A.phys.size(); ++p) {
                 const DenseMatrix* Ab = A.block(aLi, p);
                 const DenseMatrix* Bb = B.block(bLi, p);
-                if (!Ab || !Bb) continue;
+                if (!Ab || !Bb)
+                    continue;
 
                 // res = A_block^T * E * B_block  -> (aRight x bRight).
                 const DenseMatrix res = matmul(matmul(transpose(*Ab), E), *Bb);
@@ -51,7 +54,8 @@ double overlap(const MPS& bra, const MPS& ket) {
                 auto it = next.find(qR);
                 if (it == next.end()) {
                     next.emplace(qR, res);
-                } else {
+                }
+                else {
                     DenseMatrix& acc = it->second;
                     for (std::size_t n = 0; n < acc.data().size(); ++n)
                         acc.data()[n] += res.data()[n];
@@ -63,8 +67,9 @@ double overlap(const MPS& bra, const MPS& ket) {
 
     const SZ tgt = bra.target();
     auto it = env.find(tgt);
-    if (it == env.end()) return 0.0;
+    if (it == env.end())
+        return 0.0;
     return it->second(0, 0);
 }
 
-}  // namespace dmrg
+} // namespace dmrg

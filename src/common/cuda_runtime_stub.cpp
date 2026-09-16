@@ -5,6 +5,8 @@
 
 namespace dmrg {
 
-bool cuda_available() { return false; }
+bool cuda_available() {
+    return false;
+}
 
-}  // namespace dmrg
+} // namespace dmrg

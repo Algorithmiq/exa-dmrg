@@ -9,7 +9,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "common/cuda_runtime.hpp"  // cuda_available
+#include "common/cuda_runtime.hpp" // cuda_available
 #include "common/fcidump.hpp"
 #include "qops/session.hpp"
 
@@ -23,7 +23,7 @@ void gate(bool ok, const char* what) {
         ++failures;
     }
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) {
@@ -46,24 +46,23 @@ int main(int argc, char** argv) {
         QopsSession sess(fd, fd.nelec, 0, so);
         const double e = sess.compute(64, 4);
         const RdmResults& r = sess.rdms();
-        auto d1 = [&](const std::vector<double>& g, int p, int q) {
-            return g[static_cast<std::size_t>(p) * K + q];
-        };
+        auto d1 = [&](const std::vector<double>& g, int p, int q) { return g[static_cast<std::size_t>(p) * K + q]; };
         auto d2 = [&](const std::vector<double>& g, int p, int q, int rr, int s) {
             return g[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
         };
-        std::printf("batch budget %ld MB: grouped vs reference max dev %.3e\n", batch_mb,
-                    r.verify_max_dev);
+        std::printf("batch budget %ld MB: grouped vs reference max dev %.3e\n", batch_mb, r.verify_max_dev);
         gate(r.verify_max_dev >= 0.0, "cross-check ran");
         gate(r.verify_max_dev < 1e-12, "grouped evaluation matches the per-element reference");
         double tra = 0.0;
-        for (int p = 0; p < K; ++p) tra += d1(r.dm1a, p, p);
+        for (int p = 0; p < K; ++p)
+            tra += d1(r.dm1a, p, p);
         gate(std::fabs(tra - fd.nelec / 2.0) < 1e-8, "Tr dm1a != Na");
         double mx = 0.0;
         for (int p = 0; p < K; ++p)
             for (int q = 0; q < K; ++q) {
                 double t = 0.0;
-                for (int rr = 0; rr < K; ++rr) t += d2(r.dm2ab, p, q, rr, rr);
+                for (int rr = 0; rr < K; ++rr)
+                    t += d2(r.dm2ab, p, q, rr, rr);
                 mx = std::max(mx, std::fabs(t - (fd.nelec / 2.0) * d1(r.dm1a, p, q)));
             }
         gate(mx < 1e-7, "dm2ab partial trace");
@@ -71,21 +70,19 @@ int main(int argc, char** argv) {
         double erec = fd.ecore;
         for (int p = 0; p < K; ++p)
             for (int q = 0; q < K; ++q)
-                erec += fd.h1e[static_cast<std::size_t>(p) * K + q] *
-                        (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
+                erec += fd.h1e[static_cast<std::size_t>(p) * K + q] * (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
         for (int p = 0; p < K; ++p)
             for (int q = 0; q < K; ++q)
                 for (int rr = 0; rr < K; ++rr)
                     for (int s = 0; s < K; ++s) {
-                        const double g =
-                            fd.h2e[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
-                        if (g == 0.0) continue;
-                        erec += 0.5 * g *
-                                (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) +
-                                 d2(r.dm2ab, p, q, rr, s) + d2(r.dm2ab, rr, s, p, q));
+                        const double g = fd.h2e[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
+                        if (g == 0.0)
+                            continue;
+                        erec += 0.5 * g
+                                * (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) + d2(r.dm2ab, p, q, rr, s)
+                                   + d2(r.dm2ab, rr, s, p, q));
                     }
-        std::printf("energy reconstruction (batch %ld MB): %.10f vs %.10f (d=%.2e)\n", batch_mb,
-                    erec, e, erec - e);
+        std::printf("energy reconstruction (batch %ld MB): %.10f vs %.10f (d=%.2e)\n", batch_mb, erec, e, erec - e);
         gate(std::fabs(erec - e) < 1e-8, "energy reconstruction");
     }
     std::printf(failures ? "test_qops_rdm_gpu: %d FAILED\n" : "test_qops_rdm_gpu: OK\n", failures);

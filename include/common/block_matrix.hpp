@@ -15,12 +15,11 @@ namespace dmrg {
 // delta_q. Blocks are dense (bra_dim x ket_dim) matrices keyed by the pair of
 // sector indices (bra sector, ket sector).
 class BlockMatrix {
-  public:
-    using Key = std::pair<int, int>;  // (bra sector index, ket sector index)
+public:
+    using Key = std::pair<int, int>; // (bra sector index, ket sector index)
 
     BlockMatrix() = default;
-    BlockMatrix(Basis bra, Basis ket, SZ delta_q)
-        : bra_(std::move(bra)), ket_(std::move(ket)), delta_q_(delta_q) {}
+    BlockMatrix(Basis bra, Basis ket, SZ delta_q) : bra_(std::move(bra)), ket_(std::move(ket)), delta_q_(delta_q) {}
 
     const Basis& bra() const { return bra_; }
     const Basis& ket() const { return ket_; }
@@ -40,7 +39,7 @@ class BlockMatrix {
 
     void scale(double s);
 
-  private:
+private:
     Basis bra_;
     Basis ket_;
     SZ delta_q_{};
@@ -54,4 +53,4 @@ BlockMatrix multiply(const BlockMatrix& A, const BlockMatrix& B);
 // Sum of two operators with identical bra, ket and delta_q.
 BlockMatrix add(const BlockMatrix& A, const BlockMatrix& B);
 
-}  // namespace dmrg
+} // namespace dmrg

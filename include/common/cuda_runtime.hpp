@@ -8,4 +8,4 @@ namespace dmrg {
 // batched-GEMM/complementary-operator executors are in qops/, the MPO GpuMatvec is in mpo/).
 bool cuda_available();
 
-}  // namespace dmrg
+} // namespace dmrg

@@ -18,20 +18,26 @@ using namespace dmrg;
 
 namespace {
 double mad(const DenseMatrix& A, const DenseMatrix& B) {
-    if (A.rows() != B.rows() || A.cols() != B.cols()) return 1e9;
+    if (A.rows() != B.rows() || A.cols() != B.cols())
+        return 1e9;
     double m = 0.0;
     for (std::size_t n = 0; n < A.data().size(); ++n)
         m = std::max(m, std::fabs(A.data()[n] - B.data()[n]));
     return m;
 }
 int locb(const ExplicitBlock& B, int g) {
-    for (int a = 0; a < B.nloc(); ++a) if (B.orbs[a] == g) return a;
+    for (int a = 0; a < B.nloc(); ++a)
+        if (B.orbs[a] == g)
+            return a;
     return -1;
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::printf("usage: %s <fcidump>\n", argv[0]); return 2; }
+    if (argc < 2) {
+        std::printf("usage: %s <fcidump>\n", argv[0]);
+        return 2;
+    }
     const FCIDUMP fd = read_fcidump(argv[1]);
     const int K = fd.norb;
     const Integrals ints{&fd};
@@ -39,12 +45,14 @@ int main(int argc, char** argv) {
 
     auto complement = [&](int lo, int hi) {
         std::vector<int> v;
-        for (int o = 0; o < K; ++o) if (o < lo || o > hi) v.push_back(o);
+        for (int o = 0; o < K; ++o)
+            if (o < lo || o > hi)
+                v.push_back(o);
         return v;
     };
 
     RenormBlock R = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
-    for (int p = K - 2; p >= 1; --p) {  // prepend p; stop at 1 so {0} stays external
+    for (int p = K - 2; p >= 1; --p) { // prepend p; stop at 1 so {0} stays external
         R = grow_renorm_left(R, p, ints, complement(p, K - 1), DenseMatrix());
         const ExplicitBlock E = build_explicit_block(R.e.orbs);
         const std::vector<int> ext = complement(p, K - 1);
@@ -70,11 +78,21 @@ int main(int argc, char** argv) {
             }
         dH = mad(R.Hd(), block_hamiltonian(E, ints));
         std::printf("prepend %d (orbs %d..%d): a %.1e S %.1e P %.1e Q %.1e H %.1e\n",
-                    p, R.e.orbs.front(), R.e.orbs.back(), dE, dS, dP, dQ, dH);
+                    p,
+                    R.e.orbs.front(),
+                    R.e.orbs.back(),
+                    dE,
+                    dS,
+                    dP,
+                    dQ,
+                    dH);
         if (dE >= 1e-12 || dS >= 1e-12 || dP >= 1e-12 || dQ >= 1e-12 || dH >= 1e-12)
             ++failures;
     }
-    if (failures == 0) { std::printf("test_qops_renorm_left: OK\n"); return 0; }
+    if (failures == 0) {
+        std::printf("test_qops_renorm_left: OK\n");
+        return 0;
+    }
     std::printf("FAIL\n");
     return 1;
 }

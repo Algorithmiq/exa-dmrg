@@ -11,12 +11,12 @@
 #include <cstdlib>
 #include <vector>
 
-#include "qops/cuda_comp.hpp"
-#include "qops/cuda_gemm.hpp"  // GpuBondCtx (Stage 3 device-resident-operator reference test)
-#include "common/cuda_runtime.hpp"  // cuda_available()
+#include "common/cuda_runtime.hpp" // cuda_available()
 #include "common/fcidump.hpp"
 #include "common/matrix.hpp"
 #include "qops/comp.hpp"
+#include "qops/cuda_comp.hpp"
+#include "qops/cuda_gemm.hpp" // GpuBondCtx (Stage 3 device-resident-operator reference test)
 #include "qops/qops.hpp"
 
 using namespace dmrg;
@@ -25,7 +25,8 @@ namespace {
 std::vector<int> complement(int K, int lo, int hi) {
     std::vector<int> v;
     for (int o = 0; o < K; ++o)
-        if (o < lo || o > hi) v.push_back(o);
+        if (o < lo || o > hi)
+            v.push_back(o);
     return v;
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
@@ -35,23 +36,36 @@ double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     return d;
 }
 RenormBlock cap_block(RenormBlock blk, int Mmax) {
-    if (blk.dim() <= Mmax) return blk;
+    if (blk.dim() <= Mmax)
+        return blk;
     const int stride = (blk.dim() + Mmax - 1) / Mmax;
     std::vector<int> keep;
-    for (int i = 0; i < blk.dim(); i += stride) keep.push_back(i);
+    for (int i = 0; i < blk.dim(); i += stride)
+        keep.push_back(i);
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
-    for (int c = 0; c < static_cast<int>(keep.size()); ++c) C(keep[c], c) = 1.0;
+    for (int c = 0; c < static_cast<int>(keep.size()); ++c)
+        C(keep[c], c) = 1.0;
     return truncate_block(blk, C);
 }
 
-double gpu_diff(int K, const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
-                const Integrals& ints, int nel, int sz, unsigned long seed, bool sys_normal) {
+double gpu_diff(int K,
+                const RenormBlock& Lb,
+                int c1,
+                const RenormBlock& Rb,
+                int c2,
+                const Integrals& ints,
+                int nel,
+                int sz,
+                unsigned long seed,
+                bool sys_normal) {
     const DenseMatrix none;
     const RenormBlock SS = grow_renorm(Lb, c1, ints, complement(K, 0, c1), none);
     const RenormBlock EE = grow_renorm_left(Rb, c2, ints, complement(K, c2, K - 1), none);
     DenseMatrix Psi(SS.dim(), EE.dim(), 0.0);
     auto rnd = [&]() {
-        seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
         return static_cast<double>(seed % 20001) / 10000.0 - 1.0;
     };
     for (int l = 0; l < SS.dim(); ++l)
@@ -106,15 +120,18 @@ double gpu_diff(int K, const RenormBlock& Lb, int c1, const RenormBlock& Rb, int
     // The shell keeps the operator M-diagonal, so the block-sparse Davidson preconditioner (diagonal_bs,
     // used in the GPU solve path) must be identical to the materialized build. Guards diagonal_bs, which the
     // matvec comparison above does not exercise.
-    const double d_diag = maxdiff(fbS.diagonal_bs().to_dense(4 * fbS.ML, 4 * fbS.MR),
-                                  fb.diagonal_bs().to_dense(4 * fb.ML, 4 * fb.MR));
+    const double d_diag =
+        maxdiff(fbS.diagonal_bs().to_dense(4 * fbS.ML, 4 * fbS.MR), fb.diagonal_bs().to_dense(4 * fb.ML, 4 * fb.MR));
 
     return std::max({d_up, d_ctx, d_shell, d_diag});
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::printf("usage: %s <fcidump>\n", argv[0]); return 2; }
+    if (argc < 2) {
+        std::printf("usage: %s <fcidump>\n", argv[0]);
+        return 2;
+    }
     if (!cuda_available()) {
         std::printf("SKIP: test_qops_gpu (no CUDA device)\n");
         return 0;
@@ -142,12 +159,21 @@ int main(int argc, char** argv) {
         const double dNC = gpu_diff(K, L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, 12345u + b, /*sys_normal=*/true);
         const double dCN = gpu_diff(K, L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, 12345u + b, /*sys_normal=*/false);
         const double d = std::max(dNC, dCN);
-        std::printf("bond %d: Ldim %d Rdim %d  max|GpuCompBs − apply_bs| = %.3e (NC %.1e CN %.1e)\n", b,
-                    L.dim(), Rb.dim(), d, dNC, dCN);
-        if (d >= 1e-10 || !std::isfinite(d)) ++failures;
+        std::printf("bond %d: Ldim %d Rdim %d  max|GpuCompBs − apply_bs| = %.3e (NC %.1e CN %.1e)\n",
+                    b,
+                    L.dim(),
+                    Rb.dim(),
+                    d,
+                    dNC,
+                    dCN);
+        if (d >= 1e-10 || !std::isfinite(d))
+            ++failures;
     }
 
-    if (failures == 0) { std::printf("test_qops_gpu: OK\n"); return 0; }
+    if (failures == 0) {
+        std::printf("test_qops_gpu: OK\n");
+        return 0;
+    }
     std::printf("FAIL\n");
     return 1;
 }

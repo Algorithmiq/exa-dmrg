@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 
-#include "common/cprof.hpp"    // bsmerge/pack|xfer|unpack — the flat-merge split (reduceSH row)
-#include "qops/cuda_gemm.hpp"  // qops_nccl_available / gpu_allreduce_host_region — NVLink flat merge
+#include "common/cprof.hpp"   // bsmerge/pack|xfer|unpack — the flat-merge split (reduceSH row)
+#include "qops/cuda_gemm.hpp" // qops_nccl_available / gpu_allreduce_host_region — NVLink flat merge
 #include "qops/mpi.hpp"
 #include "qops/serialize.hpp"
 
@@ -45,7 +45,8 @@ unsigned long long structure_hash(const std::vector<BlockSparseOp*>& ops, std::s
 void union_merge(const std::vector<BlockSparseOp*>& ops) {
     const MpiCtx& mpi = qops_mpi();
     std::ostringstream os;
-    for (const BlockSparseOp* op : ops) write_bsop(os, *op);
+    for (const BlockSparseOp* op : ops)
+        write_bsop(os, *op);
     const std::string mine = os.str();
     std::vector<BlockSparseOp> acc(ops.size());
     std::string recv;
@@ -56,7 +57,8 @@ void union_merge(const std::vector<BlockSparseOp*>& ops) {
         if (r == mpi.rank) {
             qops_bcast_bytes(const_cast<char*>(mine.data()), static_cast<std::size_t>(n), r);
             blob = &mine;
-        } else {
+        }
+        else {
             recv.assign(static_cast<std::size_t>(n), '\0');
             qops_bcast_bytes(recv.data(), static_cast<std::size_t>(n), r);
             blob = &recv;
@@ -64,10 +66,12 @@ void union_merge(const std::vector<BlockSparseOp*>& ops) {
         std::istringstream is(*blob);
         for (std::size_t i = 0; i < ops.size(); ++i) {
             BlockSparseOp part = read_bsop(is);
-            if (part.nblocks()) bs_axpy(acc[i], part, 1.0);
+            if (part.nblocks())
+                bs_axpy(acc[i], part, 1.0);
         }
     }
-    for (std::size_t i = 0; i < ops.size(); ++i) *ops[i] = std::move(acc[i]);
+    for (std::size_t i = 0; i < ops.size(); ++i)
+        *ops[i] = std::move(acc[i]);
 }
 
 // Structural key-union padding: exchange every rank's block KEY lists (bra,ket,rows,cols — a few
@@ -102,7 +106,8 @@ void pad_to_union(const std::vector<BlockSparseOp*>& ops) {
             recv.assign(static_cast<std::size_t>(n), 0);
             qops_bcast_bytes(recv.data(), recv.size() * sizeof(int), r);
             keys = &recv;
-        } else {
+        }
+        else {
             qops_bcast_bytes(mine.data(), mine.size() * sizeof(int), r);
         }
         std::size_t k = 0;
@@ -118,8 +123,9 @@ void pad_to_union(const std::vector<BlockSparseOp*>& ops) {
     // and never rank-merged.)
     for (std::size_t i = 0; i < ops.size(); ++i) {
         BlockSparseOp& op = *ops[i];
-        std::map<std::pair<int, int>, int> have;  // (bra,ket) → local block index
-        for (int b = 0; b < op.nblocks(); ++b) have[{op.bra[b], op.ket[b]}] = b;
+        std::map<std::pair<int, int>, int> have; // (bra,ket) → local block index
+        for (int b = 0; b < op.nblocks(); ++b)
+            have[{op.bra[b], op.ket[b]}] = b;
         BlockSparseOp out;
         out.bra.reserve(uni[i].size());
         out.ket.reserve(uni[i].size());
@@ -128,8 +134,10 @@ void pad_to_union(const std::vector<BlockSparseOp*>& ops) {
             out.bra.push_back(kv.first.first);
             out.ket.push_back(kv.first.second);
             const auto it = have.find(kv.first);
-            if (it != have.end()) out.blk.push_back(std::move(op.blk[it->second]));
-            else out.blk.emplace_back(kv.second.first, kv.second.second, 0.0);
+            if (it != have.end())
+                out.blk.push_back(std::move(op.blk[it->second]));
+            else
+                out.blk.emplace_back(kv.second.first, kv.second.second, 0.0);
         }
         op.bra = std::move(out.bra);
         op.ket = std::move(out.ket);
@@ -137,11 +145,12 @@ void pad_to_union(const std::vector<BlockSparseOp*>& ops) {
     }
 }
 
-}  // namespace
+} // namespace
 
 void qops_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
     const MpiCtx& mpi = qops_mpi();
-    if (mpi.size <= 1 || ops.empty()) return;
+    if (mpi.size <= 1 || ops.empty())
+        return;
     // FLAT path when every rank passes the SAME block structure (the common case: S and the grow
     // S/H are built structure-complete on every rank via zero-weighted off-owner contributions, so
     // only the VALUES are partial). Pack each block's data contiguously in list order — an
@@ -151,23 +160,32 @@ void qops_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
     std::size_t total = 0;
     unsigned long long h = 0;
     bool flat = false;
-    { CProfScope _s("bsmerge/sync");  // structure hash + the agree RENDEZVOUS — rank skew waits here
-      h = structure_hash(ops, total);
-      flat = qops_all_agree_u64(h); }
+    {
+        CProfScope _s("bsmerge/sync"); // structure hash + the agree RENDEZVOUS — rank skew waits here
+        h = structure_hash(ops, total);
+        flat = qops_all_agree_u64(h);
+    }
     if (!flat) {
         // Divergent partial structures: pad every rank to the block-key UNION (zero fills) and
         // order canonically, then take the flat path below — missing contributions sum as zeros.
-        { CProfScope _pd("bsmerge/pad");
-          pad_to_union(ops); }
-        { CProfScope _s2("bsmerge/sync");
-          h = structure_hash(ops, total);
-          flat = qops_all_agree_u64(h); }
+        {
+            CProfScope _pd("bsmerge/pad");
+            pad_to_union(ops);
+        }
+        {
+            CProfScope _s2("bsmerge/sync");
+            h = structure_hash(ops, total);
+            flat = qops_all_agree_u64(h);
+        }
     }
     if (flat) {
         // Per-block offsets once (sequential prefix scan), then the pack/unpack copies run
         // OpenMP-parallel — a single-thread memcpy over the GB-scale S/H merge is itself seconds
         // per sweep. The buffer is deliberately UNINITIALIZED (the pack writes every double).
-        struct Seg { double* p; std::size_t n, off; };
+        struct Seg {
+            double* p;
+            std::size_t n, off;
+        };
         std::vector<Seg> segs;
         std::size_t off = 0;
         for (BlockSparseOp* op : ops)
@@ -177,26 +195,29 @@ void qops_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
                 off += d.size();
             }
         std::unique_ptr<double[]> buf(new double[total ? total : 1]);
-        { CProfScope _p("bsmerge/pack");
+        {
+            CProfScope _p("bsmerge/pack");
 #pragma omp parallel for schedule(dynamic, 16)
-          for (long i = 0; i < static_cast<long>(segs.size()); ++i)
-              std::copy(segs[i].p, segs[i].p + segs[i].n, buf.get() + segs[i].off);
+            for (long i = 0; i < static_cast<long>(segs.size()); ++i)
+                std::copy(segs[i].p, segs[i].p + segs[i].n, buf.get() + segs[i].off);
         }
         // Transport: with an NCCL comm up, the flat sum goes H2D → NVLink allreduce → D2H
         // (MPI.md §4.1 — the grow-S/H merge is pure transfer, and the containerized host MPI
         // moves it through shared-memory copy-in/copy-out at a fraction of NVLink's rate).
         // qops_nccl_available() is rank-uniform (collectively voted at bootstrap), so every
         // rank takes the same branch.
-        { CProfScope _x("bsmerge/xfer");
-          if (qops_nccl_available())
-              gpu_allreduce_host_region(buf.get(), total);
-          else
-              qops_allreduce_sum(buf.get(), total);
+        {
+            CProfScope _x("bsmerge/xfer");
+            if (qops_nccl_available())
+                gpu_allreduce_host_region(buf.get(), total);
+            else
+                qops_allreduce_sum(buf.get(), total);
         }
-        { CProfScope _u("bsmerge/unpack");
+        {
+            CProfScope _u("bsmerge/unpack");
 #pragma omp parallel for schedule(dynamic, 16)
-          for (long i = 0; i < static_cast<long>(segs.size()); ++i)
-              std::copy(buf.get() + segs[i].off, buf.get() + segs[i].off + segs[i].n, segs[i].p);
+            for (long i = 0; i < static_cast<long>(segs.size()); ++i)
+                std::copy(buf.get() + segs[i].off, buf.get() + segs[i].off + segs[i].n, segs[i].p);
         }
         return;
     }
@@ -206,4 +227,4 @@ void qops_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
     union_merge(ops);
 }
 
-}  // namespace dmrg
+} // namespace dmrg

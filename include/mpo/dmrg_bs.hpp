@@ -2,15 +2,14 @@
 
 #include <vector>
 
-#include "mpo/dmrg.hpp"
 #include "common/fcidump.hpp"
+#include "mpo/dmrg.hpp"
 
 namespace dmrg {
 
 // Block-sparse two-site DMRG (M3a-2b). Same result as run_dmrg (the dense
 // engine), exploiting quantum-number block structure for speed.
-DMRGResult run_dmrg_bs(const FCIDUMP& fd, int n_elec, int two_sz,
-                       const DMRGParams& params);
+DMRGResult run_dmrg_bs(const FCIDUMP& fd, int n_elec, int two_sz, const DMRGParams& params);
 
 // Block-sparse DMRG engine (M3a). Exploits quantum-number block structure in the
 // MPS, environments and effective Hamiltonian; verified against the dense engine.
@@ -20,4 +19,4 @@ DMRGResult run_dmrg_bs(const FCIDUMP& fd, int n_elec, int two_sz,
 // environment contraction. ecore is NOT included.
 double bs_determinant_energy(const FCIDUMP& fd, const std::vector<int>& occ);
 
-}  // namespace dmrg
+} // namespace dmrg

@@ -14,9 +14,11 @@ GpuMatvec::GpuMatvec(const GpuMatvecPlan&) : impl_(nullptr) {
     throw std::runtime_error("GpuMatvec: built without CUDA support (configure with USE_CUDA)");
 }
 GpuMatvec::~GpuMatvec() = default;
-int GpuMatvec::packed_size() const { return 0; }
+int GpuMatvec::packed_size() const {
+    return 0;
+}
 void GpuMatvec::apply(const double*, double*) {
     throw std::runtime_error("GpuMatvec: built without CUDA support");
 }
 
-}  // namespace dmrg
+} // namespace dmrg

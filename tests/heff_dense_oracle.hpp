@@ -15,7 +15,9 @@ namespace dmrg {
 // normal A,B on L and complementary P,Q on R (indexed by L, k_L² terms); sys_normal=false
 // flips it (normal A,B on R, complementary P,Q on L, indexed by R, k_R² terms). Both give
 // the same H; choosing the shorter block (dynamic NC/CN) makes the cost min(k_L,k_R)².
-DenseMatrix apply_heff_dense(const RenormBlock& L, const RenormBlock& R,
-                             const DenseMatrix& Psi, bool sys_normal = true);
+DenseMatrix apply_heff_dense(const RenormBlock& L,
+                             const RenormBlock& R,
+                             const DenseMatrix& Psi,
+                             bool sys_normal = true);
 
-}  // namespace dmrg
+} // namespace dmrg

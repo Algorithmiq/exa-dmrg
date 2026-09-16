@@ -1,19 +1,36 @@
+#include "common/linalg.hpp"
 #include <cstdio>
 #include <cstdlib>
-#include "common/linalg.hpp"
 
 #include <cassert>
 #include <stdexcept>
 
 // LAPACK (Fortran) symmetric eigensolver and SVD.
-extern "C" void dsyevd_(const char* jobz, const char* uplo, const int* n,
-                        double* a, const int* lda, double* w, double* work,
-                        const int* lwork, int* iwork, const int* liwork,
+extern "C" void dsyevd_(const char* jobz,
+                        const char* uplo,
+                        const int* n,
+                        double* a,
+                        const int* lda,
+                        double* w,
+                        double* work,
+                        const int* lwork,
+                        int* iwork,
+                        const int* liwork,
                         int* info);
-extern "C" void dgesdd_(const char* jobz, const int* m, const int* n, double* a,
-                        const int* lda, double* s, double* u, const int* ldu,
-                        double* vt, const int* ldvt, double* work,
-                        const int* lwork, int* iwork, int* info);
+extern "C" void dgesdd_(const char* jobz,
+                        const int* m,
+                        const int* n,
+                        double* a,
+                        const int* lda,
+                        double* s,
+                        double* u,
+                        const int* ldu,
+                        double* vt,
+                        const int* ldvt,
+                        double* work,
+                        const int* lwork,
+                        int* iwork,
+                        int* info);
 
 namespace dmrg {
 
@@ -22,7 +39,8 @@ void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs) 
     const int n = A.rows();
     evals.assign(n, 0.0);
     if (n == 0) {
-        if (evecs) *evecs = DenseMatrix();
+        if (evecs)
+            *evecs = DenseMatrix();
         return;
     }
 
@@ -41,20 +59,21 @@ void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs) 
     int lwork = -1, liwork = -1, iwq = 0;
     double wq = 0.0;
     dsyevd_(&jobz, &uplo, &n, a.data(), &n, evals.data(), &wq, &lwork, &iwq, &liwork, &info);
-    if (info != 0) throw std::runtime_error("dsyevd workspace query failed");
+    if (info != 0)
+        throw std::runtime_error("dsyevd workspace query failed");
 
     lwork = static_cast<int>(wq);
     liwork = iwq;
     std::vector<double> work(lwork > 0 ? lwork : 1);
     std::vector<int> iwork(liwork > 0 ? liwork : 1);
-    dsyevd_(&jobz, &uplo, &n, a.data(), &n, evals.data(), work.data(), &lwork, iwork.data(),
-            &liwork, &info);
+    dsyevd_(&jobz, &uplo, &n, a.data(), &n, evals.data(), work.data(), &lwork, iwork.data(), &liwork, &info);
     if (info != 0) {
-        if (std::getenv("CD_REG")) {  // audit: name the failure mode, not just the symptom
+        if (std::getenv("CD_REG")) { // audit: name the failure mode, not just the symptom
             std::size_t nan = 0;
-            for (double v : a) if (v != v) ++nan;
-            std::fprintf(stderr, "[cd-dev] dsyevd info=%d n=%d nan_in_matrix=%zu\n",
-                         static_cast<int>(info), n, nan);
+            for (double v : a)
+                if (v != v)
+                    ++nan;
+            std::fprintf(stderr, "[cd-dev] dsyevd info=%d n=%d nan_in_matrix=%zu\n", static_cast<int>(info), n, nan);
         }
         throw std::runtime_error("dsyevd failed");
     }
@@ -75,8 +94,7 @@ double smallest_eigenvalue(const DenseMatrix& A) {
     return ev.front();
 }
 
-void svd(const DenseMatrix& A, DenseMatrix& U, std::vector<double>& s,
-         DenseMatrix& Vt) {
+void svd(const DenseMatrix& A, DenseMatrix& U, std::vector<double>& s, DenseMatrix& Vt) {
     const int m = A.rows();
     const int n = A.cols();
     const int k = m < n ? m : n;
@@ -90,11 +108,12 @@ void svd(const DenseMatrix& A, DenseMatrix& U, std::vector<double>& s,
     // LAPACK is column-major; build a column-major copy a[i + j*m] = A(i,j).
     std::vector<double> a(static_cast<std::size_t>(m) * n);
     for (int i = 0; i < m; ++i)
-        for (int j = 0; j < n; ++j) a[static_cast<std::size_t>(j) * m + i] = A(i, j);
+        for (int j = 0; j < n; ++j)
+            a[static_cast<std::size_t>(j) * m + i] = A(i, j);
 
     s.assign(k, 0.0);
-    std::vector<double> u(static_cast<std::size_t>(m) * k);   // col-major m x k
-    std::vector<double> vt(static_cast<std::size_t>(k) * n);  // col-major k x n
+    std::vector<double> u(static_cast<std::size_t>(m) * k);  // col-major m x k
+    std::vector<double> vt(static_cast<std::size_t>(k) * n); // col-major k x n
     std::vector<int> iwork(8 * static_cast<std::size_t>(k));
     const char jobz = 'S';
     const int lda = m, ldu = m, ldvt = k;
@@ -102,22 +121,50 @@ void svd(const DenseMatrix& A, DenseMatrix& U, std::vector<double>& s,
 
     int lwork = -1;
     double wq = 0.0;
-    dgesdd_(&jobz, &m, &n, a.data(), &lda, s.data(), u.data(), &ldu, vt.data(),
-            &ldvt, &wq, &lwork, iwork.data(), &info);
-    if (info != 0) throw std::runtime_error("dgesdd workspace query failed");
+    dgesdd_(&jobz,
+            &m,
+            &n,
+            a.data(),
+            &lda,
+            s.data(),
+            u.data(),
+            &ldu,
+            vt.data(),
+            &ldvt,
+            &wq,
+            &lwork,
+            iwork.data(),
+            &info);
+    if (info != 0)
+        throw std::runtime_error("dgesdd workspace query failed");
 
     lwork = static_cast<int>(wq);
     std::vector<double> work(lwork > 0 ? lwork : 1);
-    dgesdd_(&jobz, &m, &n, a.data(), &lda, s.data(), u.data(), &ldu, vt.data(),
-            &ldvt, work.data(), &lwork, iwork.data(), &info);
-    if (info != 0) throw std::runtime_error("dgesdd failed");
+    dgesdd_(&jobz,
+            &m,
+            &n,
+            a.data(),
+            &lda,
+            s.data(),
+            u.data(),
+            &ldu,
+            vt.data(),
+            &ldvt,
+            work.data(),
+            &lwork,
+            iwork.data(),
+            &info);
+    if (info != 0)
+        throw std::runtime_error("dgesdd failed");
 
     U = DenseMatrix(m, k, 0.0);
     for (int i = 0; i < m; ++i)
-        for (int j = 0; j < k; ++j) U(i, j) = u[static_cast<std::size_t>(j) * m + i];
+        for (int j = 0; j < k; ++j)
+            U(i, j) = u[static_cast<std::size_t>(j) * m + i];
     Vt = DenseMatrix(k, n, 0.0);
     for (int i = 0; i < k; ++i)
-        for (int j = 0; j < n; ++j) Vt(i, j) = vt[static_cast<std::size_t>(j) * k + i];
+        for (int j = 0; j < n; ++j)
+            Vt(i, j) = vt[static_cast<std::size_t>(j) * k + i];
 }
 
-}  // namespace dmrg
+} // namespace dmrg

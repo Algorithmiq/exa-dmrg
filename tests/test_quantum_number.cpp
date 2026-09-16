@@ -7,7 +7,7 @@ using dmrg::SZ;
 
 int main() {
     const SZ up(1, 1);    // one spin-up electron
-    const SZ down(1, -1);  // one spin-down electron
+    const SZ down(1, -1); // one spin-down electron
 
     // Fusion (additive).
     CHECK((up + down) == SZ(2, 0));

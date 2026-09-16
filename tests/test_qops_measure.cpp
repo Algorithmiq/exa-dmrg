@@ -18,24 +18,36 @@
 using namespace dmrg;
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::printf("usage: %s <fcidump>\n", argv[0]); return 2; }
+    if (argc < 2) {
+        std::printf("usage: %s <fcidump>\n", argv[0]);
+        return 2;
+    }
     const FCIDUMP fd = read_fcidump(argv[1]);
     int failures = 0;
-    QopsOptions o;  // defaults: CPU path
+    QopsOptions o; // defaults: CPU path
 
     // Energy reference from the core C++ runner (the session must reproduce it exactly).
     const double e0 = run_dmrg_qops(fd, fd.nelec, 0, 64, 3, o);
 
-    for (const bool ooc : {false, true}) {  // in-RAM retention and the on-disk (pager) retention
+    for (const bool ooc : {false, true}) { // in-RAM retention and the on-disk (pager) retention
         QopsOptions so;
         so.ooc = ooc;
         QopsSession sess(fd, fd.nelec, 0, so);
         const double es = sess.compute(64, 3);
-        const double s2s = sess.measure_s2();  // post-run pass over the retained MPS
-        std::printf("singlet (ooc=%d): E = %.10f  <S^2> = %.3e  dw = %.3e\n", ooc ? 1 : 0, es,
-                    s2s, sess.discarded_weight());
-        if (std::fabs(es - e0) > 1e-9) { std::printf("  session energy differs\n"); ++failures; }
-        if (!(std::fabs(s2s) < 1e-8)) { std::printf("  singlet <S^2> != 0\n"); ++failures; }
+        const double s2s = sess.measure_s2(); // post-run pass over the retained MPS
+        std::printf("singlet (ooc=%d): E = %.10f  <S^2> = %.3e  dw = %.3e\n",
+                    ooc ? 1 : 0,
+                    es,
+                    s2s,
+                    sess.discarded_weight());
+        if (std::fabs(es - e0) > 1e-9) {
+            std::printf("  session energy differs\n");
+            ++failures;
+        }
+        if (!(std::fabs(s2s) < 1e-8)) {
+            std::printf("  singlet <S^2> != 0\n");
+            ++failures;
+        }
         // Discarded weight: at lossless bond dimension every decimation keeps the full trace.
         if (!(sess.discarded_weight() >= 0.0 && sess.discarded_weight() < 1e-12)) {
             std::printf("  lossless dw != 0 (%.3e)\n", sess.discarded_weight());
@@ -56,7 +68,10 @@ int main(int argc, char** argv) {
             tot += v;
         }
         std::printf("singlet (ooc=%d): total S1 = %.6f\n", ooc ? 1 : 0, tot);
-        if (!(tot > 1e-6)) { std::printf("  correlated state, zero total entropy\n"); ++failures; }
+        if (!(tot > 1e-6)) {
+            std::printf("  correlated state, zero total entropy\n");
+            ++failures;
+        }
         // Spin-orbital entropies: 2 per spatial orbital, each in [0, ln 2], and the spatial
         // entropy obeys subadditivity S1(i) <= S1(i,alpha) + S1(i,beta).
         const std::vector<double> s1s = sess.spin_orbital_entropy();
@@ -67,8 +82,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < fd.norb; ++i) {
             const double sa = s1s[static_cast<std::size_t>(i) * 2];
             const double sb = s1s[static_cast<std::size_t>(i) * 2 + 1];
-            if (!(sa >= 0.0 && sa <= std::log(2.0) + 1e-12 && sb >= 0.0 &&
-                  sb <= std::log(2.0) + 1e-12)) {
+            if (!(sa >= 0.0 && sa <= std::log(2.0) + 1e-12 && sb >= 0.0 && sb <= std::log(2.0) + 1e-12)) {
                 std::printf("  spin-orbital entropy out of [0, ln2]\n");
                 ++failures;
             }
@@ -82,13 +96,23 @@ int main(int argc, char** argv) {
         bool threw = false;
         try {
             sess.measure_s2();
-        } catch (const std::exception&) {
+        }
+        catch (const std::exception&) {
             threw = true;
         }
-        if (!threw) { std::printf("  measure after cleanup did not throw\n"); ++failures; }
-        if (sess.has_mps()) { std::printf("  has_mps after cleanup\n"); ++failures; }
+        if (!threw) {
+            std::printf("  measure after cleanup did not throw\n");
+            ++failures;
+        }
+        if (sess.has_mps()) {
+            std::printf("  has_mps after cleanup\n");
+            ++failures;
+        }
         const double es2 = sess.compute(16, 2);
-        if (!(es2 > es - 1.0) || !sess.has_mps()) { std::printf("  recompute failed\n"); ++failures; }
+        if (!(es2 > es - 1.0) || !sess.has_mps()) {
+            std::printf("  recompute failed\n");
+            ++failures;
+        }
     }
 
     // Triplet sector: the lowest (4, 2Sz=2) state has S = 1 → ⟨S²⟩ = 2.
@@ -97,7 +121,10 @@ int main(int argc, char** argv) {
         const double e1 = sess.compute(64, 3);
         const double s2t = sess.measure_s2();
         std::printf("triplet sector: E = %.10f  <S^2> = %.10f\n", e1, s2t);
-        if (!(std::fabs(s2t - 2.0) < 1e-8)) { std::printf("  triplet <S^2> != 2\n"); ++failures; }
+        if (!(std::fabs(s2t - 2.0) < 1e-8)) {
+            std::printf("  triplet <S^2> != 2\n");
+            ++failures;
+        }
     }
 
     // Truncated run: a real truncation must report a positive discarded weight.
@@ -111,7 +138,10 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (failures == 0) { std::printf("test_qops_measure: OK\n"); return 0; }
+    if (failures == 0) {
+        std::printf("test_qops_measure: OK\n");
+        return 0;
+    }
     std::printf("FAIL\n");
     return 1;
 }

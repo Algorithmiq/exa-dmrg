@@ -26,12 +26,11 @@ void gate(bool ok, const char* what) {
         ++failures;
     }
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::printf("usage: %s <h4 fcidump> <h2 fcidump> [<li fcidump>] [<beh2 fcidump>]\n",
-                    argv[0]);
+        std::printf("usage: %s <h4 fcidump> <h2 fcidump> [<li fcidump>] [<beh2 fcidump>]\n", argv[0]);
         return 2;
     }
     const FCIDUMP fd = read_fcidump(argv[1]);
@@ -51,9 +50,7 @@ int main(int argc, char** argv) {
         QopsSession sess(fd, fd.nelec, 0, so);
         const double e = sess.compute(64, 4);
         const RdmResults& r = sess.rdms();
-        auto d1 = [&](const std::vector<double>& g, int p, int q) {
-            return g[static_cast<std::size_t>(p) * K + q];
-        };
+        auto d1 = [&](const std::vector<double>& g, int p, int q) { return g[static_cast<std::size_t>(p) * K + q]; };
         auto d2 = [&](const std::vector<double>& g, int p, int q, int rr, int s) {
             return g[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
         };
@@ -74,15 +71,15 @@ int main(int argc, char** argv) {
             for (int q = 0; q < K; ++q)
                 for (int rr = 0; rr < K; ++rr)
                     for (int s = 0; s < K; ++s)
-                        mx = std::max(mx, std::fabs(d2(r.dm2aa, p, q, rr, s) +
-                                                    d2(r.dm2aa, rr, q, p, s)));
+                        mx = std::max(mx, std::fabs(d2(r.dm2aa, p, q, rr, s) + d2(r.dm2aa, rr, q, p, s)));
         gate(mx < 1e-8, "dm2aa antisymmetry");
         // Partial-trace sum rule: Σ_r dm2ab[p,q,r,r] = N_b · dm1a[p,q].
         mx = 0.0;
         for (int p = 0; p < K; ++p)
             for (int q = 0; q < K; ++q) {
                 double t = 0.0;
-                for (int rr = 0; rr < K; ++rr) t += d2(r.dm2ab, p, q, rr, rr);
+                for (int rr = 0; rr < K; ++rr)
+                    t += d2(r.dm2ab, p, q, rr, rr);
                 mx = std::max(mx, std::fabs(t - (fd.nelec / 2.0) * d1(r.dm1a, p, q)));
             }
         gate(mx < 1e-7, "dm2ab partial trace");
@@ -90,25 +87,24 @@ int main(int argc, char** argv) {
         double erec = fd.ecore;
         for (int p = 0; p < K; ++p)
             for (int q = 0; q < K; ++q)
-                erec += fd.h1e[static_cast<std::size_t>(p) * K + q] *
-                        (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
+                erec += fd.h1e[static_cast<std::size_t>(p) * K + q] * (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
         for (int p = 0; p < K; ++p)
             for (int q = 0; q < K; ++q)
                 for (int rr = 0; rr < K; ++rr)
                     for (int s = 0; s < K; ++s) {
-                        const double g =
-                            fd.h2e[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
-                        if (g == 0.0) continue;
-                        erec += 0.5 * g *
-                                (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) +
-                                 d2(r.dm2ab, p, q, rr, s) + d2(r.dm2ab, rr, s, p, q));
+                        const double g = fd.h2e[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
+                        if (g == 0.0)
+                            continue;
+                        erec += 0.5 * g
+                                * (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) + d2(r.dm2ab, p, q, rr, s)
+                                   + d2(r.dm2ab, rr, s, p, q));
                     }
-        std::printf("energy reconstruction (ooc=%d): %.10f vs %.10f (d=%.2e)\n", ooc ? 1 : 0,
-                    erec, e, erec - e);
+        std::printf("energy reconstruction (ooc=%d): %.10f vs %.10f (d=%.2e)\n", ooc ? 1 : 0, erec, e, erec - e);
         gate(std::fabs(erec - e) < 1e-8, "energy reconstruction");
         // <S^2> from the RDM contraction with W = 1 (singlet: 0).
         std::vector<double> W(static_cast<std::size_t>(K) * K, 0.0);
-        for (int p = 0; p < K; ++p) W[static_cast<std::size_t>(p) * K + p] = 1.0;
+        for (int p = 0; p < K; ++p)
+            W[static_cast<std::size_t>(p) * K + p] = 1.0;
         const double s2 = sess.measure_s2_ovlp(W);
         gate(std::fabs(s2) < 1e-7, "measure_s2_ovlp(identity) != 0 for the singlet");
         // Mutual information vs the partial-trace truth (== Block2).
@@ -126,8 +122,9 @@ int main(int argc, char** argv) {
         mx = 0.0;
         for (int u = 0; u < n2; ++u)
             for (int v = 0; v < n2; ++v) {
-                mx = std::max(mx, std::fabs(ms[static_cast<std::size_t>(u) * n2 + v] -
-                                            ms[static_cast<std::size_t>(v) * n2 + u]));
+                mx = std::max(
+                    mx,
+                    std::fabs(ms[static_cast<std::size_t>(u) * n2 + v] - ms[static_cast<std::size_t>(v) * n2 + u]));
                 mn = std::min(mn, ms[static_cast<std::size_t>(u) * n2 + v]);
                 top = std::max(top, ms[static_cast<std::size_t>(u) * n2 + v]);
             }
@@ -141,12 +138,14 @@ int main(int argc, char** argv) {
         sess.compute(64, 4);
         const double n_full = [&] {
             double t = 0.0;
-            for (int p = 0; p < K; ++p) t += sess.rdms().dm1a[static_cast<std::size_t>(p) * K + p];
+            for (int p = 0; p < K; ++p)
+                t += sess.rdms().dm1a[static_cast<std::size_t>(p) * K + p];
             return t;
         }();
-        sess.project(4, 3);  // truncated — RDMs must be recomputed for the NEW state
+        sess.project(4, 3); // truncated — RDMs must be recomputed for the NEW state
         double t = 0.0;
-        for (int p = 0; p < K; ++p) t += sess.rdms().dm1a[static_cast<std::size_t>(p) * K + p];
+        for (int p = 0; p < K; ++p)
+            t += sess.rdms().dm1a[static_cast<std::size_t>(p) * K + p];
         gate(std::fabs(t - n_full) < 1e-6, "post-project dm1a trace (recompute happened)");
         sess.cleanup();
     }
@@ -177,34 +176,30 @@ int main(int argc, char** argv) {
     if (argc >= 4) {
         const FCIDUMP fd3 = read_fcidump(argv[3]);
         const int K3 = fd3.norb;
-        const double e_fci = -7.425173090475;  // pyscf FCI on this fcidump (see tests/data)
+        const double e_fci = -7.425173090475; // pyscf FCI on this fcidump (see tests/data)
         QopsSession sess(fd3, fd3.nelec, fd3.ms2, QopsOptions{});
         const double e = sess.compute(64, 8);
         const RdmResults& r = sess.rdms();
-        auto d1 = [&](const std::vector<double>& g, int p, int q) {
-            return g[static_cast<std::size_t>(p) * K3 + q];
-        };
+        auto d1 = [&](const std::vector<double>& g, int p, int q) { return g[static_cast<std::size_t>(p) * K3 + q]; };
         auto d2 = [&](const std::vector<double>& g, int p, int q, int rr, int s) {
             return g[((static_cast<std::size_t>(p) * K3 + q) * K3 + rr) * K3 + s];
         };
         double erec = fd3.ecore;
         for (int p = 0; p < K3; ++p)
             for (int q = 0; q < K3; ++q)
-                erec += fd3.h1e[static_cast<std::size_t>(p) * K3 + q] *
-                        (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
+                erec += fd3.h1e[static_cast<std::size_t>(p) * K3 + q] * (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
         for (int p = 0; p < K3; ++p)
             for (int q = 0; q < K3; ++q)
                 for (int rr = 0; rr < K3; ++rr)
                     for (int s = 0; s < K3; ++s) {
-                        const double g =
-                            fd3.h2e[((static_cast<std::size_t>(p) * K3 + q) * K3 + rr) * K3 + s];
-                        if (g == 0.0) continue;
-                        erec += 0.5 * g *
-                                (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) +
-                                 d2(r.dm2ab, p, q, rr, s) + d2(r.dm2ab, rr, s, p, q));
+                        const double g = fd3.h2e[((static_cast<std::size_t>(p) * K3 + q) * K3 + rr) * K3 + s];
+                        if (g == 0.0)
+                            continue;
+                        erec += 0.5 * g
+                                * (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) + d2(r.dm2ab, p, q, rr, s)
+                                   + d2(r.dm2ab, rr, s, p, q));
                     }
-        std::printf("Li CAS(5,3): E %.10f (FCI %.10f)  E_rec %.10f (d=%.2e)\n", e, e_fci, erec,
-                    erec - e);
+        std::printf("Li CAS(5,3): E %.10f (FCI %.10f)  E_rec %.10f (d=%.2e)\n", e, e_fci, erec, erec - e);
         gate(std::fabs(e - e_fci) < 1e-8, "Li ground-state energy (cold-start excited trap)");
         gate(std::fabs(erec - e) < 1e-8, "Li energy reconstruction (retained-state identity)");
         sess.cleanup();
@@ -220,7 +215,7 @@ int main(int argc, char** argv) {
     if (argc >= 5) {
         const FCIDUMP fd4 = read_fcidump(argv[4]);
         const int K4 = fd4.norb;
-        const double e_fci = -15.761755689744;  // pyscf FCI on this fcidump (see tests/data)
+        const double e_fci = -15.761755689744; // pyscf FCI on this fcidump (see tests/data)
         for (const int bd : {12, 16, 64}) {
             QopsSession sess(fd4, fd4.nelec, fd4.ms2, QopsOptions{});
             const double e = sess.compute(bd, 8);
@@ -234,22 +229,25 @@ int main(int argc, char** argv) {
             double erec = fd4.ecore;
             for (int p = 0; p < K4; ++p)
                 for (int q = 0; q < K4; ++q)
-                    erec += fd4.h1e[static_cast<std::size_t>(p) * K4 + q] *
-                            (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
+                    erec += fd4.h1e[static_cast<std::size_t>(p) * K4 + q] * (d1(r.dm1a, q, p) + d1(r.dm1b, q, p));
             for (int p = 0; p < K4; ++p)
                 for (int q = 0; q < K4; ++q)
                     for (int rr = 0; rr < K4; ++rr)
                         for (int s = 0; s < K4; ++s) {
-                            const double g =
-                                fd4.h2e[((static_cast<std::size_t>(p) * K4 + q) * K4 + rr) * K4 + s];
-                            if (g == 0.0) continue;
-                            erec += 0.5 * g *
-                                    (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) +
-                                     d2(r.dm2ab, p, q, rr, s) + d2(r.dm2ab, rr, s, p, q));
+                            const double g = fd4.h2e[((static_cast<std::size_t>(p) * K4 + q) * K4 + rr) * K4 + s];
+                            if (g == 0.0)
+                                continue;
+                            erec += 0.5 * g
+                                    * (d2(r.dm2aa, p, q, rr, s) + d2(r.dm2bb, p, q, rr, s) + d2(r.dm2ab, p, q, rr, s)
+                                       + d2(r.dm2ab, rr, s, p, q));
                         }
             const double s2 = sess.measure_s2();
             std::printf("BeH2 CAS(4,4) bd=%d: E %.10f (FCI %.10f)  E_rec d=%.2e  <S^2> %.2e\n",
-                        bd, e, e_fci, erec - e, s2);
+                        bd,
+                        e,
+                        e_fci,
+                        erec - e,
+                        s2);
             gate(std::fabs(e - e_fci) < 1e-8, "BeH2 ground-state energy");
             gate(std::fabs(erec - e) < 1e-8, "BeH2 energy reconstruction");
             gate(std::fabs(s2) < 1e-7, "BeH2 <S^2> (singlet must not read back as triplet)");
@@ -257,7 +255,10 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (failures == 0) { std::printf("test_qops_rdm: OK\n"); return 0; }
+    if (failures == 0) {
+        std::printf("test_qops_rdm: OK\n");
+        return 0;
+    }
     std::printf("FAIL (%d)\n", failures);
     return 1;
 }

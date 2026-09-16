@@ -20,16 +20,16 @@ Basis site_basis();
 // in the MPO using the parity operator.
 struct SiteOperators {
     Basis basis;
-    BlockMatrix identity;  // I
-    BlockMatrix cre_up;    // a^dag_up   (delta_q = (+1, +1))
-    BlockMatrix cre_dn;    // a^dag_dn   (delta_q = (+1, -1))
-    BlockMatrix des_up;    // a_up       (delta_q = (-1, -1))
-    BlockMatrix des_dn;    // a_dn       (delta_q = (-1, +1))
-    BlockMatrix parity;    // (-1)^N = diag(1, -1, -1, 1)
-    BlockMatrix n_up;      // a^dag_up a_up
-    BlockMatrix n_dn;      // a^dag_dn a_dn
+    BlockMatrix identity; // I
+    BlockMatrix cre_up;   // a^dag_up   (delta_q = (+1, +1))
+    BlockMatrix cre_dn;   // a^dag_dn   (delta_q = (+1, -1))
+    BlockMatrix des_up;   // a_up       (delta_q = (-1, -1))
+    BlockMatrix des_dn;   // a_dn       (delta_q = (-1, +1))
+    BlockMatrix parity;   // (-1)^N = diag(1, -1, -1, 1)
+    BlockMatrix n_up;     // a^dag_up a_up
+    BlockMatrix n_dn;     // a^dag_dn a_dn
 };
 
 SiteOperators make_site_operators();
 
-}  // namespace dmrg
+} // namespace dmrg

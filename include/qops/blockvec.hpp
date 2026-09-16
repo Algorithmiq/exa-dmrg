@@ -5,7 +5,7 @@
 
 #include "common/matrix.hpp"
 #include "common/quantum_number.hpp"
-#include "qops/blocksparse.hpp"  // SecRange
+#include "qops/blocksparse.hpp" // SecRange
 
 namespace dmrg {
 
@@ -21,15 +21,17 @@ namespace dmrg {
 // iterate them in lockstep.
 struct BlockVec {
     struct Blk {
-        int r0, c0;     // start row / col of this block in the dense (nrow×ncol) layout
-        DenseMatrix m;  // dense sub-block, rowSec.len × colSec.len
+        int r0, c0;    // start row / col of this block in the dense (nrow×ncol) layout
+        DenseMatrix m; // dense sub-block, rowSec.len × colSec.len
     };
     std::vector<Blk> blocks;
 
     // Extract the QN-allowed blocks of a dense matrix: block (i,j) is kept iff
     // rowSecs[i].q + colSecs[j].q == target. (D's forbidden entries are expected to be zero.)
-    static BlockVec from_dense(const DenseMatrix& D, const std::vector<SecRange>& rowSecs,
-                               const std::vector<SecRange>& colSecs, SZ target);
+    static BlockVec from_dense(const DenseMatrix& D,
+                               const std::vector<SecRange>& rowSecs,
+                               const std::vector<SecRange>& colSecs,
+                               SZ target);
     // Scatter back to a dense (nrow×ncol) matrix (forbidden entries stay 0).
     DenseMatrix to_dense(int nrow, int ncol) const;
 
@@ -37,10 +39,10 @@ struct BlockVec {
     long stored() const;
 };
 
-double dot(const BlockVec& a, const BlockVec& b);         // Σ_ij a_ij·b_ij over stored blocks
-void axpy(BlockVec& y, double alpha, const BlockVec& x);  // y += alpha·x  (matching structure)
-void scal(BlockVec& v, double alpha);                     // v *= alpha
-double norm(const BlockVec& v);                           // sqrt(dot(v,v))
+double dot(const BlockVec& a, const BlockVec& b);        // Σ_ij a_ij·b_ij over stored blocks
+void axpy(BlockVec& y, double alpha, const BlockVec& x); // y += alpha·x  (matching structure)
+void scal(BlockVec& v, double alpha);                    // v *= alpha
+double norm(const BlockVec& v);                          // sqrt(dot(v,v))
 
 // Dot-resolved block-sparse wavefunction: the 16 centre-dot blocks B[c1*4+c2], each a BlockVec
 // over the L-block / R-block QN sectors (the M_L / M_R block bases, NOT the dot-extended 4M
@@ -49,18 +51,21 @@ double norm(const BlockVec& v);                           // sqrt(dot(v,v))
 // 4M_L×4M_R Ψ (row l*4+c1, col c2*M_R+r), block-sparse — only QN-allowed (l-sec, r-sec) blocks
 // are stored, per dot pair. The Davidson layer carries this as the wavefunction end-to-end.
 struct DotBlockVec {
-    std::array<BlockVec, 16> blk;  // blk[c1*4+c2]
+    std::array<BlockVec, 16> blk; // blk[c1*4+c2]
     bool empty() const {
         for (const BlockVec& b : blk)
-            if (!b.blocks.empty()) return false;
+            if (!b.blocks.empty())
+                return false;
         return true;
     }
 
     // From a dense 4M_L×4M_R Ψ, given the L-block and R-block sector ranges (over M_L / M_R) and
     // the target QN: dot pair (c1,c2) keeps (l-sec,j-sec) iff Lsec.q + Rsec.q == target - q_dot(c1)
     // - q_dot(c2). (For the matvec Ψ is built directly; this conversion is for init/validation.)
-    static DotBlockVec from_dense(const DenseMatrix& Psi, const std::vector<SecRange>& Lsecs,
-                                  const std::vector<SecRange>& Rsecs, SZ target);
+    static DotBlockVec from_dense(const DenseMatrix& Psi,
+                                  const std::vector<SecRange>& Lsecs,
+                                  const std::vector<SecRange>& Rsecs,
+                                  SZ target);
     DenseMatrix to_dense(int fourML, int fourMR) const;
     long stored() const;
 };
@@ -84,4 +89,4 @@ DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref);
 DenseMatrix density_sys(const DotBlockVec& psi, int ML, int MR);
 DenseMatrix density_env(const DotBlockVec& psi, int ML, int MR);
 
-}  // namespace dmrg
+} // namespace dmrg

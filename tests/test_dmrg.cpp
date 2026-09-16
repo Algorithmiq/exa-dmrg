@@ -1,8 +1,8 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "mpo/dmrg.hpp"
 #include "common/fcidump.hpp"
+#include "mpo/dmrg.hpp"
 #include "test_util.hpp"
 
 // Runs two-site DMRG and checks the ground-state energy against a PySCF FCI
@@ -25,7 +25,11 @@ int main(int argc, char** argv) {
         const dmrg::DMRGResult r = dmrg::run_dmrg(fd, fd.nelec, fd.ms2, p);
         const double ref = std::atof(argv[k + 1]);
         std::printf("%-24s E=%.12f  ref=%.12f  diff=%.2e  chi=%d  sweeps=%zu\n",
-                    argv[k], r.energy, ref, r.energy - ref, r.max_bond,
+                    argv[k],
+                    r.energy,
+                    ref,
+                    r.energy - ref,
+                    r.max_bond,
                     r.sweep_energies.size());
         CHECK_CLOSE(r.energy, ref, 1e-7);
     }

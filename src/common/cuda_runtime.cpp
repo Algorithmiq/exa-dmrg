@@ -10,8 +10,9 @@ namespace dmrg {
 
 bool cuda_available() {
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess) return false;
+    if (cudaGetDeviceCount(&n) != cudaSuccess)
+        return false;
     return n > 0;
 }
 
-}  // namespace dmrg
+} // namespace dmrg

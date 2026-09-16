@@ -11,7 +11,8 @@ namespace {
 // Fill a block deterministically so the dense comparison is meaningful.
 void fill(DenseMatrix& m, double base) {
     for (int i = 0; i < m.rows(); ++i)
-        for (int j = 0; j < m.cols(); ++j) m(i, j) = base + 10.0 * i + j;
+        for (int j = 0; j < m.cols(); ++j)
+            m(i, j) = base + 10.0 * i + j;
 }
 
 double max_abs_diff(const DenseMatrix& a, const DenseMatrix& b) {
@@ -22,16 +23,23 @@ double max_abs_diff(const DenseMatrix& a, const DenseMatrix& b) {
     return d;
 }
 
-}  // namespace
+} // namespace
 
 int main() {
     // --- DenseMatrix sanity --------------------------------------------------
     DenseMatrix A(2, 3), B(3, 2);
-    A(0, 0) = 1; A(0, 1) = 2; A(0, 2) = 3;
-    A(1, 0) = 4; A(1, 1) = 5; A(1, 2) = 6;
-    B(0, 0) = 1; B(0, 1) = 0;
-    B(1, 0) = 0; B(1, 1) = 1;
-    B(2, 0) = 1; B(2, 1) = 1;
+    A(0, 0) = 1;
+    A(0, 1) = 2;
+    A(0, 2) = 3;
+    A(1, 0) = 4;
+    A(1, 1) = 5;
+    A(1, 2) = 6;
+    B(0, 0) = 1;
+    B(0, 1) = 0;
+    B(1, 0) = 0;
+    B(1, 1) = 1;
+    B(2, 0) = 1;
+    B(2, 1) = 1;
     DenseMatrix C = matmul(A, B);
     CHECK(C.rows() == 2 && C.cols() == 2);
     CHECK_CLOSE(C(0, 0), 4.0, 1e-12);
@@ -46,7 +54,7 @@ int main() {
     Basis bk;
     bk.add(SZ(0, 0), 1);
     bk.add(SZ(1, 1), 2);
-    bk.add(SZ(1, 1), 1);  // merges into the existing sector
+    bk.add(SZ(1, 1), 1); // merges into the existing sector
     CHECK(bk.size() == 2);
     CHECK(bk.dim(1) == 3);
     CHECK(bk.total_dim() == 4);
@@ -57,9 +65,15 @@ int main() {
 
     // --- BlockMatrix multiply vs dense reference -----------------------------
     // K --B--> M --A--> L, each operator carrying delta_q = (1,1).
-    Basis K; K.add(SZ(0, 0), 1); K.add(SZ(1, 1), 2);
-    Basis M; M.add(SZ(1, 1), 2); M.add(SZ(2, 2), 1);
-    Basis L; L.add(SZ(2, 2), 1); L.add(SZ(3, 3), 2);
+    Basis K;
+    K.add(SZ(0, 0), 1);
+    K.add(SZ(1, 1), 2);
+    Basis M;
+    M.add(SZ(1, 1), 2);
+    M.add(SZ(2, 2), 1);
+    Basis L;
+    L.add(SZ(2, 2), 1);
+    L.add(SZ(3, 3), 2);
 
     BlockMatrix Bop(M, K, SZ(1, 1));
     fill(Bop.block_for(SZ(1, 1), SZ(0, 0)), 1.0);
@@ -80,7 +94,7 @@ int main() {
     CHECK_CLOSE(max_abs_diff(cd, ref), 0.0, 1e-12);
 
     // --- add and scale -------------------------------------------------------
-    BlockMatrix sum = add(Aop, Aop);  // 2 * Aop (uses Aop before scaling)
+    BlockMatrix sum = add(Aop, Aop); // 2 * Aop (uses Aop before scaling)
     BlockMatrix scaled = Aop;
     scaled.scale(2.0);
     CHECK_CLOSE(max_abs_diff(sum.to_dense(), scaled.to_dense()), 0.0, 1e-12);

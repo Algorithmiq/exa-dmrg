@@ -16,14 +16,14 @@ namespace dmrg {
 // (l*4 + c1), the ENV layout as (c*M_block + r). Slice `a` is block-sparse over (block sector,
 // kept sector): C_sys slice c1 holds C_a(l,m)=C(l*4+c1, m); C_env slice c holds C_a(r,m)=C(c*Dx+r,m).
 struct BlockC {
-    std::array<BlockSparseOp, 4> slice;  // slice[a] over (blockSecs, keptSecs)
-    std::vector<SecRange> blockSecs;     // sectors of the old block basis (M_block)
-    std::vector<SecRange> keptSecs;      // sectors of the kept basis (M_kept)
+    std::array<BlockSparseOp, 4> slice; // slice[a] over (blockSecs, keptSecs)
+    std::vector<SecRange> blockSecs;    // sectors of the old block basis (M_block)
+    std::vector<SecRange> keptSecs;     // sectors of the kept basis (M_kept)
     int blockDim = 0, keptDim = 0;
     bool sysSide = true;
 
-    bool empty() const { return keptDim == 0; }  // lossless (no truncation)
-    DenseMatrix to_dense() const;                // reconstruct the dense [4·blockDim × keptDim] C
+    bool empty() const { return keptDim == 0; } // lossless (no truncation)
+    DenseMatrix to_dense() const;               // reconstruct the dense [4·blockDim × keptDim] C
 };
 
 // Convert a dense truncation matrix C (sector_vecs output, sector-pure columns) to block-sparse
@@ -61,15 +61,25 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
 // quadratic in its values so partial channels would be wrong). The density is allreduced in
 // fixed order. λ = 0 or nullptr leaves the decimation byte-identical.
 struct NoiseSource {
-    std::vector<const BlockSparseOp*> ops;        // this rank's complete channels of the block
-    const std::vector<SecRange>* secs = nullptr;  // the block's sector ranges (op row/col basis)
-    double lambda = 0.0;                          // per-sweep amplitude (relative to tr ρ)
+    std::vector<const BlockSparseOp*> ops;       // this rank's complete channels of the block
+    const std::vector<SecRange>* secs = nullptr; // the block's sector ranges (op row/col basis)
+    double lambda = 0.0;                         // per-sweep amplitude (relative to tr ρ)
 };
 
-BlockC decimate_sys_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M,
-                       double* dw = nullptr, const NoiseSource* noise = nullptr);
-BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M,
-                       double* dw = nullptr, const NoiseSource* noise = nullptr);
+BlockC decimate_sys_bs(const DotBlockVec& psi,
+                       int ML,
+                       int MR,
+                       const std::vector<SZ>& qn,
+                       int M,
+                       double* dw = nullptr,
+                       const NoiseSource* noise = nullptr);
+BlockC decimate_env_bs(const DotBlockVec& psi,
+                       int ML,
+                       int MR,
+                       const std::vector<SZ>& qn,
+                       int M,
+                       double* dw = nullptr,
+                       const NoiseSource* noise = nullptr);
 
 // Block-sparse White wavefunction prediction (no dense Ψ). Mirrors predict_forward/backward but on
 // a DotBlockVec, using the BlockC dot-slices:
@@ -80,4 +90,4 @@ BlockC decimate_env_bs(const DotBlockVec& psi, int ML, int MR, const std::vector
 DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv);
 DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv);
 
-}  // namespace dmrg
+} // namespace dmrg

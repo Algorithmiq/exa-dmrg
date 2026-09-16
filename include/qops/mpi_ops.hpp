@@ -14,4 +14,4 @@ namespace dmrg {
 
 void qops_allreduce_bsops(const std::vector<BlockSparseOp*>& ops);
 
-}  // namespace dmrg
+} // namespace dmrg

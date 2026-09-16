@@ -49,20 +49,24 @@ struct BlockSparseOp {
     bool shell() const { return !vrows.empty(); }
     int brows(int i) const { return vrows.empty() ? blk[i].rows() : vrows[i]; }
     int bcols(int i) const { return vcols.empty() ? blk[i].cols() : vcols[i]; }
-    std::size_t elems() const {  // stored doubles (memory footprint)
+    std::size_t elems() const { // stored doubles (memory footprint)
         std::size_t n = 0;
-        for (const auto& b : blk) n += b.data().size();
+        for (const auto& b : blk)
+            n += b.data().size();
         return n;
     }
-    std::size_t velems() const {  // VIRTUAL doubles (GEMM / d_op footprint; == elems() unless shell)
-        if (vrows.empty()) return elems();
+    std::size_t velems() const { // VIRTUAL doubles (GEMM / d_op footprint; == elems() unless shell)
+        if (vrows.empty())
+            return elems();
         std::size_t n = 0;
         for (int i = 0; i < nblocks(); ++i)
             n += static_cast<std::size_t>(vrows[i]) * vcols[i];
         return n;
     }
-    DenseMatrix to_dense(const std::vector<SecRange>& braS, int braDim,
-                         const std::vector<SecRange>& ketS, int ketDim) const;
+    DenseMatrix to_dense(const std::vector<SecRange>& braS,
+                         int braDim,
+                         const std::vector<SecRange>& ketS,
+                         int ketDim) const;
 };
 
 // Build a block-sparse operator from a dense one by QUANTUM-NUMBER SELECTION (block-sparse
@@ -71,7 +75,8 @@ struct BlockSparseOp {
 // operator's allowed shifts `allowed_dq`; every such block is kept in full, all others are
 // structural zeros and dropped. An operator may carry several shifts (e.g. Q). braS/ketS are
 // the sector ranges of O's row/column basis. See op_allowed_dq() in qops.hpp for the shifts.
-BlockSparseOp to_blocksparse(const DenseMatrix& O, const std::vector<SecRange>& braS,
+BlockSparseOp to_blocksparse(const DenseMatrix& O,
+                             const std::vector<SecRange>& braS,
                              const std::vector<SecRange>& ketS,
                              const std::vector<SZ>& allowed_dq);
 
@@ -128,4 +133,4 @@ BlockSparseOp bs_stub_of(const BlockSparseOp& op);
 // Diagonal operator diag(d) (d length = basis dim) as block-sparse over `secs`.
 BlockSparseOp bs_diag(const std::vector<double>& d, const std::vector<SecRange>& secs);
 
-}  // namespace dmrg
+} // namespace dmrg

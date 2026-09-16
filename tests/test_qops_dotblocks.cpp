@@ -10,8 +10,8 @@
 
 #include "common/fcidump.hpp"
 #include "common/matrix.hpp"
-#include "qops/dotblocks.hpp"
 #include "heff_dense_oracle.hpp"
+#include "qops/dotblocks.hpp"
 #include "qops/qops.hpp"
 
 using namespace dmrg;
@@ -21,12 +21,14 @@ namespace {
 std::vector<int> complement(int K, int lo, int hi) {
     std::vector<int> v;
     for (int o = 0; o < K; ++o)
-        if (o < lo || o > hi) v.push_back(o);
+        if (o < lo || o > hi)
+            v.push_back(o);
     return v;
 }
 int locb(const RenormBlock& B, int g) {
     for (int a = 0; a < B.e.nloc(); ++a)
-        if (B.e.orbs[a] == g) return a;
+        if (B.e.orbs[a] == g)
+            return a;
     return -1;
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
@@ -36,10 +38,13 @@ double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     return d;
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::printf("usage: %s <fcidump>\n", argv[0]); return 2; }
+    if (argc < 2) {
+        std::printf("usage: %s <fcidump>\n", argv[0]);
+        return 2;
+    }
     const FCIDUMP fd = read_fcidump(argv[1]);
     const int K = fd.norb;
     const Integrals ints{&fd};
@@ -55,35 +60,32 @@ int main(int argc, char** argv) {
             X = grow_renorm(X, p, ints, complement(K, 0, p), none);
         const std::vector<int> ext = complement(K, 0, b);
 
-        const RenormBlock G = grow_renorm(X, b, ints, ext, none);  // materialized oracle
-        const SysDotOps Y = build_sys_dotblocks(X, b, ints, ext);  // direct dot-blocks
+        const RenormBlock G = grow_renorm(X, b, ints, ext, none); // materialized oracle
+        const SysDotOps Y = build_sys_dotblocks(X, b, ints, ext); // direct dot-blocks
 
         double d = 0.0;
         for (int i : Y.orbs)
             for (int s = 0; s < 2; ++s)
-                d = std::max(d, maxdiff(materialize(Y.cre.at({i, s})),
-                                        G.cred(locb(G, i), s)));
+                d = std::max(d, maxdiff(materialize(Y.cre.at({i, s})), G.cred(locb(G, i), s)));
         for (int i : Y.orbs)
             for (int j : Y.orbs)
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
                         // Base-only store (M2d): both sides keep the canonical half only.
                         if (i * 2 + s < j * 2 + t)
-                            d = std::max(d, maxdiff(materialize(Y.A.at({i, j, s, t})),
-                                                    G.A.at({i, j, s, t})));
+                            d = std::max(d, maxdiff(materialize(Y.A.at({i, j, s, t})), G.A.at({i, j, s, t})));
                         if (i * 2 + s <= j * 2 + t)
-                            d = std::max(d, maxdiff(materialize(Y.B.at({i, j, s, t})),
-                                                    G.B.at({i, j, s, t})));
+                            d = std::max(d, maxdiff(materialize(Y.B.at({i, j, s, t})), G.B.at({i, j, s, t})));
                     }
         for (int i : ext)
             for (int s = 0; s < 2; ++s)
                 d = std::max(d, maxdiff(materialize(Y.S.at({i, s})), G.S.at({i, s})));
         d = std::max(d, maxdiff(materialize(Y.H), G.Hd()));
 
-        std::printf("sys: grow {0..%d} by %d (M=%d): max|dotblocks - grow_renorm| = %.3e\n",
-                    b - 1, b, X.dim(), d);
+        std::printf("sys: grow {0..%d} by %d (M=%d): max|dotblocks - grow_renorm| = %.3e\n", b - 1, b, X.dim(), d);
         worst = std::max(worst, d);
-        if (d >= 1e-11) ++failures;
+        if (d >= 1e-11)
+            ++failures;
     }
 
     // Environment side: build {p+1..K-1}, then check growing leftward by p equals
@@ -100,8 +102,7 @@ int main(int argc, char** argv) {
         double d = 0.0;
         for (int i : Y.orbs)
             for (int s = 0; s < 2; ++s)
-                d = std::max(d, maxdiff(materialize_env(Y.cre.at({i, s})),
-                                        G.cred(locb(G, i), s)));
+                d = std::max(d, maxdiff(materialize_env(Y.cre.at({i, s})), G.cred(locb(G, i), s)));
         for (int i : ext)
             for (int s = 0; s < 2; ++s)
                 d = std::max(d, maxdiff(materialize_env(Y.S.at({i, s})), G.S.at({i, s})));
@@ -111,18 +112,21 @@ int main(int argc, char** argv) {
                     for (int t = 0; t < 2; ++t) {
                         // Base-only store (M2d): canonical half only.
                         if (i * 2 + s < j * 2 + t)
-                            d = std::max(d, maxdiff(materialize_env(Y.P.at({i, j, s, t})),
-                                                    G.P.at({i, j, s, t})));
+                            d = std::max(d, maxdiff(materialize_env(Y.P.at({i, j, s, t})), G.P.at({i, j, s, t})));
                         if (i * 2 + s <= j * 2 + t)
-                            d = std::max(d, maxdiff(materialize_env(Y.Q.at({i, j, s, t})),
-                                                    G.Q.at({i, j, s, t})));
+                            d = std::max(d, maxdiff(materialize_env(Y.Q.at({i, j, s, t})), G.Q.at({i, j, s, t})));
                     }
         d = std::max(d, maxdiff(materialize_env(Y.H), G.Hd()));
 
         std::printf("env: grow {%d..%d} by %d (M=%d): max|dotblocks - grow_renorm_left| = %.3e\n",
-                    p + 1, K - 1, p, X.dim(), d);
+                    p + 1,
+                    K - 1,
+                    p,
+                    X.dim(),
+                    d);
         worst = std::max(worst, d);
-        if (d >= 1e-11) ++failures;
+        if (d >= 1e-11)
+            ++failures;
     }
 
     // dynamic NC/CN at EVERY bond (incl. unequal block sizes): the 2-index family over
@@ -138,17 +142,21 @@ int main(int argc, char** argv) {
         unsigned long s = 7777u + b;
         for (int l = 0; l < SS.dim(); ++l)
             for (int r = 0; r < EE.dim(); ++r)
-                if (SS.qn[l].n + EE.qn[r].n == fd.nelec &&
-                    SS.qn[l].two_sz + EE.qn[r].two_sz == fd.ms2) {
-                    s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+                if (SS.qn[l].n + EE.qn[r].n == fd.nelec && SS.qn[l].two_sz + EE.qn[r].two_sz == fd.ms2) {
+                    s ^= s << 13;
+                    s ^= s >> 7;
+                    s ^= s << 17;
                     Psi(l, r) = (s % 20001) / 10000.0 - 1.0;
                 }
-        const double dcn = maxdiff(apply_heff_dense(SS, EE, Psi, false),
-                                   apply_heff_dense(SS, EE, Psi, true));
+        const double dcn = maxdiff(apply_heff_dense(SS, EE, Psi, false), apply_heff_dense(SS, EE, Psi, true));
         std::printf("NC/CN bond %d (k_L=%d k_R=%d): |CN-NC|=%.1e\n",
-                    b, (int)SS.e.orbs.size(), (int)EE.e.orbs.size(), dcn);
+                    b,
+                    (int)SS.e.orbs.size(),
+                    (int)EE.e.orbs.size(),
+                    dcn);
         worst = std::max(worst, dcn);
-        if (dcn >= 1e-11) ++failures;
+        if (dcn >= 1e-11)
+            ++failures;
     }
 
     if (failures == 0) {

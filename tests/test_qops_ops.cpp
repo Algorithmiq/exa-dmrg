@@ -32,7 +32,8 @@ void check(bool ok, const std::string& msg) {
 DenseMatrix anticomm(const DenseMatrix& A, const DenseMatrix& B) {
     DenseMatrix c = matmul(A, B);
     const DenseMatrix d = matmul(B, A);
-    for (std::size_t n = 0; n < c.data().size(); ++n) c.data()[n] += d.data()[n];
+    for (std::size_t n = 0; n < c.data().size(); ++n)
+        c.data()[n] += d.data()[n];
     return c;
 }
 
@@ -46,13 +47,15 @@ double max_abs_diff(const DenseMatrix& A, const DenseMatrix& B) {
 bool is_identity(const DenseMatrix& A) {
     for (int i = 0; i < A.rows(); ++i)
         for (int j = 0; j < A.cols(); ++j)
-            if (std::fabs(A(i, j) - (i == j ? 1.0 : 0.0)) > 1e-12) return false;
+            if (std::fabs(A(i, j) - (i == j ? 1.0 : 0.0)) > 1e-12)
+                return false;
     return true;
 }
 
 bool is_zero(const DenseMatrix& A) {
     for (double x : A.data())
-        if (std::fabs(x) > 1e-12) return false;
+        if (std::fabs(x) > 1e-12)
+            return false;
     return true;
 }
 
@@ -69,16 +72,18 @@ DenseMatrix restrict_sector(const DenseMatrix& H, int K, int n_elec, int two_sz)
             N += Nof[dd];
             Sz += Szof[dd];
         }
-        if (N == n_elec && Sz == two_sz) idxs.push_back(static_cast<int>(idx));
+        if (N == n_elec && Sz == two_sz)
+            idxs.push_back(static_cast<int>(idx));
     }
     const int D = static_cast<int>(idxs.size());
     DenseMatrix Hs(D, D, 0.0);
     for (int a = 0; a < D; ++a)
-        for (int b = 0; b < D; ++b) Hs(a, b) = H(idxs[a], idxs[b]);
+        for (int b = 0; b < D; ++b)
+            Hs(a, b) = H(idxs[a], idxs[b]);
     return Hs;
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 3) {
@@ -93,7 +98,7 @@ int main(int argc, char** argv) {
     // --- 1) Fermion algebra on a 2-orbital block (full Fock space) -----------
     {
         const ExplicitBlock b = build_explicit_block({0, 1});
-        const DenseMatrix Id(b.dim, b.dim, 0.0);  // template for size
+        const DenseMatrix Id(b.dim, b.dim, 0.0); // template for size
         for (int i = 0; i < 2; ++i)
             for (int j = 0; j < 2; ++j)
                 for (int s = 0; s < 2; ++s)
@@ -102,34 +107,32 @@ int main(int argc, char** argv) {
                         const DenseMatrix ac = anticomm(b.des[i][s], b.cre[j][t]);
                         const bool want_id = (i == j && s == t);
                         check(want_id ? is_identity(ac) : is_zero(ac),
-                              "{a,adag} canonical (i=" + std::to_string(i) + ",j=" +
-                                  std::to_string(j) + ",s=" + std::to_string(s) +
-                                  ",t=" + std::to_string(t) + ")");
+                              "{a,adag} canonical (i=" + std::to_string(i) + ",j=" + std::to_string(j)
+                                  + ",s=" + std::to_string(s) + ",t=" + std::to_string(t) + ")");
                         // {a_iσ, a_jτ} = 0
-                        check(is_zero(anticomm(b.des[i][s], b.des[j][t])),
-                              "{a,a}=0");
+                        check(is_zero(anticomm(b.des[i][s], b.des[j][t])), "{a,a}=0");
                     }
         std::printf("fermion algebra (2-orbital block): checked\n");
     }
 
     // --- 2) block Hamiltonian == build_full_hamiltonian (consistency) --------
     std::vector<int> all(K);
-    for (int i = 0; i < K; ++i) all[i] = i;
+    for (int i = 0; i < K; ++i)
+        all[i] = i;
     const ExplicitBlock full = build_explicit_block(all);
     const DenseMatrix Hq = block_hamiltonian(full, ints);
     const DenseMatrix Href = build_full_hamiltonian(fd);
     const double dconsist = max_abs_diff(Hq, Href);
-    std::printf("block_hamiltonian vs build_full_hamiltonian: max|diff| = %.2e\n",
-                dconsist);
+    std::printf("block_hamiltonian vs build_full_hamiltonian: max|diff| = %.2e\n", dconsist);
     check(dconsist < 1e-12, "block_hamiltonian matches build_full_hamiltonian");
 
     // --- 3) ground-state energy in the target sector == FCI ------------------
     const DenseMatrix Hs = restrict_sector(Hq, K, fd.nelec, fd.ms2);
     const double e0 = smallest_eigenvalue(Hs) + fd.ecore;
-    std::printf("qops block H ground energy = %.10f  (FCI %.10f, dE = %.2e)\n", e0,
-                fci, e0 - fci);
+    std::printf("qops block H ground energy = %.10f  (FCI %.10f, dE = %.2e)\n", e0, fci, e0 - fci);
     check(std::fabs(e0 - fci) < 1e-9, "qops block H ground energy == FCI");
 
-    if (failures == 0) std::printf("test_qops_ops: OK\n");
+    if (failures == 0)
+        std::printf("test_qops_ops: OK\n");
     return failures == 0 ? 0 : 1;
 }

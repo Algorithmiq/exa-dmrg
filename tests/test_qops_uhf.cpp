@@ -25,8 +25,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     const FCIDUMP fd = read_fcidump(argv[1]);
-    omp_set_num_threads(1);     // deterministic reductions
-    unsetenv("DMRG_QOPS_GPU");  // CPU matvec — deterministic
+    omp_set_num_threads(1);    // deterministic reductions
+    unsetenv("DMRG_QOPS_GPU"); // CPU matvec — deterministic
     unsetenv("DMRG_QOPS_OOC");
     const int M = 20, sweeps = 3;
 
@@ -41,8 +41,7 @@ int main(int argc, char** argv) {
     const double e_u = run_dmrg_qops(fu, fu.nelec, fu.ms2, M, sweeps);
 
     const double d = std::fabs(e_r - e_u);
-    const bool ok = (d == 0.0);  // identical blocks + deterministic run → bit-exact
-    std::printf("[uhf] E_restricted=%.12f  E_uhf(alpha=beta)=%.12f  |dE|=%.2e  %s\n", e_r, e_u, d,
-                ok ? "OK" : "FAIL");
+    const bool ok = (d == 0.0); // identical blocks + deterministic run → bit-exact
+    std::printf("[uhf] E_restricted=%.12f  E_uhf(alpha=beta)=%.12f  |dE|=%.2e  %s\n", e_r, e_u, d, ok ? "OK" : "FAIL");
     return ok ? 0 : 1;
 }

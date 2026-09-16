@@ -33,4 +33,4 @@ BlockC read_blockc(std::istream& is);
 void write_dotblockvec(std::ostream& os, const DotBlockVec& v);
 DotBlockVec read_dotblockvec(std::istream& is);
 
-}  // namespace dmrg
+} // namespace dmrg

@@ -14,9 +14,9 @@
 
 #include "common/fcidump.hpp"
 #include "common/matrix.hpp"
+#include "heff_dense_oracle.hpp" // apply_heff_dense (dense reference oracle)
 #include "qops/blockvec.hpp"
 #include "qops/comp.hpp"
-#include "heff_dense_oracle.hpp"  // apply_heff_dense (dense reference oracle)
 #include "qops/qops.hpp"
 
 using namespace dmrg;
@@ -25,16 +25,20 @@ namespace {
 std::vector<int> complement(int K, int lo, int hi) {
     std::vector<int> v;
     for (int o = 0; o < K; ++o)
-        if (o < lo || o > hi) v.push_back(o);
+        if (o < lo || o > hi)
+            v.push_back(o);
     return v;
 }
 RenormBlock cap_block(RenormBlock blk, int Mmax) {
-    if (blk.dim() <= Mmax) return blk;
+    if (blk.dim() <= Mmax)
+        return blk;
     const int stride = (blk.dim() + Mmax - 1) / Mmax;
     std::vector<int> keep;
-    for (int i = 0; i < blk.dim(); i += stride) keep.push_back(i);
+    for (int i = 0; i < blk.dim(); i += stride)
+        keep.push_back(i);
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
-    for (int c = 0; c < static_cast<int>(keep.size()); ++c) C(keep[c], c) = 1.0;
+    for (int c = 0; c < static_cast<int>(keep.size()); ++c)
+        C(keep[c], c) = 1.0;
     return truncate_block(blk, C);
 }
 double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
@@ -49,7 +53,8 @@ DenseMatrix heff_diagonal(const RenormBlock& L, const RenormBlock& R) {
     DenseMatrix d(L.dim(), R.dim(), 0.0);
     const DenseMatrix HL = L.Hd(), HR = R.Hd();
     for (int l = 0; l < L.dim(); ++l)
-        for (int r = 0; r < R.dim(); ++r) d(l, r) = HL(l, l) + HR(r, r);
+        for (int r = 0; r < R.dim(); ++r)
+            d(l, r) = HL(l, l) + HR(r, r);
     for (int i : L.e.orbs)
         for (int j : L.e.orbs)
             for (int s = 0; s < 2; ++s)
@@ -57,23 +62,33 @@ DenseMatrix heff_diagonal(const RenormBlock& L, const RenormBlock& R) {
                     // Base-only store (M2d): the (j,i) partner has the SAME diagonal
                     // (transposes share the diagonal) → ×2 off-diagonal-μ, ×1 diagonal.
                     const int mi = i * 2 + s, mj = j * 2 + t;
-                    if (mi > mj) continue;
+                    if (mi > mj)
+                        continue;
                     const double w = mi < mj ? 2.0 : 1.0;
                     const DenseMatrix B = L.B.at({i, j, s, t}), Q = R.Q.at({i, j, s, t});
                     for (int l = 0; l < L.dim(); ++l)
-                        for (int r = 0; r < R.dim(); ++r) d(l, r) += w * B(l, l) * Q(r, r);
+                        for (int r = 0; r < R.dim(); ++r)
+                            d(l, r) += w * B(l, l) * Q(r, r);
                 }
     return d;
 }
 std::vector<int> orbs_complement(int K, int lo, int hi) {
     std::vector<int> v;
     for (int o = 0; o < K; ++o)
-        if (o < lo || o > hi) v.push_back(o);
+        if (o < lo || o > hi)
+            v.push_back(o);
     return v;
 }
 
-double bs_diff(int K, const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2,
-               const Integrals& ints, int nel, int sz, unsigned long seed) {
+double bs_diff(int K,
+               const RenormBlock& Lb,
+               int c1,
+               const RenormBlock& Rb,
+               int c2,
+               const Integrals& ints,
+               int nel,
+               int sz,
+               unsigned long seed) {
     CompBatched fb;
     fb.build(build_comp(Lb, c1, Rb, c2, ints, nel, sz));
     const int nr = 4 * fb.ML, nc = 4 * fb.MR;
@@ -87,17 +102,20 @@ double bs_diff(int K, const RenormBlock& Lb, int c1, const RenormBlock& Rb, int 
     const RenormBlock EE = grow_renorm_left(Rb, c2, ints, orbs_complement(K, c2, K - 1), none);
 
     auto rnd = [&]() {
-        seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
         return static_cast<double>(seed % 20001) / 10000.0 - 1.0;
     };
     DenseMatrix Psi(nr, nc, 0.0);
     for (int a = 0; a < nr; ++a)
         for (int b = 0; b < nc; ++b)
-            if (qsys[a] + qenv[b] == target) Psi(a, b) = rnd();
+            if (qsys[a] + qenv[b] == target)
+                Psi(a, b) = rnd();
 
-    const DenseMatrix ref = apply_heff_dense(SS, EE, Psi);  // dense reference oracle
+    const DenseMatrix ref = apply_heff_dense(SS, EE, Psi); // dense reference oracle
     const DotBlockVec psi = DotBlockVec::from_dense(Psi, fb.h.sysSecs, fb.h.envSecs, target);
-    const DotBlockVec sig = fb.apply_bs(psi);  // block-sparse matvec
+    const DotBlockVec sig = fb.apply_bs(psi); // block-sparse matvec
     const double dmv = maxdiff(sig.to_dense(nr, nc), ref);
     // C2.1: block-sparse density matrices == dense Ψ Ψᵀ / Ψᵀ Ψ.
     const double drs = maxdiff(density_sys(psi, fb.ML, fb.MR), matmul(Psi, transpose(Psi)));
@@ -112,10 +130,13 @@ double bs_diff(int K, const RenormBlock& Lb, int c1, const RenormBlock& Rb, int 
     const double dplan = maxdiff(sigp.to_dense(nr, nc), sig.to_dense(nr, nc));
     return std::max({dmv, drs, dre, ddiag, dplan});
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::printf("usage: %s <fcidump>\n", argv[0]); return 2; }
+    if (argc < 2) {
+        std::printf("usage: %s <fcidump>\n", argv[0]);
+        return 2;
+    }
     // Single-thread BLAS: the dense reference (batched beta=1) needs it (matrix.hpp).
     setenv("OMP_NUM_THREADS", "1", 1);
     setenv("MKL_NUM_THREADS", "1", 1);
@@ -136,10 +157,14 @@ int main(int argc, char** argv) {
 
         const double d = bs_diff(K, L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, 31337u + b);
         std::printf("bond %d: max|apply_bs − apply| = %.3e\n", b, d);
-        if (d >= 1e-11 || !std::isfinite(d)) ++failures;
+        if (d >= 1e-11 || !std::isfinite(d))
+            ++failures;
     }
 
-    if (failures == 0) { std::printf("test_qops_bsmatvec: OK\n"); return 0; }
+    if (failures == 0) {
+        std::printf("test_qops_bsmatvec: OK\n");
+        return 0;
+    }
     std::printf("FAIL\n");
     return 1;
 }

@@ -22,25 +22,31 @@ inline int summary() {
     return 1;
 }
 
-}  // namespace dmrg_test
+} // namespace dmrg_test
 
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        if (!(cond)) {                                                    \
-            std::printf("CHECK failed: %s  (%s:%d)\n", #cond, __FILE__,   \
-                        __LINE__);                                        \
-            ++dmrg_test::failures();                                      \
-        }                                                                 \
-    } while (0)
+#define CHECK(cond)                                                                \
+    do {                                                                           \
+        if (!(cond)) {                                                             \
+            std::printf("CHECK failed: %s  (%s:%d)\n", #cond, __FILE__, __LINE__); \
+            ++dmrg_test::failures();                                               \
+        }                                                                          \
+    }                                                                              \
+    while (0)
 
-#define CHECK_CLOSE(a, b, tol)                                                  \
-    do {                                                                        \
-        const double _a = (a), _b = (b), _t = (tol);                            \
-        if (std::fabs(_a - _b) > _t) {                                          \
-            std::printf(                                                        \
-                "CHECK_CLOSE failed: %s ~ %s  (%.12g vs %.12g, tol %.3g)  "     \
-                "(%s:%d)\n",                                                    \
-                #a, #b, _a, _b, _t, __FILE__, __LINE__);                        \
-            ++dmrg_test::failures();                                            \
-        }                                                                       \
-    } while (0)
+#define CHECK_CLOSE(a, b, tol)                                                      \
+    do {                                                                            \
+        const double _a = (a), _b = (b), _t = (tol);                                \
+        if (std::fabs(_a - _b) > _t) {                                              \
+            std::printf("CHECK_CLOSE failed: %s ~ %s  (%.12g vs %.12g, tol %.3g)  " \
+                        "(%s:%d)\n",                                                \
+                        #a,                                                         \
+                        #b,                                                         \
+                        _a,                                                         \
+                        _b,                                                         \
+                        _t,                                                         \
+                        __FILE__,                                                   \
+                        __LINE__);                                                  \
+            ++dmrg_test::failures();                                                \
+        }                                                                           \
+    }                                                                               \
+    while (0)

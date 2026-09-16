@@ -22,7 +22,8 @@ DenseMatrix anticomm(const DenseMatrix& a, const DenseMatrix& b) {
 
 double max_abs(const DenseMatrix& a) {
     double m = 0.0;
-    for (double x : a.data()) m = std::max(m, std::fabs(x));
+    for (double x : a.data())
+        m = std::max(m, std::fabs(x));
     return m;
 }
 
@@ -33,7 +34,7 @@ double max_abs_diff(const DenseMatrix& a, const DenseMatrix& b) {
     return d;
 }
 
-}  // namespace
+} // namespace
 
 int main() {
     const SiteOperators op = make_site_operators();
@@ -60,13 +61,13 @@ int main() {
     CHECK_CLOSE(max_abs_diff(ad, transpose(cd)), 0.0, 1e-12);
 
     // Canonical fermion algebra on one site.
-    CHECK_CLOSE(max_abs_diff(anticomm(au, cu), I), 0.0, 1e-12);  // {a_up, a^d_up}=1
-    CHECK_CLOSE(max_abs_diff(anticomm(ad, cd), I), 0.0, 1e-12);  // {a_dn, a^d_dn}=1
-    CHECK_CLOSE(max_abs(anticomm(au, cd)), 0.0, 1e-12);          // {a_up, a^d_dn}=0
-    CHECK_CLOSE(max_abs(anticomm(au, ad)), 0.0, 1e-12);          // {a_up, a_dn}=0
-    CHECK_CLOSE(max_abs(anticomm(cu, cd)), 0.0, 1e-12);          // {a^d_up,a^d_dn}=0
-    CHECK_CLOSE(max_abs(matmul(au, au)), 0.0, 1e-12);            // a_up^2 = 0
-    CHECK_CLOSE(max_abs(matmul(cu, cu)), 0.0, 1e-12);            // (a^d_up)^2 = 0
+    CHECK_CLOSE(max_abs_diff(anticomm(au, cu), I), 0.0, 1e-12); // {a_up, a^d_up}=1
+    CHECK_CLOSE(max_abs_diff(anticomm(ad, cd), I), 0.0, 1e-12); // {a_dn, a^d_dn}=1
+    CHECK_CLOSE(max_abs(anticomm(au, cd)), 0.0, 1e-12);         // {a_up, a^d_dn}=0
+    CHECK_CLOSE(max_abs(anticomm(au, ad)), 0.0, 1e-12);         // {a_up, a_dn}=0
+    CHECK_CLOSE(max_abs(anticomm(cu, cd)), 0.0, 1e-12);         // {a^d_up,a^d_dn}=0
+    CHECK_CLOSE(max_abs(matmul(au, au)), 0.0, 1e-12);           // a_up^2 = 0
+    CHECK_CLOSE(max_abs(matmul(cu, cu)), 0.0, 1e-12);           // (a^d_up)^2 = 0
 
     // Number operators: n_s = a^dag_s a_s.
     CHECK_CLOSE(max_abs_diff(op.n_up.to_dense(), matmul(cu, au)), 0.0, 1e-12);
@@ -78,8 +79,8 @@ int main() {
     CHECK_CLOSE(P(1, 1), -1.0, 1e-12);
     CHECK_CLOSE(P(2, 2), -1.0, 1e-12);
     CHECK_CLOSE(P(3, 3), 1.0, 1e-12);
-    CHECK_CLOSE(max_abs(anticomm(P, cu)), 0.0, 1e-12);  // {P, a^d_up} = 0
-    CHECK_CLOSE(max_abs(anticomm(P, ad)), 0.0, 1e-12);  // {P, a_dn}   = 0
+    CHECK_CLOSE(max_abs(anticomm(P, cu)), 0.0, 1e-12); // {P, a^d_up} = 0
+    CHECK_CLOSE(max_abs(anticomm(P, ad)), 0.0, 1e-12); // {P, a_dn}   = 0
 
     return dmrg_test::summary();
 }

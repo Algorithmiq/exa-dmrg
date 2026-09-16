@@ -44,7 +44,7 @@ struct SessionState {
     // bonds start from random vectors and under-converge.
     std::vector<DotBlockVec> guessF, guessB;
     int psi_bond = 0;
-    bool psi_fwd = false;  // true = the last half was forward (isometries fresh on the L side)
+    bool psi_fwd = false; // true = the last half was forward (isometries fresh on the L side)
     // Trial mode, set by restart()/trial_mps(): only CenvBc is meaningful — Lblk/Rblk/CsysBc
     // belong to a different Hamiltonian, or were never built, and must be rebuilt. The warm-up
     // then takes each CenvBc[k] instead of deriving it. run_dmrg_qops clears this on the way out.
@@ -67,30 +67,32 @@ struct SessionState {
 struct MpsSite {
     int site = 0;
     DenseMatrix c;
-    std::vector<SZ> block_qn;  // basis of orbitals site+1..K-1  (== kept_qn of site+1)
-    std::vector<SZ> kept_qn;   // basis of orbitals site..K-1     (== block_qn of site-1)
+    std::vector<SZ> block_qn; // basis of orbitals site+1..K-1  (== kept_qn of site+1)
+    std::vector<SZ> kept_qn;  // basis of orbitals site..K-1     (== block_qn of site-1)
 };
 
 class QopsSession {
-  public:
+public:
     // System and computational parameters; the per-run ones belong to compute().
     QopsSession(FCIDUMP fd, int n_elec, int two_sz, QopsOptions opts);
-    ~QopsSession() = default;  // SessionState teardown removes the scratch (pager last)
+    ~QopsSession() = default; // SessionState teardown removes the scratch (pager last)
     QopsSession(const QopsSession&) = delete;
     QopsSession& operator=(const QopsSession&) = delete;
 
     // Run the DMRG and retain the converged MPS, dropping a previously retained one. Returns the
     // lowest sweep energy (incl. ecore). e_conv > 0 stops once |dE| between sweeps drops below it,
     // making n_sweeps a maximum.
-    double compute(int max_bond, int n_sweeps, int warmup_bond = 0, double e_conv = 0.0,
+    double compute(int max_bond,
+                   int n_sweeps,
+                   int warmup_bond = 0,
+                   double e_conv = 0.0,
                    std::vector<double> noise = {});
 
     // Project the retained MPS to a different bond dimension, up or down, and re-optimize: resume
     // sweeping with the new max_bond and no warm-up. The first sweep's decimation performs the
     // projection; growing a bond dimension multiplies it by at most 4 per sweep, so large
     // increases need several. The result replaces the retained MPS. Throws without one.
-    double project(int max_bond, int n_sweeps, double e_conv = 0.0,
-                   std::vector<double> noise = {});
+    double project(int max_bond, int n_sweeps, double e_conv = 0.0, std::vector<double> noise = {});
 
     // Restart on a new Hamiltonian, reusing the retained MPS's isometry chain as the warm-up seed.
     // The operator blocks are rebuilt from `fd` — they were renormalized against the old integrals
@@ -99,8 +101,7 @@ class QopsSession {
     // `fd` must describe the same active space (norb / n_elec / 2Sz) and the same
     // restricted/unrestricted flavour; either differing is an error, not a reinterpretation.
     // Otherwise behaves like compute(), `noise` included. Throws without a retained state.
-    double restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv = 0.0,
-                   std::vector<double> noise = {});
+    double restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv = 0.0, std::vector<double> noise = {});
 
     // Export the retained MPS's right-canonical environment chain (sites 1..K-2, ascending) in the
     // exchange form above. Read-only. Throws without a retained state.
@@ -123,8 +124,12 @@ class QopsSession {
     //
     // OOC is supported: the chain is written into a fresh pager scratch. Like compute(), a
     // previously retained MPS is dropped first.
-    double trial_mps(const std::vector<MpsSite>& chain, int max_bond, int n_sweeps,
-                    double e_conv = 0.0, double tol = 1e-10, std::vector<double> noise = {});
+    double trial_mps(const std::vector<MpsSite>& chain,
+                     int max_bond,
+                     int n_sweeps,
+                     double e_conv = 0.0,
+                     double tol = 1e-10,
+                     std::vector<double> noise = {});
 
     // On-demand observables of the retained MPS (one shared measurement pass, lazy and cached
     // until the next compute()/cleanup()). Throws without a retained state.
@@ -147,8 +152,8 @@ class QopsSession {
     // single-orbital correlators — computed exactly by an auxiliary pass); spin-orbital:
     // 2K×2K over spin orbitals, index i·2+s with s: 0 = α (assembled exactly from the RDMs).
     std::vector<double> mutual_information(bool spin_orbital = false);
-    std::vector<double> orbital_entropy();       // per spatial orbital (nats)
-    std::vector<double> spin_orbital_entropy();  // per spin orbital, index i·2+s (0 = α)
+    std::vector<double> orbital_entropy();      // per spatial orbital (nats)
+    std::vector<double> spin_orbital_entropy(); // per spin orbital, index i·2+s (0 = α)
 
     // Max discarded weight of the last compute()'s final sweep (NaN before any compute) — the
     // truncation error that pairs with the energy for bond-dimension extrapolation.
@@ -163,8 +168,8 @@ class QopsSession {
     void cleanup();
     bool has_mps() const { return st_.valid(); }
 
-  private:
-    void ensure_measured();  // the post-run forward measurement pass (see session.cpp)
+private:
+    void ensure_measured(); // the post-run forward measurement pass (see session.cpp)
     // Transport the retained Ψ across every bond, in whichever direction matches the retained
     // chain end, calling visit(psi, b) once per bond. The legacy walk behind the measurement
     // passes (cfg.measure_sweep = 0); the default is the measurement sweep below.
@@ -175,23 +180,23 @@ class QopsSession {
     // that sweep. Collective under MPI.
     void measurement_sweep(bool want_rdm, bool want_mi);
     void ensure_rdm();
-    const RenormBlock& load_L(int b);  // L block of bond b (vacuum at b = 0); OOC-transparent
-    const RenormBlock& load_R(int b);  // R block of bond b (vacuum at b = K-2)
+    const RenormBlock& load_L(int b); // L block of bond b (vacuum at b = 0); OOC-transparent
+    const RenormBlock& load_R(int b); // R block of bond b (vacuum at b = K-2)
 
     FCIDUMP fd_;
     QopsOptions opts_;
     int n_elec_, two_sz_;
     SessionState st_;
-    double dw_;  // last compute()'s final-sweep max discarded weight
+    double dw_; // last compute()'s final-sweep max discarded weight
     int sweeps_done_ = 0;
     bool converged_ = false;
     bool measured_ = false;
     Measurements meas_;
     bool rdm_done_ = false;
     RdmResults rdm_;
-    bool mi_done_ = false;          // spatial two-orbital entropies cached (sweep mode)
-    std::vector<double> mi_s2_;     // pairwise S2[p·K+q] from the last measurement sweep
-    RenormBlock scratch_blk_;  // transient holder for OOC-loaded blocks in load_L/load_R
+    bool mi_done_ = false;      // spatial two-orbital entropies cached (sweep mode)
+    std::vector<double> mi_s2_; // pairwise S2[p·K+q] from the last measurement sweep
+    RenormBlock scratch_blk_;   // transient holder for OOC-loaded blocks in load_L/load_R
 };
 
-}  // namespace dmrg
+} // namespace dmrg

@@ -43,6 +43,8 @@ MPS make_product_mps(const std::vector<int>& occ);
 // 0 when the two states live in different total-quantum-number sectors.
 double overlap(const MPS& bra, const MPS& ket);
 
-inline double norm(const MPS& m) { return std::sqrt(overlap(m, m)); }
+inline double norm(const MPS& m) {
+    return std::sqrt(overlap(m, m));
+}
 
-}  // namespace dmrg
+} // namespace dmrg

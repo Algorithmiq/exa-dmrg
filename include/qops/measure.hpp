@@ -26,7 +26,7 @@
 
 #include <vector>
 
-#include "qops/qops.hpp"  // RenormBlock
+#include "qops/qops.hpp" // RenormBlock
 
 namespace dmrg {
 
@@ -36,8 +36,8 @@ struct DotBlockVec;
 // (⟨S²⟩ is Allreduced from the owned-share partials; the entropies come from the replicated Ψ).
 // Reset to the empty/NaN state at every run entry (qops_measurements_reset).
 struct Measurements {
-    double s2;                            // ⟨Ŝ²⟩ (NaN = not measured)
-    std::vector<double> orbital_entropy;  // S₁(i) in nats, one per SPATIAL orbital
+    double s2;                           // ⟨Ŝ²⟩ (NaN = not measured)
+    std::vector<double> orbital_entropy; // S₁(i) in nats, one per SPATIAL orbital
     // Per SPIN orbital (2K values, index i·2 + s with s: 0 = α, 1 = β — the engine's spin
     // convention). The 2×2 spin-orbital RDM is diagonal by symmetry: p(n_iσ = 1) follows from
     // the same dot-state probabilities as the spatial entropy.
@@ -52,18 +52,18 @@ void qops_measurements_reset();
 // anything mutates Ψ. finish() completes the cross-rank partials, publishes qops_measurements()
 // and logs the results on rank 0.
 class MeasureSweep {
-  public:
+public:
     MeasureSweep(bool enabled, int K, bool uhf = false);
     bool enabled() const { return on_; }
     void bond(const DotBlockVec& psi, const RenormBlock& Lb, int b);
     void finish();
 
-  private:
+private:
     bool on_;
     int K_;
-    bool uhf_ = false;  // UHF integrals → log the same-spatial-basis caveat next to ⟨S²⟩
-    double s2_ = 0.0;                       // this rank's ⟨S²⟩ partial
-    std::vector<std::array<double, 4>> p_;  // per-orbital dot-state probabilities (replicated)
+    bool uhf_ = false;                     // UHF integrals → log the same-spatial-basis caveat next to ⟨S²⟩
+    double s2_ = 0.0;                      // this rank's ⟨S²⟩ partial
+    std::vector<std::array<double, 4>> p_; // per-orbital dot-state probabilities (replicated)
 };
 
-}  // namespace dmrg
+} // namespace dmrg

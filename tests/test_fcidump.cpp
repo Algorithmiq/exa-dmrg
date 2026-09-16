@@ -36,10 +36,10 @@ int main(int argc, char** argv) {
     CHECK_CLOSE(fd.h2(1, 1, 0, 0), 0.6636, 1e-12);
 
     // (2 1 2 1) -> 0-based (1,0,1,0); verify several of the 8 symmetry partners.
-    CHECK_CLOSE(fd.h2(1, 0, 1, 0), 0.1813, 1e-12);  // (pq|rs)
-    CHECK_CLOSE(fd.h2(0, 1, 1, 0), 0.1813, 1e-12);  // (qp|rs)
-    CHECK_CLOSE(fd.h2(1, 0, 0, 1), 0.1813, 1e-12);  // (pq|sr)
-    CHECK_CLOSE(fd.h2(0, 1, 0, 1), 0.1813, 1e-12);  // (qp|sr)
+    CHECK_CLOSE(fd.h2(1, 0, 1, 0), 0.1813, 1e-12); // (pq|rs)
+    CHECK_CLOSE(fd.h2(0, 1, 1, 0), 0.1813, 1e-12); // (qp|rs)
+    CHECK_CLOSE(fd.h2(1, 0, 0, 1), 0.1813, 1e-12); // (pq|sr)
+    CHECK_CLOSE(fd.h2(0, 1, 0, 1), 0.1813, 1e-12); // (qp|sr)
 
     // An entry that was never specified must be zero.
     CHECK_CLOSE(fd.h2(0, 1, 1, 1), 0.0, 1e-12);

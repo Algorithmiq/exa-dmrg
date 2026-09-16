@@ -22,7 +22,8 @@ using namespace dmrg;
 namespace {
 int failures = 0;
 double max_abs_diff(const DenseMatrix& A, const DenseMatrix& B) {
-    if (A.rows() != B.rows() || A.cols() != B.cols()) return 1e9;
+    if (A.rows() != B.rows() || A.cols() != B.cols())
+        return 1e9;
     double m = 0.0;
     for (std::size_t n = 0; n < A.data().size(); ++n)
         m = std::max(m, std::fabs(A.data()[n] - B.data()[n]));
@@ -40,15 +41,17 @@ DenseMatrix restrict_sector(const DenseMatrix& H, int K, int n_elec, int two_sz)
             N += Nof[dd];
             Sz += Szof[dd];
         }
-        if (N == n_elec && Sz == two_sz) idxs.push_back(static_cast<int>(idx));
+        if (N == n_elec && Sz == two_sz)
+            idxs.push_back(static_cast<int>(idx));
     }
     const int D = static_cast<int>(idxs.size());
     DenseMatrix Hs(D, D, 0.0);
     for (int a = 0; a < D; ++a)
-        for (int b = 0; b < D; ++b) Hs(a, b) = H(idxs[a], idxs[b]);
+        for (int b = 0; b < D; ++b)
+            Hs(a, b) = H(idxs[a], idxs[b]);
     return Hs;
 }
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 3) {
@@ -66,7 +69,8 @@ int main(int argc, char** argv) {
     for (int p = 1; p < K; ++p) {
         blk = grow_block(blk, p);
         std::vector<int> orbs(p + 1);
-        for (int i = 0; i <= p; ++i) orbs[i] = i;
+        for (int i = 0; i <= p; ++i)
+            orbs[i] = i;
         const ExplicitBlock ref = build_explicit_block(orbs);
         double d = 0.0;
         for (int i = 0; i <= p; ++i)
@@ -75,16 +79,17 @@ int main(int argc, char** argv) {
                 d = std::max(d, max_abs_diff(blk.cre[i][s], ref.cre[i][s]));
             }
         std::printf("grow to %d orbitals: max|diff| vs explicit = %.2e\n", p + 1, d);
-        if (d >= 1e-12) ++failures;
+        if (d >= 1e-12)
+            ++failures;
     }
 
     // Corollary: the recursively grown block's Hamiltonian reproduces FCI.
     const DenseMatrix H = block_hamiltonian(blk, ints);
     const DenseMatrix Hs = restrict_sector(H, K, fd.nelec, fd.ms2);
     const double e0 = smallest_eigenvalue(Hs) + fd.ecore;
-    std::printf("grown-block H ground energy = %.10f  (FCI %.10f, dE = %.2e)\n", e0,
-                fci, e0 - fci);
-    if (std::fabs(e0 - fci) >= 1e-9) ++failures;
+    std::printf("grown-block H ground energy = %.10f  (FCI %.10f, dE = %.2e)\n", e0, fci, e0 - fci);
+    if (std::fabs(e0 - fci) >= 1e-9)
+        ++failures;
 
     if (failures == 0) {
         std::printf("test_qops_block: OK\n");

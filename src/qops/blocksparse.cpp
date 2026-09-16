@@ -1,8 +1,8 @@
+#include "qops/blocksparse.hpp"
 #include <cstdio>
 #include <cstdlib>
-#include "qops/blocksparse.hpp"
 
-#include "qops/cuda_gemm.hpp"  // qops_gpu_purge_host_keys — bs_to_stub retires full data vectors
+#include "qops/cuda_gemm.hpp" // qops_gpu_purge_host_keys — bs_to_stub retires full data vectors
 
 #include <algorithm>
 
@@ -17,27 +17,32 @@ std::vector<SecRange> sector_ranges(const std::vector<SZ>& qn) {
     int i = 0;
     while (i < n) {
         int j = i + 1;
-        while (j < n && qn[j] == qn[i]) ++j;
+        while (j < n && qn[j] == qn[i])
+            ++j;
         r.push_back({qn[i], i, j - i});
         i = j;
     }
     return r;
 }
 
-DenseMatrix BlockSparseOp::to_dense(const std::vector<SecRange>& braS, int braDim,
-                                    const std::vector<SecRange>& ketS, int ketDim) const {
+DenseMatrix BlockSparseOp::to_dense(const std::vector<SecRange>& braS,
+                                    int braDim,
+                                    const std::vector<SecRange>& ketS,
+                                    int ketDim) const {
     DenseMatrix O(braDim, ketDim, 0.0);
     for (int b = 0; b < nblocks(); ++b) {
         const SecRange& br = braS[bra[b]];
         const SecRange& kt = ketS[ket[b]];
         const DenseMatrix& m = blk[b];
         for (int x = 0; x < br.len; ++x)
-            for (int y = 0; y < kt.len; ++y) O(br.start + x, kt.start + y) = m(x, y);
+            for (int y = 0; y < kt.len; ++y)
+                O(br.start + x, kt.start + y) = m(x, y);
     }
     return O;
 }
 
-BlockSparseOp to_blocksparse(const DenseMatrix& O, const std::vector<SecRange>& braS,
+BlockSparseOp to_blocksparse(const DenseMatrix& O,
+                             const std::vector<SecRange>& braS,
                              const std::vector<SecRange>& ketS,
                              const std::vector<SZ>& allowed_dq) {
     // Block-sparse DMRG sparsity is STRUCTURAL — no magnitude tolerance. A (bra-sector,
@@ -54,13 +59,18 @@ BlockSparseOp to_blocksparse(const DenseMatrix& O, const std::vector<SecRange>& 
             const SZ dq = braS[bi].q - ketS[kj].q;
             bool allowed = false;
             for (const SZ& a : allowed_dq)
-                if (a == dq) { allowed = true; break; }
-            if (!allowed) continue;
+                if (a == dq) {
+                    allowed = true;
+                    break;
+                }
+            if (!allowed)
+                continue;
             const SecRange& br = braS[bi];
             const SecRange& kt = ketS[kj];
             DenseMatrix m(br.len, kt.len, 0.0);
             for (int x = 0; x < br.len; ++x)
-                for (int y = 0; y < kt.len; ++y) m(x, y) = O(br.start + x, kt.start + y);
+                for (int y = 0; y < kt.len; ++y)
+                    m(x, y) = O(br.start + x, kt.start + y);
             bs.bra.push_back(bi);
             bs.ket.push_back(kj);
             bs.blk.push_back(std::move(m));
@@ -72,27 +82,30 @@ namespace {
 // Index of dst's (bra,ket) block, or -1 if absent. Linear scan — nblocks is O(#sectors).
 int find_block(const BlockSparseOp& dst, int bra, int ket) {
     for (int d = 0; d < dst.nblocks(); ++d)
-        if (dst.bra[d] == bra && dst.ket[d] == ket) return d;
+        if (dst.bra[d] == bra && dst.ket[d] == ket)
+            return d;
     return -1;
 }
-}  // namespace
+} // namespace
 
 void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
     if (src.shell() && std::getenv("CD_REG"))
-        std::fprintf(stderr, "[cd-dev] bs_axpy on SHELL source (scale=%.3g nblocks=%d)\n", scale,
-                     src.nblocks());
+        std::fprintf(stderr, "[cd-dev] bs_axpy on SHELL source (scale=%.3g nblocks=%d)\n", scale, src.nblocks());
     for (int s = 0; s < src.nblocks(); ++s) {
         const int found = find_block(dst, src.bra[s], src.ket[s]);
         if (found < 0) {
             DenseMatrix m = src.blk[s];
-            for (double& x : m.data()) x *= scale;
+            for (double& x : m.data())
+                x *= scale;
             dst.bra.push_back(src.bra[s]);
             dst.ket.push_back(src.ket[s]);
             dst.blk.push_back(std::move(m));
-        } else {
+        }
+        else {
             DenseMatrix& d = dst.blk[found];
             const DenseMatrix& m = src.blk[s];
-            for (std::size_t n = 0; n < d.data().size(); ++n) d.data()[n] += scale * m.data()[n];
+            for (std::size_t n = 0; n < d.data().size(); ++n)
+                d.data()[n] += scale * m.data()[n];
         }
     }
 }
@@ -106,7 +119,8 @@ void bs_axpy_structure(BlockSparseOp& dst, const BlockSparseOp& src, bool tr) {
     for (int s = 0; s < src.nblocks(); ++s) {
         const int b = tr ? src.ket[s] : src.bra[s];
         const int k = tr ? src.bra[s] : src.ket[s];
-        if (find_block(dst, b, k) >= 0) continue;
+        if (find_block(dst, b, k) >= 0)
+            continue;
         const int rows = tr ? src.bcols(s) : src.brows(s);
         const int cols = tr ? src.brows(s) : src.bcols(s);
         dst.bra.push_back(b);
@@ -125,39 +139,44 @@ void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
         if (found < 0) {
             dst.bra.push_back(src.bra[s]);
             dst.ket.push_back(src.ket[s]);
-            dst.blk.emplace_back(std::min(r, c), 1, 0.0);  // diagonal-only storage
-            dst.vrows.push_back(r);                        // true (virtual) dims
+            dst.blk.emplace_back(std::min(r, c), 1, 0.0); // diagonal-only storage
+            dst.vrows.push_back(r);                       // true (virtual) dims
             dst.vcols.push_back(c);
             found = dst.nblocks() - 1;
         }
         // Zero-scale contributions keep the shell structure but must not read source values
         // (foreign-owned stores under MPI hold none).
-        if (src.bra[s] == src.ket[s] && scale != 0.0) {  // diagonal sector → the M-diagonal (preconditioner)
+        if (src.bra[s] == src.ket[s] && scale != 0.0) { // diagonal sector → the M-diagonal (preconditioner)
             DenseMatrix& d = dst.blk[found];
             const DenseMatrix& m = src.blk[s];
             const int n = std::min(d.rows(), std::min(r, c));
             // A shell/stub source (A/B host-offload) already stores its diagonal as a column.
             if (src.shell())
-                for (int i = 0; i < n; ++i) d(i, 0) += scale * m(i, 0);
+                for (int i = 0; i < n; ++i)
+                    d(i, 0) += scale * m(i, 0);
             else
-                for (int i = 0; i < n; ++i) d(i, 0) += scale * m(i, i);
+                for (int i = 0; i < n; ++i)
+                    d(i, 0) += scale * m(i, i);
         }
     }
 }
 
 BlockSparseOp bs_matmul(const BlockSparseOp& A, const BlockSparseOp& B) {
-    std::map<std::pair<int, int>, DenseMatrix> acc;  // (bra,ket) → block
+    std::map<std::pair<int, int>, DenseMatrix> acc; // (bra,ket) → block
     for (int a = 0; a < A.nblocks(); ++a)
         for (int b = 0; b < B.nblocks(); ++b) {
-            if (A.ket[a] != B.bra[b]) continue;
+            if (A.ket[a] != B.bra[b])
+                continue;
             DenseMatrix prod = matmul(A.blk[a], B.blk[b]);
             const std::pair<int, int> key{A.bra[a], B.ket[b]};
             auto it = acc.find(key);
             if (it == acc.end()) {
                 acc.emplace(key, std::move(prod));
-            } else {
+            }
+            else {
                 DenseMatrix& d = it->second;
-                for (std::size_t n = 0; n < d.data().size(); ++n) d.data()[n] += prod.data()[n];
+                for (std::size_t n = 0; n < d.data().size(); ++n)
+                    d.data()[n] += prod.data()[n];
             }
         }
     BlockSparseOp C;
@@ -173,20 +192,23 @@ namespace {
 // Diagonal of D's sector-diagonal block whose bra==ket==sector, or nullptr if D has none.
 const DenseMatrix* diag_block(const BlockSparseOp& D, int sector) {
     for (int d = 0; d < D.nblocks(); ++d)
-        if (D.bra[d] == sector && D.ket[d] == sector) return &D.blk[d];
+        if (D.bra[d] == sector && D.ket[d] == sector)
+            return &D.blk[d];
     return nullptr;
 }
-}  // namespace
+} // namespace
 
 BlockSparseOp bs_diag_mul_right(const BlockSparseOp& O, const BlockSparseOp& D) {
-    BlockSparseOp R;  // O·D, D sector-diagonal: scale column j by D_diag(ket sector)[j]
+    BlockSparseOp R; // O·D, D sector-diagonal: scale column j by D_diag(ket sector)[j]
     for (int a = 0; a < O.nblocks(); ++a) {
         const DenseMatrix* db = diag_block(D, O.ket[a]);
-        if (!db) continue;  // no D entry for this ket sector → bs_matmul(O,D) drops this block too
+        if (!db)
+            continue; // no D entry for this ket sector → bs_matmul(O,D) drops this block too
         DenseMatrix m = O.blk[a];
         const int rows = m.rows(), cols = m.cols();
         for (int i = 0; i < rows; ++i)
-            for (int j = 0; j < cols; ++j) m(i, j) *= (*db)(j, j);
+            for (int j = 0; j < cols; ++j)
+                m(i, j) *= (*db)(j, j);
         R.bra.push_back(O.bra[a]);
         R.ket.push_back(O.ket[a]);
         R.blk.push_back(std::move(m));
@@ -195,15 +217,17 @@ BlockSparseOp bs_diag_mul_right(const BlockSparseOp& O, const BlockSparseOp& D) 
 }
 
 BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O) {
-    BlockSparseOp R;  // D·O, D sector-diagonal: scale row i by D_diag(bra sector)[i]
+    BlockSparseOp R; // D·O, D sector-diagonal: scale row i by D_diag(bra sector)[i]
     for (int a = 0; a < O.nblocks(); ++a) {
         const DenseMatrix* db = diag_block(D, O.bra[a]);
-        if (!db) continue;
+        if (!db)
+            continue;
         DenseMatrix m = O.blk[a];
         const int rows = m.rows(), cols = m.cols();
         for (int i = 0; i < rows; ++i) {
             const double s = (*db)(i, i);
-            for (int j = 0; j < cols; ++j) m(i, j) *= s;
+            for (int j = 0; j < cols; ++j)
+                m(i, j) *= s;
         }
         R.bra.push_back(O.bra[a]);
         R.ket.push_back(O.ket[a]);
@@ -213,7 +237,8 @@ BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O) {
 }
 
 BlockSparseOp bs_stub_of(const BlockSparseOp& op) {
-    if (op.shell() || op.nblocks() == 0) return op;
+    if (op.shell() || op.nblocks() == 0)
+        return op;
     BlockSparseOp st;
     st.bra = op.bra;
     st.ket = op.ket;
@@ -226,20 +251,23 @@ BlockSparseOp bs_stub_of(const BlockSparseOp& op) {
         st.vrows[static_cast<std::size_t>(i)] = r;
         st.vcols[static_cast<std::size_t>(i)] = c;
         DenseMatrix diag(d, 1, 0.0);
-        for (int e = 0; e < d; ++e) diag(e, 0) = b(e, e);
+        for (int e = 0; e < d; ++e)
+            diag(e, 0) = b(e, e);
         st.blk.push_back(std::move(diag));
     }
     return st;
 }
 
 void bs_to_stub(BlockSparseOp& op) {
-    if (op.shell() || op.nblocks() == 0) return;
+    if (op.shell() || op.nblocks() == 0)
+        return;
     // The full data vectors die here — scrub their keys from every live GPU registry before the
     // allocator can hand the addresses to a later block (see qops_gpu_purge_host_keys).
     std::vector<const double*> dying;
     dying.reserve(static_cast<std::size_t>(op.nblocks()));
     for (const DenseMatrix& b : op.blk)
-        if (!b.data().empty()) dying.push_back(b.data().data());
+        if (!b.data().empty())
+            dying.push_back(b.data().data());
     qops_gpu_purge_host_keys(dying);
     op.vrows.resize(static_cast<std::size_t>(op.nblocks()));
     op.vcols.resize(static_cast<std::size_t>(op.nblocks()));
@@ -249,7 +277,8 @@ void bs_to_stub(BlockSparseOp& op) {
         op.vrows[static_cast<std::size_t>(i)] = r;
         op.vcols[static_cast<std::size_t>(i)] = c;
         DenseMatrix diag(d, 1, 0.0);
-        for (int e = 0; e < d; ++e) diag(e, 0) = b(e, e);
+        for (int e = 0; e < d; ++e)
+            diag(e, 0) = b(e, e);
         b = std::move(diag);
     }
 }
@@ -272,7 +301,8 @@ BlockSparseOp bs_transpose(const BlockSparseOp& A) {
         const DenseMatrix& m = A.blk[a];
         DenseMatrix t(m.cols(), m.rows(), 0.0);
         for (int i = 0; i < m.rows(); ++i)
-            for (int j = 0; j < m.cols(); ++j) t(j, i) = m(i, j);
+            for (int j = 0; j < m.cols(); ++j)
+                t(j, i) = m(i, j);
         T.bra.push_back(A.ket[a]);
         T.ket.push_back(A.bra[a]);
         T.blk.push_back(std::move(t));
@@ -285,7 +315,8 @@ BlockSparseOp bs_diag(const std::vector<double>& d, const std::vector<SecRange>&
     for (int i = 0; i < static_cast<int>(secs.size()); ++i) {
         const SecRange& sr = secs[i];
         DenseMatrix m(sr.len, sr.len, 0.0);
-        for (int x = 0; x < sr.len; ++x) m(x, x) = d[sr.start + x];
+        for (int x = 0; x < sr.len; ++x)
+            m(x, x) = d[sr.start + x];
         D.bra.push_back(i);
         D.ket.push_back(i);
         D.blk.push_back(std::move(m));
@@ -293,4 +324,4 @@ BlockSparseOp bs_diag(const std::vector<double>& d, const std::vector<SecRange>&
     return D;
 }
 
-}  // namespace dmrg
+} // namespace dmrg
