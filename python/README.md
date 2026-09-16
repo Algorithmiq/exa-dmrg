@@ -815,6 +815,7 @@ mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or 
 Mps.from_isometries(export_isometries(), norb)     # a basis — see below; it will not measure
 mps.isometries()      mps.save(path)         # what trial_mps takes; the file
 mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
+mps.dets(cutoff=1e-5)  mps.print_dets(20)  # the leading determinants; the same as a table
 mps.to_quimb()      Mps.from_quimb(tn)     # a quimb MPS of symmray arrays
 mps.overlap(other)  drv.overlap(a, b)      # <a|b> in the engine; runs, stored states, or mixed
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
@@ -906,9 +907,11 @@ that differ; an unrecorded order cannot be checked.
 
 **`to_fcivec` has a size guard**, because it walks every site once per (α, β) string pair — 4,900
 pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` overrides it, and
-`fci_dim()` is the number it checks. Sampling, which is what replaces the enumeration once the FCI
-space is too large to walk, is not here yet. The file's `center` slot stays reserved and unused: a
-canonicalized state carries its weight in site 0, so an engine state is an ordinary complete MPS
+`fci_dim()` is the number it checks. **`dets()` is what to use past that** — it searches the
+isometries instead of enumerating the sector, so its cost follows the number of determinants above
+the cutoff rather than the size of the FCI space. The file's `center` slot stays reserved and
+unused: a canonicalized state carries its weight in site 0, so an engine state is an ordinary
+complete MPS
 on disk and the format needs no version bump.
 
 **What truncation actually costs.** H2O/STO-3G, all 7 orbitals active so pyscf's own CISD is the
@@ -928,15 +931,42 @@ decided by (N, 2Sz) conservation, not by the bond dimension, so truncation makes
 smaller rather than fewer. The last two rows are the same file because this state's widest
 Schmidt rank is 13 — above that `Dmax` stops binding.
 
-Runnable: [`examples/python/mps/`](../examples/python/mps/) — eight short ones, all on
-H2O/STO-3G, from `00-save_and_load.py` through `07-hand_it_to_quimb.py`. Read
+**Reading a state back out as determinants.** `mps.dets(cutoff=1e-5)` returns
+`(occ, coeff)` — an `(ndet, norb)` uint8 array of 0/1/2/3 and the coefficients in PySCF's
+convention, largest first — and `mps.print_dets(20)` is the same as a table with the weights and
+the running total. `max_dets=M` takes the top M instead, finding a cutoff if none is given, and
+`pyscf_encoding=True` returns spin-orbital bitstrings rather than occupations.
+
+The cutoff is **exact**, not a sample. The MPS is right-canonical, so after fixing a prefix the
+weight of everything below it is exactly the square of the prefix norm; that norm therefore bounds
+every completion, and a branch pruned below the cutoff cannot have held a determinant above it.
+The walk is a sweep — one step per orbital, carrying the whole surviving frontier through four
+matrix products — so the cost tracks the number of surviving determinants and not the FCI
+dimension. H2O/STO-3G CISD, all 7 orbitals active (`mps/08-determinants_from_an_mps.py`):
+
+| cutoff | dets | weight | dE (subspace) |
+|---|---|---|---|
+| 1e-1 | 1 | 0.97353206 | +2.09e-02 |
+| 1e-2 | 25 | 0.99974276 | +2.28e-04 |
+| 1e-3 | 46 | 0.99999366 | +2.34e-06 |
+| 1e-5 | 119 | 1.00000000 | −2.84e-14 |
+
+`dE (subspace)` is the lowest eigenvalue of H rediagonalized in the span of the selected
+determinants, against E(CISD). It falls monotonically because the sets are nested and a larger
+subspace cannot raise the lowest eigenvalue — unlike the energy of the truncated vector with its
+MPS coefficients kept, which converges but is not guaranteed to improve at every step.
+
+Runnable: [`examples/python/mps/`](../examples/python/mps/) — nine short ones, all on
+H2O/STO-3G, from `00-save_and_load.py` through `08-determinants_from_an_mps.py`. Read
 `02-state_or_isometries.py` first if you only read one. `docs/examples/mps.qmd` is the same
 material as prose.
 
-Gates: `ctest -R mps_io`, `ctest -R mps_state` and `ctest -R mps_quimb`. The first two are pure
-numpy and take ~1.5 s; the third skips without quimb and symmray. All three are registered on
-their own rather than through the pytest directory loop for the same reason `ci_to_mps` is: a
-build failure must not be able to mask them.
+Gates: `ctest -R mps_io`, `ctest -R mps_state`, `ctest -R mps_dets` and `ctest -R mps_quimb`.
+The first three are pure numpy; the fourth skips without quimb and symmray. All are registered
+on their own rather than through the pytest directory loop for the same reason `ci_to_mps` is:
+a build failure must not be able to mask them. `ctest -R mps_dets_block2` checks
+the read-out against block2's `get_csf_coefficients`, and **skips** unless block2 is installed —
+it is registered so that an all-skipped run reports Skipped rather than green.
 
 ### Bond-dimension ladders: drive the session, not the solver
 

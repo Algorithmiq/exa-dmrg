@@ -236,6 +236,45 @@ def _cisd_chain():
     return mf, mol, norb, fcivec, tensors, bond_qs
 
 
+def absorbed(mf, norb, nelec):
+    """pyscf's `h2e` with the one-body part folded in — what `contract_2e` wants."""
+    from pyscf import ao2mo
+    from pyscf.fci import direct_spin1
+    h1e = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
+    eri = ao2mo.restore(1, ao2mo.kernel(mf.mol, mf.mo_coeff), norb)
+    return direct_spin1.absorb_h1e(h1e, eri, norb, nelec, .5)
+
+
+def subspace_energy(h2e, occ, norb, nelec, ecore=0.0):
+    """The lowest eigenvalue of H projected onto the span of these determinants.
+
+    The selected-CI question rather than the truncated-vector one, and a different quantity: the
+    coefficients are re-optimized inside the subspace instead of being kept at their MPS values.
+    That is what makes monotonicity assertable. Nested determinant sets give nested subspaces, and
+    by the variational principle a larger subspace can only lower the lowest eigenvalue — where
+    the fixed-coefficient energy has no such guarantee and an individual step may go either way.
+
+    Built by projecting the full Hamiltonian: one `contract_2e` per basis determinant. That is
+    only affordable because these cells are tiny, and it is the point — nothing about the
+    projection is shared with the code under test.
+    """
+    from pyscf.fci import cistring, direct_spin1
+    na, nb = nelec
+    addra = {int(s): i for i, s in enumerate(cistring.make_strings(range(norb), na))}
+    addrb = {int(s): i for i, s in enumerate(cistring.make_strings(range(norb), nb))}
+    idx = [(addra[sum((int(x) & 1) << i for i, x in enumerate(row))],
+            addrb[sum((int(x) >> 1) << i for i, x in enumerate(row))]) for row in occ]
+
+    unit = np.zeros((len(addra), len(addrb)))
+    ham = np.zeros((len(idx), len(idx)))
+    for j, (ja, jb) in enumerate(idx):
+        unit[ja, jb] = 1.0
+        hc = direct_spin1.contract_2e(h2e, unit, norb, nelec)
+        unit[ja, jb] = 0.0
+        ham[:, j] = [hc[ia, ib] for ia, ib in idx]
+    return float(np.linalg.eigvalsh(0.5 * (ham + ham.T))[0]) + ecore
+
+
 def _vector_from(occ, coeff, norb, nelec):
     """The returned determinants back into a PySCF FCI-shaped array, so pyscf can contract it."""
     from pyscf.fci import cistring
@@ -277,20 +316,64 @@ def test_dropping_the_sign_moves_the_energy():
     assert abs(_rayleigh(mf, vec, norb, mol.nelec) - e_ref) > 1e-4
 
 
-@pytest.mark.parametrize('cutoff', [1e-1, 1e-2, 1e-3, 1e-4, 1e-6])
-def test_weight_and_energy_against_the_cutoff(cutoff):
-    """What the truncation actually costs. The captured weight is monotone because the sets are
-    nested, and a break in that is the search failing to return a superset. The energy is only
-    required to converge: the coefficients are not re-optimized after the cut, so an individual
-    step need not improve and asserting that it must would be a flaky gate, not a real one."""
+def test_weight_and_energy_against_the_cutoff():
+    """What the truncation buys, as the cutoff falls: more determinants, more weight, and a lower
+    variational energy in the subspace they span.
+
+    Two energies, and the difference between them matters. The FIXED-COEFFICIENT energy keeps the
+    MPS coefficients and only converges — an individual step can go either way, because dropping
+    a determinant is not a variational operation on the remainder. The SUBSPACE energy
+    re-diagonalizes H in the span of the selected determinants, which is the selected-CI question,
+    and there monotonicity is rigorous: nested sets give nested subspaces, so the lowest
+    eigenvalue cannot rise. That is asserted here, step by step.
+
+    The limit is E(CISD) and not E(FCI): the chain is a CISD wavefunction, and CISD already IS the
+    diagonalization in the singles-and-doubles space, so a complete determinant list recovers it
+    exactly rather than improving on it.
+    """
     mf, mol, norb, fcivec, tensors, bond_qs = _cisd_chain()
+    h2e = absorbed(mf, norb, mol.nelec)
+    ecore = float(mol.energy_nuc())
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
 
-    occ, coeff = dets_from_mps(tensors, bond_qs, cutoff=cutoff)
-    full = as_set(*dets_from_mps(tensors, bond_qs, cutoff=1e-12))
-    assert set(as_set(occ, coeff)) <= set(full)               # nested, at every cutoff
+    rows, previous = [], None
+    for cutoff in (1e-1, 1e-2, 1e-3, 1e-4, 1e-6):
+        occ, coeff = dets_from_mps(tensors, bond_qs, cutoff=cutoff)
+        here = set(as_set(occ, coeff))
+        weight = float(coeff @ coeff)
+        e_sub = subspace_energy(h2e, occ, norb, mol.nelec, ecore)
+        if previous is not None:
+            assert previous[0] <= here, f'cutoff {cutoff:.0e} lost determinants from {previous[1]}'
+            assert weight >= previous[2] - 1e-12, f'cutoff {cutoff:.0e}: weight fell'
+            assert e_sub <= previous[3] + 1e-10, (
+                f'cutoff {cutoff:.0e}: the subspace grew and the energy rose, '
+                f'{previous[3]:.12f} -> {e_sub:.12f}')
+        previous = (here, cutoff, weight, e_sub)
+        rows.append((cutoff, len(coeff), weight, e_sub))
 
-    weight = float(coeff @ coeff)
-    e = _rayleigh(mf, _vector_from(occ, coeff, norb, mol.nelec), norb, mol.nelec)
-    assert abs(e - e_ref) < 10 * (1.0 - weight) + 1e-9, (
-        f'cutoff {cutoff:.0e}: {len(coeff)} dets, weight {weight:.6f}, dE {e - e_ref:.3e}')
+    print('\nLiH/STO-3G  E(CISD) = %.12f' % e_ref)
+    print('%-9s %-6s %-12s %s' % ('cutoff', 'dets', 'weight', 'dE (subspace)'))
+    for cutoff, n, w, e in rows:
+        print('%-9.0e %-6d %-12.8f %+.3e' % (cutoff, n, w, e - e_ref))
+
+    assert rows[-1][2] > 0.999
+    assert abs(rows[-1][3] - e_ref) < 1e-9, 'the full list must recover E(CISD) exactly'
+
+
+def test_more_determinants_is_never_a_worse_subspace():
+    """The same variational statement against `max_dets` rather than the cutoff, because that is
+    the knob a user reaches for when they want a fixed budget. Nested for the same reason: the
+    list is sorted by magnitude, so the top M is a prefix of the top M'."""
+    mf, mol, norb, _, tensors, bond_qs = _cisd_chain()
+    h2e = absorbed(mf, norb, mol.nelec)
+    ecore = float(mol.energy_nuc())
+
+    previous = None
+    for m in (1, 2, 4, 8, 16, 32):
+        occ, coeff = dets_from_mps(tensors, bond_qs, cutoff=None, max_dets=m)
+        e_sub = subspace_energy(h2e, occ, norb, mol.nelec, ecore)
+        if previous is not None:
+            assert set(previous[0]) <= set(as_set(occ, coeff)), f'top {m} is not a superset'
+            assert e_sub <= previous[1] + 1e-10, (
+                f'max_dets {previous[2]} -> {m}: energy rose, {previous[1]:.12f} -> {e_sub:.12f}')
+        previous = (as_set(occ, coeff), e_sub, m)

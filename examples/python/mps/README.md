@@ -25,6 +25,7 @@ PYTHONPATH=<repo>/python python examples/python/mps/00-save_and_load.py
 | `05-start_a_run_from_a_file.py` | start a fresh run from a stored MPS, against a cold start | yes |
 | `06-export_the_engine_state.py` | take the engine's converged state out and measure it | yes |
 | `07-hand_it_to_quimb.py` | the MPS as a quimb network of symmray fermionic arrays | |
+| `08-determinants_from_an_mps.py` | read the state back out as determinants; what a cutoff costs | |
 
 Start with `02` if you only read one: the distinction it draws is the one that decides what every
 other example can and cannot do with each.

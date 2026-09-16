@@ -113,6 +113,30 @@ set trims nothing, since such a tensor's singular values are all 1 and the weigh
 reaches a padded direction is in the tensors to its *left*. `ci_to_mps.mps_schmidt_weights` is
 what shows that.
 
+## Reading it back out as determinants
+
+`to_fcivec()` enumerates every $(\alpha, \beta)$ string pair, so it stops being possible long
+before DMRG does. `mps.dets(cutoff=1e-5)` searches the chain instead, and returns the determinants
+above the cutoff with their coefficients, largest first; `mps.print_dets(20)` is the same as a
+table. `max_dets=M` asks for a budget rather than a threshold.
+
+The cutoff is **exact rather than sampled**, and right-canonicality is what buys that. Fix a
+prefix of site occupations and the chain leaves a vector $v$ on the open bond; because everything
+below is orthonormal, the total weight of all completions of that prefix is exactly $\lVert v
+\rVert^2$. So $\lVert v \rVert$ bounds $|c|$ for every determinant under the prefix, and a branch
+pruned below the cutoff cannot have contained one above it. Nothing is missed, and no determinant
+is visited twice.
+
+That also makes the walk a sweep rather than a tree of independent contractions: one step per
+orbital, carrying every surviving prefix together through four matrix products, so the cost
+follows the number of determinants that survive and not the size of the FCI space.
+
+Two ways to judge a truncated list, and they differ. Keeping the MPS coefficients and dropping the
+rest gives an energy that converges but need not improve at every step — dropping a determinant is
+not a variational operation on the others. Rediagonalizing $H$ in the span of the selected
+determinants — the selected-CI question — falls monotonically, because the sets are nested and a
+larger subspace cannot raise the lowest eigenvalue. `07-determinants_from_an_mps.py` prints both.
+
 ## Handing it to quimb
 
 `mps.to_quimb()` gives a `quimb.tensor.MatrixProductState` whose arrays are symmray
@@ -151,10 +175,10 @@ runs the conversion and prints the charges, the duals and the contracted amplitu
 
 ## Not here yet
 
-Sampling. `to_fcivec()` enumerates every $(\alpha, \beta)$ string pair, so it stops being
-possible long before DMRG does — block2 samples determinants with probability $|c|^2$ instead.
-That needs amplitudes, and amplitudes needed every site, so it comes after the centre
-rather than instead of it.
+Random sampling. `dets()` is exhaustive: it finds everything above a cutoff, and its cost
+follows how many that is. Drawing determinants with probability $|c|^2$ instead is the other
+question, and the one to ask when the answer wanted is $N$ samples rather than a complete
+list.
 
 ## Reference
 
@@ -162,4 +186,4 @@ The format, the free functions and the full API are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md); the
 engine calls are in [Python API](../api.md), and the fcisolver side in
 [PySCF interface](../pyscf.qmd). Gates:
-`ctest -R 'mps_io|mps_state|mps_engine_state|ci_to_mps'`.
+`ctest -R 'mps_io|mps_state|mps_dets|mps_engine_state|ci_to_mps'`.

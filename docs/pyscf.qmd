@@ -722,14 +722,17 @@ projection.
 
 `to_fcivec()` walks every site once per $(\alpha, \beta)$ string pair — 4,900 pairs in 0.13 s,
 63,504 in 13 s — so it is capped at 100,000 pairs; `max_dim=` overrides, `fci_dim()` is the number.
-Past that the answer is sampling, which is the one piece still missing: it needs amplitudes, and
-amplitudes needed every site.
+Past that, `mps.dets(cutoff=1e-5)` searches the chain rather than enumerating the sector: its cost
+follows the number of determinants above the cutoff, not the FCI dimension. The cutoff is exact,
+not a sample — on a right-canonical chain the prefix norm bounds every completion, so a pruned
+branch cannot have held a determinant above the cutoff. Drawing determinants at random with
+probability |c|^2 is the piece still missing.
 
 [MPS: determinants, isometries and states](examples/mps.qmd) is this section as prose, with what
-each of the three things is and which one measures; `examples/python/mps/` runs it, eight short
+each of the three things is and which one measures; `examples/python/mps/` runs it, nine short
 examples on one cell. `python/README.md` has the free functions, the header contents and what
 truncation costs at each bond dimension. Gates:
-`ctest -R 'mps_io|mps_state|mps_engine_state'`.
+`ctest -R 'mps_io|mps_state|mps_dets|mps_engine_state'`.
 
 ## Checking a run before you trust it
 

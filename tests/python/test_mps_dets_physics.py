@@ -47,8 +47,10 @@ from _common import HAVE_CUDA, HAVE_QOPS                     # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 '..', '..', 'python'))
 import ci_to_mps                                             # noqa: E402
-from mps_dets import dets_from_mps                           # noqa: E402
 from mps_state import Mps                                    # noqa: E402
+# The subspace diagonalization lives with the pure-numpy gate; it needs no device, and having one
+# implementation of it means the two ladders cannot disagree about what they are measuring.
+from test_mps_dets import subspace_energy                    # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_QOPS),
@@ -118,6 +120,12 @@ def cell_and_mps(name, atom, spin, bond):
 
 def occ_of(row):
     return ''.join('0ab2'[x] for x in row)
+
+
+def absorb(cell):
+    """The cell's `h2e` with the one-body part folded in, which is what `contract_2e` takes."""
+    from pyscf.fci import direct_spin1
+    return direct_spin1.absorb_h1e(cell['h1e'], cell['eri'], cell['norb'], cell['nelec'], .5)
 
 
 def reference(cell, cutoff):
@@ -195,27 +203,39 @@ def test_the_leading_determinant_is_the_reference(name, atom, spin, bond):
 
 
 @pytest.mark.parametrize('name,atom,spin,bond', CELLS, ids=[c[0] for c in CELLS])
-def test_weight_and_count_against_the_cutoff(name, atom, spin, bond):
-    """What the truncation buys, cutoff by cutoff.
+def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
+    """What the truncation buys on a converged state, cutoff by cutoff.
 
-    The sets are nested, so both the count and the captured weight are monotone -- a break in
-    either is the search failing to return a superset at the looser cutoff, which is exactly what
-    the norm bound is supposed to make impossible. The energy is checked to converge, not to
-    improve at every step: the coefficients are not re-optimized after the cut.
+    Three monotone quantities, all of them rigorous because the determinant sets are nested: the
+    count, the captured weight, and the lowest eigenvalue of H in the subspace the determinants
+    span. The last is the selected-CI energy -- the coefficients are re-optimized inside the
+    subspace, so a larger subspace cannot give a higher energy, by the variational principle. A
+    break in any of the three is the search failing to return a superset at the looser cutoff,
+    which is exactly what the norm bound is supposed to make impossible.
+
+    The subspace energy also approaches E(FCI) from ABOVE and reaches it when the list is
+    complete, which the fixed-coefficient energy does not do as cleanly.
     """
     cell, mps, _ = cell_and_mps(name, atom, spin, bond)
+    h2e = absorb(cell)
     rows, previous = [], None
     for cutoff in (1e-1, 1e-2, 1e-3, 1e-4, 1e-5):
         occ, coeff = mps.dets(cutoff=cutoff)
         here = {occ_of(r) for r in occ}
         weight = float(coeff @ coeff)
+        e_sub = subspace_energy(h2e, occ, cell['norb'], cell['nelec'], cell['ecore'])
+        assert e_sub > cell['e_fci'] - 1e-9, f'{name}: below FCI, which is not possible'
         if previous is not None:
             assert previous[0] <= here, f'cutoff {cutoff:.0e} lost determinants from {previous[1]}'
-            assert weight >= previous[2] - 1e-12
-        previous = (here, cutoff, weight)
-        rows.append((cutoff, len(coeff), weight))
+            assert weight >= previous[2] - 1e-12, f'cutoff {cutoff:.0e}: weight fell'
+            assert e_sub <= previous[3] + 1e-10, (
+                f'cutoff {cutoff:.0e}: the subspace grew and the energy rose, '
+                f'{previous[3]:.12f} -> {e_sub:.12f}')
+        previous = (here, cutoff, weight, e_sub)
+        rows.append((cutoff, len(coeff), weight, e_sub))
 
-    print(f'\n{name}: cutoff  dets  captured weight')
-    for cutoff, n, w in rows:
-        print(f'  {cutoff:7.0e} {n:6d}  {w:.8f}')
+    print(f'\n{name}: E(FCI) = {cell["e_fci"]:.12f}')
+    print('  %-9s %-6s %-12s %s' % ('cutoff', 'dets', 'weight', 'dE (subspace)'))
+    for cutoff, n, w, e in rows:
+        print('  %-9.0e %-6d %-12.8f %+.3e' % (cutoff, n, w, e - cell['e_fci']))
     assert rows[-1][2] > 0.99, f'{name}: only {rows[-1][2]:.6f} of the weight at 1e-5'
