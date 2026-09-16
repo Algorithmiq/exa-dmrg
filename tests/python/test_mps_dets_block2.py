@@ -1,25 +1,18 @@
 """`dets_from_mps` against block2's `get_csf_coefficients` — the same procedure, written twice.
 
-block2 solves the same problem and its conventions line up exactly: SZ mode returns an
-``(n_dets, n_sites)`` uint8 array of 0/1/2/3 = empty/a/b/2, the same digits in the same order as
-`ci_to_mps.QLOC`, and ``fci_conv=True`` multiplies the coefficients by +-1 "to match the FCI
-convention" — which is our `interleave_sign`, implemented independently by someone else. That
-makes it a real external check rather than a reformulation of our own arithmetic.
+block2's conventions line up with ours exactly: SZ mode returns an ``(n_dets, n_sites)`` uint8
+array of 0/1/2/3 = empty/a/b/2, the same digits in the same order as `ci_to_mps.QLOC`, and
+``fci_conv=True`` multiplies by the +-1 that is our `interleave_sign`, written independently.
 
-NO ENGINE HERE, deliberately. Our side builds its chain from pyscf's FCI vector through
-`dets_to_mps`, so what is compared is the read-out and nothing else; a disagreement cannot be
-blamed on a solve. Both sides are exact representations of the same FCI state, so they must agree
-to the DMRG's own convergence and not merely correlate.
+No engine here. Our chain is built from pyscf's FCI vector through `dets_to_mps`, so only the
+read-out is compared and a disagreement cannot be blamed on a solve.
 
-Three comparisons, in increasing strength: the determinant set, the coefficients up to the one
-global sign block2 documents ("there can be an overall phase uncertainty"), and then
-``given_dets=`` our own list so block2 computes coefficients for exactly our determinants. The
-third is what separates a disagreement about the search from a disagreement about the amplitude,
-which comparing two independent searches cannot do.
+Four checks: the determinant set, the coefficients up to the one global sign block2 documents,
+``given_dets=`` our own list so block2 evaluates exactly our determinants, and `fci_conv` on
+against off, whose ratio must be our sign element for element.
 
-Skips without block2. That skip is the thing to watch: the gate is registered so that an
-all-skipped run reports Skipped rather than green (issue #13), because a silently absent external
-oracle is worse than none.
+Skips without block2, and the gate is registered so an all-skipped run reports Skipped rather
+than green (issue #13).
 """
 
 import os
@@ -49,6 +42,8 @@ CELLS = [
     ('nh-triplet', 'N 0 0 0; H 0 0 1.04', 2),
 ]
 
+# Both sides are asked for the same cut: ours as `coeff_cutoff`, block2's as `cutoff`. Their
+# defaults differ (ours 1e-3, block2's 0.1), so it is passed explicitly on every call.
 CUTOFF = 1e-3
 BOND = 200
 
@@ -111,7 +106,7 @@ def test_the_same_determinants(case):
     """Same set at the same cutoff. block2 walks its own MPS with its own pruning, so this is two
     searches agreeing, not one search checked against itself."""
     _, c, drv, ket = case
-    ours = as_map(*dets_from_mps(c['tensors'], c['bond_qs'], cutoff=CUTOFF))
+    ours = as_map(*dets_from_mps(c['tensors'], c['bond_qs'], coeff_cutoff=CUTOFF))
     b2_occ, b2_vals = drv.get_csf_coefficients(ket, cutoff=CUTOFF, fci_conv=True, iprint=0)
     theirs = as_map(b2_occ, b2_vals)
 
@@ -122,7 +117,7 @@ def test_the_same_determinants(case):
 def test_the_same_coefficients(case):
     """And the same numbers, up to the overall phase block2 documents."""
     _, c, drv, ket = case
-    ours = as_map(*dets_from_mps(c['tensors'], c['bond_qs'], cutoff=CUTOFF))
+    ours = as_map(*dets_from_mps(c['tensors'], c['bond_qs'], coeff_cutoff=CUTOFF))
     b2_occ, b2_vals = drv.get_csf_coefficients(ket, cutoff=CUTOFF, fci_conv=True, iprint=0)
     theirs = aligned(ours, as_map(b2_occ, b2_vals))
 
@@ -131,14 +126,10 @@ def test_the_same_coefficients(case):
 
 
 def test_block2_agrees_on_our_own_determinant_list(case):
-    """`given_dets=` ours, so block2 evaluates exactly the determinants we returned.
-
-    This is the comparison that separates the two ways of being wrong: if the sets above agreed
-    but the search were subtly different, this would still pass; if the amplitudes disagreed, only
-    this can say so without the search in the way.
-    """
+    """`given_dets=` ours, so block2 evaluates exactly the determinants we returned — the
+    amplitudes compared with the search taken out of the way."""
     _, c, drv, ket = case
-    occ, coeff = dets_from_mps(c['tensors'], c['bond_qs'], cutoff=CUTOFF)
+    occ, coeff = dets_from_mps(c['tensors'], c['bond_qs'], coeff_cutoff=CUTOFF)
     ours = as_map(occ, coeff)
     given = [''.join('0ab2'[int(x)] for x in row) for row in occ]
 
@@ -151,11 +142,8 @@ def test_block2_agrees_on_our_own_determinant_list(case):
 
 
 def test_fci_conv_is_our_interleave_sign(case):
-    """block2's `fci_conv` flag and our `interleave_sign` are the same +-1, derived independently.
-
-    Pinning our phase from the outside: the ratio between block2's two conventions must be
-    exactly the factor we apply, determinant by determinant, with no fitting.
-    """
+    """The ratio between block2's two conventions is our `interleave_sign`, determinant by
+    determinant — our phase pinned from outside the repo, with nothing fitted."""
     _, c, drv, ket = case
     raw_occ, raw = drv.get_csf_coefficients(ket, cutoff=CUTOFF, fci_conv=False, iprint=0)
     conv_occ, conv = drv.get_csf_coefficients(ket, cutoff=CUTOFF, fci_conv=True, iprint=0)

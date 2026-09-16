@@ -2,20 +2,13 @@
 
     python 07-determinants_from_an_mps.py
 
-The cutoff is exact, not a sample: on a right-canonical chain the weight below a prefix is
-exactly the square of its norm, so a branch that falls below the cutoff cannot hold a determinant
-above it. The table is the trade -- how many determinants, how much of the wavefunction they
-carry, and what they are worth as a wavefunction.
+Four columns per cutoff: how many determinants, how much weight they carry, and two energies.
+`dE (frozen)` keeps the MPS coefficients and drops the rest. `dE (subspace)` rediagonalizes H in
+the span of the selected determinants, so it falls monotonically -- a larger subspace cannot have
+a higher lowest eigenvalue.
 
-Two energies, and they answer different questions. `dE (frozen)` keeps the MPS coefficients and
-just drops the determinants below the cutoff; it converges but need not improve at every step,
-since dropping a determinant is not a variational operation on the rest. `dE (subspace)`
-rediagonalizes H in the span of the selected determinants -- the selected-CI question -- and that
-one falls monotonically, because a larger subspace cannot have a higher lowest eigenvalue.
-
-Read the count against the weight. Weight climbs quickly and then crawls while the count keeps
-multiplying, and that gap is the whole reason to ask for the leading determinants rather than the
-vector.
+Weight climbs quickly and then crawls while the count keeps multiplying. That gap is the reason
+to ask for the leading determinants instead of the vector.
 """
 
 import numpy as np
@@ -74,11 +67,14 @@ def subspace_energy(occ):
 print('H2O/STO-3G, E(CISD) = %.12f\n' % mycisd.e_tot)
 print('%-9s %-7s %-12s %-13s %s' % ('cutoff', 'dets', 'weight', 'dE (frozen)', 'dE (subspace)'))
 for cutoff in (1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6):
-    occ, coeff = mps.dets(cutoff=cutoff)
+    occ, coeff = mps.dets(coeff_cutoff=cutoff)
     print('%-9.0e %-7d %-12.8f %+-13.2e %+.2e'
           % (cutoff, len(coeff), float(coeff @ coeff),
              frozen_energy(occ, coeff) - mycisd.e_tot, subspace_energy(occ) - mycisd.e_tot))
 
-# The other way to ask: a budget rather than a threshold. No cutoff is given, so one is found.
+# The other way to ask: a budget rather than a threshold. No cutoff is given, so one is found by
+# repeated searching -- which is why this is a way of looking at a state and not a way of building
+# on one. block2 does not offer it at all: which determinants make the top ten depends on the
+# orbital basis and the ordering, and a count says nothing about how much was left behind.
 print('\nThe ten largest, by weight:')
-mps.print_dets(limit=10, cutoff=None, max_dets=10)
+mps.print_dets(show_limit=10, coeff_cutoff=None, max_dets=10)

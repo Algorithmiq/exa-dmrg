@@ -815,7 +815,7 @@ mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or 
 Mps.from_isometries(export_isometries(), norb)     # a basis — see below; it will not measure
 mps.isometries()      mps.save(path)         # what trial_mps takes; the file
 mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
-mps.dets(cutoff=1e-5)  mps.print_dets(20)  # the leading determinants; the same as a table
+mps.dets()          mps.print_dets()       # the leading determinants; the same as a table
 mps.to_quimb()      Mps.from_quimb(tn)     # a quimb MPS of symmray arrays
 mps.overlap(other)  drv.overlap(a, b)      # <a|b> in the engine; runs, stored states, or mixed
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
@@ -931,11 +931,22 @@ decided by (N, 2Sz) conservation, not by the bond dimension, so truncation makes
 smaller rather than fewer. The last two rows are the same file because this state's widest
 Schmidt rank is 13 — above that `Dmax` stops binding.
 
-**Reading a state back out as determinants.** `mps.dets(cutoff=1e-5)` returns
-`(occ, coeff)` — an `(ndet, norb)` uint8 array of 0/1/2/3 and the coefficients in PySCF's
-convention, largest first — and `mps.print_dets(20)` is the same as a table with the weights and
-the running total. `max_dets=M` takes the top M instead, finding a cutoff if none is given, and
+**Reading a state back out as determinants.** `mps.dets()` returns `(occ, coeff)` — an
+`(ndet, norb)` uint8 array of 0/1/2/3 and the coefficients in PySCF's convention, largest first —
+and `mps.print_dets()` is the same as a table with the weights and the running total.
 `pyscf_encoding=True` returns spin-orbital bitstrings rather than occupations.
+
+`coeff_cutoff` defaults to `1e-3` and `print_dets` shows `show_limit=100` rows. Lower the cutoff to
+go further down; `coeff_cutoff=0.0` keeps everything, which on a large space is an exponential walk
+and is bounded here by a frontier guard rather than by the machine's memory. block2's
+`get_csf_coefficients` defaults to a coarser `cutoff=0.1`.
+
+`max_dets=M` takes the top M instead, finding a cutoff if none is given. **It is a diagnostic, not
+a production knob**, and block2 does not offer it at all: a fixed count is not a physical
+statement (which determinants make the top M depends on the orbital basis and ordering), it cannot
+be applied during the walk so it costs repeated searches, and it hides how much was left behind —
+which is what the cutoff and the captured weight tell you. Asking for more than the state has is
+not an error; the list is simply shorter.
 
 The cutoff is **exact**, not a sample. The MPS is right-canonical, so after fixing a prefix the
 weight of everything below it is exactly the square of the prefix norm; that norm therefore bounds
@@ -944,17 +955,19 @@ The walk is a sweep — one step per orbital, carrying the whole surviving front
 matrix products — so the cost tracks the number of surviving determinants and not the FCI
 dimension. H2O/STO-3G CISD, all 7 orbitals active (`mps/08-determinants_from_an_mps.py`):
 
-| cutoff | dets | weight | dE (subspace) |
-|---|---|---|---|
-| 1e-1 | 1 | 0.97353206 | +2.09e-02 |
-| 1e-2 | 25 | 0.99974276 | +2.28e-04 |
-| 1e-3 | 46 | 0.99999366 | +2.34e-06 |
-| 1e-5 | 119 | 1.00000000 | −2.84e-14 |
+| cutoff | dets | weight | dE (frozen) | dE (subspace) |
+|---|---|---|---|---|
+| 1e-1 | 1 | 0.97449036 | +4.89e-02 | +4.89e-02 |
+| 1e-2 | 25 | 0.99995085 | +1.58e-04 | +1.57e-04 |
+| 1e-3 | 29 | 0.99999691 | +7.79e-05 | +7.79e-05 |
+| 1e-4 | 47 | 1.00000000 | +3.46e-08 | +3.45e-08 |
+| 1e-5 | 49 | 1.00000000 | −2.84e-14 | −1.07e-11 |
 
-`dE (subspace)` is the lowest eigenvalue of H rediagonalized in the span of the selected
-determinants, against E(CISD). It falls monotonically because the sets are nested and a larger
-subspace cannot raise the lowest eigenvalue — unlike the energy of the truncated vector with its
-MPS coefficients kept, which converges but is not guaranteed to improve at every step.
+Both energies are against E(CISD). `dE (frozen)` keeps the MPS coefficients and drops the rest; it
+converges but is not guaranteed to improve at every step, because dropping a determinant is not a
+variational operation on the ones that remain. `dE (subspace)` rediagonalizes H in the span of the
+selected determinants — the selected-CI question — and falls monotonically, because the sets are
+nested and a larger subspace cannot raise the lowest eigenvalue.
 
 Runnable: [`examples/python/mps/`](../examples/python/mps/) — nine short ones, all on
 H2O/STO-3G, from `00-save_and_load.py` through `08-determinants_from_an_mps.py`. Read

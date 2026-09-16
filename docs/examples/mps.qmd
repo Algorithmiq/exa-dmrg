@@ -116,9 +116,14 @@ what shows that.
 ## Reading it back out as determinants
 
 `to_fcivec()` enumerates every $(\alpha, \beta)$ string pair, so it stops being possible long
-before DMRG does. `mps.dets(cutoff=1e-5)` searches the chain instead, and returns the determinants
-above the cutoff with their coefficients, largest first; `mps.print_dets(20)` is the same as a
-table. `max_dets=M` asks for a budget rather than a threshold.
+before DMRG does. `mps.dets()` searches the chain instead, and returns the determinants above the
+cutoff with their coefficients, largest first; `mps.print_dets()` is the same as a table.
+`coeff_cutoff` defaults to `1e-3` and `show_limit` to 100 rows.
+
+`max_dets=M` asks for a budget rather than a threshold, and is a **diagnostic**: block2 does not
+offer it, because a fixed count is not a physical statement — which determinants make the top M
+depends on the orbital basis and the ordering — and because it hides how much was left behind,
+which the cutoff and the captured weight both report.
 
 The cutoff is **exact rather than sampled**, and right-canonicality is what buys that. Fix a
 prefix of site occupations and the chain leaves a vector $v$ on the open bond; because everything

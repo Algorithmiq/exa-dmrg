@@ -1,36 +1,23 @@
 """`dets_from_mps` on states the engine actually converged, against pyscf's own distribution.
 
-`test_mps_dets.py` gates the search on chains built by `dets_to_mps`, where the answer is known
-because it was put there. This file starts from a DMRG solve instead, so the chain comes out of
-the engine with its own gauge, its own bond bases and its own sweep parity, and the reference is
-pyscf's FCI vector rather than anything this repo produced.
+`test_mps_dets.py` works on chains built by `dets_to_mps`, where the answer was put there. This
+file starts from a DMRG solve, so the chain arrives with the engine's own gauge, bond bases and
+sweep parity, and the reference is pyscf's FCI vector.
 
-Every cell is small enough that FCI is exact, and the bond dimension is above the state's Schmidt
-rank, so the two are representations of the same vector and the comparison is an equality rather
-than a convergence claim. The energy is asserted against FCI first: without that, a solve that
-landed in the wrong basin would be compared determinant by determinant against a state it is not.
+Every cell is small enough for FCI and the bond is above the state's Schmidt rank, so both sides
+hold the same vector. Three things decide the cell list and the tolerances:
 
-TWO THINGS THAT DECIDE THE TOLERANCES AND THE CELL LIST.
-
-The energy is variational, so it is second order in the state error while a coefficient is first
-order -- the same relation `test_orbital_reordering.py` records for RDM elements. A solve whose
-energy matches FCI to 1e-9 still has coefficients agreeing to about 1e-7, so comparing them at
-1e-10 would be asserting something about the Davidson tolerance, not about this code. Measured
-here: energies to <1e-8, coefficients to ~4e-8.
-
-And the ground state has to be non-degenerate, or there is no single vector to compare against.
-OH is the natural sto-3g doublet and is exactly what this rules out: its X2Pi ground state is
-orbitally degenerate, the two solvers pick different members of the pair, and the leading
-determinant comes back as 2222a0 against pyscf's 222a20 -- correct physics, incomparable lists.
-BeH is here instead because its X2Sigma+ ground state is not degenerate. The gap to the first
-excited root is asserted, so a cell that is degenerate says so rather than failing downstream.
-
-WHY THE MULTIPLICITIES. The interleave sign counts, for each occupied beta orbital, the occupied
-alpha orbitals above it. When na == nb and the wavefunction is dominated by closed shells most
-orbitals have occ == 3, where the alpha and beta bits coincide and a whole class of sign errors
-cancels or never arises. Singly occupied orbitals are where the sign separates, so a
-singlet-only suite can be green with it wrong. 2Sz != 0 also exercises the search's charge prune
-on the spin component, which symmetric sectors hide.
+  * open shells. The interleave sign counts, per occupied beta orbital, the occupied alpha
+    orbitals above it. At na == nb most orbitals are doubly occupied, where the alpha and beta
+    bits coincide and a class of sign errors never arises; singly occupied orbitals are where it
+    separates. 2Sz != 0 also exercises the charge prune on the spin component.
+  * a non-degenerate ground state. OH is the natural sto-3g doublet and is ruled out by this: its
+    X2Pi ground state is orbitally degenerate, the two solvers pick different members of the pair,
+    and the leading determinant comes back 2222a0 against pyscf's 222a20. BeH (X2Sigma+) replaces
+    it, and the FCI gap is asserted so a degenerate cell says so.
+  * coefficients compared at 1e-6, not 1e-10. The energy is variational and so second order in the
+    state error where a coefficient is first order -- the relation `test_orbital_reordering.py`
+    records for RDM elements. Measured: energies to <1e-8, coefficients to ~4e-8.
 
 Needs the built extension and a device; skips without either.
 """
@@ -59,8 +46,8 @@ pytestmark = pytest.mark.skipif(
 
 # (id, geometry, spin, bond dimension). The bond is above the middle-bond Schmidt rank of the
 # sector in every case, so the chain holds the FCI ground state exactly and nothing here is
-# measuring truncation. The cells are the suite's own: OH and O2 are already its doublet and
-# triplet pair (test_spin_multiplicities.py).
+# measuring truncation. O2 is the suite's own triplet; BeH stands in for the doublet, since OH is
+# degenerate — see the module docstring.
 CELLS = [
     ('lih-singlet', 'Li 0 0 0; H 0 0 1.6', 0, 256),
     ('h2o-singlet', 'O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', 0, 256),
@@ -165,7 +152,7 @@ def test_matches_pyscfs_distribution(name, atom, spin, bond):
     """
     cutoff = 1e-4
     cell, mps, _ = cell_and_mps(name, atom, spin, bond)
-    occ, coeff = mps.dets(cutoff=cutoff)
+    occ, coeff = mps.dets(coeff_cutoff=cutoff)
     ref_occ, ref_coeff = reference(cell, cutoff)
 
     got = {occ_of(r): c for r, c in zip(occ, coeff)}
@@ -220,7 +207,7 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
     h2e = absorb(cell)
     rows, previous = [], None
     for cutoff in (1e-1, 1e-2, 1e-3, 1e-4, 1e-5):
-        occ, coeff = mps.dets(cutoff=cutoff)
+        occ, coeff = mps.dets(coeff_cutoff=cutoff)
         here = {occ_of(r) for r in occ}
         weight = float(coeff @ coeff)
         e_sub = subspace_energy(h2e, occ, cell['norb'], cell['nelec'], cell['ecore'])

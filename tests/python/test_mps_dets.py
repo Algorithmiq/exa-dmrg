@@ -1,22 +1,16 @@
 """Gate for the MPS -> determinants search (`mps_dets.dets_from_mps`).
 
-The search prunes a branch when the prefix norm falls to the cutoff, and claims that this loses
-nothing above the cutoff. That claim is the whole function, and it is exact only because the
-chain is right-canonical: the weight below a prefix is exactly ``||v||^2``, so ``||v||`` bounds
-every completion. Get the bound wrong -- prune on the first component, on a truncated norm, on a
-left-canonical chain -- and the result is still a plausible, correctly signed, correctly ordered
-list of determinants that is quietly missing some of them.
+Two things here fail without crashing, and each has a check and a negative control.
 
-So the assertions here are against brute force: every determinant of the sector, one
-`mps_amplitude` each, no pruning at all. That is an independent path to the same answer, and it
-is affordable at these sizes. `test_the_bound_is_what_makes_it_exact` runs the search again with
-the bound deliberately broken and requires it to lose determinants, so the comparison above
-cannot pass vacuously.
+The pruning drops a branch when the prefix norm falls to the cutoff. Prune on the wrong quantity
+and the result is still a plausible, correctly signed, correctly ordered list that is missing
+determinants. So the set is compared against brute force -- every determinant of the sector, one
+`mps_amplitude` each, no pruning -- and `test_the_bound_is_what_makes_it_exact` breaks the bound
+on purpose and requires determinants to go missing.
 
-The coefficient convention is the second silent failure: the search returns PySCF-convention
-coefficients, the interleave sign undone, and a sign error there leaves every |coefficient|,
-every determinant and the whole ordering untouched. The CISD case at the bottom gates on an
-energy for that reason, with its own negative control.
+The interleave sign leaves every magnitude and the whole ordering untouched, so only an energy
+sees it. The CISD cases at the bottom contract with pyscf's Hamiltonian, and one of them drops
+the sign to show the check has teeth.
 
 Pure numpy apart from the pyscf cases, which skip without it. No device, no built extension.
 """
@@ -70,7 +64,7 @@ def test_the_cutoff_misses_nothing(ncas, na, nb, cutoff):
     show up anywhere else.
     """
     tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=ncas * 10 + na)
-    got = as_set(*dets_from_mps(tensors, bond_qs, cutoff=cutoff))
+    got = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=cutoff))
     want = as_set(*brute_force(tensors, ncas, na, nb, cutoff))
 
     assert set(got) == set(want), (f'missing {sorted(set(want) - set(got))}, '
@@ -83,7 +77,7 @@ def test_the_cutoff_misses_nothing(ncas, na, nb, cutoff):
 def test_the_order_is_descending_by_magnitude(ncas, na, nb):
     """`max_dets` is a prefix of this list, so the order is part of the contract, not a detail."""
     tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=ncas + nb)
-    _, coeff = dets_from_mps(tensors, bond_qs, cutoff=1e-6)
+    _, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-6)
     assert np.all(np.diff(np.abs(coeff)) <= 1e-15)
 
 
@@ -139,7 +133,7 @@ def test_the_bound_is_what_makes_it_exact():
     got = set(as_set(occ, coeff))
 
     assert want - got, 'the broken bound lost nothing, so the exactness test proves nothing'
-    assert set(as_set(*dets_from_mps(tensors, bond_qs, cutoff=cutoff))) == want
+    assert set(as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=cutoff))) == want
 
 
 @pytest.mark.parametrize('ncas,na,nb', CASES)
@@ -150,8 +144,8 @@ def test_max_dets_is_the_true_top_m(ncas, na, nb):
     full_occ, full_coeff = brute_force(tensors, ncas, na, nb, 0.0)
     for m in (1, 3, 10):
         want = as_set(full_occ[:m], full_coeff[:m])
-        with_cut = as_set(*dets_from_mps(tensors, bond_qs, cutoff=1e-12, max_dets=m))
-        found = as_set(*dets_from_mps(tensors, bond_qs, cutoff=None, max_dets=m))
+        with_cut = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12, max_dets=m))
+        found = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=m))
         assert set(with_cut) == set(want), f'm={m} with a cutoff'
         assert set(found) == set(want), f'm={m} finding the cutoff'
 
@@ -164,7 +158,7 @@ def test_round_trip_through_the_chain(ncas, na, nb):
     coeff_in = vals * interleave_sign(dets)             # pyscf convention going in
     tensors, bond_qs, _ = dets_to_mps(dets, vals, ncas)
 
-    got = as_set(*dets_from_mps(tensors, bond_qs, cutoff=1e-12))
+    got = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12))
     want = as_set(dets, coeff_in)
     assert set(got) == set(k for k, c in want.items() if abs(c) > 1e-12)
     for det, c in want.items():
@@ -177,8 +171,8 @@ def test_the_pyscf_encoding_is_alpha_then_beta():
     occupations it came from, since a reversed or interleaved order is still a valid-looking
     integer."""
     tensors, bond_qs, _, _ = chain_of(6, 3, 3, seed=2)
-    occ, coeff = dets_from_mps(tensors, bond_qs, cutoff=1e-3)
-    bits, vals = dets_from_mps(tensors, bond_qs, cutoff=1e-3, pyscf_encoding=True)
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3)
+    bits, vals = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3, pyscf_encoding=True)
 
     assert isinstance(bits, list) and isinstance(vals, list)
     np.testing.assert_allclose(vals, coeff, atol=1e-15)
@@ -186,6 +180,22 @@ def test_the_pyscf_encoding_is_alpha_then_beta():
         want = sum((int(x) & 1) << i for i, x in enumerate(row))
         want |= sum((int(x) >> 1) << (6 + i) for i, x in enumerate(row))
         assert packed == want
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_asking_for_more_than_exist_is_not_an_error(ncas, na, nb):
+    """A budget larger than the sector returns everything there is, quietly.
+
+    A search that only stops on "enough found" hangs or raises here, since the state has fewer
+    determinants than were asked for.
+    """
+    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=ncas * 2)
+    every = brute_force(tensors, ncas, na, nb, 0.0)[0]
+
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=10 * len(every))
+    assert len(coeff) <= len(every)
+    assert float(coeff @ coeff) > 1.0 - 1e-9, 'it stopped before it had the whole wavefunction'
+    assert len(coeff) == len(set(as_set(occ, coeff))), 'duplicates'
 
 
 def test_an_incomplete_chain_is_refused():
@@ -202,15 +212,15 @@ def test_the_frontier_guard_fires():
     machine it happens to run on."""
     tensors, bond_qs, _, _ = chain_of(6, 3, 3, seed=1)
     with pytest.raises(MemoryError, match='live prefixes'):
-        dets_from_mps(tensors, bond_qs, cutoff=1e-14, max_frontier=4)
+        dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, max_frontier=4)
 
 
 def test_format_dets_prints_the_weights():
     """The weights are the point of the table -- a coefficient list without them does not say how
     much of the wavefunction is in front of you."""
     tensors, bond_qs, _, _ = chain_of(4, 2, 2)
-    occ, coeff = dets_from_mps(tensors, bond_qs, cutoff=1e-6)
-    text = mps_dets.format_dets(occ, coeff, limit=3)
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-6)
+    text = mps_dets.format_dets(occ, coeff, show_limit=3)
 
     assert 'weight' in text and 'cumulative' in text
     assert f'{len(coeff)} determinants' in text
@@ -248,15 +258,12 @@ def absorbed(mf, norb, nelec):
 def subspace_energy(h2e, occ, norb, nelec, ecore=0.0):
     """The lowest eigenvalue of H projected onto the span of these determinants.
 
-    The selected-CI question rather than the truncated-vector one, and a different quantity: the
-    coefficients are re-optimized inside the subspace instead of being kept at their MPS values.
-    That is what makes monotonicity assertable. Nested determinant sets give nested subspaces, and
-    by the variational principle a larger subspace can only lower the lowest eigenvalue — where
-    the fixed-coefficient energy has no such guarantee and an individual step may go either way.
+    The selected-CI energy: coefficients re-optimized inside the subspace, not kept at their MPS
+    values. Nested determinant sets give nested subspaces, so this is monotone where the
+    fixed-coefficient energy is not.
 
-    Built by projecting the full Hamiltonian: one `contract_2e` per basis determinant. That is
-    only affordable because these cells are tiny, and it is the point — nothing about the
-    projection is shared with the code under test.
+    One `contract_2e` per basis determinant — affordable only at these sizes, and sharing nothing
+    with the code under test.
     """
     from pyscf.fci import cistring, direct_spin1
     na, nb = nelec
@@ -298,7 +305,7 @@ def test_the_energy_survives_the_read_out():
     mf, mol, norb, fcivec, tensors, bond_qs = _cisd_chain()
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
 
-    occ, coeff = dets_from_mps(tensors, bond_qs, cutoff=1e-12)
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12)
     vec = _vector_from(occ, coeff, norb, mol.nelec)
     np.testing.assert_allclose(vec, fcivec, atol=1e-10)       # element by element, signs included
     assert abs(_rayleigh(mf, vec, norb, mol.nelec) - e_ref) < 1e-9
@@ -310,26 +317,18 @@ def test_dropping_the_sign_moves_the_energy():
     mf, mol, norb, fcivec, tensors, bond_qs = _cisd_chain()
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
 
-    occ, coeff = dets_from_mps(tensors, bond_qs, cutoff=1e-12)
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12)
     unsigned = coeff * interleave_sign(occ)                   # undo it again = never applied
     vec = _vector_from(occ, unsigned, norb, mol.nelec)
     assert abs(_rayleigh(mf, vec, norb, mol.nelec) - e_ref) > 1e-4
 
 
 def test_weight_and_energy_against_the_cutoff():
-    """What the truncation buys, as the cutoff falls: more determinants, more weight, and a lower
-    variational energy in the subspace they span.
+    """What the truncation buys as the cutoff falls: more determinants, more weight, and a lower
+    subspace energy. All three monotone, step by step.
 
-    Two energies, and the difference between them matters. The FIXED-COEFFICIENT energy keeps the
-    MPS coefficients and only converges — an individual step can go either way, because dropping
-    a determinant is not a variational operation on the remainder. The SUBSPACE energy
-    re-diagonalizes H in the span of the selected determinants, which is the selected-CI question,
-    and there monotonicity is rigorous: nested sets give nested subspaces, so the lowest
-    eigenvalue cannot rise. That is asserted here, step by step.
-
-    The limit is E(CISD) and not E(FCI): the chain is a CISD wavefunction, and CISD already IS the
-    diagonalization in the singles-and-doubles space, so a complete determinant list recovers it
-    exactly rather than improving on it.
+    The limit is E(CISD), not E(FCI): the chain is a CISD wavefunction and CISD already is the
+    diagonalization in the singles-and-doubles space, so a complete list recovers it exactly.
     """
     mf, mol, norb, fcivec, tensors, bond_qs = _cisd_chain()
     h2e = absorbed(mf, norb, mol.nelec)
@@ -338,7 +337,7 @@ def test_weight_and_energy_against_the_cutoff():
 
     rows, previous = [], None
     for cutoff in (1e-1, 1e-2, 1e-3, 1e-4, 1e-6):
-        occ, coeff = dets_from_mps(tensors, bond_qs, cutoff=cutoff)
+        occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=cutoff)
         here = set(as_set(occ, coeff))
         weight = float(coeff @ coeff)
         e_sub = subspace_energy(h2e, occ, norb, mol.nelec, ecore)
@@ -370,7 +369,7 @@ def test_more_determinants_is_never_a_worse_subspace():
 
     previous = None
     for m in (1, 2, 4, 8, 16, 32):
-        occ, coeff = dets_from_mps(tensors, bond_qs, cutoff=None, max_dets=m)
+        occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=m)
         e_sub = subspace_energy(h2e, occ, norb, mol.nelec, ecore)
         if previous is not None:
             assert set(previous[0]) <= set(as_set(occ, coeff)), f'top {m} is not a superset'

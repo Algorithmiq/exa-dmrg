@@ -524,20 +524,21 @@ class Mps:
             raise ValueError(f"Mps.amplitude: {len(occ)} occupations for {self.norb} orbitals")
         return ci_to_mps.mps_amplitude(self.tensors, occ)
 
-    def dets(self, cutoff=mps_dets.CUTOFF, max_dets=None, pyscf_encoding=False):
+    def dets(self, coeff_cutoff=mps_dets.COEFF_CUTOFF, max_dets=None, pyscf_encoding=False):
         """The leading determinants and their coefficients, largest first.
 
-        Where `to_fcivec` enumerates the whole sector, this searches it: the cutoff is exact on a
-        right-canonical chain, so it scales to spaces `to_fcivec` cannot touch. No pyscf needed.
+        Searches the chain where `to_fcivec` enumerates the sector, so it reaches spaces
+        `to_fcivec` cannot. No pyscf. Defaults and `max_dets`' limits are in `mps_dets`.
         """
         self._require_measurable('dets')
-        return mps_dets.dets_from_mps(self.tensors, self.bond_qs, cutoff=cutoff,
+        return mps_dets.dets_from_mps(self.tensors, self.bond_qs, coeff_cutoff=coeff_cutoff,
                                       max_dets=max_dets, pyscf_encoding=pyscf_encoding)
 
-    def print_dets(self, limit=20, cutoff=mps_dets.CUTOFF, max_dets=None):
+    def print_dets(self, show_limit=mps_dets.SHOW_LIMIT, coeff_cutoff=mps_dets.COEFF_CUTOFF,
+                   max_dets=None):
         """`dets`, as a table of determinant, coefficient, weight and cumulative weight."""
-        occ, coeff = self.dets(cutoff=cutoff, max_dets=max_dets)
-        mps_dets.print_dets(occ, coeff, limit)
+        occ, coeff = self.dets(coeff_cutoff=coeff_cutoff, max_dets=max_dets)
+        mps_dets.print_dets(occ, coeff, show_limit)
 
     # --------------------------------------------------------------------------------- checks
 
