@@ -45,7 +45,7 @@ import warnings
 
 import numpy as np
 
-from utils import invert_order
+from .utils import invert_order
 
 __all__ = ['QLOC', 'as_dets', 'ci_encoding', 'dets_to_mps', 'mps_amplitude',
            'mps_canonical_error', 'mps_to_fcivec', 'mps_env_isometries', 'ci_to_dets',
@@ -747,6 +747,6 @@ if __name__ == '__main__':
     # And the reordering sign, which is the other convention that fails silently: permuting the
     # determinants and permuting them back has to return the input exactly.
     order = np.array([2, 0, 5, 1, 4, 3])
-    from utils import invert_order as _inv
+    from .utils import invert_order as _inv
     back = reorder_dets(reorder_dets(dets, order), _inv(order))
     print('reorder round trip exact:', sorted(back) == sorted(dets))

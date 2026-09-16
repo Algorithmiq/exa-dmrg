@@ -45,7 +45,7 @@ import numpy
 from pyscf import ao2mo, gto, mcscf, scf
 
 from gpu_dmrg_scf import DMRGCI
-from utils import (exchange_interaction_matrix, fiedler_order,
+from gpu_dmrg.utils import (exchange_interaction_matrix, fiedler_order,
                    ordering_cost as cost, reorder_integrals as reorder)
 
 # N2 at 1.6 A: stretched enough that the pi system is genuinely multireference, so the S1
@@ -87,7 +87,7 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
 
 # ------------------------------------------------------------------------ Fiedler ordering
 #
-# The ordering algebra is not redefined here. It ships in `python/utils.py` and is what
+# The ordering algebra is not redefined here. It ships in `python/gpu_dmrg/utils.py` and is what
 # `DMRGCI.reorder` uses, gated against Block2 by `examples/qops/reorder_vs_block2.py` and by
 # `tests/python/test_orbital_reordering.py`. An example that carried its own copy would be
 # demonstrating something other than what the solver does.

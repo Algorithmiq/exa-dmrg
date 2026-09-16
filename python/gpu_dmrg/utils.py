@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""Helpers for ``gpu_dmrg_scf`` that are not about PySCF.
+"""Helpers for ``gpu_dmrg.scf`` that are not about PySCF.
 
 A function lives here unless it touches a PySCF API or is part of the fcisolver interface.
 Nothing here imports ``pyscf``, and nothing imports ``_dmrg_qops`` at module scope, so these
 work on a machine with neither; ``mpi4py`` and ``ctypes``/``libcuda`` are imported inside the
-functions that need them. ``gpu_dmrg_scf`` re-exports everything below.
+functions that need them. ``gpu_dmrg.scf`` re-exports everything below.
 """
 
 import os
@@ -18,15 +18,17 @@ __all__ = ['local_rank', 'launcher_size', 'cuda_device_count', 'device_pci_bus_i
 # ---------------------------------------------------------------- engine import
 
 def _sibling_build_dir():
-    """``<repo>/build``, inferred from this file's location (``<repo>/python/``).
+    """``<repo>/build``, inferred from this file's location (``<repo>/python/gpu_dmrg/``).
 
     The extension is a CMake build artifact, so it is never installed alongside this
     module. Resolving it relatively is what lets a plain checkout — or an editable
     ``pip install -e python/``, which keeps ``__file__`` in the source tree — run with no
     environment variables at all.
+
+    Two levels up, not one: this module sits in the package, the package sits in ``python/``.
     """
     here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.normpath(os.path.join(here, os.pardir, 'build'))
+    return os.path.normpath(os.path.join(here, os.pardir, os.pardir, 'build'))
 
 
 def _import_qops(module_path=''):

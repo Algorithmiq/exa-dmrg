@@ -48,7 +48,7 @@ sys.path.insert(0, os.path.join(
 # Importing utils here touches neither libcuda nor mpi4py nor _dmrg_qops at module scope
 # (utils.py:12-16 states that as a rule), so it does not break the invariant below. -1 means no
 # launcher variable at all, and the np gate below skips anyway.
-from utils import local_rank                                      # noqa: E402
+from gpu_dmrg.utils import local_rank                                      # noqa: E402
 
 # Before any CUDA context exists: the driver latches the visible set at cuInit, so the gate
 # cannot count the box's cards first and mask afterwards. It counts what it sees after masking
@@ -91,7 +91,7 @@ def main():
               % SIZE, flush=True)
         return 0
 
-    from utils import device_pci_bus_id
+    from gpu_dmrg.utils import device_pci_bus_id
 
     # Unanimous skip, from what the masked ranks actually hold: one visible card each and two
     # different cards is the configuration under test. Anything else is not this gate's business.

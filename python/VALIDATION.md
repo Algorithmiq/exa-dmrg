@@ -4,9 +4,10 @@ A pure-Python DMRGCI/DMRGSCF interface letting stock `mcscf.CASCI` / `CASSCF` / 
 `UCASSCF` drive the `qops` GPU DMRG engine, as [pyscf/dmrgscf](https://github.com/pyscf/dmrgscf)
 does for Block/StackBlock.
 
-- `python/gpu_dmrg_scf.py` — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
-- `python/{utils,ci_to_mps,ci_guess,dmrg_analysis}.py` — everything that is not the fcisolver
-  contract (see `python/README.md` §2 for the split)
+- `python/gpu_dmrg/scf.py` — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
+- `python/gpu_dmrg/{utils,ci_to_mps,ci_guess,analysis}.py` — everything that is not the
+  fcisolver contract (see `python/README.md` §2 for the split)
+- `python/gpu_dmrg_scf.py` — shim for the pre-package import name
 - `examples/python/dmrgscf_h8.py` (108 lines) — upstream dmrgscf self-test, adapted
 
 Backend is **in-process**: it imports `_dmrg_qops` lazily and keeps the session (and its MPS)
@@ -235,7 +236,7 @@ mkdir -p /tmp/dmrgscf-h8 && cd /tmp/dmrgscf-h8
 OMP_NUM_THREADS=4 QOPS_MODULEPATH=<repo>/build python -u <repo>/examples/python/dmrgscf_h8.py
 
 # the module's own built-in demo (H6 CAS(6,6) vs pyscf CASCI + CASSCF)
-OMP_NUM_THREADS=4 QOPS_MODULEPATH=$PWD/build python -u python/gpu_dmrg_scf.py
+OMP_NUM_THREADS=4 QOPS_MODULEPATH=$PWD/build PYTHONPATH=$PWD/python python -u -m gpu_dmrg.scf
 ```
 
 ## 8. Scope — deliberately not in this change

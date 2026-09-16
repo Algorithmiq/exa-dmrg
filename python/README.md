@@ -72,29 +72,41 @@ If the venv has no `pip` — one created by `uv venv` does not — use `uv` inst
 VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 ```
 
-**Editable (`-e`) on purpose.** The module is developed in-tree, so an editable install
-keeps `__file__` pointing at `python/gpu_dmrg_scf.py`: edits take effect with no
+**Editable (`-e`) on purpose.** The package is developed in-tree, so an editable install
+keeps `__file__` pointing at `python/gpu_dmrg/`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
 
-**Six modules are installed, not one.** The split rule is that code stays in `gpu_dmrg_scf`
-only if it touches a PySCF API *and* is part of the fcisolver surface; everything else has its
-own file, so the interface module is the interface and nothing else.
+**One package, six modules.** The split rule is that code stays in `gpu_dmrg.scf` only if it
+touches a PySCF API *and* is part of the fcisolver surface; everything else has its own file,
+so the interface module is the interface and nothing else.
 
 | module | holds | imports pyscf? |
 |---|---|---|
-| `gpu_dmrg_scf` | `DMRGCI`, `DMRGSCF`/`DMRGCASCI`, `sync_orbitals` | yes |
-| `utils` | finding the built extension, the launcher/device layout, MPI array broadcasts, the orbital-reordering algebra | no |
-| `ci_to_mps` | CI wavefunction → right-canonical isometry chain | no |
-| `ci_guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
-| `dmrg_analysis` | `spin_square`, `analyze_convergence`, `rdm_energy_residual` | yes |
-| `unrestricted_fcidump` | writing an active space out for an external SCI solver | no |
+| `gpu_dmrg.scf` | `DMRGCI`, `DMRGSCF`/`DMRGCASCI`, `sync_orbitals` | yes |
+| `gpu_dmrg.utils` | finding the built extension, the launcher/device layout, MPI array broadcasts, the orbital-reordering algebra | no |
+| `gpu_dmrg.ci_to_mps` | CI wavefunction → right-canonical isometry chain | no |
+| `gpu_dmrg.ci_guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
+| `gpu_dmrg.analysis` | `spin_square`, `analyze_convergence`, `rdm_energy_residual` | yes |
+| `gpu_dmrg.unrestricted_fcidump` | writing an active space out for an external SCI solver | no |
 
-`gpu_dmrg_scf` re-exports the public names of `utils` and `dmrg_analysis`, so
-`from gpu_dmrg_scf import local_rank, spin_square, analyze_convergence` still resolves.
+`gpu_dmrg` re-exports the fcisolver surface, so `from gpu_dmrg import DMRGCI, spin_square`
+resolves. `gpu_dmrg.scf` re-exports the public names of `utils` and `analysis`, so
+`from gpu_dmrg.scf import local_rank, spin_square, analyze_convergence` does too.
 `utils` and `ci_to_mps` import neither `pyscf` nor `_dmrg_qops` at module scope and can be used
-and tested on a machine with neither. Note these install **flat**, so `utils` claims that
-top-level name in whatever environment it lands in — fine in a dedicated venv, worth renaming
-before putting it in a shared one.
+and tested on a machine with neither.
+
+`gpu_dmrg_scf` stays as a top-level shim: it rebinds `sys.modules` to `gpu_dmrg.scf`, so
+`import gpu_dmrg_scf` hands back that same module object and every existing import, attribute
+and `mock.patch.object` keeps working. It is the only top-level name installed — before the
+package, all six went in flat and claimed `utils`, `ci_guess`, `ci_to_mps` and `dmrg_analysis`
+in whatever environment they landed in.
+
+A module with a `__main__` demo runs with `-m`, since the imports inside the package are
+relative:
+
+```bash
+PYTHONPATH=$PWD/python python -m gpu_dmrg.ci_to_mps
+```
 
 `unrestricted_FCIDUMP` is the outbound half of the starting-guess path: it writes an active
 space to an FCIDUMP file for an external SCI solver, whose wavefunction then starts the

@@ -29,7 +29,7 @@ import unittest
 
 import numpy as np
 
-from unrestricted_fcidump import TOL, _interleaved, unrestricted_FCIDUMP
+from gpu_dmrg.unrestricted_fcidump import TOL, _interleaved, unrestricted_FCIDUMP
 
 
 # --------------------------------------------------------------- independent reader

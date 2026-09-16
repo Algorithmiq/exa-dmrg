@@ -12,7 +12,7 @@ internal CISD and an external SCI solver share every line below. See `docs/pyscf
 import numpy as np
 from pyscf import ao2mo
 
-from ci_to_mps import ci_to_dets, cisd_dets, dets_to_chain
+from .ci_to_mps import ci_to_dets, cisd_dets, dets_to_chain
 
 __all__ = ['build_trial', 'looks_like_ci_guess']
 

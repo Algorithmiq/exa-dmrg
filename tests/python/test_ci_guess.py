@@ -31,8 +31,8 @@ from _common import requires_engine
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 '..', '..', 'python'))
-import ci_guess                                              # noqa: E402
-import ci_to_mps                                             # noqa: E402
+from gpu_dmrg import ci_guess                                              # noqa: E402
+from gpu_dmrg import ci_to_mps                                             # noqa: E402
 import gpu_dmrg_scf                                          # noqa: E402
 from gpu_dmrg_scf import DMRGCI                               # noqa: E402
 
