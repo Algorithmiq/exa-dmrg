@@ -7,18 +7,18 @@
 UHF-CASSCF does not impose the degeneracy between alpha and beta orbitals
 
 The upstream example's point is spin contamination: with a UHF reference the CAS
-wavefunction is generally NOT a spin eigenstate, so 2S+1 comes out well away from 3
+wavefunction is generally not a spin eigenstate, so 2S+1 comes out well away from 3
 (triplet) or 1 (singlet). That makes it a natural fit for this engine, which is SZ and
 never S²-adapted — ⟨S²⟩ here is *measured*, not imposed, exactly as the upstream comments
 warn you to expect.
 
 This is also the example that exercises the unrestricted fcisolver contract, which differs
-from the restricted one in four ways (plan.md §2.6): the integrals arrive as tuples and are
+from the restricted one in four ways: the integrals arrive as tuples and are
 already dense, UCASSCF uses `make_rdm12s` exclusively, `approx_kernel` is called with no
 `ecore`/`tol`/`max_memory`, and `spin_square` is used as an existence gate rather than
 called.
 
-ONE SUBSTITUTION vs upstream, and it is not cosmetic
+One substitution vs upstream, and it is not cosmetic
 ----------------------------------------------------
 Upstream prints `mcscf.spin_square(mc)`. That helper calls
 
@@ -35,7 +35,7 @@ from this side.
 from a dense CI vector. It is also the one place `ab_ovlp` is needed — we do the α/β
 accounting ourselves there, and with UHF orbitals Cα ≠ Cβ, so the cheap same-spatial-basis
 convention is not physical. (Inside `UCASCI._finalize` PySCF passes the fcisolver through
-and handles the overlap itself; there you must NOT set `ab_ovlp`.) It falls through to the
+and handles the overlap itself; there you must not set `ab_ovlp`.) It falls through to the
 solver's plain measurement for a restricted reference, where both corrections vanish.
 
     OMP_NUM_THREADS=4 python -u examples/python/uhf_based_ucasscf.py 2>/dev/null

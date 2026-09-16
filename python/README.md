@@ -2,8 +2,9 @@
 
 `gpu_dmrg_scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `qops`
 GPU DMRG engine as their FCI solver, the way [pyscf/dmrgscf][dmrgscf] swaps in
-Block/StackBlock. It is a single pure-Python module, [gpu_dmrg_scf.py](gpu_dmrg_scf.py);
-the compute lives in the `_dmrg_qops` C++/CUDA extension built by CMake.
+Block/StackBlock. It is pure Python — [gpu_dmrg_scf.py](gpu_dmrg_scf.py) is the interface, with
+five sibling modules beside it (listed in [§2](#2-install-the-interface)); the compute lives in
+the `_dmrg_qops` C++/CUDA extension built by CMake.
 
 So installation is two separate things:
 
@@ -30,7 +31,7 @@ Step 2 is optional but recommended: without it you must put `python/` on `PYTHON
 
 - **A CUDA GPU.** The engine is GPU-only by design — there is no CPU-DMRG fallback, and
   the unmaintained CPU path gives *different* (worse-converged) energies, so it is not
-  offered as one. See [plan.md](../plan.md) §5.
+  offered as one.
 - Python ≥ 3.10, plus `numpy` and `pyscf` ≥ 2.5 (pulled in by step 2).
 - The build dependencies of the engine itself: OpenBLAS, MPI (C API — a hard dependency
   even for serial runs), OpenMP, CUDA, nanobind. See the top-level
@@ -74,6 +75,49 @@ VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 **Editable (`-e`) on purpose.** The module is developed in-tree, so an editable install
 keeps `__file__` pointing at `python/gpu_dmrg_scf.py`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
+
+**Six modules are installed, not one.** The split rule is that code stays in `gpu_dmrg_scf`
+only if it touches a PySCF API *and* is part of the fcisolver surface; everything else has its
+own file, so the interface module is the interface and nothing else.
+
+| module | holds | imports pyscf? |
+|---|---|---|
+| `gpu_dmrg_scf` | `DMRGCI`, `DMRGSCF`/`DMRGCASCI`, `sync_orbitals` | yes |
+| `utils` | finding the built extension, the launcher/device layout, MPI array broadcasts, the orbital-reordering algebra | no |
+| `ci_to_mps` | CI wavefunction → right-canonical isometry chain | no |
+| `ci_guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
+| `dmrg_analysis` | `spin_square`, `analyze_convergence`, `rdm_energy_residual` | yes |
+| `unrestricted_fcidump` | writing an active space out for an external SCI solver | no |
+
+`gpu_dmrg_scf` re-exports the public names of `utils` and `dmrg_analysis`, so
+`from gpu_dmrg_scf import local_rank, spin_square, analyze_convergence` still resolves.
+`utils` and `ci_to_mps` import neither `pyscf` nor `_dmrg_qops` at module scope and can be used
+and tested on a machine with neither. Note these install **flat**, so `utils` claims that
+top-level name in whatever environment it lands in — fine in a dedicated venv, worth renaming
+before putting it in a shared one.
+
+`unrestricted_FCIDUMP` is the outbound half of the starting-guess path: it writes an active
+space to an FCIDUMP file for an external SCI solver, whose wavefunction then starts the
+sweep. Same active space the solver itself consumes — the `(h1e_a, h1e_b)`
+and `(eri_aa, eri_ab, eri_bb)` that `UCASCI.get_h1eff()`/`get_h2eff()` return, no reshaping in
+between.
+
+```python
+from unrestricted_fcidump import unrestricted_FCIDUMP
+
+mc = mcscf.UCASCI(mf, ncas, nelecas)
+h1, ecore = mc.get_h1eff()
+unrestricted_FCIDUMP(h1, mc.get_h2eff(), nelecas, 'active.FCIDUMP', h0=ecore)
+```
+
+It is a separate module rather than part of `gpu_dmrg_scf` because it shares nothing with the
+fcisolver — no engine import, no session, no MPI — and because the format it writes is **SBD's**,
+not one this engine reads: spin-orbital labels alternate spin every index (1,2 = orbital 0
+alpha/beta), which is *not* the contiguous alpha-block-then-beta-block convention Qiskit and most
+other writers emit. Getting that wrong yields a perfectly well-formed file that the consumer reads
+happily and answers wrongly, so it is round-trip gated by
+[tests/python/test_unrestricted_fcidump.py](../tests/python/test_unrestricted_fcidump.py) against a
+parser that places values by permutational symmetry rather than replaying the writer's loops.
 
 ## 3. How `_dmrg_qops` is located
 
@@ -122,28 +166,37 @@ ctest --test-dir build -R "pyscf_contract|pyscf_dmrgci" --output-on-failure   # 
 OMP_NUM_THREADS=4 python -m pytest -q tests/python/
 ```
 
-Expect `215 passed, 1 xfailed` — occasionally with one or two *skips* from
-`test_convergence_analysis.py`, whose trap cells are only deterministic single-threaded: under
-the gate's `OMP_NUM_THREADS=4` the last-bit integral drift of #6 can move the fixed point those
-tests are about, so they skip with a reason rather than assert flakily. The three `xfail`s that
+Expect one `xfailed` and no failures — occasionally with one or two *skips* from
+`test_convergence_analysis.py`, whose trap cells are only deterministic single-threaded: the
+last-bit integral drift of #6 can move the fixed point those tests are about, so they skip with
+a reason rather than assert flakily. The two invocations above are no longer expected to agree
+case-for-case: ctest now runs one process per file at `OMP_NUM_THREADS=1`, while the direct
+`pytest tests/python/` run puts every file in one process — where `test_noise_escape.py`'s
+module-level `lib.num_threads(1)` happens to pin pyscf for everything collected after it, and
+`MKL_NUM_THREADS` is left alone. The three `xfail`s that
 used to live in `test_rdm1s.py`
-were a **retained-state engine defect**, fixed 2026-08-05 — see
-[tests/python/SOLVED-qops-rdm-atoms.md](../tests/python/SOLVED-qops-rdm-atoms.md), which is now
-a FIXED record plus the investigation that localised it. Those four atoms are the regression
+were a **retained-state engine defect**, fixed 2026-08-05. Those four atoms are the regression
 gate. The one remaining `xfail` is deliberate and open: it is `KnownTrap` in
-`test_truncated_convergence.py`, holding issue #5 in place until an escaping method lands
-(see below). Cases that drive the engine skip themselves cleanly when no CUDA device is
+`test_truncated_convergence.py`, which pins issue #5 in the noise-free configuration it was
+measured in — `noise` escapes it (see below), the xfail records what happens without one. Cases that drive the engine skip themselves cleanly when no CUDA device is
 present, so the suite stays green on a GPU-less machine.
 
-Two ctest gates, split by what they need:
+Two families of ctest gate, split by what they need:
 
-| gate | needs | time | what it covers |
-|---|---|---|---|
-| `pyscf_contract` | nothing — no GPU, **no built extension** | ~1 s | the fcisolver contract: required members, forbidden ones absent, every upstream call shape binds, the guards, both integral conventions |
-| `pyscf_dmrgci` | the extension; a GPU for most cases | ~150 s | the above plus everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
+| gate | needs | what it covers |
+|---|---|---|
+| `pyscf_contract` | nothing — no GPU, **no built extension** | the fcisolver contract: required members, forbidden ones absent, every upstream call shape binds, the guards, both integral conventions |
+| `pyscf_dmrgci_*` | the extension; a GPU for most cases | one gate per file in `tests/python/`, covering everything that actually solves — RDM conventions, N2 CAS(4,4) vs dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
 
-`pyscf_dmrgci` collects the whole `tests/python/` directory, so a new test file needs no
-CMake edit.
+`ctest -R pyscf_dmrgci` selects the whole family; `-R pyscf_dmrgci_rdm1s` selects one file. The
+gates are generated by `file(GLOB … CONFIGURE_DEPENDS tests/python/test_*.py)`, so a new test file
+still needs **no CMake edit** — CMake re-runs configure by itself and the new gate appears. Each
+runs at `OMP_NUM_THREADS=1` (the files whose cells sit near basin boundaries need the #6 integral
+drift pinned out); `test_engine_gates.py` is the deliberate exception at 4, since one of its cases
+*is* the sentinel watching for that drift.
+
+Splitting them was issue #20: as a single directory-wide invocation this was 519 s of a 769 s
+suite and printed nothing for 8.6 minutes, which reads as a hang.
 
 **Driver surfaces** ([tests/python/test_mcscf_drivers.py](../tests/python/test_mcscf_drivers.py))
 cover what PySCF does *after* the CI solve — `cas_natorb`, `canonicalize`, `analyze`,
@@ -259,10 +312,46 @@ diagnostic*, not as a cure. (Aborted experiment: defaulting to `min(max_bond, ma
 max_bond//8))` fixed both stretched-N2 cells and broke the OH doublet gate in
 `test_spin_multiplicities.py` by 2.6e-03.)
 
-A real remedy needs an actual escape mechanism the engine does not have — a perturbative
-noise term (block2's `noise_type=Perturbative` is built from σ = H|Ψ⟩ terms, so it would be
-deterministic and would not cost bit-reproducibility), or a staged schedule that re-optimizes
-at growing bond dimension. Issue #5 tracks it.
+The remedy is `DMRGCI.noise`, a per-sweep perturbative schedule — deterministic (operator- and
+hash-built, no RNG), so bit-reproducibility survives:
+
+```python
+mc.fcisolver.noise = [1e-3]*4 + [1e-4]*2 + [1e-5]*2    # sweep s at noise[s]; the rest clean
+```
+
+It fixes the OH/6-31G CAS(6,7) band that nothing else here could: +2.64e-03 at M = 16/32/40
+without it, CASCI to 1.4e-14 with that schedule at every rung — and the already-clean rungs
+(24, 48) stay clean. It applies to every path a solve can take — cold,
+`mps_restart`, `ci_guess`, and the `'fiedler-mi'` probe — and must be SHORTER than the sweep
+budget, or the retained MPS comes off a noisy sweep and is not the optimum of its own basis
+(refused, not warned). Detection did not improve: `analyze_convergence` still cannot see the trap
+that the schedule removes.
+
+**How it combines with the two starting guesses was measured, and the two answers differ.** With `ci_guess`
+it composes — N2/STO-3G, all 10 orbitals, M = 16, distance to FCI:
+
+| | no schedule | with schedule |
+|---|---|---|
+| cold | +2.998e-01, 7 sweeps | +4.341e-02, 6 sweeps |
+| `ci_guess = 'cisd'` | +1.166e-02, 4 sweeps | +1.083e-02, 4 sweeps |
+
+The schedule improves the cold run 7x and still does not catch the trial one. It composes with
+`mps_restart` too, but the first measurement said otherwise and the correction is the useful
+part. On N2/cc-pVDZ CAS(10,10) at r = 2.0, M = 64 the trial column came back in a quintet
+(+2.9e-02, `<S²>` = 6.00) at every amplitude from 1e-3 to 1e-6. Noising one solve at a time
+shows the restart is not the cause: with noise on the **restart only** it lands +2.390e-03,
+`<S²>` = 0 — just below the noiseless restart's +2.406e-03. The quintet is produced by the
+ordinary `compute()` on the unrotated Hamiltonian, before any MPS is reused, and the restart
+transports it faithfully. Forcing all 30 sweeps with `e_conv = 0` changes nothing, so an early
+stop inside the noisy phase is not it either.
+
+So the caution belongs on `noise` alone: that cold run goes from +3.4e-03 (`<S²>` = 0) to
++2.9e-02 (`<S²>` = 6) when a schedule is switched on, and stays there through 22 clean sweeps.
+Block2 at the same bond dimension, forced to `SymmetryTypes.SZ` so it has the same freedom to
+leave the singlet, does not — same schedule, `<S²>` = 0, slightly improved. The two engines
+agree to 3e-04 on this cell without noise. `examples/qops/restart_trap_sweep.py` reruns the
+comparison (`NOISE=1e-3,1e-3,...`) and reports the trial's own on-H energy as its own column, so
+a trapped precondition cannot be misread as a restart effect again.
 
 Note also that `<S²>` is **not** a universal detector even though it is the best one
 available: it catches the septet traps above, but the OH trap sits at the correct
@@ -271,7 +360,7 @@ available: it catches the septet traps above, but the OH trap sits at the correc
 The interactive counterpart is
 [examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py) — run a
 bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two runs with
-`--json` / `--baseline` to tell whether a new escaping method actually escapes.
+`--json` / `--baseline` to tell whether an escaping method actually escapes.
 
 **Three more files close holes where a defect would be silent rather than loud:**
 
@@ -402,6 +491,262 @@ sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q
 sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
 ```
 
+### Orbital reordering
+
+DMRG represents a 1D chain, so entangled orbitals placed far apart cost bond dimension. The
+exact CI energy is invariant under an orbital permutation, so any gain at fixed `max_bond` is
+free. The engine has no ordering concept — the chain order **is** the integral index order — so
+`DMRGCI` permutes the integrals going in and pulls every result back coming out:
+
+```python
+sol.reorder = 'fiedler'       # order from the exchange integrals |(pq|qp)|. Free.
+sol.reorder = 'fiedler-mi'    # order from the MI of a probe solve. One extra small DMRG.
+sol.reorder_bond = 32         # that probe's M; default max(16, max_bond // 8)
+```
+
+`'off'` is the default and is bit-identical to the solver without the feature. Restricted and
+unrestricted both. On stretched N₂/6-31G CAS(10e,8o) at `max_bond = 24`, the two modes reach
+−108.6748 and −108.8175 against −108.6406 canonical and −108.8205 exact.
+
+Every RDM and entropy comes back in **your** orbital order, so this is a drop-in change;
+`ab_ovlp` is the one input that goes the other way and the solver permutes it in for you. See
+[docs/pyscf.qmd](../docs/pyscf.qmd) for the trade between the two sources, and
+`examples/qops/reorder_vs_block2.py` for the Block2 cross-check.
+
+### MPS restart across macroiterations
+
+By default every solver call is a fresh DMRG run — full warm-up, full sweep schedule. Reuse the
+previous call's MPS as the warm-up seed instead:
+
+```python
+mc.fcisolver.mps_restart = True
+```
+
+Only the **isometry chain** carries over. The renormalized operator blocks cannot: they were
+built against the previous macroiteration's orbitals, so the engine rebuilds them from the
+rotated integrals and takes the isometries as given. That rebuild also skips the dense per-site
+eigensolve that dominates a cold warm-up, so it is cheaper than the warm-up it replaces.
+
+On N₂/cc-pVDZ CAS(10,10) at 1.6 Å, `max_bond = 64`, 8 macroiterations: **462 s → 217 s (2.1×)**.
+
+It is **off by default because on a hard cell the trial costs accuracy.** A trial decides which
+basin a noiseless sweep settles into (issue #5), so it changes *where* a run converges, not just
+how fast it gets there. `examples/qops/restart_trap_sweep.py` measures that directly — converge
+on `H`, rotate the orbitals, solve `H'` cold and from a trial, compare both to the rotation-invariant
+exact energy. Over ten cells including every documented trap: 6 identical, 1 trapped identically
+either way (stretched N₂/STO-3G at +5.4e-02, ⟨S²⟩ = 12 — a septet), and **3 where the trial run
+converged higher**, by +1.5e-04 to +2.1e-04. All three are N₂/cc-pVDZ CAS(10,10), same sign every
+time, and the bias survives to M = 96. Zero escapes.
+
+A systematic 2e-04 feeding a CASSCF orbital gradient is a poor trade for wall time, and the cells
+where it bites are the large stretched active spaces production runs look like. Note also that a
+full-CASSCF timing comparison does *not* settle this: it confounds the DMRG solve with the orbital
+trajectory, and on this very cell it reports the trial run 5.2e-04 *lower* while the controlled
+probe reports it higher.
+
+The solver refuses a restart automatically when it would be meaningless: different active space,
+different spin sector, or a changed orbital order. That last case is the dangerous one — chain
+site `i` holds orbital `order[i]`, so a re-derived permutation makes every retained isometry
+describe a different orbital *with the dimensions still lining up*, which nothing downstream
+would catch.
+
+Runnable: [`examples/python/mps_restart.py`](../examples/python/mps_restart.py) for the in-process
+restart (the engine call, then the same DMRGSCF with and without the flag), and
+[`examples/python/mps_export_trial.py`](../examples/python/mps_export_trial.py) for taking the chain
+*out* of the session — `export_mps()` to a file and `trial_mps()` back on a fresh one.
+
+### CI starting guess
+
+`mps_restart` needs a previous run to reuse; `ci_guess` covers the first one, starting the sweeps
+from a CI wavefunction instead of from the warm-up's own block-Hamiltonian eigenvectors.
+
+```python
+mc.fcisolver.ci_guess = 'cisd'        # (U)CISD on the active space, run internally
+```
+
+Five forms, all funnelling through one interchange format — the determinant list:
+
+| `ci_guess` | source |
+|---|---|
+| `'cisd'` | (U)CISD on the active-space Hamiltonian, internal; nothing needed from the caller |
+| `[((alpha_str, beta_str), coeff), ...]` | an external selected-CI solver (Dice/Arrow), or a hand-built guess |
+| `(occ, coeff)` | the same list as an `(ndet, ncas)` uint8 occupation array of `0/1/2/3` |
+| dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
+| isometry chain | `Dmrg.export_mps()`, or `ci_to_mps.dets_to_chain(...)` |
+
+The two determinant encodings are the same wavefunction and differ only in reach: the bit-string
+form tops out at 64 orbitals — 63 through PySCF, whose `cistring.addrs2str` refuses `norb >= 64`
+and whose `make_strings` returns occupation *lists* above it — and warns past that; the
+occupation array has no width limit.
+
+PySCF's `ci0` takes the same forms and overrides the attribute for one call; anything else is
+**ignored**, because CASSCF hands `mc.ci` back as `ci0` and for this solver that is an opaque
+token. With `reorder` active the guess is permuted into chain order automatically, fermionic
+sign included.
+
+Three knobs shape the trial:
+
+| attribute | default | meaning |
+|---|---|---|
+| `ci_guess_bond` | `max_bond` | the trial run's **warm-up dimension** — the trial-start path adopts each isometry verbatim, so the chain's bond dimensions replace `warmup_bond`, which does not apply. Hard cap, clamped to `max_bond` |
+| `ci_guess_tol` | `1e-8` | threshold: keep determinants with \|c\| above it. Cuts derived determinants (CISD, CI vector); a list passed in directly is kept whole |
+| `ci_guess_max_dets` | `None` | budget: keep at most this many, largest \|c\| first. Cuts every source |
+
+`ci_guess_bond` defaults to `max_bond` rather than `warmup_bond` because `warmup_bond` bounds a
+dense per-site eigensolve the trial-start path never performs; capping the trial for it costs
++1.8e-04 and six extra sweeps on H₂O/6-31g CAS(8,8) and saves nothing.
+
+Fidelity lost by dropping determinants is exactly half the coefficient weight dropped, and is
+*not* absorbed by the bond-dimension truncation — but it saturates fast. On C₂H₄/cc-pVDZ CISD the
+top 5000 of 20543 determinants carry 99.69 % of the weight, costing 1.5e-3 against the 2.1e-2 the
+chain's own M = 50 truncation already costs.
+
+Measured against the exact CASCI of the same space, `warmup_bond` set on both sides:
+
+| cell | M | reorder | cold | `'cisd'` | sweeps |
+|---|---|---|---|---|---|
+| LiH/STO-3G CAS(4,6) | 8 | off | +1.66e-01 | **+9.40e-06** | 5 → 2 |
+| N₂/6-31g CAS(10,8) 1.6 Å | 24 | off | +1.89e-02 | +1.20e-02 | 12 → 6 |
+| N₂/6-31g CAS(10,8) 2.4 Å | 24 | fiedler | +4.02e-06 | +3.41e-06 | 5 → 3 |
+| H₂O/6-31g CAS(8,8) | 16 | off | +1.48e-03 | +1.13e-03 | 12 → 6 |
+
+Under a full CASSCF the trial fires on every macro- and micro-iteration, and it pays: N₂/6-31g
+CAS(10,8) at M = 64 reaches the **same converged energy to 12 digits** in **51.5 s against
+167.2 s** (3.2×), because every solve in the chain converges in fewer sweeps.
+
+**Off by default**, on the same reasoning as `mps_restart`: the LiH row is a cold run *trapping*
+1.7e-01 above the exact answer while the trial starts in a different basin, so this changes
+results and not only timings. It is only consulted on the branch that would otherwise start
+cold, so it never competes with a retained MPS.
+
+Runnable: [`examples/python/ci_guess_cisd.py`](../examples/python/ci_guess_cisd.py) walks the
+whole path on N₂/STO-3G — the determinants, the check that the MPS built from them *is* the CISD
+wavefunction (same energy to 1e-13), the trial engine call, and both ways of handing the guess
+in: `'cisd'` computed internally, and a determinant list written to a file and passed back.
+
+### CI wavefunction → MPS
+
+`ci_to_mps` is the whole path from a CI wavefunction to a starting guess the engine accepts. The
+decomposition follows Li 2021 ([Electron. Struct. **3** 014001](https://doi.org/10.1088/2516-1075/abe192))
+§2.2: bipartition at each bond, SVD the coefficient matrix per `(N, 2Sz)` sector, and keep the
+*right* renormalized states — the paper's right-canonical form, eq. 11.
+
+Its interchange format is a determinant list. Everything funnels through it, so an internally
+computed CISD, a Dice/Arrow output and a hand-built guess share every line of code below that
+point — and therefore every test.
+
+```python
+from ci_to_mps import as_dets, cisd_dets, ci_to_dets, dets_to_chain
+
+dets = cisd_dets(myci)                         # (U)CISD amplitudes, no dense FCI vector
+dets = ci_to_dets(civec, norb, nelec)          # ... or a dense CI/CASCI vector, or an SCIvector
+chain, disc = dets_to_chain(dets, ncas, Dmax=64)          # ready for Dmrg.trial_mps
+```
+
+`as_dets` accepts **two encodings of that list** and normalizes them to one:
+
+```python
+[((alpha_str, beta_str), coeff), ...]   # bit strings — PySCF's format. Warns above 63 orbitals
+(occ, coeff)                            # occ an (ndet, ncas) uint8 array of 0/1/2/3, any width
+```
+
+Both carry coefficients in PySCF's spin-grouped convention (all `a+` then all `b+`), and the
+eq. 13 phase to occupation ordering is applied to either identically by `ci_encoding` — so they
+are the *same wavefunction*, not two conventions. `reorder_dets` preserves whichever it was
+handed. The width ceiling on the string form is PySCF's, not ours: `cistring.addrs2str` raises for
+`norb >= 64` and `make_strings` returns occupation lists there, so there is no >63-orbital PySCF
+CISD to encode; the occupation form exists for external sources.
+
+`as_dets` is also where the two list-shortening cuts live — `min_coeff` (a threshold) and
+`max_dets` (a budget); `dets_to_chain` forwards both.
+
+**Scale.** The conversion is linear in the determinant count and in `Dmax`: 1.39 M determinants
+over 80 orbitals convert in 34 s (2.4 s of it `ci_encoding`), with a peak buffer of 3.4 GB at
+`Dmax = 100`. That buffer, `(n_prefix, 4, Dmax)` with `n_prefix ≈ 0.8·ndet` at the middle bonds,
+is `Θ(ndet · Dmax)` and is the real ceiling — about 24 GB at 10⁷ determinants and `Dmax = 100`,
+ten times that at `Dmax = 1000`. Removing it needs a streaming variational fit rather than the
+exact per-bond SVD, not a faster language.
+
+**`cisd_dets` exists because the dense route does not scale.** `ci.cisd.to_fcivec` inflates the
+O(N²V²) amplitude vector to the *full* FCI dimension purely so the nonzeros can be pulled back
+out. On N2/6-31g — 18 orbitals, a small case — that intermediate is 7.7 GB and the extraction
+takes 5 s to recover 2002 determinants, 2e-4 % of the array; on N2/cc-pVDZ it is 10 TB, so the
+conversion is not slow but impossible. Reading the five address patterns `to_fcivec` writes into
+gives the same 6364 determinants in 0.02 s, bit for bit. The signs come from pyscf's own
+`tn_addrs_signs` rather than being re-derived.
+
+**With `reorder` active, pass the permutation.** Determinants name *orbitals*; the chain names
+*sites*. `dets_to_chain(..., order=order)` applies `reorder_dets` first, which carries the
+fermionic sign — the parity of the permutation induced on each spin string. Dropping it leaves
+every dimension right and every site describing the wrong orbital; on N2/STO-3G it moves the
+energy by 1.6e-01 Ha.
+
+The lower-level steps are still there if you want them: `ci_encoding` (occupation form + the
+eq. 13 phase), `dets_to_mps`, `mps_env_isometries`. Note that `dets_to_mps` sits *below* the
+phase — what it takes is `ci_encoding`'s output, not a caller's raw amplitudes.
+
+```python
+d, dv = ci_encoding(dets, ncas)
+tensors, bond_qs, disc = dets_to_mps(d, dv, ncas, Dmax=64)
+```
+
+`tensors[i]` has shape `(D_i, 4, D_{i+1})` with local index `0/a/b/2`; `bond_qs[i]` lists the
+`(N, 2Sz)` of bond `i` (the bond *left* of site `i`), so it has `ncas + 1` entries running from
+`[qtot]` down to `[(0,0)]`; `disc` is the total discarded weight.
+
+Right-canonical is the form that matters here, because that is what the engine's environment chain
+stores and what `restart()` adopts. `mps_env_isometries(tensors, bond_qs)` returns the chain in the
+engine's own layout — the `(4·blockDim × keptDim)` matrices for `CenvBc[1..K-2]`, row index
+`c*blockDim + r` — which is eq. 11 transposed and needs no re-canonicalization step.
+
+Three checkers come with it, and they are worth using: `mps_amplitude(tensors, occ)` contracts the
+chain down to one determinant's coefficient, `mps_canonical_error(tensors, side)` reports
+`max |Σ_n T_n T_nᵀ − I|` per site, and `mps_to_fcivec(tensors, norb, nelec)` contracts the whole
+chain back to a PySCF FCI-shaped array. All the failure modes here are silent — a left-canonical
+chain has correct shapes everywhere, and so does one with the two env row indices transposed.
+
+**Check the energy, not just the amplitudes.** The eq. 13 sign convention is the one error the
+other checkers cannot see: dropping it leaves the discarded weight, the amplitude reconstruction
+and the right-canonicality *bit-for-bit identical* and moves ⟨Ψ|H|Ψ⟩ by ~1e-2 Ha. So round-trip
+through `mps_to_fcivec` and contract with pyscf:
+
+```python
+from pyscf.fci import direct_spin1
+back = mps_to_fcivec(tensors, norb, nelec)                       # undoes the eq. 13 phase
+h2e  = direct_spin1.absorb_h1e(h1e, eri, norb, nelec, .5)
+e    = back.ravel() @ direct_spin1.contract_2e(h2e, back, norb, nelec).ravel() + ecore
+```
+
+Untruncated that reproduces the source wavefunction's energy exactly (1.8e-15 on a LiH/STO-3G
+CISD); truncated, it degrades in step with the discarded weight.
+
+**Hand it to the engine** with `Dmrg.trial_mps(chain, max_bond, n_sweeps)`. It takes exactly what
+`mps_env_isometries` returns, works on a *fresh* session (nothing needs to be retained first), and
+rides the same trial-start path as `restart()`: the renormalized blocks are still built by the warm-up
+against this session's integrals, so what carries over is the correlation structure, not any
+operator. `Dmrg.export_mps()` is the inverse and emits the same format.
+
+```python
+chain, disc = dets_to_chain(dets, ncas, Dmax=64)
+e, dw = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(chain, max_bond=64, n_sweeps=4)
+```
+
+The chain is validated before the session is touched — sector-ordering, sector purity of every
+kept state, adjacent sites naming the same basis, `CᵀC = 1` — and a bad one raises rather than
+renormalizing against a mislabelled basis, which would be a wrong energy with no crash. What it
+buys, LiH/STO-3G after **one** sweep: a CISD chain lands within 5.4e-06 of FCI, where the best
+cold start at the same bond dimension is 2.5e-03.
+
+One thing the engine side deliberately cannot check: **the eq. 13 phase is invisible to it.**
+Bipartitioned at a bond the phase factorizes into a diagonal ±1 gauge on the renormalized states,
+so it changes the basis vectors but never their span, never the singular values, and therefore
+never the trial energy (`test_ci_trial.test_the_trial_is_blind_to_the_eq13_phase` asserts this as
+an invariant). The numpy energy check above is the only place that error is ever visible.
+
+Gates: `ctest -R ci_to_mps` for the decomposition (pure numpy — neither a GPU nor the built
+extension), `ctest -R qops_trial` for the engine side (no pyscf), and `test_ci_trial.py` for the
+join.
+
 ### Bond-dimension ladders: drive the session, not the solver
 
 `project()` re-optimizes a retained MPS at a new `max_bond`, up or down, resuming with **no
@@ -467,9 +812,9 @@ the binary entropy of the `make_rdm1s` diagonal — it matches to 1e-16, which i
 the entropy code itself is faithful and merely reporting bad RDMs.
 
 Reference material: [VALIDATION.md](VALIDATION.md) for what has been gated and against
-what, [docs/api.md](../docs/api.md) for the engine's own API and the full table of tuning
-gates, [plan.md](../plan.md) §5 for the deliberate limitations (single root, no MPS
-restart, point-group symmetry ignored, no 3-/4-RDMs or NEVPT2).
+what, and [docs/api.md](../docs/api.md) for the engine's own API and the full table of
+tuning gates. Deliberate limitations: single root, point-group symmetry ignored, no
+3-/4-RDMs or NEVPT2.
 
 ## 7. Stock pyscf helpers — what already works
 
@@ -515,6 +860,11 @@ if rank == 0:
     mc.fcisolver.comm = solo                 # size 1 -> every collective is a no-op
     e = mc.casci()[0]
 ```
+
+Through the shortcuts, pass it at construction — `DMRGCASCI(mf, ncas, nelecas,
+solver_kwargs={'comm': sub})`. `_install` decides the orbital sync and the two rank hooks from
+the solver's communicator, and it builds the solver itself, so a comm assigned afterwards arrives
+after those decisions are made.
 
 Measured on N2/6-31G CAS(4,4) and H4/6-31G CAS(2,2):
 
@@ -720,8 +1070,7 @@ assert abs(e_rec - mc.e_tot) < max(1e-9, 50 * mc.fcisolver.discarded_weight())
 Both sides of the old BeH2 CAS(4,4) bracket (bond 12 vs 16, same integrals) are now permanent
 C++ gates in `qops_rdm`, together with Li/def2-SVP CAS(5,3); the four atoms in
 `tests/python/test_rdm1s.py` are the Python-side regression. See
-[tests/python/SOLVED-qops-rdm-atoms.md](../tests/python/SOLVED-qops-rdm-atoms.md) for the full
-record and [examples/python/spin_multiplicities.py](../examples/python/spin_multiplicities.py),
+[examples/python/spin_multiplicities.py](../examples/python/spin_multiplicities.py),
 which runs the check on every row.
 
 One caveat that outlived the fix: at *intermediate* bond dimensions — below the exact ceiling

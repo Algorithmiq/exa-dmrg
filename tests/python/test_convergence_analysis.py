@@ -3,9 +3,10 @@
 
 The point of the function is that a DMRG sweep can settle on a non-global fixed point and
 report every sign of health (issue #5), so a diagnostic that passes everything is worthless.
-These cells are chosen so each one exercises a DIFFERENT detector, and one of them is the
-documented blind spot — asserted as such, so that when an escape mechanism lands the change
-in behaviour shows up here rather than going unnoticed.
+These cells are chosen so each one exercises a different detector, and one of them is the
+documented blind spot, asserted as such. The `noise` schedule has since made that cell
+escapable, which did not make it detectable — the blind-spot class now gates both halves, and
+the distinction is the reason this file did not shrink when the escape landed.
 """
 
 import unittest
@@ -124,14 +125,17 @@ class SeptetTrapIsCaught(unittest.TestCase):
 
 @requires_engine
 class TheDocumentedBlindSpot(unittest.TestCase):
-    """OH/6-31G CAS(6,7) at M=32 is trapped 2.6 mHa high, and EVERY detector passes: the
+    """OH/6-31G CAS(6,7) at M=32 is trapped 2.6 mHa high, and every detector passes: the
     converged flags, <S^2> = 0.75 (correct), RDM residual 0, dw = 0. The clean seeds measured
     for this cell in #5 are {56, 64, max}, all above the bond dimension, so reseed has nowhere
     to escape to either.
 
-    Asserted deliberately rather than skipped. `analyze_convergence` does not close issue #5
-    and its docstring says so; pinning the miss here means the day an escape mechanism lands,
-    THIS test fails and the docs get corrected instead of quietly going stale."""
+    The escape mechanism has since landed — `DMRGCI.noise` fixes this exact cell at every bond
+    dimension of the issue's ladder (`test_noise_escape.py::DmrgciNoise`). What did not change
+    is this class's subject: a noiseless run still traps here, and `analyze_convergence` still
+    cannot see it. So the two halves are gated together — the miss, and the fact that a
+    schedule removes the thing being missed. Detecting a trap and escaping one are different
+    problems, and only the second is solved."""
 
     @classmethod
     def setUpClass(cls):
@@ -161,6 +165,65 @@ class TheDocumentedBlindSpot(unittest.TestCase):
         self.assertEqual(rep['failed'], [],
                          'the blind spot closed — update analyze_convergence.__doc__, '
                          'docs/pyscf.qmd and issue #5; got %s' % rep['verdict'])
+
+    def test_but_a_noise_schedule_removes_the_trap(self):
+        """The other half: what the analysis cannot detect, a schedule prevents. Same cell,
+        same bond dimension, same solver — only `noise` differs."""
+        dE = self.mc.e_tot - self.e_ref
+        if dE < 1e-4:
+            self.skipTest('cell did not trap in this process (dE = %+.2e)' % dE)
+        mc = DMRGCASCI(self.mc._scf, 6, 7, max_bond=32, e_conv=1e-10)
+        mc.verbose = 0
+        mc.fcisolver.n_sweeps = 30
+        mc.fcisolver.noise = [1e-3] * 4 + [1e-4] * 2 + [1e-5] * 2
+        try:
+            mc.kernel()
+            self.assertLess(abs(mc.e_tot - self.e_ref), 1e-8)
+        finally:
+            mc.fcisolver.cleanup()
+
+
+@requires_engine
+class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
+    """The reseed probe must vary the seed and nothing else — in particular not the orbital
+    order. Stretched N2/STO-3G CAS(6,6) at M=12 with `reorder = 'fiedler'`: the run traps 13.6
+    mHa above what its own order reaches at seed 4, while every probe run in the caller's order
+    is ~24 mHa worse than the run and so can never undercut it. Probing in the caller's order
+    therefore reports `ok` on a trapped run — the exact failure this function exists to prevent,
+    and silent, since a clean report is what a correct run looks like too."""
+
+    @classmethod
+    def setUpClass(cls):
+        mf = _rhf('N 0 0 0; N 0 0 2.0', 'sto-3g')
+        ref = mcscf.CASCI(mf, 6, 6)
+        ref.verbose = 0
+        ref.kernel()
+        cls.e_ref = ref.e_tot
+        cls.mc = DMRGCASCI(mf, 6, 6, max_bond=12, e_conv=1e-10)
+        cls.mc.verbose = 0
+        cls.mc.fcisolver.n_sweeps = 30
+        cls.mc.fcisolver.reorder = 'fiedler'
+        cls.mc.kernel()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.mc.fcisolver.cleanup()
+
+    def test_a_lower_energy_in_the_runs_own_order_is_found(self):
+        order = self.mc.fcisolver._order
+        self.assertIsNotNone(order, 'reorder produced no permutation; the cell proves nothing')
+        if numpy.array_equal(order, numpy.arange(len(order))):
+            self.skipTest('fiedler returned the identity here, so the two probe orders '
+                          'coincide and the case has nothing to discriminate')
+        dE = self.mc.e_tot - self.e_ref
+        if dE < 1e-3:
+            self.skipTest('cell did not trap in this process (dE = %+.2e); threaded BLAS '
+                          'moves this fixed point — see issues #5 and #6' % dE)
+        rep = analyze_convergence(self.mc, reseed=True, verbose=False)
+        self.assertIn('reseed', rep['failed'],
+                      'reseed found nothing below a run trapped %+.2e above CASCI — the probes '
+                      'are not solving the chain order the run used' % dE)
+        self.assertLess(rep['reseed_energy'], self.mc.e_tot)
 
 
 @requires_engine

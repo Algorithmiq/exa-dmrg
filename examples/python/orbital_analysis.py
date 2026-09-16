@@ -3,7 +3,7 @@
 `orbital_entropy()`, `spin_orbital_entropy()` and `mutual_information()` are forwarded from
 the engine for two concrete jobs, and this example does both on one system.
 
-1. WHICH ORBITALS EARN THEIR PLACE IN THE CAS. The single-orbital entropy S1_p is 0 for an
+1. Which orbitals earn their place in the CAS. The single-orbital entropy S1_p is 0 for an
    orbital that is a plain occupied or virtual spin-orbital pair in every determinant with
    weight, and it grows with how multireference that orbital is. So the S1 profile says
    which orbitals are doing correlation work: a near-zero S1 on an *occupied* orbital means
@@ -11,26 +11,32 @@ the engine for two concrete jobs, and this example does both on one system.
    *virtual* one means it stays empty and could be dropped. Both shrink the active space
    without changing the answer, which is the only reliable way to make a CAS affordable.
 
-2. WHAT ORDER TO PUT THEM IN. DMRG represents a 1D chain: the bond dimension needed at a cut
-   is set by the entanglement ACROSS that cut, so putting strongly entangled orbitals far
+2. What order to put them in. DMRG represents a 1D chain: the bond dimension needed at a cut
+   is set by the entanglement across that cut, so putting strongly entangled orbitals far
    apart is expensive. The mutual information I_pq is exactly the pairwise entanglement, and
-   the standard fix is the FIEDLER ordering — sort by the second eigenvector of the graph
+   the standard fix is the fiedler ordering — sort by the second eigenvector of the graph
    Laplacian of I, which minimizes a weighted sum of |p - q| * I_pq. Orbital order is not
    physics: permuting the orbitals leaves the FCI energy invariant, so any improvement at
    fixed `max_bond` is a pure win. This example measures that improvement.
 
 The engine takes the orbital order as given by the integrals, so reordering means permuting
-`h1e` and `eri` and re-solving — which is all `reorder()` below does.
+`h1e` and `eri` and re-solving. This example does that by hand to show both orderings side by
+side; in ordinary use you set `DMRGCI.reorder` and the solver does it for you, pulling every
+result back into your orbital order (`docs/pyscf.qmd`).
 
-ONE CAVEAT, and it is why this example prints the energy check first. All three quantities
-describe whatever state the sweep RETAINED, and none of them has a self-check: every
+One caveat, and it is why this example prints the energy check first. All three quantities
+describe whatever state the sweep retained, and none of them has a self-check: every
 structural bound they satisfy (non-negativity, `S1 <= ln 4`, MI symmetric with zero diagonal)
 holds just as well on a wrong state. A trapped or mis-measured run gives a confidently wrong
 entanglement picture. The energy-reconstruction invariant is the check that has teeth, so run
 it before drawing conclusions from any of this.
 
-    OMP_NUM_THREADS=4 .venv/bin/python -u examples/python/orbital_analysis.py
-    OMP_NUM_THREADS=4 .venv/bin/python -u examples/python/orbital_analysis.py --bond 32
+`OMP_NUM_THREADS=1` because `get_h1eff()` is not reproducible under threaded BLAS (issue #6).
+
+    OMP_NUM_THREADS=1 .venv/bin/python -u examples/python/orbital_analysis.py --bond 32
+    OMP_NUM_THREADS=1 local/dgpu.sh env \\
+        PYTHONPATH=/workspaces/gpu-dmrg/build-container:/workspaces/gpu-dmrg/python \\
+        /opt/venv/bin/python -u examples/python/orbital_analysis.py
 """
 
 import argparse
@@ -39,6 +45,8 @@ import numpy
 from pyscf import ao2mo, gto, mcscf, scf
 
 from gpu_dmrg_scf import DMRGCI
+from utils import (exchange_interaction_matrix, fiedler_order,
+                   ordering_cost as cost, reorder_integrals as reorder)
 
 # N2 at 1.6 A: stretched enough that the pi system is genuinely multireference, so the S1
 # profile has something to say. At equilibrium almost every S1 is ~0 and the picture is dull.
@@ -78,37 +86,15 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
 
 
 # ------------------------------------------------------------------------ Fiedler ordering
-
-def fiedler_order(mi):
-    """Orbital order from the second eigenvector of the mutual-information graph Laplacian.
-
-    `L = D - I` with `D = diag(sum_q I_pq)`. `L` is positive semi-definite with a constant
-    null vector, so the SECOND-smallest eigenvector (the Fiedler vector) is the one that
-    varies smoothly across the graph; sorting orbitals by it places strongly connected pairs
-    adjacently. That approximately minimizes `sum_pq I_pq * |p - q|`, which is the quantity
-    controlling how much bond dimension a chain needs — the standard DMRG ordering heuristic.
-    """
-    mi = numpy.asarray(mi, dtype=float)
-    laplacian = numpy.diag(mi.sum(axis=1)) - mi
-    vals, vecs = numpy.linalg.eigh(laplacian)
-    return numpy.argsort(vecs[:, 1])            # vals[0] ~ 0 with the constant eigenvector
-
-
-def reorder(h1e, eri, order):
-    """Permute the active orbitals. A relabelling, so the exact CI energy is unchanged —
-    only the MPS approximation at finite `max_bond` sees any difference."""
-    order = numpy.asarray(order, dtype=int)
-    return (numpy.ascontiguousarray(h1e[numpy.ix_(order, order)]),
-            numpy.ascontiguousarray(eri[numpy.ix_(order, order, order, order)]))
-
-
-def cost(mi):
-    """`sum_pq I_pq * |p - q|` — what the Fiedler order is trying to minimize, and the
-    number to watch: a lower value means less entanglement has to cross any given cut."""
-    n = len(mi)
-    dist = numpy.abs(numpy.subtract.outer(numpy.arange(n), numpy.arange(n)))
-    return float((numpy.asarray(mi) * dist).sum())
-
+#
+# The ordering algebra is not redefined here. It ships in `python/utils.py` and is what
+# `DMRGCI.reorder` uses, gated against Block2 by `examples/qops/reorder_vs_block2.py` and by
+# `tests/python/test_orbital_reordering.py`. An example that carried its own copy would be
+# demonstrating something other than what the solver does.
+#
+# `exchange_interaction_matrix` is the DMRG-free alternative to the measured MI below —
+# K_pq = |(pq|qp)|, no state needed, restricted or unrestricted. On this system the measured MI
+# is the better order (see the reorder_vs_block2 numbers), which is the point of printing both.
 
 # ------------------------------------------------------------------------------- printing
 
@@ -196,16 +182,30 @@ def main():
 
     # ---- 2. the ordering, and whether it buys anything --------------------------------
     order = fiedler_order(mi)
-    print('\n[2] Fiedler order from that MI matrix: %s' % list(order))
-    if list(order) == list(range(NCAS)) or list(order) == list(range(NCAS))[::-1]:
+    print('\n[2] Fiedler order from that MI matrix: %s' % order.tolist())
+    if order.tolist() in (list(range(NCAS)), list(range(NCAS))[::-1]):
         print('    (identical to the canonical order up to direction — the canonical '
               'orbitals\n     are already well ordered here, so expect no gain)')
     h1e_r, eri_r = reorder(h1e, eri, order)
 
+    # The DMRG-free alternative, for comparison: the same Fiedler algorithm on the exchange
+    # integrals instead of on a measured MI. It needs no reference solve at all, which is what
+    # makes it usable on an active space too large to probe — the question is only how much
+    # ordering quality that costs, and printing both here is how you see it on your system.
+    order_k = fiedler_order(exchange_interaction_matrix(h1e, eri))
+    h1e_k, eri_k = reorder(h1e, eri, order_k)
+    print('    Same algorithm on the exchange integrals K_pq = |(pq|qp)|, no DMRG needed: %s'
+          % order_k.tolist())
+    print('    judged by the MI above, sum I|p-q|:  canonical %.3f   MI-Fiedler %.3f   '
+          'K-Fiedler %.3f' % (cost(mi), cost(mi, order), cost(mi, order_k)))
+    print('    These are `DMRGCI.reorder = \'fiedler-mi\'` and `= \'fiedler\'` respectively; '
+          'the\n    solver applies the permutation itself and pulls every result back.')
+
     print('\n    comparing at max_bond = %d, which is BELOW the ceiling so truncation is '
           'real:' % args.bond)
     rows = []
-    for label, (h, g) in (('canonical', (h1e, eri)), ('Fiedler', (h1e_r, eri_r))):
+    for label, (h, g) in (('canonical', (h1e, eri)), ('MI-Fiedler', (h1e_r, eri_r)),
+                          ('K-Fiedler', (h1e_k, eri_k))):
         s, e, tok = solve(mol, h, g, ecore, nelecas, args.bond)
         d = s.discarded_weight() or 0.0
         c = cost(numpy.asarray(s.mutual_information(), dtype=float))
@@ -214,9 +214,10 @@ def main():
               % (label, e, d, s.sweeps_done(), c))
         s.cleanup()
 
-    (_, e_can, dw_can, _, c_can), (_, e_fie, dw_fie, _, c_fie) = rows
-    print('\n    Fiedler - canonical:  dE = %+.3e Ha   dw %.2e -> %.2e   cost %.3f -> %.3f'
-          % (e_fie - e_can, dw_can, dw_fie, c_can, c_fie))
+    e_can = rows[0][1]
+    for label, e, dw_r, _, c in rows[1:]:
+        print('\n    %s - canonical:  dE = %+.3e Ha   dw %.2e -> %.2e   cost %.3f -> %.3f'
+              % (label, e - e_can, rows[0][2], dw_r, rows[0][4], c))
     print('    Exact CI is invariant under this permutation, so a NEGATIVE dE is a free '
           'improvement\n    and a positive one means the heuristic misfired on this case — '
           'it is a heuristic,\n    and on a system whose canonical order is already good '

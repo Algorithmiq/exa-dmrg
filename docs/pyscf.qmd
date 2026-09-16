@@ -9,8 +9,10 @@ subtitle: "`gpu_dmrg_scf` — DMRG as a drop-in `fcisolver`"
 builds on top of a CI solver — active-space selection, orbital optimization, natural orbitals,
 gradients, scanners — then works unchanged, with an MPS where the CI vector used to be.
 
-It is a single pure-Python module,
-[`python/gpu_dmrg_scf.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg_scf.py);
+It is pure Python —
+[`python/gpu_dmrg_scf.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg_scf.py)
+is the whole interface, with `utils`, `ci_to_mps`, `ci_guess` and `dmrg_analysis` beside it for
+what is not part of the fcisolver contract (see `python/README.md` for the split);
 the compute lives in the `_dmrg_qops` extension documented in [Python API](api.md). The backend
 is **in-process**: the module imports `_dmrg_qops` lazily and keeps the engine session — and its
 MPS — alive, so the RDMs and $\langle \hat S^2\rangle$ PySCF asks for afterwards are measured
@@ -150,6 +152,49 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 | `scratch_dir` | `pyscf.lib.param.TMPDIR/dmrg` | OOC scratch root. Deliberately **not** the engine's own chain, which ends at the working directory |
 | `want_s2` | `True` | measure $\langle \hat S^2\rangle$ alongside the energy (an extra pass per call) |
 | `comm` | `None` | mpi4py communicator; `None` = `MPI_COMM_WORLD` |
+| `reorder` | `'off'` | orbital reordering: `'off'`, `'fiedler'`, `'fiedler-mi'` — see below |
+| `reorder_bond` | `None` | `'fiedler-mi'` probe $M$; `None` = `max(16, max_bond // 8)` |
+
+### Orbital reordering {#sec-reorder}
+
+DMRG represents a 1D chain, so the bond dimension needed at a cut is set by the entanglement
+*across* that cut, and strongly entangled orbitals placed far apart are expensive. Orbital order
+is not physics — the exact CI energy is invariant under a permutation — so any gain at fixed
+`max_bond` is free. This engine has no ordering concept of its own: the chain order **is** the
+integral index order, so `DMRGCI` permutes `h1e`/`eri` before building the session and pulls
+every result back afterwards.
+
+| `reorder` | interaction matrix | cost |
+|---|---|---|
+| `'off'` | — | bit-identical to the solver without this feature |
+| `'fiedler'` | exchange integrals $K_{pq} = \lvert (pq\vert qp)\rvert$ | free |
+| `'fiedler-mi'` | mutual information of a probe solve at `reorder_bond` | one extra small DMRG |
+
+Both take the [Fiedler order](https://doi.org/10.1063/1.4939000) — the second eigenvector of the
+interaction graph's Laplacian — and both work on the unrestricted path, where the surrogate uses
+Block2's reduction ($h_\alpha + h_\beta$, $g_{\alpha\alpha} + 2g_{\alpha\beta} + g_{\beta\beta}$).
+
+Measured on N₂/6-31G CAS(10e,8o) stretched to 1.6 Å, judged by the converged MI's own cost
+function $\sum_{pq} I_{pq}\lvert p-q\rvert$: canonical 6.159, `'fiedler'` 5.465 (−11.3 %),
+`'fiedler-mi'` 4.853 (−21.2 %). At $M = 24$ that is $E = -108.6406$, $-108.6748$ and $-108.8175$
+against $-108.8205$ exact — the reordering recovers 177 of the 180 mHa the canonical order was
+missing. One cell, so read it as an existence proof rather than a rule; but the surrogate is
+clearly not a free substitute for the MI, having bought a fifth of what the MI bought.
+
+::: {.callout-note title="The permutation is internal"}
+`make_rdm1s`, `make_rdm12s`, `orbital_entropy`, `spin_orbital_entropy` and
+`mutual_information` are all returned in **your** orbital order, so a reordered run is a drop-in
+replacement. `ab_ovlp` goes the other way — you supply it in your order and the solver permutes
+it in. The one thing you must not do is read `mc.mo_coeff` against un-pulled-back results from
+somewhere else: a CASSCF orbital gradient built in the chain order is not an approximation, it
+is a different molecule, and nothing about the shapes or traces would show it. That pull-back is
+what `tests/python/test_orbital_reordering.py` gates, element for element against a canonical
+run at the exact-CI bond dimension.
+:::
+
+`kernel()` recomputes the permutation; `approx_kernel()` reuses whatever the last `kernel()`
+chose, because re-deriving it every CASSCF micro-iteration would move the active space underneath
+the orbital optimizer (and, for `'fiedler-mi'`, cost a DMRG each time).
 
 `resolved_scratch_dir()` and `resolved_gpu_device()` report what the resolution chains actually
 produced, and `dump_flags()` prints both — the only place that answers "which GPU is this on, and
@@ -164,6 +209,323 @@ stopped 5× further from converged — feeding exactly that error into the CASSC
 At $M = 256$ the same system converges in 2 sweeps whatever the cap is, so the caps are free
 where the solve is easy and load-bearing where it is not. **If CASSCF is slow, loosen
 `approx_e_conv`**, which is the controlled knob.
+:::
+
+### MPS restart across macroiterations {#sec-restart}
+
+By default every solver call is a fresh DMRG run: a full warm-up, then the whole sweep schedule.
+`mps_restart = True` reuses the previous call's converged MPS as the warm-up seed instead.
+
+```python
+mc = gpu_dmrg_scf.DMRGSCF(mf, ncas, nelecas, max_bond=64)
+mc.fcisolver.mps_restart = True
+```
+
+What carries over is only the **isometry chain** — the shape of the MPS. The renormalized
+operator blocks *cannot* carry over: they were renormalized against the previous
+macroiteration's orbitals, and reusing them would silently mix two Hamiltonians into one energy.
+So the engine rebuilds them from the rotated integrals and takes the isometries as given
+(`Dmrg.restart`, see [Python API](api.md)). That rebuild is itself cheaper than a cold warm-up,
+because it skips the dense per-site block-Hamiltonian eigensolve that dominates one.
+
+This is a different operation from `project()`, and the pair is worth keeping straight:
+
+| | keeps | changes | for |
+|---|---|---|---|
+| `project()` | the operator blocks | the bond dimension | extrapolation ladders |
+| `restart()` | the isometries | the Hamiltonian | CASSCF macroiterations |
+
+Measured on N₂/cc-pVDZ CAS(10,10) at 1.6 Å, $M = 64$, 8 macroiterations — the same DMRGSCF run
+twice, identical but for the flag:
+
+| | wall time | converged energy |
+|---|---|---|
+| `mps_restart = False` | 462 s | −108.9175366 |
+| `mps_restart = True` | 217 s | −108.9180571 |
+
+**2.1× faster.** In isolation the speedup is larger still: on the same cell one trial sweep
+(1.1 s) reached an energy a cold run needed 14 sweeps and 17.5 s to reach.
+
+`examples/python/mps_restart.py` runs both halves of that — the engine call directly, then the
+same DMRGSCF with and without the flag — on a cell sized for about two minutes. The state never
+leaves the process there; `examples/python/mps_export_trial.py` is the other half, taking the
+chain out through `export_mps()` to a file and back in through `trial_mps()` on a fresh session.
+
+::: {.callout-warning title="Off by default: on a hard cell the trial costs accuracy"}
+Take the energies in that table with care. A full-CASSCF comparison confounds two things, the
+DMRG solve and the orbital trajectory: run with and without the restart, the two optimizations
+take different orbital steps and end somewhere different, so their energy difference does not
+isolate the trial. On that cell it happens to favour the restart (−5.2e-04); a *controlled*
+probe on the same cell says the opposite.
+
+`examples/qops/restart_trap_sweep.py` is that probe — converge on $H$, rotate the orbitals,
+solve $H'$ cold and from a trial, and measure both against the rotation-invariant exact energy. Over
+ten cells, including every trap this repo documents:
+
+| | |
+|---|---|
+| 6 cells | identical (agree to ~1e-14) |
+| 1 cell | trapped identically either way — stretched N₂/STO-3G, +5.4e-02 at ⟨S²⟩ = 12, a **septet** |
+| **3 cells** | **the trial converged HIGHER**, by +1.5e-04 to +2.1e-04 |
+
+All three failures are N₂/cc-pVDZ CAS(10,10), issue #5's "traps at every seed tried" cell —
+same sign every time, and the bias survives to $M = 96$ where that cell is nearly converged.
+There were **zero escapes**: a trial does not address issue #5.
+
+So the flag stays opt-in. It is a real speedup and worth taking on a well-conditioned cell, but
+a systematic 2e-04 feeding a CASSCF orbital gradient is a poor trade for wall time, and the
+cells where it bites are the large stretched active spaces that production runs actually look
+like. This is also evidence *for* Block2's design, which rebuilds a random MPS every
+macroiteration and leans on a perturbative noise term rather than reusing the state. That noise
+term now exists here too, so the obvious question is whether a schedule removes the bias. It was
+measured, and it does not — on the worst cell it makes the restart *worse*, at any amplitude down
+to $10^{-6}$. The numbers are in @sec-noise; the default stays off.
+
+A restart is refused automatically whenever it would be meaningless: a different active space,
+a different spin sector, or a **changed orbital order** (@sec-reorder). That last one matters —
+chain site $i$ holds orbital `_order[i]`, so a re-derived permutation makes every retained
+isometry describe a different orbital with the dimensions still lining up. Nothing downstream
+would catch it, so the solver refuses rather than checks.
+:::
+
+### CI starting guess {#sec-ciguess}
+
+`mps_restart` needs a *previous* run to reuse. `ci_guess` covers the first one: it starts the
+sweeps from a CI wavefunction instead of from the warm-up's own block-Hamiltonian eigenvectors,
+following [Li 2021](https://doi.org/10.1088/2516-1075/abe192) §2.2 — bipartition at each bond,
+SVD per $(N, 2S_z)$ sector, keep the right renormalized states.
+
+```python
+mc.fcisolver.ci_guess = 'cisd'        # run (U)CISD on the active space internally
+```
+
+Five forms are accepted, and all of them funnel through one interchange format, the determinant
+list:
+
+| `ci_guess` | source |
+|---|---|
+| `'cisd'` | (U)CISD on the active-space Hamiltonian, run internally — nothing needed from the caller |
+| `[((alpha_str, beta_str), coeff), ...]` | an external selected-CI solver (Dice/Arrow), or a hand-built guess |
+| `(occ, coeff)` | the same list as an `(ndet, ncas)` uint8 occupation array of `0/1/2/3` |
+| a dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
+| an isometry chain | `Dmrg.export_mps()` output, or `ci_to_mps.dets_to_chain(...)` |
+
+The two determinant encodings are the same wavefunction — coefficients in PySCF's spin-grouped
+convention either way — and differ only in reach. **The bit-string form tops out at 64
+orbitals, and at 63 through PySCF**, whose `cistring.addrs2str` refuses `norb >= 64` outright and
+whose `make_strings` returns occupation *lists* above it; passing a wider one warns. The
+occupation array has no width limit, and is what an external SCI code emits anyway.
+
+PySCF's own `ci0` argument accepts the same five and overrides the attribute for one call. It is
+**ignored** when it is anything else, because CASSCF hands `mc.ci` straight back as `ci0` and for
+this solver that is an opaque token — raising would make `ci_guess` unusable under CASSCF, which
+is where it matters most.
+
+The internal CISD never builds a dense FCI vector. `ci.cisd.to_fcivec` inflates the $O(N^2V^2)$
+amplitudes to the full FCI dimension just so the nonzeros can be pulled back out: on N₂/6-31g
+that intermediate is 7.7 GB for 2002 determinants (2e-4 % of the array), and on N₂/cc-pVDZ it
+would be 10 TB. Reading the five address patterns `to_fcivec` writes into gives the same
+determinants bit for bit — 6364 of them in 0.02 s at cc-pVDZ, where the dense route cannot run
+at all.
+
+`examples/python/ci_guess_cisd.py` walks the whole path on N₂/STO-3G with every orbital active,
+where FCI is an exact reference: the determinant list, the check that the MPS built from it *is*
+the CISD wavefunction (same energy to 1e-13 — the only check that sees the sign conventions), the
+trial engine call against a cold one, and both ways of supplying the guess.
+
+With `reorder` active (@sec-reorder) the guess is permuted into chain order automatically,
+carrying the fermionic sign. That sign is not decoration: determinants name *orbitals* and the
+chain names *sites*, and dropping it leaves every dimension correct while every site describes a
+different orbital. On N₂/STO-3G it moves the energy by 1.6e-01 Ha.
+
+#### The trial's bond dimension {.unnumbered}
+
+`ci_guess_bond` is **the trial run's warm-up dimension**, not an internal detail of the
+conversion. The trial-start path adopts each supplied isometry verbatim instead of deriving one from
+a block-Hamiltonian eigenbasis, so the chain's bond dimensions *are* the environment block
+dimensions and **`warmup_bond` does not apply**.
+
+It defaults to `max_bond`, not to `warmup_bond`, which is the less obvious choice and worth the
+sentence: `warmup_bond` exists to bound the dense per-site eigensolve — the warm-up's dominant
+cost, growing as $\dim^2$ through the lossless knee — and a trial start does not perform that
+eigensolve at all. Capping the trial would pay for a cost that is not incurred, and measurably:
+at `warmup_bond`, H₂O/6-31g CAS(8,8) lands at +1.31e-03 in 12 sweeps against +1.13e-03 in 6.
+Nor is the wider cap usually expensive, because a CI wavefunction's exact MPS rank is small —
+197 on C₂H₄/cc-pVDZ CISD, at which point the decomposition is lossless and a larger cap is not
+even binding.
+
+It is a **hard** cap: a tie among singular values degenerate across sectors used to push the kept
+count past it, which made the chain's shape depend on 1e-16 differences between two sources of
+the same CI vector. The sweeps still run at `max_bond` either way; only the starting basis is
+the trial's.
+
+#### Shortening the determinant list {.unnumbered}
+
+Two independent cuts:
+
+| knob | kind | applies to | meaning |
+|---|---|---|---|
+| `ci_guess_tol` (default `1e-8`) | threshold | derived determinants only | keep every determinant with $\lvert c\rvert >$ this |
+| `ci_guess_max_dets` (default `None`) | budget | every source | keep at most this many, largest $\lvert c\rvert$ first |
+
+`ci_guess_tol` cuts what the solver derives itself, from CISD or from a CI vector. A determinant
+list you pass in is kept whole.
+
+A threshold respects the wavefunction's own sparsity but says nothing about how many survive; a
+budget bounds the conversion's cost and memory but says nothing about what it costs you. They
+compose — threshold first, then budget.
+
+Dropping determinants is not free, and it is *not* absorbed by the later SVD truncation: measured,
+the fidelity loss against the untruncated chain is exactly **half the coefficient weight dropped,
+independent of `ci_guess_bond`**. It is still usually the right trade for a trial. On C₂H₄/cc-pVDZ
+CISD the top 5000 of 20543 determinants carry 99.69 % of the weight, costing $1.5\times10^{-3}$ in
+fidelity where the chain's own truncation at $M = 50$ already costs $2.1\times10^{-2}$.
+
+Conversion cost is linear in the determinant count and in the bond dimension — 1.39 M
+determinants over 80 orbitals convert in 34 s, with a peak buffer of 3.4 GB at $M = 100$. That
+memory, $\Theta(n_\text{det} \cdot M)$, is the real ceiling: it is what stops the exact
+decomposition somewhere below $10^7$ determinants, and it is why the cuts above exist.
+
+Measured, `warmup_bond` set on both sides, energies against the exact CASCI of the same space:
+
+| cell | $M$ | `reorder` | cold | `'cisd'` | sweeps |
+|---|---|---|---|---|---|
+| LiH/STO-3G CAS(4,6) | 8 | off | +1.66e-01 | **+9.40e-06** | 5 → 2 |
+| N₂/6-31g CAS(10,8) 1.6 Å | 24 | off | +1.89e-02 | +1.20e-02 | 12 → 6 |
+| N₂/6-31g CAS(10,8) 2.4 Å | 24 | fiedler | +4.02e-06 | +3.41e-06 | 5 → 3 |
+| H₂O/6-31g CAS(8,8) | 16 | off | +1.48e-03 | +1.13e-03 | 12 → 6 |
+
+The LiH row is the interesting one: the cold run **traps** 1.7e-01 above the exact answer and
+stays there, and the trial starts in a different basin. That is a change of *result*, not only of
+speed — which is exactly why this is off by default, on the same reasoning as `mps_restart`. A
+noiseless two-site sweep has no mechanism to leave a basin, so the starting point decides where
+it ends up (issue #5); a better one is not a safety net.
+
+Under a full CASSCF the trial fires on every macro- *and* micro-iteration, and it pays: on
+N₂/6-31g CAS(10,8) at $M = 64$, `ci_guess = 'cisd'` reaches the **same converged energy to 12
+digits** (−108.8606141224, +3.9e-09 from PySCF's own CASSCF) in **51.5 s against 167.2 s** —
+3.2× — because every solve in the chain converges in fewer sweeps. That is the case where a
+guess and an orbital optimizer compose well: the orbitals move a little each macroiteration, so
+the CISD of the *current* active space is always a fresh, cheap, and relevant guess.
+
+::: {.callout-note title="Where the guess and the restart meet"}
+They never compete. `ci_guess` is only consulted on the branch that would otherwise start cold,
+so once a run has a retained MPS and `mps_restart` is on, the retained chain wins.
+:::
+
+### Perturbative noise {#sec-noise}
+
+Both knobs above choose **where the sweeps start**. Neither gives them a way to *leave* where
+they started, and a two-site sweep has fixed points that are not the ground state — reached
+silently, with a variational energy, a correct $\langle \hat S^2 \rangle$, RDMs that reconstruct
+the energy, and $dw$ exactly 0. `noise` is the third knob and the only one of a different kind:
+
+```python
+mc.fcisolver.noise = [1e-3]*4 + [1e-4]*2 + [1e-5]*2   # sweep s at noise[s]; later sweeps clean
+```
+
+Sweep $s$ runs at amplitude `noise[s]` and the rest run clean. The mechanism is the engine's
+(`docs/api.md` describes what a noisy sweep actually perturbs); what the solver adds is
+that the schedule reaches **every path a solve can take** — cold, `mps_restart`, `ci_guess`, and
+the `'fiedler-mi'` probe — so a run cannot end up partly noisy, and that a schedule which would
+leave the *final* sweep noisy is refused rather than warned about. That last one is not
+pedantry: the RDMs, the entropies and the CASSCF orbital gradient are all measured on the
+retained state, and the retained state of a noisy sweep is not the variational optimum of its
+own basis.
+
+On the headline cell of issue #5 — OH/6-31G CAS(6,7), the band where nothing else worked:
+
+| $M$ | no schedule | with the schedule above |
+|---|---|---|
+| 16 | $+2.64\times10^{-3}$ | CASCI to $1.4\times10^{-14}$ |
+| 24 | clean | clean |
+| 32 | $+2.64\times10^{-3}$ | CASCI |
+| 40 | $+2.64\times10^{-3}$ | CASCI |
+| 48 | clean | clean |
+
+The trapped and clean rungs interleave, which is what makes the trap hard to notice and why the
+gate checks the clean ones too — a schedule that fixed the band by degrading $M = 24$ would be
+no use. It is off by default because the amplitude is a property of the cell, and because a
+noisy sweep's energy and $dw$ are not final-quality numbers.
+
+`e_conv` and `noise` do not interact: the engine will not converge on a sweep whose $dE$ has a
+perturbed endpoint, so a schedule always runs to the end and the criterion binds on the clean
+sweeps after it. (It used to. On the cell above, `e_conv` fired at sweep 2 of an 8-entry
+schedule at every value down to $10^{-10}$ — the first two noisy sweeps happened to agree to
+$3\times10^{-14}$ — so six amplitudes never ran and the run called itself converged.) What is
+*not* guarded is `n_sweeps`: budget it above the schedule with room for the clean sweeps to
+converge in, and `DMRGCI` refuses a schedule that would not fit.
+
+#### How it composes with the two starting guesses
+
+Both were measured rather than reasoned about, and they come out opposite ways.
+
+**With `ci_guess` it composes.** N2/STO-3G, all 10 orbitals, $M = 16$, distance to FCI:
+
+| | no schedule | with the schedule above |
+|---|---|---|
+| cold | $+2.998\times10^{-1}$, 7 sweeps | $+4.341\times10^{-2}$, 6 sweeps |
+| `ci_guess = 'cisd'` | $+1.166\times10^{-2}$, 4 sweeps | $+1.083\times10^{-2}$, 4 sweeps |
+
+The schedule improves the cold run sevenfold and still does not catch the trial one, which
+stays 4× closer and two sweeps cheaper. Trial *and* schedule is the best cell in the table.
+
+**With `mps_restart` it also composes, but finding that out took a second experiment.**
+`restart_trap_sweep.py` applies the schedule to all three of its solves, and the trial column
+came back in a quintet, $+2.9\times10^{-2}$ with $\langle \hat S^2\rangle = 6$, at every
+amplitude from $10^{-3}$ to $10^{-6}$. Noising one solve at a time on that cell (N2/cc-pVDZ
+CAS(10,10) at $r = 2.0$, $M = 64$) says the restart is not what breaks:
+
+| noise applied to | cold on H′ | the trial's own `compute()` on H | restarted on H′ |
+|---|---|---|---|
+| nothing | $+2.200\times10^{-3}$, $S^2 = 0$ | $+3.365\times10^{-3}$, $0$ | $+2.406\times10^{-3}$, $0$ |
+| all three solves | $+2.260\times10^{-3}$, $0$ | $\mathbf{+2.929\times10^{-2}}$, $\mathbf{6.00}$ | $+2.929\times10^{-2}$, $6.00$ |
+| **the restart only** | $+2.200\times10^{-3}$, $0$ | $+3.365\times10^{-3}$, $0$ | $\mathbf{+2.390\times10^{-3}}$, $\mathbf{0}$ |
+| the two cold solves only | $+2.260\times10^{-3}$, $0$ | $+2.929\times10^{-2}$, $6.00$ | $+2.929\times10^{-2}$, $6.00$ |
+
+Noise on the restart *alone* lands slightly below the noiseless restart. The quintet is
+produced by the ordinary `compute()` on the unrotated H, before any MPS is reused, and the
+restart then transports it faithfully — which is what a restart is for. Repeating every row
+with `e_conv = 0` so all 30 sweeps run changes nothing, so an early stop inside the noisy phase
+is not implicated either: that run converges at sweep 28 with the 8-entry schedule long
+finished, and 22 clean sweeps do not bring it back out.
+
+So the standing caution belongs on `noise`, not on the combination — see
+[the cold-run caveat](#sec-noise-caveat) below. `examples/qops/restart_trap_sweep.py` reruns
+the comparison (`NOISE=...`) and now reports the trial's own on-H energy as its own column, so
+a trapped precondition is visible instead of being read as a restart effect.
+
+#### A cell where the schedule makes things worse {#sec-noise-caveat}
+
+The row above is worth stating on its own, because it is a caution about `noise` and it was
+found while investigating something else. It is tracked as issue #15. On N2/cc-pVDZ CAS(10,10) at $r = 2.0$ in canonical
+RHF orbitals, $M = 64$, an ordinary cold `compute()` — no trial, no restart — goes from
+$+3.4\times10^{-3}$ and $\langle \hat S^2\rangle = 0$ without a schedule to
+$+2.9\times10^{-2}$ and $\langle \hat S^2\rangle = 6$ with one. Tenfold worse, in a quintet,
+and it stays there through 22 clean sweeps. Every amplitude from $10^{-3}$ to $10^{-6}$ does
+it, and the same cell in *rotated* orbitals is unaffected — so it is specific to this
+Hamiltonian, not to the amplitude.
+
+Block2 on the identical cell does not do this. Forcing `SymmetryTypes.SZ`, so that it has the
+same freedom to leave the singlet that this engine always has, block2 at $M = 64$ with the same
+schedule stays at $\langle \hat S^2\rangle = 0$ and improves slightly ($+3.63\times10^{-3}$
+noiseless, $+3.45\times10^{-3}$ with the schedule). The two engines agree to within
+$3\times10^{-4}$ on this cell *without* noise, so what differs is the noise, not the solver.
+
+One difference is a natural suspect but is not yet demonstrated: block2's perturbative noise
+enriches the density matrix, whereas this engine's does that **and** jitters the Davidson guess
+(the half that exists because a ρ-side term cannot move a solve whose residual is already zero).
+The jitter perturbs $\Psi$ itself and conserves only $(N, 2S_z)$, so it can inject quintet
+character directly, where a density term only widens the basis. Isolating the two halves needs
+a kill switch the engine does not currently expose.
+
+Until that is settled: `noise` is off by default, and on a cell that matters, run it once with
+and once without and compare $\langle \hat S^2\rangle$ as well as the energy.
+
+::: {.callout-warning title="Escaping a trap is not detecting one"}
+`analyze_convergence` still cannot see this trap — the schedule removes it, nothing here got
+better at spotting it. The two are separate problems and only the second is solved. On a run
+whose answer matters, prefer paying for a schedule over trusting a clean report.
 :::
 
 ## Beyond the contract — the engine's own observables
@@ -253,6 +615,14 @@ rank must call them, in the same order**. Building one inside `if rank == 0:` de
 genuinely need an mcscf object on one rank only, use the dmrgscf-native pattern and give the
 solver a size-1 sub-communicator via `mc.fcisolver.comm`, which makes every collective a no-op.
 :::
+
+**Either way of giving a rank its own card works.** Leave `gpu_device` unset and the solver
+resolves it from the launcher: the MPI local rank when the whole node is visible, and 0 when
+`CUDA_VISIBLE_DEVICES` has already masked this rank down to one card — under that mask the local
+rank is an ordinal that does not exist. The one-GPU-per-rank preflight and the NCCL bootstrap both
+identify cards by **PCI bus id**, so a masked 1:1 binding is recognized as correct (it was not
+before, and the run quietly lost NCCL) while two ranks masked onto the *same* card still fail
+loudly. Passing `gpu_device` explicitly is a placement decision and is left alone.
 
 Chapter [11 · MPI parallelism](theory/11-mpi.qmd) covers what the engine does with those ranks.
 
@@ -350,10 +720,10 @@ so its residual stays at $O(dw)$.
 OH/6-31G CAS(6,7) at bond dimension 32 or 40 the run sits 2.6 mHa above CASCI and *every check
 passes* — converged flags, $\langle \hat S^2\rangle = 0.75$ exactly right, RDM residual 0,
 $dw = 0$ — and because that cell's clean seeds all lie above its own bond dimension, `reseed` has
-nowhere to escape to either. A clean report is **evidence, not proof**. The real remedy needs an
-escape mechanism the engine does not yet have — a perturbative noise term — which is tracked as an
-open issue, and the blind spot is pinned by a test so that the day it closes, the docs are forced
-to catch up.
+nowhere to escape to either. A clean report is **evidence, not proof**. The remedy is the `noise`
+schedule (@sec-noise), which fixes this exact cell at every bond dimension of the trapped band —
+but note what did and did not change: the escape exists, the *detection* did not improve. If a run
+matters, run a schedule rather than trust a clean report.
 :::
 
 [`examples/qops/convergence_ladder.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/examples/qops/convergence_ladder.py)
@@ -369,8 +739,10 @@ Deliberately out, all by design:
 | `nroots > 1`, state-average, state-specific | raises | single-root engine (but `state_average_mix_()` with one root per solver works) |
 | point-group symmetry | ignored, warned once | no irrep gate in `qops` |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine |
-| MPS restart / `fullrestart` | not implemented | needs portable MPS save/load in C++ — this is also why every CASSCF macroiteration pays a full warm-up |
-| `noise`, `twodot_to_onedot` | n/a | two-site only, no noise term |
+| in-process MPS restart | supported, opt-in | `mps_restart`, @sec-restart — a CASSCF macroiteration reuses the previous chain instead of warming up cold |
+| dmrgscf's `fullrestart` | not implemented | that restarts from block2's MPS **files**; `export_mps()` hands the chain to Python, but there is no portable on-disk format in C++ |
+| `noise` | supported | per-sweep schedule, @sec-noise — deterministic (no RNG), so bit-reproducibility survives |
+| `twodot_to_onedot` | n/a | two-site only |
 | S²-adapted (SU(2)) solve | never | SZ only — $\langle \hat S^2\rangle$ is *measured*, not imposed |
 | running without a GPU | unsupported | GPU-only by design |
 
@@ -395,12 +767,19 @@ own FCI `conv_tol` was swept from 1e-10 to 1e-16 and moves it not at all. Raise 
 property evaluation; for a CASSCF gradient the default is already far below the orbital-gradient
 scale.
 
-Two ctest gates, split by what they need:
+Two families of ctest gate, split by what they need:
 
-| gate | needs | time | covers |
-|---|---|---|---|
-| `pyscf_contract` | nothing — no GPU, **no built extension** | ~1 s | the solver contract: required members, forbidden ones absent, every upstream call shape, the guards, both integral conventions |
-| `pyscf_dmrgci` | the extension; a GPU for most cases | ~150 s | the above plus everything that actually solves — RDM conventions, N₂ CAS(4,4) against dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
+| gate | needs | covers |
+|---|---|---|
+| `pyscf_contract` | nothing — no GPU, **no built extension** | the solver contract: required members, forbidden ones absent, every upstream call shape, the guards, both integral conventions |
+| `pyscf_dmrgci_*` | the extension; a GPU for most cases | one gate per file in `tests/python/` — RDM conventions, N₂ CAS(4,4) against dmrgscf's published reference, the engine gates, the truncated regime, and the stock-PySCF driver surfaces end to end |
+
+`ctest -R pyscf_dmrgci` runs the family, `-R pyscf_dmrgci_rdm1s` one file of it. The gates are
+generated from a `CONFIGURE_DEPENDS` glob, so adding a test file needs no CMake edit. Each is
+pinned to one thread: pyscf's `get_h1eff` is not byte-reproducible under threaded BLAS, and the
+files whose cells sit near a basin boundary need that drift pinned out to be gates rather than coin
+flips. `test_engine_gates.py` is the one exception, kept threaded because one of its cases is the
+sentinel watching whether that non-reproducibility still holds.
 
 Run `pyscf_contract` first when something breaks: it is the fast one, it cannot be masked by a
 build failure, and it is what catches the *invisible* regression.
@@ -412,7 +791,8 @@ Install, troubleshooting and the full validation record are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md) and
 [`python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/VALIDATION.md).
 Runnable examples — plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
-`UCASSCF`, and a PySCF-vs-GPU comparison — live in
+`UCASSCF`, a PySCF-vs-GPU comparison, and for the two starting guesses `mps_restart.py`,
+`mps_export_trial.py` and `ci_guess_cisd.py` — live in
 [`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python).
 The gates are
 [`tests/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests/python).

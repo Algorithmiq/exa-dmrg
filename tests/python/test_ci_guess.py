@@ -1,14 +1,25 @@
-"""`ci_guess`'s internal CISD -- does it reproduce the molecular CISD?
+"""`DMRGCI.ci_guess` — what actually reaches the engine, and what must never.
 
-`ci_guess = 'cisd'` runs (U)CISD on the active-space Hamiltonian through a mean-field this
-module fabricates: identity orbitals, never iterated, and for unrestricted integrals a DOUBLED
-AO space that reproduces g_aa / g_ab / g_bb. A wrong Coulomb or exchange block there yields a
-perfectly ordinary CISD of the wrong Hamiltonian, so the gate takes the WHOLE MOLECULE as the
-active space, where the answer is independently known: it must reproduce `ci.CISD(mf)` exactly.
+Two layers, gated separately because they fail in different ways:
 
-What reaches the engine -- which call a given guess produces, and with what chain -- is gated
-alongside the solver that decides it, in the section that adds `DMRGCI.ci_guess`.
+  * The wiring (`CiGuessReachesTheEngine`). Which engine call a given guess produces, and with
+    what chain. Runs against a recording stub, so it needs neither a GPU nor the extension —
+    the point is the routing decision, not the numbers it produces.
+  * The internal CISD (`InternalCisdIsTheMolecularCisd`). `ci_guess = 'cisd'` runs (U)CISD on
+    the active-space Hamiltonian through a mean-field this module fabricates: identity orbitals,
+    never iterated, and for unrestricted integrals a doubled AO space that reproduces g_aa /
+    g_ab / g_bb. Nothing about that construction is checked by the wiring tests, and a wrong
+    Coulomb or exchange block there yields a perfectly ordinary CISD of the wrong Hamiltonian.
+    So the gate takes the whole molecule as the active space, where the answer is independently
+    known: it must reproduce `ci.CISD(mf)` exactly.
+
+The routing rule with the least obvious motivation, and the one most likely to be "fixed" into
+a bug: an unrecognized `ci0` is ignored, not rejected. CASSCF hands `mc.ci` back as `ci0` on
+every macroiteration, and for this solver `mc.ci` is the opaque integer token `_finish` returns.
+Raising on it would make `ci_guess` unusable underneath CASSCF, which is where it matters most.
 """
+
+import io
 import os
 import sys
 import unittest
@@ -33,6 +44,345 @@ TRIAL_BOND = MAX_BOND  # The trial REPLACES the warm-up — the trial-start path
                        # dimension IS the warm-up's. It still defaults to max_bond, not
                        # warmup_bond: see
                        # test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one.
+
+
+def _lih():
+    """LiH/STO-3G: 6 orbitals, (2, 2) electrons. Small enough that the dense CI route — the
+    Oracle for the sparse one — is still computable, which is the whole reason for this cell."""
+    from pyscf import gto, scf, ci, lib
+    mol = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='sto-3g', verbose=0)
+    with lib.with_omp_threads(1):        # issue #6: threaded get_h1eff is not reproducible
+        mf = scf.RHF(mol).run()
+        myci = ci.CISD(mf).run()
+    return mol, mf, myci, mf.mo_coeff.shape[1]
+
+
+class StubDmrg:
+    """Enough of `_dmrg_qops.Dmrg` for `_solve` to complete, recording every call.
+
+    Same shape as `test_approx_schedule.StubDmrg` and for the same reason — a real object keeps
+    the recorded arguments readable in a failure message — plus `trial_mps`, which is the call
+    this file exists to observe.
+    """
+
+    calls = []
+
+    def __init__(self, *args, **kwargs):
+        StubDmrg.calls.append(dict(kind='init', args=args, kwargs=kwargs))
+
+    def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
+        StubDmrg.calls.append(dict(kind='compute', max_bond=max_bond, n_sweeps=n_sweeps,
+                                   warmup_bond=warmup_bond, e_conv=e_conv, noise=list(noise)))
+        return -7.88, 3e-4
+
+    def trial_mps(self, chain, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=()):
+        StubDmrg.calls.append(dict(kind='trial_mps', chain=chain, max_bond=max_bond,
+                                   n_sweeps=n_sweeps, e_conv=e_conv, noise=list(noise)))
+        return -7.88, 3e-4
+
+    def sweeps_done(self):
+        return 2
+
+    def converged(self):
+        return True
+
+    def has_mps(self):
+        return False
+
+    def cleanup(self):
+        pass
+
+
+class StubModule:
+    Dmrg = StubDmrg
+
+
+class CiGuessReachesTheEngine(unittest.TestCase):
+    """Which engine call each form of guess produces. No GPU, no extension."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mol, cls.mf, cls.myci, cls.norb = _lih()
+        cls.nelec = cls.mol.nelec
+        cls.dets = ci_to_mps.cisd_dets(cls.myci, tol=1e-10)
+        from pyscf import ao2mo, ci
+        cls.h1e = cls.mf.mo_coeff.T @ cls.mf.get_hcore() @ cls.mf.mo_coeff
+        cls.eri = ao2mo.restore(1, ao2mo.kernel(cls.mol, cls.mf.mo_coeff), cls.norb)
+        cls.civec = ci.cisd.to_fcivec(cls.myci.ci, cls.norb, cls.nelec)
+
+    def setUp(self):
+        StubDmrg.calls = []
+        p = mock.patch.object(gpu_dmrg_scf, '_import_qops', return_value=StubModule)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def solve(self, **attrs):
+        ci0 = attrs.pop('_ci0', None)          # before the setattr loop: `_keys` is frozen
+        StubDmrg.calls = []                    # per call, not per test: several tests solve twice
+        s = DMRGCI(self.mol)
+        s.max_bond = MAX_BOND
+        s.warmup_bond = WARMUP_BOND
+        s.n_sweeps = 4
+        for k, v in attrs.items():
+            setattr(s, k, v)
+        s.kernel(self.h1e, self.eri, self.norb, self.nelec, ci0=ci0, ecore=0.0)
+        self.last_solver = s
+        return [c for c in StubDmrg.calls if c['kind'] in ('compute', 'trial_mps')][0]
+
+    # ---------------------------------------------------------------- the default
+
+    def test_no_guess_still_calls_compute(self):
+        """The default must be bit-identical to having none of this code: `compute`, with the
+        warm-up bond dimension intact. A trial changes which basin a noiseless sweep settles in
+        (issue #5), so switching it on by accident would silently change results, not just
+        timings."""
+        call = self.solve()
+        self.assertEqual(call['kind'], 'compute')
+        self.assertEqual(call['warmup_bond'], WARMUP_BOND)
+
+    def test_off_is_spelled_two_ways(self):
+        for guess in (None, 'off', 'OFF'):
+            StubDmrg.calls = []
+            self.assertEqual(self.solve(ci_guess=guess)['kind'], 'compute',
+                             msg=f'ci_guess={guess!r} should mean no trial')
+
+    # ------------------------------------------------ the four accepted forms
+
+    def test_every_input_form_produces_the_same_chain(self):
+        """Internal CISD, a determinant list in either encoding, a dense CI vector and a
+        pre-built chain must all arrive at the engine as the same chain.
+
+        This is the property that makes the determinant list a real interchange format rather
+        than four parallel code paths that happen to work: if they can diverge, only one of them
+        is covered by the conversion's own tests.
+
+        Runs at the default bond dimension, which for LiH is non-truncating (its exact CISD rank
+        peaks at 11, below MAX_BOND) — and that matters. The internal active-space CISD and the
+        molecular one agree only to ~1e-16, and where a truncation boundary falls on singular
+        values degenerate across sectors, that is enough to decide which of two equally valid
+        states is kept. The resulting chains are different gauges of the same state, and
+        comparing them element-wise means nothing. Truncation has its own tests; this one is
+        about the five forms agreeing, so the ambiguity is removed rather than tolerated.
+        """
+        chain0, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
+        occ = ci_to_mps.as_dets(self.dets, self.norb)
+        seen = {}
+        for label, guess in (('cisd', 'cisd'), ('dets', self.dets), ('occ', occ),
+                             ('civec', self.civec), ('chain', chain0)):
+            call = self.solve(ci_guess=guess)
+            self.assertEqual(call['kind'], 'trial_mps', msg=f'{label} did not take a trial')
+            seen[label] = call['chain']
+
+        ref = seen['cisd']
+        self.assertEqual(len(ref), self.norb - 2)
+        for label, chain in seen.items():
+            self.assertEqual(len(chain), len(ref), msg=f'{label}: wrong chain length')
+            for k, ((Ca, qa, ka), (Cb, qb, kb)) in enumerate(zip(ref, chain)):
+                np.testing.assert_allclose(
+                    Ca, Cb, atol=1e-12, rtol=0,
+                    err_msg=f'{label}: site {k} differs from the internal-CISD chain')
+                self.assertEqual((list(map(tuple, qa)), list(map(tuple, ka))),
+                                 (list(map(tuple, qb)), list(map(tuple, kb))),
+                                 msg=f'{label}: site {k} quantum numbers differ')
+
+    def test_the_chain_is_shaped_the_way_trial_mps_requires(self):
+        """`C` is (4*|block_qn|, |kept_qn|) and adjacent sites name the same basis. The engine
+        re-validates all of this, but a failure there is a raise from C++ with none of the
+        Python context that says which guess produced it."""
+        chain = self.solve(ci_guess='cisd')['chain']
+        for k, (C, block_qn, kept_qn) in enumerate(chain):
+            self.assertEqual(C.shape, (4 * len(block_qn), len(kept_qn)), msg=f'site {k}')
+            if k:
+                # Entry k covers chain site k+1, whose kept basis (orbitals k+1..K-1) is the
+                # previous entry's block basis. The two name the same thing, so a mismatch
+                # means the chain does not join up.
+                self.assertEqual(list(map(tuple, chain[k - 1][1])), list(map(tuple, kept_qn)),
+                                 msg=f'site {k} kept_qn != site {k-1} block_qn')
+
+    # ------------------------------------------- the trial's bond dimension, and the two cuts
+
+    def _bond_dims(self, call):
+        """Kept dimension per chain site — the environment block dimensions the warm-up gets."""
+        return [len(kept_qn) for _, _, kept_qn in call['chain']]
+
+    def test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one(self):
+        """The chain's bond dimension is the trial run's warm-up dimension — the trial-start branch
+        of `run_dmrg_qops` adopts each `CenvBc[k]` instead of deriving one from a block-H
+        eigenbasis, so `warmup_bond` is bypassed and this number replaces it — and it defaults
+        to `max_bond`, not to `warmup_bond`.
+
+        That is the surprising half, so it is the half under test. `warmup_bond` exists to bound
+        the dense per-site eigensolve, which a trial start does not perform, so carrying it over
+        would cap the trial to save a cost that is not incurred; measured, H2O/6-31g CAS(8,8)
+        pays +1.8e-04 and six extra sweeps for it.
+        """
+        call = self.solve(ci_guess='cisd')
+        self.assertEqual(call['kind'], 'trial_mps')
+        self.assertGreater(max(self._bond_dims(call)), WARMUP_BOND,
+                           'the trial was capped at warmup_bond, which does not apply here')
+        self.assertLessEqual(max(self._bond_dims(call)), MAX_BOND)
+        self.assertEqual(call['max_bond'], MAX_BOND,
+                         'the sweeps still run at max_bond; only the warm-up takes the trial')
+
+    def test_ci_guess_bond_narrows_it_and_max_bond_caps_it(self):
+        narrow = self.solve(ci_guess='cisd', ci_guess_bond=WARMUP_BOND)
+        self.assertLessEqual(max(self._bond_dims(narrow)), WARMUP_BOND,
+                             'ci_guess_bond did not narrow the trial')
+        # Above max_bond is not a chain the sweeps could hold, so it is clamped rather than
+        # honoured — the same rule `warmup_cap` follows on the cold path.
+        over = self.solve(ci_guess='cisd', ci_guess_bond=4 * MAX_BOND)
+        self.assertLessEqual(max(self._bond_dims(over)), MAX_BOND)
+
+    def test_the_two_cuts_shorten_the_determinant_list(self):
+        """`ci_guess_tol` is a threshold and `ci_guess_max_dets` a budget. Both must reach the
+        conversion; neither may be silently ignored, because a trial built from the wrong subset
+        is still a perfectly well-formed chain."""
+        shapes = lambda chain: [C.shape for C, _, _ in chain]
+        full = self.solve(ci_guess=self.dets)['chain']
+
+        want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12)
+        got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)['chain']
+        for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
+            np.testing.assert_allclose(Ca, Cb, atol=1e-12, rtol=0,
+                                          err_msg=f'site {k}: max_dets did not reach the trial')
+        self.assertNotEqual(shapes(got), shapes(full),
+                            'a 12-determinant trial should not match the full 35-determinant one')
+
+        # `ci_guess_tol` cuts derived determinants, so this half runs on the CI vector.
+        cut = abs(self.dets[12][1])
+        want_tol, _ = ci_to_mps.dets_to_chain(
+            ci_to_mps.ci_to_dets(self.civec, self.norb, self.nelec, tol=cut),
+            self.norb, Dmax=TRIAL_BOND, min_coeff=cut)
+        lean = self.solve(ci_guess=self.civec, ci_guess_tol=cut)['chain']
+        self.assertEqual(shapes(lean), shapes(want_tol),
+                         'ci_guess_tol did not reach the conversion')
+        self.assertNotEqual(shapes(lean), shapes(self.solve(ci_guess=self.civec,
+                                                            ci_guess_tol=1e-10)['chain']),
+                            'the tol made no difference, so this asserts nothing')
+
+    def test_a_determinant_list_the_caller_passed_is_kept_whole(self):
+        """`ci_guess_tol` does not cut a determinant list handed in directly."""
+        shapes = lambda chain: [C.shape for C, _, _ in chain]
+        cut = abs(self.dets[12][1])
+        self.assertEqual(shapes(self.solve(ci_guess=self.dets, ci_guess_tol=cut)['chain']),
+                         shapes(self.solve(ci_guess=self.dets, ci_guess_tol=1e-10)['chain']))
+
+    def _chain_under_reorder(self, reorder):
+        """Feed a pre-built chain to a run whose orbitals this solver permutes, and return
+        what it logged on the way."""
+        from pyscf import lib
+        chain0, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
+        s = DMRGCI(self.mol)
+        s.max_bond, s.warmup_bond, s.n_sweeps = MAX_BOND, WARMUP_BOND, 4
+        s.reorder, s.ci_guess = reorder, chain0
+        s.stdout, s.verbose = io.StringIO(), lib.logger.INFO
+        StubDmrg.calls = []
+        s.kernel(self.h1e, self.eri, self.norb, self.nelec, ecore=0.0)
+        return s.stdout.getvalue()
+
+    def test_a_pre_built_chain_under_a_reorder_is_warned_about(self):
+        """A chain is taken in site order and never permuted. One exported from a `reorder='off'`
+        run then describes a different orbital at every site, and the engine sees only the
+        dimensions, which still line up — so nothing downstream can catch it."""
+        out = self._chain_under_reorder('fiedler')
+        self.assertIn('pre-built chain', out)
+        self.assertIn('fiedler', out)
+
+    def test_and_not_warned_about_when_nothing_was_permuted(self):
+        """The negative control: no permutation, no warning, or it is noise on the common path."""
+        self.assertNotIn('pre-built chain is used as given', self._chain_under_reorder('off'))
+
+    # ------------------------------------------------------------ the ci0 channel
+
+    def test_pyscf_own_token_is_ignored_not_rejected(self):
+        """CASSCF hands `mc.ci` back as `ci0`, and for this solver that is an integer token.
+        Ignoring it is what keeps `ci_guess` usable underneath CASSCF; raising would not."""
+        call = self.solve(_ci0=7)
+        self.assertEqual(call['kind'], 'compute')
+
+    def test_an_ignored_ci0_does_not_disable_the_attribute(self):
+        """The case the previous test exists to protect: a CASSCF macroiteration passes the
+        token and `ci_guess` is set. The trial must still happen."""
+        call = self.solve(ci_guess='cisd', _ci0=7)
+        self.assertEqual(call['kind'], 'trial_mps')
+
+    def test_ci0_overrides_the_attribute_for_one_call(self):
+        call = self.solve(ci_guess=None, _ci0=self.dets)
+        self.assertEqual(call['kind'], 'trial_mps')
+
+    def test_an_unknown_policy_string_raises(self):
+        """A string is unambiguous user intent, so a typo must not silently start cold."""
+        with self.assertRaisesRegex(ValueError, 'ci_guess must be'):
+            self.solve(ci_guess='ccsd')
+
+    def test_unrestricted_integrals_reach_trial_mps(self):
+        """The tuple convention — `(h_a, h_b)` and `(g_aa, g_ab, g_bb)` from UCASCI — has its own
+        route through `_build_trial`, and the doubled-AO mean-field it needs is not exercised by
+        any restricted case. `InternalCisdIsTheMolecularCisd` proves that construction is the
+        right Hamiltonian; this proves the solver actually takes it there.
+        """
+        from pyscf import gto, scf, mcscf, lib
+        mol = gto.M(atom='N 0 0 0; H 0 0 1.04', basis='sto-3g', spin=2, verbose=0)
+        with lib.with_omp_threads(1):
+            mf = scf.UHF(mol).run()
+            mc = mcscf.UCASCI(mf, 5, (4, 2))
+            h1e, ecore = mc.get_h1eff()
+            eri = mc.get_h2eff()
+        self.assertIsInstance(h1e, (tuple, list), 'this cell stopped producing tuple integrals')
+
+        StubDmrg.calls = []
+        s = DMRGCI(mol)
+        s.max_bond, s.warmup_bond, s.n_sweeps = 16, 8, 4
+        s.ci_guess = 'cisd'
+        s.kernel(h1e, eri, 5, (4, 2), ecore=ecore)
+        call = [c for c in StubDmrg.calls if c['kind'] in ('compute', 'trial_mps')][0]
+        self.assertEqual(call['kind'], 'trial_mps')
+        self.assertEqual(len(call['chain']), 3)          # sites 1..norb-2
+
+    def test_the_noise_schedule_reaches_the_trial_path(self):
+        """`ci_guess` routes to `trial_mps` instead of `compute`, so it is its own chance to drop
+        the schedule — and a trial run that silently lost it looks exactly like one where the
+        schedule did not help. The trial picks the basin, the schedule is what can leave it."""
+        sched = [1e-3, 1e-4]
+        self.assertEqual(self.solve(ci_guess='cisd', noise=sched)['noise'], sched)
+        self.assertEqual(self.solve(ci_guess=None, noise=sched)['noise'], sched)   # cold too
+
+    # --------------------------------------------------------- the reordering join
+
+    def test_the_trial_is_permuted_into_chain_order(self):
+        """With `reorder` on, the trial must go through the same permutation as the integrals.
+
+        Determinants name orbitals, the chain names sites. Skipping this leaves every dimension
+        correct and every site describing a different orbital, which nothing downstream can
+        detect. Asserted by construction — the delivered chain must equal the one built with the
+        permutation applied, and must not equal the unpermuted one.
+
+        Started from an explicit determinant list rather than `'cisd'` so that both sides consume
+        byte-identical amplitudes. The internal CISD agrees with the molecular one to ~1e-16,
+        and under a permutation that is enough to flip the sign of a singular vector wherever
+        two singular values are degenerate — a gauge choice, not a difference in the state, but
+        it makes an element-wise comparison meaningless. What is under test here is the
+        permutation wiring, so the amplitudes are held fixed.
+        """
+        call = self.solve(ci_guess=self.dets, reorder='fiedler')
+        self.assertEqual(call['kind'], 'trial_mps')
+        order = self.last_solver._order
+        self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
+
+        want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND, order=order)
+        plain, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
+        got = call['chain']
+
+        for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
+            np.testing.assert_allclose(
+                Ca, Cb, atol=1e-12, rtol=0,
+                err_msg=f'site {k}: the trial was not permuted into chain order')
+        # ...and the control, so this cannot pass by the permutation being the identity.
+        if not np.array_equal(order, np.arange(self.norb)):
+            self.assertFalse(
+                all(a.shape == b.shape and np.allclose(a, b)
+                    for (a, _, _), (b, _, _) in zip(plain, got)),
+                'the delivered chain equals the unpermuted one; the permutation was skipped')
 
 
 class InternalCisdIsTheMolecularCisd(unittest.TestCase):
@@ -146,6 +496,56 @@ class TolCutsOnlyWhatThisModuleDerived(unittest.TestCase):
     def test_cisd_determinants_are_still_cut_at_tol(self):
         with mock.patch.object(ci_guess, '_cas_cisd_dets', return_value=[((1, 1), 1.0)]):
             self.assertEqual(self._min_coeff_for('cisd'), 1e-8)
+
+
+@requires_engine
+class CiGuessBeatsAColdStart(unittest.TestCase):
+    """The payoff, through the whole DMRGCI path on the real engine.
+
+    LiH/STO-3G CAS(4,6) at M=8 is chosen because it is a documented-style trap, not because it
+    is easy: a noiseless two-site sweep has no mechanism to leave a basin, so where a run ends
+    up is decided by where it starts (issue #5). The cold run settles ~1.7e-01 above the exact
+    answer and stays there; the CISD trial starts in the right basin and lands ~1e-05 out. That
+    is a change of result, which is exactly why `ci_guess` is off by default.
+
+    The trap premise is checked rather than described, so the test cannot quietly go vacuous —
+    but it skips instead of failing, because the cell traps on Leonardo and on CI's three CPU
+    legs and not on its T4. Asserting it would fail on the hardware, not on the code. Which
+    cells trap where is issue #15.
+    """
+
+    def _run(self, guess):
+        from pyscf import gto, scf, mcscf, lib
+        mol = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='sto-3g', verbose=0)
+        with lib.with_omp_threads(1):
+            mf = scf.RHF(mol).run()
+            exact = mcscf.CASCI(mf, 6, 4).run().e_tot
+            mc = mcscf.CASCI(mf, 6, 4)
+            mc.fcisolver = DMRGCI(mol)
+            mc.fcisolver.gpu = True
+            mc.fcisolver.max_bond = 8
+            mc.fcisolver.warmup_bond = 4        # warm-started, never cold-from-nothing
+            mc.fcisolver.n_sweeps = 12
+            mc.fcisolver.e_conv = 1e-8
+            mc.fcisolver.ci_guess = guess
+            e = mc.kernel()[0]
+            sweeps = mc.fcisolver.sweeps_done()
+            mc.fcisolver.cleanup()
+        return abs(e - exact), sweeps
+
+    def test_a_cisd_trial_escapes_a_basin_the_cold_start_does_not(self):
+        err_cold, sweeps_cold = self._run(None)
+        err_trial, sweeps_trial = self._run('cisd')
+
+        if err_cold <= 1e-2:
+            self.skipTest(
+                f'the cold run landed {err_cold:.3e} from exact, so this cell does not trap '
+                'here and the comparison below would prove nothing — see issue #15')
+        self.assertLess(err_trial, 1e-4, msg=(
+            f'the trial run landed {err_trial:.3e} from exact (cold: {err_cold:.3e}, '
+            f'{sweeps_cold} sweeps vs {sweeps_trial})'))
+        self.assertLessEqual(sweeps_trial, sweeps_cold, msg=(
+            f'the trial cost sweeps rather than saving them: {sweeps_trial} vs {sweeps_cold}'))
 
 
 if __name__ == '__main__':

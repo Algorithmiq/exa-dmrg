@@ -262,6 +262,46 @@ class Guards(unittest.TestCase):
         self.assertIs(sol.dump_flags(), sol)
         self.assertIn('max_bond', sol.stdout.getvalue())
 
+    def test_dump_flags_takes_every_noise_form_the_solver_takes(self):
+        """`noise` accepts a scalar and an array as well as a list, and CASSCF dumps flags
+        before the solve — so a form only `_noise_schedule` handled would raise here, on the
+        way in, and never reach the run it was set for."""
+        for noise in (1e-4, [1e-3, 1e-4], numpy.array([1e-3, 1e-4]), numpy.float64(1e-4)):
+            with self.subTest(noise=noise):
+                sol = DMRGCI()
+                sol.noise = noise
+                sol.stdout = io.StringIO()
+                sol.verbose = lib.logger.INFO
+                sol.dump_flags()
+                self.assertIn('noise', sol.stdout.getvalue())
+
+    def _schedule(self, noise, n_sweeps, **kw):
+        sol = DMRGCI()
+        sol.noise = noise
+        sol.stdout = io.StringIO()
+        sol.verbose = lib.logger.INFO
+        got = sol._noise_schedule(n_sweeps, 0.0, lib.logger.new_logger(sol), **kw)
+        return got, sol.stdout.getvalue()
+
+    def test_a_schedule_too_long_for_the_sweeps_is_refused(self):
+        with self.assertRaises(ValueError):
+            self._schedule([1e-4] * 8, 8)
+
+    def test_but_the_micro_iterations_cut_it_to_fit_instead(self):
+        """`approx_kernel` runs `approx_n_sweeps`, which is shorter than `n_sweeps`. Raising
+        there would fail a CASSCF mid-run, after the first `kernel()` already succeeded — the
+        schedule is sized for the full budget and the micro-iterations get less of it."""
+        got, out = self._schedule([1e-4] * 8, 8, truncate=True)
+        self.assertEqual(len(got), 7, 'the cut must still leave the final sweep clean')
+        self.assertIn('do not fit', out, 'the truncation has to be visible in the log')
+
+    def test_a_schedule_that_already_fits_is_untouched_either_way(self):
+        """The negative control: `truncate` must not shorten a schedule that fits."""
+        for kw in ({}, {'truncate': True}):
+            with self.subTest(**kw):
+                got, _ = self._schedule([1e-3, 1e-4], 8, **kw)
+                self.assertEqual(got, [1e-3, 1e-4])
+
 
 class Normalizers(unittest.TestCase):
     """`_normalize_integrals` is the one place a silent wrong answer is a one-line edit
@@ -347,7 +387,12 @@ class Normalizers(unittest.TestCase):
 class DeviceResolution(unittest.TestCase):
     """`gpu_device = None` means "decide at run time", which is the multi-GPU footgun in
     python/README.md §8: without a launcher it resolves to -1, the runtime default, so
-    every rank would land on card 0."""
+    every rank would land on card 0.
+
+    Resolution reads the visible device count, so these tests mock it. Left to the host, the
+    local-rank case asserts a different contract on every machine: it passed on a 4-GPU node
+    and on the CPU legs, and failed on CI's single-GPU T4 with 0 != 3.
+    """
 
     def test_none_resolves_to_minus_one_without_a_launcher(self):
         launcher_vars = ('OMPI_COMM_WORLD_LOCAL_RANK', 'SLURM_LOCALID',
@@ -357,11 +402,23 @@ class DeviceResolution(unittest.TestCase):
             self.assertEqual(DMRGCI().resolved_gpu_device(), -1)
 
     def test_none_resolves_to_the_mpi_local_rank(self):
-        with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}):
+        """The whole node is visible, so the local rank is the card to take."""
+        with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}), \
+                mock.patch.object(gpu_dmrg_scf, 'cuda_device_count', return_value=4):
             self.assertEqual(DMRGCI().resolved_gpu_device(), 3)
 
+    def test_one_visible_card_resolves_to_zero(self):
+        """Under `CUDA_VISIBLE_DEVICES=$LOCAL_RANK` a rank sees one card, numbered 0, so the
+        local rank is an ordinal that does not exist."""
+        with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}), \
+                mock.patch.object(gpu_dmrg_scf, 'cuda_device_count', return_value=1):
+            self.assertEqual(DMRGCI().resolved_gpu_device(), 0)
+
     def test_an_explicit_device_wins_over_the_launcher(self):
-        with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}):
+        """The device count is not consulted at all — an explicit index is a placement
+        decision, and one visible card must not rewrite it to 0."""
+        with mock.patch.dict(os.environ, {'OMPI_COMM_WORLD_LOCAL_RANK': '3'}), \
+                mock.patch.object(gpu_dmrg_scf, 'cuda_device_count', return_value=1):
             self.assertEqual(DMRGCI(gpu_device=1).resolved_gpu_device(), 1)
             self.assertEqual(DMRGCI(gpu_device=1)._engine_kwargs()['gpu_device'], 1)
 
@@ -509,6 +566,128 @@ class Shortcuts(unittest.TestCase):
         self.assertEqual(mc.fcisolver.e_conv, 1e-9)
         self.assertEqual(mc.fcisolver.profiling, 2)
         self.assertEqual(mc.fcisolver.tuning, {'dav_rtol': 1e-9})
+
+
+class SyncHookInstall(unittest.TestCase):
+    """Whether the two rank-synchronization hooks get installed at all.
+
+    They are gated on the communicator the solve will actually run on, not on the launcher
+    environment. An explicit ``solver_kwargs={'comm': ...}`` is a supported way to be
+    multi-rank, and `launcher_size()` reads an unrecognized launcher as serial on purpose --
+    either would skip the hooks on a run that is really parallel, and the ranks would then
+    diverge in exactly the two places #27 and the orbital sync exist to hold together.
+
+    What runs here is the install decision alone; the hooks themselves need 2 ranks and are
+    measured by `mpi2_driver.py`.
+    """
+
+    class Comm:
+        """One process standing in for the whole communicator, so it is always root: `bcast`
+        hands back what it was given and `Bcast` leaves the buffer alone. Enough for the
+        orbital sync `_install` runs on the way to the hooks under test."""
+
+        def __init__(self, size):
+            self._size = size
+
+        def Get_size(self):
+            return self._size
+
+        def bcast(self, obj, root=0):
+            return obj
+
+        def Bcast(self, buf, root=0):
+            return buf
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mol = gto.M(atom='H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7',
+                        basis='sto-3g', verbose=0)
+        cls.mf = scf.RHF(cls.mol).run()
+
+    def mc(self, comm):
+        with mock.patch.dict(os.environ, {}, clear=True):      # no launcher, anywhere
+            mc = DMRGSCF(self.mf, NORB, 4, solver_kwargs={'comm': comm})
+        path = getattr(mc, 'chkfile', None)
+        if path and path != getattr(mc._scf, 'chkfile', None) and os.path.isfile(path):
+            self.addCleanup(os.remove, path)
+        return mc
+
+    def test_an_explicit_communicator_installs_them_with_no_launcher(self):
+        mc = self.mc(self.Comm(2))
+        self.assertIn('rotate_orb_cc', vars(mc), '_sync_micro_ did not install (#27)')
+        self.assertIn('callback', vars(mc), '_sync_macro_ did not install')
+
+    def test_a_size_one_communicator_is_serial(self):
+        """The documented way to run a single-rank reference inside a bigger job. Nothing to
+        synchronize, so nothing is wrapped."""
+        mc = self.mc(self.Comm(1))
+        self.assertNotIn('rotate_orb_cc', vars(mc))
+
+    def test_no_communicator_and_no_launcher_is_serial(self):
+        mc = self.mc(None)
+        self.assertNotIn('rotate_orb_cc', vars(mc))
+
+
+class SyncMicroUnderMpi(unittest.TestCase):
+    """`_sync_micro_` runs `rotate_orb_cc` on rank 0 and broadcasts each step. A failure there
+    has to travel too: the other ranks are blocked in that `bcast`, not running the generator."""
+
+    class Comm:
+        """A rank, and a bcast that hands back what root put in. `reply` stands in for root's
+        message on a non-root rank."""
+
+        def __init__(self, rank, reply=None):
+            self.rank, self.reply = rank, reply
+
+        def Get_size(self):
+            return 2
+
+        def Get_rank(self):
+            return self.rank
+
+        def bcast(self, obj, root=0):
+            return obj if self.rank == root else self.reply
+
+    def mc(self, comm, rota):
+        mc = mock.Mock(spec=['fcisolver', 'rotate_orb_cc'])
+        mc.fcisolver = mock.Mock(spec=['comm'])
+        mc.fcisolver.comm = comm
+        mc.rotate_orb_cc = rota
+        return gpu_dmrg_scf._sync_micro_(mc)
+
+    def test_a_failure_on_rank_0_raises_there(self):
+        def rota(*a, **k):
+            raise RuntimeError('boom')
+            yield                                    # noqa: unreachable — makes it a generator
+
+        mc = self.mc(self.Comm(0), rota)
+        with self.assertRaises(RuntimeError) as cm:
+            list(mc.rotate_orb_cc())
+        self.assertIn('boom', str(cm.exception))
+
+    def test_a_failure_on_rank_0_raises_on_the_other_ranks_too(self):
+        """The half that used to hang: a rank that never ran the generator still has to fail,
+        not carry on with the None it would otherwise have received."""
+        def rota(*a, **k):
+            raise AssertionError('a non-root rank must not run the orbital rotation')
+            yield
+
+        mc = self.mc(self.Comm(1, reply=('RuntimeError: boom', None)), rota)
+        with self.assertRaises(RuntimeError) as cm:
+            list(mc.rotate_orb_cc())
+        self.assertIn('boom', str(cm.exception))
+
+    def test_an_ordinary_run_still_yields_every_step_then_stops(self):
+        """The negative control: the sentinel path must be untouched by the failure path.
+
+        A generator, not `iter([...])` — the wrapper closes the inner one in its `finally`, and
+        only a generator has `close()`. So does pyscf's `rotate_orb_cc`."""
+        def rota(*a, **k):
+            yield ('u', 1)
+            yield ('u', 2)
+
+        mc = self.mc(self.Comm(0), rota)
+        self.assertEqual(list(mc.rotate_orb_cc()), [('u', 1), ('u', 2)])
 
 
 class StockPyscfHelpers(unittest.TestCase):
