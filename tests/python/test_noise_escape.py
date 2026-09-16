@@ -206,7 +206,7 @@ class DmrgciNoise(unittest.TestCase):
         not a warning. Off-by-one on purpose: 4 entries over 4 sweeps is already too long."""
         with self.assertRaises(ValueError) as cm:
             self._casci(16, [1e-4] * 4, n_sweeps=4)
-        self.assertIn('FINAL sweep', str(cm.exception))
+        self.assertIn('final sweep', str(cm.exception))
 
     def test_off_is_the_previous_behaviour(self):
         # None and [] must both mean "off", and mean it identically — `noise = []` from a
