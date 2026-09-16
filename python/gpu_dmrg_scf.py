@@ -332,7 +332,8 @@ class DMRGCI(lib.StreamObject):
         # bound the dense per-site eigensolve a trial start skips.
         self.ci_guess = None                # None/'off' | 'cisd' | dets | CI vector | chain
         self.ci_guess_bond = None           # trial bond dim = the warm-up's; None = max_bond
-        self.ci_guess_tol = 1e-8            # threshold: drop determinants with |c| <= this
+        self.ci_guess_tol = 1e-8            # threshold on DERIVED determinants (CISD, CI vector);
+                                            # a list passed in directly is kept whole
         self.ci_guess_max_dets = None       # budget: keep at most this many, largest |c| first
 
         # `noise` is the third answer to #5, and the only one that lets a sweep leave a basin

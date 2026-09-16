@@ -247,12 +247,24 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         self.assertNotEqual(shapes(got), shapes(full),
                             'a 12-determinant trial should not match the full 35-determinant one')
 
-        # The threshold expressed so it keeps the same 12 — the two cuts are different questions
-        # ("how good" vs "how many") that happen to have a common answer on any given list, which
-        # is the cleanest way to show both actually reach the conversion.
+        # `ci_guess_tol` cuts derived determinants, so this half runs on the CI vector.
         cut = abs(self.dets[12][1])
-        lean = self.solve(ci_guess=self.dets, ci_guess_tol=cut)['chain']
-        self.assertEqual(shapes(lean), shapes(want))
+        want_tol, _ = ci_to_mps.dets_to_chain(
+            ci_to_mps.ci_to_dets(self.civec, self.norb, self.nelec, tol=cut),
+            self.norb, Dmax=TRIAL_BOND, min_coeff=cut)
+        lean = self.solve(ci_guess=self.civec, ci_guess_tol=cut)['chain']
+        self.assertEqual(shapes(lean), shapes(want_tol),
+                         'ci_guess_tol did not reach the conversion')
+        self.assertNotEqual(shapes(lean), shapes(self.solve(ci_guess=self.civec,
+                                                            ci_guess_tol=1e-10)['chain']),
+                            'the tol made no difference, so this asserts nothing')
+
+    def test_a_determinant_list_the_caller_passed_is_kept_whole(self):
+        """`ci_guess_tol` does not cut a determinant list handed in directly."""
+        shapes = lambda chain: [C.shape for C, _, _ in chain]
+        cut = abs(self.dets[12][1])
+        self.assertEqual(shapes(self.solve(ci_guess=self.dets, ci_guess_tol=cut)['chain']),
+                         shapes(self.solve(ci_guess=self.dets, ci_guess_tol=1e-10)['chain']))
 
     # ------------------------------------------------------------ the ci0 channel
 

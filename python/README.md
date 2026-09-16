@@ -589,8 +589,8 @@ Three knobs shape the trial:
 | attribute | default | meaning |
 |---|---|---|
 | `ci_guess_bond` | `max_bond` | the trial run's **warm-up dimension** — the trial-start path adopts each isometry verbatim, so the chain's bond dimensions replace `warmup_bond`, which does not apply. Hard cap, clamped to `max_bond` |
-| `ci_guess_tol` | `1e-8` | threshold: keep determinants with \|c\| above it |
-| `ci_guess_max_dets` | `None` | budget: keep at most this many, largest \|c\| first |
+| `ci_guess_tol` | `1e-8` | threshold: keep determinants with \|c\| above it. Cuts derived determinants (CISD, CI vector); a list passed in directly is kept whole |
+| `ci_guess_max_dets` | `None` | budget: keep at most this many, largest \|c\| first. Cuts every source |
 
 `ci_guess_bond` defaults to `max_bond` rather than `warmup_bond` because `warmup_bond` bounds a
 dense per-site eigensolve the trial-start path never performs; capping the trial for it costs

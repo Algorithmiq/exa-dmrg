@@ -361,12 +361,15 @@ the trial's.
 
 #### Shortening the determinant list {.unnumbered}
 
-Two independent cuts, both applied to every source:
+Two independent cuts:
 
-| knob | kind | meaning |
-|---|---|---|
-| `ci_guess_tol` (default `1e-8`) | threshold | keep every determinant with $\lvert c\rvert >$ this |
-| `ci_guess_max_dets` (default `None`) | budget | keep at most this many, largest $\lvert c\rvert$ first |
+| knob | kind | applies to | meaning |
+|---|---|---|---|
+| `ci_guess_tol` (default `1e-8`) | threshold | derived determinants only | keep every determinant with $\lvert c\rvert >$ this |
+| `ci_guess_max_dets` (default `None`) | budget | every source | keep at most this many, largest $\lvert c\rvert$ first |
+
+`ci_guess_tol` cuts what the solver derives itself, from CISD or from a CI vector. A determinant
+list you pass in is kept whole.
 
 A threshold respects the wavefunction's own sparsity but says nothing about how many survive; a
 budget bounds the conversion's cost and memory but says nothing about what it costs you. They
