@@ -20,8 +20,8 @@ import numpy
 from pyscf import ao2mo, fci, gto, lib, scf
 from pyscf.fci import direct_spin1
 
-from mps_state import Mps
-from utils import _import_qops, cuda_device_count
+from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.utils import _import_qops, cuda_device_count
 
 M = 64
 

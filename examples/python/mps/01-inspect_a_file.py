@@ -12,13 +12,13 @@ import sys
 import tempfile
 from collections import Counter
 
-from mps_state import Mps
+from gpu_dmrg.mps_state import Mps
 
 if len(sys.argv) > 1:
     path, keep = sys.argv[1], True
 else:
     from pyscf import ci, gto, scf
-    from ci_to_mps import cisd_dets
+    from gpu_dmrg.ci_to_mps import cisd_dets
     mol = gto.M(atom='O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', basis='sto-3g', verbose=0)
     mf = scf.RHF(mol).run()
     path, keep = os.path.join(tempfile.gettempdir(), 'inspect_me.mps.npz'), False

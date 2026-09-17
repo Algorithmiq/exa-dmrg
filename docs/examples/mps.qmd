@@ -76,7 +76,7 @@ plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header — numpy o
 dependency. On CISD chains that is 13–20% of the dense elements, and the round trip is bit-exact.
 
 ```python
-from mps_state import Mps
+from gpu_dmrg.mps_state import Mps
 
 mps = Mps.from_ci(dets, norb, Dmax=64)
 mps.save('h2o.mps.npz', source='CISD')     # extra keywords go into the header verbatim

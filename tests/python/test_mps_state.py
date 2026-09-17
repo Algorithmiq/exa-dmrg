@@ -23,9 +23,9 @@ import itertools
 import numpy as np
 import pytest
 
-import ci_to_mps
-import mps_state
-from mps_state import Mps
+from gpu_dmrg import ci_to_mps
+from gpu_dmrg import mps_state
+from gpu_dmrg.mps_state import Mps
 
 CASES = [(4, 2, 2), (6, 3, 3), (6, 4, 2), (8, 4, 4)]
 

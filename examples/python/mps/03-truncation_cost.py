@@ -14,8 +14,8 @@ import tempfile
 from pyscf import ao2mo, ci, gto, scf
 from pyscf.fci import direct_spin1
 
-from ci_to_mps import cisd_dets
-from mps_state import Mps
+from gpu_dmrg.ci_to_mps import cisd_dets
+from gpu_dmrg.mps_state import Mps
 
 mol = gto.M(atom='O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', basis='sto-3g', verbose=0)
 mf = scf.RHF(mol).run()

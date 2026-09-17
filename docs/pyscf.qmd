@@ -668,7 +668,7 @@ Neither is part of the fcisolver contract: `mps_restart` (@sec-restart) keeps a 
 process, and this is how one leaves it.
 
 ```python
-from mps_state import Mps
+from gpu_dmrg.mps_state import Mps
 
 mps = Mps.from_engine(drv.export_state())  # the engine's own converged state
 mps = Mps.from_ci(dets, ncas, Dmax=64)     # ... or one built from a CI wavefunction

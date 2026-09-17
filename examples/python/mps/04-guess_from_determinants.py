@@ -16,7 +16,7 @@ mislabelled basis.
 
 import numpy
 
-from mps_state import Mps
+from gpu_dmrg.mps_state import Mps
 
 NORB = 7                                        # H2O/STO-3G, 10 electrons
 

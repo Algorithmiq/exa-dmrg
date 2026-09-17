@@ -35,9 +35,9 @@ from _common import HAVE_CUDA, HAVE_QOPS                     # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 '..', '..', 'python'))
-import ci_to_mps                                             # noqa: E402
-import mps_io                                                # noqa: E402
-from mps_state import CI, ENGINE, ENGINE_ENV, Mps            # noqa: E402
+from gpu_dmrg import ci_to_mps                                             # noqa: E402
+from gpu_dmrg import mps_io                                                # noqa: E402
+from gpu_dmrg.mps_state import CI, ENGINE, ENGINE_ENV, Mps            # noqa: E402
 
 # `_common.requires_engine` is a unittest decorator and this file is plain pytest, so the same
 # condition is spelled as a mark rather than reused.

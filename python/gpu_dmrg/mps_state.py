@@ -3,7 +3,7 @@
 One object instead of a `(tensors, bond_qs)` pair and a handful of free functions. `mps_io` owns
 the file, `ci_to_mps` owns the CI conversion, and this is the interface over them.
 
-    from mps_state import Mps
+    from gpu_dmrg.mps_state import Mps
 
     Mps.from_ci(dets, norb)              a determinant list (`ci_to_mps.cisd_dets`, an SCI code)
     Mps.from_engine(drv.export_state())  the engine's retained state, centre included
@@ -31,8 +31,8 @@ import math
 
 import numpy as np
 
-import ci_to_mps
-import mps_io
+from . import ci_to_mps
+from . import mps_io
 
 __all__ = ['CI', 'ENGINE', 'ENGINE_ENV', 'Mps']
 

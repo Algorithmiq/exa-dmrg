@@ -24,11 +24,11 @@ import json
 import numpy as np
 import pytest
 
-import ci_to_mps
-import mps_io
-from ci_to_mps import QLOC, dets_to_mps, mps_env_isometries
-from mps_io import (blocks_of, chain_to_tensors, load_chain, load_mps, save_chain, save_mps,
-                    sparsity, tensors_to_chain)
+from gpu_dmrg import ci_to_mps
+from gpu_dmrg import mps_io
+from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, mps_env_isometries
+from gpu_dmrg.mps_io import (blocks_of, chain_to_tensors, load_chain, load_mps, save_chain, save_mps,
+                             sparsity, tensors_to_chain)
 
 CASES = [(4, 2, 2), (6, 3, 3), (6, 4, 2), (8, 4, 4)]
 

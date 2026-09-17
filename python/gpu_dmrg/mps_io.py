@@ -15,7 +15,7 @@ An exported chain covers sites 1..K-2 only: site 0 is never a block, site K-1 is
 holds, and `center` is reserved for when the engine can emit it. A partial file is a trial
 chain; it is not a state you can measure.
 
-    from mps_io import save_mps, load_mps
+    from gpu_dmrg.mps_io import save_mps, load_mps
     save_mps('n2.mps.npz', tensors, bond_qs, n_elec=14, two_sz=0)
     tensors, bond_qs, meta = load_mps('n2.mps.npz')
 
@@ -30,7 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ci_to_mps import QLOC, mps_env_isometries
+from .ci_to_mps import QLOC, mps_env_isometries
 
 __all__ = ['FORMAT', 'VERSION', 'blocks_of', 'chain_to_tensors', 'check_chain', 'load_chain',
            'load_mps', 'save_chain', 'save_mps', 'sparsity', 'tensors_to_chain']

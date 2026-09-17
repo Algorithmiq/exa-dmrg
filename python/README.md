@@ -651,7 +651,7 @@ computed CISD, a Dice/Arrow output and a hand-built guess share every line of co
 point — and therefore every test.
 
 ```python
-from ci_to_mps import as_dets, cisd_dets, ci_to_dets, dets_to_chain
+from gpu_dmrg.ci_to_mps import as_dets, cisd_dets, ci_to_dets, dets_to_chain
 
 dets = cisd_dets(myci)                         # (U)CISD amplitudes, no dense FCI vector
 dets = ci_to_dets(civec, norb, nelec)          # ... or a dense CI/CASCI vector, or an SCIvector
@@ -783,7 +783,7 @@ and the compressor's own overhead are most of the file, so the fill is the numbe
 the format and the KiB is not.
 
 ```python
-from mps_io import save_mps, load_mps, save_chain, load_chain
+from gpu_dmrg.mps_io import save_mps, load_mps, save_chain, load_chain
 
 save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)     # dets_to_mps's output
 tensors, bond_qs, meta = load_mps(path)
@@ -804,7 +804,7 @@ rather than trusting the block records, and refuses a physical basis that is not
 **The object.**
 
 ```python
-from mps_state import Mps
+from gpu_dmrg.mps_state import Mps
 
 mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or .load(path)
 Mps.from_env_chain(export_mps(), norb)     # a basis — see below; it will not measure
