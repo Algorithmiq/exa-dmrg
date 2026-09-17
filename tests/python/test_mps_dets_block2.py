@@ -22,8 +22,8 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'python'))
-import ci_to_mps                                             # noqa: E402
-from mps_dets import dets_from_mps                           # noqa: E402
+from gpu_dmrg import ci_to_mps                                             # noqa: E402
+from gpu_dmrg.mps_dets import dets_from_mps                           # noqa: E402
 
 try:
     from pyblock2.driver.core import DMRGDriver, SymmetryTypes

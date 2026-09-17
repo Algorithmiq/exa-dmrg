@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """A converged MPS -> its leading determinants. The return leg of `ci_to_mps`'s pipeline.
 
-    from mps_state import Mps
+    from gpu_dmrg.mps_state import Mps
     occ, coeff = Mps.load('n2.mps.npz').dets(coeff_cutoff=1e-3)
 
 `occ` is an (ndet, norb) uint8 array of 0/1/2/3, `coeff` the coefficients in PySCF's convention,
@@ -21,7 +21,7 @@ import math
 
 import numpy as np
 
-from ci_to_mps import QLOC, _strings_from_occ, interleave_sign
+from .ci_to_mps import QLOC, _strings_from_occ, interleave_sign
 
 __all__ = ['dets_from_mps', 'format_dets', 'print_dets']
 

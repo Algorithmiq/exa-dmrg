@@ -20,9 +20,9 @@ import itertools
 import numpy as np
 import pytest
 
-import mps_dets
-from ci_to_mps import QLOC, dets_to_mps, interleave_sign, mps_amplitude
-from mps_dets import dets_from_mps
+from gpu_dmrg import mps_dets
+from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, interleave_sign, mps_amplitude
+from gpu_dmrg.mps_dets import dets_from_mps
 from test_ci_to_mps import CASES, _rayleigh, sector_dets
 
 
@@ -235,7 +235,7 @@ def test_format_dets_prints_the_weights():
 def _cisd_chain():
     pytest.importorskip('pyscf')
     from pyscf import ci, gto, scf
-    import ci_to_mps
+    from gpu_dmrg import ci_to_mps
     mol = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='sto-3g', verbose=0)
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
