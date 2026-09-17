@@ -16,7 +16,11 @@ Homepage = "https://github.com/Algorithmiq/gpu-dmrg"
 "Bug Tracker" = "https://github.com/Algorithmiq/gpu-dmrg/issues"
 
 [dependency-groups]
-dev = ["prek>=0.4", "ruff==0.15.20", "pytest>=8.0"]
+# nanobind is a build dependency: the CMake configure calls `-m nanobind --cmake_dir`.
+dev = ["prek>=0.4", "ruff==0.15.20", "pytest>=8.0", "nanobind>=2.0"]
+
+# What test_orbital_reordering.py compares against. Optional — it skips when absent.
+block2 = ["block2>=0.5.3"]
 
 [tool.uv]
 python-preference = "only-managed"
