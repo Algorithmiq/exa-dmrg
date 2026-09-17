@@ -134,14 +134,74 @@ The walk is a sweep rather than a tree of independent contractions: one step per
 every surviving prefix together through four matrix products. Its cost follows the number of
 determinants that survive, not the size of the FCI space.
 
-A reordered run needs one more step. The chain is in site order, and site $k$ holds original
-orbital `order[k]`, so `mps.dets(order=...)` converts the read-out back; `Mps.order` supplies it
-when the chain recorded one. Relabelling fermion operators is not a column permutation — it
-carries the parity of the inversions of the occupied orbitals, counted per spin channel, since the
-coefficients are in PySCF's convention. Alpha and beta occupy the same orbitals in a closed-shell
-determinant, so the two counts cancel and the sign is always $+1$ there; only open shells flip.
-That is what makes the unsigned version dangerous, because it is right on exactly the determinants
-people check by eye.
+### What comes back
+
+Two encodings, and they differ only in how the determinant is written. The coefficient is the
+same number in both: `dets_from_mps` applies the Eq. (13) phase before the encoding branch, so
+what you get is always PySCF's convention, never the chain's occupation-order amplitude.
+
+| `pyscf_encoding` | determinant | coefficient |
+|---|---|---|
+| `False` (default) | `(ndet, norb)` uint8, one digit per **spatial** orbital, `0/1/2/3` | PySCF convention |
+| `True` | one packed int per determinant, **spin-orbital** bits: α at $0..K-1$, β at $K..2K-1$ | PySCF convention |
+
+`0/1/2/3` packs a spatial orbital's α and β bits into one digit, which looks like the interleaved
+ordering, but the sign attached to it is the blocked one. The representation and the phase
+convention are separate choices, and conflating them is the mistake the next section is about.
+
+## Orbital order
+
+`reorder` permutes the orbitals before the solve, so the chain is in **site** order: site $k$
+holds original orbital `order[k]`. A determinant printed straight off the chain is therefore in a
+labelling only that run knows.
+
+```python
+mps = Mps.from_engine(drv.export_state())
+
+mps.dets()                    # as the chain holds it -- site order
+mps.dets(order=solver._order)  # original orbital order, sign included
+mps.order, mps.reorder         # the map and how it was produced, when the chain kept them
+```
+
+`Mps.order` is used automatically when the chain recorded one, so a stored MPS reads back in
+orbital order with nothing passed. Without a map the occupations stay in site order; if the chain
+says it was reordered but kept no map, `dets` warns rather than guessing.
+
+**It is not a column permutation.** Relabelling fermion operators carries a sign: the parity of
+the inversions of the occupied orbitals, counted per spin channel because the coefficients are in
+PySCF's convention, where the determinant is every α creation operator and then every β one.
+
+$$
+\text{sign} = (-1)^{\,\mathrm{inv}_\alpha + \mathrm{inv}_\beta}
+$$
+
+A closed-shell determinant is always $+1$ — α and β occupy the same orbitals, so the two counts
+are equal and their sum is even. Only open shells can flip. That is what makes an unsigned
+permutation dangerous: it is correct on exactly the determinants anyone checks by eye.
+
+`08-orbital_order.py` solves LiH/STO-3G twice, once on integrals permuted by
+`[5, 2, 0, 4, 1, 3]`. Both runs reach FCI to $10^{-14}$, so the state is never in question:
+
+```
+       og run       permuted     permuted + order=
+0      220000       002020       220000
+1      200002       202000       200002
+2      20b00a       ab2000       20b00a
+3      20a00b       ba2000       20a00b
+4      2ba000       0b20a0       2ab000
+5      2ab000       0a20b0       2ba000
+```
+
+Against pyscf's own determinant list, over the 60 determinants above $10^{-4}$:
+
+| read-out | determinants shared | coefficients agreeing |
+|---|---|---|
+| as the chain holds it | 35 / 60 | 0 |
+| columns permuted, no sign | 60 / 60 | 38 |
+| `order=`, sign included | 60 / 60 | **60** |
+
+The middle row is the trap. The determinant set is completely right and nearly two thirds of the
+coefficients are right, so nothing about it looks broken.
 
 Two ways to judge a truncated list, and they differ. Keeping the MPS coefficients and dropping the
 rest gives an energy that converges but need not improve at every step, since dropping a

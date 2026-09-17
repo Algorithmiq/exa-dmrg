@@ -945,17 +945,43 @@ many prefixes may be live at once and raises with the orbital it gave up at, so 
 low reports rather than being killed. Each live prefix costs a row the width of the bond, so the
 frontier and not the output is what sets the memory.
 
-**Orbital order.** The chain is in site order, and a reordered run's site k holds original
-orbital `order[k]`. `dets(order=...)` converts the read-out back, and `Mps.order` supplies it
-when the chain recorded one. This is not a column permutation: relabelling fermion operators
-carries a sign, the parity of the inversions of the occupied orbitals, counted per spin channel
-because the coefficients are in PySCF's convention. A closed-shell determinant is always `+1` —
-alpha and beta occupy the same orbitals, so the two counts cancel — so an unsigned permutation is
-right on closed shells and wrong on open ones. Measured on LiH/STO-3G with a random order: 0 of 60
-coefficients agree without the sign, 60 of 60 with it.
+**Both encodings return the same coefficient.** The Eq. (13) phase is applied before the encoding
+branch, so `coeff` is in PySCF's convention either way — the chain's occupation-order amplitude
+never leaves the function. What `pyscf_encoding` switches is the determinant: `False` gives one
+digit per *spatial* orbital (`0/1/2/3`), `True` gives packed *spin-orbital* bits, alpha at
+`0..norb-1` and beta at `norb..2*norb-1`. The `0/1/2/3` digit packs a spatial orbital's alpha and
+beta bits together, which looks interleaved, but the sign on it is the blocked one. Representation
+and phase convention are separate choices.
 
-Without a recorded order the occupations come back in site order. When the chain says it was
-reordered but kept no map, `dets` warns rather than guessing.
+**Orbital order.** A reordered run's chain is in site order: site k holds original orbital
+`order[k]`, so a determinant printed off the chain is in a labelling only that run knows.
+
+```python
+mps.dets()                       # as held -- site order
+mps.dets(order=solver._order)    # original orbital order, sign included
+mps.order    mps.reorder         # the map, and how it was produced, when the chain kept them
+```
+
+`Mps.order` is used automatically when recorded, so a stored MPS reads back in orbital order with
+nothing passed. Without a map the occupations stay in site order; when the chain says it was
+reordered but kept none, `dets` warns rather than guessing.
+
+This is not a column permutation. Relabelling fermion operators carries the parity of the
+inversions of the occupied orbitals, counted per spin channel because the coefficients are in
+PySCF's convention. A closed-shell determinant is always `+1` — alpha and beta occupy the same
+orbitals, so the two counts cancel — so an unsigned permutation is right on closed shells and
+wrong on open ones. LiH/STO-3G solved twice, once on integrals permuted by `[5, 2, 0, 4, 1, 3]`,
+both runs at FCI to 1e-14, over the 60 determinants above 1e-4
+(`mps/08-orbital_order.py`):
+
+| read-out | determinants shared | coefficients agreeing |
+|---|---|---|
+| as the chain holds it | 35 / 60 | 0 |
+| columns permuted, no sign | 60 / 60 | 38 |
+| `order=`, sign included | 60 / 60 | **60** |
+
+The middle row is why the sign is gated: the determinant set is completely right and most of the
+coefficients are, so nothing about it looks broken.
 
 `max_dets=M` takes the top M instead, finding a cutoff if none is given. Asking for more than the
 state has returns a shorter list, not an error. It is a diagnostic rather than a production knob,
@@ -988,8 +1014,8 @@ Both energies are against E(CISD). `dE (frozen)` keeps the MPS coefficients and 
 `dE (subspace)` rediagonalizes H in the span of the selected determinants. Only the second is
 monotone in the cutoff.
 
-Runnable: [`examples/python/mps/`](../examples/python/mps/) — nine short ones, all on
-H2O/STO-3G, from `00-save_and_load.py` through `08-determinants_from_an_mps.py`. Read
+Runnable: [`examples/python/mps/`](../examples/python/mps/) — ten short ones, from
+`00-save_and_load.py` through `09-orbital_order.py`, all on H2O/STO-3G except `09` (LiH). Read
 `02-state_or_isometries.py` first if you only read one. `docs/examples/mps.qmd` is the same
 material as prose.
 

@@ -26,6 +26,7 @@ PYTHONPATH=<repo>/python python examples/python/mps/00-save_and_load.py
 | `06-export_the_engine_state.py` | take the engine's converged state out and measure it | yes |
 | `07-hand_it_to_quimb.py` | the MPS as a quimb network of symmray fermionic arrays | |
 | `08-determinants_from_an_mps.py` | read the state back out as determinants; what a cutoff costs | |
+| `09-orbital_order.py` | a reordered run read back out in the original orbital order | yes |
 
 Start with `02` if you only read one: the distinction it draws is the one that decides what every
 other example can and cannot do with each.

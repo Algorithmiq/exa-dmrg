@@ -727,9 +727,14 @@ the number of determinants above the cutoff, not the FCI dimension. `coeff_cutof
 `1e-3`, and the cut is exact rather than sampled. Drawing determinants at random with
 probability |c|^2 is the piece still missing.
 
+With `reorder` on, pass the solver's map — `mc.fcisolver._order` — as `dets(order=...)`, or the
+occupations come back labelled by site rather than by orbital. The conversion carries a
+per-determinant sign, so permuting the columns by hand is not equivalent; see
+[MPS: determinants, isometries and states](examples/mps.qmd).
+
 [MPS: determinants, isometries and states](examples/mps.qmd) is this section as prose, with what
-each of the three things is and which one measures; `examples/python/mps/` runs it, nine short
-examples on one cell. `python/README.md` has the free functions, the header contents and what
+each of the three things is and which one measures; `examples/python/mps/` runs it, ten short
+examples. `python/README.md` has the free functions, the header contents and what
 truncation costs at each bond dimension. Gates:
 `ctest -R 'mps_io|mps_state|mps_dets|mps_engine_state'`.
 
