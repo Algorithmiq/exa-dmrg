@@ -87,15 +87,15 @@ struct MpsSite {
 // site tensors and puts them in the right-canonical form python/ci_to_mps.py defines.
 struct MpsState {
     int norb = 0;
-    int center_bond = 0;         // 0 after a backward half, norb-2 after a forward one
-    bool sys_fresh = false;      // true = the left (system) isometries are the fresh ones
-    DenseMatrix psi;             // the centre, (4·|l_qn|) × (4·|r_qn|): row = l*4 + c1,
-                                 // col = c2·|r_qn| + r — blockvec.hpp's dense Ψ layout
-    std::vector<SZ> l_qn, r_qn;  // the bases Ψ couples: orbitals 0..bond-1 / bond+2..norb-1
-    std::vector<MpsSite> chain;  // the fresh side's stored isometries, ascending by site. Rows
-                                 // are l*4+c1 when sys_fresh, dot*|block_qn|+block otherwise —
-                                 // MpsSite's comment above describes the env case.
-    SZ target;                   // (n_elec, 2Sz) of the whole state
+    int center_bond = 0;        // 0 after a backward half, norb-2 after a forward one
+    bool sys_fresh = false;     // true = the left (system) isometries are the fresh ones
+    DenseMatrix psi;            // the centre, (4·|l_qn|) × (4·|r_qn|): row = l*4 + c1,
+                                // col = c2·|r_qn| + r — blockvec.hpp's dense Ψ layout
+    std::vector<SZ> l_qn, r_qn; // the bases Ψ couples: orbitals 0..bond-1 / bond+2..norb-1
+    std::vector<MpsSite> chain; // the fresh side's stored isometries, ascending by site. Rows
+                                // are l*4+c1 when sys_fresh, dot*|block_qn|+block otherwise —
+                                // MpsSite's comment above describes the env case.
+    SZ target;                  // (n_elec, 2Sz) of the whole state
 };
 
 class QopsSession {

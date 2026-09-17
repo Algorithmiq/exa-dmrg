@@ -575,8 +575,8 @@ NB_MODULE(_dmrg_qops, m) {
                 }
                 nb::list chain;
                 for (const MpsSite& m : st.chain)
-                    chain.append(nb::make_tuple(m.site, dense_to_numpy(m.c),
-                                                qn_to_pairs(m.block_qn), qn_to_pairs(m.kept_qn)));
+                    chain.append(
+                        nb::make_tuple(m.site, dense_to_numpy(m.c), qn_to_pairs(m.block_qn), qn_to_pairs(m.kept_qn)));
                 nb::dict d;
                 d["norb"] = st.norb;
                 d["center_bond"] = st.center_bond;

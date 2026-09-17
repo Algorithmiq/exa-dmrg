@@ -166,15 +166,13 @@ MpsState QopsSession::export_state() {
     const int K = st_.K;
     const int b = st_.psi_bond;
     if (K < 4)
-        throw std::runtime_error("QopsSession: export_state needs at least 4 orbitals, got " +
-                                 std::to_string(K));
+        throw std::runtime_error("QopsSession: export_state needs at least 4 orbitals, got " + std::to_string(K));
     // The centre has to sit at a chain end, or the side this does not export is a stale chain
     // rather than an empty one, and what comes back is a projection of the state, not the state.
     if (b != (st_.psi_fwd ? K - 2 : 0))
-        throw std::runtime_error("QopsSession: export_state expects the retained centre at bond " +
-                                 std::to_string(st_.psi_fwd ? K - 2 : 0) + " after a " +
-                                 (st_.psi_fwd ? "forward" : "backward") + " half, found bond " +
-                                 std::to_string(b));
+        throw std::runtime_error("QopsSession: export_state expects the retained centre at bond "
+                                 + std::to_string(st_.psi_fwd ? K - 2 : 0) + " after a "
+                                 + (st_.psi_fwd ? "forward" : "backward") + " half, found bond " + std::to_string(b));
 
     MpsState out;
     out.norb = K;
@@ -195,7 +193,8 @@ MpsState QopsSession::export_state() {
     const bool want_sys = st_.psi_fwd;
     const char* tag = want_sys ? "Cs" : "Ce";
     auto load = [&](int j) -> BlockC {
-        if (st_.use_ooc) return st_.pager->load_blockc(tag, j);
+        if (st_.use_ooc)
+            return st_.pager->load_blockc(tag, j);
         const std::vector<BlockC>& v = want_sys ? st_.CsysBc : st_.CenvBc;
         return v[static_cast<std::size_t>(j)];
     };
@@ -206,9 +205,8 @@ MpsState QopsSession::export_state() {
     for (int j = first; j <= last; ++j) {
         const BlockC bc = load(j);
         if (bc.empty() || bc.sysSide != want_sys)
-            throw std::runtime_error(std::string("QopsSession: export_state has no ") +
-                                     (want_sys ? "sys" : "env") + " isometry at site " +
-                                     std::to_string(j));
+            throw std::runtime_error(std::string("QopsSession: export_state has no ") + (want_sys ? "sys" : "env")
+                                     + " isometry at site " + std::to_string(j));
         MpsSite s;
         s.site = j;
         s.c = bc.to_dense();
