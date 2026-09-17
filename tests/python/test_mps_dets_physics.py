@@ -29,15 +29,15 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import HAVE_CUDA, HAVE_QOPS                     # noqa: E402
+from _common import HAVE_CUDA, HAVE_QOPS   # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 '..', '..', 'python'))
-from gpu_dmrg import ci_to_mps                                             # noqa: E402
-from gpu_dmrg.mps_state import Mps                                    # noqa: E402
+from gpu_dmrg import ci_to_mps             # noqa: E402
+from gpu_dmrg.mps_state import Mps         # noqa: E402
 # The subspace diagonalization lives with the pure-numpy gate; it needs no device, and having one
 # implementation of it means the two ladders cannot disagree about what they are measuring.
-from test_mps_dets import subspace_energy                    # noqa: E402
+from test_mps_dets import subspace_energy  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_QOPS),

@@ -120,26 +120,24 @@ before DMRG does. `mps.dets()` searches the chain instead, and returns the deter
 cutoff with their coefficients, largest first; `mps.print_dets()` is the same as a table.
 `coeff_cutoff` defaults to `1e-3` and `show_limit` to 100 rows.
 
-`max_dets=M` asks for a budget rather than a threshold, and is a **diagnostic**: block2 does not
-offer it, because a fixed count is not a physical statement — which determinants make the top M
-depends on the orbital basis and the ordering — and because it hides how much was left behind,
-which the cutoff and the captured weight both report.
+`max_dets=M` asks for a budget rather than a threshold. It is a diagnostic: a fixed count is not a
+physical statement, since which determinants make the top M depends on the orbital basis and the
+ordering, and it hides how much was left behind — which the cutoff and the captured weight report.
 
-The cutoff is **exact rather than sampled**, and right-canonicality is what buys that. Fix a
-prefix of site occupations and the chain leaves a vector $v$ on the open bond; because everything
-below is orthonormal, the total weight of all completions of that prefix is exactly $\lVert v
-\rVert^2$. So $\lVert v \rVert$ bounds $|c|$ for every determinant under the prefix, and a branch
-pruned below the cutoff cannot have contained one above it. Nothing is missed, and no determinant
-is visited twice.
+The cut is exact rather than sampled, and right-canonicality is what buys that. Fix a prefix of
+site occupations and the chain leaves a vector $v$ on the open bond; everything below it is
+orthonormal, so the weight of all completions of that prefix is exactly $\lVert v \rVert^2$. That
+makes $\lVert v \rVert$ a bound on $|c|$ for every determinant under the prefix, so a branch
+pruned below the cutoff cannot have contained one above it.
 
-That also makes the walk a sweep rather than a tree of independent contractions: one step per
-orbital, carrying every surviving prefix together through four matrix products, so the cost
-follows the number of determinants that survive and not the size of the FCI space.
+The walk is a sweep rather than a tree of independent contractions: one step per orbital, carrying
+every surviving prefix together through four matrix products. Its cost follows the number of
+determinants that survive, not the size of the FCI space.
 
 Two ways to judge a truncated list, and they differ. Keeping the MPS coefficients and dropping the
-rest gives an energy that converges but need not improve at every step — dropping a determinant is
-not a variational operation on the others. Rediagonalizing $H$ in the span of the selected
-determinants — the selected-CI question — falls monotonically, because the sets are nested and a
+rest gives an energy that converges but need not improve at every step, since dropping a
+determinant is not a variational operation on the others. Rediagonalizing $H$ in the span of the
+selected determinants — the selected-CI question — falls monotonically: the sets are nested, and a
 larger subspace cannot raise the lowest eigenvalue. `07-determinants_from_an_mps.py` prints both.
 
 ## Handing it to quimb

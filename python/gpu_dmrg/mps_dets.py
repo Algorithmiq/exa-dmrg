@@ -119,7 +119,7 @@ def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
 
     ``coeff_cutoff``  keep every determinant with ``|coeff| > coeff_cutoff``. ``0.0`` keeps
                   everything; ``None`` means find one, and `max_dets` then says how far down to go.
-    ``max_dets``  keep at most this many. A diagnostic — see below.
+    ``max_dets``  keep at most this many, cut after the walk. Fewer if the state has fewer.
     ``pyscf_encoding``  ``False`` returns ``(occ uint8 (ndet, norb), coeff (ndet,))``, occupations
                   0/1/2/3 = empty/alpha/beta/doubly. ``True`` returns ``(list[int], list[float])``,
                   one bitstring per determinant: alpha bits 0..norb-1, beta bits norb..2*norb-1.
@@ -127,11 +127,9 @@ def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
     Coefficients are in PySCF's convention, the interleave sign undone — what `ci_guess` and
     `dets_to_mps` take, not the chain's occupation-order amplitudes.
 
-    ``max_dets`` is for looking at a state, not building on one, and block2 offers no equivalent.
-    It cannot be applied during the walk: a wide prefix can spread its weight over many small
+    A budget cannot prune during the walk: a wide prefix can spread its weight over many small
     completions while a narrow one concentrates it, so the top-M prefixes are not the top-M
-    determinants. Only the cutoff prunes soundly, so a budget is a cut taken afterwards and
-    without one it costs repeated walks. Asking for more than the state has returns what there is.
+    determinants. Only the norm cut is sound, which is why `_seek` searches for a cutoff instead.
     """
     if any(t is None for t in tensors):
         missing = [k for k, t in enumerate(tensors) if t is None]

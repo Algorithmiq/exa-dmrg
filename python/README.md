@@ -936,24 +936,18 @@ Schmidt rank is 13 — above that `Dmax` stops binding.
 and `mps.print_dets()` is the same as a table with the weights and the running total.
 `pyscf_encoding=True` returns spin-orbital bitstrings rather than occupations.
 
-`coeff_cutoff` defaults to `1e-3` and `print_dets` shows `show_limit=100` rows. Lower the cutoff to
-go further down; `coeff_cutoff=0.0` keeps everything, which on a large space is an exponential walk
-and is bounded here by a frontier guard rather than by the machine's memory. block2's
-`get_csf_coefficients` defaults to a coarser `cutoff=0.1`.
+`coeff_cutoff` defaults to `1e-3` and `print_dets` shows `show_limit=100` rows.
+`coeff_cutoff=0.0` keeps everything, bounded by a frontier guard rather than by the machine's
+memory. block2's `get_csf_coefficients` defaults to a coarser `cutoff=0.1`.
 
-`max_dets=M` takes the top M instead, finding a cutoff if none is given. **It is a diagnostic, not
-a production knob**, and block2 does not offer it at all: a fixed count is not a physical
-statement (which determinants make the top M depends on the orbital basis and ordering), it cannot
-be applied during the walk so it costs repeated searches, and it hides how much was left behind —
-which is what the cutoff and the captured weight tell you. Asking for more than the state has is
-not an error; the list is simply shorter.
+`max_dets=M` takes the top M instead, finding a cutoff if none is given. Asking for more than the
+state has returns a shorter list, not an error. It is a diagnostic rather than a production knob,
+and block2 offers no equivalent.
 
-The cutoff is **exact**, not a sample. The MPS is right-canonical, so after fixing a prefix the
-weight of everything below it is exactly the square of the prefix norm; that norm therefore bounds
-every completion, and a branch pruned below the cutoff cannot have held a determinant above it.
-The walk is a sweep — one step per orbital, carrying the whole surviving frontier through four
-matrix products — so the cost tracks the number of surviving determinants and not the FCI
-dimension. H2O/STO-3G CISD, all 7 orbitals active (`mps/08-determinants_from_an_mps.py`):
+The cut is exact rather than sampled, and the walk is a sweep whose cost tracks the number of
+surviving determinants rather than the FCI dimension.
+[`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasoning behind both.
+H2O/STO-3G CISD, all 7 orbitals active (`mps/08-determinants_from_an_mps.py`):
 
 | cutoff | dets | weight | dE (frozen) | dE (subspace) |
 |---|---|---|---|---|
@@ -963,11 +957,9 @@ dimension. H2O/STO-3G CISD, all 7 orbitals active (`mps/08-determinants_from_an_
 | 1e-4 | 47 | 1.00000000 | +3.46e-08 | +3.45e-08 |
 | 1e-5 | 49 | 1.00000000 | −2.84e-14 | −1.07e-11 |
 
-Both energies are against E(CISD). `dE (frozen)` keeps the MPS coefficients and drops the rest; it
-converges but is not guaranteed to improve at every step, because dropping a determinant is not a
-variational operation on the ones that remain. `dE (subspace)` rediagonalizes H in the span of the
-selected determinants — the selected-CI question — and falls monotonically, because the sets are
-nested and a larger subspace cannot raise the lowest eigenvalue.
+Both energies are against E(CISD). `dE (frozen)` keeps the MPS coefficients and drops the rest;
+`dE (subspace)` rediagonalizes H in the span of the selected determinants. Only the second is
+monotone in the cutoff.
 
 Runnable: [`examples/python/mps/`](../examples/python/mps/) — nine short ones, all on
 H2O/STO-3G, from `00-save_and_load.py` through `08-determinants_from_an_mps.py`. Read
@@ -978,8 +970,8 @@ Gates: `ctest -R mps_io`, `ctest -R mps_state`, `ctest -R mps_dets` and `ctest -
 The first three are pure numpy; the fourth skips without quimb and symmray. All are registered
 on their own rather than through the pytest directory loop for the same reason `ci_to_mps` is:
 a build failure must not be able to mask them. `ctest -R mps_dets_block2` checks
-the read-out against block2's `get_csf_coefficients`, and **skips** unless block2 is installed —
-it is registered so that an all-skipped run reports Skipped rather than green.
+the read-out against block2's `get_csf_coefficients`; it skips unless block2 is installed, and is
+registered so an absent block2 reports Skipped rather than green.
 
 ### Bond-dimension ladders: drive the session, not the solver
 

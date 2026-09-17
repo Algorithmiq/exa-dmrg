@@ -15,8 +15,6 @@ the sign to show the check has teeth.
 Pure numpy apart from the pyscf cases, which skip without it. No device, no built extension.
 """
 
-import itertools
-
 import numpy as np
 import pytest
 
