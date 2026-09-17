@@ -537,7 +537,7 @@ class Mps:
         return ci_to_mps.mps_amplitude(self.tensors, occ)
 
     def dets(self, coeff_cutoff=mps_dets.COEFF_CUTOFF, max_dets=None, pyscf_encoding=False,
-             order=None):
+             order=None, reference_set=None):
         """The leading determinants and their coefficients, largest first.
 
         Searches the chain where `to_fcivec` enumerates the sector, so it reaches spaces
@@ -546,16 +546,20 @@ class Mps:
         Occupations come back in original orbital order when the chain records one (`order`, or
         the argument overriding it), sign included. Without a recorded order they are in chain
         site order, which is the same thing only for an unreordered run.
+
+        `reference_set` evaluates a determinant list instead of searching for one, in the order
+        given and with no cutoff -- for a fixed list read against a changing state.
         """
         self._require_measurable('dets')
         return mps_dets.dets_from_mps(self.tensors, self.bond_qs, coeff_cutoff=coeff_cutoff,
                                       max_dets=max_dets, pyscf_encoding=pyscf_encoding,
-                                      order=self._read_order(order))
+                                      order=self._read_order(order), reference_set=reference_set)
 
     def print_dets(self, show_limit=mps_dets.SHOW_LIMIT, coeff_cutoff=mps_dets.COEFF_CUTOFF,
-                   max_dets=None, order=None):
+                   max_dets=None, order=None, reference_set=None):
         """`dets`, as a table of determinant, coefficient, weight and cumulative weight."""
-        occ, coeff = self.dets(coeff_cutoff=coeff_cutoff, max_dets=max_dets, order=order)
+        occ, coeff = self.dets(coeff_cutoff=coeff_cutoff, max_dets=max_dets, order=order,
+                               reference_set=reference_set)
         mps_dets.print_dets(occ, coeff, show_limit)
 
     def _read_order(self, order):

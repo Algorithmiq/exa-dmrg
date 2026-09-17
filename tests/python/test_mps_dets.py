@@ -450,3 +450,142 @@ def test_the_identity_order_is_a_no_op():
     a = dets_from_mps(t, q, coeff_cutoff=1e-10)
     b = dets_from_mps(t, q, coeff_cutoff=1e-10, order=np.arange(6))
     assert np.array_equal(a[0], b[0]) and np.allclose(a[1], b[1])
+
+
+# ---------------------------------------------------------------- a reference set, not a search
+
+
+def encodings_of(occ, norb):
+    """The same determinants in all four accepted forms, built here rather than by the packer."""
+    alpha = [sum(1 << i for i, x in enumerate(row) if x & 1) for row in occ]
+    beta = [sum(1 << i for i, x in enumerate(row) if x >> 1) for row in occ]
+    return {
+        'occupations': occ,
+        'strings': [''.join('0ab2'[x] for x in row) for row in occ],
+        'packed': [a | (b << norb) for a, b in zip(alpha, beta)],
+        'pairs': np.array(list(zip(alpha, beta)), dtype=np.int64),
+    }
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_a_reference_set_reproduces_the_search(ncas, na, nb):
+    """The search's own output handed back must give the same coefficients, row for row.
+
+    Not just as a set: a reference set keeps the caller's order, which is the property that lets
+    the result be zipped with whatever produced the list.
+    """
+    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=11)
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3)
+    back_occ, back_coeff = dets_from_mps(tensors, bond_qs, reference_set=occ)
+    assert np.array_equal(back_occ, occ)
+    np.testing.assert_allclose(back_coeff, coeff, atol=1e-12)
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_a_reference_set_matches_the_amplitude_oracle(ncas, na, nb):
+    """Against one `mps_amplitude` per determinant -- no batching, no shared prefixes.
+
+    The batched walk collapses determinants that agree on a prefix into one row, so a bug in that
+    bookkeeping would hand a determinant its neighbour's coefficient. Only a per-determinant
+    oracle sees that, and the interleave sign is applied here because `mps_amplitude` is in the
+    chain's convention and `dets_from_mps` is in PySCF's.
+    """
+    tensors, bond_qs, dets, _ = chain_of(ncas, na, nb, seed=12)
+    occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=dets)
+    want = np.array([mps_amplitude(tensors, row) for row in occ]) * interleave_sign(occ)
+    np.testing.assert_allclose(coeff, want, atol=1e-12)
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_a_reference_set_reaches_below_any_cutoff(ncas, na, nb):
+    """What the search cannot do: a coefficient for a determinant it would have pruned.
+
+    A cutoff the search uses to drop most of the sector, then the dropped ones asked for by name.
+    Their coefficients are exact, not zero and not the cutoff.
+    """
+    tensors, bond_qs, dets, _ = chain_of(ncas, na, nb, seed=13)
+    found = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-1))
+    missed = np.array([row for row in dets
+                       if ''.join('0ab2'[x] for x in row) not in found], dtype=np.uint8)
+    assert len(missed), 'the cutoff pruned nothing, so this proves nothing'
+
+    occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=missed)
+    want = np.array([mps_amplitude(tensors, row) for row in occ]) * interleave_sign(occ)
+    np.testing.assert_allclose(coeff, want, atol=1e-12)
+    assert np.abs(coeff).max() > 0.0
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_the_encodings_all_name_the_same_determinants(ncas, na, nb):
+    """Occupations, '0ab2' strings, packed ints and PySCF string pairs must agree.
+
+    Each is decoded by a different route, and a bit-order slip in any of them is a different
+    determinant with a plausible coefficient.
+    """
+    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=14)
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3)
+    for name, form in encodings_of(occ, ncas).items():
+        got_occ, got_coeff = dets_from_mps(tensors, bond_qs, reference_set=form)
+        assert np.array_equal(got_occ, occ), name
+        np.testing.assert_allclose(got_coeff, coeff, atol=1e-12, err_msg=name)
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_a_reference_set_keeps_the_rows_where_they_were(ncas, na, nb):
+    """Shuffle the list and the coefficients follow it, rather than coming back sorted."""
+    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=15)
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3)
+    shuffle = np.random.default_rng(5).permutation(len(occ))
+    got_occ, got_coeff = dets_from_mps(tensors, bond_qs, reference_set=occ[shuffle])
+    assert np.array_equal(got_occ, occ[shuffle])
+    np.testing.assert_allclose(got_coeff, coeff[shuffle], atol=1e-12)
+
+
+@pytest.mark.parametrize('ncas,na,nb', [(6, 4, 2), (5, 2, 1)])
+def test_a_reference_set_follows_the_orbital_order(ncas, na, nb):
+    """With `order=`, the set is read in orbital order -- the order the return uses.
+
+    Round trip through the reordered chain: the determinants come back as handed in, and the
+    coefficients match the ones the search finds for them. A reference set that skipped the
+    relabel would be reading a different determinant under the same name.
+    """
+    order = np.random.default_rng(3).permutation(ncas)
+    tensors, bond_qs, ref = permuted_chain(ncas, na, nb, order, seed=16)
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3, order=order)
+    got_occ, got_coeff = dets_from_mps(tensors, bond_qs, order=order, reference_set=occ)
+    assert np.array_equal(got_occ, occ)
+    np.testing.assert_allclose(got_coeff, coeff, atol=1e-12)
+    for row, c in zip(got_occ, got_coeff):
+        assert abs(c - ref[tuple(row)]) < 1e-10
+
+
+def test_a_determinant_outside_the_sector_is_refused():
+    """Its amplitude is an exact zero by symmetry, which reads as a very small coefficient."""
+    tensors, bond_qs, dets, _ = chain_of(6, 3, 3, seed=17)
+    wrong = dets[:1].copy()
+    wrong[0, 0], wrong[0, 1] = 0, 0            # two electrons short of the sector
+    with pytest.raises(ValueError, match='outside the chain'):
+        dets_from_mps(tensors, bond_qs, reference_set=wrong)
+
+
+def test_a_reference_set_refuses_a_budget():
+    """The set is already the budget; taking both would silently drop rows the caller named."""
+    tensors, bond_qs, dets, _ = chain_of(6, 3, 3, seed=18)
+    with pytest.raises(ValueError, match='already the budget'):
+        dets_from_mps(tensors, bond_qs, reference_set=dets, max_dets=2)
+
+
+def test_an_empty_reference_set_returns_nothing():
+    tensors, bond_qs, _, _ = chain_of(6, 3, 3, seed=19)
+    occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=np.zeros((0, 6), dtype=np.uint8))
+    assert occ.shape == (0, 6) and len(coeff) == 0
+
+
+def test_a_malformed_reference_set_says_so():
+    tensors, bond_qs, _, _ = chain_of(6, 3, 3, seed=20)
+    with pytest.raises(ValueError, match='characters|expected 6'):
+        dets_from_mps(tensors, bond_qs, reference_set=['2220'])
+    with pytest.raises(ValueError, match="'0', 'a', 'b', '2'"):
+        dets_from_mps(tensors, bond_qs, reference_set=['22xx00'])
+    with pytest.raises(ValueError, match='digit above 3'):
+        dets_from_mps(tensors, bond_qs, reference_set=np.full((1, 6), 4, dtype=np.uint8))

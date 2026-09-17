@@ -134,6 +134,36 @@ The walk is a sweep rather than a tree of independent contractions: one step per
 every surviving prefix together through four matrix products. Its cost follows the number of
 determinants that survive, not the size of the FCI space.
 
+### A list you already have
+
+`reference_set=` returns the coefficients of the determinants you hand it, and searches for
+nothing — block2's `given_dets`. It is the same sweep with the branching removed: instead of
+trying all four site states and pruning, it follows the one digit each determinant names.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-4)     # search
+occ, coeff = mps.dets(reference_set=occ)     # exactly these, on another state
+```
+
+Two things follow from there being no search. **No cutoff applies**, so a determinant the search
+would have pruned still comes back exact — which is the whole point when the list was chosen
+somewhere else. And **rows come back in the order given**, not sorted by magnitude, so the result
+stays aligned with whatever produced the list; `max_dets` is refused for the same reason, the set
+being its own budget.
+
+Determinants that agree on a prefix share its work — the frontier carries one row per distinct
+prefix, not one per determinant — so a list of leading determinants, which tend to start alike,
+costs well under one chain walk each.
+
+The set is read in the same encoding and the same orbital order as the return, so a read-out feeds
+straight back in. `'0ab2'` strings, `0/1/2/3` occupations, packed integers and PySCF
+$(\alpha, \beta)$ string pairs are all accepted. A determinant outside the chain's $(N, 2S_z)$
+raises: its amplitude is an exact zero by symmetry, and returning it would read as a very small
+coefficient.
+
+It is for evaluating a *fixed* list against a *changing* state — a CASSCF macroiteration, a
+geometry scan, or an external SCI code's determinant set.
+
 ### What comes back
 
 Two encodings, and they differ only in how the determinant is written. The coefficient is the

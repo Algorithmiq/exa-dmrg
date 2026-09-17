@@ -945,6 +945,22 @@ many prefixes may be live at once and raises with the orbital it gave up at, so 
 low reports rather than being killed. Each live prefix costs a row the width of the bond, so the
 frontier and not the output is what sets the memory.
 
+**A list you already have.** `reference_set=` returns the coefficients of the determinants you
+pass, instead of searching for any — block2's `given_dets`. Same sweep with the branching removed:
+it follows the one digit each determinant names, and rows sharing a prefix share its work.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-4)     # search
+occ, coeff = mps.dets(reference_set=occ)     # exactly these, on another state
+```
+
+No cutoff applies, so a determinant the search would have pruned comes back exact. Rows come back
+in the order given rather than sorted, so they stay aligned with the list, and `max_dets` is
+refused because the set is already the budget. `'0ab2'` strings, `0/1/2/3` occupations, packed
+ints and PySCF `(alpha, beta)` pairs are all accepted, in the same orbital order the return uses.
+A determinant outside the chain's `(N, 2Sz)` raises rather than returning the exact zero its
+amplitude is.
+
 **Both encodings return the same coefficient.** The Eq. (13) phase is applied before the encoding
 branch, so `coeff` is in PySCF's convention either way — the chain's occupation-order amplitude
 never leaves the function. What `pyscf_encoding` switches is the determinant: `False` gives one

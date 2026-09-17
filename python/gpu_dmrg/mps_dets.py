@@ -10,6 +10,11 @@ largest first. That is `as_dets`' input form, so the output feeds `ci_guess` bac
 The walk sweeps one orbital at a time, carrying every surviving prefix together: four GEMMs per
 orbital over the whole frontier, not one chain walk per determinant.
 
+Two ways in. Without `reference_set` it searches: every determinant above `coeff_cutoff`, found
+by pruning. With one it evaluates the determinants handed to it and searches for nothing, which
+is block2's `given_dets` — the same sweep with the branching removed, and no cutoff, so a
+determinant of any size comes back exactly.
+
 A prefix leaves a vector `v` on the open bond. On a right-canonical chain everything below is
 orthonormal, so the weight of all completions of that prefix is exactly ``||v||^2`` and ``||v||``
 bounds each one's ``|coeff|``. Pruning at ``||v|| <= coeff_cutoff`` therefore drops nothing above
@@ -37,9 +42,13 @@ import math
 
 import numpy as np
 
-from .ci_to_mps import QLOC, _strings_from_occ, interleave_sign
+from .ci_to_mps import QLOC, _occ_from_strings, _strings_from_occ, interleave_sign
 
 __all__ = ['dets_from_mps', 'format_dets', 'print_dets']
+
+# '0ab2' -> 0/1/2/3, for the string form `format_dets` prints; 255 marks anything else.
+_DIGIT = np.full(256, 255, dtype=np.uint8)
+_DIGIT[np.frombuffer(b'0ab2', dtype=np.uint8)] = np.arange(4, dtype=np.uint8)
 
 COEFF_CUTOFF = 1e-3
 """Default magnitude cut. `coeff_cutoff=0.0` keeps everything, bounded by `FRONTIER`.
@@ -102,6 +111,108 @@ def _walk(tensors, qtot, cutoff, max_frontier):
     return occ, v[:, 0]
 
 
+def _evaluate(tensors, occ):
+    """The coefficients of determinants handed in: the walk with the branching removed.
+
+    Same contraction as `_walk`, following the one digit each determinant names rather than
+    trying all four and pruning. Rows that agree on a prefix share its work -- the frontier holds
+    one row per distinct prefix, not one per determinant -- so a list whose leading determinants
+    start alike costs well under one chain walk each.
+
+    No cutoff is involved, so a determinant far below any of them still comes back with its exact
+    coefficient. Occupation-number order out, like `_walk`.
+    """
+    if not len(occ):
+        return np.zeros(0)
+    v = np.ones((1, 1))
+    row = np.zeros(len(occ), dtype=np.int64)        # determinant -> its row of the frontier
+    for k, t in enumerate(tensors):
+        digit = occ[:, k]
+        parts, nxt, off = [], np.empty_like(row), 0
+        for n in range(4):
+            sel = digit == n
+            if not sel.any():
+                continue
+            # the distinct prefixes that take this digit, and where each determinant lands among
+            # them -- one GEMM per digit instead of one vector-matrix per determinant.
+            src, inv = np.unique(row[sel], return_inverse=True)
+            parts.append(v[src] @ t[:, n, :])
+            nxt[sel] = off + inv
+            off += len(src)
+        v, row = np.concatenate(parts), nxt
+    return v[row, 0]
+
+
+def _decode_reference(reference_set, norb):
+    """A reference set in any of the three encodings -> ``(ndet, norb)`` uint8 of 0/1/2/3.
+
+        '0ab2..' strings, one per determinant     what `format_dets` prints, and block2's form
+        (ndet, norb) of 0/1/2/3                   what this module returns by default
+        (ndet,) packed ints                       `pyscf_encoding=True`'s form, alpha bits then
+                                                  beta bits
+        (ndet, 2) of (alpha_str, beta_str)        PySCF's own pair of bit strings
+
+    A width-``norb`` second axis reads as occupations, which is the encoding that round trips;
+    only a width-2 one reads as string pairs, so the two collide at ``norb == 2`` and occupations
+    win. One string is taken as one determinant, not as a list of characters.
+    """
+    if isinstance(reference_set, str):
+        reference_set = [reference_set]
+    rows = list(reference_set)
+    if not rows:
+        return np.zeros((0, norb), dtype=np.uint8)
+
+    if isinstance(rows[0], str):
+        widths = {len(r) for r in rows}
+        if widths != {norb}:
+            raise ValueError(f'dets_from_mps: reference_set strings are {sorted(widths)} long, '
+                             f'expected {norb}, one character per orbital')
+        occ = _DIGIT[np.frombuffer(''.join(rows).encode('ascii'),
+                                   dtype=np.uint8).reshape(len(rows), norb)]
+        bad = np.argwhere(occ == 255)
+        if len(bad):
+            r, c = (int(x) for x in bad[0])
+            raise ValueError(f'dets_from_mps: reference_set[{r}][{c}] is {rows[r][c]!r}; the '
+                             "string form is '0', 'a', 'b', '2'")
+        return np.ascontiguousarray(occ)
+
+    arr = np.asarray(rows)
+    if arr.ndim == 1:
+        mask = (1 << norb) - 1
+        return _from_bits([int(s) & mask for s in arr], [int(s) >> norb for s in arr], norb)
+    if arr.ndim == 2 and arr.shape[1] == norb:
+        occ = np.ascontiguousarray(arr, dtype=np.uint8)
+        if (occ > 3).any():
+            raise ValueError('dets_from_mps: reference_set holds a digit above 3; occupations '
+                             'are 0/1/2/3 = empty/alpha/beta/doubly')
+        return occ
+    if arr.ndim == 2 and arr.shape[1] == 2:
+        return _from_bits(arr[:, 0], arr[:, 1], norb)
+    raise ValueError(f'dets_from_mps: reference_set is {arr.shape}; expected (ndet, {norb}) '
+                     f'occupations, (ndet,) packed ints, (ndet, 2) string pairs, or {norb}-'
+                     'character strings')
+
+
+def _from_bits(alpha, beta, norb):
+    """Alpha and beta bit strings -> 0/1/2/3 occupations, through `ci_to_mps`' own unpacker."""
+    return (_occ_from_strings(alpha, norb, 'alpha')
+            | (_occ_from_strings(beta, norb, 'beta') << 1))
+
+
+def _check_sector(occ, qtot):
+    """Refuse determinants the chain's (N, 2Sz) forbids, whose amplitude is an exact zero."""
+    a = (occ & 1).astype(np.int64)
+    b = (occ >> 1).astype(np.int64)
+    ne, sz = a.sum(1) + b.sum(1), a.sum(1) - b.sum(1)
+    bad = np.flatnonzero((ne != qtot[0]) | (sz != qtot[1]))
+    if len(bad):
+        k = int(bad[0])
+        raise ValueError(
+            f'dets_from_mps: reference_set rows {bad[:5].tolist()} are outside the chain\'s '
+            f'sector -- row {k} is (N, 2Sz) = {(int(ne[k]), int(sz[k]))} against {qtot}. Their '
+            'amplitude is zero by symmetry, which would read as a very small coefficient.')
+
+
 def _seek(tensors, qtot, max_dets, max_frontier):
     """`max_dets` with no cutoff: lower one until enough determinants survive.
 
@@ -127,11 +238,12 @@ def _seek(tensors, qtot, max_dets, max_frontier):
 
 
 def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
-                  pyscf_encoding=False, max_frontier=FRONTIER, order=None):
+                  pyscf_encoding=False, max_frontier=FRONTIER, order=None, reference_set=None):
     """The leading determinants of a right-canonical chain, largest ``|coeff|`` first.
 
         occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5)
         bits, vals = dets_from_mps(tensors, bond_qs, pyscf_encoding=True)
+        occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=occ)   # these, not a search
 
     ``coeff_cutoff``  keep every determinant with ``|coeff| > coeff_cutoff``. ``0.0`` keeps
                   everything; ``None`` means find one, and `max_dets` then says how far down to go.
@@ -141,6 +253,13 @@ def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
                   one bitstring per determinant: alpha bits 0..norb-1, beta bits norb..2*norb-1.
     ``order``  site k holds original orbital ``order[k]``; the read-out comes back in orbital
                   order, sign included (`relabel_sign`). ``None`` returns site order as held.
+    ``reference_set``  evaluate exactly these determinants instead of searching for any —
+                  block2's ``given_dets``. Any of the encodings `_decode_reference` lists, read in
+                  the same orbital order the return uses, so a read-out feeds straight back in.
+                  Rows come back as given rather than sorted, so they stay aligned with whatever
+                  produced the list, and a determinant far below any cutoff still gets its exact
+                  coefficient. `coeff_cutoff` and `max_frontier` do not apply; `max_dets` is
+                  refused, the set being its own budget.
 
     Coefficients are in PySCF's convention, the interleave sign undone — what `ci_guess` and
     `dets_to_mps` take, not the chain's occupation-order amplitudes.
@@ -159,7 +278,16 @@ def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
                          'number.')
     qtot = (int(bond_qs[0][0][0]), int(bond_qs[0][0][1]))
 
-    if coeff_cutoff is None:
+    if reference_set is not None:
+        if max_dets is not None:
+            raise ValueError('dets_from_mps: reference_set and max_dets together; the set is '
+                             'already the budget')
+        occ = _decode_reference(reference_set, len(tensors))
+        _check_sector(occ, qtot)
+        if order is not None:      # given in orbital order, walked in site order
+            occ = occ[:, np.asarray(order, dtype=np.int64)]
+        dvals = _evaluate(tensors, occ)
+    elif coeff_cutoff is None:
         if max_dets is None:
             raise ValueError('dets_from_mps: give a coeff_cutoff, a max_dets, or both')
         occ, dvals = _seek(tensors, qtot, max_dets, max_frontier)
@@ -172,10 +300,11 @@ def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
     coeff = dvals * interleave_sign(occ)
     if order is not None:
         occ, coeff = _to_orbital_order(occ, coeff, order)
-    rank = np.argsort(-np.abs(coeff), kind='stable')
-    occ, coeff = occ[rank], coeff[rank]
-    if max_dets is not None:
-        occ, coeff = occ[:max_dets], coeff[:max_dets]
+    if reference_set is None:      # a reference set keeps the caller's rows where they were
+        rank = np.argsort(-np.abs(coeff), kind='stable')
+        occ, coeff = occ[rank], coeff[rank]
+        if max_dets is not None:
+            occ, coeff = occ[:max_dets], coeff[:max_dets]
     if pyscf_encoding:
         return _bitstrings(occ), coeff.tolist()
     return occ, coeff
