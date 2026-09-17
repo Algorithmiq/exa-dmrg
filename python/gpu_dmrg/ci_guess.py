@@ -11,10 +11,22 @@ internal CISD and an external SCI solver share every line below. See `docs/pyscf
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
+import numpy.typing as npt
 from pyscf import ao2mo
 
-from .ci_to_mps import ci_to_dets, cisd_dets, dets_to_chain
+from .ci_to_mps import Chain, DetList, Dets, ci_to_dets, cisd_dets, dets_to_chain
+from .utils import ERI, H1e
+
+if TYPE_CHECKING:
+    from mpi4py.MPI import Comm
+    from pyscf.lib.logger import Logger
+    from pyscf.scf.hf import SCF
+
+# Everything `build_trial` accepts as `ci_guess` / PySCF's `ci0` -- see `looks_like_ci_guess`.
+Guess = str | Dets | Chain | np.ndarray | None
 
 __all__ = ["build_trial", "looks_like_ci_guess"]
 
@@ -22,7 +34,7 @@ __all__ = ["build_trial", "looks_like_ci_guess"]
 # ------------------------------------------------------------------ form recognition
 
 
-def _looks_like_chain(x):
+def _looks_like_chain(x: object) -> bool:
     """``[(C, block_qn, kept_qn), ...]`` — what `Dmrg.export_mps` returns and `trial_mps` takes."""
     if not isinstance(x, (list, tuple)) or not len(x):
         return False
@@ -30,7 +42,7 @@ def _looks_like_chain(x):
     return isinstance(e, (list, tuple)) and len(e) == 3 and np.ndim(e[0]) == 2 and isinstance(e[1], (list, tuple))
 
 
-def _looks_like_dets(x):
+def _looks_like_dets(x: object) -> bool:
     """A determinant list in either encoding `ci_to_mps.as_dets` takes.
 
     The ``(occ, coeff)`` test comes first because an occupation pair is also a length-2
@@ -50,7 +62,7 @@ def _looks_like_dets(x):
     )
 
 
-def looks_like_ci_guess(x):
+def looks_like_ci_guess(x: object) -> bool:
     """Is ``x`` something `build_trial` can use?
 
     Applied to PySCF's ``ci0`` only, never to the ``ci_guess`` attribute: an explicit attribute
@@ -70,7 +82,7 @@ def looks_like_ci_guess(x):
 # ------------------------------------------------------------------- the internal CISD
 
 
-def _cas_mean_field(h, g, norb, nelec):
+def _cas_mean_field(h: H1e, g: ERI, norb: int, nelec: tuple[int, int]) -> SCF:
     """A PySCF mean-field carrying the ACTIVE-SPACE Hamiltonian, in the SITE orbital basis.
 
     ``pyscf.tools.fcidump.to_scf``'s idiom, never iterated: ``mo_coeff`` stays the identity
@@ -132,7 +144,15 @@ def _cas_mean_field(h, g, norb, nelec):
     return mf
 
 
-def _cas_cisd_dets(h, g, norb, nelec, tol=1e-8, max_dets=None, log=None):
+def _cas_cisd_dets(
+    h: H1e,
+    g: ERI,
+    norb: int,
+    nelec: tuple[int, int],
+    tol: float = 1e-8,
+    max_dets: int | None = None,
+    log: Logger | None = None,
+) -> DetList:
     """(U)CISD of the active-space Hamiltonian → ``[((alpha_str, beta_str), coeff), ...]``.
 
     The same format an external solver would hand in, so nothing downstream knows where the
@@ -169,7 +189,19 @@ def _cas_cisd_dets(h, g, norb, nelec, tol=1e-8, max_dets=None, log=None):
 # ------------------------------------------------------------------------ the trial
 
 
-def build_trial(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None, order=None, comm=None, log=None):
+def build_trial(
+    guess: Guess,
+    h: H1e,
+    g: ERI,
+    norb: int,
+    nelec: tuple[int, int],
+    Dmax: int | None,
+    tol: float = 1e-8,
+    max_dets: int | None = None,
+    order: npt.ArrayLike | None = None,
+    comm: Comm | None = None,
+    log: Logger | None = None,
+) -> tuple[Chain | None, int | None, float]:
     """``guess`` → an isometry chain for `Dmrg.trial_mps`, or None for ``'off'``.
 
     ``guess`` is ``'cisd'``, a determinant list in either encoding, a dense CI vector or

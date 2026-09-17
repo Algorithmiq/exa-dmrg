@@ -12,8 +12,27 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import numpy.typing as npt
+
+if TYPE_CHECKING:  # not imported at run time -- see the module docstring
+    from mpi4py.MPI import Comm
+
+# PySCF assembles its CAS classes at run time -- `mcscf.CASSCF(mf, ...)` is NOT an instance of
+# `pyscf.mcscf.casci.CASCI`, and `UCASCI` shares no base with either -- so there is no class to
+# name here. This alias says which objects those are and that nothing narrower exists, rather
+# than spelling `Any` at each of the ~40 places one is passed. Where a real base class does
+# exist it is used instead: `pyscf.scf.hf.SCF`, `pyscf.ci.cisd.CISD`, `pyscf.lib.logger.Logger`.
+CASObject = Any  # a CASCI / CASSCF / UCASCI / UCASSCF instance
+
+# The integral shapes every function below takes in both flavours: one array when the
+# calculation is restricted, a tuple of spin blocks when it is not.
+H1e = np.ndarray | tuple[np.ndarray, np.ndarray]  # h, or (h_a, h_b)
+ERI = np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]  # g, or (g_aa, g_ab, g_bb)
+Peer = tuple[int, int, int, str]  # one rank's claim: (rank, gpu_device, ndev visible, PCI bus id)
 
 __all__ = [
     "cuda_device_count",
@@ -32,7 +51,7 @@ __all__ = [
 # ---------------------------------------------------------------- engine import
 
 
-def _sibling_build_dir():
+def _sibling_build_dir() -> str:
     """``<repo>/build``, inferred from this file's location (``<repo>/python/gpu_dmrg/``).
 
     The extension is a CMake build artifact, so it is never installed alongside this
@@ -45,7 +64,7 @@ def _sibling_build_dir():
     return str(Path(__file__).resolve().parents[2] / "build")
 
 
-def _import_qops(module_path=""):
+def _import_qops(module_path: str = "") -> ModuleType:
     """Import ``_dmrg_qops``, searching progressively wider for the built extension.
 
     Order: an ordinary import (already on ``PYTHONPATH``) → ``DMRGCI.module_path`` →
@@ -78,7 +97,7 @@ def _import_qops(module_path=""):
 # ------------------------------------------------------- launcher and device layout
 
 
-def local_rank():
+def local_rank() -> int:
     """MPI local rank from the launcher's environment, or -1 when not under mpirun.
 
     One GPU per rank is the engine's model, so this is the natural ``gpu_device``.
@@ -93,7 +112,7 @@ def local_rank():
     return -1
 
 
-def cuda_device_count():
+def cuda_device_count() -> int:
     """Visible CUDA devices, via the driver API. 0 on any failure — the safe answer.
 
     Deliberately not routed through ``_dmrg_qops``: this is needed by the one-GPU-per-rank
@@ -117,7 +136,7 @@ def cuda_device_count():
         return n.value
 
 
-def device_pci_bus_id(ordinal):
+def device_pci_bus_id(ordinal: int) -> str:
     """PCI bus id of a visible device (``'0000:65:00.0'``), or ``''`` on any failure.
 
     The identity of a GPU across processes. The ordinal is not one: ``CUDA_VISIBLE_DEVICES``
@@ -144,7 +163,7 @@ def device_pci_bus_id(ordinal):
         return ""
 
 
-def _layout_faults(peers, nlocal):
+def _layout_faults(peers: list[Peer], nlocal: int) -> tuple[list[Peer], list[str], list[Peer]]:
     """Classify one node's ``(rank, device, ndev, bus)`` claims into the three ways it breaks.
 
     Pure, so the classification is gated without MPI or a GPU -- see `test_launcher_env.py`.
@@ -162,7 +181,7 @@ def _layout_faults(peers, nlocal):
     return over, dup, blind
 
 
-def _check_one_gpu_per_rank(comm, device):
+def _check_one_gpu_per_rank(comm: Comm, device: int) -> None:
     """Raise unless every rank holds its own GPU. Collective.
 
     Without it the engine falls back to the default device and several ranks pile onto card 0,
@@ -214,7 +233,7 @@ def _check_one_gpu_per_rank(comm, device):
     )
 
 
-def launcher_size():
+def launcher_size() -> int:
     """Number of ranks according to the launcher's environment, or 1 when not under one.
 
     Read from the environment, not from ``mpi4py``: importing ``mpi4py.MPI`` calls
@@ -233,7 +252,7 @@ def launcher_size():
     return 1
 
 
-def _resolve_comm(comm=None):
+def _resolve_comm(comm: Comm | None = None) -> Comm | None:
     """The communicator the solve will actually run on, or ``None`` when this run is serial.
 
     ``comm=None`` means ``MPI_COMM_WORLD`` to the engine (``_engine_kwargs`` drops the key
@@ -252,12 +271,12 @@ def _resolve_comm(comm=None):
 # ------------------------------------------------------------------ arrays over MPI
 
 
-def _c(a):
+def _c(a: npt.ArrayLike) -> np.ndarray:
     """Dense, C-contiguous, fp64 — what the nanobind signatures take."""
     return np.ascontiguousarray(a, dtype=np.double)
 
 
-def _bcast_integrals(comm, h, g, ecore):
+def _bcast_integrals(comm: Comm, h: H1e, g: ERI, ecore: float) -> tuple[H1e, ERI, float]:
     """Replace the active-space integrals with rank 0's. Collective. Returns ``(h, g, ecore)``.
 
     Every rank runs the whole driver and derives its own integrals, which disagree at the
@@ -273,10 +292,10 @@ def _bcast_integrals(comm, h, g, ecore):
     receiving in place would overwrite PySCF's own ``get_h1eff()`` result mid-CASSCF.
     """
 
-    def parts(x):
+    def parts(x: H1e | ERI) -> list[np.ndarray]:
         return [_c(v) for v in x] if isinstance(x, (tuple, list)) else [_c(x)]
 
-    def rebuild(x, new):
+    def rebuild(x: H1e | ERI, new: list[np.ndarray]) -> H1e | ERI:
         return tuple(new) if isinstance(x, (tuple, list)) else new[0]
 
     arrays = parts(h) + parts(g)
@@ -313,7 +332,7 @@ def _bcast_integrals(comm, h, g, ecore):
 # `examples/qops/reorder_vs_block2.py`, which also gates both against Block2.
 
 
-def fiedler_order(interaction_matrix):
+def fiedler_order(interaction_matrix: npt.ArrayLike) -> np.ndarray:
     """Orbital order from the second eigenvector of the interaction graph's Laplacian.
 
     `L = D - I` with `D = diag(sum_q I_pq)` is positive semi-definite with a constant null
@@ -333,7 +352,7 @@ def fiedler_order(interaction_matrix):
     return np.argsort(vecs[:, 1])
 
 
-def ordering_cost(interaction_matrix, order=None):
+def ordering_cost(interaction_matrix: npt.ArrayLike, order: npt.ArrayLike | None = None) -> float:
     """`sum_pq I_pq |p - q|` evaluated in `order` — what the Fiedler order minimizes.
 
     The number to watch when comparing orderings: lower means less entanglement has to cross
@@ -347,7 +366,7 @@ def ordering_cost(interaction_matrix, order=None):
     return float((mi * dist).sum())
 
 
-def exchange_interaction_matrix(h1e, eri):
+def exchange_interaction_matrix(h1e: H1e, eri: ERI) -> np.ndarray:
     """The DMRG-free stand-in for the mutual information: `K_pq = |(pq|qp)|`.
 
     Exchange is large for exactly the orbital pairs that are mutually entangled, so it tracks
@@ -373,7 +392,7 @@ def exchange_interaction_matrix(h1e, eri):
     return np.abs(h) * 1e-7 + np.abs(np.einsum("ijji->ij", g, optimize=True))
 
 
-def reorder_integrals(h1e, eri, order):
+def reorder_integrals(h1e: H1e, eri: ERI, order: npt.ArrayLike) -> tuple[H1e, ERI]:
     """Permute the active orbitals of restricted or unrestricted integrals.
 
     A relabelling: the exact CI energy is invariant, and only the MPS approximation at finite
@@ -390,7 +409,7 @@ def reorder_integrals(h1e, eri, order):
     return _c(np.asarray(h1e)[ix2]), _c(np.asarray(eri)[ix4])
 
 
-def invert_order(order):
+def invert_order(order: npt.ArrayLike) -> np.ndarray:
     """The permutation that pulls engine-order results back to the caller's orbital order.
 
     With `order[i]` = the original orbital sitting at chain site `i`, a spatial quantity comes
@@ -401,7 +420,7 @@ def invert_order(order):
     return np.argsort(np.asarray(order, dtype=int))
 
 
-def spin_orbital_index(inv):
+def spin_orbital_index(inv: npt.ArrayLike) -> np.ndarray:
     """`inv` lifted to spin-orbital indexing `p*2+s`, for use as a fancy index."""
     inv = np.asarray(inv, dtype=int)
     return (2 * inv[:, None] + np.arange(2)[None, :]).ravel()

@@ -13,6 +13,7 @@ gated in `tests/python/test_unrestricted_fcidump.py`.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TextIO
 
 import numpy as np
 from pyscf import ao2mo
@@ -86,7 +87,9 @@ def unrestricted_FCIDUMP(
         f.write(output_format % h0)
 
 
-def _write_eri_same_spin(fout, eri, nmo, spin: int, tol=TOL, float_format=DEFAULT_FLOAT_FORMAT):
+def _write_eri_same_spin(
+    fout: TextIO, eri: np.ndarray, nmo: int, spin: int, tol: float = TOL, float_format: str = DEFAULT_FLOAT_FORMAT
+) -> None:
     """Write an 8-fold-symmetric same-spin (aa or bb) block with interleaved spin-orbital indices."""
     npair = nmo * (nmo + 1) // 2
     output_format = float_format + " %4d %4d %4d %4d\n"
@@ -116,7 +119,9 @@ def _write_eri_same_spin(fout, eri, nmo, spin: int, tol=TOL, float_format=DEFAUL
             ij += 1
 
 
-def _write_eri_mixed_spin(fout, eri, nmo, tol=TOL, float_format=DEFAULT_FLOAT_FORMAT):
+def _write_eri_mixed_spin(
+    fout: TextIO, eri: np.ndarray, nmo: int, tol: float = TOL, float_format: str = DEFAULT_FLOAT_FORMAT
+) -> None:
     """Write the alpha-beta (pq_alpha|rs_beta) block with interleaved spin-orbital indices."""
     npair = nmo * (nmo + 1) // 2
     output_format = float_format + " %4d %4d %4d %4d\n"
@@ -143,7 +148,9 @@ def _write_eri_mixed_spin(fout, eri, nmo, tol=TOL, float_format=DEFAULT_FLOAT_FO
             ij += 1
 
 
-def _write_hcore(fout, h, nmo, spin: int, tol=TOL, float_format=DEFAULT_FLOAT_FORMAT):
+def _write_hcore(
+    fout: TextIO, h: np.ndarray, nmo: int, spin: int, tol: float = TOL, float_format: str = DEFAULT_FLOAT_FORMAT
+) -> None:
     h = h.reshape(nmo, nmo)
     output_format = float_format + " %4d %4d  0  0\n"
     for i in range(nmo):

@@ -44,10 +44,15 @@ without it.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from .utils import invert_order
+
+if TYPE_CHECKING:  # pyscf stays out of this module's runtime imports -- see the docstring
+    from pyscf.ci.cisd import CISD
 
 __all__ = [
     "QLOC",
@@ -64,6 +69,15 @@ __all__ = [
     "reorder_dets",
 ]
 
+# The shapes this module passes around, named once so the signatures here and the ones in
+# `ci_guess` and `scf` say the same thing. `Dets` is either encoding `as_dets` accepts, which
+# is the whole point of that function -- see the module docstring.
+QN = tuple[int, int]  # (N, 2Sz)
+DetList = list[tuple[tuple[int, int], float]]  # [((alpha_str, beta_str), coeff), ...]
+OccForm = tuple[np.ndarray, np.ndarray]  # (occ (ndet, ncas) uint8, coeff (ndet,) float)
+Dets = DetList | OccForm
+Chain = list[tuple[np.ndarray, list[QN], list[QN]]]  # [(CenvBc[k], block_qs, kept_qs), ...]
+
 QLOC = [(0, 0), (1, 1), (1, -1), (2, 0)]  # 0, a, b, 2  ->  (dN, d2Sz)
 _QN = np.array(QLOC, dtype=np.int64)
 
@@ -74,7 +88,7 @@ _QN = np.array(QLOC, dtype=np.int64)
 _STR_MAX_ORB = 63
 
 
-def _is_occ_form(dets):
+def _is_occ_form(dets: object) -> bool:
     """``(occ, coeff)`` with a 2-D ``occ``, as opposed to a list of ``((sa, sb), c)`` pairs.
 
     Deliberately strict — ``occ`` must be a real array with ``.ndim == 2`` — because the two
@@ -84,7 +98,7 @@ def _is_occ_form(dets):
     return isinstance(dets, tuple) and len(dets) == 2 and getattr(dets[0], "ndim", None) == 2
 
 
-def _occ_from_strings(strings, ncas, which):
+def _occ_from_strings(strings: Sequence[int], ncas: int, which: str) -> np.ndarray:
     """(ndet,) integers -> (ndet, ncas) uint8 of 0/1 bits, at any width.
 
     ``int.to_bytes`` + ``np.unpackbits`` rather than a shift loop: arbitrary precision, one pass,
@@ -105,13 +119,13 @@ def _occ_from_strings(strings, ncas, which):
     return np.ascontiguousarray(bits[:, :ncas])
 
 
-def _strings_from_occ(bits):
+def _strings_from_occ(bits: np.ndarray) -> list[int]:
     """(ndet, ncas) 0/1 bits -> list of Python ints. The inverse of `_occ_from_strings`."""
     packed = np.packbits(np.ascontiguousarray(bits, dtype=np.uint8), axis=1, bitorder="little")
     return [int.from_bytes(row.tobytes(), "little") for row in packed]
 
 
-def as_dets(dets, ncas, max_dets=None, min_coeff=0.0):
+def as_dets(dets: Dets, ncas: int, max_dets: int | None = None, min_coeff: float = 0.0) -> OccForm:
     """Any accepted determinant encoding -> ``(occ uint8 (ndet, ncas), coeff float (ndet,))``.
 
     The two encodings and what they share are described in the module docstring. The output is
@@ -172,7 +186,7 @@ def as_dets(dets, ncas, max_dets=None, min_coeff=0.0):
     return occ, coeff
 
 
-def ci_encoding(dets, ncas, verbose=False) -> tuple[np.ndarray, np.ndarray]:
+def ci_encoding(dets: Dets, ncas: int, verbose: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Determinant list -> ``(occ, dvals)``, applying the paper's Eq. (13) phase.
 
     PySCF orders a determinant's creation operators by SPIN — every ``a+`` then every ``b+`` —
@@ -206,11 +220,13 @@ def ci_encoding(dets, ncas, verbose=False) -> tuple[np.ndarray, np.ndarray]:
 # and therefore the engine's kSiteQN (include/qops/blocksparse.hpp) — exactly. That is not
 # cosmetic: the last bond of the chain has to line up index-for-index with the 4-state basis
 # `init_renorm_block` builds, or the trial cannot be chained onto it. See mps_env_isometries.
-def _qkey(q):
+def _qkey(q: QN) -> QN:
     return (q[0], -q[1])
 
 
-def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
+def dets_to_mps(
+    dets: np.ndarray, dvals: np.ndarray, ncas: int, Dmax: int | None = None, tol: float = 1e-12
+) -> tuple[list[np.ndarray], list[list[QN]], float]:
     """CI wavefunction -> RIGHT-canonical MPS, per Li 2021 (Electron. Struct. 3 014001) §2.2.
 
     Right-canonical because that is the form the engine takes: its warm-up builds the environment
@@ -301,10 +317,10 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
     # state, so the two fields never collide.
     span = 4 * ncas + 4
 
-    def key(a):
+    def key(a: np.ndarray) -> np.ndarray:
         return a[..., 0] * span + (2 * ncas - a[..., 1])
 
-    def level(i):
+    def level(i: int) -> tuple[np.ndarray, np.ndarray]:
         """(group id per determinant, first row of each group) for prefixes of length i."""
         if i == 0:
             return np.zeros(ndet, dtype=np.int64), np.zeros(1, dtype=np.int64)
@@ -413,7 +429,7 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
     return tensors, bond_qs, disc
 
 
-def mps_amplitude(tensors, occ):
+def mps_amplitude(tensors: list[np.ndarray], occ: Sequence[int] | np.ndarray) -> float:
     """Contract the chain down to the coefficient of one occupation string.
 
     Gating helper: ``dets_to_mps`` is only correct if this reproduces the ``dvals`` it was
@@ -425,7 +441,7 @@ def mps_amplitude(tensors, occ):
     return float(v.ravel()[0])
 
 
-def mps_canonical_error(tensors, side="right"):
+def mps_canonical_error(tensors: list[np.ndarray], side: str = "right") -> list[float]:
     """Max |X - I| per site, X = sum_n T_n T_n^T (right) or sum_n T_n^T T_n (left).
 
     The invariant the engine depends on. A right-canonical chain is what ``CenvBc`` stores, so a
@@ -439,7 +455,7 @@ def mps_canonical_error(tensors, side="right"):
     return out
 
 
-def mps_to_fcivec(tensors, norb, nelec):
+def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) -> np.ndarray:
     """Contract the chain back into a PySCF FCI-shaped array.
 
     The inverse of ``ci_to_dets`` -> ``ci_encoding`` -> ``dets_to_mps``.
@@ -472,7 +488,7 @@ def mps_to_fcivec(tensors, norb, nelec):
     return vec
 
 
-def mps_env_isometries(tensors, bond_qs):
+def mps_env_isometries(tensors: list[np.ndarray], bond_qs: list[list[QN]]) -> Chain:
     """Right-canonical chain -> the dense truncation matrices the engine's env chain stores.
 
     ``CenvBc[k]`` (``blockc_from_dense(..., sysSide=false)``) wants a (4*blockDim x keptDim)
@@ -504,7 +520,7 @@ def mps_env_isometries(tensors, bond_qs):
     return out
 
 
-def _pad_to_init_block(C, block_qs):
+def _pad_to_init_block(C: np.ndarray, block_qs: list[QN]) -> np.ndarray:
     """(4*len(block_qs) x keptDim) -> (4*4 x keptDim) on `init_renorm_block`'s 4-state basis.
 
     The row index is ``n*blockDim + r``, so each dot index n owns a contiguous run and a block
@@ -526,7 +542,9 @@ def _pad_to_init_block(C, block_qs):
     return np.ascontiguousarray(out)
 
 
-def ci_to_dets(civec, norb, nelec, ncore=0, tol=1e-8, max_dets=None):
+def ci_to_dets(
+    civec: np.ndarray, norb: int, nelec: tuple[int, int], ncore: int = 0, tol: float = 1e-8, max_dets: int | None = None
+) -> DetList:
     """Dense FCI/CASCI vector or ``SCIvector`` -> ``[((alpha_str, beta_str), coeff), ...]``.
 
     The dense counterpart of `cisd_dets`, and the same output contract: bit strings, largest
@@ -569,7 +587,7 @@ def ci_to_dets(civec, norb, nelec, ncore=0, tol=1e-8, max_dets=None):
     return dets if max_dets is None else dets[:max_dets]
 
 
-def _leading_frozen(frozen):
+def _leading_frozen(frozen: int | Sequence[int] | Sequence[Sequence[int]] | np.ndarray | None) -> int:
     """Frozen-orbital count for a LEADING closed block; raises for anything else.
 
     Only a leading block is accepted because that is the case in which the frozen orbitals
@@ -599,7 +617,13 @@ def _leading_frozen(frozen):
     return len(f[0])
 
 
-def cisd_dets(myci, civec=None, tol=1e-8, ncore=0, max_dets=None):
+def cisd_dets(
+    myci: CISD,
+    civec: np.ndarray | tuple[np.ndarray, ...] | None = None,
+    tol: float = 1e-8,
+    ncore: int = 0,
+    max_dets: int | None = None,
+) -> DetList:
     """(U)CISD amplitudes -> ``[((alpha_str, beta_str), coeff), ...]``. No dense FCI vector.
 
     Same output contract as `ci_to_dets`, so an internal CISD and an external determinant list
@@ -652,13 +676,13 @@ def cisd_dets(myci, civec=None, tol=1e-8, ncore=0, max_dets=None):
 
     core = (1 << ncore) - 1
 
-    def det(a, b):
+    def det(a: int, b: int) -> tuple[int, int]:
         return ((int(a) << ncore) | core, (int(b) << ncore) | core)
 
     t1addra, t1signa = rcisd.tn_addrs_signs(nmoa, nocca, 1)
     t1addrb, t1signb = rcisd.tn_addrs_signs(nmob, noccb, 1)
 
-    def strs(nmo, nocc, addr):
+    def strs(nmo: int, nocc: int, addr: Sequence[int] | np.ndarray) -> np.ndarray:
         return cistring.addrs2str(nmo, nocc, np.asarray(addr, dtype=np.int64))
 
     refa = int(strs(nmoa, nocca, [0])[0])
@@ -677,7 +701,9 @@ def cisd_dets(myci, civec=None, tol=1e-8, ncore=0, max_dets=None):
     for i, j in zip(*np.where(abs(ab) > tol)):
         out.append((det(s1a[i], s1b[j]), float(ab[i, j])))
 
-    def same_spin(caa, nmo, nocc, nvir):
+    def same_spin(
+        caa: np.ndarray, nmo: int, nocc: int, nvir: int
+    ) -> tuple[Sequence[int] | np.ndarray, Sequence[float] | np.ndarray]:
         if nocc < 2 or nvir < 2:
             return [], []
         oo, vv = np.tril_indices(nocc, -1), np.tril_indices(nvir, -1)
@@ -694,7 +720,7 @@ def cisd_dets(myci, civec=None, tol=1e-8, ncore=0, max_dets=None):
     return out if max_dets is None else out[:max_dets]
 
 
-def reorder_dets(dets, order):
+def reorder_dets(dets: Dets, order: Sequence[int] | np.ndarray) -> Dets:
     """Permute determinants into a new orbital order, carrying the fermionic sign.
 
     ``order[k]`` is the orbital at site k, the same convention as `reorder_integrals`, so a trial
@@ -736,7 +762,15 @@ def reorder_dets(dets, order):
     return [((sa, sb), float(c)) for sa, sb, c in zip(a, b, coeff * sign)]
 
 
-def dets_to_chain(dets, ncas, Dmax=None, tol=1e-12, order=None, max_dets=None, min_coeff=0.0):
+def dets_to_chain(
+    dets: Dets,
+    ncas: int,
+    Dmax: int | None = None,
+    tol: float = 1e-12,
+    order: Sequence[int] | np.ndarray | None = None,
+    max_dets: int | None = None,
+    min_coeff: float = 0.0,
+) -> tuple[Chain, float]:
     """A determinant list -> the chain `Dmrg.trial_mps` takes. Either encoding (`as_dets`).
 
     The whole conversion in one call: the coefficient cuts (`as_dets`), the paper's Eq. (13)

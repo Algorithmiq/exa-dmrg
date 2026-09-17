@@ -81,9 +81,12 @@ import contextlib
 import os
 import sys
 import tempfile
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import numpy.typing as npt
 from pyscf import ao2mo, lib
 from pyscf.lib import logger
 
@@ -92,7 +95,8 @@ from .analysis import (
     rdm_energy_residual,
     spin_square,
 )
-from .ci_guess import build_trial, looks_like_ci_guess
+from .ci_guess import Guess, build_trial, looks_like_ci_guess
+from .ci_to_mps import Chain
 
 # Imported by name rather than as `utils.x` so they stay module attributes of THIS module:
 # `mock.patch.object(gpu_dmrg_scf, '_import_qops', ...)` still works
@@ -101,6 +105,9 @@ from .ci_guess import build_trial, looks_like_ci_guess
 # reason -- `from gpu_dmrg_scf import launcher_size` is live in tests/python/test_launcher_env.py
 # -- so they carry a noqa rather than being dropped.
 from .utils import (
+    ERI,
+    CASObject,
+    H1e,
     _bcast_integrals,
     _c,
     _check_one_gpu_per_rank,
@@ -119,6 +126,17 @@ from .utils import (
     spin_orbital_index,
 )
 
+if TYPE_CHECKING:
+    from mpi4py.MPI import Comm
+    from pyscf.gto.mole import Mole
+    from pyscf.lib.logger import Logger
+    from pyscf.scf.hf import SCF
+
+# The engine handle `_import_qops()` returns: a nanobind class out of the CMake-built
+# `_dmrg_qops`, which is a build artifact rather than a distributable wheel and so is not
+# importable at type-check time either. See `CASObject` in utils.py for the same reasoning.
+Session = Any
+
 __all__ = [
     "DMRGCASCI",
     "DMRGCI",
@@ -133,7 +151,7 @@ __all__ = [
 # ---------------------------------------------------------------- scratch and orbitals
 
 
-def default_scratch_root():
+def default_scratch_root() -> str:
     """``<pyscf TMPDIR>/dmrg`` — where the engine's OOC pages go unless told otherwise.
 
     The engine's own fallback chain ends at ``.``, which is a real hazard: with no ``TMPDIR``
@@ -150,7 +168,7 @@ def default_scratch_root():
     return str(Path(lib.param.TMPDIR) / "dmrg")
 
 
-def sync_orbitals(obj, comm=None):
+def sync_orbitals(obj: CASObject, comm: Comm | None = None) -> CASObject:
     """Make rank 0's orbitals everyone's. Collective; a no-op at one rank. Returns ``obj``.
 
     The root cause that ``_bcast_integrals`` backstops. Every rank solves its own SCF and
@@ -204,7 +222,7 @@ def sync_orbitals(obj, comm=None):
 # ------------------------------------------------------------------- normalizers
 
 
-def _unpack_nelec(nelec, spin=0):
+def _unpack_nelec(nelec: int | tuple[int, int], spin: int = 0) -> tuple[int, int]:
     """``(na, nb)``. CASCI/CASSCF always pass a tuple; accept an int for direct calls."""
     if isinstance(nelec, (int, np.integer)):
         nb = (int(nelec) - abs(int(spin))) // 2
@@ -214,7 +232,7 @@ def _unpack_nelec(nelec, spin=0):
     return int(na), int(nb)
 
 
-def _requests_symmetry(*vals):
+def _requests_symmetry(*vals: object) -> bool:
     """Whether any of these actually carries point-group information.
 
     ``orbsym`` arrives as a numpy *array* (casci.py:385), so plain truthiness
@@ -232,7 +250,7 @@ def _requests_symmetry(*vals):
     return False
 
 
-def _normalize_integrals(h1e, eri, norb):
+def _normalize_integrals(h1e: H1e, eri: ERI, norb: int) -> tuple[H1e, ERI]:
     """Bring PySCF's two different active-space integral conventions to the engine's.
 
     ``CASCI``/``CASSCF`` hand a 4-fold-packed ``(npair, npair)`` ERI from
@@ -319,19 +337,19 @@ class DMRGCI(lib.StreamObject):
 
     def __init__(
         self,
-        mol=None,
-        max_bond=1000,
-        e_conv=1e-7,
-        n_sweeps=20,
-        warmup_bond=0,
-        ooc=None,
-        n_threads=None,
-        gpu_device=None,
-        profiling=0,
-        scratch_dir=None,
-        tuning=None,
-        comm=None,
-    ):
+        mol: Mole | None = None,
+        max_bond: int = 1000,
+        e_conv: float = 1e-7,
+        n_sweeps: int = 20,
+        warmup_bond: int = 0,
+        ooc: bool | None = None,
+        n_threads: int | None = None,
+        gpu_device: int | None = None,
+        profiling: int = 0,
+        scratch_dir: str | None = None,
+        tuning: dict[str, Any] | None = None,
+        comm: Comm | None = None,
+    ) -> None:
         """Bind the run settings.
 
         Each one is a live attribute afterwards -- the class docstring above describes what
@@ -436,7 +454,7 @@ class DMRGCI(lib.StreamObject):
 
     # -------------------------------------------------------------- housekeeping
 
-    def dump_flags(self, verbose=None):
+    def dump_flags(self, verbose: int | Logger | None = None) -> None:
         """PySCF's banner hook: the solver's settings, and the last run's numbers if there is one."""
         log = logger.new_logger(self, verbose)
         log.info("")
@@ -508,7 +526,7 @@ class DMRGCI(lib.StreamObject):
             )
         return self
 
-    def cleanup(self):
+    def cleanup(self) -> DMRGCI:
         """Drop the retained MPS and its scratch directory."""
         self._mps_key = None  # nothing left to restart from
         if self._drv is not None:
@@ -516,29 +534,38 @@ class DMRGCI(lib.StreamObject):
             drv.cleanup()
         return self
 
-    def discarded_weight(self):
+    def discarded_weight(self) -> float | None:
         """Discarded weight of the last run, or ``None`` if there has not been one."""
         return self._last.get("dw")
 
-    def sweeps_done(self):
+    def sweeps_done(self) -> int | None:
         """Sweeps the last run actually took, or ``None`` if there has not been one."""
         return self._last.get("sweeps_done")
 
-    def reset(self, mol=None):
+    def reset(self, mol: Mole | None = None) -> DMRGCI:
         """PySCF's hook for reusing a solver on a new molecule: `cleanup`, optionally rebinding ``mol``."""
         if mol is not None:
             self.mol = mol
         self.cleanup()
         return self
 
-    def __del__(self):
+    def __del__(self) -> None:
         """Best-effort `cleanup` at collection; an interpreter already tearing down may not manage it."""
         with contextlib.suppress(Exception):
             self.cleanup()
 
     # --------------------------------------------------------------- the solver
 
-    def kernel(self, h1e, eri, norb, nelec, ci0=None, ecore=0, **kwargs):
+    def kernel(
+        self,
+        h1e: H1e,
+        eri: ERI,
+        norb: int,
+        nelec: int | tuple[int, int],
+        ci0: Guess = None,
+        ecore: float = 0,
+        **kwargs: Any,
+    ) -> tuple[float, int]:
         """Run DMRG on the active space. Returns ``(e_tot, civec)``.
 
         ``e_tot`` **includes** ``ecore`` — CASCI derives ``e_cas = e_tot - ecore``.
@@ -555,7 +582,18 @@ class DMRGCI(lib.StreamObject):
         """
         return self._solve(h1e, eri, norb, nelec, ecore, self.n_sweeps, self.e_conv, kwargs, "kernel", ci0)
 
-    def approx_kernel(self, h1e, eri, norb, nelec, ci0=None, ecore=0, tol=None, max_memory=None, **kwargs):  # noqa: ARG002
+    def approx_kernel(
+        self,
+        h1e: H1e,
+        eri: ERI,
+        norb: int,
+        nelec: int | tuple[int, int],
+        ci0: Guess = None,
+        ecore: float = 0,
+        tol: float | None = None,
+        max_memory: float | None = None,  # noqa: ARG002 -- PySCF's signature; see the docstring
+        **kwargs: Any,
+    ) -> tuple[float, int]:
         """Cheaper CI update for CASSCF micro-iterations: fewer sweeps, looser ``e_conv``.
 
         Its mere *presence* is load-bearing — it short-circuits ``solve_approx_ci``
@@ -573,7 +611,19 @@ class DMRGCI(lib.StreamObject):
         e_conv = max(self.approx_e_conv, tol) if tol else self.approx_e_conv
         return self._solve(h1e, eri, norb, nelec, ecore, self.approx_n_sweeps, e_conv, kwargs, "approx_kernel", ci0)
 
-    def _solve(self, h1e, eri, norb, nelec, ecore, n_sweeps, e_conv, kwargs, tag, ci0=None):
+    def _solve(
+        self,
+        h1e: H1e,
+        eri: ERI,
+        norb: int,
+        nelec: int | tuple[int, int],
+        ecore: float,
+        n_sweeps: int,
+        e_conv: float,
+        kwargs: dict[str, Any],
+        tag: str,
+        ci0: Guess = None,
+    ) -> tuple[float, int]:
         log = logger.new_logger(self, kwargs.get("verbose"))
         if self.nroots != 1:
             raise NotImplementedError(
@@ -666,7 +716,7 @@ class DMRGCI(lib.StreamObject):
         self._mps_key = key
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
 
-    def _build_trial(self, ci0, h, g, norb, nelec, log):
+    def _build_trial(self, ci0: Guess, h: H1e, g: ERI, norb: int, nelec: tuple[int, int], log: Logger) -> Chain | None:
         """Resolve ``ci0``/``ci_guess`` and hand it to `ci_guess.build_trial`. Chain, or None.
 
         ``ci0`` wins over the attribute when it is a guess this solver understands, and is
@@ -728,7 +778,7 @@ class DMRGCI(lib.StreamObject):
             )
         return chain
 
-    def _noise_schedule(self, n_sweeps, e_conv, log, truncate=False):
+    def _noise_schedule(self, n_sweeps: int, e_conv: float, log: Logger, truncate: bool = False) -> list[float]:
         """Validate ``self.noise`` against this call's sweep budget. Returns a list (``[]`` = off).
 
         The schedule must end before the sweeps do: a noisy sweep's decimation keeps states the
@@ -778,7 +828,19 @@ class DMRGCI(lib.StreamObject):
             )
         return noise
 
-    def _reorder_integrals(self, q, h, g, norb, na, nb, ecore, tag, log, noise=()):
+    def _reorder_integrals(
+        self,
+        q: Session,
+        h: H1e,
+        g: ERI,
+        norb: int,
+        na: int,
+        nb: int,
+        ecore: float,
+        tag: str,
+        log: Logger,
+        noise: Sequence[float] = (),
+    ) -> tuple[H1e, ERI]:
         """Pick the chain order and permute the integrals into it. Returns ``(h, g)``.
 
         ``reorder = 'off'`` returns the arguments untouched and clears the stored permutation,
@@ -847,7 +909,7 @@ class DMRGCI(lib.StreamObject):
             log.info("reorder[%s] = %s", self.reorder, order.tolist())
         return reorder_integrals(h, g, order)
 
-    def _pull_back(self, x, spin_orbital=False):
+    def _pull_back(self, x: npt.ArrayLike, spin_orbital: bool = False) -> np.ndarray:
         """Undo the chain permutation on an engine result, into the caller's orbital order.
 
         Everything the session returns is indexed by chain site, and a CASSCF orbital gradient
@@ -861,7 +923,7 @@ class DMRGCI(lib.StreamObject):
         x = np.asarray(x)
         return x[np.ix_(*([inv] * x.ndim))]
 
-    def _sync_integrals(self, h, g, ecore, log):
+    def _sync_integrals(self, h: H1e, g: ERI, ecore: float, log: Logger) -> tuple[H1e, ERI, float]:
         """Make rank 0's Hamiltonian everyone's. Returns ``(h, g, ecore)``, broadcast or not.
 
         Collective above one rank, a no-op at one. The communicator is ``self.comm`` or
@@ -885,7 +947,7 @@ class DMRGCI(lib.StreamObject):
             log.debug("active-space integrals broadcast from rank 0 across %d ranks", comm.Get_size())
         return h, g, ecore
 
-    def resolved_gpu_device(self):
+    def resolved_gpu_device(self) -> int:
         """The device index actually handed to the engine.
 
         ``gpu_device = None`` means "decide at run time": the MPI local rank under a launcher
@@ -903,7 +965,7 @@ class DMRGCI(lib.StreamObject):
         rank = local_rank()
         return 0 if (rank > 0 and cuda_device_count() == 1) else rank
 
-    def resolved_scratch_dir(self):
+    def resolved_scratch_dir(self) -> str:
         """The OOC scratch root actually handed to the engine.
 
         Precedence follows the repo's environment < explicit-kwargs rule: ``scratch_dir``,
@@ -917,7 +979,7 @@ class DMRGCI(lib.StreamObject):
             return self.scratch_dir
         return os.environ.get("DMRG_QOPS_SCRATCH") or default_scratch_root()
 
-    def _engine_kwargs(self):
+    def _engine_kwargs(self) -> dict[str, Any]:
         device = self.resolved_gpu_device()
         kw = {
             "gpu": self.gpu,
@@ -932,7 +994,17 @@ class DMRGCI(lib.StreamObject):
         }
         return {k: v for k, v in kw.items() if v is not None}
 
-    def _finish(self, e, dw, e_conv, norb, nelec, ecore, tag, log):
+    def _finish(
+        self,
+        e: float,
+        dw: float,
+        e_conv: float,
+        norb: int,
+        nelec: tuple[int, int],
+        ecore: float,
+        tag: str,
+        log: Logger,
+    ) -> tuple[float, int]:
         drv = self._drv
         self._last = {
             "energy": e,
@@ -972,24 +1044,36 @@ class DMRGCI(lib.StreamObject):
     # nothing is reconstructed here. The session measures lazily and caches until
     # the next compute(), so repeated calls within a macroiteration are free.
 
-    def _session(self):
+    def _session(self) -> Session:
         if self._drv is None:
             raise RuntimeError(
                 "no MPS is retained — call kernel() before asking for RDMs (each kernel() starts a fresh run)"
             )
         return self._drv
 
-    def make_rdm1s(self, state, norb, nelec, **kwargs):  # noqa: ARG002
+    def make_rdm1s(
+        self,
+        state: int,  # noqa: ARG002 -- PySCF's signature; the session holds the one state
+        norb: int,  # noqa: ARG002
+        nelec: int | tuple[int, int],  # noqa: ARG002
+        **kwargs: Any,
+    ) -> tuple[np.ndarray, np.ndarray]:
         """``(dm1a, dm1b)``, ``dm1[p,q] = <a^+_q a_p>``, in the caller's orbital order."""
         dm1a, dm1b = self._session().make_rdm1()
         return self._pull_back(dm1a), self._pull_back(dm1b)
 
-    def make_rdm1(self, state, norb, nelec, **kwargs):
+    def make_rdm1(self, state: int, norb: int, nelec: int | tuple[int, int], **kwargs: Any) -> np.ndarray:
         """Spin-traced 1-RDM."""
         dm1a, dm1b = self.make_rdm1s(state, norb, nelec)
         return dm1a + dm1b
 
-    def make_rdm12s(self, state, norb, nelec, **kwargs):  # noqa: ARG002
+    def make_rdm12s(
+        self,
+        state: int,  # noqa: ARG002 -- PySCF's signature; the session holds the one state
+        norb: int,  # noqa: ARG002
+        nelec: int | tuple[int, int],  # noqa: ARG002
+        **kwargs: Any,
+    ) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]]:
         """``((dm1a, dm1b), (dm2aa, dm2ab, dm2bb))`` — raw engine output.
 
         This is what ``UCASSCF`` uses exclusively (umc1step.py:262, 318, 628) and
@@ -1003,7 +1087,9 @@ class DMRGCI(lib.StreamObject):
             return dm1s, dm2s
         return (tuple(self._pull_back(x) for x in dm1s), tuple(self._pull_back(x) for x in dm2s))
 
-    def make_rdm12(self, state, norb, nelec, **kwargs):
+    def make_rdm12(
+        self, state: int, norb: int, nelec: int | tuple[int, int], **kwargs: Any
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Spin-traced ``(casdm1, casdm2)`` — the hot path of restricted CASSCF.
 
         ``dm2ba[p,q,r,s] = <a^+_pb a^+_ra a_sa a_qb> = dm2ab[r,s,p,q]``, hence the
@@ -1013,7 +1099,7 @@ class DMRGCI(lib.StreamObject):
         dm2 = dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1)
         return dm1a + dm1b, dm2
 
-    def spin_square(self, civec, norb, nelec):  # noqa: ARG002
+    def spin_square(self, civec: int, norb: int, nelec: int | tuple[int, int]) -> tuple[float, float]:  # noqa: ARG002
         """``(<S^2>, 2S+1)`` measured on the retained MPS.
 
         A real spin-contamination diagnostic, not dmrgscf's exact ``S(S+1)``: the
@@ -1053,7 +1139,7 @@ class DMRGCI(lib.StreamObject):
     # active-space decision; a value of exactly ln 2 = 0.693147 — an occupation pinned at
     # ½ — is the fingerprint of a scrambled state.
 
-    def orbital_entropy(self):
+    def orbital_entropy(self) -> np.ndarray:
         """Single-orbital von-Neumann entropies per SPATIAL orbital (nats), `norb` values.
 
         Bounded by ln 4 (four states per spatial orbital). Zero for a single
@@ -1062,7 +1148,7 @@ class DMRGCI(lib.StreamObject):
         s1 = np.asarray(self._session().orbital_entropy(), dtype=float)
         return s1 if self._order_inv is None else s1[self._order_inv]
 
-    def spin_orbital_entropy(self):
+    def spin_orbital_entropy(self) -> np.ndarray:
         """Single-orbital entropies per SPIN orbital (nats).
 
         ``2*norb`` values, index ``i*2+s`` with s = 0 for alpha.
@@ -1076,7 +1162,7 @@ class DMRGCI(lib.StreamObject):
         s1s = np.asarray(self._session().spin_orbital_entropy(), dtype=float)
         return s1s if self._order_inv is None else s1s[spin_orbital_index(self._order_inv)]
 
-    def mutual_information(self, spin_orbital=False):
+    def mutual_information(self, spin_orbital: bool = False) -> np.ndarray:
         """Orbital-pair mutual information `I_pq = 1/2 (S1_p + S1_q - S2_pq)`, nats.
 
         `norb x norb` over spatial orbitals with a zero diagonal (the Block2/QCMaquis
@@ -1102,7 +1188,7 @@ class DMRGCI(lib.StreamObject):
 # --------------------------------------------------------------------- shortcuts
 
 
-def _solver_comm(mc):
+def _solver_comm(mc: CASObject) -> Comm | None:
     """The communicator ``mc``'s solve will run on, or ``None`` when it is serial.
 
     What the two sync hooks gate on. ``launcher_size()`` alone is not it: an explicit
@@ -1112,7 +1198,7 @@ def _solver_comm(mc):
     return _resolve_comm(getattr(getattr(mc, "fcisolver", None), "comm", None))
 
 
-def _sync_macro_(mc):
+def _sync_macro_(mc: CASObject) -> CASObject:
     """Keep the orbitals rank-0-authoritative for a whole run, not just its start.
 
     Collective; a no-op at one rank. Returns ``mc``.
@@ -1150,14 +1236,14 @@ def _sync_macro_(mc):
     if _solver_comm(mc) is None:
         return mc
 
-    def _bcast_mo(comm, mo):
+    def _bcast_mo(comm: Comm, mo: np.ndarray | Sequence[np.ndarray] | None) -> None:
         for b in mo if isinstance(mo, (tuple, list)) else [mo]:
             if isinstance(b, np.ndarray) and b.dtype == np.double and b.flags["C_CONTIGUOUS"]:
                 comm.Bcast(b, root=0)  # in place: see the docstring
 
     prior_cb = getattr(mc, "callback", None)
 
-    def _cb(envs):
+    def _cb(envs: dict[str, Any]) -> object:
         comm = _resolve_comm(getattr(mc.fcisolver, "comm", None))
         if comm is not None:
             _bcast_mo(comm, envs.get("mo"))
@@ -1169,7 +1255,7 @@ def _sync_macro_(mc):
 
     prior_fin = getattr(mc, "_finalize", None)
 
-    def _finalize():
+    def _finalize() -> object:
         out = prior_fin() if callable(prior_fin) else None
         sync_orbitals(mc)  # the canonical orbitals, post-canonicalization
         return out
@@ -1178,7 +1264,7 @@ def _sync_macro_(mc):
     return mc
 
 
-def _sync_micro_(mc):
+def _sync_micro_(mc: CASObject) -> CASObject:
     """Rank 0 decides how many CASSCF micro-iterations there are. Collective; no-op at 1 rank.
 
     Issue #27, which breaks an ordinary run at two ranks on one node. ``_sync_macro_`` above
@@ -1211,7 +1297,7 @@ def _sync_micro_(mc):
 
     prior = mc.rotate_orb_cc  # bound, so the replacement takes no self — as in _sync_macro_
 
-    def _rota(*args, **kwargs):
+    def _rota(*args: Any, **kwargs: Any) -> Iterator[Any]:
         comm = _resolve_comm(getattr(mc.fcisolver, "comm", None))
         if comm is None or comm.Get_size() < 2:
             yield from prior(*args, **kwargs)
@@ -1248,7 +1334,7 @@ def _sync_micro_(mc):
     return mc
 
 
-def _install(mc, mol, max_bond, e_conv, **kwargs):
+def _install(mc: CASObject, mol: Mole, max_bond: int, e_conv: float, **kwargs: Any) -> CASObject:
     mc.fcisolver = DMRGCI(mol, max_bond=max_bond, e_conv=e_conv, **kwargs)
     # Rank 0's mean field is the one everybody solves against. Done here rather than left to
     # the driver because the failure it prevents is silent and milli-Hartree — see
@@ -1270,7 +1356,15 @@ def _install(mc, mol, max_bond, e_conv, **kwargs):
     return mc
 
 
-def DMRGSCF(mf, norb, nelec, max_bond=1000, e_conv=1e-7, solver_kwargs=None, **kwargs):
+def DMRGSCF(
+    mf: SCF,
+    norb: int,
+    nelec: int | tuple[int, int],
+    max_bond: int = 1000,
+    e_conv: float = 1e-7,
+    solver_kwargs: dict[str, Any] | None = None,
+    **kwargs: Any,
+) -> CASObject:
     """``CASSCF``/``UCASSCF``/``DFCASSCF`` with the DMRG solver installed.
 
     Dispatches on the mean field, so one entry point covers both spin cases. The
@@ -1294,7 +1388,15 @@ def DMRGSCF(mf, norb, nelec, max_bond=1000, e_conv=1e-7, solver_kwargs=None, **k
     return _install(mc, mf.mol, max_bond, e_conv, **(solver_kwargs or {}))
 
 
-def DMRGCASCI(mf, norb, nelec, max_bond=1000, e_conv=1e-7, solver_kwargs=None, **kwargs):
+def DMRGCASCI(
+    mf: SCF,
+    norb: int,
+    nelec: int | tuple[int, int],
+    max_bond: int = 1000,
+    e_conv: float = 1e-7,
+    solver_kwargs: dict[str, Any] | None = None,
+    **kwargs: Any,
+) -> CASObject:
     """``CASCI``/``UCASCI``/``DFCASCI`` with the DMRG solver installed.
 
     Named ``DMRGCASCI`` rather than ``DMRGCI`` because ``DMRGCI`` is the solver

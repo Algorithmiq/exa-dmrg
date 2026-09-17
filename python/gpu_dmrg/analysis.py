@@ -8,15 +8,33 @@ fixed point and report every sign of health.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 from pyscf.lib import logger
 
-from .utils import _c, reorder_integrals
+from .utils import CASObject, _c, reorder_integrals
+
+if TYPE_CHECKING:
+    from pyscf.lib.logger import Logger
+
+    from .scf import DMRGCI
+
+# One row of the convergence table: (name, status, value, note), all preformatted.
+CheckEntry = tuple[str, str, str, str]
+# `True` for the measured four-seed spread, `N` for N of them, or the seeds themselves.
+Reseed = bool | int | Sequence[int]
 
 __all__ = ["analyze_convergence", "rdm_energy_residual", "spin_square"]
 
 
-def spin_square(mc, mo_coeff=None, ci=None, ovlp=None):
+def spin_square(
+    mc: CASObject,
+    mo_coeff: np.ndarray | tuple[np.ndarray, np.ndarray] | None = None,
+    ci: object = None,
+    ovlp: np.ndarray | None = None,
+) -> tuple[float, float]:
     """``(⟨S²⟩, 2S+1)`` of a whole CAS wavefunction — a drop-in for ``mcscf.spin_square``.
 
     PySCF's own cannot be used with an MPS solver: it treats ``mc.ci`` as a dense CI vector and
@@ -55,12 +73,12 @@ def spin_square(mc, mo_coeff=None, ci=None, ovlp=None):
     return ss, s * 2 + 1
 
 
-def _is_unrestricted(mc):
+def _is_unrestricted(mc: CASObject) -> bool:
     """How PySCF itself decides: ``ncore`` is an int for CASCI/CASSCF, a pair for U*."""
     return not isinstance(mc.ncore, (int, np.integer))
 
 
-def rdm_energy_residual(mc):
+def rdm_energy_residual(mc: CASObject) -> float:
     """``|E_reconstructed - E|`` from the measured RDMs — the oracle-free self-consistency check.
 
     ``Sum h.gamma + 1/2 Sum g.Gamma + ecore == E`` is a documented engine invariant, and needs no reference
@@ -101,7 +119,7 @@ def rdm_energy_residual(mc):
     return abs(e_rec - mc.e_tot)
 
 
-def analyze_convergence(mc, reseed=False, verbose=True):
+def analyze_convergence(mc: CASObject, reseed: Reseed = False, verbose: bool = True) -> dict[str, Any]:
     """Did this CASSCF/CASCI actually converge, or did it stop somewhere? Returns a dict.
 
     A trapped run reports every sign of health — converged flags, dw == 0, correct ⟨S²⟩, RDMs
@@ -148,11 +166,11 @@ def analyze_convergence(mc, reseed=False, verbose=True):
     }
 
 
-def _static_checks(mc, sol, last, dw):
+def _static_checks(mc: CASObject, sol: DMRGCI, last: dict[str, Any], dw: float) -> list[CheckEntry]:
     """The checks that read the finished run. Returns (name, status, value, note) entries."""
     checks = []
 
-    def add(name, status, value, note=""):
+    def add(name: str, status: str, value: str, note: str = "") -> None:
         checks.append((name, status, value, note))
 
     add(
@@ -214,7 +232,7 @@ def _static_checks(mc, sol, last, dw):
     return checks
 
 
-def _reseed_check(mc, sol, reseed, log):
+def _reseed_check(mc: CASObject, sol: DMRGCI, reseed: Reseed, log: Logger) -> tuple[CheckEntry, float | None]:
     """Re-solve from other seeds. Returns (check entry, lowest energy found or None).
 
     The only check that can CONCLUDE: a lower energy from any seed proves this run was
@@ -237,7 +255,7 @@ def _reseed_check(mc, sol, reseed, log):
     return ("reseed", "FAIL" if gap > 1e-8 else "ok", "%+.3e" % gap, note), e_reseed
 
 
-def _report(log, mc, checks, verdict, failed):
+def _report(log: Logger, mc: CASObject, checks: list[CheckEntry], verdict: str, failed: list[str]) -> None:
     """Print the table. Diagnostic output only — nothing here feeds the returned dict."""
     log.note("")
     log.note("convergence analysis  (E = %.12f)", mc.e_tot)
@@ -250,7 +268,7 @@ def _report(log, mc, checks, verdict, failed):
         log.note("  sign of health (issue #5). Only reseed=True can conclude.")
 
 
-def _reseed_seeds(sol, reseed):
+def _reseed_seeds(sol: DMRGCI, reseed: Reseed) -> list[int]:
     """Which warm-up seeds to probe. ``True`` → a default spread, ``N`` → N of them, list → as is.
 
     The seed is the dominant variable in issue #5 — up to 79 mHa at fixed bond dimension, same
@@ -276,7 +294,7 @@ def _reseed_seeds(sol, reseed):
     return out
 
 
-def _reseed_energy(mc, seed, log):
+def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
     """Re-solve the same active space at one warm-up seed, on a FRESH solver.
 
     Fresh because the session holds at most one MPS: re-running on ``mc.fcisolver`` would
