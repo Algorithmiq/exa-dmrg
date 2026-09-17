@@ -9,23 +9,25 @@ internal CISD and an external SCI solver share every line below. See `docs/pyscf
 @sec-ciguess for the user-facing description.
 """
 
+from __future__ import annotations
+
 import numpy as np
 from pyscf import ao2mo
 
 from .ci_to_mps import ci_to_dets, cisd_dets, dets_to_chain
 
-__all__ = ['build_trial', 'looks_like_ci_guess']
+__all__ = ["build_trial", "looks_like_ci_guess"]
 
 
 # ------------------------------------------------------------------ form recognition
+
 
 def _looks_like_chain(x):
     """``[(C, block_qn, kept_qn), ...]`` — what `Dmrg.export_mps` returns and `trial_mps` takes."""
     if not isinstance(x, (list, tuple)) or not len(x):
         return False
     e = x[0]
-    return (isinstance(e, (list, tuple)) and len(e) == 3 and np.ndim(e[0]) == 2
-            and isinstance(e[1], (list, tuple)))
+    return isinstance(e, (list, tuple)) and len(e) == 3 and np.ndim(e[0]) == 2 and isinstance(e[1], (list, tuple))
 
 
 def _looks_like_dets(x):
@@ -34,14 +36,18 @@ def _looks_like_dets(x):
     The ``(occ, coeff)`` test comes first because an occupation pair is also a length-2
     sequence.
     """
-    if isinstance(x, tuple) and len(x) == 2 and getattr(x[0], 'ndim', None) == 2:
-        return np.ndim(x[1]) == 1                      # (occ, coeff)
+    if isinstance(x, tuple) and len(x) == 2 and getattr(x[0], "ndim", None) == 2:
+        return np.ndim(x[1]) == 1  # (occ, coeff)
     if not isinstance(x, (list, tuple)) or not len(x):
         return False
     e = x[0]
-    return (isinstance(e, (list, tuple)) and len(e) == 2
-            and isinstance(e[0], (list, tuple)) and len(e[0]) == 2
-            and np.isscalar(e[1]))
+    return (
+        isinstance(e, (list, tuple))
+        and len(e) == 2
+        and isinstance(e[0], (list, tuple))
+        and len(e[0]) == 2
+        and np.isscalar(e[1])
+    )
 
 
 def looks_like_ci_guess(x):
@@ -54,7 +60,7 @@ def looks_like_ci_guess(x):
     """
     if x is None:
         return False
-    if isinstance(x, str) or hasattr(x, '_strs'):      # policy name, or a PySCF SCIvector
+    if isinstance(x, str) or hasattr(x, "_strs"):  # policy name, or a PySCF SCIvector
         return True
     if isinstance(x, np.ndarray):
         return x.ndim >= 2
@@ -62,6 +68,7 @@ def looks_like_ci_guess(x):
 
 
 # ------------------------------------------------------------------- the internal CISD
+
 
 def _cas_mean_field(h, g, norb, nelec):
     """A PySCF mean-field carrying the ACTIVE-SPACE Hamiltonian, in the SITE orbital basis.
@@ -76,6 +83,7 @@ def _cas_mean_field(h, g, norb, nelec):
     is structurally absent. Costs 16x the ERI storage: megabytes for an active space.
     """
     from pyscf import gto, scf
+
     na, nb = nelec
     unrestricted = isinstance(h, tuple)
     nao = 2 * norb if unrestricted else norb
@@ -97,8 +105,7 @@ def _cas_mean_field(h, g, norb, nelec):
         aoeri[n:, n:, n:, n:] = gbb
         aoeri[:n, :n, n:, n:] = gab
         aoeri[n:, n:, :n, :n] = gab.transpose(2, 3, 0, 1)
-        mo = np.array([np.vstack([eye, np.zeros((n, n))]),
-                          np.vstack([np.zeros((n, n)), eye])])
+        mo = np.array([np.vstack([eye, np.zeros((n, n))]), np.vstack([np.zeros((n, n)), eye])])
     else:
         hcore = np.asarray(h)
         aoeri = np.asarray(g)
@@ -112,8 +119,7 @@ def _cas_mean_field(h, g, norb, nelec):
 
     if isinstance(mf, scf.uhf.UHF):
         mf.mo_coeff = mo
-        mf.mo_occ = np.array([[1.0] * na + [0.0] * (norb - na),
-                                 [1.0] * nb + [0.0] * (norb - nb)])
+        mf.mo_occ = np.array([[1.0] * na + [0.0] * (norb - na), [1.0] * nb + [0.0] * (norb - nb)])
         fock = mf.get_fock()
         mf.mo_energy = np.array([np.diag(c.T @ f @ c) for c, f in zip(mo, fock)])
     else:
@@ -134,32 +140,36 @@ def _cas_cisd_dets(h, g, norb, nelec, tol=1e-8, max_dets=None, log=None):
     order; `build_trial` permutes it into chain order.
     """
     from pyscf import ci
+
     mf = _cas_mean_field(h, g, norb, nelec)
-    myci = ci.UCISD(mf) if isinstance(mf.mo_coeff, np.ndarray) and mf.mo_coeff.ndim == 3 \
-        else ci.CISD(mf)
+    myci = ci.UCISD(mf) if isinstance(mf.mo_coeff, np.ndarray) and mf.mo_coeff.ndim == 3 else ci.CISD(mf)
     myci.verbose = 0
     myci.kernel()
     dets = cisd_dets(myci, tol=tol, max_dets=max_dets)
     if log is not None:
         if not myci.converged:
-            log.warn('ci_guess = cisd: the internal CISD did not converge; the trial from it '
-                     'anyway, but the guess may be poor')
+            log.warn(
+                "ci_guess = cisd: the internal CISD did not converge; the trial from it "
+                "anyway, but the guess may be poor"
+            )
         # The aufbau reference is an assumption about the incoming orbital order, so measure it
         # rather than trust it.
         ref = abs(dets[0][1]) if dets else 0.0
-        log.debug('ci_guess = cisd: E = %.10f, %d determinants, |c_max| = %.4f',
-                  myci.e_tot, len(dets), ref)
+        log.debug("ci_guess = cisd: E = %.10f, %d determinants, |c_max| = %.4f", myci.e_tot, len(dets), ref)
         if ref < 0.5:
-            log.warn('ci_guess = cisd: the largest CISD amplitude is %.3f, so the aufbau '
-                     'reference is not dominant in this orbital order. CISD is a poor '
-                     'description here and the trial will reflect that.', ref)
+            log.warn(
+                "ci_guess = cisd: the largest CISD amplitude is %.3f, so the aufbau "
+                "reference is not dominant in this orbital order. CISD is a poor "
+                "description here and the trial will reflect that.",
+                ref,
+            )
     return dets
 
 
 # ------------------------------------------------------------------------ the trial
 
-def build_trial(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None,
-               order=None, comm=None, log=None):
+
+def build_trial(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None, order=None, comm=None, log=None):
     """``guess`` → an isometry chain for `Dmrg.trial_mps`, or None for ``'off'``.
 
     ``guess`` is ``'cisd'``, a determinant list in either encoding, a dense CI vector or
@@ -181,13 +191,14 @@ def build_trial(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None,
     Returns ``(chain, ndet, discarded_weight)``; ``ndet`` is None for a pre-built chain, which
     was not converted here.
     """
-    if guess is None or (isinstance(guess, str) and guess.lower() == 'off'):
+    if guess is None or (isinstance(guess, str) and guess.lower() == "off"):
         return None, None, 0.0
     if _looks_like_chain(guess):
         return list(guess), None, 0.0
-    if isinstance(guess, str) and guess.lower() not in ('cisd', 'ucisd'):
-        raise ValueError("ci_guess must be 'off', 'cisd', a determinant list, a dense CI "
-                         "vector or an isometry chain; got %r" % guess)
+    if isinstance(guess, str) and guess.lower() not in ("cisd", "ucisd"):
+        raise ValueError(
+            "ci_guess must be 'off', 'cisd', a determinant list, a dense CI vector or an isometry chain; got %r" % guess
+        )
 
     from_caller = False
     if isinstance(guess, str):
@@ -203,13 +214,12 @@ def build_trial(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None,
             sent = None
             if comm.Get_rank() == 0:
                 try:
-                    sent = (None, _cas_cisd_dets(h, g, norb, nelec, tol=tol,
-                                                 max_dets=max_dets, log=log))
+                    sent = (None, _cas_cisd_dets(h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log))
                 except Exception as exc:
-                    sent = ('%s: %s' % (type(exc).__name__, exc), None)
+                    sent = ("%s: %s" % (type(exc).__name__, exc), None)
             failure, dets = comm.bcast(sent, root=0)
             if failure is not None:
-                raise RuntimeError('ci_guess: CISD failed on rank 0 (%s)' % failure)
+                raise RuntimeError("ci_guess: CISD failed on rank 0 (%s)" % failure)
     elif _looks_like_dets(guess):
         dets = guess if isinstance(guess, tuple) else list(guess)
         from_caller = True
@@ -220,7 +230,8 @@ def build_trial(guess, h, g, norb, nelec, Dmax, tol=1e-8, max_dets=None,
 
     # `tol` is the cut on determinants this function derived. A list the caller passed in is
     # theirs, and dropping entries below 1e-8 from it would discard coefficients they chose.
-    chain, disc = dets_to_chain(dets, norb, Dmax=Dmax, tol=1e-12, order=order, max_dets=max_dets,
-                                min_coeff=0.0 if from_caller else tol)
+    chain, disc = dets_to_chain(
+        dets, norb, Dmax=Dmax, tol=1e-12, order=order, max_dets=max_dets, min_coeff=0.0 if from_caller else tol
+    )
     ndet = len(dets[1]) if isinstance(dets, tuple) else len(dets)
     return chain, ndet, disc

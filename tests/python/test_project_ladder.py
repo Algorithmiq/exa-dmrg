@@ -35,13 +35,11 @@ import sys
 import unittest
 
 import numpy
+from _common import requires_engine
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 
-from _common import requires_engine
-
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                '..', '..', 'python'))
-from gpu_dmrg_scf import _import_qops  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+from gpu_dmrg_scf import _import_qops
 
 
 def _hamiltonian(atom, basis, ncas, nelecas):
@@ -75,14 +73,13 @@ def _hamiltonian(atom, basis, ncas, nelecas):
         mc.verbose = 0
         h1e, ecore = mc.get_h1eff()
         eri = numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), ncas))
-    return dict(mol=mol, ncas=ncas, nelecas=mc.nelecas, ecore=float(ecore),
-                h1e=numpy.ascontiguousarray(h1e), eri=eri)
+    return dict(mol=mol, ncas=ncas, nelecas=mc.nelecas, ecore=float(ecore), h1e=numpy.ascontiguousarray(h1e), eri=eri)
 
 
 def _session(ham):
     q = _import_qops()
-    na, nb = ham['nelecas']
-    return q.Dmrg(ham['h1e'], ham['eri'], ham['ecore'], na + nb, na - nb, gpu=True)
+    na, nb = ham["nelecas"]
+    return q.Dmrg(ham["h1e"], ham["eri"], ham["ecore"], na + nb, na - nb, gpu=True)
 
 
 def _reconstructed_energy(ham, drv):
@@ -95,16 +92,14 @@ def _reconstructed_energy(ham, drv):
     dm2aa, dm2ab, dm2bb = drv.make_rdm2()
     dm1 = dm1a + dm1b
     dm2 = dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1)
-    return (numpy.einsum('pq,pq->', ham['h1e'], dm1)
-            + 0.5 * numpy.einsum('pqrs,pqrs->', ham['eri'], dm2) + ham['ecore'])
+    return numpy.einsum("pq,pq->", ham["h1e"], dm1) + 0.5 * numpy.einsum("pqrs,pqrs->", ham["eri"], dm2) + ham["ecore"]
 
 
 @requires_engine
 class ProjectRequiresARetainedMps(unittest.TestCase):
-
     @classmethod
     def setUpClass(cls):
-        cls.ham = _hamiltonian('N 0 0 0; N 0 0 1.6', 'cc-pvdz', 4, 4)
+        cls.ham = _hamiltonian("N 0 0 0; N 0 0 1.6", "cc-pvdz", 4, 4)
 
     def test_project_before_any_compute_raises(self):
         """The session holds at most one MPS and `project()` re-optimizes it, so there is
@@ -144,7 +139,7 @@ class ProjectionPlumbing(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.ham = _hamiltonian('N 0 0 0; N 0 0 1.6', 'cc-pvdz', 8, 8)
+        cls.ham = _hamiltonian("N 0 0 0; N 0 0 1.6", "cc-pvdz", 8, 8)
         cold = _session(cls.ham)
         cls.e_cold_high = cold.compute(cls.HIGH, cls.SWEEPS, e_conv=cls.E_CONV)[0]
         cold.cleanup()
@@ -164,12 +159,14 @@ class ProjectionPlumbing(unittest.TestCase):
         drv, _, _ = self.base()
         e_projected, _ = drv.project(self.HIGH, self.SWEEPS, e_conv=self.E_CONV)
         self.assertAlmostEqual(
-            e_projected, self.e_cold_high, delta=1e-9,
-            msg='projecting %d -> %d gave %.12f and a cold M=%d run gave %.12f (%+.3e). On '
-                'this cell they agree; a difference means the projected ladder is no longer '
-                'a substitute for independent runs here either.'
-                % (self.LOW, self.HIGH, e_projected, self.HIGH, self.e_cold_high,
-                   e_projected - self.e_cold_high))
+            e_projected,
+            self.e_cold_high,
+            delta=1e-9,
+            msg="projecting %d -> %d gave %.12f and a cold M=%d run gave %.12f (%+.3e). On "
+            "this cell they agree; a difference means the projected ladder is no longer "
+            "a substitute for independent runs here either."
+            % (self.LOW, self.HIGH, e_projected, self.HIGH, self.e_cold_high, e_projected - self.e_cold_high),
+        )
 
     def test_projection_updates_the_reported_state(self):
         """`discarded_weight()`, `sweeps_done()` and `converged()` must describe the
@@ -177,11 +174,12 @@ class ProjectionPlumbing(unittest.TestCase):
         the extrapolation is fitted to mismatched pairs."""
         drv, _, dw_low = self.base()
         energy, dw_high = drv.project(self.HIGH, self.SWEEPS, e_conv=self.E_CONV)
-        self.assertEqual(drv.discarded_weight(), dw_high,
-                         'discarded_weight() disagrees with the value project() returned')
-        self.assertLess(dw_high, dw_low,
-                        'dw did not fall when the bond dimension grew: %.3e -> %.3e'
-                        % (dw_low, dw_high))
+        self.assertEqual(
+            drv.discarded_weight(), dw_high, "discarded_weight() disagrees with the value project() returned"
+        )
+        self.assertLess(
+            dw_high, dw_low, "dw did not fall when the bond dimension grew: %.3e -> %.3e" % (dw_low, dw_high)
+        )
         self.assertGreaterEqual(drv.sweeps_done(), 1)
         self.assertTrue(drv.has_mps())
 
@@ -208,15 +206,19 @@ class ProjectionPlumbing(unittest.TestCase):
         rec_high = _reconstructed_energy(self.ham, drv)
 
         self.assertLess(
-            abs(rec_high - e_high), max(1e-9, 50.0 * dw_high),
-            'the RDMs measured after project() reconstruct %.3e away from the projected '
-            'energy — they belong to a different state, i.e. the cache did not follow the '
-            'projection' % abs(rec_high - e_high))
+            abs(rec_high - e_high),
+            max(1e-9, 50.0 * dw_high),
+            "the RDMs measured after project() reconstruct %.3e away from the projected "
+            "energy — they belong to a different state, i.e. the cache did not follow the "
+            "projection" % abs(rec_high - e_high),
+        )
         self.assertGreater(
-            abs(rec_high - rec_low), 1e-6,
-            'the RDMs did not change across a projection that moved the energy by %.3e, so '
-            'they are stale' % (e_high - e_low))
-        na, nb = self.ham['nelecas']
+            abs(rec_high - rec_low),
+            1e-6,
+            "the RDMs did not change across a projection that moved the energy by %.3e, so "
+            "they are stale" % (e_high - e_low),
+        )
+        na, nb = self.ham["nelecas"]
         dm1a, dm1b = drv.make_rdm1()
         self.assertAlmostEqual(numpy.trace(dm1a), na, delta=1e-10)
         self.assertAlmostEqual(numpy.trace(dm1b), nb, delta=1e-10)
@@ -228,8 +230,7 @@ class ProjectionPlumbing(unittest.TestCase):
         drv, _, _ = self.base()
         e_up, dw_up = drv.project(self.HIGH, self.SWEEPS, e_conv=self.E_CONV)
         e_down, dw_down = drv.project(self.LOW, self.SWEEPS, e_conv=self.E_CONV)
-        self.assertGreater(e_down, e_up - 1e-12,
-                           'projecting DOWN to a smaller manifold lowered the energy')
+        self.assertGreater(e_down, e_up - 1e-12, "projecting DOWN to a smaller manifold lowered the energy")
         self.assertGreater(dw_down, dw_up)
 
 
@@ -248,10 +249,12 @@ class ProjectionIsNotEquivalentToIndependentRuns(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.ham = _hamiltonian('N 0 0 0; N 0 0 2.0', 'sto-3g', 6, 6)
-        cls.exact = float(fci.direct_spin1.kernel(
-            cls.ham['h1e'], cls.ham['eri'], cls.ham['ncas'], cls.ham['nelecas'],
-            ecore=cls.ham['ecore'])[0])
+        cls.ham = _hamiltonian("N 0 0 0; N 0 0 2.0", "sto-3g", 6, 6)
+        cls.exact = float(
+            fci.direct_spin1.kernel(
+                cls.ham["h1e"], cls.ham["eri"], cls.ham["ncas"], cls.ham["nelecas"], ecore=cls.ham["ecore"]
+            )[0]
+        )
 
     def test_projection_and_cold_runs_can_disagree(self):
         """Same final bond dimension, same Hamiltonian, same sweep schedule — different
@@ -273,22 +276,28 @@ class ProjectionIsNotEquivalentToIndependentRuns(unittest.TestCase):
             ramp.cleanup()
 
         self.assertGreater(
-            abs(e_ramp - e_cold), 1e-3,
-            'a cold M=64 run and a 16 -> 64 projection now agree (%.12f vs %.12f). If a real '
-            'escape mechanism landed, retire this test; if the cell merely drifted, find one '
-            'that still separates them, because losing this coverage would let the docs claim '
-            'projection is equivalent to independent runs.' % (e_cold, e_ramp))
+            abs(e_ramp - e_cold),
+            1e-3,
+            "a cold M=64 run and a 16 -> 64 projection now agree (%.12f vs %.12f). If a real "
+            "escape mechanism landed, retire this test; if the cell merely drifted, find one "
+            "that still separates them, because losing this coverage would let the docs claim "
+            "projection is equivalent to independent runs." % (e_cold, e_ramp),
+        )
         self.assertLess(
-            e_ramp, e_cold,
-            'on this cell the PROJECTED ladder is the better of the two (%.12f vs cold '
-            '%.12f); it is the other way round on stretched N2/cc-pVDZ CAS(10,10)'
-            % (e_ramp, e_cold))
+            e_ramp,
+            e_cold,
+            "on this cell the PROJECTED ladder is the better of the two (%.12f vs cold "
+            "%.12f); it is the other way round on stretched N2/cc-pVDZ CAS(10,10)" % (e_ramp, e_cold),
+        )
         self.assertAlmostEqual(e_ramp, self.exact, delta=1e-9)
-        self.assertGreater(cold_s2, 1.0,
-                           'the cold run is no longer spin-contaminated (<S^2> = %.4f), so '
-                           'the trap it falls into has changed shape' % cold_s2)
+        self.assertGreater(
+            cold_s2,
+            1.0,
+            "the cold run is no longer spin-contaminated (<S^2> = %.4f), so "
+            "the trap it falls into has changed shape" % cold_s2,
+        )
         self.assertLess(ramp_s2, 1e-6)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

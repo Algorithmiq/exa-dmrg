@@ -10,6 +10,8 @@ well-formed file that another program reads happily and answers wrongly, so it i
 gated in `tests/python/test_unrestricted_fcidump.py`.
 """
 
+from __future__ import annotations
+
 from pathlib import Path
 
 import numpy as np
@@ -98,11 +100,16 @@ def _write_eri_same_spin(fout, eri, nmo, spin: int, tol=TOL, float_format=DEFAUL
                 for l in range(k + 1):
                     if ij >= kl:
                         if abs(eri[ijkl]) > tol:
-                            fout.write(output_format % (
-                                eri[ijkl],
-                                _interleaved(i, spin), _interleaved(j, spin),
-                                _interleaved(k, spin), _interleaved(l, spin),
-                            ))
+                            fout.write(
+                                output_format
+                                % (
+                                    eri[ijkl],
+                                    _interleaved(i, spin),
+                                    _interleaved(j, spin),
+                                    _interleaved(k, spin),
+                                    _interleaved(l, spin),
+                                )
+                            )
                         ijkl += 1
                     kl += 1
             ij += 1
@@ -120,11 +127,16 @@ def _write_eri_mixed_spin(fout, eri, nmo, tol=TOL, float_format=DEFAULT_FLOAT_FO
             for k in range(nmo):
                 for l in range(k + 1):
                     if abs(eri[ij, kl]) > tol:
-                        fout.write(output_format % (
-                            eri[ij, kl],
-                            _interleaved(i, 0), _interleaved(j, 0),
-                            _interleaved(k, 1), _interleaved(l, 1),
-                        ))
+                        fout.write(
+                            output_format
+                            % (
+                                eri[ij, kl],
+                                _interleaved(i, 0),
+                                _interleaved(j, 0),
+                                _interleaved(k, 1),
+                                _interleaved(l, 1),
+                            )
+                        )
                     kl += 1
             ij += 1
 
@@ -141,7 +153,8 @@ def _write_hcore(fout, h, nmo, spin: int, tol=TOL, float_format=DEFAULT_FLOAT_FO
 def _write_header(ncas: int, na: int, nb: int) -> str:
     """FCIDUMP header. NORB is the spatial-orbital count -- SBD's ``_UHF`` build reads NORB/NELEC only
     and infers the interleaved spin-orbital layout from the compile-time macro, not from any header
-    field (there is no runtime format flag SBD checks, e.g. IUHF is never read)."""
+    field (there is no runtime format flag SBD checks, e.g. IUHF is never read).
+    """
     header = f" &FCI NORB= {ncas:3d},NELEC= {na + nb:4d},MS2= {na - nb:4d},\n"
     header += " &END\n"
     return header

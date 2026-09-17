@@ -8,6 +8,8 @@ Rebinding `sys.modules` rather than re-exporting hands back the real module obje
 and including anything a test patches with `mock.patch.object`.
 """
 
+from __future__ import annotations
+
 import sys
 
 from gpu_dmrg import scf as _scf

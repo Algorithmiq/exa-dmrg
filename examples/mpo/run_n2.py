@@ -5,12 +5,13 @@ few seconds per sweep. Run inside the dev container:
     ./scripts/dev.sh exec 'PYTHONPATH=build python examples/mpo/run_n2.py'
 """
 
+from __future__ import annotations
+
 import time
 
+import _dmrg_mpo as _dmrg
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
-
-import _dmrg_mpo as _dmrg
 
 
 def main():

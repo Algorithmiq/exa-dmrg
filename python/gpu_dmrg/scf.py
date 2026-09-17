@@ -75,6 +75,8 @@ all), ``ci_to_mps`` + ``ci_guess`` (the CI starting guess) and ``analysis``
 here.
 """
 
+from __future__ import annotations
+
 import os
 import sys
 import tempfile
@@ -83,24 +85,49 @@ import numpy as np
 from pyscf import ao2mo, lib
 from pyscf.lib import logger
 
+from .analysis import (
+    analyze_convergence,
+    rdm_energy_residual,
+    spin_square,
+)
+from .ci_guess import build_trial, looks_like_ci_guess
+
 # Imported by name rather than as `utils.x` so they stay module attributes of THIS module:
 # `mock.patch.object(gpu_dmrg_scf, '_import_qops', ...)` still works
 # (tests/python/test_approx_schedule.py:89) and `from gpu_dmrg_scf import local_rank` callers
 # did not have to change.
-from .utils import (_bcast_integrals, _c, _check_one_gpu_per_rank,  # noqa: F401
-                    _import_qops, _resolve_comm, _sibling_build_dir, cuda_device_count,
-                    device_pci_bus_id, exchange_interaction_matrix, fiedler_order,
-                    invert_order, launcher_size,
-                    local_rank, ordering_cost, reorder_integrals, spin_orbital_index)
-from .ci_guess import build_trial, looks_like_ci_guess
-from .analysis import (analyze_convergence, rdm_energy_residual,  # noqa: F401
-                       spin_square)
+from .utils import (
+    _bcast_integrals,
+    _c,
+    _check_one_gpu_per_rank,
+    _import_qops,
+    _resolve_comm,
+    _sibling_build_dir,
+    cuda_device_count,
+    device_pci_bus_id,
+    exchange_interaction_matrix,
+    fiedler_order,
+    invert_order,
+    launcher_size,
+    local_rank,
+    ordering_cost,
+    reorder_integrals,
+    spin_orbital_index,
+)
 
-__all__ = ['DMRGCI', 'DMRGSCF', 'DMRGCASCI', 'spin_square', 'sync_orbitals',
-           'analyze_convergence', 'rdm_energy_residual']
+__all__ = [
+    "DMRGCASCI",
+    "DMRGCI",
+    "DMRGSCF",
+    "analyze_convergence",
+    "rdm_energy_residual",
+    "spin_square",
+    "sync_orbitals",
+]
 
 
 # ---------------------------------------------------------------- scratch and orbitals
+
 
 def default_scratch_root():
     """``<pyscf TMPDIR>/dmrg`` — where the engine's OOC pages go unless told otherwise.
@@ -116,7 +143,7 @@ def default_scratch_root():
     Read at call time, so ``lib.param.TMPDIR = ...`` in a script is honoured. Not created here
     — ``BlockPager`` creates it, and only when OOC is on.
     """
-    return os.path.join(lib.param.TMPDIR, 'dmrg')
+    return os.path.join(lib.param.TMPDIR, "dmrg")
 
 
 def sync_orbitals(obj, comm=None):
@@ -144,21 +171,21 @@ def sync_orbitals(obj, comm=None):
     if comm is None:
         return obj
 
-    for name in ('mo_coeff', 'mo_energy', 'mo_occ'):
+    for name in ("mo_coeff", "mo_energy", "mo_occ"):
         val = getattr(obj, name, None)
         if val is None:
             continue
         blocks = list(val) if isinstance(val, (tuple, list)) else [val]
-        if not all(isinstance(b, np.ndarray) and b.dtype == np.double
-                   for b in blocks):
-            continue            # not a plain fp64 array (complex/None/unset) — leave it
+        if not all(isinstance(b, np.ndarray) and b.dtype == np.double for b in blocks):
+            continue  # not a plain fp64 array (complex/None/unset) — leave it
         shapes = [b.shape for b in blocks]
         if comm.bcast(shapes, root=0) != shapes:
             raise ValueError(
-                'MPI rank %d disagrees with rank 0 about the shape of %s (%s here). The '
-                'ranks did not build the same mean field.' % (comm.Get_rank(), name, shapes))
+                "MPI rank %d disagrees with rank 0 about the shape of %s (%s here). The "
+                "ranks did not build the same mean field." % (comm.Get_rank(), name, shapes)
+            )
         for b in blocks:
-            if b.flags['C_CONTIGUOUS']:
+            if b.flags["C_CONTIGUOUS"]:
                 comm.Bcast(b, root=0)
             else:
                 # Bcast needs a contiguous buffer, and ascontiguousarray would hand it a
@@ -171,6 +198,7 @@ def sync_orbitals(obj, comm=None):
 
 
 # ------------------------------------------------------------------- normalizers
+
 
 def _unpack_nelec(nelec, spin=0):
     """``(na, nb)``. CASCI/CASSCF always pass a tuple; accept an int for direct calls."""
@@ -214,21 +242,22 @@ def _normalize_integrals(h1e, eri, norb):
     """
     if isinstance(h1e, (tuple, list)):
         if len(h1e) != 2 or len(eri) != 3:
-            raise ValueError('unrestricted integrals must be (h1e_a, h1e_b) and '
-                             '(eri_aa, eri_ab, eri_bb); got %d and %d blocks'
-                             % (len(h1e), len(eri)))
+            raise ValueError(
+                "unrestricted integrals must be (h1e_a, h1e_b) and "
+                "(eri_aa, eri_ab, eri_bb); got %d and %d blocks" % (len(h1e), len(eri))
+            )
         h = tuple(_c(x) for x in h1e)
         g = tuple(_c(x) for x in eri)
         for x in g:
             if x.shape != (norb,) * 4:
-                raise ValueError('unrestricted ERI blocks must be dense norb**4; '
-                                 'got %s for norb=%d' % (x.shape, norb))
+                raise ValueError("unrestricted ERI blocks must be dense norb**4; got %s for norb=%d" % (x.shape, norb))
         return h, g
     # restricted: restore(1) unpacks 4-fold symmetry and passes a dense array through
     return _c(h1e), _c(ao2mo.restore(1, np.asarray(eri), norb))
 
 
 # ------------------------------------------------------------------------ solver
+
 
 class DMRGCI(lib.StreamObject):
     """DMRG fcisolver backed by the ``qops`` GPU engine.
@@ -284,9 +313,21 @@ class DMRGCI(lib.StreamObject):
     schedule columns have no analogue here.
     """
 
-    def __init__(self, mol=None, max_bond=1000, e_conv=1e-7, n_sweeps=20,
-                 warmup_bond=0, ooc=None, n_threads=None, gpu_device=None,
-                 profiling=0, scratch_dir=None, tuning=None, comm=None):
+    def __init__(
+        self,
+        mol=None,
+        max_bond=1000,
+        e_conv=1e-7,
+        n_sweeps=20,
+        warmup_bond=0,
+        ooc=None,
+        n_threads=None,
+        gpu_device=None,
+        profiling=0,
+        scratch_dir=None,
+        tuning=None,
+        comm=None,
+    ):
         self.mol = mol
         if mol is None:
             self.stdout = sys.stdout
@@ -301,16 +342,16 @@ class DMRGCI(lib.StreamObject):
         # Both sweep counts are caps set high enough that `e_conv` binds first. A binding cap
         # turns a controlled approximation into an arbitrary one: the old approx cap of 4
         # stopped at +5.1e-04 where converging reaches +1.05e-04.
-        self.n_sweeps = n_sweeps            # a maximum; e_conv can stop earlier
-        self.warmup_bond = warmup_bond      # 0 = max_bond
-        self.approx_n_sweeps = 8            # approx_kernel: fewer sweeps ...
-        self.approx_e_conv = 1e-5           # ... and a looser criterion (this is the real lever)
+        self.n_sweeps = n_sweeps  # a maximum; e_conv can stop earlier
+        self.warmup_bond = warmup_bond  # 0 = max_bond
+        self.approx_n_sweeps = 8  # approx_kernel: fewer sweeps ...
+        self.approx_e_conv = 1e-5  # ... and a looser criterion (this is the real lever)
 
         # --- orbital reordering (see the module-level block above) ---
         # 'off' is the default and must stay bit-identical to no reordering code at all: the
         # permutation is never built, the integrals are never copied, nothing is pulled back.
-        self.reorder = 'off'                # 'off' | 'fiedler' | 'fiedler-mi'
-        self.reorder_bond = None            # 'fiedler-mi' probe M; None = max(16, max_bond//8)
+        self.reorder = "off"  # 'off' | 'fiedler' | 'fiedler-mi'
+        self.reorder_bond = None  # 'fiedler-mi' probe M; None = max(16, max_bond//8)
 
         # --- the two starting guesses, both off by default ---
         # A trial decides which basin a noiseless sweep settles into (issue #5), so either one
@@ -330,128 +371,145 @@ class DMRGCI(lib.StreamObject):
         # isometry verbatim, so the chain's bonds are the environment block dimensions and
         # `warmup_bond` does not apply. It defaults to max_bond because `warmup_bond` exists to
         # bound the dense per-site eigensolve a trial start skips.
-        self.ci_guess = None                # None/'off' | 'cisd' | dets | CI vector | chain
-        self.ci_guess_bond = None           # trial bond dim = the warm-up's; None = max_bond
-        self.ci_guess_tol = 1e-8            # threshold on DERIVED determinants (CISD, CI vector);
-                                            # a list passed in directly is kept whole
-        self.ci_guess_max_dets = None       # budget: keep at most this many, largest |c| first
+        self.ci_guess = None  # None/'off' | 'cisd' | dets | CI vector | chain
+        self.ci_guess_bond = None  # trial bond dim = the warm-up's; None = max_bond
+        self.ci_guess_tol = 1e-8  # threshold on DERIVED determinants (CISD, CI vector);
+        # a list passed in directly is kept whole
+        self.ci_guess_max_dets = None  # budget: keep at most this many, largest |c| first
 
         # `noise` is the third answer to #5, and the only one that lets a sweep leave a basin
         # rather than choose where it starts. Per-sweep amplitudes, sweep s at noise[s], later
         # sweeps clean. Applies to every path, so a run cannot end up partly noisy. Off by
         # default: it moves every non-converged sweep and the schedule is per-cell.
-        self.noise = None                   # None/[] = off | per-sweep amplitudes
+        self.noise = None  # None/[] = off | per-sweep amplitudes
 
         # --- engine gates (docs/api.md) ---
-        self.gpu = True                     # ALWAYS the GPU engine, passed explicitly
-        self.ooc = ooc                      # None = engine default; True for big CAS
+        self.gpu = True  # ALWAYS the GPU engine, passed explicitly
+        self.ooc = ooc  # None = engine default; True for big CAS
         self.profiling = profiling
         self.n_threads = n_threads
-        self.gpu_device = gpu_device        # None = local rank if under mpirun, else -1
+        self.gpu_device = gpu_device  # None = local rank if under mpirun, else -1
         self.pq_stored = None
         self.scratch_dir = scratch_dir
         self.tuning = {} if tuning is None else dict(tuning)
         # Taken at construction as well as by assignment, because `_install` decides the rank
         # synchronization from it -- and it builds the solver, so an afterwards-assigned comm
         # arrives too late for that decision.
-        self.comm = comm                    # mpi4py comm; None = MPI_COMM_WORLD
-        self.module_path = os.environ.get('QOPS_MODULEPATH', '')
+        self.comm = comm  # mpi4py comm; None = MPI_COMM_WORLD
+        self.module_path = os.environ.get("QOPS_MODULEPATH", "")
 
         # --- what to measure alongside the energy ---
         self.want_s2 = True
-        self.ab_ovlp = None                 # only for direct UHF-orbital use
+        self.ab_ovlp = None  # only for direct UHF-orbital use
 
         # --- pyscf fcisolver contract; every attribute PySCF writes must
         #     predate the _keys freeze or check_sanity warns ---
         self.nroots = 1
-        self.spin = 0 if mol is None else mol.spin      # 2*Sz
-        self.orbsym = []                    # PySCF WRITES this (casci.py:385)
+        self.spin = 0 if mol is None else mol.spin  # 2*Sz
+        self.orbsym = []  # PySCF WRITES this (casci.py:385)
         self.wfnsym = None
         self.groupname = None
-        self.converged = True               # see _finish(): not the engine value verbatim
-        self.conv_tol = 1e-7                # written by CASCI.__init__ ...
-        self.max_cycle = 50                 # ... and CASSCF.__init__ ...
-        self.lindep = 1e-14                 # ... onto whichever solver is installed
+        self.converged = True  # see _finish(): not the engine value verbatim
+        self.conv_tol = 1e-7  # written by CASCI.__init__ ...
+        self.max_cycle = 50  # ... and CASSCF.__init__ ...
+        self.lindep = 1e-14  # ... onto whichever solver is installed
 
-        self._drv = None                    # the live session; holds the MPS
-        self._order = None                  # chain site i holds original orbital _order[i]
-        self._order_inv = None              # argsort(_order); pulls engine results back
-        self._mps_key = None                # (norb, na, nb, order, uhf) the retained MPS describes
+        self._drv = None  # the live session; holds the MPS
+        self._order = None  # chain site i holds original orbital _order[i]
+        self._order_inv = None  # argsort(_order); pulls engine results back
+        self._mps_key = None  # (norb, na, nb, order, uhf) the retained MPS describes
         self._last = {}
         self._ncall = 0
         self._warned_sym = False
-        self._synced_integrals = False      # log the integral broadcast once, not per call
+        self._synced_integrals = False  # log the integral broadcast once, not per call
         self._keys = set(self.__dict__.keys())
 
     # -------------------------------------------------------------- housekeeping
 
     def dump_flags(self, verbose=None):
         log = logger.new_logger(self, verbose)
-        log.info('')
-        log.info('******** %s ********', self.__class__)
-        log.info('backend = in-process _dmrg_qops (GPU, SZ, two-site)')
-        log.info('max_bond = %d  warmup_bond = %s  n_sweeps = %d  e_conv = %g',
-                 self.max_bond, self.warmup_bond or self.max_bond,
-                 self.n_sweeps, self.e_conv)
-        log.info('approx_kernel: n_sweeps = %d  e_conv = %g',
-                 self.approx_n_sweeps, self.approx_e_conv)
+        log.info("")
+        log.info("******** %s ********", self.__class__)
+        log.info("backend = in-process _dmrg_qops (GPU, SZ, two-site)")
+        log.info(
+            "max_bond = %d  warmup_bond = %s  n_sweeps = %d  e_conv = %g",
+            self.max_bond,
+            self.warmup_bond or self.max_bond,
+            self.n_sweeps,
+            self.e_conv,
+        )
+        log.info("approx_kernel: n_sweeps = %d  e_conv = %g", self.approx_n_sweeps, self.approx_e_conv)
         # Normalized, not tested raw: `noise` takes a scalar or an array as well as a list, and
         # both break here — `if array:` raises, `list(scalar)` raises.
         noise = [] if self.noise is None else list(np.ravel(self.noise))
         if noise:
-            log.info('noise = %s  (per-sweep; later sweeps clean)', noise)
-        if self.reorder != 'off':
-            probe = ('' if self.reorder != 'fiedler-mi' else
-                     '  probe_bond = %d' % min(self.reorder_bond
-                                               or max(16, self.max_bond // 8), self.max_bond))
-            log.info('reorder = %s%s  (results are pulled back to the input orbital order)%s',
-                     self.reorder, probe,
-                     '' if self._order is None else '\n           order = %s'
-                     % self._order.tolist())
+            log.info("noise = %s  (per-sweep; later sweeps clean)", noise)
+        if self.reorder != "off":
+            probe = (
+                ""
+                if self.reorder != "fiedler-mi"
+                else "  probe_bond = %d" % min(self.reorder_bond or max(16, self.max_bond // 8), self.max_bond)
+            )
+            log.info(
+                "reorder = %s%s  (results are pulled back to the input orbital order)%s",
+                self.reorder,
+                probe,
+                "" if self._order is None else "\n           order = %s" % self._order.tolist(),
+            )
         dev = self.resolved_gpu_device()
-        how = ('runtime default = device 0' if dev < 0 else 'device %d' % dev)
+        how = "runtime default = device 0" if dev < 0 else "device %d" % dev
         if self.gpu_device is None:
-            how += ' (auto: MPI local rank, or -1 when not under a launcher)'
-        log.info('gpu = %s  gpu_device = %s -> %s', self.gpu, self.gpu_device, how)
-        log.info('ooc = %s  n_threads = %s  profiling = %d',
-                 self.ooc, self.n_threads, self.profiling)
+            how += " (auto: MPI local rank, or -1 when not under a launcher)"
+        log.info("gpu = %s  gpu_device = %s -> %s", self.gpu, self.gpu_device, how)
+        log.info("ooc = %s  n_threads = %s  profiling = %d", self.ooc, self.n_threads, self.profiling)
         # The RESOLVED scratch root: the raw attribute is None by default, and this is the
         # only line that answers "where do the OOC pages go, and what do I clean up if the
         # job is killed" — the pager removes its directory from a destructor, which a SIGKILL
         # never runs.
         scratch = self.resolved_scratch_dir()
-        log.info('pq_stored = %s  scratch_dir = %s%s  (pages land in '
-                 '<scratch_dir>/qops_ooc_<host>_<pid>_<rand>/ when ooc is on)',
-                 self.pq_stored, scratch,
-                 '' if self.scratch_dir else
-                 ' (from $DMRG_QOPS_SCRATCH)' if os.environ.get('DMRG_QOPS_SCRATCH') else
-                 ' (auto: pyscf TMPDIR/dmrg)')
+        log.info(
+            "pq_stored = %s  scratch_dir = %s%s  (pages land in "
+            "<scratch_dir>/qops_ooc_<host>_<pid>_<rand>/ when ooc is on)",
+            self.pq_stored,
+            scratch,
+            ""
+            if self.scratch_dir
+            else " (from $DMRG_QOPS_SCRATCH)"
+            if os.environ.get("DMRG_QOPS_SCRATCH")
+            else " (auto: pyscf TMPDIR/dmrg)",
+        )
         if self.tuning:
-            log.info('tuning = %s', self.tuning)
-        log.info('nroots = %d  spin (2Sz) = %s  want_s2 = %s',
-                 self.nroots, self.spin, self.want_s2)
+            log.info("tuning = %s", self.tuning)
+        log.info("nroots = %d  spin (2Sz) = %s  want_s2 = %s", self.nroots, self.spin, self.want_s2)
         if self._last:
-            log.info('last run (%s): E = %.12f  E_cas = %.12f  ecore = %.12f',
-                     self._last['entry'], self._last['energy'],
-                     self._last['e_cas'], self._last['ecore'])
-            log.info('           dw = %.3e  sweeps = %d  converged = %s',
-                     self._last['dw'], self._last['sweeps_done'],
-                     self._last['converged'])
+            log.info(
+                "last run (%s): E = %.12f  E_cas = %.12f  ecore = %.12f",
+                self._last["entry"],
+                self._last["energy"],
+                self._last["e_cas"],
+                self._last["ecore"],
+            )
+            log.info(
+                "           dw = %.3e  sweeps = %d  converged = %s",
+                self._last["dw"],
+                self._last["sweeps_done"],
+                self._last["converged"],
+            )
         return self
 
     def cleanup(self):
         """Drop the retained MPS and its scratch directory."""
-        self._mps_key = None                # nothing left to restart from
+        self._mps_key = None  # nothing left to restart from
         if self._drv is not None:
             drv, self._drv = self._drv, None
             drv.cleanup()
         return self
 
     def discarded_weight(self):
-        return self._last.get('dw')
+        return self._last.get("dw")
 
     def sweeps_done(self):
-        return self._last.get('sweeps_done')
+        return self._last.get("sweeps_done")
 
     def reset(self, mol=None):
         if mol is not None:
@@ -482,11 +540,9 @@ class DMRGCI(lib.StreamObject):
         for CASSCF. ``verbose`` arrives as a Logger, and
         ``tol``/``max_memory``/``max_cycle`` as kwargs; all are swallowed.
         """
-        return self._solve(h1e, eri, norb, nelec, ecore,
-                           self.n_sweeps, self.e_conv, kwargs, 'kernel', ci0)
+        return self._solve(h1e, eri, norb, nelec, ecore, self.n_sweeps, self.e_conv, kwargs, "kernel", ci0)
 
-    def approx_kernel(self, h1e, eri, norb, nelec, ci0=None, ecore=0,
-                      tol=None, max_memory=None, **kwargs):
+    def approx_kernel(self, h1e, eri, norb, nelec, ci0=None, ecore=0, tol=None, max_memory=None, **kwargs):
         """Cheaper CI update for CASSCF micro-iterations: fewer sweeps, looser ``e_conv``.
 
         Its mere *presence* is load-bearing — it short-circuits ``solve_approx_ci``
@@ -502,31 +558,33 @@ class DMRGCI(lib.StreamObject):
         which buys loose early micro-iterations and tight ones near convergence.
         """
         e_conv = max(self.approx_e_conv, tol) if tol else self.approx_e_conv
-        return self._solve(h1e, eri, norb, nelec, ecore,
-                           self.approx_n_sweeps, e_conv, kwargs, 'approx_kernel', ci0)
+        return self._solve(h1e, eri, norb, nelec, ecore, self.approx_n_sweeps, e_conv, kwargs, "approx_kernel", ci0)
 
     def _solve(self, h1e, eri, norb, nelec, ecore, n_sweeps, e_conv, kwargs, tag, ci0=None):
-        log = logger.new_logger(self, kwargs.get('verbose'))
+        log = logger.new_logger(self, kwargs.get("verbose"))
         if self.nroots != 1:
             raise NotImplementedError(
-                'the qops engine is single-root; nroots = %d is unsupported. '
-                'state_average_() and state_specific_() are out of scope; '
-                'state_average_mix_() with ONE root per solver does work.' % self.nroots)
-        if hasattr(self, 'contract_2e'):
+                "the qops engine is single-root; nroots = %d is unsupported. "
+                "state_average_() and state_specific_() are out of scope; "
+                "state_average_mix_() with ONE root per solver does work." % self.nroots
+            )
+        if hasattr(self, "contract_2e"):
             # Its absence is load-bearing: PySCF probes for it and reroutes into dense CI
             # algebra when present. So its presence means something patched this object, and
             # the only common patcher is fci.addons.fix_spin_ — which asks for an S^2 penalty
             # the engine structurally cannot apply and then leaves the solve silently
             # unconstrained. Both halves are invisible, hence a raise.
-            msg = ('this solver deliberately has no contract_2e, and something has added '
-                   'one — almost certainly fci.addons.fix_spin_. The qops engine targets '
-                   '(N, 2Sz) sectors only and cannot apply an S^2 penalty, so the '
-                   'constraint would be silently ignored while the injected contract_2e '
-                   'invites PySCF into dense CI algebra. undo_fix_spin() returns a NEW '
-                   'solver rather than mutating this one, so rebind it — '
-                   '`mc.fcisolver = mc.fcisolver.undo_fix_spin()` — and pick the spin '
-                   'sector with nelecas / spin instead; measure_s2() reports the '
-                   'resulting <S^2>.')
+            msg = (
+                "this solver deliberately has no contract_2e, and something has added "
+                "one — almost certainly fci.addons.fix_spin_. The qops engine targets "
+                "(N, 2Sz) sectors only and cannot apply an S^2 penalty, so the "
+                "constraint would be silently ignored while the injected contract_2e "
+                "invites PySCF into dense CI algebra. undo_fix_spin() returns a NEW "
+                "solver rather than mutating this one, so rebind it — "
+                "`mc.fcisolver = mc.fcisolver.undo_fix_spin()` — and pick the spin "
+                "sector with nelecas / spin instead; measure_s2() reports the "
+                "resulting <S^2>."
+            )
             log.error(msg)
             raise NotImplementedError(msg)
         if norb < 2:
@@ -534,18 +592,20 @@ class DMRGCI(lib.StreamObject):
             # sentinel 1e18 while has_mps() still reports True, which a direct kernel() call
             # or CASSCF with canonicalization off would take as the energy. Logged at error
             # (pyscf writes that to stderr unconditionally) as well as raised.
-            msg = ('the qops engine sweeps two sites at a time and needs at least one '
-                   'bond, i.e. at least 2 active orbitals; got norb = %d. A CAS(n,1) '
-                   'active space has no bond to optimize, and the engine would return a '
-                   'sentinel energy (1e18) rather than fail. Use pyscf\'s own FCI solver '
-                   'for a one-orbital active space.' % norb)
+            msg = (
+                "the qops engine sweeps two sites at a time and needs at least one "
+                "bond, i.e. at least 2 active orbitals; got norb = %d. A CAS(n,1) "
+                "active space has no bond to optimize, and the engine would return a "
+                "sentinel energy (1e18) rather than fail. Use pyscf's own FCI solver "
+                "for a one-orbital active space." % norb
+            )
             log.error(msg)
             raise NotImplementedError(msg)
-        if not self._warned_sym and _requests_symmetry(
-                kwargs.get('orbsym'), self.orbsym, self.wfnsym, self.groupname):
+        if not self._warned_sym and _requests_symmetry(kwargs.get("orbsym"), self.orbsym, self.wfnsym, self.groupname):
             self._warned_sym = True
-            log.warn('point-group symmetry is ignored: the qops engine has no irrep '
-                     'gate. The solve targets (N, 2Sz) only.')
+            log.warn(
+                "point-group symmetry is ignored: the qops engine has no irrep gate. The solve targets (N, 2Sz) only."
+            )
 
         na, nb = _unpack_nelec(nelec, self.spin)
         self.spin = na - nb
@@ -557,7 +617,7 @@ class DMRGCI(lib.StreamObject):
         q = _import_qops(self.module_path)
         # before the reorder probe uses it. approx_kernel runs the shorter approx_n_sweeps, so a
         # schedule sized for n_sweeps is cut to fit rather than failing the CASSCF mid-run.
-        noise = self._noise_schedule(n_sweeps, e_conv, log, truncate=(tag == 'approx_kernel'))
+        noise = self._noise_schedule(n_sweeps, e_conv, log, truncate=(tag == "approx_kernel"))
         # Keep the pre-permutation integrals: an internal CISD reference is an aufbau
         # occupation, which only means anything in the order the orbitals arrived in.
         h0, g0 = h, g
@@ -572,26 +632,24 @@ class DMRGCI(lib.StreamObject):
         # in the key because restart() cannot switch it: the two overloads take different
         # arguments, so a restricted-then-unrestricted reuse of one solver would hand the UHF
         # overload a session built restricted.
-        key = (norb, na, nb, None if self._order is None else tuple(self._order.tolist()),
-               isinstance(h, tuple))
-        if self.mps_restart and self._drv is not None and self._mps_key == key \
-                and self._drv.has_mps():
-            log.debug('mps_restart: reusing the retained isometry chain as the warm-up seed')
-            e, dw = self._drv.restart(*args, float(ecore), na + nb, na - nb,
-                                      self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
+        key = (norb, na, nb, None if self._order is None else tuple(self._order.tolist()), isinstance(h, tuple))
+        if self.mps_restart and self._drv is not None and self._mps_key == key and self._drv.has_mps():
+            log.debug("mps_restart: reusing the retained isometry chain as the warm-up seed")
+            e, dw = self._drv.restart(
+                *args, float(ecore), na + nb, na - nb, self.max_bond, n_sweeps, e_conv=e_conv, noise=noise
+            )
         else:
             # A retained MPS beats any CI guess, so the trial is only ever built on the branch
             # that would otherwise start cold — the two never compete.
             chain = self._build_trial(ci0, h0, g0, norb, (na, nb), log)
-            self.cleanup()                  # the session holds at most one MPS
+            self.cleanup()  # the session holds at most one MPS
             self._drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
             if chain is None:
-                e, dw = self._drv.compute(self.max_bond, n_sweeps,
-                                          warmup_bond=self.warmup_bond, e_conv=e_conv,
-                                          noise=noise)
+                e, dw = self._drv.compute(
+                    self.max_bond, n_sweeps, warmup_bond=self.warmup_bond, e_conv=e_conv, noise=noise
+                )
             else:
-                e, dw = self._drv.trial_mps(chain, self.max_bond, n_sweeps, e_conv=e_conv,
-                                           noise=noise)
+                e, dw = self._drv.trial_mps(chain, self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
         self._mps_key = key
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
 
@@ -612,31 +670,49 @@ class DMRGCI(lib.StreamObject):
         if looks_like_ci_guess(ci0):
             guess = ci0
         elif ci0 is not None:
-            log.debug('ignoring ci0 of type %s: not a CI guess this solver understands '
-                      '(PySCF hands back our own opaque token)', type(ci0).__name__)
+            log.debug(
+                "ignoring ci0 of type %s: not a CI guess this solver understands "
+                "(PySCF hands back our own opaque token)",
+                type(ci0).__name__,
+            )
 
         Dmax = min(self.ci_guess_bond or self.max_bond, self.max_bond)
         chain, ndet, disc = build_trial(
-            guess, h, g, norb, nelec, Dmax, tol=self.ci_guess_tol,
+            guess,
+            h,
+            g,
+            norb,
+            nelec,
+            Dmax,
+            tol=self.ci_guess_tol,
             max_dets=self.ci_guess_max_dets,
             order=None if self._order is None else self._order,
-            comm=_resolve_comm(self.comm), log=log)
+            comm=_resolve_comm(self.comm),
+            log=log,
+        )
         if chain is None:
             return None
         if ndet is None:
-            log.debug('ci_guess: starting from a pre-built isometry chain (%d sites)', len(chain))
+            log.debug("ci_guess: starting from a pre-built isometry chain (%d sites)", len(chain))
             if self._order is not None:
                 # A chain is taken in site order and never permuted, so one exported under a
                 # different `reorder` describes a different orbital at every site. The engine
                 # sees only dimensions, which still line up.
-                log.warn('ci_guess: a pre-built chain is used as given, but reorder=%r permuted '
-                         'the orbitals for this run. Unless the chain was exported under the '
-                         'same order, every site now describes a different orbital and nothing '
-                         'downstream can detect it.', self.reorder)
+                log.warn(
+                    "ci_guess: a pre-built chain is used as given, but reorder=%r permuted "
+                    "the orbitals for this run. Unless the chain was exported under the "
+                    "same order, every site now describes a different orbital and nothing "
+                    "downstream can detect it.",
+                    self.reorder,
+                )
         else:
-            log.info('ci_guess = %s: %d determinants -> trial chain at M = %d, '
-                     'discarded weight %.3e',
-                     guess if isinstance(guess, str) else 'determinants', ndet, Dmax, disc)
+            log.info(
+                "ci_guess = %s: %d determinants -> trial chain at M = %d, discarded weight %.3e",
+                guess if isinstance(guess, str) else "determinants",
+                ndet,
+                Dmax,
+                disc,
+            )
         return chain
 
     def _noise_schedule(self, n_sweeps, e_conv, log, truncate=False):
@@ -664,25 +740,29 @@ class DMRGCI(lib.StreamObject):
         if not noise:
             return []
         if any(x < 0.0 or not np.isfinite(x) for x in noise):
-            raise ValueError('noise amplitudes must be finite and >= 0; got %r' % (noise,))
+            raise ValueError("noise amplitudes must be finite and >= 0; got %r" % (noise,))
         if len(noise) >= n_sweeps:
             if truncate:
-                kept = noise[:max(0, n_sweeps - 1)]
-                log.info('noise: %d entries do not fit %d sweeps, using the first %d',
-                         len(noise), n_sweeps, len(kept))
+                kept = noise[: max(0, n_sweeps - 1)]
+                log.info("noise: %d entries do not fit %d sweeps, using the first %d", len(noise), n_sweeps, len(kept))
                 noise = kept
                 if not noise:
                     return []
             else:
                 raise ValueError(
-                    'noise schedule has %d entries but only %d sweeps will run, so the final '
-                    'sweep would be noisy and its retained MPS is not the variational optimum of '
-                    'its own basis. Shorten the schedule or raise n_sweeps%s.'
-                    % (len(noise), n_sweeps,
-                       '' if n_sweeps == self.n_sweeps else '/approx_n_sweeps'))
+                    "noise schedule has %d entries but only %d sweeps will run, so the final "
+                    "sweep would be noisy and its retained MPS is not the variational optimum of "
+                    "its own basis. Shorten the schedule or raise n_sweeps%s."
+                    % (len(noise), n_sweeps, "" if n_sweeps == self.n_sweeps else "/approx_n_sweeps")
+                )
         if e_conv > 0:
-            log.info('noise = %s over %d sweeps; e_conv = %g can bind from sweep %d on',
-                     noise, n_sweeps, e_conv, len(noise) + 2)
+            log.info(
+                "noise = %s over %d sweeps; e_conv = %g can bind from sweep %d on",
+                noise,
+                n_sweeps,
+                e_conv,
+                len(noise) + 2,
+            )
         return noise
 
     def _reorder_integrals(self, q, h, g, norb, na, nb, ecore, tag, log, noise=()):
@@ -701,24 +781,22 @@ class DMRGCI(lib.StreamObject):
         resulting order is still pinned to rank 0 and broadcast — two ranks tying a pair of
         degenerate orbitals differently would build different Hamiltonians.
         """
-        if self.reorder == 'off':
+        if self.reorder == "off":
             self._order = self._order_inv = None
             return h, g
-        if self.reorder not in ('fiedler', 'fiedler-mi'):
-            raise ValueError("reorder must be 'off', 'fiedler' or 'fiedler-mi'; got %r"
-                             % (self.reorder,))
+        if self.reorder not in ("fiedler", "fiedler-mi"):
+            raise ValueError("reorder must be 'off', 'fiedler' or 'fiedler-mi'; got %r" % (self.reorder,))
 
-        reuse = tag != 'kernel' and self._order is not None and len(self._order) == norb
+        reuse = tag != "kernel" and self._order is not None and len(self._order) == norb
         if reuse:
-            log.debug('reorder: reusing the permutation from the last kernel() (%s)',
-                      self.reorder)
+            log.debug("reorder: reusing the permutation from the last kernel() (%s)", self.reorder)
             order = self._order
-        elif self.reorder == 'fiedler':
+        elif self.reorder == "fiedler":
             order = fiedler_order(exchange_interaction_matrix(h, g))
         else:
             probe = self.reorder_bond or max(16, self.max_bond // 8)
             probe = min(int(probe), self.max_bond)
-            log.info('reorder: probe solve at max_bond = %d for the mutual information', probe)
+            log.info("reorder: probe solve at max_bond = %d for the mutual information", probe)
             # Drop any retained MPS before building the probe session: two live sessions would
             # hold two scratch trees and two sets of device buffers at once, and the retained one
             # is about to be invalidated anyway — a freshly derived permutation reorders the
@@ -730,9 +808,13 @@ class DMRGCI(lib.StreamObject):
                 # The probe's MI is the MI of whatever state it found, so a trapped probe orders
                 # the orbitals of the wrong state. Truncated to leave its last sweep clean — the
                 # schedule was sized for n_sweeps, and the probe runs approx_n_sweeps.
-                sol.compute(probe, self.approx_n_sweeps, warmup_bond=self.warmup_bond,
-                            e_conv=self.approx_e_conv,
-                            noise=list(noise)[:max(0, self.approx_n_sweeps - 1)])
+                sol.compute(
+                    probe,
+                    self.approx_n_sweeps,
+                    warmup_bond=self.warmup_bond,
+                    e_conv=self.approx_e_conv,
+                    noise=list(noise)[: max(0, self.approx_n_sweeps - 1)],
+                )
                 mi = np.asarray(sol.mutual_information(), dtype=float)
             finally:
                 sol.cleanup()
@@ -743,12 +825,13 @@ class DMRGCI(lib.StreamObject):
             order = comm.bcast(np.asarray(order, dtype=int), root=0)
         order = np.asarray(order, dtype=int)
         if sorted(order.tolist()) != list(range(norb)):
-            raise RuntimeError('reorder produced %r, which is not a permutation of %d '
-                               'orbitals' % (order.tolist(), norb))
+            raise RuntimeError(
+                "reorder produced %r, which is not a permutation of %d orbitals" % (order.tolist(), norb)
+            )
 
         self._order, self._order_inv = order, invert_order(order)
         if not reuse:
-            log.info('reorder[%s] = %s', self.reorder, order.tolist())
+            log.info("reorder[%s] = %s", self.reorder, order.tolist())
         return reorder_integrals(h, g, order)
 
     def _pull_back(self, x, spin_orbital=False):
@@ -787,8 +870,7 @@ class DMRGCI(lib.StreamObject):
         h, g, ecore = _bcast_integrals(comm, h, g, ecore)
         if not self._synced_integrals:
             self._synced_integrals = True
-            log.debug('active-space integrals broadcast from rank 0 across %d ranks',
-                      comm.Get_size())
+            log.debug("active-space integrals broadcast from rank 0 across %d ranks", comm.Get_size())
         return h, g, ecore
 
     def resolved_gpu_device(self):
@@ -821,35 +903,55 @@ class DMRGCI(lib.StreamObject):
         """
         if self.scratch_dir:
             return self.scratch_dir
-        return os.environ.get('DMRG_QOPS_SCRATCH') or default_scratch_root()
+        return os.environ.get("DMRG_QOPS_SCRATCH") or default_scratch_root()
 
     def _engine_kwargs(self):
         device = self.resolved_gpu_device()
-        kw = dict(gpu=self.gpu, ooc=self.ooc, profiling=self.profiling,
-                  n_threads=self.n_threads, gpu_device=device,
-                  pq_stored=self.pq_stored, scratch_dir=self.resolved_scratch_dir(),
-                  tuning=dict(self.tuning) or None, comm=self.comm)
+        kw = dict(
+            gpu=self.gpu,
+            ooc=self.ooc,
+            profiling=self.profiling,
+            n_threads=self.n_threads,
+            gpu_device=device,
+            pq_stored=self.pq_stored,
+            scratch_dir=self.resolved_scratch_dir(),
+            tuning=dict(self.tuning) or None,
+            comm=self.comm,
+        )
         return {k: v for k, v in kw.items() if v is not None}
 
     def _finish(self, e, dw, e_conv, norb, nelec, ecore, tag, log):
         drv = self._drv
-        self._last = dict(energy=e, dw=dw, sweeps_done=drv.sweeps_done(),
-                          converged=bool(drv.converged()), norb=norb, nelec=nelec,
-                          ecore=ecore, e_cas=e - ecore, entry=tag)
+        self._last = dict(
+            energy=e,
+            dw=dw,
+            sweeps_done=drv.sweeps_done(),
+            converged=bool(drv.converged()),
+            norb=norb,
+            nelec=nelec,
+            ecore=ecore,
+            e_cas=e - ecore,
+            entry=tag,
+        )
         # converged() means "met its e_conv criterion", so it is False whenever
         # e_conv was off — exposing that verbatim makes CASCI report a false
         # "not converged" (casci.py:1172 mirrors this attribute).
-        self.converged = self._last['converged'] if e_conv > 0 else True
+        self.converged = self._last["converged"] if e_conv > 0 else True
         # Report the zero point explicitly: PySCF calls kernel() with ecore=energy_core but
         # approx_kernel() with a different (often 0) ecore, so bare "DMRG E" lines from the
         # two entry points differ by the core energy and read like an oscillation.
-        log.info('DMRG[%s] E = %.12f  (E_cas = %.12f + ecore %.12f)  '
-                 'dw = %.3e  sweeps = %d  converged = %s',
-                 tag, e, e - ecore, ecore, dw,
-                 self._last['sweeps_done'], self._last['converged'])
-        if e_conv > 0 and not self._last['converged']:
-            log.warn('DMRG did not reach e_conv = %g in %d sweeps',
-                     e_conv, self._last['sweeps_done'])
+        log.info(
+            "DMRG[%s] E = %.12f  (E_cas = %.12f + ecore %.12f)  dw = %.3e  sweeps = %d  converged = %s",
+            tag,
+            e,
+            e - ecore,
+            ecore,
+            dw,
+            self._last["sweeps_done"],
+            self._last["converged"],
+        )
+        if e_conv > 0 and not self._last["converged"]:
+            log.warn("DMRG did not reach e_conv = %g in %d sweeps", e_conv, self._last["sweeps_done"])
         return e, self._ncall
 
     # ------------------------------------------------------------- the RDM family
@@ -860,8 +962,9 @@ class DMRGCI(lib.StreamObject):
 
     def _session(self):
         if self._drv is None:
-            raise RuntimeError('no MPS is retained — call kernel() before asking '
-                               'for RDMs (each kernel() starts a fresh run)')
+            raise RuntimeError(
+                "no MPS is retained — call kernel() before asking for RDMs (each kernel() starts a fresh run)"
+            )
         return self._drv
 
     def make_rdm1s(self, state, norb, nelec, **kwargs):
@@ -886,8 +989,7 @@ class DMRGCI(lib.StreamObject):
         dm1s, dm2s = drv.make_rdm1(), drv.make_rdm2()
         if self._order_inv is None:
             return dm1s, dm2s
-        return (tuple(self._pull_back(x) for x in dm1s),
-                tuple(self._pull_back(x) for x in dm2s))
+        return (tuple(self._pull_back(x) for x in dm1s), tuple(self._pull_back(x) for x in dm2s))
 
     def make_rdm12(self, state, norb, nelec, **kwargs):
         """Spin-traced ``(casdm1, casdm2)`` — the hot path of restricted CASSCF.
@@ -910,7 +1012,7 @@ class DMRGCI(lib.StreamObject):
         opt out of the extra measurement pass.
         """
         if not self.want_s2:
-            raise NotImplementedError('<S^2> measurement disabled (want_s2 = False)')
+            raise NotImplementedError("<S^2> measurement disabled (want_s2 = False)")
         drv = self._session()
         if self.ab_ovlp is None:
             ss = drv.measure_s2()
@@ -986,6 +1088,7 @@ class DMRGCI(lib.StreamObject):
 
 # --------------------------------------------------------------------- shortcuts
 
+
 def _solver_comm(mc):
     """The communicator ``mc``'s solve will run on, or ``None`` when it is serial.
 
@@ -993,7 +1096,7 @@ def _solver_comm(mc):
     ``solver_kwargs={'comm': ...}`` is a supported way to run multi-rank, and an unrecognized
     launcher reads as serial by design, so either would leave the ranks free to diverge.
     """
-    return _resolve_comm(getattr(getattr(mc, 'fcisolver', None), 'comm', None))
+    return _resolve_comm(getattr(getattr(mc, "fcisolver", None), "comm", None))
 
 
 def _sync_macro_(mc):
@@ -1034,27 +1137,26 @@ def _sync_macro_(mc):
         return mc
 
     def _bcast_mo(comm, mo):
-        for b in (mo if isinstance(mo, (tuple, list)) else [mo]):
-            if isinstance(b, np.ndarray) and b.dtype == np.double \
-                    and b.flags['C_CONTIGUOUS']:
-                comm.Bcast(b, root=0)       # in place: see the docstring
+        for b in mo if isinstance(mo, (tuple, list)) else [mo]:
+            if isinstance(b, np.ndarray) and b.dtype == np.double and b.flags["C_CONTIGUOUS"]:
+                comm.Bcast(b, root=0)  # in place: see the docstring
 
-    prior_cb = getattr(mc, 'callback', None)
+    prior_cb = getattr(mc, "callback", None)
 
     def _cb(envs):
-        comm = _resolve_comm(getattr(mc.fcisolver, 'comm', None))
+        comm = _resolve_comm(getattr(mc.fcisolver, "comm", None))
         if comm is not None:
-            _bcast_mo(comm, envs.get('mo'))
+            _bcast_mo(comm, envs.get("mo"))
         if callable(prior_cb):
             return prior_cb(envs)
 
     mc.callback = _cb
 
-    prior_fin = getattr(mc, '_finalize', None)
+    prior_fin = getattr(mc, "_finalize", None)
 
     def _finalize():
         out = prior_fin() if callable(prior_fin) else None
-        sync_orbitals(mc)                   # the canonical orbitals, post-canonicalization
+        sync_orbitals(mc)  # the canonical orbitals, post-canonicalization
         return out
 
     mc._finalize = _finalize
@@ -1089,13 +1191,13 @@ def _sync_micro_(mc):
     Costs one ``bcast`` of ``(u, g_orb, njk, r0)`` per micro-iteration against the orbital
     rotation every non-root rank now skips — a saving, not an overhead.
     """
-    if _solver_comm(mc) is None or not hasattr(mc, 'rotate_orb_cc'):
+    if _solver_comm(mc) is None or not hasattr(mc, "rotate_orb_cc"):
         return mc
 
-    prior = mc.rotate_orb_cc          # bound, so the replacement takes no self — as in _sync_macro_
+    prior = mc.rotate_orb_cc  # bound, so the replacement takes no self — as in _sync_macro_
 
     def _rota(*args, **kwargs):
-        comm = _resolve_comm(getattr(mc.fcisolver, 'comm', None))
+        comm = _resolve_comm(getattr(mc.fcisolver, "comm", None))
         if comm is None or comm.Get_size() < 2:
             yield from prior(*args, **kwargs)
             return
@@ -1112,13 +1214,12 @@ def _sync_micro_(mc):
                     try:
                         sent = (None, next(gen))
                     except StopIteration:
-                        sent = (None, None)     # None is the sentinel: the generator is exhausted
+                        sent = (None, None)  # None is the sentinel: the generator is exhausted
                     except Exception as exc:
-                        sent = ('%s: %s' % (type(exc).__name__, exc), None)
+                        sent = ("%s: %s" % (type(exc).__name__, exc), None)
                 failure, step = comm.bcast(sent, root=0)
                 if failure is not None:
-                    raise RuntimeError(
-                        '_sync_micro_: rotate_orb_cc failed on rank 0 (%s)' % failure)
+                    raise RuntimeError("_sync_micro_: rotate_orb_cc failed on rank 0 (%s)" % failure)
                 if step is None:
                     return
                 yield step
@@ -1141,14 +1242,14 @@ def _install(mc, mol, max_bond, e_conv, **kwargs):
     # communicator: a sub-communicator solve synchronized over world agrees the wrong ranks.
     sync_orbitals(mc._scf, mc.fcisolver.comm)
     sync_orbitals(mc, mc.fcisolver.comm)
-    _sync_macro_(mc)        # ... and keep them synchronized: macroiterations, canonicalization
-    _sync_micro_(mc)        # ... and the micro-iteration count, which is issue #27
+    _sync_macro_(mc)  # ... and keep them synchronized: macroiterations, canonicalization
+    _sync_micro_(mc)  # ... and the micro-iteration count, which is issue #27
     # CASSCF inherits the SCF's chkfile (a NamedTemporaryFile that is deleted with
     # the SCF object); move off it so the MCSCF result survives. CASCI/UCASCI have
     # no chkfile attribute at all and UCASSCF defaults it to None — hence getattr.
-    scf_chk = getattr(getattr(mc._scf, '_chkfile', None), 'name', None)
-    if scf_chk is not None and getattr(mc, 'chkfile', None) == scf_chk:
-        fd, path = tempfile.mkstemp(prefix='dmrgscf-', dir=lib.param.TMPDIR)
+    scf_chk = getattr(getattr(mc._scf, "_chkfile", None), "name", None)
+    if scf_chk is not None and getattr(mc, "chkfile", None) == scf_chk:
+        fd, path = tempfile.mkstemp(prefix="dmrgscf-", dir=lib.param.TMPDIR)
         os.close(fd)
         mc.chkfile = path
     return mc
@@ -1168,9 +1269,10 @@ def DMRGSCF(mf, norb, nelec, max_bond=1000, e_conv=1e-7, solver_kwargs=None, **k
     is what removes that cost.
     """
     from pyscf import mcscf, scf
+
     if isinstance(mf, scf.uhf.UHF):
         mc = mcscf.UCASSCF(mf, norb, nelec, **kwargs)
-    elif getattr(mf, 'with_df', None):
+    elif getattr(mf, "with_df", None):
         mc = mcscf.DFCASSCF(mf, norb, nelec, **kwargs)
     else:
         mc = mcscf.CASSCF(mf, norb, nelec, **kwargs)
@@ -1185,30 +1287,28 @@ def DMRGCASCI(mf, norb, nelec, max_bond=1000, e_conv=1e-7, solver_kwargs=None, *
     the dispatch below and the solver class both handle it.
     """
     from pyscf import mcscf, scf
+
     if isinstance(mf, scf.uhf.UHF):
         mc = mcscf.UCASCI(mf, norb, nelec, **kwargs)
-    elif getattr(mf, 'with_df', None):
+    elif getattr(mf, "with_df", None):
         mc = mcscf.DFCASCI(mf, norb, nelec, **kwargs)
     else:
         mc = mcscf.CASCI(mf, norb, nelec, **kwargs)
     return _install(mc, mf.mol, max_bond, e_conv, **(solver_kwargs or {}))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     from pyscf import gto, mcscf, scf
 
-    mol = gto.M(atom=';'.join('H 0 0 %f' % (0.9 * i) for i in range(6)),
-                basis='sto-3g', verbose=4)
+    mol = gto.M(atom=";".join("H 0 0 %f" % (0.9 * i) for i in range(6)), basis="sto-3g", verbose=4)
     mf = scf.RHF(mol).run()
 
     mc = DMRGCASCI(mf, 6, 6, max_bond=200)
     mc.kernel()
     ref = mcscf.CASCI(mf, 6, 6).run()
-    print('CASCI  dmrg = %.10f  pyscf = %.10f  dE = %.2e'
-          % (mc.e_tot, ref.e_tot, abs(mc.e_tot - ref.e_tot)))
+    print("CASCI  dmrg = %.10f  pyscf = %.10f  dE = %.2e" % (mc.e_tot, ref.e_tot, abs(mc.e_tot - ref.e_tot)))
 
     mc = DMRGSCF(mf, 6, 6, max_bond=200)
     mc.kernel()
     ref = mcscf.CASSCF(mf, 6, 6).run()
-    print('CASSCF dmrg = %.10f  pyscf = %.10f  dE = %.2e'
-          % (mc.e_tot, ref.e_tot, abs(mc.e_tot - ref.e_tot)))
+    print("CASSCF dmrg = %.10f  pyscf = %.10f  dE = %.2e" % (mc.e_tot, ref.e_tot, abs(mc.e_tot - ref.e_tot)))

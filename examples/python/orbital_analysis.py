@@ -39,18 +39,27 @@ it before drawing conclusions from any of this.
         /opt/venv/bin/python -u examples/python/orbital_analysis.py
 """
 
+from __future__ import annotations
+
 import argparse
 
 import numpy
-from pyscf import ao2mo, gto, mcscf, scf
-
+from gpu_dmrg.utils import (
+    exchange_interaction_matrix,
+    fiedler_order,
+)
+from gpu_dmrg.utils import (
+    ordering_cost as cost,
+)
+from gpu_dmrg.utils import (
+    reorder_integrals as reorder,
+)
 from gpu_dmrg_scf import DMRGCI
-from gpu_dmrg.utils import (exchange_interaction_matrix, fiedler_order,
-                   ordering_cost as cost, reorder_integrals as reorder)
+from pyscf import ao2mo, gto, mcscf, scf
 
 # N2 at 1.6 A: stretched enough that the pi system is genuinely multireference, so the S1
 # profile has something to say. At equilibrium almost every S1 is ~0 and the picture is dull.
-ATOM, BASIS, NCAS, NELECAS = 'N 0 0 0; N 0 0 1.6', '6-31g', 8, 10
+ATOM, BASIS, NCAS, NELECAS = "N 0 0 0; N 0 0 1.6", "6-31g", 8, 10
 
 
 def active_space_hamiltonian():
@@ -60,9 +69,13 @@ def active_space_hamiltonian():
     mc = mcscf.CASCI(mf, NCAS, NELECAS)
     mc.verbose = 0
     h1e, ecore = mc.get_h1eff()
-    return (mol, numpy.ascontiguousarray(h1e),
-            numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), NCAS)),
-            float(ecore), mc.nelecas)
+    return (
+        mol,
+        numpy.ascontiguousarray(h1e),
+        numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), NCAS)),
+        float(ecore),
+        mc.nelecas,
+    )
 
 
 def solve(mol, h1e, eri, ecore, nelecas, max_bond, n_sweeps=30, e_conv=1e-9):
@@ -80,8 +93,7 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
     structural bounds on the entropies, it actually fails when the state is wrong.
     """
     dm1, dm2 = sol.make_rdm12(token, NCAS, nelecas)
-    e_rec = (numpy.einsum('pq,pq->', h1e, dm1)
-             + 0.5 * numpy.einsum('pqrs,pqrs->', eri, dm2) + ecore)
+    e_rec = numpy.einsum("pq,pq->", h1e, dm1) + 0.5 * numpy.einsum("pqrs,pqrs->", eri, dm2) + ecore
     return abs(e_rec - energy)
 
 
@@ -98,8 +110,9 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
 
 # ------------------------------------------------------------------------------- printing
 
+
 def bar(value, largest, width=34):
-    return '#' * int(round(width * value / largest)) if largest > 0 else ''
+    return "#" * int(round(width * value / largest)) if largest > 0 else ""
 
 
 def print_s1(sol, nelecas, label):
@@ -107,85 +120,97 @@ def print_s1(sol, nelecas, label):
     s1 = numpy.asarray(sol.orbital_entropy(), dtype=float)
     dm1a, dm1b = sol.make_rdm1s(None, NCAS, nelecas)
     occ = numpy.diag(dm1a) + numpy.diag(dm1b)
-    print('\n  single-orbital entropy S1 (nats, bounded by ln 4 = %.4f) — %s'
-          % (numpy.log(4.0), label))
-    print('    orb   occ     S1       ')
+    print("\n  single-orbital entropy S1 (nats, bounded by ln 4 = %.4f) — %s" % (numpy.log(4.0), label))
+    print("    orb   occ     S1       ")
     for p in range(NCAS):
-        print('    %3d  %5.3f  %6.4f  %s' % (p, occ[p], s1[p], bar(s1[p], s1.max())))
-    print('    total S1 = %.4f   (0 would be a single determinant)' % s1.sum())
+        print("    %3d  %5.3f  %6.4f  %s" % (p, occ[p], s1[p], bar(s1[p], s1.max())))
+    print("    total S1 = %.4f   (0 would be a single determinant)" % s1.sum())
     quiet = [p for p in range(NCAS) if s1[p] < 0.01]
     if quiet:
-        print('    S1 < 0.01 at orbitals %s — near-single-reference, so a CAS without them '
-              'would give nearly the same energy%s'
-              % (quiet, ' (occ ~ 2 -> freeze into the core; occ ~ 0 -> drop)'))
+        print(
+            "    S1 < 0.01 at orbitals %s — near-single-reference, so a CAS without them "
+            "would give nearly the same energy%s" % (quiet, " (occ ~ 2 -> freeze into the core; occ ~ 0 -> drop)")
+        )
 
 
 def print_mi(mi, label):
     """The MI matrix as a heatmap. Reading it is the point: blocks of mutual dependence are
-    what an orbital ordering wants adjacent, and what an active space wants to keep whole."""
+    what an orbital ordering wants adjacent, and what an active space wants to keep whole.
+    """
     mi = numpy.asarray(mi, dtype=float)
-    shades = ' .:-=+*#%@'
+    shades = " .:-=+*#%@"
     top = mi.max()
-    print('\n  orbital-pair mutual information I_pq — %s' % label)
-    print('       ' + ''.join('%3d' % p for p in range(NCAS)))
+    print("\n  orbital-pair mutual information I_pq — %s" % label)
+    print("       " + "".join("%3d" % p for p in range(NCAS)))
     for p in range(NCAS):
-        row = ''.join('  ' + (shades[min(int(len(shades) * mi[p, q] / top), len(shades) - 1)]
-                              if top > 0 else ' ')
-                      for q in range(NCAS))
-        print('   %3d %s' % (p, row))
-    print('    scale "%s" = 0 .. %.4f   |   sum I_pq*|p-q| = %.3f'
-          % (shades.strip() or shades, top, cost(mi)))
+        row = "".join(
+            "  " + (shades[min(int(len(shades) * mi[p, q] / top), len(shades) - 1)] if top > 0 else " ")
+            for q in range(NCAS)
+        )
+        print("   %3d %s" % (p, row))
+    print('    scale "%s" = 0 .. %.4f   |   sum I_pq*|p-q| = %.3f' % (shades.strip() or shades, top, cost(mi)))
     flat = [(mi[p, q], p, q) for p in range(NCAS) for q in range(p + 1, NCAS)]
     flat.sort(reverse=True)
-    print('    strongest pairs: %s'
-          % ', '.join('%d-%d (%.3f)' % (p, q, v) for v, p, q in flat[:4]))
+    print("    strongest pairs: %s" % ", ".join("%d-%d (%.3f)" % (p, q, v) for v, p, q in flat[:4]))
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--bond', type=int, default=16,
-                    help='max_bond for the ordering comparison. Keep it BELOW the exact '
-                         'ceiling 4**%d = %d, or both orders are exact and the comparison '
-                         'is a null.' % (NCAS // 2, 4 ** (NCAS // 2)))
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument(
+        "--bond",
+        type=int,
+        default=16,
+        help="max_bond for the ordering comparison. Keep it BELOW the exact "
+        "ceiling 4**%d = %d, or both orders are exact and the comparison "
+        "is a null." % (NCAS // 2, 4 ** (NCAS // 2)),
+    )
     args = ap.parse_args()
 
     mol, h1e, eri, ecore, nelecas = active_space_hamiltonian()
     ceiling = 4 ** (NCAS // 2)
-    print('%s / %s   CAS(%d,%d)   exact-CI ceiling 4**%d = %d'
-          % (ATOM, BASIS, sum(nelecas), NCAS, NCAS // 2, ceiling))
+    print("%s / %s   CAS(%d,%d)   exact-CI ceiling 4**%d = %d" % (ATOM, BASIS, sum(nelecas), NCAS, NCAS // 2, ceiling))
 
     # ---- 1. a converged run, to read the diagnostics off a state worth trusting --------
-    print('\n[1] reference solve at the exact ceiling (max_bond = %d), so the entanglement '
-          'picture\n    is the true one rather than a truncation artefact' % ceiling)
+    print(
+        "\n[1] reference solve at the exact ceiling (max_bond = %d), so the entanglement "
+        "picture\n    is the true one rather than a truncation artefact" % ceiling
+    )
     sol, energy, token = solve(mol, h1e, eri, ecore, nelecas, ceiling)
     resid = energy_residual(sol, token, h1e, eri, ecore, energy, nelecas)
     dw = sol.discarded_weight() or 0.0
-    print('    E = %.12f   dw = %.3e   <S^2> = %.6f'
-          % (energy, dw, sol.spin_square(token, NCAS, nelecas)[0]))
-    print('    energy-reconstruction residual = %.2e (tolerance %.2e) -> %s'
-          % (resid, max(1e-9, 50 * dw), 'OK' if resid < max(1e-9, 50 * dw) else 'FAILED'))
-    print('    ^ this is the check with teeth. Every bound the entropies satisfy below also '
-          'holds\n      on a wrong state, so nothing after this means anything without it.')
+    print("    E = %.12f   dw = %.3e   <S^2> = %.6f" % (energy, dw, sol.spin_square(token, NCAS, nelecas)[0]))
+    print(
+        "    energy-reconstruction residual = %.2e (tolerance %.2e) -> %s"
+        % (resid, max(1e-9, 50 * dw), "OK" if resid < max(1e-9, 50 * dw) else "FAILED")
+    )
+    print(
+        "    ^ this is the check with teeth. Every bound the entropies satisfy below also "
+        "holds\n      on a wrong state, so nothing after this means anything without it."
+    )
 
-    print_s1(sol, nelecas, 'canonical order')
+    print_s1(sol, nelecas, "canonical order")
     mi = numpy.asarray(sol.mutual_information(), dtype=float)
-    print_mi(mi, 'canonical order')
+    print_mi(mi, "canonical order")
 
     # Spin-orbital resolution: same information split by spin. For a closed-shell singlet the
     # alpha and beta halves are identical, which is itself a check — they come from the two
     # separate 1-RDMs, so a difference would mean the spin blocks disagree.
     s1s = numpy.asarray(sol.spin_orbital_entropy(), dtype=float)
-    print('\n  spin-orbital entropy: max |alpha - beta| = %.2e over %d orbitals '
-          '(0 expected for a singlet — alpha and beta come from separate RDMs)'
-          % (numpy.abs(s1s[0::2] - s1s[1::2]).max(), NCAS))
+    print(
+        "\n  spin-orbital entropy: max |alpha - beta| = %.2e over %d orbitals "
+        "(0 expected for a singlet — alpha and beta come from separate RDMs)"
+        % (numpy.abs(s1s[0::2] - s1s[1::2]).max(), NCAS)
+    )
     sol.cleanup()
 
     # ---- 2. the ordering, and whether it buys anything --------------------------------
     order = fiedler_order(mi)
-    print('\n[2] Fiedler order from that MI matrix: %s' % order.tolist())
+    print("\n[2] Fiedler order from that MI matrix: %s" % order.tolist())
     if order.tolist() in (list(range(NCAS)), list(range(NCAS))[::-1]):
-        print('    (identical to the canonical order up to direction — the canonical '
-              'orbitals\n     are already well ordered here, so expect no gain)')
+        print(
+            "    (identical to the canonical order up to direction — the canonical "
+            "orbitals\n     are already well ordered here, so expect no gain)"
+        )
     h1e_r, eri_r = reorder(h1e, eri, order)
 
     # The DMRG-free alternative, for comparison: the same Fiedler algorithm on the exchange
@@ -194,38 +219,46 @@ def main():
     # ordering quality that costs, and printing both here is how you see it on your system.
     order_k = fiedler_order(exchange_interaction_matrix(h1e, eri))
     h1e_k, eri_k = reorder(h1e, eri, order_k)
-    print('    Same algorithm on the exchange integrals K_pq = |(pq|qp)|, no DMRG needed: %s'
-          % order_k.tolist())
-    print('    judged by the MI above, sum I|p-q|:  canonical %.3f   MI-Fiedler %.3f   '
-          'K-Fiedler %.3f' % (cost(mi), cost(mi, order), cost(mi, order_k)))
-    print('    These are `DMRGCI.reorder = \'fiedler-mi\'` and `= \'fiedler\'` respectively; '
-          'the\n    solver applies the permutation itself and pulls every result back.')
+    print("    Same algorithm on the exchange integrals K_pq = |(pq|qp)|, no DMRG needed: %s" % order_k.tolist())
+    print(
+        "    judged by the MI above, sum I|p-q|:  canonical %.3f   MI-Fiedler %.3f   "
+        "K-Fiedler %.3f" % (cost(mi), cost(mi, order), cost(mi, order_k))
+    )
+    print(
+        "    These are `DMRGCI.reorder = 'fiedler-mi'` and `= 'fiedler'` respectively; "
+        "the\n    solver applies the permutation itself and pulls every result back."
+    )
 
-    print('\n    comparing at max_bond = %d, which is BELOW the ceiling so truncation is '
-          'real:' % args.bond)
+    print("\n    comparing at max_bond = %d, which is BELOW the ceiling so truncation is real:" % args.bond)
     rows = []
-    for label, (h, g) in (('canonical', (h1e, eri)), ('MI-Fiedler', (h1e_r, eri_r)),
-                          ('K-Fiedler', (h1e_k, eri_k))):
+    for label, (h, g) in (("canonical", (h1e, eri)), ("MI-Fiedler", (h1e_r, eri_r)), ("K-Fiedler", (h1e_k, eri_k))):
         s, e, tok = solve(mol, h, g, ecore, nelecas, args.bond)
         d = s.discarded_weight() or 0.0
         c = cost(numpy.asarray(s.mutual_information(), dtype=float))
         rows.append((label, e, d, s.sweeps_done(), c))
-        print('      %-10s E = %.12f   dw = %.3e   sweeps = %2d   sum I|p-q| = %.3f'
-              % (label, e, d, s.sweeps_done(), c))
+        print(
+            "      %-10s E = %.12f   dw = %.3e   sweeps = %2d   sum I|p-q| = %.3f" % (label, e, d, s.sweeps_done(), c)
+        )
         s.cleanup()
 
     e_can = rows[0][1]
     for label, e, dw_r, _, c in rows[1:]:
-        print('\n    %s - canonical:  dE = %+.3e Ha   dw %.2e -> %.2e   cost %.3f -> %.3f'
-              % (label, e - e_can, rows[0][2], dw_r, rows[0][4], c))
-    print('    Exact CI is invariant under this permutation, so a NEGATIVE dE is a free '
-          'improvement\n    and a positive one means the heuristic misfired on this case — '
-          'it is a heuristic,\n    and on a system whose canonical order is already good '
-          'there is nothing to win.')
-    print('\n    Also worth knowing: reordering is one of the untried candidates against the '
-          'trapping\n    in issue #5. It changes which fixed point the sweep finds, exactly '
-          'as warmup_bond does.')
+        print(
+            "\n    %s - canonical:  dE = %+.3e Ha   dw %.2e -> %.2e   cost %.3f -> %.3f"
+            % (label, e - e_can, rows[0][2], dw_r, rows[0][4], c)
+        )
+    print(
+        "    Exact CI is invariant under this permutation, so a NEGATIVE dE is a free "
+        "improvement\n    and a positive one means the heuristic misfired on this case — "
+        "it is a heuristic,\n    and on a system whose canonical order is already good "
+        "there is nothing to win."
+    )
+    print(
+        "\n    Also worth knowing: reordering is one of the untried candidates against the "
+        "trapping\n    in issue #5. It changes which fixed point the sweep finds, exactly "
+        "as warmup_bond does."
+    )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

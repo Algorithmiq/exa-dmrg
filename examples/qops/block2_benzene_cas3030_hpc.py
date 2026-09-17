@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import time
 
@@ -21,15 +23,15 @@ print(f"[ref] E_RHF = {mf.e_tot:.10f}", flush=True)
 
 
 NCAS, NELEC = 30, 30
-mc = mcscf.CASCI(mf, NCAS, NELEC)  
-h1e, ecore = mc.get_h1eff()                       
-g2e = ao2mo.restore(1, mc.get_h2eff(), NCAS)     
+mc = mcscf.CASCI(mf, NCAS, NELEC)
+h1e, ecore = mc.get_h1eff()
+g2e = ao2mo.restore(1, mc.get_h2eff(), NCAS)
 print(f"[ref] CAS({NELEC},{NCAS})  ncore={mc.ncore}  ecore(+frozen-core)={ecore:.10f}", flush=True)
 
 # ----------------------------------------------------------------------------- Block2 DMRG (SZ)
 from pyblock2.driver.core import DMRGDriver, SymmetryTypes
 
-#scratch = "./block2_scratch"
+# scratch = "./block2_scratch"
 scratch_dir = os.path.abspath("./tmp")
 n_threads = 56
 stack_gb = 256
@@ -49,12 +51,13 @@ ket = driver.get_random_mps(tag="KET", bond_dim=400, nroots=1)
 
 # Schedule: warm up at M=400/800, converge at M=1000; noise fades, then 0 for the final sweeps.
 bond_dims = [1000]
-noises    = [1e-4] * 4 + [1e-5] * 4 + [1e-6] * 4 + [0.0] * 10
-thrds     = [1e-10]
+noises = [1e-4] * 4 + [1e-5] * 4 + [1e-6] * 4 + [0.0] * 10
+thrds = [1e-10]
 
 t0 = time.time()
 energy = driver.dmrg(
-    mpo, ket,
+    mpo,
+    ket,
     n_sweeps=len(bond_dims),
     bond_dims=bond_dims,
     noises=noises,

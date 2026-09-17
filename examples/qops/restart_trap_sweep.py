@@ -104,61 +104,62 @@ reading a FAIL as a restart effect: a trial that was already trapped on H is a f
 precondition, not a counter-example.
 """
 
+from __future__ import annotations
+
 import os
 import sys
 
 import numpy
-from pyscf import gto, scf, mcscf, ao2mo, fci, lib
+from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                os.pardir, os.pardir, 'python'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
 # Import the extension without going through gpu_dmrg_scf: this harness drives the engine session
 # directly, and staying off the solver keeps it usable while the interface is being edited.
 # Search order matches utils._import_qops: an ordinary import first (so an explicit PYTHONPATH
 # wins), then QOPS_MODULEPATH, then <repo>/build. Prepending the fallback unconditionally would
 # shadow a deliberately chosen build directory with whatever stale artifact sits in build/.
 try:
-    import _dmrg_qops as q                                      # noqa: E402
+    import _dmrg_qops as q
 except ImportError:
-    for _p in (os.environ.get('QOPS_MODULEPATH', ''),
-               os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            os.pardir, os.pardir, 'build')):
+    for _p in (
+        os.environ.get("QOPS_MODULEPATH", ""),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "build"),
+    ):
         if _p and os.path.isdir(_p) and _p not in sys.path:
             sys.path.append(_p)
-    import _dmrg_qops as q                                      # noqa: E402
+    import _dmrg_qops as q
 
-TOL = 1e-7          # below this the two runs are the same state
-THETA = float(os.environ.get('THETA', 0.05))
-NSWEEP = int(os.environ.get('NSWEEP', 30))
+TOL = 1e-7  # below this the two runs are the same state
+THETA = float(os.environ.get("THETA", 0.05))
+NSWEEP = int(os.environ.get("NSWEEP", 30))
 E_CONV = 1e-10
 # NOISE applies to all three solves — the cold one, the trial's own convergence on H, and the
 # restart on H'. Noising only the restart would compare a clean run against one restarted from a
 # possibly-trapped chain, which is a different question.
 #     NOISE=1e-3,1e-3,1e-3,1e-3,1e-4,1e-4,1e-5,1e-5
-NOISE = [float(x) for x in os.environ.get('NOISE', '').replace(' ', '').split(',') if x]
+NOISE = [float(x) for x in os.environ.get("NOISE", "").replace(" ", "").split(",") if x]
 
 #  label                      atom                              basis      spin ncas nelec  M
 CELLS = [
     # --- the traps this repo already documents ---------------------------------------------
-    ('N2 stretched septet',   'N 0 0 0; N 0 0 2.0',             'sto-3g',   0,  6,  6,   64),
-    ('OH blind spot',         'O 0 0 0; H 0 0 .97',             '6-31G',    1,  6,  7,   32),
-    ('OH doublet ceiling',    'O 0 0 0; H 0 0 .97',             '6-31G',    1,  6,  7,   64),
-    ('N2 ccpvdz traps-always', 'N 0 0 0; N 0 0 2.0',            'cc-pvdz',  0, 10, 10,   64),
+    ("N2 stretched septet", "N 0 0 0; N 0 0 2.0", "sto-3g", 0, 6, 6, 64),
+    ("OH blind spot", "O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7, 32),
+    ("OH doublet ceiling", "O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7, 64),
+    ("N2 ccpvdz traps-always", "N 0 0 0; N 0 0 2.0", "cc-pvdz", 0, 10, 10, 64),
     # --- truncated, and well-behaved controls ----------------------------------------------
-    ('H2O 6-31G trunc M=16',  'O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', '6-31G',
-                                                                            0,  6,  8,   16),
-    ('H2O 6-31G trunc M=24',  'O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', '6-31G',
-                                                                            0,  6,  8,   24),
-    ('N2 sto3g equilibrium',  'N 0 0 0; N 0 0 1.1',             'sto-3g',   0,  6,  6,   64),
-    ('O2 triplet',            'O 0 0 .604; O 0 0 -.604',        '6-31G',    2,  6,  8,   64),
-    ('N2 ccpvdz stretch M=48', 'N 0 0 0; N 0 0 1.6',            'cc-pvdz',  0, 10, 10,   48),
-    ('N2 ccpvdz stretch M=96', 'N 0 0 0; N 0 0 1.6',            'cc-pvdz',  0, 10, 10,   96),
+    ("H2O 6-31G trunc M=16", "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", "6-31G", 0, 6, 8, 16),
+    ("H2O 6-31G trunc M=24", "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", "6-31G", 0, 6, 8, 24),
+    ("N2 sto3g equilibrium", "N 0 0 0; N 0 0 1.1", "sto-3g", 0, 6, 6, 64),
+    ("O2 triplet", "O 0 0 .604; O 0 0 -.604", "6-31G", 2, 6, 8, 64),
+    ("N2 ccpvdz stretch M=48", "N 0 0 0; N 0 0 1.6", "cc-pvdz", 0, 10, 10, 48),
+    ("N2 ccpvdz stretch M=96", "N 0 0 0; N 0 0 1.6", "cc-pvdz", 0, 10, 10, 96),
 ]
 
 
 def givens(n, theta):
     """Orthogonal to machine precision by construction. An approximate matrix exponential would
-    leak into the rotation-invariance ground truth and be indistinguishable from a trial effect."""
+    leak into the rotation-invariance ground truth and be indistinguishable from a trial effect.
+    """
     u = numpy.eye(n)
     c, s = numpy.cos(theta), numpy.sin(theta)
     for p in range(n - 1):
@@ -168,24 +169,26 @@ def givens(n, theta):
 
 
 def rotate(h1, g2, u):
-    return (numpy.ascontiguousarray(u.T @ h1 @ u),
-            numpy.ascontiguousarray(numpy.einsum('pqrs,pi,qj,rk,sl->ijkl', g2, u, u, u, u,
-                                                 optimize=True)))
+    return (
+        numpy.ascontiguousarray(u.T @ h1 @ u),
+        numpy.ascontiguousarray(numpy.einsum("pqrs,pi,qj,rk,sl->ijkl", g2, u, u, u, u, optimize=True)),
+    )
 
 
 rows = []
-print('%-24s %5s  %13s %13s %13s  %10s  %5s %5s %5s  %s'
-      % ('cell', 'M', 'cold-exact', 'onH-exact', 'trial-exact', 'trial-cold',
-         'S2c', 'S2h', 'S2s', 'verdict'))
-print('-' * 132)
+print(
+    "%-24s %5s  %13s %13s %13s  %10s  %5s %5s %5s  %s"
+    % ("cell", "M", "cold-exact", "onH-exact", "trial-exact", "trial-cold", "S2c", "S2h", "S2s", "verdict")
+)
+print("-" * 132)
 
 for label, atom, basis, spin, ncas, nelec, M in CELLS:
     mol = gto.M(atom=atom, basis=basis, spin=spin, verbose=0)
-    mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol))
+    mf = scf.RHF(mol) if spin == 0 else scf.ROHF(mol)
     mf.conv_tol = 1e-12
     mf.run()
     mc = mcscf.CASCI(mf, ncas, nelec)
-    with lib.with_omp_threads(1):        # issue #6 — see the module docstring
+    with lib.with_omp_threads(1):  # issue #6 — see the module docstring
         h1, ecore = mc.get_h1eff()
         g2 = ao2mo.restore(1, mc.get_h2eff(), ncas)
     h1 = numpy.ascontiguousarray(h1)
@@ -209,38 +212,37 @@ for label, atom, basis, spin, ncas, nelec, M in CELLS:
     # misread (see the docstring).
     e_onH, _ = trial.compute(M, NSWEEP, e_conv=E_CONV, noise=NOISE)
     s2_onH = trial.measure_s2()
-    e_trial, _ = trial.restart(h1r, g2r, ecore, na + nb, na - nb, M, NSWEEP, e_conv=E_CONV,
-                             noise=NOISE)
+    e_trial, _ = trial.restart(h1r, g2r, ecore, na + nb, na - nb, M, NSWEEP, e_conv=E_CONV, noise=NOISE)
     s2_trial = trial.measure_s2()
     trial.cleanup()
 
     d_cold, d_trial, d_rel = e_cold - e_exact, e_trial - e_exact, e_trial - e_cold
     if d_rel > TOL:
-        verdict = 'FAIL trial is higher'
+        verdict = "FAIL trial is higher"
     elif d_cold > 1e-6 and d_trial < 1e-6:
-        verdict = 'ESCAPE'
+        verdict = "ESCAPE"
     elif d_cold > 1e-6 and d_trial > 1e-6:
-        verdict = 'trap (both)' + (' trial better' if d_rel < -TOL else '')
+        verdict = "trap (both)" + (" trial better" if d_rel < -TOL else "")
     elif d_rel < -TOL:
-        verdict = 'trial better'
+        verdict = "trial better"
     else:
-        verdict = 'same'
+        verdict = "same"
     rows.append((label, verdict, d_rel))
-    print('%-24s %5d  %+13.3e %+13.3e %+13.3e  %+10.2e  %5.2f %5.2f %5.2f  %s'
-          % (label, M, d_cold, e_onH - e_exact, d_trial, d_rel, s2_cold, s2_onH, s2_trial,
-             verdict))
+    print(
+        "%-24s %5d  %+13.3e %+13.3e %+13.3e  %+10.2e  %5.2f %5.2f %5.2f  %s"
+        % (label, M, d_cold, e_onH - e_exact, d_trial, d_rel, s2_cold, s2_onH, s2_trial, verdict)
+    )
 
-print('-' * 132)
-fails = [r for r in rows if r[1].startswith('FAIL')]
-print('%d cells; %d escapes, %d trial-better, %d FAIL'
-      % (len(rows),
-         sum(1 for r in rows if r[1] == 'ESCAPE'),
-         sum(1 for r in rows if 'trial better' in r[1]),
-         len(fails)))
+print("-" * 132)
+fails = [r for r in rows if r[1].startswith("FAIL")]
+print(
+    "%d cells; %d escapes, %d trial-better, %d FAIL"
+    % (len(rows), sum(1 for r in rows if r[1] == "ESCAPE"), sum(1 for r in rows if "trial better" in r[1]), len(fails))
+)
 if fails:
     print()
-    print('counter-examples — mps_restart must stay opt-in:')
+    print("counter-examples — mps_restart must stay opt-in:")
     for label, _, d in fails:
-        print('  %-24s the trial landed %+.3e above cold' % (label, d))
+        print("  %-24s the trial landed %+.3e above cold" % (label, d))
     sys.exit(1)
-print('No cell where a trial landed higher than a cold start.')
+print("No cell where a trial landed higher than a cold start.")

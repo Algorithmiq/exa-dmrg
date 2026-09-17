@@ -12,10 +12,11 @@ Run inside the container:
     ./local/scripts/dev.sh exec 'DMRG_QOPS_GPU=1 PYTHONPATH=build python -u examples/qops/uhf_check.py'
 """
 
-import numpy as np
-from pyscf import ao2mo, fci, gto, scf
+from __future__ import annotations
 
 import _dmrg_qops as q
+import numpy as np
+from pyscf import ao2mo, fci, gto, scf
 
 BD, SW = 400, 4
 
@@ -39,12 +40,10 @@ def build_o2_uhf():
     gaa = restore4(ao2mo.kernel(mol, Ca), n)
     gbb = restore4(ao2mo.kernel(mol, Cb), n)
     # mixed block (electron-1 = alpha, electron-2 = beta): (pq|rs) with pq in Ca, rs in Cb.
-    gab = np.ascontiguousarray(
-        ao2mo.general(mol, (Ca, Ca, Cb, Cb), compact=False).reshape(n, n, n, n), dtype=float)
+    gab = np.ascontiguousarray(ao2mo.general(mol, (Ca, Ca, Cb, Cb), compact=False).reshape(n, n, n, n), dtype=float)
     # FCI reference (basis-invariant): the exact triplet energy, built in the alpha-MO basis.
     e_fci = fci.direct_spin1.kernel(ha, gaa, n, (na, nb), ecore=ec)[0]
-    return dict(n=n, na=na, nb=nb, two_sz=two_sz, ec=ec,
-                ha=ha, hb=hb, gaa=gaa, gbb=gbb, gab=gab, e_fci=e_fci)
+    return dict(n=n, na=na, nb=nb, two_sz=two_sz, ec=ec, ha=ha, hb=hb, gaa=gaa, gbb=gbb, gab=gab, e_fci=e_fci)
 
 
 # ---------------------------------------------------------------- 1. degenerate (alpha == beta)
@@ -63,20 +62,25 @@ def degenerate_check():
     du = q.Dmrg(h, h, g, g, g, ec, ne, 0, gpu=True)
     e_u, _ = du.compute(BD, SW)
     du.cleanup()
-    print(f"[degenerate] N2/STO-3G restricted={e_r:.10f}  uhf(alpha=beta)={e_u:.10f}  "
-          f"dE={abs(e_r - e_u):.2e}", flush=True)
+    print(
+        f"[degenerate] N2/STO-3G restricted={e_r:.10f}  uhf(alpha=beta)={e_u:.10f}  dE={abs(e_r - e_u):.2e}", flush=True
+    )
     return abs(e_r - e_u)
 
 
 # ---------------------------------------------------------------- 2. real UHF vs FCI (O2 triplet)
 def uhf_vs_fci(o2):
-    drv = q.Dmrg(o2["ha"], o2["hb"], o2["gaa"], o2["gab"], o2["gbb"],
-                 o2["ec"], o2["na"] + o2["nb"], o2["two_sz"], gpu=True)
+    drv = q.Dmrg(
+        o2["ha"], o2["hb"], o2["gaa"], o2["gab"], o2["gbb"], o2["ec"], o2["na"] + o2["nb"], o2["two_sz"], gpu=True
+    )
     e_qops, _ = drv.compute(BD, SW)
     s2 = drv.measure_s2()  # the UHF spin-contamination check the session provides on demand
     drv.cleanup()
-    print(f"[uhf-vs-fci] O2/STO-3G triplet  qops_uhf={e_qops:.10f}  FCI={o2['e_fci']:.10f}  "
-          f"dE={abs(e_qops - o2['e_fci']):.2e}  <S^2>={s2:.6f}", flush=True)
+    print(
+        f"[uhf-vs-fci] O2/STO-3G triplet  qops_uhf={e_qops:.10f}  FCI={o2['e_fci']:.10f}  "
+        f"dE={abs(e_qops - o2['e_fci']):.2e}  <S^2>={s2:.6f}",
+        flush=True,
+    )
     return abs(e_qops - o2["e_fci"])
 
 
@@ -85,5 +89,7 @@ if __name__ == "__main__":
     d = degenerate_check()
     f = uhf_vs_fci(o2)
     ok = d < 1e-8 and f < 1e-5
-    print(f"\n[uhf_check] degenerate dE={d:.2e} (<1e-8), uhf-vs-FCI dE={f:.2e} (<1e-5)"
-          f"  => {'PASS' if ok else 'FAIL'}", flush=True)
+    print(
+        f"\n[uhf_check] degenerate dE={d:.2e} (<1e-8), uhf-vs-FCI dE={f:.2e} (<1e-5)  => {'PASS' if ok else 'FAIL'}",
+        flush=True,
+    )

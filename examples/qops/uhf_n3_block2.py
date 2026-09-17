@@ -11,13 +11,14 @@ FCI energy in this basis). Run inside the container:
     ./local/scripts/dev.sh exec 'DMRG_QOPS_GPU=1 PYTHONPATH=build python -u examples/qops/uhf_n3_block2.py'
 """
 
+from __future__ import annotations
+
 import os
 import time
 
+import _dmrg_qops as q
 import numpy as np
 from pyscf import ao2mo, gto, scf
-
-import _dmrg_qops as q
 
 BD, NSW = int(os.getenv("N3_BD", "300")), 5  # override the bond dimension with N3_BD
 
@@ -27,11 +28,11 @@ hgt = a * np.sqrt(3.0) / 2.0
 mol = gto.M(
     atom=[["N", (0.0, 0.0, 0.0)], ["N", (a, 0.0, 0.0)], ["N", (a / 2, hgt, 0.0)]],
     basis="sto-3g",
-    spin=1,        # 2*Sz: neutral N3 (21 e-) is a doublet
+    spin=1,  # 2*Sz: neutral N3 (21 e-) is a doublet
     verbose=0,
 )
 norb = mol.nao_nr()
-na, nb = mol.nelec       # (11, 10)
+na, nb = mol.nelec  # (11, 10)
 nelec = na + nb
 two_sz = na - nb
 ecore = float(mol.energy_nuc())
@@ -45,10 +46,14 @@ gaa = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, Ca), norb), dtype=
 gbb = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, Cb), norb), dtype=float)
 # mixed block (electron-1 = alpha, electron-2 = beta): (pq|rs) with pq in Ca, rs in Cb.
 gab = np.ascontiguousarray(
-    ao2mo.general(mol, (Ca, Ca, Cb, Cb), compact=False).reshape(norb, norb, norb, norb), dtype=float)
+    ao2mo.general(mol, (Ca, Ca, Cb, Cb), compact=False).reshape(norb, norb, norb, norb), dtype=float
+)
 
-print(f"N3 triangle: norb={norb} nelec={nelec} (na={na}, nb={nb}) 2Sz={two_sz} "
-      f"E_UHF={mf.e_tot:.8f}  <S^2>={mf.spin_square()[0]:.4f}", flush=True)
+print(
+    f"N3 triangle: norb={norb} nelec={nelec} (na={na}, nb={nb}) 2Sz={two_sz} "
+    f"E_UHF={mf.e_tot:.8f}  <S^2>={mf.spin_square()[0]:.4f}",
+    flush=True,
+)
 print(f"DMRG: bond_dim={BD}  sweeps={NSW}\n", flush=True)
 
 noises = [1e-4] * 3 + [0.0] * (NSW - 3)
@@ -66,23 +71,34 @@ try:
     t_mpo = time.time() - t
     ket = drv.get_random_mps(tag="KET", bond_dim=BD)
     t = time.time()
-    e_b2 = drv.dmrg(mpo, ket, n_sweeps=NSW, bond_dims=[BD] * NSW, noises=noises,
-                    thrds=[1e-9] * NSW, iprint=0)
+    e_b2 = drv.dmrg(mpo, ket, n_sweeps=NSW, bond_dims=[BD] * NSW, noises=noises, thrds=[1e-9] * NSW, iprint=0)
     t_sw = time.time() - t
-    print(f"Block2: MPO {t_mpo:.2f}s | {NSW} sweeps {t_sw:.2f}s ({t_sw / NSW:.2f}s/sw) "
-          f"| E={e_b2:.10f}", flush=True)
+    print(f"Block2: MPO {t_mpo:.2f}s | {NSW} sweeps {t_sw:.2f}s ({t_sw / NSW:.2f}s/sw) | E={e_b2:.10f}", flush=True)
     # Release Block2's MPO/MPS/driver so qops does not run alongside both engines' working sets.
     del mpo, ket, drv
 except Exception as ex:
     print("Block2 failed:", repr(ex), flush=True)
 import gc
+
 gc.collect()
 
 # ---------------------------------------------------------------- qops (UHF, out-of-core)
 print("\n=== qops (UHF, OOC) ===", flush=True)
-drv = q.Dmrg(ha, hb, gaa, gab, gbb, ecore, nelec, two_sz,
-             gpu=True, ooc=True, n_threads=4, profiling=1,
-             scratch_dir="/tmp/qops_n3_ooc")
+drv = q.Dmrg(
+    ha,
+    hb,
+    gaa,
+    gab,
+    gbb,
+    ecore,
+    nelec,
+    two_sz,
+    gpu=True,
+    ooc=True,
+    n_threads=4,
+    profiling=1,
+    scratch_dir="/tmp/qops_n3_ooc",
+)
 t = time.time()
 e_q, dw_q = drv.compute(BD, NSW)
 t_q = time.time() - t

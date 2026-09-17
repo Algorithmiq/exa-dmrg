@@ -14,8 +14,9 @@ non-reproducible (issue #6), and which fixed point a truncated run settles into 
 the integral bytes. Setup (`pip install -e python/`) as in simple_casci.py.
 """
 
-import pyscf
+from __future__ import annotations
 
+import pyscf
 from gpu_dmrg_scf import DMRGCASCI
 
 # Must be shorter than n_sweeps (default 20) or the solver raises: the retained MPS of a
@@ -24,12 +25,9 @@ from gpu_dmrg_scf import DMRGCASCI
 # sweeps and both must be clean, so the earliest sweep that can converge is len(NOISE) + 2.
 NOISE = [1e-4] * 4 + [1e-5] * 2
 
-mol = pyscf.M(
-    atom='O 0 0 0; O 0 0 1.2',
-    basis='ccpvdz',
-    spin=2)
+mol = pyscf.M(atom="O 0 0 0; O 0 0 1.2", basis="ccpvdz", spin=2)
 
-myhf = mol.RHF().run()        # spin != 0, so pyscf gives ROHF: one spatial orbital set
+myhf = mol.RHF().run()  # spin != 0, so pyscf gives ROHF: one spatial orbital set
 
 # 6 orbitals, 8 electrons -> nelecas = (5, 3) at 2Sz = 2
 mycas_ref = myhf.CASCI(6, 8).run()
@@ -37,15 +35,18 @@ mycas_ref = myhf.CASCI(6, 8).run()
 plain = DMRGCASCI(myhf, 6, 8, max_bond=64).run()
 
 noisy = DMRGCASCI(myhf, 6, 8, max_bond=64)
-noisy.fcisolver.noise = NOISE          # the only difference
+noisy.fcisolver.noise = NOISE  # the only difference
 noisy.run()
 
 # Comparison
-print('Reference CASCI energy: %.12f' % mycas_ref.e_tot)
-print('GPU DMRGCI, no noise:   %.12f  (dE %.2e, %d sweeps)'
-      % (plain.e_tot, abs(mycas_ref.e_tot - plain.e_tot), plain.fcisolver.sweeps_done()))
-print('GPU DMRGCI, noise:      %.12f  (dE %.2e, %d sweeps)'
-      % (noisy.e_tot, abs(mycas_ref.e_tot - noisy.e_tot), noisy.fcisolver.sweeps_done()))
-print('Schedule: %s' % NOISE)
-print('<S^2> (measured, SZ engine): %.6f'
-      % noisy.fcisolver.spin_square(noisy.ci, 6, noisy.nelecas)[0])
+print("Reference CASCI energy: %.12f" % mycas_ref.e_tot)
+print(
+    "GPU DMRGCI, no noise:   %.12f  (dE %.2e, %d sweeps)"
+    % (plain.e_tot, abs(mycas_ref.e_tot - plain.e_tot), plain.fcisolver.sweeps_done())
+)
+print(
+    "GPU DMRGCI, noise:      %.12f  (dE %.2e, %d sweeps)"
+    % (noisy.e_tot, abs(mycas_ref.e_tot - noisy.e_tot), noisy.fcisolver.sweeps_done())
+)
+print("Schedule: %s" % NOISE)
+print("<S^2> (measured, SZ engine): %.6f" % noisy.fcisolver.spin_square(noisy.ci, 6, noisy.nelecas)[0])

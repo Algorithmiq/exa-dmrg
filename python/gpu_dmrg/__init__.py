@@ -12,8 +12,16 @@ importable and testable on a machine with neither.
 `gpu_dmrg_scf` remains as a top-level shim re-exporting the names below.
 """
 
-from .scf import (DMRGCASCI, DMRGCI, DMRGSCF, analyze_convergence, rdm_energy_residual,
-                  spin_square, sync_orbitals)
+from __future__ import annotations
 
-__all__ = ['DMRGCI', 'DMRGSCF', 'DMRGCASCI', 'spin_square', 'sync_orbitals',
-           'analyze_convergence', 'rdm_energy_residual']
+from .scf import DMRGCASCI, DMRGCI, DMRGSCF, analyze_convergence, rdm_energy_residual, spin_square, sync_orbitals
+
+__all__ = [
+    "DMRGCASCI",
+    "DMRGCI",
+    "DMRGSCF",
+    "analyze_convergence",
+    "rdm_energy_residual",
+    "spin_square",
+    "sync_orbitals",
+]

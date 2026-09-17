@@ -20,17 +20,17 @@ from unittest import mock
 import numpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import requires_engine                          # noqa: E402
+from _common import requires_engine
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                '..', '..', 'python'))
-import gpu_dmrg_scf                                          # noqa: E402
-from gpu_dmrg_scf import DMRGCI                              # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+import gpu_dmrg_scf
+from gpu_dmrg_scf import DMRGCI
 
 NORB, NELEC = 4, (2, 2)
 
 
 # ------------------------------------------------------------------ the recording stub
+
 
 class StubDmrg:
     """`_dmrg_qops.Dmrg` reduced to what `_solve` touches, recording init/compute/restart.
@@ -39,20 +39,19 @@ class StubDmrg:
     beats a Mock here) plus `restart` and `has_mps`, which is what this file is about.
     """
 
-    calls = []          # class-level: one list across a whole test, in call order
+    calls = []  # class-level: one list across a whole test, in call order
 
     def __init__(self, *args, **kwargs):
-        StubDmrg.calls.append(dict(kind='init', args=args, kwargs=kwargs))
+        StubDmrg.calls.append(dict(kind="init", args=args, kwargs=kwargs))
         self._alive = False
 
     def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
-        StubDmrg.calls.append(dict(kind='compute', max_bond=max_bond, n_sweeps=n_sweeps,
-                                   noise=list(noise)))
+        StubDmrg.calls.append(dict(kind="compute", max_bond=max_bond, n_sweeps=n_sweeps, noise=list(noise)))
         self._alive = True
         return -1.25, 3e-4
 
     def restart(self, *args, **kwargs):
-        StubDmrg.calls.append(dict(kind='restart', args=args, kwargs=kwargs))
+        StubDmrg.calls.append(dict(kind="restart", args=args, kwargs=kwargs))
         self._alive = True
         return -1.30, 2e-4
 
@@ -78,14 +77,14 @@ class RestartEligibility(unittest.TestCase):
 
     def setUp(self):
         StubDmrg.calls = []
-        patcher = mock.patch.object(gpu_dmrg_scf, '_import_qops', return_value=StubModule)
+        patcher = mock.patch.object(gpu_dmrg_scf, "_import_qops", return_value=StubModule)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.h1e = numpy.zeros((NORB, NORB))
         self.eri = numpy.zeros((NORB,) * 4)
 
     def kinds(self):
-        return [c['kind'] for c in StubDmrg.calls]
+        return [c["kind"] for c in StubDmrg.calls]
 
     def solve(self, sol, norb=NORB, nelec=NELEC):
         h1e = numpy.zeros((norb, norb))
@@ -97,26 +96,26 @@ class RestartEligibility(unittest.TestCase):
         self.assertFalse(sol.mps_restart)
         self.solve(sol)
         self.solve(sol)
-        self.assertEqual(self.kinds(), ['init', 'compute', 'init', 'compute'])
+        self.assertEqual(self.kinds(), ["init", "compute", "init", "compute"])
 
     def test_the_knob_predates_the_keys_freeze(self):
         # PySCF's check_sanity warns about attributes that are not in _keys. Every knob the
         # solver owns must be assigned before the freeze; this is the cheap check that it was.
         sol = DMRGCI()
-        self.assertIn('mps_restart', sol._keys)
+        self.assertIn("mps_restart", sol._keys)
 
     def test_on_the_second_call_restarts_instead_of_rebuilding(self):
         sol = DMRGCI()
         sol.mps_restart = True
         self.solve(sol)
         self.solve(sol)
-        self.assertEqual(self.kinds(), ['init', 'compute', 'restart'])
+        self.assertEqual(self.kinds(), ["init", "compute", "restart"])
 
     def test_the_first_call_can_never_restart(self):
         sol = DMRGCI()
         sol.mps_restart = True
         self.solve(sol)
-        self.assertEqual(self.kinds(), ['init', 'compute'])
+        self.assertEqual(self.kinds(), ["init", "compute"])
 
     def test_the_noise_schedule_reaches_the_restart_too(self):
         """A restarted solve is the one that most needs a schedule — it begins inside whatever
@@ -127,10 +126,10 @@ class RestartEligibility(unittest.TestCase):
         sol.noise = [1e-3, 1e-4]
         self.solve(sol)
         self.solve(sol)
-        compute = [c for c in StubDmrg.calls if c['kind'] == 'compute'][0]
-        restart = [c for c in StubDmrg.calls if c['kind'] == 'restart'][0]
-        self.assertEqual(compute['noise'], [1e-3, 1e-4])
-        self.assertEqual(list(restart['kwargs']['noise']), [1e-3, 1e-4])
+        compute = [c for c in StubDmrg.calls if c["kind"] == "compute"][0]
+        restart = [c for c in StubDmrg.calls if c["kind"] == "restart"][0]
+        self.assertEqual(compute["noise"], [1e-3, 1e-4])
+        self.assertEqual(list(restart["kwargs"]["noise"]), [1e-3, 1e-4])
 
     def test_a_different_active_space_does_not_restart(self):
         # The isometry chain has one tensor per site, so a different orbital count cannot
@@ -139,7 +138,7 @@ class RestartEligibility(unittest.TestCase):
         sol.mps_restart = True
         self.solve(sol, norb=NORB)
         self.solve(sol, norb=NORB + 1, nelec=(2, 2))
-        self.assertEqual(self.kinds(), ['init', 'compute', 'init', 'compute'])
+        self.assertEqual(self.kinds(), ["init", "compute", "init", "compute"])
 
     def test_a_different_spin_sector_does_not_restart(self):
         sol = DMRGCI()
@@ -147,7 +146,7 @@ class RestartEligibility(unittest.TestCase):
         self.solve(sol, nelec=(2, 2))
         sol.spin = 2
         self.solve(sol, nelec=(3, 1))
-        self.assertEqual(self.kinds(), ['init', 'compute', 'init', 'compute'])
+        self.assertEqual(self.kinds(), ["init", "compute", "init", "compute"])
 
     def test_switching_integral_flavour_does_not_restart(self):
         """`restart()` cannot switch flavour: its two overloads take different arguments, so a
@@ -156,11 +155,11 @@ class RestartEligibility(unittest.TestCase):
         only thing that can tell the two calls apart."""
         sol = DMRGCI()
         sol.mps_restart = True
-        self.solve(sol, nelec=(2, 2))                       # restricted
+        self.solve(sol, nelec=(2, 2))  # restricted
         h = numpy.zeros((NORB, NORB))
         g = numpy.zeros((NORB,) * 4)
         sol.kernel((h, h), (g, g, g), NORB, (2, 2), ecore=0.0)
-        self.assertEqual(self.kinds(), ['init', 'compute', 'init', 'compute'])
+        self.assertEqual(self.kinds(), ["init", "compute", "init", "compute"])
 
     def test_the_same_flavour_twice_still_restarts(self):
         """The complement, so the refusal above is about the switch and not about the
@@ -171,7 +170,7 @@ class RestartEligibility(unittest.TestCase):
         g = numpy.zeros((NORB,) * 4)
         for _ in range(2):
             sol.kernel((h, h), (g, g, g), NORB, (2, 2), ecore=0.0)
-        self.assertEqual(self.kinds(), ['init', 'compute', 'restart'])
+        self.assertEqual(self.kinds(), ["init", "compute", "restart"])
 
     def test_cleanup_makes_the_next_call_cold(self):
         sol = DMRGCI()
@@ -179,7 +178,7 @@ class RestartEligibility(unittest.TestCase):
         self.solve(sol)
         sol.cleanup()
         self.solve(sol)
-        self.assertEqual(self.kinds(), ['init', 'compute', 'init', 'compute'])
+        self.assertEqual(self.kinds(), ["init", "compute", "init", "compute"])
 
     def test_a_changed_orbital_order_does_not_restart(self):
         """The silent-corruption case. A permutation that changes between calls remaps every
@@ -187,7 +186,7 @@ class RestartEligibility(unittest.TestCase):
         dimensions, which is why nothing downstream would catch it."""
         sol = DMRGCI()
         sol.mps_restart = True
-        sol.reorder = 'fiedler'
+        sol.reorder = "fiedler"
         # A non-trivial exchange matrix so 'fiedler' produces a real permutation, and a
         # different one on the second call.
         eri1 = numpy.zeros((NORB,) * 4)
@@ -202,16 +201,17 @@ class RestartEligibility(unittest.TestCase):
         sol.kernel(h, eri2, NORB, NELEC, ecore=0.0)
         order2 = tuple(sol._order.tolist())
         if order1 == order2:
-            self.skipTest('the two exchange matrices gave the same Fiedler order; the case '
-                          'this test is about did not arise')
-        self.assertEqual(self.kinds(), ['init', 'compute', 'init', 'compute'])
+            self.skipTest(
+                "the two exchange matrices gave the same Fiedler order; the case this test is about did not arise"
+            )
+        self.assertEqual(self.kinds(), ["init", "compute", "init", "compute"])
 
     def test_a_stable_orbital_order_still_restarts(self):
         """The complement: reordering is not by itself a reason to refuse. approx_kernel reuses
         the kernel permutation, so the chain is unchanged and the restart is legal."""
         sol = DMRGCI()
         sol.mps_restart = True
-        sol.reorder = 'fiedler'
+        sol.reorder = "fiedler"
         eri = numpy.zeros((NORB,) * 4)
         for i in range(NORB):
             for j in range(NORB):
@@ -219,10 +219,11 @@ class RestartEligibility(unittest.TestCase):
         h = numpy.zeros((NORB, NORB))
         sol.kernel(h, eri, NORB, NELEC, ecore=0.0)
         sol.approx_kernel(h, eri, NORB, NELEC, ecore=0.0)
-        self.assertEqual(self.kinds(), ['init', 'compute', 'restart'])
+        self.assertEqual(self.kinds(), ["init", "compute", "restart"])
 
 
 # ------------------------------------------------------------------ real solves
+
 
 @requires_engine
 class RestartAgreesWithCold(unittest.TestCase):
@@ -235,11 +236,12 @@ class RestartAgreesWithCold(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from pyscf import gto, scf, mcscf, ao2mo, lib
-        mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='6-31g', verbose=0)
+        from pyscf import ao2mo, gto, lib, mcscf, scf
+
+        mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="6-31g", verbose=0)
         mf = scf.RHF(mol).run()
         mc = mcscf.CASCI(mf, 6, 6)
-        with lib.with_omp_threads(1):        # issue #6: get_h1eff is not reproducible threaded
+        with lib.with_omp_threads(1):  # issue #6: get_h1eff is not reproducible threaded
             h1, ecore = mc.get_h1eff()
             g2 = ao2mo.restore(1, mc.get_h2eff(), 6)
         cls.h1 = numpy.ascontiguousarray(h1)
@@ -274,7 +276,7 @@ class RestartAgreesWithCold(unittest.TestCase):
             cold.kernel(self.h1, self.g2, 6, (3, 3), ecore=self.ecore)
             dm_cold = cold.make_rdm1(None, 6, (3, 3))
             warm.kernel(self.h1, self.g2, 6, (3, 3), ecore=self.ecore)
-            warm.kernel(self.h1, self.g2, 6, (3, 3), ecore=self.ecore)   # this one restarts
+            warm.kernel(self.h1, self.g2, 6, (3, 3), ecore=self.ecore)  # this one restarts
             dm_warm = warm.make_rdm1(None, 6, (3, 3))
             self.assertLess(numpy.abs(dm_warm - dm_cold).max(), 1e-6)
         finally:
@@ -282,5 +284,5 @@ class RestartAgreesWithCold(unittest.TestCase):
             warm.cleanup()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

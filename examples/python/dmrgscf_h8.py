@@ -59,34 +59,35 @@ is built twice only so the two runs log to different files. Both are kept so the
 scripts can be diffed side by side.
 """
 
+from __future__ import annotations
+
 import os
 import sys
 
 from pyscf import gto, mcscf, scf
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                '..', '..', 'python'))
-from gpu_dmrg_scf import DMRGCI, DMRGSCF  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+from gpu_dmrg_scf import DMRGCI, DMRGSCF
 
 # ------------------------------------------------------------------ DMRG solver
 b = 1.4
 mol = gto.Mole()
 mol.build(
     verbose=7,
-    output='out-dmrgci',
-    atom=[['H', (0., 0., i - 3.5)] for i in range(8)],
-    basis={'H': 'sto-3g'},
-    symmetry=True
+    output="out-dmrgci",
+    atom=[["H", (0.0, 0.0, i - 3.5)] for i in range(8)],
+    basis={"H": "sto-3g"},
+    symmetry=True,
 )
 m = scf.RHF(mol)
 m.scf()
 
 mc = DMRGSCF(m, 4, 4)
-mc.fcisolver.e_conv = 1e-9          # dmrgscf: mc.fcisolver.tol = 1e-9
+mc.fcisolver.e_conv = 1e-9  # dmrgscf: mc.fcisolver.tol = 1e-9
 emc_1 = mc.mc2step()[0]
 
 mc = mcscf.CASCI(m, 4, 4)
-mc.fcisolver = DMRGCI(mol)          # dmrgscf also set .scheduleSweeps = []
+mc.fcisolver = DMRGCI(mol)  # dmrgscf also set .scheduleSweeps = []
 emc_0 = mc.casci()[0]
 
 # --------------------------------------------------------------- pyscf reference
@@ -94,10 +95,10 @@ b = 1.4
 mol = gto.Mole()
 mol.build(
     verbose=7,
-    output='out-casscf',
-    atom=[['H', (0., 0., i - 3.5)] for i in range(8)],
-    basis={'H': 'sto-3g'},
-    symmetry=True
+    output="out-casscf",
+    atom=[["H", (0.0, 0.0, i - 3.5)] for i in range(8)],
+    basis={"H": "sto-3g"},
+    symmetry=True,
 )
 m = scf.RHF(mol)
 m.scf()
@@ -108,7 +109,7 @@ emc_1ref = mc.mc2step()[0]
 mc = mcscf.CASCI(m, 4, 4)
 emc_0ref = mc.casci()[0]
 
-print('DMRGCI  = %.15g CASCI  = %.15g' % (emc_0, emc_0ref))
-print('DMRGSCF = %.15g CASSCF = %.15g' % (emc_1, emc_1ref))
-print('dE(CASCI)  = %.2e' % abs(emc_0 - emc_0ref))
-print('dE(CASSCF) = %.2e' % abs(emc_1 - emc_1ref))
+print("DMRGCI  = %.15g CASCI  = %.15g" % (emc_0, emc_0ref))
+print("DMRGSCF = %.15g CASSCF = %.15g" % (emc_1, emc_1ref))
+print("dE(CASCI)  = %.2e" % abs(emc_0 - emc_0ref))
+print("dE(CASSCF) = %.2e" % abs(emc_1 - emc_1ref))

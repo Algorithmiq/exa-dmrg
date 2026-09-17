@@ -61,14 +61,13 @@ import io
 import unittest
 
 import numpy
-from pyscf import gto, mcscf, scf
-
 from _common import rdm_energy_residual, rdm_tolerance, requires_engine
 from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
+from pyscf import gto, mcscf, scf
 
 # Restricted: the molecule, basis and active space of test_restricted_dmrgci_N2.py.
 NCAS, NELECAS = 4, 4
-MAX_BOND = 4 ** (NCAS // 2)              # 16: exact for 4 active orbitals, so dw == 0
+MAX_BOND = 4 ** (NCAS // 2)  # 16: exact for 4 active orbitals, so dw == 0
 BOND = 1.4
 
 # Unrestricted: O2 triplet, the cheap STO-3G version of test_unrestricted_dmrgci_O2.py's
@@ -79,26 +78,25 @@ _MF = {}
 
 
 def restricted_mf():
-    if 'r' not in _MF:
-        mol = gto.M(atom=[['N', (0, 0, -BOND / 2)], ['N', (0, 0, BOND / 2)]],
-                    basis='ccpvdz', verbose=0)
+    if "r" not in _MF:
+        mol = gto.M(atom=[["N", (0, 0, -BOND / 2)], ["N", (0, 0, BOND / 2)]], basis="ccpvdz", verbose=0)
         mf = scf.RHF(mol)
         mf.verbose = 0
         mf.conv_tol = 1e-12
         mf.kernel()
-        _MF['r'] = mf
-    return _MF['r']
+        _MF["r"] = mf
+    return _MF["r"]
 
 
 def unrestricted_mf():
-    if 'u' not in _MF:
-        mol = gto.M(atom='O 0 0 .604; O 0 0 -.604', basis='sto-3g', spin=2, verbose=0)
+    if "u" not in _MF:
+        mol = gto.M(atom="O 0 0 .604; O 0 0 -.604", basis="sto-3g", spin=2, verbose=0)
         mf = scf.UHF(mol)
         mf.verbose = 0
         mf.conv_tol = 1e-12
         mf.kernel()
-        _MF['u'] = mf
-    return _MF['u']
+        _MF["u"] = mf
+    return _MF["u"]
 
 
 @requires_engine
@@ -171,7 +169,7 @@ class RestrictedPostProcessing(unittest.TestCase):
             written = mc.stdout.getvalue()
         finally:
             mc.stdout, mc.verbose = stdout, verbose
-        self.assertIn('natural occ', written.lower())
+        self.assertIn("natural occ", written.lower())
 
     def test_natorb_flag_does_not_move_the_energy(self):
         """`natorb = True` re-solves in the natural-orbital basis. The active space is
@@ -269,13 +267,13 @@ class Scanner(unittest.TestCase):
         sol = mc.fcisolver
         try:
             scan = mc.as_scanner()
-            geometries = ('N 0 0 0; N 0 0 1.1', 'N 0 0 0; N 0 0 1.25')
+            geometries = ("N 0 0 0; N 0 0 1.1", "N 0 0 0; N 0 0 1.25")
             energies = [scan(g) for g in geometries]
 
-            self.assertIs(scan.fcisolver, sol, 'the scanner must reuse the same solver')
+            self.assertIs(scan.fcisolver, sol, "the scanner must reuse the same solver")
             self.assertEqual(sol._ncall, len(geometries))
             for geom, e in zip(geometries, energies):
-                mf = scf.RHF(gto.M(atom=geom, basis='ccpvdz', verbose=0))
+                mf = scf.RHF(gto.M(atom=geom, basis="ccpvdz", verbose=0))
                 mf.verbose = 0
                 mf.conv_tol = 1e-12
                 mf.kernel()
@@ -301,9 +299,9 @@ class Scanner(unittest.TestCase):
         sol = mc.fcisolver
         try:
             scan = mc.as_scanner()
-            scan('N 0 0 0; N 0 0 1.1')
-            e_last = scan('N 0 0 0; N 0 0 1.25')
-            self.assertAlmostEqual(sol._last['energy'], e_last, 12)
+            scan("N 0 0 0; N 0 0 1.1")
+            e_last = scan("N 0 0 0; N 0 0 1.25")
+            self.assertAlmostEqual(sol._last["energy"], e_last, 12)
             self.assertLessEqual(rdm_energy_residual(scan), rdm_tolerance(scan))
         finally:
             sol.cleanup()
@@ -345,15 +343,13 @@ class CasscfPlumbing(unittest.TestCase):
     def test_get_grad_is_absent_upstream_on_the_unrestricted_path(self):
         """Not our omission: it is defined on mc1step.CASSCF only. Pinned so that if
         upstream adds it, we find out and gate it too."""
-        self.assertFalse(hasattr(mcscf.UCASSCF(unrestricted_mf(), U_NCAS, U_NELECAS),
-                                 'get_grad'))
+        self.assertFalse(hasattr(mcscf.UCASSCF(unrestricted_mf(), U_NCAS, U_NELECAS), "get_grad"))
 
     def test_density_fit_casscf(self):
         """DF rebuilds the active-space ERI, so this checks `_normalize_integrals` still
         sees the 4-fold packed layout it expects. Compared against pyscf's *DF* CASSCF —
         DF is an approximation, so the conventional result is the wrong reference."""
-        mc = DMRGSCF(restricted_mf(), NCAS, NELECAS,
-                     max_bond=MAX_BOND, e_conv=1e-10).density_fit()
+        mc = DMRGSCF(restricted_mf(), NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10).density_fit()
         mc.verbose = 0
         ref = mcscf.CASSCF(restricted_mf(), NCAS, NELECAS).density_fit()
         ref.verbose = 0
@@ -362,9 +358,12 @@ class CasscfPlumbing(unittest.TestCase):
             ref.kernel()
             self.assertTrue(mc.converged)
             self.assertAlmostEqual(mc.e_tot, ref.e_tot, 8)
-            self.assertNotAlmostEqual(mc.e_tot, self.ref.e_tot, 6,
-                                      msg='DF must actually change the energy, else this '
-                                          'gate would pass without exercising DF at all')
+            self.assertNotAlmostEqual(
+                mc.e_tot,
+                self.ref.e_tot,
+                6,
+                msg="DF must actually change the energy, else this gate would pass without exercising DF at all",
+            )
         finally:
             mc.fcisolver.cleanup()
 
@@ -426,13 +425,13 @@ class DensityFitting(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        if 'r_df' not in _MF:
+        if "r_df" not in _MF:
             mf = scf.RHF(restricted_mf().mol).density_fit()
             mf.verbose = 0
             mf.conv_tol = 1e-12
             mf.kernel()
-            _MF['r_df'] = mf
-        cls.dfmf = _MF['r_df']
+            _MF["r_df"] = mf
+        cls.dfmf = _MF["r_df"]
 
     def test_the_premise_df_actually_changes_the_answer(self):
         """Guards every assertion below: if DF were a no-op the agreement checks would pass
@@ -473,7 +472,7 @@ class DensityFitting(unittest.TestCase):
             mc.mc2step()
             ref.kernel()
             self.assertIsInstance(mc, mcscf.mc1step.CASSCF)
-            self.assertTrue(getattr(mc, 'with_df', None))
+            self.assertTrue(getattr(mc, "with_df", None))
             self.assertTrue(mc.converged)
             self.assertAlmostEqual(mc.e_tot, ref.e_tot, 8)
         finally:
@@ -501,12 +500,12 @@ class DensityFitting(unittest.TestCase):
         mf.verbose = 0
         mf.conv_tol = 1e-12
         mf.kernel()
-        self.assertTrue(getattr(mf, 'with_df', None), 'premise: the mean field is DF')
+        self.assertTrue(getattr(mf, "with_df", None), "premise: the mean field is DF")
 
         mf.stdout = io.StringIO()
         mf.verbose = 4
         restricted = mcscf.DFCASSCF(mf, U_NCAS, U_NELECAS)
-        self.assertEqual(mf.stdout.getvalue(), '', 'the spin-restriction is unannounced')
+        self.assertEqual(mf.stdout.getvalue(), "", "the spin-restriction is unannounced")
         mf.verbose = 0
 
         unrestricted = mcscf.UCASSCF(mf, U_NCAS, U_NELECAS)
@@ -514,8 +513,7 @@ class DensityFitting(unittest.TestCase):
         self.assertNotIsInstance(restricted, mcscf.umc1step.UCASSCF)
         self.assertGreater(abs(restricted.kernel()[0] - unrestricted.kernel()[0]), 1e-3)
 
-        for shortcut, expected in ((DMRGSCF, mcscf.umc1step.UCASSCF),
-                                   (DMRGCASCI, mcscf.ucasci.UCASCI)):
+        for shortcut, expected in ((DMRGSCF, mcscf.umc1step.UCASSCF), (DMRGCASCI, mcscf.ucasci.UCASCI)):
             mc = shortcut(mf, U_NCAS, U_NELECAS, max_bond=MAX_BOND, e_conv=1e-10)
             try:
                 self.assertIsInstance(mc, expected)
@@ -535,7 +533,7 @@ class DensityFitting(unittest.TestCase):
         mf = scf.UHF(unrestricted_mf().mol).density_fit()
         mf.verbose = 0
         mf.kernel()
-        self.assertTrue(getattr(mf, 'with_df', None), 'premise: the mean field is DF')
+        self.assertTrue(getattr(mf, "with_df", None), "premise: the mean field is DF")
 
         mf.stdout = io.StringIO()
         mf.verbose = 4
@@ -543,10 +541,10 @@ class DensityFitting(unittest.TestCase):
         said = mf.stdout.getvalue()
         mf.verbose = 0
 
-        self.assertIn('not available', said)
-        self.assertIn('UCASSCF', said)
-        self.assertFalse(getattr(mc, 'with_df', None))
-        self.assertFalse(getattr(mc._scf, 'with_df', None))
+        self.assertIn("not available", said)
+        self.assertIn("UCASSCF", said)
+        self.assertFalse(getattr(mc, "with_df", None))
+        self.assertFalse(getattr(mc._scf, "with_df", None))
 
     def test_density_fit_on_an_unrestricted_mc_is_unimplemented_upstream(self):
         """The fourth unrestricted gap, alongside `cas_natorb`, `canonicalize` and
@@ -560,5 +558,5 @@ class DensityFitting(unittest.TestCase):
             mc.kernel()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

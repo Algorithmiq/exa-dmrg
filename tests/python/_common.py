@@ -6,6 +6,8 @@ rather than fail. `test_contract.py` needs neither a device nor a build and so u
 of this.
 """
 
+from __future__ import annotations
+
 import ctypes
 import unittest
 
@@ -17,7 +19,7 @@ def cuda_device_count():
     subprocess. Any failure means "no usable device", which is the safe answer for a skip.
     """
     try:
-        lib = ctypes.CDLL('libcuda.so.1')
+        lib = ctypes.CDLL("libcuda.so.1")
     except OSError:
         return 0
     try:
@@ -33,7 +35,8 @@ def cuda_device_count():
 
 def qops_importable():
     try:
-        import _dmrg_qops  # noqa: F401
+        import _dmrg_qops
+
         return True
     except ImportError:
         return False
@@ -50,9 +53,11 @@ def qops_importable():
 #
 # Both are collective on `comm` and free the node communicator, so callers cannot leak one.
 
+
 def node_rank_count(comm):
     """How many ranks of `comm` share this rank's node."""
     from mpi4py import MPI
+
     node = comm.Split_type(MPI.COMM_TYPE_SHARED, comm.Get_rank())
     try:
         return node.Get_size()
@@ -63,6 +68,7 @@ def node_rank_count(comm):
 def node_gather(comm, value):
     """`value` from every rank on this rank's node, in node-local rank order."""
     from mpi4py import MPI
+
     node = comm.Split_type(MPI.COMM_TYPE_SHARED, comm.Get_rank())
     try:
         return node.allgather(value)
@@ -75,8 +81,9 @@ HAVE_QOPS = qops_importable()
 
 requires_engine = unittest.skipUnless(
     HAVE_CUDA and HAVE_QOPS,
-    'needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is '
-    'not a valid stand-in — its energies differ)')
+    "needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is "
+    "not a valid stand-in — its energies differ)",
+)
 
 
 # --------------------------------------------------- shared measurement assertions
@@ -84,9 +91,11 @@ requires_engine = unittest.skipUnless(
 # The restricted and unrestricted gates check the same physics through two different
 # integral/RDM conventions, so the conventions live here once rather than in each file.
 
+
 def is_unrestricted(mc):
     """How PySCF itself decides: `ncore` is an int for CASCI/CASSCF, a pair for U*."""
     import numpy
+
     return not isinstance(mc.ncore, (int, numpy.integer))
 
 
@@ -107,21 +116,27 @@ def rdm_energy_residual(mc):
     """
     import numpy
     from pyscf import ao2mo
+
     sol, norb = mc.fcisolver, mc.ncas
     h1e, ecore = mc.get_h1eff()
     g2e = mc.get_h2eff()
     if is_unrestricted(mc):
         (d1a, d1b), (d2aa, d2ab, d2bb) = sol.make_rdm12s(mc.ci, norb, mc.nelecas)
-        e_rec = (numpy.einsum('pq,pq->', h1e[0], d1a)
-                 + numpy.einsum('pq,pq->', h1e[1], d1b)
-                 + 0.5 * numpy.einsum('pqrs,pqrs->', g2e[0], d2aa)
-                 + 0.5 * numpy.einsum('pqrs,pqrs->', g2e[2], d2bb)
-                 + numpy.einsum('pqrs,pqrs->', g2e[1], d2ab) + float(ecore))
+        e_rec = (
+            numpy.einsum("pq,pq->", h1e[0], d1a)
+            + numpy.einsum("pq,pq->", h1e[1], d1b)
+            + 0.5 * numpy.einsum("pqrs,pqrs->", g2e[0], d2aa)
+            + 0.5 * numpy.einsum("pqrs,pqrs->", g2e[2], d2bb)
+            + numpy.einsum("pqrs,pqrs->", g2e[1], d2ab)
+            + float(ecore)
+        )
     else:
         dm1, dm2 = sol.make_rdm12(mc.ci, norb, mc.nelecas)
-        e_rec = (numpy.einsum('pq,pq->', h1e, dm1)
-                 + 0.5 * numpy.einsum('pqrs,pqrs->', ao2mo.restore(1, g2e, norb), dm2)
-                 + float(ecore))
+        e_rec = (
+            numpy.einsum("pq,pq->", h1e, dm1)
+            + 0.5 * numpy.einsum("pqrs,pqrs->", ao2mo.restore(1, g2e, norb), dm2)
+            + float(ecore)
+        )
     return abs(e_rec - mc.e_tot)
 
 
@@ -135,6 +150,7 @@ def rdm_tolerance(mc, floor=1e-9, dw_factor=50.0):
 def binary_entropy(n):
     """-n ln n - (1-n) ln(1-n), elementwise and safe at the endpoints."""
     import numpy
+
     n = numpy.clip(numpy.asarray(n, dtype=float), 1e-300, 1.0 - 1e-16)
     return -(n * numpy.log(n) + (1.0 - n) * numpy.log1p(-n))
 
@@ -150,6 +166,7 @@ def assert_entanglement_consistent(case, mc, atol=1e-10):
     side of the BeH2 bracket of the retained-state defect), so they cannot detect it.
     """
     import numpy
+
     sol, norb = mc.fcisolver, mc.ncas
     s1 = numpy.asarray(sol.orbital_entropy(), dtype=float)
     s1s = numpy.asarray(sol.spin_orbital_entropy(), dtype=float)
@@ -158,12 +175,16 @@ def assert_entanglement_consistent(case, mc, atol=1e-10):
     case.assertEqual(s1.shape, (norb,))
     case.assertEqual(s1s.shape, (2 * norb,))
     want = numpy.empty(2 * norb)
-    want[0::2] = binary_entropy(numpy.diag(d1a))       # index i*2+s, s = 0 is alpha
+    want[0::2] = binary_entropy(numpy.diag(d1a))  # index i*2+s, s = 0 is alpha
     want[1::2] = binary_entropy(numpy.diag(d1b))
     numpy.testing.assert_allclose(
-        s1s, want, atol=atol, rtol=0,
-        err_msg='spin-orbital entropy disagrees with the binary entropy of the 1-RDM '
-                'diagonal — the entropy pass and the RDM pass have diverged')
+        s1s,
+        want,
+        atol=atol,
+        rtol=0,
+        err_msg="spin-orbital entropy disagrees with the binary entropy of the 1-RDM "
+        "diagonal — the entropy pass and the RDM pass have diverged",
+    )
 
     # Structural bounds: ln 4 states per spatial orbital, ln 2 per spin orbital.
     case.assertGreaterEqual(s1.min(), -atol)
@@ -176,4 +197,4 @@ def assert_entanglement_consistent(case, mc, atol=1e-10):
         case.assertEqual(mi.shape, (dim, dim))
         numpy.testing.assert_allclose(numpy.diag(mi), 0.0, atol=atol, rtol=0)
         numpy.testing.assert_allclose(mi, mi.T, atol=atol, rtol=0)
-        case.assertGreaterEqual(mi.min(), -atol)      # subadditivity
+        case.assertGreaterEqual(mi.min(), -atol)  # subadditivity

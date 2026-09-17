@@ -2,10 +2,9 @@
 
 import os
 
+import _dmrg_mpo as _dmrg
 import numpy as np
 import pytest
-
-import _dmrg_mpo as _dmrg
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

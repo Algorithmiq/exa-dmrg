@@ -13,13 +13,14 @@ Run inside the container (profiling is the Dmrg(profiling=1) kwarg below, no env
 Env overrides: BENCH_BASIS (cc-pVDZ), BENCH_M (200), BENCH_SW (10).
 """
 
+from __future__ import annotations
+
 import os
 import time
 
+import _dmrg_qops as q
 import numpy as np
 from pyscf import ao2mo, gto, scf
-
-import _dmrg_qops as q
 
 BASIS = os.environ.get("BENCH_BASIS", "cc-pVDZ")
 M = int(os.environ.get("BENCH_M", "200"))
@@ -31,8 +32,7 @@ norb, nelec, two_sz = mol.nao_nr(), mol.nelectron, 0
 h1e = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
 g2e = ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb)
 ecore = float(mol.energy_nuc())
-print(f"N2/{BASIS}: norb={norb} nelec={nelec} 2Sz={two_sz} "
-      f"E_RHF={mf.e_tot:.8f}  (M={M}, {SW} sweeps)", flush=True)
+print(f"N2/{BASIS}: norb={norb} nelec={nelec} 2Sz={two_sz} E_RHF={mf.e_tot:.8f}  (M={M}, {SW} sweeps)", flush=True)
 
 h1 = np.ascontiguousarray(h1e, dtype=float)
 g2 = np.ascontiguousarray(g2e, dtype=float)

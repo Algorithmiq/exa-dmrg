@@ -36,13 +36,11 @@ import tempfile
 import unittest
 
 import numpy
+from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
-from _common import requires_engine
-
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                '..', '..', 'python'))
-from gpu_dmrg_scf import DMRGCI  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+from gpu_dmrg_scf import DMRGCI
 
 NCAS, NELECAS = 6, 6
 # Below the 4**(ncas//2) = 64 ceiling, so decimation really discards weight (dw ~ 1.6e-3)
@@ -54,15 +52,15 @@ NCAS, NELECAS = 6, 6
 # asserting around: a storage-mode comparison run inside that band tests the instability
 # rather than the gate. At 16 the energy is CASCI-exact and every gate below is stable.
 MAX_BOND = 16
-LOSSLESS_BOND = 64      # 4**(ncas//2): the MPS is exact, dw == 0
-N_SWEEPS = 16           # a MAXIMUM; e_conv stops earlier. Enough that no comparison is
-                        # between two runs cut off mid-convergence at different points.
+LOSSLESS_BOND = 64  # 4**(ncas//2): the MPS is exact, dw == 0
+N_SWEEPS = 16  # a MAXIMUM; e_conv stops earlier. Enough that no comparison is
+# between two runs cut off mid-convergence at different points.
 E_CONV = 1e-10
 
 
 def _integrals():
     """One fixed Hamiltonian for every case in this file. See the module docstring."""
-    mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g', verbose=0)
+    mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).run()
     mc = mcscf.CASCI(mf, NCAS, NELECAS)
     h1e, ecore = mc.get_h1eff()
@@ -104,17 +102,18 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
     def assert_bit_identical(self, case, label, energy_atol=0.0, rdm_atol=0.0):
         de = abs(case.energy - self.base.energy)
         if energy_atol == 0.0:
-            self.assertEqual(case.energy, self.base.energy,
-                             '%s changed the energy by %.3e — a same-math gate must be '
-                             'bit-identical' % (label, de))
-            self.assertEqual(case.dw, self.base.dw,
-                             '%s changed the discarded weight' % label)
+            self.assertEqual(
+                case.energy,
+                self.base.energy,
+                "%s changed the energy by %.3e — a same-math gate must be bit-identical" % (label, de),
+            )
+            self.assertEqual(case.dw, self.base.dw, "%s changed the discarded weight" % label)
         else:
-            self.assertLessEqual(de, energy_atol, '%s moved the energy by %.3e' % (label, de))
+            self.assertLessEqual(de, energy_atol, "%s moved the energy by %.3e" % (label, de))
         d1 = float(numpy.abs(case.dm1 - self.base.dm1).max())
         d2 = float(numpy.abs(case.dm2 - self.base.dm2).max())
-        self.assertLessEqual(d1, rdm_atol, '%s moved dm1 by %.3e' % (label, d1))
-        self.assertLessEqual(d2, rdm_atol, '%s moved dm2 by %.3e' % (label, d2))
+        self.assertLessEqual(d1, rdm_atol, "%s moved dm1 by %.3e" % (label, d1))
+        self.assertLessEqual(d2, rdm_atol, "%s moved dm2 by %.3e" % (label, d2))
 
     def test_the_baseline_really_decimates_and_is_variational(self):
         """Guard on the guard, both ways.
@@ -124,36 +123,35 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
         below would pass without proving anything. Below the CASCI energy would mean the
         case is not variational and something is wrong before any gate is applied.
         """
-        self.assertGreater(self.base.dw, 1e-12,
-                           'max_bond = %d discarded nothing — the bit-identity assertions '
-                           'would be vacuous' % MAX_BOND)
+        self.assertGreater(
+            self.base.dw,
+            1e-12,
+            "max_bond = %d discarded nothing — the bit-identity assertions would be vacuous" % MAX_BOND,
+        )
         ref = mcscf.CASCI(scf.RHF(self.mol).run(), NCAS, NELECAS).run().e_tot
-        self.assertGreater(self.base.energy, ref - 1e-9,
-                           'DMRG below CASCI by %.3e — not variational'
-                           % (ref - self.base.energy))
-        self.assertLess(self.base.energy - ref, 1e-6,
-                        'max_bond = %d should recover CASCI on this case' % MAX_BOND)
+        self.assertGreater(
+            self.base.energy, ref - 1e-9, "DMRG below CASCI by %.3e — not variational" % (ref - self.base.energy)
+        )
+        self.assertLess(self.base.energy - ref, 1e-6, "max_bond = %d should recover CASCI on this case" % MAX_BOND)
 
     def test_ooc_matches_in_ram(self):
-        self.assert_bit_identical(self.case(ooc=True), 'ooc=True')
+        self.assert_bit_identical(self.case(ooc=True), "ooc=True")
 
     def test_ab_offload_kill_switch(self):
         # auto-ON under gpu+ooc+mode B, so this pair is the offload's real A/B
-        self.assert_bit_identical(self.case(ooc=True, tuning={'ab_offload': 0}),
-                                  'ooc + ab_offload=0')
+        self.assert_bit_identical(self.case(ooc=True, tuning={"ab_offload": 0}), "ooc + ab_offload=0")
 
     def test_rolling_forming_matches_resident(self):
-        self.assert_bit_identical(self.case(tuning={'form_resident': 0}), 'form_resident=0')
+        self.assert_bit_identical(self.case(tuning={"form_resident": 0}), "form_resident=0")
 
     def test_host_materialized_comp_ops_match_device_forming(self):
-        self.assert_bit_identical(self.case(tuning={'no_compshell': True}), 'no_compshell')
+        self.assert_bit_identical(self.case(tuning={"no_compshell": True}), "no_compshell")
 
     def test_sequential_streams_match_concurrent(self):
-        self.assert_bit_identical(self.case(tuning={'gemm_streams': 0}), 'gemm_streams=0')
+        self.assert_bit_identical(self.case(tuning={"gemm_streams": 0}), "gemm_streams=0")
 
     def test_async_ooc_matches_synchronous(self):
-        self.assert_bit_identical(self.case(ooc=True, tuning={'async_ooc': True}),
-                                  'ooc + async_ooc')
+        self.assert_bit_identical(self.case(ooc=True, tuning={"async_ooc": True}), "ooc + async_ooc")
 
     def test_mode_a_matches_mode_b(self):
         """`pq_stored=1` is the one same-math gate that is NOT bit-identical — deliberately
@@ -167,12 +165,12 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
         is not byte-reproducible), so `==` would be a flaky assertion, not a strict one.
         At lossless bond dimension the difference collapses to ~1e-30.
         """
-        self.assert_bit_identical(self.case(pq_stored=1), 'pq_stored=1',
-                                  energy_atol=1e-11, rdm_atol=1e-10)
+        self.assert_bit_identical(self.case(pq_stored=1), "pq_stored=1", energy_atol=1e-11, rdm_atol=1e-10)
 
     def test_mode_a_and_ooc_compose(self):
-        self.assert_bit_identical(self.case(ooc=True, pq_stored=1), 'ooc + pq_stored=1',
-                                  energy_atol=1e-11, rdm_atol=1e-10)
+        self.assert_bit_identical(
+            self.case(ooc=True, pq_stored=1), "ooc + pq_stored=1", energy_atol=1e-11, rdm_atol=1e-10
+        )
 
 
 @requires_engine
@@ -188,13 +186,10 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
         """`measure_sweep=0` is documented as "one chain is a half-sweep stale → ~DW-level
         residuals". So its RDMs must differ — a zero difference would mean the gate never
         reached the engine — but by O(dw), not more."""
-        case = GateCase(self.mol, self.h1e, self.eri, self.ecore,
-                        tuning={'measure_sweep': 0})
+        case = GateCase(self.mol, self.h1e, self.eri, self.ecore, tuning={"measure_sweep": 0})
         d1 = float(numpy.abs(case.dm1 - self.base.dm1).max())
-        self.assertGreater(d1, 1e-12, 'measure_sweep=0 changed nothing — gate not applied?')
-        self.assertLess(d1, 10.0 * self.base.dw,
-                        'legacy walk residual %.3e exceeds 10x dw = %.3e'
-                        % (d1, self.base.dw))
+        self.assertGreater(d1, 1e-12, "measure_sweep=0 changed nothing — gate not applied?")
+        self.assertLess(d1, 10.0 * self.base.dw, "legacy walk residual %.3e exceeds 10x dw = %.3e" % (d1, self.base.dw))
         # The energy is the sweep's own, not a measured quantity, so it must NOT move.
         self.assertEqual(case.energy, self.base.energy)
 
@@ -209,14 +204,12 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
         dav_rtol=1e-9). Gating that behaviour here would be gating a known open defect.
         """
         base = GateCase(self.mol, self.h1e, self.eri, self.ecore, max_bond=LOSSLESS_BOND)
-        self.assertLess(base.dw, 1e-12,
-                        'bond %d was expected to be lossless, got dw = %.3e'
-                        % (LOSSLESS_BOND, base.dw))
-        case = GateCase(self.mol, self.h1e, self.eri, self.ecore, max_bond=LOSSLESS_BOND,
-                        tuning={'dav_rtol': 1e-9})
+        self.assertLess(base.dw, 1e-12, "bond %d was expected to be lossless, got dw = %.3e" % (LOSSLESS_BOND, base.dw))
+        case = GateCase(self.mol, self.h1e, self.eri, self.ecore, max_bond=LOSSLESS_BOND, tuning={"dav_rtol": 1e-9})
         self.assertLess(abs(case.energy - base.energy), 1e-10)
-        self.assertGreater(float(numpy.abs(case.dm1 - base.dm1).max()), 0.0,
-                           'dav_rtol=1e-9 changed nothing — gate not applied?')
+        self.assertGreater(
+            float(numpy.abs(case.dm1 - base.dm1).max()), 0.0, "dav_rtol=1e-9 changed nothing — gate not applied?"
+        )
 
 
 @requires_engine
@@ -233,7 +226,7 @@ class TestChunkBudgetsRun(unittest.TestCase):
         cls.base = GateCase(cls.mol, cls.h1e, cls.eri, cls.ecore)
 
     def test_explicit_chunk_budgets(self):
-        for tuning in ({'gpu_chunk_doubles': 1 << 20}, {'plan_batch': 256}):
+        for tuning in ({"gpu_chunk_doubles": 1 << 20}, {"plan_batch": 256}):
             with self.subTest(tuning=tuning):
                 case = GateCase(self.mol, self.h1e, self.eri, self.ecore, tuning=tuning)
                 self.assertLess(abs(case.energy - self.base.energy), 1e-10)
@@ -265,40 +258,51 @@ class TestGatePlumbing(unittest.TestCase):
           `test_contract.ScratchDirResolution`.
         """
         sol = self.solver()
-        self.assertEqual(sol._engine_kwargs(),
-                         {'gpu': True, 'profiling': 0,
-                          'gpu_device': sol.resolved_gpu_device(),
-                          'scratch_dir': sol.resolved_scratch_dir()})
+        self.assertEqual(
+            sol._engine_kwargs(),
+            {
+                "gpu": True,
+                "profiling": 0,
+                "gpu_device": sol.resolved_gpu_device(),
+                "scratch_dir": sol.resolved_scratch_dir(),
+            },
+        )
 
     def test_every_set_gate_reaches_the_payload(self):
-        sol = self.solver(ooc=True, pq_stored=1, n_threads=2, scratch_dir='/tmp/x',
-                          tuning={'dav_rtol': 1e-9})
-        self.assertEqual(sol._engine_kwargs(),
-                         {'gpu': True, 'profiling': 0,
-                          'gpu_device': sol.resolved_gpu_device(),
-                          'ooc': True, 'pq_stored': 1, 'n_threads': 2,
-                          'scratch_dir': '/tmp/x', 'tuning': {'dav_rtol': 1e-9}})
+        sol = self.solver(ooc=True, pq_stored=1, n_threads=2, scratch_dir="/tmp/x", tuning={"dav_rtol": 1e-9})
+        self.assertEqual(
+            sol._engine_kwargs(),
+            {
+                "gpu": True,
+                "profiling": 0,
+                "gpu_device": sol.resolved_gpu_device(),
+                "ooc": True,
+                "pq_stored": 1,
+                "n_threads": 2,
+                "scratch_dir": "/tmp/x",
+                "tuning": {"dav_rtol": 1e-9},
+            },
+        )
 
     def test_tuning_is_copied_not_aliased(self):
         """The payload must not hand the engine a dict the caller can still mutate."""
-        sol = self.solver(tuning={'dav_rtol': 1e-9})
-        payload = sol._engine_kwargs()['tuning']
-        payload['dav_rtol'] = 1.0
-        self.assertEqual(sol.tuning['dav_rtol'], 1e-9)
+        sol = self.solver(tuning={"dav_rtol": 1e-9})
+        payload = sol._engine_kwargs()["tuning"]
+        payload["dav_rtol"] = 1.0
+        self.assertEqual(sol.tuning["dav_rtol"], 1e-9)
 
     def test_warmup_bond_is_not_an_engine_kwarg(self):
         """It travels on `compute()`, not the constructor. Stated as a test because the
         consequence is surprising: the interface always passes it explicitly, so the
         DMRG_QOPS_WARMUP_BD environment default can never take effect through DMRGCI."""
-        self.assertNotIn('warmup_bond', self.solver(warmup_bond=4)._engine_kwargs())
+        self.assertNotIn("warmup_bond", self.solver(warmup_bond=4)._engine_kwargs())
 
     @requires_engine
     def test_unknown_tuning_key_raises_and_names_the_key(self):
         mol, h1e, eri, ecore = _integrals()
         with self.assertRaises(RuntimeError) as caught:
-            self.solver(tuning={'not_a_real_gate': 1}).kernel(
-                h1e, eri, NCAS, NELECAS, ecore=ecore)
-        self.assertIn('not_a_real_gate', str(caught.exception))
+            self.solver(tuning={"not_a_real_gate": 1}).kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
+        self.assertIn("not_a_real_gate", str(caught.exception))
 
     @requires_engine
     def test_bool_gates_reject_non_bool_values(self):
@@ -306,11 +310,10 @@ class TestGatePlumbing(unittest.TestCase):
         raises `std::bad_cast`, which names neither the key nor the expected type. Anything
         that turns this into a readable message should update this test, not delete it."""
         mol, h1e, eri, ecore = _integrals()
-        for value in (1, 'yes'):
+        for value in (1, "yes"):
             with self.subTest(value=value):
                 with self.assertRaises(RuntimeError):
-                    self.solver(tuning={'no_compshell': value}).kernel(
-                        h1e, eri, NCAS, NELECAS, ecore=ecore)
+                    self.solver(tuning={"no_compshell": value}).kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
 
     @requires_engine
     def test_scratch_dir_is_where_the_ooc_pager_writes(self):
@@ -321,14 +324,13 @@ class TestGatePlumbing(unittest.TestCase):
             sol = self.solver(ooc=True, scratch_dir=scratch)
             sol.kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
             entries = os.listdir(scratch)
-            self.assertEqual(len(entries), 1,
-                             'expected one qops scratch subdirectory, got %r' % (entries,))
-            self.assertTrue(entries[0].startswith('qops_ooc_'))
-            self.assertTrue(os.listdir(os.path.join(scratch, entries[0])),
-                            'scratch subdirectory is empty — nothing was paged')
+            self.assertEqual(len(entries), 1, "expected one qops scratch subdirectory, got %r" % (entries,))
+            self.assertTrue(entries[0].startswith("qops_ooc_"))
+            self.assertTrue(
+                os.listdir(os.path.join(scratch, entries[0])), "scratch subdirectory is empty — nothing was paged"
+            )
             sol.cleanup()
-            self.assertEqual(os.listdir(scratch), [],
-                             'cleanup() left the scratch directory behind')
+            self.assertEqual(os.listdir(scratch), [], "cleanup() left the scratch directory behind")
 
     @requires_engine
     def test_scratch_dir_is_untouched_without_ooc(self):
@@ -354,10 +356,9 @@ class TestMpiCommunicator(unittest.TestCase):
         try:
             from mpi4py import MPI
         except ImportError:
-            self.skipTest('mpi4py not installed')
+            self.skipTest("mpi4py not installed")
         if MPI.COMM_WORLD.Get_size() != 1:
-            self.skipTest('this gate is about the 1-rank case; running under %d ranks'
-                          % MPI.COMM_WORLD.Get_size())
+            self.skipTest("this gate is about the 1-rank case; running under %d ranks" % MPI.COMM_WORLD.Get_size())
         mol, h1e, eri, ecore = _integrals()
         with_comm = GateCase(mol, h1e, eri, ecore, comm=MPI.COMM_WORLD)
         without = GateCase(mol, h1e, eri, ecore)
@@ -377,7 +378,7 @@ class TestIntegralReproducibility(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g', verbose=0)
+        mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", verbose=0)
         cls.mc = mcscf.CASCI(scf.RHF(mol).run(), NCAS, NELECAS)
 
     def test_get_h2eff_is_byte_reproducible(self):
@@ -391,9 +392,11 @@ class TestIntegralReproducibility(unittest.TestCase):
             again, _ = self.mc.get_h1eff()
             if again.tobytes() != first.tobytes():
                 return
-        self.skipTest('get_h1eff was byte-stable over 9 calls here — the module docstring '
-                      'assumption is only weakened, not wrong; nothing depends on it '
-                      'FAILING to reproduce')
+        self.skipTest(
+            "get_h1eff was byte-stable over 9 calls here — the module docstring "
+            "assumption is only weakened, not wrong; nothing depends on it "
+            "FAILING to reproduce"
+        )
 
 
 # --------------------------------------------------------------- is the GPU really used?
@@ -444,14 +447,19 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
 
     @classmethod
     def _arm(cls, force_cpu):
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p),
-                   OMP_NUM_THREADS='4')
-        out = subprocess.run([sys.executable, '-c', _PROBE % {'force_cpu': force_cpu}],
-                             capture_output=True, text=True, env=env, timeout=600)
-        line = [l for l in out.stdout.splitlines() if l.startswith('RESULT ')]
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p), OMP_NUM_THREADS="4")
+        out = subprocess.run(
+            [sys.executable, "-c", _PROBE % {"force_cpu": force_cpu}],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=600,
+        )
+        line = [l for l in out.stdout.splitlines() if l.startswith("RESULT ")]
         if not line:
-            raise AssertionError('probe produced no RESULT line.\nstdout:\n%s\nstderr:\n%s'
-                                 % (out.stdout, out.stderr[-2000:]))
+            raise AssertionError(
+                "probe produced no RESULT line.\nstdout:\n%s\nstderr:\n%s" % (out.stdout, out.stderr[-2000:])
+            )
         _, energy, vram, pool = line[0].split()
         return float(energy), float(vram), float(pool)
 
@@ -466,20 +474,24 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
         the flag does something: a fresh process running one default solve must come out
         with a non-zero device high-water mark."""
         self.assertGreater(
-            self.vram_gpu, 0.0,
-            'a default DMRGCI solve allocated NO device memory, so the run was on the CPU '
-            'block-sparse executor. Check that the extension was built with -DUSE_CUDA=ON '
-            'and that a device is visible (CUDA_VISIBLE_DEVICES).')
-        self.assertGreater(self.pool_gpu, 0.0, 'the device pool was never used')
+            self.vram_gpu,
+            0.0,
+            "a default DMRGCI solve allocated NO device memory, so the run was on the CPU "
+            "block-sparse executor. Check that the extension was built with -DUSE_CUDA=ON "
+            "and that a device is visible (CUDA_VISIBLE_DEVICES).",
+        )
+        self.assertGreater(self.pool_gpu, 0.0, "the device pool was never used")
 
     def test_forcing_the_cpu_path_allocates_none(self):
         """The control that makes the assertion above mean something: if `gpu = False` also
         showed device memory, the high-water mark would be measuring the CUDA context or some
         unrelated allocation rather than the solve."""
         self.assertEqual(
-            self.vram_cpu, 0.0,
-            'gpu=False still allocated %.1f MiB of device memory, so this metric does not '
-            'discriminate between the two paths' % self.vram_cpu)
+            self.vram_cpu,
+            0.0,
+            "gpu=False still allocated %.1f MiB of device memory, so this metric does not "
+            "discriminate between the two paths" % self.vram_cpu,
+        )
         self.assertEqual(self.pool_cpu, 0.0)
 
     def test_both_paths_agree_on_the_energy(self):
@@ -487,10 +499,12 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
         correctness oracle for the GPU one, gated at `< 1e-10` rather than bit-identity
         because the two do the same math in a different order."""
         self.assertAlmostEqual(
-            self.e_gpu, self.e_cpu, delta=1e-10,
-            msg='GPU %.17g vs CPU %.17g (%.3e apart)'
-                % (self.e_gpu, self.e_cpu, self.e_gpu - self.e_cpu))
+            self.e_gpu,
+            self.e_cpu,
+            delta=1e-10,
+            msg="GPU %.17g vs CPU %.17g (%.3e apart)" % (self.e_gpu, self.e_cpu, self.e_gpu - self.e_cpu),
+        )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()
