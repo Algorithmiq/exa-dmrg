@@ -28,22 +28,26 @@ A complete chain carries its own quantum numbers: bond 0 is one-dimensional and 
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
-from . import ci_to_mps
-from . import mps_io
+from . import ci_to_mps, mps_io
+from .ci_to_mps import QN, Chain, Dets
+from .mps_io import BondQs, Tensors
 
-__all__ = ['CI', 'ENGINE', 'ENGINE_ENV', 'Mps']
+__all__ = ["CI", "ENGINE", "ENGINE_ENV", "Mps"]
 
-CI = 'ci'
+CI = "ci"
 """Built from a determinant list. A whole wavefunction, so it measures."""
 
-ENGINE_ENV = 'engine-env'
+ENGINE_ENV = "engine-env"
 """`Dmrg.export_mps()`: the environment isometries, no centre and no edges. Starts a run, does
 not measure."""
 
-ENGINE = 'engine'
+ENGINE = "engine"
 """`Dmrg.export_state()` through `Mps.from_engine`: the centre travels with it, so it measures."""
 
 # Where the centre comes from, since that is the difference between the two engine origins.
@@ -73,95 +77,94 @@ class Mps:
     `amplitude`, the two that need a wavefunction, are gated.
     """
 
-    def __init__(self, tensors, bond_qs, **meta):
+    def __init__(self, tensors: Tensors, bond_qs: BondQs, **meta: Any) -> None:
         """Validates the shapes against the bond tables; extra keywords become ``meta``."""
         mps_io.check_chain(tensors, bond_qs)
-        self.tensors = [None if t is None else np.ascontiguousarray(t, dtype=np.float64)
-                        for t in tensors]
+        self.tensors = [None if t is None else np.ascontiguousarray(t, dtype=np.float64) for t in tensors]
         self.bond_qs = [None if b is None else [(int(n), int(s)) for n, s in b] for b in bond_qs]
         self.meta = dict(meta)
 
     # ------------------------------------------------------------------------------- identity
 
     @property
-    def norb(self):
+    def norb(self) -> int:
         """Orbitals in the chain, present or not."""
         return len(self.tensors)
 
     @property
-    def sites(self):
+    def sites(self) -> list[int]:
         """The site indices actually held."""
         return [k for k, t in enumerate(self.tensors) if t is not None]
 
     @property
-    def is_complete(self):
+    def is_complete(self) -> bool:
         """All ``norb`` sites present. Necessary for measurement, not sufficient -- see `origin`."""
         return all(t is not None for t in self.tensors)
 
     @property
-    def origin(self):
+    def origin(self) -> str | None:
         """Where the tensors came from: `CI`, `ENGINE_ENV`, `ENGINE`, or None if unrecorded."""
-        return self.meta.get('origin')
+        return self.meta.get("origin")
 
     @property
-    def is_measurable(self):
+    def is_measurable(self) -> bool:
         """Whether `to_fcivec`/`amplitude` will run: complete, and not an environment basis."""
         return self.is_complete and self.origin != ENGINE_ENV
 
     @property
-    def bond_dims(self):
+    def bond_dims(self) -> list[int | None]:
         """One per bond, ``None`` where the bond is absent."""
         return [None if b is None else len(b) for b in self.bond_qs]
 
     @property
-    def max_bond(self):
+    def max_bond(self) -> int:
         """The widest bond present."""
         return max(len(b) for b in self.bond_qs if b is not None)
 
     @property
-    def qtot(self):
+    def qtot(self) -> QN | None:
         """``(n_elec, 2Sz)`` -- off bond 0 when complete, else the header, else None."""
         if self.bond_qs[0] is not None and len(self.bond_qs[0]) == 1:
             return self.bond_qs[0][0]
-        if 'n_elec' in self.meta:
-            return (int(self.meta['n_elec']), int(self.meta.get('two_sz', 0)))
+        if "n_elec" in self.meta:
+            return (int(self.meta["n_elec"]), int(self.meta.get("two_sz", 0)))
         return None
 
     @property
-    def n_elec(self):
+    def n_elec(self) -> int | None:
         """Electron count, or ``None`` if unknown."""
         q = self.qtot
         return None if q is None else q[0]
 
     @property
-    def two_sz(self):
+    def two_sz(self) -> int | None:
         """2Sz, or ``None`` if unknown."""
         q = self.qtot
         return None if q is None else q[1]
 
     @property
-    def nelec(self):
+    def nelec(self) -> tuple[int, int] | None:
         """``(na, nb)``, the pair PySCF wants."""
         q = self.qtot
         if q is None:
             return None
         n, sz = q
         if (n + sz) % 2:
-            raise ValueError(f'Mps: n_elec {n} and 2Sz {sz} have different parity')
+            raise ValueError(f"Mps: n_elec {n} and 2Sz {sz} have different parity")
         return ((n + sz) // 2, (n - sz) // 2)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """norb, quantum numbers, widest bond, and whether it is a state."""
         q = self.qtot
-        what = 'complete' if self.is_complete else f'sites {self.sites[0]}..{self.sites[-1]}'
-        who = '' if q is None else f', {q[0]}e 2Sz={q[1]}'
-        src = '' if self.origin is None else f', {self.origin}'
-        return f'<Mps norb={self.norb}{who}, max_bond={self.max_bond}, {what}{src}>'
+        what = "complete" if self.is_complete else f"sites {self.sites[0]}..{self.sites[-1]}"
+        who = "" if q is None else f", {q[0]}e 2Sz={q[1]}"
+        src = "" if self.origin is None else f", {self.origin}"
+        return f"<Mps norb={self.norb}{who}, max_bond={self.max_bond}, {what}{src}>"
 
     # --------------------------------------------------------------------------- construction
 
     @classmethod
-    def from_env_chain(cls, chain, norb, **meta):
+    def from_env_chain(cls, chain: Chain, norb: int, **meta: Any) -> Mps:
         """From `Dmrg.export_mps()`'s ``(C, block_qn, kept_qn)`` triples: an environment basis.
 
         Sites 1..K-2, right-canonical isometries, no centre and no edges. ``origin`` is
@@ -179,11 +182,11 @@ class Mps:
         yourself, which is a promise this cannot check.
         """
         tensors, bond_qs = mps_io.chain_to_tensors(chain, norb)
-        meta.setdefault('origin', ENGINE_ENV)
+        meta.setdefault("origin", ENGINE_ENV)
         return cls(tensors, bond_qs, **meta)
 
     @classmethod
-    def from_engine(cls, state, tol=1e-12, **meta):
+    def from_engine(cls, state: dict[str, Any], tol: float = 1e-12, **meta: Any) -> Mps:
         """From `Dmrg.export_state()`: the engine's converged state, centre included.
 
         ``origin`` comes out `ENGINE`, so everything on the object works, `to_fcivec` included.
@@ -208,30 +211,33 @@ class Mps:
         Keeping the engine's own bases where they survive is what makes ``to_chain()`` round trip
         faithfully.
         """
-        norb = int(state['norb'])
-        bond = int(state['center_bond'])
-        sys_fresh = bool(state['sys_fresh'])
-        qtot = (int(state['target'][0]), int(state['target'][1]))
-        psi = np.asarray(state['psi'], dtype=np.float64)
-        l_qn = [(int(n), int(s)) for n, s in state['l_qn']]
-        r_qn = [(int(n), int(s)) for n, s in state['r_qn']]
+        norb = int(state["norb"])
+        bond = int(state["center_bond"])
+        sys_fresh = bool(state["sys_fresh"])
+        qtot = (int(state["target"][0]), int(state["target"][1]))
+        psi = np.asarray(state["psi"], dtype=np.float64)
+        l_qn = [(int(n), int(s)) for n, s in state["l_qn"]]
+        r_qn = [(int(n), int(s)) for n, s in state["r_qn"]]
         ml, mr = len(l_qn), len(r_qn)
         if psi.shape != (4 * ml, 4 * mr):
-            raise ValueError(f'from_engine: psi is {psi.shape}, expected {(4 * ml, 4 * mr)} from '
-                             f'|l_qn|={ml}, |r_qn|={mr}')
+            raise ValueError(
+                f"from_engine: psi is {psi.shape}, expected {(4 * ml, 4 * mr)} from |l_qn|={ml}, |r_qn|={mr}"
+            )
 
         tensors = [None] * norb
         bond_qs = [None] * (norb + 1)
         edge = np.eye(4)
 
-        def agree(what, have, want):
-            """The engine names some bases twice. Where it does, they have to match: a bond table
-            that disagrees is a convention error, and those do not crash, they misprice a basis.
+        def agree(what: str, have: Sequence[Sequence[int]], want: Sequence[QN]) -> None:
+            """The engine names some bases twice, and where it does they have to match.
+
+            A bond table that disagrees is a convention error, and those do not crash, they
+            misprice a basis.
             """
             have = [(int(n), int(s)) for n, s in have]
             if have != list(want):
-                raise ValueError(f'from_engine: {what} is {have}, but the rest of the state says '
-                                 f'{list(want)}')
+                raise ValueError(f"from_engine: {what} is {have}, but the rest of the state says {list(want)}")
+
         # Bond tables here are the charge of the part to the right of the bond, which is what
         # `ci_to_mps` and the env chain use. The engine's system bases are labelled by the charge
         # to the left, so those get subtracted from the total on the way in.
@@ -241,64 +247,61 @@ class Mps:
 
         if sys_fresh:
             # A[0..bond-1] then the centre over sites bond, bond+1 = norb-1.
-            tensors[0] = edge.reshape(1, 4, 4)          # vacuum (x) orbital 0, never decimated
+            tensors[0] = edge.reshape(1, 4, 4)  # vacuum (x) orbital 0, never decimated
             bond_qs[1] = right
-            for site, c, block_qn, kept_qn in state['chain']:
+            for site, c, block_qn, kept_qn in state["chain"]:
                 site = int(site)
                 db, dk = len(block_qn), len(kept_qn)
                 c = np.ascontiguousarray(c, dtype=np.float64)
                 if c.shape != (4 * db, dk):
-                    raise ValueError(f'from_engine: sys site {site} has C {c.shape}, expected '
-                                     f'{(4 * db, dk)}')
-                tensors[site] = c.reshape(db, 4, dk)    # sys rows are l*4 + n, so this is T[l,n,r]
+                    raise ValueError(f"from_engine: sys site {site} has C {c.shape}, expected {(4 * db, dk)}")
+                tensors[site] = c.reshape(db, 4, dk)  # sys rows are l*4 + n, so this is T[l,n,r]
                 if site == 1:
-                    agree('the sys chain\'s first block basis', block_qn, ci_to_mps.QLOC)
+                    agree("the sys chain's first block basis", block_qn, ci_to_mps.QLOC)
                 bond_qs[site + 1] = [(qtot[0] - n, qtot[1] - s) for n, s in kept_qn]
-            agree('the centre\'s left basis', l_qn,
-                  [(qtot[0] - n, qtot[1] - s) for n, s in bond_qs[bond]])
-            tensors[bond] = psi.reshape(ml, 4, 4)       # mr == 1: col = c2
-            tensors[bond + 1] = edge.reshape(4, 4, 1)   # orbital norb-1 (x) vacuum
+            agree("the centre's left basis", l_qn, [(qtot[0] - n, qtot[1] - s) for n, s in bond_qs[bond]])
+            tensors[bond] = psi.reshape(ml, 4, 4)  # mr == 1: col = c2
+            tensors[bond + 1] = edge.reshape(4, 4, 1)  # orbital norb-1 (x) vacuum
             bond_qs[bond + 1] = list(ci_to_mps.QLOC)
-            agree('the centre\'s right basis', r_qn, [(0, 0)])
+            agree("the centre's right basis", r_qn, [(0, 0)])
         else:
             # The centre over sites 0, 1 then B[2..norb-2]. Site 0 carries no truncation, so the
             # centre's whole left index is orbital 0's site basis.
             tensors[0] = edge.reshape(1, 4, 4)
             bond_qs[1] = right
-            agree('the centre\'s left basis', l_qn, [(0, 0)])
-            tensors[1] = psi.reshape(4, 4, mr)          # ml == 1: row = c1
+            agree("the centre's left basis", l_qn, [(0, 0)])
+            tensors[1] = psi.reshape(4, 4, mr)  # ml == 1: row = c1
             bond_qs[2] = r_qn
-            for site, c, block_qn, kept_qn in state['chain']:
+            for site, c, block_qn, kept_qn in state["chain"]:
                 site = int(site)
                 db, dk = len(block_qn), len(kept_qn)
                 c = np.ascontiguousarray(c, dtype=np.float64)
                 if c.shape != (4 * db, dk):
-                    raise ValueError(f'from_engine: env site {site} has C {c.shape}, expected '
-                                     f'{(4 * db, dk)}')
+                    raise ValueError(f"from_engine: env site {site} has C {c.shape}, expected {(4 * db, dk)}")
                 tensors[site] = np.ascontiguousarray(c.reshape(4, db, dk).transpose(2, 0, 1))
                 if site == 2:
-                    agree('the env chain\'s first kept basis', kept_qn, r_qn)
+                    agree("the env chain's first kept basis", kept_qn, r_qn)
                 if site == norb - 2:
-                    agree('the env chain\'s last block basis', block_qn, ci_to_mps.QLOC)
+                    agree("the env chain's last block basis", block_qn, ci_to_mps.QLOC)
                 bond_qs[site] = [(int(n), int(s)) for n, s in kept_qn]
                 bond_qs[site + 1] = [(int(n), int(s)) for n, s in block_qn]
             tensors[norb - 1] = edge.reshape(4, 4, 1)
             bond_qs[norb - 1] = list(ci_to_mps.QLOC)
 
-        mps_io.check_chain(tensors, bond_qs)            # shapes against the tables, before algebra
+        mps_io.check_chain(tensors, bond_qs)  # shapes against the tables, before algebra
         # Only the sites left of the centre can be out of gauge, so a backward-ending state needs
         # one site swept and not the whole chain -- which also leaves the engine's own env bases
         # exactly as they were rather than replacing them with equivalent ones.
         tensors, bond_qs, dropped = ci_to_mps.right_canonicalize(
-            tensors, bond_qs, from_site=(norb - 1 if sys_fresh else 1), tol=tol)
-        meta.setdefault('origin', ENGINE)
-        meta.setdefault('n_elec', qtot[0])
-        meta.setdefault('two_sz', qtot[1])
-        return cls(tensors, bond_qs, regauged=bool(sys_fresh), gauge_dropped=float(dropped),
-                   **meta)
+            tensors, bond_qs, from_site=(norb - 1 if sys_fresh else 1), tol=tol
+        )
+        meta.setdefault("origin", ENGINE)
+        meta.setdefault("n_elec", qtot[0])
+        meta.setdefault("two_sz", qtot[1])
+        return cls(tensors, bond_qs, regauged=bool(sys_fresh), gauge_dropped=float(dropped), **meta)
 
     @classmethod
-    def from_ci(cls, dets, norb, Dmax=None, tol=1e-12, **meta):  # noqa: N803  (ci_to_mps's name)
+    def from_ci(cls, dets: Dets, norb: int, Dmax: int | None = None, tol: float = 1e-12, **meta: Any) -> Mps:
         """From a determinant list, via `ci_to_mps`: the Eq. (13) phase then the per-sector SVD.
 
         ``dets`` is either encoding `ci_to_mps.as_dets` accepts -- PySCF bit strings, or
@@ -308,19 +311,19 @@ class Mps:
         """
         occ, coeff = ci_to_mps.ci_encoding(dets, norb)
         tensors, bond_qs, disc = ci_to_mps.dets_to_mps(occ, coeff, norb, Dmax=Dmax, tol=tol)
-        meta.setdefault('origin', CI)
+        meta.setdefault("origin", CI)
         return cls(tensors, bond_qs, discarded=float(disc), **meta)
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path: str | Path) -> Mps:
         """From a `mps_io` file."""
         tensors, bond_qs, head = mps_io.load_mps(path)
-        head.pop('blocks', None)                 # the block index is the file's business
+        head.pop("blocks", None)  # the block index is the file's business
         return cls(tensors, bond_qs, **head)
 
     # --------------------------------------------------------------------------------- export
 
-    def to_chain(self):
+    def to_chain(self) -> Chain:
         """The ``(C, block_qn, kept_qn)`` triples `Dmrg.trial_mps` takes -- sites 1..K-2.
 
         Checks the last bond against `init_renorm_block`'s 4-state basis on the way out, so a
@@ -328,79 +331,85 @@ class Mps:
         """
         return mps_io.tensors_to_chain(self.tensors, self.bond_qs)
 
-    def save(self, path, **meta):
-        """Write the block-sparse file. ``n_elec``/``two_sz`` are recorded when known, so a
-        partial state does not lose them.
+    def save(self, path: str | Path, **meta: Any) -> dict[str, Any]:
+        """Write the block-sparse file.
+
+        ``n_elec``/``two_sz`` are recorded when known, so a partial state does not lose them.
         """
         head = dict(self.meta)
-        head.pop('norb', None)
+        head.pop("norb", None)
         q = self.qtot
         if q is not None:
-            head.setdefault('n_elec', q[0])
-            head.setdefault('two_sz', q[1])
+            head.setdefault("n_elec", q[0])
+            head.setdefault("two_sz", q[1])
         head.update(meta)
         return mps_io.save_mps(path, self.tensors, self.bond_qs, norb=self.norb, **head)
 
-    def fci_dim(self):
+    def fci_dim(self) -> int | None:
         """How many (alpha, beta) string pairs `to_fcivec` would walk."""
         ne = self.nelec
         if ne is None:
             return None
         return math.comb(self.norb, ne[0]) * math.comb(self.norb, ne[1])
 
-    def to_fcivec(self, max_dim=_FCI_DIM_CAP):
+    def to_fcivec(self, max_dim: int | None = _FCI_DIM_CAP) -> np.ndarray:
         """A PySCF FCI-shaped array, for handing to `pyscf.fci` or comparing against a CI vector.
 
         Needs pyscf. Refuses above ``max_dim`` string pairs rather than running for minutes --
         `fci_dim` is that number.
         """
-        self._require_measurable('to_fcivec')
+        self._require_measurable("to_fcivec")
         ne = self.nelec
         if ne is None:
-            raise ValueError('Mps.to_fcivec: no electron count; construct with n_elec=')
+            raise ValueError("Mps.to_fcivec: no electron count; construct with n_elec=")
         dim = self.fci_dim()
         if max_dim is not None and dim > max_dim:
-            raise ValueError(f'Mps.to_fcivec: {dim} string pairs is above max_dim={max_dim}; '
-                             f'this walks the chain once per pair. Raise max_dim to force it.')
+            raise ValueError(
+                f"Mps.to_fcivec: {dim} string pairs is above max_dim={max_dim}; "
+                f"this walks the chain once per pair. Raise max_dim to force it."
+            )
         return ci_to_mps.mps_to_fcivec(self.tensors, self.norb, ne)
 
-    def amplitude(self, occ):
+    def amplitude(self, occ: Sequence[int] | np.ndarray) -> float:
         """The coefficient of one occupation string (0/1/2/3 per orbital = empty/a/b/doubly)."""
-        self._require_measurable('amplitude')
+        self._require_measurable("amplitude")
         if len(occ) != self.norb:
-            raise ValueError(f'Mps.amplitude: {len(occ)} occupations for {self.norb} orbitals')
+            raise ValueError(f"Mps.amplitude: {len(occ)} occupations for {self.norb} orbitals")
         return ci_to_mps.mps_amplitude(self.tensors, occ)
 
     # --------------------------------------------------------------------------------- checks
 
-    def canonical_error(self, side='right'):
-        """Max |X - I| per site. Right-canonicality is what the engine's trial-start path
-        depends on; a nonzero value here does not crash, it returns a wrong energy.
+    def canonical_error(self, side: str = "right") -> list[float]:
+        """Max |X - I| per site.
 
-        Structural, so an environment basis is fine to check -- it just has to be complete.
+        Right-canonicality is what the engine's trial-start path depends on; a nonzero value here
+        does not crash, it returns a wrong energy. Structural, so an environment basis is fine to
+        check -- it just has to be complete.
         """
-        self._require_complete('canonical_error')
+        self._require_complete("canonical_error")
         return ci_to_mps.mps_canonical_error(self.tensors, side=side)
 
-    def sparsity(self):
+    def sparsity(self) -> tuple[int, int]:
         """``(block elements, dense elements)`` -- what the file stores against what it would."""
         return mps_io.sparsity(self.tensors, self.bond_qs)
 
-    def _require_complete(self, what):
+    def _require_complete(self, what: str) -> None:
         if not self.is_complete:
             absent = [k for k, t in enumerate(self.tensors) if t is None]
-            raise ValueError(f'Mps.{what}: sites {absent} are absent')
+            raise ValueError(f"Mps.{what}: sites {absent} are absent")
 
-    def _require_measurable(self, what):
-        """`origin` decides, not the site count: contracting an environment basis would return a
-        plausible number that is not an amplitude of anything, and a site count cannot see that.
+    def _require_measurable(self, what: str) -> None:
+        """`origin` decides, not the site count.
+
+        Contracting an environment basis would return a plausible number that is not an amplitude
+        of anything, and a site count cannot see that.
         """
         if self.origin == ENGINE_ENV:
             raise ValueError(
-                f'Mps.{what}: this came from Dmrg.export_mps(), which exports the environment '
-                'isometries — sites 1..K-2, no edges and no retained centre. It is a trial '
-                'start; it is not a wavefunction. Use Mps.from_engine(drv.export_state()) '
-                'instead: same retained state, with the centre, so it measures. (Or pass '
-                'origin=' + repr(ENGINE) +
-                ' if you have completed the chain yourself.)')
+                f"Mps.{what}: this came from Dmrg.export_mps(), which exports the environment "
+                "isometries — sites 1..K-2, no edges and no retained centre. It is a trial "
+                "start; it is not a wavefunction. Use Mps.from_engine(drv.export_state()) "
+                "instead: same retained state, with the centre, so it measures. (Or pass "
+                "origin=" + repr(ENGINE) + " if you have completed the chain yourself.)"
+            )
         self._require_complete(what)

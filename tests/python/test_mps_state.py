@@ -22,9 +22,7 @@ import itertools
 
 import numpy as np
 import pytest
-
-from gpu_dmrg import ci_to_mps
-from gpu_dmrg import mps_state
+from gpu_dmrg import ci_to_mps, mps_state
 from gpu_dmrg.mps_state import Mps
 
 CASES = [(4, 2, 2), (6, 3, 3), (6, 4, 2), (8, 4, 4)]
@@ -47,7 +45,7 @@ def sector_dets(ncas, na, nb, seed=0):
     return dets, vals / np.linalg.norm(vals)
 
 
-def mps_of(ncas, na, nb, seed=0, Dmax=None):  # noqa: N803  (ci_to_mps's keyword)
+def mps_of(ncas, na, nb, seed=0, Dmax=None):
     dets, vals = sector_dets(ncas, na, nb, seed)
     tensors, bond_qs, disc = ci_to_mps.dets_to_mps(dets, vals, ncas, Dmax=Dmax)
     return Mps(tensors, bond_qs, discarded=float(disc)), dets, vals
@@ -55,7 +53,8 @@ def mps_of(ncas, na, nb, seed=0, Dmax=None):  # noqa: N803  (ci_to_mps's keyword
 
 # --------------------------------------------------------------------------------- the state
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_a_complete_state_knows_its_own_quantum_numbers(ncas, na, nb):
     """Read off bond 0, not passed in. A caller cannot disagree with the tensors."""
     m, _, _ = mps_of(ncas, na, nb)
@@ -68,7 +67,7 @@ def test_a_complete_state_knows_its_own_quantum_numbers(ncas, na, nb):
     assert m.qtot == (na + nb, na - nb)
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_bond_dims_and_max_bond_agree_with_the_tensors(ncas, na, nb):
     m, _, _ = mps_of(ncas, na, nb)
     assert m.bond_dims == [len(b) for b in m.bond_qs]
@@ -78,7 +77,7 @@ def test_bond_dims_and_max_bond_agree_with_the_tensors(ncas, na, nb):
         assert m.tensors[k].shape == (m.bond_dims[k], 4, m.bond_dims[k + 1])
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_amplitudes_are_the_ones_it_was_built_from(ncas, na, nb):
     m, dets, vals = mps_of(ncas, na, nb)
     got = np.array([m.amplitude(d) for d in dets])
@@ -87,27 +86,28 @@ def test_amplitudes_are_the_ones_it_was_built_from(ncas, na, nb):
 
 def test_right_canonicality_is_reported():
     m, _, _ = mps_of(6, 3, 3)
-    assert max(m.canonical_error(side='right')) < 1e-12
+    assert max(m.canonical_error(side="right")) < 1e-12
 
 
 def test_the_constructor_rejects_shapes_that_disagree_with_the_tables():
     m, _, _ = mps_of(6, 3, 3)
     bad = [list(b) for b in m.bond_qs]
     bad[2] = bad[2][:-1]
-    with pytest.raises(ValueError, match='bond tables say'):
+    with pytest.raises(ValueError, match="bond tables say"):
         Mps(m.tensors, bad)
 
 
 def test_odd_parity_quantum_numbers_are_refused():
     m, _, _ = mps_of(6, 3, 3)
     partial = Mps.from_env_chain(m.to_chain(), 6, n_elec=5, two_sz=0)
-    with pytest.raises(ValueError, match='parity'):
+    with pytest.raises(ValueError, match="parity"):
         _ = partial.nelec
 
 
 # ------------------------------------------------------------------------- complete vs partial
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_an_exported_chain_is_partial_and_says_so(ncas, na, nb):
     m, _, _ = mps_of(ncas, na, nb)
     partial = Mps.from_env_chain(m.to_chain(), ncas)
@@ -116,14 +116,14 @@ def test_an_exported_chain_is_partial_and_says_so(ncas, na, nb):
     assert partial.tensors[0] is None and partial.tensors[ncas - 1] is None
 
 
-@pytest.mark.parametrize('method,args', [('to_fcivec', ()), ('amplitude', ([0, 1, 2, 3, 0, 0],))])
+@pytest.mark.parametrize("method,args", [("to_fcivec", ()), ("amplitude", ([0, 1, 2, 3, 0, 0],))])
 def test_an_engine_env_chain_refuses_to_be_measured(method, args):
     """It is an environment basis. Contracting it would return a plausible wrong number, so the
     refusal names what it is and what would have to change."""
     m, _, _ = mps_of(6, 3, 3)
     partial = Mps.from_env_chain(m.to_chain(), 6, n_elec=6, two_sz=0)
     assert not partial.is_measurable
-    with pytest.raises(ValueError, match='environment isometries'):
+    with pytest.raises(ValueError, match="environment isometries"):
         getattr(partial, method)(*args)
 
 
@@ -131,17 +131,18 @@ def test_canonical_error_only_needs_completeness():
     """It is a structural check, not a measurement, so it refuses on the site count instead."""
     m, _, _ = mps_of(6, 3, 3)
     partial = Mps.from_env_chain(m.to_chain(), 6)
-    with pytest.raises(ValueError, match='are absent'):
+    with pytest.raises(ValueError, match="are absent"):
         partial.canonical_error()
 
 
 # ------------------------------------------------------------------------------------- origin
 
+
 def test_origin_is_recorded_by_the_constructors():
     m, dets, _ = mps_of(6, 3, 3)
     assert Mps.from_ci((dets, np.ones(len(dets)) / np.sqrt(len(dets))), 6).origin == mps_state.CI
     assert Mps.from_env_chain(m.to_chain(), 6).origin == mps_state.ENGINE_ENV
-    assert m.origin is None, 'a hand-built chain records nothing'
+    assert m.origin is None, "a hand-built chain records nothing"
 
 
 def test_an_unrecorded_origin_falls_back_to_completeness():
@@ -156,11 +157,11 @@ def test_origin_survives_the_file(tmp_path):
     """Otherwise a reloaded engine chain would look measurable."""
     m, _, _ = mps_of(6, 3, 3)
     partial = Mps.from_env_chain(m.to_chain(), 6, n_elec=6, two_sz=0)
-    partial.save(tmp_path / 's.npz')
-    back = Mps.load(tmp_path / 's.npz')
+    partial.save(tmp_path / "s.npz")
+    back = Mps.load(tmp_path / "s.npz")
     assert back.origin == mps_state.ENGINE_ENV
     assert not back.is_measurable
-    with pytest.raises(ValueError, match='environment isometries'):
+    with pytest.raises(ValueError, match="environment isometries"):
         back.to_fcivec()
 
 
@@ -173,14 +174,14 @@ def test_engine_origin_is_the_escape_hatch():
     assert abs(completed.amplitude(dets[0]) - vals[0]) < 1e-12
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_a_partial_state_is_still_a_trial_chain(ncas, na, nb):
     """`to_chain` needs sites 1..K-2 only, so it gives back the identical chain."""
     m, _, _ = mps_of(ncas, na, nb)
     chain = m.to_chain()
     again = Mps.from_env_chain(chain, ncas).to_chain()
     for k, (x, y) in enumerate(zip(chain, again)):
-        assert np.array_equal(x[0], y[0]), f'site {k + 1} differs'
+        assert np.array_equal(x[0], y[0]), f"site {k + 1} differs"
         assert [tuple(q) for q in x[1]] == [tuple(q) for q in y[1]]
         assert [tuple(q) for q in x[2]] == [tuple(q) for q in y[2]]
 
@@ -190,23 +191,24 @@ def test_to_chain_is_the_same_object_the_functions_produce():
     m, _, _ = mps_of(6, 3, 3)
     direct = ci_to_mps.mps_env_isometries(m.tensors, m.bond_qs)
     for k, (x, y) in enumerate(zip(direct, m.to_chain())):
-        assert np.array_equal(x[0], y[0]), f'entry {k} differs'
+        assert np.array_equal(x[0], y[0]), f"entry {k} differs"
 
 
 # ------------------------------------------------------------------------------------ the file
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_save_load_is_exact_and_keeps_the_metadata(ncas, na, nb, tmp_path):
     m, _, _ = mps_of(ncas, na, nb)
-    m.save(tmp_path / 'c.npz', source='unit test')
-    back = Mps.load(tmp_path / 'c.npz')
+    m.save(tmp_path / "c.npz", source="unit test")
+    back = Mps.load(tmp_path / "c.npz")
     assert back.is_complete
     assert back.norb == m.norb
     assert back.qtot == m.qtot
-    assert back.meta['source'] == 'unit test'
-    assert back.meta['n_elec'] == na + nb
+    assert back.meta["source"] == "unit test"
+    assert back.meta["n_elec"] == na + nb
     for k in range(ncas):
-        assert np.array_equal(m.tensors[k], back.tensors[k]), f'site {k} differs'
+        assert np.array_equal(m.tensors[k], back.tensors[k]), f"site {k} differs"
     assert back.bond_qs == m.bond_qs
 
 
@@ -215,8 +217,8 @@ def test_a_partial_state_keeps_its_electron_count_through_the_file(tmp_path):
     m, _, _ = mps_of(6, 4, 2)
     partial = Mps.from_env_chain(m.to_chain(), 6, n_elec=6, two_sz=2)
     assert partial.bond_qs[0] is None
-    partial.save(tmp_path / 's.npz')
-    back = Mps.load(tmp_path / 's.npz')
+    partial.save(tmp_path / "s.npz")
+    back = Mps.load(tmp_path / "s.npz")
     assert not back.is_complete
     assert back.qtot == (6, 2)
     assert back.nelec == (4, 2)
@@ -224,49 +226,52 @@ def test_a_partial_state_keeps_its_electron_count_through_the_file(tmp_path):
 
 def test_the_block_index_does_not_leak_into_the_metadata(tmp_path):
     m, _, _ = mps_of(4, 2, 2)
-    m.save(tmp_path / 'c.npz')
-    assert 'blocks' not in Mps.load(tmp_path / 'c.npz').meta
+    m.save(tmp_path / "c.npz")
+    assert "blocks" not in Mps.load(tmp_path / "c.npz").meta
 
 
 def test_repr_says_complete_or_not():
     m, _, _ = mps_of(6, 3, 3)
-    assert 'complete' in repr(m) and '6e 2Sz=0' in repr(m)
-    assert 'sites 1..4' in repr(Mps.from_env_chain(m.to_chain(), 6))
+    assert "complete" in repr(m) and "6e 2Sz=0" in repr(m)
+    assert "sites 1..4" in repr(Mps.from_env_chain(m.to_chain(), 6))
 
 
 # ------------------------------------------------------------------------------- to_fcivec
 
+
 def test_the_size_guard_fires_before_the_work():
     m, _, _ = mps_of(8, 4, 4)
     assert m.fci_dim() == 4900
-    with pytest.raises(ValueError, match='above max_dim'):
+    with pytest.raises(ValueError, match="above max_dim"):
         m.to_fcivec(max_dim=100)
     assert m.to_fcivec(max_dim=None).shape == (70, 70)
 
 
-@pytest.mark.parametrize('ncas,na,nb', [(4, 2, 2), (6, 3, 3), (6, 4, 2)])
+@pytest.mark.parametrize("ncas,na,nb", [(4, 2, 2), (6, 3, 3), (6, 4, 2)])
 def test_fcivec_reproduces_every_amplitude(ncas, na, nb):
     """The vector and the chain must agree determinant by determinant."""
-    pytest.importorskip('pyscf')
+    pytest.importorskip("pyscf")
     from pyscf.fci import cistring
+
     m, dets, vals = mps_of(ncas, na, nb)
     vec = m.to_fcivec()
     strsa, strsb = cistring.make_strings(range(ncas), na), cistring.make_strings(range(ncas), nb)
     assert vec.shape == (len(strsa), len(strsb))
     for d, v in zip(dets, vals):
-        sa = int(''.join('1' if x in (1, 3) else '0' for x in d[::-1]), 2)
-        sb = int(''.join('1' if x in (2, 3) else '0' for x in d[::-1]), 2)
+        sa = int("".join("1" if x in (1, 3) else "0" for x in d[::-1]), 2)
+        sb = int("".join("1" if x in (2, 3) else "0" for x in d[::-1]), 2)
         ia, ib = list(strsa).index(sa), list(strsb).index(sb)
-        nperm = sum(bin(sa >> (q + 1)).count('1') for q in range(ncas) if sb & (1 << q))
+        nperm = sum(bin(sa >> (q + 1)).count("1") for q in range(ncas) if sb & (1 << q))
         assert abs(vec[ia, ib] * (-1.0) ** nperm - v) < 1e-12
 
 
 def test_cisd_survives_the_whole_object(tmp_path):
     """from_ci -> save -> load -> to_fcivec against pyscf's own CISD vector. The one check that
     sees the Eq. (13) sign convention, through every layer at once."""
-    pytest.importorskip('pyscf')
+    pytest.importorskip("pyscf")
     from pyscf import ci, gto, scf
-    mol = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='sto-3g', verbose=0)
+
+    mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
     mycisd = ci.CISD(mf).run()
@@ -274,19 +279,19 @@ def test_cisd_survives_the_whole_object(tmp_path):
     m = Mps.from_ci(ci_to_mps.cisd_dets(mycisd, tol=1e-12), norb)
     assert m.is_complete
     assert m.n_elec == sum(mol.nelec)
-    assert m.meta['discarded'] < 1e-18
+    assert m.meta["discarded"] < 1e-18
 
-    m.save(tmp_path / 'cisd.npz')
-    vec = Mps.load(tmp_path / 'cisd.npz').to_fcivec()
+    m.save(tmp_path / "cisd.npz")
+    vec = Mps.load(tmp_path / "cisd.npz").to_fcivec()
     ref = ci.cisd.to_fcivec(mycisd.ci, norb, mol.nelec)
     # the global sign is free; every amplitude must match up to one overall phase
     sign = np.sign(vec.ravel()[np.argmax(np.abs(ref))] * ref.ravel()[np.argmax(np.abs(ref))])
-    assert np.abs(sign * vec - ref).max() < 1e-12, f'{np.abs(sign * vec - ref).max():.3e}'
+    assert np.abs(sign * vec - ref).max() < 1e-12, f"{np.abs(sign * vec - ref).max():.3e}"
 
 
 def test_from_ci_records_the_truncation():
-    pytest.importorskip('pyscf')
+    pytest.importorskip("pyscf")
     dets, vals = sector_dets(8, 4, 4)
     m = Mps.from_ci((dets, vals), 8, Dmax=8)
-    assert m.meta['discarded'] > 0
+    assert m.meta["discarded"] > 0
     assert m.max_bond <= 8

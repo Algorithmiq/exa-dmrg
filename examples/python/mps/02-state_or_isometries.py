@@ -14,34 +14,35 @@ The third one is a frame, not a vector in it: any unit vector of coefficients on
 gives a valid normalized chain in that basis, so the chain cannot say which state was meant.
 """
 
-from pyscf import ci, gto, scf
+from __future__ import annotations
 
 from gpu_dmrg.ci_to_mps import cisd_dets
 from gpu_dmrg.mps_state import Mps
+from pyscf import ci, gto, scf
 
-mol = gto.M(atom='O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', basis='sto-3g', verbose=0)
+mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()
 norb = mf.mo_coeff.shape[1]
 
 # ---- a state
 state = Mps.from_ci(cisd_dets(ci.CISD(mf).run()), norb)
-print('state       %r' % state)
-print('            is_measurable %s' % state.is_measurable)
-print('            to_fcivec   %s array, %d string pairs'
-      % (state.to_fcivec().shape, state.fci_dim()))
+print("state       %r" % state)
+print("            is_measurable %s" % state.is_measurable)
+print("            to_fcivec   %s array, %d string pairs" % (state.to_fcivec().shape, state.fci_dim()))
 
 # ---- the same state as the engine's exchange form: isometries for sites 1..K-2
-chain = state.to_chain()                     # what Dmrg.trial_mps() takes
+chain = state.to_chain()  # what Dmrg.trial_mps() takes
 basis = Mps.from_env_chain(chain, norb, n_elec=mol.nelectron, two_sz=0)
-print('\nbasis       %r' % basis)
-print('            is_measurable %s   sites %s' % (basis.is_measurable, basis.sites))
+print("\nbasis       %r" % basis)
+print("            is_measurable %s   sites %s" % (basis.is_measurable, basis.sites))
 try:
     basis.to_fcivec()
 except ValueError as e:
-    print('            to_fcivec   refused: %s' % str(e).split('. ')[0].split(': ', 1)[1])
+    print("            to_fcivec   refused: %s" % str(e).split(". ")[0].split(": ", 1)[1])
 
-print('\nsites 1..%d are the same tensors in both: max |dT| = %.1e'
-      % (norb - 2, max(abs(state.tensors[k] - basis.tensors[k]).max()
-                       for k in range(1, norb - 1))))
-print('What the basis is missing is site 0 -- the amplitudes -- and it cannot be derived from')
-print('the isometries. Dmrg.export_state() carries it (see 06); trial_mps() re-solves for it.')
+print(
+    "\nsites 1..%d are the same tensors in both: max |dT| = %.1e"
+    % (norb - 2, max(abs(state.tensors[k] - basis.tensors[k]).max() for k in range(1, norb - 1)))
+)
+print("What the basis is missing is site 0 -- the amplitudes -- and it cannot be derived from")
+print("the isometries. Dmrg.export_state() carries it (see 06); trial_mps() re-solves for it.")

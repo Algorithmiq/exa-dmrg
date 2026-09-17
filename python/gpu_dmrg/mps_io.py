@@ -27,21 +27,38 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
-from .ci_to_mps import QLOC, mps_env_isometries
+from .ci_to_mps import QLOC, QN, Chain, mps_env_isometries
 
-__all__ = ['FORMAT', 'VERSION', 'blocks_of', 'chain_to_tensors', 'check_chain', 'load_chain',
-           'load_mps', 'save_chain', 'save_mps', 'sparsity', 'tensors_to_chain']
+# The two shapes this module passes around, named so the signatures match the docstring above.
+Tensors = list[np.ndarray | None]  # one per site, None where nothing is held
+BondQs = list[list[QN] | None]  # norb + 1 tables, None at an absent bond
 
-FORMAT = 'gpu-dmrg.mps'
+__all__ = [
+    "FORMAT",
+    "VERSION",
+    "blocks_of",
+    "chain_to_tensors",
+    "check_chain",
+    "load_chain",
+    "load_mps",
+    "save_chain",
+    "save_mps",
+    "sparsity",
+    "tensors_to_chain",
+]
+
+FORMAT = "gpu-dmrg.mps"
 VERSION = 1
 
 
-def _sectors(qn):
-    """[(charge, start, stop), ...] over a bond table. Groups runs without sorting, so the
-    caller's index order survives the round trip.
+def _sectors(qn: list[QN] | np.ndarray) -> list[tuple[QN, int, int]]:
+    """[(charge, start, stop), ...] over a bond table.
+
+    Groups runs without sorting, so the caller's index order survives the round trip.
     """
     q = np.asarray(qn, dtype=np.int64).reshape(-1, 2)
     out, i = [], 0
@@ -54,7 +71,7 @@ def _sectors(qn):
     return out
 
 
-def blocks_of(left_qn, right_qn):
+def blocks_of(left_qn: list[QN], right_qn: list[QN]) -> list[tuple[int, tuple[int, int], tuple[int, int]]]:
     """The charge-allowed blocks between two bonds, as ``(n, (l0, l1), (r0, r1))``."""
     right = {c: (a, b) for c, a, b in _sectors(right_qn)}
     out = []
@@ -66,7 +83,7 @@ def blocks_of(left_qn, right_qn):
     return out
 
 
-def sparsity(tensors, bond_qs):
+def sparsity(tensors: Tensors, bond_qs: BondQs) -> tuple[int, int]:
     """(block elements, dense elements) over the sites present."""
     blk = dense = 0
     for k, t in enumerate(tensors):
@@ -80,48 +97,48 @@ def sparsity(tensors, bond_qs):
 
 # ------------------------------------------------------------------ engine chain <-> site tensors
 
-def chain_to_tensors(chain, norb):
-    """`Dmrg.export_mps()`'s triples -> site tensors + bond tables, the inverse transpose of
-    `ci_to_mps.mps_env_isometries`.
 
-    Returns ``(tensors, bond_qs)`` with ``None`` where the chain carries nothing -- sites 0 and
-    K-1, bonds 0 and K.
+def chain_to_tensors(chain: Chain, norb: int) -> tuple[Tensors, BondQs]:
+    """`Dmrg.export_mps()`'s triples -> site tensors + bond tables.
+
+    The inverse transpose of `ci_to_mps.mps_env_isometries`. Returns ``(tensors, bond_qs)`` with
+    ``None`` where the chain carries nothing -- sites 0 and K-1, bonds 0 and K.
     """
     tensors = [None] * norb
     bond_qs = [None] * (norb + 1)
     for i, (c, block_qn, kept_qn) in enumerate(chain):
-        k = i + 1                                   # the chain starts at site 1
+        k = i + 1  # the chain starts at site 1
         dr, dl = len(block_qn), len(kept_qn)
         c = np.ascontiguousarray(c, dtype=np.float64)
         if c.shape != (4 * dr, dl):
-            raise ValueError(f'chain_to_tensors: site {k} has C {c.shape}, expected '
-                             f'{(4 * dr, dl)} from |block_qn|={dr}, |kept_qn|={dl}')
+            raise ValueError(
+                f"chain_to_tensors: site {k} has C {c.shape}, expected "
+                f"{(4 * dr, dl)} from |block_qn|={dr}, |kept_qn|={dl}"
+            )
         tensors[k] = np.ascontiguousarray(c.reshape(4, dr, dl).transpose(2, 0, 1))
         bond_qs[k] = [(int(n), int(s)) for n, s in kept_qn]
         bond_qs[k + 1] = [(int(n), int(s)) for n, s in block_qn]
     return tensors, bond_qs
 
 
-def check_chain(tensors, bond_qs):
+def check_chain(tensors: Tensors, bond_qs: BondQs) -> list[int]:
     """Shapes against the bond tables. Raises, or returns the sites present."""
     norb = len(tensors)
     if len(bond_qs) != norb + 1:
-        raise ValueError(f'check_chain: {norb} sites needs {norb + 1} bond tables, '
-                         f'got {len(bond_qs)}')
+        raise ValueError(f"check_chain: {norb} sites needs {norb + 1} bond tables, got {len(bond_qs)}")
     present = [k for k, t in enumerate(tensors) if t is not None]
     if not present:
-        raise ValueError('check_chain: no sites')
+        raise ValueError("check_chain: no sites")
     for k in present:
         if bond_qs[k] is None or bond_qs[k + 1] is None:
-            raise ValueError(f'check_chain: site {k} is present but bond {k} or {k + 1} is None')
+            raise ValueError(f"check_chain: site {k} is present but bond {k} or {k + 1} is None")
         want = (len(bond_qs[k]), 4, len(bond_qs[k + 1]))
         if np.shape(tensors[k]) != want:
-            raise ValueError(f'check_chain: site {k} is {np.shape(tensors[k])}, but the bond '
-                             f'tables say {want}')
+            raise ValueError(f"check_chain: site {k} is {np.shape(tensors[k])}, but the bond tables say {want}")
     return present
 
 
-def tensors_to_chain(tensors, bond_qs):
+def tensors_to_chain(tensors: Tensors, bond_qs: BondQs) -> Chain:
     """Site tensors -> the triples `Dmrg.trial_mps` takes.
 
     Needs sites 1..K-2 and bonds 1..K-1, which is exactly what an exported chain holds, so a
@@ -131,25 +148,25 @@ def tensors_to_chain(tensors, bond_qs):
     norb = len(tensors)
     missing = [k for k in range(1, norb - 1) if tensors[k] is None]
     if missing:
-        raise ValueError(f'tensors_to_chain: sites {missing} are absent; a trial chain is sites '
-                         f'1..{norb - 2}')
+        raise ValueError(f"tensors_to_chain: sites {missing} are absent; a trial chain is sites 1..{norb - 2}")
     gaps = [k for k in range(1, norb) if bond_qs[k] is None]
     if gaps:
-        raise ValueError(f'tensors_to_chain: bonds {gaps} are absent')
+        raise ValueError(f"tensors_to_chain: bonds {gaps} are absent")
     return mps_env_isometries(tensors, bond_qs)
 
 
 # ------------------------------------------------------------------------------------ the file
 
-def save_mps(path, tensors, bond_qs, **meta):
+
+def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, **meta: Any) -> dict[str, Any]:
     """Write site tensors + bond tables as blocks. Extra keywords go into the header verbatim.
 
     Only charge-allowed blocks are written; anything outside them is dropped, which is what it
     was. ``norb`` defaults to ``len(tensors)``.
     """
-    norb = int(meta.pop('norb', len(tensors)))
+    norb = int(meta.pop("norb", len(tensors)))
     if len(tensors) != norb:
-        raise ValueError(f'save_mps: {len(tensors)} tensors for norb {norb}')
+        raise ValueError(f"save_mps: {len(tensors)} tensors for norb {norb}")
     present = check_chain(tensors, bond_qs)
 
     arrays, records, off = [], [], 0
@@ -158,24 +175,30 @@ def save_mps(path, tensors, bond_qs, **meta):
         for n, (l0, l1), (r0, r1) in blocks_of(bond_qs[k], bond_qs[k + 1]):
             blk = np.ascontiguousarray(t[l0:l1, n, r0:r1])
             arrays.append(blk.ravel())
-            records.append({'site': k, 'n': n, 'l': [l0, l1], 'r': [r0, r1], 'off': off})
+            records.append({"site": k, "n": n, "l": [l0, l1], "r": [r0, r1], "off": off})
             off += blk.size
 
-    head = {'format': FORMAT, 'version': VERSION, 'norb': norb,
-            'canonical': meta.pop('canonical', 'right'), 'phys_qn': [list(q) for q in QLOC],
-            'sites': present, 'center': meta.pop('center', None), 'blocks': records}
+    head = {
+        "format": FORMAT,
+        "version": VERSION,
+        "norb": norb,
+        "canonical": meta.pop("canonical", "right"),
+        "phys_qn": [list(q) for q in QLOC],
+        "sites": present,
+        "center": meta.pop("center", None),
+        "blocks": records,
+    }
     head.update(meta)
 
-    out = {'meta': np.array(json.dumps(head)),
-           'data': np.concatenate(arrays) if arrays else np.zeros(0)}
+    out = {"meta": np.array(json.dumps(head)), "data": np.concatenate(arrays) if arrays else np.zeros(0)}
     for k, q in enumerate(bond_qs):
         if q is not None:
-            out[f'bond{k}'] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
+            out[f"bond{k}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
     np.savez_compressed(Path(path), **out)
     return head
 
 
-def load_mps(path):
+def load_mps(path: str | Path) -> tuple[Tensors, BondQs, dict[str, Any]]:
     """Read a file `save_mps` wrote. Returns ``(tensors, bond_qs, meta)``.
 
     Blocks are placed into zeroed arrays, so charge-forbidden entries come back as the zeros they
@@ -183,49 +206,54 @@ def load_mps(path):
     that is not charge-allowed raises.
     """
     with np.load(Path(path), allow_pickle=False) as z:
-        head = json.loads(str(z['meta']))
-        if head.get('format') != FORMAT:
-            raise ValueError(f'load_mps: not a {FORMAT} file (format={head.get("format")!r})')
-        if head.get('version') != VERSION:
-            raise ValueError(f'load_mps: version {head.get("version")}, this reads {VERSION}')
-        if [tuple(q) for q in head['phys_qn']] != QLOC:
-            raise ValueError(f'load_mps: physical basis {head["phys_qn"]} is not this build\'s '
-                             f'{QLOC}; the site index means something else')
-        norb = int(head['norb'])
-        data = z['data']
+        head = json.loads(str(z["meta"]))
+        if head.get("format") != FORMAT:
+            raise ValueError(f"load_mps: not a {FORMAT} file (format={head.get('format')!r})")
+        if head.get("version") != VERSION:
+            raise ValueError(f"load_mps: version {head.get('version')}, this reads {VERSION}")
+        if [tuple(q) for q in head["phys_qn"]] != QLOC:
+            raise ValueError(
+                f"load_mps: physical basis {head['phys_qn']} is not this build's "
+                f"{QLOC}; the site index means something else"
+            )
+        norb = int(head["norb"])
+        data = z["data"]
         bond_qs = [None] * (norb + 1)
         for k in range(norb + 1):
-            if f'bond{k}' in z:
-                bond_qs[k] = [(int(n), int(s)) for n, s in z[f'bond{k}']]
+            if f"bond{k}" in z:
+                bond_qs[k] = [(int(n), int(s)) for n, s in z[f"bond{k}"]]
 
     tensors = [None] * norb
-    for k in head['sites']:
+    for k in head["sites"]:
         tensors[k] = np.zeros((len(bond_qs[k]), 4, len(bond_qs[k + 1])))
-    allowed = {k: {(n, tuple(lr), tuple(rr))
-                   for n, lr, rr in blocks_of(bond_qs[k], bond_qs[k + 1])}
-               for k in head['sites']}
-    for rec in head['blocks']:
-        k, n = int(rec['site']), int(rec['n'])
-        l0, l1 = rec['l']
-        r0, r1 = rec['r']
+    allowed = {
+        k: {(n, tuple(lr), tuple(rr)) for n, lr, rr in blocks_of(bond_qs[k], bond_qs[k + 1])} for k in head["sites"]
+    }
+    for rec in head["blocks"]:
+        k, n = int(rec["site"]), int(rec["n"])
+        l0, l1 = rec["l"]
+        r0, r1 = rec["r"]
         if (n, (l0, l1), (r0, r1)) not in allowed[k]:
-            raise ValueError(f'load_mps: site {k} block (n={n}, rows {l0}:{l1}, cols {r0}:{r1}) '
-                             'is not charge-allowed by the bond tables in the same file')
+            raise ValueError(
+                f"load_mps: site {k} block (n={n}, rows {l0}:{l1}, cols {r0}:{r1}) "
+                "is not charge-allowed by the bond tables in the same file"
+            )
         size = (l1 - l0) * (r1 - r0)
-        off = int(rec['off'])
-        tensors[k][l0:l1, n, r0:r1] = data[off:off + size].reshape(l1 - l0, r1 - r0)
+        off = int(rec["off"])
+        tensors[k][l0:l1, n, r0:r1] = data[off : off + size].reshape(l1 - l0, r1 - r0)
     return tensors, bond_qs, head
 
 
-def save_chain(path, chain, norb, **meta):
-    """`Dmrg.export_mps()`'s output to a file. Partial by construction -- an exported chain has
-    no site 0, no site K-1 and no centre.
+def save_chain(path: str | Path, chain: Chain, norb: int, **meta: Any) -> dict[str, Any]:
+    """`Dmrg.export_mps()`'s output to a file.
+
+    Partial by construction -- an exported chain has no site 0, no site K-1 and no centre.
     """
     tensors, bond_qs = chain_to_tensors(chain, norb)
     return save_mps(path, tensors, bond_qs, norb=norb, **meta)
 
 
-def load_chain(path):
+def load_chain(path: str | Path) -> tuple[Chain, dict[str, Any]]:
     """Read a file back as `Dmrg.trial_mps`'s triples. Returns ``(chain, meta)``.
 
     Works on a complete file and on a partial one, since a trial chain only needs sites 1..K-2.

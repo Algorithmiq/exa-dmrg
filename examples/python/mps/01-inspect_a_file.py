@@ -7,6 +7,8 @@ With no argument it writes a CISD chain and reads that back. Every bond is label
 sector plus a physical index fixes the right sector.
 """
 
+from __future__ import annotations
+
 import os
 import sys
 import tempfile
@@ -17,24 +19,24 @@ from gpu_dmrg.mps_state import Mps
 if len(sys.argv) > 1:
     path, keep = sys.argv[1], True
 else:
-    from pyscf import ci, gto, scf
     from gpu_dmrg.ci_to_mps import cisd_dets
-    mol = gto.M(atom='O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', basis='sto-3g', verbose=0)
+    from pyscf import ci, gto, scf
+
+    mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).run()
-    path, keep = os.path.join(tempfile.gettempdir(), 'inspect_me.mps.npz'), False
-    Mps.from_ci(cisd_dets(ci.CISD(mf).run()), mf.mo_coeff.shape[1]).save(path, source='CISD')
+    path, keep = os.path.join(tempfile.gettempdir(), "inspect_me.mps.npz"), False
+    Mps.from_ci(cisd_dets(ci.CISD(mf).run()), mf.mo_coeff.shape[1]).save(path, source="CISD")
 
 mps = Mps.load(path)
-print('%r   %.1f KiB' % (mps, os.path.getsize(path) / 1024))
-print('measurable  %s' % mps.is_measurable)
-print('canonical   right, max |X - I| = %.1e' % max(mps.canonical_error()))
+print("%r   %.1f KiB" % (mps, os.path.getsize(path) / 1024))
+print("measurable  %s" % mps.is_measurable)
+print("canonical   right, max |X - I| = %.1e" % max(mps.canonical_error()))
 
-print('\n%-5s %-12s %-8s %s' % ('bond', 'dim', 'site', '(N, 2Sz) -> how many states carry it'))
+print("\n%-5s %-12s %-8s %s" % ("bond", "dim", "site", "(N, 2Sz) -> how many states carry it"))
 for b, q in enumerate(mps.bond_qs):
-    shape = '' if b >= mps.norb else '%dx4x%d' % mps.tensors[b].shape[::2]
-    sectors = '  '.join('%s:%d' % (str(c).replace(' ', ''), n)
-                        for c, n in sorted(Counter(q).items()))
-    print('%-5d %-12d %-8s %s' % (b, len(q), shape, sectors[:70]))
+    shape = "" if b >= mps.norb else "%dx4x%d" % mps.tensors[b].shape[::2]
+    sectors = "  ".join("%s:%d" % (str(c).replace(" ", ""), n) for c, n in sorted(Counter(q).items()))
+    print("%-5d %-12d %-8s %s" % (b, len(q), shape, sectors[:70]))
 
 if not keep:
     os.remove(path)

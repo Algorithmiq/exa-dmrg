@@ -6,32 +6,33 @@ The file keeps only the charge-allowed blocks plus one (N, 2Sz) table per bond, 
 fraction of the dense tensors and the round trip is bit-exact.
 """
 
+from __future__ import annotations
+
 import os
 import tempfile
 
-from pyscf import ci, gto, scf
-
 from gpu_dmrg.ci_to_mps import cisd_dets
 from gpu_dmrg.mps_state import Mps
+from pyscf import ci, gto, scf
 
-mol = gto.M(atom='O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', basis='sto-3g', verbose=0)
+mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()
 norb = mf.mo_coeff.shape[1]
 
 mps = Mps.from_ci(cisd_dets(ci.CISD(mf).run()), norb)
-print('built       %r' % mps)
+print("built       %r" % mps)
 
-path = os.path.join(tempfile.gettempdir(), 'h2o.mps.npz')
-mps.save(path, source='CISD')                 # extra keywords go into the header verbatim
+path = os.path.join(tempfile.gettempdir(), "h2o.mps.npz")
+mps.save(path, source="CISD")  # extra keywords go into the header verbatim
 back = Mps.load(path)
 
 blocks, dense = back.sparsity()
-print('bond dims   %s' % back.bond_dims)
-print('stored      %d of %d dense elements (%.0f%%), %.1f KiB on disk'
-      % (blocks, dense, 100 * blocks / dense, os.path.getsize(path) / 1024))
-print('round trip  max |dT| = %.1e'
-      % max(abs(a - b).max() for a, b in zip(mps.tensors, back.tensors)))
-print('header      origin=%s source=%s n_elec=%s'
-      % (back.origin, back.meta['source'], back.meta['n_elec']))
+print("bond dims   %s" % back.bond_dims)
+print(
+    "stored      %d of %d dense elements (%.0f%%), %.1f KiB on disk"
+    % (blocks, dense, 100 * blocks / dense, os.path.getsize(path) / 1024)
+)
+print("round trip  max |dT| = %.1e" % max(abs(a - b).max() for a, b in zip(mps.tensors, back.tensors)))
+print("header      origin=%s source=%s n_elec=%s" % (back.origin, back.meta["source"], back.meta["n_elec"]))
 
 os.remove(path)

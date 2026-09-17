@@ -457,7 +457,7 @@ def mps_canonical_error(tensors: list[np.ndarray], side: str = "right") -> list[
     return out
 
 
-def mps_schmidt_weights(tensors):
+def mps_schmidt_weights(tensors: list[np.ndarray]) -> list[np.ndarray]:
     """Squared Schmidt values per bond, one array per bond, descending.
 
     Assumes the chain is right-canonical, which is what makes it cheap: with the right half
@@ -471,12 +471,14 @@ def mps_schmidt_weights(tensors):
     e = np.ones((1, 1))
     out = [np.ones(1)]
     for t in tensors:
-        e = np.einsum('ab,anm,bnc->mc', e, t, t)
+        e = np.einsum("ab,anm,bnc->mc", e, t, t)
         out.append(np.clip(np.linalg.eigvalsh(e)[::-1], 0.0, None))
     return out
 
 
-def right_canonicalize(tensors, bond_qs, from_site=None, tol=1e-12):
+def right_canonicalize(
+    tensors: list[np.ndarray], bond_qs: list[list[QN]], from_site: int | None = None, tol: float = 1e-12
+) -> tuple[list[np.ndarray], list[list[QN]], float]:
     """Re-gauge a complete chain into the right-canonical form, exactly.
 
     Same form ``dets_to_mps`` returns and the engine's ``CenvBc`` stores: every site from 1 up is
@@ -510,22 +512,24 @@ def right_canonicalize(tensors, bond_qs, from_site=None, tol=1e-12):
     norb = len(tensors)
     absent = [k for k, t in enumerate(tensors) if t is None]
     if absent:
-        raise ValueError(f'right_canonicalize: sites {absent} are absent; canonicalizing needs '
-                         'the whole chain, since the gauge is pushed through it')
+        raise ValueError(
+            f"right_canonicalize: sites {absent} are absent; canonicalizing needs "
+            "the whole chain, since the gauge is pushed through it"
+        )
     if from_site is None:
         from_site = norb - 1
     dropped = 0.0
 
     for k in range(from_site, 0, -1):
         dl, _, dr = tensors[k].shape
-        a = tensors[k].reshape(dl, 4 * dr)              # column n*dr + r, the engine's env layout
+        a = tensors[k].reshape(dl, 4 * dr)  # column n*dr + r, the engine's env layout
 
-        # A row l carries bond_qs[k][l]; a column (n, r) carries QLOC[n] + bond_qs[k+1][r]. The
+        # A row carries bond_qs[k][row]; a column (n, r) carries QLOC[n] + bond_qs[k+1][r]. The
         # charge rule q_left = q_phys + q_right makes those the same label, so one row group and
         # one column group of a given charge are the whole block -- no search.
         rows, cols = {}, {}
-        for l, q in enumerate(bond_qs[k]):
-            rows.setdefault(q, []).append(l)
+        for row, q in enumerate(bond_qs[k]):
+            rows.setdefault(q, []).append(row)
         for n, (dn, dsz) in enumerate(QLOC):
             for r, q in enumerate(bond_qs[k + 1]):
                 cols.setdefault((q[0] + dn, q[1] + dsz), []).append(n * dr + r)
@@ -543,12 +547,14 @@ def right_canonicalize(tensors, bond_qs, from_site=None, tol=1e-12):
             if keep:
                 pieces.append((q, ri, ci, u[:, :keep] * s[:keep], vh[:keep]))
         if not pieces:
-            raise ValueError(f'right_canonicalize: site {k} has no symmetry-allowed block above '
-                             f'tol={tol:g}; its bond tables and its entries disagree')
+            raise ValueError(
+                f"right_canonicalize: site {k} has no symmetry-allowed block above "
+                f"tol={tol:g}; its bond tables and its entries disagree"
+            )
 
         tot = sum(p[4].shape[0] for p in pieces)
         t = np.zeros((tot, 4 * dr))
-        carry = np.zeros((dl, tot))                     # old left index -> new bond state
+        carry = np.zeros((dl, tot))  # old left index -> new bond state
         newq, off = [], 0
         for q, ri, ci, us, vh in pieces:
             m = vh.shape[0]
@@ -559,7 +565,7 @@ def right_canonicalize(tensors, bond_qs, from_site=None, tol=1e-12):
 
         tensors[k] = t.reshape(tot, 4, dr)
         bond_qs[k] = newq
-        tensors[k - 1] = np.einsum('lnm,mj->lnj', tensors[k - 1], carry)
+        tensors[k - 1] = np.einsum("lnm,mj->lnj", tensors[k - 1], carry)
 
     return tensors, bond_qs, dropped
 
