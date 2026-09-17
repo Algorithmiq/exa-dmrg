@@ -127,7 +127,7 @@ def _seek(tensors, qtot, max_dets, max_frontier):
 
 
 def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
-                  pyscf_encoding=False, max_frontier=FRONTIER):
+                  pyscf_encoding=False, max_frontier=FRONTIER, order=None):
     """The leading determinants of a right-canonical chain, largest ``|coeff|`` first.
 
         occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5)
@@ -139,6 +139,8 @@ def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
     ``pyscf_encoding``  ``False`` returns ``(occ uint8 (ndet, norb), coeff (ndet,))``, occupations
                   0/1/2/3 = empty/alpha/beta/doubly. ``True`` returns ``(list[int], list[float])``,
                   one bitstring per determinant: alpha bits 0..norb-1, beta bits norb..2*norb-1.
+    ``order``  site k holds original orbital ``order[k]``; the read-out comes back in orbital
+                  order, sign included (`relabel_sign`). ``None`` returns site order as held.
 
     Coefficients are in PySCF's convention, the interleave sign undone — what `ci_guess` and
     `dets_to_mps` take, not the chain's occupation-order amplitudes.
@@ -164,14 +166,51 @@ def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
     else:
         occ, dvals = _walk(tensors, qtot, coeff_cutoff, max_frontier)
 
+    # `interleave_sign` lands in PySCF's convention, in site labels. The relabel is the second
+    # half of the same change of basis and belongs here: before the encoding, which packs bits by
+    # orbital index, and before the sort, which the sign can reorder.
     coeff = dvals * interleave_sign(occ)
-    order = np.argsort(-np.abs(coeff), kind='stable')
-    occ, coeff = occ[order], coeff[order]
+    if order is not None:
+        occ, coeff = _to_orbital_order(occ, coeff, order)
+    rank = np.argsort(-np.abs(coeff), kind='stable')
+    occ, coeff = occ[rank], coeff[rank]
     if max_dets is not None:
         occ, coeff = occ[:max_dets], coeff[:max_dets]
     if pyscf_encoding:
         return _bitstrings(occ), coeff.tolist()
     return occ, coeff
+
+
+def relabel_sign(occ_site, order):
+    """The sign that turns site-order coefficients into original-orbital-order ones.
+
+        occ_site  (ndet, norb) occupations as the chain holds them, site 0 first
+        order     site k holds original orbital ``order[k]``, the fcisolver's ``_order``
+
+    Counted per spin channel separately, because the coefficients are in PySCF's convention,
+    where the determinant is every alpha creation operator and then every beta one. Sorting each
+    half back into orbital order costs the parity of its inversions, and the two multiply.
+
+    A closed-shell determinant is therefore always ``+1``: alpha and beta occupy the same
+    orbitals, so the two counts are equal and their sum is even. Only open shells can flip, which
+    is why a plain column permutation looks almost right.
+    """
+    site_to_orb = np.asarray(order, dtype=np.int64)
+    # M[i, j] marks the site pairs whose orbitals the permutation swaps the order of.
+    i, j = np.triu_indices(len(site_to_orb), k=1)
+    M = np.zeros((len(site_to_orb),) * 2, dtype=np.int64)
+    M[i, j] = site_to_orb[i] > site_to_orb[j]
+    occ_site = np.asarray(occ_site, dtype=np.uint8)
+    a = (occ_site & 1).astype(np.int64)
+    b = (occ_site >> 1).astype(np.int64)
+    inv = np.einsum('di,ij,dj->d', a, M, a) + np.einsum('di,ij,dj->d', b, M, b)
+    return np.where(inv % 2, -1.0, 1.0)
+
+
+def _to_orbital_order(occ, coeff, order):
+    """Site-order ``(occ, coeff)`` -> original orbital order, sign included."""
+    inv = np.argsort(np.asarray(order, dtype=np.int64))
+    return occ[:, inv], coeff * relabel_sign(occ, order)
 
 
 def _bitstrings(occ):

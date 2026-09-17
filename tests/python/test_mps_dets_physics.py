@@ -109,6 +109,11 @@ def occ_of(row):
     return ''.join('0ab2'[x] for x in row)
 
 
+def as_map(occ, coeff):
+    """{determinant string: coefficient}, so comparisons do not depend on tie order."""
+    return {occ_of(row): c for row, c in zip(occ, coeff)}
+
+
 def absorb(cell):
     """The cell's `h2e` with the one-body part folded in, which is what `contract_2e` takes."""
     from pyscf.fci import direct_spin1
@@ -226,3 +231,78 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
     for cutoff, n, w, e in rows:
         print('  %-9.0e %-6d %-12.8f %+.3e' % (cutoff, n, w, e - cell['e_fci']))
     assert rows[-1][2] > 0.99, f'{name}: only {rows[-1][2]:.6f} of the weight at 1e-5'
+
+
+def test_a_reordered_run_reads_back_in_the_original_orbital_order():
+    """The engine solves permuted integrals; the read-out must still be pyscf's determinant list.
+
+    The case the `order` argument exists for. Both runs reach the same energy either way -- the
+    state is never wrong -- so what is being gated is only the labelling, which is exactly the
+    failure that returns a plausible list nobody can check by eye.
+    """
+    import _dmrg_qops
+    cell = build('Li 0 0 0; H 0 0 1.6', 0)
+    norb, nelec = cell['norb'], cell['nelec']
+    order = np.random.default_rng(7).permutation(norb)
+
+    def solve(h, g):
+        s = _dmrg_qops.Dmrg(np.ascontiguousarray(h), np.ascontiguousarray(g), cell['ecore'],
+                            sum(nelec), cell['two_sz'], gpu=True)
+        try:
+            e = s.compute(256, SWEEPS)[0]
+            return float(e), Mps.from_engine(s.export_state())
+        finally:
+            s.cleanup()
+
+    e_ref, mps_ref = solve(cell['h1e'], cell['eri'])
+    e_p, mps_p = solve(cell['h1e'][np.ix_(order, order)],
+                       cell['eri'][np.ix_(order, order, order, order)])
+    assert abs(e_ref - cell['e_fci']) < 1e-8, 'the unpermuted run did not reach FCI'
+    assert abs(e_p - cell['e_fci']) < 1e-8, 'the permuted run did not reach FCI'
+
+    want = as_map(*reference(cell, 1e-4))
+    fixed = as_map(*mps_p.dets(coeff_cutoff=1e-4, order=order))
+    assert set(fixed) == set(want), (f'missing {sorted(set(want) - set(fixed))}, '
+                                     f'extra {sorted(set(fixed) - set(want))}')
+    sign = np.sign(want[max(want, key=lambda k: abs(want[k]))]
+                   * fixed[max(want, key=lambda k: abs(want[k]))])
+    worst = max(abs(sign * fixed[k] - want[k]) for k in want)
+    assert worst < ATOL, f'worst coefficient mismatch {worst:.2e}'
+
+    # Negative control: without the conversion the list is in site order and does not match.
+    held = as_map(*mps_p.dets(coeff_cutoff=1e-4))
+    assert set(held) != set(want), 'the permutation was a no-op, so this proves nothing'
+
+
+def test_the_packed_encoding_is_built_after_the_relabelling():
+    """`pyscf_encoding=True` packs bits by orbital index, so it has to see orbital order.
+
+    Packing first would give bit positions in chain-site order -- still valid-looking integers,
+    addressing the wrong determinants.
+    """
+    import _dmrg_qops
+    from pyscf.fci import cistring
+    cell = build('Li 0 0 0; H 0 0 1.6', 0)
+    norb, nelec = cell['norb'], cell['nelec']
+    order = np.random.default_rng(7).permutation(norb)
+    s = _dmrg_qops.Dmrg(np.ascontiguousarray(cell['h1e'][np.ix_(order, order)]),
+                        np.ascontiguousarray(cell['eri'][np.ix_(order, order, order, order)]),
+                        cell['ecore'], sum(nelec), cell['two_sz'], gpu=True)
+    try:
+        s.compute(256, SWEEPS)
+        mps = Mps.from_engine(s.export_state())
+    finally:
+        s.cleanup()
+
+    occ, coeff = mps.dets(coeff_cutoff=1e-4, order=order)
+    bits, vals = mps.dets(coeff_cutoff=1e-4, pyscf_encoding=True, order=order)
+    mask = (1 << norb) - 1
+    addr = [{int(x) for x in cistring.make_strings(range(norb), n)} for n in nelec]
+    assert all(b & mask in addr[0] and b >> norb in addr[1] for b in bits), \
+        'a packed string is not a valid pyscf address, so the bits are in the wrong order'
+    # the two encodings describe the same determinants
+    for row, b in zip(occ, bits):
+        a_bits = sum(int(x & 1) << i for i, x in enumerate(row))
+        b_bits = sum(int(x >> 1) << i for i, x in enumerate(row))
+        assert (b & mask) == a_bits and (b >> norb) == b_bits
+    assert np.allclose(vals, coeff)

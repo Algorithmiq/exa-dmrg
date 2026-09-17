@@ -818,6 +818,7 @@ mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coeff
 mps.dets()          mps.print_dets()       # the leading determinants; the same as a table
 mps.to_quimb()      Mps.from_quimb(tn)     # a quimb MPS of symmray arrays
 mps.overlap(other)  drv.overlap(a, b)      # <a|b> in the engine; runs, stored states, or mixed
+mps.order           mps.reorder            # site k holds orbital order[k]; how it was ordered
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
 mps.order           # site k holds original orbital order[k], or None for orbital order
 mps.sparsity()      mps.canonical_error()  mps.fci_dim()
@@ -943,6 +944,18 @@ and `mps.print_dets()` is the same as a table with the weights and the running t
 many prefixes may be live at once and raises with the orbital it gave up at, so a cutoff set too
 low reports rather than being killed. Each live prefix costs a row the width of the bond, so the
 frontier and not the output is what sets the memory.
+
+**Orbital order.** The chain is in site order, and a reordered run's site k holds original
+orbital `order[k]`. `dets(order=...)` converts the read-out back, and `Mps.order` supplies it
+when the chain recorded one. This is not a column permutation: relabelling fermion operators
+carries a sign, the parity of the inversions of the occupied orbitals, counted per spin channel
+because the coefficients are in PySCF's convention. A closed-shell determinant is always `+1` —
+alpha and beta occupy the same orbitals, so the two counts cancel — so an unsigned permutation is
+right on closed shells and wrong on open ones. Measured on LiH/STO-3G with a random order: 0 of 60
+coefficients agree without the sign, 60 of 60 with it.
+
+Without a recorded order the occupations come back in site order. When the chain says it was
+reordered but kept no map, `dets` warns rather than guessing.
 
 `max_dets=M` takes the top M instead, finding a cutoff if none is given. Asking for more than the
 state has returns a shorter list, not an error. It is a diagnostic rather than a production knob,

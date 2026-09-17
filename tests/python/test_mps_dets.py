@@ -374,3 +374,79 @@ def test_more_determinants_is_never_a_worse_subspace():
             assert e_sub <= previous[1] + 1e-10, (
                 f'max_dets {previous[2]} -> {m}: energy rose, {previous[1]:.12f} -> {e_sub:.12f}')
         previous = (as_set(occ, coeff), e_sub, m)
+
+
+# ------------------------------------------------------------------ the orbital order comes back
+
+def permuted_chain(ncas, na, nb, order, seed=0):
+    """The same wavefunction with orbital `order[k]` moved to site k, built independently.
+
+    Relabelling the determinant columns and rebuilding is what reordering the integrals does to
+    the state -- the SVD sees a different bipartition, so this is not the original chain permuted.
+    """
+    dets, vals = sector_dets(ncas, na, nb, seed=seed)
+    occ_site = dets[:, order]
+    # `vals` are occupation-order amplitudes, which is the chain's convention; `relabel_sign` is
+    # defined on PySCF's. Undo the interleave, relabel, redo it in the new order -- mixing the two
+    # is the mistake the relabelling exists to avoid.
+    blocked = vals * interleave_sign(dets)
+    vals_site = blocked * mps_dets.relabel_sign(occ_site, order) * interleave_sign(occ_site)
+    tensors, bond_qs, _ = dets_to_mps(occ_site, vals_site, ncas)
+    # `blocked` is the reference: what `dets_from_mps` returns is PySCF's convention, not the
+    # chain's, so comparing against `vals` would compare two different quantities.
+    return tensors, bond_qs, dict(zip(map(tuple, dets), blocked))
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_relabelling_returns_the_original_orbital_order(ncas, na, nb):
+    """A chain built in a permuted order reads back out as the unpermuted determinant list."""
+    rng = np.random.default_rng(ncas * 100 + na)
+    order = rng.permutation(ncas)
+    t_p, q_p, ref = permuted_chain(ncas, na, nb, order)
+    occ, coeff = dets_from_mps(t_p, q_p, coeff_cutoff=1e-10, order=order)
+    got = dict(zip(map(tuple, occ), coeff))
+
+    assert set(got) == set(ref), 'the determinant set changed under the relabelling'
+    gauge = np.sign(ref[max(ref, key=lambda k: abs(ref[k]))]
+                    * got[max(ref, key=lambda k: abs(ref[k]))])
+    worst = max(abs(gauge * got[k] - ref[k]) for k in ref)
+    assert worst < 1e-10, f'worst coefficient mismatch {worst:.2e}'
+
+
+@pytest.mark.parametrize('ncas,na,nb', CASES)
+def test_the_relabelling_sign_is_not_optional(ncas, na, nb):
+    """Negative control: permuting the columns without the sign must corrupt open shells.
+
+    Without this the test above would pass on a plain column shuffle, which is wrong -- and wrong
+    only on the open-shell determinants, so it looks almost right.
+    """
+    rng = np.random.default_rng(ncas * 100 + na)
+    order = rng.permutation(ncas)
+    t_p, q_p, ref = permuted_chain(ncas, na, nb, order)
+    occ, coeff = dets_from_mps(t_p, q_p, coeff_cutoff=1e-10)      # site order, no conversion
+    unsigned = dict(zip(map(tuple, occ[:, np.argsort(order)]), coeff))
+
+    open_shell = [k for k in ref if any(x in (1, 2) for x in k)]
+    if not open_shell:                       # na == nb closed-shell-only sectors cannot show it
+        pytest.skip('no open-shell determinants in this sector')
+    gauge = np.sign(ref[max(ref, key=lambda k: abs(ref[k]))]
+                    * unsigned[max(ref, key=lambda k: abs(ref[k]))])
+    flipped = [k for k in open_shell if abs(gauge * unsigned[k] - ref[k]) > 1e-10]
+    assert flipped, 'the unsigned relabelling agreed everywhere, so the sign test proves nothing'
+
+
+def test_a_closed_shell_determinant_never_picks_up_a_sign():
+    """alpha and beta occupy the same orbitals, so the two inversion counts cancel."""
+    rng = np.random.default_rng(3)
+    order = rng.permutation(8)
+    closed = np.array([[3, 3, 0, 3, 0, 0, 3, 0], [0, 3, 3, 3, 3, 0, 0, 0]], dtype=np.uint8)
+    assert np.all(mps_dets.relabel_sign(closed, order) == 1.0)
+
+
+def test_the_identity_order_is_a_no_op():
+    dets, vals = sector_dets(6, 3, 2, seed=1)
+    assert np.all(mps_dets.relabel_sign(dets, np.arange(6)) == 1.0)
+    t, q, _ = dets_to_mps(dets, vals, 6)
+    a = dets_from_mps(t, q, coeff_cutoff=1e-10)
+    b = dets_from_mps(t, q, coeff_cutoff=1e-10, order=np.arange(6))
+    assert np.array_equal(a[0], b[0]) and np.allclose(a[1], b[1])

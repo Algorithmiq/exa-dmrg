@@ -134,6 +134,15 @@ The walk is a sweep rather than a tree of independent contractions: one step per
 every surviving prefix together through four matrix products. Its cost follows the number of
 determinants that survive, not the size of the FCI space.
 
+A reordered run needs one more step. The chain is in site order, and site $k$ holds original
+orbital `order[k]`, so `mps.dets(order=...)` converts the read-out back; `Mps.order` supplies it
+when the chain recorded one. Relabelling fermion operators is not a column permutation — it
+carries the parity of the inversions of the occupied orbitals, counted per spin channel, since the
+coefficients are in PySCF's convention. Alpha and beta occupy the same orbitals in a closed-shell
+determinant, so the two counts cancel and the sign is always $+1$ there; only open shells flip.
+That is what makes the unsigned version dangerous, because it is right on exactly the determinants
+people check by eye.
+
 Two ways to judge a truncated list, and they differ. Keeping the MPS coefficients and dropping the
 rest gives an energy that converges but need not improve at every step, since dropping a
 determinant is not a variational operation on the others. Rediagonalizing $H$ in the span of the
