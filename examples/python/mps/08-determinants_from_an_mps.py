@@ -10,22 +10,21 @@ a higher lowest eigenvalue.
 Weight climbs quickly and then crawls while the count keeps multiplying. That gap is the reason
 to ask for the leading determinants instead of the vector.
 """
+from __future__ import annotations
 
 import numpy as np
+from gpu_dmrg.ci_to_mps import cisd_dets
+from gpu_dmrg.mps_state import Mps
 from pyscf import ao2mo, ci, gto, scf
 from pyscf.fci import cistring, direct_spin1
 
-from gpu_dmrg.ci_to_mps import cisd_dets
-from gpu_dmrg.mps_state import Mps
-
-mol = gto.M(atom='O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', basis='sto-3g', verbose=0)
+mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()
 norb, nelec = mf.mo_coeff.shape[1], mol.nelec
 mycisd = ci.CISD(mf).run()
 
 h1e = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
-h2e = direct_spin1.absorb_h1e(h1e, ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb),
-                              norb, nelec, .5)
+h2e = direct_spin1.absorb_h1e(h1e, ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb), norb, nelec, 0.5)
 mps = Mps.from_ci(cisd_dets(mycisd), norb)
 
 
@@ -34,8 +33,13 @@ ADDR = [{int(s): i for i, s in enumerate(cistring.make_strings(range(norb), n))}
 
 def addresses(occ):
     """Each determinant's (alpha, beta) position in a PySCF FCI-shaped array."""
-    return [(ADDR[0][sum((int(x) & 1) << i for i, x in enumerate(row))],
-             ADDR[1][sum((int(x) >> 1) << i for i, x in enumerate(row))]) for row in occ]
+    return [
+        (
+            ADDR[0][sum((int(x) & 1) << i for i, x in enumerate(row))],
+            ADDR[1][sum((int(x) >> 1) << i for i, x in enumerate(row))],
+        )
+        for row in occ
+    ]
 
 
 def frozen_energy(occ, coeff):
@@ -64,17 +68,24 @@ def subspace_energy(occ):
     return float(np.linalg.eigvalsh(0.5 * (ham + ham.T))[0]) + mol.energy_nuc()
 
 
-print('H2O/STO-3G, E(CISD) = %.12f\n' % mycisd.e_tot)
-print('%-9s %-7s %-12s %-13s %s' % ('cutoff', 'dets', 'weight', 'dE (frozen)', 'dE (subspace)'))
+print("H2O/STO-3G, E(CISD) = %.12f\n" % mycisd.e_tot)
+print("%-9s %-7s %-12s %-13s %s" % ("cutoff", "dets", "weight", "dE (frozen)", "dE (subspace)"))
 for cutoff in (1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6):
     occ, coeff = mps.dets(coeff_cutoff=cutoff)
-    print('%-9.0e %-7d %-12.8f %+-13.2e %+.2e'
-          % (cutoff, len(coeff), float(coeff @ coeff),
-             frozen_energy(occ, coeff) - mycisd.e_tot, subspace_energy(occ) - mycisd.e_tot))
+    print(
+        "%-9.0e %-7d %-12.8f %+-13.2e %+.2e"
+        % (
+            cutoff,
+            len(coeff),
+            float(coeff @ coeff),
+            frozen_energy(occ, coeff) - mycisd.e_tot,
+            subspace_energy(occ) - mycisd.e_tot,
+        )
+    )
 
 # The other way to ask: a budget rather than a threshold. No cutoff is given, so one is found by
 # repeated searching -- which is why this is a way of looking at a state and not a way of building
 # on one. block2 does not offer it at all: which determinants make the top ten depends on the
 # orbital basis and the ordering, and a count says nothing about how much was left behind.
-print('\nThe ten largest, by weight:')
+print("\nThe ten largest, by weight:")
 mps.print_dets(show_limit=10, coeff_cutoff=None, max_dets=10)

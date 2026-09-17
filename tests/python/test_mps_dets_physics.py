@@ -29,32 +29,33 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import HAVE_CUDA, HAVE_QOPS   # noqa: E402
+from _common import HAVE_CUDA, HAVE_QOPS
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                '..', '..', 'python'))
-from gpu_dmrg import ci_to_mps             # noqa: E402
-from gpu_dmrg.mps_state import Mps         # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+from gpu_dmrg import ci_to_mps
+from gpu_dmrg.mps_state import Mps
+
 # The subspace diagonalization lives with the pure-numpy gate; it needs no device, and having one
 # implementation of it means the two ladders cannot disagree about what they are measuring.
-from test_mps_dets import subspace_energy  # noqa: E402
+from test_mps_dets import subspace_energy
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_QOPS),
-    reason='needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is '
-           'not a valid stand-in — its energies differ)')
+    reason="needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is "
+    "not a valid stand-in — its energies differ)",
+)
 
 # (id, geometry, spin, bond dimension). The bond is above the middle-bond Schmidt rank of the
 # sector in every case, so the chain holds the FCI ground state exactly and nothing here is
 # measuring truncation. O2 is the suite's own triplet; BeH stands in for the doublet, since OH is
 # degenerate — see the module docstring.
 CELLS = [
-    ('lih-singlet', 'Li 0 0 0; H 0 0 1.6', 0, 256),
-    ('h2o-singlet', 'O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', 0, 256),
-    ('beh-doublet', 'Be 0 0 0; H 0 0 1.34', 1, 256),
-    ('nh-triplet', 'N 0 0 0; H 0 0 1.04', 2, 256),
-    ('o2-triplet', 'O 0 0 .604; O 0 0 -.604', 2, 512),
-    ('n2-singlet', 'N 0 0 0; N 0 0 1.1', 0, 512),
+    ("lih-singlet", "Li 0 0 0; H 0 0 1.6", 0, 256),
+    ("h2o-singlet", "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", 0, 256),
+    ("beh-doublet", "Be 0 0 0; H 0 0 1.34", 1, 256),
+    ("nh-triplet", "N 0 0 0; H 0 0 1.04", 2, 256),
+    ("o2-triplet", "O 0 0 .604; O 0 0 -.604", 2, 512),
+    ("n2-singlet", "N 0 0 0; N 0 0 1.1", 0, 512),
 ]
 
 SWEEPS = 12
@@ -68,7 +69,8 @@ def build(atom, spin):
     """The cell's integrals, its FCI ground state, and the numbers both sides are compared on."""
     from pyscf import ao2mo, gto, lib, scf
     from pyscf.fci import direct_spin1
-    mol = gto.M(atom=atom, basis='sto-3g', spin=spin, verbose=0)
+
+    mol = gto.M(atom=atom, basis="sto-3g", spin=spin, verbose=0)
     mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
     norb = mf.mo_coeff.shape[1]
     # issue #6: threaded integral transforms are not bit-reproducible, and both sides below are
@@ -81,9 +83,17 @@ def build(atom, spin):
     # state gives the two solvers different vectors of the same energy and nothing below is then
     # well posed.
     es, cs = direct_spin1.kernel(h1e, eri, norb, mol.nelec, ecore=ecore, nroots=2)
-    return {'h1e': h1e, 'eri': eri, 'ecore': ecore, 'norb': norb, 'nelec': mol.nelec,
-            'two_sz': mol.nelec[0] - mol.nelec[1], 'e_fci': float(es[0]), 'fcivec': cs[0],
-            'gap': float(es[1] - es[0])}
+    return {
+        "h1e": h1e,
+        "eri": eri,
+        "ecore": ecore,
+        "norb": norb,
+        "nelec": mol.nelec,
+        "two_sz": mol.nelec[0] - mol.nelec[1],
+        "e_fci": float(es[0]),
+        "fcivec": cs[0],
+        "gap": float(es[1] - es[0]),
+    }
 
 
 _CACHE = {}
@@ -93,9 +103,9 @@ def cell_and_mps(name, atom, spin, bond):
     """One solve per cell, reused by every test below -- they are read-only on it."""
     if name not in _CACHE:
         import _dmrg_qops
+
         c = build(atom, spin)
-        s = _dmrg_qops.Dmrg(c['h1e'], c['eri'], c['ecore'], sum(c['nelec']), c['two_sz'],
-                            gpu=True)
+        s = _dmrg_qops.Dmrg(c["h1e"], c["eri"], c["ecore"], sum(c["nelec"]), c["two_sz"], gpu=True)
         try:
             e = s.compute(bond, SWEEPS)[0]
             mps = Mps.from_engine(s.export_state())
@@ -106,7 +116,7 @@ def cell_and_mps(name, atom, spin, bond):
 
 
 def occ_of(row):
-    return ''.join('0ab2'[x] for x in row)
+    return "".join("0ab2"[x] for x in row)
 
 
 def as_map(occ, coeff):
@@ -117,18 +127,19 @@ def as_map(occ, coeff):
 def absorb(cell):
     """The cell's `h2e` with the one-body part folded in, which is what `contract_2e` takes."""
     from pyscf.fci import direct_spin1
-    return direct_spin1.absorb_h1e(cell['h1e'], cell['eri'], cell['norb'], cell['nelec'], .5)
+
+    return direct_spin1.absorb_h1e(cell["h1e"], cell["eri"], cell["norb"], cell["nelec"], 0.5)
 
 
 def reference(cell, cutoff):
     """pyscf's own leading determinants, in the occupation form and the order ours come in."""
-    dets = ci_to_mps.ci_to_dets(cell['fcivec'], cell['norb'], cell['nelec'], tol=cutoff)
-    occ, coeff = ci_to_mps.as_dets(dets, cell['norb'])
-    order = np.argsort(-np.abs(coeff), kind='stable')
+    dets = ci_to_mps.ci_to_dets(cell["fcivec"], cell["norb"], cell["nelec"], tol=cutoff)
+    occ, coeff = ci_to_mps.as_dets(dets, cell["norb"])
+    order = np.argsort(-np.abs(coeff), kind="stable")
     return occ[order], coeff[order]
 
 
-@pytest.mark.parametrize('name,atom,spin,bond', CELLS, ids=[c[0] for c in CELLS])
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
 def test_the_solve_is_exact_and_the_state_is_unique(name, atom, spin, bond):
     """The precondition for everything below: the chain is the FCI state, and there is only one.
 
@@ -138,15 +149,16 @@ def test_the_solve_is_exact_and_the_state_is_unique(name, atom, spin, bond):
     confusing message if it is not caught here.
     """
     cell, mps, e = cell_and_mps(name, atom, spin, bond)
-    assert abs(e - cell['e_fci']) < 1e-8, f'engine {e:.10f} vs FCI {cell["e_fci"]:.10f}'
-    assert max(mps.canonical_error('right')) < 1e-9
-    assert cell['gap'] > 1e-6, (
-        f'{name}: the FCI ground state is degenerate (gap {cell["gap"]:.2e}), so pyscf and the '
-        'engine can hold different vectors of the same energy. Pick a cell whose ground state is '
-        'not orbitally degenerate — this is why OH is not in the list.')
+    assert abs(e - cell["e_fci"]) < 1e-8, f"engine {e:.10f} vs FCI {cell['e_fci']:.10f}"
+    assert max(mps.canonical_error("right")) < 1e-9
+    assert cell["gap"] > 1e-6, (
+        f"{name}: the FCI ground state is degenerate (gap {cell['gap']:.2e}), so pyscf and the "
+        "engine can hold different vectors of the same energy. Pick a cell whose ground state is "
+        "not orbitally degenerate — this is why OH is not in the list."
+    )
 
 
-@pytest.mark.parametrize('name,atom,spin,bond', CELLS, ids=[c[0] for c in CELLS])
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
 def test_matches_pyscfs_distribution(name, atom, spin, bond):
     """The set, the coefficients, the weight spectrum and the cumulative curve.
 
@@ -162,21 +174,20 @@ def test_matches_pyscfs_distribution(name, atom, spin, bond):
 
     got = {occ_of(r): c for r, c in zip(occ, coeff)}
     want = {occ_of(r): c for r, c in zip(ref_occ, ref_coeff)}
-    assert set(got) == set(want), (f'missing {sorted(set(want) - set(got))[:5]}, '
-                                   f'extra {sorted(set(got) - set(want))[:5]}')
+    assert set(got) == set(want), (
+        f"missing {sorted(set(want) - set(got))[:5]}, extra {sorted(set(got) - set(want))[:5]}"
+    )
 
     lead = occ_of(ref_occ[0])
     sign = np.sign(got[lead] * want[lead])
     for det, c in want.items():
-        assert abs(sign * got[det] - c) < ATOL, f'{det}: {sign * got[det]:.9f} vs {c:.9f}'
+        assert abs(sign * got[det] - c) < ATOL, f"{det}: {sign * got[det]:.9f} vs {c:.9f}"
 
-    np.testing.assert_allclose(np.sort(coeff ** 2)[::-1], np.sort(ref_coeff ** 2)[::-1],
-                               rtol=0, atol=ATOL)
-    np.testing.assert_allclose(np.cumsum(coeff ** 2), np.cumsum(ref_coeff ** 2),
-                               rtol=0, atol=ATOL)
+    np.testing.assert_allclose(np.sort(coeff**2)[::-1], np.sort(ref_coeff**2)[::-1], rtol=0, atol=ATOL)
+    np.testing.assert_allclose(np.cumsum(coeff**2), np.cumsum(ref_coeff**2), rtol=0, atol=ATOL)
 
 
-@pytest.mark.parametrize('name,atom,spin,bond', CELLS, ids=[c[0] for c in CELLS])
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
 def test_the_leading_determinant_is_the_reference(name, atom, spin, bond):
     """Cheap and separate on purpose: it is the one thing a reader checks by eye, and on an open
     shell it is where the singly occupied orbitals are, so it is also the one most likely to be
@@ -188,13 +199,12 @@ def test_the_leading_determinant_is_the_reference(name, atom, spin, bond):
     # Against every reference determinant carrying the top weight, not just the first of them.
     # Ties are broken by argsort, so demanding a particular one would be asserting a sort order
     # rather than the physics -- and the cells here are chosen so the top weight is unique anyway.
-    top = {occ_of(r) for r, c in zip(ref_occ, ref_coeff)
-           if abs(abs(c) - abs(ref_coeff[0])) < ATOL}
-    assert occ_of(occ[0]) in top, f'{occ_of(occ[0])} is not among {sorted(top)}'
+    top = {occ_of(r) for r, c in zip(ref_occ, ref_coeff) if abs(abs(c) - abs(ref_coeff[0])) < ATOL}
+    assert occ_of(occ[0]) in top, f"{occ_of(occ[0])} is not among {sorted(top)}"
     assert abs(abs(coeff[0]) - abs(ref_coeff[0])) < ATOL
 
 
-@pytest.mark.parametrize('name,atom,spin,bond', CELLS, ids=[c[0] for c in CELLS])
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
 def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
     """What the truncation buys on a converged state, cutoff by cutoff.
 
@@ -215,22 +225,22 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
         occ, coeff = mps.dets(coeff_cutoff=cutoff)
         here = {occ_of(r) for r in occ}
         weight = float(coeff @ coeff)
-        e_sub = subspace_energy(h2e, occ, cell['norb'], cell['nelec'], cell['ecore'])
-        assert e_sub > cell['e_fci'] - 1e-9, f'{name}: below FCI, which is not possible'
+        e_sub = subspace_energy(h2e, occ, cell["norb"], cell["nelec"], cell["ecore"])
+        assert e_sub > cell["e_fci"] - 1e-9, f"{name}: below FCI, which is not possible"
         if previous is not None:
-            assert previous[0] <= here, f'cutoff {cutoff:.0e} lost determinants from {previous[1]}'
-            assert weight >= previous[2] - 1e-12, f'cutoff {cutoff:.0e}: weight fell'
+            assert previous[0] <= here, f"cutoff {cutoff:.0e} lost determinants from {previous[1]}"
+            assert weight >= previous[2] - 1e-12, f"cutoff {cutoff:.0e}: weight fell"
             assert e_sub <= previous[3] + 1e-10, (
-                f'cutoff {cutoff:.0e}: the subspace grew and the energy rose, '
-                f'{previous[3]:.12f} -> {e_sub:.12f}')
+                f"cutoff {cutoff:.0e}: the subspace grew and the energy rose, {previous[3]:.12f} -> {e_sub:.12f}"
+            )
         previous = (here, cutoff, weight, e_sub)
         rows.append((cutoff, len(coeff), weight, e_sub))
 
-    print(f'\n{name}: E(FCI) = {cell["e_fci"]:.12f}')
-    print('  %-9s %-6s %-12s %s' % ('cutoff', 'dets', 'weight', 'dE (subspace)'))
+    print(f"\n{name}: E(FCI) = {cell['e_fci']:.12f}")
+    print("  %-9s %-6s %-12s %s" % ("cutoff", "dets", "weight", "dE (subspace)"))
     for cutoff, n, w, e in rows:
-        print('  %-9.0e %-6d %-12.8f %+.3e' % (cutoff, n, w, e - cell['e_fci']))
-    assert rows[-1][2] > 0.99, f'{name}: only {rows[-1][2]:.6f} of the weight at 1e-5'
+        print("  %-9.0e %-6d %-12.8f %+.3e" % (cutoff, n, w, e - cell["e_fci"]))
+    assert rows[-1][2] > 0.99, f"{name}: only {rows[-1][2]:.6f} of the weight at 1e-5"
 
 
 def test_a_reordered_run_reads_back_in_the_original_orbital_order():
@@ -241,37 +251,36 @@ def test_a_reordered_run_reads_back_in_the_original_orbital_order():
     failure that returns a plausible list nobody can check by eye.
     """
     import _dmrg_qops
-    cell = build('Li 0 0 0; H 0 0 1.6', 0)
-    norb, nelec = cell['norb'], cell['nelec']
+
+    cell = build("Li 0 0 0; H 0 0 1.6", 0)
+    norb, nelec = cell["norb"], cell["nelec"]
     order = np.random.default_rng(7).permutation(norb)
 
     def solve(h, g):
-        s = _dmrg_qops.Dmrg(np.ascontiguousarray(h), np.ascontiguousarray(g), cell['ecore'],
-                            sum(nelec), cell['two_sz'], gpu=True)
+        s = _dmrg_qops.Dmrg(
+            np.ascontiguousarray(h), np.ascontiguousarray(g), cell["ecore"], sum(nelec), cell["two_sz"], gpu=True
+        )
         try:
             e = s.compute(256, SWEEPS)[0]
             return float(e), Mps.from_engine(s.export_state())
         finally:
             s.cleanup()
 
-    e_ref, mps_ref = solve(cell['h1e'], cell['eri'])
-    e_p, mps_p = solve(cell['h1e'][np.ix_(order, order)],
-                       cell['eri'][np.ix_(order, order, order, order)])
-    assert abs(e_ref - cell['e_fci']) < 1e-8, 'the unpermuted run did not reach FCI'
-    assert abs(e_p - cell['e_fci']) < 1e-8, 'the permuted run did not reach FCI'
+    e_ref, _ = solve(cell["h1e"], cell["eri"])
+    e_p, mps_p = solve(cell["h1e"][np.ix_(order, order)], cell["eri"][np.ix_(order, order, order, order)])
+    assert abs(e_ref - cell["e_fci"]) < 1e-8, "the unpermuted run did not reach FCI"
+    assert abs(e_p - cell["e_fci"]) < 1e-8, "the permuted run did not reach FCI"
 
     want = as_map(*reference(cell, 1e-4))
     fixed = as_map(*mps_p.dets(coeff_cutoff=1e-4, order=order))
-    assert set(fixed) == set(want), (f'missing {sorted(set(want) - set(fixed))}, '
-                                     f'extra {sorted(set(fixed) - set(want))}')
-    sign = np.sign(want[max(want, key=lambda k: abs(want[k]))]
-                   * fixed[max(want, key=lambda k: abs(want[k]))])
+    assert set(fixed) == set(want), f"missing {sorted(set(want) - set(fixed))}, extra {sorted(set(fixed) - set(want))}"
+    sign = np.sign(want[max(want, key=lambda k: abs(want[k]))] * fixed[max(want, key=lambda k: abs(want[k]))])
     worst = max(abs(sign * fixed[k] - want[k]) for k in want)
-    assert worst < ATOL, f'worst coefficient mismatch {worst:.2e}'
+    assert worst < ATOL, f"worst coefficient mismatch {worst:.2e}"
 
     # Negative control: without the conversion the list is in site order and does not match.
     held = as_map(*mps_p.dets(coeff_cutoff=1e-4))
-    assert set(held) != set(want), 'the permutation was a no-op, so this proves nothing'
+    assert set(held) != set(want), "the permutation was a no-op, so this proves nothing"
 
 
 def test_the_packed_encoding_is_built_after_the_relabelling():
@@ -282,12 +291,18 @@ def test_the_packed_encoding_is_built_after_the_relabelling():
     """
     import _dmrg_qops
     from pyscf.fci import cistring
-    cell = build('Li 0 0 0; H 0 0 1.6', 0)
-    norb, nelec = cell['norb'], cell['nelec']
+
+    cell = build("Li 0 0 0; H 0 0 1.6", 0)
+    norb, nelec = cell["norb"], cell["nelec"]
     order = np.random.default_rng(7).permutation(norb)
-    s = _dmrg_qops.Dmrg(np.ascontiguousarray(cell['h1e'][np.ix_(order, order)]),
-                        np.ascontiguousarray(cell['eri'][np.ix_(order, order, order, order)]),
-                        cell['ecore'], sum(nelec), cell['two_sz'], gpu=True)
+    s = _dmrg_qops.Dmrg(
+        np.ascontiguousarray(cell["h1e"][np.ix_(order, order)]),
+        np.ascontiguousarray(cell["eri"][np.ix_(order, order, order, order)]),
+        cell["ecore"],
+        sum(nelec),
+        cell["two_sz"],
+        gpu=True,
+    )
     try:
         s.compute(256, SWEEPS)
         mps = Mps.from_engine(s.export_state())
@@ -298,8 +313,9 @@ def test_the_packed_encoding_is_built_after_the_relabelling():
     bits, vals = mps.dets(coeff_cutoff=1e-4, pyscf_encoding=True, order=order)
     mask = (1 << norb) - 1
     addr = [{int(x) for x in cistring.make_strings(range(norb), n)} for n in nelec]
-    assert all(b & mask in addr[0] and b >> norb in addr[1] for b in bits), \
-        'a packed string is not a valid pyscf address, so the bits are in the wrong order'
+    assert all(b & mask in addr[0] and b >> norb in addr[1] for b in bits), (
+        "a packed string is not a valid pyscf address, so the bits are in the wrong order"
+    )
     # the two encodings describe the same determinants
     for row, b in zip(occ, bits):
         a_bits = sum(int(x & 1) << i for i, x in enumerate(row))

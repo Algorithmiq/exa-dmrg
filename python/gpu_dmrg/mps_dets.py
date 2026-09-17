@@ -38,17 +38,24 @@ References:
         cutoff low enough to make the search exponential -- what `max_frontier` guards.
 """
 
+from __future__ import annotations
+
 import math
+from collections.abc import Sequence
 
 import numpy as np
 
-from .ci_to_mps import QLOC, _occ_from_strings, _strings_from_occ, interleave_sign
+from .ci_to_mps import QLOC, QN, _occ_from_strings, _strings_from_occ, interleave_sign
 
-__all__ = ['dets_from_mps', 'format_dets', 'print_dets']
+__all__ = ["dets_from_mps", "format_dets", "print_dets"]
+
+# Site k holds original orbital `order[k]`; the four forms `_decode_reference` accepts.
+Order = Sequence[int] | np.ndarray
+ReferenceSet = str | Sequence[str] | Sequence[int] | np.ndarray
 
 # '0ab2' -> 0/1/2/3, for the string form `format_dets` prints; 255 marks anything else.
 _DIGIT = np.full(256, 255, dtype=np.uint8)
-_DIGIT[np.frombuffer(b'0ab2', dtype=np.uint8)] = np.arange(4, dtype=np.uint8)
+_DIGIT[np.frombuffer(b"0ab2", dtype=np.uint8)] = np.arange(4, dtype=np.uint8)
 
 COEFF_CUTOFF = 1e-3
 """Default magnitude cut. `coeff_cutoff=0.0` keeps everything, bounded by `FRONTIER`.
@@ -68,7 +75,7 @@ _SEEK_START, _SEEK_STEP, _SEEK_FLOOR = 1e-2, 0.1, 1e-14
 _SEEK_COMPLETE = 1.0 - 1e-12
 
 
-def _walk(tensors, qtot, cutoff, max_frontier):
+def _walk(tensors: list[np.ndarray], qtot: QN, cutoff: float, max_frontier: int) -> tuple[np.ndarray, np.ndarray]:
     """The search: ``(occ uint8 (ndet, norb), dvals (ndet,))`` in occupation-number order.
 
     No pyscf, no sign, no ordering — the one piece that moves if this goes to C++.
@@ -96,8 +103,7 @@ def _walk(tensors, qtot, cutoff, max_frontier):
                 continue
             src = np.flatnonzero(fits)[keep]
             vs.append(w[keep])
-            occs.append(np.concatenate(
-                [occ[src], np.full((len(src), 1), n, dtype=np.uint8)], axis=1))
+            occs.append(np.concatenate([occ[src], np.full((len(src), 1), n, dtype=np.uint8)], axis=1))
             nes.append(e[src])
             szs.append(s[src])
         if not vs:
@@ -106,12 +112,13 @@ def _walk(tensors, qtot, cutoff, max_frontier):
         ne, sz = np.concatenate(nes), np.concatenate(szs)
         if len(v) > max_frontier:
             raise MemoryError(
-                f'dets_from_mps: {len(v)} live prefixes at orbital {k} of {norb}, past the '
-                f'{max_frontier} guard. Raise coeff_cutoff, or max_frontier if you have the room.')
+                f"dets_from_mps: {len(v)} live prefixes at orbital {k} of {norb}, past the "
+                f"{max_frontier} guard. Raise coeff_cutoff, or max_frontier if you have the room."
+            )
     return occ, v[:, 0]
 
 
-def _evaluate(tensors, occ):
+def _evaluate(tensors: list[np.ndarray], occ: np.ndarray) -> np.ndarray:
     """The coefficients of determinants handed in: the walk with the branching removed.
 
     Same contraction as `_walk`, following the one digit each determinant names rather than
@@ -125,7 +132,7 @@ def _evaluate(tensors, occ):
     if not len(occ):
         return np.zeros(0)
     v = np.ones((1, 1))
-    row = np.zeros(len(occ), dtype=np.int64)        # determinant -> its row of the frontier
+    row = np.zeros(len(occ), dtype=np.int64)  # determinant -> its row of the frontier
     for k, t in enumerate(tensors):
         digit = occ[:, k]
         parts, nxt, off = [], np.empty_like(row), 0
@@ -143,8 +150,8 @@ def _evaluate(tensors, occ):
     return v[row, 0]
 
 
-def _decode_reference(reference_set, norb):
-    """A reference set in any of the three encodings -> ``(ndet, norb)`` uint8 of 0/1/2/3.
+def _decode_reference(reference_set: ReferenceSet, norb: int) -> np.ndarray:
+    """A reference set in any of the four encodings -> ``(ndet, norb)`` uint8 of 0/1/2/3.
 
         '0ab2..' strings, one per determinant     what `format_dets` prints, and block2's form
         (ndet, norb) of 0/1/2/3                   what this module returns by default
@@ -165,15 +172,17 @@ def _decode_reference(reference_set, norb):
     if isinstance(rows[0], str):
         widths = {len(r) for r in rows}
         if widths != {norb}:
-            raise ValueError(f'dets_from_mps: reference_set strings are {sorted(widths)} long, '
-                             f'expected {norb}, one character per orbital')
-        occ = _DIGIT[np.frombuffer(''.join(rows).encode('ascii'),
-                                   dtype=np.uint8).reshape(len(rows), norb)]
+            raise ValueError(
+                f"dets_from_mps: reference_set strings are {sorted(widths)} long, "
+                f"expected {norb}, one character per orbital"
+            )
+        occ = _DIGIT[np.frombuffer("".join(rows).encode("ascii"), dtype=np.uint8).reshape(len(rows), norb)]
         bad = np.argwhere(occ == 255)
         if len(bad):
             r, c = (int(x) for x in bad[0])
-            raise ValueError(f'dets_from_mps: reference_set[{r}][{c}] is {rows[r][c]!r}; the '
-                             "string form is '0', 'a', 'b', '2'")
+            raise ValueError(
+                f"dets_from_mps: reference_set[{r}][{c}] is {rows[r][c]!r}; the string form is '0', 'a', 'b', '2'"
+            )
         return np.ascontiguousarray(occ)
 
     arr = np.asarray(rows)
@@ -183,23 +192,25 @@ def _decode_reference(reference_set, norb):
     if arr.ndim == 2 and arr.shape[1] == norb:
         occ = np.ascontiguousarray(arr, dtype=np.uint8)
         if (occ > 3).any():
-            raise ValueError('dets_from_mps: reference_set holds a digit above 3; occupations '
-                             'are 0/1/2/3 = empty/alpha/beta/doubly')
+            raise ValueError(
+                "dets_from_mps: reference_set holds a digit above 3; occupations are 0/1/2/3 = empty/alpha/beta/doubly"
+            )
         return occ
     if arr.ndim == 2 and arr.shape[1] == 2:
         return _from_bits(arr[:, 0], arr[:, 1], norb)
-    raise ValueError(f'dets_from_mps: reference_set is {arr.shape}; expected (ndet, {norb}) '
-                     f'occupations, (ndet,) packed ints, (ndet, 2) string pairs, or {norb}-'
-                     'character strings')
+    raise ValueError(
+        f"dets_from_mps: reference_set is {arr.shape}; expected (ndet, {norb}) "
+        f"occupations, (ndet,) packed ints, (ndet, 2) string pairs, or {norb}-"
+        "character strings"
+    )
 
 
-def _from_bits(alpha, beta, norb):
+def _from_bits(alpha: Sequence[int], beta: Sequence[int], norb: int) -> np.ndarray:
     """Alpha and beta bit strings -> 0/1/2/3 occupations, through `ci_to_mps`' own unpacker."""
-    return (_occ_from_strings(alpha, norb, 'alpha')
-            | (_occ_from_strings(beta, norb, 'beta') << 1))
+    return _occ_from_strings(alpha, norb, "alpha") | (_occ_from_strings(beta, norb, "beta") << 1)
 
 
-def _check_sector(occ, qtot):
+def _check_sector(occ: np.ndarray, qtot: QN) -> None:
     """Refuse determinants the chain's (N, 2Sz) forbids, whose amplitude is an exact zero."""
     a = (occ & 1).astype(np.int64)
     b = (occ >> 1).astype(np.int64)
@@ -208,12 +219,13 @@ def _check_sector(occ, qtot):
     if len(bad):
         k = int(bad[0])
         raise ValueError(
-            f'dets_from_mps: reference_set rows {bad[:5].tolist()} are outside the chain\'s '
-            f'sector -- row {k} is (N, 2Sz) = {(int(ne[k]), int(sz[k]))} against {qtot}. Their '
-            'amplitude is zero by symmetry, which would read as a very small coefficient.')
+            f"dets_from_mps: reference_set rows {bad[:5].tolist()} are outside the chain's "
+            f"sector -- row {k} is (N, 2Sz) = {(int(ne[k]), int(sz[k]))} against {qtot}. Their "
+            "amplitude is zero by symmetry, which would read as a very small coefficient."
+        )
 
 
-def _seek(tensors, qtot, max_dets, max_frontier):
+def _seek(tensors: list[np.ndarray], qtot: QN, max_dets: int, max_frontier: int) -> tuple[np.ndarray, np.ndarray]:
     """`max_dets` with no cutoff: lower one until enough determinants survive.
 
     Stops on the budget, the sector size, the captured weight or the floor. Asking for more than
@@ -227,18 +239,25 @@ def _seek(tensors, qtot, max_dets, max_frontier):
     while True:
         try:
             best = _walk(tensors, qtot, cutoff, max_frontier)
-        except MemoryError:                 # a budget is not worth exploding the frontier for
+        except MemoryError:  # a budget is not worth exploding the frontier for
             if best is None:
                 raise
             return best
-        if (len(best[1]) >= want or cutoff <= _SEEK_FLOOR
-                or float(best[1] @ best[1]) >= _SEEK_COMPLETE):
+        if len(best[1]) >= want or cutoff <= _SEEK_FLOOR or float(best[1] @ best[1]) >= _SEEK_COMPLETE:
             return best
         cutoff *= _SEEK_STEP
 
 
-def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
-                  pyscf_encoding=False, max_frontier=FRONTIER, order=None, reference_set=None):
+def dets_from_mps(
+    tensors: list[np.ndarray],
+    bond_qs: list[list[QN]],
+    coeff_cutoff: float | None = COEFF_CUTOFF,
+    max_dets: int | None = None,
+    pyscf_encoding: bool = False,
+    max_frontier: int = FRONTIER,
+    order: Order | None = None,
+    reference_set: ReferenceSet | None = None,
+) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]]:
     """The leading determinants of a right-canonical chain, largest ``|coeff|`` first.
 
         occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5)
@@ -270,26 +289,29 @@ def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
     """
     if any(t is None for t in tensors):
         missing = [k for k, t in enumerate(tensors) if t is None]
-        raise ValueError(f'dets_from_mps: needs a complete chain, orbitals {missing} are absent. '
-                         'An exported environment chain is a basis, not a state.')
+        raise ValueError(
+            f"dets_from_mps: needs a complete chain, orbitals {missing} are absent. "
+            "An exported environment chain is a basis, not a state."
+        )
     if len(bond_qs[0]) != 1 or len(bond_qs[-1]) != 1:
-        raise ValueError(f'dets_from_mps: end bonds carry {len(bond_qs[0])} and '
-                         f'{len(bond_qs[-1])} states, expected one each — no definite particle '
-                         'number.')
+        raise ValueError(
+            f"dets_from_mps: end bonds carry {len(bond_qs[0])} and "
+            f"{len(bond_qs[-1])} states, expected one each — no definite particle "
+            "number."
+        )
     qtot = (int(bond_qs[0][0][0]), int(bond_qs[0][0][1]))
 
     if reference_set is not None:
         if max_dets is not None:
-            raise ValueError('dets_from_mps: reference_set and max_dets together; the set is '
-                             'already the budget')
+            raise ValueError("dets_from_mps: reference_set and max_dets together; the set is already the budget")
         occ = _decode_reference(reference_set, len(tensors))
         _check_sector(occ, qtot)
-        if order is not None:      # given in orbital order, walked in site order
+        if order is not None:  # given in orbital order, walked in site order
             occ = occ[:, np.asarray(order, dtype=np.int64)]
         dvals = _evaluate(tensors, occ)
     elif coeff_cutoff is None:
         if max_dets is None:
-            raise ValueError('dets_from_mps: give a coeff_cutoff, a max_dets, or both')
+            raise ValueError("dets_from_mps: give a coeff_cutoff, a max_dets, or both")
         occ, dvals = _seek(tensors, qtot, max_dets, max_frontier)
     else:
         occ, dvals = _walk(tensors, qtot, coeff_cutoff, max_frontier)
@@ -300,8 +322,8 @@ def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
     coeff = dvals * interleave_sign(occ)
     if order is not None:
         occ, coeff = _to_orbital_order(occ, coeff, order)
-    if reference_set is None:      # a reference set keeps the caller's rows where they were
-        rank = np.argsort(-np.abs(coeff), kind='stable')
+    if reference_set is None:  # a reference set keeps the caller's rows where they were
+        rank = np.argsort(-np.abs(coeff), kind="stable")
         occ, coeff = occ[rank], coeff[rank]
         if max_dets is not None:
             occ, coeff = occ[:max_dets], coeff[:max_dets]
@@ -310,7 +332,7 @@ def dets_from_mps(tensors, bond_qs, coeff_cutoff=COEFF_CUTOFF, max_dets=None,
     return occ, coeff
 
 
-def relabel_sign(occ_site, order):
+def relabel_sign(occ_site: np.ndarray, order: Order) -> np.ndarray:
     """The sign that turns site-order coefficients into original-orbital-order ones.
 
         occ_site  (ndet, norb) occupations as the chain holds them, site 0 first
@@ -332,17 +354,17 @@ def relabel_sign(occ_site, order):
     occ_site = np.asarray(occ_site, dtype=np.uint8)
     a = (occ_site & 1).astype(np.int64)
     b = (occ_site >> 1).astype(np.int64)
-    inv = np.einsum('di,ij,dj->d', a, M, a) + np.einsum('di,ij,dj->d', b, M, b)
+    inv = np.einsum("di,ij,dj->d", a, M, a) + np.einsum("di,ij,dj->d", b, M, b)
     return np.where(inv % 2, -1.0, 1.0)
 
 
-def _to_orbital_order(occ, coeff, order):
+def _to_orbital_order(occ: np.ndarray, coeff: np.ndarray, order: Order) -> tuple[np.ndarray, np.ndarray]:
     """Site-order ``(occ, coeff)`` -> original orbital order, sign included."""
     inv = np.argsort(np.asarray(order, dtype=np.int64))
     return occ[:, inv], coeff * relabel_sign(occ, order)
 
 
-def _bitstrings(occ):
+def _bitstrings(occ: np.ndarray) -> list[int]:
     """(ndet, norb) of 0/1/2/3 -> one int per determinant, alpha bits then beta bits.
 
     Packs through `ci_to_mps`' own packer, so the two cannot disagree about bit order at width.
@@ -353,7 +375,7 @@ def _bitstrings(occ):
     return [a | (b << norb) for a, b in zip(alpha, beta)]
 
 
-def format_dets(occ, coeff, show_limit=SHOW_LIMIT):
+def format_dets(occ: np.ndarray, coeff: np.ndarray, show_limit: int | None = SHOW_LIMIT) -> str:
     """The first ``show_limit`` determinants as a table: string, coefficient, weight, cumulative.
 
     ``show_limit=None`` shows all of them. The cumulative column is how much of the wavefunction
@@ -361,21 +383,21 @@ def format_dets(occ, coeff, show_limit=SHOW_LIMIT):
     """
     occ = np.asarray(occ, dtype=np.uint8)
     coeff = np.asarray(coeff, dtype=float)
-    weight = coeff ** 2
+    weight = coeff**2
     cum = np.cumsum(weight)
     shown = len(coeff) if show_limit is None else min(show_limit, len(coeff))
-    out = [f'{len(coeff)} determinants, {0.0 if not len(cum) else cum[-1]:.6f} of the weight',
-           f'{"#":>5}  {"determinant":<{max(11, occ.shape[1])}}  {"coeff":>12} '
-           f'{"weight":>11}  {"cumulative":>10}']
+    out = [
+        f"{len(coeff)} determinants, {0.0 if not len(cum) else cum[-1]:.6f} of the weight",
+        f"{'#':>5}  {'determinant':<{max(11, occ.shape[1])}}  {'coeff':>12} {'weight':>11}  {'cumulative':>10}",
+    ]
     for k in range(shown):
-        det = ''.join('0ab2'[x] for x in occ[k])
-        out.append(f'{k:5d}  {det:<{max(11, occ.shape[1])}}  {coeff[k]:12.6f} '
-                   f'{weight[k]:11.3e}  {cum[k]:10.6f}')
+        det = "".join("0ab2"[x] for x in occ[k])
+        out.append(f"{k:5d}  {det:<{max(11, occ.shape[1])}}  {coeff[k]:12.6f} {weight[k]:11.3e}  {cum[k]:10.6f}")
     if shown < len(coeff):
-        out.append(f'... {len(coeff) - shown} more')
-    return '\n'.join(out)
+        out.append(f"... {len(coeff) - shown} more")
+    return "\n".join(out)
 
 
-def print_dets(occ, coeff, show_limit=SHOW_LIMIT):
-    """`format_dets`, printed."""
-    print(format_dets(occ, coeff, show_limit))
+def print_dets(occ: np.ndarray, coeff: np.ndarray, show_limit: int | None = SHOW_LIMIT) -> None:
+    """`format_dets`, printed. Printing is the whole function, hence the noqa."""
+    print(format_dets(occ, coeff, show_limit))  # noqa: T201

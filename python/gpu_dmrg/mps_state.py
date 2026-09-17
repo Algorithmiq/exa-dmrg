@@ -536,8 +536,14 @@ class Mps:
             raise ValueError(f"Mps.amplitude: {len(occ)} occupations for {self.norb} orbitals")
         return ci_to_mps.mps_amplitude(self.tensors, occ)
 
-    def dets(self, coeff_cutoff=mps_dets.COEFF_CUTOFF, max_dets=None, pyscf_encoding=False,
-             order=None, reference_set=None):
+    def dets(
+        self,
+        coeff_cutoff: float | None = mps_dets.COEFF_CUTOFF,
+        max_dets: int | None = None,
+        pyscf_encoding: bool = False,
+        order: mps_dets.Order | None = None,
+        reference_set: mps_dets.ReferenceSet | None = None,
+    ) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]]:
         """The leading determinants and their coefficients, largest first.
 
         Searches the chain where `to_fcivec` enumerates the sector, so it reaches spaces
@@ -550,30 +556,45 @@ class Mps:
         `reference_set` evaluates a determinant list instead of searching for one, in the order
         given and with no cutoff -- for a fixed list read against a changing state.
         """
-        self._require_measurable('dets')
-        return mps_dets.dets_from_mps(self.tensors, self.bond_qs, coeff_cutoff=coeff_cutoff,
-                                      max_dets=max_dets, pyscf_encoding=pyscf_encoding,
-                                      order=self._read_order(order), reference_set=reference_set)
+        self._require_measurable("dets")
+        return mps_dets.dets_from_mps(
+            self.tensors,
+            self.bond_qs,
+            coeff_cutoff=coeff_cutoff,
+            max_dets=max_dets,
+            pyscf_encoding=pyscf_encoding,
+            order=self._read_order(order),
+            reference_set=reference_set,
+        )
 
-    def print_dets(self, show_limit=mps_dets.SHOW_LIMIT, coeff_cutoff=mps_dets.COEFF_CUTOFF,
-                   max_dets=None, order=None, reference_set=None):
+    def print_dets(
+        self,
+        show_limit: int | None = mps_dets.SHOW_LIMIT,
+        coeff_cutoff: float | None = mps_dets.COEFF_CUTOFF,
+        max_dets: int | None = None,
+        order: mps_dets.Order | None = None,
+        reference_set: mps_dets.ReferenceSet | None = None,
+    ) -> None:
         """`dets`, as a table of determinant, coefficient, weight and cumulative weight."""
-        occ, coeff = self.dets(coeff_cutoff=coeff_cutoff, max_dets=max_dets, order=order,
-                               reference_set=reference_set)
+        occ, coeff = self.dets(coeff_cutoff=coeff_cutoff, max_dets=max_dets, order=order, reference_set=reference_set)
         mps_dets.print_dets(occ, coeff, show_limit)
 
-    def _read_order(self, order):
-        """The orbital map to apply: the argument, else the chain's own, else none with a warning
-        when the chain says it was reordered but did not keep the map."""
+    def _read_order(self, order: mps_dets.Order | None) -> mps_dets.Order | None:
+        """The orbital map to apply: the argument, else the chain's own, else none.
+
+        Warns when the chain says it was reordered but did not keep the map.
+        """
         if order is not None:
             return order
         if self.order is not None:
             return self.order
-        if self.reorder not in (None, 'off'):
+        if self.reorder not in (None, "off"):
             warnings.warn(
-                f'Mps.dets: this chain records reorder={self.reorder!r} but no orbital map, so '
-                'the occupations are printed in chain site order and are NOT the original '
-                'orbital order. Pass order= to convert them.', stacklevel=3)
+                f"Mps.dets: this chain records reorder={self.reorder!r} but no orbital map, so "
+                "the occupations are printed in chain site order and are NOT the original "
+                "orbital order. Pass order= to convert them.",
+                stacklevel=3,
+            )
         return None
 
     # --------------------------------------------------------------------------------- checks

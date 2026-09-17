@@ -17,7 +17,6 @@ Pure numpy apart from the pyscf cases, which skip without it. No device, no buil
 
 import numpy as np
 import pytest
-
 from gpu_dmrg import mps_dets
 from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, interleave_sign, mps_amplitude
 from gpu_dmrg.mps_dets import dets_from_mps
@@ -43,17 +42,17 @@ def brute_force(tensors, ncas, na, nb, cutoff):
     coeff = amp * interleave_sign(occ)
     keep = np.abs(coeff) > cutoff
     occ, coeff = occ[keep], coeff[keep]
-    order = np.argsort(-np.abs(coeff), kind='stable')
+    order = np.argsort(-np.abs(coeff), kind="stable")
     return occ[order].astype(np.uint8), coeff[order]
 
 
 def as_set(occ, coeff):
     """{determinant string: coefficient}, so a comparison does not depend on tie order."""
-    return {''.join('0ab2'[x] for x in row): c for row, c in zip(occ, coeff)}
+    return {"".join("0ab2"[x] for x in row): c for row, c in zip(occ, coeff)}
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
-@pytest.mark.parametrize('cutoff', [1e-1, 1e-2, 1e-5])
+@pytest.mark.parametrize("ncas,na,nb", CASES)
+@pytest.mark.parametrize("cutoff", [1e-1, 1e-2, 1e-5])
 def test_the_cutoff_misses_nothing(ncas, na, nb, cutoff):
     """The claim the pruning rests on: the returned set is exactly the set above the cutoff.
 
@@ -65,13 +64,12 @@ def test_the_cutoff_misses_nothing(ncas, na, nb, cutoff):
     got = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=cutoff))
     want = as_set(*brute_force(tensors, ncas, na, nb, cutoff))
 
-    assert set(got) == set(want), (f'missing {sorted(set(want) - set(got))}, '
-                                  f'extra {sorted(set(got) - set(want))}')
+    assert set(got) == set(want), f"missing {sorted(set(want) - set(got))}, extra {sorted(set(got) - set(want))}"
     for det, c in want.items():
-        assert abs(got[det] - c) < 1e-11, f'{det}: {got[det]} vs {c}'
+        assert abs(got[det] - c) < 1e-11, f"{det}: {got[det]} vs {c}"
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_the_order_is_descending_by_magnitude(ncas, na, nb):
     """`max_dets` is a prefix of this list, so the order is part of the contract, not a detail."""
     tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=ncas + nb)
@@ -99,13 +97,12 @@ def _walk_on_a_broken_bound(tensors, qtot, cutoff):
             if not fits.any():
                 continue
             w = v[fits] @ t[:, n, :]
-            keep = np.abs(w[:, 0]) > cutoff              # the break: |v[0]|, not ||v||
+            keep = np.abs(w[:, 0]) > cutoff  # the break: |v[0]|, not ||v||
             if not keep.any():
                 continue
             src = np.flatnonzero(fits)[keep]
             vs.append(w[keep])
-            occs.append(np.concatenate(
-                [occ[src], np.full((len(src), 1), n, dtype=np.uint8)], axis=1))
+            occs.append(np.concatenate([occ[src], np.full((len(src), 1), n, dtype=np.uint8)], axis=1))
             nes.append(e[src])
             szs.append(s[src])
         if not vs:
@@ -130,11 +127,11 @@ def test_the_bound_is_what_makes_it_exact():
     coeff = dvals * interleave_sign(occ) if len(occ) else dvals
     got = set(as_set(occ, coeff))
 
-    assert want - got, 'the broken bound lost nothing, so the exactness test proves nothing'
+    assert want - got, "the broken bound lost nothing, so the exactness test proves nothing"
     assert set(as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=cutoff))) == want
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_max_dets_is_the_true_top_m(ncas, na, nb):
     """With a cutoff it is a post-cut; without one the cutoff is found. Both must give the exact
     top M, which is only checkable against the full sorted list."""
@@ -144,21 +141,21 @@ def test_max_dets_is_the_true_top_m(ncas, na, nb):
         want = as_set(full_occ[:m], full_coeff[:m])
         with_cut = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12, max_dets=m))
         found = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=m))
-        assert set(with_cut) == set(want), f'm={m} with a cutoff'
-        assert set(found) == set(want), f'm={m} finding the cutoff'
+        assert set(with_cut) == set(want), f"m={m} with a cutoff"
+        assert set(found) == set(want), f"m={m} finding the cutoff"
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_round_trip_through_the_chain(ncas, na, nb):
     """dets -> chain -> dets returns what went in. The determinant list is the interchange
     format, so this is the property that lets the output be fed back to `ci_guess`."""
     dets, vals = sector_dets(ncas, na, nb, seed=ncas)
-    coeff_in = vals * interleave_sign(dets)             # pyscf convention going in
+    coeff_in = vals * interleave_sign(dets)  # pyscf convention going in
     tensors, bond_qs, _ = dets_to_mps(dets, vals, ncas)
 
     got = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12))
     want = as_set(dets, coeff_in)
-    assert set(got) == set(k for k, c in want.items() if abs(c) > 1e-12)
+    assert set(got) == {k for k, c in want.items() if abs(c) > 1e-12}
     for det, c in want.items():
         if abs(c) > 1e-12:
             assert abs(got[det] - c) < 1e-11
@@ -180,7 +177,7 @@ def test_the_pyscf_encoding_is_alpha_then_beta():
         assert packed == want
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_asking_for_more_than_exist_is_not_an_error(ncas, na, nb):
     """A budget larger than the sector returns everything there is, quietly.
 
@@ -192,8 +189,8 @@ def test_asking_for_more_than_exist_is_not_an_error(ncas, na, nb):
 
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=10 * len(every))
     assert len(coeff) <= len(every)
-    assert float(coeff @ coeff) > 1.0 - 1e-9, 'it stopped before it had the whole wavefunction'
-    assert len(coeff) == len(set(as_set(occ, coeff))), 'duplicates'
+    assert float(coeff @ coeff) > 1.0 - 1e-9, "it stopped before it had the whole wavefunction"
+    assert len(coeff) == len(set(as_set(occ, coeff))), "duplicates"
 
 
 def test_an_incomplete_chain_is_refused():
@@ -201,7 +198,7 @@ def test_an_incomplete_chain_is_refused():
     return a number rather than an error."""
     tensors, bond_qs, _, _ = chain_of(4, 2, 2)
     tensors[1] = None
-    with pytest.raises(ValueError, match='complete chain'):
+    with pytest.raises(ValueError, match="complete chain"):
         dets_from_mps(tensors, bond_qs)
 
 
@@ -209,7 +206,7 @@ def test_the_frontier_guard_fires():
     """A cutoff low enough to keep everything must hit the guard rather than the memory of the
     machine it happens to run on."""
     tensors, bond_qs, _, _ = chain_of(6, 3, 3, seed=1)
-    with pytest.raises(MemoryError, match='live prefixes'):
+    with pytest.raises(MemoryError, match="live prefixes"):
         dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, max_frontier=4)
 
 
@@ -220,21 +217,23 @@ def test_format_dets_prints_the_weights():
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-6)
     text = mps_dets.format_dets(occ, coeff, show_limit=3)
 
-    assert 'weight' in text and 'cumulative' in text
-    assert f'{len(coeff)} determinants' in text
-    assert '... ' in text                                # it says what it did not show
+    assert "weight" in text and "cumulative" in text
+    assert f"{len(coeff)} determinants" in text
+    assert "... " in text  # it says what it did not show
     body = text.splitlines()[2:5]
     assert len(body) == 3
-    assert f'{coeff[0] ** 2:11.3e}'.strip() in body[0]
+    assert f"{coeff[0] ** 2:11.3e}".strip() in body[0]
 
 
 # --------------------------------------------------------------------------- the sign, by energy
 
+
 def _cisd_chain():
-    pytest.importorskip('pyscf')
-    from pyscf import ci, gto, scf
+    pytest.importorskip("pyscf")
     from gpu_dmrg import ci_to_mps
-    mol = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='sto-3g', verbose=0)
+    from pyscf import ci, gto, scf
+
+    mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
     fcivec = ci.cisd.to_fcivec(ci.CISD(mf).run().ci, norb, mol.nelec)
@@ -248,9 +247,10 @@ def absorbed(mf, norb, nelec):
     """pyscf's `h2e` with the one-body part folded in — what `contract_2e` wants."""
     from pyscf import ao2mo
     from pyscf.fci import direct_spin1
+
     h1e = mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff
     eri = ao2mo.restore(1, ao2mo.kernel(mf.mol, mf.mo_coeff), norb)
-    return direct_spin1.absorb_h1e(h1e, eri, norb, nelec, .5)
+    return direct_spin1.absorb_h1e(h1e, eri, norb, nelec, 0.5)
 
 
 def subspace_energy(h2e, occ, norb, nelec, ecore=0.0):
@@ -264,11 +264,17 @@ def subspace_energy(h2e, occ, norb, nelec, ecore=0.0):
     with the code under test.
     """
     from pyscf.fci import cistring, direct_spin1
+
     na, nb = nelec
     addra = {int(s): i for i, s in enumerate(cistring.make_strings(range(norb), na))}
     addrb = {int(s): i for i, s in enumerate(cistring.make_strings(range(norb), nb))}
-    idx = [(addra[sum((int(x) & 1) << i for i, x in enumerate(row))],
-            addrb[sum((int(x) >> 1) << i for i, x in enumerate(row))]) for row in occ]
+    idx = [
+        (
+            addra[sum((int(x) & 1) << i for i, x in enumerate(row))],
+            addrb[sum((int(x) >> 1) << i for i, x in enumerate(row))],
+        )
+        for row in occ
+    ]
 
     unit = np.zeros((len(addra), len(addrb)))
     ham = np.zeros((len(idx), len(idx)))
@@ -283,6 +289,7 @@ def subspace_energy(h2e, occ, norb, nelec, ecore=0.0):
 def _vector_from(occ, coeff, norb, nelec):
     """The returned determinants back into a PySCF FCI-shaped array, so pyscf can contract it."""
     from pyscf.fci import cistring
+
     na, nb = nelec
     strsa = list(cistring.make_strings(range(norb), na))
     strsb = list(cistring.make_strings(range(norb), nb))
@@ -305,7 +312,7 @@ def test_the_energy_survives_the_read_out():
 
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12)
     vec = _vector_from(occ, coeff, norb, mol.nelec)
-    np.testing.assert_allclose(vec, fcivec, atol=1e-10)       # element by element, signs included
+    np.testing.assert_allclose(vec, fcivec, atol=1e-10)  # element by element, signs included
     assert abs(_rayleigh(mf, vec, norb, mol.nelec) - e_ref) < 1e-9
 
 
@@ -316,7 +323,7 @@ def test_dropping_the_sign_moves_the_energy():
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
 
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12)
-    unsigned = coeff * interleave_sign(occ)                   # undo it again = never applied
+    unsigned = coeff * interleave_sign(occ)  # undo it again = never applied
     vec = _vector_from(occ, unsigned, norb, mol.nelec)
     assert abs(_rayleigh(mf, vec, norb, mol.nelec) - e_ref) > 1e-4
 
@@ -340,21 +347,21 @@ def test_weight_and_energy_against_the_cutoff():
         weight = float(coeff @ coeff)
         e_sub = subspace_energy(h2e, occ, norb, mol.nelec, ecore)
         if previous is not None:
-            assert previous[0] <= here, f'cutoff {cutoff:.0e} lost determinants from {previous[1]}'
-            assert weight >= previous[2] - 1e-12, f'cutoff {cutoff:.0e}: weight fell'
+            assert previous[0] <= here, f"cutoff {cutoff:.0e} lost determinants from {previous[1]}"
+            assert weight >= previous[2] - 1e-12, f"cutoff {cutoff:.0e}: weight fell"
             assert e_sub <= previous[3] + 1e-10, (
-                f'cutoff {cutoff:.0e}: the subspace grew and the energy rose, '
-                f'{previous[3]:.12f} -> {e_sub:.12f}')
+                f"cutoff {cutoff:.0e}: the subspace grew and the energy rose, {previous[3]:.12f} -> {e_sub:.12f}"
+            )
         previous = (here, cutoff, weight, e_sub)
         rows.append((cutoff, len(coeff), weight, e_sub))
 
-    print('\nLiH/STO-3G  E(CISD) = %.12f' % e_ref)
-    print('%-9s %-6s %-12s %s' % ('cutoff', 'dets', 'weight', 'dE (subspace)'))
+    print("\nLiH/STO-3G  E(CISD) = %.12f" % e_ref)
+    print("%-9s %-6s %-12s %s" % ("cutoff", "dets", "weight", "dE (subspace)"))
     for cutoff, n, w, e in rows:
-        print('%-9.0e %-6d %-12.8f %+.3e' % (cutoff, n, w, e - e_ref))
+        print("%-9.0e %-6d %-12.8f %+.3e" % (cutoff, n, w, e - e_ref))
 
     assert rows[-1][2] > 0.999
-    assert abs(rows[-1][3] - e_ref) < 1e-9, 'the full list must recover E(CISD) exactly'
+    assert abs(rows[-1][3] - e_ref) < 1e-9, "the full list must recover E(CISD) exactly"
 
 
 def test_more_determinants_is_never_a_worse_subspace():
@@ -370,13 +377,15 @@ def test_more_determinants_is_never_a_worse_subspace():
         occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=m)
         e_sub = subspace_energy(h2e, occ, norb, mol.nelec, ecore)
         if previous is not None:
-            assert set(previous[0]) <= set(as_set(occ, coeff)), f'top {m} is not a superset'
+            assert set(previous[0]) <= set(as_set(occ, coeff)), f"top {m} is not a superset"
             assert e_sub <= previous[1] + 1e-10, (
-                f'max_dets {previous[2]} -> {m}: energy rose, {previous[1]:.12f} -> {e_sub:.12f}')
+                f"max_dets {previous[2]} -> {m}: energy rose, {previous[1]:.12f} -> {e_sub:.12f}"
+            )
         previous = (as_set(occ, coeff), e_sub, m)
 
 
 # ------------------------------------------------------------------ the orbital order comes back
+
 
 def permuted_chain(ncas, na, nb, order, seed=0):
     """The same wavefunction with orbital `order[k]` moved to site k, built independently.
@@ -397,7 +406,7 @@ def permuted_chain(ncas, na, nb, order, seed=0):
     return tensors, bond_qs, dict(zip(map(tuple, dets), blocked))
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_relabelling_returns_the_original_orbital_order(ncas, na, nb):
     """A chain built in a permuted order reads back out as the unpermuted determinant list."""
     rng = np.random.default_rng(ncas * 100 + na)
@@ -406,14 +415,13 @@ def test_relabelling_returns_the_original_orbital_order(ncas, na, nb):
     occ, coeff = dets_from_mps(t_p, q_p, coeff_cutoff=1e-10, order=order)
     got = dict(zip(map(tuple, occ), coeff))
 
-    assert set(got) == set(ref), 'the determinant set changed under the relabelling'
-    gauge = np.sign(ref[max(ref, key=lambda k: abs(ref[k]))]
-                    * got[max(ref, key=lambda k: abs(ref[k]))])
+    assert set(got) == set(ref), "the determinant set changed under the relabelling"
+    gauge = np.sign(ref[max(ref, key=lambda k: abs(ref[k]))] * got[max(ref, key=lambda k: abs(ref[k]))])
     worst = max(abs(gauge * got[k] - ref[k]) for k in ref)
-    assert worst < 1e-10, f'worst coefficient mismatch {worst:.2e}'
+    assert worst < 1e-10, f"worst coefficient mismatch {worst:.2e}"
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_the_relabelling_sign_is_not_optional(ncas, na, nb):
     """Negative control: permuting the columns without the sign must corrupt open shells.
 
@@ -423,16 +431,15 @@ def test_the_relabelling_sign_is_not_optional(ncas, na, nb):
     rng = np.random.default_rng(ncas * 100 + na)
     order = rng.permutation(ncas)
     t_p, q_p, ref = permuted_chain(ncas, na, nb, order)
-    occ, coeff = dets_from_mps(t_p, q_p, coeff_cutoff=1e-10)      # site order, no conversion
+    occ, coeff = dets_from_mps(t_p, q_p, coeff_cutoff=1e-10)  # site order, no conversion
     unsigned = dict(zip(map(tuple, occ[:, np.argsort(order)]), coeff))
 
     open_shell = [k for k in ref if any(x in (1, 2) for x in k)]
-    if not open_shell:                       # na == nb closed-shell-only sectors cannot show it
-        pytest.skip('no open-shell determinants in this sector')
-    gauge = np.sign(ref[max(ref, key=lambda k: abs(ref[k]))]
-                    * unsigned[max(ref, key=lambda k: abs(ref[k]))])
+    if not open_shell:  # na == nb closed-shell-only sectors cannot show it
+        pytest.skip("no open-shell determinants in this sector")
+    gauge = np.sign(ref[max(ref, key=lambda k: abs(ref[k]))] * unsigned[max(ref, key=lambda k: abs(ref[k]))])
     flipped = [k for k in open_shell if abs(gauge * unsigned[k] - ref[k]) > 1e-10]
-    assert flipped, 'the unsigned relabelling agreed everywhere, so the sign test proves nothing'
+    assert flipped, "the unsigned relabelling agreed everywhere, so the sign test proves nothing"
 
 
 def test_a_closed_shell_determinant_never_picks_up_a_sign():
@@ -460,14 +467,14 @@ def encodings_of(occ, norb):
     alpha = [sum(1 << i for i, x in enumerate(row) if x & 1) for row in occ]
     beta = [sum(1 << i for i, x in enumerate(row) if x >> 1) for row in occ]
     return {
-        'occupations': occ,
-        'strings': [''.join('0ab2'[x] for x in row) for row in occ],
-        'packed': [a | (b << norb) for a, b in zip(alpha, beta)],
-        'pairs': np.array(list(zip(alpha, beta)), dtype=np.int64),
+        "occupations": occ,
+        "strings": ["".join("0ab2"[x] for x in row) for row in occ],
+        "packed": [a | (b << norb) for a, b in zip(alpha, beta)],
+        "pairs": np.array(list(zip(alpha, beta)), dtype=np.int64),
     }
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_a_reference_set_reproduces_the_search(ncas, na, nb):
     """The search's own output handed back must give the same coefficients, row for row.
 
@@ -481,7 +488,7 @@ def test_a_reference_set_reproduces_the_search(ncas, na, nb):
     np.testing.assert_allclose(back_coeff, coeff, atol=1e-12)
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_a_reference_set_matches_the_amplitude_oracle(ncas, na, nb):
     """Against one `mps_amplitude` per determinant -- no batching, no shared prefixes.
 
@@ -496,7 +503,7 @@ def test_a_reference_set_matches_the_amplitude_oracle(ncas, na, nb):
     np.testing.assert_allclose(coeff, want, atol=1e-12)
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_a_reference_set_reaches_below_any_cutoff(ncas, na, nb):
     """What the search cannot do: a coefficient for a determinant it would have pruned.
 
@@ -505,9 +512,8 @@ def test_a_reference_set_reaches_below_any_cutoff(ncas, na, nb):
     """
     tensors, bond_qs, dets, _ = chain_of(ncas, na, nb, seed=13)
     found = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-1))
-    missed = np.array([row for row in dets
-                       if ''.join('0ab2'[x] for x in row) not in found], dtype=np.uint8)
-    assert len(missed), 'the cutoff pruned nothing, so this proves nothing'
+    missed = np.array([row for row in dets if "".join("0ab2"[x] for x in row) not in found], dtype=np.uint8)
+    assert len(missed), "the cutoff pruned nothing, so this proves nothing"
 
     occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=missed)
     want = np.array([mps_amplitude(tensors, row) for row in occ]) * interleave_sign(occ)
@@ -515,7 +521,7 @@ def test_a_reference_set_reaches_below_any_cutoff(ncas, na, nb):
     assert np.abs(coeff).max() > 0.0
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_the_encodings_all_name_the_same_determinants(ncas, na, nb):
     """Occupations, '0ab2' strings, packed ints and PySCF string pairs must agree.
 
@@ -530,7 +536,7 @@ def test_the_encodings_all_name_the_same_determinants(ncas, na, nb):
         np.testing.assert_allclose(got_coeff, coeff, atol=1e-12, err_msg=name)
 
 
-@pytest.mark.parametrize('ncas,na,nb', CASES)
+@pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_a_reference_set_keeps_the_rows_where_they_were(ncas, na, nb):
     """Shuffle the list and the coefficients follow it, rather than coming back sorted."""
     tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=15)
@@ -541,7 +547,7 @@ def test_a_reference_set_keeps_the_rows_where_they_were(ncas, na, nb):
     np.testing.assert_allclose(got_coeff, coeff[shuffle], atol=1e-12)
 
 
-@pytest.mark.parametrize('ncas,na,nb', [(6, 4, 2), (5, 2, 1)])
+@pytest.mark.parametrize("ncas,na,nb", [(6, 4, 2), (5, 2, 1)])
 def test_a_reference_set_follows_the_orbital_order(ncas, na, nb):
     """With `order=`, the set is read in orbital order -- the order the return uses.
 
@@ -563,15 +569,15 @@ def test_a_determinant_outside_the_sector_is_refused():
     """Its amplitude is an exact zero by symmetry, which reads as a very small coefficient."""
     tensors, bond_qs, dets, _ = chain_of(6, 3, 3, seed=17)
     wrong = dets[:1].copy()
-    wrong[0, 0], wrong[0, 1] = 0, 0            # two electrons short of the sector
-    with pytest.raises(ValueError, match='outside the chain'):
+    wrong[0, 0], wrong[0, 1] = 0, 0  # two electrons short of the sector
+    with pytest.raises(ValueError, match="outside the chain"):
         dets_from_mps(tensors, bond_qs, reference_set=wrong)
 
 
 def test_a_reference_set_refuses_a_budget():
     """The set is already the budget; taking both would silently drop rows the caller named."""
     tensors, bond_qs, dets, _ = chain_of(6, 3, 3, seed=18)
-    with pytest.raises(ValueError, match='already the budget'):
+    with pytest.raises(ValueError, match="already the budget"):
         dets_from_mps(tensors, bond_qs, reference_set=dets, max_dets=2)
 
 
@@ -583,9 +589,9 @@ def test_an_empty_reference_set_returns_nothing():
 
 def test_a_malformed_reference_set_says_so():
     tensors, bond_qs, _, _ = chain_of(6, 3, 3, seed=20)
-    with pytest.raises(ValueError, match='characters|expected 6'):
-        dets_from_mps(tensors, bond_qs, reference_set=['2220'])
+    with pytest.raises(ValueError, match=r"characters|expected 6"):
+        dets_from_mps(tensors, bond_qs, reference_set=["2220"])
     with pytest.raises(ValueError, match="'0', 'a', 'b', '2'"):
-        dets_from_mps(tensors, bond_qs, reference_set=['22xx00'])
-    with pytest.raises(ValueError, match='digit above 3'):
+        dets_from_mps(tensors, bond_qs, reference_set=["22xx00"])
+    with pytest.raises(ValueError, match="digit above 3"):
         dets_from_mps(tensors, bond_qs, reference_set=np.full((1, 6), 4, dtype=np.uint8))
