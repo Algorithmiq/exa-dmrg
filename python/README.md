@@ -936,9 +936,13 @@ Schmidt rank is 13 — above that `Dmax` stops binding.
 and `mps.print_dets()` is the same as a table with the weights and the running total.
 `pyscf_encoding=True` returns spin-orbital bitstrings rather than occupations.
 
-`coeff_cutoff` defaults to `1e-3` and `print_dets` shows `show_limit=100` rows.
-`coeff_cutoff=0.0` keeps everything, bounded by a frontier guard rather than by the machine's
-memory. block2's `get_csf_coefficients` defaults to a coarser `cutoff=0.1`.
+`coeff_cutoff` defaults to `1e-3` and `print_dets` shows `show_limit=100` rows. block2's
+`get_csf_coefficients` defaults to a coarser `cutoff=0.1`.
+
+`coeff_cutoff=0.0` keeps everything, which is an exponential walk. `max_frontier` (2²⁰) caps how
+many prefixes may be live at once and raises with the orbital it gave up at, so a cutoff set too
+low reports rather than being killed. Each live prefix costs a row the width of the bond, so the
+frontier and not the output is what sets the memory.
 
 `max_dets=M` takes the top M instead, finding a cutoff if none is given. Asking for more than the
 state has returns a shorter list, not an error. It is a diagnostic rather than a production knob,
@@ -946,7 +950,17 @@ and block2 offers no equivalent.
 
 The cut is exact rather than sampled, and the walk is a sweep whose cost tracks the number of
 surviving determinants rather than the FCI dimension.
-[`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasoning behind both.
+[`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasoning behind both. The
+procedure keeps block2's name, sampling, although nothing here is drawn at random — block2's
+author says the same of theirs in
+[block2-preview#22](https://github.com/block-hczhai/block2-preview/issues/22#issuecomment-1292325697):
+*"We are not doing any sampling here. This is an exhaustive searching algorithm."* That comment is
+also why the argument is `coeff_cutoff` and not `cutoff`, and why the table carries a weight
+column of its own: the printed value is the coefficient, and the weight is its square.
+[arXiv:2102.12703](https://arxiv.org/abs/2102.12703) takes determinant amplitudes out of a DMRG
+wavefunction to feed coupled cluster; [arXiv:2310.03920](https://arxiv.org/abs/2310.03920) is
+block2's own account of the determinant and CSF coefficients.
+
 H2O/STO-3G CISD, all 7 orbitals active (`mps/08-determinants_from_an_mps.py`):
 
 | cutoff | dets | weight | dE (frozen) | dE (subspace) |

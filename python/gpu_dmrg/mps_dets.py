@@ -15,6 +15,22 @@ orthonormal, so the weight of all completions of that prefix is exactly ``||v||^
 bounds each one's ``|coeff|``. Pruning at ``||v|| <= coeff_cutoff`` therefore drops nothing above
 it. `Mps` keeps the chain right-canonical; `ci_to_mps.mps_canonical_error` checks one that was
 built by hand.
+
+Keeping the procedure named sampling after block2, though nothing is drawn at random. block2's
+author says the same of theirs [3]: "the word ``sampling`` in the keyword can be misleading. We
+are not doing any sampling here. This is an exhaustive searching algorithm." Hence `coeff_cutoff`
+rather than a bare `cutoff`, and a separate weight column in `format_dets`: the same comment notes
+the printed value is the coefficient, not the weight, which is its square.
+
+References:
+    [1] S. Lee, H. Zhai, S. Sharma, C. J. Umrigar and G. K.-L. Chan, "Externally corrected CCSD
+        with renormalized perturbative triples and DMRG and selected CI external sources",
+        arXiv:2102.12703 (2021). Determinant amplitudes taken out of a DMRG wavefunction.
+    [2] H. Zhai, H. R. Larsson, S. Lee et al., "Block2: a comprehensive open source framework to
+        develop and apply state-of-the-art DMRG algorithms", J. Chem. Phys. 159, 234801 (2023),
+        doi:10.1063/5.0180424, arXiv:2310.03920. Determinant and CSF coefficients.
+    [3] H. Zhai, block2-preview issue #22, comment 1292325697 (2022). The name, and the cost of a
+        cutoff low enough to make the search exponential -- what `max_frontier` guards.
 """
 
 import math
