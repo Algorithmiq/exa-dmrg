@@ -153,7 +153,7 @@ class RestrictedPostProcessing(unittest.TestCase):
     def test_canonicalize_returns_a_full_mo_set(self):
         """CASCI.kernel already calls this by default (`canonicalization = True`), so it is
         load-bearing today and has never been asserted."""
-        mo, ci, occ = self.mc.canonicalize()
+        mo, _ci, occ = self.mc.canonicalize()
         self.assertEqual(numpy.shape(mo), numpy.shape(self.mc.mo_coeff))
         self.assertEqual(numpy.shape(occ), (self.mc.mo_coeff.shape[1],))
 

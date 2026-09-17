@@ -128,10 +128,9 @@ class SerialNeverTouchesMPI(unittest.TestCase):
     def test_no_launcher_resolves_to_none_without_importing_mpi4py(self):
         import sys
 
-        with _env():
-            # Poison the import: reaching for mpi4py here is the bug being gated.
-            with mock.patch.dict(sys.modules, {"mpi4py": None}):
-                self.assertIsNone(_resolve_comm(None))
+        # Poison the import: reaching for mpi4py here is the bug being gated.
+        with _env(), mock.patch.dict(sys.modules, {"mpi4py": None}):
+            self.assertIsNone(_resolve_comm(None))
 
     def test_an_explicit_size_one_communicator_is_serial_too(self):
         """A sub-communicator of size 1 — the documented way to run a single-rank reference

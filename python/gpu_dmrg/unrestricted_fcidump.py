@@ -43,10 +43,10 @@ def unrestricted_FCIDUMP(
     h0: float = 0.0,
     tol: float = TOL,
 ) -> None:
-    """
-    Write an unrestricted FCIDUMP file, in the index convention SBD's ``_UHF``/
-    ``_UHFCPLX`` build expects (see ``_interleaved`` above), not the
-    Qiskit-fermions block-offset convention.
+    """Write an unrestricted FCIDUMP file.
+
+    In the index convention SBD's ``_UHF``/``_UHFCPLX`` build expects (see ``_interleaved``
+    above), not the Qiskit-fermions block-offset convention.
 
     Args:
         h1: ``(h1_a, h1_b)``, each a dense ``(ncas, ncas)`` one-body integral array.
@@ -75,7 +75,7 @@ def unrestricted_FCIDUMP(
     g2e_bb = ao2mo.restore(8, h2_bb, ncas)
 
     header = _write_header(ncas, na, nb)
-    with open(filename, "w") as f:
+    with Path(filename).open("w") as f:
         f.write(header)
         _write_eri_same_spin(f, g2e_aa, ncas, spin=0, tol=tol, float_format=DEFAULT_FLOAT_FORMAT)
         _write_eri_mixed_spin(f, g2e_ab, ncas, tol=tol, float_format=DEFAULT_FLOAT_FORMAT)
@@ -90,14 +90,15 @@ def _write_eri_same_spin(fout, eri, nmo, spin: int, tol=TOL, float_format=DEFAUL
     """Write an 8-fold-symmetric same-spin (aa or bb) block with interleaved spin-orbital indices."""
     npair = nmo * (nmo + 1) // 2
     output_format = float_format + " %4d %4d %4d %4d\n"
-    assert eri.size == npair * (npair + 1) // 2
+    if eri.size != npair * (npair + 1) // 2:
+        raise ValueError(f"same-spin ERI is not 8-fold packed for nmo={nmo}: size {eri.size}")
     ij = 0
     ijkl = 0
     for i in range(nmo):
         for j in range(i + 1):
             kl = 0
             for k in range(i + 1):
-                for l in range(k + 1):
+                for l in range(k + 1):  # noqa: E741 -- ijkl are the chemistry indices
                     if ij >= kl:
                         if abs(eri[ijkl]) > tol:
                             fout.write(
@@ -119,13 +120,14 @@ def _write_eri_mixed_spin(fout, eri, nmo, tol=TOL, float_format=DEFAULT_FLOAT_FO
     """Write the alpha-beta (pq_alpha|rs_beta) block with interleaved spin-orbital indices."""
     npair = nmo * (nmo + 1) // 2
     output_format = float_format + " %4d %4d %4d %4d\n"
-    assert eri.size == npair**2
+    if eri.size != npair**2:
+        raise ValueError(f"alpha-beta ERI is not 4-fold packed for nmo={nmo}: size {eri.size}")
     ij = 0
     for i in range(nmo):
         for j in range(i + 1):
             kl = 0
             for k in range(nmo):
-                for l in range(k + 1):
+                for l in range(k + 1):  # noqa: E741 -- ijkl are the chemistry indices
                     if abs(eri[ij, kl]) > tol:
                         fout.write(
                             output_format
@@ -151,9 +153,11 @@ def _write_hcore(fout, h, nmo, spin: int, tol=TOL, float_format=DEFAULT_FLOAT_FO
 
 
 def _write_header(ncas: int, na: int, nb: int) -> str:
-    """FCIDUMP header. NORB is the spatial-orbital count -- SBD's ``_UHF`` build reads NORB/NELEC only
-    and infers the interleaved spin-orbital layout from the compile-time macro, not from any header
-    field (there is no runtime format flag SBD checks, e.g. IUHF is never read).
+    """FCIDUMP header.
+
+    NORB is the spatial-orbital count -- SBD's ``_UHF`` build reads NORB/NELEC only and infers the
+    interleaved spin-orbital layout from the compile-time macro, not from any header field (there
+    is no runtime format flag SBD checks, e.g. IUHF is never read).
     """
     header = f" &FCI NORB= {ncas:3d},NELEC= {na + nb:4d},MS2= {na - nb:4d},\n"
     header += " &END\n"

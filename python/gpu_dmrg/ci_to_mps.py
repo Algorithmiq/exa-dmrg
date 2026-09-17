@@ -193,10 +193,10 @@ def ci_encoding(dets, ncas, verbose=False) -> tuple[np.ndarray, np.ndarray]:
     suffix = np.cumsum(a[:, ::-1], axis=1)[:, ::-1] - a  # strictly p > q
     nperm = np.einsum("dq,dq->d", b, suffix)
     if verbose:
-        print("Alpha\tBeta\tDET\tCoeff")
+        print("Alpha\tBeta\tDET\tCoeff")  # noqa: T201
         for k in range(len(coeff)):
             s = "".join("0ab2"[x] for x in occ[k])
-            print(
+            print(  # noqa: T201
                 f"{''.join(str(x) for x in a[k][::-1])}\t{''.join(str(x) for x in b[k][::-1])}\t{s[::-1]}\t{coeff[k]}"
             )
     return occ, coeff * (1.0 - 2.0 * (nperm & 1))
@@ -228,6 +228,8 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
                ``ci_encoding`` -- which already applies the paper's Eq. (13) phase that converts
                PySCF's (alpha-string, beta-string) ordering to occupation-number ordering.
         dvals: (ndet,) coefficients matching ``dets``.
+        ncas:  active orbitals, i.e. the number of sites in the chain and the width of
+               each row of ``dets``.
         Dmax:  HARD bond-dimension cap; ``None`` keeps every state above ``tol``.
                THIS IS THE TRIAL RUN'S STARTING BOND DIMENSION, not just a conversion detail:
                ``run_dmrg_qops``' trial-start path takes each ``CenvBc[k]`` verbatim instead of
@@ -319,7 +321,7 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
     # `prev` holds, per prefix of length i+1, its coefficients over the current right basis.
     for i in range(ncas - 1, -1, -1):
         Dr = len(qright)
-        gsrc, fsrc = level(i + 1)
+        _gsrc, fsrc = level(i + 1)
         gtgt, ftgt = level(i)
         ntgt = len(ftgt)
 
@@ -350,7 +352,7 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
             if not np.any(sub):
                 continue
             q = (k // span, 2 * ncas - k % span)
-            pieces.append((q, ri, ci) + np.linalg.svd(sub, full_matrices=False))
+            pieces.append((q, ri, ci, *np.linalg.svd(sub, full_matrices=False)))
         if not pieces:
             raise ValueError(
                 f"dets_to_mps: bond {i} has no symmetry-allowed block; the "
@@ -412,8 +414,10 @@ def dets_to_mps(dets, dvals, ncas, Dmax=None, tol=1e-12):
 
 
 def mps_amplitude(tensors, occ):
-    """Contract the chain down to the coefficient of one occupation string. Gating helper:
-    ``dets_to_mps`` is only correct if this reproduces the ``dvals`` it was built from.
+    """Contract the chain down to the coefficient of one occupation string.
+
+    Gating helper: ``dets_to_mps`` is only correct if this reproduces the ``dvals`` it was
+    built from.
     """
     v = np.ones((1, 1))
     for t, n in zip(tensors, occ):
@@ -436,8 +440,9 @@ def mps_canonical_error(tensors, side="right"):
 
 
 def mps_to_fcivec(tensors, norb, nelec):
-    """Contract the chain back into a PySCF FCI-shaped array: the inverse of
-    ``ci_to_dets`` -> ``ci_encoding`` -> ``dets_to_mps``.
+    """Contract the chain back into a PySCF FCI-shaped array.
+
+    The inverse of ``ci_to_dets`` -> ``ci_encoding`` -> ``dets_to_mps``.
 
     This exists so the conversion can be gated on an ENERGY, which is a strictly stronger check
     than the amplitude and canonicality gates next to it. Those two are blind to exactly one
@@ -522,6 +527,20 @@ def _pad_to_init_block(C, block_qs):
 
 
 def ci_to_dets(civec, norb, nelec, ncore=0, tol=1e-8, max_dets=None):
+    """Dense FCI/CASCI vector or ``SCIvector`` -> ``[((alpha_str, beta_str), coeff), ...]``.
+
+    The dense counterpart of `cisd_dets`, and the same output contract: bit strings, largest
+    |coeff| first. An ``SCIvector`` carries its own determinant strings; anything else is a
+    full ``(len(strsa), len(strsb))`` array whose nonzeros are pulled out here.
+
+    Args:
+        civec:    a dense FCI/CASCI vector, or a ``pyscf.fci.selected_ci.SCIvector``.
+        norb:     active orbitals the vector is over -- the string length.
+        nelec:    ``(n_alpha, n_beta)`` of the active space.
+        ncore:    leading closed core to shift the strings up by, as in `cisd_dets`.
+        tol:      drop determinants with |coeff| at or below this.
+        max_dets: keep at most this many, largest |coeff| first. Applied after ``tol``.
+    """
     if hasattr(civec, "_strs"):  # SCIvector
         strsa, strsb = civec._strs
     else:  # dense FCI / CASCI vector
@@ -638,7 +657,10 @@ def cisd_dets(myci, civec=None, tol=1e-8, ncore=0, max_dets=None):
 
     t1addra, t1signa = rcisd.tn_addrs_signs(nmoa, nocca, 1)
     t1addrb, t1signb = rcisd.tn_addrs_signs(nmob, noccb, 1)
-    strs = lambda nmo, nocc, addr: cistring.addrs2str(nmo, nocc, np.asarray(addr, dtype=np.int64))
+
+    def strs(nmo, nocc, addr):
+        return cistring.addrs2str(nmo, nocc, np.asarray(addr, dtype=np.int64))
+
     refa = int(strs(nmoa, nocca, [0])[0])
     refb = int(strs(nmob, noccb, [0])[0])
     s1a = strs(nmoa, nocca, t1addra)
@@ -739,6 +761,8 @@ def dets_to_chain(dets, ncas, Dmax=None, tol=1e-12, order=None, max_dets=None, m
 
 
 if __name__ == "__main__":
+    # `print` is the output of this block (T201 is on for the rest of the module, where a print
+    # would be a stray debug line) -- hence the noqa per call rather than a file-level one.
     # Smoke run of the whole pipeline on LiH/STO-3G, small enough that the DENSE route is still
     # possible — which is the point: it is the oracle the sparse route is gated against, and
     # here the two are shown side by side rather than described.
@@ -749,12 +773,12 @@ if __name__ == "__main__":
         mf = scf.RHF(mol).run()
         myci = ci.CISD(mf).run()
     norb, nelec = mf.mo_coeff.shape[1], mol.nelec
-    print(f"LiH/STO-3G  norb={norb}  nelec={nelec}  E(CISD) = {myci.e_tot:.10f}")
+    print(f"LiH/STO-3G  norb={norb}  nelec={nelec}  E(CISD) = {myci.e_tot:.10f}")  # noqa: T201
 
     sparse = cisd_dets(myci, tol=1e-12)  # no dense FCI vector
     dense = ci_to_dets(ci.cisd.to_fcivec(myci.ci, norb, nelec), norb, nelec, tol=1e-12)
     a, b = dict(sparse), dict(dense)
-    print(
+    print(  # noqa: T201
         f"determinants: sparse {len(a)}, dense {len(b)}, sets equal {set(a) == set(b)}, "
         f"max |delta c| {max(abs(a[k] - b[k]) for k in a):.3e}"
     )
@@ -762,16 +786,16 @@ if __name__ == "__main__":
     dets = sparse
     encoded = ci_encoding(dets, norb)
     tensors, bond_qs, disc = dets_to_mps(*encoded, norb)
-    print("MPS tensor shapes:", [t.shape for t in tensors])
-    print("discarded weight:", disc)
+    print("MPS tensor shapes:", [t.shape for t in tensors])  # noqa: T201
+    print("discarded weight:", disc)  # noqa: T201
 
     # The invariants the engine trial depends on, checked rather than asserted in prose.
     d, dv = encoded
-    print("max |MPS(det) - coeff|:", max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv)))
-    print("right-canonical error per site:", mps_canonical_error(tensors, "right"))
+    print("max |MPS(det) - coeff|:", max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv)))  # noqa: T201
+    print("right-canonical error per site:", mps_canonical_error(tensors, "right"))  # noqa: T201
 
     chain, disc = dets_to_chain(dets, norb, Dmax=16)
-    print("chain (CenvBc[1..K-2]) shapes:", [C.shape for C, _, _ in chain])
+    print("chain (CenvBc[1..K-2]) shapes:", [C.shape for C, _, _ in chain])  # noqa: T201
 
     # And the reordering sign, which is the other convention that fails silently: permuting the
     # determinants and permuting them back has to return the input exactly.
@@ -779,4 +803,4 @@ if __name__ == "__main__":
     from .utils import invert_order as _inv
 
     back = reorder_dets(reorder_dets(dets, order), _inv(order))
-    print("reorder round trip exact:", sorted(back) == sorted(dets))
+    print("reorder round trip exact:", sorted(back) == sorted(dets))  # noqa: T201

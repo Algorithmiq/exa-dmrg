@@ -480,10 +480,12 @@ class ScratchDirResolution(unittest.TestCase):
     """
 
     def test_the_default_is_the_pyscf_tmpdir_plus_dmrg(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
-            with mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", "/scratch/somewhere"):
-                self.assertEqual(gpu_dmrg_scf.default_scratch_root(), os.path.join("/scratch/somewhere", "dmrg"))
-                self.assertEqual(DMRGCI().resolved_scratch_dir(), os.path.join("/scratch/somewhere", "dmrg"))
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", "/scratch/somewhere"),
+        ):
+            self.assertEqual(gpu_dmrg_scf.default_scratch_root(), os.path.join("/scratch/somewhere", "dmrg"))
+            self.assertEqual(DMRGCI().resolved_scratch_dir(), os.path.join("/scratch/somewhere", "dmrg"))
 
     def test_pyscf_tmpdir_is_read_at_call_time(self):
         """`lib.param.TMPDIR = ...` in a script must be honoured — reading it at import time
@@ -539,10 +541,12 @@ class ScratchDirResolution(unittest.TestCase):
         has usually created already.
         """
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.dict(os.environ, {}, clear=True):
-                with mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", tmp):
-                    resolved = DMRGCI().resolved_scratch_dir()
-                    DMRGCI().dump_flags()
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(gpu_dmrg_scf.lib.param, "TMPDIR", tmp),
+            ):
+                resolved = DMRGCI().resolved_scratch_dir()
+                DMRGCI().dump_flags()
             self.assertFalse(os.path.exists(resolved), "resolving the scratch dir created %s" % resolved)
 
 
@@ -626,10 +630,10 @@ class SyncHookInstall(unittest.TestCase):
         def Get_size(self):
             return self._size
 
-        def bcast(self, obj, root=0):
+        def bcast(self, obj, root=0):  # noqa: ARG002
             return obj
 
-        def Bcast(self, buf, root=0):
+        def Bcast(self, buf, root=0):  # noqa: ARG002
             return buf
 
     @classmethod
@@ -691,7 +695,7 @@ class SyncMicroUnderMpi(unittest.TestCase):
     def test_a_failure_on_rank_0_raises_there(self):
         def rota(*a, **k):
             raise RuntimeError("boom")
-            yield  # noqa: unreachable — makes it a generator
+            yield  # unreachable; it is here to make rota a generator
 
         mc = self.mc(self.Comm(0), rota)
         with self.assertRaises(RuntimeError) as cm:

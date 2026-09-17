@@ -29,9 +29,8 @@ g2e = ao2mo.restore(1, mc.get_h2eff(), NCAS)
 print(f"[ref] CAS({NELEC},{NCAS})  ncore={mc.ncore}  ecore(+frozen-core)={ecore:.10f}", flush=True)
 
 # ----------------------------------------------------------------------------- Block2 DMRG (SZ)
-from pyblock2.driver.core import DMRGDriver, SymmetryTypes
+from pyblock2.driver.core import DMRGDriver, SymmetryTypes  # noqa: E402 -- deliberately here, not at the top
 
-# scratch = "./block2_scratch"
 scratch_dir = os.path.abspath("./tmp")
 n_threads = 56
 stack_gb = 256
@@ -67,4 +66,4 @@ energy = driver.dmrg(
 )
 dt = time.time() - t0
 print(f"\n[ref] DMRG E = {energy:.10f}   ({dt:.0f} s, {n_threads} threads)", flush=True)
-print(f"[ref] (active-space energy incl. ecore; add nothing — ecore already folded in)", flush=True)
+print("[ref] (active-space energy incl. ecore; add nothing — ecore already folded in)", flush=True)

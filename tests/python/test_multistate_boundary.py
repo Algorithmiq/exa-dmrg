@@ -40,7 +40,6 @@ catches any patcher rather than this one function.
 import io
 import unittest
 
-import numpy
 from _common import requires_engine
 from gpu_dmrg_scf import DMRGCASCI, DMRGCI
 from pyscf import fci, gto, mcscf, scf

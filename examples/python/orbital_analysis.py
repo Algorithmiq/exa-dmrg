@@ -112,7 +112,7 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
 
 
 def bar(value, largest, width=34):
-    return "#" * int(round(width * value / largest)) if largest > 0 else ""
+    return "#" * round(width * value / largest) if largest > 0 else ""
 
 
 def print_s1(sol, nelecas, label):
@@ -232,7 +232,7 @@ def main():
     print("\n    comparing at max_bond = %d, which is BELOW the ceiling so truncation is real:" % args.bond)
     rows = []
     for label, (h, g) in (("canonical", (h1e, eri)), ("MI-Fiedler", (h1e_r, eri_r)), ("K-Fiedler", (h1e_k, eri_k))):
-        s, e, tok = solve(mol, h, g, ecore, nelecas, args.bond)
+        s, e, _tok = solve(mol, h, g, ecore, nelecas, args.bond)
         d = s.discarded_weight() or 0.0
         c = cost(numpy.asarray(s.mutual_information(), dtype=float))
         rows.append((label, e, d, s.sweeps_done(), c))

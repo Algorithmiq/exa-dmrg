@@ -371,16 +371,16 @@ class ReorderedRunMatchesCanonical(unittest.TestCase):
         mc.fcisolver = sol
         with lib.with_omp_threads(1):
             e = mc.kernel()[0]
-        out = dict(
-            energy=e,
-            order=None if sol._order is None else sol._order.copy(),
-            dm1s=[numpy.array(x) for x in sol.make_rdm1s(mc.ci, cls.NCAS, mc.nelecas)],
-            s1=numpy.array(sol.orbital_entropy()),
-            s1s=numpy.array(sol.spin_orbital_entropy()),
-            mi=numpy.array(sol.mutual_information()),
-            mi_so=numpy.array(sol.mutual_information(spin_orbital=True)),
-        )
-        dm1s, dm2s = sol.make_rdm12s(mc.ci, cls.NCAS, mc.nelecas)
+        out = {
+            "energy": e,
+            "order": None if sol._order is None else sol._order.copy(),
+            "dm1s": [numpy.array(x) for x in sol.make_rdm1s(mc.ci, cls.NCAS, mc.nelecas)],
+            "s1": numpy.array(sol.orbital_entropy()),
+            "s1s": numpy.array(sol.spin_orbital_entropy()),
+            "mi": numpy.array(sol.mutual_information()),
+            "mi_so": numpy.array(sol.mutual_information(spin_orbital=True)),
+        }
+        _dm1s, dm2s = sol.make_rdm12s(mc.ci, cls.NCAS, mc.nelecas)
         out["dm2s"] = [numpy.array(x) for x in dm2s]
         sol.cleanup()
         return out
@@ -479,13 +479,13 @@ class UnrestrictedReordering(unittest.TestCase):
         with lib.with_omp_threads(1):
             e = mc.kernel()[0]
         dm1s, dm2s = sol.make_rdm12s(mc.ci, cls.NCAS, mc.nelecas)
-        out = dict(
-            energy=e,
-            order=None if sol._order is None else sol._order.copy(),
-            dm1s=[numpy.array(x) for x in dm1s],
-            dm2s=[numpy.array(x) for x in dm2s],
-            s1=numpy.array(sol.orbital_entropy()),
-        )
+        out = {
+            "energy": e,
+            "order": None if sol._order is None else sol._order.copy(),
+            "dm1s": [numpy.array(x) for x in dm1s],
+            "dm2s": [numpy.array(x) for x in dm2s],
+            "s1": numpy.array(sol.orbital_entropy()),
+        }
         sol.cleanup()
         return out
 

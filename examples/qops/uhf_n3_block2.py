@@ -58,13 +58,13 @@ print(f"DMRG: bond_dim={BD}  sweeps={NSW}\n", flush=True)
 
 noises = [1e-4] * 3 + [0.0] * (NSW - 3)
 
-# ---------------------------------------------------------------- Block2 (SZ / unrestricted)
+# ---------------------------------------------------------------- Block2: SZ, unrestricted
 print("=== Block2 (SZ, UHF integrals) ===", flush=True)
 e_b2 = None
 try:
     from pyblock2.driver.core import DMRGDriver, SymmetryTypes
 
-    drv = DMRGDriver(scratch="/tmp/block2_n3", symm_type=SymmetryTypes.SZ, n_threads=4)
+    drv = DMRGDriver(scratch="/tmp/block2_n3", symm_type=SymmetryTypes.SZ, n_threads=4)  # noqa: S108
     drv.initialize_system(n_sites=norb, n_elec=nelec, spin=two_sz)
     t = time.time()
     mpo = drv.get_qc_mpo(h1e=(ha, hb), g2e=(gaa, gab, gbb), ecore=ecore, iprint=0)
@@ -78,11 +78,11 @@ try:
     del mpo, ket, drv
 except Exception as ex:
     print("Block2 failed:", repr(ex), flush=True)
-import gc
+import gc  # noqa: E402 -- here on purpose: reclaim Block2's memory before qops starts
 
 gc.collect()
 
-# ---------------------------------------------------------------- qops (UHF, out-of-core)
+# ---------------------------------------------------------------- qops: UHF, out-of-core
 print("\n=== qops (UHF, OOC) ===", flush=True)
 drv = q.Dmrg(
     ha,
@@ -97,7 +97,7 @@ drv = q.Dmrg(
     ooc=True,
     n_threads=4,
     profiling=1,
-    scratch_dir="/tmp/qops_n3_ooc",
+    scratch_dir="/tmp/qops_n3_ooc",  # noqa: S108
 )
 t = time.time()
 e_q, dw_q = drv.compute(BD, NSW)

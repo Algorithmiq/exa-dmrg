@@ -15,6 +15,7 @@ the eligibility key is checked here with a recording stub rather than inferred f
 import os
 import sys
 import unittest
+from typing import ClassVar
 from unittest import mock
 
 import numpy
@@ -39,19 +40,19 @@ class StubDmrg:
     beats a Mock here) plus `restart` and `has_mps`, which is what this file is about.
     """
 
-    calls = []  # class-level: one list across a whole test, in call order
+    calls: ClassVar[list] = []  # class-level: one list across a whole test, in call order
 
     def __init__(self, *args, **kwargs):
-        StubDmrg.calls.append(dict(kind="init", args=args, kwargs=kwargs))
+        StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
         self._alive = False
 
-    def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
-        StubDmrg.calls.append(dict(kind="compute", max_bond=max_bond, n_sweeps=n_sweeps, noise=list(noise)))
+    def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):  # noqa: ARG002
+        StubDmrg.calls.append({"kind": "compute", "max_bond": max_bond, "n_sweeps": n_sweeps, "noise": list(noise)})
         self._alive = True
         return -1.25, 3e-4
 
     def restart(self, *args, **kwargs):
-        StubDmrg.calls.append(dict(kind="restart", args=args, kwargs=kwargs))
+        StubDmrg.calls.append({"kind": "restart", "args": args, "kwargs": kwargs})
         self._alive = True
         return -1.30, 2e-4
 
@@ -126,8 +127,8 @@ class RestartEligibility(unittest.TestCase):
         sol.noise = [1e-3, 1e-4]
         self.solve(sol)
         self.solve(sol)
-        compute = [c for c in StubDmrg.calls if c["kind"] == "compute"][0]
-        restart = [c for c in StubDmrg.calls if c["kind"] == "restart"][0]
+        compute = next(c for c in StubDmrg.calls if c["kind"] == "compute")
+        restart = next(c for c in StubDmrg.calls if c["kind"] == "restart")
         self.assertEqual(compute["noise"], [1e-3, 1e-4])
         self.assertEqual(list(restart["kwargs"]["noise"]), [1e-3, 1e-4])
 

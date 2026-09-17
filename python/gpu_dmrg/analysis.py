@@ -138,14 +138,14 @@ def analyze_convergence(mc, reseed=False, verbose=True):
     if verbose:
         _report(log, mc, checks, verdict, failed)
 
-    return dict(
-        verdict=verdict,
-        failed=failed,
-        energy=float(mc.e_tot),
-        dw=dw,
-        checks={c[0]: dict(status=c[1], value=c[2], note=c[3]) for c in checks},
-        reseed_energy=e_reseed,
-    )
+    return {
+        "verdict": verdict,
+        "failed": failed,
+        "energy": float(mc.e_tot),
+        "dw": dw,
+        "checks": {c[0]: {"status": c[1], "value": c[2], "note": c[3]} for c in checks},
+        "reseed_energy": e_reseed,
+    }
 
 
 def _static_checks(mc, sol, last, dw):
@@ -198,7 +198,7 @@ def _static_checks(mc, sol, last, dw):
                 "ok" if steps < 0.5 else "FAIL",
                 "%.6f" % ss,
                 "expected %.3f for 2Sz=%d; S = %.2f vs %.2f%s"
-                % (want, int(round(2 * sz)), s_meas, sz, "  <-- a different spin state" if steps >= 0.5 else ""),
+                % (want, round(2 * sz), s_meas, sz, "  <-- a different spin state" if steps >= 0.5 else ""),
             )
     except Exception as exc:
         add("s2", "n/a", "-", "not measurable: %s" % exc)

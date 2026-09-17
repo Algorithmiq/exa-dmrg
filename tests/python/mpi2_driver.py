@@ -133,7 +133,7 @@ def main():
     # ncas is the guard, one rank tighter than that onset. Not a claim about the work split,
     # which is over spin-orbital pairs and never starves a rank (#42). Every rank reads the same
     # CELL and SIZE, so the skip is unanimous.
-    if SIZE > CELL[0]:
+    if CELL[0] < SIZE:
         print(
             "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks (#25)"
             % (CELL[0], CELL[1], SIZE),
@@ -219,10 +219,7 @@ def main():
         "dE = %+.3e vs pyscf CASCI" % (e_bcast - e_pyscf),
     )
     # The caller's arrays must survive: _bcast_integrals receives into copies on non-root.
-    if RANK != 0:
-        untouched = numpy.array_equal(h1e_in, corrupt(h1e))
-    else:
-        untouched = numpy.array_equal(h1e_in, h1e)
+    untouched = numpy.array_equal(h1e_in, corrupt(h1e)) if RANK != 0 else numpy.array_equal(h1e_in, h1e)
     check(untouched, "the broadcast did not overwrite the caller's integral arrays")
 
     # ------------------------------------------------- 3 + 4. clean run, cross-rank identity
@@ -239,7 +236,7 @@ def main():
     d1a, d1b = mc.fcisolver.make_rdm1s(mc.ci, ncas, mc.nelecas)
     agree(d1a, "1-RDM (alpha) identical on every rank")
     agree(d1b, "1-RDM (beta) identical on every rank")
-    dm1, dm2 = mc.fcisolver.make_rdm12(mc.ci, ncas, mc.nelecas)
+    _dm1, dm2 = mc.fcisolver.make_rdm12(mc.ci, ncas, mc.nelecas)
     agree(dm2, "2-RDM identical on every rank")
     agree(mc.fcisolver.discarded_weight(), "discarded weight identical on every rank")
 

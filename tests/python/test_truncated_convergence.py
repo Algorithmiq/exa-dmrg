@@ -36,6 +36,8 @@ from _common import assert_entanglement_consistent, rdm_energy_residual, rdm_tol
 from pyscf import fci, gto, lib, mcscf, scf
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+import itertools
+
 from gpu_dmrg_scf import DMRGCI
 
 # The ladder stops one rung short of the ceiling on purpose: 16 already reaches the exact
@@ -43,9 +45,11 @@ from gpu_dmrg_scf import DMRGCI
 # lossless control. Every rung here has dw > 0 — see `test_premise`.
 LADDER = (4, 6, 8, 12, 16)
 CEILING = 64  # 4**(ncas//2)
-N_SWEEPS = 30  # a MAXIMUM; e_conv is what should stop each rung, and no
-E_CONV = 1e-9  # rung may be cut off mid-convergence or the ladder compares
-# runs stopped at different points rather than at different M.
+# A MAXIMUM; e_conv is what should stop each rung, and no rung may be cut off
+# mid-convergence or the ladder compares runs stopped at different points rather
+# than at different M.
+N_SWEEPS = 30
+E_CONV = 1e-9
 
 
 def _hamiltonian(atom, basis, ncas, nelecas, spin=0):
@@ -73,14 +77,14 @@ def _hamiltonian(atom, basis, ncas, nelecas, spin=0):
         mc = mcscf.CASCI(mf, ncas, nelecas)
         mc.verbose = 0
         h1e, ecore = mc.get_h1eff()
-        return dict(
-            mol=mol,
-            ncas=ncas,
-            nelecas=mc.nelecas,
-            h1e=numpy.ascontiguousarray(h1e),
-            eri=mc.get_h2eff(),
-            ecore=float(ecore),
-        )
+        return {
+            "mol": mol,
+            "ncas": ncas,
+            "nelecas": mc.nelecas,
+            "h1e": numpy.ascontiguousarray(h1e),
+            "eri": mc.get_h2eff(),
+            "ecore": float(ecore),
+        }
 
 
 def _exact(ham):
@@ -145,7 +149,7 @@ class BondDimensionLadder(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        for rung in cls.rungs + [cls.lossless]:
+        for rung in [*cls.rungs, cls.lossless]:
             rung.release()
 
     def test_premise_every_rung_actually_truncates(self):
@@ -348,7 +352,7 @@ class TruncatedMeasurements(unittest.TestCase):
         single-orbital entropy should rise along the ladder. This is the diagnostic a user
         reads to decide whether M is large enough, and nothing else gates its direction."""
         totals = [float(numpy.sum(r.fcisolver.orbital_entropy())) for r in self.rungs]
-        for (lo, hi), (m_lo, m_hi) in zip(zip(totals, totals[1:]), zip(self.rungs, self.rungs[1:])):
+        for (lo, hi), (m_lo, m_hi) in zip(itertools.pairwise(totals), zip(self.rungs, self.rungs[1:])):
             self.assertGreater(
                 hi,
                 lo - 1e-9,

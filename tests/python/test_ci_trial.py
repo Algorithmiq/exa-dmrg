@@ -265,7 +265,7 @@ class CiTrial(unittest.TestCase):
         chain is inspected at all rather than trusted."""
         chain, M, _ = self.chain_of(self.cisdvec)
         c, block_qn, kept_qn = chain[0]
-        broken = [(np.array(c) * np.where(np.arange(c.shape[1]) == 0, 1.5, 1.0), block_qn, kept_qn)] + list(chain[1:])
+        broken = [(np.array(c) * np.where(np.arange(c.shape[1]) == 0, 1.5, 1.0), block_qn, kept_qn), *chain[1:]]
         with self.assertRaises(RuntimeError):
             self.trial(broken, M)
 

@@ -86,9 +86,13 @@ class OocAtScale(unittest.TestCase):
         h1e, ecore = mc.get_h1eff()
         # One Hamiltonian for both runs: `get_h1eff()` is not byte-reproducible, and this
         # file's whole claim is bit-identity, so two realizations would make it untestable.
-        cls.ham = dict(
-            mol=mol, h1e=numpy.ascontiguousarray(h1e), eri=mc.get_h2eff(), ecore=float(ecore), nelecas=mc.nelecas
-        )
+        cls.ham = {
+            "mol": mol,
+            "h1e": numpy.ascontiguousarray(h1e),
+            "eri": mc.get_h2eff(),
+            "ecore": float(ecore),
+            "nelecas": mc.nelecas,
+        }
         cls.ram = Run(cls.ham)
         cls.ooc = Run(cls.ham, ooc=True)
 

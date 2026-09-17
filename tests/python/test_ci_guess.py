@@ -23,6 +23,7 @@ import io
 import os
 import sys
 import unittest
+from typing import ClassVar
 from unittest import mock
 
 import numpy as np
@@ -38,11 +39,11 @@ from gpu_dmrg_scf import DMRGCI
 
 MAX_BOND = 16
 WARMUP_BOND = 8
-TRIAL_BOND = MAX_BOND  # The trial REPLACES the warm-up — the trial-start path takes each
-# isometry verbatim rather than deriving one — so the chain's bond
-# dimension IS the warm-up's. It still defaults to max_bond, not
-# warmup_bond: see
+# The trial REPLACES the warm-up — the trial-start path takes each isometry verbatim rather
+# than deriving one — so the chain's bond dimension IS the warm-up's. It still defaults to
+# max_bond, not warmup_bond: see
 # test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one.
+TRIAL_BOND = MAX_BOND
 
 
 def _lih():
@@ -65,27 +66,34 @@ class StubDmrg:
     this file exists to observe.
     """
 
-    calls = []
+    calls: ClassVar[list] = []
 
     def __init__(self, *args, **kwargs):
-        StubDmrg.calls.append(dict(kind="init", args=args, kwargs=kwargs))
+        StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
 
     def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
         StubDmrg.calls.append(
-            dict(
-                kind="compute",
-                max_bond=max_bond,
-                n_sweeps=n_sweeps,
-                warmup_bond=warmup_bond,
-                e_conv=e_conv,
-                noise=list(noise),
-            )
+            {
+                "kind": "compute",
+                "max_bond": max_bond,
+                "n_sweeps": n_sweeps,
+                "warmup_bond": warmup_bond,
+                "e_conv": e_conv,
+                "noise": list(noise),
+            }
         )
         return -7.88, 3e-4
 
-    def trial_mps(self, chain, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=()):
+    def trial_mps(self, chain, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=()):  # noqa: ARG002
         StubDmrg.calls.append(
-            dict(kind="trial_mps", chain=chain, max_bond=max_bond, n_sweeps=n_sweeps, e_conv=e_conv, noise=list(noise))
+            {
+                "kind": "trial_mps",
+                "chain": chain,
+                "max_bond": max_bond,
+                "n_sweeps": n_sweeps,
+                "e_conv": e_conv,
+                "noise": list(noise),
+            }
         )
         return -7.88, 3e-4
 
@@ -137,7 +145,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
             setattr(s, k, v)
         s.kernel(self.h1e, self.eri, self.norb, self.nelec, ci0=ci0, ecore=0.0)
         self.last_solver = s
-        return [c for c in StubDmrg.calls if c["kind"] in ("compute", "trial_mps")][0]
+        return next(c for c in StubDmrg.calls if c["kind"] in ("compute", "trial_mps"))
 
     # ---------------------------------------------------------------- the default
 
@@ -259,7 +267,10 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         """`ci_guess_tol` is a threshold and `ci_guess_max_dets` a budget. Both must reach the
         conversion; neither may be silently ignored, because a trial built from the wrong subset
         is still a perfectly well-formed chain."""
-        shapes = lambda chain: [C.shape for C, _, _ in chain]
+
+        def shapes(chain):
+            return [C.shape for C, _, _ in chain]
+
         full = self.solve(ci_guess=self.dets)["chain"]
 
         want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12)
@@ -287,7 +298,10 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_a_determinant_list_the_caller_passed_is_kept_whole(self):
         """`ci_guess_tol` does not cut a determinant list handed in directly."""
-        shapes = lambda chain: [C.shape for C, _, _ in chain]
+
+        def shapes(chain):
+            return [C.shape for C, _, _ in chain]
+
         cut = abs(self.dets[12][1])
         self.assertEqual(
             shapes(self.solve(ci_guess=self.dets, ci_guess_tol=cut)["chain"]),
@@ -364,7 +378,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         s.max_bond, s.warmup_bond, s.n_sweeps = 16, 8, 4
         s.ci_guess = "cisd"
         s.kernel(h1e, eri, 5, (4, 2), ecore=ecore)
-        call = [c for c in StubDmrg.calls if c["kind"] in ("compute", "trial_mps")][0]
+        call = next(c for c in StubDmrg.calls if c["kind"] in ("compute", "trial_mps"))
         self.assertEqual(call["kind"], "trial_mps")
         self.assertEqual(len(call["chain"]), 3)  # sites 1..norb-2
 
@@ -433,7 +447,7 @@ class InternalCisdIsTheMolecularCisd(unittest.TestCase):
             mf = (scf.UHF(mol) if spin else scf.RHF(mol)).run()
             norb = (mf.mo_coeff[0] if spin else mf.mo_coeff).shape[1]
             mc = (mcscf.UCASCI if spin else mcscf.CASCI)(mf, norb, mol.nelec)
-            h1e, ecore = mc.get_h1eff()
+            h1e, _ecore = mc.get_h1eff()
             h, g = gpu_dmrg_scf._normalize_integrals(h1e, mc.get_h2eff(), norb)
             dets = ci_guess._cas_cisd_dets(h, g, norb, mol.nelec, tol=1e-10)
 
@@ -493,13 +507,15 @@ class _Comm:
 class BuildTrialUnderMpi(unittest.TestCase):
     """The two ways `build_trial` used to be wrong without crashing."""
 
-    ARGS = dict(h=np.zeros((2, 2)), g=np.zeros((2, 2, 2, 2)), norb=2, nelec=(1, 1), Dmax=4)
+    ARGS: ClassVar[dict] = {"h": np.zeros((2, 2)), "g": np.zeros((2, 2, 2, 2)), "norb": 2, "nelec": (1, 1), "Dmax": 4}
 
     def test_a_cisd_failure_on_rank_0_raises_there(self):
         """It used to raise on rank 0 only, leaving every other rank in the bcast forever."""
-        with mock.patch.object(ci_guess, "_cas_cisd_dets", side_effect=RuntimeError("boom")):
-            with self.assertRaises(RuntimeError) as cm:
-                ci_guess.build_trial("cisd", comm=_Comm(0), **self.ARGS)
+        with (
+            mock.patch.object(ci_guess, "_cas_cisd_dets", side_effect=RuntimeError("boom")),
+            self.assertRaises(RuntimeError) as cm,
+        ):
+            ci_guess.build_trial("cisd", comm=_Comm(0), **self.ARGS)
         self.assertIn("boom", str(cm.exception))
 
     def test_a_cisd_failure_on_rank_0_raises_on_the_other_ranks_too(self):
@@ -515,7 +531,7 @@ class TolCutsOnlyWhatThisModuleDerived(unittest.TestCase):
     """`tol` is the cut on determinants `build_trial` produced. A list handed in is the
     caller's, and silently dropping coefficients below 1e-8 from it loses their data."""
 
-    ARGS = dict(h=np.zeros((2, 2)), g=np.zeros((2, 2, 2, 2)), norb=2, nelec=(1, 1), Dmax=4)
+    ARGS: ClassVar[dict] = {"h": np.zeros((2, 2)), "g": np.zeros((2, 2, 2, 2)), "norb": 2, "nelec": (1, 1), "Dmax": 4}
 
     def _min_coeff_for(self, guess, **kw):
         with mock.patch.object(ci_guess, "dets_to_chain", return_value=([], 0.0)) as chain:

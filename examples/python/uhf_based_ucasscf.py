@@ -43,7 +43,6 @@ solver's plain measurement for a restricted reference, where both corrections va
 
 from __future__ import annotations
 
-import numpy as np
 from gpu_dmrg_scf import DMRGSCF, spin_square
 from pyscf import gto, mcscf, scf
 

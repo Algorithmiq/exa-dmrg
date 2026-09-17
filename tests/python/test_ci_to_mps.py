@@ -250,13 +250,13 @@ def test_rejects_a_mixed_sector_list():
 def test_pyscf_fci():
     """End to end from a real FCI vector, through `ci_to_dets` and `ci_encoding` -- so the paper's
     Eq. (13) phase convention is in the loop, not bypassed as in the synthetic cases."""
-    pyscf = pytest.importorskip("pyscf")
+    pytest.importorskip("pyscf")
     from pyscf import fci, gto, scf
 
     mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
-    e, civec = fci.FCI(mf).kernel()
+    _e, civec = fci.FCI(mf).kernel()
 
     dets = ci_to_mps.ci_to_dets(civec, norb, mol.nelec, tol=1e-10)
     d, dv = ci_to_mps.ci_encoding(dets, norb)
@@ -367,7 +367,7 @@ def test_truncated_cisd_energy_tracks_the_discarded_weight():
     on determinants outside the CISD space, so the Rayleigh quotient is bounded below by E_FCI,
     not by E_CISD, and dipping under is physically allowed.
     """
-    mf, mol, norb, mycisd, fcivec = _cisd_case()
+    mf, mol, norb, _mycisd, fcivec = _cisd_case()
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
     dets = ci_to_mps.ci_to_dets(fcivec, norb, mol.nelec, tol=1e-12)
     d, dv = ci_to_mps.ci_encoding(dets, norb)
@@ -443,7 +443,7 @@ def test_cisd_dets_matches_the_dense_path_bit_for_bit(atom, basis, spin):
     pytest.importorskip("pyscf")
     from pyscf import ci
 
-    mol, mf, myci, norb = _cisd_cell(atom, basis, spin)
+    mol, _mf, myci, norb = _cisd_cell(atom, basis, spin)
     tof = ci.ucisd.to_fcivec if spin else ci.cisd.to_fcivec
     ref = dict(ci_to_mps.ci_to_dets(tof(myci.ci, norb, mol.nelec), norb, mol.nelec, tol=1e-10))
     new = dict(ci_to_mps.cisd_dets(myci, tol=1e-10))
@@ -538,7 +538,7 @@ def test_reordering_determinants_preserves_the_energy(atom, basis):
     mol, norb, h1e, eri, dets, e_cisd = _reorder_cell(atom, basis)
     enuc = mol.energy_nuc()
     e0 = _dets_energy(dets, norb, mol.nelec, h1e, eri, enuc)
-    assert abs(e0 - e_cisd) < 1e-9, f"evaluator disagrees with pyscf before any permutation"
+    assert abs(e0 - e_cisd) < 1e-9, "evaluator disagrees with pyscf before any permutation"
 
     rng = np.random.default_rng(7)
     for _ in range(3):
@@ -674,12 +674,12 @@ def test_the_threshold_and_the_budget_are_different_cuts():
     """`min_coeff` keeps everything above a value; `max_dets` keeps a count. Survivors keep
     their incoming relative order, so neither cut depends on how ties happen to be laid out."""
     dets = [((1, 1), 1.0), ((2, 1), -0.5), ((1, 2), 0.05), ((2, 2), -0.001)]
-    occ, c = ci_to_mps.as_dets(dets, 4, min_coeff=0.01)
+    _occ, c = ci_to_mps.as_dets(dets, 4, min_coeff=0.01)
     np.testing.assert_allclose(c, [1.0, -0.5, 0.05])
-    occ, c = ci_to_mps.as_dets(dets, 4, max_dets=2)
+    _occ, c = ci_to_mps.as_dets(dets, 4, max_dets=2)
     np.testing.assert_allclose(c, [1.0, -0.5])
     # Composed: threshold first, then budget.
-    occ, c = ci_to_mps.as_dets(dets, 4, min_coeff=0.01, max_dets=2)
+    _occ, c = ci_to_mps.as_dets(dets, 4, min_coeff=0.01, max_dets=2)
     np.testing.assert_allclose(c, [1.0, -0.5])
     # A budget larger than the list is a no-op, not an error.
     assert len(ci_to_mps.as_dets(dets, 4, max_dets=99)[1]) == 4

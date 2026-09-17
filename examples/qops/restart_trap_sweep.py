@@ -136,7 +136,7 @@ E_CONV = 1e-10
 # NOISE applies to all three solves — the cold one, the trial's own convergence on H, and the
 # restart on H'. Noising only the restart would compare a clean run against one restarted from a
 # possibly-trapped chain, which is a different question.
-#     NOISE=1e-3,1e-3,1e-3,1e-3,1e-4,1e-4,1e-5,1e-5
+#     Set it as a comma-separated list, e.g. "1e-3,1e-3,1e-3,1e-3,1e-4,1e-4,1e-5,1e-5".
 NOISE = [float(x) for x in os.environ.get("NOISE", "").replace(" ", "").split(",") if x]
 
 #  label                      atom                              basis      spin ncas nelec  M
@@ -198,7 +198,7 @@ for label, atom, basis, spin, ncas, nelec, M in CELLS:
     e_exact = float(fci.direct_spin1.kernel(h1, g2, ncas, (na, nb), ecore=ecore)[0])
 
     h1r, g2r = rotate(h1, g2, givens(ncas, THETA))
-    kw = dict(gpu=True)
+    kw = {"gpu": True}
 
     cold = q.Dmrg(h1r, g2r, ecore, na + nb, na - nb, **kw)
     e_cold, _ = cold.compute(M, NSWEEP, e_conv=E_CONV, noise=NOISE)

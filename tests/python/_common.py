@@ -28,18 +28,21 @@ def cuda_device_count():
         count = ctypes.c_int(0)
         if lib.cuDeviceGetCount(ctypes.byref(count)) != 0:
             return 0
-        return count.value
     except (AttributeError, OSError):
         return 0
+    else:
+        return count.value
 
 
 def qops_importable():
     try:
-        import _dmrg_qops
-
-        return True
+        # An actual import, not importlib.util.find_spec: a built-but-unloadable extension
+        # (wrong CUDA, missing libmpi) must skip the gate too, and find_spec would say yes.
+        import _dmrg_qops  # noqa: F401
     except ImportError:
         return False
+    else:
+        return True
 
 
 # --------------------------------------------------- node-local device layout

@@ -68,7 +68,7 @@ def _parse(path, ncas):
         if not parts:
             continue
         val = float(parts[0])
-        i, j, k, l = (int(x) for x in parts[1:5])
+        i, j, k, l = (int(x) for x in parts[1:5])  # noqa: E741 -- the FCIDUMP's own ijkl
 
         if i == j == k == l == 0:
             ecore = val

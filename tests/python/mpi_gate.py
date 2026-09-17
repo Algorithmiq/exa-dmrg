@@ -186,7 +186,9 @@ def launcher_probe_failure(argv, timeout=120):
     if probe is None:
         return "no `true` on PATH to probe the launcher with"
     try:
-        done = subprocess.run(argv + [probe], timeout=timeout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        done = subprocess.run(  # noqa: S603 -- argv is the gate's own launcher, probe came from shutil.which
+            [*argv, probe], timeout=timeout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        )
     except subprocess.TimeoutExpired:
         return "the launcher did not finish a `true` probe within %d s" % (timeout,)
     except OSError as exc:
@@ -203,7 +205,7 @@ def run(argv, timeout):
     print("[mpi_gate] %s" % " ".join(argv), flush=True)
     # start_new_session so the whole rank tree can be signalled: killing the launcher alone
     # leaves orphaned ranks holding the GPUs for every gate that follows.
-    proc = subprocess.Popen(argv, start_new_session=True)
+    proc = subprocess.Popen(argv, start_new_session=True)  # noqa: S603 -- the gate's own launcher
     try:
         return proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:

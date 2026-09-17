@@ -73,7 +73,14 @@ def _hamiltonian(atom, basis, ncas, nelecas):
         mc.verbose = 0
         h1e, ecore = mc.get_h1eff()
         eri = numpy.ascontiguousarray(ao2mo.restore(1, mc.get_h2eff(), ncas))
-    return dict(mol=mol, ncas=ncas, nelecas=mc.nelecas, ecore=float(ecore), h1e=numpy.ascontiguousarray(h1e), eri=eri)
+    return {
+        "mol": mol,
+        "ncas": ncas,
+        "nelecas": mc.nelecas,
+        "ecore": float(ecore),
+        "h1e": numpy.ascontiguousarray(h1e),
+        "eri": eri,
+    }
 
 
 def _session(ham):
@@ -173,7 +180,7 @@ class ProjectionPlumbing(unittest.TestCase):
         PROJECTED state — otherwise a ladder records the wrong `dw` against each energy and
         the extrapolation is fitted to mismatched pairs."""
         drv, _, dw_low = self.base()
-        energy, dw_high = drv.project(self.HIGH, self.SWEEPS, e_conv=self.E_CONV)
+        _energy, dw_high = drv.project(self.HIGH, self.SWEEPS, e_conv=self.E_CONV)
         self.assertEqual(
             drv.discarded_weight(), dw_high, "discarded_weight() disagrees with the value project() returned"
         )

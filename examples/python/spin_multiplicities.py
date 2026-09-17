@@ -150,22 +150,22 @@ def run_one(label, atom, spin, nelecas, ref_name):
         "  %-4s (%-4s) %-6s  E(HF) = %14.9f  E(CAS) = %.12f  dE = %.1e  dw = %.0e"
         % (ref_name, got, "UCASCI" if unrestricted else "CASCI", e_hf, e_dmrg, abs(e_dmrg - e_ref), dw)
     )
-    row = dict(
-        label=label,
-        ref=ref_name,
-        got=got,
-        unrestricted=unrestricted,
-        e_ref=e_ref,
-        e_dmrg=e_dmrg,
-        ss_ref=ss_ref,
-        ss_exact=exact_ss(spin),
-        dw=dw,
-        ncore=mc.ncore,
-        resid=resid,
-        trusted=trusted,
-        ss_dmrg=None,
-        ss_bare=None,
-    )
+    row = {
+        "label": label,
+        "ref": ref_name,
+        "got": got,
+        "unrestricted": unrestricted,
+        "e_ref": e_ref,
+        "e_dmrg": e_dmrg,
+        "ss_ref": ss_ref,
+        "ss_exact": exact_ss(spin),
+        "dw": dw,
+        "ncore": mc.ncore,
+        "resid": resid,
+        "trusted": trusted,
+        "ss_dmrg": None,
+        "ss_bare": None,
+    }
     if trusted:
         row["ss_dmrg"] = spin_square(mc)[0]  # active (+ ab_ovlp, + core) when unrestricted
         row["ss_bare"] = mc.fcisolver.spin_square(mc.ci, NCAS, mc.nelecas)[0]
@@ -187,8 +187,7 @@ def run_one(label, atom, spin, nelecas, ref_name):
 rows = []
 for label, atom, spin, nelecas in CASES:
     print("\n=== %s   CAS(%d,%d)   mol.spin = %d   max_bond = %d ===" % (label, NCAS, nelecas, spin, MAX_BOND))
-    for ref_name in REFERENCES:
-        rows.append(run_one(label, atom, spin, nelecas, ref_name))
+    rows.extend(run_one(label, atom, spin, nelecas, ref_name) for ref_name in REFERENCES)
 
 good = [r for r in rows if r["trusted"]]
 bad = [r for r in rows if not r["trusted"]]

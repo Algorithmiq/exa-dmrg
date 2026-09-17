@@ -37,10 +37,7 @@ collect a file that needs a launcher. The filename says 2 for history.
 from __future__ import annotations
 
 import os
-import socket
 import sys
-
-import numpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))

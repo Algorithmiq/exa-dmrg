@@ -43,7 +43,19 @@ def build_o2_uhf():
     gab = np.ascontiguousarray(ao2mo.general(mol, (Ca, Ca, Cb, Cb), compact=False).reshape(n, n, n, n), dtype=float)
     # FCI reference (basis-invariant): the exact triplet energy, built in the alpha-MO basis.
     e_fci = fci.direct_spin1.kernel(ha, gaa, n, (na, nb), ecore=ec)[0]
-    return dict(n=n, na=na, nb=nb, two_sz=two_sz, ec=ec, ha=ha, hb=hb, gaa=gaa, gbb=gbb, gab=gab, e_fci=e_fci)
+    return {
+        "n": n,
+        "na": na,
+        "nb": nb,
+        "two_sz": two_sz,
+        "ec": ec,
+        "ha": ha,
+        "hb": hb,
+        "gaa": gaa,
+        "gbb": gbb,
+        "gab": gab,
+        "e_fci": e_fci,
+    }
 
 
 # ---------------------------------------------------------------- 1. degenerate (alpha == beta)

@@ -90,6 +90,8 @@ import numpy
 from pyscf import ao2mo, fci, gto, mcscf, scf
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+import itertools
+
 from gpu_dmrg_scf import DMRGCI, _import_qops
 
 # --------------------------------------------------------------------------- systems
@@ -100,39 +102,39 @@ from gpu_dmrg_scf import DMRGCI, _import_qops
 # the ladder is flat from the second rung and tells you nothing.
 
 SYSTEMS = {
-    "n2-sto3g": dict(
-        atom="N 0 0 0; N 0 0 1.1",
-        basis="sto-3g",
-        ncas=6,
-        nelecas=6,
-        spin=0,
-        doc="equilibrium N2, ceiling 64 — the easy control; converges by M=16",
-    ),
-    "n2-sto3g-stretch": dict(
-        atom="N 0 0 0; N 0 0 2.0",
-        basis="sto-3g",
-        ncas=6,
-        nelecas=6,
-        spin=0,
-        doc="stretched N2, ceiling 64 — same size, genuinely correlated",
-    ),
-    "n2-ccpvdz-stretch": dict(
-        atom="N 0 0 0; N 0 0 2.0",
-        basis="cc-pvdz",
-        ncas=10,
-        nelecas=10,
-        spin=0,
-        doc="stretched N2 CAS(10,10), ceiling 1024 — the issue #5 cell; the plateau below "
+    "n2-sto3g": {
+        "atom": "N 0 0 0; N 0 0 1.1",
+        "basis": "sto-3g",
+        "ncas": 6,
+        "nelecas": 6,
+        "spin": 0,
+        "doc": "equilibrium N2, ceiling 64 — the easy control; converges by M=16",
+    },
+    "n2-sto3g-stretch": {
+        "atom": "N 0 0 0; N 0 0 2.0",
+        "basis": "sto-3g",
+        "ncas": 6,
+        "nelecas": 6,
+        "spin": 0,
+        "doc": "stretched N2, ceiling 64 — same size, genuinely correlated",
+    },
+    "n2-ccpvdz-stretch": {
+        "atom": "N 0 0 0; N 0 0 2.0",
+        "basis": "cc-pvdz",
+        "ncas": 10,
+        "nelecas": 10,
+        "spin": 0,
+        "doc": "stretched N2 CAS(10,10), ceiling 1024 — the issue #5 cell; the plateau below "
         "M ~ 64 is the trap, and M >= 256 is clean",
-    ),
-    "h2o-631g": dict(
-        atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587",
-        basis="6-31g",
-        ncas=8,
-        nelecas=8,
-        spin=0,
-        doc="H2O CAS(8,8), ceiling 256",
-    ),
+    },
+    "h2o-631g": {
+        "atom": "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587",
+        "basis": "6-31g",
+        "ncas": 8,
+        "nelecas": 8,
+        "spin": 0,
+        "doc": "H2O CAS(8,8), ceiling 256",
+    },
 }
 
 DEFAULT_LADDERS = {6: "4,6,8,12,16,24,32,64", 8: "8,12,16,24,32,48,64,256", 10: "16,24,32,48,64,96,128,256"}
@@ -153,18 +155,18 @@ def build(system, verbose=0):
     mc.verbose = 0
     h1e, ecore = mc.get_h1eff()
     eri = mc.get_h2eff()
-    return dict(
-        spec=spec,
-        mol=mol,
-        mf=mf,
-        ncas=spec["ncas"],
-        nelecas=mc.nelecas,
-        h1e=numpy.ascontiguousarray(h1e),
-        eri=eri,
-        ecore=float(ecore),
-        eri1=numpy.ascontiguousarray(ao2mo.restore(1, eri, spec["ncas"])),
-        ceiling=4 ** (spec["ncas"] // 2),
-    )
+    return {
+        "spec": spec,
+        "mol": mol,
+        "mf": mf,
+        "ncas": spec["ncas"],
+        "nelecas": mc.nelecas,
+        "h1e": numpy.ascontiguousarray(h1e),
+        "eri": eri,
+        "ecore": float(ecore),
+        "eri1": numpy.ascontiguousarray(ao2mo.restore(1, eri, spec["ncas"])),
+        "ceiling": 4 ** (spec["ncas"] // 2),
+    }
 
 
 def exact_energy(case, max_ceiling=4096):
@@ -201,16 +203,16 @@ def rdm_residual(case, energy, dm1, dm2):
 
 def record(max_bond, energy, dw, sweeps, converged, s2, residual, seconds):
     """One rung of a ladder: everything worth keeping about a single solve."""
-    return dict(
-        max_bond=int(max_bond),
-        energy=float(energy),
-        dw=float(dw or 0.0),
-        sweeps=int(sweeps),
-        converged=bool(converged),
-        s2=float(s2),
-        residual=float(residual),
-        seconds=round(seconds, 1),
-    )
+    return {
+        "max_bond": int(max_bond),
+        "energy": float(energy),
+        "dw": float(dw or 0.0),
+        "sweeps": int(sweeps),
+        "converged": bool(converged),
+        "s2": float(s2),
+        "residual": float(residual),
+        "seconds": round(seconds, 1),
+    }
 
 
 # ---------------------------------------------------------------------- the strategies
@@ -307,7 +309,7 @@ def strategy_ramp(case, ladder, opts):
     """
     q = _import_qops()
     na, nb = case["nelecas"]
-    kw = dict(gpu=True)
+    kw = {"gpu": True}
     if opts.n_threads:
         kw["n_threads"] = opts.n_threads
     drv = q.Dmrg(case["h1e"], case["eri1"], case["ecore"], na + nb, na - nb, **kw)
@@ -389,12 +391,12 @@ def extrapolate(rungs, n_points=4):
             "the fit slope is %+.3e; E must RISE with discarded weight, so a "
             "non-positive slope means the rungs are not tracing truncation error" % slope
         )
-    return dict(
-        e_extrap=float(intercept),
-        slope=float(slope),
-        error_bar=float(rungs[-1]["energy"] - intercept),
-        n_points=len(pts),
-    ), None
+    return {
+        "e_extrap": float(intercept),
+        "slope": float(slope),
+        "error_bar": float(rungs[-1]["energy"] - intercept),
+        "n_points": len(pts),
+    }, None
 
 
 def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
@@ -402,7 +404,7 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
     out = []
     best = min(r["energy"] for r in rungs)
 
-    rises = [(a, b) for a, b in zip(rungs, rungs[1:]) if b["energy"] > a["energy"] + 1e-12]
+    rises = [(a, b) for a, b in itertools.pairwise(rungs) if b["energy"] > a["energy"] + 1e-12]
     if rises:
         out.append(
             (
@@ -433,7 +435,7 @@ def verdict(rungs, trap_dw=1e-10, trap_de=1e-6):
 
     plateau = [
         (a, b)
-        for a, b in zip(rungs, rungs[1:])
+        for a, b in itertools.pairwise(rungs)
         if abs(b["energy"] - a["energy"]) < trap_de and b["dw"] > trap_dw and b["energy"] > best + trap_de
     ]
     if plateau:
@@ -592,7 +594,7 @@ def main(argv=None):
         % (sum(case["nelecas"]), case["ncas"], case["ncas"] // 2, case["ceiling"])
     )
     print("ladder   %s" % ladder)
-    over = [M for M in ladder if M >= case["ceiling"]]
+    over = [M for M in ladder if case["ceiling"] <= M]
     if over:
         print(
             "         (M >= %d is AT OR ABOVE the ceiling: those rungs are exact CI, dw = 0 "
@@ -631,7 +633,7 @@ def main(argv=None):
             # The seed is capped at each rung's own max_bond, so rungs at or below it get
             # warmup_bond == max_bond and are the `cold` run exactly. Say so, or the
             # identical leading rows read as a bug rather than as the definition.
-            same = [M for M in ladder if M <= args.warmup]
+            same = [M for M in ladder if args.warmup >= M]
             label += "  (warmup_bond = min(%d, M)%s)" % (
                 args.warmup,
                 "; M = %s therefore identical to cold by construction" % ", ".join(map(str, same)) if same else "",
@@ -652,14 +654,14 @@ def main(argv=None):
     if args.json:
         with open(args.json, "w") as fh:
             json.dump(
-                dict(
-                    system=args.system,
-                    ladder=ladder,
-                    sweeps=args.sweeps,
-                    e_conv=args.e_conv,
-                    e_exact=e_exact,
-                    strategies=record,
-                ),
+                {
+                    "system": args.system,
+                    "ladder": ladder,
+                    "sweeps": args.sweeps,
+                    "e_conv": args.e_conv,
+                    "e_exact": e_exact,
+                    "strategies": record,
+                },
                 fh,
                 indent=1,
             )

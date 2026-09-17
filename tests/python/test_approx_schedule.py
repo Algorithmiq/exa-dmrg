@@ -32,6 +32,7 @@ import os
 import sys
 import time
 import unittest
+from typing import ClassVar
 from unittest import mock
 
 import numpy
@@ -56,21 +57,21 @@ class StubDmrg:
     anyway, and a real object keeps the recorded arguments readable in a failure message.
     """
 
-    calls = []  # class-level: one list across a whole test, in call order
+    calls: ClassVar[list] = []  # class-level: one list across a whole test, in call order
 
     def __init__(self, *args, **kwargs):
-        StubDmrg.calls.append(dict(kind="init", args=args, kwargs=kwargs))
+        StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
 
     def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
         StubDmrg.calls.append(
-            dict(
-                kind="compute",
-                max_bond=max_bond,
-                n_sweeps=n_sweeps,
-                warmup_bond=warmup_bond,
-                e_conv=e_conv,
-                noise=list(noise),
-            )
+            {
+                "kind": "compute",
+                "max_bond": max_bond,
+                "n_sweeps": n_sweeps,
+                "warmup_bond": warmup_bond,
+                "e_conv": e_conv,
+                "noise": list(noise),
+            }
         )
         return -1.25, 3e-4
 
@@ -154,7 +155,7 @@ class ScheduleReachesTheEngine(unittest.TestCase):
     def test_absent_or_falsy_tol_falls_back_to_the_floor(self):
         """`tol=None` is the first macroiteration (no `norm_gorb` in `envs` yet,
         mc1step.py:1101) and `tol` absent entirely is the whole unrestricted path."""
-        for kwargs in ({}, dict(tol=None), dict(tol=0.0)):
+        for kwargs in ({}, {"tol": None}, {"tol": 0.0}):
             with self.subTest(kwargs=kwargs):
                 StubDmrg.calls = []
                 sol = DMRGCI(max_bond=64)

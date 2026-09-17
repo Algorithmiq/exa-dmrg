@@ -28,7 +28,6 @@ the guard the OH cell above stopped at sweep 2 of 8 entries and called itself co
 
 import unittest
 
-import numpy as np
 from _common import requires_engine
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
@@ -68,7 +67,7 @@ class OhTrapBand(unittest.TestCase):
 
         d = q.Dmrg(self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1)
         try:
-            e, dw = d.compute(bd, 30, e_conv=1e-10, noise=noise)
+            e, _dw = d.compute(bd, 30, e_conv=1e-10, noise=noise)
         finally:
             d.cleanup()
         return e

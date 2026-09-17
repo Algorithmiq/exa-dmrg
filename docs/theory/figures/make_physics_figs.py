@@ -22,7 +22,7 @@ import numpy as np
 
 BLUE, ORANGE, AQUA, YELLOW = "#2a78d6", "#eb6834", "#1baf7a", "#eda100"
 INK, INK2, GRID = "#0b0b0b", "#52514e", "#e8e7e3"
-SAVE = dict(bbox_inches="tight", transparent=True)
+SAVE = {"bbox_inches": "tight", "transparent": True}
 
 
 def style(ax):
@@ -81,7 +81,7 @@ def h6_schmidt_spectrum():
     is a contiguous bit split, so the ground vector reshapes sign-free into the 64 x 64
     coefficient matrix whose SVD is the Schmidt spectrum. 400 determinants -- seconds.
     """
-    from pyscf import ao2mo, gto, scf
+    from pyscf import ao2mo, gto
 
     def spectrum(r):
         mol = gto.M(atom=[("H", (0, 0, i * r)) for i in range(6)], basis="sto-3g", verbose=0)
@@ -92,7 +92,10 @@ def h6_schmidt_spectrum():
         eri = ao2mo.restore(1, ao2mo.kernel(mol, X), 6)
 
         nso = 12
-        so = lambda i, s_: 2 * i + s_  # site-major: orbital-0 alpha, orbital-0 beta, orbital-1 alpha, ...
+
+        def so(i, s_):
+            return 2 * i + s_  # site-major: orbital-0 alpha, orbital-0 beta, orbital-1 alpha, ...
+
         dets = [
             d for d in range(1 << nso) if bin(d).count("1") == 6 and sum((d >> p) & 1 for p in range(0, nso, 2)) == 3
         ]
@@ -120,7 +123,7 @@ def h6_schmidt_spectrum():
                             if r_:
                                 H[idx[r_[0]], idx[d]] += h[i, j] * r_[1]
                 for k in range(6):
-                    for l in range(6):
+                    for l in range(6):  # noqa: E741 -- ijkl are the chemistry indices
                         v = eri[i, j, k, l]
                         if abs(v) < 1e-12:
                             continue
@@ -132,7 +135,7 @@ def h6_schmidt_spectrum():
                                     r_ = apply_ops(d, ops)
                                     if r_:
                                         H[idx[r_[0]], idx[d]] += 0.5 * v * r_[1]
-        w, v = np.linalg.eigh(H)
+        _w, v = np.linalg.eigh(H)
         psi = np.zeros(1 << nso)
         for d, c in zip(dets, v[:, 0]):
             psi[d] = c

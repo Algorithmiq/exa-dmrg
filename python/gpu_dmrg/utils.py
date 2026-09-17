@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -41,8 +42,7 @@ def _sibling_build_dir():
 
     Two levels up, not one: this module sits in the package, the package sits in ``python/``.
     """
-    here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.normpath(os.path.join(here, os.pardir, os.pardir, "build"))
+    return str(Path(__file__).resolve().parents[2] / "build")
 
 
 def _import_qops(module_path=""):
@@ -53,19 +53,17 @@ def _import_qops(module_path=""):
     """
     try:
         import _dmrg_qops
-
-        return _dmrg_qops
     except ImportError:
         pass
+    else:
+        return _dmrg_qops
     cands = [p for p in (module_path or os.environ.get("QOPS_MODULEPATH", "")).split(os.pathsep) if p]
     cands.append(_sibling_build_dir())
     for p in reversed(cands):
-        if os.path.isdir(p) and p not in sys.path:
+        if Path(p).is_dir() and p not in sys.path:
             sys.path.insert(0, p)
     try:
         import _dmrg_qops
-
-        return _dmrg_qops
     except ImportError:
         raise ImportError(
             "_dmrg_qops is not importable. Build it with\n"
@@ -73,6 +71,8 @@ def _import_qops(module_path=""):
             "then either put the build directory on PYTHONPATH, set QOPS_MODULEPATH / "
             "DMRGCI.module_path to it, or keep it at %s.\nSearched: %s" % (_sibling_build_dir(), ", ".join(cands))
         )
+    else:
+        return _dmrg_qops
 
 
 # ------------------------------------------------------- launcher and device layout
@@ -111,9 +111,10 @@ def cuda_device_count():
         n = ctypes.c_int(0)
         if lib.cuDeviceGetCount(ctypes.byref(n)) != 0:
             return 0
-        return n.value
     except (OSError, AttributeError):
         return 0
+    else:
+        return n.value
 
 
 def device_pci_bus_id(ordinal):

@@ -18,7 +18,7 @@ import numpy as np
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
 BLUE, ORANGE, AQUA, INK, INK2, GRID = "#2a78d6", "#eb6834", "#1baf7a", "#0b0b0b", "#52514e", "#e8e7e3"
-SAVE = dict(bbox_inches="tight", transparent=True)
+SAVE = {"bbox_inches": "tight", "transparent": True}
 
 
 # ---- 1) The exponential wall -------------------------------------------------------------

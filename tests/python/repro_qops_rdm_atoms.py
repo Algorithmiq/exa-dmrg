@@ -151,7 +151,10 @@ def unrestricted_cas(mol, ncas, nelecas):
     mc.verbose = 0
     (ha, hb), ecore = mc.get_h1eff()
     gaa, gab, gbb = mc.get_h2eff()
-    c = lambda x: np.ascontiguousarray(x, dtype=float)
+
+    def c(x):
+        return np.ascontiguousarray(x, dtype=float)
+
     nc, S = mc.ncore, umf.get_ovlp()
     Ca = mc.mo_coeff[0][:, nc[0] : nc[0] + ncas]
     Cb = mc.mo_coeff[1][:, nc[1] : nc[1] + ncas]
@@ -178,18 +181,18 @@ def run_restricted(h1e, g2e, ecore, nelecas, max_bond, n_sweeps=8, tuning=None):
         dm2aa, dm2ab, dm2bb = drv.make_rdm2()
         dm2 = dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1)  # dm2ba = dm2ab^T
         e_rec = np.einsum("pq,pq->", h1e, dm1a + dm1b) + 0.5 * np.einsum("pqrs,pqrs->", g2e, dm2) + ecore
-        return dict(
-            e=e,
-            dw=dw,
-            e_rec=e_rec,
-            tr_a=dm1a.trace(),
-            tr_b=dm1b.trace(),
-            dm1a=dm1a,
-            dm1b=dm1b,
-            s2_sweep=drv.measure_s2(),
-            s2_rdm=drv.measure_s2(ab_ovlp=eye),
-            s2_pyscf=spin_op.spin_square_general(dm1a, dm1b, dm2aa, dm2ab, dm2bb, (eye, eye), eye)[0],
-        )
+        return {
+            "e": e,
+            "dw": dw,
+            "e_rec": e_rec,
+            "tr_a": dm1a.trace(),
+            "tr_b": dm1b.trace(),
+            "dm1a": dm1a,
+            "dm1b": dm1b,
+            "s2_sweep": drv.measure_s2(),
+            "s2_rdm": drv.measure_s2(ab_ovlp=eye),
+            "s2_pyscf": spin_op.spin_square_general(dm1a, dm1b, dm2aa, dm2ab, dm2bb, (eye, eye), eye)[0],
+        }
     finally:
         drv.cleanup()
 
@@ -213,20 +216,20 @@ def run_unrestricted(ha, hb, gaa, gab, gbb, ecore, nelecas, W, max_bond, n_sweep
             + np.einsum("pqrs,pqrs->", gab, dm2ab)
             + ecore
         )
-        return dict(
-            e=e,
-            dw=dw,
-            e_rec=e_rec,
-            tr_a=dm1a.trace(),
-            tr_b=dm1b.trace(),
-            dm1a=dm1a,
-            dm1b=dm1b,
-            s2_sweep=drv.measure_s2(ab_ovlp=W),
-            s2_rdm=drv.measure_s2(ab_ovlp=W),
-            s2_pyscf=spin_op.spin_square_general(
+        return {
+            "e": e,
+            "dw": dw,
+            "e_rec": e_rec,
+            "tr_a": dm1a.trace(),
+            "tr_b": dm1b.trace(),
+            "dm1a": dm1a,
+            "dm1b": dm1b,
+            "s2_sweep": drv.measure_s2(ab_ovlp=W),
+            "s2_rdm": drv.measure_s2(ab_ovlp=W),
+            "s2_pyscf": spin_op.spin_square_general(
                 dm1a, dm1b, dm2aa, dm2ab, dm2bb, (np.eye(ha.shape[0]),) * 2, np.eye(ha.shape[0])
             )[0],
-        )
+        }
     finally:
         drv.cleanup()
 

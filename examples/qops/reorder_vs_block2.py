@@ -327,7 +327,7 @@ def main():
         rows = []
         for label, o in (("canonical", numpy.arange(ncas)), ("true-MI Fiedler", ref), ("surrogate Fiedler", o_approx)):
             hh, gg = reorder(h1e, eri, o)
-            e_t, _, mi_t = run_qops(hh, gg, ecore, nelec, two_sz, args.trunc, args.sweeps, w, not args.cpu)
+            e_t, _, _mi_t = run_qops(hh, gg, ecore, nelec, two_sz, args.trunc, args.sweeps, w, not args.cpu)
             rows.append((label, e_t))
             print("      %-18s E = %.12f   dE vs canonical = %+.3e" % (label, e_t, e_t - rows[0][1]))
         print(

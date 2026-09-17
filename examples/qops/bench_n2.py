@@ -32,7 +32,7 @@ e_fci, _ = cisolver.kernel(h1e, g2e, norb, nelec, ecore=ecore)
 print(f"FCI (exact) = {e_fci:.10f}", flush=True)
 
 # Optional Block2 cross-check (set BENCH_BLOCK2=1; off by default for fast iteration).
-import os
+import os  # noqa: E402 -- deliberately here, not at the top
 
 if os.getenv("BENCH_BLOCK2"):
     from pyblock2.driver.core import DMRGDriver, SymmetryTypes

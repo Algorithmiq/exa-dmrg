@@ -16,7 +16,6 @@ sys.path insert that examples/python/dmrgscf_h8.py uses.
 
 from __future__ import annotations
 
-import pyscf
 from gpu_dmrg_scf import DMRGCASCI, DMRGSCF
 from pyscf import gto, mcscf, scf
 

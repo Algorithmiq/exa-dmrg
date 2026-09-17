@@ -15,11 +15,12 @@ mol = gto.M(verbose=4, atom="C 0 0 0; C 0 0 1.2", basis="ccpvdz", symmetry=1)
 
 myhf = scf.RHF(mol)
 myhf.kernel()
-# myhf.analyze()
+# Call myhf.analyze() here for the MO occupations and coefficients.
 
 # PYSCF
 
-# Note `sort_mo`` by default take the 1-based orbital indices. Here, all the examples are using 1-based orbital indices. The 0-based orbital indices can be used by setting the argument `base=0` in the `sort_mo` function.
+# Note: `sort_mo` takes 1-based orbital indices by default, which is what every example here
+# uses. Pass `base=0` to `sort_mo` to give it 0-based ones instead.
 
 # 4 orbitals, 4 electrons
 mycasci = mcscf.CASCI(myhf, 4, 4)

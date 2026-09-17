@@ -53,8 +53,9 @@ NCAS, NELECAS = 6, 6
 # rather than the gate. At 16 the energy is CASCI-exact and every gate below is stable.
 MAX_BOND = 16
 LOSSLESS_BOND = 64  # 4**(ncas//2): the MPS is exact, dw == 0
-N_SWEEPS = 16  # a MAXIMUM; e_conv stops earlier. Enough that no comparison is
-# between two runs cut off mid-convergence at different points.
+# A MAXIMUM; e_conv stops earlier. Enough that no comparison is between two runs
+# cut off mid-convergence at different points.
+N_SWEEPS = 16
 E_CONV = 1e-10
 
 
@@ -269,7 +270,8 @@ class TestGatePlumbing(unittest.TestCase):
         )
 
     def test_every_set_gate_reaches_the_payload(self):
-        sol = self.solver(ooc=True, pq_stored=1, n_threads=2, scratch_dir="/tmp/x", tuning={"dav_rtol": 1e-9})
+        # "/tmp/x" is a marker, never opened: the gate is that the string reaches the payload.
+        sol = self.solver(ooc=True, pq_stored=1, n_threads=2, scratch_dir="/tmp/x", tuning={"dav_rtol": 1e-9})  # noqa: S108
         self.assertEqual(
             sol._engine_kwargs(),
             {
@@ -279,7 +281,7 @@ class TestGatePlumbing(unittest.TestCase):
                 "ooc": True,
                 "pq_stored": 1,
                 "n_threads": 2,
-                "scratch_dir": "/tmp/x",
+                "scratch_dir": "/tmp/x",  # noqa: S108
                 "tuning": {"dav_rtol": 1e-9},
             },
         )
@@ -299,7 +301,7 @@ class TestGatePlumbing(unittest.TestCase):
 
     @requires_engine
     def test_unknown_tuning_key_raises_and_names_the_key(self):
-        mol, h1e, eri, ecore = _integrals()
+        _mol, h1e, eri, ecore = _integrals()
         with self.assertRaises(RuntimeError) as caught:
             self.solver(tuning={"not_a_real_gate": 1}).kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
         self.assertIn("not_a_real_gate", str(caught.exception))
@@ -309,17 +311,16 @@ class TestGatePlumbing(unittest.TestCase):
         """Documents a sharp edge rather than endorsing it: a bool gate given `1` or `'yes'`
         raises `std::bad_cast`, which names neither the key nor the expected type. Anything
         that turns this into a readable message should update this test, not delete it."""
-        mol, h1e, eri, ecore = _integrals()
+        _mol, h1e, eri, ecore = _integrals()
         for value in (1, "yes"):
-            with self.subTest(value=value):
-                with self.assertRaises(RuntimeError):
-                    self.solver(tuning={"no_compshell": value}).kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                self.solver(tuning={"no_compshell": value}).kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
 
     @requires_engine
     def test_scratch_dir_is_where_the_ooc_pager_writes(self):
         """The gate is only proven by the files appearing there — an ignored `scratch_dir`
         produces the identical energy from the default scratch root."""
-        mol, h1e, eri, ecore = _integrals()
+        _mol, h1e, eri, ecore = _integrals()
         with tempfile.TemporaryDirectory() as scratch:
             sol = self.solver(ooc=True, scratch_dir=scratch)
             sol.kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
@@ -334,7 +335,7 @@ class TestGatePlumbing(unittest.TestCase):
 
     @requires_engine
     def test_scratch_dir_is_untouched_without_ooc(self):
-        mol, h1e, eri, ecore = _integrals()
+        _mol, h1e, eri, ecore = _integrals()
         with tempfile.TemporaryDirectory() as scratch:
             sol = self.solver(scratch_dir=scratch)
             sol.kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
@@ -448,14 +449,14 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
     @classmethod
     def _arm(cls, force_cpu):
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p), OMP_NUM_THREADS="4")
-        out = subprocess.run(
+        out = subprocess.run(  # noqa: S603 -- this interpreter, running a literal in this file
             [sys.executable, "-c", _PROBE % {"force_cpu": force_cpu}],
             capture_output=True,
             text=True,
             env=env,
             timeout=600,
         )
-        line = [l for l in out.stdout.splitlines() if l.startswith("RESULT ")]
+        line = [ln for ln in out.stdout.splitlines() if ln.startswith("RESULT ")]
         if not line:
             raise AssertionError(
                 "probe produced no RESULT line.\nstdout:\n%s\nstderr:\n%s" % (out.stdout, out.stderr[-2000:])
