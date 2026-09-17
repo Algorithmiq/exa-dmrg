@@ -13,7 +13,7 @@ Nine combinations, one active-space size, one basis. What each column buys:
   `ncore` and a 4-fold PACKED ERI; UHF gives `mcscf.UCASCI` with a tuple `ncore` and three
   DENSE `norb**4` blocks. So the matrix exercises `_normalize_integrals` both ways on three
   different sectors, and `DMRGCASCI`'s dispatch on the mean field along with it.
-- **the multiplicity picks the `(N, 2Sz)` sector**, including `2Sz != 0` where α and β block
+- **the multiplicity picks the `(N, 2Sz)` sector**, including `2Sz != 0` where alpha and beta block
   structures genuinely differ.
 - `scf.RHF` is asked for in all three cases ON PURPOSE: it is a dispatcher that silently
   returns ROHF when `mol.spin != 0`. The premise is asserted rather than assumed, because if
@@ -201,7 +201,7 @@ class MeasuredObservables(unittest.TestCase):
 
     def test_spin_square_matches_pyscf(self):
         """`gpu_dmrg_scf.spin_square` against `mcscf.spin_square` on the pyscf object — the
-        one place the α/β overlap and the core contribution can be checked, and they are only
+        one place the alpha/beta overlap and the core contribution can be checked, and they are only
         both non-trivial for the UHF row."""
         for label in self.SYSTEMS:
             for ref in REFERENCES:
@@ -211,7 +211,7 @@ class MeasuredObservables(unittest.TestCase):
                     self.assertAlmostEqual(ss, mcscf.spin_square(reference)[0], delta=1e-6)
 
     def test_restricted_orbitals_give_a_spin_pure_state(self):
-        """With Cα = Cβ the sector's ground state IS the spin eigenstate, and the SZ engine
+        """With C_alpha = C_beta the sector's ground state IS the spin eigenstate, and the SZ engine
         measures it as such — a result, not an imposed constraint. Also checks that the two
         `spin_square` corrections vanish there, i.e. the bare solver value already equals the
         physical one."""

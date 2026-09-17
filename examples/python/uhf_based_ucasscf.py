@@ -32,8 +32,8 @@ from this side.
 
 `gpu_dmrg_scf.spin_square(mc)` is the drop-in replacement: same signature, same two pieces
 (active space + core), but it takes the active part from the engine's measurement instead of
-from a dense CI vector. It is also the one place `ab_ovlp` is needed — we do the α/β
-accounting ourselves there, and with UHF orbitals Cα ≠ Cβ, so the cheap same-spatial-basis
+from a dense CI vector. It is also the one place `ab_ovlp` is needed — we do the alpha/beta
+accounting ourselves there, and with UHF orbitals C_alpha != C_beta, so the cheap same-spatial-basis
 convention is not physical. (Inside `UCASCI._finalize` PySCF passes the fcisolver through
 and handles the overlap itself; there you must not set `ab_ovlp`.) It falls through to the
 solver's plain measurement for a restricted reference, where both corrections vanish.

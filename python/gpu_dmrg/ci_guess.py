@@ -77,9 +77,9 @@ def _cas_mean_field(h, g, norb, nelec):
     because the MPS sites ARE the active orbitals. So the caller must build this BEFORE any
     Fiedler permutation and permute the determinants afterwards.
 
-    Unrestricted integrals go through a doubled AO space — block A the α orbitals, block B the
-    β ones, ERI zero except ``AAAA = g_aa``, ``BBBB = g_bb``, ``AABB = g_ab`` and its
-    transpose. UCISD gets every block it asks for, and the αβ exchange block it must never see
+    Unrestricted integrals go through a doubled AO space — block A the alpha orbitals, block B the
+    beta ones, ERI zero except ``AAAA = g_aa``, ``BBBB = g_bb``, ``AABB = g_ab`` and its
+    transpose. UCISD gets every block it asks for, and the alpha-beta exchange block it must never see
     is structurally absent. Costs 16x the ERI storage: megabytes for an active space.
     """
     from pyscf import gto, scf

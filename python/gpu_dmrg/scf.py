@@ -240,7 +240,7 @@ def _normalize_integrals(h1e, eri, norb):
     ``(h1e_a, h1e_b)`` and ``(eri_aa, eri_ab, eri_bb)`` that are **already** dense
     ``norb**4`` chemist-notation blocks (``ucasci.get_h2eff`` does the
     ``ao2mo.restore(1, ...)`` itself), and ``eri_ab`` is already
-    "electron 1 = α, electron 2 = β" — exactly the engine's ``g2e_ab``. Applying
+    "electron 1 = alpha, electron 2 = beta" — exactly the engine's ``g2e_ab``. Applying
     ``restore(1)`` there, or forgetting it in the restricted case, changes the
     Hamiltonian silently.
     """
@@ -310,7 +310,7 @@ class DMRGCI(lib.StreamObject):
         is only for *direct* use with UHF orbitals outside a ``UCASCI`` wrapper —
         set it to ``Ca.T @ S_AO @ Cb`` there. Inside ``UCASCI``/``UCASSCF`` leave
         it None: PySCF computes the physical ⟨S²⟩ itself from our spin-resolved
-        RDMs and would double-count the α/β overlap.
+        RDMs and would double-count the alpha/beta overlap.
 
     One `compute(max_bond, n_sweeps)` per call — there is no staged bond-dimension
     ramp; a staged schedule would want ``[(M, S), ...]`` stages, and two of Block2's
@@ -1019,7 +1019,7 @@ class DMRGCI(lib.StreamObject):
         A real spin-contamination diagnostic, not dmrgscf's exact ``S(S+1)``: the
         engine is SZ, so ⟨S²⟩ is measured. ``CASCI``/``CASSCF`` call this and print
         ``ss[0]``; ``UCASCI`` only checks that the method *exists* and then computes
-        ⟨S²⟩ itself from ``make_rdm12s`` with the α/β MO overlap. PySCF catches
+        ⟨S²⟩ itself from ``make_rdm12s`` with the alpha/beta MO overlap. PySCF catches
         ``NotImplementedError`` from here, which is what ``want_s2 = False`` uses to
         opt out of the extra measurement pass.
         """
@@ -1065,7 +1065,7 @@ class DMRGCI(lib.StreamObject):
     def spin_orbital_entropy(self):
         """Single-orbital entropies per SPIN orbital (nats).
 
-        ``2*norb`` values, index ``i*2+s`` with s = 0 for α.
+        ``2*norb`` values, index ``i*2+s`` with s = 0 for alpha.
 
         For any number-conserving state the one-spin-orbital reduced density matrix is
         `diag(1-n, n)`, so each value must equal the binary entropy of the matching
@@ -1077,10 +1077,10 @@ class DMRGCI(lib.StreamObject):
         return s1s if self._order_inv is None else s1s[spin_orbital_index(self._order_inv)]
 
     def mutual_information(self, spin_orbital=False):
-        """Orbital-pair mutual information `I_pq = ½(S1_p + S1_q − S2_pq)`, nats.
+        """Orbital-pair mutual information `I_pq = 1/2 (S1_p + S1_q - S2_pq)`, nats.
 
-        `norb × norb` over spatial orbitals with a zero diagonal (the Block2/QCMaquis
-        convention), or `2·norb × 2·norb` with ``spin_orbital=True``. The usual
+        `norb x norb` over spatial orbitals with a zero diagonal (the Block2/QCMaquis
+        convention), or `2*norb x 2*norb` with ``spin_orbital=True``. The usual
         consumer is an orbital-ordering or active-space analysis; the spatial version
         costs an extra exact pass over renormalized transition operators, the
         spin-orbital one is assembled from the RDMs.

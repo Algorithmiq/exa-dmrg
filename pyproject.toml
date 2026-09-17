@@ -106,10 +106,8 @@ ignore = [
 unfixable = ["ERA", "F401", "F841", "T20"]
 flake8-unused-arguments.ignore-variadic-names = true
 flake8-annotations.allow-star-arg-any = true
-# RUF001/2/3 ("ambiguous unicode") stay ON — a homoglyph that sneaks into an identifier or a
-# string is worth catching. These are the characters the docstrings and comments mean: the
-# spin labels and the real minus/times/dash, not ASCII lookalikes of them.
-allowed-confusables = ["α", "β", "γ", "·", "−", "×", "–"]
+# RUF001/2/3 ("ambiguous unicode") stay ON, with nothing whitelisted: the prose spells the
+# spin labels out and uses ASCII punctuation, so anything the rule reports is a real lookalike.
 
 [tool.ruff.lint.per-file-ignores]
 # The suite is unittest-based by design: assertAlmostEqual(..., msg=...) carries the

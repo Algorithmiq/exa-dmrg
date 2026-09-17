@@ -362,7 +362,7 @@ class Normalizers(unittest.TestCase):
 
     def test_unrestricted_blocks_are_not_restored(self):
         """`ucasci.get_h2eff` already did `restore(1)`, and its `eri_ab` is already
-        "electron 1 = α, electron 2 = β" — the engine's g2e_ab. eri_ab is deliberately NOT
+        "electron 1 = alpha, electron 2 = beta" — the engine's g2e_ab. eri_ab is deliberately NOT
         symmetric under the (pq) <-> (rs) block swap here, so any further symmetrization
         would show up as a mismatch."""
         aa, bb = eightfold_eri(NORB, seed=3), eightfold_eri(NORB, seed=4)

@@ -31,7 +31,7 @@ def spin_square(mc, mo_coeff=None, ci=None, ovlp=None):
         mo_coeff = mc.mo_coeff
     sol = mc.fcisolver
 
-    # Restricted: Cα = Cβ (the same-basis convention is already physical) and a
+    # Restricted: C_alpha = C_beta (the same-basis convention is already physical) and a
     # doubly-occupied core carries no spin.
     if isinstance(ncore, (int, np.integer)):
         return sol.spin_square(ci, ncas, mc.nelecas)
@@ -61,9 +61,9 @@ def _is_unrestricted(mc):
 
 
 def rdm_energy_residual(mc):
-    """``|E_reconstructed − E|`` from the measured RDMs — the oracle-free self-consistency check.
+    """``|E_reconstructed - E|`` from the measured RDMs — the oracle-free self-consistency check.
 
-    ``Σ h·γ + ½ Σ g·Γ + ecore == E`` is a documented engine invariant, and needs no reference
+    ``Sum h.gamma + 1/2 Sum g.Gamma + ecore == E`` is a documented engine invariant, and needs no reference
     wavefunction — which is what makes it usable where no oracle exists. The unrestricted path
     never spin-traces (``UCASSCF`` uses ``make_rdm12s`` exclusively), so both conventions are
     here; in the spin-resolved expression the ab block carries coefficient 1, not ½, because

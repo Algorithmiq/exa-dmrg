@@ -27,16 +27,16 @@ convention the solver sees:
 `DMRGCASCI` dispatches on the mean field, so one `DMRGCI` covers both; `_normalize_integrals`
 reconciles them. Two consequences are visible in the output:
 
-* **⟨S²⟩ with restricted orbitals is exact.** Cα = Cβ, so the solver's own measurement is
+* **⟨S²⟩ with restricted orbitals is exact.** C_alpha = C_beta, so the solver's own measurement is
   already the physical value and the doubly-occupied core contributes nothing.
-* **⟨S²⟩ with UHF orbitals needs two corrections** — the α/β MO overlap on the active space
+* **⟨S²⟩ with UHF orbitals needs two corrections** — the alpha/beta MO overlap on the active space
   and the spin of the broken-symmetry core. `gpu_dmrg_scf.spin_square(mc)` assembles both;
   the solver's bare value is printed next to it to show how far off it is. (`mcscf.spin_square`
   cannot be used here at all: addons.py:833 builds RDMs from `mc.ci` as a dense CI vector.)
 
 Every row self-checks its RDMs, and why
 ---------------------------------------
-`Σh·γ + ½Σg·Γ + ecore == E` must hold for RDMs measured on the state whose energy is `E`.
+`Sum h.gamma + 1/2 Sum g.Gamma + ecore == E` must hold for RDMs measured on the state whose energy is `E`.
 It needs no reference wavefunction, which makes it the one check that works at any system
 size — and it is not decoration. It is what caught the retained-state defect fixed on
 2026-08-05: a fully lossless warm-up left the first sweep with no White transport, so every

@@ -63,7 +63,7 @@ def h2_schmidt():
     ax.annotate(
         "dissociation: maximally\nentangled pair, $w_1 = w_2 = \\frac{1}{2}$", (2.25, 0.80), fontsize=9, color=INK2
     )
-    ax.set_xlabel("H–H distance (Å)", fontsize=10, color=INK)
+    ax.set_xlabel("H-H distance (Å)", fontsize=10, color=INK)
     ax.set_ylabel("Schmidt weights of $\\sigma_g \\,|\\, \\sigma_u$", fontsize=10, color=INK)
     ax.set_ylim(-0.04, 1.04)
     style(ax)

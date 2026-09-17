@@ -185,7 +185,7 @@ class UnrestrictedCASCI(unittest.TestCase):
         numpy.testing.assert_allclose(dm2, dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1), atol=1e-12, rtol=0)
 
     def test_spin_square_needs_the_ab_overlap_and_the_core(self):
-        """With UHF orbitals Cα ≠ Cβ, so the solver's own same-spatial-basis measurement is
+        """With UHF orbitals C_alpha != C_beta, so the solver's own same-spatial-basis measurement is
         not the physical ⟨S²⟩ — and a core that looks doubly occupied is spin-broken too.
         `gpu_dmrg_scf.spin_square` adds both corrections; `mcscf.spin_square` cannot be used
         at all (addons.py:833 builds RDMs from `mc.ci` as a dense vector)."""
