@@ -30,13 +30,16 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from . import ci_to_mps, mps_io
 from .ci_to_mps import QN, Chain, Dets
 from .mps_io import BondQs, Tensors
+
+if TYPE_CHECKING:  # pragma: no cover
+    from quimb.tensor import MatrixProductState
 
 __all__ = ["CI", "ENGINE", "ENGINE_ENV", "Mps"]
 
@@ -330,6 +333,23 @@ class Mps:
         chain that could not be a trial start raises here rather than inside the engine.
         """
         return mps_io.tensors_to_chain(self.tensors, self.bond_qs)
+
+    def to_quimb(self) -> MatrixProductState:
+        """A `quimb.tensor.MatrixProductState` of symmray fermionic arrays (`mps_quimb`)."""
+        from . import mps_quimb
+
+        self._require_complete("to_quimb")
+        return mps_quimb.to_quimb(self.tensors, self.bond_qs)
+
+    @classmethod
+    def from_quimb(cls, mps: MatrixProductState, **meta: Any) -> Mps:
+        """Back from `to_quimb`, bonds in symmray's charge order."""
+        from . import mps_quimb
+
+        tensors, bond_qs = mps_quimb.from_quimb(mps)
+        meta.setdefault("n_elec", bond_qs[0][0][0])
+        meta.setdefault("two_sz", bond_qs[0][0][1])
+        return cls(tensors, bond_qs, **meta)
 
     def save(self, path: str | Path, **meta: Any) -> dict[str, Any]:
         """Write the block-sparse file.

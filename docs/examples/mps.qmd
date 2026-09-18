@@ -110,6 +110,39 @@ chain trims nothing, since such a tensor's singular values are all 1 and the wei
 reaches a padded direction is in the tensors to its *left*. `ci_to_mps.mps_schmidt_weights` is
 what shows that.
 
+## Handing it to quimb
+
+`mps.to_quimb()` gives a `quimb.tensor.MatrixProductState` whose arrays are symmray
+`U1U1FermionicArray`s — block-sparse, one dense block per allowed $(N, 2S_z)$ sector, the same
+blocks the file stores. `Mps.from_quimb(tn)` comes back.
+
+```python
+mps = solver.export_state()
+tn = mps.to_quimb()
+print(tn.H @ tn)            # 1.0, through symmray's own contraction
+```
+
+Four conventions have to line up, and each is fixed by a definition rather than by trying it:
+
+| | |
+|---|---|
+| charges | $(n_\alpha, n_\beta)$, not $(N, 2S_z)$ — symmray reads parity as the sum of the two fields, and $N + 2S_z$ is always even |
+| duals | `(False, True, True)`, which is $q_l - q_p - q_r = 0$: our storage rule as symmray's block condition |
+| edges | the dimension-1 end bonds are dropped for quimb's `lpr` layout, so site 0 carries charge $-q_\text{tot}$ |
+| sign | none applied |
+
+The last one is where block2 differs: [its own conversion](https://block2.readthedocs.io/en/latest/tutorial/mpo-mps-quimb.html)
+multiplies a block by $-1$ when the left bond and the physical index are both odd in $N$, which
+converts *its* storage convention. Ours is already occupation-number ordered, and a chain
+contracted left to right crosses no modes, so the factor is 1. Comparing coefficients with block2
+therefore goes through the Eq. (13) phase, exactly as the determinant read-out does.
+
+symmray sorts every chargemap, so bonds come back in charge order and the physical axis in
+$(n_\alpha, n_\beta)$ — which puts $\beta$ before $\alpha$. `from_quimb` restores `0/a/b/2`; a
+naive read swaps the two and keeps the norm.
+
+Both libraries are optional, and the gate reports Skipped rather than green without them.
+
 ## Not here yet
 
 Sampling. `to_fcivec()` enumerates every $(\alpha, \beta)$ string pair, so it stops being

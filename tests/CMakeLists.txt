@@ -461,6 +461,15 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py)
 set_tests_properties(mps_state PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 
+# mps_quimb — the symmray/quimb conversion. Skips without either library, so the skip regex is on
+# it: a run that converts nothing must report Skipped rather than green (issue #13).
+add_test(
+  NAME mps_quimb
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider -W error::UserWarning
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_quimb.py)
+set_tests_properties(mps_quimb PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1"
+                     SKIP_REGULAR_EXPRESSION "no tests ran|= [0-9]+ skipped")
+
 # pyscf_dmrgci_* — everything, including the cases that actually solve: the RDM conventions
 # against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
 # reference (an independent number, not a self-comparison). Engine-driving cases self-skip
@@ -494,6 +503,7 @@ file(GLOB QOPS_PYTEST_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/python
 list(REMOVE_ITEM QOPS_PYTEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py
                                    ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py
                                    ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_io.py
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_quimb.py
                                    ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py)
 # The one file that must stay threaded: TestIntegralReproducibility is a live sentinel for #6
 # ("if this ever starts passing, the constraint has gone away"). Pinned to 1 it would skip

@@ -97,6 +97,7 @@ from .analysis import (
 )
 from .ci_guess import Guess, build_trial, looks_like_ci_guess
 from .ci_to_mps import Chain
+from .mps_state import Mps
 
 # Imported by name rather than as `utils.x` so they stay module attributes of THIS module:
 # `mock.patch.object(gpu_dmrg_scf, '_import_qops', ...)` still works
@@ -1037,6 +1038,32 @@ class DMRGCI(lib.StreamObject):
         if e_conv > 0 and not self._last["converged"]:
             log.warn("DMRG did not reach e_conv = %g in %d sweeps", e_conv, self._last["sweeps_done"])
         return e, self._ncall
+
+    # --------------------------------------------------------------- the MPS out
+
+    def export_state(self) -> Mps:
+        """The converged state as an `Mps`: every site, the centre included, right-canonical.
+
+        mps = solver.export_state()
+        mps.save('n2.mps.npz')
+        tn = mps.to_quimb()
+        """
+        return self._stamp(Mps.from_engine(self._session().export_state()))
+
+    def export_mps(self) -> Mps:
+        """The environment isometries as an `Mps` -- sites 1..K-2, a basis and not a state.
+
+        What `trial_mps` takes back. `export_state` is the one that measures.
+        """
+        norb = int(self._mps_key[0])
+        return self._stamp(Mps.from_env_chain(self._session().export_mps(), norb))
+
+    def _stamp(self, mps: Mps) -> Mps:
+        """Record the run's orbital map, so the chain reads back in the caller's labels."""
+        if self._order is not None:
+            mps.meta["order"] = [int(i) for i in self._order]
+            mps.meta["reorder"] = self.reorder
+        return mps
 
     # ------------------------------------------------------------- the RDM family
     #

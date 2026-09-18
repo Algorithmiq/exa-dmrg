@@ -810,8 +810,16 @@ mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or 
 Mps.from_env_chain(export_mps(), norb)     # a basis — see below; it will not measure
 mps.to_chain()      mps.save(path)         # what trial_mps takes; the file
 mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
+mps.to_quimb()      Mps.from_quimb(tn)     # a quimb MPS of symmray arrays
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
 mps.sparsity()      mps.canonical_error()  mps.fci_dim()
+```
+
+The solver hands one back rather than a dict of arrays:
+
+```python
+mps = solver.export_state()      # the converged state, centre included, orbital order stamped
+mps = solver.export_mps()        # the environment isometries — a basis, not a state
 ```
 
 It reimplements nothing — `mps_io` owns the file, `ci_to_mps` owns the conversion — so there is
