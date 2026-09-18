@@ -461,11 +461,14 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py)
 set_tests_properties(mps_state PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 
-# mps_quimb — the symmray/quimb conversion. Skips without either library, so the skip regex is on
-# it: a run that converts nothing must report Skipped rather than green (issue #13).
+# mps_quimb — the symmray/quimb conversion. quimb and symmray are optional (quimb pulls numba,
+# whose numpy pin is not worth imposing on the matrix), so the skip regex is on it: a run that
+# converts nothing must report Skipped rather than green (issue #13).
+# No -q. It drops the "=" fill from pytest's summary, leaving "1 skipped in 0.5s", which the
+# regex below does not match — CI then read an all-skipped run as Failed.
 add_test(
   NAME mps_quimb
-  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider -W error::UserWarning
+  COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider -W error::UserWarning
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_quimb.py)
 set_tests_properties(mps_quimb PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1"
                      SKIP_REGULAR_EXPRESSION "no tests ran|= [0-9]+ skipped")
