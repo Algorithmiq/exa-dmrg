@@ -118,6 +118,7 @@ def dense_via_quimb(mps):
     [("H 0 0 0; H 0 0 1.4; H 0 0 2.8; H 0 0 4.2", 0), ("N 0 0 0; H 0 0 1.04", 2)],
     ids=["h4-singlet", "nh-triplet"],
 )
+@pytest.mark.filterwarnings("ignore:OpenMP is not available")  # pyscf's macOS wheel is built without it
 def test_the_energy_of_the_converted_state_is_the_fci_energy(atom, spin):
     """End to end: quimb contracts the network, pyscf contracts the Hamiltonian.
 

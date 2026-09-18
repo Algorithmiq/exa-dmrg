@@ -467,6 +467,9 @@ set_tests_properties(mps_state PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 # An all-skipped run collects nothing and exits 5, so the regex is what makes it Skipped rather
 # than Failed. Two things have to be off for it to match: -q, which drops the "=" fill, and
 # colour, which puts an escape between "= " and the count. CI has colour on, a terminal does not.
+# -W error::UserWarning: symmray warns when an odd-parity array is built without a dummy mode,
+# which is a dropped sign rather than a note. The energy cases undo it with a mark, which takes
+# precedence over the command line — a module-level pytestmark would NOT, it wins over marks.
 add_test(
   NAME mps_quimb
   COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --color=no -W error::UserWarning
