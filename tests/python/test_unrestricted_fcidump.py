@@ -28,9 +28,7 @@ import tempfile
 import unittest
 
 import numpy as np
-
 from gpu_dmrg.unrestricted_fcidump import TOL, _interleaved, unrestricted_FCIDUMP
-
 
 # --------------------------------------------------------------- independent reader
 #
@@ -38,6 +36,7 @@ from gpu_dmrg.unrestricted_fcidump import TOL, _interleaved, unrestricted_FCIDUM
 # emits whatever it lands on; this reads whatever labels are on the line and expands them
 # through the permutational symmetry the block is entitled to. The two agree only if the
 # labels are right.
+
 
 def _decode(idx):
     """FCIDUMP label -> (spatial orbital, spin), inverting `_interleaved`."""
@@ -53,31 +52,29 @@ def _parse(path, ncas):
     rather than quietly ignored.
     """
     h1 = [np.zeros((ncas, ncas)), np.zeros((ncas, ncas))]
-    g = {'aa': np.zeros((ncas,) * 4),
-         'ab': np.zeros((ncas,) * 4),
-         'bb': np.zeros((ncas,) * 4)}
+    g = {"aa": np.zeros((ncas,) * 4), "ab": np.zeros((ncas,) * 4), "bb": np.zeros((ncas,) * 4)}
     ecore = None
     stray = []
 
     with open(path) as fh:
         lines = fh.readlines()
 
-    head = ''.join(lines[:2])
+    head = "".join(lines[:2])
     body = lines[2:]
-    assert '&END' in head, 'header did not terminate in the first two lines: %r' % head
+    assert "&END" in head, "header did not terminate in the first two lines: %r" % head
 
     for line in body:
         parts = line.split()
         if not parts:
             continue
         val = float(parts[0])
-        i, j, k, l = (int(x) for x in parts[1:5])
+        i, j, k, l = (int(x) for x in parts[1:5])  # noqa: E741 -- the FCIDUMP's own ijkl
 
         if i == j == k == l == 0:
             ecore = val
             continue
 
-        if k == 0 and l == 0:                       # one-body
+        if k == 0 and l == 0:  # one-body
             (p, sp), (q, sq) = _decode(i), _decode(j)
             if sp != sq:
                 stray.append(line.rstrip())
@@ -87,11 +84,11 @@ def _parse(path, ncas):
 
         (p, sp), (q, sq), (r, sr), (s, ss) = (_decode(x) for x in (i, j, k, l))
         if sp == sq == sr == ss == 0:
-            block, eightfold = 'aa', True
+            block, eightfold = "aa", True
         elif sp == sq == sr == ss == 1:
-            block, eightfold = 'bb', True
+            block, eightfold = "bb", True
         elif (sp, sq, sr, ss) == (0, 0, 1, 1):
-            block, eightfold = 'ab', False
+            block, eightfold = "ab", False
         else:
             stray.append(line.rstrip())
             continue
@@ -100,20 +97,21 @@ def _parse(path, ncas):
         for a, b in ((p, q), (q, p)):
             for c, d in ((r, s), (s, r)):
                 tgt[a, b, c, d] = val
-                if eightfold:                       # (pq|rs) == (rs|pq): same-spin only
+                if eightfold:  # (pq|rs) == (rs|pq): same-spin only
                     tgt[c, d, a, b] = val
 
-    return (h1[0], h1[1]), (g['aa'], g['ab'], g['bb']), ecore, stray
+    return (h1[0], h1[1]), (g["aa"], g["ab"], g["bb"]), ecore, stray
 
 
 def _header(path):
     with open(path) as fh:
         text = fh.readline()
-    got = dict(re.findall(r'(NORB|NELEC|MS2)=\s*(-?\d+)', text))
+    got = dict(re.findall(r"(NORB|NELEC|MS2)=\s*(-?\d+)", text))
     return {k: int(v) for k, v in got.items()}
 
 
 # ------------------------------------------------------------------- test integrals
+
 
 def _sym(rng, n):
     a = rng.standard_normal((n, n))
@@ -135,7 +133,7 @@ def _eri(rng, n, naux, other=None):
     left = rng.standard_normal((n, n, naux))
     left = left + left.transpose(1, 0, 2)
     right = left if other is None else other
-    return np.einsum('pqP,rsP->pqrs', left, right)
+    return np.einsum("pqP,rsP->pqrs", left, right)
 
 
 def _factor(rng, n, naux):
@@ -157,13 +155,11 @@ class SyntheticRoundTrip(unittest.TestCase):
         rng = np.random.default_rng(20260814)
         n = cls.NCAS
         cls.h1 = (_sym(rng, n), _sym(rng, n))
-        cls.g = (_eri(rng, n, 6),
-                 _eri(rng, n, 6, other=_factor(rng, n, 6)),
-                 _eri(rng, n, 6))
+        cls.g = (_eri(rng, n, 6), _eri(rng, n, 6, other=_factor(rng, n, 6)), _eri(rng, n, 6))
         cls.ecore = -7.25
 
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.path = os.path.join(cls.tmp.name, 'synthetic.FCIDUMP')
+        cls.path = os.path.join(cls.tmp.name, "synthetic.FCIDUMP")
         unrestricted_FCIDUMP(cls.h1, cls.g, cls.NELEC, cls.path, h0=cls.ecore)
 
     @classmethod
@@ -172,7 +168,7 @@ class SyntheticRoundTrip(unittest.TestCase):
 
     def test_no_stray_spin_patterns(self):
         *_, stray = _parse(self.path, self.NCAS)
-        self.assertEqual(stray, [], 'lines with a spin pattern the format does not allow')
+        self.assertEqual(stray, [], "lines with a spin pattern the format does not allow")
 
     def test_one_body_blocks_round_trip(self):
         (a, b), _, _, _ = _parse(self.path, self.NCAS)
@@ -199,9 +195,9 @@ class SyntheticRoundTrip(unittest.TestCase):
 
     def test_header(self):
         got = _header(self.path)
-        self.assertEqual(got['NORB'], self.NCAS, 'NORB is the SPATIAL orbital count')
-        self.assertEqual(got['NELEC'], sum(self.NELEC))
-        self.assertEqual(got['MS2'], self.NELEC[0] - self.NELEC[1])
+        self.assertEqual(got["NORB"], self.NCAS, "NORB is the SPATIAL orbital count")
+        self.assertEqual(got["NELEC"], sum(self.NELEC))
+        self.assertEqual(got["MS2"], self.NELEC[0] - self.NELEC[1])
 
 
 class TheIndexConvention(unittest.TestCase):
@@ -212,8 +208,8 @@ class TheIndexConvention(unittest.TestCase):
     still pass while SBD read garbage. These assertions are the ones that would fail."""
 
     def test_interleaved_not_block(self):
-        self.assertEqual(_interleaved(0, 0), 1)     # orbital 0 alpha
-        self.assertEqual(_interleaved(0, 1), 2)     # orbital 0 BETA, not orbital 1 alpha
+        self.assertEqual(_interleaved(0, 0), 1)  # orbital 0 alpha
+        self.assertEqual(_interleaved(0, 1), 2)  # orbital 0 BETA, not orbital 1 alpha
         self.assertEqual(_interleaved(1, 0), 3)
         self.assertEqual(_interleaved(1, 1), 4)
 
@@ -245,7 +241,8 @@ class PyscfActiveSpace(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from pyscf import gto, mcscf, scf
-        mol = gto.M(atom='O 0 0 0; H 0 0 0.97', basis='sto-3g', spin=1, verbose=0)
+
+        mol = gto.M(atom="O 0 0 0; H 0 0 0.97", basis="sto-3g", spin=1, verbose=0)
         mf = scf.UHF(mol)
         mf.conv_tol = 1e-12
         mf.run()
@@ -254,7 +251,7 @@ class PyscfActiveSpace(unittest.TestCase):
         cls.g = mc.get_h2eff()
 
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.path = os.path.join(cls.tmp.name, 'oh.FCIDUMP')
+        cls.path = os.path.join(cls.tmp.name, "oh.FCIDUMP")
         unrestricted_FCIDUMP(cls.h1, cls.g, cls.NELEC, cls.path, h0=cls.ecore)
 
     @classmethod
@@ -291,7 +288,7 @@ class Rejections(unittest.TestCase):
         self.h1 = (_sym(rng, 3), _sym(rng, 3))
         self.g = (_eri(rng, 3, 4), _eri(rng, 3, 4, other=_factor(rng, 3, 4)), _eri(rng, 3, 4))
         self.tmp = tempfile.TemporaryDirectory()
-        self.path = os.path.join(self.tmp.name, 'x.FCIDUMP')
+        self.path = os.path.join(self.tmp.name, "x.FCIDUMP")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -316,7 +313,7 @@ class Tolerance(unittest.TestCase):
         self.tmp.cleanup()
 
     def _write(self, tol):
-        path = os.path.join(self.tmp.name, 'tol%g.FCIDUMP' % tol)
+        path = os.path.join(self.tmp.name, "tol%g.FCIDUMP" % tol)
         unrestricted_FCIDUMP(self.h1, self.g, (2, 1), path, h0=-1.5, tol=tol)
         with open(path) as fh:
             return [ln for ln in fh.readlines()[2:] if ln.strip()]
@@ -332,5 +329,5 @@ class Tolerance(unittest.TestCase):
         self.assertAlmostEqual(float(kept[0].split()[0]), -1.5, places=12)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

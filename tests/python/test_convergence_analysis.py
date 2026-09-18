@@ -12,11 +12,9 @@ the distinction is the reason this file did not shrink when the escape landed.
 import unittest
 
 import numpy
-from pyscf import gto, mcscf, scf
-
 from _common import requires_engine
-from gpu_dmrg_scf import (DMRGCASCI, DMRGSCF, analyze_convergence,
-                          rdm_energy_residual)
+from gpu_dmrg_scf import DMRGCASCI, DMRGSCF, analyze_convergence, rdm_energy_residual
+from pyscf import gto, mcscf, scf
 
 
 def _rhf(atom, basis, spin=0):
@@ -34,7 +32,7 @@ class CleanRun(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.mf = _rhf('N 0 0 -0.7; N 0 0 0.7', 'ccpvdz')
+        cls.mf = _rhf("N 0 0 -0.7; N 0 0 0.7", "ccpvdz")
         cls.mc = DMRGSCF(cls.mf, 4, 4, max_bond=200, e_conv=1e-10)
         cls.mc.verbose = 0
         cls.mc.kernel()
@@ -45,25 +43,25 @@ class CleanRun(unittest.TestCase):
 
     def test_no_check_fires(self):
         rep = analyze_convergence(self.mc, verbose=False)
-        self.assertEqual(rep['failed'], [], 'clean CASSCF flagged: %s' % rep['verdict'])
+        self.assertEqual(rep["failed"], [], "clean CASSCF flagged: %s" % rep["verdict"])
 
     def test_orbital_gradient_is_present_and_small(self):
         """The sharpest single number, and CASSCF-only. If this reports n/a on a restricted
         CASSCF the plumbing is broken, not the run."""
         rep = analyze_convergence(self.mc, verbose=False)
-        g = rep['checks']['orb_grad']
-        self.assertEqual(g['status'], 'ok')
-        self.assertLess(float(g['value']), 1e-4)
+        g = rep["checks"]["orb_grad"]
+        self.assertEqual(g["status"], "ok")
+        self.assertLess(float(g["value"]), 1e-4)
 
     def test_rdm_invariant_holds(self):
         self.assertLess(rdm_energy_residual(self.mc), 1e-9)
 
     def test_report_shape(self):
         rep = analyze_convergence(self.mc, verbose=False)
-        for key in ('verdict', 'failed', 'energy', 'dw', 'checks'):
+        for key in ("verdict", "failed", "energy", "dw", "checks"):
             self.assertIn(key, rep)
-        for check in ('macro', 'solver', 'orb_grad', 's2', 'rdm', 'dw'):
-            self.assertIn(check, rep['checks'])
+        for check in ("macro", "solver", "orb_grad", "s2", "rdm", "dw"):
+            self.assertIn(check, rep["checks"])
 
 
 @requires_engine
@@ -74,7 +72,7 @@ class SeptetTrapIsCaught(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        mf = _rhf('N 0 0 0; N 0 0 2.0', 'sto-3g')
+        mf = _rhf("N 0 0 0; N 0 0 2.0", "sto-3g")
         ref = mcscf.CASCI(mf, 6, 6)
         ref.verbose = 0
         ref.kernel()
@@ -104,23 +102,25 @@ class SeptetTrapIsCaught(unittest.TestCase):
         """
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-3:
-            self.skipTest('cell did not trap in this process (dE = %+.2e); threaded BLAS '
-                          'moves this fixed point — see issues #5 and #6' % dE)
+            self.skipTest(
+                "cell did not trap in this process (dE = %+.2e); threaded BLAS "
+                "moves this fixed point — see issues #5 and #6" % dE
+            )
         return dE
 
     def test_spin_detector_fires(self):
         self._require_trapped()
         rep = analyze_convergence(self.mc, verbose=False)
-        self.assertIn('s2', rep['failed'])
-        self.assertAlmostEqual(float(rep['checks']['s2']['value']), 12.0, places=4)
+        self.assertIn("s2", rep["failed"])
+        self.assertAlmostEqual(float(rep["checks"]["s2"]["value"]), 12.0, places=4)
 
     def test_reseed_proves_it(self):
         """The only check that can CONCLUDE rather than fail to object: another seed finding
         a lower energy is proof of trapping, by variationality."""
         self._require_trapped()
         rep = analyze_convergence(self.mc, reseed=True, verbose=False)
-        self.assertIn('reseed', rep['failed'])
-        self.assertLess(rep['reseed_energy'], self.mc.e_tot)
+        self.assertIn("reseed", rep["failed"])
+        self.assertLess(rep["reseed_energy"], self.mc.e_tot)
 
 
 @requires_engine
@@ -139,7 +139,7 @@ class TheDocumentedBlindSpot(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        mf = _rhf('O 0 0 0; H 0 0 .97', '6-31G', spin=1)
+        mf = _rhf("O 0 0 0; H 0 0 .97", "6-31G", spin=1)
         ref = mcscf.CASCI(mf, 6, 7)
         ref.verbose = 0
         ref.kernel()
@@ -159,19 +159,24 @@ class TheDocumentedBlindSpot(unittest.TestCase):
         rather than strict. The claim being gated is the implication, not the premise."""
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-4:
-            self.skipTest('cell did not trap in this process (dE = %+.2e); threaded BLAS '
-                          'moves this fixed point — see issues #5 and #6' % dE)
+            self.skipTest(
+                "cell did not trap in this process (dE = %+.2e); threaded BLAS "
+                "moves this fixed point — see issues #5 and #6" % dE
+            )
         rep = analyze_convergence(self.mc, verbose=False)
-        self.assertEqual(rep['failed'], [],
-                         'the blind spot closed — update analyze_convergence.__doc__, '
-                         'docs/pyscf.qmd and issue #5; got %s' % rep['verdict'])
+        self.assertEqual(
+            rep["failed"],
+            [],
+            "the blind spot closed — update analyze_convergence.__doc__, "
+            "docs/pyscf.qmd and issue #5; got %s" % rep["verdict"],
+        )
 
     def test_but_a_noise_schedule_removes_the_trap(self):
         """The other half: what the analysis cannot detect, a schedule prevents. Same cell,
         same bond dimension, same solver — only `noise` differs."""
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-4:
-            self.skipTest('cell did not trap in this process (dE = %+.2e)' % dE)
+            self.skipTest("cell did not trap in this process (dE = %+.2e)" % dE)
         mc = DMRGCASCI(self.mc._scf, 6, 7, max_bond=32, e_conv=1e-10)
         mc.verbose = 0
         mc.fcisolver.n_sweeps = 30
@@ -194,7 +199,7 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        mf = _rhf('N 0 0 0; N 0 0 2.0', 'sto-3g')
+        mf = _rhf("N 0 0 0; N 0 0 2.0", "sto-3g")
         ref = mcscf.CASCI(mf, 6, 6)
         ref.verbose = 0
         ref.kernel()
@@ -202,7 +207,7 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
         cls.mc = DMRGCASCI(mf, 6, 6, max_bond=12, e_conv=1e-10)
         cls.mc.verbose = 0
         cls.mc.fcisolver.n_sweeps = 30
-        cls.mc.fcisolver.reorder = 'fiedler'
+        cls.mc.fcisolver.reorder = "fiedler"
         cls.mc.kernel()
 
     @classmethod
@@ -211,19 +216,26 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
 
     def test_a_lower_energy_in_the_runs_own_order_is_found(self):
         order = self.mc.fcisolver._order
-        self.assertIsNotNone(order, 'reorder produced no permutation; the cell proves nothing')
+        self.assertIsNotNone(order, "reorder produced no permutation; the cell proves nothing")
         if numpy.array_equal(order, numpy.arange(len(order))):
-            self.skipTest('fiedler returned the identity here, so the two probe orders '
-                          'coincide and the case has nothing to discriminate')
+            self.skipTest(
+                "fiedler returned the identity here, so the two probe orders "
+                "coincide and the case has nothing to discriminate"
+            )
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-3:
-            self.skipTest('cell did not trap in this process (dE = %+.2e); threaded BLAS '
-                          'moves this fixed point — see issues #5 and #6' % dE)
+            self.skipTest(
+                "cell did not trap in this process (dE = %+.2e); threaded BLAS "
+                "moves this fixed point — see issues #5 and #6" % dE
+            )
         rep = analyze_convergence(self.mc, reseed=True, verbose=False)
-        self.assertIn('reseed', rep['failed'],
-                      'reseed found nothing below a run trapped %+.2e above CASCI — the probes '
-                      'are not solving the chain order the run used' % dE)
-        self.assertLess(rep['reseed_energy'], self.mc.e_tot)
+        self.assertIn(
+            "reseed",
+            rep["failed"],
+            "reseed found nothing below a run trapped %+.2e above CASCI — the probes "
+            "are not solving the chain order the run used" % dE,
+        )
+        self.assertLess(rep["reseed_energy"], self.mc.e_tot)
 
 
 @requires_engine
@@ -232,17 +244,17 @@ class VacuousConvergedFlag(unittest.TestCase):
     no information. The analysis must say so rather than report a pass."""
 
     def test_solver_check_is_marked_na(self):
-        mf = _rhf('N 0 0 -0.7; N 0 0 0.7', 'ccpvdz')
+        mf = _rhf("N 0 0 -0.7; N 0 0 0.7", "ccpvdz")
         mc = DMRGCASCI(mf, 4, 4, max_bond=64, e_conv=0.0)
         mc.verbose = 0
         mc.kernel()
         try:
             rep = analyze_convergence(mc, verbose=False)
-            self.assertEqual(rep['checks']['solver']['status'], 'n/a')
-            self.assertIn('vacuous', rep['checks']['solver']['value'])
+            self.assertEqual(rep["checks"]["solver"]["status"], "n/a")
+            self.assertIn("vacuous", rep["checks"]["solver"]["value"])
         finally:
             mc.fcisolver.cleanup()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

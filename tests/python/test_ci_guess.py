@@ -23,35 +23,36 @@ import io
 import os
 import sys
 import unittest
+from typing import ClassVar
 from unittest import mock
 
 import numpy as np
-
 from _common import requires_engine
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                '..', '..', 'python'))
-from gpu_dmrg import ci_guess                                              # noqa: E402
-from gpu_dmrg import ci_to_mps                                             # noqa: E402
-import gpu_dmrg_scf                                          # noqa: E402
-from gpu_dmrg_scf import DMRGCI                               # noqa: E402
-
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+import gpu_dmrg_scf
+from gpu_dmrg import (
+    ci_guess,
+    ci_to_mps,
+)
+from gpu_dmrg_scf import DMRGCI
 
 MAX_BOND = 16
 WARMUP_BOND = 8
-TRIAL_BOND = MAX_BOND  # The trial REPLACES the warm-up — the trial-start path takes each
-                       # isometry verbatim rather than deriving one — so the chain's bond
-                       # dimension IS the warm-up's. It still defaults to max_bond, not
-                       # warmup_bond: see
-                       # test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one.
+# The trial REPLACES the warm-up — the trial-start path takes each isometry verbatim rather
+# than deriving one — so the chain's bond dimension IS the warm-up's. It still defaults to
+# max_bond, not warmup_bond: see
+# test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one.
+TRIAL_BOND = MAX_BOND
 
 
 def _lih():
     """LiH/STO-3G: 6 orbitals, (2, 2) electrons. Small enough that the dense CI route — the
     Oracle for the sparse one — is still computable, which is the whole reason for this cell."""
-    from pyscf import gto, scf, ci, lib
-    mol = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='sto-3g', verbose=0)
-    with lib.with_omp_threads(1):        # issue #6: threaded get_h1eff is not reproducible
+    from pyscf import ci, gto, lib, scf
+
+    mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
+    with lib.with_omp_threads(1):  # issue #6: threaded get_h1eff is not reproducible
         mf = scf.RHF(mol).run()
         myci = ci.CISD(mf).run()
     return mol, mf, myci, mf.mo_coeff.shape[1]
@@ -65,19 +66,35 @@ class StubDmrg:
     this file exists to observe.
     """
 
-    calls = []
+    calls: ClassVar[list] = []
 
     def __init__(self, *args, **kwargs):
-        StubDmrg.calls.append(dict(kind='init', args=args, kwargs=kwargs))
+        StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
 
     def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
-        StubDmrg.calls.append(dict(kind='compute', max_bond=max_bond, n_sweeps=n_sweeps,
-                                   warmup_bond=warmup_bond, e_conv=e_conv, noise=list(noise)))
+        StubDmrg.calls.append(
+            {
+                "kind": "compute",
+                "max_bond": max_bond,
+                "n_sweeps": n_sweeps,
+                "warmup_bond": warmup_bond,
+                "e_conv": e_conv,
+                "noise": list(noise),
+            }
+        )
         return -7.88, 3e-4
 
-    def trial_mps(self, chain, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=()):
-        StubDmrg.calls.append(dict(kind='trial_mps', chain=chain, max_bond=max_bond,
-                                   n_sweeps=n_sweeps, e_conv=e_conv, noise=list(noise)))
+    def trial_mps(self, chain, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=()):  # noqa: ARG002
+        StubDmrg.calls.append(
+            {
+                "kind": "trial_mps",
+                "chain": chain,
+                "max_bond": max_bond,
+                "n_sweeps": n_sweeps,
+                "e_conv": e_conv,
+                "noise": list(noise),
+            }
+        )
         return -7.88, 3e-4
 
     def sweeps_done(self):
@@ -106,19 +123,20 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         cls.nelec = cls.mol.nelec
         cls.dets = ci_to_mps.cisd_dets(cls.myci, tol=1e-10)
         from pyscf import ao2mo, ci
+
         cls.h1e = cls.mf.mo_coeff.T @ cls.mf.get_hcore() @ cls.mf.mo_coeff
         cls.eri = ao2mo.restore(1, ao2mo.kernel(cls.mol, cls.mf.mo_coeff), cls.norb)
         cls.civec = ci.cisd.to_fcivec(cls.myci.ci, cls.norb, cls.nelec)
 
     def setUp(self):
         StubDmrg.calls = []
-        p = mock.patch.object(gpu_dmrg_scf, '_import_qops', return_value=StubModule)
+        p = mock.patch.object(gpu_dmrg_scf, "_import_qops", return_value=StubModule)
         p.start()
         self.addCleanup(p.stop)
 
     def solve(self, **attrs):
-        ci0 = attrs.pop('_ci0', None)          # before the setattr loop: `_keys` is frozen
-        StubDmrg.calls = []                    # per call, not per test: several tests solve twice
+        ci0 = attrs.pop("_ci0", None)  # before the setattr loop: `_keys` is frozen
+        StubDmrg.calls = []  # per call, not per test: several tests solve twice
         s = DMRGCI(self.mol)
         s.max_bond = MAX_BOND
         s.warmup_bond = WARMUP_BOND
@@ -127,7 +145,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
             setattr(s, k, v)
         s.kernel(self.h1e, self.eri, self.norb, self.nelec, ci0=ci0, ecore=0.0)
         self.last_solver = s
-        return [c for c in StubDmrg.calls if c['kind'] in ('compute', 'trial_mps')][0]
+        return next(c for c in StubDmrg.calls if c["kind"] in ("compute", "trial_mps"))
 
     # ---------------------------------------------------------------- the default
 
@@ -137,14 +155,15 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         (issue #5), so switching it on by accident would silently change results, not just
         timings."""
         call = self.solve()
-        self.assertEqual(call['kind'], 'compute')
-        self.assertEqual(call['warmup_bond'], WARMUP_BOND)
+        self.assertEqual(call["kind"], "compute")
+        self.assertEqual(call["warmup_bond"], WARMUP_BOND)
 
     def test_off_is_spelled_two_ways(self):
-        for guess in (None, 'off', 'OFF'):
+        for guess in (None, "off", "OFF"):
             StubDmrg.calls = []
-            self.assertEqual(self.solve(ci_guess=guess)['kind'], 'compute',
-                             msg=f'ci_guess={guess!r} should mean no trial')
+            self.assertEqual(
+                self.solve(ci_guess=guess)["kind"], "compute", msg=f"ci_guess={guess!r} should mean no trial"
+            )
 
     # ------------------------------------------------ the four accepted forms
 
@@ -167,43 +186,53 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         chain0, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
         occ = ci_to_mps.as_dets(self.dets, self.norb)
         seen = {}
-        for label, guess in (('cisd', 'cisd'), ('dets', self.dets), ('occ', occ),
-                             ('civec', self.civec), ('chain', chain0)):
+        for label, guess in (
+            ("cisd", "cisd"),
+            ("dets", self.dets),
+            ("occ", occ),
+            ("civec", self.civec),
+            ("chain", chain0),
+        ):
             call = self.solve(ci_guess=guess)
-            self.assertEqual(call['kind'], 'trial_mps', msg=f'{label} did not take a trial')
-            seen[label] = call['chain']
+            self.assertEqual(call["kind"], "trial_mps", msg=f"{label} did not take a trial")
+            seen[label] = call["chain"]
 
-        ref = seen['cisd']
+        ref = seen["cisd"]
         self.assertEqual(len(ref), self.norb - 2)
         for label, chain in seen.items():
-            self.assertEqual(len(chain), len(ref), msg=f'{label}: wrong chain length')
+            self.assertEqual(len(chain), len(ref), msg=f"{label}: wrong chain length")
             for k, ((Ca, qa, ka), (Cb, qb, kb)) in enumerate(zip(ref, chain)):
                 np.testing.assert_allclose(
-                    Ca, Cb, atol=1e-12, rtol=0,
-                    err_msg=f'{label}: site {k} differs from the internal-CISD chain')
-                self.assertEqual((list(map(tuple, qa)), list(map(tuple, ka))),
-                                 (list(map(tuple, qb)), list(map(tuple, kb))),
-                                 msg=f'{label}: site {k} quantum numbers differ')
+                    Ca, Cb, atol=1e-12, rtol=0, err_msg=f"{label}: site {k} differs from the internal-CISD chain"
+                )
+                self.assertEqual(
+                    (list(map(tuple, qa)), list(map(tuple, ka))),
+                    (list(map(tuple, qb)), list(map(tuple, kb))),
+                    msg=f"{label}: site {k} quantum numbers differ",
+                )
 
     def test_the_chain_is_shaped_the_way_trial_mps_requires(self):
         """`C` is (4*|block_qn|, |kept_qn|) and adjacent sites name the same basis. The engine
         re-validates all of this, but a failure there is a raise from C++ with none of the
         Python context that says which guess produced it."""
-        chain = self.solve(ci_guess='cisd')['chain']
+        chain = self.solve(ci_guess="cisd")["chain"]
         for k, (C, block_qn, kept_qn) in enumerate(chain):
-            self.assertEqual(C.shape, (4 * len(block_qn), len(kept_qn)), msg=f'site {k}')
+            self.assertEqual(C.shape, (4 * len(block_qn), len(kept_qn)), msg=f"site {k}")
             if k:
                 # Entry k covers chain site k+1, whose kept basis (orbitals k+1..K-1) is the
                 # previous entry's block basis. The two name the same thing, so a mismatch
                 # means the chain does not join up.
-                self.assertEqual(list(map(tuple, chain[k - 1][1])), list(map(tuple, kept_qn)),
-                                 msg=f'site {k} kept_qn != site {k-1} block_qn')
+                self.assertEqual(
+                    list(map(tuple, chain[k - 1][1])),
+                    list(map(tuple, kept_qn)),
+                    msg=f"site {k} kept_qn != site {k - 1} block_qn",
+                )
 
     # ------------------------------------------- the trial's bond dimension, and the two cuts
 
     def _bond_dims(self, call):
         """Kept dimension per chain site — the environment block dimensions the warm-up gets."""
-        return [len(kept_qn) for _, _, kept_qn in call['chain']]
+        return [len(kept_qn) for _, _, kept_qn in call["chain"]]
 
     def test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one(self):
         """The chain's bond dimension is the trial run's warm-up dimension — the trial-start branch
@@ -216,61 +245,74 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         would cap the trial to save a cost that is not incurred; measured, H2O/6-31g CAS(8,8)
         pays +1.8e-04 and six extra sweeps for it.
         """
-        call = self.solve(ci_guess='cisd')
-        self.assertEqual(call['kind'], 'trial_mps')
-        self.assertGreater(max(self._bond_dims(call)), WARMUP_BOND,
-                           'the trial was capped at warmup_bond, which does not apply here')
+        call = self.solve(ci_guess="cisd")
+        self.assertEqual(call["kind"], "trial_mps")
+        self.assertGreater(
+            max(self._bond_dims(call)), WARMUP_BOND, "the trial was capped at warmup_bond, which does not apply here"
+        )
         self.assertLessEqual(max(self._bond_dims(call)), MAX_BOND)
-        self.assertEqual(call['max_bond'], MAX_BOND,
-                         'the sweeps still run at max_bond; only the warm-up takes the trial')
+        self.assertEqual(
+            call["max_bond"], MAX_BOND, "the sweeps still run at max_bond; only the warm-up takes the trial"
+        )
 
     def test_ci_guess_bond_narrows_it_and_max_bond_caps_it(self):
-        narrow = self.solve(ci_guess='cisd', ci_guess_bond=WARMUP_BOND)
-        self.assertLessEqual(max(self._bond_dims(narrow)), WARMUP_BOND,
-                             'ci_guess_bond did not narrow the trial')
+        narrow = self.solve(ci_guess="cisd", ci_guess_bond=WARMUP_BOND)
+        self.assertLessEqual(max(self._bond_dims(narrow)), WARMUP_BOND, "ci_guess_bond did not narrow the trial")
         # Above max_bond is not a chain the sweeps could hold, so it is clamped rather than
         # honoured — the same rule `warmup_cap` follows on the cold path.
-        over = self.solve(ci_guess='cisd', ci_guess_bond=4 * MAX_BOND)
+        over = self.solve(ci_guess="cisd", ci_guess_bond=4 * MAX_BOND)
         self.assertLessEqual(max(self._bond_dims(over)), MAX_BOND)
 
     def test_the_two_cuts_shorten_the_determinant_list(self):
         """`ci_guess_tol` is a threshold and `ci_guess_max_dets` a budget. Both must reach the
         conversion; neither may be silently ignored, because a trial built from the wrong subset
         is still a perfectly well-formed chain."""
-        shapes = lambda chain: [C.shape for C, _, _ in chain]
-        full = self.solve(ci_guess=self.dets)['chain']
+
+        def shapes(chain):
+            return [C.shape for C, _, _ in chain]
+
+        full = self.solve(ci_guess=self.dets)["chain"]
 
         want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12)
-        got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)['chain']
+        got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)["chain"]
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
-            np.testing.assert_allclose(Ca, Cb, atol=1e-12, rtol=0,
-                                          err_msg=f'site {k}: max_dets did not reach the trial')
-        self.assertNotEqual(shapes(got), shapes(full),
-                            'a 12-determinant trial should not match the full 35-determinant one')
+            np.testing.assert_allclose(
+                Ca, Cb, atol=1e-12, rtol=0, err_msg=f"site {k}: max_dets did not reach the trial"
+            )
+        self.assertNotEqual(
+            shapes(got), shapes(full), "a 12-determinant trial should not match the full 35-determinant one"
+        )
 
         # `ci_guess_tol` cuts derived determinants, so this half runs on the CI vector.
         cut = abs(self.dets[12][1])
         want_tol, _ = ci_to_mps.dets_to_chain(
-            ci_to_mps.ci_to_dets(self.civec, self.norb, self.nelec, tol=cut),
-            self.norb, Dmax=TRIAL_BOND, min_coeff=cut)
-        lean = self.solve(ci_guess=self.civec, ci_guess_tol=cut)['chain']
-        self.assertEqual(shapes(lean), shapes(want_tol),
-                         'ci_guess_tol did not reach the conversion')
-        self.assertNotEqual(shapes(lean), shapes(self.solve(ci_guess=self.civec,
-                                                            ci_guess_tol=1e-10)['chain']),
-                            'the tol made no difference, so this asserts nothing')
+            ci_to_mps.ci_to_dets(self.civec, self.norb, self.nelec, tol=cut), self.norb, Dmax=TRIAL_BOND, min_coeff=cut
+        )
+        lean = self.solve(ci_guess=self.civec, ci_guess_tol=cut)["chain"]
+        self.assertEqual(shapes(lean), shapes(want_tol), "ci_guess_tol did not reach the conversion")
+        self.assertNotEqual(
+            shapes(lean),
+            shapes(self.solve(ci_guess=self.civec, ci_guess_tol=1e-10)["chain"]),
+            "the tol made no difference, so this asserts nothing",
+        )
 
     def test_a_determinant_list_the_caller_passed_is_kept_whole(self):
         """`ci_guess_tol` does not cut a determinant list handed in directly."""
-        shapes = lambda chain: [C.shape for C, _, _ in chain]
+
+        def shapes(chain):
+            return [C.shape for C, _, _ in chain]
+
         cut = abs(self.dets[12][1])
-        self.assertEqual(shapes(self.solve(ci_guess=self.dets, ci_guess_tol=cut)['chain']),
-                         shapes(self.solve(ci_guess=self.dets, ci_guess_tol=1e-10)['chain']))
+        self.assertEqual(
+            shapes(self.solve(ci_guess=self.dets, ci_guess_tol=cut)["chain"]),
+            shapes(self.solve(ci_guess=self.dets, ci_guess_tol=1e-10)["chain"]),
+        )
 
     def _chain_under_reorder(self, reorder):
         """Feed a pre-built chain to a run whose orbitals this solver permutes, and return
         what it logged on the way."""
         from pyscf import lib
+
         chain0, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
         s = DMRGCI(self.mol)
         s.max_bond, s.warmup_bond, s.n_sweeps = MAX_BOND, WARMUP_BOND, 4
@@ -284,13 +326,13 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         """A chain is taken in site order and never permuted. One exported from a `reorder='off'`
         run then describes a different orbital at every site, and the engine sees only the
         dimensions, which still line up — so nothing downstream can catch it."""
-        out = self._chain_under_reorder('fiedler')
-        self.assertIn('pre-built chain', out)
-        self.assertIn('fiedler', out)
+        out = self._chain_under_reorder("fiedler")
+        self.assertIn("pre-built chain", out)
+        self.assertIn("fiedler", out)
 
     def test_and_not_warned_about_when_nothing_was_permuted(self):
         """The negative control: no permutation, no warning, or it is noise on the common path."""
-        self.assertNotIn('pre-built chain is used as given', self._chain_under_reorder('off'))
+        self.assertNotIn("pre-built chain is used as given", self._chain_under_reorder("off"))
 
     # ------------------------------------------------------------ the ci0 channel
 
@@ -298,22 +340,22 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         """CASSCF hands `mc.ci` back as `ci0`, and for this solver that is an integer token.
         Ignoring it is what keeps `ci_guess` usable underneath CASSCF; raising would not."""
         call = self.solve(_ci0=7)
-        self.assertEqual(call['kind'], 'compute')
+        self.assertEqual(call["kind"], "compute")
 
     def test_an_ignored_ci0_does_not_disable_the_attribute(self):
         """The case the previous test exists to protect: a CASSCF macroiteration passes the
         token and `ci_guess` is set. The trial must still happen."""
-        call = self.solve(ci_guess='cisd', _ci0=7)
-        self.assertEqual(call['kind'], 'trial_mps')
+        call = self.solve(ci_guess="cisd", _ci0=7)
+        self.assertEqual(call["kind"], "trial_mps")
 
     def test_ci0_overrides_the_attribute_for_one_call(self):
         call = self.solve(ci_guess=None, _ci0=self.dets)
-        self.assertEqual(call['kind'], 'trial_mps')
+        self.assertEqual(call["kind"], "trial_mps")
 
     def test_an_unknown_policy_string_raises(self):
         """A string is unambiguous user intent, so a typo must not silently start cold."""
-        with self.assertRaisesRegex(ValueError, 'ci_guess must be'):
-            self.solve(ci_guess='ccsd')
+        with self.assertRaisesRegex(ValueError, "ci_guess must be"):
+            self.solve(ci_guess="ccsd")
 
     def test_unrestricted_integrals_reach_trial_mps(self):
         """The tuple convention — `(h_a, h_b)` and `(g_aa, g_ab, g_bb)` from UCASCI — has its own
@@ -321,31 +363,32 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         any restricted case. `InternalCisdIsTheMolecularCisd` proves that construction is the
         right Hamiltonian; this proves the solver actually takes it there.
         """
-        from pyscf import gto, scf, mcscf, lib
-        mol = gto.M(atom='N 0 0 0; H 0 0 1.04', basis='sto-3g', spin=2, verbose=0)
+        from pyscf import gto, lib, mcscf, scf
+
+        mol = gto.M(atom="N 0 0 0; H 0 0 1.04", basis="sto-3g", spin=2, verbose=0)
         with lib.with_omp_threads(1):
             mf = scf.UHF(mol).run()
             mc = mcscf.UCASCI(mf, 5, (4, 2))
             h1e, ecore = mc.get_h1eff()
             eri = mc.get_h2eff()
-        self.assertIsInstance(h1e, (tuple, list), 'this cell stopped producing tuple integrals')
+        self.assertIsInstance(h1e, (tuple, list), "this cell stopped producing tuple integrals")
 
         StubDmrg.calls = []
         s = DMRGCI(mol)
         s.max_bond, s.warmup_bond, s.n_sweeps = 16, 8, 4
-        s.ci_guess = 'cisd'
+        s.ci_guess = "cisd"
         s.kernel(h1e, eri, 5, (4, 2), ecore=ecore)
-        call = [c for c in StubDmrg.calls if c['kind'] in ('compute', 'trial_mps')][0]
-        self.assertEqual(call['kind'], 'trial_mps')
-        self.assertEqual(len(call['chain']), 3)          # sites 1..norb-2
+        call = next(c for c in StubDmrg.calls if c["kind"] in ("compute", "trial_mps"))
+        self.assertEqual(call["kind"], "trial_mps")
+        self.assertEqual(len(call["chain"]), 3)  # sites 1..norb-2
 
     def test_the_noise_schedule_reaches_the_trial_path(self):
         """`ci_guess` routes to `trial_mps` instead of `compute`, so it is its own chance to drop
         the schedule — and a trial run that silently lost it looks exactly like one where the
         schedule did not help. The trial picks the basin, the schedule is what can leave it."""
         sched = [1e-3, 1e-4]
-        self.assertEqual(self.solve(ci_guess='cisd', noise=sched)['noise'], sched)
-        self.assertEqual(self.solve(ci_guess=None, noise=sched)['noise'], sched)   # cold too
+        self.assertEqual(self.solve(ci_guess="cisd", noise=sched)["noise"], sched)
+        self.assertEqual(self.solve(ci_guess=None, noise=sched)["noise"], sched)  # cold too
 
     # --------------------------------------------------------- the reordering join
 
@@ -364,25 +407,25 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         it makes an element-wise comparison meaningless. What is under test here is the
         permutation wiring, so the amplitudes are held fixed.
         """
-        call = self.solve(ci_guess=self.dets, reorder='fiedler')
-        self.assertEqual(call['kind'], 'trial_mps')
+        call = self.solve(ci_guess=self.dets, reorder="fiedler")
+        self.assertEqual(call["kind"], "trial_mps")
         order = self.last_solver._order
         self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
 
         want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND, order=order)
         plain, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
-        got = call['chain']
+        got = call["chain"]
 
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
             np.testing.assert_allclose(
-                Ca, Cb, atol=1e-12, rtol=0,
-                err_msg=f'site {k}: the trial was not permuted into chain order')
+                Ca, Cb, atol=1e-12, rtol=0, err_msg=f"site {k}: the trial was not permuted into chain order"
+            )
         # ...and the control, so this cannot pass by the permutation being the identity.
         if not np.array_equal(order, np.arange(self.norb)):
             self.assertFalse(
-                all(a.shape == b.shape and np.allclose(a, b)
-                    for (a, _, _), (b, _, _) in zip(plain, got)),
-                'the delivered chain equals the unpermuted one; the permutation was skipped')
+                all(a.shape == b.shape and np.allclose(a, b) for (a, _, _), (b, _, _) in zip(plain, got)),
+                "the delivered chain equals the unpermuted one; the permutation was skipped",
+            )
 
 
 class InternalCisdIsTheMolecularCisd(unittest.TestCase):
@@ -397,36 +440,38 @@ class InternalCisdIsTheMolecularCisd(unittest.TestCase):
     """
 
     def _compare(self, atom, basis, spin):
-        from pyscf import gto, scf, ci, mcscf, lib
+        from pyscf import ci, gto, lib, mcscf, scf
+
         mol = gto.M(atom=atom, basis=basis, spin=spin, verbose=0)
         with lib.with_omp_threads(1):
             mf = (scf.UHF(mol) if spin else scf.RHF(mol)).run()
             norb = (mf.mo_coeff[0] if spin else mf.mo_coeff).shape[1]
             mc = (mcscf.UCASCI if spin else mcscf.CASCI)(mf, norb, mol.nelec)
-            h1e, ecore = mc.get_h1eff()
+            h1e, _ecore = mc.get_h1eff()
             h, g = gpu_dmrg_scf._normalize_integrals(h1e, mc.get_h2eff(), norb)
             dets = ci_guess._cas_cisd_dets(h, g, norb, mol.nelec, tol=1e-10)
 
             ref = (ci.UCISD(mf) if spin else ci.CISD(mf)).run(verbose=0)
         want = dict(ci_to_mps.cisd_dets(ref, tol=1e-10))
         got = dict(dets)
-        self.assertEqual(set(want), set(got), 'determinant sets differ')
+        self.assertEqual(set(want), set(got), "determinant sets differ")
         worst = max(abs(want[k] - got[k]) for k in want)
-        self.assertLess(worst, 1e-8, f'coefficients differ by up to {worst:.3e}')
+        self.assertLess(worst, 1e-8, f"coefficients differ by up to {worst:.3e}")
 
     def test_restricted(self):
-        self._compare('Li 0 0 0; H 0 0 1.6', 'sto-3g', 0)
-        self._compare('N 0 0 0; N 0 0 1.6', 'sto-3g', 0)
+        self._compare("Li 0 0 0; H 0 0 1.6", "sto-3g", 0)
+        self._compare("N 0 0 0; N 0 0 1.6", "sto-3g", 0)
 
     def test_unrestricted_doubled_ao_space(self):
-        self._compare('O 0 0 0; O 0 0 1.21', 'sto-3g', 2)
-        self._compare('N 0 0 0; H 0 0 1.04', 'sto-3g', 2)
+        self._compare("O 0 0 0; O 0 0 1.21", "sto-3g", 2)
+        self._compare("N 0 0 0; H 0 0 1.04", "sto-3g", 2)
 
     def test_cisd_sits_above_casci_in_a_genuine_active_space(self):
         """Not an identity, but the inequality that would break if the fabricated Hamiltonian
         were not the one CASCI solves: CISD is variational in the same space."""
-        from pyscf import gto, scf, mcscf, lib
-        mol = gto.M(atom='N 0 0 0; N 0 0 1.6', basis='6-31g', verbose=0)
+        from pyscf import gto, lib, mcscf, scf
+
+        mol = gto.M(atom="N 0 0 0; N 0 0 1.6", basis="6-31g", verbose=0)
         with lib.with_omp_threads(1):
             mf = scf.RHF(mol).run()
             mc = mcscf.CASCI(mf, 8, 10)
@@ -434,14 +479,15 @@ class InternalCisdIsTheMolecularCisd(unittest.TestCase):
             h, g = gpu_dmrg_scf._normalize_integrals(h1e, mc.get_h2eff(), 8)
             mfx = ci_guess._cas_mean_field(h, g, 8, (5, 5))
             from pyscf import ci as pci
+
             myci = pci.CISD(mfx)
             myci.verbose = 0
             myci.kernel()
             e_casci = mc.kernel()[0]
-        self.assertGreater(myci.e_tot + ecore, e_casci - 1e-8,
-                           'CISD came out BELOW CASCI in the same space')
-        self.assertLess(myci.e_tot + ecore - e_casci, 0.2,
-                        'CISD is nowhere near CASCI; the fabricated Hamiltonian is likely wrong')
+        self.assertGreater(myci.e_tot + ecore, e_casci - 1e-8, "CISD came out BELOW CASCI in the same space")
+        self.assertLess(
+            myci.e_tot + ecore - e_casci, 0.2, "CISD is nowhere near CASCI; the fabricated Hamiltonian is likely wrong"
+        )
 
 
 class _Comm:
@@ -461,41 +507,43 @@ class _Comm:
 class BuildTrialUnderMpi(unittest.TestCase):
     """The two ways `build_trial` used to be wrong without crashing."""
 
-    ARGS = dict(h=np.zeros((2, 2)), g=np.zeros((2, 2, 2, 2)), norb=2, nelec=(1, 1), Dmax=4)
+    ARGS: ClassVar[dict] = {"h": np.zeros((2, 2)), "g": np.zeros((2, 2, 2, 2)), "norb": 2, "nelec": (1, 1), "Dmax": 4}
 
     def test_a_cisd_failure_on_rank_0_raises_there(self):
         """It used to raise on rank 0 only, leaving every other rank in the bcast forever."""
-        with mock.patch.object(ci_guess, '_cas_cisd_dets', side_effect=RuntimeError('boom')):
-            with self.assertRaises(RuntimeError) as cm:
-                ci_guess.build_trial('cisd', comm=_Comm(0), **self.ARGS)
-        self.assertIn('boom', str(cm.exception))
+        with (
+            mock.patch.object(ci_guess, "_cas_cisd_dets", side_effect=RuntimeError("boom")),
+            self.assertRaises(RuntimeError) as cm,
+        ):
+            ci_guess.build_trial("cisd", comm=_Comm(0), **self.ARGS)
+        self.assertIn("boom", str(cm.exception))
 
     def test_a_cisd_failure_on_rank_0_raises_on_the_other_ranks_too(self):
         """The other half: a rank that never ran CISD still has to fail, not carry on with the
         None it would otherwise have received."""
-        comm = _Comm(1, reply=('RuntimeError: boom', None))
+        comm = _Comm(1, reply=("RuntimeError: boom", None))
         with self.assertRaises(RuntimeError) as cm:
-            ci_guess.build_trial('cisd', comm=comm, **self.ARGS)
-        self.assertIn('boom', str(cm.exception))
+            ci_guess.build_trial("cisd", comm=comm, **self.ARGS)
+        self.assertIn("boom", str(cm.exception))
 
 
 class TolCutsOnlyWhatThisModuleDerived(unittest.TestCase):
     """`tol` is the cut on determinants `build_trial` produced. A list handed in is the
     caller's, and silently dropping coefficients below 1e-8 from it loses their data."""
 
-    ARGS = dict(h=np.zeros((2, 2)), g=np.zeros((2, 2, 2, 2)), norb=2, nelec=(1, 1), Dmax=4)
+    ARGS: ClassVar[dict] = {"h": np.zeros((2, 2)), "g": np.zeros((2, 2, 2, 2)), "norb": 2, "nelec": (1, 1), "Dmax": 4}
 
     def _min_coeff_for(self, guess, **kw):
-        with mock.patch.object(ci_guess, 'dets_to_chain', return_value=([], 0.0)) as chain:
+        with mock.patch.object(ci_guess, "dets_to_chain", return_value=([], 0.0)) as chain:
             ci_guess.build_trial(guess, tol=1e-8, **dict(self.ARGS, **kw))
-        return chain.call_args.kwargs['min_coeff']
+        return chain.call_args.kwargs["min_coeff"]
 
     def test_a_caller_supplied_list_is_kept_whole(self):
         self.assertEqual(self._min_coeff_for([((1, 1), 1.0), ((2, 2), 1e-10)]), 0.0)
 
     def test_cisd_determinants_are_still_cut_at_tol(self):
-        with mock.patch.object(ci_guess, '_cas_cisd_dets', return_value=[((1, 1), 1.0)]):
-            self.assertEqual(self._min_coeff_for('cisd'), 1e-8)
+        with mock.patch.object(ci_guess, "_cas_cisd_dets", return_value=[((1, 1), 1.0)]):
+            self.assertEqual(self._min_coeff_for("cisd"), 1e-8)
 
 
 @requires_engine
@@ -515,8 +563,9 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
     """
 
     def _run(self, guess):
-        from pyscf import gto, scf, mcscf, lib
-        mol = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='sto-3g', verbose=0)
+        from pyscf import gto, lib, mcscf, scf
+
+        mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
         with lib.with_omp_threads(1):
             mf = scf.RHF(mol).run()
             exact = mcscf.CASCI(mf, 6, 4).run().e_tot
@@ -524,7 +573,7 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
             mc.fcisolver = DMRGCI(mol)
             mc.fcisolver.gpu = True
             mc.fcisolver.max_bond = 8
-            mc.fcisolver.warmup_bond = 4        # warm-started, never cold-from-nothing
+            mc.fcisolver.warmup_bond = 4  # warm-started, never cold-from-nothing
             mc.fcisolver.n_sweeps = 12
             mc.fcisolver.e_conv = 1e-8
             mc.fcisolver.ci_guess = guess
@@ -535,18 +584,27 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
 
     def test_a_cisd_trial_escapes_a_basin_the_cold_start_does_not(self):
         err_cold, sweeps_cold = self._run(None)
-        err_trial, sweeps_trial = self._run('cisd')
+        err_trial, sweeps_trial = self._run("cisd")
 
         if err_cold <= 1e-2:
             self.skipTest(
-                f'the cold run landed {err_cold:.3e} from exact, so this cell does not trap '
-                'here and the comparison below would prove nothing — see issue #15')
-        self.assertLess(err_trial, 1e-4, msg=(
-            f'the trial run landed {err_trial:.3e} from exact (cold: {err_cold:.3e}, '
-            f'{sweeps_cold} sweeps vs {sweeps_trial})'))
-        self.assertLessEqual(sweeps_trial, sweeps_cold, msg=(
-            f'the trial cost sweeps rather than saving them: {sweeps_trial} vs {sweeps_cold}'))
+                f"the cold run landed {err_cold:.3e} from exact, so this cell does not trap "
+                "here and the comparison below would prove nothing — see issue #15"
+            )
+        self.assertLess(
+            err_trial,
+            1e-4,
+            msg=(
+                f"the trial run landed {err_trial:.3e} from exact (cold: {err_cold:.3e}, "
+                f"{sweeps_cold} sweeps vs {sweeps_trial})"
+            ),
+        )
+        self.assertLessEqual(
+            sweeps_trial,
+            sweeps_cold,
+            msg=(f"the trial cost sweeps rather than saving them: {sweeps_trial} vs {sweeps_cold}"),
+        )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

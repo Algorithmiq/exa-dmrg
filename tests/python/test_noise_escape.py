@@ -28,10 +28,8 @@ the guard the OH cell above stopped at sweep 2 of 8 entries and called itself co
 
 import unittest
 
-import numpy as np
-from pyscf import ao2mo, gto, lib, mcscf, scf
-
 from _common import requires_engine
+from pyscf import ao2mo, gto, lib, mcscf, scf
 
 # Pin the thread count for the whole module: under threaded BLAS, pyscf's integral
 # transformation is not byte-reproducible (issue #6) and WHICH basin a heavily truncated run
@@ -62,14 +60,14 @@ class OhTrapBand(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.h1e, cls.g2e, cls.ecore, cls.e_casci = _cas_ints(
-            'O 0 0 0; H 0 0 .97', '6-31G', 1, 6, 7)
+        cls.h1e, cls.g2e, cls.ecore, cls.e_casci = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
 
     def _run(self, bd, noise):
         import _dmrg_qops as q
+
         d = q.Dmrg(self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1)
         try:
-            e, dw = d.compute(bd, 30, e_conv=1e-10, noise=noise)
+            e, _dw = d.compute(bd, 30, e_conv=1e-10, noise=noise)
         finally:
             d.cleanup()
         return e
@@ -99,7 +97,8 @@ class N2HardTruncation(unittest.TestCase):
 
     def test_noise_improves_the_bd8_fixed_point(self):
         import _dmrg_qops as q
-        h1e, g2e, ecore, _ = _cas_ints('N 0 0 0; N 0 0 1.1', 'sto-3g', 0, 6, 6)
+
+        h1e, g2e, ecore, _ = _cas_ints("N 0 0 0; N 0 0 1.1", "sto-3g", 0, 6, 6)
         d = q.Dmrg(h1e, g2e, ecore, 6, 0, gpu=True, n_threads=1)
         try:
             e_plain, _ = d.compute(8, 30, e_conv=1e-10)
@@ -127,7 +126,8 @@ class EConvWaitsOutTheSchedule(unittest.TestCase):
 
     def _sweeps(self, e_conv):
         import _dmrg_qops as q
-        h1e, g2e, ecore, e_casci = _cas_ints('O 0 0 0; H 0 0 .97', '6-31G', 1, 6, 7)
+
+        h1e, g2e, ecore, e_casci = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
         d = q.Dmrg(h1e, g2e, ecore, 7, 1, gpu=True, n_threads=1)
         try:
             e, _ = d.compute(32, 30, e_conv=e_conv, noise=NOISE)
@@ -143,8 +143,8 @@ class EConvWaitsOutTheSchedule(unittest.TestCase):
             with self.subTest(e_conv=e_conv):
                 done, conv, de = self._sweeps(e_conv)
                 self.assertGreaterEqual(done, len(NOISE) + 2)
-                self.assertTrue(conv, 'stopped waiting but never met e_conv = %g' % e_conv)
-                self.assertLess(abs(de), 1e-8)   # and the extra sweeps did not undo the escape
+                self.assertTrue(conv, "stopped waiting but never met e_conv = %g" % e_conv)
+                self.assertLess(abs(de), 1e-8)  # and the extra sweeps did not undo the escape
 
 
 @requires_engine
@@ -159,7 +159,8 @@ class DmrgciNoise(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from pyscf import scf as _scf
-        cls.mol = gto.M(atom='O 0 0 0; H 0 0 .97', basis='6-31G', spin=1, verbose=0)
+
+        cls.mol = gto.M(atom="O 0 0 0; H 0 0 .97", basis="6-31G", spin=1, verbose=0)
         mf = _scf.RHF(cls.mol)
         mf.conv_tol = 1e-12
         mf.run()
@@ -171,6 +172,7 @@ class DmrgciNoise(unittest.TestCase):
 
     def _casci(self, max_bond, noise, n_sweeps=30, **kw):
         from gpu_dmrg_scf import DMRGCASCI
+
         mc = DMRGCASCI(self.mf, 6, 7, max_bond=max_bond, e_conv=1e-10)
         mc.verbose = 0
         mc.fcisolver.n_sweeps = n_sweeps
@@ -198,7 +200,7 @@ class DmrgciNoise(unittest.TestCase):
         """`ci_guess` and `noise` answer issue #5 in different ways and must compose: the trial
         picks the starting basin, the schedule is what can still leave it. A trial solve that
         quietly dropped the schedule would trap exactly where a cold one does."""
-        self.assertLess(abs(self._casci(32, NOISE, ci_guess='cisd') - self.e_casci), 1e-8)
+        self.assertLess(abs(self._casci(32, NOISE, ci_guess="cisd") - self.e_casci), 1e-8)
 
     def test_a_schedule_that_would_end_noisy_is_refused(self):
         """The retained MPS of a noisy sweep is not the variational optimum of its own basis,
@@ -206,7 +208,7 @@ class DmrgciNoise(unittest.TestCase):
         not a warning. Off-by-one on purpose: 4 entries over 4 sweeps is already too long."""
         with self.assertRaises(ValueError) as cm:
             self._casci(16, [1e-4] * 4, n_sweeps=4)
-        self.assertIn('final sweep', str(cm.exception))
+        self.assertIn("final sweep", str(cm.exception))
 
     def test_off_is_the_previous_behaviour(self):
         # None and [] must both mean "off", and mean it identically — `noise = []` from a
@@ -214,5 +216,5 @@ class DmrgciNoise(unittest.TestCase):
         self.assertEqual(self._casci(32, None), self._casci(32, []))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

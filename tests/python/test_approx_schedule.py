@@ -32,22 +32,22 @@ import os
 import sys
 import time
 import unittest
+from typing import ClassVar
 from unittest import mock
 
 import numpy
+from _common import requires_engine
 from pyscf import gto, mcscf, scf
 
-from _common import requires_engine
-
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                '..', '..', 'python'))
-import gpu_dmrg_scf                                          # noqa: E402
-from gpu_dmrg_scf import DMRGCI                              # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+import gpu_dmrg_scf
+from gpu_dmrg_scf import DMRGCI
 
 NORB, NELEC = 4, (2, 2)
 
 
 # ------------------------------------------------------------------ the recording stub
+
 
 class StubDmrg:
     """Enough of `_dmrg_qops.Dmrg` for `DMRGCI._solve` to complete, recording every call.
@@ -57,14 +57,22 @@ class StubDmrg:
     anyway, and a real object keeps the recorded arguments readable in a failure message.
     """
 
-    calls = []          # class-level: one list across a whole test, in call order
+    calls: ClassVar[list] = []  # class-level: one list across a whole test, in call order
 
     def __init__(self, *args, **kwargs):
-        StubDmrg.calls.append(dict(kind='init', args=args, kwargs=kwargs))
+        StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
 
     def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
-        StubDmrg.calls.append(dict(kind='compute', max_bond=max_bond, n_sweeps=n_sweeps,
-                                   warmup_bond=warmup_bond, e_conv=e_conv, noise=list(noise)))
+        StubDmrg.calls.append(
+            {
+                "kind": "compute",
+                "max_bond": max_bond,
+                "n_sweeps": n_sweeps,
+                "warmup_bond": warmup_bond,
+                "e_conv": e_conv,
+                "noise": list(noise),
+            }
+        )
         return -1.25, 3e-4
 
     def sweeps_done(self):
@@ -86,28 +94,27 @@ class ScheduleReachesTheEngine(unittest.TestCase):
 
     def setUp(self):
         StubDmrg.calls = []
-        patcher = mock.patch.object(gpu_dmrg_scf, '_import_qops',
-                                    return_value=StubModule)
+        patcher = mock.patch.object(gpu_dmrg_scf, "_import_qops", return_value=StubModule)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.h1e = numpy.zeros((NORB, NORB))
         self.eri = numpy.zeros((NORB,) * 4)
 
     def computes(self):
-        return [c for c in StubDmrg.calls if c['kind'] == 'compute']
+        return [c for c in StubDmrg.calls if c["kind"] == "compute"]
 
     def solve(self, sol, entry, **kwargs):
         getattr(sol, entry)(self.h1e, self.eri, NORB, NELEC, ecore=0.0, **kwargs)
         got = self.computes()
-        self.assertEqual(len(got), 1, 'expected exactly one compute() per solve')
+        self.assertEqual(len(got), 1, "expected exactly one compute() per solve")
         return got[0]
 
     def test_kernel_uses_the_full_schedule(self):
         sol = DMRGCI(max_bond=321, e_conv=1e-7, n_sweeps=20)
-        call = self.solve(sol, 'kernel')
-        self.assertEqual(call['max_bond'], 321)
-        self.assertEqual(call['n_sweeps'], 20)
-        self.assertEqual(call['e_conv'], 1e-7)
+        call = self.solve(sol, "kernel")
+        self.assertEqual(call["max_bond"], 321)
+        self.assertEqual(call["n_sweeps"], 20)
+        self.assertEqual(call["e_conv"], 1e-7)
 
     def test_approx_kernel_uses_the_cheaper_schedule(self):
         """The whole point of the entry point. If these came back as 20/1e-7 the solver would
@@ -115,11 +122,10 @@ class ScheduleReachesTheEngine(unittest.TestCase):
         loop of every CASSCF macroiteration."""
         sol = DMRGCI(max_bond=321, e_conv=1e-7, n_sweeps=20)
         sol.approx_n_sweeps, sol.approx_e_conv = 8, 1e-5
-        call = self.solve(sol, 'approx_kernel')
-        self.assertEqual(call['max_bond'], 321, 'the bond dimension is NOT reduced — only '
-                                                'the sweep schedule is')
-        self.assertEqual(call['n_sweeps'], 8)
-        self.assertEqual(call['e_conv'], 1e-5)
+        call = self.solve(sol, "approx_kernel")
+        self.assertEqual(call["max_bond"], 321, "the bond dimension is NOT reduced — only the sweep schedule is")
+        self.assertEqual(call["n_sweeps"], 8)
+        self.assertEqual(call["e_conv"], 1e-5)
 
     def test_both_entry_points_keep_the_same_bond_dimension(self):
         """`max_bond` is deliberately not part of the cheap schedule: a CASSCF whose micro
@@ -128,7 +134,7 @@ class ScheduleReachesTheEngine(unittest.TestCase):
         sol = DMRGCI(max_bond=321, e_conv=1e-7, n_sweeps=20)
         sol.kernel(self.h1e, self.eri, NORB, NELEC, ecore=0.0)
         sol.approx_kernel(self.h1e, self.eri, NORB, NELEC, ecore=0.0)
-        self.assertEqual([c['max_bond'] for c in self.computes()], [321, 321])
+        self.assertEqual([c["max_bond"] for c in self.computes()], [321, 321])
 
     def test_a_large_tol_loosens_the_criterion(self):
         """Restricted CASSCF's `tol = max(conv_tol, norm_gorb**2 * .1)` is LARGE early, and
@@ -136,7 +142,7 @@ class ScheduleReachesTheEngine(unittest.TestCase):
         converged."""
         sol = DMRGCI(max_bond=64)
         sol.approx_e_conv = 1e-5
-        self.assertEqual(self.solve(sol, 'approx_kernel', tol=1e-2)['e_conv'], 1e-2)
+        self.assertEqual(self.solve(sol, "approx_kernel", tol=1e-2)["e_conv"], 1e-2)
 
     def test_a_small_tol_never_tightens_past_approx_e_conv(self):
         """`approx_e_conv` is a FLOOR. Near convergence pyscf asks for 1e-9, and honouring it
@@ -144,17 +150,17 @@ class ScheduleReachesTheEngine(unittest.TestCase):
         most often."""
         sol = DMRGCI(max_bond=64)
         sol.approx_e_conv = 1e-5
-        self.assertEqual(self.solve(sol, 'approx_kernel', tol=1e-9)['e_conv'], 1e-5)
+        self.assertEqual(self.solve(sol, "approx_kernel", tol=1e-9)["e_conv"], 1e-5)
 
     def test_absent_or_falsy_tol_falls_back_to_the_floor(self):
         """`tol=None` is the first macroiteration (no `norm_gorb` in `envs` yet,
         mc1step.py:1101) and `tol` absent entirely is the whole unrestricted path."""
-        for kwargs in ({}, dict(tol=None), dict(tol=0.0)):
+        for kwargs in ({}, {"tol": None}, {"tol": 0.0}):
             with self.subTest(kwargs=kwargs):
                 StubDmrg.calls = []
                 sol = DMRGCI(max_bond=64)
                 sol.approx_e_conv = 1e-5
-                self.assertEqual(self.solve(sol, 'approx_kernel', **kwargs)['e_conv'], 1e-5)
+                self.assertEqual(self.solve(sol, "approx_kernel", **kwargs)["e_conv"], 1e-5)
 
     def test_the_unrestricted_call_shape_reaches_the_cheap_schedule(self):
         """umc1step.py:701 calls `approx_kernel(h1, h2, ncas, nelecas, ci0=ci0)` — no
@@ -164,7 +170,7 @@ class ScheduleReachesTheEngine(unittest.TestCase):
         sol.approx_n_sweeps, sol.approx_e_conv = 8, 1e-5
         sol.approx_kernel(self.h1e, self.eri, NORB, NELEC, ci0=None)
         call = self.computes()[0]
-        self.assertEqual((call['n_sweeps'], call['e_conv']), (8, 1e-5))
+        self.assertEqual((call["n_sweeps"], call["e_conv"]), (8, 1e-5))
 
     def test_the_entry_point_is_recorded_for_the_log(self):
         """`_last['entry']` is what makes the two `DMRG[...] E = ...` log lines
@@ -172,9 +178,9 @@ class ScheduleReachesTheEngine(unittest.TestCase):
         oscillating energy."""
         sol = DMRGCI(max_bond=64)
         sol.kernel(self.h1e, self.eri, NORB, NELEC, ecore=0.0)
-        self.assertEqual(sol._last['entry'], 'kernel')
+        self.assertEqual(sol._last["entry"], "kernel")
         sol.approx_kernel(self.h1e, self.eri, NORB, NELEC, ecore=0.0)
-        self.assertEqual(sol._last['entry'], 'approx_kernel')
+        self.assertEqual(sol._last["entry"], "approx_kernel")
 
 
 @requires_engine
@@ -190,7 +196,7 @@ class ScheduleCostsLessOnRealSolves(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        mol = gto.M(atom='N 0 0 0; N 0 0 1.6', basis='cc-pvdz', verbose=0)
+        mol = gto.M(atom="N 0 0 0; N 0 0 1.6", basis="cc-pvdz", verbose=0)
         mf = scf.RHF(mol).run()
         mc = mcscf.CASCI(mf, 8, 8)
         mc.verbose = 0
@@ -208,38 +214,45 @@ class ScheduleCostsLessOnRealSolves(unittest.TestCase):
 
     def run_entry(self, sol, entry, **kwargs):
         t0 = time.time()
-        energy, _ = getattr(sol, entry)(self.h1e, self.eri, 8, self.nelecas,
-                                        ecore=self.ecore, **kwargs)
+        energy, _ = getattr(sol, entry)(self.h1e, self.eri, 8, self.nelecas, ecore=self.ecore, **kwargs)
         return energy, sol.sweeps_done(), time.time() - t0
 
     def test_the_cheap_schedule_really_is_cheaper(self):
         """Fewer sweeps AND less wall clock, on the same Hamiltonian and bond dimension."""
         full = self.solver()
-        e_full, n_full, t_full = self.run_entry(full, 'kernel')
+        e_full, n_full, t_full = self.run_entry(full, "kernel")
         full.cleanup()
         approx = self.solver(approx_n_sweeps=8, approx_e_conv=1e-4)
-        e_approx, n_approx, t_approx = self.run_entry(approx, 'approx_kernel')
+        e_approx, n_approx, t_approx = self.run_entry(approx, "approx_kernel")
         approx.cleanup()
-        self.assertLess(n_approx, n_full,
-                        'approx_kernel used %d sweeps and kernel used %d — the schedule is '
-                        'not binding on this case, so this test proves nothing'
-                        % (n_approx, n_full))
+        self.assertLess(
+            n_approx,
+            n_full,
+            "approx_kernel used %d sweeps and kernel used %d — the schedule is "
+            "not binding on this case, so this test proves nothing" % (n_approx, n_full),
+        )
         self.assertLess(t_approx, t_full)
-        self.assertGreater(e_approx, e_full - 1e-12,
-                           'the cheap solve came out BELOW the converged one, which is not '
-                           'possible for a variational method stopped early')
+        self.assertGreater(
+            e_approx,
+            e_full - 1e-12,
+            "the cheap solve came out BELOW the converged one, which is not "
+            "possible for a variational method stopped early",
+        )
 
     def test_a_loose_tol_buys_a_shorter_solve_than_the_floor(self):
         """The `tol` arithmetic, end to end on a real solve rather than against the stub."""
         floor = self.solver(approx_n_sweeps=20, approx_e_conv=1e-6)
-        _, n_floor, _ = self.run_entry(floor, 'approx_kernel', tol=1e-9)   # ignored
+        _, n_floor, _ = self.run_entry(floor, "approx_kernel", tol=1e-9)  # ignored
         floor.cleanup()
         loose = self.solver(approx_n_sweeps=20, approx_e_conv=1e-6)
-        _, n_loose, _ = self.run_entry(loose, 'approx_kernel', tol=1e-3)   # wins
+        _, n_loose, _ = self.run_entry(loose, "approx_kernel", tol=1e-3)  # wins
         loose.cleanup()
-        self.assertLess(n_loose, n_floor,
-                        'tol=1e-3 used %d sweeps and tol=1e-9 used %d; a tol above '
-                        'approx_e_conv must shorten the solve' % (n_loose, n_floor))
+        self.assertLess(
+            n_loose,
+            n_floor,
+            "tol=1e-3 used %d sweeps and tol=1e-9 used %d; a tol above "
+            "approx_e_conv must shorten the solve" % (n_loose, n_floor),
+        )
 
     def test_casscf_actually_routes_through_approx_kernel_with_a_tol(self):
         """The upstream half: `solve_approx_ci` must reach `approx_kernel`, and the restricted
@@ -259,7 +272,7 @@ class ScheduleCostsLessOnRealSolves(unittest.TestCase):
         original = mc.fcisolver.approx_kernel
 
         def spy(*args, **kwargs):
-            seen.append(kwargs.get('tol', '<absent>'))
+            seen.append(kwargs.get("tol", "<absent>"))
             return original(*args, **kwargs)
 
         mc.fcisolver.approx_kernel = spy
@@ -269,15 +282,20 @@ class ScheduleCostsLessOnRealSolves(unittest.TestCase):
             mc.fcisolver.approx_kernel = original
             mc.fcisolver.cleanup()
 
-        self.assertTrue(seen, 'CASSCF never called approx_kernel — solve_approx_ci no longer '
-                              'short-circuits on it, which means it is reaching for '
-                              'contract_2e/absorb_h1e that we deliberately do not define')
-        self.assertNotIn('<absent>', seen,
-                         'restricted CASSCF called approx_kernel without a tol keyword')
+        self.assertTrue(
+            seen,
+            "CASSCF never called approx_kernel — solve_approx_ci no longer "
+            "short-circuits on it, which means it is reaching for "
+            "contract_2e/absorb_h1e that we deliberately do not define",
+        )
+        self.assertNotIn("<absent>", seen, "restricted CASSCF called approx_kernel without a tol keyword")
         numeric = [t for t in seen if isinstance(t, float)]
-        self.assertTrue(numeric, 'every tol was None — the gradient-scaled refinement '
-                                 '(mc1step.py:1102) never fired across %d calls' % len(seen))
+        self.assertTrue(
+            numeric,
+            "every tol was None — the gradient-scaled refinement "
+            "(mc1step.py:1102) never fired across %d calls" % len(seen),
+        )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

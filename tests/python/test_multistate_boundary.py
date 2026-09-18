@@ -40,15 +40,13 @@ catches any patcher rather than this one function.
 import io
 import unittest
 
-import numpy
-from pyscf import fci, gto, mcscf, scf
-
 from _common import requires_engine
 from gpu_dmrg_scf import DMRGCASCI, DMRGCI
+from pyscf import fci, gto, mcscf, scf
 
 NCAS, NELECAS = 4, 4
-MAX_BOND = 4 ** (NCAS // 2)              # 16: exact for 4 active orbitals, so dw == 0
-TRIPLET = (3, 1)                         # the same active space at 2Sz = 2
+MAX_BOND = 4 ** (NCAS // 2)  # 16: exact for 4 active orbitals, so dw == 0
+TRIPLET = (3, 1)  # the same active space at 2Sz = 2
 
 _CACHE = {}
 
@@ -62,8 +60,7 @@ def mean_field(symmetry=False):
     compare against, so the abelian subgroup is what makes the comparison possible."""
     key = bool(symmetry)
     if key not in _CACHE:
-        mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g',
-                    symmetry=symmetry, verbose=0)
+        mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", symmetry=symmetry, verbose=0)
         mf = scf.RHF(mol)
         mf.verbose = 0
         mf.conv_tol = 1e-12
@@ -102,7 +99,7 @@ class MultiRootIsRefused(unittest.TestCase):
         sol.nroots = 2
         with self.assertRaises(NotImplementedError) as caught:
             sol.kernel(None, None, NCAS, NELECAS)
-        self.assertIn('state_average_mix_', str(caught.exception))
+        self.assertIn("state_average_mix_", str(caught.exception))
 
 
 @requires_engine
@@ -125,7 +122,7 @@ class StateAverageMixWorks(unittest.TestCase):
         mc.verbose = 0
         cls.solvers = [mc.fcisolver, DMRGCI(mf.mol, max_bond=MAX_BOND, e_conv=1e-10)]
         cls.solvers[1].verbose = 0
-        cls.solvers[1].spin = 2                    # 2Sz = 2 -> the (3, 1) sector
+        cls.solvers[1].spin = 2  # 2Sz = 2 -> the (3, 1) sector
         mcscf.state_average_mix_(mc, cls.solvers, [0.5, 0.5])
         mc.kernel()
         cls.mc = mc
@@ -168,10 +165,10 @@ class FixSpinIsRejected(unittest.TestCase):
         """The premise, asserted against pyscf rather than assumed: if upstream ever stops
         patching `contract_2e`, the guard below becomes unreachable and this fails first."""
         sol = DMRGCI(mean_field().mol)
-        self.assertFalse(hasattr(sol, 'contract_2e'))
+        self.assertFalse(hasattr(sol, "contract_2e"))
         fci.addons.fix_spin_(sol, ss=0)
-        self.assertTrue(hasattr(sol, 'contract_2e'))
-        self.assertTrue(hasattr(sol, 'undo_fix_spin'))
+        self.assertTrue(hasattr(sol, "contract_2e"))
+        self.assertTrue(hasattr(sol, "undo_fix_spin"))
 
     def test_a_patched_solver_raises_instead_of_solving_unconstrained(self):
         sol = DMRGCI(mean_field().mol, max_bond=MAX_BOND, e_conv=1e-10)
@@ -179,7 +176,7 @@ class FixSpinIsRejected(unittest.TestCase):
         fci.addons.fix_spin_(sol, ss=0)
         with self.assertRaises(NotImplementedError) as caught:
             sol.kernel(None, None, NCAS, NELECAS)
-        self.assertIn('contract_2e', str(caught.exception))
+        self.assertIn("contract_2e", str(caught.exception))
 
     def test_undo_fix_spin_returns_a_new_solver_and_that_one_works(self):
         """The escape hatch the error message names has to actually work, or the guard is a
@@ -200,9 +197,8 @@ class FixSpinIsRejected(unittest.TestCase):
         patched = mc.fcisolver
         mc.fcisolver = patched.undo_fix_spin()
         self.assertIsNot(mc.fcisolver, patched)
-        self.assertTrue(hasattr(patched, 'contract_2e'),
-                        'undo_fix_spin must not have mutated the original')
-        self.assertFalse(hasattr(mc.fcisolver, 'contract_2e'))
+        self.assertTrue(hasattr(patched, "contract_2e"), "undo_fix_spin must not have mutated the original")
+        self.assertFalse(hasattr(mc.fcisolver, "contract_2e"))
         try:
             mc.kernel()
             ref = mcscf.CASCI(mf, NCAS, NELECAS)
@@ -235,16 +231,16 @@ class SymmetryIsIgnoredLoudly(unittest.TestCase):
         through a driver the message goes to the **driver's** stdout at the **driver's**
         verbosity, and setting `fcisolver.verbose = 4` does nothing. That is the case
         users will actually be in, so it is the one gated here."""
-        mf = mean_field(symmetry='D2h')
+        mf = mean_field(symmetry="D2h")
         mc = DMRGCASCI(mf, NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10)
         mc.verbose = 4
         mc.stdout = io.StringIO()
-        mc.fcisolver.verbose = 0                 # deliberately quiet: the driver decides
-        mc.fcisolver.wfnsym = 'Ag'
+        mc.fcisolver.verbose = 0  # deliberately quiet: the driver decides
+        mc.fcisolver.wfnsym = "Ag"
         try:
             mc.kernel()
             written = mc.stdout.getvalue()
-            self.assertIn('symmetry is ignored', written)
+            self.assertIn("symmetry is ignored", written)
             ref = mcscf.CASCI(mf, NCAS, NELECAS)
             ref.verbose = 0
             ref.kernel()
@@ -255,11 +251,11 @@ class SymmetryIsIgnoredLoudly(unittest.TestCase):
     def test_the_warning_fires_once_not_once_per_macroiteration(self):
         """`_warned_sym` exists so a CASSCF run does not emit the same line every
         macroiteration. Two solves, one warning."""
-        sol = DMRGCI(mean_field(symmetry='D2h').mol, max_bond=MAX_BOND, e_conv=1e-10)
+        sol = DMRGCI(mean_field(symmetry="D2h").mol, max_bond=MAX_BOND, e_conv=1e-10)
         sol.verbose = 4
         sol.stdout = io.StringIO()
-        sol.wfnsym = 'Ag'
-        mc = mcscf.CASCI(mean_field(symmetry='D2h'), NCAS, NELECAS)
+        sol.wfnsym = "Ag"
+        mc = mcscf.CASCI(mean_field(symmetry="D2h"), NCAS, NELECAS)
         mc.verbose = 0
         mc.fcisolver = sol
         try:
@@ -267,10 +263,10 @@ class SymmetryIsIgnoredLoudly(unittest.TestCase):
             eri = mc.get_h2eff()
             for _ in range(2):
                 sol.kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
-            self.assertEqual(sol.stdout.getvalue().count('symmetry is ignored'), 1)
+            self.assertEqual(sol.stdout.getvalue().count("symmetry is ignored"), 1)
         finally:
             sol.cleanup()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

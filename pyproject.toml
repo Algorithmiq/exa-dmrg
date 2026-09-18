@@ -86,19 +86,45 @@ ignore = [
   "E111",
   "E114",
   "E117",
+  # PLR0912 joins the two size rules already here: `dets_to_mps`' SVD sweep is 16 branches and
+  # a figure script's case switch is 14, and splitting either to satisfy a count would make
+  # them harder to follow, not easier.
+  "PLR0912",
   "PLR0913",
   "PLR0915",
   "PLR2004",
   "TRY003",
   "W191",
+  # --- three style families the existing code makes a deliberate choice about ---
+  # N8xx: physics notation. M, K, H, C, C_A, nelec_A are the symbols the papers and the
+  # C++ side use; lowercasing them to satisfy PEP 8 would make the two halves of the
+  # engine read differently for no gain.
+  "N802",
+  "N803",
+  "N806",
+  "N816",
+  # UP031 %-formatting: the code is consistently %-formatted (444 sites, most of them
+  # aligned numeric output). Half-converting it to f-strings is worse than either style.
+  "UP031",
 ]
 unfixable = ["ERA", "F401", "F841", "T20"]
 flake8-unused-arguments.ignore-variadic-names = true
 flake8-annotations.allow-star-arg-any = true
+# RUF001/2/3 ("ambiguous unicode") stay ON, with nothing whitelisted: the prose spells the
+# spin labels out and uses ASCII punctuation, so anything the rule reports is a real lookalike.
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "D", "C901", "INP001", "E721"]
-"tests/**/test_*.py" = ["ANN", "I002"]
+# The suite is unittest-based by design: assertAlmostEqual(..., msg=...) carries the
+# tolerance and the physics in the failure message, which a bare `assert` loses. PT0xx
+# would have us rewrite 580 of them. It also prints its own progress (T201), reaches for
+# os.path freely (PTH), and gains nothing from annotating a test body (ANN).
+"tests/**" = ["ANN", "C901", "D", "E721", "INP001", "PT006", "PT009", "PT018", "PT027", "PTH", "S101", "T201"]
+"tests/**/test_*.py" = ["I002"]
+# examples/ and docs/ are standalone scripts, not a package: run by path rather than
+# imported (INP001), they print their results (T201), and a module docstring is the
+# documentation a script needs (D).
+"examples/**" = ["ANN", "D", "INP001", "PTH", "T201"]
+"docs/**" = ["ANN", "D", "INP001", "PTH", "T201"]
 "python/*.py" = ["INP001"]
 
 [tool.ruff.lint.pydocstyle]

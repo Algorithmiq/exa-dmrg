@@ -32,12 +32,13 @@ directory, and what each rank can see is the thing under test. As in the sibling
 raises or returns on one rank alone.
 """
 
+from __future__ import annotations
+
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'python'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
 
 # The same resolution order the engine uses, not a hardcoded variable: local_rank() walks
 # OMPI_COMM_WORLD_LOCAL_RANK, SLURM_LOCALID, MV2_COMM_WORLD_LOCAL_RANK, MPI_LOCALRANKID
@@ -48,16 +49,15 @@ sys.path.insert(0, os.path.join(
 # Importing utils here touches neither libcuda nor mpi4py nor _dmrg_qops at module scope
 # (utils.py:12-16 states that as a rule), so it does not break the invariant below. -1 means no
 # launcher variable at all, and the np gate below skips anyway.
-from gpu_dmrg.utils import local_rank                                      # noqa: E402
+from gpu_dmrg.utils import local_rank
 
 # Before any CUDA context exists: the driver latches the visible set at cuInit, so the gate
 # cannot count the box's cards first and mask afterwards. It counts what it sees after masking
 # and infers the box from the bus ids, and two ranks reporting distinct cards is the claim.
-os.environ['CUDA_VISIBLE_DEVICES'] = str(max(local_rank(), 0))
+os.environ["CUDA_VISIBLE_DEVICES"] = str(max(local_rank(), 0))
 
-from mpi4py import MPI                                            # noqa: E402
-
-from _common import cuda_device_count, qops_importable            # noqa: E402
+from _common import cuda_device_count, qops_importable
+from mpi4py import MPI
 
 COMM = MPI.COMM_WORLD
 RANK = COMM.Get_rank()
@@ -71,47 +71,47 @@ def say(msg):
         print(msg, flush=True)
 
 
-def check(ok, what, detail=''):
+def check(ok, what, detail=""):
     everywhere = COMM.allreduce(1 if ok else 0, op=MPI.SUM)
     if everywhere != SIZE:
         FAILURES.append(what)
-        say('  FAIL  %s   (passed on %d/%d ranks) %s' % (what, everywhere, SIZE, detail))
+        say("  FAIL  %s   (passed on %d/%d ranks) %s" % (what, everywhere, SIZE, detail))
     else:
-        say('  ok    %s %s' % (what, detail))
+        say("  ok    %s %s" % (what, detail))
     return everywhere == SIZE
 
 
 def main():
-    say('=' * 78)
-    say('CUDA_VISIBLE_DEVICES masking must not cost us NCCL  (np=%d)' % SIZE)
-    say('=' * 78)
+    say("=" * 78)
+    say("CUDA_VISIBLE_DEVICES masking must not cost us NCCL  (np=%d)" % SIZE)
+    say("=" * 78)
 
     if SIZE != 2:
-        print('SKIP: this gate is specifically about 2 ranks masked to 2 cards; got np=%d'
-              % SIZE, flush=True)
+        print("SKIP: this gate is specifically about 2 ranks masked to 2 cards; got np=%d" % SIZE, flush=True)
         return 0
 
     from gpu_dmrg.utils import device_pci_bus_id
 
     # Unanimous skip, from what the masked ranks actually hold: one visible card each and two
     # different cards is the configuration under test. Anything else is not this gate's business.
-    bus = device_pci_bus_id(0) if cuda_device_count() >= 1 else ''
+    bus = device_pci_bus_id(0) if cuda_device_count() >= 1 else ""
     buses = COMM.allgather(bus)
     ready = 1 if (bus and len(set(buses)) == SIZE and qops_importable()) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
-        say('SKIP: needs one distinct masked CUDA device per rank and an importable '
-            '_dmrg_qops (this launch sees %s).' % (buses,))
+        say(
+            "SKIP: needs one distinct masked CUDA device per rank and an importable "
+            "_dmrg_qops (this launch sees %s)." % (buses,)
+        )
         return 0
 
-    say('masked bus ids: %s' % (buses,))
+    say("masked bus ids: %s" % (buses,))
 
-    from pyscf import gto, mcscf, scf
     import _dmrg_qops as q
     from gpu_dmrg_scf import DMRGCI
+    from pyscf import gto, mcscf, scf
 
     mol = gto.Mole()
-    mol.build(verbose=0, output=None, basis='sto-3g',
-              atom=[['N', (0., 0., -0.55)], ['N', (0., 0., 0.55)]])
+    mol.build(verbose=0, output=None, basis="sto-3g", atom=[["N", (0.0, 0.0, -0.55)], ["N", (0.0, 0.0, 0.55)]])
     m = scf.RHF(mol)
     m.conv_tol = 1e-12
     m.scf()
@@ -124,42 +124,44 @@ def main():
     mc.fcisolver.n_sweeps = 4
     dev = mc.fcisolver.resolved_gpu_device()
 
-    check(dev == 0, 'the resolved ordinal is 0 on every masked rank', 'gpu_device=%d' % dev)
+    check(dev == 0, "the resolved ordinal is 0 on every masked rank", "gpu_device=%d" % dev)
 
     e = mc.casci()[0]
     energies = COMM.allgather(e)
-    check(len(set(energies)) == 1, 'the ranks agree on the energy, bit for bit',
-          'E = %.12f' % energies[0])
+    check(len(set(energies)) == 1, "the ranks agree on the energy, bit for bit", "E = %.12f" % energies[0])
 
     transport = q.device_collective_transport()
     reason = q.nccl_skip_reason()
-    say('\ntransport = %s%s' % (transport, ('   (%s)' % reason) if reason else ''))
+    say("\ntransport = %s%s" % (transport, ("   (%s)" % reason) if reason else ""))
 
     # The point of the gate. Under this launch the ranks provably hold different cards, so a
     # device-collision verdict can only come from comparing the wrong key. Any other reason is a
     # host that will not run NCCL.
-    shared = 'share GPU' in reason
-    check(not shared, 'a masked 1:1 binding is not read as a shared card', reason)
-    if not shared and transport != 'nccl':
-        say('SKIP: this host does not bring NCCL up at all (%s). The identity check above is '
-            'what this gate is for, and it passed.' % (reason or transport))
+    shared = "share GPU" in reason
+    check(not shared, "a masked 1:1 binding is not read as a shared card", reason)
+    if not shared and transport != "nccl":
+        say(
+            "SKIP: this host does not bring NCCL up at all (%s). The identity check above is "
+            "what this gate is for, and it passed." % (reason or transport)
+        )
         return 0 if not FAILURES else 1
-    check(transport == 'nccl', 'the device collectives run on NCCL', transport)
+    check(transport == "nccl", "the device collectives run on NCCL", transport)
 
-    say('\n' + '=' * 78)
+    say("\n" + "=" * 78)
     if FAILURES:
-        say('FAIL: %d check(s): %s' % (len(FAILURES), ', '.join(FAILURES)))
+        say("FAIL: %d check(s): %s" % (len(FAILURES), ", ".join(FAILURES)))
         return 1
-    say('nccl_masked_2rank: OK')
+    say("nccl_masked_2rank: OK")
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     try:
         rc = main()
-    except Exception:                       # noqa: BLE001
+    except Exception:
         import traceback
-        print('rank %d raised:' % RANK, flush=True)
+
+        print("rank %d raised:" % RANK, flush=True)
         traceback.print_exc()
         rc = 1
     sys.exit(COMM.allreduce(rc, op=MPI.MAX))

@@ -6,12 +6,13 @@ Run inside the container:
     ./scripts/dev.sh exec 'PYTHONPATH=build python -u examples/qops/bench_n2_gpu.py'
 """
 
+from __future__ import annotations
+
 import time
 
+import _dmrg_qops as q
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
-
-import _dmrg_qops as q
 
 M, SW = 30, 20
 

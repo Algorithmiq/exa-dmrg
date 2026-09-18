@@ -34,8 +34,8 @@ import os
 import unittest
 from unittest import mock
 
-from gpu_dmrg_scf import _resolve_comm, launcher_size, local_rank
 from gpu_dmrg.utils import _layout_faults
+from gpu_dmrg_scf import _resolve_comm, launcher_size, local_rank
 
 
 def _env(**kw):
@@ -47,25 +47,28 @@ def _env(**kw):
 class LocalRankIsLocal(unittest.TestCase):
     """The whole multi-node question, in one assertion per launcher."""
 
-    LAUNCHERS = ('OMPI_COMM_WORLD_LOCAL_RANK',   # OpenMPI / mpirun
-                 'SLURM_LOCALID',                # srun, incl. --mpi=pmix
-                 'MV2_COMM_WORLD_LOCAL_RANK',    # MVAPICH2
-                 'MPI_LOCALRANKID')              # Intel MPI / Hydra
+    LAUNCHERS = (
+        "OMPI_COMM_WORLD_LOCAL_RANK",  # OpenMPI / mpirun
+        "SLURM_LOCALID",  # srun, incl. --mpi=pmix
+        "MV2_COMM_WORLD_LOCAL_RANK",  # MVAPICH2
+        "MPI_LOCALRANKID",
+    )  # Intel MPI / Hydra
 
     def test_each_launcher_variable_is_read(self):
         for var in self.LAUNCHERS:
-            with self.subTest(launcher=var), _env(**{var: '1'}):
-                self.assertEqual(local_rank(), 1, '%s is not consulted' % var)
+            with self.subTest(launcher=var), _env(**{var: "1"}):
+                self.assertEqual(local_rank(), 1, "%s is not consulted" % var)
 
     def test_second_node_maps_to_a_device_that_exists(self):
         """Rank 2 of a 2-node x 2-GPU job. Local rank 0, so device 0 — the first card of
         ITS node. Reading the global rank would return 2 and select a nonexistent device."""
-        for var, size_var in (('OMPI_COMM_WORLD_LOCAL_RANK', 'OMPI_COMM_WORLD_SIZE'),
-                              ('SLURM_LOCALID', 'SLURM_NTASKS')):
-            with self.subTest(launcher=var), _env(**{var: '0', size_var: '4'}):
+        for var, size_var in (
+            ("OMPI_COMM_WORLD_LOCAL_RANK", "OMPI_COMM_WORLD_SIZE"),
+            ("SLURM_LOCALID", "SLURM_NTASKS"),
+        ):
+            with self.subTest(launcher=var), _env(**{var: "0", size_var: "4"}):
                 self.assertEqual(local_rank(), 0)
-                self.assertEqual(launcher_size(), 4,
-                                 'the job is still 4 ranks wide; only the DEVICE is local')
+                self.assertEqual(launcher_size(), 4, "the job is still 4 ranks wide; only the DEVICE is local")
 
     def test_no_launcher_means_not_under_one(self):
         """-1, which `resolved_gpu_device` passes through as the engine's "runtime default".
@@ -77,9 +80,9 @@ class LocalRankIsLocal(unittest.TestCase):
     def test_a_non_integer_value_does_not_crash_the_run(self):
         """Some launchers export empty or placeholder values. Falling through to the next
         variable is right; raising in `resolved_gpu_device` at construction time is not."""
-        with _env(OMPI_COMM_WORLD_LOCAL_RANK='', SLURM_LOCALID='3'):
+        with _env(OMPI_COMM_WORLD_LOCAL_RANK="", SLURM_LOCALID="3"):
             self.assertEqual(local_rank(), 3)
-        with _env(OMPI_COMM_WORLD_LOCAL_RANK='not-a-number'):
+        with _env(OMPI_COMM_WORLD_LOCAL_RANK="not-a-number"):
             self.assertEqual(local_rank(), -1)
 
 
@@ -88,15 +91,17 @@ class LauncherSize(unittest.TestCase):
     preflight. Under-reporting silently disables all three; over-reporting imports mpi4py in a
     serial run, which calls MPI_Init_thread and takes co-ownership of MPI_Finalize."""
 
-    LAUNCHERS = ('OMPI_COMM_WORLD_SIZE',    # OpenMPI
-                 'PMI_SIZE',                # PMI-1/2, Intel MPI, some srun builds
-                 'SLURM_NTASKS',            # srun
-                 'MV2_COMM_WORLD_SIZE')     # MVAPICH2
+    LAUNCHERS = (
+        "OMPI_COMM_WORLD_SIZE",  # OpenMPI
+        "PMI_SIZE",  # PMI-1/2, Intel MPI, some srun builds
+        "SLURM_NTASKS",  # srun
+        "MV2_COMM_WORLD_SIZE",
+    )  # MVAPICH2
 
     def test_each_launcher_variable_is_read(self):
         for var in self.LAUNCHERS:
-            with self.subTest(launcher=var), _env(**{var: '8'}):
-                self.assertEqual(launcher_size(), 8, '%s is not consulted' % var)
+            with self.subTest(launcher=var), _env(**{var: "8"}):
+                self.assertEqual(launcher_size(), 8, "%s is not consulted" % var)
 
     def test_no_launcher_reads_as_serial(self):
         with _env():
@@ -106,11 +111,11 @@ class LauncherSize(unittest.TestCase):
         """An unrecognised launcher must read as 1, restoring exactly the pre-broadcast
         behaviour, rather than assuming parallel and importing mpi4py under a launcher that
         never initialised MPI."""
-        with _env(SOME_FUTURE_LAUNCHER_SIZE='4'):
+        with _env(SOME_FUTURE_LAUNCHER_SIZE="4"):
             self.assertEqual(launcher_size(), 1)
 
     def test_zero_and_garbage_clamp_to_serial(self):
-        for value in ('0', '-1', 'x'):
+        for value in ("0", "-1", "x"):
             with self.subTest(value=value), _env(OMPI_COMM_WORLD_SIZE=value):
                 self.assertEqual(launcher_size(), 1)
 
@@ -122,23 +127,26 @@ class SerialNeverTouchesMPI(unittest.TestCase):
 
     def test_no_launcher_resolves_to_none_without_importing_mpi4py(self):
         import sys
-        with _env():
-            # Poison the import: reaching for mpi4py here is the bug being gated.
-            with mock.patch.dict(sys.modules, {'mpi4py': None}):
-                self.assertIsNone(_resolve_comm(None))
+
+        # Poison the import: reaching for mpi4py here is the bug being gated.
+        with _env(), mock.patch.dict(sys.modules, {"mpi4py": None}):
+            self.assertIsNone(_resolve_comm(None))
 
     def test_an_explicit_size_one_communicator_is_serial_too(self):
         """A sub-communicator of size 1 — the documented way to run a single-rank reference
         inside a multi-rank job — must disable the collectives, not just shrink them."""
+
         class _Comm:
             def Get_size(self):
                 return 1
+
         self.assertIsNone(_resolve_comm(_Comm()))
 
     def test_a_real_communicator_is_passed_through(self):
         class _Comm:
             def Get_size(self):
                 return 2
+
         comm = _Comm()
         self.assertIs(_resolve_comm(comm), comm)
 
@@ -154,40 +162,40 @@ class LayoutFaults(unittest.TestCase):
     """
 
     def test_a_clean_two_rank_node_has_no_faults(self):
-        peers = [(0, 0, 2, '0000:1a:00.0'), (1, 1, 2, '0000:1b:00.0')]
+        peers = [(0, 0, 2, "0000:1a:00.0"), (1, 1, 2, "0000:1b:00.0")]
         self.assertEqual(_layout_faults(peers, 2), ([], [], []))
 
     def test_an_ordinal_past_the_visible_set(self):
-        peers = [(0, 0, 1, '0000:1a:00.0'), (1, 1, 1, '')]
+        peers = [(0, 0, 1, "0000:1a:00.0"), (1, 1, 1, "")]
         over, _, _ = _layout_faults(peers, 2)
         self.assertEqual([p[0] for p in over], [1])
 
     def test_two_ranks_on_one_card(self):
         """Ordinals differ, the card does not. Under CUDA_VISIBLE_DEVICES the ordinals are
         both 0 and only the bus id tells the two apart (issue #9)."""
-        peers = [(0, 0, 2, '0000:1a:00.0'), (1, 0, 2, '0000:1a:00.0')]
+        peers = [(0, 0, 2, "0000:1a:00.0"), (1, 0, 2, "0000:1a:00.0")]
         _, dup, _ = _layout_faults(peers, 2)
-        self.assertEqual(dup, ['0000:1a:00.0'])
+        self.assertEqual(dup, ["0000:1a:00.0"])
 
     def test_unresolved_devices_are_a_fault_not_a_clean_node(self):
         """device = -1 on every rank: no launcher variable to derive an ordinal from. The bus
         ids come back empty, so this used to fall through every filter and report a clean
         layout, after which the engine puts all of them on card 0."""
-        peers = [(0, -1, 2, ''), (1, -1, 2, '')]
+        peers = [(0, -1, 2, ""), (1, -1, 2, "")]
         over, dup, blind = _layout_faults(peers, 2)
         self.assertEqual((over, dup), ([], []))
         self.assertEqual([p[0] for p in blind], [0, 1])
 
     def test_a_driver_reporting_no_devices_is_a_fault_too(self):
-        peers = [(0, 0, 0, ''), (1, 1, 0, '')]
+        peers = [(0, 0, 0, ""), (1, 1, 0, "")]
         _, _, blind = _layout_faults(peers, 2)
         self.assertEqual([p[0] for p in blind], [0, 1])
 
     def test_a_lone_rank_cannot_share_a_card(self):
         """One rank on the node shares with nobody, so an unnamed card is not a fault: a
         single-rank run landing on the default device is the ordinary case."""
-        self.assertEqual(_layout_faults([(0, -1, 0, '')], 1), ([], [], []))
+        self.assertEqual(_layout_faults([(0, -1, 0, "")], 1), ([], [], []))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

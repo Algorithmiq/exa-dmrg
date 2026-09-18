@@ -2,10 +2,9 @@
 
 import os
 
+import _dmrg_mpo as _dmrg
 import numpy as np
 import pytest
-
-import _dmrg_mpo as _dmrg
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -20,7 +19,7 @@ def test_h2_from_fcidump():
 
 
 def test_h4_from_pyscf():
-    pyscf = pytest.importorskip("pyscf")
+    pytest.importorskip("pyscf")
     from pyscf import ao2mo, fci, gto, scf
 
     mol = gto.M(

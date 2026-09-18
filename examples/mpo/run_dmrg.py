@@ -7,10 +7,11 @@ The block-sparse backend (default) handles small molecules quickly; see
 run_n2.py for a 10-orbital example.
 """
 
-import numpy as np
-from pyscf import ao2mo, fci, gto, scf
+from __future__ import annotations
 
 import _dmrg_mpo as _dmrg
+import numpy as np
+from pyscf import ao2mo, fci, gto, scf
 
 
 def main():

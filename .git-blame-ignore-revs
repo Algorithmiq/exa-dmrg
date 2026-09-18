@@ -1,3 +1,6 @@
 # Revisions git blame should look through (git config blame.ignoreRevsFile .git-blame-ignore-revs).
 # style: format every C/C++/CUDA file with the repository .clang-format
 c9f93e8df2ac82bbbe210535e219e12cbe9bc006
+
+# style: ruff-format the Python tree and take the safe autofixes
+c92c23c5908081b2d9357e9bdc1a1e9304b31374

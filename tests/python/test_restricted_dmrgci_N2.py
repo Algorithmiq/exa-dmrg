@@ -18,12 +18,11 @@ Two adaptations:
 
 import unittest
 
-from pyscf import gto, mcscf, scf
-
 from _common import requires_engine
 from gpu_dmrg_scf import DMRGCI, DMRGSCF
+from pyscf import gto, mcscf, scf
 
-E_REF = -108.913786407955          # dmrgscf's own reference for this system
+E_REF = -108.913786407955  # dmrgscf's own reference for this system
 
 b = 1.4
 mol = gto.Mole()
@@ -31,9 +30,12 @@ mol.build(
     verbose=0,
     output=None,
     atom=[
-        ['N', (0.000000, 0.000000, -b / 2)],
-        ['N', (0.000000, 0.000000,  b / 2)], ],
-    basis={'N': 'ccpvdz', },
+        ["N", (0.000000, 0.000000, -b / 2)],
+        ["N", (0.000000, 0.000000, b / 2)],
+    ],
+    basis={
+        "N": "ccpvdz",
+    },
 )
 m = scf.RHF(mol)
 m.conv_tol = 1e-12
@@ -69,7 +71,7 @@ class KnownValues(unittest.TestCase):
         converged" (casci.py:1172 does `numpy.all(fcisolver.converged)`)."""
         mc = mcscf.CASCI(m, 4, 4)
         mc.fcisolver = DMRGCI(mol)
-        mc.fcisolver.e_conv = 0.0          # criterion off
+        mc.fcisolver.e_conv = 0.0  # criterion off
         mc.casci()
         self.assertTrue(mc.fcisolver.converged)
 

@@ -13,7 +13,7 @@ Nine combinations, one active-space size, one basis. What each column buys:
   `ncore` and a 4-fold PACKED ERI; UHF gives `mcscf.UCASCI` with a tuple `ncore` and three
   DENSE `norb**4` blocks. So the matrix exercises `_normalize_integrals` both ways on three
   different sectors, and `DMRGCASCI`'s dispatch on the mean field along with it.
-- **the multiplicity picks the `(N, 2Sz)` sector**, including `2Sz != 0` where α and β block
+- **the multiplicity picks the `(N, 2Sz)` sector**, including `2Sz != 0` where alpha and beta block
   structures genuinely differ.
 - `scf.RHF` is asked for in all three cases ON PURPOSE: it is a dispatcher that silently
   returns ROHF when `mol.spin != 0`. The premise is asserted rather than assumed, because if
@@ -48,23 +48,21 @@ ceiling, which is what this file uses, all nine cells are clean.
 import unittest
 
 import numpy
+from _common import assert_entanglement_consistent, rdm_energy_residual, rdm_tolerance, requires_engine
+from gpu_dmrg_scf import DMRGCASCI, spin_square
 from pyscf import gto, mcscf, scf
 
-from _common import (assert_entanglement_consistent, rdm_energy_residual, rdm_tolerance,
-                     requires_engine)
-from gpu_dmrg_scf import DMRGCASCI, spin_square
-
 NCAS = 6
-MAX_BOND = 4 ** (NCAS // 2)              # 64: exact for 6 active orbitals, so dw == 0
-BASIS = '6-31G'
+MAX_BOND = 4 ** (NCAS // 2)  # 64: exact for 6 active orbitals, so dw == 0
+BASIS = "6-31G"
 
 #           label         geometry                          spin  active electrons  S(S+1)
 SYSTEMS = {
-    'N2 singlet': ('N 0 0 0; N 0 0 1.1',                       0, 6, 0.00),
-    'OH doublet': ('O 0 0 0; H 0 0 .97',                       1, 7, 0.75),
-    'O2 triplet': ('O 0 0 .604; O 0 0 -.604',                  2, 8, 2.00),
+    "N2 singlet": ("N 0 0 0; N 0 0 1.1", 0, 6, 0.00),
+    "OH doublet": ("O 0 0 0; H 0 0 .97", 1, 7, 0.75),
+    "O2 triplet": ("O 0 0 .604; O 0 0 -.604", 2, 8, 2.00),
 }
-REFERENCES = ('RHF', 'ROHF', 'UHF')
+REFERENCES = ("RHF", "ROHF", "UHF")
 
 _MF_CACHE = {}
 _CASE_CACHE = {}
@@ -124,7 +122,7 @@ class ReferenceDispatch(unittest.TestCase):
         something you can ask for. Three rows of this matrix depend on knowing that."""
         for label, (atom, spin, _, _) in SYSTEMS.items():
             with self.subTest(system=label):
-                mf = mean_field(label, 'RHF')
+                mf = mean_field(label, "RHF")
                 if spin == 0:
                     self.assertIsInstance(mf, scf.hf.RHF)
                     self.assertNotIsInstance(mf, scf.rohf.ROHF)
@@ -134,14 +132,13 @@ class ReferenceDispatch(unittest.TestCase):
     def test_uhf_is_always_unrestricted(self):
         for label in SYSTEMS:
             with self.subTest(system=label):
-                self.assertIsInstance(mean_field(label, 'UHF'), scf.uhf.UHF)
+                self.assertIsInstance(mean_field(label, "UHF"), scf.uhf.UHF)
 
     def test_rhf_and_rohf_agree_for_a_closed_shell(self):
         """ROHF reduces to RHF at `spin = 0`, so those two rows are the same calculation and
         must give the same reference energy — which is why they are expected to give the same
         CAS energy below rather than merely a similar one."""
-        self.assertAlmostEqual(mean_field('N2 singlet', 'RHF').e_tot,
-                               mean_field('N2 singlet', 'ROHF').e_tot, 10)
+        self.assertAlmostEqual(mean_field("N2 singlet", "RHF").e_tot, mean_field("N2 singlet", "ROHF").e_tot, 10)
 
 
 @requires_engine
@@ -150,7 +147,7 @@ class Energies(unittest.TestCase):
 
     def _check(self, label, ref):
         mc, reference = dmrg_case(label, ref)
-        unrestricted = ref == 'UHF'
+        unrestricted = ref == "UHF"
         # The dispatch must have produced the class whose convention we intend to test.
         self.assertIsInstance(mc, mcscf.ucasci.UCASCI if unrestricted else mcscf.casci.CASCI)
         self.assertEqual(isinstance(mc.ncore, (int, numpy.integer)), not unrestricted)
@@ -163,17 +160,17 @@ class Energies(unittest.TestCase):
     def test_singlet(self):
         for ref in REFERENCES:
             with self.subTest(reference=ref):
-                self._check('N2 singlet', ref)
+                self._check("N2 singlet", ref)
 
     def test_doublet(self):
         for ref in REFERENCES:
             with self.subTest(reference=ref):
-                self._check('OH doublet', ref)
+                self._check("OH doublet", ref)
 
     def test_triplet(self):
         for ref in REFERENCES:
             with self.subTest(reference=ref):
-                self._check('O2 triplet', ref)
+                self._check("O2 triplet", ref)
 
     def test_rhf_and_rohf_rows_are_the_same_calculation(self):
         """For every system: `scf.RHF` either IS ROHF (open shell) or reduces to it
@@ -181,8 +178,8 @@ class Energies(unittest.TestCase):
         here would mean the solver is sensitive to something other than the Hamiltonian."""
         for label in SYSTEMS:
             with self.subTest(system=label):
-                a, _ = dmrg_case(label, 'RHF')
-                b, _ = dmrg_case(label, 'ROHF')
+                a, _ = dmrg_case(label, "RHF")
+                b, _ = dmrg_case(label, "ROHF")
                 self.assertAlmostEqual(a.e_tot, b.e_tot, 10)
 
 
@@ -193,7 +190,7 @@ class MeasuredObservables(unittest.TestCase):
     See the module docstring for why this is O2 only and what has to change to widen it.
     """
 
-    SYSTEMS = tuple(SYSTEMS)            # all three; see the module docstring
+    SYSTEMS = tuple(SYSTEMS)  # all three; see the module docstring
 
     def test_rdm_energy_reconstruction(self):
         for label in self.SYSTEMS:
@@ -204,7 +201,7 @@ class MeasuredObservables(unittest.TestCase):
 
     def test_spin_square_matches_pyscf(self):
         """`gpu_dmrg_scf.spin_square` against `mcscf.spin_square` on the pyscf object — the
-        one place the α/β overlap and the core contribution can be checked, and they are only
+        one place the alpha/beta overlap and the core contribution can be checked, and they are only
         both non-trivial for the UHF row."""
         for label in self.SYSTEMS:
             for ref in REFERENCES:
@@ -214,13 +211,13 @@ class MeasuredObservables(unittest.TestCase):
                     self.assertAlmostEqual(ss, mcscf.spin_square(reference)[0], delta=1e-6)
 
     def test_restricted_orbitals_give_a_spin_pure_state(self):
-        """With Cα = Cβ the sector's ground state IS the spin eigenstate, and the SZ engine
+        """With C_alpha = C_beta the sector's ground state IS the spin eigenstate, and the SZ engine
         measures it as such — a result, not an imposed constraint. Also checks that the two
         `spin_square` corrections vanish there, i.e. the bare solver value already equals the
         physical one."""
         for label in self.SYSTEMS:
             ss_exact = SYSTEMS[label][3]
-            for ref in ('RHF', 'ROHF'):
+            for ref in ("RHF", "ROHF"):
                 with self.subTest(system=label, reference=ref):
                     mc, _ = dmrg_case(label, ref)
                     bare = mc.fcisolver.spin_square(mc.ci, NCAS, mc.nelecas)[0]
@@ -236,12 +233,12 @@ class MeasuredObservables(unittest.TestCase):
         for label in self.SYSTEMS:
             ss_exact = SYSTEMS[label][3]
             with self.subTest(system=label):
-                mc, _ = dmrg_case(label, 'UHF')
-                ss_hf = mean_field(label, 'UHF').spin_square()[0]
+                mc, _ = dmrg_case(label, "UHF")
+                ss_hf = mean_field(label, "UHF").spin_square()[0]
                 ss = spin_square(mc)[0]
-                if abs(ss_hf - ss_exact) > 1e-6:            # spin-broken reference
+                if abs(ss_hf - ss_exact) > 1e-6:  # spin-broken reference
                     self.assertGreater(abs(ss - ss_exact), 1e-3)
-                else:                                        # collapsed onto RHF
+                else:  # collapsed onto RHF
                     self.assertAlmostEqual(ss, ss_exact, delta=1e-6)
 
     def test_the_ab_overlap_and_core_corrections_are_never_a_no_op(self):
@@ -251,7 +248,7 @@ class MeasuredObservables(unittest.TestCase):
         0.045 — being spin-pure does not make the same-spatial-basis convention correct."""
         for label in self.SYSTEMS:
             with self.subTest(system=label):
-                mc, _ = dmrg_case(label, 'UHF')
+                mc, _ = dmrg_case(label, "UHF")
                 bare = mc.fcisolver.spin_square(mc.ci, NCAS, mc.nelecas)[0]
                 self.assertGreater(abs(spin_square(mc)[0] - bare), 1e-5)
 
@@ -263,7 +260,6 @@ class MeasuredObservables(unittest.TestCase):
                     assert_entanglement_consistent(self, mc)
 
 
-if __name__ == '__main__':
-    print('multiplicity x reference matrix: %d combinations'
-          % (len(SYSTEMS) * len(REFERENCES)))
+if __name__ == "__main__":
+    print("multiplicity x reference matrix: %d combinations" % (len(SYSTEMS) * len(REFERENCES)))
     unittest.main()

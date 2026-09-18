@@ -50,14 +50,12 @@ Runtime note: one DMRG UCASCI is shared across the fixed-orbital assertions via
 import unittest
 
 import numpy
+from _common import assert_entanglement_consistent, rdm_energy_residual, rdm_tolerance, requires_engine
+from gpu_dmrg_scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
 from pyscf import fci, gto, mcscf, scf
 
-from _common import (assert_entanglement_consistent, rdm_energy_residual, rdm_tolerance,
-                     requires_engine)
-from gpu_dmrg_scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
-
 NCAS, NELECAS = 4, (4, 2)
-MAX_BOND = 4 ** (NCAS // 2)              # 16: exact for 4 active orbitals, so dw == 0
+MAX_BOND = 4 ** (NCAS // 2)  # 16: exact for 4 active orbitals, so dw == 0
 
 # All verified against this pyscf (2.14.0). The CASCI value is exact: mcscf.UCASCI and
 # fci.direct_uhf agree on it to 0.0e+00. The CASSCF value is pyscf's own converged UCASSCF at
@@ -66,16 +64,17 @@ MAX_BOND = 4 ** (NCAS // 2)              # 16: exact for 4 active orbitals, so d
 # drift in the *reference* surfaces as a named failure instead of two of our own numbers
 # quietly agreeing with each other.
 E_UCASCI_REF = -149.604574002201
-SS_UCASCI_REF = 3.935114                 # mcscf.spin_square: TOTAL (active + core), not active
+SS_UCASCI_REF = 3.935114  # mcscf.spin_square: TOTAL (active + core), not active
 E_UCASSCF_REF = -149.612536060783
 SS_UCASSCF_REF = 3.910521
-E_CASCI_ON_UHF_ORBITALS = -149.498308495597    # the restricted-class trap, 1.1e-01 higher
+E_CASCI_ON_UHF_ORBITALS = -149.498308495597  # the restricted-class trap, 1.1e-01 higher
 
 mol = gto.Mole()
 mol.atom = [
-    ["O", (0., 0.,  0.7)],
-    ["O", (0., 0., -0.7)], ]
-mol.basis = 'cc-pvdz'
+    ["O", (0.0, 0.0, 0.7)],
+    ["O", (0.0, 0.0, -0.7)],
+]
+mol.basis = "cc-pvdz"
 mol.spin = 2
 mol.verbose = 0
 mol.build()
@@ -100,8 +99,7 @@ class UnrestrictedCASCI(unittest.TestCase):
         cls.ref.kernel()
         (h1a, h1b), ecore = cls.ref.get_h1eff()
         cls.h1, cls.g2, cls.ecore = (h1a, h1b), cls.ref.get_h2eff(), float(ecore)
-        cls.e_fci, cls.civec = fci.direct_uhf.kernel(
-            cls.h1, cls.g2, NCAS, cls.ref.nelecas, ecore=cls.ecore)
+        cls.e_fci, cls.civec = fci.direct_uhf.kernel(cls.h1, cls.g2, NCAS, cls.ref.nelecas, ecore=cls.ecore)
 
         # dav_rtol tightened from its 1e-7 default because this file compares RDMs
         # ELEMENTWISE against exact FCI, and the Davidson residual is what caps that: at the
@@ -109,8 +107,9 @@ class UnrestrictedCASCI(unittest.TestCase):
         # seen at 2.3e-07 — enough to make a 1e-7 assertion fail intermittently. At 1e-9 the
         # measured accuracy is ~2e-10 (python/VALIDATION.md §6), so the tolerances below have
         # real margin. The energy needs none of this; it is second order in the same error.
-        cls.mc = DMRGCASCI(m, NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10,
-                           solver_kwargs={'tuning': {'dav_rtol': 1e-9}})
+        cls.mc = DMRGCASCI(
+            m, NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10, solver_kwargs={"tuning": {"dav_rtol": 1e-9}}
+        )
         cls.mc.verbose = 0
         cls.mc.kernel()
 
@@ -152,13 +151,15 @@ class UnrestrictedCASCI(unittest.TestCase):
         """All five blocks against the exact oracle. `make_rdm12s` is the only RDM entry
         point UCASSCF uses, so an error in one block would corrupt its orbital gradient while
         leaving the energy untouched."""
-        (dm1a, dm1b), (dm2aa, dm2ab, dm2bb) = self.mc.fcisolver.make_rdm12s(
-            self.mc.ci, NCAS, self.mc.nelecas)
-        (fa, fb), (faa, fab, fbb) = fci.direct_uhf.make_rdm12s(
-            self.civec, NCAS, self.ref.nelecas)
-        for name, got, want in (('dm1a', dm1a, fa), ('dm1b', dm1b, fb),
-                                ('dm2aa', dm2aa, faa), ('dm2ab', dm2ab, fab),
-                                ('dm2bb', dm2bb, fbb)):
+        (dm1a, dm1b), (dm2aa, dm2ab, dm2bb) = self.mc.fcisolver.make_rdm12s(self.mc.ci, NCAS, self.mc.nelecas)
+        (fa, fb), (faa, fab, fbb) = fci.direct_uhf.make_rdm12s(self.civec, NCAS, self.ref.nelecas)
+        for name, got, want in (
+            ("dm1a", dm1a, fa),
+            ("dm1b", dm1b, fb),
+            ("dm2aa", dm2aa, faa),
+            ("dm2ab", dm2ab, fab),
+            ("dm2bb", dm2bb, fbb),
+        ):
             with self.subTest(block=name):
                 numpy.testing.assert_allclose(got, want, atol=1e-7, rtol=0)
 
@@ -178,15 +179,13 @@ class UnrestrictedCASCI(unittest.TestCase):
     def test_make_rdm12_is_the_spin_trace_of_make_rdm12s(self):
         """Nothing on this path calls `make_rdm12`, but it must stay consistent:
         `dm2ba[p,q,r,s] = dm2ab[r,s,p,q]`, hence a transpose rather than a fourth block."""
-        (dm1a, dm1b), (dm2aa, dm2ab, dm2bb) = self.mc.fcisolver.make_rdm12s(
-            self.mc.ci, NCAS, self.mc.nelecas)
+        (dm1a, dm1b), (dm2aa, dm2ab, dm2bb) = self.mc.fcisolver.make_rdm12s(self.mc.ci, NCAS, self.mc.nelecas)
         dm1, dm2 = self.mc.fcisolver.make_rdm12(self.mc.ci, NCAS, self.mc.nelecas)
         numpy.testing.assert_allclose(dm1, dm1a + dm1b, atol=1e-12, rtol=0)
-        numpy.testing.assert_allclose(
-            dm2, dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1), atol=1e-12, rtol=0)
+        numpy.testing.assert_allclose(dm2, dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1), atol=1e-12, rtol=0)
 
     def test_spin_square_needs_the_ab_overlap_and_the_core(self):
-        """With UHF orbitals Cα ≠ Cβ, so the solver's own same-spatial-basis measurement is
+        """With UHF orbitals C_alpha != C_beta, so the solver's own same-spatial-basis measurement is
         not the physical ⟨S²⟩ — and a core that looks doubly occupied is spin-broken too.
         `gpu_dmrg_scf.spin_square` adds both corrections; `mcscf.spin_square` cannot be used
         at all (addons.py:833 builds RDMs from `mc.ci` as a dense vector)."""
@@ -204,8 +203,8 @@ class UnrestrictedCASCI(unittest.TestCase):
         point of pyscf's own example. The engine is SZ, so this is measured rather than
         imposed; asserting it keeps that scope honest instead of assuming a triplet."""
         ss = spin_square(self.mc)[0]
-        self.assertGreater(ss, 2.0 + 1e-3)          # an exact triplet would give 2.0
-        self.assertLess(ss, 6.0)                    # ... but this is no quintet either
+        self.assertGreater(ss, 2.0 + 1e-3)  # an exact triplet would give 2.0
+        self.assertLess(ss, 6.0)  # ... but this is no quintet either
 
     def test_entanglement_diagnostics_consistent(self):
         """Ties the entropy pass to the RDM pass — see `assert_entanglement_consistent`."""
@@ -218,7 +217,7 @@ class UnrestrictedCASCI(unittest.TestCase):
         mc = mcscf.UCASCI(m, NCAS, NELECAS)
         mc.fcisolver = DMRGCI(mol, max_bond=MAX_BOND)
         mc.verbose = 0
-        mc.fcisolver.e_conv = 0.0                   # criterion off
+        mc.fcisolver.e_conv = 0.0  # criterion off
         mc.kernel()
         self.assertTrue(mc.fcisolver.converged)
 
@@ -240,8 +239,7 @@ class UnrestrictedCASSCF(unittest.TestCase):
     def _check(self, mc, e_pyscf):
         self.assertAlmostEqual(mc.e_tot, e_pyscf, 8)
         self.assertAlmostEqual(mc.e_tot, E_UCASSCF_REF, 8)
-        self.assertLess(mc.e_tot, self.e_casci,
-                        'orbital optimization must lower the fixed-orbital CASCI energy')
+        self.assertLess(mc.e_tot, self.e_casci, "orbital optimization must lower the fixed-orbital CASCI energy")
         self.assertLess(rdm_energy_residual(mc), rdm_tolerance(mc))
         self.assertAlmostEqual(spin_square(mc)[0], SS_UCASSCF_REF, delta=1e-4)
 
@@ -299,12 +297,11 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
     (measured 1.8e-15).
     """
 
-    EDGE_BOND = 256                       # 4**(4//2) = 256: exact for four active orbitals
+    EDGE_BOND = 256  # 4**(4//2) = 256: exact for four active orbitals
 
     @classmethod
     def setUpClass(cls):
-        cls.mol = gto.M(atom='H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7',
-                        basis='sto-3g', spin=0, verbose=0)
+        cls.mol = gto.M(atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", spin=0, verbose=0)
         cls.nao = cls.mol.nao_nr()
         cls.rhf = scf.RHF(cls.mol)
         cls.rhf.verbose = 0
@@ -332,12 +329,16 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
         try:
             mc.kernel()
             self.assertAlmostEqual(
-                mc.e_tot, e_ref, 10,
-                'ncas=%d nelecas=%s ncore=%s: DMRG %.12f vs pyscf %.12f'
-                % (ncas, nelecas, ncore, mc.e_tot, e_ref))
-            self.assertEqual(mc.fcisolver.discarded_weight(), 0.0,
-                             'max_bond=%d is the exact ceiling here, so nothing may be '
-                             'discarded' % self.EDGE_BOND)
+                mc.e_tot,
+                e_ref,
+                10,
+                "ncas=%d nelecas=%s ncore=%s: DMRG %.12f vs pyscf %.12f" % (ncas, nelecas, ncore, mc.e_tot, e_ref),
+            )
+            self.assertEqual(
+                mc.fcisolver.discarded_weight(),
+                0.0,
+                "max_bond=%d is the exact ceiling here, so nothing may be discarded" % self.EDGE_BOND,
+            )
             return mc
         finally:
             mc.fcisolver.cleanup()
@@ -350,14 +351,16 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
         `(ncore, nelecas)` pair, so the two must be chosen together —
         `nelecas = (nelec_a - ncore_a, nelec_b - ncore_b)`.
         """
-        mol = gto.M(atom='O 0 0 0; H 0 0 .97', basis='6-31g', spin=1, verbose=0)
+        mol = gto.M(atom="O 0 0 0; H 0 0 .97", basis="6-31g", spin=1, verbose=0)
         mf = scf.UHF(mol)
         mf.verbose = 0
         mf.conv_tol = 1e-12
         mf.kernel()
-        for ncore, nelecas in (((2, 2), (3, 2)),        # symmetric control
-                               ((2, 1), (3, 3)),        # alpha freezes one more
-                               ((1, 2), (4, 2))):       # beta freezes one more
+        for ncore, nelecas in (
+            ((2, 2), (3, 2)),  # symmetric control
+            ((2, 1), (3, 3)),  # alpha freezes one more
+            ((1, 2), (4, 2)),
+        ):  # beta freezes one more
             with self.subTest(ncore=ncore, nelecas=nelecas):
                 ref = mcscf.UCASCI(mf, 4, nelecas)
                 ref.verbose = 0
@@ -375,9 +378,11 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
                     ha, hb = mc.get_h1eff()[0]
                     if ncore[0] != ncore[1]:
                         self.assertGreater(
-                            numpy.abs(numpy.asarray(ha) - numpy.asarray(hb)).max(), 1e-2,
-                            'the two h1eff blocks are nearly identical, so this case does '
-                            'not actually exercise a spin-asymmetric core')
+                            numpy.abs(numpy.asarray(ha) - numpy.asarray(hb)).max(),
+                            1e-2,
+                            "the two h1eff blocks are nearly identical, so this case does "
+                            "not actually exercise a spin-asymmetric core",
+                        )
                 finally:
                     mc.fcisolver.cleanup()
 
@@ -396,6 +401,6 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
         self._compare(mcscf.UCASCI, self.uhf, 3, (2, 2), ncore=(0, 0))
 
 
-if __name__ == '__main__':
-    print('Unrestricted (UHF-based) tests for O2 triplet CAS(%d,%s)' % (NCAS, NELECAS))
+if __name__ == "__main__":
+    print("Unrestricted (UHF-based) tests for O2 triplet CAS(%d,%s)" % (NCAS, NELECAS))
     unittest.main()

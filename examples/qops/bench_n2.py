@@ -7,12 +7,13 @@ Run inside the container:
     ./scripts/dev.sh exec 'PYTHONPATH=build python -u examples/qops/bench_n2.py'
 """
 
+from __future__ import annotations
+
 import time
 
+import _dmrg_qops as q
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
-
-import _dmrg_qops as q
 
 # Equilibrium-ish N2.
 mol = gto.M(atom="N 0 0 0; N 0 0 1.10", basis="sto-3g", spin=0, verbose=0)
@@ -31,17 +32,18 @@ e_fci, _ = cisolver.kernel(h1e, g2e, norb, nelec, ecore=ecore)
 print(f"FCI (exact) = {e_fci:.10f}", flush=True)
 
 # Optional Block2 cross-check (set BENCH_BLOCK2=1; off by default for fast iteration).
-import os
+import os  # noqa: E402 -- deliberately here, not at the top
+
 if os.getenv("BENCH_BLOCK2"):
     from pyblock2.driver.core import DMRGDriver, SymmetryTypes
 
     drv = DMRGDriver(symm_type=SymmetryTypes.SZ, n_threads=4)
     drv.initialize_system(n_sites=norb, n_elec=nelec, spin=two_sz)
-    mpo = drv.get_qc_mpo(h1e=drv.unpack_h1e(h1e) if hasattr(drv, "unpack_h1e") else h1e,
-                         g2e=g2e, ecore=ecore, iprint=0)
+    mpo = drv.get_qc_mpo(h1e=drv.unpack_h1e(h1e) if hasattr(drv, "unpack_h1e") else h1e, g2e=g2e, ecore=ecore, iprint=0)
     ket = drv.get_random_mps(tag="KET", bond_dim=200)
-    e_b2 = drv.dmrg(mpo, ket, n_sweeps=10, bond_dims=[200] * 10,
-                    noises=[1e-4] * 5 + [0.0] * 5, thrds=[1e-10] * 10, iprint=0)
+    e_b2 = drv.dmrg(
+        mpo, ket, n_sweeps=10, bond_dims=[200] * 10, noises=[1e-4] * 5 + [0.0] * 5, thrds=[1e-10] * 10, iprint=0
+    )
     print(f"Block2 (M=200) = {e_b2:.10f}  dE_FCI={e_b2 - e_fci:+.2e}", flush=True)
 
 # qops (complementary-operator-like) engine at SMALL bond dimensions (fast, for debugging). Must stay
@@ -54,6 +56,8 @@ for M, sw in [(10, 4), (20, 4), (30, 5)]:
     t = time.time()
     e, dw = drv.compute(M, sw)
     flag = "  <-- BELOW FCI (BUG)" if e < e_fci - 1e-9 else ""
-    print(f"qops M={M:3d} sw={sw:2d}: E={e:.10f}  dE_FCI={e - e_fci:+.3e}  dw={dw:.1e}  "
-          f"[{time.time() - t:.1f}s]{flag}", flush=True)
+    print(
+        f"qops M={M:3d} sw={sw:2d}: E={e:.10f}  dE_FCI={e - e_fci:+.3e}  dw={dw:.1e}  [{time.time() - t:.1f}s]{flag}",
+        flush=True,
+    )
 drv.cleanup()
