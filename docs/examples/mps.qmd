@@ -142,6 +142,8 @@ $(n_\alpha, n_\beta)$ — which puts $\beta$ before $\alpha$. `from_quimb` resto
 naive read swaps the two and keeps the norm.
 
 Both libraries are optional, and the gate reports Skipped rather than green without them.
+[`07-hand_it_to_quimb.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/examples/python/mps/07-hand_it_to_quimb.py)
+runs the conversion and prints the charges, the duals and the contracted amplitudes.
 
 ## Not here yet
 

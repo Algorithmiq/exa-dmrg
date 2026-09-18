@@ -42,6 +42,7 @@ each of these can do with a chain.
 | `04-guess_from_determinants.py` | a guess written by hand, and the one constraint on it |
 | `05-start_a_run_from_a_file.py` | start a fresh run from a stored chain, against a cold start |
 | `06-export_the_engine_state.py` | take the engine's converged state out and measure it |
+| `07-hand_it_to_quimb.py` | the chain as a quimb network of symmray fermionic arrays |
 
 ## The engine directly
 

@@ -899,14 +899,15 @@ decided by (N, 2Sz) conservation, not by the bond dimension, so truncation makes
 smaller rather than fewer. The last two rows are the same file because this state's widest
 Schmidt rank is 13 — above that `Dmax` stops binding.
 
-Runnable: [`examples/python/mps/`](../examples/python/mps/) — seven short ones, all on
-H2O/STO-3G, from `00-save_and_load.py` through `06-export_the_engine_state.py`. Read
+Runnable: [`examples/python/mps/`](../examples/python/mps/) — eight short ones, all on
+H2O/STO-3G, from `00-save_and_load.py` through `07-hand_it_to_quimb.py`. Read
 `02-state_or_isometries.py` first if you only read one. `docs/examples/mps.qmd` is the same
 material as prose.
 
-Gates: `ctest -R mps_io` and `ctest -R mps_state`. Both are pure numpy and take ~1.5 s, and they
-are registered on their own rather than through the pytest directory loop for the same reason
-`ci_to_mps` is: a build failure must not be able to mask them.
+Gates: `ctest -R mps_io`, `ctest -R mps_state` and `ctest -R mps_quimb`. The first two are pure
+numpy and take ~1.5 s; the third skips without quimb and symmray. All three are registered on
+their own rather than through the pytest directory loop for the same reason `ci_to_mps` is: a
+build failure must not be able to mask them.
 
 ### Bond-dimension ladders: drive the session, not the solver
 
