@@ -78,7 +78,7 @@ _SEEK_COMPLETE = 1.0 - 1e-12
 def _walk(tensors: list[np.ndarray], qtot: QN, cutoff: float, max_frontier: int) -> tuple[np.ndarray, np.ndarray]:
     """The search: ``(occ uint8 (ndet, norb), dvals (ndet,))`` in occupation-number order.
 
-    No pyscf, no sign, no ordering — the one piece that moves if this goes to C++.
+    No pyscf, no sign, no ordering.
     """
     norb = len(tensors)
     ntot, sztot = qtot
