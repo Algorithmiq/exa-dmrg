@@ -9,6 +9,7 @@ which orbital each column of the printed determinant refers to.
 Prints the leading determinants three ways (original run, permuted run as the chain holds it,
 permuted run converted back) and then counts how many coefficients agree with pyscf.
 """
+
 from __future__ import annotations
 
 import numpy as np

@@ -10,6 +10,7 @@ a higher lowest eigenvalue.
 Weight climbs quickly and then crawls while the count keeps multiplying. That gap is the reason
 to ask for the leading determinants instead of the vector.
 """
+
 from __future__ import annotations
 
 import numpy as np
