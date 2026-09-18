@@ -19,7 +19,11 @@ empty / α / β / doubly, one row per determinant, plus a coefficient each. An S
 they share every line of code below this point — and therefore every test.
 
 **A chain** is the engine's exchange form: one truncation matrix per site, sites $1..K-2$, in the
-layout `Dmrg.trial_mps()` consumes and `Dmrg.export_mps()` emits. It is a change of basis.
+layout `Dmrg.trial_mps()` consumes and `Dmrg.export_mps()` emits. It is a change of basis, and it
+is a detail of the binding rather than a currency — everything above it passes an `Mps`, and
+`to_chain()` is called at the one call that needs the triples. A chain also carries no record of
+the orbital order it was built under, which is why `ci_guess` takes an `Mps` and refuses a raw
+chain.
 
 **A state** is a wavefunction — every site present, the amplitudes included. `to_fcivec()` and
 `amplitude()` work on one.

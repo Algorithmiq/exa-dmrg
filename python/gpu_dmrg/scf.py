@@ -96,7 +96,6 @@ from .analysis import (
     spin_square,
 )
 from .ci_guess import Guess, build_trial, looks_like_ci_guess
-from .ci_to_mps import Chain
 from .mps_state import Mps
 
 # Imported by name rather than as `utils.x` so they stay module attributes of THIS module:
@@ -705,20 +704,21 @@ class DMRGCI(lib.StreamObject):
         else:
             # A retained MPS beats any CI guess, so the trial is only ever built on the branch
             # that would otherwise start cold — the two never compete.
-            chain = self._build_trial(ci0, h0, g0, norb, (na, nb), log)
+            trial = self._build_trial(ci0, h0, g0, norb, (na, nb), log)
             self.cleanup()  # the session holds at most one MPS
             self._drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
-            if chain is None:
+            if trial is None:
                 e, dw = self._drv.compute(
                     self.max_bond, n_sweeps, warmup_bond=self.warmup_bond, e_conv=e_conv, noise=noise
                 )
             else:
-                e, dw = self._drv.trial_mps(chain, self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
+                # the one place a chain is needed: what the engine's binding takes
+                e, dw = self._drv.trial_mps(trial.to_chain(), self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
         self._mps_key = key
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
 
-    def _build_trial(self, ci0: Guess, h: H1e, g: ERI, norb: int, nelec: tuple[int, int], log: Logger) -> Chain | None:
-        """Resolve ``ci0``/``ci_guess`` and hand it to `ci_guess.build_trial`. Chain, or None.
+    def _build_trial(self, ci0: Guess, h: H1e, g: ERI, norb: int, nelec: tuple[int, int], log: Logger) -> Mps | None:
+        """Resolve ``ci0``/``ci_guess`` and hand it to `ci_guess.build_trial`. An `Mps`, or None.
 
         ``ci0`` wins over the attribute when it is a guess this solver understands, and is
         otherwise ignored — PySCF passes ``mc.ci`` back as ``ci0`` on every CASSCF
@@ -741,7 +741,7 @@ class DMRGCI(lib.StreamObject):
             )
 
         Dmax = min(self.ci_guess_bond or self.max_bond, self.max_bond)
-        chain, ndet, disc = build_trial(
+        trial, ndet, disc = build_trial(
             guess,
             h,
             g,
@@ -754,20 +754,20 @@ class DMRGCI(lib.StreamObject):
             comm=_resolve_comm(self.comm),
             log=log,
         )
-        if chain is None:
+        if trial is None:
             return None
         if ndet is None:
-            log.debug("ci_guess: starting from a pre-built isometry chain (%d sites)", len(chain))
-            if self._order is not None:
-                # A chain is taken in site order and never permuted, so one exported under a
+            log.debug("ci_guess: starting from a pre-built %r", trial)
+            if self._order is not None and trial.order != [int(i) for i in self._order]:
+                # A chain is taken in site order and never permuted, so one built under a
                 # different `reorder` describes a different orbital at every site. The engine
                 # sees only dimensions, which still line up.
                 log.warn(
-                    "ci_guess: a pre-built chain is used as given, but reorder=%r permuted "
-                    "the orbitals for this run. Unless the chain was exported under the "
-                    "same order, every site now describes a different orbital and nothing "
-                    "downstream can detect it.",
+                    "ci_guess: the Mps given is used as given, but reorder=%r permuted the "
+                    "orbitals for this run and the chain's own order is %s. Every site now "
+                    "describes a different orbital and nothing downstream can detect it.",
                     self.reorder,
+                    "unrecorded" if trial.order is None else trial.order,
                 )
         else:
             log.info(
@@ -777,7 +777,7 @@ class DMRGCI(lib.StreamObject):
                 Dmax,
                 disc,
             )
-        return chain
+        return trial
 
     def _noise_schedule(self, n_sweeps: int, e_conv: float, log: Logger, truncate: bool = False) -> list[float]:
         """Validate ``self.noise`` against this call's sweep budget. Returns a list (``[]`` = off).

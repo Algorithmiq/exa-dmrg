@@ -587,7 +587,12 @@ Five forms, all funnelling through one interchange format — the determinant li
 | `[((alpha_str, beta_str), coeff), ...]` | an external selected-CI solver (Dice/Arrow), or a hand-built guess |
 | `(occ, coeff)` | the same list as an `(ndet, ncas)` uint8 occupation array of `0/1/2/3` |
 | dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
-| isometry chain | `Dmrg.export_mps()`, or `ci_to_mps.dets_to_chain(...)` |
+| `Mps` | `Mps.load(path)`, `solver.export_state()`, or `Mps.from_env_chain(drv.export_mps(), norb)` |
+
+A raw `(C, block_qn, kept_qn)` chain raises, pointing at `Mps.from_env_chain`. A chain does not
+record the orbital order it was built under, so one from a `reorder`ed run describes a different
+orbital at every site with the dimensions still lining up; `mps.order` carries it, and the solver
+warns only when it disagrees with the run's.
 
 The two determinant encodings are the same wavefunction and differ only in reach: the bit-string
 form tops out at 64 orbitals — 63 through PySCF, whose `cistring.addrs2str` refuses `norb >= 64`
@@ -812,8 +817,12 @@ mps.to_chain()      mps.save(path)         # what trial_mps takes; the file
 mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
 mps.to_quimb()      Mps.from_quimb(tn)     # a quimb MPS of symmray arrays
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
+mps.order           # site k holds original orbital order[k], or None for orbital order
 mps.sparsity()      mps.canonical_error()  mps.fci_dim()
 ```
+
+`from_ci` takes the same cuts and permutation the guess path uses — `order=`, `max_dets=`,
+`min_coeff=` — and records the order it applied, so a reordered chain can say what it describes.
 
 The solver hands one back rather than a dict of arrays:
 

@@ -110,6 +110,16 @@ class Mps:
         return self.meta.get("origin")
 
     @property
+    def order(self) -> list[int] | None:
+        """Site k holds original orbital ``order[k]``; ``None`` when the chain is in orbital order.
+
+        `reorder_dets` and `reorder_integrals` take the same array. A chain whose order is
+        unrecorded cannot say which orbital a site describes, and nothing downstream can tell.
+        """
+        o = self.meta.get("order")
+        return None if o is None else [int(i) for i in o]
+
+    @property
     def is_measurable(self) -> bool:
         """Whether `to_fcivec`/`amplitude` will run: complete, and not an environment basis."""
         return self.is_complete and self.origin != ENGINE_ENV
@@ -304,14 +314,32 @@ class Mps:
         return cls(tensors, bond_qs, regauged=bool(sys_fresh), gauge_dropped=float(dropped), **meta)
 
     @classmethod
-    def from_ci(cls, dets: Dets, norb: int, Dmax: int | None = None, tol: float = 1e-12, **meta: Any) -> Mps:
+    def from_ci(
+        cls,
+        dets: Dets,
+        norb: int,
+        Dmax: int | None = None,
+        tol: float = 1e-12,
+        order: Sequence[int] | np.ndarray | None = None,
+        max_dets: int | None = None,
+        min_coeff: float = 0.0,
+        **meta: Any,
+    ) -> Mps:
         """From a determinant list, via `ci_to_mps`: the Eq. (13) phase then the per-sector SVD.
 
         ``dets`` is either encoding `ci_to_mps.as_dets` accepts -- PySCF bit strings, or
         ``(occ, coeff)``. `ci_to_mps.cisd_dets` produces one from a (U)CISD without inflating a
         dense vector. The discarded weight lands in ``meta['discarded']``, and ``origin`` in
         ``CI``: this route builds the whole wavefunction, so it may be measured.
+
+        ``order`` permutes the determinants into chain order with the fermionic sign, and is
+        recorded in ``meta['order']``. Pass the SAME array used to permute the integrals.
+        ``max_dets``/``min_coeff`` are `as_dets`' two cuts on the input list.
         """
+        dets = ci_to_mps.as_dets(dets, norb, max_dets=max_dets, min_coeff=min_coeff)
+        if order is not None:
+            dets = ci_to_mps.reorder_dets(dets, order)
+            meta.setdefault("order", [int(i) for i in order])
         occ, coeff = ci_to_mps.ci_encoding(dets, norb)
         tensors, bond_qs, disc = ci_to_mps.dets_to_mps(occ, coeff, norb, Dmax=Dmax, tol=tol)
         meta.setdefault("origin", CI)

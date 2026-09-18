@@ -310,7 +310,13 @@ list:
 | `[((alpha_str, beta_str), coeff), ...]` | an external selected-CI solver (Dice/Arrow), or a hand-built guess |
 | `(occ, coeff)` | the same list as an `(ndet, ncas)` uint8 occupation array of `0/1/2/3` |
 | a dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
-| an isometry chain | `Dmrg.export_mps()` output, or `ci_to_mps.dets_to_chain(...)` |
+| an `Mps` | `Mps.load(path)`, `solver.export_state()`, or `Mps.from_env_chain(drv.export_mps(), norb)` |
+
+A raw `(C, block_qn, kept_qn)` chain is **not** accepted, and passing one raises pointing at
+`Mps.from_env_chain`. A chain carries no record of the orbital order it was built under, so one
+exported from a `reorder`ed run describes a different orbital at every site while every dimension
+still lines up. `Mps` carries the order (`mps.order`), and the solver warns only when it actually
+disagrees with the run's.
 
 The two determinant encodings are the same wavefunction — coefficients in PySCF's spin-grouped
 convention either way — and differ only in reach. **The bit-string form tops out at 64
@@ -318,7 +324,7 @@ orbitals, and at 63 through PySCF**, whose `cistring.addrs2str` refuses `norb >=
 whose `make_strings` returns occupation *lists* above it; passing a wider one warns. The
 occupation array has no width limit, and is what an external SCI code emits anyway.
 
-PySCF's own `ci0` argument accepts the same five and overrides the attribute for one call. It is
+PySCF's own `ci0` argument accepts the same forms and overrides the attribute for one call. It is
 **ignored** when it is anything else, because CASSCF hands `mc.ci` straight back as `ci0` and for
 this solver that is an opaque token — raising would make `ci_guess` unusable under CASSCF, which
 is where it matters most.

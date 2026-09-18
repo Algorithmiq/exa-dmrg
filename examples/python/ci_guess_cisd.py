@@ -26,6 +26,7 @@ import numpy
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
 
 from gpu_dmrg import ci_to_mps
+from gpu_dmrg.mps_state import Mps
 from gpu_dmrg.utils import _import_qops
 from gpu_dmrg_scf import DMRGCI
 from pyscf import ao2mo, ci, fci, gto, lib, scf
@@ -75,7 +76,7 @@ for Dmax in (16, 8, 4):
 
 # ---- 2. the engine: trial_mps against a cold start
 q = _import_qops()
-chain, _ = ci_to_mps.dets_to_chain(dets, norb, Dmax=M)
+chain = Mps.from_ci(dets, norb, Dmax=M).to_chain()  # the binding takes the triples, not the object
 
 
 def engine(trial, n_sweeps, e_conv=0.0):

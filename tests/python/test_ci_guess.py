@@ -35,6 +35,7 @@ from gpu_dmrg import (
     ci_guess,
     ci_to_mps,
 )
+from gpu_dmrg.mps_state import Mps
 from gpu_dmrg_scf import DMRGCI
 
 MAX_BOND = 16
@@ -169,7 +170,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_every_input_form_produces_the_same_chain(self):
         """Internal CISD, a determinant list in either encoding, a dense CI vector and a
-        pre-built chain must all arrive at the engine as the same chain.
+        pre-built `Mps` must all arrive at the engine as the same chain.
 
         This is the property that makes the determinant list a real interchange format rather
         than four parallel code paths that happen to work: if they can diverge, only one of them
@@ -183,7 +184,6 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         comparing them element-wise means nothing. Truncation has its own tests; this one is
         about the five forms agreeing, so the ambiguity is removed rather than tolerated.
         """
-        chain0, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
         occ = ci_to_mps.as_dets(self.dets, self.norb)
         seen = {}
         for label, guess in (
@@ -191,7 +191,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
             ("dets", self.dets),
             ("occ", occ),
             ("civec", self.civec),
-            ("chain", chain0),
+            ("mps", Mps.from_ci(self.dets, self.norb, Dmax=TRIAL_BOND)),
         ):
             call = self.solve(ci_guess=guess)
             self.assertEqual(call["kind"], "trial_mps", msg=f"{label} did not take a trial")
@@ -308,31 +308,40 @@ class CiGuessReachesTheEngine(unittest.TestCase):
             shapes(self.solve(ci_guess=self.dets, ci_guess_tol=1e-10)["chain"]),
         )
 
-    def _chain_under_reorder(self, reorder):
-        """Feed a pre-built chain to a run whose orbitals this solver permutes, and return
-        what it logged on the way."""
+    def _mps_under_reorder(self, reorder, order=None):
+        """Feed a pre-built `Mps` to a run whose orbitals this solver permutes, and return
+        what it logged on the way. ``order`` is the one the guess itself was built under."""
         from pyscf import lib
 
-        chain0, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
+        trial = Mps.from_ci(self.dets, self.norb, Dmax=TRIAL_BOND, order=order)
         s = DMRGCI(self.mol)
         s.max_bond, s.warmup_bond, s.n_sweeps = MAX_BOND, WARMUP_BOND, 4
-        s.reorder, s.ci_guess = reorder, chain0
+        s.reorder, s.ci_guess = reorder, trial
         s.stdout, s.verbose = io.StringIO(), lib.logger.INFO
         StubDmrg.calls = []
         s.kernel(self.h1e, self.eri, self.norb, self.nelec, ecore=0.0)
+        self.last_solver = s
         return s.stdout.getvalue()
 
-    def test_a_pre_built_chain_under_a_reorder_is_warned_about(self):
-        """A chain is taken in site order and never permuted. One exported from a `reorder='off'`
-        run then describes a different orbital at every site, and the engine sees only the
-        dimensions, which still line up — so nothing downstream can catch it."""
-        out = self._chain_under_reorder("fiedler")
-        self.assertIn("pre-built chain", out)
+    def test_a_pre_built_mps_under_a_reorder_is_warned_about(self):
+        """A guess is taken in site order and never permuted. One built under a different order
+        describes a different orbital at every site, and the engine sees only the dimensions,
+        which still line up — so nothing downstream can catch it."""
+        out = self._mps_under_reorder("fiedler")
+        self.assertIn("used as given", out)
         self.assertIn("fiedler", out)
 
     def test_and_not_warned_about_when_nothing_was_permuted(self):
         """The negative control: no permutation, no warning, or it is noise on the common path."""
-        self.assertNotIn("pre-built chain is used as given", self._chain_under_reorder("off"))
+        self.assertNotIn("used as given", self._mps_under_reorder("off"))
+
+    def test_and_not_warned_about_when_the_two_orders_agree(self):
+        """What `mps.order` buys. A guess built under the run's own permutation is not suspect,
+        and before the order travelled with the object it was warned about anyway."""
+        self._mps_under_reorder("fiedler")
+        order = self.last_solver._order
+        self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
+        self.assertNotIn("used as given", self._mps_under_reorder("fiedler", order=order))
 
     # ------------------------------------------------------------ the ci0 channel
 
@@ -356,6 +365,13 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         """A string is unambiguous user intent, so a typo must not silently start cold."""
         with self.assertRaisesRegex(ValueError, "ci_guess must be"):
             self.solve(ci_guess="ccsd")
+
+    def test_a_raw_chain_is_refused_and_names_the_wrapper(self):
+        """A chain is a basis, and passing one carries no record of the orbital order it was
+        built under. The message has to name `Mps.from_env_chain`, which does carry it."""
+        chain = Mps.from_ci(self.dets, self.norb, Dmax=TRIAL_BOND).to_chain()
+        with self.assertRaisesRegex(TypeError, "Mps.from_env_chain"):
+            self.solve(ci_guess=chain)
 
     def test_unrestricted_integrals_reach_trial_mps(self):
         """The tuple convention — `(h_a, h_b)` and `(g_aa, g_ab, g_bb)` from UCASCI — has its own
@@ -534,9 +550,10 @@ class TolCutsOnlyWhatThisModuleDerived(unittest.TestCase):
     ARGS: ClassVar[dict] = {"h": np.zeros((2, 2)), "g": np.zeros((2, 2, 2, 2)), "norb": 2, "nelec": (1, 1), "Dmax": 4}
 
     def _min_coeff_for(self, guess, **kw):
-        with mock.patch.object(ci_guess, "dets_to_chain", return_value=([], 0.0)) as chain:
+        stub = mock.Mock(meta={"discarded": 0.0})
+        with mock.patch.object(ci_guess.Mps, "from_ci", return_value=stub) as from_ci:
             ci_guess.build_trial(guess, tol=1e-8, **dict(self.ARGS, **kw))
-        return chain.call_args.kwargs["min_coeff"]
+        return from_ci.call_args.kwargs["min_coeff"]
 
     def test_a_caller_supplied_list_is_kept_whole(self):
         self.assertEqual(self._min_coeff_for([((1, 1), 1.0), ((2, 2), 1e-10)]), 0.0)
