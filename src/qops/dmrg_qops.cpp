@@ -1170,6 +1170,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
             long gpu_chunk_doubles;
             int plan_batch, n_threads, warmup_bond;
             double e_conv;
+            int e_conv_min_sweeps;
         } b{opts.cfg,
             opts.gpu,
             opts.ooc,
@@ -1178,7 +1179,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
             opts.plan_batch,
             opts.n_threads,
             opts.warmup_bond,
-            opts.e_conv};
+            opts.e_conv,
+            opts.e_conv_min_sweeps};
         qops_bcast_bytes(&b, sizeof b);
         opts.cfg = b.cfg;
         opts.gpu = b.gpu;
@@ -1189,6 +1191,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         opts.n_threads = b.n_threads;
         opts.warmup_bond = b.warmup_bond;
         opts.e_conv = b.e_conv;
+        opts.e_conv_min_sweeps = b.e_conv_min_sweeps;
         // The noise schedule is not part of the POD payload — broadcast it
         // separately (the per-sweep λ must be rank-uniform: the noise mix is a
         // collective in the decimation).
@@ -1653,8 +1656,9 @@ double run_dmrg_qops(const FCIDUMP &fd,
                             const ProfSnap &a,
                             const ProfSnap &b,
                             double dw = std::numeric_limits<double>::quiet_NaN(),
-                            double de = std::numeric_limits<double>::quiet_NaN()) {
-        prof_emit_summary(label, energy, a, b, ooc_dir_mb(), use_ooc, deep, dw, de);
+                            double de = std::numeric_limits<double>::quiet_NaN(),
+                            const char *energy_note = nullptr) {
+        prof_emit_summary(label, energy, a, b, ooc_dir_mb(), use_ooc, deep, dw, de, energy_note);
     };
     ProfSnap snap_run0; // baseline before the warm-up (all accumulators ≈ 0)
     if (prof)
@@ -1929,6 +1933,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // not a converged variational number. Stopping there would retain a perturbed
     // state and silently truncate the noise schedule.
     const double e_conv = opts.e_conv;
+    const int e_conv_min_sweeps = opts.e_conv_min_sweeps;
     double prev_noise_lam = 0.0; // previous sweep's amplitude (dE's other endpoint)
     double prev_sweep_e = std::numeric_limits<double>::quiet_NaN();
     double last_de = std::numeric_limits<double>::quiet_NaN(); // last sweep's dE (for the
@@ -2689,7 +2694,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
         // the stop decision collective.
         const bool clean = (noise_lam == 0.0 && prev_noise_lam == 0.0);
         prev_noise_lam = noise_lam;
-        int conv = (e_conv > 0 && sweep > 0 && clean && std::fabs(de) < e_conv) ? 1 : 0;
+        int conv =
+            (e_conv > 0 && sweep > 0 && clean && sweep + 1 >= e_conv_min_sweeps && std::fabs(de) < e_conv) ? 1 : 0;
         qops_allreduce_min(conv);
         converged = conv != 0;
         g_last_dw = sweep_dw; // the LAST sweep's max pairs with the returned energy
@@ -2717,9 +2723,21 @@ double run_dmrg_qops(const FCIDUMP &fd,
                               fwd_half ? "forward" : "backward");
             ProfSnap sw_b;
             take_snap(sw_b);
-            // During an excluded (mixed-basis) resumed first sweep `best` is still
-            // unset — show the sweep's own minimum instead.
-            emit_summary(label, std::min(best, sweep_e), sw_a, sw_b, sweep_dw, de);
+            // During an excluded (mixed-basis) resumed first sweep `best` is still unset — show
+            // the sweep's own minimum instead, and say so next to it: the two sides sit at
+            // different bond dimensions there, so the effective Hamiltonian is not a projection of
+            // H and its lowest eigenvalue is no upper bound. Such a sweep can print BELOW the
+            // variational energy, and nothing else in the log would explain it.
+            const bool mixed_sweep = mixed_first && sweep == 0 && n_sweeps > 1;
+            emit_summary(label,
+                         std::min(best, sweep_e),
+                         sw_a,
+                         sw_b,
+                         sweep_dw,
+                         de,
+                         mixed_sweep ? "not variational: left and right bases sit at different bond "
+                                       "dimensions until the resume completes"
+                                     : nullptr);
         }
         if (converged) {
             if (root)

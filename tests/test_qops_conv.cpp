@@ -3,7 +3,10 @@
 // (qops_last_sweeps() < n_sweeps, qops_last_converged()) at the reference energy; an unreachable
 // criterion must exhaust n_sweeps un-converged (the warning path). The early stop interacts with
 // the session keep-hook (the retained state sits at whichever bond the actual last sweep ended
-// on) — gated via the session's post-run measurement.
+// on) — gated via the session's post-run measurement. e_conv_min_sweeps holds the criterion off
+// for a given number of sweeps: a half-sweep energy is a minimum over bond solves, and while that
+// minimum sits on the chain-edge plateau the next half re-solves it bit-identically, so dE reads
+// exactly 0 on a state that is still improving.
 // Usage: test_qops_conv <h4 fcidump> <n2 fcidump>
 #include <cmath>
 #include <cstdio>
@@ -77,6 +80,33 @@ int main(int argc, char** argv) {
         ++failures;
     }
 
+    // Sweep floor (e_conv_min_sweeps): the criterion must not fire before the run has done that
+    // many sweeps, even here where dE is identically zero from the second sweep on. The stop then
+    // lands exactly ON the floor — H4 has no dE left to lose.
+    QopsOptions o3;
+    o3.e_conv = 1e-9;
+    o3.e_conv_min_sweeps = 8;
+    const double e_floor = run_dmrg_qops(fd, fd.nelec, 0, 64, 20, o3);
+    std::printf("floor=8: E = %.10f  sweeps = %d/20  converged = %d\n",
+                e_floor,
+                qops_last_sweeps(),
+                qops_last_converged() ? 1 : 0);
+    if (!qops_last_converged() || qops_last_sweeps() != 8) {
+        std::printf("  sweep floor not honoured\n");
+        ++failures;
+    }
+    if (std::fabs(e_floor - e_ref) > 1e-8) {
+        std::printf("  floored-run energy off the reference\n");
+        ++failures;
+    }
+    // A floor the run cannot reach suppresses the early stop entirely.
+    o3.e_conv_min_sweeps = 12;
+    run_dmrg_qops(fd, fd.nelec, 0, 64, 6, o3);
+    if (qops_last_converged() || qops_last_sweeps() != 6) {
+        std::printf("  floor above n_sweeps still stopped early\n");
+        ++failures;
+    }
+
     // Session: early stop + retained MPS at the ACTUAL last sweep's end (either chain end —
     // measure_s2 exercises the matching transport direction).
     QopsOptions so;
@@ -97,6 +127,23 @@ int main(int argc, char** argv) {
     }
     if (!(std::fabs(sess.measure_s2()) < 1e-7)) {
         std::printf("  session <S^2> off (%.3e)\n", sess.measure_s2());
+        ++failures;
+    }
+
+    // Session floor: the kwarg reaches the driver through compute() and project() alike.
+    const double es_floor = sess.compute(64,
+                                         20,
+                                         /*warmup_bond=*/0,
+                                         /*e_conv=*/1e-9,
+                                         {},
+                                         /*e_conv_min_sweeps=*/8);
+    if (!sess.converged() || sess.sweeps_done() != 8 || std::fabs(es_floor - e_ref) > 1e-8) {
+        std::printf("  session sweep floor failed (sweeps %d)\n", sess.sweeps_done());
+        ++failures;
+    }
+    sess.project(64, 20, /*e_conv=*/1e-9, {}, /*e_conv_min_sweeps=*/6);
+    if (!sess.converged() || sess.sweeps_done() != 6) {
+        std::printf("  project sweep floor failed (sweeps %d)\n", sess.sweeps_done());
         ++failures;
     }
 
