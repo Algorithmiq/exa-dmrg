@@ -3,10 +3,9 @@
 // (qops_last_sweeps() < n_sweeps, qops_last_converged()) at the reference energy; an unreachable
 // criterion must exhaust n_sweeps un-converged (the warning path). The early stop interacts with
 // the session keep-hook (the retained state sits at whichever bond the actual last sweep ended
-// on) — gated via the session's post-run measurement. e_conv_min_sweeps holds the criterion off
-// for a given number of sweeps: a half-sweep energy is a minimum over bond solves, and while that
-// minimum sits on the chain-edge plateau the next half re-solves it bit-identically, so dE reads
-// exactly 0 on a state that is still improving.
+// on) — gated via the session's post-run measurement. dE spans a full round trip (a sweep and its
+// same-direction predecessor), so a run shorter than that cannot converge, and e_conv_min_sweeps
+// holds the criterion off for a given number of sweeps on top of that.
 // Usage: test_qops_conv <h4 fcidump> <n2 fcidump>
 #include <cmath>
 #include <cstdio>
@@ -49,7 +48,7 @@ int main(int argc, char** argv) {
         std::printf("  no early stop\n");
         ++failures;
     }
-    if (!(qops_last_sweeps() >= 2)) {
+    if (!(qops_last_sweeps() >= 3)) { // dE spans a full round trip
         std::printf("  stopped before a dE existed\n");
         ++failures;
     }
@@ -58,12 +57,18 @@ int main(int argc, char** argv) {
         ++failures;
     }
 
-    // Single sweep + criterion: no energy difference exists — must report un-converged (the
-    // "not verifiable" warning branch).
+    // Too few sweeps for a same-direction pair: no energy difference exists — must report
+    // un-converged (the "not verifiable" warning branch).
     o.e_conv = 1e-9;
     run_dmrg_qops(fd, fd.nelec, 0, 64, 1, o);
     if (qops_last_converged() || qops_last_sweeps() != 1) {
         std::printf("  single-sweep run reported convergence\n");
+        ++failures;
+    }
+    // Two sweeps are the two DIRECTIONS, not a pair: still no comparison to make.
+    run_dmrg_qops(fd, fd.nelec, 0, 64, 2, o);
+    if (qops_last_converged() || qops_last_sweeps() != 2) {
+        std::printf("  two-sweep run reported convergence\n");
         ++failures;
     }
 
