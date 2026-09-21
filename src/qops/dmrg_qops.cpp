@@ -1926,16 +1926,30 @@ double run_dmrg_qops(const FCIDUMP &fd,
 
     double best = 1e18;
     // Energy-convergence criterion (opts.e_conv > 0 = active): the run stops
-    // early once the per-sweep energy (min over the sweep's bonds) moves less
-    // than e_conv between consecutive sweeps; if it never does within n_sweeps, a
-    // warning is printed after the loop. A noisy sweep can never satisfy it: dE
-    // spans two sweeps and both must be clean, since a perturbed sweep's energy is
-    // not a converged variational number. Stopping there would retain a perturbed
-    // state and silently truncate the noise schedule.
+    // early once the per-sweep energy (min over the sweep's bonds) moves less than
+    // e_conv between two sweeps of the SAME DIRECTION; if it never does within
+    // n_sweeps, a warning is printed after the loop.
+    //
+    // Same direction, not consecutive: a sweep energy is a minimum over that half's
+    // bond solves, and the bond-energy profile along the chain is U-shaped — a bond
+    // at either chain end carries the truncation error of one side only (the other
+    // block is short enough to be exact), a bond in the middle carries both. The two
+    // ends are not equally deep, so a forward half (ending at one end) and a backward
+    // half (ending at the other) minimize over different floors. Once a half's gain
+    // drops below that end-to-end difference, the half ending at the shallower end
+    // can never better the other's minimum and reports its inherited hand-off value
+    // — dE reads exactly 0 on a state that is still improving. Comparing halves that
+    // end at the SAME chain end cancels the difference exactly.
+    //
+    // A noisy sweep can never satisfy the criterion: both endpoints must be clean,
+    // since a perturbed sweep's energy is not a converged variational number.
+    // Stopping there would retain a perturbed state and silently truncate the noise
+    // schedule. A resumed run's first sweep is excluded for the same reason — it
+    // solves in mixed bases and its energies are not variational.
     const double e_conv = opts.e_conv;
     const int e_conv_min_sweeps = opts.e_conv_min_sweeps;
-    double prev_noise_lam = 0.0; // previous sweep's amplitude (dE's other endpoint)
-    double prev_sweep_e = std::numeric_limits<double>::quiet_NaN();
+    std::vector<double> sweep_e_hist;                          // per-sweep minima, indexed by sweep
+    std::vector<double> noise_lam_hist;                        // and the amplitude each ran at
     double last_de = std::numeric_limits<double>::quiet_NaN(); // last sweep's dE (for the
                                                                // warning)
     bool converged = false;
@@ -2685,17 +2699,21 @@ double run_dmrg_qops(const FCIDUMP &fd,
         // Davidson broadcast pins every rank to rank 0's vectors), but the stop
         // decision is still allreduced defensively — diverging ranks would deadlock
         // in the collectives of the next sweep.
-        const double de = sweep_e - prev_sweep_e;
-        prev_sweep_e = sweep_e;
+        sweep_e_hist.push_back(sweep_e);
+        noise_lam_hist.push_back(noise_lam);
+        // The same-direction predecessor (see e_conv above); the first two sweeps of a
+        // run have none.
+        const bool has_pred = sweep >= 2;
+        const double de = has_pred ? sweep_e - sweep_e_hist[static_cast<std::size_t>(sweep) - 2]
+                                   : std::numeric_limits<double>::quiet_NaN();
         last_de = de;
         last_sweep = sweep;
-        // Both endpoints of `de` must be noise-free (see e_conv above). noise_lam
-        // is rank-uniform by construction (opts.noise is broadcast), so this keeps
-        // the stop decision collective.
-        const bool clean = (noise_lam == 0.0 && prev_noise_lam == 0.0);
-        prev_noise_lam = noise_lam;
-        int conv =
-            (e_conv > 0 && sweep > 0 && clean && sweep + 1 >= e_conv_min_sweeps && std::fabs(de) < e_conv) ? 1 : 0;
+        // Both endpoints must be noise-free, and neither may be a resumed run's
+        // mixed-basis first sweep. noise_lam is rank-uniform by construction
+        // (opts.noise is broadcast), so this keeps the stop decision collective.
+        const bool clean = has_pred && noise_lam == 0.0 && noise_lam_hist[static_cast<std::size_t>(sweep) - 2] == 0.0
+                           && !(mixed_first && sweep == 2 && n_sweeps > 1);
+        int conv = (e_conv > 0 && clean && sweep + 1 >= e_conv_min_sweeps && std::fabs(de) < e_conv) ? 1 : 0;
         qops_allreduce_min(conv);
         converged = conv != 0;
         g_last_dw = sweep_dw; // the LAST sweep's max pairs with the returned energy
@@ -2774,10 +2792,11 @@ double run_dmrg_qops(const FCIDUMP &fd,
     g_last_sweeps = last_sweep + 1;
     g_last_converged = converged;
     if (e_conv > 0 && !converged && root) {
-        if (std::isnan(last_de)) // fewer than 2 sweeps ran — no energy difference exists
+        if (std::isnan(last_de)) // no same-direction pair ran — no energy difference exists
             std::fprintf(stderr,
                          "[qops] WARNING: energy convergence (e_conv = %.3e) not verifiable "
-                         "with %d sweep(s) — need at least 2\n",
+                         "with %d sweep(s) — the criterion spans a full round trip, so it "
+                         "needs at least 3\n",
                          e_conv,
                          n_sweeps);
         else
