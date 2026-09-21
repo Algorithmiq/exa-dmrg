@@ -68,6 +68,12 @@ FRONTIER = 1 << 20
 """Live prefixes allowed before the walk raises. Bounds a cutoff low enough that the frontier
 grows toward the full CI space."""
 
+FRONTIER_BYTES = 8 << 30
+"""Bytes of frontier allowed: the search raises past it, the read-out chunks to stay under it.
+
+A prefix count alone says nothing about memory. The frontier is `prefixes x D` doubles, so the
+same 1e6 rows are 400 MB at D = 50 and 24 GB at D = 3000 -- one runs, the other does not."""
+
 # `max_dets` with no cutoff finds one: coarse first, down a decade at a time, stopping at the
 # floor. _SEEK_COMPLETE ends it early when the weight is all accounted for and the list cannot
 # grow further.
@@ -75,7 +81,13 @@ _SEEK_START, _SEEK_STEP, _SEEK_FLOOR = 1e-2, 0.1, 1e-14
 _SEEK_COMPLETE = 1.0 - 1e-12
 
 
-def _walk(tensors: list[np.ndarray], qtot: QN, cutoff: float, max_frontier: int) -> tuple[np.ndarray, np.ndarray]:
+def _walk(
+    tensors: list[np.ndarray],
+    qtot: QN,
+    cutoff: float,
+    max_frontier: int,
+    max_bytes: int = FRONTIER_BYTES,
+) -> tuple[np.ndarray, np.ndarray]:
     """The search: ``(occ uint8 (ndet, norb), dvals (ndet,))`` in occupation-number order.
 
     No pyscf, no sign, no ordering.
@@ -110,15 +122,48 @@ def _walk(tensors: list[np.ndarray], qtot: QN, cutoff: float, max_frontier: int)
             return np.zeros((0, norb), dtype=np.uint8), np.zeros(0)
         v, occ = np.concatenate(vs), np.concatenate(occs)
         ne, sz = np.concatenate(nes), np.concatenate(szs)
-        if len(v) > max_frontier:
+        if len(v) > max_frontier or v.nbytes > max_bytes:
             raise MemoryError(
-                f"dets_from_mps: {len(v)} live prefixes at orbital {k} of {norb}, past the "
-                f"{max_frontier} guard. Raise coeff_cutoff, or max_frontier if you have the room."
+                f"dets_from_mps: {len(v)} live prefixes x {v.shape[1]} = {v.nbytes / (1 << 30):.2f} GiB "
+                f"at orbital {k} of {norb}, past the {max_frontier} / "
+                f"{max_bytes / (1 << 30):.2f} GiB guard. Raise coeff_cutoff, or the guard that "
+                "fired if you have the room."
             )
     return occ, v[:, 0]
 
 
-def _evaluate(tensors: list[np.ndarray], occ: np.ndarray) -> np.ndarray:
+def _sorted_pass(tensors: list[np.ndarray], occ: np.ndarray) -> np.ndarray:
+    """One pass over a lexicographically sorted block. ``occ`` must be sorted; nothing checks it.
+
+    Rows sharing a prefix are then contiguous, so the distinct prefixes at each level are the
+    boundaries of `(row, digit)` and the new frontier row is a running count of them. That is a
+    cumsum where the unsorted version needs `np.unique(row[sel], return_inverse=True)` per digit,
+    and it numbers the frontier in the list's own order rather than digit by digit -- which is
+    what keeps `row` sorted for the next level. Against the digit-major numbering that is the same
+    GEMMs with their rows permuted, so the same values bit for bit; against a different block size
+    it is not, see `_evaluate`.
+    """
+    v = np.ones((1, 1))
+    row = np.zeros(len(occ), dtype=np.int64)  # determinant -> its row of the frontier
+    for k, t in enumerate(tensors):
+        digit = occ[:, k]
+        head = np.empty(len(row), dtype=bool)  # first determinant of each new prefix
+        head[0] = True
+        np.logical_or((row[1:] != row[:-1]), (digit[1:] != digit[:-1]), out=head[1:])
+        nxt = np.cumsum(head, dtype=np.int64) - 1
+        dest = np.flatnonzero(head)  # one representative per new prefix
+        src = row[dest]
+        out = np.empty((len(dest), t.shape[2]))
+        for n in range(4):
+            pick = digit[dest] == n
+            if not pick.any():
+                continue
+            out[pick] = v[src[pick]] @ t[:, n, :]  # one GEMM per digit, then a scatter
+        v, row = out, nxt
+    return v[row, 0]
+
+
+def _evaluate(tensors: list[np.ndarray], occ: np.ndarray, max_bytes: int = FRONTIER_BYTES) -> np.ndarray:
     """The coefficients of determinants handed in: the walk with the branching removed.
 
     Same contraction as `_walk`, following the one digit each determinant names rather than
@@ -126,28 +171,29 @@ def _evaluate(tensors: list[np.ndarray], occ: np.ndarray) -> np.ndarray:
     one row per distinct prefix, not one per determinant -- so a list whose leading determinants
     start alike costs well under one chain walk each.
 
+    One lexsort up front, then blocks of the sorted list bounded by `max_bytes`. Unblocked the
+    frontier reaches one row of D doubles per distinct prefix, which at 2e6 determinants and
+    D = 3000 is ~48 GB; a block of the same list is `block x D`. The flop count does not move:
+    only a prefix straddling a block boundary is walked twice, and the sort is what makes those
+    rare. Rows come back in the caller's order, which `reference_set` promises.
+
+    `max_bytes` moves the last bits: the rows sharing a prefix go into a GEMM as tall as the block
+    holds, so two budgets round differently -- ~1e-16 on a normalized state, and one determinant
+    per block reproduces `ci_to_mps.mps_amplitude` exactly.
+
     No cutoff is involved, so a determinant far below any of them still comes back with its exact
     coefficient. Occupation-number order out, like `_walk`.
     """
     if not len(occ):
         return np.zeros(0)
-    v = np.ones((1, 1))
-    row = np.zeros(len(occ), dtype=np.int64)  # determinant -> its row of the frontier
-    for k, t in enumerate(tensors):
-        digit = occ[:, k]
-        parts, nxt, off = [], np.empty_like(row), 0
-        for n in range(4):
-            sel = digit == n
-            if not sel.any():
-                continue
-            # the distinct prefixes that take this digit, and where each determinant lands among
-            # them -- one GEMM per digit instead of one vector-matrix per determinant.
-            src, inv = np.unique(row[sel], return_inverse=True)
-            parts.append(v[src] @ t[:, n, :])
-            nxt[sel] = off + inv
-            off += len(src)
-        v, row = np.concatenate(parts), nxt
-    return v[row, 0]
+    width = max(t.shape[2] for t in tensors)
+    block = max(1, max_bytes // (8 * width))
+    order = np.lexsort(occ.T[::-1])  # lexicographic on rows; prefix groups become runs
+    out = np.empty(len(occ))
+    for a in range(0, len(occ), block):
+        take = order[a : a + block]
+        out[take] = _sorted_pass(tensors, occ[take])
+    return out
 
 
 def _decode_reference(reference_set: ReferenceSet, norb: int) -> np.ndarray:
@@ -225,7 +271,13 @@ def _check_sector(occ: np.ndarray, qtot: QN) -> None:
         )
 
 
-def _seek(tensors: list[np.ndarray], qtot: QN, max_dets: int, max_frontier: int) -> tuple[np.ndarray, np.ndarray]:
+def _seek(
+    tensors: list[np.ndarray],
+    qtot: QN,
+    max_dets: int,
+    max_frontier: int,
+    max_bytes: int = FRONTIER_BYTES,
+) -> tuple[np.ndarray, np.ndarray]:
     """`max_dets` with no cutoff: lower one until enough determinants survive.
 
     Stops on the budget, the sector size, the captured weight or the floor. Asking for more than
@@ -238,7 +290,7 @@ def _seek(tensors: list[np.ndarray], qtot: QN, max_dets: int, max_frontier: int)
     cutoff, best = _SEEK_START, None
     while True:
         try:
-            best = _walk(tensors, qtot, cutoff, max_frontier)
+            best = _walk(tensors, qtot, cutoff, max_frontier, max_bytes)
         except MemoryError:  # a budget is not worth exploding the frontier for
             if best is None:
                 raise
@@ -255,6 +307,7 @@ def dets_from_mps(
     max_dets: int | None = None,
     pyscf_encoding: bool = False,
     max_frontier: int = FRONTIER,
+    frontier_bytes: int = FRONTIER_BYTES,
     order: Order | None = None,
     reference_set: ReferenceSet | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]]:
@@ -308,13 +361,13 @@ def dets_from_mps(
         _check_sector(occ, qtot)
         if order is not None:  # given in orbital order, walked in site order
             occ = occ[:, np.asarray(order, dtype=np.int64)]
-        dvals = _evaluate(tensors, occ)
+        dvals = _evaluate(tensors, occ, frontier_bytes)
     elif coeff_cutoff is None:
         if max_dets is None:
             raise ValueError("dets_from_mps: give a coeff_cutoff, a max_dets, or both")
-        occ, dvals = _seek(tensors, qtot, max_dets, max_frontier)
+        occ, dvals = _seek(tensors, qtot, max_dets, max_frontier, frontier_bytes)
     else:
-        occ, dvals = _walk(tensors, qtot, coeff_cutoff, max_frontier)
+        occ, dvals = _walk(tensors, qtot, coeff_cutoff, max_frontier, frontier_bytes)
 
     # `interleave_sign` lands in PySCF's convention, in site labels. The relabel is the second
     # half of the same change of basis and belongs here: before the encoding, which packs bits by

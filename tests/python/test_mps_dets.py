@@ -565,6 +565,70 @@ def test_a_reference_set_follows_the_orbital_order(ncas, na, nb):
         assert abs(c - ref[tuple(row)]) < 1e-10
 
 
+@pytest.mark.parametrize("ncas,na,nb", CASES)
+def test_blocking_the_read_out_changes_only_the_last_bits(ncas, na, nb):
+    """Every block size down to one determinant gives the same coefficients to rounding.
+
+    Not bit for bit, and it cannot be: a block boundary changes which prefixes are walked
+    together, so the shared rows go into a GEMM of a different height and round differently. The
+    spread is ~1e-16 on a normalized state, where a mis-grouped prefix is an O(1) error.
+    `frontier_bytes=1` forces one determinant per block, which is the walk with no sharing at all
+    -- the far end of the range and the one where a shared-prefix bug would show.
+    """
+    tensors, bond_qs, dets, _ = mps_of(ncas, na, nb, seed=21)
+    whole = dets_from_mps(tensors, bond_qs, reference_set=dets)[1]
+    for budget in (1, 8 * 2, 8 * 64, 1 << 30):
+        got = dets_from_mps(tensors, bond_qs, reference_set=dets, frontier_bytes=budget)[1]
+        np.testing.assert_allclose(got, whole, rtol=0, atol=1e-12, err_msg=f"frontier_bytes={budget}")
+
+
+def test_a_block_boundary_inside_a_shared_prefix():
+    """The one case blocking can get wrong: a prefix split across two blocks.
+
+    Both halves then walk that prefix separately, which is correct and duplicated rather than
+    correct and shared -- unless the frontier bookkeeping carries between blocks, which it must
+    not. The list is sorted internally, so neighbours share prefixes by construction; a budget of
+    a few determinants puts a boundary inside one of those runs.
+    """
+    tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=22)
+    assert len(dets) > 8, "too few determinants for the boundary to land inside a run"
+    whole = dets_from_mps(tensors, bond_qs, reference_set=dets)[1]
+    width = max(t.shape[2] for t in tensors)
+    for per_block in (2, 3, 5, 7):
+        got = dets_from_mps(tensors, bond_qs, reference_set=dets, frontier_bytes=8 * width * per_block)[1]
+        np.testing.assert_allclose(got, whole, rtol=0, atol=1e-12, err_msg=f"{per_block} determinants per block")
+
+
+def test_blocking_keeps_the_rows_where_they_were():
+    """The read-out sorts internally to make the blocks; the caller's order still comes back.
+
+    `reference_set` promises rows aligned with whatever produced the list, so the sort has to be
+    undone. Shuffled input and a budget small enough to force several blocks is what would expose
+    a result left in sorted order.
+    """
+    tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=23)
+    shuffle = np.random.default_rng(9).permutation(len(dets))
+    width = max(t.shape[2] for t in tensors)
+    ref = dets_from_mps(tensors, bond_qs, reference_set=dets)[1]
+    got_occ, got_coeff = dets_from_mps(tensors, bond_qs, reference_set=dets[shuffle], frontier_bytes=8 * width * 3)
+    assert np.array_equal(got_occ, dets[shuffle])
+    # rows out of place would show as O(1e-2) here, the scale the coefficients themselves sit at
+    np.testing.assert_allclose(got_coeff, ref[shuffle], rtol=0, atol=1e-12)
+
+
+def test_the_byte_guard_fires_and_names_both_numbers():
+    """A prefix count says nothing about memory on its own -- `max_frontier` rows are 60x the
+    bytes at D = 3000 that they are at D = 50, so the search has to be bounded in bytes too.
+
+    `max_frontier` is left wide open here, so only the byte guard can stop this.
+    """
+    tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=24)
+    with pytest.raises(MemoryError) as e:
+        dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, max_frontier=1 << 30, frontier_bytes=64)
+    assert "GiB guard" in str(e.value), str(e.value)
+    assert "live prefixes" in str(e.value), str(e.value)
+
+
 def test_a_determinant_outside_the_sector_is_refused():
     """Its amplitude is an exact zero by symmetry, which reads as a very small coefficient."""
     tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=17)
