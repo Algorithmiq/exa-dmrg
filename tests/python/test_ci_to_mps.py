@@ -589,7 +589,7 @@ def test_reorder_dets_is_a_group_action(atom, basis, spin):
     assert sorted(seq) == sorted(ci_to_mps.reorder_dets(dets, np.asarray(p)[np.asarray(q)]))
 
 
-def test_dets_to_chain_is_the_three_call_pipeline():
+def test_dets_to_mps_is_the_three_call_pipeline():
     """The convenience wrapper must be exactly the steps it replaces, not a parallel route."""
     _, _, myci, norb = _cisd_cell("Li 0 0 0; H 0 0 1.6", "sto-3g", 0)
     dets = ci_to_mps.cisd_dets(myci, tol=1e-12)

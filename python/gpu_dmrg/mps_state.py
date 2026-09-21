@@ -21,7 +21,7 @@ carries the centre, and `from_engine` turns that into a state that measures. `is
 which one you have; `origin` records it, since being a basis is a fact about where the tensors
 came from rather than about how many sites are present.
 
-A complete chain carries its own quantum numbers: bond 0 is one-dimensional and holds
+A complete MPS carries its own quantum numbers: bond 0 is one-dimensional and holds
 ``(n_elec, 2Sz)``. A partial one takes them from the file header if they were recorded.
 """
 
@@ -115,9 +115,9 @@ class Mps:
 
     @property
     def order(self) -> list[int] | None:
-        """Site k holds original orbital ``order[k]``; ``None`` when the chain is in orbital order.
+        """Site k holds original orbital ``order[k]``; ``None`` when it is in orbital order.
 
-        `reorder_dets` and `reorder_integrals` take the same array. A chain whose order is
+        `reorder_dets` and `reorder_integrals` take the same array. An MPS whose order is
         unrecorded cannot say which orbital a site describes, and nothing downstream can tell.
         """
         o = self.meta.get("order")

@@ -151,7 +151,7 @@ add_test(NAME qops_project COMMAND test_qops_project
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 # MPS restart (session restart): the blocks are REBUILT against a new Hamiltonian while the
-# retained isometry chain is reused as the warm-up seed — the CASSCF macroiteration path, and the
+# retained isometries are reused as the warm-up seed — the CASSCF macroiteration path, and the
 # trial-MPS primitive an external import lands on. Oracle: the exact energy is invariant under an
 # orthogonal orbital rotation, so on lossless H4 cold(rotated) == trial(rotated) == FCI. Truncated
 # N2 then gates what invariance cannot: one trial sweep recovers a converged energy (the rebuild
@@ -172,13 +172,13 @@ set_tests_properties(qops_restart PROPERTIES
 # Trial MPS (session export_isometries/trial_mps): a right-canonical MPS built outside the engine
 # becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
 # section 4's ci_to_mps.py produces. Oracle: restart(). Both routes trial start the driver with the
-# same chain, one passing the BlockC through and one round-tripping it via dense + QNs, and
+# same isometries, one passing the BlockC through and one round-tripping it via dense + QNs, and
 # qops_blockc already proves that round trip bit-identical — so the gate is EQUALITY, no
 # tolerance. A tolerance would hide precisely the failures that matter here (a permuted sector
 # list, a mislabelled kept state) since they move the energy by less than any convergence
 # threshold while corrupting the basis. Also gates the validation, including the negative control
 # for SECTOR PURITY: an orthogonal mixing of two kept states from different sectors leaves the
-# chain normalized, orthonormal, sector-ordered, correctly labelled and even dominant-row
+# isometries normalized, orthonormal, sector-ordered, correctly labelled and even dominant-row
 # identical — so blockc_from_dense's QN inference cannot see it — and the test asserts both that
 # it is rejected and that disarming the check changes the energy.
 add_executable(test_qops_trial test_qops_trial.cpp)
@@ -413,11 +413,11 @@ add_test(
 set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 
 # ci_to_mps — ci_to_mps.dets_to_mps, the CI wavefunction -> right-canonical MPS decomposition
-# (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the trial-start path its isometry chain.
+# (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the trial-start path its isometries.
 # Registered separately for the same reason as pyscf_contract: pure numpy, no CUDA device and no
 # built extension, so a build failure cannot mask it. ~1 s.
-# What it proves, all of it silent-failure territory: the chain is RIGHT-canonical and provably
-# not left-canonical (a left-canonical chain has the right shapes everywhere and would start the
+# What it proves, all of it silent-failure territory: the MPS is right-canonical and provably
+# not left-canonical (a left-canonical one has the right shapes everywhere and would start the
 # env warm-up against a non-orthonormal basis — wrong energy, no crash); the env row index really
 # is c*blockDim + r, checked element by element rather than by shape, since swapping the two
 # indices leaves an isometry of the same size; bonds are sector-CONTIGUOUS and in kSiteQN order,
@@ -615,9 +615,9 @@ add_test(NAME qops_ooc_mpi2
                  $<TARGET_FILE:test_qops_ooc> ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 set_tests_properties(qops_ooc_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
 # trial_mps validation at 2 ranks. The single-rank gate cannot reach the cross-rank checksum, and
-# that is where a non-finite chain is worst: NaN == NaN is false, so `sum == root` fails on every
-# rank at once and the chain is reported as a rank DISAGREEMENT, which it is not. Gates both
-# directions — a non-finite chain named as non-finite, a genuinely per-rank one still caught.
+# that is where a non-finite input is worst: NaN == NaN is false, so `sum == root` fails on every
+# rank at once and it is reported as a rank disagreement, which it is not. Gates both
+# directions — a non-finite set named as non-finite, a genuinely per-rank one still caught.
 add_test(NAME qops_trial_mpi2
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_qops_trial>
