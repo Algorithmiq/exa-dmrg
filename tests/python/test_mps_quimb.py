@@ -3,13 +3,13 @@
 Four conventions have to hold at once, and getting any of them wrong gives a network that still
 builds and still contracts:
 
-  * THE CHARGE RELABELLING. symmray reads fermionic parity off the charge, so `(N, 2Sz)` labels
+  * The charge relabelling. symmray reads fermionic parity off the charge, so `(N, 2Sz)` labels
     would make every charge look even and the arrays bosonic.
-  * THE DUALS. Wrong duality drops every block on the floor, which reads as a zero state rather
+  * The duals. Wrong duality drops every block on the floor, which reads as a zero state rather
     than an error.
-  * THE SIGN. A chain contracted through symmray must reproduce our own amplitudes exactly, and
+  * The sign. A state contracted through symmray must reproduce our own amplitudes exactly, and
     an extra swap phase shows up only on open shells and odd parity.
-  * THE PHYSICAL ORDER. symmray sorts its chargemaps, so the physical axis comes back as 0/b/a/2
+  * The physical order. symmray sorts its chargemaps, so the physical axis comes back as 0/b/a/2
     and a naive read swaps alpha with beta -- correct norm, wrong determinants.
 
 The sectors below are chosen for those last two: `(3, 1)` and `(5, 1)` are odd-parity, `(2, 2)` is
@@ -26,7 +26,7 @@ from gpu_dmrg.mps_state import Mps
 pytest.importorskip("quimb")
 pytest.importorskip("symmray")
 
-# (ncas, na, nb) -- even, odd, polarized, odd on a wider chain
+# (ncas, na, nb) -- even, odd, polarized, odd on more orbitals
 CASES = [(4, 2, 2), (4, 2, 1), (4, 2, 0), (6, 3, 2), (6, 3, 3)]
 
 
@@ -54,7 +54,7 @@ def mps_of(ncas, na, nb, seed=0):
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
-def test_quimb_contracts_the_chain_to_our_own_amplitudes(ncas, na, nb):
+def test_quimb_contracts_to_our_own_amplitudes(ncas, na, nb):
     """The sign check. Every determinant, not just the leading one."""
     mps, dets, vals = mps_of(ncas, na, nb)
     back = Mps.from_quimb(mps.to_quimb())
@@ -164,10 +164,10 @@ def test_the_energy_of_the_converted_state_is_the_fci_energy(atom, spin):
     assert e == pytest.approx(e_fci, abs=1e-10), f"{e:.12f} vs FCI {e_fci:.12f}"
 
 
-def test_an_environment_chain_is_refused():
+def test_an_environment_basis_is_refused():
     """A basis is not a state, as for `to_fcivec` and `amplitude`."""
     mps, _, _ = mps_of(6, 3, 3)
-    env = Mps.from_env_chain(mps.to_chain(), 6)
+    env = Mps.from_isometries(mps.isometries(), 6)
     with pytest.raises(ValueError, match="to_quimb"):
         env.to_quimb()
 

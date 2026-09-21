@@ -6,13 +6,13 @@ One pipeline: every step moves a wavefunction to the format the next one takes.
     a determinant list                       <- `cisd_dets` / `ci_to_dets`, or an external
                                                 solver (Dice/Arrow, a hand-built guess)
       -> `as_dets`                           normalize the encoding, apply the coefficient cuts
-      -> `reorder_dets`                      permute into chain order, with the fermionic sign
+      -> `reorder_dets`                      permute into site order, with the fermionic sign
       -> `ci_encoding`                       occupation-number form + the paper's Eq. (13) phase
       -> `dets_to_mps`                       per-sector SVD sweep (Li 2021 §2.2)
       -> `mps_env_isometries`                the layout `CenvBc` stores
       -> `Dmrg.trial_mps`
 
-`dets_to_chain` is that whole tail in one call. The determinant list is the interchange format
+`dets_to_isometries` is that whole tail in one call. The determinant list is the interchange format
 on purpose: an internal (U)CISD and one handed in from outside are the same object from there
 on, so neither path gets a code route the other's tests miss.
 
@@ -60,7 +60,7 @@ __all__ = [
     "ci_encoding",
     "ci_to_dets",
     "cisd_dets",
-    "dets_to_chain",
+    "dets_to_isometries",
     "dets_to_mps",
     "mps_amplitude",
     "mps_canonical_error",
@@ -78,7 +78,7 @@ QN = tuple[int, int]  # (N, 2Sz)
 DetList = list[tuple[tuple[int, int], float]]  # [((alpha_str, beta_str), coeff), ...]
 OccForm = tuple[np.ndarray, np.ndarray]  # (occ (ndet, ncas) uint8, coeff (ndet,) float)
 Dets = DetList | OccForm
-Chain = list[tuple[np.ndarray, list[QN], list[QN]]]  # [(CenvBc[k], block_qs, kept_qs), ...]
+Isometries = list[tuple[np.ndarray, list[QN], list[QN]]]  # [(CenvBc[k], block_qs, kept_qs), ...]
 
 QLOC = [(0, 0), (1, 1), (1, -1), (2, 0)]  # 0, a, b, 2  ->  (dN, d2Sz)
 _QN = np.array(QLOC, dtype=np.int64)
@@ -603,14 +603,14 @@ def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) 
     return vec
 
 
-def mps_env_isometries(tensors: list[np.ndarray], bond_qs: list[list[QN]]) -> Chain:
-    """Right-canonical chain -> the dense truncation matrices the engine's env chain stores.
+def mps_env_isometries(tensors: list[np.ndarray], bond_qs: list[list[QN]]) -> Isometries:
+    """A right-canonical MPS -> the dense truncation matrices the engine's env side stores.
 
     ``CenvBc[k]`` (``blockc_from_dense(..., sysSide=false)``) wants a (4*blockDim x keptDim)
     matrix whose row index is ``c*blockDim + r`` -- dot index major, block index minor -- over the
     basis of orbitals k+1..K-1, with columns the kept basis of orbitals k..K-1. That is exactly
     Eq. (11) transposed, ``C[n*Dr + r, l] = T[l, n, r]``, which is why no re-canonicalization
-    step is needed once the chain is built right-canonical.
+    step is needed once it is built right-canonical.
 
     Only k = 1..K-2 is returned: the warm-up loop runs ``for k = K-2 down to 1``, site K-1 being
     the untruncated ``init_renorm_block`` edge and site 0 never a block.
@@ -877,7 +877,7 @@ def reorder_dets(dets: Dets, order: Sequence[int] | np.ndarray) -> Dets:
     return [((sa, sb), float(c)) for sa, sb, c in zip(a, b, coeff * sign)]
 
 
-def dets_to_chain(
+def dets_to_isometries(
     dets: Dets,
     ncas: int,
     Dmax: int | None = None,
@@ -885,15 +885,15 @@ def dets_to_chain(
     order: Sequence[int] | np.ndarray | None = None,
     max_dets: int | None = None,
     min_coeff: float = 0.0,
-) -> tuple[Chain, float]:
-    """A determinant list -> the chain `Dmrg.trial_mps` takes. Either encoding (`as_dets`).
+) -> tuple[Isometries, float]:
+    """A determinant list -> the isometries `Dmrg.trial_mps` takes. Either encoding (`as_dets`).
 
     The whole conversion in one call: the coefficient cuts (`as_dets`), the paper's Eq. (13)
     phase (`ci_encoding`), the per-sector SVD sweep (`dets_to_mps`), and the isometry layout the
-    engine's environment chain stores (`mps_env_isometries`). Returns
-    ``(chain, discarded_weight)``.
+    engine's environment side stores (`mps_env_isometries`). Returns
+    ``(iso, discarded_weight)``.
 
-    ``order`` permutes the determinants into chain order first, with the fermionic sign -- pass
+    ``order`` permutes the determinants into site order first, with the fermionic sign -- pass
     the SAME array used to permute the integrals, or the trial describes a different orbital at
     every site while every dimension still lines up.
 
@@ -943,8 +943,8 @@ if __name__ == "__main__":
     print("max |MPS(det) - coeff|:", max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv)))  # noqa: T201
     print("right-canonical error per site:", mps_canonical_error(tensors, "right"))  # noqa: T201
 
-    chain, disc = dets_to_chain(dets, norb, Dmax=16)
-    print("chain (CenvBc[1..K-2]) shapes:", [C.shape for C, _, _ in chain])  # noqa: T201
+    iso, disc = dets_to_isometries(dets, norb, Dmax=16)
+    print("isometry (CenvBc[1..K-2]) shapes:", [C.shape for C, _, _ in iso])  # noqa: T201
 
     # And the reordering sign, which is the other convention that fails silently: permuting the
     # determinants and permuting them back has to return the input exactly.

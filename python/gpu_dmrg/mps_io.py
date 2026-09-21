@@ -2,18 +2,18 @@
 
 An MPS with (N, 2Sz) symmetry is block-sparse: ``q_left = q_phys + q_right``, so a left sector
 and a physical index fix the right sector, and everything else is exactly zero. The file stores
-the charge-allowed blocks plus the bond quantum-number tables. Measured on CISD chains that is
-10-17% of the dense elements, and 4-10x smaller on disk than writing the chain out dense.
+the charge-allowed blocks plus the bond quantum-number tables. Measured on CISD states that is
+10-17% of the dense elements, and 4-10x smaller on disk than writing them out dense.
 
 Site tensors are ``T[l, n, r]`` -- left bond, physical, right bond -- which is what
-`ci_to_mps.dets_to_mps` returns. The engine's environment chain (`Dmrg.export_mps`) is the same
-data transposed, ``C[n*Dr + r, l] = T[l, n, r]``; `chain_to_tensors` and `tensors_to_chain`
+`ci_to_mps.dets_to_mps` returns. The engine's environment isometries (`Dmrg.export_isometries`) are the
+same data transposed, ``C[n*Dr + r, l] = T[l, n, r]``; `isometries_to_tensors` and `tensors_to_isometries`
 convert both ways.
 
-An exported chain covers sites 1..K-2 only: site 0 is never a block, site K-1 is the untruncated
+Exported isometries cover sites 1..K-2 only: site 0 is never a block, site K-1 is the untruncated
 `init_renorm_block` edge, and the retained centre is not exported. A file records which sites it
 holds, and `center` is reserved for when the engine can emit it. A partial file is a trial
-chain; it is not a state you can measure.
+start; it is not a state you can measure.
 
     from gpu_dmrg.mps_io import save_mps, load_mps
     save_mps('n2.mps.npz', tensors, bond_qs, n_elec=14, two_sz=0)
@@ -31,7 +31,7 @@ from typing import Any
 
 import numpy as np
 
-from .ci_to_mps import QLOC, QN, Chain, mps_env_isometries
+from .ci_to_mps import QLOC, QN, Isometries, mps_env_isometries
 
 # The two shapes this module passes around, named so the signatures match the docstring above.
 Tensors = list[np.ndarray | None]  # one per site, None where nothing is held
@@ -41,14 +41,14 @@ __all__ = [
     "FORMAT",
     "VERSION",
     "blocks_of",
-    "chain_to_tensors",
-    "check_chain",
-    "load_chain",
+    "check_shapes",
+    "isometries_to_tensors",
+    "load_isometries",
     "load_mps",
-    "save_chain",
+    "save_isometries",
     "save_mps",
     "sparsity",
-    "tensors_to_chain",
+    "tensors_to_isometries",
 ]
 
 FORMAT = "gpu-dmrg.mps"
@@ -95,24 +95,24 @@ def sparsity(tensors: Tensors, bond_qs: BondQs) -> tuple[int, int]:
     return blk, dense
 
 
-# ------------------------------------------------------------------ engine chain <-> site tensors
+# -------------------------------------------------------------- engine isometries <-> site tensors
 
 
-def chain_to_tensors(chain: Chain, norb: int) -> tuple[Tensors, BondQs]:
-    """`Dmrg.export_mps()`'s triples -> site tensors + bond tables.
+def isometries_to_tensors(iso: Isometries, norb: int) -> tuple[Tensors, BondQs]:
+    """`Dmrg.export_isometries()`'s triples -> site tensors + bond tables.
 
     The inverse transpose of `ci_to_mps.mps_env_isometries`. Returns ``(tensors, bond_qs)`` with
-    ``None`` where the chain carries nothing -- sites 0 and K-1, bonds 0 and K.
+    ``None`` where they carry nothing -- sites 0 and K-1, bonds 0 and K.
     """
     tensors = [None] * norb
     bond_qs = [None] * (norb + 1)
-    for i, (c, block_qn, kept_qn) in enumerate(chain):
-        k = i + 1  # the chain starts at site 1
+    for i, (c, block_qn, kept_qn) in enumerate(iso):
+        k = i + 1  # they start at site 1
         dr, dl = len(block_qn), len(kept_qn)
         c = np.ascontiguousarray(c, dtype=np.float64)
         if c.shape != (4 * dr, dl):
             raise ValueError(
-                f"chain_to_tensors: site {k} has C {c.shape}, expected "
+                f"isometries_to_tensors: site {k} has C {c.shape}, expected "
                 f"{(4 * dr, dl)} from |block_qn|={dr}, |kept_qn|={dl}"
             )
         tensors[k] = np.ascontiguousarray(c.reshape(4, dr, dl).transpose(2, 0, 1))
@@ -121,37 +121,37 @@ def chain_to_tensors(chain: Chain, norb: int) -> tuple[Tensors, BondQs]:
     return tensors, bond_qs
 
 
-def check_chain(tensors: Tensors, bond_qs: BondQs) -> list[int]:
+def check_shapes(tensors: Tensors, bond_qs: BondQs) -> list[int]:
     """Shapes against the bond tables. Raises, or returns the sites present."""
     norb = len(tensors)
     if len(bond_qs) != norb + 1:
-        raise ValueError(f"check_chain: {norb} sites needs {norb + 1} bond tables, got {len(bond_qs)}")
+        raise ValueError(f"check_shapes: {norb} sites needs {norb + 1} bond tables, got {len(bond_qs)}")
     present = [k for k, t in enumerate(tensors) if t is not None]
     if not present:
-        raise ValueError("check_chain: no sites")
+        raise ValueError("check_shapes: no sites")
     for k in present:
         if bond_qs[k] is None or bond_qs[k + 1] is None:
-            raise ValueError(f"check_chain: site {k} is present but bond {k} or {k + 1} is None")
+            raise ValueError(f"check_shapes: site {k} is present but bond {k} or {k + 1} is None")
         want = (len(bond_qs[k]), 4, len(bond_qs[k + 1]))
         if np.shape(tensors[k]) != want:
-            raise ValueError(f"check_chain: site {k} is {np.shape(tensors[k])}, but the bond tables say {want}")
+            raise ValueError(f"check_shapes: site {k} is {np.shape(tensors[k])}, but the bond tables say {want}")
     return present
 
 
-def tensors_to_chain(tensors: Tensors, bond_qs: BondQs) -> Chain:
+def tensors_to_isometries(tensors: Tensors, bond_qs: BondQs) -> Isometries:
     """Site tensors -> the triples `Dmrg.trial_mps` takes.
 
-    Needs sites 1..K-2 and bonds 1..K-1, which is exactly what an exported chain holds, so a
-    partial chain converts too -- and gets `mps_env_isometries`'s check that the last bond is
+    Needs sites 1..K-2 and bonds 1..K-1, which is exactly what an export holds, so a
+    partial one converts too -- and gets `mps_env_isometries`'s check that the last bond is
     `init_renorm_block`'s 4-state basis. Sites 0 and K-1 are never read.
     """
     norb = len(tensors)
     missing = [k for k in range(1, norb - 1) if tensors[k] is None]
     if missing:
-        raise ValueError(f"tensors_to_chain: sites {missing} are absent; a trial chain is sites 1..{norb - 2}")
+        raise ValueError(f"tensors_to_isometries: sites {missing} are absent; a trial start is sites 1..{norb - 2}")
     gaps = [k for k in range(1, norb) if bond_qs[k] is None]
     if gaps:
-        raise ValueError(f"tensors_to_chain: bonds {gaps} are absent")
+        raise ValueError(f"tensors_to_isometries: bonds {gaps} are absent")
     return mps_env_isometries(tensors, bond_qs)
 
 
@@ -167,7 +167,7 @@ def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, **meta: Any) -
     norb = int(meta.pop("norb", len(tensors)))
     if len(tensors) != norb:
         raise ValueError(f"save_mps: {len(tensors)} tensors for norb {norb}")
-    present = check_chain(tensors, bond_qs)
+    present = check_shapes(tensors, bond_qs)
 
     arrays, records, off = [], [], 0
     for k in present:
@@ -244,19 +244,19 @@ def load_mps(path: str | Path) -> tuple[Tensors, BondQs, dict[str, Any]]:
     return tensors, bond_qs, head
 
 
-def save_chain(path: str | Path, chain: Chain, norb: int, **meta: Any) -> dict[str, Any]:
-    """`Dmrg.export_mps()`'s output to a file.
+def save_isometries(path: str | Path, iso: Isometries, norb: int, **meta: Any) -> dict[str, Any]:
+    """`Dmrg.export_isometries()`'s output to a file.
 
-    Partial by construction -- an exported chain has no site 0, no site K-1 and no centre.
+    Partial by construction -- an export has no site 0, no site K-1 and no centre.
     """
-    tensors, bond_qs = chain_to_tensors(chain, norb)
+    tensors, bond_qs = isometries_to_tensors(iso, norb)
     return save_mps(path, tensors, bond_qs, norb=norb, **meta)
 
 
-def load_chain(path: str | Path) -> tuple[Chain, dict[str, Any]]:
-    """Read a file back as `Dmrg.trial_mps`'s triples. Returns ``(chain, meta)``.
+def load_isometries(path: str | Path) -> tuple[Isometries, dict[str, Any]]:
+    """Read a file back as `Dmrg.trial_mps`'s triples. Returns ``(iso, meta)``.
 
-    Works on a complete file and on a partial one, since a trial chain only needs sites 1..K-2.
+    Works on a complete file and on a partial one, since a trial start only needs sites 1..K-2.
     """
     tensors, bond_qs, head = load_mps(path)
-    return tensors_to_chain(tensors, bond_qs), head
+    return tensors_to_isometries(tensors, bond_qs), head

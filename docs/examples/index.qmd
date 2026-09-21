@@ -29,9 +29,9 @@ the solver into an ordinary pyscf calculation and go.
 ## MPS storage
 
 [`examples/python/mps/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python/mps) —
-short, one idea each, all on H2O/STO-3G. **[MPS: determinants, chains and states](mps.qmd)** is
+short, one idea each, all on H2O/STO-3G. **[MPS: determinants, isometries and states](mps.qmd)** is
 the same material as prose, and worth reading first: it draws the distinction that decides what
-each of these can do with a chain.
+each of these can do with one.
 
 | | |
 |---|---|
@@ -40,9 +40,9 @@ each of these can do with a chain.
 | `02-state_or_isometries.py` | a state and a basis are both MPS; only one is a wavefunction |
 | `03-truncation_cost.py` | what truncation costs: discarded weight, file size, energy |
 | `04-guess_from_determinants.py` | a guess written by hand, and the one constraint on it |
-| `05-start_a_run_from_a_file.py` | start a fresh run from a stored chain, against a cold start |
+| `05-start_a_run_from_a_file.py` | start a fresh run from a stored MPS, against a cold start |
 | `06-export_the_engine_state.py` | take the engine's converged state out and measure it |
-| `07-hand_it_to_quimb.py` | the chain as a quimb network of symmray fermionic arrays |
+| `07-hand_it_to_quimb.py` | the MPS as a quimb network of symmray fermionic arrays |
 
 ## The engine directly
 

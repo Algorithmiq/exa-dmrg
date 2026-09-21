@@ -9,7 +9,7 @@
 Charges go out as ``(na, nb)``: symmray's `U1U1` parity is ``(c0 + c1) % 2``, which is ``N`` there
 and always even under ``(N, 2Sz)``. Duals ``(False, True, True)`` state our
 ``q_left = q_phys + q_right`` (`mps_io`) as symmray's block condition. The dimension-1 edge bonds
-are dropped for quimb's ``lpr`` layout, so site 0 carries ``-qtot``. No sign fixup -- a chain
+are dropped for quimb's ``lpr`` layout, so site 0 carries ``-qtot``. No sign fixup -- an MPS
 contracted left to right crosses no modes and our amplitudes are already in that order; block2's
 conversion [1] applies one because its tensors are in its own convention.
 
@@ -76,7 +76,7 @@ def _site_array(t: np.ndarray, left: dict, right: dict, site: int, norb: int) ->
     """One permuted site tensor -> a `U1U1FermionicArray`.
 
     ``label`` is the site, which symmray turns into a dummy mode on an odd-parity array -- site 0
-    when the chain holds an odd number of electrons. An even one gets none.
+    when the state holds an odd number of electrons. An even one gets none.
     """
     import symmray as sr
 
@@ -110,12 +110,12 @@ def _site_array(t: np.ndarray, left: dict, right: dict, site: int, norb: int) ->
 
 
 def to_quimb(tensors: Tensors, bond_qs: BondQs) -> MatrixProductState:
-    """A complete chain -> `quimb.tensor.MatrixProductState` of symmray fermionic arrays."""
+    """A complete MPS -> `quimb.tensor.MatrixProductState` of symmray fermionic arrays."""
     import quimb.tensor as qtn
 
     if any(t is None for t in tensors):
         missing = [k for k, t in enumerate(tensors) if t is None]
-        raise ValueError(f"to_quimb: needs a complete chain, orbitals {missing} are absent")
+        raise ValueError(f"to_quimb: needs a complete MPS, orbitals {missing} are absent")
     norb = len(tensors)
 
     bonds = [_bond(q) for q in bond_qs]

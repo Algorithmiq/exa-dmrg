@@ -169,7 +169,7 @@ add_test(NAME qops_restart COMMAND test_qops_restart
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 96 12)
 set_tests_properties(qops_restart PROPERTIES
                      ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
-# Trial MPS (session export_mps/trial_mps): a right-canonical chain built OUTSIDE the engine
+# Trial MPS (session export_isometries/trial_mps): a right-canonical MPS built outside the engine
 # becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
 # section 4's ci_to_mps.py produces. Oracle: restart(). Both routes trial start the driver with the
 # same chain, one passing the BlockC through and one round-tripping it via dense + QNs, and
@@ -452,7 +452,7 @@ add_test(
 set_tests_properties(mps_io PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 
 # mps_state — the Mps object over the two. Gates the contract, not the numerics: that an exported
-# chain reports itself partial and refuses to be measured, that a complete one reads its own
+# export reports itself partial and refuses to be measured, that a complete one reads its own
 # (n_elec, 2Sz) off bond 0, and that to_fcivec's size guard fires before the work.
 # NAME mps_state, not mps: `mps` is already test_mps.cpp's gate.
 add_test(
@@ -469,7 +469,7 @@ set_tests_properties(mps_state PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 # colour, which puts an escape between "= " and the count. CI has colour on, a terminal does not.
 # -W error::UserWarning: symmray warns when an odd-parity array is built without a dummy mode,
 # which is a dropped sign rather than a note. The energy cases undo it with a mark, which takes
-# precedence over the command line — a module-level pytestmark would NOT, it wins over marks.
+# precedence over the command line — a module-level pytestmark would not, it wins over marks.
 add_test(
   NAME mps_quimb
   COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --color=no -W error::UserWarning
@@ -485,8 +485,8 @@ set_tests_properties(mps_quimb PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1"
 # fixed (2026-08-05) and are now its regression gate; tests/python/SOLVED-qops-rdm-atoms.md
 # records it, and repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now).
 # test_ci_trial.py is the JOIN between ci_to_mps and qops_trial — those two gate the conversion
-# and the engine separately, and neither answers whether a chain pyscf produced gives the right
-# energy ON THE FIRST SWEEP. It needs pyscf and a device, so it is generated here, not beside
+# and the engine separately, and neither answers whether what pyscf produced gives the right
+# energy on the first sweep. It needs pyscf and a device, so it is generated here, not beside
 # ci_to_mps.
 #
 # One gate per file, not one for the directory (issue #20). As a single invocation the whole

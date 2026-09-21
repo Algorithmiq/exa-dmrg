@@ -6,7 +6,7 @@
 # Editable on purpose: this is developed in-tree, and an editable install keeps `__file__`
 # pointing at python/gpu_dmrg/ so edits take effect with no reinstall.
 #
-# ONE PACKAGE, eight modules, deliberately separate rather than one. The rule: code stays in
+# One package, eight modules, deliberately separate rather than one. The rule: code stays in
 # `scf` only if it touches a PySCF API AND is part of the fcisolver surface, so that module is
 # the interface and nothing else. `gpu_dmrg` re-exports the fcisolver names from `scf`.
 #

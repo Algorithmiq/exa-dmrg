@@ -2,12 +2,12 @@
 
     OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build python 06-export_the_engine_state.py
 
-Needs a GPU. `export_mps()` gives a basis (see 02); `export_state()` adds the retained two-site
+Needs a GPU. `export_isometries()` gives a basis (see 02); `export_state()` adds the retained two-site
 centre, so what comes back is the wavefunction and `to_fcivec()` works on it.
 
-Run twice on purpose. A sweep half updates one isometry chain and leaves the other belonging to
+Run twice on purpose. A sweep half updates one isometry side and leaves the other belonging to
 the previous half, so which side is fresh depends on the parity of the sweep count: an odd count
-ends forward and hands over a left-canonical chain, an even one ends backward and hands over a
+ends forward and hands over a left-canonical side, an even one ends backward and hands over a
 right-canonical one. `from_engine` re-gauges the first case, so both give back the same form.
 
 max_bond 64 is above every Schmidt rank of a 7-orbital state, so the run is exact and pyscf's
@@ -48,7 +48,7 @@ print("E(FCI) = %.12f\n" % e_fci)
 for n_sweeps in (8, 7):
     s = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True)
     e_engine, _ = s.compute(M, n_sweeps, M // 2)
-    mps = Mps.from_engine(s.export_state())  # the retained state, centre included
+    mps = Mps.from_engine(s)  # the retained state, centre included
     dm1a, dm1b = s.make_rdm1()
     s.cleanup()
 
@@ -58,7 +58,7 @@ for n_sweeps in (8, 7):
     a, b = direct_spin1.make_rdm1s(vec, norb, nelec)
 
     print(
-        "%d sweeps, ended %s, %s chain fresh%s"
+        "%d sweeps, ended %s, %s side fresh%s"
         % (
             n_sweeps,
             "forward" if mps.meta["regauged"] else "backward",

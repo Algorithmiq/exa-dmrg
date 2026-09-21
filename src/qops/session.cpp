@@ -6,7 +6,7 @@
 //    residuals at the canonical-MPS level). The retained state advances by that sweep.
 //  • LEGACY WALK (measure_sweep = 0): re-visit every bond from the retained state, transporting
 //    Ψ with the STORED isometries (the same White transformation the sweeps use). One isometry
-//    chain is a half-sweep stale, so measured elements carry an extra ~DW-level residual —
+//    side is a half-sweep stale, so measured elements carry an extra ~DW-level residual —
 //    kept as a read-only diagnostic path (it never mutates the state).
 // The chain edges (the un-truncated single-site init blocks) use trivial identity isometries.
 #include "qops/session.hpp"
@@ -90,9 +90,9 @@ double QopsSession::restart(FCIDUMP fd,
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
     if (n_sweeps < 1)
         throw std::runtime_error("QopsSession: restart needs n_sweeps >= 1");
-    // The isometry chain is indexed by chain site, so a different orbital count cannot describe
-    // the same chain. Reject rather than let the driver's per-site dimension check report it as a
-    // corrupt trial chain — the caller passed the wrong active space, and saying so is more useful.
+    // The isometries are indexed by site, so a different orbital count cannot describe the same
+    // state. Reject rather than let the driver's per-site dimension check report it as a corrupt
+    // trial start — the caller passed the wrong active space, and saying so is more useful.
     if (fd.norb != st_.K)
         throw std::runtime_error("QopsSession: restart integrals span " + std::to_string(fd.norb)
                                  + " orbitals, the retained MPS " + std::to_string(st_.K));
@@ -112,7 +112,7 @@ double QopsSession::restart(FCIDUMP fd,
     o.e_conv_min_sweeps = e_conv_min_sweeps;
     o.noise = std::move(noise);
     // isometries_only makes the driver TRIAL START: it runs the warm-up (the blocks must be rebuilt
-    // for the new integrals) but takes each isometry from the retained chain instead of deriving
+    // for the new integrals) but takes each isometry from the retained state instead of deriving
     // it from this Hamiltonian's block-H eigenbasis. See the `trial start` flag in dmrg_qops.cpp.
     st_.isometries_only = true;
     const double e = run_dmrg_qops(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
@@ -142,22 +142,22 @@ std::string sci(double v) {
 }
 } // namespace
 
-std::vector<MpsSite> QopsSession::export_mps() const {
+std::vector<MpsSite> QopsSession::export_isometries() const {
     if (!st_.valid())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
-    std::vector<MpsSite> chain;
+    std::vector<MpsSite> iso;
     for (int k = 1; k <= st_.K - 2; ++k) {
         const BlockC bc = st_.use_ooc ? st_.pager->load_blockc("Ce", k) : st_.CenvBc[static_cast<std::size_t>(k)];
         if (bc.empty() || bc.sysSide)
-            throw std::runtime_error("QopsSession: export_mps has no env isometry at site " + std::to_string(k));
+            throw std::runtime_error("QopsSession: export_isometries has no env isometry at site " + std::to_string(k));
         MpsSite s;
         s.site = k;
         s.c = bc.to_dense();
         s.block_qn = expand_secs(bc.blockSecs, bc.blockDim);
         s.kept_qn = expand_secs(bc.keptSecs, bc.keptDim);
-        chain.push_back(std::move(s));
+        iso.push_back(std::move(s));
     }
-    return chain;
+    return iso;
 }
 
 MpsState QopsSession::export_state() {
@@ -167,8 +167,8 @@ MpsState QopsSession::export_state() {
     const int b = st_.psi_bond;
     if (K < 4)
         throw std::runtime_error("QopsSession: export_state needs at least 4 orbitals, got " + std::to_string(K));
-    // The centre has to sit at a chain end, or the side this does not export is a stale chain
-    // rather than an empty one, and what comes back is a projection of the state, not the state.
+    // The centre has to sit at a chain end, or the side this does not export holds stale
+    // isometries rather than none, and what comes back is a projection of the state, not the state.
     if (b != (st_.psi_fwd ? K - 2 : 0))
         throw std::runtime_error("QopsSession: export_state expects the retained centre at bond "
                                  + std::to_string(st_.psi_fwd ? K - 2 : 0) + " after a "
@@ -212,12 +212,12 @@ MpsState QopsSession::export_state() {
         s.c = bc.to_dense();
         s.block_qn = expand_secs(bc.blockSecs, bc.blockDim);
         s.kept_qn = expand_secs(bc.keptSecs, bc.keptDim);
-        out.chain.push_back(std::move(s));
+        out.isometries.push_back(std::move(s));
     }
     return out;
 }
 
-double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
+double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
                               int max_bond,
                               int n_sweeps,
                               double e_conv,
@@ -228,33 +228,33 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
         throw std::runtime_error("QopsSession: trial_mps needs n_sweeps >= 1");
     const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
     // Sites 1..K-2, each exactly once, ascending — the order the warm-up consumes them in, so an
-    // out-of-order chain is a caller mistake worth naming rather than sorting away.
+    // an out-of-order set is a caller mistake worth naming rather than sorting away.
     const int want = std::max(0, K - 2);
-    if (static_cast<int>(chain.size()) != want)
+    if (static_cast<int>(iso.size()) != want)
         bad("trial_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) + ") for "
-            + std::to_string(K) + " orbitals, got " + std::to_string(chain.size()));
+            + std::to_string(K) + " orbitals, got " + std::to_string(iso.size()));
     for (int i = 0; i < want; ++i)
-        if (chain[static_cast<std::size_t>(i)].site != i + 1)
-            bad("trial_mps site " + std::to_string(i) + " of the chain is labelled "
-                + std::to_string(chain[static_cast<std::size_t>(i)].site) + ", expected " + std::to_string(i + 1)
-                + " (the chain must be ascending, sites 1..K-2)");
+        if (iso[static_cast<std::size_t>(i)].site != i + 1)
+            bad("trial_mps site " + std::to_string(i) + " is labelled "
+                + std::to_string(iso[static_cast<std::size_t>(i)].site) + ", expected " + std::to_string(i + 1)
+                + " (they must be ascending, sites 1..K-2)");
     // fabs(NaN) > tol is false, so every check below waves a non-finite entry through. It also
     // breaks the checksum compare (NaN != NaN), which would report a rank disagreement that
     // is not one.
-    for (const MpsSite& s : chain) {
+    for (const MpsSite& s : iso) {
         const std::vector<double>& d = s.c.data();
         for (std::size_t i = 0; i < d.size(); ++i)
             if (!std::isfinite(d[i]))
                 bad("trial_mps site " + std::to_string(s.site) + ": C element " + std::to_string(i) + " is not finite");
     }
-    // Under MPI every rank must pass the IDENTICAL chain: the isometries fix the renormalized
+    // Under MPI every rank must pass identical isometries: they fix the renormalized
     // bases, ranks that disagree build different block structures and the per-Davidson-iteration
     // Allreduce then sums partial σ of different operators. Checksum + compare against rank 0
-    // rather than broadcast the chain — this is a caller bug (each rank converted its own CI
+    // rather than broadcast them — this is a caller bug (each rank converted its own CI
     // vector), and reporting it beats papering over it.
     if (qops_mpi().size > 1) {
         double sum = 0.0;
-        for (const MpsSite& s : chain) { // fixed traversal → deterministic summation order
+        for (const MpsSite& s : iso) { // fixed traversal → deterministic summation order
             sum += s.site + 7.0 * s.c.rows() + 13.0 * s.c.cols();
             const std::vector<double>& d = s.c.data();
             for (std::size_t i = 0; i < d.size(); ++i)
@@ -269,14 +269,14 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
         int differs = (sum == root) ? 0 : 1;
         qops_allreduce_max(differs);
         if (differs)
-            bad("trial_mps was given a different chain on different ranks");
+            bad("trial_mps was given different isometries on different ranks");
     }
-    // Build (and check) every BlockC BEFORE touching the session: a rejected chain must leave a
+    // Build (and check) every BlockC before touching the session: a rejected set must leave a
     // retained MPS intact, so nothing below this loop can throw.
     const std::vector<SZ> edge_qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
     std::vector<BlockC> env(static_cast<std::size_t>(K));
     for (int k = 1; k <= K - 2; ++k) {
-        const MpsSite& s = chain[static_cast<std::size_t>(k - 1)];
+        const MpsSite& s = iso[static_cast<std::size_t>(k - 1)];
         const std::string at = "trial_mps site " + std::to_string(k) + ": ";
         const int bd = static_cast<int>(s.block_qn.size()), kd = static_cast<int>(s.kept_qn.size());
         if (kd == 0 || bd == 0)
@@ -287,12 +287,12 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
         if (kd > 4 * bd)
             bad(at + "keeps more states than the grown basis has");
         // The two names of one basis must agree: site k's block basis IS site k+1's kept basis,
-        // and the chain terminates on init_renorm_block, whose basis is exactly kSiteQN. A
+        // and they terminate on init_renorm_block, whose basis is exactly kSiteQN. A
         // dimension-only check (what the driver does) passes on two different bases of equal size.
-        const std::vector<SZ>& below = (k == K - 2) ? edge_qn : chain[static_cast<std::size_t>(k)].kept_qn;
+        const std::vector<SZ>& below = (k == K - 2) ? edge_qn : iso[static_cast<std::size_t>(k)].kept_qn;
         if (s.block_qn != below)
             bad(at
-                + (k == K - 2 ? "block basis is not the 4-state site basis the chain terminates on"
+                + (k == K - 2 ? "block basis is not the 4-state site basis they terminate on"
                               : "block basis disagrees with site " + std::to_string(k + 1) + "'s kept basis"));
         // Sector-ORDERED: each distinct QN one contiguous run. sector_ranges() groups maximal
         // runs, so an interleaved basis becomes duplicate sectors — structurally valid, wrong.
@@ -319,7 +319,7 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
             }
         // CᵀC = 1, evaluated PER SECTOR. Two reasons, and the second is the real one:
         //  • cost. The flat triple loop is O(keptDim² · 4·blockDim), which is nothing on a test
-        //    cell and minutes of pure validation on a CI chain with thousands of kept states.
+        //    cell and minutes of pure validation on a CI start with thousands of kept states.
         //    Per sector it is Σ_s (rows in s)·(states in s)², smaller by the sector count squared.
         //  • correctness of the question. to_blocksparse selects blocks by quantum number, so the
         //    off-sector weight tolerated above never reaches the stored operator. The per-sector
@@ -369,13 +369,13 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
     st_.max_bond = max_bond;
     st_.use_ooc = opts_.ooc;
     st_.CenvBc = std::move(env);
-    // The trial chain carries isometries and nothing else: no operator blocks (there was no previous
+    // The trial start carries isometries and nothing else: no operator blocks (there was no previous
     // Hamiltonian to renormalize any against) and no Ψ. That is exactly restart()'s trial start
     // contract, so the driver's existing path applies unchanged — an empty psi0 lands in an
     // already-empty guess slot and the first bond starts from Davidson's deterministic seed.
     st_.isometries_only = true;
     if (st_.use_ooc) {
-        // The trial-start warm-up reads CenvBc[k] back from the pager under OOC, so the chain has
+        // The trial-start warm-up reads CenvBc[k] back from the pager under OOC, so they have
         // to be THERE, not just in RAM. Creating the scratch here (instead of letting the driver
         // create it, which it only does for a non-resume run) is the one piece a fresh trial
         // start needs
@@ -696,7 +696,7 @@ void QopsSession::walk_bonds(const std::function<void(const DotBlockVec&, int)>&
     }
     else {
         // Retained at bond K-2 (forward-ending run) → transport BACKWARD: Ψ_{b-1} =
-        // predict_backward_bs(Ψ_b, Cs[b-1], Ce[b+1]). The Cs chain is FRESH from the run's last
+        // predict_backward_bs(Ψ_b, Cs[b-1], Ce[b+1]). The Cs side is fresh from the run's last
         // (forward) half — consistent with the stored L blocks the measurement reads.
         for (int b = K - 2; b >= 1; --b) {
             const BlockC cs = (b == 1) ? edge_blockc(/*sysSide=*/true) : loadCs(b - 1);

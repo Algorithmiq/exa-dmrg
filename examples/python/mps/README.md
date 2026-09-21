@@ -22,12 +22,12 @@ PYTHONPATH=<repo>/python python examples/python/mps/00-save_and_load.py
 | `02-state_or_isometries.py` | **a state and a basis are both MPS**; only one is a wavefunction | |
 | `03-truncation_cost.py` | what truncation costs: discarded weight, file size, energy | |
 | `04-guess_from_determinants.py` | a guess written by hand, and the one constraint on it | |
-| `05-start_a_run_from_a_file.py` | start a fresh run from a stored chain, against a cold start | yes |
+| `05-start_a_run_from_a_file.py` | start a fresh run from a stored MPS, against a cold start | yes |
 | `06-export_the_engine_state.py` | take the engine's converged state out and measure it | yes |
-| `07-hand_it_to_quimb.py` | the chain as a quimb network of symmray fermionic arrays | |
+| `07-hand_it_to_quimb.py` | the MPS as a quimb network of symmray fermionic arrays | |
 
 Start with `02` if you only read one: the distinction it draws is the one that decides what every
-other example can and cannot do with a chain.
+other example can and cannot do with each.
 
 The engine is GPU-only. `05` and `06` print `SKIP` and exit 0 without a CUDA device rather than
 running on the CPU stubs, whose energies differ (issue #19). `07` needs `quimb` and `symmray`,

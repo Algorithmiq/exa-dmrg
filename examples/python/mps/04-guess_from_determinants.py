@@ -1,4 +1,4 @@
-"""A guess written by hand: determinants -> MPS -> the chain the engine starts from.
+"""A guess written by hand: determinants -> MPS -> the isometries the engine starts from.
 
     python 04-guess_from_determinants.py
 
@@ -9,7 +9,7 @@ is pyscf's. One row per determinant, one occupation per orbital:
     0 = empty      1 = alpha      2 = beta      3 = doubly
 
 One constraint, and it is the only one: the last orbital must appear in all four occupations
-across the list, because the engine chains a trial chain onto a block whose basis is exactly
+across the list, because the engine joins a trial start onto a block whose basis is exactly
 those four states. A guess that never populates it is refused rather than renormalized against a
 mislabelled basis.
 """
@@ -35,20 +35,20 @@ narrow = Mps.from_ci(
 print("narrow guess  %r" % narrow)
 print("              last bond %s" % narrow.bond_qs[-2])
 try:
-    narrow.to_chain()
+    narrow.isometries()
 except ValueError as e:
-    print("              to_chain refused: %s" % str(e).split(". ")[0].split(": ", 1)[1])
+    print("              isometries refused: %s" % str(e).split(". ")[0].split(": ", 1)[1])
 
 # ---- the same guess, extended until orbital 6 appears empty, alpha, beta and doubly
 dets = numpy.array([HF, A_TO_5, A_TO_6, B_TO_6, AB_TO_6], dtype=numpy.uint8)
 coeff = numpy.array([0.97, 0.20, 0.08, 0.08, 0.03])
 coeff /= numpy.linalg.norm(coeff)  # site 0 carries whatever norm you hand in, so an
 mps = Mps.from_ci((dets, coeff), NORB, source="hand-built")  # unnormalized guess shows up there
-chain = mps.to_chain()
+iso = mps.isometries()
 print("\nfull guess    %r" % mps)
 print("              last bond %s" % mps.bond_qs[-2])
 print(
-    "              to_chain OK, %d sites, C shapes %s" % (len(chain), ", ".join("%dx%d" % c.shape for c, _, _ in chain))
+    "              isometries OK, %d sites, C shapes %s" % (len(iso), ", ".join("%dx%d" % c.shape for c, _, _ in iso))
 )
 print("              canonical %.1e   discarded %.1e" % (max(mps.canonical_error()), mps.meta["discarded"]))
-print("\nHand it to a fresh session with Dmrg.trial_mps(chain, max_bond, n_sweeps) -- see 05.")
+print("\nHand it to a fresh session with Dmrg.trial_mps(iso, max_bond, n_sweeps) -- see 05.")

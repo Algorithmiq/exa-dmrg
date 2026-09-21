@@ -1,19 +1,18 @@
 """Gate for `Mps` (`mps_state`), the object over the tensors + bond tables.
 
 `Mps` is a façade: `mps_io` owns the file and `ci_to_mps` owns the CI conversion, and both have
-their own gates. So what is checked here is the CONTRACT, which is where a façade goes wrong:
+their own gates. So what is checked here is the contract, which is where a façade goes wrong:
 
-  * WHAT IT IS. `Dmrg.export_mps()` gives the environment isometries, which are a trial start
-    but not a wavefunction. If `to_fcivec` or `amplitude` ran on one they would contract a chain
+  * What it is. `Dmrg.export_isometries()` gives the environment isometries, a trial start but
+    not a wavefunction. If `to_fcivec` or `amplitude` ran on one they would contract something
     that is not a state and return a plausible number. The refusal is on `origin`, not on the
-    site count, so a hand-completed environment chain stays blocked and an engine state will
-    not be.
-  * THE QUANTUM NUMBERS. A complete chain carries ``(n_elec, 2Sz)`` on bond 0, so they are read
+    site count, so a hand-completed basis stays blocked and an engine state does not.
+  * The quantum numbers. A complete MPS carries ``(n_elec, 2Sz)`` on bond 0, so they are read
     off the state. If that were taken from metadata instead, a caller could disagree with the
     tensors and nothing would notice.
-  * METADATA SURVIVING A ROUND TRIP, including for a partial state, whose electron count is not
+  * Metadata surviving a round trip, including for a partial state, whose electron count is not
     otherwise recoverable.
-  * THE SIZE GUARD, because `to_fcivec` costs one chain walk per string pair.
+  * The size guard, because `to_fcivec` costs one walk per string pair.
 
 And the same energy check as its neighbours: a CISD wavefunction in and PySCF's own vector out.
 """
@@ -99,7 +98,7 @@ def test_the_constructor_rejects_shapes_that_disagree_with_the_tables():
 
 def test_odd_parity_quantum_numbers_are_refused():
     m, _, _ = mps_of(6, 3, 3)
-    partial = Mps.from_env_chain(m.to_chain(), 6, n_elec=5, two_sz=0)
+    partial = Mps.from_isometries(m.isometries(), 6, n_elec=5, two_sz=0)
     with pytest.raises(ValueError, match="parity"):
         _ = partial.nelec
 
@@ -108,20 +107,20 @@ def test_odd_parity_quantum_numbers_are_refused():
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
-def test_an_exported_chain_is_partial_and_says_so(ncas, na, nb):
+def test_an_export_is_partial_and_says_so(ncas, na, nb):
     m, _, _ = mps_of(ncas, na, nb)
-    partial = Mps.from_env_chain(m.to_chain(), ncas)
+    partial = Mps.from_isometries(m.isometries(), ncas)
     assert not partial.is_complete
     assert partial.sites == list(range(1, ncas - 1))
     assert partial.tensors[0] is None and partial.tensors[ncas - 1] is None
 
 
 @pytest.mark.parametrize("method,args", [("to_fcivec", ()), ("amplitude", ([0, 1, 2, 3, 0, 0],))])
-def test_an_engine_env_chain_refuses_to_be_measured(method, args):
+def test_an_engine_env_basis_refuses_to_be_measured(method, args):
     """It is an environment basis. Contracting it would return a plausible wrong number, so the
     refusal names what it is and what would have to change."""
     m, _, _ = mps_of(6, 3, 3)
-    partial = Mps.from_env_chain(m.to_chain(), 6, n_elec=6, two_sz=0)
+    partial = Mps.from_isometries(m.isometries(), 6, n_elec=6, two_sz=0)
     assert not partial.is_measurable
     with pytest.raises(ValueError, match="environment isometries"):
         getattr(partial, method)(*args)
@@ -130,7 +129,7 @@ def test_an_engine_env_chain_refuses_to_be_measured(method, args):
 def test_canonical_error_only_needs_completeness():
     """It is a structural check, not a measurement, so it refuses on the site count instead."""
     m, _, _ = mps_of(6, 3, 3)
-    partial = Mps.from_env_chain(m.to_chain(), 6)
+    partial = Mps.from_isometries(m.isometries(), 6)
     with pytest.raises(ValueError, match="are absent"):
         partial.canonical_error()
 
@@ -141,12 +140,12 @@ def test_canonical_error_only_needs_completeness():
 def test_origin_is_recorded_by_the_constructors():
     m, dets, _ = mps_of(6, 3, 3)
     assert Mps.from_ci((dets, np.ones(len(dets)) / np.sqrt(len(dets))), 6).origin == mps_state.CI
-    assert Mps.from_env_chain(m.to_chain(), 6).origin == mps_state.ENGINE_ENV
-    assert m.origin is None, "a hand-built chain records nothing"
+    assert Mps.from_isometries(m.isometries(), 6).origin == mps_state.ENGINE_ENV
+    assert m.origin is None, "a hand-built one records nothing"
 
 
 def test_an_unrecorded_origin_falls_back_to_completeness():
-    """Where we do not know, do not guess: a complete hand-built chain is measurable."""
+    """Where we do not know, do not guess: a complete hand-built one is measurable."""
     m, dets, vals = mps_of(6, 3, 3)
     assert m.origin is None
     assert m.is_measurable
@@ -154,9 +153,9 @@ def test_an_unrecorded_origin_falls_back_to_completeness():
 
 
 def test_origin_survives_the_file(tmp_path):
-    """Otherwise a reloaded engine chain would look measurable."""
+    """Otherwise a reloaded engine basis would look measurable."""
     m, _, _ = mps_of(6, 3, 3)
-    partial = Mps.from_env_chain(m.to_chain(), 6, n_elec=6, two_sz=0)
+    partial = Mps.from_isometries(m.isometries(), 6, n_elec=6, two_sz=0)
     partial.save(tmp_path / "s.npz")
     back = Mps.load(tmp_path / "s.npz")
     assert back.origin == mps_state.ENGINE_ENV
@@ -166,7 +165,7 @@ def test_origin_survives_the_file(tmp_path):
 
 
 def test_engine_origin_is_the_escape_hatch():
-    """Reserved for a chain whose centre travels with it. Nothing produces one yet, so this is
+    """Reserved for one whose centre travels with it. Nothing produces one yet, so this is
     what the day it does will look like."""
     m, dets, vals = mps_of(6, 3, 3)
     completed = Mps(m.tensors, m.bond_qs, origin=mps_state.ENGINE)
@@ -175,22 +174,22 @@ def test_engine_origin_is_the_escape_hatch():
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
-def test_a_partial_state_is_still_a_trial_chain(ncas, na, nb):
-    """`to_chain` needs sites 1..K-2 only, so it gives back the identical chain."""
+def test_a_partial_state_is_still_a_trial_start(ncas, na, nb):
+    """`isometries` needs sites 1..K-2 only, so it gives back the identical triples."""
     m, _, _ = mps_of(ncas, na, nb)
-    chain = m.to_chain()
-    again = Mps.from_env_chain(chain, ncas).to_chain()
-    for k, (x, y) in enumerate(zip(chain, again)):
+    iso = m.isometries()
+    again = Mps.from_isometries(iso, ncas).isometries()
+    for k, (x, y) in enumerate(zip(iso, again)):
         assert np.array_equal(x[0], y[0]), f"site {k + 1} differs"
         assert [tuple(q) for q in x[1]] == [tuple(q) for q in y[1]]
         assert [tuple(q) for q in x[2]] == [tuple(q) for q in y[2]]
 
 
-def test_to_chain_is_the_same_object_the_functions_produce():
+def test_isometries_is_the_same_object_the_functions_produce():
     """The façade must not fork the code path."""
     m, _, _ = mps_of(6, 3, 3)
     direct = ci_to_mps.mps_env_isometries(m.tensors, m.bond_qs)
-    for k, (x, y) in enumerate(zip(direct, m.to_chain())):
+    for k, (x, y) in enumerate(zip(direct, m.isometries())):
         assert np.array_equal(x[0], y[0]), f"entry {k} differs"
 
 
@@ -215,7 +214,7 @@ def test_save_load_is_exact_and_keeps_the_metadata(ncas, na, nb, tmp_path):
 def test_a_partial_state_keeps_its_electron_count_through_the_file(tmp_path):
     """Bond 0 is gone, so the header is the only place it can live."""
     m, _, _ = mps_of(6, 4, 2)
-    partial = Mps.from_env_chain(m.to_chain(), 6, n_elec=6, two_sz=2)
+    partial = Mps.from_isometries(m.isometries(), 6, n_elec=6, two_sz=2)
     assert partial.bond_qs[0] is None
     partial.save(tmp_path / "s.npz")
     back = Mps.load(tmp_path / "s.npz")
@@ -233,7 +232,7 @@ def test_the_block_index_does_not_leak_into_the_metadata(tmp_path):
 def test_repr_says_complete_or_not():
     m, _, _ = mps_of(6, 3, 3)
     assert "complete" in repr(m) and "6e 2Sz=0" in repr(m)
-    assert "sites 1..4" in repr(Mps.from_env_chain(m.to_chain(), 6))
+    assert "sites 1..4" in repr(Mps.from_isometries(m.isometries(), 6))
 
 
 # ------------------------------------------------------------------------------- to_fcivec
@@ -249,7 +248,7 @@ def test_the_size_guard_fires_before_the_work():
 
 @pytest.mark.parametrize("ncas,na,nb", [(4, 2, 2), (6, 3, 3), (6, 4, 2)])
 def test_fcivec_reproduces_every_amplitude(ncas, na, nb):
-    """The vector and the chain must agree determinant by determinant."""
+    """The vector and the state must agree determinant by determinant."""
     pytest.importorskip("pyscf")
     from pyscf.fci import cistring
 

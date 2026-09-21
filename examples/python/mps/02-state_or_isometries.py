@@ -8,10 +8,10 @@ from, and that is recorded in `origin`:
 
     ci          built from a determinant list        the whole wavefunction    measures
     engine      Dmrg.export_state(), centre included the whole wavefunction    measures
-    engine-env  Dmrg.export_mps(), sites 1..K-2       isometries, no centre     trial only
+    engine-env  Dmrg.export_isometries(), sites 1..K-2       isometries, no centre     trial only
 
 The third one is a frame, not a vector in it: any unit vector of coefficients on its bond 1
-gives a valid normalized chain in that basis, so the chain cannot say which state was meant.
+gives a valid normalized state in that basis, so the isometries cannot say which was meant.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ print("            is_measurable %s" % state.is_measurable)
 print("            to_fcivec   %s array, %d string pairs" % (state.to_fcivec().shape, state.fci_dim()))
 
 # ---- the same state as the engine's exchange form: isometries for sites 1..K-2
-chain = state.to_chain()  # what Dmrg.trial_mps() takes
-basis = Mps.from_env_chain(chain, norb, n_elec=mol.nelectron, two_sz=0)
+iso = state.isometries()  # what Dmrg.trial_mps() takes
+basis = Mps.from_isometries(iso, norb, n_elec=mol.nelectron, two_sz=0)
 print("\nbasis       %r" % basis)
 print("            is_measurable %s   sites %s" % (basis.is_measurable, basis.sites))
 try:

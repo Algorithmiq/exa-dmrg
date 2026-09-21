@@ -3,7 +3,7 @@
 Two layers, gated separately because they fail in different ways:
 
   * The wiring (`CiGuessReachesTheEngine`). Which engine call a given guess produces, and with
-    what chain. Runs against a recording stub, so it needs neither a GPU nor the extension —
+    what it is. Runs against a recording stub, so it needs neither a GPU nor the extension —
     the point is the routing decision, not the numbers it produces.
   * The internal CISD (`InternalCisdIsTheMolecularCisd`). `ci_guess = 'cisd'` runs (U)CISD on
     the active-space Hamiltonian through a mean-field this module fabricates: identity orbitals,
@@ -41,7 +41,7 @@ from gpu_dmrg_scf import DMRGCI
 MAX_BOND = 16
 WARMUP_BOND = 8
 # The trial REPLACES the warm-up — the trial-start path takes each isometry verbatim rather
-# than deriving one — so the chain's bond dimension IS the warm-up's. It still defaults to
+# than deriving one — so the guess's bond dimension is the warm-up's. It still defaults to
 # max_bond, not warmup_bond: see
 # test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one.
 TRIAL_BOND = MAX_BOND
@@ -85,11 +85,11 @@ class StubDmrg:
         )
         return -7.88, 3e-4
 
-    def trial_mps(self, chain, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=()):  # noqa: ARG002
+    def trial_mps(self, iso, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=()):  # noqa: ARG002
         StubDmrg.calls.append(
             {
                 "kind": "trial_mps",
-                "chain": chain,
+                "isometries": iso,
                 "max_bond": max_bond,
                 "n_sweeps": n_sweeps,
                 "e_conv": e_conv,
@@ -168,9 +168,9 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     # ------------------------------------------------ the four accepted forms
 
-    def test_every_input_form_produces_the_same_chain(self):
+    def test_every_input_form_produces_the_same_isometries(self):
         """Internal CISD, a determinant list in either encoding, a dense CI vector and a
-        pre-built `Mps` must all arrive at the engine as the same chain.
+        pre-built `Mps` must all arrive at the engine as the same isometries.
 
         This is the property that makes the determinant list a real interchange format rather
         than four parallel code paths that happen to work: if they can diverge, only one of them
@@ -180,7 +180,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         peaks at 11, below MAX_BOND) — and that matters. The internal active-space CISD and the
         molecular one agree only to ~1e-16, and where a truncation boundary falls on singular
         values degenerate across sectors, that is enough to decide which of two equally valid
-        states is kept. The resulting chains are different gauges of the same state, and
+        states is kept. The results are different gauges of the same state, and
         comparing them element-wise means nothing. Truncation has its own tests; this one is
         about the five forms agreeing, so the ambiguity is removed rather than tolerated.
         """
@@ -195,15 +195,15 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         ):
             call = self.solve(ci_guess=guess)
             self.assertEqual(call["kind"], "trial_mps", msg=f"{label} did not take a trial")
-            seen[label] = call["chain"]
+            seen[label] = call["isometries"]
 
         ref = seen["cisd"]
         self.assertEqual(len(ref), self.norb - 2)
-        for label, chain in seen.items():
-            self.assertEqual(len(chain), len(ref), msg=f"{label}: wrong chain length")
-            for k, ((Ca, qa, ka), (Cb, qb, kb)) in enumerate(zip(ref, chain)):
+        for label, iso in seen.items():
+            self.assertEqual(len(iso), len(ref), msg=f"{label}: wrong length")
+            for k, ((Ca, qa, ka), (Cb, qb, kb)) in enumerate(zip(ref, iso)):
                 np.testing.assert_allclose(
-                    Ca, Cb, atol=1e-12, rtol=0, err_msg=f"{label}: site {k} differs from the internal-CISD chain"
+                    Ca, Cb, atol=1e-12, rtol=0, err_msg=f"{label}: site {k} differs from the internal-CISD one"
                 )
                 self.assertEqual(
                     (list(map(tuple, qa)), list(map(tuple, ka))),
@@ -211,19 +211,19 @@ class CiGuessReachesTheEngine(unittest.TestCase):
                     msg=f"{label}: site {k} quantum numbers differ",
                 )
 
-    def test_the_chain_is_shaped_the_way_trial_mps_requires(self):
+    def test_the_trial_is_shaped_the_way_trial_mps_requires(self):
         """`C` is (4*|block_qn|, |kept_qn|) and adjacent sites name the same basis. The engine
         re-validates all of this, but a failure there is a raise from C++ with none of the
         Python context that says which guess produced it."""
-        chain = self.solve(ci_guess="cisd")["chain"]
-        for k, (C, block_qn, kept_qn) in enumerate(chain):
+        iso = self.solve(ci_guess="cisd")["isometries"]
+        for k, (C, block_qn, kept_qn) in enumerate(iso):
             self.assertEqual(C.shape, (4 * len(block_qn), len(kept_qn)), msg=f"site {k}")
             if k:
-                # Entry k covers chain site k+1, whose kept basis (orbitals k+1..K-1) is the
+                # Entry k covers site k+1, whose kept basis (orbitals k+1..K-1) is the
                 # previous entry's block basis. The two name the same thing, so a mismatch
-                # means the chain does not join up.
+                # means they do not join up.
                 self.assertEqual(
-                    list(map(tuple, chain[k - 1][1])),
+                    list(map(tuple, iso[k - 1][1])),
                     list(map(tuple, kept_qn)),
                     msg=f"site {k} kept_qn != site {k - 1} block_qn",
                 )
@@ -231,11 +231,11 @@ class CiGuessReachesTheEngine(unittest.TestCase):
     # ------------------------------------------- the trial's bond dimension, and the two cuts
 
     def _bond_dims(self, call):
-        """Kept dimension per chain site — the environment block dimensions the warm-up gets."""
-        return [len(kept_qn) for _, _, kept_qn in call["chain"]]
+        """Kept dimension per site — the environment block dimensions the warm-up gets."""
+        return [len(kept_qn) for _, _, kept_qn in call["isometries"]]
 
     def test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one(self):
-        """The chain's bond dimension is the trial run's warm-up dimension — the trial-start branch
+        """The guess's bond dimension is the trial run's warm-up dimension — the trial-start branch
         of `run_dmrg_qops` adopts each `CenvBc[k]` instead of deriving one from a block-H
         eigenbasis, so `warmup_bond` is bypassed and this number replaces it — and it defaults
         to `max_bond`, not to `warmup_bond`.
@@ -258,7 +258,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
     def test_ci_guess_bond_narrows_it_and_max_bond_caps_it(self):
         narrow = self.solve(ci_guess="cisd", ci_guess_bond=WARMUP_BOND)
         self.assertLessEqual(max(self._bond_dims(narrow)), WARMUP_BOND, "ci_guess_bond did not narrow the trial")
-        # Above max_bond is not a chain the sweeps could hold, so it is clamped rather than
+        # Above max_bond is not something the sweeps could hold, so it is clamped rather than
         # honoured — the same rule `warmup_cap` follows on the cold path.
         over = self.solve(ci_guess="cisd", ci_guess_bond=4 * MAX_BOND)
         self.assertLessEqual(max(self._bond_dims(over)), MAX_BOND)
@@ -266,15 +266,15 @@ class CiGuessReachesTheEngine(unittest.TestCase):
     def test_the_two_cuts_shorten_the_determinant_list(self):
         """`ci_guess_tol` is a threshold and `ci_guess_max_dets` a budget. Both must reach the
         conversion; neither may be silently ignored, because a trial built from the wrong subset
-        is still a perfectly well-formed chain."""
+        is still perfectly well-formed."""
 
-        def shapes(chain):
-            return [C.shape for C, _, _ in chain]
+        def shapes(iso):
+            return [C.shape for C, _, _ in iso]
 
-        full = self.solve(ci_guess=self.dets)["chain"]
+        full = self.solve(ci_guess=self.dets)["isometries"]
 
-        want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12)
-        got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)["chain"]
+        want, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12)
+        got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)["isometries"]
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
             np.testing.assert_allclose(
                 Ca, Cb, atol=1e-12, rtol=0, err_msg=f"site {k}: max_dets did not reach the trial"
@@ -285,27 +285,27 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
         # `ci_guess_tol` cuts derived determinants, so this half runs on the CI vector.
         cut = abs(self.dets[12][1])
-        want_tol, _ = ci_to_mps.dets_to_chain(
+        want_tol, _ = ci_to_mps.dets_to_isometries(
             ci_to_mps.ci_to_dets(self.civec, self.norb, self.nelec, tol=cut), self.norb, Dmax=TRIAL_BOND, min_coeff=cut
         )
-        lean = self.solve(ci_guess=self.civec, ci_guess_tol=cut)["chain"]
+        lean = self.solve(ci_guess=self.civec, ci_guess_tol=cut)["isometries"]
         self.assertEqual(shapes(lean), shapes(want_tol), "ci_guess_tol did not reach the conversion")
         self.assertNotEqual(
             shapes(lean),
-            shapes(self.solve(ci_guess=self.civec, ci_guess_tol=1e-10)["chain"]),
+            shapes(self.solve(ci_guess=self.civec, ci_guess_tol=1e-10)["isometries"]),
             "the tol made no difference, so this asserts nothing",
         )
 
     def test_a_determinant_list_the_caller_passed_is_kept_whole(self):
         """`ci_guess_tol` does not cut a determinant list handed in directly."""
 
-        def shapes(chain):
-            return [C.shape for C, _, _ in chain]
+        def shapes(iso):
+            return [C.shape for C, _, _ in iso]
 
         cut = abs(self.dets[12][1])
         self.assertEqual(
-            shapes(self.solve(ci_guess=self.dets, ci_guess_tol=cut)["chain"]),
-            shapes(self.solve(ci_guess=self.dets, ci_guess_tol=1e-10)["chain"]),
+            shapes(self.solve(ci_guess=self.dets, ci_guess_tol=cut)["isometries"]),
+            shapes(self.solve(ci_guess=self.dets, ci_guess_tol=1e-10)["isometries"]),
         )
 
     def _mps_under_reorder(self, reorder, order=None):
@@ -366,12 +366,12 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ci_guess must be"):
             self.solve(ci_guess="ccsd")
 
-    def test_a_raw_chain_is_refused_and_names_the_wrapper(self):
-        """A chain is a basis, and passing one carries no record of the orbital order it was
-        built under. The message has to name `Mps.from_env_chain`, which does carry it."""
-        chain = Mps.from_ci(self.dets, self.norb, Dmax=TRIAL_BOND).to_chain()
-        with self.assertRaisesRegex(TypeError, "Mps.from_env_chain"):
-            self.solve(ci_guess=chain)
+    def test_raw_triples_are_refused_and_name_the_wrapper(self):
+        """Raw triples are a basis, and they carry no record of the orbital order they were
+        built under. The message has to name `Mps.from_isometries`, which does carry it."""
+        iso = Mps.from_ci(self.dets, self.norb, Dmax=TRIAL_BOND).isometries()
+        with self.assertRaisesRegex(TypeError, "Mps.from_isometries"):
+            self.solve(ci_guess=iso)
 
     def test_unrestricted_integrals_reach_trial_mps(self):
         """The tuple convention — `(h_a, h_b)` and `(g_aa, g_ab, g_bb)` from UCASCI — has its own
@@ -396,7 +396,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         s.kernel(h1e, eri, 5, (4, 2), ecore=ecore)
         call = next(c for c in StubDmrg.calls if c["kind"] in ("compute", "trial_mps"))
         self.assertEqual(call["kind"], "trial_mps")
-        self.assertEqual(len(call["chain"]), 3)  # sites 1..norb-2
+        self.assertEqual(len(call["isometries"]), 3)  # sites 1..norb-2
 
     def test_the_noise_schedule_reaches_the_trial_path(self):
         """`ci_guess` routes to `trial_mps` instead of `compute`, so it is its own chance to drop
@@ -408,12 +408,12 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     # --------------------------------------------------------- the reordering join
 
-    def test_the_trial_is_permuted_into_chain_order(self):
+    def test_the_trial_is_permuted_into_site_order(self):
         """With `reorder` on, the trial must go through the same permutation as the integrals.
 
-        Determinants name orbitals, the chain names sites. Skipping this leaves every dimension
+        Determinants name orbitals, an MPS names sites. Skipping this leaves every dimension
         correct and every site describing a different orbital, which nothing downstream can
-        detect. Asserted by construction — the delivered chain must equal the one built with the
+        detect. Asserted by construction — what is delivered must equal the one built with the
         permutation applied, and must not equal the unpermuted one.
 
         Started from an explicit determinant list rather than `'cisd'` so that both sides consume
@@ -428,19 +428,19 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         order = self.last_solver._order
         self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
 
-        want, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND, order=order)
-        plain, _ = ci_to_mps.dets_to_chain(self.dets, self.norb, Dmax=TRIAL_BOND)
-        got = call["chain"]
+        want, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND, order=order)
+        plain, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND)
+        got = call["isometries"]
 
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
             np.testing.assert_allclose(
-                Ca, Cb, atol=1e-12, rtol=0, err_msg=f"site {k}: the trial was not permuted into chain order"
+                Ca, Cb, atol=1e-12, rtol=0, err_msg=f"site {k}: the trial was not permuted into site order"
             )
         # ...and the control, so this cannot pass by the permutation being the identity.
         if not np.array_equal(order, np.arange(self.norb)):
             self.assertFalse(
                 all(a.shape == b.shape and np.allclose(a, b) for (a, _, _), (b, _, _) in zip(plain, got)),
-                "the delivered chain equals the unpermuted one; the permutation was skipped",
+                "what was delivered equals the unpermuted one; the permutation was skipped",
             )
 
 

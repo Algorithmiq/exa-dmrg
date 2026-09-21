@@ -4,7 +4,7 @@ N2/STO-3G with every orbital active, so pyscf's own CISD *is* the active-space C
 available as the exact reference. The example does three things:
 
   1. converts the CISD determinants to an MPS and checks the MPS has the CISD energy,
-  2. starts the engine from that chain and compares against a cold start,
+  2. starts the engine from it and compares against a cold start,
   3. runs DMRGCI with the guess computed internally ('cisd') and with the same determinants
      written to a file and handed back — the route an external selected-CI code would take.
 
@@ -76,13 +76,13 @@ for Dmax in (16, 8, 4):
 
 # ---- 2. the engine: trial_mps against a cold start
 q = _import_qops()
-chain = Mps.from_ci(dets, norb, Dmax=M).to_chain()  # the binding takes the triples, not the object
+iso = Mps.from_ci(dets, norb, Dmax=M).isometries()  # the binding takes the triples, not the object
 
 
 def engine(trial, n_sweeps, e_conv=0.0):
     s = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True)
     try:
-        e = (s.trial_mps(chain, M, n_sweeps, e_conv=e_conv) if trial else s.compute(M, n_sweeps, 0, e_conv))[
+        e = (s.trial_mps(iso, M, n_sweeps, e_conv=e_conv) if trial else s.compute(M, n_sweeps, 0, e_conv))[
             0
         ]  # warmup_bond = 0: best cold start
         return e, s.sweeps_done()

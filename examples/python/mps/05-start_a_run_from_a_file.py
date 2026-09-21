@@ -1,4 +1,4 @@
-"""Start a fresh DMRG run from a stored chain: the file is a starting guess, not a result.
+"""Start a fresh DMRG run from a stored MPS: the file is a starting guess, not a result.
 
     OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build python 05-start_a_run_from_a_file.py
 
@@ -42,14 +42,14 @@ with lib.with_omp_threads(1):  # issue #6: threaded transforms wobble at 1e-8
     eri = numpy.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
 ecore = float(mol.energy_nuc())
 
-# ---- write a CISD chain
+# ---- write a CISD MPS
 path = os.path.join(tempfile.gettempdir(), "trial.mps.npz")
 Mps.from_ci(cisd_dets(ci.CISD(mf).run()), norb, Dmax=M).save(path, source="CISD")
-chain = Mps.load(path).to_chain()
+iso = Mps.load(path).isometries()
 
 # ---- one sweep from it, against one sweep cold
 s = q.Dmrg(h1e, eri, ecore, mol.nelectron, 0, gpu=True)
-e_trial, _ = s.trial_mps(chain, M, 1)
+e_trial, _ = s.trial_mps(iso, M, 1)
 s.cleanup()
 
 s = q.Dmrg(h1e, eri, ecore, mol.nelectron, 0, gpu=True)
@@ -65,5 +65,5 @@ print("\nH2O/STO-3G, max_bond %d" % M)
 print("converged             E = %.12f" % e_conv)
 print("1 sweep from the file E = %.12f  (%+.2e)" % (e_trial, e_trial - e_conv))
 print("1 sweep cold          E = %.12f  (%+.2e)" % (e_cold, e_cold - e_conv))
-print("\nA trial chain chooses which basin the sweeps start in; it does not give them a way")
+print("\nA trial MPS chooses which basin the sweeps start in; it does not give them a way")
 print("to leave one (issue #5). Pass noise= to trial_mps() for that.")

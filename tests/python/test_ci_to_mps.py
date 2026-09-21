@@ -597,7 +597,7 @@ def test_dets_to_chain_is_the_three_call_pipeline():
     tensors, bond_qs, disc_ref = dets_to_mps(occ, val, norb, Dmax=8)
     ref = mps_env_isometries(tensors, bond_qs)
 
-    got, disc = ci_to_mps.dets_to_chain(dets, norb, Dmax=8)
+    got, disc = ci_to_mps.dets_to_isometries(dets, norb, Dmax=8)
     assert disc == disc_ref
     assert len(got) == len(ref)
     for (Ca, qa, ka), (Cb, qb, kb) in zip(ref, got):
@@ -635,8 +635,8 @@ def test_the_two_encodings_are_the_same_determinant_list():
     np.testing.assert_array_equal(ci_to_mps.as_dets(ps, norb)[0], po[0])
     np.testing.assert_array_equal(ci_to_mps.as_dets(ps, norb)[1], po[1])
 
-    ca, _ = ci_to_mps.dets_to_chain(dets, norb, Dmax=8, order=order)
-    cb, _ = ci_to_mps.dets_to_chain(occ, norb, Dmax=8, order=order)
+    ca, _ = ci_to_mps.dets_to_isometries(dets, norb, Dmax=8, order=order)
+    cb, _ = ci_to_mps.dets_to_isometries(occ, norb, Dmax=8, order=order)
     for (Ca, qa, ka), (Cb, qb, kb) in zip(ca, cb):
         assert np.array_equal(Ca, Cb) and qa == qb and ka == kb
 
@@ -725,14 +725,14 @@ def test_the_packed_sector_key_reproduces_qkey_order():
 
 # ----------------------------------------------------------------------------- right_canonicalize
 #
-# The re-gauge exists for one caller: a DMRG sweep half that ends going FORWARD leaves the chain
+# The re-gauge exists for one caller: a DMRG sweep half that ends going forward leaves the state
 # left-canonical (`Dmrg.export_state()`, sys_fresh), and every reader here wants right-canonical.
-# It has to change the gauge and NOT the state, so each case below asserts both halves of that:
+# It has to change the gauge and not the state, so each case below asserts both halves of that:
 # the canonical error afterwards, and that the amplitudes are the ones it started with.
 
 
 def gauge_scramble(tensors, bond_qs, seed=0):
-    """Push a random invertible, SECTOR-DIAGONAL matrix through every bond. Same state in a
+    """Push a random invertible, sector-diagonal matrix through every bond. Same state in a
     different gauge -- which is exactly what a left-canonical chain is -- and staying inside the
     sectors is what keeps the bond labels meaningful."""
     rng = np.random.default_rng(seed)
@@ -769,7 +769,7 @@ def test_regauging_restores_right_canonical_form(ncas, na, nb):
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_regauging_a_right_canonical_chain_is_a_no_op_on_the_state(ncas, na, nb):
-    """Already right-canonical in, still right-canonical out, same amplitudes. The bond BASES may
+    """Already right-canonical in, still right-canonical out, same amplitudes. The bond bases may
     be replaced by equivalent ones -- an SVD is free to pick any of them within a degenerate
     sector -- so this asserts on the state and the dimensions, not on the tensors."""
     dets, vals = sector_dets(ncas, na, nb, seed=3)
@@ -783,7 +783,7 @@ def test_regauging_a_right_canonical_chain_is_a_no_op_on_the_state(ncas, na, nb)
 
 def test_regauging_from_a_site_leaves_the_bonds_above_it_alone():
     """`from_site` is not an optimization detail: `Mps.from_engine` uses it so a backward-ending
-    state keeps the engine's OWN env bases instead of equivalent ones an SVD happened to pick."""
+    state keeps the engine's own env bases instead of equivalent ones an SVD happened to pick."""
     dets, vals = sector_dets(6, 3, 3, seed=4)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
     scrambled = gauge_scramble(tensors, bond_qs, seed=9)
@@ -815,7 +815,7 @@ def test_schmidt_weights_are_a_normalized_spectrum_at_every_bond(ncas, na, nb):
 def test_schmidt_weights_see_a_padded_bond_that_a_regauge_cannot():
     """The distinction this function exists for. A bond wider than the state's rank is invisible to
     a re-gauge -- a right-canonical tensor's singular values are all 1, so the sweep orthonormalizes
-    it and drops nothing -- because the missing weight is in the tensors to its LEFT. The Schmidt
+    it and drops nothing -- because the missing weight is in the tensors to its left. The Schmidt
     spectrum is where it shows up. This is the engine's case: a decimation keeps the states it was
     asked for whether or not they carry weight.
     """
@@ -872,7 +872,7 @@ def test_schmidt_weights_see_a_padded_bond_that_a_regauge_cannot():
 
 
 def test_regauging_needs_every_site():
-    """A gauge is pushed THROUGH the chain, so a hole is not something to sweep past."""
+    """A gauge is pushed through every site, so a hole is not something to sweep past."""
     dets, vals = sector_dets(4, 2, 2, seed=5)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 4)
     tensors[2] = None
@@ -887,7 +887,7 @@ def test_regauging_drops_a_bond_state_the_chain_did_not_need():
     dets, vals = sector_dets(4, 2, 2, seed=6)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 4)
     amps = [mps_amplitude(tensors, d) for d in dets]
-    # Split bond state 0 across two PARALLEL bond states, halving each: the same state over a
+    # Split bond state 0 across two parallel bond states, halving each: the same state over a
     # bond one wider than its rank. Appending a copy instead would double-count that channel.
     b = 2
     grown = list(tensors)

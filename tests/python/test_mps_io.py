@@ -2,18 +2,18 @@
 
 Three things here fail silently, so they are what the assertions are on.
 
-  * THE BLOCK SET. `save_mps` writes only the charge-allowed blocks, so if `blocks_of` is wrong
-    the file quietly loses amplitude and still loads into a plausible chain. Gated by requiring
-    everything OUTSIDE the claimed blocks to be exactly zero, and the round trip to be exact --
+  * The block set. `save_mps` writes only the charge-allowed blocks, so if `blocks_of` is wrong
+    the file quietly loses amplitude and still loads into a plausible state. Gated by requiring
+    everything outside the claimed blocks to be exactly zero, and the round trip to be exact --
     not close.
-  * THE TRANSPOSE. `chain_to_tensors` inverts `C[n*Dr + r, l] = T[l, n, r]`. Swapping the two
-    indices permutes a square-ish matrix: right shape, still an isometry, silently wrong. Gated
-    elementwise on the index map, not on shapes.
-  * THE BOND INDEX ORDER. Bonds are sector-contiguous in `ci_to_mps._qkey` order and the engine
-    chains onto that order. A loader that re-sorted would give a chain that starts against a
+  * The transpose. `isometries_to_tensors` inverts `C[n*Dr + r, l] = T[l, n, r]`. Swapping the
+    two indices permutes a square-ish matrix: right shape, still an isometry, silently wrong.
+    Gated elementwise on the index map, not on shapes.
+  * The bond index order. Bonds are sector-contiguous in `ci_to_mps._qkey` order and the engine
+    builds onto that order. A loader that re-sorted would give a trial that starts against a
     mislabelled basis. Gated by requiring the tables back verbatim.
 
-And an ENERGY, which is the only check that sees the Eq. (13) sign convention -- a CISD
+And an energy, which is the only check that sees the Eq. (13) sign convention -- a CISD
 wavefunction through the file and back, contracted with pyscf's own Hamiltonian. The pyscf cases
 skip without pyscf; everything else is pure numpy.
 """
@@ -27,20 +27,20 @@ from gpu_dmrg import ci_to_mps, mps_io
 from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, mps_env_isometries
 from gpu_dmrg.mps_io import (
     blocks_of,
-    chain_to_tensors,
-    load_chain,
+    isometries_to_tensors,
+    load_isometries,
     load_mps,
-    save_chain,
+    save_isometries,
     save_mps,
     sparsity,
-    tensors_to_chain,
+    tensors_to_isometries,
 )
 
 CASES = [(4, 2, 2), (6, 3, 3), (6, 4, 2), (8, 4, 4)]
 
 
-def chain_of(ncas, na, nb, seed=0, Dmax=None):
-    """A right-canonical chain over every determinant of the (na, nb) sector, random amplitudes.
+def mps_of(ncas, na, nb, seed=0, Dmax=None):
+    """A right-canonical MPS over every determinant of the (na, nb) sector, random amplitudes.
 
     Occupation form directly, so `ci_encoding`'s phase is not in the way -- this file gates the
     storage, and the phase has its own gate in test_ci_to_mps.py.
@@ -65,7 +65,7 @@ def chain_of(ncas, na, nb, seed=0, Dmax=None):
 def test_nothing_lives_outside_the_charge_allowed_blocks(ncas, na, nb):
     """`q_left = q_phys + q_right`, exactly. If this ever holds only approximately, `save_mps` is
     dropping real amplitude and the round-trip test below would be the only warning."""
-    tensors, bond_qs, _ = chain_of(ncas, na, nb)
+    tensors, bond_qs, _ = mps_of(ncas, na, nb)
     for k, t in enumerate(tensors):
         mask = np.ones(t.shape, dtype=bool)
         for n, (l0, l1), (r0, r1) in blocks_of(bond_qs[k], bond_qs[k + 1]):
@@ -77,7 +77,7 @@ def test_nothing_lives_outside_the_charge_allowed_blocks(ncas, na, nb):
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_round_trip_is_exact(ncas, na, nb, tmp_path):
-    tensors, bond_qs, _ = chain_of(ncas, na, nb)
+    tensors, bond_qs, _ = mps_of(ncas, na, nb)
     save_mps(tmp_path / "c.npz", tensors, bond_qs, n_elec=na + nb, two_sz=na - nb)
     got, got_qs, meta = load_mps(tmp_path / "c.npz")
     assert meta["norb"] == ncas
@@ -92,7 +92,7 @@ def test_round_trip_is_exact(ncas, na, nb, tmp_path):
 def test_bond_tables_come_back_verbatim(ncas, na, nb, tmp_path):
     """Sector-contiguous `_qkey` order, index for index. A re-sorting loader starts against a
     mislabelled basis and nothing else here would notice."""
-    tensors, bond_qs, _ = chain_of(ncas, na, nb)
+    tensors, bond_qs, _ = mps_of(ncas, na, nb)
     save_mps(tmp_path / "c.npz", tensors, bond_qs)
     _, got_qs, _ = load_mps(tmp_path / "c.npz")
     for k, (a, b) in enumerate(zip(bond_qs, got_qs)):
@@ -100,17 +100,17 @@ def test_bond_tables_come_back_verbatim(ncas, na, nb, tmp_path):
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
-def test_chain_to_tensors_is_the_inverse_transpose(ncas, na, nb):
+def test_isometries_to_tensors_is_the_inverse_transpose(ncas, na, nb):
     """The index map elementwise: C[n*Dr + r, l] == T[l, n, r]."""
-    tensors, bond_qs, _ = chain_of(ncas, na, nb)
-    chain = mps_env_isometries(tensors, bond_qs)
-    got, got_qs = chain_to_tensors(chain, ncas)
+    tensors, bond_qs, _ = mps_of(ncas, na, nb)
+    iso = mps_env_isometries(tensors, bond_qs)
+    got, got_qs = isometries_to_tensors(iso, ncas)
     for k in range(1, ncas - 1):
         assert np.array_equal(tensors[k], got[k]), f"site {k} came back permuted"
         assert [tuple(q) for q in got_qs[k]] == [tuple(q) for q in bond_qs[k]]
-    assert got[0] is None and got[ncas - 1] is None, "an exported chain has no site 0 or K-1"
+    assert got[0] is None and got[ncas - 1] is None, "an export has no site 0 or K-1"
     # and the map itself, spelled out once rather than trusted to the pair of transposes
-    c, block_qn, kept_qn = chain[0]
+    c, block_qn, kept_qn = iso[0]
     t = tensors[1]
     dr = len(block_qn)
     for n, r, ll in itertools.product(range(4), range(dr), range(len(kept_qn))):
@@ -118,53 +118,53 @@ def test_chain_to_tensors_is_the_inverse_transpose(ncas, na, nb):
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
-def test_tensors_to_chain_round_trips(ncas, na, nb):
-    tensors, bond_qs, _ = chain_of(ncas, na, nb)
+def test_tensors_to_isometries_round_trips(ncas, na, nb):
+    tensors, bond_qs, _ = mps_of(ncas, na, nb)
     a = mps_env_isometries(tensors, bond_qs)
-    b = tensors_to_chain(tensors, bond_qs)
+    b = tensors_to_isometries(tensors, bond_qs)
     for k, (x, y) in enumerate(zip(a, b)):
-        assert np.array_equal(x[0], y[0]), f"chain entry {k} differs"
+        assert np.array_equal(x[0], y[0]), f"entry {k} differs"
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
-def test_a_trial_chain_survives_the_file(ncas, na, nb, tmp_path):
-    """`Dmrg.export_mps()` -> file -> `Dmrg.trial_mps()`, which is the path a user takes."""
-    tensors, bond_qs, _ = chain_of(ncas, na, nb)
-    chain = mps_env_isometries(tensors, bond_qs)
-    save_chain(tmp_path / "s.npz", chain, ncas, n_elec=na + nb, two_sz=na - nb)
-    got, meta = load_chain(tmp_path / "s.npz")
+def test_a_trial_start_survives_the_file(ncas, na, nb, tmp_path):
+    """`Dmrg.export_isometries()` -> file -> `Dmrg.trial_mps()`, which is the path a user takes."""
+    tensors, bond_qs, _ = mps_of(ncas, na, nb)
+    iso = mps_env_isometries(tensors, bond_qs)
+    save_isometries(tmp_path / "s.npz", iso, ncas, n_elec=na + nb, two_sz=na - nb)
+    got, meta = load_isometries(tmp_path / "s.npz")
     assert meta["sites"] == list(range(1, ncas - 1))
-    assert len(got) == len(chain)
-    for k, (x, y) in enumerate(zip(chain, got)):
+    assert len(got) == len(iso)
+    for k, (x, y) in enumerate(zip(iso, got)):
         assert np.array_equal(x[0], y[0]), f"site {k + 1} C differs"
         assert [tuple(q) for q in x[1]] == [tuple(q) for q in y[1]], f"site {k + 1} block_qn"
         assert [tuple(q) for q in x[2]] == [tuple(q) for q in y[2]], f"site {k + 1} kept_qn"
 
 
-def test_a_partial_file_still_makes_a_trial_chain(tmp_path):
-    """A trial chain is sites 1..K-2, which is exactly what a partial file holds -- so it converts,
-    and the identical chain comes back. Sites 0 and K-1 are never read."""
-    tensors, bond_qs, _ = chain_of(6, 3, 3)
-    chain = mps_env_isometries(tensors, bond_qs)
-    save_chain(tmp_path / "s.npz", chain, 6)
+def test_a_partial_file_still_makes_a_trial_start(tmp_path):
+    """A trial start is sites 1..K-2, which is exactly what a partial file holds -- so it converts,
+    and the identical triples come back. Sites 0 and K-1 are never read."""
+    tensors, bond_qs, _ = mps_of(6, 3, 3)
+    iso = mps_env_isometries(tensors, bond_qs)
+    save_isometries(tmp_path / "s.npz", iso, 6)
     got, got_qs, _ = load_mps(tmp_path / "s.npz")
     assert got[0] is None and got[5] is None
-    again = tensors_to_chain(got, got_qs)
-    for k, (x, y) in enumerate(zip(chain, again)):
+    again = tensors_to_isometries(got, got_qs)
+    for k, (x, y) in enumerate(zip(iso, again)):
         assert np.array_equal(x[0], y[0]), f"site {k + 1} differs"
 
 
 def test_a_gap_inside_the_trial_range_is_refused():
-    """Missing an INTERIOR site is the real defect: the chain the engine walks has a hole in it."""
-    tensors, bond_qs, _ = chain_of(6, 3, 3)
+    """Missing an interior site is the real defect: what the engine walks has a hole in it."""
+    tensors, bond_qs, _ = mps_of(6, 3, 3)
     holed = list(tensors)
     holed[3] = None
     with pytest.raises(ValueError, match=r"sites \[3\] are absent"):
-        tensors_to_chain(holed, bond_qs)
+        tensors_to_isometries(holed, bond_qs)
 
 
-def test_truncation_is_stored_as_faithfully_as_the_full_chain(tmp_path):
-    tensors, bond_qs, disc = chain_of(8, 4, 4, Dmax=8)
+def test_truncation_is_stored_as_faithfully_as_the_full_state(tmp_path):
+    tensors, bond_qs, disc = mps_of(8, 4, 4, Dmax=8)
     assert disc > 0, "Dmax=8 should have discarded something on CAS(8e,8o)"
     assert max(t.shape[0] for t in tensors) <= 8
     save_mps(tmp_path / "c.npz", tensors, bond_qs)
@@ -175,7 +175,7 @@ def test_truncation_is_stored_as_faithfully_as_the_full_chain(tmp_path):
 
 def test_a_tampered_block_record_is_rejected(tmp_path):
     """The charge rule is re-derived from the bond tables in the same file, not trusted."""
-    tensors, bond_qs, _ = chain_of(6, 3, 3)
+    tensors, bond_qs, _ = mps_of(6, 3, 3)
     p = tmp_path / "c.npz"
     save_mps(p, tensors, bond_qs)
     with np.load(p, allow_pickle=False) as z:
@@ -196,7 +196,7 @@ def test_a_foreign_file_is_rejected(tmp_path):
 
 
 def test_a_future_version_is_rejected(tmp_path):
-    tensors, bond_qs, _ = chain_of(4, 2, 2)
+    tensors, bond_qs, _ = mps_of(4, 2, 2)
     p = tmp_path / "c.npz"
     save_mps(p, tensors, bond_qs)
     with np.load(p, allow_pickle=False) as z:
@@ -211,7 +211,7 @@ def test_a_future_version_is_rejected(tmp_path):
 
 def test_a_mislabelled_bond_table_is_rejected(tmp_path):
     """Shapes that disagree with the tables are the shape of a hand-built file gone wrong."""
-    tensors, bond_qs, _ = chain_of(6, 3, 3)
+    tensors, bond_qs, _ = mps_of(6, 3, 3)
     bad = [list(b) for b in bond_qs]
     bad[2] = bad[2][:-1]
     with pytest.raises(ValueError, match="bond tables say"):
@@ -221,7 +221,7 @@ def test_a_mislabelled_bond_table_is_rejected(tmp_path):
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_blocks_beat_dense(ncas, na, nb):
     """The claim in the module docstring, as a number rather than a comment."""
-    tensors, bond_qs, _ = chain_of(ncas, na, nb)
+    tensors, bond_qs, _ = mps_of(ncas, na, nb)
     blk, dense = sparsity(tensors, bond_qs)
     assert 0 < blk < dense
     assert blk / dense < 0.5, f"fill {100 * blk / dense:.1f}% -- blocks are not buying anything"
@@ -230,7 +230,7 @@ def test_blocks_beat_dense(ncas, na, nb):
 def test_the_physical_basis_is_pinned(tmp_path):
     """QLOC is the engine's kSiteQN. A file written against a different one means something else
     by the site index, so it is refused rather than reinterpreted."""
-    tensors, bond_qs, _ = chain_of(4, 2, 2)
+    tensors, bond_qs, _ = mps_of(4, 2, 2)
     p = tmp_path / "c.npz"
     save_mps(p, tensors, bond_qs)
     with np.load(p, allow_pickle=False) as z:
@@ -260,7 +260,7 @@ def _rayleigh(mf, vec, norb, nelec):
 
 
 def test_cisd_energy_survives_the_file(tmp_path):
-    """A real CISD wavefunction through the file and back must have the SAME energy.
+    """A real CISD wavefunction through the file and back must have the same energy.
 
     Untruncated the file is lossless, so this is an equality. It is the only assertion here that
     sees a sign or ordering convention: dropping the Eq. (13) phase leaves every shape, every
@@ -285,7 +285,7 @@ def test_cisd_energy_survives_the_file(tmp_path):
 
     e_before = _rayleigh(mf, ci_to_mps.mps_to_fcivec(tensors, norb, mol.nelec), norb, mol.nelec)
     e_after = _rayleigh(mf, ci_to_mps.mps_to_fcivec(got, norb, mol.nelec), norb, mol.nelec)
-    assert abs(e_before - mycisd.e_tot) < 1e-9, f"chain is not CISD: {e_before} vs {mycisd.e_tot}"
+    assert abs(e_before - mycisd.e_tot) < 1e-9, f"not CISD: {e_before} vs {mycisd.e_tot}"
     assert e_after == e_before, f"the file moved the energy by {e_after - e_before:+.3e}"
     assert got_qs == [[tuple(q) for q in bq] for bq in bond_qs]
 
@@ -293,7 +293,7 @@ def test_cisd_energy_survives_the_file(tmp_path):
 def test_the_qn_tables_still_describe_the_state_after_a_round_trip(tmp_path):
     """Canonicality is what the engine depends on, and it is a property of the tensors, so it has
     to survive the file too."""
-    tensors, bond_qs, _ = chain_of(6, 3, 3)
+    tensors, bond_qs, _ = mps_of(6, 3, 3)
     save_mps(tmp_path / "c.npz", tensors, bond_qs)
     got, _, _ = load_mps(tmp_path / "c.npz")
     before = ci_to_mps.mps_canonical_error(tensors, side="right")

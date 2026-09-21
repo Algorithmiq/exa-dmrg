@@ -1,4 +1,4 @@
-"""Hand the chain to quimb: `to_quimb()` and back, through symmray's fermionic arrays.
+"""Hand the MPS to quimb: `to_quimb()` and back, through symmray's fermionic arrays.
 
     python 07-hand_it_to_quimb.py
 
@@ -49,7 +49,7 @@ for k in (0, 1, norb - 1):
         for ix in arr.indices
     )
     print("%-5d %-9s %s" % (k, str(arr.charge).replace(" ", ""), legs[:95]))
-print("site 0 carries -(na, nb) of the whole chain; sites 0 and %d have two legs, not three." % (norb - 1))
+print("site 0 carries -(na, nb) of the whole state; sites 0 and %d have two legs, not three." % (norb - 1))
 
 # ---- contract the network and read one amplitude out of it
 t = (tn ^ ...).transpose(*tn.site_inds)
