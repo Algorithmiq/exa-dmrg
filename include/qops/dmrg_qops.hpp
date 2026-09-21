@@ -35,11 +35,13 @@ struct QopsOptions {
                                 // basis anyway. A smaller seed may need a few more sweeps to
                                 // converge but not a worse final energy.
     double e_conv = 0.0;        // DMRG_QOPS_E_CONV — energy convergence criterion in Ha (0 = off):
-                                // stop once |E_sweep − E_prev_same_direction_sweep| < e_conv
-                                // (per-sweep min bond energies; the comparison spans a full round
-                                // trip because consecutive halves end at opposite chain ends, whose
-                                // bond-energy floors differ — see run_dmrg_qops); n_sweeps
-                                // becomes the maximum, and exhausting it prints a warning. Never
+                                // stop once BOTH directions move less than e_conv against their
+                                // own predecessor (per-sweep min bond energies). Each comparison
+                                // spans a full round trip because consecutive halves end at
+                                // opposite chain ends, whose bond-energy floors differ, and both
+                                // are required because one direction can stand still while the
+                                // other descends — see run_dmrg_qops. n_sweeps becomes the
+                                // maximum, and exhausting it prints a warning. Never
                                 // fires while `noise` is active — dE spans two sweeps and both
                                 // must be clean, so the earliest sweep that can converge is
                                 // noise.size() + 2 (1-based).

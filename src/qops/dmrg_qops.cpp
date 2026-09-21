@@ -2701,19 +2701,29 @@ double run_dmrg_qops(const FCIDUMP &fd,
         // in the collectives of the next sweep.
         sweep_e_hist.push_back(sweep_e);
         noise_lam_hist.push_back(noise_lam);
-        // The same-direction predecessor (see e_conv above); the first two sweeps of a
-        // run have none.
-        const bool has_pred = sweep >= 2;
-        const double de = has_pred ? sweep_e - sweep_e_hist[static_cast<std::size_t>(sweep) - 2]
-                                   : std::numeric_limits<double>::quiet_NaN();
+        // Sweep s against its same-direction predecessor s-2 (see e_conv above), and whether
+        // that pair may be believed: both endpoints noise-free, neither a resumed run's
+        // mixed-basis first sweep. noise_lam is rank-uniform by construction (opts.noise is
+        // broadcast), so this keeps the stop decision collective.
+        auto settled = [&](int s) {
+            if (s < 2)
+                return false;
+            const std::size_t i = static_cast<std::size_t>(s), j = i - 2;
+            if (noise_lam_hist[i] != 0.0 || noise_lam_hist[j] != 0.0)
+                return false;
+            if (mixed_first && j == 0 && n_sweeps > 1)
+                return false;
+            return std::fabs(sweep_e_hist[i] - sweep_e_hist[j]) < e_conv;
+        };
+        const double de = sweep >= 2 ? sweep_e - sweep_e_hist[static_cast<std::size_t>(sweep) - 2]
+                                     : std::numeric_limits<double>::quiet_NaN();
         last_de = de;
         last_sweep = sweep;
-        // Both endpoints must be noise-free, and neither may be a resumed run's
-        // mixed-basis first sweep. noise_lam is rank-uniform by construction
-        // (opts.noise is broadcast), so this keeps the stop decision collective.
-        const bool clean = has_pred && noise_lam == 0.0 && noise_lam_hist[static_cast<std::size_t>(sweep) - 2] == 0.0
-                           && !(mixed_first && sweep == 2 && n_sweeps > 1);
-        int conv = (e_conv > 0 && clean && sweep + 1 >= e_conv_min_sweeps && std::fabs(de) < e_conv) ? 1 : 0;
+        // BOTH directions must have settled, not just the one this sweep happens to be. The
+        // two directions are interleaved sequences over different chain ends; one can stand
+        // still for a sweep while the other is still descending, and a run that stops on
+        // whichever it happens to end on certifies half the state.
+        int conv = (e_conv > 0 && sweep + 1 >= e_conv_min_sweeps && settled(sweep) && settled(sweep - 1)) ? 1 : 0;
         qops_allreduce_min(conv);
         converged = conv != 0;
         g_last_dw = sweep_dw; // the LAST sweep's max pairs with the returned energy
@@ -2795,8 +2805,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
         if (std::isnan(last_de)) // no same-direction pair ran — no energy difference exists
             std::fprintf(stderr,
                          "[qops] WARNING: energy convergence (e_conv = %.3e) not verifiable "
-                         "with %d sweep(s) — the criterion spans a full round trip, so it "
-                         "needs at least 3\n",
+                         "with %d sweep(s) — both directions are compared against their own "
+                         "predecessor, so it needs at least 4\n",
                          e_conv,
                          n_sweeps);
         else
