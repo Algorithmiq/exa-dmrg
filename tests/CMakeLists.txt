@@ -613,8 +613,8 @@ add_test(
 set_tests_properties(mps_quimb PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1"
                      SKIP_REGULAR_EXPRESSION "no tests ran|= [0-9]+ skipped")
 
-# mps_dets — the chain read back out as determinants. The pruning claims to lose nothing above
-# the cutoff, which holds only because the chain is right-canonical, so the set is checked against
+# mps_dets — the MPS read back out as determinants. The pruning claims to lose nothing above
+# the cutoff, which holds only because it is right-canonical, so the set is checked against
 # brute force: every determinant of the sector, one amplitude each, no pruning. The bound is then
 # broken on purpose and required to lose determinants, or that comparison proves nothing. The
 # interleave sign is invisible to all of it and carries its own energy gate and negative control.
@@ -626,7 +626,7 @@ set_tests_properties(mps_dets PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 
 # mps_dets_block2 — the same read-out against block2's get_csf_coefficients, which is an
 # independent implementation with identical conventions (SZ mode returns the same 0/1/2/3 digits,
-# and fci_conv is our interleave_sign). Our side builds its chain from pyscf's FCI vector rather
+# and fci_conv is our interleave_sign). Our side builds its MPS from pyscf's FCI vector rather
 # than from a solve, so what is compared is the read-out alone. SKIP_REGULAR_EXPRESSION because a
 # missing external oracle must report Skipped and not green (issue #13) — that is the whole risk
 # of a gate whose dependency is not installed by default.

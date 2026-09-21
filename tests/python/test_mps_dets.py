@@ -23,8 +23,8 @@ from gpu_dmrg.mps_dets import dets_from_mps
 from test_ci_to_mps import CASES, _rayleigh, sector_dets
 
 
-def chain_of(ncas, na, nb, seed=0):
-    """A normalized random chain on the (na, nb) sector, and the determinants it was built from."""
+def mps_of(ncas, na, nb, seed=0):
+    """A normalized random MPS on the (na, nb) sector, and the determinants it was built from."""
     dets, vals = sector_dets(ncas, na, nb, seed=seed)
     tensors, bond_qs, disc = dets_to_mps(dets, vals, ncas)
     assert disc < 1e-20
@@ -60,7 +60,7 @@ def test_the_cutoff_misses_nothing(ncas, na, nb, cutoff):
     coefficients; missing ones are the failure the bound exists to prevent, and they would not
     show up anywhere else.
     """
-    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=ncas * 10 + na)
+    tensors, bond_qs, _, _ = mps_of(ncas, na, nb, seed=ncas * 10 + na)
     got = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=cutoff))
     want = as_set(*brute_force(tensors, ncas, na, nb, cutoff))
 
@@ -72,7 +72,7 @@ def test_the_cutoff_misses_nothing(ncas, na, nb, cutoff):
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_the_order_is_descending_by_magnitude(ncas, na, nb):
     """`max_dets` is a prefix of this list, so the order is part of the contract, not a detail."""
-    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=ncas + nb)
+    tensors, bond_qs, _, _ = mps_of(ncas, na, nb, seed=ncas + nb)
     _, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-6)
     assert np.all(np.diff(np.abs(coeff)) <= 1e-15)
 
@@ -116,11 +116,11 @@ def test_the_bound_is_what_makes_it_exact():
     """Negative control: break the bound and determinants above the cutoff must go missing.
 
     Without this, `test_the_cutoff_misses_nothing` would also pass for a search that prunes on
-    something that happens to be large enough on these particular chains. It has to be shown that
+    something that happens to be large enough on these particular states. It has to be shown that
     the comparison can fail.
     """
     ncas, na, nb, cutoff = 6, 3, 3, 1e-2
-    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=7)
+    tensors, bond_qs, _, _ = mps_of(ncas, na, nb, seed=7)
     want = set(as_set(*brute_force(tensors, ncas, na, nb, cutoff)))
 
     occ, dvals = _walk_on_a_broken_bound(tensors, tuple(bond_qs[0][0]), cutoff)
@@ -135,7 +135,7 @@ def test_the_bound_is_what_makes_it_exact():
 def test_max_dets_is_the_true_top_m(ncas, na, nb):
     """With a cutoff it is a post-cut; without one the cutoff is found. Both must give the exact
     top M, which is only checkable against the full sorted list."""
-    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=ncas * 3 + nb)
+    tensors, bond_qs, _, _ = mps_of(ncas, na, nb, seed=ncas * 3 + nb)
     full_occ, full_coeff = brute_force(tensors, ncas, na, nb, 0.0)
     for m in (1, 3, 10):
         want = as_set(full_occ[:m], full_coeff[:m])
@@ -146,8 +146,8 @@ def test_max_dets_is_the_true_top_m(ncas, na, nb):
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
-def test_round_trip_through_the_chain(ncas, na, nb):
-    """dets -> chain -> dets returns what went in. The determinant list is the interchange
+def test_round_trip_through_the_mps(ncas, na, nb):
+    """dets -> MPS -> dets returns what went in. The determinant list is the interchange
     format, so this is the property that lets the output be fed back to `ci_guess`."""
     dets, vals = sector_dets(ncas, na, nb, seed=ncas)
     coeff_in = vals * interleave_sign(dets)  # pyscf convention going in
@@ -165,7 +165,7 @@ def test_the_pyscf_encoding_is_alpha_then_beta():
     """The spin-orbital form: alpha in bits 0..norb-1, beta above. Pinned against the
     occupations it came from, since a reversed or interleaved order is still a valid-looking
     integer."""
-    tensors, bond_qs, _, _ = chain_of(6, 3, 3, seed=2)
+    tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=2)
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3)
     bits, vals = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3, pyscf_encoding=True)
 
@@ -184,7 +184,7 @@ def test_asking_for_more_than_exist_is_not_an_error(ncas, na, nb):
     A search that only stops on "enough found" hangs or raises here, since the state has fewer
     determinants than were asked for.
     """
-    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=ncas * 2)
+    tensors, bond_qs, _, _ = mps_of(ncas, na, nb, seed=ncas * 2)
     every = brute_force(tensors, ncas, na, nb, 0.0)[0]
 
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=10 * len(every))
@@ -193,19 +193,19 @@ def test_asking_for_more_than_exist_is_not_an_error(ncas, na, nb):
     assert len(coeff) == len(set(as_set(occ, coeff))), "duplicates"
 
 
-def test_an_incomplete_chain_is_refused():
-    """An exported environment chain has holes and is a basis, not a state. Contracting it would
+def test_an_incomplete_mps_is_refused():
+    """Exported environment isometries have holes and are a basis, not a state. Contracting them would
     return a number rather than an error."""
-    tensors, bond_qs, _, _ = chain_of(4, 2, 2)
+    tensors, bond_qs, _, _ = mps_of(4, 2, 2)
     tensors[1] = None
-    with pytest.raises(ValueError, match="complete chain"):
+    with pytest.raises(ValueError, match="complete MPS"):
         dets_from_mps(tensors, bond_qs)
 
 
 def test_the_frontier_guard_fires():
     """A cutoff low enough to keep everything must hit the guard rather than the memory of the
     machine it happens to run on."""
-    tensors, bond_qs, _, _ = chain_of(6, 3, 3, seed=1)
+    tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=1)
     with pytest.raises(MemoryError, match="live prefixes"):
         dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, max_frontier=4)
 
@@ -213,7 +213,7 @@ def test_the_frontier_guard_fires():
 def test_format_dets_prints_the_weights():
     """The weights are the point of the table -- a coefficient list without them does not say how
     much of the wavefunction is in front of you."""
-    tensors, bond_qs, _, _ = chain_of(4, 2, 2)
+    tensors, bond_qs, _, _ = mps_of(4, 2, 2)
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-6)
     text = mps_dets.format_dets(occ, coeff, show_limit=3)
 
@@ -228,7 +228,7 @@ def test_format_dets_prints_the_weights():
 # --------------------------------------------------------------------------- the sign, by energy
 
 
-def _cisd_chain():
+def _cisd_mps():
     pytest.importorskip("pyscf")
     from gpu_dmrg import ci_to_mps
     from pyscf import ci, gto, scf
@@ -307,7 +307,7 @@ def test_the_energy_survives_the_read_out():
     """Everything above is blind to the interleave sign: it moves weight between determinants of
     one sector, leaving every magnitude and the whole ordering intact. pyscf's contraction is what
     sees it."""
-    mf, mol, norb, fcivec, tensors, bond_qs = _cisd_chain()
+    mf, mol, norb, fcivec, tensors, bond_qs = _cisd_mps()
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
 
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12)
@@ -319,7 +319,7 @@ def test_the_energy_survives_the_read_out():
 def test_dropping_the_sign_moves_the_energy():
     """Negative control for the test above. Without it, a read-out that never applied the sign
     would pass every other assertion in this file."""
-    mf, mol, norb, fcivec, tensors, bond_qs = _cisd_chain()
+    mf, mol, norb, fcivec, tensors, bond_qs = _cisd_mps()
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
 
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-12)
@@ -332,10 +332,10 @@ def test_weight_and_energy_against_the_cutoff():
     """What the truncation buys as the cutoff falls: more determinants, more weight, and a lower
     subspace energy. All three monotone, step by step.
 
-    The limit is E(CISD), not E(FCI): the chain is a CISD wavefunction and CISD already is the
+    The limit is E(CISD), not E(FCI): the MPS is a CISD wavefunction and CISD already is the
     diagonalization in the singles-and-doubles space, so a complete list recovers it exactly.
     """
-    mf, mol, norb, fcivec, tensors, bond_qs = _cisd_chain()
+    mf, mol, norb, fcivec, tensors, bond_qs = _cisd_mps()
     h2e = absorbed(mf, norb, mol.nelec)
     ecore = float(mol.energy_nuc())
     e_ref = _rayleigh(mf, fcivec, norb, mol.nelec)
@@ -368,7 +368,7 @@ def test_more_determinants_is_never_a_worse_subspace():
     """The same variational statement against `max_dets` rather than the cutoff, because that is
     the knob a user reaches for when they want a fixed budget. Nested for the same reason: the
     list is sorted by magnitude, so the top M is a prefix of the top M'."""
-    mf, mol, norb, _, tensors, bond_qs = _cisd_chain()
+    mf, mol, norb, _, tensors, bond_qs = _cisd_mps()
     h2e = absorbed(mf, norb, mol.nelec)
     ecore = float(mol.energy_nuc())
 
@@ -387,31 +387,31 @@ def test_more_determinants_is_never_a_worse_subspace():
 # ------------------------------------------------------------------ the orbital order comes back
 
 
-def permuted_chain(ncas, na, nb, order, seed=0):
+def permuted_mps(ncas, na, nb, order, seed=0):
     """The same wavefunction with orbital `order[k]` moved to site k, built independently.
 
     Relabelling the determinant columns and rebuilding is what reordering the integrals does to
-    the state -- the SVD sees a different bipartition, so this is not the original chain permuted.
+    the state -- the SVD sees a different bipartition, so this is not the original MPS permuted.
     """
     dets, vals = sector_dets(ncas, na, nb, seed=seed)
     occ_site = dets[:, order]
-    # `vals` are occupation-order amplitudes, which is the chain's convention; `relabel_sign` is
+    # `vals` are occupation-order amplitudes, which is the MPS's convention; `relabel_sign` is
     # defined on PySCF's. Undo the interleave, relabel, redo it in the new order -- mixing the two
     # is the mistake the relabelling exists to avoid.
     blocked = vals * interleave_sign(dets)
     vals_site = blocked * mps_dets.relabel_sign(occ_site, order) * interleave_sign(occ_site)
     tensors, bond_qs, _ = dets_to_mps(occ_site, vals_site, ncas)
     # `blocked` is the reference: what `dets_from_mps` returns is PySCF's convention, not the
-    # chain's, so comparing against `vals` would compare two different quantities.
+    # MPS's, so comparing against `vals` would compare two different quantities.
     return tensors, bond_qs, dict(zip(map(tuple, dets), blocked))
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_relabelling_returns_the_original_orbital_order(ncas, na, nb):
-    """A chain built in a permuted order reads back out as the unpermuted determinant list."""
+    """An MPS built in a permuted order reads back out as the unpermuted determinant list."""
     rng = np.random.default_rng(ncas * 100 + na)
     order = rng.permutation(ncas)
-    t_p, q_p, ref = permuted_chain(ncas, na, nb, order)
+    t_p, q_p, ref = permuted_mps(ncas, na, nb, order)
     occ, coeff = dets_from_mps(t_p, q_p, coeff_cutoff=1e-10, order=order)
     got = dict(zip(map(tuple, occ), coeff))
 
@@ -430,7 +430,7 @@ def test_the_relabelling_sign_is_not_optional(ncas, na, nb):
     """
     rng = np.random.default_rng(ncas * 100 + na)
     order = rng.permutation(ncas)
-    t_p, q_p, ref = permuted_chain(ncas, na, nb, order)
+    t_p, q_p, ref = permuted_mps(ncas, na, nb, order)
     occ, coeff = dets_from_mps(t_p, q_p, coeff_cutoff=1e-10)  # site order, no conversion
     unsigned = dict(zip(map(tuple, occ[:, np.argsort(order)]), coeff))
 
@@ -481,7 +481,7 @@ def test_a_reference_set_reproduces_the_search(ncas, na, nb):
     Not just as a set: a reference set keeps the caller's order, which is the property that lets
     the result be zipped with whatever produced the list.
     """
-    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=11)
+    tensors, bond_qs, _, _ = mps_of(ncas, na, nb, seed=11)
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3)
     back_occ, back_coeff = dets_from_mps(tensors, bond_qs, reference_set=occ)
     assert np.array_equal(back_occ, occ)
@@ -495,9 +495,9 @@ def test_a_reference_set_matches_the_amplitude_oracle(ncas, na, nb):
     The batched walk collapses determinants that agree on a prefix into one row, so a bug in that
     bookkeeping would hand a determinant its neighbour's coefficient. Only a per-determinant
     oracle sees that, and the interleave sign is applied here because `mps_amplitude` is in the
-    chain's convention and `dets_from_mps` is in PySCF's.
+    MPS's convention and `dets_from_mps` is in PySCF's.
     """
-    tensors, bond_qs, dets, _ = chain_of(ncas, na, nb, seed=12)
+    tensors, bond_qs, dets, _ = mps_of(ncas, na, nb, seed=12)
     occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=dets)
     want = np.array([mps_amplitude(tensors, row) for row in occ]) * interleave_sign(occ)
     np.testing.assert_allclose(coeff, want, atol=1e-12)
@@ -510,7 +510,7 @@ def test_a_reference_set_reaches_below_any_cutoff(ncas, na, nb):
     A cutoff the search uses to drop most of the sector, then the dropped ones asked for by name.
     Their coefficients are exact, not zero and not the cutoff.
     """
-    tensors, bond_qs, dets, _ = chain_of(ncas, na, nb, seed=13)
+    tensors, bond_qs, dets, _ = mps_of(ncas, na, nb, seed=13)
     found = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-1))
     missed = np.array([row for row in dets if "".join("0ab2"[x] for x in row) not in found], dtype=np.uint8)
     assert len(missed), "the cutoff pruned nothing, so this proves nothing"
@@ -528,7 +528,7 @@ def test_the_encodings_all_name_the_same_determinants(ncas, na, nb):
     Each is decoded by a different route, and a bit-order slip in any of them is a different
     determinant with a plausible coefficient.
     """
-    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=14)
+    tensors, bond_qs, _, _ = mps_of(ncas, na, nb, seed=14)
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3)
     for name, form in encodings_of(occ, ncas).items():
         got_occ, got_coeff = dets_from_mps(tensors, bond_qs, reference_set=form)
@@ -539,7 +539,7 @@ def test_the_encodings_all_name_the_same_determinants(ncas, na, nb):
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_a_reference_set_keeps_the_rows_where_they_were(ncas, na, nb):
     """Shuffle the list and the coefficients follow it, rather than coming back sorted."""
-    tensors, bond_qs, _, _ = chain_of(ncas, na, nb, seed=15)
+    tensors, bond_qs, _, _ = mps_of(ncas, na, nb, seed=15)
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3)
     shuffle = np.random.default_rng(5).permutation(len(occ))
     got_occ, got_coeff = dets_from_mps(tensors, bond_qs, reference_set=occ[shuffle])
@@ -551,12 +551,12 @@ def test_a_reference_set_keeps_the_rows_where_they_were(ncas, na, nb):
 def test_a_reference_set_follows_the_orbital_order(ncas, na, nb):
     """With `order=`, the set is read in orbital order -- the order the return uses.
 
-    Round trip through the reordered chain: the determinants come back as handed in, and the
+    Round trip through the reordered MPS: the determinants come back as handed in, and the
     coefficients match the ones the search finds for them. A reference set that skipped the
     relabel would be reading a different determinant under the same name.
     """
     order = np.random.default_rng(3).permutation(ncas)
-    tensors, bond_qs, ref = permuted_chain(ncas, na, nb, order, seed=16)
+    tensors, bond_qs, ref = permuted_mps(ncas, na, nb, order, seed=16)
     occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-3, order=order)
     got_occ, got_coeff = dets_from_mps(tensors, bond_qs, order=order, reference_set=occ)
     assert np.array_equal(got_occ, occ)
@@ -567,28 +567,28 @@ def test_a_reference_set_follows_the_orbital_order(ncas, na, nb):
 
 def test_a_determinant_outside_the_sector_is_refused():
     """Its amplitude is an exact zero by symmetry, which reads as a very small coefficient."""
-    tensors, bond_qs, dets, _ = chain_of(6, 3, 3, seed=17)
+    tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=17)
     wrong = dets[:1].copy()
     wrong[0, 0], wrong[0, 1] = 0, 0  # two electrons short of the sector
-    with pytest.raises(ValueError, match="outside the chain"):
+    with pytest.raises(ValueError, match="outside the state"):
         dets_from_mps(tensors, bond_qs, reference_set=wrong)
 
 
 def test_a_reference_set_refuses_a_budget():
     """The set is already the budget; taking both would silently drop rows the caller named."""
-    tensors, bond_qs, dets, _ = chain_of(6, 3, 3, seed=18)
+    tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=18)
     with pytest.raises(ValueError, match="already the budget"):
         dets_from_mps(tensors, bond_qs, reference_set=dets, max_dets=2)
 
 
 def test_an_empty_reference_set_returns_nothing():
-    tensors, bond_qs, _, _ = chain_of(6, 3, 3, seed=19)
+    tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=19)
     occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=np.zeros((0, 6), dtype=np.uint8))
     assert occ.shape == (0, 6) and len(coeff) == 0
 
 
 def test_a_malformed_reference_set_says_so():
-    tensors, bond_qs, _, _ = chain_of(6, 3, 3, seed=20)
+    tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=20)
     with pytest.raises(ValueError, match=r"characters|expected 6"):
         dets_from_mps(tensors, bond_qs, reference_set=["2220"])
     with pytest.raises(ValueError, match="'0', 'a', 'b', '2'"):

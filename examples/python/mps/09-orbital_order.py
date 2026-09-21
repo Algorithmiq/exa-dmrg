@@ -6,7 +6,7 @@ LiH/STO-3G with every orbital active, solved twice: once on pyscf's integrals, o
 permuted copy. Both reach the same energy, so the state is never in question -- what differs is
 which orbital each column of the printed determinant refers to.
 
-Prints the leading determinants three ways (original run, permuted run as the chain holds it,
+Prints the leading determinants three ways (original run, permuted run as the MPS holds it,
 permuted run converted back) and then counts how many coefficients agree with pyscf.
 """
 
@@ -54,7 +54,7 @@ mps_p = solve(h1e[np.ix_(order, order)], eri[np.ix_(order, order, order, order)]
 
 # The three read-outs. Only the third is comparable with anything outside this script.
 og = mps_og.dets(coeff_cutoff=CUT)
-held = mps_p.dets(coeff_cutoff=CUT)  # as the chain holds it: site order
+held = mps_p.dets(coeff_cutoff=CUT)  # as the MPS holds it: site order
 fixed = mps_p.dets(coeff_cutoff=CUT, order=order)  # converted back, sign included
 
 print("\n%-6s %-12s %-12s %-12s" % ("", "og run", "permuted", "permuted + order="))

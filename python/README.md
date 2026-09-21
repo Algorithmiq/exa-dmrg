@@ -958,28 +958,28 @@ No cutoff applies, so a determinant the search would have pruned comes back exac
 in the order given rather than sorted, so they stay aligned with the list, and `max_dets` is
 refused because the set is already the budget. `'0ab2'` strings, `0/1/2/3` occupations, packed
 ints and PySCF `(alpha, beta)` pairs are all accepted, in the same orbital order the return uses.
-A determinant outside the chain's `(N, 2Sz)` raises rather than returning the exact zero its
+A determinant outside the state's `(N, 2Sz)` raises rather than returning the exact zero its
 amplitude is.
 
 **Both encodings return the same coefficient.** The Eq. (13) phase is applied before the encoding
-branch, so `coeff` is in PySCF's convention either way — the chain's occupation-order amplitude
+branch, so `coeff` is in PySCF's convention either way — the MPS's occupation-order amplitude
 never leaves the function. What `pyscf_encoding` switches is the determinant: `False` gives one
 digit per *spatial* orbital (`0/1/2/3`), `True` gives packed *spin-orbital* bits, alpha at
 `0..norb-1` and beta at `norb..2*norb-1`. The `0/1/2/3` digit packs a spatial orbital's alpha and
 beta bits together, which looks interleaved, but the sign on it is the blocked one. Representation
 and phase convention are separate choices.
 
-**Orbital order.** A reordered run's chain is in site order: site k holds original orbital
-`order[k]`, so a determinant printed off the chain is in a labelling only that run knows.
+**Orbital order.** A reordered run's MPS is in site order: site k holds original orbital
+`order[k]`, so a determinant printed off it is in a labelling only that run knows.
 
 ```python
 mps.dets()                       # as held -- site order
 mps.dets(order=solver._order)    # original orbital order, sign included
-mps.order    mps.reorder         # the map, and how it was produced, when the chain kept them
+mps.order    mps.reorder         # the map, and how it was produced, when the MPS kept them
 ```
 
 `Mps.order` is used automatically when recorded, so a stored MPS reads back in orbital order with
-nothing passed. Without a map the occupations stay in site order; when the chain says it was
+nothing passed. Without a map the occupations stay in site order; when the MPS says it was
 reordered but kept none, `dets` warns rather than guessing.
 
 This is not a column permutation. Relabelling fermion operators carries the parity of the
@@ -992,7 +992,7 @@ both runs at FCI to 1e-14, over the 60 determinants above 1e-4
 
 | read-out | determinants shared | coefficients agreeing |
 |---|---|---|
-| as the chain holds it | 35 / 60 | 0 |
+| as the MPS holds it | 35 / 60 | 0 |
 | columns permuted, no sign | 60 / 60 | 38 |
 | `order=`, sign included | 60 / 60 | **60** |
 

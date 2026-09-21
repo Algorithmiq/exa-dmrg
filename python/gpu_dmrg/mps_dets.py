@@ -15,10 +15,10 @@ by pruning. With one it evaluates the determinants handed to it and searches for
 is block2's `given_dets` — the same sweep with the branching removed, and no cutoff, so a
 determinant of any size comes back exactly.
 
-A prefix leaves a vector `v` on the open bond. On a right-canonical chain everything below is
+A prefix leaves a vector `v` on the open bond. On a right-canonical MPS everything below is
 orthonormal, so the weight of all completions of that prefix is exactly ``||v||^2`` and ``||v||``
 bounds each one's ``|coeff|``. Pruning at ``||v|| <= coeff_cutoff`` therefore drops nothing above
-it. `Mps` keeps the chain right-canonical; `ci_to_mps.mps_canonical_error` checks one that was
+it. `Mps` keeps it right-canonical; `ci_to_mps.mps_canonical_error` checks one that was
 built by hand.
 
 Keeping the procedure named sampling after block2, though nothing is drawn at random. block2's
@@ -211,7 +211,7 @@ def _from_bits(alpha: Sequence[int], beta: Sequence[int], norb: int) -> np.ndarr
 
 
 def _check_sector(occ: np.ndarray, qtot: QN) -> None:
-    """Refuse determinants the chain's (N, 2Sz) forbids, whose amplitude is an exact zero."""
+    """Refuse determinants the state's (N, 2Sz) forbids, whose amplitude is an exact zero."""
     a = (occ & 1).astype(np.int64)
     b = (occ >> 1).astype(np.int64)
     ne, sz = a.sum(1) + b.sum(1), a.sum(1) - b.sum(1)
@@ -219,7 +219,7 @@ def _check_sector(occ: np.ndarray, qtot: QN) -> None:
     if len(bad):
         k = int(bad[0])
         raise ValueError(
-            f"dets_from_mps: reference_set rows {bad[:5].tolist()} are outside the chain's "
+            f"dets_from_mps: reference_set rows {bad[:5].tolist()} are outside the state's "
             f"sector -- row {k} is (N, 2Sz) = {(int(ne[k]), int(sz[k]))} against {qtot}. Their "
             "amplitude is zero by symmetry, which would read as a very small coefficient."
         )
@@ -258,7 +258,7 @@ def dets_from_mps(
     order: Order | None = None,
     reference_set: ReferenceSet | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]]:
-    """The leading determinants of a right-canonical chain, largest ``|coeff|`` first.
+    """The leading determinants of a right-canonical MPS, largest ``|coeff|`` first.
 
         occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5)
         bits, vals = dets_from_mps(tensors, bond_qs, pyscf_encoding=True)
@@ -281,7 +281,7 @@ def dets_from_mps(
                   refused, the set being its own budget.
 
     Coefficients are in PySCF's convention, the interleave sign undone — what `ci_guess` and
-    `dets_to_mps` take, not the chain's occupation-order amplitudes.
+    `dets_to_mps` take, not the MPS's occupation-order amplitudes.
 
     A budget cannot prune during the walk: a wide prefix can spread its weight over many small
     completions while a narrow one concentrates it, so the top-M prefixes are not the top-M
@@ -290,8 +290,8 @@ def dets_from_mps(
     if any(t is None for t in tensors):
         missing = [k for k, t in enumerate(tensors) if t is None]
         raise ValueError(
-            f"dets_from_mps: needs a complete chain, orbitals {missing} are absent. "
-            "An exported environment chain is a basis, not a state."
+            f"dets_from_mps: needs a complete MPS, orbitals {missing} are absent. "
+            "Exported environment isometries are a basis, not a state."
         )
     if len(bond_qs[0]) != 1 or len(bond_qs[-1]) != 1:
         raise ValueError(
@@ -335,7 +335,7 @@ def dets_from_mps(
 def relabel_sign(occ_site: np.ndarray, order: Order) -> np.ndarray:
     """The sign that turns site-order coefficients into original-orbital-order ones.
 
-        occ_site  (ndet, norb) occupations as the chain holds them, site 0 first
+        occ_site  (ndet, norb) occupations as the MPS holds them, site 0 first
         order     site k holds original orbital ``order[k]``, the fcisolver's ``_order``
 
     Counted per spin channel separately, because the coefficients are in PySCF's convention,

@@ -1,7 +1,7 @@
 """`dets_from_mps` on states the engine actually converged, against pyscf's own distribution.
 
-`test_mps_dets.py` works on chains built by `dets_to_mps`, where the answer was put there. This
-file starts from a DMRG solve, so the chain arrives with the engine's own gauge, bond bases and
+`test_mps_dets.py` works on states built by `dets_to_mps`, where the answer was put there. This
+file starts from a DMRG solve, so the MPS arrives with the engine's own gauge, bond bases and
 sweep parity, and the reference is pyscf's FCI vector.
 
 Every cell is small enough for FCI and the bond is above the state's Schmidt rank, so both sides
@@ -46,7 +46,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 # (id, geometry, spin, bond dimension). The bond is above the middle-bond Schmidt rank of the
-# sector in every case, so the chain holds the FCI ground state exactly and nothing here is
+# sector in every case, so the MPS holds the FCI ground state exactly and nothing here is
 # measuring truncation. O2 is the suite's own triplet; BeH stands in for the doublet, since OH is
 # degenerate — see the module docstring.
 CELLS = [
@@ -141,7 +141,7 @@ def reference(cell, cutoff):
 
 @pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
 def test_the_solve_is_exact_and_the_state_is_unique(name, atom, spin, bond):
-    """The precondition for everything below: the chain is the FCI state, and there is only one.
+    """The precondition for everything below: the MPS is the FCI state, and there is only one.
 
     The gap is the half people forget. A degenerate ground state is not a failure of either
     solver -- they simply pick different members of the multiplet -- but it makes a
@@ -286,7 +286,7 @@ def test_a_reordered_run_reads_back_in_the_original_orbital_order():
 def test_the_packed_encoding_is_built_after_the_relabelling():
     """`pyscf_encoding=True` packs bits by orbital index, so it has to see orbital order.
 
-    Packing first would give bit positions in chain-site order -- still valid-looking integers,
+    Packing first would give bit positions in site order -- still valid-looking integers,
     addressing the wrong determinants.
     """
     import _dmrg_qops

@@ -116,7 +116,7 @@ what shows that.
 ## Reading it back out as determinants
 
 `to_fcivec()` enumerates every $(\alpha, \beta)$ string pair, so it stops being possible long
-before DMRG does. `mps.dets()` searches the chain instead, and returns the determinants above the
+before DMRG does. `mps.dets()` searches the MPS instead, and returns the determinants above the
 cutoff with their coefficients, largest first; `mps.print_dets()` is the same as a table.
 `coeff_cutoff` defaults to `1e-3` and `show_limit` to 100 rows.
 
@@ -125,7 +125,7 @@ physical statement, since which determinants make the top M depends on the orbit
 ordering, and it hides how much was left behind — which the cutoff and the captured weight report.
 
 The cut is exact rather than sampled, and right-canonicality is what buys that. Fix a prefix of
-site occupations and the chain leaves a vector $v$ on the open bond; everything below it is
+site occupations and the MPS leaves a vector $v$ on the open bond; everything below it is
 orthonormal, so the weight of all completions of that prefix is exactly $\lVert v \rVert^2$. That
 makes $\lVert v \rVert$ a bound on $|c|$ for every determinant under the prefix, so a branch
 pruned below the cutoff cannot have contained one above it.
@@ -157,7 +157,7 @@ costs well under one chain walk each.
 
 The set is read in the same encoding and the same orbital order as the return, so a read-out feeds
 straight back in. `'0ab2'` strings, `0/1/2/3` occupations, packed integers and PySCF
-$(\alpha, \beta)$ string pairs are all accepted. A determinant outside the chain's $(N, 2S_z)$
+$(\alpha, \beta)$ string pairs are all accepted. A determinant outside the state's $(N, 2S_z)$
 raises: its amplitude is an exact zero by symmetry, and returning it would read as a very small
 coefficient.
 
@@ -168,7 +168,7 @@ geometry scan, or an external SCI code's determinant set.
 
 Two encodings, and they differ only in how the determinant is written. The coefficient is the
 same number in both: `dets_from_mps` applies the Eq. (13) phase before the encoding branch, so
-what you get is always PySCF's convention, never the chain's occupation-order amplitude.
+what you get is always PySCF's convention, never the MPS's occupation-order amplitude.
 
 | `pyscf_encoding` | determinant | coefficient |
 |---|---|---|
@@ -181,20 +181,20 @@ convention are separate choices, and conflating them is the mistake the next sec
 
 ## Orbital order
 
-`reorder` permutes the orbitals before the solve, so the chain is in **site** order: site $k$
-holds original orbital `order[k]`. A determinant printed straight off the chain is therefore in a
+`reorder` permutes the orbitals before the solve, so the MPS is in **site** order: site $k$
+holds original orbital `order[k]`. A determinant printed straight off it is therefore in a
 labelling only that run knows.
 
 ```python
 mps = Mps.from_engine(drv.export_state())
 
-mps.dets()                    # as the chain holds it -- site order
+mps.dets()                    # as the MPS holds it -- site order
 mps.dets(order=solver._order)  # original orbital order, sign included
-mps.order, mps.reorder         # the map and how it was produced, when the chain kept them
+mps.order, mps.reorder         # the map and how it was produced, when the MPS kept them
 ```
 
-`Mps.order` is used automatically when the chain recorded one, so a stored MPS reads back in
-orbital order with nothing passed. Without a map the occupations stay in site order; if the chain
+`Mps.order` is used automatically when the MPS recorded one, so a stored one reads back in
+orbital order with nothing passed. Without a map the occupations stay in site order; if it
 says it was reordered but kept no map, `dets` warns rather than guessing.
 
 **It is not a column permutation.** Relabelling fermion operators carries a sign: the parity of
@@ -226,7 +226,7 @@ Against pyscf's own determinant list, over the 60 determinants above $10^{-4}$:
 
 | read-out | determinants shared | coefficients agreeing |
 |---|---|---|
-| as the chain holds it | 35 / 60 | 0 |
+| as the MPS holds it | 35 / 60 | 0 |
 | columns permuted, no sign | 60 / 60 | 38 |
 | `order=`, sign included | 60 / 60 | **60** |
 

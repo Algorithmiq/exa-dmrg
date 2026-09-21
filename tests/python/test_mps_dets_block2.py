@@ -4,7 +4,7 @@ block2's conventions line up with ours exactly: SZ mode returns an ``(n_dets, n_
 array of 0/1/2/3 = empty/a/b/2, the same digits in the same order as `ci_to_mps.QLOC`, and
 ``fci_conv=True`` multiplies by the +-1 that is our `interleave_sign`, written independently.
 
-No engine here. Our chain is built from pyscf's FCI vector through `dets_to_mps`, so only the
+No engine here. Our MPS is built from pyscf's FCI vector through `dets_to_mps`, so only the
 read-out is compared and a disagreement cannot be blamed on a solve.
 
 Four checks: the determinant set, the coefficients up to the one global sign block2 documents,
@@ -50,7 +50,7 @@ BOND = 200
 
 
 def cell(atom, spin):
-    """Integrals, the FCI vector, and our chain built from it -- no engine anywhere."""
+    """Integrals, the FCI vector, and our MPS built from it -- no engine anywhere."""
     from pyscf import ao2mo, gto, lib, scf
     from pyscf.fci import direct_spin1
 

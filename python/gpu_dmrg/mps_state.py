@@ -125,17 +125,6 @@ class Mps:
         return all(t is not None for t in self.tensors)
 
     @property
-    def order(self) -> list[int] | None:
-        """Site k holds original orbital ``order[k]``, or None if the chain does not say."""
-        o = self.meta.get("order")
-        return None if o is None else [int(x) for x in o]
-
-    @property
-    def reorder(self) -> str | None:
-        """The reordering that produced the chain (`'fiedler'`, `'off'`, ...), or None."""
-        return self.meta.get("reorder")
-
-    @property
     def origin(self) -> str | None:
         """Where the tensors came from: `CI`, `ENGINE_ENV`, `ENGINE`, or None if unrecorded."""
         return self.meta.get("origin")
@@ -149,6 +138,11 @@ class Mps:
         """
         o = self.meta.get("order")
         return None if o is None else [int(i) for i in o]
+
+    @property
+    def reorder(self) -> str | None:
+        """The reordering that produced the MPS (`'fiedler'`, `'off'`, ...), or None."""
+        return self.meta.get("reorder")
 
     @property
     def is_measurable(self) -> bool:
@@ -546,11 +540,11 @@ class Mps:
     ) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]]:
         """The leading determinants and their coefficients, largest first.
 
-        Searches the chain where `to_fcivec` enumerates the sector, so it reaches spaces
+        Searches the MPS where `to_fcivec` enumerates the sector, so it reaches spaces
         `to_fcivec` cannot. No pyscf. Defaults and `max_dets`' limits are in `mps_dets`.
 
-        Occupations come back in original orbital order when the chain records one (`order`, or
-        the argument overriding it), sign included. Without a recorded order they are in chain
+        Occupations come back in original orbital order when the MPS records one (`order`, or
+        the argument overriding it), sign included. Without a recorded order they are in
         site order, which is the same thing only for an unreordered run.
 
         `reference_set` evaluates a determinant list instead of searching for one, in the order
@@ -580,9 +574,9 @@ class Mps:
         mps_dets.print_dets(occ, coeff, show_limit)
 
     def _read_order(self, order: mps_dets.Order | None) -> mps_dets.Order | None:
-        """The orbital map to apply: the argument, else the chain's own, else none.
+        """The orbital map to apply: the argument, else the MPS's own, else none.
 
-        Warns when the chain says it was reordered but did not keep the map.
+        Warns when the MPS says it was reordered but did not keep the map.
         """
         if order is not None:
             return order
@@ -590,8 +584,8 @@ class Mps:
             return self.order
         if self.reorder not in (None, "off"):
             warnings.warn(
-                f"Mps.dets: this chain records reorder={self.reorder!r} but no orbital map, so "
-                "the occupations are printed in chain site order and are NOT the original "
+                f"Mps.dets: this MPS records reorder={self.reorder!r} but no orbital map, so "
+                "the occupations are printed in site order and are not the original "
                 "orbital order. Pass order= to convert them.",
                 stacklevel=3,
             )

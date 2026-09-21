@@ -722,7 +722,7 @@ projection.
 
 `to_fcivec()` walks every site once per $(\alpha, \beta)$ string pair — 4,900 pairs in 0.13 s,
 63,504 in 13 s — so it is capped at 100,000 pairs; `max_dim=` overrides, `fci_dim()` is the number.
-Past that, `mps.dets()` searches the chain rather than enumerating the sector: its cost follows
+Past that, `mps.dets()` searches the MPS rather than enumerating the sector: its cost follows
 the number of determinants above the cutoff, not the FCI dimension. `coeff_cutoff` defaults to
 `1e-3`, and the cut is exact rather than sampled. Drawing determinants at random with
 probability |c|^2 is the piece still missing.
