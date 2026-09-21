@@ -81,18 +81,24 @@ public:
 
     // Run the DMRG and retain the converged MPS, dropping a previously retained one. Returns the
     // lowest sweep energy (incl. ecore). e_conv > 0 stops once |dE| between sweeps drops below it,
-    // making n_sweeps a maximum.
+    // making n_sweeps a maximum; e_conv_min_sweeps holds that test off until the run has done that
+    // many sweeps (see QopsOptions — early sweeps can report dE = 0 while still improving).
     double compute(int max_bond,
                    int n_sweeps,
                    int warmup_bond = 0,
                    double e_conv = 0.0,
-                   std::vector<double> noise = {});
+                   std::vector<double> noise = {},
+                   int e_conv_min_sweeps = 0);
 
     // Project the retained MPS to a different bond dimension, up or down, and re-optimize: resume
     // sweeping with the new max_bond and no warm-up. The first sweep's decimation performs the
     // projection; growing a bond dimension multiplies it by at most 4 per sweep, so large
     // increases need several. The result replaces the retained MPS. Throws without one.
-    double project(int max_bond, int n_sweeps, double e_conv = 0.0, std::vector<double> noise = {});
+    double project(int max_bond,
+                   int n_sweeps,
+                   double e_conv = 0.0,
+                   std::vector<double> noise = {},
+                   int e_conv_min_sweeps = 0);
 
     // Restart on a new Hamiltonian, reusing the retained MPS's isometry chain as the warm-up seed.
     // The operator blocks are rebuilt from `fd` — they were renormalized against the old integrals
@@ -101,7 +107,12 @@ public:
     // `fd` must describe the same active space (norb / n_elec / 2Sz) and the same
     // restricted/unrestricted flavour; either differing is an error, not a reinterpretation.
     // Otherwise behaves like compute(), `noise` included. Throws without a retained state.
-    double restart(FCIDUMP fd, int max_bond, int n_sweeps, double e_conv = 0.0, std::vector<double> noise = {});
+    double restart(FCIDUMP fd,
+                   int max_bond,
+                   int n_sweeps,
+                   double e_conv = 0.0,
+                   std::vector<double> noise = {},
+                   int e_conv_min_sweeps = 0);
 
     // Export the retained MPS's right-canonical environment chain (sites 1..K-2, ascending) in the
     // exchange form above. Read-only. Throws without a retained state.

@@ -152,6 +152,8 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
 // dw (optional): the sweep's max discarded weight, printed next to the energy (NaN = no line —
 // the warm-up has no wavefunction truncation). de (optional): the energy difference vs the
 // previous sweep (NaN = no line — the first sweep and the warm-up have no predecessor).
+// energy_note (optional): parenthesized qualifier printed after the energy — for a figure the
+// reader must not take at face value, such as a resumed sweep's non-variational bond energies.
 void prof_emit_summary(const char* label,
                        double energy,
                        const ProfSnap& a,
@@ -160,6 +162,7 @@ void prof_emit_summary(const char* label,
                        bool use_ooc,
                        bool deep,
                        double dw,
-                       double de = std::numeric_limits<double>::quiet_NaN());
+                       double de = std::numeric_limits<double>::quiet_NaN(),
+                       const char* energy_note = nullptr);
 
 } // namespace dmrg

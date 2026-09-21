@@ -41,6 +41,14 @@ struct QopsOptions {
                                 // fires while `noise` is active — dE spans two sweeps and both
                                 // must be clean, so the earliest sweep that can converge is
                                 // noise.size() + 2 (1-based).
+    int e_conv_min_sweeps = 0;  // floor on the sweep count before e_conv may fire (1-based; 0/1 =
+                                // no floor). The sweep energy is a minimum over the half's bond
+                                // solves, and early halves attain it on the chain-edge plateau,
+                                // whose last bond the next half re-solves from an exact seed
+                                // against unchanged blocks — a bit-identical energy, hence dE = 0
+                                // while the interior is still improving. The floor carries the run
+                                // past that regime; once the minimum moves to an interior bond, dE
+                                // measures progress again.
     // Per-sweep perturbative-noise schedule (issue #5): sweep s mixes the per-operator noise
     // density into every decimation with amplitude noise[s] (relative to tr ρ); sweeps beyond
     // the array run noise-free. Deterministic — built from the block operators, no RNG. Must

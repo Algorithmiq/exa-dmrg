@@ -403,11 +403,17 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("comm") = std::optional<nb::object>())
         .def(
             "compute",
-            [](QopsSession& s, int max_bond, int n_sweeps, int warmup_bond, double e_conv, std::vector<double> noise) {
+            [](QopsSession& s,
+               int max_bond,
+               int n_sweeps,
+               int warmup_bond,
+               double e_conv,
+               std::vector<double> noise,
+               int e_conv_min_sweeps) {
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
-                    e = s.compute(max_bond, n_sweeps, warmup_bond, e_conv, std::move(noise));
+                    e = s.compute(max_bond, n_sweeps, warmup_bond, e_conv, std::move(noise), e_conv_min_sweeps);
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
@@ -416,22 +422,33 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("warmup_bond") = 0,
             nb::arg("e_conv") = 0.0,
             nb::arg("noise") = std::vector<double>(),
+            nb::arg("e_conv_min_sweeps") = 0,
             "Run the DMRG and retain the converged MPS (drops a previous one). One sweep = one "
             "direction (Block2/Focus counting); a full round trip is 2 sweeps. Returns "
             "(energy, discarded_weight): the lowest sweep energy (incl. ecore) and the final "
             "sweep's max discarded weight — the pair a bond-dimension extrapolation needs. "
             "e_conv > 0: stop early once |dE| between consecutive sweeps drops below it "
             "(n_sweeps = maximum; a warning is logged if never met — see converged()). "
+            "e_conv_min_sweeps: run at least this many sweeps before e_conv may fire. A sweep "
+            "energy is the minimum over that half's bond solves, and early halves attain it on "
+            "the chain-edge plateau, which the next half re-solves bit-identically — dE is then "
+            "exactly 0 while the state is still improving. Set it past that regime (the minimum "
+            "moves to an interior bond) to keep an early stop honest. "
             "noise: per-sweep perturbative-noise amplitudes (sweep s uses noise[s], later sweeps "
             "0) — deterministic escape from non-global two-site fixed points; must decay to 0 "
             "before the final sweeps. Typical: [1e-4]*4 + [1e-5]*2. Empty = off.")
         .def(
             "project",
-            [](QopsSession& s, int max_bond, int n_sweeps, double e_conv, std::vector<double> noise) {
+            [](QopsSession& s,
+               int max_bond,
+               int n_sweeps,
+               double e_conv,
+               std::vector<double> noise,
+               int e_conv_min_sweeps) {
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
-                    e = s.project(max_bond, n_sweeps, e_conv, std::move(noise));
+                    e = s.project(max_bond, n_sweeps, e_conv, std::move(noise), e_conv_min_sweeps);
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
@@ -439,12 +456,13 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("n_sweeps"),
             nb::arg("e_conv") = 0.0,
             nb::arg("noise") = std::vector<double>(),
+            nb::arg("e_conv_min_sweeps") = 0,
             "Project the retained MPS to a different bond dimension (up or down) and "
             "re-optimize: resumes sweeping from the retained state (no warm-up) with the new "
             "max_bond — the first sweep's decimation performs the projection, the remaining "
             "sweeps re-optimize (a bond dimension grows by at most 4x per sweep). The projected "
             "state replaces the retained MPS. Returns (energy, discarded_weight) like compute(); "
-            "e_conv and noise work as in compute(). WARNING: projecting UP preserves the current "
+            "e_conv, e_conv_min_sweeps and noise work as in compute(). WARNING: projecting UP preserves the current "
             "basin (issue #5) — without a noise schedule it is only sound from a state already "
             "known to be converged. Throws without a retained MPS.")
         .def(
