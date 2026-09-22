@@ -1170,6 +1170,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
             long gpu_chunk_doubles;
             int plan_batch, n_threads, warmup_bond;
             double e_conv;
+            int e_conv_min_sweeps;
         } b{opts.cfg,
             opts.gpu,
             opts.ooc,
@@ -1178,7 +1179,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
             opts.plan_batch,
             opts.n_threads,
             opts.warmup_bond,
-            opts.e_conv};
+            opts.e_conv,
+            opts.e_conv_min_sweeps};
         qops_bcast_bytes(&b, sizeof b);
         opts.cfg = b.cfg;
         opts.gpu = b.gpu;
@@ -1189,6 +1191,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         opts.n_threads = b.n_threads;
         opts.warmup_bond = b.warmup_bond;
         opts.e_conv = b.e_conv;
+        opts.e_conv_min_sweeps = b.e_conv_min_sweeps;
         // The noise schedule is not part of the POD payload — broadcast it
         // separately (the per-sweep λ must be rank-uniform: the noise mix is a
         // collective in the decimation).
@@ -1653,8 +1656,9 @@ double run_dmrg_qops(const FCIDUMP &fd,
                             const ProfSnap &a,
                             const ProfSnap &b,
                             double dw = std::numeric_limits<double>::quiet_NaN(),
-                            double de = std::numeric_limits<double>::quiet_NaN()) {
-        prof_emit_summary(label, energy, a, b, ooc_dir_mb(), use_ooc, deep, dw, de);
+                            double de = std::numeric_limits<double>::quiet_NaN(),
+                            const char *energy_note = nullptr) {
+        prof_emit_summary(label, energy, a, b, ooc_dir_mb(), use_ooc, deep, dw, de, energy_note);
     };
     ProfSnap snap_run0; // baseline before the warm-up (all accumulators ≈ 0)
     if (prof)
@@ -1922,15 +1926,30 @@ double run_dmrg_qops(const FCIDUMP &fd,
 
     double best = 1e18;
     // Energy-convergence criterion (opts.e_conv > 0 = active): the run stops
-    // early once the per-sweep energy (min over the sweep's bonds) moves less
-    // than e_conv between consecutive sweeps; if it never does within n_sweeps, a
-    // warning is printed after the loop. A noisy sweep can never satisfy it: dE
-    // spans two sweeps and both must be clean, since a perturbed sweep's energy is
-    // not a converged variational number. Stopping there would retain a perturbed
-    // state and silently truncate the noise schedule.
+    // early once the per-sweep energy (min over the sweep's bonds) moves less than
+    // e_conv between two sweeps of the SAME DIRECTION; if it never does within
+    // n_sweeps, a warning is printed after the loop.
+    //
+    // Same direction, not consecutive: a sweep energy is a minimum over that half's
+    // bond solves, and the bond-energy profile along the chain is U-shaped — a bond
+    // at either chain end carries the truncation error of one side only (the other
+    // block is short enough to be exact), a bond in the middle carries both. The two
+    // ends are not equally deep, so a forward half (ending at one end) and a backward
+    // half (ending at the other) minimize over different floors. Once a half's gain
+    // drops below that end-to-end difference, the half ending at the shallower end
+    // can never better the other's minimum and reports its inherited hand-off value
+    // — dE reads exactly 0 on a state that is still improving. Comparing halves that
+    // end at the SAME chain end cancels the difference exactly.
+    //
+    // A noisy sweep can never satisfy the criterion: both endpoints must be clean,
+    // since a perturbed sweep's energy is not a converged variational number.
+    // Stopping there would retain a perturbed state and silently truncate the noise
+    // schedule. A resumed run's first sweep is excluded for the same reason — it
+    // solves in mixed bases and its energies are not variational.
     const double e_conv = opts.e_conv;
-    double prev_noise_lam = 0.0; // previous sweep's amplitude (dE's other endpoint)
-    double prev_sweep_e = std::numeric_limits<double>::quiet_NaN();
+    const int e_conv_min_sweeps = opts.e_conv_min_sweeps;
+    std::vector<double> sweep_e_hist;                          // per-sweep minima, indexed by sweep
+    std::vector<double> noise_lam_hist;                        // and the amplitude each ran at
     double last_de = std::numeric_limits<double>::quiet_NaN(); // last sweep's dE (for the
                                                                // warning)
     bool converged = false;
@@ -2680,16 +2699,31 @@ double run_dmrg_qops(const FCIDUMP &fd,
         // Davidson broadcast pins every rank to rank 0's vectors), but the stop
         // decision is still allreduced defensively — diverging ranks would deadlock
         // in the collectives of the next sweep.
-        const double de = sweep_e - prev_sweep_e;
-        prev_sweep_e = sweep_e;
+        sweep_e_hist.push_back(sweep_e);
+        noise_lam_hist.push_back(noise_lam);
+        // Sweep s against its same-direction predecessor s-2 (see e_conv above), and whether
+        // that pair may be believed: both endpoints noise-free, neither a resumed run's
+        // mixed-basis first sweep. noise_lam is rank-uniform by construction (opts.noise is
+        // broadcast), so this keeps the stop decision collective.
+        auto settled = [&](int s) {
+            if (s < 2)
+                return false;
+            const std::size_t i = static_cast<std::size_t>(s), j = i - 2;
+            if (noise_lam_hist[i] != 0.0 || noise_lam_hist[j] != 0.0)
+                return false;
+            if (mixed_first && j == 0 && n_sweeps > 1)
+                return false;
+            return std::fabs(sweep_e_hist[i] - sweep_e_hist[j]) < e_conv;
+        };
+        const double de = sweep >= 2 ? sweep_e - sweep_e_hist[static_cast<std::size_t>(sweep) - 2]
+                                     : std::numeric_limits<double>::quiet_NaN();
         last_de = de;
         last_sweep = sweep;
-        // Both endpoints of `de` must be noise-free (see e_conv above). noise_lam
-        // is rank-uniform by construction (opts.noise is broadcast), so this keeps
-        // the stop decision collective.
-        const bool clean = (noise_lam == 0.0 && prev_noise_lam == 0.0);
-        prev_noise_lam = noise_lam;
-        int conv = (e_conv > 0 && sweep > 0 && clean && std::fabs(de) < e_conv) ? 1 : 0;
+        // BOTH directions must have settled, not just the one this sweep happens to be. The
+        // two directions are interleaved sequences over different chain ends; one can stand
+        // still for a sweep while the other is still descending, and a run that stops on
+        // whichever it happens to end on certifies half the state.
+        int conv = (e_conv > 0 && sweep + 1 >= e_conv_min_sweeps && settled(sweep) && settled(sweep - 1)) ? 1 : 0;
         qops_allreduce_min(conv);
         converged = conv != 0;
         g_last_dw = sweep_dw; // the LAST sweep's max pairs with the returned energy
@@ -2717,9 +2751,21 @@ double run_dmrg_qops(const FCIDUMP &fd,
                               fwd_half ? "forward" : "backward");
             ProfSnap sw_b;
             take_snap(sw_b);
-            // During an excluded (mixed-basis) resumed first sweep `best` is still
-            // unset — show the sweep's own minimum instead.
-            emit_summary(label, std::min(best, sweep_e), sw_a, sw_b, sweep_dw, de);
+            // During an excluded (mixed-basis) resumed first sweep `best` is still unset — show
+            // the sweep's own minimum instead, and say so next to it: the two sides sit at
+            // different bond dimensions there, so the effective Hamiltonian is not a projection of
+            // H and its lowest eigenvalue is no upper bound. Such a sweep can print BELOW the
+            // variational energy, and nothing else in the log would explain it.
+            const bool mixed_sweep = mixed_first && sweep == 0 && n_sweeps > 1;
+            emit_summary(label,
+                         std::min(best, sweep_e),
+                         sw_a,
+                         sw_b,
+                         sweep_dw,
+                         de,
+                         mixed_sweep ? "not variational: left and right bases sit at different bond "
+                                       "dimensions until the resume completes"
+                                     : nullptr);
         }
         if (converged) {
             if (root)
@@ -2756,10 +2802,11 @@ double run_dmrg_qops(const FCIDUMP &fd,
     g_last_sweeps = last_sweep + 1;
     g_last_converged = converged;
     if (e_conv > 0 && !converged && root) {
-        if (std::isnan(last_de)) // fewer than 2 sweeps ran — no energy difference exists
+        if (std::isnan(last_de)) // no same-direction pair ran — no energy difference exists
             std::fprintf(stderr,
                          "[qops] WARNING: energy convergence (e_conv = %.3e) not verifiable "
-                         "with %d sweep(s) — need at least 2\n",
+                         "with %d sweep(s) — both directions are compared against their own "
+                         "predecessor, so it needs at least 4\n",
                          e_conv,
                          n_sweeps);
         else

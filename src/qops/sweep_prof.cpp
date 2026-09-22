@@ -191,7 +191,8 @@ void prof_emit_summary(const char *label,
                        bool use_ooc,
                        bool deep,
                        double dw,
-                       double de) {
+                       double de,
+                       const char *note) {
     auto dl = [](double x, double y) { return y - x > 0.0 ? y - x : 0.0; }; // clamped delta
     auto nz = [](double x) { return x > 0.0 ? x : 0.0; };
     const int rank = qops_mpi().rank, np = qops_mpi().size;
@@ -304,9 +305,14 @@ void prof_emit_summary(const char *label,
 
     std::fprintf(stderr, "\n################## %s summary ##################\n", label);
     if (!std::isnan(energy))
-        std::fprintf(stderr, "  Energy       %.10f Ha\n", energy);
+        std::fprintf(stderr,
+                     "  Energy       %.10f Ha%s%s%s\n",
+                     energy,
+                     note ? "  (" : "",
+                     note ? note : "",
+                     note ? ")" : "");
     if (!std::isnan(de))
-        std::fprintf(stderr, "  dE vs prev sweep  %+.3e Ha\n", de);
+        std::fprintf(stderr, "  dE vs same-direction sweep  %+.3e Ha\n", de);
     if (!std::isnan(dw))
         std::fprintf(stderr, "  Discarded weight  %.3e  (max over this sweep's decimations)\n", dw);
     // One combined Host-RAM/VRAM line per rank (peaks; op-pool = operator VRAM,

@@ -35,12 +35,21 @@ struct QopsOptions {
                                 // basis anyway. A smaller seed may need a few more sweeps to
                                 // converge but not a worse final energy.
     double e_conv = 0.0;        // DMRG_QOPS_E_CONV — energy convergence criterion in Ha (0 = off):
-                                // stop once |E_sweep − E_prev_sweep| < e_conv (per-sweep min bond
-                                // energies, consecutive sweeps = opposite directions); n_sweeps
-                                // becomes the maximum, and exhausting it prints a warning. Never
+                                // stop once BOTH directions move less than e_conv against their
+                                // own predecessor (per-sweep min bond energies). Each comparison
+                                // spans a full round trip because consecutive halves end at
+                                // opposite chain ends, whose bond-energy floors differ, and both
+                                // are required because one direction can stand still while the
+                                // other descends — see run_dmrg_qops. n_sweeps becomes the
+                                // maximum, and exhausting it prints a warning. Never
                                 // fires while `noise` is active — dE spans two sweeps and both
                                 // must be clean, so the earliest sweep that can converge is
                                 // noise.size() + 2 (1-based).
+    int e_conv_min_sweeps = 0;  // floor on the sweep count before e_conv may fire (1-based; 0/1 =
+                                // no floor). Insurance, not the mechanism: dE compares sweeps of
+                                // the same direction, which is what makes it meaningful (see
+                                // run_dmrg_qops). Raise it when a run must be given a minimum
+                                // amount of optimization whatever the criterion says.
     // Per-sweep perturbative-noise schedule (issue #5): sweep s mixes the per-operator noise
     // density into every decimation with amplitude noise[s] (relative to tr ρ); sweeps beyond
     // the array run noise-free. Deterministic — built from the block operators, no RNG. Must

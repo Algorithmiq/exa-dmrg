@@ -3,7 +3,9 @@
 // (qops_last_sweeps() < n_sweeps, qops_last_converged()) at the reference energy; an unreachable
 // criterion must exhaust n_sweeps un-converged (the warning path). The early stop interacts with
 // the session keep-hook (the retained state sits at whichever bond the actual last sweep ended
-// on) — gated via the session's post-run measurement.
+// on) — gated via the session's post-run measurement. Each direction is compared against its own
+// predecessor and BOTH must have settled, so a run shorter than four sweeps cannot converge, and
+// e_conv_min_sweeps holds the criterion off for a given number of sweeps on top of that.
 // Usage: test_qops_conv <h4 fcidump> <n2 fcidump>
 #include <cmath>
 #include <cstdio>
@@ -46,8 +48,8 @@ int main(int argc, char** argv) {
         std::printf("  no early stop\n");
         ++failures;
     }
-    if (!(qops_last_sweeps() >= 2)) {
-        std::printf("  stopped before a dE existed\n");
+    if (!(qops_last_sweeps() >= 4)) { // both directions, each against its own predecessor
+        std::printf("  stopped before both directions had been compared\n");
         ++failures;
     }
     if (std::fabs(e1 - e_ref) > 1e-8) {
@@ -55,12 +57,25 @@ int main(int argc, char** argv) {
         ++failures;
     }
 
-    // Single sweep + criterion: no energy difference exists — must report un-converged (the
-    // "not verifiable" warning branch).
+    // Too few sweeps for a same-direction pair: no energy difference exists — must report
+    // un-converged (the "not verifiable" warning branch).
     o.e_conv = 1e-9;
     run_dmrg_qops(fd, fd.nelec, 0, 64, 1, o);
     if (qops_last_converged() || qops_last_sweeps() != 1) {
         std::printf("  single-sweep run reported convergence\n");
+        ++failures;
+    }
+    // Two sweeps are the two DIRECTIONS, not a pair: still no comparison to make.
+    run_dmrg_qops(fd, fd.nelec, 0, 64, 2, o);
+    if (qops_last_converged() || qops_last_sweeps() != 2) {
+        std::printf("  two-sweep run reported convergence\n");
+        ++failures;
+    }
+    // Three sweeps give ONE direction a predecessor; the other still has none, and half a
+    // verdict is not a verdict.
+    run_dmrg_qops(fd, fd.nelec, 0, 64, 3, o);
+    if (qops_last_converged() || qops_last_sweeps() != 3) {
+        std::printf("  three-sweep run converged on one direction alone\n");
         ++failures;
     }
 
@@ -74,6 +89,33 @@ int main(int argc, char** argv) {
     run_dmrg_qops(fd2, fd2.nelec, 0, 8, 2, o2);
     if (qops_last_converged() || qops_last_sweeps() != 2) {
         std::printf("  unreachable criterion did not exhaust n_sweeps\n");
+        ++failures;
+    }
+
+    // Sweep floor (e_conv_min_sweeps): the criterion must not fire before the run has done that
+    // many sweeps, even here where dE is identically zero from the second sweep on. The stop then
+    // lands exactly ON the floor — H4 has no dE left to lose.
+    QopsOptions o3;
+    o3.e_conv = 1e-9;
+    o3.e_conv_min_sweeps = 8;
+    const double e_floor = run_dmrg_qops(fd, fd.nelec, 0, 64, 20, o3);
+    std::printf("floor=8: E = %.10f  sweeps = %d/20  converged = %d\n",
+                e_floor,
+                qops_last_sweeps(),
+                qops_last_converged() ? 1 : 0);
+    if (!qops_last_converged() || qops_last_sweeps() != 8) {
+        std::printf("  sweep floor not honoured\n");
+        ++failures;
+    }
+    if (std::fabs(e_floor - e_ref) > 1e-8) {
+        std::printf("  floored-run energy off the reference\n");
+        ++failures;
+    }
+    // A floor the run cannot reach suppresses the early stop entirely.
+    o3.e_conv_min_sweeps = 12;
+    run_dmrg_qops(fd, fd.nelec, 0, 64, 6, o3);
+    if (qops_last_converged() || qops_last_sweeps() != 6) {
+        std::printf("  floor above n_sweeps still stopped early\n");
         ++failures;
     }
 
@@ -97,6 +139,23 @@ int main(int argc, char** argv) {
     }
     if (!(std::fabs(sess.measure_s2()) < 1e-7)) {
         std::printf("  session <S^2> off (%.3e)\n", sess.measure_s2());
+        ++failures;
+    }
+
+    // Session floor: the kwarg reaches the driver through compute() and project() alike.
+    const double es_floor = sess.compute(64,
+                                         20,
+                                         /*warmup_bond=*/0,
+                                         /*e_conv=*/1e-9,
+                                         {},
+                                         /*e_conv_min_sweeps=*/8);
+    if (!sess.converged() || sess.sweeps_done() != 8 || std::fabs(es_floor - e_ref) > 1e-8) {
+        std::printf("  session sweep floor failed (sweeps %d)\n", sess.sweeps_done());
+        ++failures;
+    }
+    sess.project(64, 20, /*e_conv=*/1e-9, {}, /*e_conv_min_sweeps=*/6);
+    if (!sess.converged() || sess.sweeps_done() != 6) {
+        std::printf("  project sweep floor failed (sweeps %d)\n", sess.sweeps_done());
         ++failures;
     }
 

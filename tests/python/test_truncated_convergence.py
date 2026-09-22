@@ -50,6 +50,10 @@ CEILING = 64  # 4**(ncas//2)
 # than at different M.
 N_SWEEPS = 30
 E_CONV = 1e-9
+# e_conv compares each sweep direction against its own predecessor and requires BOTH to have
+# settled, so no run can stop earlier than this whatever the tolerance. A rung that stops
+# exactly here converged as fast as the criterion allows.
+MIN_SWEEPS = 4
 
 
 def _hamiltonian(atom, basis, ncas, nelecas, spin=0):
@@ -238,15 +242,17 @@ class BondDimensionLadder(unittest.TestCase):
         there, convergence is immediate."""
         self.assertLessEqual(
             self.lossless.sweeps,
-            3,
-            "the lossless rung took %d sweeps; at the ceiling the first sweep already "
-            "spans the full CI space" % self.lossless.sweeps,
+            MIN_SWEEPS,
+            "the lossless rung took %d sweeps, more than the %d the criterion needs at "
+            "minimum; at the ceiling the first sweep already spans the full CI space"
+            % (self.lossless.sweeps, MIN_SWEEPS),
         )
         self.assertGreater(
             max(r.sweeps for r in self.rungs),
-            3,
-            "no truncated rung needed more than 3 sweeps, so this system cannot "
-            "distinguish a binding sweep cap from a non-binding one",
+            MIN_SWEEPS,
+            "no truncated rung needed more than the %d sweeps the criterion needs at "
+            "minimum, so this system cannot distinguish a binding sweep cap from a "
+            "non-binding one" % MIN_SWEEPS,
         )
 
 
