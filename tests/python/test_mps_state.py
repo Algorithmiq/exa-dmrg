@@ -246,6 +246,22 @@ def test_the_size_guard_fires_before_the_work():
     assert m.to_fcivec(max_dim=None).shape == (70, 70)
 
 
+def test_dets_forwards_both_frontier_guards():
+    """Either guard fires through `dets` and `print_dets`, not only through `dets_from_mps`."""
+    m, _, _ = mps_of(6, 3, 3, seed=1)
+    with pytest.raises(MemoryError, match="live prefixes"):
+        m.dets(coeff_cutoff=1e-14, max_frontier=4)
+    with pytest.raises(MemoryError, match="GiB guard"):
+        m.dets(coeff_cutoff=1e-14, frontier_bytes=64)
+    with pytest.raises(MemoryError, match="live prefixes"):
+        m.print_dets(coeff_cutoff=1e-14, max_frontier=4)
+
+    # a reference set blocks on the byte budget instead of refusing, and values the same rows
+    occ, coeff = m.dets(coeff_cutoff=1e-3)
+    _, small = m.dets(reference_set=occ, frontier_bytes=64)
+    np.testing.assert_allclose(small, coeff, rtol=0, atol=1e-12)
+
+
 @pytest.mark.parametrize("ncas,na,nb", [(4, 2, 2), (6, 3, 3), (6, 4, 2)])
 def test_fcivec_reproduces_every_amplitude(ncas, na, nb):
     """The vector and the state must agree determinant by determinant."""

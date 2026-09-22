@@ -81,8 +81,45 @@ _SEEK_START, _SEEK_STEP, _SEEK_FLOOR = 1e-2, 0.1, 1e-14
 _SEEK_COMPLETE = 1.0 - 1e-12
 
 
+def _bond_sectors(bond_q: list[QN]) -> dict[QN, slice | np.ndarray]:
+    """Charge -> the columns of that bond carrying it, a slice where they are one run.
+
+    Grouped by value, not by run: a charge may hold two runs that are not adjacent.
+    """
+    cols: dict[QN, list[int]] = {}
+    for c, q in enumerate(bond_q):
+        cols.setdefault((int(q[0]), int(q[1])), []).append(c)
+    out: dict[QN, slice | np.ndarray] = {}
+    for q, v in cols.items():
+        out[q] = slice(v[0], v[-1] + 1) if len(v) == v[-1] - v[0] + 1 else np.array(v, dtype=np.int64)
+    return out
+
+
+def _site_blocks(
+    t: np.ndarray, left: dict[QN, slice | np.ndarray], right: dict[QN, slice | np.ndarray]
+) -> dict[tuple[QN, int], tuple[QN, np.ndarray, float]]:
+    """The nonzero ``(sector, digit)`` blocks of one site, with their Frobenius norms.
+
+    A bond label is what is left to place, so digit `n` takes left charge `q` to `q - QLOC[n]`;
+    the rest of ``t[:, n, :]`` is zero by symmetry. The norm bounds the step, ``|v.B| <= |v|
+    . |B|_F``, and is what the screen in `_walk` tests.
+    """
+    out = {}
+    for n, (dn, dsz) in enumerate(QLOC):
+        tn = t[:, n, :]
+        for q, lc in left.items():
+            qr = (q[0] - dn, q[1] - dsz)
+            rc = right.get(qr)
+            if rc is None:
+                continue
+            b = tn[lc][:, rc]  # a view where both are slices: its row stride is dgemm's `ldb`
+            out[q, n] = (qr, b, float(np.linalg.norm(b)))
+    return out
+
+
 def _walk(
     tensors: list[np.ndarray],
+    bond_qs: list[list[QN]],
     qtot: QN,
     cutoff: float,
     max_frontier: int,
@@ -91,44 +128,84 @@ def _walk(
     """The search: ``(occ uint8 (ndet, norb), dvals (ndet,))`` in occupation-number order.
 
     No pyscf, no sign, no ordering.
+
+    The frontier is one block per live charge, not one full-width row per prefix: a prefix fixes
+    the charge behind it, so its row is nonzero only in the sector `qtot` minus that charge. The
+    step is then a GEMM per `(sector, digit)`, and the coefficients differ from the full-width
+    product by reassociation alone.
+
+    Prefixes are a trie -- each row keeps `(parent, digit)` and the determinants are walked back
+    at the end, rather than carrying `P x k` occupations forward.
     """
     norb = len(tensors)
-    ntot, sztot = qtot
-    v = np.ones((1, 1))
-    occ = np.zeros((1, 0), dtype=np.uint8)
-    ne = np.zeros(1, dtype=np.int64)
-    sz = np.zeros(1, dtype=np.int64)
+    sectors = [_bond_sectors(q) for q in bond_qs]
+
+    # `offset` numbers the blocks' rows globally, so a child names its parent with one integer.
+    blocks: dict[QN, np.ndarray] = {qtot: np.ones((1, 1))}
+    offset: dict[QN, int] = {qtot: 0}
+    rownorm: dict[QN, np.ndarray] = {qtot: np.ones(1)}
+    levels: list[tuple[np.ndarray, np.ndarray]] = []
 
     for k, t in enumerate(tensors):
-        rest = norb - k - 1
-        vs, occs, nes, szs = [], [], [], []
-        for n, (dn, dsz) in enumerate(QLOC):
-            e, s = ne + dn, sz + dsz
-            # what is left to place has to fit in the orbitals that are left. The norm cut would
-            # drop these too, as exact zeros; this keeps them out of the GEMM.
-            fits = (e <= ntot) & (ntot - e <= 2 * rest) & (np.abs(sztot - s) <= rest)
-            if not fits.any():
-                continue
-            w = v[fits] @ t[:, n, :]
-            keep = np.linalg.norm(w, axis=1) > cutoff
-            if not keep.any():
-                continue
-            src = np.flatnonzero(fits)[keep]
-            vs.append(w[keep])
-            occs.append(np.concatenate([occ[src], np.full((len(src), 1), n, dtype=np.uint8)], axis=1))
-            nes.append(e[src])
-            szs.append(s[src])
-        if not vs:
+        site = _site_blocks(t, sectors[k], sectors[k + 1])
+        grown: dict[QN, list[tuple[np.ndarray, np.ndarray, int, np.ndarray]]] = {}
+        for q in sorted(blocks):  # sorted: the row order must not follow dict insertion
+            v, base, vn = blocks[q], offset[q], rownorm[q]
+            for n in range(4):
+                blk = site.get((q, n))
+                if blk is None:
+                    continue
+                qr, b, fro = blk
+                if vn.max() * fro <= cutoff:  # the screen, whole block then row by row
+                    continue
+                pre = vn * fro > cutoff
+                if not pre.all():
+                    if not pre.any():
+                        continue
+                    src = np.flatnonzero(pre)
+                    w = v[src] @ b
+                else:
+                    src = None
+                    w = v @ b
+                wn = np.linalg.norm(w, axis=1)
+                keep = wn > cutoff
+                if not keep.any():
+                    continue
+                rows = np.flatnonzero(keep)
+                par = base + (rows if src is None else src[rows])
+                grown.setdefault(qr, []).append((w[rows], par, n, wn[rows]))
+        if not grown:
             return np.zeros((0, norb), dtype=np.uint8), np.zeros(0)
-        v, occ = np.concatenate(vs), np.concatenate(occs)
-        ne, sz = np.concatenate(nes), np.concatenate(szs)
-        if len(v) > max_frontier or v.nbytes > max_bytes:
+
+        blocks, offset, rownorm = {}, {}, {}
+        pars, digs, base = [], [], 0
+        for qr in sorted(grown):
+            parts = grown[qr]
+            blocks[qr] = np.concatenate([p[0] for p in parts])
+            rownorm[qr] = np.concatenate([p[3] for p in parts])
+            offset[qr] = base
+            pars += [p[1] for p in parts]
+            digs += [np.full(len(p[0]), p[2], dtype=np.uint8) for p in parts]
+            base += len(blocks[qr])
+        levels.append((np.concatenate(pars), np.concatenate(digs)))
+
+        nbytes = sum(v.nbytes for v in blocks.values())
+        if base > max_frontier or nbytes > max_bytes:
             raise MemoryError(
-                f"dets_from_mps: {len(v)} live prefixes x {v.shape[1]} = {v.nbytes / (1 << 30):.2f} GiB "
-                f"at orbital {k} of {norb}, past the {max_frontier} / "
+                f"dets_from_mps: {base} live prefixes over {len(blocks)} charge sectors = "
+                f"{nbytes / (1 << 30):.2f} GiB at orbital {k} of {norb}, past the {max_frontier} / "
                 f"{max_bytes / (1 << 30):.2f} GiB guard. Raise coeff_cutoff, or the guard that "
                 "fired if you have the room."
             )
+
+    # One charge is left, of width one: the end bond carries nothing still to place.
+    (v,) = blocks.values()
+    idx = np.arange(len(v), dtype=np.int64)
+    occ = np.empty((len(v), norb), dtype=np.uint8)
+    for k in range(norb - 1, -1, -1):
+        par, dig = levels[k]
+        occ[:, k] = dig[idx]
+        idx = par[idx]
     return occ, v[:, 0]
 
 
@@ -273,6 +350,7 @@ def _check_sector(occ: np.ndarray, qtot: QN) -> None:
 
 def _seek(
     tensors: list[np.ndarray],
+    bond_qs: list[list[QN]],
     qtot: QN,
     max_dets: int,
     max_frontier: int,
@@ -290,7 +368,7 @@ def _seek(
     cutoff, best = _SEEK_START, None
     while True:
         try:
-            best = _walk(tensors, qtot, cutoff, max_frontier, max_bytes)
+            best = _walk(tensors, bond_qs, qtot, cutoff, max_frontier, max_bytes)
         except MemoryError:  # a budget is not worth exploding the frontier for
             if best is None:
                 raise
@@ -365,9 +443,9 @@ def dets_from_mps(
     elif coeff_cutoff is None:
         if max_dets is None:
             raise ValueError("dets_from_mps: give a coeff_cutoff, a max_dets, or both")
-        occ, dvals = _seek(tensors, qtot, max_dets, max_frontier, frontier_bytes)
+        occ, dvals = _seek(tensors, bond_qs, qtot, max_dets, max_frontier, frontier_bytes)
     else:
-        occ, dvals = _walk(tensors, qtot, coeff_cutoff, max_frontier, frontier_bytes)
+        occ, dvals = _walk(tensors, bond_qs, qtot, coeff_cutoff, max_frontier, frontier_bytes)
 
     # `interleave_sign` lands in PySCF's convention, in site labels. The relabel is the second
     # half of the same change of basis and belongs here: before the encoding, which packs bits by

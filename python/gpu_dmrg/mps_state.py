@@ -535,6 +535,8 @@ class Mps:
         coeff_cutoff: float | None = mps_dets.COEFF_CUTOFF,
         max_dets: int | None = None,
         pyscf_encoding: bool = False,
+        max_frontier: int = mps_dets.FRONTIER,
+        frontier_bytes: int = mps_dets.FRONTIER_BYTES,
         order: mps_dets.Order | None = None,
         reference_set: mps_dets.ReferenceSet | None = None,
     ) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]]:
@@ -549,6 +551,10 @@ class Mps:
 
         `reference_set` evaluates a determinant list instead of searching for one, in the order
         given and with no cutoff -- for a fixed list read against a changing state.
+
+        `max_frontier` and `frontier_bytes` bound the search's frontier, which raises past either
+        rather than dropping anything. Under `reference_set` the byte budget blocks the read-out
+        instead, exact at any setting.
         """
         self._require_measurable("dets")
         return mps_dets.dets_from_mps(
@@ -557,6 +563,8 @@ class Mps:
             coeff_cutoff=coeff_cutoff,
             max_dets=max_dets,
             pyscf_encoding=pyscf_encoding,
+            max_frontier=max_frontier,
+            frontier_bytes=frontier_bytes,
             order=self._read_order(order),
             reference_set=reference_set,
         )
@@ -566,11 +574,20 @@ class Mps:
         show_limit: int | None = mps_dets.SHOW_LIMIT,
         coeff_cutoff: float | None = mps_dets.COEFF_CUTOFF,
         max_dets: int | None = None,
+        max_frontier: int = mps_dets.FRONTIER,
+        frontier_bytes: int = mps_dets.FRONTIER_BYTES,
         order: mps_dets.Order | None = None,
         reference_set: mps_dets.ReferenceSet | None = None,
     ) -> None:
         """`dets`, as a table of determinant, coefficient, weight and cumulative weight."""
-        occ, coeff = self.dets(coeff_cutoff=coeff_cutoff, max_dets=max_dets, order=order, reference_set=reference_set)
+        occ, coeff = self.dets(
+            coeff_cutoff=coeff_cutoff,
+            max_dets=max_dets,
+            max_frontier=max_frontier,
+            frontier_bytes=frontier_bytes,
+            order=order,
+            reference_set=reference_set,
+        )
         mps_dets.print_dets(occ, coeff, show_limit)
 
     def _read_order(self, order: mps_dets.Order | None) -> mps_dets.Order | None:
