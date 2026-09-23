@@ -294,38 +294,72 @@ def _walk(
     return occ, v[:, 0]
 
 
-def _sorted_pass(tensors: list[np.ndarray], occ: np.ndarray) -> np.ndarray:
+_DEAD = -(1 << 40)  # the charge of a reference-set row a bond has zeroed; matches no sector
+
+
+def _sorted_pass(sites: list[dict], qtot: QN, occ: np.ndarray) -> np.ndarray:
     """One pass over a lexicographically sorted block. ``occ`` must be sorted; nothing checks it.
 
     Rows sharing a prefix are then contiguous, so the distinct prefixes at each level are the
-    boundaries of `(row, digit)` and the new frontier row is a running count of them. That is a
-    cumsum where the unsorted version needs `np.unique(row[sel], return_inverse=True)` per digit,
-    and it numbers the frontier in the list's own order rather than digit by digit -- which is
-    what keeps `row` sorted for the next level. Against the digit-major numbering that is the same
-    GEMMs with their rows permuted, so the same values bit for bit; against a different block size
-    it is not, see `_evaluate`.
+    boundaries of `(row, digit)` and the new frontier row is a running count of them. The
+    frontier stays in the list's order, which keeps `row` sorted for the next level.
+
+    The frontier is block-sparse, as in `_walk`: one dense block per charge, and each row a
+    `(charge, row in block)` pair. The step is one GEMM per `(charge, digit)` group. A group with
+    no block is a transition the bond does not carry; its rows are marked `_DEAD` and come back as
+    exact zeros.
     """
-    v = np.ones((1, 1))
+    blocks = {qtot: np.ones((1, 1))}
     row = np.zeros(len(occ), dtype=np.int64)  # determinant -> its row of the frontier
-    for k, t in enumerate(tensors):
+    cn, cs = np.array([qtot[0]]), np.array([qtot[1]])  # per frontier row: (N, 2Sz) still to place
+    loc = np.zeros(1, dtype=np.int64)  # per frontier row: its row in `blocks[charge]`
+    for k, site in enumerate(sites):
         digit = occ[:, k]
         head = np.empty(len(row), dtype=bool)  # first determinant of each new prefix
         head[0] = True
         np.logical_or((row[1:] != row[:-1]), (digit[1:] != digit[:-1]), out=head[1:])
         nxt = np.cumsum(head, dtype=np.int64) - 1
         dest = np.flatnonzero(head)  # one representative per new prefix
-        src = row[dest]
-        out = np.empty((len(dest), t.shape[2]))
-        for n in range(4):
-            pick = digit[dest] == n
-            if not pick.any():
-                continue
-            out[pick] = v[src[pick]] @ t[:, n, :]  # one GEMM per digit, then a scatter
-        v, row = out, nxt
-    return v[row, 0]
+        src, d = row[dest], digit[dest]
+        qn, qs, at = cn[src], cs[src], loc[src]
+
+        live = np.flatnonzero(qn != _DEAD)
+        grp = live[np.lexsort((d[live], qs[live], qn[live]))]
+        cut = np.flatnonzero((np.diff(qn[grp]) != 0) | (np.diff(qs[grp]) != 0) | (np.diff(d[grp]) != 0))
+        parts: dict[QN, list[tuple[np.ndarray, np.ndarray]]] = {}
+        for g in np.split(grp, cut + 1) if len(grp) else []:
+            q = (int(qn[g[0]]), int(qs[g[0]]))
+            blk = site.get((q, int(d[g[0]])))
+            if blk is not None:
+                qr, b, _ = blk
+                parts.setdefault(qr, []).append((g, blocks[q][at[g]] @ b))
+
+        cn = np.full(len(dest), _DEAD, dtype=np.int64)
+        cs = np.zeros(len(dest), dtype=np.int64)
+        loc = np.zeros(len(dest), dtype=np.int64)
+        blocks = {}
+        for qr, ps in parts.items():
+            g = np.concatenate([p[0] for p in ps])
+            blocks[qr] = np.concatenate([p[1] for p in ps])
+            cn[g], cs[g] = qr
+            loc[g] = np.arange(len(g))
+        row = nxt
+
+    val = np.zeros(len(occ))
+    if blocks:  # one charge left, of width one
+        (v,) = blocks.values()
+        alive = cn[row] != _DEAD
+        val[alive] = v[loc[row[alive]], 0]
+    return val
 
 
-def _evaluate(tensors: list[np.ndarray], occ: np.ndarray, max_bytes: int = EVALUATE_BYTES) -> np.ndarray:
+def _evaluate(
+    tensors: list[np.ndarray],
+    bond_qs: list[list[QN]],
+    qtot: QN,
+    occ: np.ndarray,
+    max_bytes: int = EVALUATE_BYTES,
+) -> np.ndarray:
     """The coefficients of determinants handed in: the walk with the branching removed.
 
     Same contraction as `_walk`, following the one digit each determinant names rather than
@@ -333,28 +367,26 @@ def _evaluate(tensors: list[np.ndarray], occ: np.ndarray, max_bytes: int = EVALU
     one row per distinct prefix, not one per determinant -- so a list whose leading determinants
     start alike costs well under one chain walk each.
 
-    One lexsort up front, then blocks of the sorted list bounded by `max_bytes`. Unblocked the
-    frontier reaches one row of D doubles per distinct prefix, which at 2e6 determinants and
-    D = 3000 is ~48 GB; a block of the same list is `block x D`. The flop count does not move:
-    only a prefix straddling a block boundary is walked twice, and the sort is what makes those
-    rare. Rows come back in the caller's order, which `reference_set` promises.
+    One lexsort up front, then blocks of the sorted list bounded by `max_bytes` of full-width
+    frontier, ``block x D`` doubles. Only a prefix straddling a block boundary is walked twice.
+    Rows come back in the caller's order, which `reference_set` promises.
 
     `max_bytes` moves the last bits: the rows sharing a prefix go into a GEMM as tall as the block
-    holds, so two budgets round differently -- ~1e-16 on a normalized state, and one determinant
-    per block reproduces `ci_to_mps.mps_amplitude` exactly.
+    holds, so two budgets round differently -- ~1e-16 on a normalized state.
 
     No cutoff is involved, so a determinant far below any of them still comes back with its exact
     coefficient. Occupation-number order out, like `_walk`.
     """
     if not len(occ):
         return np.zeros(0)
-    width = max(t.shape[2] for t in tensors)
-    block = max(1, max_bytes // (8 * width))
+    sectors = [_bond_sectors(q) for q in bond_qs]
+    sites = [_site_blocks(t, sectors[k], sectors[k + 1]) for k, t in enumerate(tensors)]
+    block = max(1, max_bytes // (8 * max(t.shape[2] for t in tensors)))
     order = np.lexsort(occ.T[::-1])  # lexicographic on rows; prefix groups become runs
     out = np.empty(len(occ))
     for a in range(0, len(occ), block):
         take = order[a : a + block]
-        out[take] = _sorted_pass(tensors, occ[take])
+        out[take] = _sorted_pass(sites, qtot, occ[take])
     return out
 
 
@@ -532,7 +564,7 @@ def dets_from_mps(
         _check_sector(occ, qtot)
         if order is not None:  # given in orbital order, walked in site order
             occ = occ[:, np.asarray(order, dtype=np.int64)]
-        dvals = _evaluate(tensors, occ, min(frontier_bytes or EVALUATE_BYTES, EVALUATE_BYTES))
+        dvals = _evaluate(tensors, bond_qs, qtot, occ, min(frontier_bytes or EVALUATE_BYTES, EVALUATE_BYTES))
     else:
         rows = math.inf if max_frontier is None else max_frontier
         budget = _byte_budget(frontier_bytes)

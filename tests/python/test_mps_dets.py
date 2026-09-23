@@ -886,6 +886,60 @@ def test_the_free_memory_of_this_process():
     assert got is not None and 0 < got < total * 1024
 
 
+# `_evaluate` against its full-width form, kept here as the reference.
+
+
+def _full_width_evaluate(tensors, occ):
+    """The read-out before the sector split: one full-width GEMM per digit, one block."""
+    order = np.lexsort(occ.T[::-1])
+    srt = occ[order]
+    v, row = np.ones((1, 1)), np.zeros(len(srt), dtype=np.int64)
+    for k, t in enumerate(tensors):
+        digit = srt[:, k]
+        head = np.ones(len(row), dtype=bool)
+        head[1:] = (row[1:] != row[:-1]) | (digit[1:] != digit[:-1])
+        nxt = np.cumsum(head) - 1
+        dest = np.flatnonzero(head)
+        out = np.empty((len(dest), t.shape[2]))
+        for n in range(4):
+            pick = digit[dest] == n
+            if pick.any():
+                out[pick] = v[row[dest][pick]] @ t[:, n, :]
+        v, row = out, nxt
+    got = np.empty(len(occ))
+    got[order] = v[row, 0]
+    return got
+
+
+@pytest.mark.parametrize("ncas,na,nb", CASES)
+def test_the_sector_read_out_matches_the_full_width_one(ncas, na, nb):
+    """To rounding, whole and in blocks down to one determinant."""
+    tensors, bond_qs, dets, _ = mps_of(ncas, na, nb, seed=26)
+    occ = dets.astype(np.uint8)
+    qtot = (int(bond_qs[0][0][0]), int(bond_qs[0][0][1]))
+    want = _full_width_evaluate(tensors, occ)
+    for nbytes in (1, 8 * 64, mps_dets.EVALUATE_BYTES):
+        got = mps_dets._evaluate(tensors, bond_qs, qtot, occ, nbytes)
+        np.testing.assert_allclose(got, want, rtol=0, atol=1e-15, err_msg=f"block of {nbytes} bytes")
+
+
+def test_a_transition_the_bond_does_not_carry_is_an_exact_zero():
+    """Built with no doubly occupied first orbital: bond 1 has no (4, 0) and bond 2 has it again.
+
+    A '20...' row is zeroed at orbital 0 and must stay zero when its charge matches at orbital 2.
+    """
+    dets, vals = sector_dets(6, 3, 3, seed=27, drop=lambda o: o[0] == 3)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
+    assert (4, 0) not in {(int(q[0]), int(q[1])) for q in bond_qs[1]}
+    assert (4, 0) in {(int(q[0]), int(q[1])) for q in bond_qs[2]}
+    every = sector_dets(6, 3, 3)[0]
+    occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=every)
+    first = occ[:, 0] == 3
+    assert first.any() and np.all(coeff[first] == 0.0)
+    want = np.array([mps_amplitude(tensors, row) for row in occ]) * interleave_sign(occ)
+    np.testing.assert_allclose(coeff, want, rtol=0, atol=1e-12)
+
+
 def test_a_determinant_outside_the_sector_is_refused():
     """Its amplitude is an exact zero by symmetry, which reads as a very small coefficient."""
     tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=17)
