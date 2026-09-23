@@ -298,9 +298,6 @@ def _walk(
     return occ, v[:, 0]
 
 
-_DEAD = -(1 << 40)  # the charge of a reference-set row a bond has zeroed; matches no sector
-
-
 def _sorted_pass(sites: list[dict], qtot: QN, occ: np.ndarray) -> np.ndarray:
     """One pass over a lexicographically sorted block. ``occ`` must be sorted; nothing checks it.
 
@@ -309,14 +306,15 @@ def _sorted_pass(sites: list[dict], qtot: QN, occ: np.ndarray) -> np.ndarray:
     frontier stays in the list's order, which keeps `row` sorted for the next level.
 
     The frontier is block-sparse, as in `_walk`: one dense block per charge, and each row a
-    `(charge, row in block)` pair. The step is one GEMM per `(charge, digit)` group. A group with
-    no block is a transition the bond does not carry; its rows are marked `_DEAD` and come back as
-    exact zeros.
+    `(charge, row in block)` pair, the charge as its index in the level's sorted charges. The step
+    is one GEMM per `(charge, digit)` group, found by one counting sort on ``4 * charge + digit``.
+    A group with no block is a transition the bond does not carry; its rows get charge -1 and come
+    back as exact zeros.
     """
-    blocks = {qtot: np.ones((1, 1))}
+    charges, blocks = [qtot], [np.ones((1, 1))]  # the level's charges, sorted, and their blocks
     row = np.zeros(len(occ), dtype=np.int64)  # determinant -> its row of the frontier
-    cn, cs = np.array([qtot[0]]), np.array([qtot[1]])  # per frontier row: (N, 2Sz) still to place
-    loc = np.zeros(1, dtype=np.int64)  # per frontier row: its row in `blocks[charge]`
+    cid = np.zeros(1, dtype=np.int32)  # per frontier row: its charge's index, -1 once zeroed
+    loc = np.zeros(1, dtype=np.int64)  # per frontier row: its row in that charge's block
     for k, site in enumerate(sites):
         digit = occ[:, k]
         head = np.empty(len(row), dtype=bool)  # first determinant of each new prefix
@@ -324,35 +322,37 @@ def _sorted_pass(sites: list[dict], qtot: QN, occ: np.ndarray) -> np.ndarray:
         np.logical_or((row[1:] != row[:-1]), (digit[1:] != digit[:-1]), out=head[1:])
         nxt = np.cumsum(head, dtype=np.int64) - 1
         dest = np.flatnonzero(head)  # one representative per new prefix
-        src, d = row[dest], digit[dest]
-        qn, qs, at = cn[src], cs[src], loc[src]
+        src = row[dest]
+        c, d, at = cid[src], digit[dest], loc[src]
 
-        live = np.flatnonzero(qn != _DEAD)
-        grp = live[np.lexsort((d[live], qs[live], qn[live]))]
-        cut = np.flatnonzero((np.diff(qn[grp]) != 0) | (np.diff(qs[grp]) != 0) | (np.diff(d[grp]) != 0))
+        live = np.flatnonzero(c >= 0)
+        key = (c[live] * 4 + d[live]).astype(np.min_scalar_type(4 * len(charges)))  # <= 16 bits: a radix sort
+        grp = live[np.argsort(key, kind="stable")]
+        count = np.bincount(key, minlength=4 * len(charges))
+        end = np.cumsum(count)
         parts: dict[QN, list[tuple[np.ndarray, np.ndarray]]] = {}
-        for g in np.split(grp, cut + 1) if len(grp) else []:
-            q = (int(qn[g[0]]), int(qs[g[0]]))
-            blk = site.get((q, int(d[g[0]])))
+        for i in np.flatnonzero(count):
+            blk = site.get((charges[i >> 2], int(i & 3)))
             if blk is not None:
+                g = grp[end[i] - count[i] : end[i]]
                 qr, b, _ = blk
-                parts.setdefault(qr, []).append((g, blocks[q][at[g]] @ b))
+                parts.setdefault(qr, []).append((g, blocks[i >> 2][at[g]] @ b))
 
-        cn = np.full(len(dest), _DEAD, dtype=np.int64)
-        cs = np.zeros(len(dest), dtype=np.int64)
+        charges = sorted(parts)
+        cid = np.full(len(dest), -1, dtype=np.int32)
         loc = np.zeros(len(dest), dtype=np.int64)
-        blocks = {}
-        for qr, ps in parts.items():
-            g = np.concatenate([p[0] for p in ps])
-            blocks[qr] = np.concatenate([p[1] for p in ps])
-            cn[g], cs[g] = qr
+        blocks = []
+        for i, qr in enumerate(charges):
+            g = np.concatenate([p[0] for p in parts[qr]])
+            blocks.append(np.concatenate([p[1] for p in parts[qr]]))
+            cid[g] = i
             loc[g] = np.arange(len(g))
         row = nxt
 
     val = np.zeros(len(occ))
     if blocks:  # one charge left, of width one
-        (v,) = blocks.values()
-        alive = cn[row] != _DEAD
+        (v,) = blocks
+        alive = cid[row] >= 0
         val[alive] = v[loc[row[alive]], 0]
     return val
 
@@ -463,9 +463,8 @@ def _from_bits(alpha: Sequence[int], beta: Sequence[int], norb: int) -> np.ndarr
 
 def _check_sector(occ: np.ndarray, qtot: QN) -> None:
     """Refuse determinants the state's (N, 2Sz) forbids, whose amplitude is an exact zero."""
-    a = (occ & 1).astype(np.int64)
-    b = (occ >> 1).astype(np.int64)
-    ne, sz = a.sum(1) + b.sum(1), a.sum(1) - b.sum(1)
+    na, nb = (occ & 1).sum(1, dtype=np.int64), (occ >> 1).sum(1, dtype=np.int64)
+    ne, sz = na + nb, na - nb
     bad = np.flatnonzero((ne != qtot[0]) | (sz != qtot[1]))
     if len(bad):
         k = int(bad[0])

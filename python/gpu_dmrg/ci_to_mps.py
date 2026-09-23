@@ -197,10 +197,10 @@ def interleave_sign(occ: np.ndarray) -> np.ndarray:
     `mps_to_fcivec` and `mps_dets` apply it coming out.
     """
     occ = np.asarray(occ, dtype=np.uint8)
-    a = (occ & 1).astype(np.int64)
-    b = (occ >> 1).astype(np.int64)
-    suffix = np.cumsum(a[:, ::-1], axis=1)[:, ::-1] - a  # strictly p > q
-    nperm = np.einsum("dq,dq->d", b, suffix)
+    a, b = occ & 1, occ >> 1
+    # Only the parity is used, and uint8 keeps it: a count that wraps at 256 keeps its low bit.
+    suffix = np.cumsum(a[:, ::-1], axis=1, dtype=np.uint8)[:, ::-1] - a  # strictly p > q
+    nperm = (b & suffix).sum(1, dtype=np.uint8)  # b is 0/1, so b & suffix has the parity of b * suffix
     return 1.0 - 2.0 * (nperm & 1)
 
 

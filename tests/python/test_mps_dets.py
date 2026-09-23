@@ -971,6 +971,9 @@ def test_a_determinant_outside_the_sector_is_refused():
     wrong[0, 0], wrong[0, 1] = 0, 0  # two electrons short of the sector
     with pytest.raises(ValueError, match="outside the state"):
         dets_from_mps(tensors, bond_qs, reference_set=wrong)
+    wrong = np.array([[1, 1, 1, 1, 2, 0]])  # four alpha, one beta
+    with pytest.raises(ValueError, match=r"\(N, 2Sz\) = \(5, 3\) against \(6, 0\)"):
+        dets_from_mps(tensors, bond_qs, reference_set=wrong)
 
 
 def test_a_reference_set_refuses_a_budget():
