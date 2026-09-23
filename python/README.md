@@ -940,10 +940,12 @@ and `mps.print_dets()` is the same as a table with the weights and the running t
 `coeff_cutoff` defaults to `1e-3` and `print_dets` shows `show_limit=100` rows. block2's
 `get_csf_coefficients` defaults to a coarser `cutoff=0.1`.
 
-`coeff_cutoff=0.0` keeps everything, which is an exponential walk. `max_frontier` (2²⁰) caps how
-many prefixes may be live at once and raises with the orbital it gave up at, so a cutoff set too
-low reports rather than being killed. Each live prefix costs a row the width of the bond, so the
-frontier and not the output is what sets the memory.
+`coeff_cutoff=0.0` keeps everything, which is an exponential walk. The search raises with the
+orbital it gave up at when its frontier passes `frontier_bytes`, so a cutoff set too low reports
+rather than being killed. By default that is 90% of the memory free at the call (the Slurm job's
+limit, or `MemAvailable`), and `max_frontier` adds a cap on live prefixes if you want one. Each
+live prefix costs a row the width of its bond sector, so the frontier and not the output is what
+sets the memory.
 
 **A list you already have.** `reference_set=` returns the coefficients of the determinants you
 pass, instead of searching for any — block2's `given_dets`. Same sweep with the branching removed:

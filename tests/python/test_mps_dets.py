@@ -15,6 +15,8 @@ the sign to show the check has teeth.
 Pure numpy apart from the pyscf cases, which skip without it. No device, no built extension.
 """
 
+import math
+
 import numpy as np
 import pytest
 from gpu_dmrg import mps_dets
@@ -625,8 +627,263 @@ def test_the_byte_guard_fires_and_names_both_numbers():
     tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=24)
     with pytest.raises(MemoryError) as e:
         dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, max_frontier=1 << 30, frontier_bytes=64)
-    assert "GiB guard" in str(e.value), str(e.value)
     assert "live prefixes" in str(e.value), str(e.value)
+    assert f"the guard is {1 << 30} rows and 0.00 GiB" in str(e.value), str(e.value)
+
+
+# The guard, every way it is set: a keyword, else the memory free at the call, else no limit.
+
+
+@pytest.fixture
+def free(monkeypatch):
+    """``free(n)`` makes `_free_bytes` report ``n``; ``None`` is unreadable."""
+
+    def set_free(n):
+        monkeypatch.setattr(mps_dets, "_free_bytes", lambda: n)
+
+    return set_free
+
+
+SHARE_OF_1000 = int(mps_dets.MEMORY_SHARE * 1000)
+
+
+@pytest.mark.parametrize(
+    "max_frontier,frontier_bytes,free_now,want",
+    [
+        (None, None, None, (math.inf, math.inf)),
+        (None, None, 1000, (math.inf, SHARE_OF_1000)),
+        (4, None, None, (4, math.inf)),
+        (4, None, 1000, (4, SHARE_OF_1000)),
+        (None, 64, None, (math.inf, 64)),
+        (None, 64, 1000, (math.inf, 64)),
+        (None, 1 << 40, 1000, (math.inf, 1 << 40)),
+        (4, 64, 1000, (4, 64)),
+        (np.int64(4), np.int64(64), None, (4, 64)),
+    ],
+)
+@pytest.mark.parametrize("path", ["cutoff", "max_dets"])
+def test_the_guard_the_search_runs_with(monkeypatch, free, max_frontier, frontier_bytes, free_now, want, path):
+    """What `_walk` receives, on both search paths."""
+    seen = []
+
+    def walk(tensors, *args):  # (..., cutoff, rows, nbytes)
+        seen.append(args[-2:])
+        return np.zeros((0, len(tensors)), dtype=np.uint8), np.zeros(0)
+
+    free(free_now)
+    monkeypatch.setattr(mps_dets, "_walk", walk)
+    tensors, bond_qs, _, _ = mps_of(4, 2, 2)
+    kw = {"coeff_cutoff": 1e-2} if path == "cutoff" else {"coeff_cutoff": None, "max_dets": 3}
+    dets_from_mps(tensors, bond_qs, max_frontier=max_frontier, frontier_bytes=frontier_bytes, **kw)
+    assert seen and all(s == want for s in seen), seen
+
+
+@pytest.mark.parametrize(
+    "frontier_bytes,free_now,want",
+    [
+        (None, None, mps_dets.EVALUATE_BYTES),
+        (None, 64, mps_dets.EVALUATE_BYTES),
+        (64, None, 64),
+        (64, 1 << 40, 64),
+        (1 << 40, None, mps_dets.EVALUATE_BYTES),
+    ],
+)
+def test_the_block_a_reference_set_is_read_in(monkeypatch, free, frontier_bytes, free_now, want):
+    """`EVALUATE_BYTES`, or a smaller `frontier_bytes`; never the free memory."""
+    seen = []
+
+    def evaluate(*args):  # (..., occ, nbytes)
+        seen.append(args[-1])
+        return np.zeros(len(args[-2]))
+
+    free(free_now)
+    monkeypatch.setattr(mps_dets, "_evaluate", evaluate)
+    tensors, bond_qs, dets, _ = mps_of(4, 2, 2)
+    dets_from_mps(tensors, bond_qs, reference_set=dets, max_frontier=4, frontier_bytes=frontier_bytes)
+    assert seen == [want]
+
+
+def test_the_free_memory_is_read_at_each_call(free):
+    """Unreadable runs unguarded; the next call, with 64 bytes free, raises."""
+    tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=1)
+    free(None)
+    dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14)
+    free(64)
+    with pytest.raises(MemoryError, match="live prefixes"):
+        dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14)
+
+
+def test_a_keyword_overrides_the_free_memory(free):
+    tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=1)
+    free(None)
+    want_occ, want_coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14)
+    free(64)
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, frontier_bytes=1 << 30)
+    assert np.array_equal(occ, want_occ) and np.array_equal(coeff, want_coeff)
+    free(1 << 40)
+    with pytest.raises(MemoryError, match=r"and 0\.00 GiB"):
+        dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-14, frontier_bytes=64)
+
+
+@pytest.mark.parametrize(
+    "kw", [{"max_frontier": 1 << 20}, {"frontier_bytes": 1 << 30}, {"max_frontier": 1 << 20, "frontier_bytes": 1 << 30}]
+)
+def test_a_guard_that_holds_changes_nothing(free, kw):
+    """Bit for bit: a guard only decides whether the search raises."""
+    tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=2)
+    free(None)
+    want_occ, want_coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5)
+    occ, coeff = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-5, **kw)
+    assert np.array_equal(occ, want_occ) and np.array_equal(coeff, want_coeff)
+
+
+@pytest.mark.parametrize("name", ["max_frontier", "frontier_bytes"])
+@pytest.mark.parametrize(
+    "value,error", [(0, ValueError), (-8, ValueError), (1.5, TypeError), (True, TypeError), ("8", TypeError)]
+)
+@pytest.mark.parametrize("reference", [False, True])
+def test_a_bad_guard_value_is_refused(name, value, error, reference):
+    tensors, bond_qs, dets, _ = mps_of(4, 2, 2)
+    kw = {"reference_set": dets} if reference else {}
+    with pytest.raises(error, match=name):
+        dets_from_mps(tensors, bond_qs, **{name: value}, **kw)
+
+
+def _guard_need(tensors, bond_qs, ncas, na, nb, cutoff):
+    """By brute force, the bytes `_walk` counts at its worst level, and the frontier alone.
+
+    Level k holds the prefixes with ``||v|| > cutoff``, one row of its sector's width each. The
+    guard counts levels k-1 and k and the trie, 9 bytes a row (int64 parent, uint8 digit).
+    """
+    qtot = (int(bond_qs[0][0][0]), int(bond_qs[0][0][1]))
+    occ = sector_dets(ncas, na, nb)[0]
+    rows, frontier = [], [8]  # before orbital 0: one row of one column
+    for k in range(ncas):
+        n_rows = n_bytes = 0
+        for p in {tuple(r[: k + 1]) for r in occ}:
+            v = np.ones((1, 1))
+            for j, d in enumerate(p):
+                v = v @ tensors[j][:, d, :]
+            if np.linalg.norm(v) > cutoff:
+                q = (qtot[0] - sum(QLOC[d][0] for d in p), qtot[1] - sum(QLOC[d][1] for d in p))
+                n_rows += 1
+                n_bytes += 8 * sum(1 for c in bond_qs[k + 1] if (int(c[0]), int(c[1])) == q)
+        rows.append(n_rows)
+        frontier.append(n_bytes)
+    need = max(frontier[k] + frontier[k + 1] + 9 * sum(rows[: k + 1]) for k in range(ncas))
+    return need, max(frontier[k] + frontier[k + 1] for k in range(ncas))
+
+
+def test_the_byte_guard_counts_the_prefix_tree():
+    """The exact budget passes, one byte less raises, and the frontier alone is less than that."""
+    tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=25)
+    need, frontier_only = _guard_need(tensors, bond_qs, 6, 3, 3, 1e-2)
+    assert frontier_only < need - 1
+    dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-2, frontier_bytes=need)
+    with pytest.raises(MemoryError, match="live prefixes"):
+        dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-2, frontier_bytes=need - 1)
+
+
+GIB = 1 << 30
+V1_UNLIMITED = "9223372036854771712"
+
+
+def _fake_proc(tmp_path, cgroup, meminfo_kb=None, dirs=()):
+    """A `/proc` and a cgroup mount under `tmp_path`; ``dirs`` is ``[(path, {file: text})]``."""
+    proc, fs = tmp_path / "proc", tmp_path / "cgroup"
+    (proc / "self").mkdir(parents=True)
+    if cgroup is not None:
+        (proc / "self" / "cgroup").write_text("".join(line + "\n" for line in cgroup))
+    if meminfo_kb is not None:
+        (proc / "meminfo").write_text(f"MemTotal:       999999999 kB\nMemAvailable:   {meminfo_kb} kB\n")
+    for path, files in dirs:
+        d = fs / path
+        d.mkdir(parents=True, exist_ok=True)
+        for name, text in files.items():
+            (d / name).write_text(text)
+    return str(proc), str(fs)
+
+
+def _v1(limit, usage, cache=0):
+    return {
+        "memory.limit_in_bytes": str(limit),
+        "memory.usage_in_bytes": str(usage),
+        "memory.stat": f"cache 1\ntotal_inactive_file {cache}\n",
+    }
+
+
+def _v2(limit, usage, cache=0):
+    return {"memory.max": str(limit), "memory.current": str(usage), "memory.stat": f"inactive_file {cache}\n"}
+
+
+V1_TASK = ["4:cpu,cpuacct:/slurm/uid_1/job_2/step_0/task_0", "2:memory:/slurm/uid_1/job_2/step_0/task_0"]
+V2_STEP = ["0::/system.slice/slurmstepd.scope/job_2/step_0"]
+
+
+@pytest.mark.parametrize(
+    "cgroup,meminfo_kb,dirs,want",
+    [
+        (None, None, [], None),
+        (None, 100 * GIB // 1024, [], 100 * GIB),
+        # v1 Slurm: the limit on the job, the step and task unlimited; cache is not usage
+        (
+            V1_TASK,
+            100 * GIB // 1024,
+            [
+                ("memory/slurm/uid_1/job_2/step_0/task_0", _v1(V1_UNLIMITED, GIB)),
+                ("memory/slurm/uid_1/job_2/step_0", _v1(V1_UNLIMITED, GIB)),
+                ("memory/slurm/uid_1/job_2", _v1(10 * GIB, 4 * GIB, GIB)),
+            ],
+            7 * GIB,
+        ),
+        # the tighter of two limits
+        (
+            V1_TASK,
+            100 * GIB // 1024,
+            [
+                ("memory/slurm/uid_1/job_2/step_0", _v1(3 * GIB, GIB)),
+                ("memory/slurm/uid_1/job_2", _v1(10 * GIB, GIB)),
+            ],
+            2 * GIB,
+        ),
+        # MemAvailable below the cgroup's room
+        (V1_TASK, GIB // 1024, [("memory/slurm/uid_1/job_2", _v1(10 * GIB, GIB))], GIB),
+        # usage past the limit reads as nothing free, not negative
+        (V1_TASK, 100 * GIB // 1024, [("memory/slurm/uid_1/job_2", _v1(GIB, 2 * GIB))], 0),
+        # v2: "max" is no limit, the number above it is
+        (
+            V2_STEP,
+            100 * GIB // 1024,
+            [
+                ("system.slice/slurmstepd.scope/job_2/step_0", _v2("max", GIB)),
+                ("system.slice/slurmstepd.scope/job_2", _v2(8 * GIB, 2 * GIB, GIB)),
+            ],
+            7 * GIB,
+        ),
+        # hybrid: memory is on the v1 line
+        (
+            ["0::/user.slice", *V1_TASK],
+            100 * GIB // 1024,
+            [("memory/slurm/uid_1/job_2", _v1(5 * GIB, GIB)), ("user.slice", _v2(GIB, 0))],
+            4 * GIB,
+        ),
+        # a cgroup whose files are not there (a container) falls back to MemAvailable
+        (V1_TASK, 100 * GIB // 1024, [], 100 * GIB),
+        (V1_TASK, None, [], None),
+    ],
+)
+def test_the_free_memory_is_read_from_meminfo_and_the_cgroup(tmp_path, cgroup, meminfo_kb, dirs, want):
+    proc, fs = _fake_proc(tmp_path, cgroup, meminfo_kb, dirs)
+    assert mps_dets._free_bytes(proc, fs) == want
+
+
+def test_the_free_memory_of_this_process():
+    """On the machine the gate runs on: readable, positive, and below `MemTotal`."""
+    total = mps_dets._read_fields("/proc/meminfo").get("MemTotal:")
+    if total is None:
+        pytest.skip("no /proc/meminfo here")
+    got = mps_dets._free_bytes()
+    assert got is not None and 0 < got < total * 1024
 
 
 def test_a_determinant_outside_the_sector_is_refused():

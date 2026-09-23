@@ -250,7 +250,7 @@ says the same of theirs, in
 
 Hence `coeff_cutoff` rather than a bare `cutoff`, and a weight column of its own next to the
 coefficient. The same comment is where the cost of a low cutoff is spelled out — the search goes
-exponential, which is what `max_frontier` turns into a message instead of an out-of-memory kill.
+exponential, which is what the frontier guard turns into a message instead of an out-of-memory kill.
 
 Reading determinant amplitudes out of a DMRG wavefunction is what [@lee2021] does to build an
 external source for coupled cluster, and [@zhai2023] is block2's own description of the

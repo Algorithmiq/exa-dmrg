@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from pathlib import Path, PurePosixPath
 
 import numpy as np
 
@@ -58,27 +59,99 @@ _DIGIT = np.full(256, 255, dtype=np.uint8)
 _DIGIT[np.frombuffer(b"0ab2", dtype=np.uint8)] = np.arange(4, dtype=np.uint8)
 
 COEFF_CUTOFF = 1e-3
-"""Default magnitude cut. `coeff_cutoff=0.0` keeps everything, bounded by `FRONTIER`.
+"""Default magnitude cut. `coeff_cutoff=0.0` keeps everything, bounded by the frontier guard.
 block2's `get_csf_coefficients` defaults to 0.1, which is coarser."""
 
 SHOW_LIMIT = 100
 """Rows `print_dets` shows before it summarizes."""
 
-FRONTIER = 1 << 20
-"""Live prefixes allowed before the walk raises. Bounds a cutoff low enough that the frontier
-grows toward the full CI space."""
+MEMORY_SHARE = 0.9
+"""Share of the free memory the search may use when no byte budget is set."""
 
-FRONTIER_BYTES = 8 << 30
-"""Bytes of frontier allowed: the search raises past it, the read-out chunks to stay under it.
-
-A prefix count alone says nothing about memory. The frontier is `prefixes x D` doubles, so the
-same 1e6 rows are 400 MB at D = 50 and 24 GB at D = 3000 -- one runs, the other does not."""
+EVALUATE_BYTES = 1 << 30
+"""Block size of the `reference_set` read-out, in bytes of frontier. Fixed, so the result does not
+depend on the machine; a smaller `frontier_bytes` lowers it."""
 
 # `max_dets` with no cutoff finds one: coarse first, down a decade at a time, stopping at the
 # floor. _SEEK_COMPLETE ends it early when the weight is all accounted for and the list cannot
 # grow further.
 _SEEK_START, _SEEK_STEP, _SEEK_FLOOR = 1e-2, 0.1, 1e-14
 _SEEK_COMPLETE = 1.0 - 1e-12
+
+
+def _check_limit(name: str, value: int | None) -> int | None:
+    """A positive int, or ``None``."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"dets_from_mps: {name} must be a positive int or None, got {value!r}")
+    if value <= 0:
+        raise ValueError(f"dets_from_mps: {name} must be a positive int or None, got {value}")
+    return int(value)
+
+
+def _byte_budget(frontier_bytes: int | None) -> float:
+    """The search's byte limit: the one given, else `MEMORY_SHARE` of `_free_bytes`, else none."""
+    if frontier_bytes is not None:
+        return frontier_bytes
+    free = _free_bytes()
+    return math.inf if free is None else int(MEMORY_SHARE * free)
+
+
+def _free_bytes(proc: str = "/proc", cgroup_fs: str = "/sys/fs/cgroup") -> int | None:
+    """Memory this process can still allocate, ``None`` if nothing is readable.
+
+    The least of `MemAvailable` and, for its memory cgroup and each parent with a limit (Slurm
+    sets one per job), the limit minus the usage. Inactive page cache is not counted as used.
+    """
+    free = []
+    avail = _read_fields(Path(proc, "meminfo")).get("MemAvailable:")
+    if avail is not None:
+        free.append(avail * 1024)
+    for d, v2 in _memory_cgroups(Path(proc), Path(cgroup_fs)):
+        limit = _read_int(d / ("memory.max" if v2 else "memory.limit_in_bytes"))
+        usage = _read_int(d / ("memory.current" if v2 else "memory.usage_in_bytes"))
+        if limit is None or usage is None or limit >= 1 << 60:  # v1 writes "unlimited" as ~2^63
+            continue
+        cache = _read_fields(d / "memory.stat").get("inactive_file" if v2 else "total_inactive_file", 0)
+        free.append(max(0, limit - (usage - cache)))
+    return min(free) if free else None
+
+
+def _memory_cgroups(proc: Path, cgroup_fs: Path) -> list[tuple[Path, bool]]:
+    """``(directory, is_v2)`` of this process's memory cgroup and each parent, own first."""
+    try:
+        text = (proc / "self" / "cgroup").read_text()
+    except OSError:
+        return []
+    lines = [p for p in (line.split(":", 2) for line in text.splitlines()) if len(p) == 3]
+    v1 = [(ctrl, rel) for _, ctrl, rel in lines if "memory" in ctrl.split(",")]
+    if v1:
+        root, rel, v2 = cgroup_fs / v1[0][0], v1[0][1], False
+    else:
+        rel = next((rel for hid, ctrl, rel in lines if hid == "0" and ctrl == ""), None)
+        if rel is None:
+            return []
+        root, v2 = cgroup_fs, True
+    rel = PurePosixPath("/", rel)
+    return [(root / p.relative_to("/"), v2) for p in (rel, *rel.parents)]
+
+
+def _read_int(path: Path) -> int | None:
+    """The integer in a one-value file; ``None`` if missing or not a number (v2's ``max``)."""
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _read_fields(path: Path | str) -> dict[str, int]:
+    """``key value ...`` lines as ``{key: value}``: `/proc/meminfo` in kB, `memory.stat` in bytes."""
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        return {}
+    return {p[0]: int(p[1]) for p in (line.split() for line in text.splitlines()) if len(p) >= 2 and p[1].isdigit()}
 
 
 def _bond_sectors(bond_q: list[QN]) -> dict[QN, slice | np.ndarray]:
@@ -117,13 +190,23 @@ def _site_blocks(
     return out
 
 
+def _guard_message(rows: int, nbytes: int, k: int, norb: int, max_frontier: float, max_bytes: float) -> str:
+    cap_rows = "no row cap" if math.isinf(max_frontier) else f"{max_frontier} rows"
+    cap_bytes = "no byte cap" if math.isinf(max_bytes) else f"{max_bytes / (1 << 30):.2f} GiB"
+    return (
+        f"dets_from_mps: {rows} live prefixes, {nbytes / (1 << 30):.2f} GiB with the prefix tree, "
+        f"at orbital {k} of {norb}; the guard is {cap_rows} and {cap_bytes}. Raise coeff_cutoff, "
+        "or max_frontier / frontier_bytes if you have the room."
+    )
+
+
 def _walk(
     tensors: list[np.ndarray],
     bond_qs: list[list[QN]],
     qtot: QN,
     cutoff: float,
-    max_frontier: int,
-    max_bytes: int = FRONTIER_BYTES,
+    max_frontier: float = math.inf,
+    max_bytes: float = math.inf,
 ) -> tuple[np.ndarray, np.ndarray]:
     """The search: ``(occ uint8 (ndet, norb), dvals (ndet,))`` in occupation-number order.
 
@@ -136,6 +219,9 @@ def _walk(
 
     Prefixes are a trie -- each row keeps `(parent, digit)` and the determinants are walked back
     at the end, rather than carrying `P x k` occupations forward.
+
+    The guard is checked as each block of the next level is added: rows of that level against
+    `max_frontier`, and both levels plus the trie against `max_bytes`.
     """
     norb = len(tensors)
     sectors = [_bond_sectors(q) for q in bond_qs]
@@ -145,10 +231,12 @@ def _walk(
     offset: dict[QN, int] = {qtot: 0}
     rownorm: dict[QN, np.ndarray] = {qtot: np.ones(1)}
     levels: list[tuple[np.ndarray, np.ndarray]] = []
+    tree = 0  # bytes of `levels`
 
     for k, t in enumerate(tensors):
         site = _site_blocks(t, sectors[k], sectors[k + 1])
         grown: dict[QN, list[tuple[np.ndarray, np.ndarray, int, np.ndarray]]] = {}
+        rows_new, live = 0, tree + sum(v.nbytes for v in blocks.values())
         for q in sorted(blocks):  # sorted: the row order must not follow dict insertion
             v, base, vn = blocks[q], offset[q], rownorm[q]
             for n in range(4):
@@ -173,14 +261,19 @@ def _walk(
                     continue
                 rows = np.flatnonzero(keep)
                 par = base + (rows if src is None else src[rows])
-                grown.setdefault(qr, []).append((w[rows], par, n, wn[rows]))
+                kept = w[rows]
+                grown.setdefault(qr, []).append((kept, par, n, wn[rows]))
+                rows_new += len(rows)
+                live += kept.nbytes + par.nbytes + len(rows)  # frontier + trie (int64 + uint8)
+                if rows_new > max_frontier or live > max_bytes:
+                    raise MemoryError(_guard_message(rows_new, live, k, norb, max_frontier, max_bytes))
         if not grown:
             return np.zeros((0, norb), dtype=np.uint8), np.zeros(0)
 
         blocks, offset, rownorm = {}, {}, {}
         pars, digs, base = [], [], 0
         for qr in sorted(grown):
-            parts = grown[qr]
+            parts = grown.pop(qr)  # freed as it is copied
             blocks[qr] = np.concatenate([p[0] for p in parts])
             rownorm[qr] = np.concatenate([p[3] for p in parts])
             offset[qr] = base
@@ -188,15 +281,7 @@ def _walk(
             digs += [np.full(len(p[0]), p[2], dtype=np.uint8) for p in parts]
             base += len(blocks[qr])
         levels.append((np.concatenate(pars), np.concatenate(digs)))
-
-        nbytes = sum(v.nbytes for v in blocks.values())
-        if base > max_frontier or nbytes > max_bytes:
-            raise MemoryError(
-                f"dets_from_mps: {base} live prefixes over {len(blocks)} charge sectors = "
-                f"{nbytes / (1 << 30):.2f} GiB at orbital {k} of {norb}, past the {max_frontier} / "
-                f"{max_bytes / (1 << 30):.2f} GiB guard. Raise coeff_cutoff, or the guard that "
-                "fired if you have the room."
-            )
+        tree += levels[-1][0].nbytes + levels[-1][1].nbytes
 
     # One charge is left, of width one: the end bond carries nothing still to place.
     (v,) = blocks.values()
@@ -240,7 +325,7 @@ def _sorted_pass(tensors: list[np.ndarray], occ: np.ndarray) -> np.ndarray:
     return v[row, 0]
 
 
-def _evaluate(tensors: list[np.ndarray], occ: np.ndarray, max_bytes: int = FRONTIER_BYTES) -> np.ndarray:
+def _evaluate(tensors: list[np.ndarray], occ: np.ndarray, max_bytes: int = EVALUATE_BYTES) -> np.ndarray:
     """The coefficients of determinants handed in: the walk with the branching removed.
 
     Same contraction as `_walk`, following the one digit each determinant names rather than
@@ -353,8 +438,8 @@ def _seek(
     bond_qs: list[list[QN]],
     qtot: QN,
     max_dets: int,
-    max_frontier: int,
-    max_bytes: int = FRONTIER_BYTES,
+    max_frontier: float = math.inf,
+    max_bytes: float = math.inf,
 ) -> tuple[np.ndarray, np.ndarray]:
     """`max_dets` with no cutoff: lower one until enough determinants survive.
 
@@ -384,8 +469,8 @@ def dets_from_mps(
     coeff_cutoff: float | None = COEFF_CUTOFF,
     max_dets: int | None = None,
     pyscf_encoding: bool = False,
-    max_frontier: int = FRONTIER,
-    frontier_bytes: int = FRONTIER_BYTES,
+    max_frontier: int | None = None,
+    frontier_bytes: int | None = None,
     order: Order | None = None,
     reference_set: ReferenceSet | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]]:
@@ -401,6 +486,11 @@ def dets_from_mps(
     ``pyscf_encoding``  ``False`` returns ``(occ uint8 (ndet, norb), coeff (ndet,))``, occupations
                   0/1/2/3 = empty/alpha/beta/doubly. ``True`` returns ``(list[int], list[float])``,
                   one bitstring per determinant: alpha bits 0..norb-1, beta bits norb..2*norb-1.
+    ``max_frontier``  live prefixes the search may hold before it raises. ``None``: no cap.
+    ``frontier_bytes``  bytes the search may hold before it raises, frontier and prefix tree.
+                  ``None``: `MEMORY_SHARE` of the memory free at the call (`_free_bytes`), no
+                  limit if that cannot be read. Neither guard changes the result, only whether
+                  it raises.
     ``order``  site k holds original orbital ``order[k]``; the read-out comes back in orbital
                   order, sign included (`relabel_sign`). ``None`` returns site order as held.
     ``reference_set``  evaluate exactly these determinants instead of searching for any —
@@ -409,7 +499,8 @@ def dets_from_mps(
                   Rows come back as given rather than sorted, so they stay aligned with whatever
                   produced the list, and a determinant far below any cutoff still gets its exact
                   coefficient. `coeff_cutoff` and `max_frontier` do not apply; `max_dets` is
-                  refused, the set being its own budget.
+                  refused, the set being its own budget. It is read in blocks of
+                  `EVALUATE_BYTES`, or of `frontier_bytes` when that is smaller.
 
     Coefficients are in PySCF's convention, the interleave sign undone — what `ci_guess` and
     `dets_to_mps` take, not the MPS's occupation-order amplitudes.
@@ -431,6 +522,8 @@ def dets_from_mps(
             "number."
         )
     qtot = (int(bond_qs[0][0][0]), int(bond_qs[0][0][1]))
+    max_frontier = _check_limit("max_frontier", max_frontier)
+    frontier_bytes = _check_limit("frontier_bytes", frontier_bytes)
 
     if reference_set is not None:
         if max_dets is not None:
@@ -439,13 +532,16 @@ def dets_from_mps(
         _check_sector(occ, qtot)
         if order is not None:  # given in orbital order, walked in site order
             occ = occ[:, np.asarray(order, dtype=np.int64)]
-        dvals = _evaluate(tensors, occ, frontier_bytes)
-    elif coeff_cutoff is None:
-        if max_dets is None:
-            raise ValueError("dets_from_mps: give a coeff_cutoff, a max_dets, or both")
-        occ, dvals = _seek(tensors, bond_qs, qtot, max_dets, max_frontier, frontier_bytes)
+        dvals = _evaluate(tensors, occ, min(frontier_bytes or EVALUATE_BYTES, EVALUATE_BYTES))
     else:
-        occ, dvals = _walk(tensors, bond_qs, qtot, coeff_cutoff, max_frontier, frontier_bytes)
+        rows = math.inf if max_frontier is None else max_frontier
+        budget = _byte_budget(frontier_bytes)
+        if coeff_cutoff is None:
+            if max_dets is None:
+                raise ValueError("dets_from_mps: give a coeff_cutoff, a max_dets, or both")
+            occ, dvals = _seek(tensors, bond_qs, qtot, max_dets, rows, budget)
+        else:
+            occ, dvals = _walk(tensors, bond_qs, qtot, coeff_cutoff, rows, budget)
 
     # `interleave_sign` lands in PySCF's convention, in site labels. The relabel is the second
     # half of the same change of basis and belongs here: before the encoding, which packs bits by

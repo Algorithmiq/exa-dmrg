@@ -535,8 +535,8 @@ class Mps:
         coeff_cutoff: float | None = mps_dets.COEFF_CUTOFF,
         max_dets: int | None = None,
         pyscf_encoding: bool = False,
-        max_frontier: int = mps_dets.FRONTIER,
-        frontier_bytes: int = mps_dets.FRONTIER_BYTES,
+        max_frontier: int | None = None,
+        frontier_bytes: int | None = None,
         order: mps_dets.Order | None = None,
         reference_set: mps_dets.ReferenceSet | None = None,
     ) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]]:
@@ -553,8 +553,9 @@ class Mps:
         given and with no cutoff -- for a fixed list read against a changing state.
 
         `max_frontier` and `frontier_bytes` bound the search's frontier, which raises past either
-        rather than dropping anything. Under `reference_set` the byte budget blocks the read-out
-        instead, exact at any setting.
+        rather than dropping anything. By default there is no row cap and the byte budget is read
+        from the free memory at the call. Under `reference_set` a smaller byte budget blocks the
+        read-out instead, exact at any setting.
         """
         self._require_measurable("dets")
         return mps_dets.dets_from_mps(
@@ -574,8 +575,8 @@ class Mps:
         show_limit: int | None = mps_dets.SHOW_LIMIT,
         coeff_cutoff: float | None = mps_dets.COEFF_CUTOFF,
         max_dets: int | None = None,
-        max_frontier: int = mps_dets.FRONTIER,
-        frontier_bytes: int = mps_dets.FRONTIER_BYTES,
+        max_frontier: int | None = None,
+        frontier_bytes: int | None = None,
         order: mps_dets.Order | None = None,
         reference_set: mps_dets.ReferenceSet | None = None,
     ) -> None:

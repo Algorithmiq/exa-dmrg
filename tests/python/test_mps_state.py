@@ -251,7 +251,7 @@ def test_dets_forwards_both_frontier_guards():
     m, _, _ = mps_of(6, 3, 3, seed=1)
     with pytest.raises(MemoryError, match="live prefixes"):
         m.dets(coeff_cutoff=1e-14, max_frontier=4)
-    with pytest.raises(MemoryError, match="GiB guard"):
+    with pytest.raises(MemoryError, match=r"and 0\.00 GiB"):
         m.dets(coeff_cutoff=1e-14, frontier_bytes=64)
     with pytest.raises(MemoryError, match="live prefixes"):
         m.print_dets(coeff_cutoff=1e-14, max_frontier=4)
