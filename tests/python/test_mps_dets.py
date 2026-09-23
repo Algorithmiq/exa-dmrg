@@ -750,11 +750,11 @@ def test_a_bad_guard_value_is_refused(name, value, error, reference):
         dets_from_mps(tensors, bond_qs, **{name: value}, **kw)
 
 
-def _guard_need(tensors, bond_qs, ncas, na, nb, cutoff):
+def _guard_need(tensors, bond_qs, ncas, na, nb, cutoff, parent=4):
     """By brute force, the bytes `_walk` counts at its worst level, and the frontier alone.
 
     Level k holds the prefixes with ``||v|| > cutoff``, one row of its sector's width each. The
-    guard counts levels k-1 and k and the trie, 9 bytes a row (int64 parent, uint8 digit).
+    guard counts levels k-1 and k and the trie, ``parent + 1`` bytes a row (parent, uint8 digit).
     """
     qtot = (int(bond_qs[0][0][0]), int(bond_qs[0][0][1]))
     occ = sector_dets(ncas, na, nb)[0]
@@ -771,7 +771,7 @@ def _guard_need(tensors, bond_qs, ncas, na, nb, cutoff):
                 n_bytes += 8 * sum(1 for c in bond_qs[k + 1] if (int(c[0]), int(c[1])) == q)
         rows.append(n_rows)
         frontier.append(n_bytes)
-    need = max(frontier[k] + frontier[k + 1] + 9 * sum(rows[: k + 1]) for k in range(ncas))
+    need = max(frontier[k] + frontier[k + 1] + (parent + 1) * sum(rows[: k + 1]) for k in range(ncas))
     return need, max(frontier[k] + frontier[k + 1] for k in range(ncas))
 
 
@@ -783,6 +783,21 @@ def test_the_byte_guard_counts_the_prefix_tree():
     dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-2, frontier_bytes=need)
     with pytest.raises(MemoryError, match="live prefixes"):
         dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-2, frontier_bytes=need - 1)
+
+
+def test_a_level_past_int32_gets_int64_parents(monkeypatch):
+    """Parents are int32 while the level they index fits it, else int64; same determinants.
+
+    Past the limit here means every level: the byte count moves to 9 a row and nothing else does.
+    """
+    tensors, bond_qs, _, _ = mps_of(6, 3, 3, seed=25)
+    occ32, coeff32 = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-2)
+    monkeypatch.setattr(mps_dets, "_INT32_ROWS", 0)
+    need, _ = _guard_need(tensors, bond_qs, 6, 3, 3, 1e-2, parent=8)
+    occ64, coeff64 = dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-2, frontier_bytes=need)
+    with pytest.raises(MemoryError, match="live prefixes"):
+        dets_from_mps(tensors, bond_qs, coeff_cutoff=1e-2, frontier_bytes=need - 1)
+    assert np.array_equal(occ64, occ32) and np.array_equal(coeff64, coeff32)
 
 
 GIB = 1 << 30
