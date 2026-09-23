@@ -465,11 +465,12 @@ def test_the_identity_order_is_a_no_op():
 
 
 def encodings_of(occ, norb):
-    """The same determinants in all four accepted forms, built here rather than by the packer."""
+    """The same determinants in every accepted form, built here rather than by the packer."""
     alpha = [sum(1 << i for i, x in enumerate(row) if x & 1) for row in occ]
     beta = [sum(1 << i for i, x in enumerate(row) if x >> 1) for row in occ]
     return {
         "occupations": occ,
+        "occupation rows": [row.tolist() for row in occ],
         "strings": ["".join("0ab2"[x] for x in row) for row in occ],
         "packed": [a | (b << norb) for a, b in zip(alpha, beta)],
         "pairs": np.array(list(zip(alpha, beta)), dtype=np.int64),
@@ -940,6 +941,14 @@ def test_a_transition_the_bond_does_not_carry_is_an_exact_zero():
     np.testing.assert_allclose(coeff, want, rtol=0, atol=1e-12)
 
 
+def test_a_reference_array_is_not_the_returned_one():
+    """The occupations come back as a new array, not the caller's."""
+    tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=28)
+    occ_in = dets.astype(np.uint8)
+    occ, _ = dets_from_mps(tensors, bond_qs, reference_set=occ_in)
+    assert np.array_equal(occ, occ_in) and not np.shares_memory(occ, occ_in)
+
+
 def test_a_determinant_outside_the_sector_is_refused():
     """Its amplitude is an exact zero by symmetry, which reads as a very small coefficient."""
     tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=17)
@@ -968,5 +977,6 @@ def test_a_malformed_reference_set_says_so():
         dets_from_mps(tensors, bond_qs, reference_set=["2220"])
     with pytest.raises(ValueError, match="'0', 'a', 'b', '2'"):
         dets_from_mps(tensors, bond_qs, reference_set=["22xx00"])
-    with pytest.raises(ValueError, match="digit above 3"):
-        dets_from_mps(tensors, bond_qs, reference_set=np.full((1, 6), 4, dtype=np.uint8))
+    for bad in (4, 256, -1):  # 256 and -1 would wrap to a valid digit in uint8
+        with pytest.raises(ValueError, match="digit outside 0-3"):
+            dets_from_mps(tensors, bond_qs, reference_set=np.full((1, 6), bad, dtype=np.int64))

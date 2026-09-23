@@ -405,6 +405,8 @@ def _decode_reference(reference_set: ReferenceSet, norb: int) -> np.ndarray:
     """
     if isinstance(reference_set, str):
         reference_set = [reference_set]
+    if isinstance(reference_set, np.ndarray) and reference_set.dtype.kind in "iu":
+        return _decode_array(reference_set, norb)
     rows = list(reference_set)
     if not rows:
         return np.zeros((0, norb), dtype=np.uint8)
@@ -424,18 +426,23 @@ def _decode_reference(reference_set: ReferenceSet, norb: int) -> np.ndarray:
                 f"dets_from_mps: reference_set[{r}][{c}] is {rows[r][c]!r}; the string form is '0', 'a', 'b', '2'"
             )
         return np.ascontiguousarray(occ)
+    return _decode_array(np.asarray(rows), norb)
 
-    arr = np.asarray(rows)
+
+def _decode_array(arr: np.ndarray, norb: int) -> np.ndarray:
+    """The three array encodings of `_decode_reference`, read without a Python object per row."""
+    if not len(arr):
+        return np.zeros((0, norb), dtype=np.uint8)
     if arr.ndim == 1:
         mask = (1 << norb) - 1
         return _from_bits([int(s) & mask for s in arr], [int(s) >> norb for s in arr], norb)
     if arr.ndim == 2 and arr.shape[1] == norb:
-        occ = np.ascontiguousarray(arr, dtype=np.uint8)
-        if (occ > 3).any():
+        if arr.min() < 0 or arr.max() > 3:
             raise ValueError(
-                "dets_from_mps: reference_set holds a digit above 3; occupations are 0/1/2/3 = empty/alpha/beta/doubly"
+                "dets_from_mps: reference_set holds a digit outside 0-3; occupations are 0/1/2/3 = "
+                "empty/alpha/beta/doubly"
             )
-        return occ
+        return np.array(arr, dtype=np.uint8)  # a copy, so the returned occ is not the caller's
     if arr.ndim == 2 and arr.shape[1] == 2:
         return _from_bits(arr[:, 0], arr[:, 1], norb)
     raise ValueError(
