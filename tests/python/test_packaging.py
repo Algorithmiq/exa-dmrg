@@ -53,6 +53,8 @@ import gpu_dmrg_scf
 assert "gpu_dmrg.scf" not in sys.modules
 """
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(ROOT / "python")
+        env["PYTHONPATH"] = os.pathsep.join(
+            p for p in (str(ROOT / "python"), env.get("PYTHONPATH", "")) if p
+        )
         res = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)  # noqa: S603
         self.assertEqual(res.returncode, 0, res.stderr)
