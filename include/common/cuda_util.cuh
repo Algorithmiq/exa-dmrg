@@ -6,8 +6,8 @@
 // (the inline function's local static is merged across TUs). Not a public API.
 
 #if defined(DMRG_USE_HIP)
-#include <hipblas.h>
 #include <hip/hip_runtime.h>
+#include <hipblas.h>
 #else
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
