@@ -31,6 +31,7 @@ jobs:
             runs_on: [ubuntu-24.04]
             python-version: "3.11"
             use-cuda: "OFF"
+            use-hip: "OFF"
             cmake-extra-args: ""
             artifact-suffix: ubuntu-cpu
             timeout-minutes: 45
@@ -38,6 +39,7 @@ jobs:
             runs_on: [ubuntu-24.04-arm]
             python-version: "3.11"
             use-cuda: "OFF"
+            use-hip: "OFF"
             cmake-extra-args: ""
             artifact-suffix: ubuntu-arm64-cpu
             timeout-minutes: 45
@@ -45,6 +47,7 @@ jobs:
             runs_on: [macos-15]
             python-version: "3.11"
             use-cuda: "OFF"
+            use-hip: "OFF"
             cmake-extra-args: ""
             artifact-suffix: macos-cpu
             timeout-minutes: 45
@@ -52,8 +55,20 @@ jobs:
             runs_on: [gpu-t4-4-core-custom]
             python-version: "3.11"
             use-cuda: "ON"
+            use-hip: "OFF"
             cmake-extra-args: "-DDMRG_CUDA_ARCH=75"
             artifact-suffix: linux-t4-cuda
+            timeout-minutes: 45
+          # Set AMD_GPU_RUNNER_LABELS_JSON to a JSON array of labels for the self-hosted ROCm runner,
+          # e.g. ["self-hosted","linux","amd-gpu"]. The placeholder fallback is intentional: do not
+          # reuse the CUDA runner label for HIP jobs.
+          - name: linux amd hip
+            runs_on: ${{ fromJSON(vars.AMD_GPU_RUNNER_LABELS_JSON != '' && vars.AMD_GPU_RUNNER_LABELS_JSON || '["amd-gpu-runner"]') }}
+            python-version: "3.11"
+            use-cuda: "OFF"
+            use-hip: "ON"
+            cmake-extra-args: "-DDMRG_HIP_ARCH=native"
+            artifact-suffix: linux-amd-hip
             timeout-minutes: 45
 
     timeout-minutes: ${{ matrix.timeout-minutes }}
@@ -68,6 +83,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache-suffix: ${{ matrix.artifact-suffix }}
           use-cuda: ${{ matrix.use-cuda }}
+          use-hip: ${{ matrix.use-hip }}
 
       - name: Show toolchain information
         shell: bash
@@ -87,13 +103,30 @@ jobs:
           nvcc --version
           nvidia-smi
 
+      - name: Show HIP environment
+        if: matrix.use-hip == 'ON'
+        shell: bash
+        run: |
+          set -euo pipefail
+          hipcc --version
+          hipconfig --full || hipconfig
+          if command -v rocm_agent_enumerator >/dev/null; then
+            rocm_agent_enumerator
+          fi
+          if command -v rocminfo >/dev/null; then
+            rocminfo | sed -n '1,120p'
+          fi
+
       - name: Configure
         shell: bash
         env:
           CMAKE_EXTRA_ARGS: ${{ matrix.cmake-extra-args }}
         run: |
           set -euo pipefail
-          args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DUSE_CUDA=${{ matrix.use-cuda }}")
+          args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DUSE_CUDA=${{ matrix.use-cuda }}" "-DUSE_HIP=${{ matrix.use-hip }}")
+          if [[ "${{ matrix.use-hip }}" == "ON" ]]; then
+            args+=("-DCMAKE_HIP_COMPILER=${HIPCXX}")
+          fi
           if [[ -n "$CMAKE_EXTRA_ARGS" ]]; then
             args+=("$CMAKE_EXTRA_ARGS")
           fi

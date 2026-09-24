@@ -13,6 +13,10 @@ inputs:
     description: Whether the job requires a CUDA toolchain.
     required: false
     default: "OFF"
+  use-hip:
+    description: Whether the job requires a HIP/ROCm toolchain.
+    required: false
+    default: "OFF"
 
 runs:
   using: composite
@@ -80,6 +84,11 @@ runs:
       run: |
         set -euo pipefail
 
+        if [[ "${{ inputs.use-hip }}" == "ON" ]]; then
+          echo "CUDA and HIP setup were both requested; pick exactly one GPU backend." >&2
+          exit 1
+        fi
+
         if ! command -v g++-12 >/dev/null; then
           sudo apt-get update
           sudo apt-get install -y g++-12
@@ -118,6 +127,69 @@ runs:
           echo "CUDAHOSTCXX=/usr/bin/g++-12"
           echo "LD_LIBRARY_PATH=$cuda_lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         } >> "$GITHUB_ENV"
+
+    - name: Set up HIP toolchain
+      if: runner.os == 'Linux' && inputs.use-hip == 'ON'
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        if [[ "${{ inputs.use-cuda }}" == "ON" ]]; then
+          echo "CUDA and HIP setup were both requested; pick exactly one GPU backend." >&2
+          exit 1
+        fi
+
+        shopt -s nullglob
+        rocm_candidates=()
+        if [[ -n "${ROCM_PATH:-}" ]]; then
+          rocm_candidates+=("${ROCM_PATH}")
+        fi
+        rocm_candidates+=(/opt/rocm /opt/rocm-*)
+        shopt -u nullglob
+
+        rocm_root=""
+        for candidate in "${rocm_candidates[@]}"; do
+          if [[ -x "$candidate/bin/hipcc" && -x "$candidate/bin/hipconfig" ]]; then
+            rocm_root="$candidate"
+            break
+          fi
+        done
+
+        if [[ -z "$rocm_root" ]]; then
+          echo "HIP requested but no ROCm install with hipcc/hipconfig was found." >&2
+          exit 1
+        fi
+
+        rocm_lib_dir="$rocm_root/lib"
+        if [[ ! -d "$rocm_lib_dir" ]]; then
+          rocm_lib_dir="$rocm_root/lib64"
+        fi
+        if [[ ! -d "$rocm_lib_dir" ]]; then
+          echo "HIP requested but no ROCm library directory was found under $rocm_root." >&2
+          exit 1
+        fi
+
+        required_libs=(libamdhip64.so libhipblas.so libhipsolver.so)
+        for lib in "${required_libs[@]}"; do
+          if ! compgen -G "$rocm_lib_dir/${lib}*" >/dev/null; then
+            echo "HIP requested but $lib was not found under $rocm_lib_dir." >&2
+            exit 1
+          fi
+        done
+
+        echo "$rocm_root/bin" >> "$GITHUB_PATH"
+        {
+          echo "ROCM_PATH=$rocm_root"
+          echo "HIP_PATH=$rocm_root"
+          echo "HIPCXX=$rocm_root/bin/hipcc"
+          echo "CMAKE_PREFIX_PATH=$rocm_root;$rocm_root/lib/cmake;$rocm_root/lib64/cmake${CMAKE_PREFIX_PATH:+;$CMAKE_PREFIX_PATH}"
+          echo "LD_LIBRARY_PATH=$rocm_lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          echo "LIBRARY_PATH=$rocm_lib_dir${LIBRARY_PATH:+:$LIBRARY_PATH}"
+          echo "CPATH=$rocm_root/include${CPATH:+:$CPATH}"
+        } >> "$GITHUB_ENV"
+
+        "$rocm_root/bin/hipcc" --version
+        "$rocm_root/bin/hipconfig" --full || "$rocm_root/bin/hipconfig"
 
     - name: Install Python dependencies
       shell: bash
