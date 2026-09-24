@@ -15,7 +15,7 @@ ROOT = HERE.parent.parent
 
 class RootPyproject(unittest.TestCase):
     def test_root_pyproject_uses_scikit_build_core_and_optional_scf_extra(self):
-        data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
         self.assertEqual(data["build-system"]["build-backend"], "scikit_build_core.build")
         self.assertIn("scikit-build-core>=0.11", data["build-system"]["requires"])
@@ -28,7 +28,7 @@ class RootPyproject(unittest.TestCase):
         self.assertFalse((ROOT / "python" / "pyproject.toml").exists())
 
     def test_cmake_installs_extensions_and_python_sources(self):
-        text = (ROOT / "CMakeLists.txt").read_text()
+        text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("install(TARGETS _dmrg_mpo _dmrg_qops", text)
         self.assertIn("install(DIRECTORY python/gpu_dmrg", text)
         self.assertIn("install(FILES python/gpu_dmrg_scf.py", text)

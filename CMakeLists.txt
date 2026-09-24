@@ -187,6 +187,7 @@ else()
 endif()
 
 install(TARGETS _dmrg_mpo _dmrg_qops
+  ARCHIVE DESTINATION "${_dmrg_python_install_dir}"
   LIBRARY DESTINATION "${_dmrg_python_install_dir}"
   RUNTIME DESTINATION "${_dmrg_python_install_dir}"
 )

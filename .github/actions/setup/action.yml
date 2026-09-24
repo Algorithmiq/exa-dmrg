@@ -130,3 +130,4 @@ runs:
           "pyscf>=2.5" \
           mpi4py \
           pytest
+        CMAKE_ARGS="-DUSE_CUDA=${{ inputs.use-cuda }}" uv pip install --system --no-deps -e ".[scf]"
