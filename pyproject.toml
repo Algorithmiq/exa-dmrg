@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=64"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.11", "nanobind>=2.0", "cmake>=3.18", "ninja>=1.11"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "gpu-dmrg"
@@ -9,7 +9,9 @@ description = "GPU-accelerated DMRG solver and PySCF integration"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
 authors = [{ name = "Algorithmiq Development Team", email = "info@algorithmiq.fi" }]
-dependencies = ["mpi4py", "numpy", "pyscf>=2.5", "scipy"]
+
+[project.optional-dependencies]
+scf = ["mpi4py", "numpy", "pyscf>=2.5", "scipy"]
 
 [project.urls]
 Homepage = "https://github.com/Algorithmiq/gpu-dmrg"
@@ -17,7 +19,15 @@ Homepage = "https://github.com/Algorithmiq/gpu-dmrg"
 
 [dependency-groups]
 # nanobind is a build dependency: the CMake configure calls `-m nanobind --cmake_dir`.
-dev = ["prek>=0.4", "ruff==0.15.20", "pytest>=8.0", "nanobind>=2.0"]
+dev = [
+  "prek>=0.4",
+  "ruff==0.15.20",
+  "pytest>=8.0",
+  "scikit-build-core>=0.11",
+  "nanobind>=2.0",
+  "cmake>=3.18",
+  "ninja>=1.11",
+]
 
 # What test_orbital_reordering.py compares against. Optional — it skips when absent.
 block2 = ["block2>=0.5.3"]
@@ -27,7 +37,6 @@ python-preference = "only-managed"
 keyring-provider = "subprocess"
 cache-keys = [
   { file = "pyproject.toml" },
-  { file = "python/pyproject.toml" },
   { file = "CMakeLists.txt" },
   { file = "src/**/CMakeLists.txt" },
   { file = "include/**/*.{h,hpp}" },
@@ -42,6 +51,9 @@ minversion = "8.0"
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+
+[tool.scikit-build]
+cmake.version = ">=3.18"
 
 [tool.ruff]
 target-version = "py311"

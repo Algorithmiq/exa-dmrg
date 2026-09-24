@@ -14,8 +14,6 @@ importable and testable on a machine with neither.
 
 from __future__ import annotations
 
-from .scf import DMRGCASCI, DMRGCI, DMRGSCF, analyze_convergence, rdm_energy_residual, spin_square, sync_orbitals
-
 __all__ = [
     "DMRGCASCI",
     "DMRGCI",
@@ -25,3 +23,11 @@ __all__ = [
     "spin_square",
     "sync_orbitals",
 ]
+
+
+def __getattr__(name: str) -> object:
+    if name not in __all__:
+        raise AttributeError(name)
+    from . import scf
+
+    return getattr(scf, name)

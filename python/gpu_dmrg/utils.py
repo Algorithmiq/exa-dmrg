@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """Helpers for ``gpu_dmrg.scf`` that are not about PySCF.
 
 A function lives here unless it touches a PySCF API or is part of the fcisolver interface.
@@ -56,7 +55,7 @@ def _sibling_build_dir() -> str:
 
     The extension is a CMake build artifact, so it is never installed alongside this
     module. Resolving it relatively is what lets a plain checkout — or an editable
-    ``pip install -e python/``, which keeps ``__file__`` in the source tree — run with no
+    ``pip install -e .[scf]``, which keeps ``__file__`` in the source tree — run with no
     environment variables at all.
 
     Two levels up, not one: this module sits in the package, the package sits in ``python/``.

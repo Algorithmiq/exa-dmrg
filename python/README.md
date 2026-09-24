@@ -3,18 +3,18 @@
 `gpu_dmrg_scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `qops`
 GPU DMRG engine as their FCI solver, the way [pyscf/dmrgscf][dmrgscf] swaps in
 Block/StackBlock. It is pure Python — [gpu_dmrg_scf.py](gpu_dmrg_scf.py) is the interface, with
-five sibling modules beside it (listed in [§2](#2-install-the-interface)); the compute lives in
+five sibling modules beside it (listed below); the compute lives in
 the `_dmrg_qops` C++/CUDA extension built by CMake.
 
-So installation is two separate things:
+The normal install is now the repo root:
 
-| | what | how |
-|---|---|---|
-| 1 | the **extension** `_dmrg_qops` | built by CMake, never pip-installed (it is a build artifact) |
-| 2 | the **interface** `gpu_dmrg_scf` | `pip install -e python/` |
+| what | how |
+|---|---|
+| the compiled extensions + Python package | `pip install .` |
+| the PySCF interface runtime dependencies | `pip install ".[scf]"` |
 
-Step 2 is optional but recommended: without it you must put `python/` on `PYTHONPATH`
-(or `sys.path`) in every script.
+For development, use `pip install -e ".[scf]"`. The manual CMake build remains useful for rapid
+C++ iteration, and the Python package still falls back to a sibling `build/` directory.
 
 > **Looking for the user-facing documentation?** The rendered
 > **[PySCF interface](../docs/pyscf.qmd)** chapter of the docs site is the narrative reference —
@@ -32,12 +32,27 @@ Step 2 is optional but recommended: without it you must put `python/` on `PYTHON
 - **A CUDA GPU.** The engine is GPU-only by design — there is no CPU-DMRG fallback, and
   the unmaintained CPU path gives *different* (worse-converged) energies, so it is not
   offered as one.
-- Python ≥ 3.10, plus `numpy` and `pyscf` ≥ 2.5 (pulled in by step 2).
+- Python ≥ 3.11. The optional `scf` extra pulls in `numpy`, `pyscf` ≥ 2.5, `mpi4py` and `scipy`.
 - The build dependencies of the engine itself: OpenBLAS, MPI (C API — a hard dependency
   even for serial runs), OpenMP, CUDA, nanobind. See the top-level
   [README.md](../README.md).
 
-## 1. Build the extension
+## 1. Install from the repo root
+
+```bash
+CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" .venv/bin/pip install ".[scf]"
+```
+
+If the venv has no `pip` — one created by `uv venv` does not — use `uv` instead:
+
+```bash
+VIRTUAL_ENV=$PWD/.venv CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" uv pip install ".[scf]"
+```
+
+This is the one-step path: `scikit-build-core` configures CMake, builds `_dmrg_qops` / `_dmrg_mpo`,
+installs them, and installs `gpu_dmrg` / `gpu_dmrg_scf`.
+
+## 2. Manual CMake build (fast C++ edit / build loop)
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native \
@@ -60,21 +75,11 @@ cmake --build build --target _dmrg_qops -j8
 
 Success looks like `build/_dmrg_qops.cpython-3XX-<platform>.so`.
 
-## 2. Install the interface
+Pair that with an editable root install when you want Python edits to stay live:
 
 ```bash
-.venv/bin/pip install -e python/
+.venv/bin/pip install -e ".[scf]"
 ```
-
-If the venv has no `pip` — one created by `uv venv` does not — use `uv` instead:
-
-```bash
-VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
-```
-
-**Editable (`-e`) on purpose.** The package is developed in-tree, so an editable install
-keeps `__file__` pointing at `python/gpu_dmrg/`: edits take effect with no
-reinstall, *and* the relative lookup in step 3 keeps working.
 
 **One package, six modules.** The split rule is that code stays in `gpu_dmrg.scf` only if it
 touches a PySCF API *and* is part of the fcisolver surface; everything else has its own file,
@@ -911,7 +916,7 @@ energy-reconstruction invariant before trusting a gradient; the snippet is in §
 
 ## 8. Troubleshooting
 
-**`ModuleNotFoundError: No module named 'gpu_dmrg_scf'`** — step 2 was skipped, or you are
+**`ModuleNotFoundError: No module named 'gpu_dmrg_scf'`** — the root install was skipped, or you are
 running a different interpreter than the one you installed into. Check with
 `python -c "import sys; print(sys.executable)"`.
 

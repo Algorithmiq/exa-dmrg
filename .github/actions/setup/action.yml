@@ -130,4 +130,3 @@ runs:
           "pyscf>=2.5" \
           mpi4py \
           pytest
-        uv pip install --system -e python/

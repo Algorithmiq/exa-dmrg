@@ -180,6 +180,23 @@ target_link_libraries(_dmrg_mpo PRIVATE dmrg_mpo)
 nanobind_add_module(_dmrg_qops src/qops/bindings_qops.cpp)
 target_link_libraries(_dmrg_qops PRIVATE dmrg_qops)
 
+if(DEFINED SKBUILD_PLATLIB_DIR)
+  set(_dmrg_python_install_dir "${SKBUILD_PLATLIB_DIR}")
+else()
+  set(_dmrg_python_install_dir ".")
+endif()
+
+install(TARGETS _dmrg_mpo _dmrg_qops
+  LIBRARY DESTINATION "${_dmrg_python_install_dir}"
+  RUNTIME DESTINATION "${_dmrg_python_install_dir}"
+)
+install(DIRECTORY python/gpu_dmrg
+  DESTINATION "${_dmrg_python_install_dir}"
+  FILES_MATCHING
+  PATTERN "*.py"
+)
+install(FILES python/gpu_dmrg_scf.py DESTINATION "${_dmrg_python_install_dir}")
+
 # --- Tests -------------------------------------------------------------------
 enable_testing()
 add_subdirectory(tests)

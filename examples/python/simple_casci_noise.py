@@ -11,7 +11,7 @@ one in 8. Eight is not a coincidence — see the comment on NOISE below.
 
 OMP_NUM_THREADS=1 here, not 4: threaded BLAS makes pyscf's integral transformation
 non-reproducible (issue #6), and which fixed point a truncated run settles into follows
-the integral bytes. Setup (`pip install -e python/`) as in simple_casci.py.
+the integral bytes. Setup (`pip install -e ".[scf]"`) as in simple_casci.py.
 """
 
 from __future__ import annotations

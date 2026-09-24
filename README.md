@@ -35,7 +35,7 @@ in [`docs/`](docs/) and is published as an internal wiki via GitHub Pages on eve
 ## Quick start (Python)
 
 ```python
-import _dmrg_qops as q      # add the build/ directory to PYTHONPATH
+import _dmrg_qops as q      # installed by `pip install .`
 
 # h1e, g2e, ecore: active-space integrals (PySCF, chemist notation);
 # n_elec, two_sz define the target (N, 2Sz) sector.
@@ -51,6 +51,20 @@ drv.cleanup()
 The complete API — the UHF constructor, every method, and the full engine-gate table — is
 documented in [`docs/api.md`](docs/api.md). Complete PySCF-driven runs (N₂, N₃, benzene active
 spaces) live in [`examples/`](examples).
+
+## Install
+
+```bash
+pip install .                 # builds and installs _dmrg_qops / _dmrg_mpo + the Python package
+pip install ".[scf]"         # add the optional PySCF interface runtime dependencies
+```
+
+`pip install .` now runs CMake through `scikit-build-core`, so the same CMake options you would
+pass manually still apply through `CMAKE_ARGS`, for example:
+
+```bash
+CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" pip install ".[scf]"
+```
 
 ## Running on a cluster
 
@@ -73,6 +87,13 @@ srun --mpi=pmix -n <ranks> singularity exec --nv dmrg_qops.sif python -u driver.
 
 Requires a C++20 compiler, CMake ≥ 3.18, Python + [nanobind](https://github.com/wjakob/nanobind),
 OpenBLAS, and (optionally) a CUDA toolkit.
+
+```bash
+CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" pip install -e ".[scf]"
+```
+
+For the tightest C++ edit/build/test loop, keep the manual CMake build; the editable Python
+package still finds a sibling `build/` directory as a fallback:
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
