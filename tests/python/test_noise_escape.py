@@ -100,17 +100,17 @@ class OhTrapBand(unittest.TestCase):
         The isolation gate of issue #15, where the jitter — the only half that touches Ψ, and
         that conserves nothing beyond (N, 2Sz) — drives one cell into a quintet 26 mHa high.
         It still cannot be removed, and this cell is why: with the jitter gated off the
-        schedule reproduces the noiseless TRAP to the last digit, because no ρ-side term can
+        schedule reproduces the noiseless TRAP to the last digit, because no rho-side term can
         move a solve whose residual is already 0. What this pins is that the two halves are
         separable and that this trap belongs entirely to the jitter — the escape itself is
         gated bd by bd above.
         """
         trapped = self._run(32, [])
-        rho_only = self._run(32, NOISE, {'noise_jitter': 0})
-        self.assertGreater(abs(trapped - self.e_casci), 1e-4)   # bd 32 traps noiseless
+        rho_only = self._run(32, NOISE, {"noise_jitter": 0})
+        self.assertGreater(abs(trapped - self.e_casci), 1e-4)  # bd 32 traps noiseless
         self.assertAlmostEqual(rho_only, trapped, delta=1e-10)
         # Gating one half must not cost the determinism of the other.
-        self.assertEqual(rho_only, self._run(32, NOISE, {'noise_jitter': 0}))
+        self.assertEqual(rho_only, self._run(32, NOISE, {"noise_jitter": 0}))
 
 
 @requires_engine

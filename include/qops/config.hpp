@@ -75,13 +75,9 @@ struct QopsConfig {
                                 // dav_rtol_warm
 
     // --- Perturbative noise ----------------------------------------------------------------
-    int noise_jitter = -1;  // DMRG_NOISE_JITTER: the GUESS-JITTER half of a `noise` sweep (the
-                            // elementwise perturbation of the transported Davidson guess in
-                            // solve_bond). The other half — the per-channel density enrichment
-                            // in the decimation — is not gated and always runs. -1/1 = on
-                            // (default, both halves), 0 = kill switch: ρ-side enrichment only,
-                            // which is block2's noise model. The A/B isolation gate the two
-                            // halves lacked (issue #15). Inert either way on a sweep with λ = 0.
+    int noise_jitter = -1; // DMRG_NOISE_JITTER: the guess jitter of a `noise` sweep. -1/1 = on
+                           // (default), 0 = off: density enrichment only, block2's noise model.
+                           // No effect on a sweep with noise 0 (#15).
 
     // --- Complementary-operator forming / matvec plan --------------------------------------
     long form_chunk_doubles = 0;    // DMRG_COMP_FORM_CHUNK: rolling forming-window budget
