@@ -27,6 +27,7 @@
 //      that can see it is sector purity. The test asserts BOTH halves: it throws at the default
 //      tol, and with the check disarmed (tol large) the engine happily runs and returns a
 //      DIFFERENT energy. That second half is what makes the first one load-bearing.
+//  (f) >1 rank: a fault on rank 1 only (trial_mps, project, restart) raises on every rank (#44).
 //
 // Usage: test_qops_trial <n2 fcidump> [M] [sweeps]
 #include <cmath>
@@ -357,6 +358,41 @@ int main(int argc, char** argv) {
             }
             else {
                 std::printf("r%d: rejected a per-rank disagreement\n", rk);
+            }
+        }
+    }
+
+    // ------------------------------------------ (f) a fault on one rank raises on every rank (#44)
+    if (qops_mpi().size > 1) {
+        const int rk = qops_mpi().rank;
+        const bool faulty = rk == 1;
+        std::vector<MpsSite> nan_chain = chain;
+        if (faulty)
+            nan_chain[1].c(0, 0) = std::nan("");
+        QopsSession s(n2, n2.nelec, 0, QopsOptions{});
+        struct Call {
+            const char* name;
+            const char* fault; // the faulty rank's message
+            std::function<void()> run;
+        };
+        const Call calls[] = {
+            {"trial_mps", "not finite", [&] { s.trial_mps(nan_chain, M, 1); }},
+            {"project", "n_sweeps >= 1", [&] { ref.project(M, faulty ? 0 : 1); }},
+            {"restart", "n_sweeps >= 1", [&] { ref.restart(n2, M, faulty ? 0 : 1); }},
+        };
+        for (const Call& c : calls) {
+            std::string msg;
+            const std::string want = faulty ? c.fault : "another rank";
+            if (!threw(c.run, msg) || msg.find(want) == std::string::npos) {
+                std::printf("r%d: %s, fault on rank 1: \"%s\", expected \"%s\"\n",
+                            rk,
+                            c.name,
+                            msg.c_str(),
+                            want.c_str());
+                ++failures;
+            }
+            else {
+                std::printf("r%d: %s, fault on rank 1: raised \"%s\"\n", rk, c.name, msg.c_str());
             }
         }
     }
