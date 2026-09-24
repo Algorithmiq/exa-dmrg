@@ -195,6 +195,27 @@ def test_asking_for_more_than_exist_is_not_an_error(ncas, na, nb):
     assert len(coeff) == len(set(as_set(occ, coeff))), "duplicates"
 
 
+def test_max_dets_builds_the_site_blocks_once(monkeypatch):
+    """Finding the cutoff walks several; they all read the same site blocks."""
+    built, cutoffs = [], []
+    site_blocks, walk = mps_dets._site_blocks, mps_dets._walk
+
+    def count_site_blocks(*args):
+        built.append(1)
+        return site_blocks(*args)
+
+    def count_walk(sites, qtot, cutoff, *args):
+        cutoffs.append(cutoff)
+        return walk(sites, qtot, cutoff, *args)
+
+    monkeypatch.setattr(mps_dets, "_site_blocks", count_site_blocks)
+    monkeypatch.setattr(mps_dets, "_walk", count_walk)
+    tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=3)
+    dets_from_mps(tensors, bond_qs, coeff_cutoff=None, max_dets=len(dets))
+    assert len(cutoffs) > 1, f"one cutoff was enough ({cutoffs}), so nothing was reused"
+    assert len(built) == 6
+
+
 def test_an_incomplete_mps_is_refused():
     """Exported environment isometries have holes and are a basis, not a state. Contracting them would
     return a number rather than an error."""

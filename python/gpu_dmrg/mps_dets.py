@@ -192,6 +192,12 @@ def _site_blocks(
     return out
 
 
+def _sites(tensors: list[np.ndarray], bond_qs: list[list[QN]]) -> list[dict]:
+    """`_site_blocks` of every site, built once per call."""
+    sectors = [_bond_sectors(q) for q in bond_qs]
+    return [_site_blocks(t, sectors[k], sectors[k + 1]) for k, t in enumerate(tensors)]
+
+
 def _guard_message(rows: int, nbytes: int, k: int, norb: int, max_frontier: float, max_bytes: float) -> str:
     cap_rows = "no row cap" if math.isinf(max_frontier) else f"{max_frontier} rows"
     cap_bytes = "no byte cap" if math.isinf(max_bytes) else f"{max_bytes / (1 << 30):.2f} GiB"
@@ -203,8 +209,7 @@ def _guard_message(rows: int, nbytes: int, k: int, norb: int, max_frontier: floa
 
 
 def _walk(
-    tensors: list[np.ndarray],
-    bond_qs: list[list[QN]],
+    sites: list[dict],
     qtot: QN,
     cutoff: float,
     max_frontier: float = math.inf,
@@ -225,8 +230,7 @@ def _walk(
     The guard is checked as each block of the next level is added: rows of that level against
     `max_frontier`, and both levels plus the trie against `max_bytes`.
     """
-    norb = len(tensors)
-    sectors = [_bond_sectors(q) for q in bond_qs]
+    norb = len(sites)
 
     # `offset` numbers the blocks' rows globally, so a child names its parent with one integer.
     blocks: dict[QN, np.ndarray] = {qtot: np.ones((1, 1))}
@@ -235,8 +239,7 @@ def _walk(
     levels: list[tuple[np.ndarray, np.ndarray]] = []
     tree = 0  # bytes of `levels`
 
-    for k, t in enumerate(tensors):
-        site = _site_blocks(t, sectors[k], sectors[k + 1])
+    for k, site in enumerate(sites):
         grown: dict[QN, list[tuple[np.ndarray, np.ndarray, int, np.ndarray]]] = {}
         rows_new, live = 0, tree + sum(v.nbytes for v in blocks.values())
         # A parent is a row of the level before, so int32 holds it while that level fits.
@@ -383,8 +386,7 @@ def _evaluate(
     """
     if not len(occ):
         return np.zeros(0)
-    sectors = [_bond_sectors(q) for q in bond_qs]
-    sites = [_site_blocks(t, sectors[k], sectors[k + 1]) for k, t in enumerate(tensors)]
+    sites = _sites(tensors, bond_qs)
     block = max(1, max_bytes // (8 * max(t.shape[2] for t in tensors)))
     order = np.lexsort(occ.T[::-1])  # lexicographic on rows; prefix groups become runs
     out = np.empty(len(occ))
@@ -476,8 +478,7 @@ def _check_sector(occ: np.ndarray, qtot: QN) -> None:
 
 
 def _seek(
-    tensors: list[np.ndarray],
-    bond_qs: list[list[QN]],
+    sites: list[dict],
     qtot: QN,
     max_dets: int,
     max_frontier: float = math.inf,
@@ -486,16 +487,16 @@ def _seek(
     """`max_dets` with no cutoff: lower one until enough determinants survive.
 
     Stops on the budget, the sector size, the captured weight or the floor. Asking for more than
-    the state has returns what there is, not an error.
+    the state has returns what there is, not an error. Every cutoff tried walks the same `sites`.
     """
-    norb = len(tensors)
+    norb = len(sites)
     ntot, sztot = qtot
     na, nb = (ntot + sztot) // 2, (ntot - sztot) // 2
     want = min(max_dets, math.comb(norb, na) * math.comb(norb, nb))
     cutoff, best = _SEEK_START, None
     while True:
         try:
-            best = _walk(tensors, bond_qs, qtot, cutoff, max_frontier, max_bytes)
+            best = _walk(sites, qtot, cutoff, max_frontier, max_bytes)
         except MemoryError:  # a budget is not worth exploding the frontier for
             if best is None:
                 raise
@@ -578,12 +579,13 @@ def dets_from_mps(
     else:
         rows = math.inf if max_frontier is None else max_frontier
         budget = _byte_budget(frontier_bytes)
+        if coeff_cutoff is None and max_dets is None:
+            raise ValueError("dets_from_mps: give a coeff_cutoff, a max_dets, or both")
+        sites = _sites(tensors, bond_qs)
         if coeff_cutoff is None:
-            if max_dets is None:
-                raise ValueError("dets_from_mps: give a coeff_cutoff, a max_dets, or both")
-            occ, dvals = _seek(tensors, bond_qs, qtot, max_dets, rows, budget)
+            occ, dvals = _seek(sites, qtot, max_dets, rows, budget)
         else:
-            occ, dvals = _walk(tensors, bond_qs, qtot, coeff_cutoff, rows, budget)
+            occ, dvals = _walk(sites, qtot, coeff_cutoff, rows, budget)
 
     # `interleave_sign` lands in PySCF's convention, in site labels. The relabel is the second
     # half of the same change of basis and belongs here: before the encoding, which packs bits by
