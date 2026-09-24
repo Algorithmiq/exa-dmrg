@@ -977,6 +977,35 @@ def test_a_transition_the_bond_does_not_carry_is_an_exact_zero():
     np.testing.assert_allclose(coeff, want, rtol=0, atol=1e-12)
 
 
+def test_a_charge_in_two_runs_of_a_bond():
+    """`_bond_sectors` groups a bond's columns by charge, not by run.
+
+    `dets_to_mps` and the engine write each charge as one run, so only a bond reordered by hand
+    reaches this. Moving one column of a charge to the end of the bond leaves the state the same
+    and that charge in two runs.
+    """
+    ncas, na, nb, cutoff = 6, 3, 3, 1e-4
+    tensors, bond_qs, dets, _ = mps_of(ncas, na, nb, seed=29)
+    k = ncas // 2
+    q = [(int(x[0]), int(x[1])) for x in bond_qs[k]]
+    moved = next(c for c in range(len(q) - 1) if q[c] == q[c + 1] and q[c] != q[-1])
+    perm = [c for c in range(len(q)) if c != moved] + [moved]
+    tensors, bond_qs = list(tensors), list(bond_qs)
+    tensors[k - 1], tensors[k] = tensors[k - 1][:, :, perm], tensors[k][perm]
+    bond_qs[k] = [bond_qs[k][c] for c in perm]
+    assert isinstance(mps_dets._bond_sectors(bond_qs[k])[q[moved]], np.ndarray)
+
+    got = as_set(*dets_from_mps(tensors, bond_qs, coeff_cutoff=cutoff))
+    want = as_set(*brute_force(tensors, ncas, na, nb, cutoff))
+    assert set(got) == set(want)
+    for det, c in want.items():
+        assert abs(got[det] - c) < 1e-11, f"{det}: {got[det]} vs {c}"
+
+    occ, coeff = dets_from_mps(tensors, bond_qs, reference_set=dets)
+    amp = np.array([mps_amplitude(tensors, row) for row in occ]) * interleave_sign(occ)
+    np.testing.assert_allclose(coeff, amp, rtol=0, atol=1e-12)
+
+
 def test_a_reference_array_is_not_the_returned_one():
     """The occupations come back as a new array, not the caller's."""
     tensors, bond_qs, dets, _ = mps_of(6, 3, 3, seed=28)
