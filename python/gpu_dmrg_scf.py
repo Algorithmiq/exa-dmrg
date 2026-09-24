@@ -24,6 +24,26 @@ _EXPORTS = (
     "sync_orbitals",
 )
 __all__ = list(_EXPORTS)
+_PROXY_NAMES = set(_EXPORTS) | {
+    "_import_qops",
+    "_normalize_integrals",
+    "_requests_symmetry",
+    "_resolve_comm",
+    "_sibling_build_dir",
+    "_sync_micro_",
+    "_unpack_nelec",
+    "cuda_device_count",
+    "default_scratch_root",
+    "device_pci_bus_id",
+    "exchange_interaction_matrix",
+    "fiedler_order",
+    "launcher_size",
+    "lib",
+    "local_rank",
+    "ordering_cost",
+    "reorder_integrals",
+    "spin_orbital_index",
+}
 
 
 def _load() -> types.ModuleType:
@@ -42,13 +62,21 @@ class _Shim(types.ModuleType):
         if name in {"_MODULE", "__class__", "__dict__"} or name.startswith("__"):
             super().__setattr__(name, value)
             return
-        setattr(_load(), name, value)
+        module = globals().get("_MODULE")
+        if name in _PROXY_NAMES or (module is not None and hasattr(module, name)):
+            setattr(_load(), name, value)
+            return
+        super().__setattr__(name, value)
 
     def __delattr__(self, name: str) -> None:
         if name in {"_MODULE", "__class__", "__dict__"} or name.startswith("__"):
             super().__delattr__(name)
             return
-        delattr(_load(), name)
+        module = globals().get("_MODULE")
+        if name in _PROXY_NAMES or (module is not None and hasattr(module, name)):
+            delattr(_load(), name)
+            return
+        super().__delattr__(name)
 
     def __dir__(self) -> list[str]:
         return sorted(set(super().__dir__()) | set(dir(_load())))
