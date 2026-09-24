@@ -831,15 +831,16 @@ tuning gates. Deliberate limitations: single root, point-group symmetry ignored,
 ## 7. Stock pyscf helpers — what already works
 
 `DMRGCASCI` / `DMRGSCF` return **stock pyscf objects** with only `fcisolver` swapped: not
-subclasses, not wrappers. So `mc` is a real `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF`
+subclasses, not wrappers (above one rank, a subclass that only adds the two sync hooks below).
+So `mc` is a real `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF`
 (or the `SymAdapted*` variant when `mol.symmetry` is set) and every helper pyscf gives those
 classes is already there — nothing needs adding on this side. That property is gated by
 `StockPyscfHelpers` in [tests/python/test_contract.py](../tests/python/test_contract.py),
 which fails if anything here ever shadows a pyscf method.
 
 **Two hooks above one rank, on pyscf's own extension points.** Under `mpirun`/`srun` with more
-than one rank, `_sync_macro_` sets two instance attributes on the returned object: `mc.callback`
-(chained onto any existing one) and `mc._finalize`. Both re-broadcast rank 0's orbitals — the
+than one rank, `_sync_macro_` sets `mc.callback` (chained onto any existing one) and overrides
+`_finalize` in a subclass of the object's own class. Both re-broadcast rank 0's orbitals — the
 first per macroiteration, the second after canonicalization. They exist because every rank runs
 its own SCF and its own orbital optimization, and a degenerate active space (the normal case for
 DMRG) leaves the orbital *basis* undetermined, so ranks silently diverge by **order unity** in
@@ -849,8 +850,11 @@ Neither is a stock method: `callback` is pyscf's documented per-macroiteration h
 `_finalize` is `CASBase._finalize`, the end-of-run hook pyscf's own subclasses override — it is
 the last statement of both `CASCI.kernel` and `CASSCF.kernel`, after canonicalization and after
 `self.mo_coeff` is assigned. So `kernel`, `casci` and everything else on the stock list stay
-pyscf's own functions at both the class *and* the instance level, and the property above holds
-without an asterisk. **Nothing at all is installed in a serial run.**
+pyscf's own functions, and the property above holds without an asterisk. **Nothing at all is
+installed in a serial run.**
+
+`_finalize` and `_sync_micro_`'s `rotate_orb_cc` are on the class, so the copies `as_scanner()`
+and `density_fit()` make run them on themselves (#43).
 
 (Hooking `casci` instead would have been a bug: on `CASCI` it delegates to `kernel`, but on
 `CASSCF` it is a different method entirely — the inner per-macroiteration CASCI step.)
