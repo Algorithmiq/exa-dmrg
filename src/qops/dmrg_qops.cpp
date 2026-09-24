@@ -1895,7 +1895,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
             // — a mixed release (e.g. P host-formed/kept, Q resident/cleared) would
             // leave a HALF store that the reuse check mistakes for complete
             // (missing-key crash at the next build).
-            if (!formpq_pout.empty() || !formpq_qout.empty()) {
+            // The allocation, not the registry: a rank owning no output registers nothing (#25).
+            if (formpq_pout.resident_base() || formpq_qout.resident_base()) {
                 formpq_blk->P.m.clear();
                 formpq_blk->Q.m.clear();
             }
