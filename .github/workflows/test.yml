@@ -125,7 +125,12 @@ jobs:
           set -euo pipefail
           args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DUSE_CUDA=${{ matrix.use-cuda }}" "-DUSE_HIP=${{ matrix.use-hip }}")
           if [[ "${{ matrix.use-hip }}" == "ON" ]]; then
-            args+=("-DCMAKE_HIP_COMPILER=${HIPCXX}")
+            hipcxx="${HIPCXX:-$(command -v hipcc || true)}"
+            if [[ -z "$hipcxx" ]]; then
+              echo "HIP requested but neither HIPCXX nor hipcc is available." >&2
+              exit 1
+            fi
+            args+=("-DCMAKE_HIP_COMPILER=$hipcxx")
           fi
           if [[ -n "$CMAKE_EXTRA_ARGS" ]]; then
             args+=("$CMAKE_EXTRA_ARGS")
