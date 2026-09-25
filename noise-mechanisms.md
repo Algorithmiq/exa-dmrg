@@ -85,12 +85,18 @@ Probes are in the gitignored `local/`: `probe_noise_jitter_ab.py` and
 
 | cell | no noise | both halves | density only |
 |---|---|---|---|
-| OH 6-31G CAS(6,7), bd 16 / 32 / 40 | +2.641e-03, stuck | reaches CASCI | +2.641e-03, same as no noise |
-| OH, bd 24 / 48 (already fine) | CASCI | CASCI | CASCI |
-| N2 STO-3G CAS(6,6), bd 8 | +2.228e-02 | +1.953e-02 | +2.458e-02 |
+| OH 6-31G CAS(6,7), bd 16 / 24 / 40 | +2.641e-03, stuck | reaches CASCI | +2.641e-03, same as no noise |
+| OH, bd 32 / 48 (already fine) | CASCI | CASCI | CASCI |
+| OH, bd 12 | +1.696e-01, third eigenstate | +3.3e-05 | +1.696e-01, same as no noise |
+| O2 STO-3G CAS(8,6), bd 8 | +2.211e-01, second eigenstate | +2.9e-03 | +2.211e-01, same as no noise |
 
-On the OH cell the density half matches the no-noise run to better than 1e-10. It does nothing at
-all. On the small N2 cell it is slightly worse than using no noise.
+Measured on main 552ef65 plus this branch (2026-09-24). The trapped OH rungs moved since #5:
+bd 24 now traps and bd 32 does not.
+
+On the trapped cells the density half matches the no-noise run (to 5e-10 at bd 12, which
+truncates). It does nothing at all. A truncated cell such as N2 STO-3G bd 8 is not in this table:
+there the schedule lands above or below the no-noise run depending on the orbital order and the
+integral bytes (#15).
 
 ## Why the density half cannot fix the OH trap
 

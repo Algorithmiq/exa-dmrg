@@ -141,11 +141,10 @@ amplitude — the traps come in two mechanisms:
   leave the root.
 
 `noise_jitter` (the gate table below) drops the second half and keeps the first, which is
-block2's noise model. Measured on the three published cells, the two halves are not
-symmetric: **the jitter carries every escape** — on the OH band the density half alone
-reproduces the noiseless trap to the last digit, and on N2 bd = 8 it lands slightly *worse*
-than no noise — and the jitter also causes the one known regression, issue #15's quintet,
-because it conserves only `(N, 2Sz)`. Numbers in `docs/pyscf.qmd` §"A cell where the schedule
+block2's noise model. Measured on the trapped cells, the two halves are not symmetric:
+**the jitter carries every escape** — on the OH band, on OH bd = 12 and on O2 bd = 8 the
+density half alone stays on the noiseless trap — and the jitter also causes the one known
+regression, issue #15's quintet, because it conserves only `(N, 2Sz)`. Numbers in `docs/pyscf.qmd` §"A cell where the schedule
 makes things worse".
 
 Rules of thumb:
@@ -178,8 +177,9 @@ Rules of thumb:
 
 The regression gate is `tests/python/test_noise_escape.py`: the issue's OH CAS(6,7) ladder
 reaches CASCI at every bond dimension of the trapped band, the same schedule reproduces to the
-bit, a noiseless run that sits on an exact excited eigenstate (O2 bd = 8) must leave it, and
-`e_conv` cannot stop a run before its schedule has run out. The same file gates the
+bit, two noiseless runs that sit on an exact excited eigenstate (OH bd = 12, O2 bd = 8) must
+leave it — the first only with the jitter — and `e_conv` cannot stop a run before its schedule
+has run out. The same file gates the
 PySCF side (`DMRGCI.noise`), including that the schedule survives the `ci_guess` path.
 
 A schedule is not universally an improvement — one measured cell converges to a quintet with

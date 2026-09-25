@@ -535,13 +535,17 @@ the half doing all of the work:
 
 | cell | noiseless | both halves | density only |
 |---|---|---|---|
-| OH CAS(6,7), $bd$ = 16 / 32 / 40 | $+2.641\times10^{-3}$, trapped | CASCI to $10^{-13}$ | $+2.641\times10^{-3}$ — the noiseless number to the last digit |
-| N2 STO-3G CAS(6,6), $bd$ = 8 | $+2.228\times10^{-2}$ | $+1.953\times10^{-2}$ | $+2.458\times10^{-2}$ |
+| OH CAS(6,7), $bd$ = 16 / 24 / 40 | $+2.641\times10^{-3}$, trapped | CASCI to $10^{-13}$ | $+2.641\times10^{-3}$, the noiseless number |
+| OH CAS(6,7), $bd$ = 12 | $+1.696\times10^{-1}$, third eigenstate | $+3.3\times10^{-5}$ | $+1.696\times10^{-1}$ |
+| O2 STO-3G CAS(8,6), $bd$ = 8 | $+2.211\times10^{-1}$, second eigenstate | $+2.9\times10^{-3}$ | $+2.211\times10^{-1}$ |
 
-On the OH band the density enrichment alone changes *nothing* — exactly what a residual-zero
-solve predicts, which is why the jitter was added — and on the truncated N2 cell it is slightly
-worse than running with no noise at all. So the remedy is to narrow the jitter to the solves
-that are actually stalled, not to remove it; a solve that converges in one Davidson iteration
+On every trapped cell the density enrichment alone changes *nothing* — exactly what a
+residual-zero solve predicts, which is why the jitter was added. A truncated cell is no test of
+either half: on N2 STO-3G at $bd$ = 8 the schedule lands above or below the noiseless run
+depending on the orbital order and the integral bytes (issue #15).
+
+So the remedy is to narrow the jitter to the solves that are actually stalled, not to remove
+it; a solve that converges in one Davidson iteration
 has accepted its transported guess untouched and is precisely the case the jitter was written
 for, while a solve that is already moving is the case where it only selects a basin.
 
