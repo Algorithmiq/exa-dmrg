@@ -564,6 +564,13 @@ With a UHF reference both corrections are large. On O₂ CAS(4,(4,2))/cc-pVDZ:
 For a restricted reference it falls through to the plain measurement, since $C_\alpha = C_\beta$
 and a doubly-occupied core carries no spin — so it is safe to call on either path.
 
+`DMRGCASCI` and `DMRGSCF` on a UHF reference also log the two parts at the end of the run, on the
+line after PySCF's own `S^2` (their sum), at the same verbosity:
+
+```
+S^2 of core = ...  S^2 of cas = ...
+```
+
 ## What stock PySCF gives you
 
 `DMRGCASCI` / `DMRGSCF` return **stock PySCF objects** with only `fcisolver` swapped — not

@@ -91,6 +91,8 @@ from pyscf import ao2mo, lib
 from pyscf.lib import logger
 
 from .analysis import (
+    _is_unrestricted,
+    _spin_square_parts,
     analyze_convergence,
     rdm_energy_residual,
     spin_square,
@@ -1223,6 +1225,24 @@ class _FinalizeSynced:
         return out
 
 
+class _SpinSquareLogged:
+    """``_finalize``, then the core and active ⟨S²⟩ of an unrestricted run, at NOTE.
+
+    PySCF's own line (``UCASBase._finalize``, ucasci.py:233-248) prints only their sum. Same
+    verbosity gate as that line, which has already built and cached the RDMs, so this adds no
+    collective. Nothing under ``want_s2 = False``.
+    """
+
+    def _finalize(self) -> object:
+        out = super()._finalize()
+        log = logger.new_logger(self)
+        sol = self.fcisolver
+        if log.verbose >= logger.NOTE and isinstance(sol, DMRGCI) and sol.want_s2:
+            ss_cas, ss_core = _spin_square_parts(self, self.mo_coeff, self.ci, None)
+            log.note("S^2 of core = %.7f  S^2 of cas = %.7f", ss_core, ss_cas)
+        return out
+
+
 class _RotateSynced:
     """``rotate_orb_cc`` on rank 0, its steps broadcast. See `_sync_micro_`."""
 
@@ -1370,6 +1390,8 @@ def _install(mc: CASObject, mol: Mole, max_bond: int, e_conv: float, **kwargs: A
     sync_orbitals(mc, mc.fcisolver.comm)
     _sync_macro_(mc)  # ... and keep them synchronized: macroiterations, canonicalization
     _sync_micro_(mc)  # ... and the micro-iteration count, which is issue #27
+    if _is_unrestricted(mc):  # after _sync_macro_, so it logs the synchronized orbitals
+        mc.__class__ = _mixed(type(mc), _SpinSquareLogged)
     # CASSCF inherits the SCF's chkfile (a NamedTemporaryFile that is deleted with
     # the SCF object); move off it so the MCSCF result survives. CASCI/UCASCI have
     # no chkfile attribute at all and UCASSCF defaults it to None — hence getattr.

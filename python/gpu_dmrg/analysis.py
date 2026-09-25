@@ -42,20 +42,35 @@ def spin_square(
     corrections needed for the physical total, both large with a UHF reference and both zero
     for a restricted one (O2 triplet cc-pVDZ: bare 2.00 vs physical 3.91).
     """
-    ncore, ncas = mc.ncore, mc.ncas
     if ci is None:
         ci = mc.ci
     if mo_coeff is None:
         mo_coeff = mc.mo_coeff
-    sol = mc.fcisolver
 
     # Restricted: C_alpha = C_beta (the same-basis convention is already physical) and a
     # doubly-occupied core carries no spin.
-    if isinstance(ncore, (int, np.integer)):
-        return sol.spin_square(ci, ncas, mc.nelecas)
+    if not _is_unrestricted(mc):
+        return mc.fcisolver.spin_square(ci, mc.ncas, mc.nelecas)
 
-    # Unrestricted: mirror pyscf/mcscf/addons.py:828-839 — active + core — but take the active
-    # part from the engine instead of from a dense CI vector.
+    ss_cas, ss_core = _spin_square_parts(mc, mo_coeff, ci, ovlp)
+    ss = ss_cas + ss_core
+    s = np.sqrt(ss + 0.25) - 0.5
+    return ss, s * 2 + 1
+
+
+def _spin_square_parts(
+    mc: CASObject,
+    mo_coeff: tuple[np.ndarray, np.ndarray],
+    ci: object,
+    ovlp: np.ndarray | None,
+) -> tuple[float, float]:
+    """``(active, core)`` ⟨S²⟩ of an unrestricted CAS object, the two terms PySCF adds.
+
+    Mirrors pyscf/mcscf/addons.py:828-839, but takes the active part from the engine instead
+    of from a dense CI vector.
+    """
+    ncore, ncas = mc.ncore, mc.ncas
+    sol = mc.fcisolver
     if ovlp is None:
         ovlp = mc._scf.get_ovlp()
     ca = mo_coeff[0][:, ncore[0] : ncore[0] + ncas]
@@ -68,9 +83,7 @@ def spin_square(
         sol.ab_ovlp = saved
     mocore = (mo_coeff[0][:, : ncore[0]], mo_coeff[1][:, : ncore[1]])
     ss_core = mc._scf.spin_square(mocore, ovlp)[0]
-    ss = ss_cas + ss_core
-    s = np.sqrt(ss + 0.25) - 0.5
-    return ss, s * 2 + 1
+    return float(ss_cas), float(ss_core)
 
 
 def _is_unrestricted(mc: CASObject) -> bool:

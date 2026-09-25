@@ -831,7 +831,8 @@ tuning gates. Deliberate limitations: single root, point-group symmetry ignored,
 ## 7. Stock pyscf helpers — what already works
 
 `DMRGCASCI` / `DMRGSCF` return **stock pyscf objects** with only `fcisolver` swapped: not
-subclasses, not wrappers (above one rank, a subclass that only adds the two sync hooks below).
+subclasses, not wrappers (above one rank, a subclass that only adds the two sync hooks below;
+on a UHF reference, one that adds the ⟨S²⟩ line below).
 So `mc` is a real `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF`
 (or the `SymAdapted*` variant when `mol.symmetry` is set) and every helper pyscf gives those
 classes is already there — nothing needs adding on this side. That property is gated by
@@ -851,10 +852,19 @@ Neither is a stock method: `callback` is pyscf's documented per-macroiteration h
 the last statement of both `CASCI.kernel` and `CASSCF.kernel`, after canonicalization and after
 `self.mo_coeff` is assigned. So `kernel`, `casci` and everything else on the stock list stay
 pyscf's own functions, and the property above holds without an asterisk. **Nothing at all is
-installed in a serial run.**
+installed in a serial run**, except the ⟨S²⟩ line below.
 
 `_finalize` and `_sync_micro_`'s `rotate_orb_cc` are on the class, so the copies `as_scanner()`
 and `density_fit()` make run them on themselves (#43).
+
+**One hook on a UHF reference, at any rank count.** A `UCASCI` / `UCASSCF` object also gets
+`_SpinSquareLogged`, another `_finalize` override. pyscf's own end-of-run line prints the total
+⟨S²⟩, core plus active space. This logs the two parts on the next line, at NOTE, the same level:
+
+    S^2 of core = ...  S^2 of cas = ...
+
+They are the two terms `gpu_dmrg_scf.spin_square(mc)` adds (§8). Skipped below NOTE and under
+`want_s2 = False`.
 
 (Hooking `casci` instead would have been a bug: on `CASCI` it delegates to `kernel`, but on
 `CASSCF` it is a different method entirely — the inner per-macroiteration CASCI step.)
