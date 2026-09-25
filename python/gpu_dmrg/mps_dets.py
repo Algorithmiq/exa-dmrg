@@ -80,6 +80,8 @@ _SEEK_COMPLETE = 1.0 - 1e-12
 
 _INT32_ROWS = 1 << 31  # rows of a level up to which the next level's parents are int32
 
+_RELABEL_ROWS = 1 << 14  # determinants per `relabel_sign` GEMM; 2^12 to 2^16 time the same
+
 
 def _check_limit(name: str, value: int | None) -> int | None:
     """A positive int, or ``None``."""
@@ -618,15 +620,20 @@ def relabel_sign(occ_site: np.ndarray, order: Order) -> np.ndarray:
     is why a plain column permutation looks almost right.
     """
     site_to_orb = np.asarray(order, dtype=np.int64)
-    # M[i, j] marks the site pairs whose orbitals the permutation swaps the order of.
-    i, j = np.triu_indices(len(site_to_orb), k=1)
-    M = np.zeros((len(site_to_orb),) * 2, dtype=np.int64)
-    M[i, j] = site_to_orb[i] > site_to_orb[j]
+    # M[i, j] marks the site pairs i < j whose orbitals the permutation swaps the order of.
+    M = np.triu(site_to_orb[:, None] > site_to_orb[None, :], k=1).astype(np.float32)
     occ_site = np.asarray(occ_site, dtype=np.uint8)
-    a = (occ_site & 1).astype(np.int64)
-    b = (occ_site >> 1).astype(np.int64)
-    inv = np.einsum("di,ij,dj->d", a, M, a) + np.einsum("di,ij,dj->d", b, M, b)
-    return np.where(inv % 2, -1.0, 1.0)
+    sign = np.empty(len(occ_site))
+    # One GEMM per spin and block of rows, then a row dot. float32 is exact: every count is an
+    # integer below norb**2 / 2, far under 2**24.
+    for lo in range(0, len(occ_site), _RELABEL_ROWS):
+        o = occ_site[lo : lo + _RELABEL_ROWS]
+        inv = np.zeros(len(o))
+        for x in (o & 1, o >> 1):
+            x = x.astype(np.float32)
+            inv += np.einsum("di,di->d", x @ M, x)
+        sign[lo : lo + len(o)] = 1.0 - 2.0 * (inv % 2)
+    return sign
 
 
 def _to_orbital_order(occ: np.ndarray, coeff: np.ndarray, order: Order) -> tuple[np.ndarray, np.ndarray]:

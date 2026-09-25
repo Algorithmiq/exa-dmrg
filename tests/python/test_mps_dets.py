@@ -473,6 +473,25 @@ def test_a_closed_shell_determinant_never_picks_up_a_sign():
     assert np.all(mps_dets.relabel_sign(closed, order) == 1.0)
 
 
+def test_the_relabelling_sign_counts_inversions_across_blocks(monkeypatch):
+    """The blocked GEMM against a direct count of the swapped pairs, over several blocks."""
+    rng = np.random.default_rng(5)
+    norb = 9
+    order = rng.permutation(norb)
+    occ = rng.integers(0, 4, size=(50, norb), dtype=np.uint8)
+    monkeypatch.setattr(mps_dets, "_RELABEL_ROWS", 7)  # 8 blocks, the last one short
+    want = []
+    for row in occ:
+        n = sum(
+            int((row[i] >> s) & (row[j] >> s) & 1 and order[i] > order[j])
+            for s in (0, 1)
+            for i in range(norb)
+            for j in range(i + 1, norb)
+        )
+        want.append(-1.0 if n % 2 else 1.0)
+    assert np.array_equal(mps_dets.relabel_sign(occ, order), want)
+
+
 def test_the_identity_order_is_a_no_op():
     dets, vals = sector_dets(6, 3, 2, seed=1)
     assert np.all(mps_dets.relabel_sign(dets, np.arange(6)) == 1.0)
