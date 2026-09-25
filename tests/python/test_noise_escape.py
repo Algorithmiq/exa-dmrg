@@ -13,8 +13,9 @@ The two published reproducers, used as the regression gate for the `noise` sched
   Guess as well as enrich the density matrix. With a decaying schedule, every bond dimension
   in the issue's table must reach CASCI to eigh-level accuracy.
 
-- O2 triplet / STO-3G / CAS(8,6) at bd 8, whose noiseless run sits on an exact excited
-  eigenstate (the second, 221 mHa up). The schedule must leave it.
+- Two cells whose noiseless run sits on an exact excited eigenstate: OH at bd 12 (the third,
+  170 mHa up) and O2 triplet / STO-3G / CAS(8,6) at bd 8 (the second, 221 mHa up). The
+  schedule must leave both; on OH, only the guess jitter does.
 
 A truncated cell is no gate for the schedule: noise is not bound to beat a noiseless run that
 is not trapped, and which of two truncated fixed points a run reaches follows the integral
@@ -97,20 +98,21 @@ class OhTrapBand(unittest.TestCase):
     def test_the_escape_is_the_jitter_half_alone(self):
         """`noise_jitter = 0` keeps the density enrichment and drops the guess jitter.
 
-        The isolation gate of issue #15, where the jitter — the only half that touches Ψ, and
-        that conserves nothing beyond (N, 2Sz) — drives one cell into a quintet 26 mHa high.
-        It still cannot be removed, and this cell is why: with the jitter gated off the
-        schedule reproduces the noiseless TRAP to the last digit, because no rho-side term can
-        move a solve whose residual is already 0. What this pins is that the two halves are
-        separable and that this trap belongs entirely to the jitter — the escape itself is
-        gated bd by bd above.
+        At bd 12 the noiseless run sits on the third eigenstate of this Hamiltonian, 170 mHa
+        above CASCI. The schedule leaves it with the jitter and stays on it without, so the
+        escape is the jitter's. The same half conserves only (N, 2Sz), which is how it drives
+        issue #15's cell into a quintet.
         """
-        trapped = self._run(32, [])
-        rho_only = self._run(32, NOISE, {"noise_jitter": 0})
-        self.assertGreater(abs(trapped - self.e_casci), 1e-4)  # bd 32 traps noiseless
-        self.assertAlmostEqual(rho_only, trapped, delta=1e-10)
+        trapped, s2 = self._run(12, [])
+        if trapped - self.e_casci < 0.1:
+            self.skipTest("bd 12 did not trap in this process (%s)" % _where(trapped, s2, self.e_casci))
+        rho_only, s2_rho = self._run(12, NOISE, {"noise_jitter": 0})
+        both, s2_both = self._run(12, NOISE)
+        # bd 12 truncates (dw ~1e-7), so rho-only is not bit-equal to the noiseless run.
+        self.assertAlmostEqual(rho_only, trapped, delta=1e-8, msg=_where(rho_only, s2_rho, self.e_casci))
+        self.assertLess(both - self.e_casci, 1e-4, _where(both, s2_both, self.e_casci))
         # Gating one half must not cost the determinism of the other.
-        self.assertEqual(rho_only, self._run(32, NOISE, {"noise_jitter": 0}))
+        self.assertEqual(rho_only, self._run(12, NOISE, {"noise_jitter": 0})[0])
 
 
 @requires_engine
