@@ -46,7 +46,7 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 
-from .ci_to_mps import QLOC, QN, _occ_from_strings, _strings_from_occ, interleave_sign
+from .ci_to_mps import QLOC, QN, _occ_from_strings, _strings_from_occ, interleave_sign, relabel_sign
 
 __all__ = ["dets_from_mps", "format_dets", "print_dets"]
 
@@ -79,8 +79,6 @@ _SEEK_START, _SEEK_STEP, _SEEK_FLOOR = 1e-2, 0.1, 1e-14
 _SEEK_COMPLETE = 1.0 - 1e-12
 
 _INT32_ROWS = 1 << 31  # rows of a level up to which the next level's parents are int32
-
-_RELABEL_ROWS = 1 << 14  # determinants per `relabel_sign` GEMM; 2^12 to 2^16 time the same
 
 
 def _check_limit(name: str, value: int | None) -> int | None:
@@ -603,37 +601,6 @@ def dets_from_mps(
     if pyscf_encoding:
         return _bitstrings(occ), coeff.tolist()
     return occ, coeff
-
-
-def relabel_sign(occ_site: np.ndarray, order: Order) -> np.ndarray:
-    """The sign that turns site-order coefficients into original-orbital-order ones.
-
-        occ_site  (ndet, norb) occupations as the MPS holds them, site 0 first
-        order     site k holds original orbital ``order[k]``, the fcisolver's ``_order``
-
-    Counted per spin channel separately, because the coefficients are in PySCF's convention,
-    where the determinant is every alpha creation operator and then every beta one. Sorting each
-    half back into orbital order costs the parity of its inversions, and the two multiply.
-
-    A closed-shell determinant is therefore always ``+1``: alpha and beta occupy the same
-    orbitals, so the two counts are equal and their sum is even. Only open shells can flip, which
-    is why a plain column permutation looks almost right.
-    """
-    site_to_orb = np.asarray(order, dtype=np.int64)
-    # M[i, j] marks the site pairs i < j whose orbitals the permutation swaps the order of.
-    M = np.triu(site_to_orb[:, None] > site_to_orb[None, :], k=1).astype(np.float32)
-    occ_site = np.asarray(occ_site, dtype=np.uint8)
-    sign = np.empty(len(occ_site))
-    # One GEMM per spin and block of rows, then a row dot. float32 is exact: every count is an
-    # integer below norb**2 / 2, far under 2**24.
-    for lo in range(0, len(occ_site), _RELABEL_ROWS):
-        o = occ_site[lo : lo + _RELABEL_ROWS]
-        inv = np.zeros(len(o))
-        for x in (o & 1, o >> 1):
-            x = x.astype(np.float32)
-            inv += np.einsum("di,di->d", x @ M, x)
-        sign[lo : lo + len(o)] = 1.0 - 2.0 * (inv % 2)
-    return sign
 
 
 def _to_orbital_order(occ: np.ndarray, coeff: np.ndarray, order: Order) -> tuple[np.ndarray, np.ndarray]:

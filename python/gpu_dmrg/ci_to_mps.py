@@ -49,8 +49,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .utils import invert_order
-
 if TYPE_CHECKING:  # pyscf stays out of this module's runtime imports -- see the docstring
     from pyscf.ci.cisd import CISD
 
@@ -202,6 +200,42 @@ def interleave_sign(occ: np.ndarray) -> np.ndarray:
     suffix = np.cumsum(a[:, ::-1], axis=1, dtype=np.uint8)[:, ::-1] - a  # strictly p > q
     nperm = (b & suffix).sum(1, dtype=np.uint8)  # b is 0/1, so b & suffix has the parity of b * suffix
     return 1.0 - 2.0 * (nperm & 1)
+
+
+_RELABEL_ROWS = 1 << 14  # determinants per `relabel_sign` GEMM; 2^12 to 2^16 time the same
+
+
+def relabel_sign(occ_site: np.ndarray, order: Sequence[int] | np.ndarray) -> np.ndarray:
+    """The sign that carries PySCF-convention coefficients between site and orbital order.
+
+        occ_site  (ndet, norb) occupations in site order, site 0 first
+        order     site k holds original orbital ``order[k]``, the fcisolver's ``_order``
+
+    The same sign converts either way: `reorder_dets` applies it going in, `mps_dets` coming out.
+
+    Counted per spin channel separately, because the coefficients are in PySCF's convention,
+    where the determinant is every alpha creation operator and then every beta one. Sorting each
+    half back into orbital order costs the parity of its inversions, and the two multiply.
+
+    A closed-shell determinant is therefore always ``+1``: alpha and beta occupy the same
+    orbitals, so the two counts are equal and their sum is even. Only open shells can flip, which
+    is why a plain column permutation looks almost right.
+    """
+    site_to_orb = np.asarray(order, dtype=np.int64)
+    # M[i, j] marks the site pairs i < j whose orbitals the permutation swaps the order of.
+    M = np.triu(site_to_orb[:, None] > site_to_orb[None, :], k=1).astype(np.float32)
+    occ_site = np.asarray(occ_site, dtype=np.uint8)
+    sign = np.empty(len(occ_site))
+    # One GEMM per spin and block of rows, then a row dot. float32 is exact: every count is an
+    # integer below norb**2 / 2, far under 2**24.
+    for lo in range(0, len(occ_site), _RELABEL_ROWS):
+        o = occ_site[lo : lo + _RELABEL_ROWS]
+        inv = np.zeros(len(o))
+        for x in (o & 1, o >> 1):
+            x = x.astype(np.float32)
+            inv += np.einsum("di,di->d", x @ M, x)
+        sign[lo : lo + len(o)] = 1.0 - 2.0 * (inv % 2)
+    return sign
 
 
 def ci_encoding(dets: Dets, ncas: int, verbose: bool = False) -> tuple[np.ndarray, np.ndarray]:
@@ -881,8 +915,7 @@ def reorder_dets(dets: Dets, order: Sequence[int] | np.ndarray) -> Dets:
     permutation, per spin. Dropping it leaves every |coefficient|, the norm and the sector
     populations unchanged — a different state of exactly the same shape.
 
-    Computed as an inversion count, as the quadratic form ``occ . W . occ``: one GEMM for the
-    whole list rather than a Python loop per determinant.
+    The sign is `relabel_sign`'s, the same one the read-out undoes.
     """
     order = np.asarray(order, dtype=int)
     ncas = len(order)
@@ -894,16 +927,8 @@ def reorder_dets(dets: Dets, order: Sequence[int] | np.ndarray) -> Dets:
     occ, coeff = as_dets(dets, ncas)
     if not len(coeff):
         return (occ, coeff)
-    inv = invert_order(order)  # inv[orbital] = site
-    # W[i, j] = 1 iff i < j and the permutation inverts the pair -- the only thing that
-    # depends on `order`, so it is built once and shared by every determinant.
-    W = ((np.arange(ncas)[:, None] < np.arange(ncas)[None, :]) & (inv[:, None] > inv[None, :])).astype(float)
-
-    sign = np.ones(len(coeff))
-    for shift in (0, 1):  # alpha, then beta -- the two never cross
-        x = ((occ >> shift) & 1).astype(float)
-        sign *= 1.0 - 2.0 * (np.einsum("di,ij,dj->d", x, W, x) % 2.0)
     newocc = np.ascontiguousarray(occ[:, order])
+    sign = relabel_sign(newocc, order)
     if not string_form:
         return newocc, coeff * sign
     a = _strings_from_occ(newocc & 1)

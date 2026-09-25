@@ -19,7 +19,7 @@ import math
 
 import numpy as np
 import pytest
-from gpu_dmrg import mps_dets
+from gpu_dmrg import ci_to_mps, mps_dets
 from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, interleave_sign, mps_amplitude
 from gpu_dmrg.mps_dets import dets_from_mps
 from test_ci_to_mps import CASES, _rayleigh, sector_dets
@@ -253,7 +253,6 @@ def test_format_dets_prints_the_weights():
 
 def _cisd_mps():
     pytest.importorskip("pyscf")
-    from gpu_dmrg import ci_to_mps
     from pyscf import ci, gto, scf
 
     mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
@@ -479,7 +478,7 @@ def test_the_relabelling_sign_counts_inversions_across_blocks(monkeypatch):
     norb = 9
     order = rng.permutation(norb)
     occ = rng.integers(0, 4, size=(50, norb), dtype=np.uint8)
-    monkeypatch.setattr(mps_dets, "_RELABEL_ROWS", 7)  # 8 blocks, the last one short
+    monkeypatch.setattr(ci_to_mps, "_RELABEL_ROWS", 7)  # 8 blocks, the last one short
     want = []
     for row in occ:
         n = sum(
