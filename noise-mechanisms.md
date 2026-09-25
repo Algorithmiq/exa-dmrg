@@ -27,9 +27,22 @@ decimation:
     rho  <-  rho + lambda * sum_O (O Psi)(O Psi)^T / trace
 
 `O` runs over the operators of the block being absorbed: `cre`, `des`, `S`, `A`, `B`, `H`
-(collected in `noise_ops`, `src/qops/dmrg_qops.cpp:1439`). These are the operators that live at
+(collected in `noise_ops`, `src/qops/dmrg_qops.cpp:2145`). These are the operators that live at
 the bond, so the injected directions point along directions the Hamiltonian actually couples.
-This is exactly White's 2005 correction, and it is what block2 calls perturbative noise.
+
+It has the form of White's 2005 correction and of block2's perturbative noise, but it is not the
+same scheme. Three differences, read from both codes:
+
+- **Operators.** Ours are the old block's, and the dot index is left untouched. White's are the
+  system block's operators in `H = Σ A_i ⊗ B_i`, and block2 applies its MPO's left operators on
+  the enlarged block (block ⊗ dot).
+- **How channels combine.** Ours builds one density per operator. block2's default (`Reduced`)
+  first sums the perturbed states that share a quantum number, at most 13 in SZ, and builds one
+  density each.
+- **Scaling.** Ours scales the whole sum once to `λ·tr ρ`, so the large operators (H, the
+  integral-weighted S) dominate. block2 normalizes each perturbed state first, then the set.
+
+The cost differs with the second point: one density build per operator here, at most 13 there.
 
 **Guess jitter** — `solve_bond`, `src/qops/dmrg_qops.cpp:760`. After the transported guess is
 canonicalized and before the Davidson runs, every element of every existing block gets a
@@ -58,11 +71,23 @@ block2's `NoiseTypes` enum (read from the installed `pyblock2`):
     if noise_type is None:
         noise_type = "ReducedPerturbativeCollected"
 
-So block2's default is White's density perturbation, and nothing else. `Wavefunction` noise — the
-equivalent of our jitter — exists there but is not switched on unless you ask for it.
+So block2's default is a density perturbation, and nothing else. `Wavefunction` noise exists there
+but is not switched on unless you ask for it. It is not quite our jitter either: it perturbs the
+solved state before the split, with norm `√noise`, where ours perturbs the Davidson guess before
+the solve, with norm about `λ/√3`.
 
-**We already implement block2's exact mechanism.** `tuning={'noise_jitter': 0}` runs it alone. The
-difference between the engines is not the mechanism. It is the extra half we run on top.
+`tuning={'noise_jitter': 0}` runs our density half alone. That is the same kind of mechanism as
+block2's default, not the same one (see above), and they do not behave the same:
+
+| density noise vs its own noiseless run, 25 cell/M pairs | worse | better | worst |
+|---|---|---|---|
+| ours, cold start | 7 | 5 | +42.5 mHa |
+| ours, `ci_guess='cisd'` | 5 | 3 | +9.4 mHa |
+| block2 default, SZ | 2 | 8 | +0.65 mHa |
+
+Exact FCI references, the schedule below, 30 sweeps, a change of more than 0.1 mHa counted
+(2026-09-25, on this tree). Ours also costs more: 40-54% of a noisy sweep on H24 at M = 1000.
+The follow-up is the density-noise PR.
 
 ## What we measured
 
@@ -158,13 +183,16 @@ default cannot do. It just needs to stop firing when it is not needed.
 
 ## Open experiments
 
-- **block2 on our trapped cells.** Does block2's default noise escape the OH band? The prediction
-  above says no. Settles whether the jitter is doing something genuinely useful or covering for a
-  weak density implementation.
-- **Noise against different starting points.** Only `restart()` has been measured (in issue #15).
-  Cold, `ci_guess='cisd'` / `trial_mps`, and `project()` have not. The mechanism story makes a
-  specific prediction: a better guess means smaller residuals, so more solves stall, so the jitter
-  fires more often — a CISD trial could be more trap-prone, not less.
+- **block2 on our trapped cells.** Partly measured (2026-09-25). block2 starts from a random
+  MPS, and that start does not fall into the O2 bd 8 or OH bd 12 traps at all (0.000 and
+  +0.035 mHa noiseless). On OH bd 8 its default noise stays near the trap (+2.749 → +2.723 mHa)
+  where our jitter escapes (+0.084). The OH band (bd 16 / 24 / 40) is not run yet.
+- **Noise against different starting points.** Measured for the cold start, `ci_guess='cisd'`
+  and a random dense CI vector (2026-09-25, same 25 pairs as the table above). Noiseless runs
+  ending more than 10 mHa above the best run: CISD 1, cold 9, random CI 12. CISD removes the
+  traps: O2 bd 8 +221.081 → 0.000, OH bd 12 +169.593 → +0.011, and #15's quintet (a singlet at
+  +10.6 / +3.4 mHa at M = 32 / 64). The guess that a CISD trial could be more trap-prone was
+  wrong on these cells. `project()` and `restart()` are not in this run.
 
 ## Status
 
