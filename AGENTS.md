@@ -19,5 +19,4 @@ with the PySCF interface. `README.md` covers the build and the features.
   part of the code (`qops`, `pyscf`, `mps_dets`, `python`, `examples`) or a type (`feat`, `fix`,
   `docs`, `test`, `ci`, `build`, `lint`, `chore`). Example:
   `qops: compare same-direction sweeps for convergence`.
-- Agent commits end with the harness's co-author trailer, e.g.
-  `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>`.
+- Agent commits carry `Assisted-by: <harness>:<model>` and no `Co-authored-by`.
