@@ -194,7 +194,9 @@ def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, **meta: Any) -
     for k, q in enumerate(bond_qs):
         if q is not None:
             out[f"bond{k}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
-    np.savez_compressed(Path(path), **out)
+    # Not compressed: the blocks are all nonzero doubles, which deflate by ~3 % at ~30 MB/s on
+    # one core. `load_mps` reads either.
+    np.savez(Path(path), **out)
     return head
 
 

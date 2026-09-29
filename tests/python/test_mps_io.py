@@ -88,6 +88,16 @@ def test_round_trip_is_exact(ncas, na, nb, tmp_path):
     assert got_qs == [[tuple(q) for q in bq] for bq in bond_qs]
 
 
+def test_the_file_is_stored_uncompressed(tmp_path):
+    """The blocks are nonzero doubles: deflate took ~3 % off them at ~30 MB/s on one core."""
+    import zipfile
+
+    tensors, bond_qs, _ = mps_of(6, 3, 3)
+    save_mps(tmp_path / "c.npz", tensors, bond_qs)
+    with zipfile.ZipFile(tmp_path / "c.npz") as z:
+        assert {i.compress_type for i in z.infolist()} == {zipfile.ZIP_STORED}
+
+
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_bond_tables_come_back_verbatim(ncas, na, nb, tmp_path):
     """Sector-contiguous `_qkey` order, index for index. A re-sorting loader starts against a
