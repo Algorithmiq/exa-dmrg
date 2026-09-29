@@ -28,7 +28,7 @@ A complete MPS carries its own quantum numbers: bond 0 is one-dimensional and ho
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -231,7 +231,8 @@ class Mps:
         Keeping the engine's own bases where they survive is what makes ``isometries()`` round trip
         faithfully.
         """
-        if not isinstance(state, dict):
+        owned = not isinstance(state, dict)
+        if owned:
             state = state.export_state()  # a session; anything else raises here, naming the call
         norb = int(state["norb"])
         bond = int(state["center_bond"])
@@ -260,6 +261,18 @@ class Mps:
             if have != list(want):
                 raise ValueError(f"from_engine: {what} is {have}, but the rest of the state says {list(want)}")
 
+        def isometries() -> Iterator[tuple[Any, ...]]:
+            """The export's isometries, one at a time.
+
+            An export this call made is emptied as it is read, so no dense C stays alive next to
+            the site tensor built from it.
+            """
+            isos = state["isometries"]
+            for i, item in enumerate(isos):
+                if owned:
+                    isos[i] = None
+                yield item
+
         # Bond tables here are the charge of the part to the right of the bond, which is what
         # `ci_to_mps` and the env isometries use. The engine's system bases are labelled by the charge
         # to the left, so those get subtracted from the total on the way in.
@@ -271,7 +284,7 @@ class Mps:
             # A[0..bond-1] then the centre over sites bond, bond+1 = norb-1.
             tensors[0] = edge.reshape(1, 4, 4)  # vacuum (x) orbital 0, never decimated
             bond_qs[1] = right
-            for site, c, block_qn, kept_qn in state["isometries"]:
+            for site, c, block_qn, kept_qn in isometries():
                 site = int(site)
                 db, dk = len(block_qn), len(kept_qn)
                 c = np.ascontiguousarray(c, dtype=np.float64)
@@ -294,7 +307,7 @@ class Mps:
             agree("the centre's left basis", l_qn, [(0, 0)])
             tensors[1] = psi.reshape(4, 4, mr)  # ml == 1: row = c1
             bond_qs[2] = r_qn
-            for site, c, block_qn, kept_qn in state["isometries"]:
+            for site, c, block_qn, kept_qn in isometries():
                 site = int(site)
                 db, dk = len(block_qn), len(kept_qn)
                 c = np.ascontiguousarray(c, dtype=np.float64)
@@ -313,9 +326,10 @@ class Mps:
         mps_io.check_shapes(tensors, bond_qs)  # shapes against the tables, before algebra
         # Only the sites left of the centre can be out of gauge, so a backward-ending state needs
         # one site swept and not the whole chain -- which also leaves the engine's own env bases
-        # exactly as they were rather than replacing them with equivalent ones.
+        # exactly as they were rather than replacing them with equivalent ones. In place, so a
+        # forward-ending chain is not held twice while it is swept.
         tensors, bond_qs, dropped = ci_to_mps.right_canonicalize(
-            tensors, bond_qs, from_site=(norb - 1 if sys_fresh else 1), tol=tol
+            tensors, bond_qs, from_site=(norb - 1 if sys_fresh else 1), tol=tol, in_place=True
         )
         meta.setdefault("origin", ENGINE)
         meta.setdefault("n_elec", qtot[0])

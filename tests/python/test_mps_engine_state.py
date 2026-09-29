@@ -317,18 +317,23 @@ def test_the_two_engine_routes_overlap_from_site_two_and_not_at_site_one(cell):
     assert env.origin == ENGINE_ENV and state.origin == ENGINE
 
 
-def test_the_session_itself_is_accepted_in_place_of_its_dict(cell):
+@pytest.mark.parametrize("n_sweeps,fwd", PARITY)
+def test_the_session_itself_is_accepted_in_place_of_its_dict(cell, n_sweeps, fwd):
     """`Mps.from_engine(drv)` asks the session for the state. The dict form stays for a caller
-    who wants to read `sys_fresh` or the centre as well, and the two must not diverge."""
+    who wants to read `sys_fresh` or the centre as well, and the two must not diverge. Only the
+    export it made itself is emptied as it is read; a caller's dict comes back whole."""
     import _dmrg_qops
 
     s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
     try:
-        s.compute(LOSSLESS, 2)
+        s.compute(LOSSLESS, n_sweeps)
         short = Mps.from_engine(s)
-        long = Mps.from_engine(s.export_state())
+        state = s.export_state()
+        long = Mps.from_engine(state)
     finally:
         s.cleanup()
+    assert state["sys_fresh"] == fwd
+    assert all(item is not None for item in state["isometries"]), "the caller's dict was emptied"
     assert short.origin == long.origin == ENGINE
     assert short.bond_qs == long.bond_qs
     for k, (a, b) in enumerate(zip(short.tensors, long.tensors)):

@@ -484,7 +484,12 @@ def mps_schmidt_weights(tensors: list[np.ndarray]) -> list[np.ndarray]:
 
 
 def right_canonicalize(
-    tensors: list[np.ndarray], bond_qs: list[list[QN]], from_site: int | None = None, tol: float = 1e-12
+    tensors: list[np.ndarray],
+    bond_qs: list[list[QN]],
+    from_site: int | None = None,
+    tol: float = 1e-12,
+    *,
+    in_place: bool = False,
 ) -> tuple[list[np.ndarray], list[list[QN]], float]:
     """Re-gauge a complete chain into the right-canonical form, exactly.
 
@@ -509,12 +514,19 @@ def right_canonicalize(
                    right-canonical from site ``j`` on only needs ``from_site=j-1``, and passing
                    that leaves the bonds above it -- and their bases -- untouched.
         tol:       singular values at or below this are dropped as numerical zeros.
+        in_place:  replace the entries of the given ``tensors`` list rather than of a copy, so
+                   each old site can be freed as the sweep passes it. No array is ever written.
 
-    Returns ``(tensors, bond_qs, dropped)``, all new objects. ``dropped`` is the summed squared
-    weight thrown away; on a re-gauge anything but ~0 means the chain did not have the ranks its
-    bond tables claimed.
+    Returns ``(tensors, bond_qs, dropped)``. Sites the sweep rewrites are new arrays; the ones
+    above ``from_site`` are the caller's own, not copies. ``dropped`` is the summed squared weight
+    thrown away; on a re-gauge anything but ~0 means the chain did not have the ranks its bond
+    tables claimed.
     """
-    tensors = [None if t is None else np.array(t, dtype=float) for t in tensors]
+    if not in_place:
+        tensors = list(tensors)
+    for k, t in enumerate(tensors):
+        if t is not None:
+            tensors[k] = np.asarray(t, dtype=float)
     bond_qs = [None if q is None else [(int(a), int(b)) for a, b in q] for q in bond_qs]
     norb = len(tensors)
     absent = [k for k, t in enumerate(tensors) if t is None]

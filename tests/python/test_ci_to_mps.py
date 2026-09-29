@@ -798,6 +798,36 @@ def test_regauging_from_a_site_leaves_the_bonds_above_it_alone():
         assert np.array_equal(fixed[k], tensors[k]), f"site {k} was rewritten"
 
 
+def test_regauging_copies_nothing_it_does_not_rewrite():
+    """Sites above `from_site` come back as the caller's own arrays, and no input is written. A
+    copy of the whole chain is what held `Mps.from_engine`'s export twice at D=5000."""
+    dets, vals = sector_dets(6, 3, 3, seed=4)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
+    scrambled = gauge_scramble(tensors, bond_qs, seed=9)
+    before = [t.copy() for t in scrambled]
+    fixed, _, _ = ci_to_mps.right_canonicalize(scrambled, bond_qs, from_site=3)
+    for k in range(4, 6):
+        assert fixed[k] is scrambled[k], f"site {k} was copied"
+    for k, (a, b) in enumerate(zip(scrambled, before)):
+        assert np.array_equal(a, b), f"input site {k} was written"
+
+
+def test_regauging_in_place_gives_the_same_chain_in_the_callers_list():
+    """`in_place` swaps the list's entries as the sweep goes, which is what lets each old site be
+    freed; the chain it leaves there is the one the copying call returns."""
+    dets, vals = sector_dets(6, 3, 3, seed=4)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
+    scrambled = gauge_scramble(tensors, bond_qs, seed=9)
+    ref, ref_q, _ = ci_to_mps.right_canonicalize(scrambled, bond_qs)
+    chain = list(scrambled)
+    got, got_q, _ = ci_to_mps.right_canonicalize(chain, bond_qs, in_place=True)
+    assert got is chain
+    assert got_q == ref_q
+    for k, (a, b) in enumerate(zip(got, ref)):
+        assert np.array_equal(a, b), f"site {k} differs"
+    assert all(a is not b for a, b in zip(got, scrambled)), "a site was left in place"
+
+
 def test_canonical_error_and_schmidt_weights_match_their_einsum_definitions():
     """Both run as GEMMs. The einsums they replaced are the definitions, checked here on a chain
     that is out of gauge, so the canonical error is far from zero."""

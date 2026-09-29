@@ -98,6 +98,17 @@ nb::ndarray<nb::numpy, double> dense_to_numpy(const DenseMatrix& m) {
                                           {static_cast<std::size_t>(m.rows()), static_cast<std::size_t>(m.cols())},
                                           owner);
 }
+// The same, taking the buffer over instead of copying it, so a large export is held once.
+nb::ndarray<nb::numpy, double> dense_to_numpy(DenseMatrix&& m) {
+    if (m.data().empty())
+        return dense_to_numpy(static_cast<const DenseMatrix&>(m));
+    auto* keep = new DenseMatrix(std::move(m));
+    nb::capsule owner(keep, [](void* p) noexcept { delete static_cast<DenseMatrix*>(p); });
+    return nb::ndarray<nb::numpy, double>(
+        keep->data().data(),
+        {static_cast<std::size_t>(keep->rows()), static_cast<std::size_t>(keep->cols())},
+        owner);
+}
 // Unpack the Python triples. Runs with the GIL held, before the sweep releases it.
 std::vector<MpsSite> isometries_from_list(const nb::list& iso) {
     std::vector<MpsSite> out;
@@ -555,8 +566,10 @@ NB_MODULE(_dmrg_qops, m) {
                     iso = s.export_isometries();
                 }
                 nb::list out;
-                for (const MpsSite& m : iso)
-                    out.append(nb::make_tuple(dense_to_numpy(m.c), qn_to_pairs(m.block_qn), qn_to_pairs(m.kept_qn)));
+                for (MpsSite& m : iso)
+                    out.append(nb::make_tuple(dense_to_numpy(std::move(m.c)),
+                                              qn_to_pairs(m.block_qn),
+                                              qn_to_pairs(m.kept_qn)));
                 return out;
             },
             "Export the retained MPS's right-canonical environment isometries as a list of "
@@ -574,15 +587,17 @@ NB_MODULE(_dmrg_qops, m) {
                     st = s.export_state();
                 }
                 nb::list iso;
-                for (const MpsSite& m : st.isometries)
-                    iso.append(
-                        nb::make_tuple(m.site, dense_to_numpy(m.c), qn_to_pairs(m.block_qn), qn_to_pairs(m.kept_qn)));
+                for (MpsSite& m : st.isometries)
+                    iso.append(nb::make_tuple(m.site,
+                                              dense_to_numpy(std::move(m.c)),
+                                              qn_to_pairs(m.block_qn),
+                                              qn_to_pairs(m.kept_qn)));
                 nb::dict d;
                 d["norb"] = st.norb;
                 d["center_bond"] = st.center_bond;
                 d["sys_fresh"] = st.sys_fresh;
                 d["target"] = nb::make_tuple(st.target.n, st.target.two_sz);
-                d["psi"] = dense_to_numpy(st.psi);
+                d["psi"] = dense_to_numpy(std::move(st.psi));
                 d["l_qn"] = qn_to_pairs(st.l_qn);
                 d["r_qn"] = qn_to_pairs(st.r_qn);
                 d["isometries"] = iso;
