@@ -17,15 +17,14 @@ with the PySCF interface. `README.md` covers the build and the features.
 - New work on an open PR goes in a new comment. Do not rewrite the description.
 - Commits and PR titles: `<type>(<optional scope>): <gitmoji> <description>`. Types: `feat` (minor),
   `fix` (patch), `docs`, `style`, `refactor`, `test`, `chore`; `!` for breaking changes.
-  The scope can be related to the part of the code (e.g. `qops`, `pyscf`, `mps_dets`, `python`, `examples`) or a type (`feat`, `fix`,
-  `docs`, `test`, `ci`, `build`, `lint`, `chore`). Example:
-  `qops: compare same-direction sweeps for convergence`.
+  The scope can be related to the part of the code (e.g. `qops`, `pyscf`, `mps_dets`, `python`, `examples`). Example:
+  `feat(qops): compare same-direction sweeps for convergence`.
 - Agent commits carry `Assisted-by: <harness>:<model>` and no `Co-authored-by`.
 
 ## Rules
 
 - C++20, classic return types, `clang-format` with the repository configuration.
-- snake_case for functions and variables, CamelCase for classes. Only private members end in `_`.
+- snake_case for functions and variables, CamelCase for classes. Only private data end in `_`, never methods.
 - Comments and docstrings are short and plain: say what the code does, add a reason only when it
   is not obvious. Capitals only for acronyms and identifiers. Design rationale goes in the PR or
   the issue.
