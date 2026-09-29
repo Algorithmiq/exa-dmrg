@@ -452,7 +452,13 @@ def mps_canonical_error(tensors: list[np.ndarray], side: str = "right") -> list[
     """
     out = []
     for t in tensors:
-        x = np.einsum("anb,cnb->ac", t, t) if side == "right" else np.einsum("anb,anc->bc", t, t)
+        # One GEMM per site. A plain np.einsum runs its own single-threaded loop, minutes at D=3000.
+        if side == "right":
+            m = t.reshape(t.shape[0], -1)
+            x = m @ m.T
+        else:
+            m = t.reshape(-1, t.shape[2])
+            x = m.T @ m
         out.append(float(np.abs(x - np.eye(x.shape[0])).max()))
     return out
 
@@ -471,7 +477,8 @@ def mps_schmidt_weights(tensors: list[np.ndarray]) -> list[np.ndarray]:
     e = np.ones((1, 1))
     out = [np.ones(1)]
     for t in tensors:
-        e = np.einsum("ab,anm,bnc->mc", e, t, t)
+        x = e @ t.reshape(t.shape[0], -1)  # sum_b e[a,b] t[b,n,c], rows a
+        e = t.reshape(-1, t.shape[2]).T @ x.reshape(-1, t.shape[2])  # then sum_(a,n) t[a,n,m] x[a,n,c]
         out.append(np.clip(np.linalg.eigvalsh(e)[::-1], 0.0, None))
     return out
 
@@ -565,7 +572,8 @@ def right_canonicalize(
 
         tensors[k] = t.reshape(tot, 4, dr)
         bond_qs[k] = newq
-        tensors[k - 1] = np.einsum("lnm,mj->lnj", tensors[k - 1], carry)
+        prev = tensors[k - 1]
+        tensors[k - 1] = (prev.reshape(-1, dl) @ carry).reshape(prev.shape[0], 4, tot)  # a GEMM, not einsum
 
     return tensors, bond_qs, dropped
 

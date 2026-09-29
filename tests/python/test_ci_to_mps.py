@@ -798,6 +798,21 @@ def test_regauging_from_a_site_leaves_the_bonds_above_it_alone():
         assert np.array_equal(fixed[k], tensors[k]), f"site {k} was rewritten"
 
 
+def test_canonical_error_and_schmidt_weights_match_their_einsum_definitions():
+    """Both run as GEMMs. The einsums they replaced are the definitions, checked here on a chain
+    that is out of gauge, so the canonical error is far from zero."""
+    dets, vals = sector_dets(6, 3, 3, seed=4)
+    tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
+    scrambled = gauge_scramble(tensors, bond_qs, seed=9)
+    for side, spec in (("right", "anb,cnb->ac"), ("left", "anb,anc->bc")):
+        want = [float(np.abs(x - np.eye(len(x))).max()) for x in (np.einsum(spec, t, t) for t in scrambled)]
+        assert np.allclose(mps_canonical_error(scrambled, side), want, rtol=1e-12, atol=1e-12), side
+    e = np.ones((1, 1))
+    for b, (t, w) in enumerate(zip(tensors, ci_to_mps.mps_schmidt_weights(tensors)[1:]), start=1):
+        e = np.einsum("ab,anm,bnc->mc", e, t, t)
+        assert np.allclose(w, np.clip(np.linalg.eigvalsh(e)[::-1], 0.0, None), atol=1e-12), f"bond {b}"
+
+
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_schmidt_weights_are_a_normalized_spectrum_at_every_bond(ncas, na, nb):
     """A bipartition of a normalized state, so each bond's weights sum to 1 -- and `dets_to_mps`
