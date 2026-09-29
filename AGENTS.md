@@ -15,8 +15,7 @@ with the PySCF interface. `README.md` covers the build and the features.
 
   This also holds for text an agent drafts for a person to post unchanged.
 - New work on an open PR goes in a new comment. Do not rewrite the description.
-- Commit subjects and PR titles: `<area>: <description>`, lowercase, in plain words. The area is a
-  part of the code (`qops`, `pyscf`, `mps_dets`, `python`, `examples`) or a type (`feat`, `fix`,
-  `docs`, `test`, `ci`, `build`, `lint`, `chore`). Example:
-  `qops: compare same-direction sweeps for convergence`.
+- Commits and PR titles: `<type>(<optional scope>): <gitmoji> <description>`. Types: `feat` (minor),
+  `fix` (patch), `docs`, `style`, `refactor`, `test`, `chore`; `!` for breaking changes.
+  The scope can be related to the part of the code, e.g. `qops`, `pyscf`, `mps_dets`, `python`, `examples`
 - Agent commits carry `Assisted-by: <harness>:<model>` and no `Co-authored-by`.
