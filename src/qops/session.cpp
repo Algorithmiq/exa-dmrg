@@ -26,6 +26,7 @@
 #include <utility>
 
 #include "qops/blocksparse.hpp" // kSiteQN — the trivial edge-isometry quantum numbers
+#include "qops/cuda_gemm.hpp"   // gpu_set_device
 #include "qops/mpi.hpp"
 
 namespace dmrg {
@@ -250,6 +251,38 @@ MpsState QopsSession::export_state() {
     out.r_qn = want_sys ? st_.vac.qn : inner;
     out.psi = st_.psi0.to_dense(4 * static_cast<int>(out.l_qn.size()), 4 * static_cast<int>(out.r_qn.size()));
     return out;
+}
+
+MpsChain QopsSession::chain() const {
+    if (!st_.valid() || st_.psi0.empty())
+        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+    const int K = st_.K;
+    if (K < 4)
+        throw std::runtime_error("QopsSession: overlap needs at least 4 orbitals, got " + std::to_string(K));
+    // As in export_state(): away from a chain end the other side holds stale isometries.
+    if (st_.psi_bond != (st_.psi_fwd ? K - 2 : 0))
+        throw std::runtime_error("QopsSession: overlap expects the retained centre at bond "
+                                 + std::to_string(st_.psi_fwd ? K - 2 : 0) + ", found bond "
+                                 + std::to_string(st_.psi_bond));
+    const SessionState* st = &st_;
+    const bool sys = st_.psi_fwd;
+    auto iso = [st, sys](int k) -> std::shared_ptr<const BlockC> {
+        if (st->use_ooc)
+            return std::make_shared<const BlockC>(st->pager->load_blockc(sys ? "Cs" : "Ce", k));
+        const std::vector<BlockC>& v = sys ? st->CsysBc : st->CenvBc;
+        if (k < 0 || k >= static_cast<int>(v.size()))
+            return nullptr;
+        return std::shared_ptr<const BlockC>(std::shared_ptr<const BlockC>(), &v[static_cast<std::size_t>(k)]);
+    };
+    return MpsChain(K, SZ(st_.n_elec, st_.two_sz), sys, &st_.psi0, iso);
+}
+
+double QopsSession::overlap(const MpsChain& a, const MpsChain& b, int gpu) const {
+    const bool use_gpu = gpu < 0 ? opts_.gpu : gpu != 0;
+    // The device the run would pick, for a session that has not run yet (see run_dmrg_qops).
+    if (use_gpu && opts_.gpu_device >= 0)
+        gpu_set_device(opts_.gpu_device);
+    return mps_overlap(a, b, use_gpu);
 }
 
 namespace {

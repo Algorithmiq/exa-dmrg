@@ -144,6 +144,84 @@ std::vector<MpsSite> isometries_from_list(const nb::list& iso) {
     return out;
 }
 
+// export_state()'s dict back into MpsState, for an overlap operand. Runs with the GIL held.
+MpsState state_from_dict(const nb::dict& d, const char* which) {
+    const auto need = [&](const char* key) {
+        if (!d.contains(key))
+            throw std::invalid_argument(std::string("overlap: ") + which + " has no '" + key
+                                        + "' (expected export_state()'s dict)");
+        return d[key];
+    };
+    const auto dense = [](nb::handle h) {
+        const Arr2 a = nb::cast<Arr2>(h);
+        return DenseMatrix(static_cast<int>(a.shape(0)),
+                           static_cast<int>(a.shape(1)),
+                           std::vector<double>(a.data(), a.data() + a.shape(0) * a.shape(1)));
+    };
+    MpsState s;
+    s.norb = nb::cast<int>(need("norb"));
+    s.center_bond = nb::cast<int>(need("center_bond"));
+    s.sys_fresh = nb::cast<bool>(need("sys_fresh"));
+    const auto t = nb::cast<std::pair<int, int>>(need("target"));
+    s.target = SZ{t.first, t.second};
+    s.psi = dense(need("psi"));
+    s.l_qn = qn_from_pairs(nb::cast<QnList>(need("l_qn")));
+    s.r_qn = qn_from_pairs(nb::cast<QnList>(need("r_qn")));
+    const nb::list iso = nb::cast<nb::list>(need("isometries"));
+    for (std::size_t i = 0; i < iso.size(); ++i) {
+        const nb::tuple e = nb::cast<nb::tuple>(iso[i]);
+        if (e.size() != 4)
+            throw std::invalid_argument(std::string("overlap: ") + which + "'s isometry " + std::to_string(i)
+                                        + " is not a (site, C, block_qn, kept_qn) tuple");
+        MpsSite m;
+        m.site = nb::cast<int>(e[0]);
+        m.c = dense(e[1]);
+        m.block_qn = qn_from_pairs(nb::cast<QnList>(e[2]));
+        m.kept_qn = qn_from_pairs(nb::cast<QnList>(e[3]));
+        s.isometries.push_back(std::move(m));
+    }
+    return s;
+}
+
+// One overlap operand: a session read in place, or a state from outside.
+struct OverlapSide {
+    QopsSession* session = nullptr;
+    MpsState state;
+    std::optional<std::vector<int>> order;
+};
+OverlapSide overlap_side(nb::handle x, const char* which) {
+    OverlapSide out;
+    if (nb::isinstance<QopsSession>(x)) {
+        out.session = nb::cast<QopsSession*>(x);
+        return out;
+    }
+    nb::object d = nb::borrow<nb::object>(x);
+    if (!nb::isinstance<nb::dict>(d) && nb::hasattr(d, "export_state"))
+        d = d.attr("export_state")(); // an Mps
+    if (!nb::isinstance<nb::dict>(d))
+        throw nb::type_error((std::string("overlap: ") + which
+                              + " is not a Dmrg, an export_state() dict, or an object with export_state()")
+                                 .c_str());
+    const nb::dict dd = nb::cast<nb::dict>(d);
+    out.state = state_from_dict(dd, which);
+    if (dd.contains("order") && !dd["order"].is_none())
+        out.order = nb::cast<std::vector<int>>(dd["order"]);
+    return out;
+}
+
+// Both operands into chains and the contraction, for Dmrg.overlap and the free overlap().
+// gpu: 1/0, or -1 for the session's setting (the free function passes it resolved).
+double overlap_of(nb::handle a, nb::handle b, const QopsSession* s, int gpu, double tol) {
+    OverlapSide A = overlap_side(a, "a"); // needs the GIL
+    OverlapSide B = overlap_side(b, "b");
+    if (A.order && B.order && *A.order != *B.order)
+        throw std::invalid_argument("overlap: a and b are in different orbital orders");
+    nb::gil_scoped_release rel;
+    const MpsChain ca = A.session ? A.session->chain() : MpsChain::from_state(A.state, tol);
+    const MpsChain cb = B.session ? B.session->chain() : MpsChain::from_state(B.state, tol);
+    return s ? s->overlap(ca, cb, gpu) : mps_overlap(ca, cb, gpu != 0);
+}
+
 // Dense integral arrays → FCIDUMP (chemist notation). Shared by the free-function entries and
 // the Dmrg session class.
 FCIDUMP fd_from_arrays(const Arr2& h1e, const Arr4& g2e, double ecore, int n_elec, int two_sz) {
@@ -665,6 +743,22 @@ NB_MODULE(_dmrg_qops, m) {
             "`noise` is compute()'s per-sweep schedule: a trial MPS CHOOSES the starting basin, it "
             "does not give the sweeps a way to leave one.")
         .def(
+            "overlap",
+            [](const QopsSession& s, nb::object a, nb::object b, std::optional<bool> gpu, double tol) {
+                return overlap_of(a, b, &s, gpu ? static_cast<int>(*gpu) : -1, tol);
+            },
+            nb::arg("a"),
+            nb::arg("b"),
+            nb::arg("gpu") = std::optional<bool>(),
+            nb::arg("tol") = 1e-10,
+            "<a|b> of two MPS, computed in the engine on its block-sparse form. Each of a and b is "
+            "a Dmrg (its retained state, read in place; OOC included), a dict in export_state()'s "
+            "form, or an object with export_state(), such as a stored Mps. Runs on this session's "
+            "device when it has gpu=True and one is present, else on the host; gpu= overrides. "
+            "Signed and not normalized. States in different (N, 2Sz) sectors give 0; different "
+            "orbital counts, or two recorded orbital orders that differ, raise. A stored state is "
+            "checked first, and an entry outside its sector above tol raises. Not collective.")
+        .def(
             "make_rdm1",
             [](QopsSession& s) {
                 const RdmResults* r;
@@ -776,6 +870,18 @@ NB_MODULE(_dmrg_qops, m) {
             },
             "Drop the retained MPS (frees RAM and removes the OOC scratch directory).")
         .def("has_mps", &QopsSession::has_mps, "Whether a converged MPS is currently retained.");
+
+    m.def(
+        "overlap",
+        [](nb::object a, nb::object b, std::optional<bool> gpu, double tol) {
+            return overlap_of(a, b, nullptr, gpu ? static_cast<int>(*gpu) : 1, tol);
+        },
+        nb::arg("a"),
+        nb::arg("b"),
+        nb::arg("gpu") = std::optional<bool>(),
+        nb::arg("tol") = 1e-10,
+        "Dmrg.overlap without a session: <a|b> in the engine, on the current device when one is "
+        "present (gpu=False for the host). What Mps.overlap calls.");
 
     // Peak device memory observed so far this process (MiB; 0 without CUDA). Readable mid-run
     // (e.g. from a timeout/SIGTERM handler) since the peak is reached at the first full-M bonds.

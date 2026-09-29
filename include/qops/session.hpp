@@ -17,6 +17,7 @@
 #include "qops/blockvec.hpp"
 #include "qops/dmrg_qops.hpp"
 #include "qops/measure.hpp"
+#include "qops/overlap.hpp"
 #include "qops/qops.hpp"
 #include "qops/rdm.hpp"
 #include "qops/renorm_bs.hpp"
@@ -178,6 +179,16 @@ public:
                      double e_conv = 0.0,
                      double tol = 1e-10,
                      std::vector<double> noise = {});
+
+    // The retained MPS as mps_overlap reads it: in place, through the pager under OOC, nothing
+    // copied or densified. Valid until the session's state changes. Throws without one, and on a
+    // centre that is not at a chain end.
+    MpsChain chain() const;
+
+    // ⟨a|b⟩ in the engine (qops/overlap.hpp). Either side can be this session's chain(), another
+    // session's, or MpsChain::from_state() of a stored state. gpu: 1 or 0, or -1 for this
+    // session's own setting. Not collective: each rank computes it from its own copy.
+    double overlap(const MpsChain& a, const MpsChain& b, int gpu = -1) const;
 
     // On-demand observables of the retained MPS (one shared measurement pass, lazy and cached
     // until the next compute()/cleanup()). Throws without a retained state.

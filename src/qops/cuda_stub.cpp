@@ -1,5 +1,6 @@
 #include "qops/cuda_comp.hpp"
 #include "qops/cuda_gemm.hpp"
+#include "qops/cuda_overlap.hpp"
 
 #include <array>
 #include <cstddef>
@@ -376,6 +377,17 @@ std::size_t gpu_adaptive_uv_budget_doubles(std::size_t) {
 void gpu_bs_set_external_resident_bytes(std::size_t) {}
 std::size_t gpu_bs_external_resident_bytes() {
     return 0;
+}
+
+// mps_overlap takes the host path whenever cuda_available() is false, so these are unreachable.
+struct GpuOverlap::Impl {};
+GpuOverlap::GpuOverlap(const std::vector<double>&) : impl_(nullptr) {
+    throw std::runtime_error("GpuOverlap: built without CUDA support");
+}
+GpuOverlap::~GpuOverlap() = default;
+void GpuOverlap::site(const std::vector<double>&, std::size_t, std::size_t, const std::vector<OverlapTask>&) {}
+std::vector<double> GpuOverlap::env() const {
+    return {};
 }
 
 } // namespace dmrg
