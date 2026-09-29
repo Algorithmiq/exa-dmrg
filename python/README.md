@@ -816,6 +816,7 @@ Mps.from_isometries(export_isometries(), norb)     # a basis — see below; it w
 mps.isometries()      mps.save(path)         # what trial_mps takes; the file
 mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
 mps.to_quimb()      Mps.from_quimb(tn)     # a quimb MPS of symmray arrays
+mps.overlap(other)  drv.overlap(a, b)      # <a|b> in the engine; runs, stored states, or mixed
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
 mps.order           # site k holds original orbital order[k], or None for orbital order
 mps.sparsity()      mps.canonical_error()  mps.fci_dim()
@@ -886,6 +887,22 @@ H2O/STO-3G at `max_bond = 64` that is `[1, 4, 64, 64, 64, 16, 4, 1]` against
 `[1, 4, 16, 29, 19, 16, 4, 1]` for the same state. Both are right-canonical, the energies agree to
 1e-14 and the Schmidt spectra agree bond for bond; `ci_to_mps.mps_schmidt_weights(tensors)` shows
 the padding as zeros at the tail of a bond.
+
+**Overlaps run in the engine, not here.** `drv.overlap(a, b)` takes two runs, two stored states or
+one of each, and contracts them on the engine's own block-sparse form: a run is read in place (its
+isometries and centre, from the pager under OOC), a stored state is copied in once through
+`Mps.export_state()`, and nothing is densified. It runs on the session's GPU when there is one.
+`mps.overlap(other)` is the same call without a session. The typical use is a lower bond dimension
+against a higher one:
+
+```python
+lo = Mps.load('d500.mps.npz')
+drv.compute(max_bond=1200, n_sweeps=20)
+drv.overlap(lo, drv)                          # signed and not normalized; both are normalized here
+```
+
+Different `(N, 2Sz)` gives 0. Different orbital counts raise, and so do two recorded orbital orders
+that differ; an unrecorded order cannot be checked.
 
 **`to_fcivec` has a size guard**, because it walks every site once per (α, β) string pair — 4,900
 pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` overrides it, and
