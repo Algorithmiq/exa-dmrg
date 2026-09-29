@@ -170,7 +170,8 @@ Rules of thumb:
 
 The regression gate is `tests/python/test_noise_escape.py`: the issue's OH CAS(6,7) ladder
 reaches CASCI at every bond dimension of the trapped band, the same schedule reproduces to the
-bit, and `e_conv` cannot stop a run before its schedule has run out. The same file gates the
+bit, a noiseless run that sits on an exact excited eigenstate (O2 bd = 8) must leave it, and
+`e_conv` cannot stop a run before its schedule has run out. The same file gates the
 PySCF side (`DMRGCI.noise`), including that the schedule survives the `ci_guess` path.
 
 A schedule is not universally an improvement — one measured cell converges to a quintet with

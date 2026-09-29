@@ -13,13 +13,13 @@ The two published reproducers, used as the regression gate for the `noise` sched
   Guess as well as enrich the density matrix. With a decaying schedule, every bond dimension
   in the issue's table must reach CASCI to eigh-level accuracy.
 
-- N2 / STO-3G / CAS(6,6) at bd = 8, a heavily truncated regime with several competing
-  basins. No schedule makes M = 8 exact; the gate is that noise finds a strictly lower
-  fixed point than the noiseless run (variationally comparable — every result is an upper
-  bound), rather than a specific number.
+- O2 triplet / STO-3G / CAS(8,6) at bd 8, whose noiseless run sits on an exact excited
+  eigenstate (the second, 221 mHa up). The schedule must leave it.
 
-Both cases pin determinism too: the same schedule twice must give the same energy to the
-bit (the noise is hash- and operator-built — there is no RNG state anywhere).
+A truncated cell is no gate for the schedule: noise is not bound to beat a noiseless run that
+is not trapped, and which of two truncated fixed points a run reaches follows the integral
+bytes (#15). The OH band pins determinism too: the same schedule twice must give the same
+energy to the bit (the noise is hash- and operator-built — there is no RNG state anywhere).
 
 A third gate covers the interaction with `e_conv`, which is the way a schedule silently fails
 to run: the criterion compares consecutive sweeps and two noisy ones can coincide, so before
@@ -33,12 +33,16 @@ from pyscf import ao2mo, gto, lib, mcscf, scf
 
 # Pin the thread count for the whole module: under threaded BLAS, pyscf's integral
 # transformation is not byte-reproducible (issue #6) and WHICH basin a heavily truncated run
-# lands in follows the integral bytes — the N2 gate below compares two basins and needs the
-# issue's own reproducibility condition ("pin OMP_NUM_THREADS=1 first") to be a property of the
-# code rather than of the launcher environment.
+# lands in follows the integral bytes — the trap gates below need the issue's own
+# reproducibility condition ("pin OMP_NUM_THREADS=1 first") to be a property of the code rather
+# than of the launcher environment.
 lib.num_threads(1)
 
 NOISE = [1e-3] * 4 + [1e-4] * 2 + [1e-5] * 2
+
+
+def _where(e, s2, e_casci):
+    return "E - E(casci) = %+.3e Ha, <S^2> = %.3f" % (e - e_casci, s2)
 
 
 def _cas_ints(atom, basis, spin, ncas, nelecas):
@@ -68,17 +72,17 @@ class OhTrapBand(unittest.TestCase):
         d = q.Dmrg(self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1)
         try:
             e, _dw = d.compute(bd, 30, e_conv=1e-10, noise=noise)
+            return e, d.measure_s2()
         finally:
             d.cleanup()
-        return e
 
     def test_noise_reaches_casci_across_the_band(self):
         # Includes every trapped AND every clean point of the issue's ladder: the schedule
         # must fix the trapped ones without degrading the exact ones.
         for bd in (16, 24, 32, 40, 48):
             with self.subTest(bd=bd):
-                e = self._run(bd, NOISE)
-                self.assertLess(abs(e - self.e_casci), 1e-8)
+                e, s2 = self._run(bd, NOISE)
+                self.assertLess(abs(e - self.e_casci), 1e-8, _where(e, s2, self.e_casci))
 
     def test_deterministic(self):
         # No RNG state anywhere: the same schedule is the same run, to the bit. The bond dimension
@@ -86,26 +90,37 @@ class OhTrapBand(unittest.TestCase):
         # 16 instead of 40 this test moved 57.3 s -> 56.9 s. The schedule forces >= len(NOISE) + 2
         # sweeps whatever M is, and on a 7-orbital cell the per-bond work is far below the
         # per-launch overhead, so the sweep count is the cost and M is noise in it.
-        e1 = self._run(40, NOISE)
-        e2 = self._run(40, NOISE)
+        e1, _ = self._run(40, NOISE)
+        e2, _ = self._run(40, NOISE)
         self.assertEqual(e1, e2)
 
 
 @requires_engine
-class N2HardTruncation(unittest.TestCase):
-    """bd = 8 cannot be exact; noise must land strictly below the noiseless fixed point."""
+class O2ExcitedStateTrap(unittest.TestCase):
+    """O2 triplet / STO-3G / CAS(8,6) at bd 8: the noiseless run sits on the second eigenstate.
 
-    def test_noise_improves_the_bd8_fixed_point(self):
+    It replaces a gate that asked noise to beat the noiseless run on a truncated N2 cell, which
+    noise does not guarantee (#15). Here the noiseless fixed point is an exact excited
+    eigenstate, 221 mHa up, so the claim has an exact target.
+    """
+
+    def test_noise_leaves_the_excited_state(self):
         import _dmrg_qops as q
 
-        h1e, g2e, ecore, _ = _cas_ints("N 0 0 0; N 0 0 1.1", "sto-3g", 0, 6, 6)
-        d = q.Dmrg(h1e, g2e, ecore, 6, 0, gpu=True, n_threads=1)
+        h1e, g2e, ecore, e_casci = _cas_ints("O 0 0 0; O 0 0 1.21", "sto-3g", 2, 6, 8)
+        d = q.Dmrg(h1e, g2e, ecore, 8, 2, gpu=True, n_threads=1)
         try:
             e_plain, _ = d.compute(8, 30, e_conv=1e-10)
-            e_noise, _ = d.compute(8, 30, e_conv=1e-10, noise=[1e-5] * 8)
+            s2_plain = d.measure_s2()
+            if e_plain - e_casci < 0.1:
+                self.skipTest("bd 8 did not trap in this process (%s)" % _where(e_plain, s2_plain, e_casci))
+            e_noise, _ = d.compute(8, 30, e_conv=1e-10, noise=NOISE)
+            s2_noise = d.measure_s2()
         finally:
             d.cleanup()
-        self.assertLess(e_noise, e_plain - 1e-4)
+        msg = _where(e_noise, s2_noise, e_casci)
+        self.assertLess(e_noise - e_casci, 0.01, msg)
+        self.assertAlmostEqual(s2_noise, 2.0, delta=0.01, msg=msg)
 
 
 @requires_engine
