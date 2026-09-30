@@ -1,13 +1,17 @@
 name: Set up a gpu-dmrg CI environment
-description: Install system and Python dependencies for gpu-dmrg builds and tests.
+description: >-
+  Install just, uv, the system packages and the CUDA toolchain. Installs tools,
+  not commands: anything a developer also runs belongs in the justfile.
 
 inputs:
   python-version:
-    description: Python version to install.
+    description: Python version handed to setup-uv.
     required: false
     default: "3.11"
   cache-suffix:
-    description: Cache key suffix for the uv cache.
+    description: >-
+      setup-uv cache key suffix. Must differ per build configuration, or a
+      restored cache carries a wheel built for another one.
     required: true
   use-cuda:
     description: Whether the job requires a CUDA toolchain.
@@ -17,10 +21,8 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: ${{ inputs.python-version }}
+    - name: Install just
+      uses: extractions/setup-just@v4.0.0
 
     - name: Install the latest version of uv
       uses: astral-sh/setup-uv@v10.0.1
@@ -118,15 +120,3 @@ runs:
           echo "CUDAHOSTCXX=/usr/bin/g++-12"
           echo "LD_LIBRARY_PATH=$cuda_lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         } >> "$GITHUB_ENV"
-
-    - name: Install Python dependencies
-      shell: bash
-      run: |
-        set -euo pipefail
-        uv pip install --system \
-          nanobind \
-          numpy \
-          scipy \
-          "pyscf>=2.5" \
-          mpi4py \
-          pytest

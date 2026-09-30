@@ -76,8 +76,9 @@ jobs:
           cmake --version
           ninja --version
           "${CXX:-c++}" --version
-          python --version
           mpirun --version | head -n 1
+          uv --version
+          just --version
 
       - name: Show CUDA environment
         if: matrix.use-cuda == 'ON'
@@ -87,29 +88,19 @@ jobs:
           nvcc --version
           nvidia-smi
 
-      - name: Configure
+      - name: Build and install the package
         shell: bash
         env:
-          CMAKE_EXTRA_ARGS: ${{ matrix.cmake-extra-args }}
-        run: |
-          set -euo pipefail
-          args=(-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DUSE_CUDA=${{ matrix.use-cuda }}")
-          if [[ -n "$CMAKE_EXTRA_ARGS" ]]; then
-            args+=("$CMAKE_EXTRA_ARGS")
-          fi
-          cmake "${args[@]}"
+          CMAKE_ARGS: -DUSE_CUDA=${{ matrix.use-cuda }} ${{ matrix.cmake-extra-args }}
+        run: just build
 
-      - name: Build
+      - name: Show where the package is loaded from
         shell: bash
-        run: |
-          set -euo pipefail
-          cmake --build build
+        run: just info
 
       - name: Run tests
         shell: bash
-        run: |
-          set -euo pipefail
-          ctest --test-dir build --output-on-failure --no-tests=error --output-junit build/ctest-results.xml
+        run: just ctest --output-junit ctest-results.xml
 
       - name: Upload test artifacts
         if: always()
@@ -118,7 +109,6 @@ jobs:
           name: ${{ matrix.artifact-suffix }}
           if-no-files-found: ignore
           path: |
-            build/ctest-results.xml
-            build/Testing/**
-            build/CMakeFiles/CMakeOutput.log
-            build/CMakeFiles/CMakeError.log
+            build/editable/Release/ctest-results.xml
+            build/editable/Release/Testing/**
+            build/editable/Release/CMakeFiles/CMakeConfigureLog.yaml
