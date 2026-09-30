@@ -183,7 +183,6 @@ target_link_libraries(_dmrg_qops PRIVATE dmrg_qops)
 # Only a scikit-build-core build installs, into the top of site-packages.
 if(SKBUILD)
   install(TARGETS _dmrg_mpo _dmrg_qops LIBRARY DESTINATION .)
-  install(FILES python/gpu_dmrg_scf.py DESTINATION .)
 endif()
 
 # --- Tests -------------------------------------------------------------------

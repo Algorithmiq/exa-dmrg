@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core>=0.11", "nanobind>=2.0", "cmake>=3.18", "ninja>=1.11"]
+requires = ["nanobind>=2.0", "scikit-build-core>=1.0.3,<2"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -20,12 +20,13 @@ Homepage = "https://github.com/Algorithmiq/gpu-dmrg"
 "Bug Tracker" = "https://github.com/Algorithmiq/gpu-dmrg/issues"
 
 [dependency-groups]
-# nanobind is a build dependency: the CMake configure calls `-m nanobind --cmake_dir`.
+# The build dependencies too: the CMake configure calls `-m nanobind --cmake_dir`, and a build
+# without isolation (`just build-dev`) runs scikit-build-core, CMake and Ninja from this venv.
 dev = [
   "prek>=0.4",
   "ruff==0.15.20",
   "pytest>=8.0",
-  "scikit-build-core>=0.11",
+  "scikit-build-core>=1.0.3,<2",
   "nanobind>=2.0",
   "cmake>=3.18",
   "ninja>=1.11",
@@ -43,7 +44,8 @@ cache-keys = [
   { file = "src/**/CMakeLists.txt" },
   { file = "include/**/*.{h,hpp}" },
   { file = "src/**/*.{cpp,cu}" },
-  { file = "python/**/*.py" },
+  { file = "tests/CMakeLists.txt" },
+  { file = "tests/*.cpp" },
   { file = "tests/**/*.py" },
   { file = "tools/**/*.py" },
 ]
@@ -55,11 +57,22 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 
 [tool.scikit-build]
-cmake.version = ">=3.18"
-# pip builds the two modules only.
-cmake.define.DMRG_ENABLE_TESTS = false
+# Hold the configuration to the scikit-build-core that build-system.requires names.
+minimum-version = "build-system.requires"
+# A persistent tree: rebuilds are incremental, and ctest runs in build/editable/Release.
+build-dir = "build/{state}/{build_type}"
+cmake.version = "CMakeLists.txt"
+cmake.build-type = "Release"
+ninja.make-fallback = false
 # Copied into the wheel, and served from the source tree by an editable install.
 wheel.packages = ["python/gpu_dmrg"]
+wheel.force-include = { "python/gpu_dmrg_scf.py" = "gpu_dmrg_scf.py" }
+# A wheel builds the two modules only; an editable build adds the test suite.
+cmake.define.DMRG_ENABLE_TESTS = false
+
+[[tool.scikit-build.overrides]]
+if.state = "editable"
+cmake.define.DMRG_ENABLE_TESTS = true
 
 [tool.ruff]
 target-version = "py311"
