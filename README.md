@@ -92,8 +92,13 @@ OpenBLAS, and (optionally) a CUDA toolkit.
 CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" pip install -e ".[scf]"
 ```
 
-For the tightest C++ edit/build/test loop, keep the manual CMake build; the editable Python
-package still finds a sibling `build/` directory as a fallback:
+The editable install serves the Python sources from the checkout, but `_dmrg_qops` and
+`_dmrg_mpo` are the copies it built: rerun it after each C++ change.
+
+The manual CMake build below is the other way to work. Do not mix the two in one venv: with the
+editable install present, `_dmrg_qops` always comes from the install, whatever `PYTHONPATH`,
+`QOPS_MODULEPATH` or `module_path` say. Without the install, the test suite puts `python/` on the
+path by itself, and the Python package finds `build/` next to `python/`.
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \

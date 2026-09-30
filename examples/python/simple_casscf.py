@@ -1,16 +1,16 @@
 """Smallest possible DMRG-CASSCF: O2 triplet, CAS(6,8), against pyscf's own CASSCF.
 
-No sys.path insert and no PYTHONPATH needed — install the interface once with
+No sys.path insert and no PYTHONPATH needed — install the package once with
 
     CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" .venv/bin/pip install -e ".[scf]"
 
-after which `import gpu_dmrg_scf` works from anywhere, and the module locates the
-`_dmrg_qops` extension in the repo's build/ directory by itself. Then just
+after which `import gpu_dmrg_scf` works from anywhere, with the `_dmrg_qops` the install
+built. Rerun it after each C++ change. Then just
 
     OMP_NUM_THREADS=4 .venv/bin/python -u examples/python/simple_casscf.py
 
-For the manual CMake loop instead, keep an editable root install and point `QOPS_MODULEPATH`
-at the build directory (or leave it as the repo-local `build/` fallback).
+With a manual CMake build in build/ instead, keep the package out of the venv (an installed
+`_dmrg_qops` shadows the one in build/) and run with `PYTHONPATH=python`.
 
 """
 

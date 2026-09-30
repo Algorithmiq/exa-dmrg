@@ -61,9 +61,11 @@ pip install ".[scf]"   # add numpy / pyscf / mpi4py / scipy for this interface
 Forward CMake options through `CMAKE_ARGS`, e.g.
 `CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" pip install ".[scf]"`.
 
-For development, `pip install -e ".[scf]"` keeps the Python sources editable, and the module still
-locates a sibling `build/` directory as a fallback when you prefer a manual `cmake -S . -B build`
-loop. Full instructions, including the CUDA/host-compiler pinning and the `QOPS_MODULEPATH` override, are in
+For development, `pip install -e ".[scf]"` keeps the Python sources editable; rerun it after each
+C++ change. A manual `cmake -S . -B build` build is the other way to work, in a venv without the
+package: with the editable install present, `_dmrg_qops` always comes from the install, whatever
+`QOPS_MODULEPATH`, `module_path` or `PYTHONPATH` say. Full instructions, including the
+CUDA/host-compiler pinning, are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md).
 
 The engine is **GPU-only by design** through this interface: `gpu = True` is hardcoded and passed

@@ -13,8 +13,8 @@ The normal install is now the repo root:
 | the compiled extensions + Python package | `pip install .` |
 | the PySCF interface runtime dependencies | `pip install ".[scf]"` |
 
-For development, use `pip install -e ".[scf]"`. The manual CMake build remains useful for rapid
-C++ iteration, and the Python package still falls back to a sibling `build/` directory.
+For development, use `pip install -e ".[scf]"` and rerun it after each C++ change, or build
+with CMake by hand (§2) in a venv without the package. Do not mix the two: see §3.
 
 > **Looking for the user-facing documentation?** The rendered
 > **[PySCF interface](../docs/pyscf.qmd)** chapter of the docs site is the narrative reference —
@@ -75,11 +75,9 @@ cmake --build build --target _dmrg_qops -j8
 
 Success looks like `build/_dmrg_qops.cpython-3XX-<platform>.so`.
 
-Pair that with an editable root install when you want Python edits to stay live:
-
-```bash
-.venv/bin/pip install -e ".[scf]"
-```
+Keep the package out of this venv: an installed `_dmrg_qops` shadows the one in `build/` (§3).
+Put `python/` on the path instead, e.g. `PYTHONPATH=$PWD/python`; the test suite does that by
+itself.
 
 **One package, six modules.** The split rule is that code stays in `gpu_dmrg.scf` only if it
 touches a PySCF API *and* is part of the fcisolver surface; everything else has its own file,
@@ -141,13 +139,16 @@ parser that places values by permutational symmetry rather than replaying the wr
 The interface imports the extension lazily, on the first `kernel()` call, searching in
 this order:
 
-1. an ordinary `import _dmrg_qops` — i.e. already on `PYTHONPATH`;
+1. an ordinary `import _dmrg_qops` — installed with the package, or already on `PYTHONPATH`;
 2. the `DMRGCI.module_path` attribute;
 3. the `QOPS_MODULEPATH` environment variable;
-4. **`<repo>/build`**, resolved relative to `gpu_dmrg_scf.py`.
+4. **`<repo>/build`**, resolved relative to `gpu_dmrg/utils.py`.
 
-Step 4 is why a plain checkout needs no environment variables at all. Use `QOPS_MODULEPATH`
-when the build tree lives somewhere else (a container image, a shared scratch build).
+With the package installed, step 1 always succeeds and steps 2-4 never run. An editable install
+also wins over `PYTHONPATH`: its finder runs before `sys.path` is searched. Without the install,
+step 4 is why a checkout with `python/` on the path needs no other variable. Use
+`QOPS_MODULEPATH` when the build tree lives somewhere else (a container image, a shared scratch
+build).
 
 ## 4. Verify
 
@@ -920,10 +921,15 @@ energy-reconstruction invariant before trusting a gradient; the snippet is in §
 running a different interpreter than the one you installed into. Check with
 `python -c "import sys; print(sys.executable)"`.
 
-**`ImportError: _dmrg_qops is not importable`** — step 1 was skipped or the `.so` is
-elsewhere. The message lists every directory that was searched. Note that a *sandboxed* or
-container build can report success while leaving no artifact behind: confirm with
-`ls build/*.so` before believing it.
+**`ImportError: _dmrg_qops is not importable`** — the package is not installed (§1) and no
+build tree holds the `.so` (§2), or it is elsewhere. The message lists every directory that was
+searched. Note that a *sandboxed* or container build can report success while leaving no
+artifact behind: confirm with `ls build/*.so` before believing it.
+
+**A C++ change has no effect** — the package is installed, so `_dmrg_qops` is the copy the
+install built, not the one in `build/` (§3). Rerun the install, or remove the package from the
+venv to use the manual build. `python -c "import _dmrg_qops; print(_dmrg_qops.__file__)"` shows
+which one is loaded.
 
 **`TypeError` from `DMRGCI(mol, 6, 8)`** — a signature trap. `DMRGCI` is the fcisolver and
 its signature is `DMRGCI(mol=None, max_bond=1000, e_conv=1e-7, ...)`, so that call silently
