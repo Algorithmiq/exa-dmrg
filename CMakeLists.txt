@@ -187,5 +187,8 @@ if(SKBUILD)
 endif()
 
 # --- Tests -------------------------------------------------------------------
-enable_testing()
-add_subdirectory(tests)
+option(DMRG_ENABLE_TESTS "Build the C++ tests and register the ctest suite" ON)
+if(DMRG_ENABLE_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

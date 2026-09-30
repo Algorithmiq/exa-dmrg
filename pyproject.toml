@@ -54,6 +54,8 @@ python_files = ["test_*.py"]
 
 [tool.scikit-build]
 cmake.version = ">=3.18"
+# pip builds the two modules only.
+cmake.define.DMRG_ENABLE_TESTS = false
 # Copied into the wheel, and served from the source tree by an editable install.
 wheel.packages = ["python/gpu_dmrg"]
 
