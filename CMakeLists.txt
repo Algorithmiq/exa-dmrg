@@ -191,12 +191,6 @@ install(TARGETS _dmrg_mpo _dmrg_qops
   LIBRARY DESTINATION "${_dmrg_python_install_dir}"
   RUNTIME DESTINATION "${_dmrg_python_install_dir}"
 )
-install(DIRECTORY python/gpu_dmrg
-  DESTINATION "${_dmrg_python_install_dir}"
-  FILES_MATCHING
-  PATTERN "*.py"
-  PATTERN "py.typed"
-)
 install(FILES python/gpu_dmrg_scf.py DESTINATION "${_dmrg_python_install_dir}")
 
 # --- Tests -------------------------------------------------------------------
