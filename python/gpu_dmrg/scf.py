@@ -30,7 +30,8 @@ swaps in Block/StackBlock. This module is the interface and nothing else: the
 The solver runs the engine **in-process** — it imports ``_dmrg_qops`` on the first
 ``kernel()`` call and keeps the converged MPS alive in the session, so the RDMs and
 ⟨S²⟩ that PySCF asks for afterwards are measured against the state that produced the
-energy. Point ``QOPS_MODULEPATH`` (or ``PYTHONPATH``) at the build tree.
+energy. ``pip install .`` installs the extension; ``_import_qops`` says how a manual build is
+found.
 
 Always the GPU engine: ``gpu=True`` is passed explicitly to ``_dmrg_qops.Dmrg``
 rather than left to ``DMRG_QOPS_GPU``, which several session code paths ignore.
@@ -132,9 +133,9 @@ if TYPE_CHECKING:
     from pyscf.lib.logger import Logger
     from pyscf.scf.hf import SCF
 
-# The engine handle `_import_qops()` returns: a nanobind class out of the CMake-built
-# `_dmrg_qops`, which is a build artifact rather than a distributable wheel and so is not
-# importable at type-check time either. See `CASObject` in utils.py for the same reasoning.
+# The engine handle `_import_qops()` returns: a nanobind class out of `_dmrg_qops`, which ships
+# no type stubs and need not be built where the type check runs. See `CASObject` in utils.py
+# for the same reasoning.
 Session = Any
 
 __all__ = [

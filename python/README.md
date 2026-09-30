@@ -101,9 +101,10 @@ and tested on a machine with neither.
 
 `gpu_dmrg_scf` stays as a top-level shim: it rebinds `sys.modules` to `gpu_dmrg.scf`, so
 `import gpu_dmrg_scf` hands back that same module object and every existing import, attribute
-and `mock.patch.object` keeps working. It is the only top-level name installed — before the
-package, all six went in flat and claimed `utils`, `ci_guess`, `ci_to_mps` and `dmrg_analysis`
-in whatever environment they landed in.
+and `mock.patch.object` keeps working. Besides the two extensions `_dmrg_qops` and
+`_dmrg_mpo`, it is the only top-level name installed — before the package, all six went in
+flat and claimed `utils`, `ci_guess`, `ci_to_mps` and `dmrg_analysis` in whatever environment
+they landed in.
 
 A module with a `__main__` demo runs with `-m`, since the imports inside the package are
 relative:

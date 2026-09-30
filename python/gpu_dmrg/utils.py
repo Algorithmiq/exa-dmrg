@@ -53,10 +53,9 @@ __all__ = [
 def _sibling_build_dir() -> str:
     """``<repo>/build``, inferred from this file's location (``<repo>/python/gpu_dmrg/``).
 
-    The extension is a CMake build artifact, so it is never installed alongside this
-    module. Resolving it relatively is what lets a plain checkout — or an editable
-    ``pip install -e .[scf]``, which keeps ``__file__`` in the source tree — run with no
-    environment variables at all.
+    That is where a manual CMake build puts the extension. Resolving it relatively lets a
+    checkout with ``python/`` on the path run with no other environment variable. With the
+    package installed, the extension imports directly and this is never consulted.
 
     Two levels up, not one: this module sits in the package, the package sits in ``python/``.
     """
@@ -66,7 +65,7 @@ def _sibling_build_dir() -> str:
 def _import_qops(module_path: str = "") -> ModuleType:
     """Import ``_dmrg_qops``, searching progressively wider for the built extension.
 
-    Order: an ordinary import (already on ``PYTHONPATH``) → ``DMRGCI.module_path`` →
+    Order: an ordinary import (installed, or on ``PYTHONPATH``) → ``DMRGCI.module_path`` →
     ``$QOPS_MODULEPATH`` → ``<repo>/build``.
     """
     try:
@@ -84,7 +83,9 @@ def _import_qops(module_path: str = "") -> ModuleType:
         import _dmrg_qops
     except ImportError:
         raise ImportError(
-            "_dmrg_qops is not importable. Build it with\n"
+            "_dmrg_qops is not importable. Install the package with\n"
+            "    pip install .\n"
+            "or build it with\n"
             "    cmake --build build --target _dmrg_qops -j8\n"
             "then either put the build directory on PYTHONPATH, set QOPS_MODULEPATH / "
             "DMRGCI.module_path to it, or keep it at %s.\nSearched: %s" % (_sibling_build_dir(), ", ".join(cands))
