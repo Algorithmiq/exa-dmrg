@@ -32,7 +32,8 @@ with CMake by hand (§2) in a venv without the package. Do not mix the two: see 
 - **A CUDA GPU.** The engine is GPU-only by design — there is no CPU-DMRG fallback, and
   the unmaintained CPU path gives *different* (worse-converged) energies, so it is not
   offered as one.
-- Python ≥ 3.11. The optional `scf` extra pulls in `numpy`, `pyscf` ≥ 2.5, `mpi4py` and `scipy`.
+- Python ≥ 3.11 and `numpy`. The optional `scf` extra pulls in `pyscf` ≥ 2.5, `mpi4py` and
+  `scipy`.
 - The build dependencies of the engine itself: OpenBLAS, MPI (C API — a hard dependency
   even for serial runs), OpenMP, CUDA, nanobind. See the top-level
   [README.md](../README.md).

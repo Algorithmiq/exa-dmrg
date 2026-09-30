@@ -20,10 +20,10 @@ class RootPyproject(unittest.TestCase):
         self.assertEqual(data["build-system"]["build-backend"], "scikit_build_core.build")
         self.assertIn("scikit-build-core>=0.11", data["build-system"]["requires"])
         self.assertIn("nanobind>=2.0", data["build-system"]["requires"])
-        self.assertNotIn("dependencies", data["project"])
+        self.assertEqual(data["project"]["dependencies"], ["numpy"])
         self.assertEqual(
             data["project"]["optional-dependencies"]["scf"],
-            ["mpi4py", "numpy", "pyscf>=2.5", "scipy"],
+            ["mpi4py", "pyscf>=2.5", "scipy"],
         )
         self.assertFalse((ROOT / "python" / "pyproject.toml").exists())
 
@@ -35,7 +35,7 @@ class RootPyproject(unittest.TestCase):
 
 
 class LazyImports(unittest.TestCase):
-    def test_import_gpu_dmrg_without_numpy_or_pyscf(self):
+    def test_import_gpu_dmrg_without_the_scf_extra(self):
         script = """
 import builtins
 import sys
@@ -43,7 +43,7 @@ import sys
 real_import = builtins.__import__
 
 def guarded(name, *args, **kwargs):
-    if name == "numpy" or name.startswith("numpy.") or name == "pyscf" or name.startswith("pyscf."):
+    if name.split(".")[0] in {"mpi4py", "pyscf", "scipy"}:
         raise RuntimeError(f"unexpected import: {name}")
     return real_import(name, *args, **kwargs)
 

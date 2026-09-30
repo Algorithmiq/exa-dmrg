@@ -9,9 +9,11 @@ description = "GPU-accelerated DMRG solver and PySCF integration"
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
 authors = [{ name = "Algorithmiq Development Team", email = "info@algorithmiq.fi" }]
+# The engine returns numpy arrays.
+dependencies = ["numpy"]
 
 [project.optional-dependencies]
-scf = ["mpi4py", "numpy", "pyscf>=2.5", "scipy"]
+scf = ["mpi4py", "pyscf>=2.5", "scipy"]
 
 [project.urls]
 Homepage = "https://github.com/Algorithmiq/gpu-dmrg"

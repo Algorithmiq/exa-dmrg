@@ -55,7 +55,7 @@ Install from the repo root:
 
 ```bash
 pip install .          # builds/installs _dmrg_qops plus the Python package
-pip install ".[scf]"   # add numpy / pyscf / mpi4py / scipy for this interface
+pip install ".[scf]"   # add pyscf / mpi4py / scipy for this interface
 ```
 
 Forward CMake options through `CMAKE_ARGS`, e.g.
