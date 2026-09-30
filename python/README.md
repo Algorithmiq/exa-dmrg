@@ -6,15 +6,16 @@ Block/StackBlock. It is pure Python — [gpu_dmrg_scf.py](gpu_dmrg_scf.py) is th
 five sibling modules beside it (listed below); the compute lives in
 the `_dmrg_qops` C++/CUDA extension built by CMake.
 
-The normal install is now the repo root:
+The repo root is the one install:
 
 | what | how |
 |---|---|
 | the compiled extensions + Python package | `pip install .` |
 | the PySCF interface runtime dependencies | `pip install ".[scf]"` |
+| both, editable, plus the test suite, for development | `just build` |
 
-For development, use `pip install -e ".[scf]"` and rerun it after each C++ change, or build
-with CMake by hand (§2) in a venv without the package. Do not mix the two: see §3.
+A CMake build by hand (§2) is the other way to work, in a venv without the package. Do not mix
+the two: see §3.
 
 > **Looking for the user-facing documentation?** The rendered
 > **[PySCF interface](../docs/pyscf.qmd)** chapter of the docs site is the narrative reference —
@@ -40,6 +41,19 @@ with CMake by hand (§2) in a venv without the package. Do not mix the two: see 
 
 ## 1. Install from the repo root
 
+For development:
+
+```bash
+just build        # uv sync --all-extras
+```
+
+builds the modules and the test suite into `build/editable/Release` and installs the package,
+editable, into `.venv`. `just ctest` runs the suite in that tree, and `uv run python script.py`
+runs a script against it. Rerun `just build` after each C++ change, or `just build-dev`, which
+rebuilds incrementally; the top-level [README.md](../README.md) has the details.
+
+To install into a venv of your own instead:
+
 ```bash
 CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" .venv/bin/pip install ".[scf]"
 ```
@@ -50,10 +64,11 @@ If the venv has no `pip` — one created by `uv venv` does not — use `uv` inst
 VIRTUAL_ENV=$PWD/.venv CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" uv pip install ".[scf]"
 ```
 
-This is the one-step path: `scikit-build-core` configures CMake, builds `_dmrg_qops` / `_dmrg_mpo`,
-installs them, and installs `gpu_dmrg` / `gpu_dmrg_scf`.
+`scikit-build-core` configures CMake, builds `_dmrg_qops` / `_dmrg_mpo` (not the tests),
+installs them, and installs `gpu_dmrg` / `gpu_dmrg_scf`. The CMake options in §2 apply to every
+one of these builds, through `CMAKE_ARGS`.
 
-## 2. Manual CMake build (fast C++ edit / build loop)
+## 2. Manual CMake build
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native \
@@ -929,8 +944,8 @@ searched. Note that a *sandboxed* or container build can report success while le
 artifact behind: confirm with `ls build/*.so` before believing it.
 
 **A C++ change has no effect** — the package is installed, so `_dmrg_qops` is the copy the
-install built, not the one in `build/` (§3). Rerun the install, or remove the package from the
-venv to use the manual build. `python -c "import _dmrg_qops; print(_dmrg_qops.__file__)"` shows
+install built, not the one in `build/` (§3). Rerun `just build` (or the install), or remove the
+package from the venv to use the manual build. `python -c "import _dmrg_qops; print(_dmrg_qops.__file__)"` shows
 which one is loaded.
 
 **`TypeError` from `DMRGCI(mol, 6, 8)`** — a signature trap. `DMRGCI` is the fcisolver and

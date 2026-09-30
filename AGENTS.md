@@ -45,6 +45,16 @@ with the PySCF interface. `README.md` covers the build and the features.
 - `docs/` is the Quarto site, `examples/` the PySCF-driven runs.
 - `local/` is ignored and not part of the repository.
 
+## Commands
+
+The recipes in the `justfile` are what CI runs.
+
+```bash
+just build        # uv sync: build into build/editable/Release, install gpu-dmrg into .venv, editable
+just build-dev    # the same without build isolation, so a C++ change rebuilds incrementally
+just ctest        # the ctest suite in that tree; extra arguments go to ctest
+```
+
 ## Notes
 
 - On a host without a GPU, ctest still passes: the C++ GPU tests fall back to the CPU path and

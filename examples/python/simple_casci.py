@@ -1,11 +1,11 @@
 """Smallest possible DMRG-CASCI: O2 triplet, CAS(6,8), against pyscf's own CASCI.
 
-No sys.path insert and no PYTHONPATH needed — install the package once with
+No sys.path insert and no PYTHONPATH needed — build and install the package once with
 
-    CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" .venv/bin/pip install -e ".[scf]"
+    just build        # uv sync --all-extras
 
-after which `import gpu_dmrg_scf` works from anywhere, with the `_dmrg_qops` the install
-built. Rerun it after each C++ change. Then just
+after which `import gpu_dmrg_scf` works from anywhere, with the `_dmrg_qops` that build
+installed. Rerun it after each C++ change. Then just
 
     OMP_NUM_THREADS=4 .venv/bin/python -u examples/python/simple_casci.py
 

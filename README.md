@@ -66,6 +66,8 @@ pass manually still apply through `CMAKE_ARGS`, for example:
 CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" pip install ".[scf]"
 ```
 
+This builds the two modules only; the test suite comes with the development build below.
+
 ## Running on a cluster
 
 Container recipes for the two production targets are checked in:
@@ -85,27 +87,45 @@ srun --mpi=pmix -n <ranks> singularity exec --nv dmrg_qops.sif python -u driver.
 
 ## Local build (development / tests)
 
-Requires a C++20 compiler, CMake ≥ 3.18, Python + [nanobind](https://github.com/wjakob/nanobind),
-OpenBLAS, and (optionally) a CUDA toolkit.
+Requires a C++20 compiler, CMake ≥ 3.18, OpenBLAS, MPI, (optionally) a CUDA toolkit,
+[`uv`](https://docs.astral.sh/uv/) and [`just`](https://github.com/casey/just). The recipes in
+the [`justfile`](justfile) are the commands CI runs.
 
 ```bash
-CMAKE_ARGS="-DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native" pip install -e ".[scf]"
+just build                  # build into build/editable/Release, install gpu-dmrg into .venv
+just ctest                  # energy vs Full-CI / the MPO oracle, GPU==CPU checks, the PySCF gates
+just ctest -R pyscf_dmrgci  # extra arguments go to ctest
 ```
 
-The editable install serves the Python sources from the checkout, but `_dmrg_qops` and
-`_dmrg_mpo` are the copies it built: rerun it after each C++ change.
+`just build` is `uv sync --all-extras`. scikit-build-core configures CMake in
+`build/editable/Release`, builds the two modules and the test suite there, and installs the
+package into `.venv`, editable: the Python sources are served from the checkout, and the modules
+are the copies that build installed. `just ctest` runs the suite in the same tree, so the C++
+tests and the Python gates see the same build. The build is isolated and configures from scratch
+every time, so pass CMake options on every build. uv rebuilds when a source changed, not when the
+environment did, so add `--reinstall-package gpu-dmrg` when an option changes:
 
-The manual CMake build below is the other way to work. Do not mix the two in one venv: with the
-editable install present, `_dmrg_qops` always comes from the install, whatever `PYTHONPATH`,
-`QOPS_MODULEPATH` or `module_path` say. Without the install, the test suite puts `python/` on the
-path by itself, and the Python package finds `build/` next to `python/`.
+```bash
+CMAKE_ARGS="-DUSE_CUDA=OFF" just build --reinstall-package gpu-dmrg        # CPU only
+CMAKE_ARGS="-DDMRG_CUDA_ARCH=80" just build --reinstall-package gpu-dmrg   # for an A100 (sm_80)
+```
+
+For the C++ edit loop, `just build-dev` runs the same build without isolation, in `.venv`
+itself: the CMake cache survives, and a change rebuilds in seconds. Rerun one of the two after
+each C++ change; `uv run` also rebuilds when a C++ source changed, isolated.
+
+A plain CMake build still works, and is what the container recipes use:
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native      # USE_CUDA=OFF for a CPU-only build
 cmake --build build -j
-ctest --test-dir build                            # energy vs Full-CI / the MPO oracle, GPU==CPU checks
+ctest --test-dir build
 ```
+
+Keep it to a venv without the package: an editable install's `_dmrg_qops` wins over
+`PYTHONPATH`, `QOPS_MODULEPATH` and `module_path`. The test suite puts `python/` on the path by
+itself, and the Python package finds `build/` next to `python/`.
 
 A [`.devcontainer/`](.devcontainer) is provided for VS Code / Docker.
 
