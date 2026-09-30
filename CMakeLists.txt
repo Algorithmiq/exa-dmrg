@@ -180,8 +180,10 @@ target_link_libraries(_dmrg_mpo PRIVATE dmrg_mpo)
 nanobind_add_module(_dmrg_qops src/qops/bindings_qops.cpp)
 target_link_libraries(_dmrg_qops PRIVATE dmrg_qops)
 
-# Only a scikit-build-core build installs, into the top of site-packages.
+# Only a scikit-build-core build installs, into the top of site-packages. The installed modules
+# keep the directories of the CUDA, OpenBLAS and MPI they were linked against.
 if(SKBUILD)
+  set_target_properties(_dmrg_mpo _dmrg_qops PROPERTIES INSTALL_RPATH_USE_LINK_PATH ON)
   install(TARGETS _dmrg_mpo _dmrg_qops LIBRARY DESTINATION .)
 endif()
 
