@@ -35,7 +35,7 @@ class RootPyproject(unittest.TestCase):
 
 
 class LazyImports(unittest.TestCase):
-    def test_import_gpu_dmrg_and_shim_without_numpy_or_pyscf(self):
+    def test_import_gpu_dmrg_without_numpy_or_pyscf(self):
         script = """
 import builtins
 import sys
@@ -49,7 +49,6 @@ def guarded(name, *args, **kwargs):
 
 builtins.__import__ = guarded
 import gpu_dmrg
-import gpu_dmrg_scf
 assert "gpu_dmrg.scf" not in sys.modules
 """
         env = os.environ.copy()
