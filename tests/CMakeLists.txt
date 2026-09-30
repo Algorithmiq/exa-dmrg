@@ -375,17 +375,26 @@ add_executable(test_cuda_resident test_cuda_resident.cpp)
 target_link_libraries(test_cuda_resident PRIVATE dmrg_qops)  # gpu_resident_batched_gemm now in the qops engine
 add_test(NAME cuda_resident COMMAND test_cuda_resident)
 
+# The interpreter the Python gates run with. A scikit-build-core build configures in a build
+# environment that uv deletes afterwards, so there the gates run the `python` on PATH when ctest
+# starts: `uv run ctest`, or `just test`.
+if(SKBUILD)
+  set(DMRG_TEST_PYTHON python)
+else()
+  set(DMRG_TEST_PYTHON ${Python_EXECUTABLE})
+endif()
+
 # Python import test: the freshly built _dmrg extension must load and work.
 add_test(
   NAME python_import
-  COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_import.py)
+  COMMAND ${DMRG_TEST_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/test_import.py)
 set_tests_properties(python_import PROPERTIES
   ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
 
 # End-to-end Python driver test (FCIDUMP and PySCF -> DMRG -> energy).
 add_test(
   NAME driver
-  COMMAND ${Python_EXECUTABLE} -m pytest -q
+  COMMAND ${DMRG_TEST_PYTHON} -m pytest -q
           ${CMAKE_CURRENT_SOURCE_DIR}/test_driver.py)
 set_tests_properties(driver PROPERTIES
   ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
@@ -408,7 +417,7 @@ set_tests_properties(driver PROPERTIES
 # cannot be masked by a build failure.
 add_test(
   NAME pyscf_contract
-  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+  COMMAND ${DMRG_TEST_PYTHON} -m pytest -q -p no:cacheprovider
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py)
 set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 
@@ -436,7 +445,7 @@ set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 # editable install of python/ is not required; where one exists it points at the same files.
 add_test(
   NAME ci_to_mps
-  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+  COMMAND ${DMRG_TEST_PYTHON} -m pytest -q -p no:cacheprovider
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py)
 # MKL too, not just OMP: this gate runs pyscf SCF/CISD and an integral transform, and
 # lib.num_threads(1) reaches pyscf's OpenMP but not MKL's reductions inside numpy (#6).
@@ -488,7 +497,7 @@ foreach(f IN LISTS QOPS_PYTEST_FILES)
   # --durations=5 puts the per-test cost #20 could not report into every log; -q dropped because
   # the log is only ever read on failure, where the names and counts are what help.
   add_test(NAME pyscf_dmrgci_${stem}
-           COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --durations=5 ${f})
+           COMMAND ${DMRG_TEST_PYTHON} -m pytest -p no:cacheprovider --durations=5 ${f})
   # A file whose every case skipped reports Skipped, not green (issue #13). pytest orders its
   # summary failed, passed, skipped, so "= N skipped" is the first category only when nothing
   # passed or failed; a mixed run reads "= 6 passed, 2 skipped in ..." and does not match. Set
@@ -516,7 +525,7 @@ set(QOPS_MPI_ENV
     "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 # `--flag=value`, not `--flag value`: MPIEXEC_NUMPROC_FLAG is `-n`, and argparse reads a
 # bare `-n` as another option rather than as this one's value.
-set(QOPS_MPI_GATE ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi_gate.py
+set(QOPS_MPI_GATE ${DMRG_TEST_PYTHON} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi_gate.py
     --launcher=${MPIEXEC_EXECUTABLE} --numproc-flag=${MPIEXEC_NUMPROC_FLAG})
 add_test(NAME qops_sweep_mpi2
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
@@ -607,7 +616,7 @@ set_tests_properties(qops_trial_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
 # condition being defended against, so pinning it to 1 would test the easy case.
 add_test(NAME pyscf_dmrgci_mpi2
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${DMRG_TEST_PYTHON} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
     ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -616,7 +625,7 @@ set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
 # 512 is the smallest that converges every solve in 2 sweeps (82 s, against 100 s and 128 s).
 add_test(NAME pyscf_dmrgci_mpi2_large
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${DMRG_TEST_PYTHON} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
     ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -637,7 +646,7 @@ set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
 # unless it sees >= 2 CUDA devices, so it stays green on 1-GPU and CPU-only machines.
 add_test(NAME twogpu_2rank
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
+                 ${DMRG_TEST_PYTHON} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -658,7 +667,7 @@ set_tests_properties(twogpu_2rank PROPERTIES
 # itself unless the two ranks mask to two DISTINCT cards.
 add_test(NAME nccl_masked_2rank
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
+                 ${DMRG_TEST_PYTHON} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
 set_tests_properties(nccl_masked_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
@@ -679,13 +688,13 @@ set_tests_properties(nccl_masked_2rank PROPERTIES
 # anyway rather than omitted, so the limit is reported by the run instead of asserted here.
 add_test(NAME pyscf_dmrgci_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${DMRG_TEST_PYTHON} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode PROPERTIES
     ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
 add_test(NAME pyscf_dmrgci_multinode_small
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
+                 ${DMRG_TEST_PYTHON} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode_small PROPERTIES
     ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
@@ -693,7 +702,7 @@ set_tests_properties(pyscf_dmrgci_multinode_small PROPERTIES
 # np-generic — worst < (0.5 + 0.5/np) * solo — and its device check is already node-scoped.
 add_test(NAME twogpu_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
-                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
+                 ${DMRG_TEST_PYTHON} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_multinode PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
