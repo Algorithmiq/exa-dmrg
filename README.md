@@ -87,7 +87,7 @@ srun --mpi=pmix -n <ranks> singularity exec --nv dmrg_qops.sif python -u driver.
 
 ## Local build (development / tests)
 
-Requires a C++20 compiler, CMake ≥ 3.18, OpenBLAS, MPI, (optionally) a CUDA toolkit,
+Requires a C++20 compiler, CMake ≥ 3.26, OpenBLAS, MPI, (optionally) CUDA ≥ 12.0,
 [`uv`](https://docs.astral.sh/uv/) and [`just`](https://github.com/casey/just). The recipes in
 the [`justfile`](justfile) are the commands CI runs.
 

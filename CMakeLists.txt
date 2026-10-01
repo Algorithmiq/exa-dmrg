@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.18)
+# 3.26 is the first CMake that knows nvcc's C++20 flag; the default "native" CUDA arch needs 3.24.
+cmake_minimum_required(VERSION 3.26)
 project(gpu_dmrg LANGUAGES CXX)
 
 # Default to an optimized-with-debuginfo build unless told otherwise.
@@ -121,6 +122,10 @@ check_language(CUDA)
 set(DMRG_CUDA_ARCH "native" CACHE STRING "CUDA architecture(s) for the GPU backend (e.g. 80, 90)")
 if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
+  if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 12.0)
+    message(FATAL_ERROR "The CUDA backend needs CUDA >= 12.0 for C++20; found ${CMAKE_CUDA_COMPILER_VERSION}. "
+                        "Use a newer toolkit, or -DUSE_CUDA=OFF.")
+  endif()
   find_package(CUDAToolkit REQUIRED)
   # Shared device probe in dmrg_common (host C++; only needs cudart, no device code).
   target_sources(dmrg_common PRIVATE src/common/cuda_runtime.cpp)
