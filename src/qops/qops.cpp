@@ -587,12 +587,14 @@ void qops_hydrate_cd_wait() {
     gpu_cd_allreduce_end();
     g_cd_pending = false;
 }
-// Each block is downloaded into its true dimensions; a des key registered on its cre slot
-// (des = creᵀ, see the hydration) arrives transposed and is transposed back on the host.
+// Each block is downloaded into its true dimensions; a key registered transposed (des on its cre
+// slot) arrives transposed and is transposed back on the host.
 // SINGLE-THREADED BY CONTRACT: the download bounces through one shared pinned staging buffer, so
 // concurrent calls would read each other's bytes. Callers that need many operators materialize
 // them in a serial pass before starting their threads.
-BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
+namespace {
+template <class Lookup>
+BlockSparseOp fetch_host_via(const BlockSparseOp& stub, Lookup lookup, const char* missing) {
     BlockSparseOp out = stub;
     out.vrows.clear();
     out.vcols.clear();
@@ -602,9 +604,9 @@ BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
         DenseMatrix m(r, c, 0.0);
         if (n) {
             bool tr = false;
-            const double* dev = GpuBondCtx::cd_lookup(stub.blk[static_cast<std::size_t>(x)].data().data(), &tr);
+            const double* dev = lookup(stub.blk[static_cast<std::size_t>(x)].data().data(), &tr);
             if (!dev)
-                throw std::runtime_error("qops_cd_fetch_host: operator block is not in the cre/des device window");
+                throw std::runtime_error(missing);
             if (!tr) {
                 gpu_region_download(m.data().data(), dev, n);
             }
@@ -617,6 +619,25 @@ BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
         out.blk[static_cast<std::size_t>(x)] = std::move(m);
     }
     return out;
+}
+} // namespace
+BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
+    return fetch_host_via(
+        stub,
+        [](const double* h, bool* tr) { return GpuBondCtx::cd_lookup(h, tr); },
+        "qops_cd_fetch_host: operator block is not in the cre/des device window");
+}
+BlockSparseOp qops_ab_fetch_host(const BlockSparseOp& stub) {
+    return fetch_host_via(
+        stub,
+        [](const double* h, bool* tr) { return qops_ab_lookup(h, tr); },
+        "qops_ab_fetch_host: pair block is not in the A/B device window");
+}
+BlockSparseOp qops_ctx_fetch_host(const BlockSparseOp& stub, const GpuBondCtx& ctx) {
+    return fetch_host_via(
+        stub,
+        [&ctx](const double* h, bool* tr) { return ctx.device(h, tr); },
+        "qops_ctx_fetch_host: operator block is not in the device context");
 }
 void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd) {
     if (const char* cr = std::getenv("CD_REG"))

@@ -3,8 +3,10 @@
 // reference evaluation (config rdm_verify), first with the automatic batch budget and then with a
 // budget so small that every bond spans many batches — the batch boundaries are where the residual
 // accounting has to be right. The sum rules and the energy reconstruction gate the assembled RDMs.
+// Last, the RDMs and <S^2> with the measurement's A/B read on the device match host hydration.
 // Skips (exit 0) without a CUDA device, like the other GPU gates.
 // Usage: test_qops_rdm_gpu <h4 fcidump>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -85,6 +87,41 @@ int main(int argc, char** argv) {
         std::printf("energy reconstruction (batch %ld MB): %.10f vs %.10f (d=%.2e)\n", batch_mb, erec, e, erec - e);
         gate(std::fabs(erec - e) < 1e-8, "energy reconstruction");
     }
+    // The measurement sweep with its A/B read on the device (the default) against host hydration
+    // (meas_ab_device = 0): the same RDMs and <S^2>. A triplet, so <S^2> is not zero.
+    RdmResults rr[2];
+    double s2[2] = {0.0, 0.0};
+    for (int m = 0; m < 2; ++m) {
+        QopsOptions so;
+        so.gpu = true;
+        so.ooc = true;
+        so.cfg.ab_offload = 1;
+        so.cfg.meas_ab_device = m == 0 ? 0 : -1;
+        QopsSession sess(fd, fd.nelec, 2, so);
+        sess.compute(64, 4);
+        rr[m] = sess.rdms();
+        s2[m] = sess.measure_s2();
+    }
+    double dmax = 0.0;
+    auto cmp = [&](const std::vector<double>& a, const std::vector<double>& c) {
+        if (a.size() != c.size()) {
+            dmax = 1.0;
+            return;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i)
+            dmax = std::max(dmax, std::fabs(a[i] - c[i]));
+    };
+    cmp(rr[0].dm1a, rr[1].dm1a);
+    cmp(rr[0].dm1b, rr[1].dm1b);
+    cmp(rr[0].dm2aa, rr[1].dm2aa);
+    cmp(rr[0].dm2ab, rr[1].dm2ab);
+    cmp(rr[0].dm2bb, rr[1].dm2bb);
+    std::printf("A/B read on the device vs hydrated on the host: max |d rdm| = %.3e, <S^2> %.15f vs %.15f\n",
+                dmax,
+                s2[1],
+                s2[0]);
+    gate(dmax < 1e-12, "the RDMs do not depend on where the A/B are read");
+    gate(std::fabs(s2[1] - s2[0]) < 1e-12, "<S^2> does not depend on where the A/B are read");
     std::printf(failures ? "test_qops_rdm_gpu: %d FAILED\n" : "test_qops_rdm_gpu: OK\n", failures);
     return failures ? 1 : 0;
 }

@@ -381,7 +381,7 @@ struct SweepMeasureHook final : MeasureHook {
     bool needs_env_ab() const override { return rdm != nullptr; }
     void bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb, int b, const BlockC* cs) override {
         if (meas)
-            meas->bond(psi, Lb, b);
+            meas->bond(psi, Lb, b, sys_stash);
         if (rdm)
             rdm->bond(psi, Lb, Rb, b);
         if (mi) {

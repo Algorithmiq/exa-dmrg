@@ -238,6 +238,8 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
         // --- measurements ---
         else if (key == "measure_sweep")
             c.measure_sweep = nb::cast<int>(v);
+        else if (key == "meas_ab_device")
+            c.meas_ab_device = nb::cast<int>(v);
         else
             throw std::runtime_error("Dmrg tuning: unknown gate '" + key + "' (see docs/api.md for the gate table)");
     }
