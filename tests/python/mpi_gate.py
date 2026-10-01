@@ -238,6 +238,9 @@ def main():
     if not cmd:
         print("%s nothing to launch (put the command after `--`)" % SKIP)
         return 2
+    # Open MPI run by its absolute path puts its own bin first on the ranks' PATH, so a bare
+    # `python` there can be another interpreter. Resolve the program from our PATH instead.
+    cmd = [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
 
     if args.nodes > 1:
         candidates = multinode_launches(args.np, args.nodes, args.launcher)
