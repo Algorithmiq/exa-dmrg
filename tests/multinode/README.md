@@ -1,11 +1,10 @@
 # Multi-node gates
 
-Every multi-rank gate in `tests/CMakeLists.txt` used to run on **one node**, because `mpirun -n 2`
-cannot do otherwise, and both faces of
-[#25](https://github.com/Algorithmiq/gpu-dmrg/issues/25) live strictly beyond the node boundary:
-the default P/Q mode *deadlocks* on cells that are fine on a single node, and the mode that does
-complete there once returned a wrong energy while passing every cross-rank consistency assertion
-the suite has — identical energy, RDMs and orbitals on all ranks. Nothing in CI could see either.
+Every multi-rank gate in `tests/CMakeLists.txt` runs on **one node**, because `mpirun -n 2`
+cannot do otherwise. These gates add the cross-node layout. [#25](https://github.com/Algorithmiq/gpu-dmrg/issues/25)
+was first seen here, a deadlock in the default P/Q mode and a wrong energy that passed every
+cross-rank consistency check, but it follows the rank count rather than the layout:
+`qops_sweep_gpu_np6` and `parentless_grow_2rank` reproduce both on one card.
 
 ## The constraint that shapes all of this
 
@@ -59,14 +58,10 @@ PMI flavour (default `pmix_v3`).
 |---|---|---|
 | `mpi2` | CAS(10,10) M=1024 at np=8 | **PASS** |
 | `distrib` | CAS(10,10) M=400 | **PASS** |
-| `deadlock_25` | CAS(8,8) M=256, default P/Q | **HUNG** — this is #25 |
-| `deadlock_25_modeA` | the same cell, `pq_stored=1` | **PASS** |
+| `pq_25` | CAS(8,8) M=256, default P/Q | **PASS** (deadlocked before #25's fix) |
+| `pq_25_modeA` | the same cell, `pq_stored=1` | **PASS** |
 
-`run.sh` exits 0 when only `deadlock_25` fails, because that is the documented state of #25 rather
-than a result of the run. Delete both deadlock rungs when the issue closes.
-
-The last two are a pair, and the pairing is what gives the first one meaning: the same cell that
-does not finish inside a 420 s cap in the default mode completes in seconds with `pq_stored=1`.
+`run.sh` exits 0 only when every rung passes or skips.
 
 ## The cell
 
@@ -74,22 +69,11 @@ Each gate names its own cell in `DMRG_TEST_CELL="ncas,nelecas,M"`, so what is te
 depend on how it is run. The driver skips above `ncas` ranks, where small cells stop being
 reliable.
 
-CAS(4,4) is that case at np=8. Measured on 2 nodes, one rank per card, against an exact CASCI of
--108.889674445633:
+CAS(4,4) is that case at np=8: correct to 7 ranks, and 5.7e-4 Ha below the exact CASCI
+(-108.889674445633) at 8 ([#42](https://github.com/Algorithmiq/gpu-dmrg/issues/42)). It is not a
+claim about the work split, which is over spin-orbital pairs and leaves no rank empty. The gate
+stays registered, so the run reports the limit rather than hiding it.
 
-| np | default P/Q | `PQ_STORED=1` |
-|---|---|---|
-| 2, 3, 4, 5 | correct | correct |
-| 6, 7 | **hung** at a 120 s cap | correct |
-| 8 | **hung** | completes, wrong by 2.5 mHa |
-
-That is [#25](https://github.com/Algorithmiq/gpu-dmrg/issues/25) on a second cell, not something
-this gate owns. The `ncas` guard is one rank tighter than the onset, and no gate runs at 5, 6 or
-7. It is not a claim about the work split, which is over spin-orbital pairs and leaves no rank
-empty ([#42](https://github.com/Algorithmiq/gpu-dmrg/issues/42)). The gate stays registered, so
-the run reports the limit rather than hiding it.
-
-CAS(10,10) rather than the obvious CAS(8,8): it passes at np=8 in *both* P/Q modes, while
-CAS(8,8) deadlocks (#25 — ncas 4, 8 and 12 hang at np=8; 6, 10 and 14 do not), so CAS(8,8)
-belongs in the reproducer, not in a gate meant to be green. `M=512` reproduces the PySCF CASCI
+CAS(10,10) rather than CAS(8,8): before #25's fix, ncas 4, 8 and 12 deadlocked at np=8 in the
+default mode while 6, 10 and 14 did not. `M=512` reproduces the PySCF CASCI
 oracle to 3e-09 and is the cheapest point that does.

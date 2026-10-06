@@ -8,7 +8,7 @@ Covers `gpu_dmrg_scf` above one rank: the integral broadcast, the device mapping
 both RDM families, out-of-core, orbital synchronization, and a CASSCF through the
 micro-iteration path. Every check is written over the rank count with an allreduce or an
 allgather, so any np works. The cell comes from DMRG_TEST_CELL, set by the gate, and the run
-skips above ncas ranks, where small cells stop being reliable (#25, #42).
+skips above ncas ranks, where small cells stop being reliable (#42).
 
 Expects, at every rank count: the DMRG-CASCI energy equal to pyscf's own CASCI for the same
 cell, the same energy and RDMs on every rank bit for bit, the out-of-core energy equal to the
@@ -112,9 +112,7 @@ def corrupt(x, scale=1e-3):
 
 
 # The cell, named by the gate and not derived from the rank count, so what is tested does not
-# depend on how it is run. "ncas,nelecas,M"; CAS(8,8) is avoided because it deadlocks across
-# nodes in the default P/Q mode (#25, where ncas 4, 8 and 12 hang at np=8 and 6, 10 and 14 do
-# not), which would make this gate red for a reason it does not own.
+# depend on how it is run. "ncas,nelecas,M".
 CELL = tuple(int(f) for f in os.environ.get("DMRG_TEST_CELL", "4,4,200").split(","))
 
 
@@ -127,15 +125,12 @@ def main():
         print("SKIP: needs at least 2 ranks; launch with mpirun -n 2", flush=True)
         return 0
 
-    # Small cells stop working as ranks are added, and that is #25, not a defect this gate owns.
-    # Measured for CAS(4,4) M=200 on 2 nodes, one rank per card: the default P/Q mode is correct
-    # to np=5 and hangs at 6, 7 and 8; pq_stored=1 is correct to 7 and wrong by 2.5 mHa at 8.
-    # ncas is the guard, one rank tighter than that onset. Not a claim about the work split,
-    # which is over spin-orbital pairs and never starves a rank (#42). Every rank reads the same
-    # CELL and SIZE, so the skip is unanimous.
+    # Small cells stop working as ranks are added (#42): CAS(4,4) M=200 is correct to np=7 and
+    # 5.7e-4 Ha below exact at 8. ncas is the guard. Every rank reads the same CELL and SIZE, so
+    # the skip is unanimous.
     if CELL[0] < SIZE:
         print(
-            "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks (#25)"
+            "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks (#42)"
             % (CELL[0], CELL[1], SIZE),
             flush=True,
         )

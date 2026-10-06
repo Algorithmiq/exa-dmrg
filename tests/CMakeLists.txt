@@ -584,6 +584,20 @@ add_test(NAME qops_trial_mpi2
                  $<TARGET_FILE:test_qops_trial>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 24 3)
 set_tests_properties(qops_trial_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
+# #25 on one card. At np=6 rank 0 owns none of H4's right-edge P/Q outputs, and it used to skip
+# the forming the other ranks ran (MPI_ERR_TRUNCATE, or a hang).
+add_test(NAME qops_sweep_gpu_np6
+         COMMAND ${QOPS_MPI_GATE} --np 6 --timeout 300 --
+                 $<TARGET_FILE:test_qops_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_sweep_gpu_np6 PROPERTIES ENVIRONMENT "DMRG_QOPS_GPU=1;${QOPS_MPI_ENV}")
+# #25's zeroed A/B pairs: with the A/B stash off no grow has a parent context, and the energy
+# must not move.
+add_test(NAME parentless_grow_2rank
+         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
+                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/parentless_grow_2rank.py)
+set_tests_properties(parentless_grow_2rank PROPERTIES
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # pyscf_dmrgci_mpi2 — the PySCF interface at 2 ranks. Everything above it is C++; nothing in
 # the suite drove gpu_dmrg_scf.py above one rank, which is where its distinctive failure lives:
@@ -662,10 +676,9 @@ add_test(NAME nccl_masked_2rank
 set_tests_properties(nccl_masked_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
-# --- Across a node boundary. Every MPI gate above runs on one node, because `mpirun -n 2` cannot
-# do otherwise, and both faces of #25 live strictly beyond the boundary: the default P/Q mode
-# deadlocks cross-node on cells that are fine on one node, and the run that does complete there
-# passed every cross-rank consistency assertion in the suite while holding a wrong number.
+# --- Across a node boundary. Every MPI gate above runs on one node. #25 was first seen across
+# nodes, but it follows the rank count, not the layout: qops_sweep_gpu_np6 and
+# parentless_grow_2rank reproduce both faces on one card. These gate the cross-node layout itself.
 #
 # These will usually skip, which is honest: a cross-node layout has to be created from outside
 # the container (`srun` wraps `singularity exec`, and an image ships no batch-system client), so a
@@ -674,9 +687,9 @@ set_tests_properties(nccl_masked_2rank PROPERTIES
 # mpi_gate.py places the ranks with srun or with mpirun and a hostfile, whichever the site
 # provides; tests/multinode/ is the same thing outside ctest.
 #
-# Both cells at 8 ranks, named by the gate. CAS(4,4) is expected to skip there: measured, it is
-# correct to 5 ranks and hangs at 6 and above in the default P/Q mode (#25, #42). Registered
-# anyway rather than omitted, so the limit is reported by the run instead of asserted here.
+# Both cells at 8 ranks, named by the gate. CAS(4,4) is expected to skip there: at np=8 it comes
+# out 5.7e-4 Ha below exact (#42). Registered anyway rather than omitted, so the limit is reported
+# by the run instead of asserted here.
 add_test(NAME pyscf_dmrgci_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
@@ -761,5 +774,5 @@ set_tests_properties(
   qops_gpu qops_gpu_renorm qops_gpu_renorm_oddl cuda_gemm cuda_resident qops_rdm_gpu
   qops_sweep_gpu qops_sweep_gpu_rolling qops_sweep_gpu_mpi2 qops_sweep_gpu_devred_mpi2
   qops_sweep_gpu_slabmix_mpi2 qops_sweep_gpu_handback_mpi2 qops_sweep_gpu_davdist_mpi2
-  qops_sweep_gpu_modeA qops_sweep_gpu_modeA_mpi2
+  qops_sweep_gpu_modeA qops_sweep_gpu_modeA_mpi2 qops_sweep_gpu_np6 parentless_grow_2rank
   PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
