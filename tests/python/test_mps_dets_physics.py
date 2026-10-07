@@ -58,6 +58,15 @@ CELLS = [
     ("n2-singlet", "N 0 0 0; N 0 0 1.1", 0, 512),
 ]
 
+# Bonds below the Schmidt rank, so the MPS is truncated and its energy sits above FCI. Chosen
+# from cells whose noiseless solve stays below the first excited state run after run.
+TRUNCATED = [
+    ("h2o-d8", "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", 0, 8),
+    ("o2-triplet-d16", "O 0 0 .604; O 0 0 -.604", 2, 16),
+    ("h8-d8", "; ".join(f"H 0 0 {i}" for i in range(8)), 0, 8),
+    ("h10-d16", "; ".join(f"H 0 0 {i}" for i in range(10)), 0, 16),
+]
+
 SWEEPS = 12
 
 # A coefficient is first order in the state error where the energy is second, so this is the
@@ -204,9 +213,9 @@ def test_the_leading_determinant_is_the_reference(name, atom, spin, bond):
     assert abs(abs(coeff[0]) - abs(ref_coeff[0])) < ATOL
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS + TRUNCATED, ids=[c[0] for c in CELLS + TRUNCATED])
 def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
-    """What the truncation buys on a converged state, cutoff by cutoff.
+    """What the truncation buys on a solved state, cutoff by cutoff.
 
     Three monotone quantities, all of them rigorous because the determinant sets are nested: the
     count, the captured weight, and the lowest eigenvalue of H in the subspace the determinants
@@ -217,8 +226,14 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
 
     The subspace energy also approaches E(FCI) from ABOVE and reaches it when the list is
     complete, which the fixed-coefficient energy does not do as cleanly.
+
+    The TRUNCATED cells hold the same ladder on an MPS above FCI: it rests on the lists being
+    nested, not on the MPS being exact.
     """
-    cell, mps, _ = cell_and_mps(name, atom, spin, bond)
+    cell, mps, e_mps = cell_and_mps(name, atom, spin, bond)
+    if (name, atom, spin, bond) in TRUNCATED:
+        above = e_mps - cell["e_fci"]
+        assert above > 1e-6, f"{name}: D={bond} does not truncate, E - E(FCI) = {above:.2e}"
     h2e = absorb(cell)
     rows, previous = [], None
     for cutoff in (1e-1, 1e-2, 1e-3, 1e-4, 1e-5):
@@ -236,7 +251,7 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
         previous = (here, cutoff, weight, e_sub)
         rows.append((cutoff, len(coeff), weight, e_sub))
 
-    print(f"\n{name}: E(FCI) = {cell['e_fci']:.12f}")
+    print(f"\n{name}: E(FCI) = {cell['e_fci']:.12f}, E(MPS) - E(FCI) = {e_mps - cell['e_fci']:+.3e}")
     print("  %-9s %-6s %-12s %s" % ("cutoff", "dets", "weight", "dE (subspace)"))
     for cutoff, n, w, e in rows:
         print("  %-9.0e %-6d %-12.8f %+.3e" % (cutoff, n, w, e - cell["e_fci"]))
