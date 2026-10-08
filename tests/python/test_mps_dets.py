@@ -792,12 +792,13 @@ def test_a_bad_guard_value_is_refused(name, value, error, reference):
 def _guard_need(tensors, bond_qs, ncas, na, nb, cutoff, parent=4):
     """By brute force, the bytes `_walk` counts at its worst level, and the frontier alone.
 
-    Level k holds the prefixes with ``||v|| > cutoff``, one row of its sector's width each. The
-    guard counts levels k-1 and k and the trie, ``parent + 1`` bytes a row (parent, uint8 digit).
+    Level k holds the prefixes with ``||v|| > cutoff``, one row of its sector's width each and its
+    norm. The guard counts levels k-1 and k and the trie, ``parent + 1`` bytes a row (parent,
+    uint8 digit).
     """
     qtot = (int(bond_qs[0][0][0]), int(bond_qs[0][0][1]))
     occ = sector_dets(ncas, na, nb)[0]
-    rows, frontier = [], [8]  # before orbital 0: one row of one column
+    rows, frontier = [], [16]  # before orbital 0: one row of one column, and its norm
     for k in range(ncas):
         n_rows = n_bytes = 0
         for p in {tuple(r[: k + 1]) for r in occ}:
@@ -807,7 +808,7 @@ def _guard_need(tensors, bond_qs, ncas, na, nb, cutoff, parent=4):
             if np.linalg.norm(v) > cutoff:
                 q = (qtot[0] - sum(QLOC[d][0] for d in p), qtot[1] - sum(QLOC[d][1] for d in p))
                 n_rows += 1
-                n_bytes += 8 * sum(1 for c in bond_qs[k + 1] if (int(c[0]), int(c[1])) == q)
+                n_bytes += 8 * sum(1 for c in bond_qs[k + 1] if (int(c[0]), int(c[1])) == q) + 8
         rows.append(n_rows)
         frontier.append(n_bytes)
     need = max(frontier[k] + frontier[k + 1] + (parent + 1) * sum(rows[: k + 1]) for k in range(ncas))

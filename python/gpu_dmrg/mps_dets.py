@@ -228,7 +228,7 @@ def _walk(
     at the end, rather than carrying `P x k` occupations forward.
 
     The guard is checked as each block of the next level is added: rows of that level against
-    `max_frontier`, and both levels plus the trie against `max_bytes`.
+    `max_frontier`, and both levels with their row norms, plus the trie, against `max_bytes`.
     """
     norb = len(sites)
 
@@ -241,7 +241,7 @@ def _walk(
 
     for k, site in enumerate(sites):
         grown: dict[QN, list[tuple[np.ndarray, np.ndarray, int, np.ndarray]]] = {}
-        rows_new, live = 0, tree + sum(v.nbytes for v in blocks.values())
+        rows_new, live = 0, tree + sum(v.nbytes + rownorm[q].nbytes for q, v in blocks.items())
         # A parent is a row of the level before, so int32 holds it while that level fits.
         ptype = np.int32 if sum(map(len, blocks.values())) <= _INT32_ROWS else np.int64
         for q in sorted(blocks):  # sorted: the row order must not follow dict insertion
@@ -268,10 +268,11 @@ def _walk(
                     continue
                 rows = np.flatnonzero(keep)
                 par = (base + (rows if src is None else src[rows])).astype(ptype)
-                kept = w[rows]
-                grown.setdefault(qr, []).append((kept, par, n, wn[rows]))
+                kept, kept_norms = w[rows], wn[rows]
+                grown.setdefault(qr, []).append((kept, par, n, kept_norms))
                 rows_new += len(rows)
-                live += kept.nbytes + par.nbytes + len(rows)  # frontier + trie (parent + uint8 digit)
+                # frontier and norms, trie (parent + uint8 digit)
+                live += kept.nbytes + kept_norms.nbytes + par.nbytes + len(rows)
                 if rows_new > max_frontier or live > max_bytes:
                     raise MemoryError(_guard_message(rows_new, live, k, norb, max_frontier, max_bytes))
         if not grown:
