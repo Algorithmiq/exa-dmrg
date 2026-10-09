@@ -629,10 +629,11 @@ set_tests_properties(mps_dets PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
 # and fci_conv is our interleave_sign). Our side builds its MPS from pyscf's FCI vector rather
 # than from a solve, so what is compared is the read-out alone. SKIP_REGULAR_EXPRESSION because a
 # missing external oracle must report Skipped and not green (issue #13) — that is the whole risk
-# of a gate whose dependency is not installed by default.
+# of a gate whose dependency is not installed by default. No -q and no colour, as for mps_quimb:
+# either one keeps the regex from matching.
 add_test(
   NAME mps_dets_block2
-  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+  COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --color=no
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_dets_block2.py)
 set_tests_properties(mps_dets_block2 PROPERTIES
   ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
