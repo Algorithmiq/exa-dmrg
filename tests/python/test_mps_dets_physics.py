@@ -37,7 +37,7 @@ from gpu_dmrg.mps_state import Mps
 
 # The subspace diagonalization lives with the pure-numpy gate; it needs no device, and having one
 # implementation of it means the two ladders cannot disagree about what they are measuring.
-from test_mps_dets import subspace_energy
+from test_mps_dets import every_determinant, subspace_energy
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_QOPS),
@@ -258,6 +258,27 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
     assert rows[-1][2] > 0.99, f"{name}: only {rows[-1][2]:.6f} of the weight at 1e-5"
 
 
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
+def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond):
+    """Every determinant of the sector by name, no cutoff: the coefficients and their weights.
+
+    Against the MPS's own dense vector (`to_fcivec`, one chain walk per determinant) the read-out
+    can differ by rounding only. Against pyscf's FCI vector by the solve, as above.
+    """
+    cell, mps, _ = cell_and_mps(name, atom, spin, bond)
+    occ = every_determinant(cell["norb"], cell["nelec"])
+    got_occ, got = mps.dets(reference_set=occ)
+    assert np.array_equal(got_occ, occ)
+    np.testing.assert_allclose(got, mps.to_fcivec().ravel(), rtol=0, atol=1e-12)
+
+    want = cell["fcivec"].ravel()
+    lead = int(np.argmax(np.abs(want)))
+    got = np.sign(got[lead] * want[lead]) * got
+    np.testing.assert_allclose(got, want, rtol=0, atol=ATOL)
+    np.testing.assert_allclose(got**2, want**2, rtol=0, atol=ATOL)
+    assert abs(got @ got - 1.0) < 1e-10
+
+
 def test_a_reordered_run_reads_back_in_the_original_orbital_order():
     """The engine solves permuted integrals; the read-out must still be pyscf's determinant list.
 
@@ -296,6 +317,18 @@ def test_a_reordered_run_reads_back_in_the_original_orbital_order():
     # Negative control: without the conversion the list is in site order and does not match.
     held = as_map(*mps_p.dets(coeff_cutoff=1e-4))
     assert set(held) != set(want), "the permutation was a no-op, so this proves nothing"
+
+    # Every determinant by name, given in orbital order: the relabel sign on each one.
+    occ = every_determinant(norb, nelec)
+    vec = cell["fcivec"].ravel()
+    lead = int(np.argmax(np.abs(vec)))
+    got = mps_p.dets(reference_set=occ, order=order)[1]
+    np.testing.assert_allclose(np.sign(got[lead] * vec[lead]) * got, vec, rtol=0, atol=ATOL)
+    # Negative control: read in site order with no relabel, the weights hold and some signs do not.
+    raw = mps_p.dets(reference_set=occ[:, order])[1]
+    raw = np.sign(raw[lead] * vec[lead]) * raw
+    np.testing.assert_allclose(raw**2, vec**2, rtol=0, atol=ATOL)
+    assert np.abs(raw - vec).max() > 1e-3, "no determinant changed sign, so this proves nothing"
 
 
 def test_the_packed_encoding_is_built_after_the_relabelling():

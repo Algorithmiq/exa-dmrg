@@ -7,9 +7,13 @@ array of 0/1/2/3 = empty/a/b/2, the same digits in the same order as `ci_to_mps.
 No engine here. Our MPS is built from pyscf's FCI vector through `dets_to_mps`, so only the
 read-out is compared and a disagreement cannot be blamed on a solve.
 
-Four checks: the determinant set, the coefficients up to the one global sign block2 documents,
-``given_dets=`` our own list so block2 evaluates exactly our determinants, and `fci_conv` on
-against off, whose ratio must be our sign element for element.
+Four checks on the search: the determinant set, the coefficients up to the one global sign
+block2 documents, ``given_dets=`` our own list so block2 evaluates exactly our determinants, and
+`fci_conv` on against off, whose ratio must be our sign element for element.
+
+Two on `reference_set`, over every determinant of the sector: against block2's ``given_dets`` on
+block2's own solve, and on one state, our MPS handed to block2 (`to_block2`, from the overlap
+gate), where only the two read-outs can differ.
 
 Skips without block2, and the gate is registered so an all-skipped run reports Skipped rather
 than green (issue #13).
@@ -24,6 +28,9 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
 from gpu_dmrg import ci_to_mps
 from gpu_dmrg.mps_dets import dets_from_mps
+from gpu_dmrg.mps_state import Mps
+from test_mps_dets import every_determinant
+from test_mps_overlap_block2 import to_block2
 
 try:
     from pyblock2.driver.core import DMRGDriver, SymmetryTypes
@@ -163,3 +170,33 @@ def test_fci_conv_is_our_interleave_sign(case):
     theirs = np.sign(np.asarray(conv) / np.asarray(raw))
     ours = ci_to_mps.interleave_sign(np.asarray(raw_occ, dtype=np.uint8))
     np.testing.assert_array_equal(theirs, ours)
+
+
+def test_our_reference_set_is_block2s_given_dets(case):
+    """Every determinant of the sector, no cutoff: ours by `reference_set`, block2's by
+    ``given_dets`` on its own solve. The coefficients and their weights, down to the smallest."""
+    _, c, drv, ket = case
+    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], reference_set=every_determinant(c["norb"], c["nelec"])))
+    b2_occ, b2_vals = drv.get_csf_coefficients(ket, cutoff=0.0, given_dets=list(ours), fci_conv=True, iprint=0)
+    theirs = aligned(ours, as_map(b2_occ, b2_vals))
+
+    assert set(theirs) == set(ours)
+    for det, v in ours.items():
+        assert abs(v - theirs[det]) < 1e-6, f"{det}: ours {v:.9f} vs block2 {theirs[det]:.9f}"
+        assert abs(v * v - theirs[det] ** 2) < 1e-6, f"{det}: weight {v * v:.9f} vs {theirs[det] ** 2:.9f}"
+    assert abs(sum(v * v for v in ours.values()) - 1.0) < 1e-10
+    assert abs(sum(v * v for v in theirs.values()) - 1.0) < 1e-10
+
+
+def test_block2_reads_our_mps_as_our_reference_set_does(case):
+    """One state, two read-outs: our MPS as a block2 MPS, every determinant through ``given_dets``,
+    against our `reference_set`. No solve and no free sign between them, so only rounding."""
+    _, c, drv, _ = case
+    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], reference_set=every_determinant(c["norb"], c["nelec"])))
+    mine = to_block2(Mps(c["tensors"], c["bond_qs"]), "OURS")
+    b2_occ, b2_vals = drv.get_csf_coefficients(mine, cutoff=0.0, given_dets=list(ours), fci_conv=True, iprint=0)
+    theirs = as_map(b2_occ, b2_vals)
+
+    assert set(theirs) == set(ours)
+    worst = max(abs(v - theirs[det]) for det, v in ours.items())
+    assert worst < 1e-12, f"one state read two ways differs by {worst:.2e}"

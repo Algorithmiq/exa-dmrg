@@ -325,6 +325,18 @@ def _vector_from(occ, coeff, norb, nelec):
     return vec
 
 
+def every_determinant(norb, nelec):
+    """Every determinant of the sector as ``(ndet, norb)`` uint8, in the order of pyscf's raveled
+    FCI vector: alpha string major, beta string minor."""
+    from pyscf.fci import cistring
+
+    a, b = (
+        ((np.asarray(cistring.make_strings(range(norb), n))[:, None] >> np.arange(norb)) & 1).astype(np.uint8)
+        for n in nelec
+    )
+    return (a[:, None, :] + 2 * b[None, :, :]).reshape(-1, norb)
+
+
 def test_the_energy_survives_the_read_out():
     """Everything above is blind to the interleave sign: it moves weight between determinants of
     one sector, leaving every magnitude and the whole ordering intact. pyscf's contraction is what
