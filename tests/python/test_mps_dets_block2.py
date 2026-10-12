@@ -7,9 +7,10 @@ array of 0/1/2/3 = empty/a/b/2, the same digits in the same order as `ci_to_mps.
 No engine here. Our MPS is built from pyscf's FCI vector through `dets_to_mps`, so only the
 read-out is compared and a disagreement cannot be blamed on a solve.
 
-Four checks on the search: the determinant set, the coefficients up to the one global sign
-block2 documents, ``given_dets=`` our own list so block2 evaluates exactly our determinants, and
-`fci_conv` on against off, whose ratio must be our sign element for element.
+Five checks on the search: the determinant set, the coefficients up to the one global sign
+block2 documents, ``given_dets=`` our own list so block2 evaluates exactly our determinants,
+`fci_conv` on against off, whose ratio must be our sign element for element, and block2's search
+on our MPS (`to_block2`), one state searched two ways.
 
 Two on `reference_set`, over every determinant of the sector: against block2's ``given_dets`` on
 block2's own solve, and on one state, our MPS handed to block2 (`to_block2`, from the overlap
@@ -200,3 +201,18 @@ def test_block2_reads_our_mps_as_our_reference_set_does(case):
     assert set(theirs) == set(ours)
     worst = max(abs(v - theirs[det]) for det, v in ours.items())
     assert worst < 1e-12, f"one state read two ways differs by {worst:.2e}"
+
+
+def test_block2_searches_our_mps_as_we_do(case):
+    """One state, two searches: our MPS as a block2 MPS, block2's own search at the cutoff against
+    ours. The same set, and the coefficients to rounding, sign included."""
+    _, c, drv, _ = case
+    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF))
+    mine = to_block2(Mps(c["tensors"], c["bond_qs"]), "OURS-SEARCH")
+    theirs = as_map(*drv.get_csf_coefficients(mine, cutoff=CUTOFF, fci_conv=True, iprint=0))
+
+    assert set(theirs) == set(ours), (
+        f"we have {sorted(set(ours) - set(theirs))[:5]} extra, {sorted(set(theirs) - set(ours))[:5]} missing"
+    )
+    worst = max(abs(v - theirs[det]) for det, v in ours.items())
+    assert worst < 1e-12, f"one state searched two ways differs by {worst:.2e}"

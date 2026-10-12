@@ -19,6 +19,9 @@ hold the same vector. Three things decide the cell list and the tolerances:
     state error where a coefficient is first order -- the relation `test_orbital_reordering.py`
     records for RDM elements. Measured: energies to <1e-8, coefficients to ~4e-8.
 
+block2 also reads the engine's states, exact and truncated, through `to_block2`: one state read
+two ways, so the two must agree to rounding. Those cases skip without block2.
+
 Needs the built extension and a device; skips without either.
 """
 
@@ -38,6 +41,14 @@ from gpu_dmrg.mps_state import Mps
 # The subspace diagonalization lives with the pure-numpy gate; it needs no device, and having one
 # implementation of it means the two ladders cannot disagree about what they are measuring.
 from test_mps_dets import every_determinant, subspace_energy
+from test_mps_overlap_block2 import to_block2
+
+try:
+    from pyblock2.driver.core import DMRGDriver, SymmetryTypes
+
+    HAVE_BLOCK2 = True
+except ImportError:
+    HAVE_BLOCK2 = False
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_QOPS),
@@ -48,14 +59,15 @@ pytestmark = pytest.mark.skipif(
 # (id, geometry, spin, bond dimension). The bond is above the middle-bond Schmidt rank of the
 # sector in every case, so the MPS holds the FCI ground state exactly and nothing here is
 # measuring truncation. O2 is the suite's own triplet; BeH stands in for the doublet, since OH is
-# degenerate — see the module docstring.
+# degenerate — see the module docstring. H2S replaced N2, whose noiseless solve lands on its first
+# excited root about half the time.
 CELLS = [
     ("lih-singlet", "Li 0 0 0; H 0 0 1.6", 0, 256),
     ("h2o-singlet", "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", 0, 256),
     ("beh-doublet", "Be 0 0 0; H 0 0 1.34", 1, 256),
     ("nh-triplet", "N 0 0 0; H 0 0 1.04", 2, 256),
     ("o2-triplet", "O 0 0 .604; O 0 0 -.604", 2, 512),
-    ("n2-singlet", "N 0 0 0; N 0 0 1.1", 0, 512),
+    ("h2s-singlet", "S 0 0 0; H 0 0.963 0.927; H 0 -0.963 0.927", 0, 512),
 ]
 
 # Bonds below the Schmidt rank, so the MPS is truncated and its energy sits above FCI. Chosen
@@ -277,6 +289,36 @@ def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond):
     np.testing.assert_allclose(got, want, rtol=0, atol=ATOL)
     np.testing.assert_allclose(got**2, want**2, rtol=0, atol=ATOL)
     assert abs(got @ got - 1.0) < 1e-10
+
+
+@pytest.mark.skipif(not HAVE_BLOCK2, reason="needs block2 (pip install block2)")
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS + TRUNCATED, ids=[c[0] for c in CELLS + TRUNCATED])
+def test_block2_reads_the_engines_state_as_we_do(name, atom, spin, bond, tmp_path):
+    """The engine's own MPS, exact or truncated, handed to block2: one state read two ways.
+
+    block2's search at 1e-4 against ours, and block2's ``given_dets`` over every determinant of the
+    sector against `reference_set`. No solve and no free sign between them, so only rounding.
+    """
+    cell, mps, _ = cell_and_mps(name, atom, spin, bond)
+    drv = DMRGDriver(scratch=str(tmp_path), symm_type=SymmetryTypes.SZ, n_threads=1)
+    drv.initialize_system(n_sites=cell["norb"], n_elec=sum(cell["nelec"]), spin=cell["two_sz"])
+    theirs_mps = to_block2(mps, f"ENGINE-{name}")
+
+    ours = as_map(*mps.dets(coeff_cutoff=1e-4))
+    theirs = as_map(*drv.get_csf_coefficients(theirs_mps, cutoff=1e-4, fci_conv=True, iprint=0))
+    assert set(theirs) == set(ours), (
+        f"we have {sorted(set(ours) - set(theirs))[:5]} extra, {sorted(set(theirs) - set(ours))[:5]} missing"
+    )
+    worst = max(abs(v - theirs[det]) for det, v in ours.items())
+    assert worst < 1e-12, f"the search, read two ways, differs by {worst:.2e}"
+
+    occ = every_determinant(cell["norb"], cell["nelec"])
+    ours = as_map(*mps.dets(reference_set=occ))
+    given = [occ_of(r) for r in occ]
+    theirs = as_map(*drv.get_csf_coefficients(theirs_mps, cutoff=0.0, given_dets=given, fci_conv=True, iprint=0))
+    assert set(theirs) == set(ours)
+    worst = max(abs(v - theirs[det]) for det, v in ours.items())
+    assert worst < 1e-12, f"the reference set, read two ways, differs by {worst:.2e}"
 
 
 def test_a_reordered_run_reads_back_in_the_original_orbital_order():
