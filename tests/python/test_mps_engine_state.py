@@ -229,6 +229,68 @@ def test_it_starts_a_fresh_session_with_its_own_energy(cell, n_sweeps):
     assert abs(e_trial - e_engine) < 1e-8, f"trial {e_trial} vs exported-from {e_engine}"
 
 
+# Truncated, ~1e-7 above FCI, so the stored state is the engine's and not FCI. D=8 lands in one of
+# two basins depending on the process, and in one of them is not converged after 11 sweeps.
+STORED = 16
+STORED_SWEEPS = [pytest.param(10, id="even-backward"), pytest.param(11, id="odd-forward")]
+
+
+def rdm_energy(cell, s):
+    """The energy of the session's retained state, from the engine's own RDMs."""
+    norb = cell["norb"]
+    d1a, d1b = (np.asarray(d).reshape(norb, norb) for d in s.make_rdm1())
+    d2aa, d2ab, d2bb = (np.asarray(d).reshape((norb,) * 4) for d in s.make_rdm2())
+    return float(
+        np.einsum("pq,pq->", cell["h1e"], d1a + d1b)
+        + 0.5 * np.einsum("pqrs,pqrs->", cell["eri"], d2aa + d2bb)
+        + np.einsum("pqrs,pqrs->", cell["eri"], d2ab)
+        + cell["ecore"]
+    )
+
+
+@pytest.fixture(scope="module", params=STORED_SWEEPS)
+def stored(cell, request, tmp_path_factory):
+    """A converged run at `STORED`: its energy, its retained state's energy, and the file."""
+    import _dmrg_qops
+
+    s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+    try:
+        e_engine = float(s.compute(STORED, request.param)[0])
+        e_retained = rdm_energy(cell, s)
+        path = tmp_path_factory.mktemp("stored") / "run.mps.npz"
+        Mps.from_engine(s).save(path, source="compute")
+    finally:
+        s.cleanup()
+    return {"e_engine": e_engine, "e_retained": e_retained, "path": path}
+
+
+def test_a_stored_state_has_the_energy_of_the_run_it_came_from(cell, stored):
+    """The loaded state is the retained one: same energy as the engine's RDMs give. `compute()`
+    returns the lowest energy over the sweep's bonds, which the truncated state sits just above."""
+    e_loaded = rayleigh(cell, Mps.load(stored["path"]).to_fcivec())
+    assert abs(e_loaded - stored["e_retained"]) < 1e-10, f"loaded {e_loaded} vs retained {stored['e_retained']}"
+    above = e_loaded - stored["e_engine"]
+    assert -1e-10 < above < 1e-5, f"loaded {e_loaded} vs the run's {stored['e_engine']}"
+
+
+def test_a_stored_state_restarts_where_the_run_left_off(cell, stored):
+    """A fresh session started from the file is back at the run's energy after one sweep, where
+    one cold sweep is not."""
+    import _dmrg_qops
+
+    def one_sweep(trial):
+        s = _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)
+        try:
+            return float((s.compute(STORED, 1) if trial is None else s.trial_mps(trial, STORED, 1))[0])
+        finally:
+            s.cleanup()
+
+    e_trial = one_sweep(Mps.load(stored["path"]).isometries())
+    e_cold = one_sweep(None)
+    assert abs(e_trial - stored["e_engine"]) < 1e-7, f"from the file {e_trial} vs the run's {stored['e_engine']}"
+    assert e_cold - stored["e_engine"] > 1e-5, f"one cold sweep already at {e_cold}; the check proves nothing"
+
+
 def test_the_two_parities_give_the_same_state_at_different_widths(cell):
     """They agree on the state and not on the bond widths, and both halves of that are expected.
 
