@@ -12,6 +12,8 @@ hold the same vector. Three things decide the cell list and the tolerances:
     bits coincide and a class of sign errors never arises; singly occupied orbitals are where it
     separates. 2Sz != 0 also exercises the charge prune on the spin component, and NH and BeH
     are also solved at 2Sz < 0, with more beta than alpha electrons.
+  * UHF orbitals. BeH, NH and O2 also with C_alpha != C_beta, through the engine's unrestricted
+    constructor against pyscf's direct_uhf: alpha and beta strings of different bases.
   * many determinants of similar weight. H6 stretched to 1.75 A carries 0.46 of its weight in
     the leading determinant, so the signs of the rest decide the state.
   * a non-degenerate ground state. OH is the natural sto-3g doublet and is ruled out by this: its
@@ -90,6 +92,16 @@ TRUNCATED = [
     ("h10-d16", "; ".join(f"H 0 0 {i}" for i in range(10)), 0, 16),
 ]
 
+# UHF orbitals, C_alpha != C_beta: the engine's unrestricted constructor against pyscf's
+# direct_uhf. The determinants are alpha strings of one basis and beta strings of the other.
+UHF_CELLS = [
+    ("beh-doublet-uhf", "Be 0 0 0; H 0 0 1.34", 1, 256),
+    ("nh-triplet-uhf", "N 0 0 0; H 0 0 1.04", 2, 256),
+    ("o2-triplet-uhf", "O 0 0 .604; O 0 0 -.604", 2, 512),
+]
+UHF = {c[0] for c in UHF_CELLS}
+ALL = CELLS + UHF_CELLS + TRUNCATED
+
 SWEEPS = 12
 
 # A coefficient is first order in the state error where the energy is second, so this is the
@@ -97,26 +109,48 @@ SWEEPS = 12
 ATOL = 1e-6
 
 
-def build(atom, spin):
-    """The cell's integrals, its FCI ground state, and the numbers both sides are compared on."""
+def build(atom, spin, uhf=False):
+    """The cell's integrals, its FCI ground state, and the numbers both sides are compared on.
+
+    With `uhf`, the orbitals are UHF's: `h1e` is the (alpha, beta) pair and `eri` the dense
+    (aa, ab, bb) blocks, as the engine's unrestricted constructor and `direct_uhf` take them.
+    """
     from pyscf import ao2mo, gto, lib, scf
-    from pyscf.fci import direct_spin1
+    from pyscf.fci import direct_spin1, direct_uhf
 
     mol = gto.M(atom=atom, basis="sto-3g", spin=abs(spin), verbose=0)
-    mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
+    if uhf:
+        mf = scf.UHF(mol)
+        mf.conv_tol, mf.conv_tol_grad = 1e-12, 1e-8  # a loose UHF can stop between two solutions
+        mf.run()
+    else:
+        mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
     nelec = mol.nelec if spin >= 0 else mol.nelec[::-1]
-    norb = mf.mo_coeff.shape[1]
+    hcore = mf.get_hcore()
     # issue #6: threaded integral transforms are not bit-reproducible, and both sides below are
     # built from these same arrays.
     with lib.with_omp_threads(1):
-        h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
-        eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
+        if uhf:
+            ca, cb = mf.mo_coeff
+            norb = ca.shape[1]
+            h1e = tuple(np.ascontiguousarray(c.T @ hcore @ c) for c in (ca, cb))
+            eri = tuple(
+                np.ascontiguousarray(ao2mo.general(mol, cs, compact=False).reshape((norb,) * 4))
+                for cs in ((ca, ca, ca, ca), (ca, ca, cb, cb), (cb, cb, cb, cb))
+            )
+        else:
+            norb = mf.mo_coeff.shape[1]
+            h1e = np.ascontiguousarray(mf.mo_coeff.T @ hcore @ mf.mo_coeff)
+            eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
     ecore = float(mol.energy_nuc())
     # Two roots, because the gap is a precondition rather than a curiosity: a degenerate ground
     # state gives the two solvers different vectors of the same energy and nothing below is then
     # well posed. pyscf's default tolerance leaves its vector ~5e-7 off on the stretched chain.
-    es, cs = direct_spin1.kernel(h1e, eri, norb, nelec, ecore=ecore, nroots=2, conv_tol=1e-14)
+    fci = direct_uhf if uhf else direct_spin1
+    es, cs = fci.kernel(h1e, eri, norb, nelec, ecore=ecore, nroots=2, conv_tol=1e-14)
     return {
+        "uhf": uhf,
+        "mf": mf,
         "h1e": h1e,
         "eri": eri,
         "ecore": ecore,
@@ -138,11 +172,12 @@ def cell_and_mps(name, atom, spin, bond):
     if name not in _CACHE:
         import _dmrg_qops
 
-        c = build(atom, spin)
-        s = _dmrg_qops.Dmrg(c["h1e"], c["eri"], c["ecore"], sum(c["nelec"]), c["two_sz"], gpu=True)
+        c = build(atom, spin, uhf=name in UHF)
+        ints = (*c["h1e"], *c["eri"]) if c["uhf"] else (c["h1e"], c["eri"])
+        s = _dmrg_qops.Dmrg(*ints, c["ecore"], sum(c["nelec"]), c["two_sz"], gpu=True)
         try:
             e = s.compute(bond, SWEEPS)[0]
-            c["e_retained"] = rdm_energy(c, s)
+            c["e_retained"] = retained_energy(c, s)
             mps = Mps.from_engine(s.export_state())
         finally:
             s.cleanup()
@@ -159,18 +194,38 @@ def as_map(occ, coeff):
     return {occ_of(row): c for row, c in zip(occ, coeff)}
 
 
+def fci_module(cell):
+    from pyscf.fci import direct_spin1, direct_uhf
+
+    return direct_uhf if cell["uhf"] else direct_spin1
+
+
 def absorb(cell):
     """The cell's `h2e` with the one-body part folded in, which is what `contract_2e` takes."""
-    from pyscf.fci import direct_spin1
+    return fci_module(cell).absorb_h1e(cell["h1e"], cell["eri"], cell["norb"], cell["nelec"], 0.5)
 
-    return direct_spin1.absorb_h1e(cell["h1e"], cell["eri"], cell["norb"], cell["nelec"], 0.5)
+
+def retained_energy(cell, s):
+    """The energy of the session's retained state, from the engine's own RDMs."""
+    if not cell["uhf"]:
+        return rdm_energy(cell, s)
+    n = cell["norb"]
+    d1a, d1b = (np.asarray(d).reshape(n, n) for d in s.make_rdm1())
+    d2aa, d2ab, d2bb = (np.asarray(d).reshape((n,) * 4) for d in s.make_rdm2())
+    (h1a, h1b), (gaa, gab, gbb) = cell["h1e"], cell["eri"]
+    return float(
+        np.einsum("pq,pq->", h1a, d1a)
+        + np.einsum("pq,pq->", h1b, d1b)
+        + 0.5 * np.einsum("pqrs,pqrs->", gaa, d2aa)
+        + np.einsum("pqrs,pqrs->", gab, d2ab)
+        + 0.5 * np.einsum("pqrs,pqrs->", gbb, d2bb)
+        + cell["ecore"]
+    )
 
 
 def energy_of(cell, vec):
     """<v|H|v>/<v|v> through pyscf's contraction, `vec` in the order of its raveled FCI vector."""
-    from pyscf.fci import direct_spin1
-
-    hv = direct_spin1.contract_2e(absorb(cell), vec, cell["norb"], cell["nelec"]).ravel()
+    hv = fci_module(cell).contract_2e(absorb(cell), vec, cell["norb"], cell["nelec"]).ravel()
     return float(vec @ hv) / float(vec @ vec) + cell["ecore"]
 
 
@@ -182,7 +237,7 @@ def reference(cell, cutoff):
     return occ[order], coeff[order]
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS])
 def test_the_solve_is_exact_and_the_state_is_unique(name, atom, spin, bond):
     """The precondition for everything below: the MPS is the FCI state, and there is only one.
 
@@ -201,7 +256,20 @@ def test_the_solve_is_exact_and_the_state_is_unique(name, atom, spin, bond):
     )
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
+@pytest.mark.parametrize("name,atom,spin,bond", UHF_CELLS, ids=[c[0] for c in UHF_CELLS])
+def test_a_uhf_cell_is_unrestricted_and_its_fci_is_the_restricted_one(name, atom, spin, bond):
+    """Some alpha orbital is no beta orbital, so the cell does test the unrestricted path. FCI in
+    the UHF basis is FCI in the ROHF one, the same space, so a slip in the UHF integrals fails here
+    rather than as a coefficient mismatch."""
+    cell, _, _ = cell_and_mps(name, atom, spin, bond)
+    ca, cb = cell["mf"].mo_coeff
+    overlap = np.abs(ca.T @ cell["mf"].get_ovlp() @ cb)
+    split = float((1.0 - overlap.max(axis=1)).max())
+    assert split > 1e-3, f"{name}: every alpha orbital is a beta orbital ({split:.1e}), so this is a restricted cell"
+    assert abs(cell["e_fci"] - build(atom, spin)["e_fci"]) < 1e-9
+
+
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS])
 def test_matches_pyscfs_distribution(name, atom, spin, bond):
     """The set, the coefficients, the weight spectrum and the cumulative curve.
 
@@ -230,7 +298,7 @@ def test_matches_pyscfs_distribution(name, atom, spin, bond):
     np.testing.assert_allclose(np.cumsum(coeff**2), np.cumsum(ref_coeff**2), rtol=0, atol=ATOL)
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS])
 def test_the_leading_determinant_is_the_reference(name, atom, spin, bond):
     """Cheap and separate on purpose: it is the one thing a reader checks by eye, and on an open
     shell it is where the singly occupied orbitals are, so it is also the one most likely to be
@@ -292,7 +360,7 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
     assert rows[-1][2] > 0.99, f"{name}: only {rows[-1][2]:.6f} of the weight at 1e-5"
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS])
 def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond):
     """Every determinant of the sector by name, no cutoff: the coefficients and their weights,
     against pyscf's FCI vector by the solve, as above."""
@@ -309,7 +377,7 @@ def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond):
     assert abs(got @ got - 1.0) < 1e-10
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS + TRUNCATED, ids=[c[0] for c in CELLS + TRUNCATED])
+@pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
 def test_a_reference_set_is_the_engines_state(name, atom, spin, bond):
     """Every determinant of the sector, exact or truncated, with no FCI or block2 to compare to.
 
@@ -326,7 +394,7 @@ def test_a_reference_set_is_the_engines_state(name, atom, spin, bond):
     assert abs(e - cell["e_retained"]) < 1e-10, f"{name}: {e:.12f} vs the engine's {cell['e_retained']:.12f}"
 
 
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS + TRUNCATED, ids=[c[0] for c in CELLS + TRUNCATED])
+@pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
 def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond):
     """The search at 1e-4 returns the sector's determinants above 1e-4, with their coefficients."""
     cutoff = 1e-4
@@ -341,7 +409,7 @@ def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond):
 
 
 @pytest.mark.skipif(not HAVE_BLOCK2, reason="needs block2 (pip install block2)")
-@pytest.mark.parametrize("name,atom,spin,bond", CELLS + TRUNCATED, ids=[c[0] for c in CELLS + TRUNCATED])
+@pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
 def test_block2_reads_the_engines_state_as_we_do(name, atom, spin, bond, tmp_path):
     """The engine's own MPS, exact or truncated, handed to block2: one state read two ways.
 
