@@ -10,17 +10,23 @@ hold the same vector. Three things decide the cell list and the tolerances:
   * open shells. The interleave sign counts, per occupied beta orbital, the occupied alpha
     orbitals above it. At na == nb most orbitals are doubly occupied, where the alpha and beta
     bits coincide and a class of sign errors never arises; singly occupied orbitals are where it
-    separates. 2Sz != 0 also exercises the charge prune on the spin component.
+    separates. 2Sz != 0 also exercises the charge prune on the spin component, and NH and BeH
+    are also solved at 2Sz < 0, with more beta than alpha electrons.
+  * many determinants of similar weight. H6 stretched to 1.75 A carries 0.46 of its weight in
+    the leading determinant, so the signs of the rest decide the state.
   * a non-degenerate ground state. OH is the natural sto-3g doublet and is ruled out by this: its
     X2Pi ground state is orbitally degenerate, the two solvers pick different members of the pair,
     and the leading determinant comes back 2222a0 against pyscf's 222a20. BeH (X2Sigma+) replaces
     it, and the FCI gap is asserted so a degenerate cell says so.
   * coefficients compared at 1e-6, not 1e-10. The energy is variational and so second order in the
     state error where a coefficient is first order -- the relation `test_orbital_reordering.py`
-    records for RDM elements. Measured: energies to <1e-8, coefficients to ~4e-8.
+    records for RDM elements. Measured: energies to <1e-8, coefficients to ~1e-7 on the stretched
+    chain, whose gap is the smallest.
 
-block2 also reads the engine's states, exact and truncated, through `to_block2`: one state read
-two ways, so the two must agree to rounding. Those cases skip without block2.
+Without FCI, every state, exact or truncated, is also read against itself: the whole sector
+against `to_fcivec`, its energy against the engine's RDMs, and the search against the sector cut
+at the cutoff. block2 reads the same states through `to_block2`: one state read two ways, so the
+two must agree to rounding. Those cases skip without block2.
 
 Needs the built extension and a device; skips without either.
 """
@@ -41,6 +47,7 @@ from gpu_dmrg.mps_state import Mps
 # The subspace diagonalization lives with the pure-numpy gate; it needs no device, and having one
 # implementation of it means the two ladders cannot disagree about what they are measuring.
 from test_mps_dets import every_determinant, subspace_energy
+from test_mps_engine_state import rdm_energy
 from test_mps_overlap_block2 import to_block2
 
 try:
@@ -60,14 +67,18 @@ pytestmark = pytest.mark.skipif(
 # sector in every case, so the MPS holds the FCI ground state exactly and nothing here is
 # measuring truncation. O2 is the suite's own triplet; BeH stands in for the doublet, since OH is
 # degenerate — see the module docstring. H2S replaced N2, whose noiseless solve lands on its first
-# excited root about half the time.
+# excited root about half the time. A negative spin is the M_S = -S component: the same orbitals,
+# alpha and beta counts swapped. H8 stretched to 2.0 A does not reach FCI noiselessly, so H6.
 CELLS = [
     ("lih-singlet", "Li 0 0 0; H 0 0 1.6", 0, 256),
     ("h2o-singlet", "O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", 0, 256),
     ("beh-doublet", "Be 0 0 0; H 0 0 1.34", 1, 256),
+    ("beh-doublet-down", "Be 0 0 0; H 0 0 1.34", -1, 256),
     ("nh-triplet", "N 0 0 0; H 0 0 1.04", 2, 256),
+    ("nh-triplet-down", "N 0 0 0; H 0 0 1.04", -2, 256),
     ("o2-triplet", "O 0 0 .604; O 0 0 -.604", 2, 512),
     ("h2s-singlet", "S 0 0 0; H 0 0.963 0.927; H 0 -0.963 0.927", 0, 512),
+    ("h6-stretched", "; ".join(f"H 0 0 {1.75 * i}" for i in range(6)), 0, 256),
 ]
 
 # Bonds below the Schmidt rank, so the MPS is truncated and its energy sits above FCI. Chosen
@@ -91,8 +102,9 @@ def build(atom, spin):
     from pyscf import ao2mo, gto, lib, scf
     from pyscf.fci import direct_spin1
 
-    mol = gto.M(atom=atom, basis="sto-3g", spin=spin, verbose=0)
+    mol = gto.M(atom=atom, basis="sto-3g", spin=abs(spin), verbose=0)
     mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
+    nelec = mol.nelec if spin >= 0 else mol.nelec[::-1]
     norb = mf.mo_coeff.shape[1]
     # issue #6: threaded integral transforms are not bit-reproducible, and both sides below are
     # built from these same arrays.
@@ -102,15 +114,15 @@ def build(atom, spin):
     ecore = float(mol.energy_nuc())
     # Two roots, because the gap is a precondition rather than a curiosity: a degenerate ground
     # state gives the two solvers different vectors of the same energy and nothing below is then
-    # well posed.
-    es, cs = direct_spin1.kernel(h1e, eri, norb, mol.nelec, ecore=ecore, nroots=2)
+    # well posed. pyscf's default tolerance leaves its vector ~5e-7 off on the stretched chain.
+    es, cs = direct_spin1.kernel(h1e, eri, norb, nelec, ecore=ecore, nroots=2, conv_tol=1e-14)
     return {
         "h1e": h1e,
         "eri": eri,
         "ecore": ecore,
         "norb": norb,
-        "nelec": mol.nelec,
-        "two_sz": mol.nelec[0] - mol.nelec[1],
+        "nelec": nelec,
+        "two_sz": nelec[0] - nelec[1],
         "e_fci": float(es[0]),
         "fcivec": cs[0],
         "gap": float(es[1] - es[0]),
@@ -121,7 +133,8 @@ _CACHE = {}
 
 
 def cell_and_mps(name, atom, spin, bond):
-    """One solve per cell, reused by every test below -- they are read-only on it."""
+    """One solve per cell, reused by every test below -- they are read-only on it. The cell also
+    keeps `e_retained`, the energy of the state the engine retained, from its RDMs."""
     if name not in _CACHE:
         import _dmrg_qops
 
@@ -129,6 +142,7 @@ def cell_and_mps(name, atom, spin, bond):
         s = _dmrg_qops.Dmrg(c["h1e"], c["eri"], c["ecore"], sum(c["nelec"]), c["two_sz"], gpu=True)
         try:
             e = s.compute(bond, SWEEPS)[0]
+            c["e_retained"] = rdm_energy(c, s)
             mps = Mps.from_engine(s.export_state())
         finally:
             s.cleanup()
@@ -150,6 +164,14 @@ def absorb(cell):
     from pyscf.fci import direct_spin1
 
     return direct_spin1.absorb_h1e(cell["h1e"], cell["eri"], cell["norb"], cell["nelec"], 0.5)
+
+
+def energy_of(cell, vec):
+    """<v|H|v>/<v|v> through pyscf's contraction, `vec` in the order of its raveled FCI vector."""
+    from pyscf.fci import direct_spin1
+
+    hv = direct_spin1.contract_2e(absorb(cell), vec, cell["norb"], cell["nelec"]).ravel()
+    return float(vec @ hv) / float(vec @ vec) + cell["ecore"]
 
 
 def reference(cell, cutoff):
@@ -272,16 +294,12 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
 
 @pytest.mark.parametrize("name,atom,spin,bond", CELLS, ids=[c[0] for c in CELLS])
 def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond):
-    """Every determinant of the sector by name, no cutoff: the coefficients and their weights.
-
-    Against the MPS's own dense vector (`to_fcivec`, one chain walk per determinant) the read-out
-    can differ by rounding only. Against pyscf's FCI vector by the solve, as above.
-    """
+    """Every determinant of the sector by name, no cutoff: the coefficients and their weights,
+    against pyscf's FCI vector by the solve, as above."""
     cell, mps, _ = cell_and_mps(name, atom, spin, bond)
     occ = every_determinant(cell["norb"], cell["nelec"])
     got_occ, got = mps.dets(reference_set=occ)
     assert np.array_equal(got_occ, occ)
-    np.testing.assert_allclose(got, mps.to_fcivec().ravel(), rtol=0, atol=1e-12)
 
     want = cell["fcivec"].ravel()
     lead = int(np.argmax(np.abs(want)))
@@ -289,6 +307,37 @@ def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond):
     np.testing.assert_allclose(got, want, rtol=0, atol=ATOL)
     np.testing.assert_allclose(got**2, want**2, rtol=0, atol=ATOL)
     assert abs(got @ got - 1.0) < 1e-10
+
+
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS + TRUNCATED, ids=[c[0] for c in CELLS + TRUNCATED])
+def test_a_reference_set_is_the_engines_state(name, atom, spin, bond):
+    """Every determinant of the sector, exact or truncated, with no FCI or block2 to compare to.
+
+    Against the MPS's own dense vector (`to_fcivec`, one chain walk per determinant) the read-out
+    differs by rounding only. Its energy through pyscf's Hamiltonian is the energy of the state
+    the engine retained, from the engine's RDMs.
+    """
+    cell, mps, _ = cell_and_mps(name, atom, spin, bond)
+    occ = every_determinant(cell["norb"], cell["nelec"])
+    got = mps.dets(reference_set=occ)[1]
+    np.testing.assert_allclose(got, mps.to_fcivec().ravel(), rtol=0, atol=1e-12)
+    assert abs(got @ got - 1.0) < 1e-10
+    e = energy_of(cell, got)
+    assert abs(e - cell["e_retained"]) < 1e-10, f"{name}: {e:.12f} vs the engine's {cell['e_retained']:.12f}"
+
+
+@pytest.mark.parametrize("name,atom,spin,bond", CELLS + TRUNCATED, ids=[c[0] for c in CELLS + TRUNCATED])
+def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond):
+    """The search at 1e-4 returns the sector's determinants above 1e-4, with their coefficients."""
+    cutoff = 1e-4
+    cell, mps, _ = cell_and_mps(name, atom, spin, bond)
+    occ = every_determinant(cell["norb"], cell["nelec"])
+    every = as_map(occ, mps.dets(reference_set=occ)[1])
+    found = as_map(*mps.dets(coeff_cutoff=cutoff))
+    above = {det for det, c in every.items() if abs(c) > cutoff}
+    assert set(found) == above, f"missing {sorted(above - set(found))[:5]}, extra {sorted(set(found) - above)[:5]}"
+    worst = max(abs(c - every[det]) for det, c in found.items())
+    assert worst < 1e-13, f"{name}: the search and the reference set differ by {worst:.2e}"
 
 
 @pytest.mark.skipif(not HAVE_BLOCK2, reason="needs block2 (pip install block2)")

@@ -24,6 +24,8 @@ from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, interleave_sign, mps_amplitude
 from gpu_dmrg.mps_dets import dets_from_mps
 from test_ci_to_mps import CASES, _rayleigh, sector_dets
 
+CASES = [*CASES, (6, 2, 4), (5, 1, 2)]  # and two with more beta than alpha electrons
+
 
 def mps_of(ncas, na, nb, seed=0):
     """A normalized random MPS on the (na, nb) sector, and the determinants it was built from."""
