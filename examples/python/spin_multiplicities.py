@@ -29,10 +29,12 @@ reconciles them. Two consequences are visible in the output:
 
 * **⟨S²⟩ with restricted orbitals is exact.** C_alpha = C_beta, so the solver's own measurement is
   already the physical value and the doubly-occupied core contributes nothing.
-* **⟨S²⟩ with UHF orbitals needs two corrections** — the alpha/beta MO overlap on the active space
-  and the spin of the broken-symmetry core. `gpu_dmrg_scf.spin_square(mc)` assembles both;
-  the solver's bare value is printed next to it to show how far off it is. (`mcscf.spin_square`
-  cannot be used here at all: addons.py:833 builds RDMs from `mc.ci` as a dense CI vector.)
+* **⟨S²⟩ with UHF orbitals needs three corrections** — the alpha/beta MO overlap on the active
+  space, the spin of the broken-symmetry core, and the terms that couple the two.
+  `gpu_dmrg_scf.spin_square(mc)` assembles all three; the solver's bare value is printed next
+  to it to show how far off it is. (`mcscf.spin_square` cannot be used here at all: addons.py:833
+  builds RDMs from `mc.ci` as a dense CI vector. On pyscf's own object it works, but leaves out
+  the core-active terms, so `core_cas_terms` adds them before the comparison.)
 
 Every row self-checks its RDMs, and why
 ---------------------------------------
@@ -96,6 +98,22 @@ def exact_ss(spin):
     return s * (s + 1.0)
 
 
+def core_cas_terms(mc):
+    """The <S^2> terms that couple the core and the active space, from mc's own 1-RDMs.
+
+    mcscf.spin_square leaves them out. A = <core alpha|act beta>, B = <act alpha|core beta>;
+    the last term is 2 Sz_core Sz_cas, zero when both spins have the same core.
+    """
+    (nca, ncb), ncas = mc.ncore, mc.ncas
+    ca, cb = mc.mo_coeff
+    s = mc._scf.get_ovlp()
+    a = ca[:, :nca].T @ s @ cb[:, ncb : ncb + ncas]
+    b = ca[:, nca : nca + ncas].T @ s @ cb[:, :ncb]
+    dm1a, dm1b = mc.fcisolver.make_rdm1s(mc.ci, ncas, mc.nelecas)
+    szsz = 0.5 * (nca - ncb) * (mc.nelecas[0] - mc.nelecas[1])
+    return -numpy.einsum("iq,is,qs->", a, a, dm1b) - numpy.einsum("pj,rj,pr->", b, b, dm1a) + szsz
+
+
 def rdm_residual(mc, unrestricted):
     """|E_rec - E| from the measured RDMs. Both conventions, because the unrestricted path
     never spin-traces: UCASSCF uses make_rdm12s exclusively (umc1step.py:262).
@@ -137,6 +155,8 @@ def run_one(label, atom, spin, nelecas, ref_name):
     ref.verbose = 0
     e_ref = ref.kernel()[0]
     ss_ref = mcscf.spin_square(ref)[0]  # works: ref.ci is a real CI vector
+    if unrestricted:
+        ss_ref += core_cas_terms(ref)
 
     # --- GPU DMRG: one solver, dispatched on the mean field ------------------------
     mc = DMRGCASCI(mf, NCAS, nelecas, max_bond=MAX_BOND)
@@ -270,7 +290,7 @@ if good:
 
 unres_good = [r for r in good if r["unrestricted"]]
 if unres_good:
-    print("\n--- 3. The two <S^2> corrections, and why the bare value misleads ---")
+    print("\n--- 3. The <S^2> corrections, and why the bare value misleads ---")
     for r in unres_good:
         print(
             "    %-11s bare %.6f -> corrected %.6f  (pyscf %.6f, ncore = %s)"
@@ -278,8 +298,9 @@ if unres_good:
         )
     print("    The solver measures the ACTIVE space in the same-spatial-basis convention,")
     print("    which is not physical once Ca != Cb. gpu_dmrg_scf.spin_square(mc) adds the")
-    print("    alpha/beta MO overlap there and then the spin of the broken-symmetry core.")
-    print('    Both terms vanish for RHF/ROHF, which is why "bare" and corrected coincide')
+    print("    alpha/beta MO overlap there, the spin of the broken-symmetry core, and the terms")
+    print("    that couple the two, which mcscf.spin_square leaves out (added above for pyscf).")
+    print('    All three vanish for RHF/ROHF, which is why "bare" and corrected coincide')
     print("    on those rows.")
 
 closed = [r for r in rows if r["label"].startswith("N2")]

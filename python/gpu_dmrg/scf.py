@@ -1226,11 +1226,11 @@ class _FinalizeSynced:
 
 
 class _SpinSquareLogged:
-    """``_finalize``, then the core and active ⟨S²⟩ of an unrestricted run, at NOTE.
+    """``_finalize``, then the ⟨S²⟩ of an unrestricted run and its three parts, at NOTE.
 
-    PySCF's own line (``UCASBase._finalize``, ucasci.py:233-248) prints only their sum. Same
-    verbosity gate as that line, which has already built and cached the RDMs, so this adds no
-    collective. Nothing under ``want_s2 = False``.
+    PySCF's own line (``UCASBase._finalize``, ucasci.py:233-248) prints core + cas, without the
+    core-cas terms. Same verbosity gate as that line, which has already built and cached the
+    RDMs, so this adds no collective. Nothing under ``want_s2 = False``.
     """
 
     def _finalize(self) -> object:
@@ -1238,8 +1238,14 @@ class _SpinSquareLogged:
         log = logger.new_logger(self)
         sol = self.fcisolver
         if log.verbose >= logger.NOTE and isinstance(sol, DMRGCI) and sol.want_s2:
-            ss_cas, ss_core = _spin_square_parts(self, self.mo_coeff, self.ci, None)
-            log.note("S^2 of core = %.7f  S^2 of cas = %.7f", ss_core, ss_cas)
+            ss_cas, ss_core, ss_cross = _spin_square_parts(self, self.mo_coeff, self.ci, None)
+            log.note(
+                "S^2 of core = %.7f  S^2 of cas = %.7f  core-cas = %.7f  S^2 = %.7f",
+                ss_core,
+                ss_cas,
+                ss_cross,
+                ss_core + ss_cas + ss_cross,
+            )
         return out
 
 

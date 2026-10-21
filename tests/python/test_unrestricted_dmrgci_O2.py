@@ -35,6 +35,8 @@ one minimum in general. Four candidates, `mc1step` vs `mc2step` from the same re
     O2 6-31G   CAS(6,8)       |dE| 7.3e-11   <S^2> 2.0218 / 2.0218    stable
     O2 cc-pVDZ CAS(6,8)       |dE| 4.2e-11   <S^2> 2.0228 / 2.0228    stable
 
+(⟨S²⟩ as `mcscf.spin_square` gives it, without the core-active terms.)
+
 `CAS(4,4)` — the same molecule with `nelecas = (3,1)` — converges to two different states
 depending on which optimizer runs, so a two-sided energy gate there would encode whichever
 basin the machine happened to find. On the chosen space both optimizers agree to 1.3e-10 and
@@ -52,7 +54,13 @@ import re
 import unittest
 
 import numpy
-from _common import assert_entanglement_consistent, rdm_energy_residual, rdm_tolerance, requires_engine
+from _common import (
+    assert_entanglement_consistent,
+    exact_spin_square,
+    rdm_energy_residual,
+    rdm_tolerance,
+    requires_engine,
+)
 from gpu_dmrg_scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
 from pyscf import fci, gto, mcscf, scf
 from pyscf.lib import logger
@@ -67,9 +75,11 @@ MAX_BOND = 4 ** (NCAS // 2)  # 16: exact for 4 active orbitals, so dw == 0
 # drift in the *reference* surfaces as a named failure instead of two of our own numbers
 # quietly agreeing with each other.
 E_UCASCI_REF = -149.604574002201
-SS_UCASCI_REF = 3.935114  # mcscf.spin_square: TOTAL (active + core), not active
+# The ⟨S²⟩ values are `exact_spin_square` on pyscf's own state. mcscf.spin_square gives 3.935114
+# and 3.910533: core + active, without the core-active terms.
+SS_UCASCI_REF = 2.042103
 E_UCASSCF_REF = -149.612536060783
-SS_UCASSCF_REF = 3.910521
+SS_UCASSCF_REF = 2.021158
 E_CASCI_ON_UHF_ORBITALS = -149.498308495597  # the restricted-class trap, 1.1e-01 higher
 
 mol = gto.Mole()
@@ -91,10 +101,11 @@ m.scf()
 
 
 def logged_s2(out):
-    """PySCF's last ``S^2`` total and every ``(core, cas)`` pair we log, from NOTE output."""
-    totals = re.findall(r"UCASCI E = .*S\^2 = ([-0-9.]+)", out)
-    parts = re.findall(r"S\^2 of core = ([-0-9.]+)  S\^2 of cas = ([-0-9.]+)", out)
-    return float(totals[-1]), [(float(a), float(b)) for a, b in parts]
+    """PySCF's last ``S^2`` and every ``(core, cas, core-cas, S^2)`` line we log, from NOTE output."""
+    pyscf_ss = re.findall(r"UCASCI E = .*S\^2 = ([-0-9.]+)", out)
+    num = r"([-0-9.]+)"
+    lines = re.findall(rf"S\^2 of core = {num}  S\^2 of cas = {num}  core-cas = {num}  S\^2 = {num}", out)
+    return float(pyscf_ss[-1]), [tuple(map(float, x)) for x in lines]
 
 
 @requires_engine
@@ -194,32 +205,35 @@ class UnrestrictedCASCI(unittest.TestCase):
         numpy.testing.assert_allclose(dm1, dm1a + dm1b, atol=1e-12, rtol=0)
         numpy.testing.assert_allclose(dm2, dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1), atol=1e-12, rtol=0)
 
-    def test_spin_square_needs_the_ab_overlap_and_the_core(self):
+    def test_spin_square_is_the_whole_state(self):
         """With UHF orbitals C_alpha != C_beta, so the solver's own same-spatial-basis measurement is
-        not the physical ⟨S²⟩ — and a core that looks doubly occupied is spin-broken too.
-        `gpu_dmrg_scf.spin_square` adds both corrections; `mcscf.spin_square` cannot be used
-        at all (addons.py:833 builds RDMs from `mc.ci` as a dense vector)."""
+        not the physical ⟨S²⟩, a core that looks doubly occupied is spin-broken too, and the two
+        are coupled. `gpu_dmrg_scf.spin_square` against the CI vector over core + active. PySCF's
+        `mcscf.spin_square` leaves the coupling out, so it is far off (3.94)."""
         ss, mult = spin_square(self.mc)
         self.assertAlmostEqual(ss, SS_UCASCI_REF, delta=1e-5)
-        self.assertAlmostEqual(ss, mcscf.spin_square(self.ref)[0], delta=1e-5)
+        self.assertAlmostEqual(ss, exact_spin_square(self.ref), delta=1e-6)
+        self.assertGreater(mcscf.spin_square(self.ref)[0] - ss, 1.0)
         self.assertAlmostEqual(mult, 2 * (numpy.sqrt(ss + 0.25) - 0.5) + 1, delta=1e-9)
-        # The bare active-space value really is different, i.e. the two corrections are not a
+        # The bare active-space value really is different, i.e. the corrections are not a
         # no-op that could have been skipped.
         bare = self.mc.fcisolver.spin_square(self.mc.ci, NCAS, self.mc.nelecas)[0]
         self.assertGreater(abs(ss - bare), 1e-3)
 
     def test_the_end_of_run_line_splits_the_total(self):
-        """At NOTE the run logs its core and active ⟨S²⟩ after PySCF's own line, which prints
-        only their sum. The two add up to that sum and to `spin_square`, and the core is the
+        """At NOTE the run logs core, cas, core-cas and their sum after PySCF's own line, which
+        prints core + cas. The sum is `spin_square`, core + cas is PySCF's, and the core is the
         UHF value of the core orbitals, so the labels are not swapped."""
         mc = DMRGCASCI(m, NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10)
         mc.verbose, mc.stdout = logger.NOTE, io.StringIO()
         mc.kernel()
-        total, parts = logged_s2(mc.stdout.getvalue())
-        self.assertEqual(len(parts), 1)
-        core, cas = parts[0]
-        self.assertAlmostEqual(core + cas, total, delta=2e-7)
-        self.assertAlmostEqual(core + cas, spin_square(mc)[0], delta=2e-7)
+        pyscf_ss, lines = logged_s2(mc.stdout.getvalue())
+        self.assertEqual(len(lines), 1)
+        core, cas, cross, total = lines[0]
+        self.assertAlmostEqual(core + cas, pyscf_ss, delta=2e-7)
+        self.assertAlmostEqual(core + cas + cross, total, delta=3e-7)
+        self.assertAlmostEqual(total, spin_square(mc)[0], delta=2e-7)
+        self.assertLess(cross, -1.0)
         nc = mc.ncore
         mocore = (mc.mo_coeff[0][:, : nc[0]], mc.mo_coeff[1][:, : nc[1]])
         self.assertAlmostEqual(core, m.spin_square(mocore, m.get_ovlp())[0], delta=1e-7)
@@ -232,9 +246,9 @@ class UnrestrictedCASCI(unittest.TestCase):
         self.assertNotIn("S^2 of core", mc.stdout.getvalue())
 
     def test_spin_contamination_is_real_and_measured(self):
-        """A UHF-based CAS state is not a spin eigenstate, so 2S+1 lands well off 3 — the
-        point of pyscf's own example. The engine is SZ, so this is measured rather than
-        imposed; asserting it keeps that scope honest instead of assuming a triplet."""
+        """A UHF-based CAS state is not a spin eigenstate, so ⟨S²⟩ lands above 2. The engine
+        is SZ, so this is measured rather than imposed; asserting it keeps that scope honest
+        instead of assuming a triplet."""
         ss = spin_square(self.mc)[0]
         self.assertGreater(ss, 2.0 + 1e-3)  # an exact triplet would give 2.0
         self.assertLess(ss, 6.0)  # ... but this is no quintet either
@@ -269,40 +283,43 @@ class UnrestrictedCASSCF(unittest.TestCase):
         ref.verbose = 0
         cls.e_casci = ref.kernel()[0]
 
-    def _check(self, mc, e_pyscf):
-        self.assertAlmostEqual(mc.e_tot, e_pyscf, 8)
+    def _check(self, mc, ref):
+        self.assertAlmostEqual(mc.e_tot, ref.e_tot, 8)
         self.assertAlmostEqual(mc.e_tot, E_UCASSCF_REF, 8)
         self.assertLess(mc.e_tot, self.e_casci, "orbital optimization must lower the fixed-orbital CASCI energy")
         self.assertLess(rdm_energy_residual(mc), rdm_tolerance(mc))
         self.assertAlmostEqual(spin_square(mc)[0], SS_UCASSCF_REF, delta=1e-4)
+        self.assertAlmostEqual(spin_square(mc)[0], exact_spin_square(ref), delta=1e-4)
 
     def test_mc1step(self):
         ref = mcscf.UCASSCF(m, NCAS, NELECAS)
         ref.verbose = 0
         ref.conv_tol = 1e-10
-        e_ref = ref.kernel()[0]
+        ref.kernel()
         mc = DMRGSCF(m, NCAS, NELECAS, max_bond=MAX_BOND, e_conv=1e-10)
         mc.verbose, mc.stdout = logger.NOTE, io.StringIO()  # for the end-of-run S^2 line
         mc.conv_tol = 1e-10
         mc.kernel()
         self.assertIsInstance(mc, mcscf.umc1step.UCASSCF)
-        self._check(mc, e_ref)
-        total, parts = logged_s2(mc.stdout.getvalue())
-        self.assertEqual(len(parts), 1, "one line, at the end, not one per macroiteration")
-        self.assertAlmostEqual(sum(parts[0]), total, delta=2e-7)
-        self.assertAlmostEqual(sum(parts[0]), spin_square(mc)[0], delta=2e-7)
+        self._check(mc, ref)
+        pyscf_ss, lines = logged_s2(mc.stdout.getvalue())
+        self.assertEqual(len(lines), 1, "one line, at the end, not one per macroiteration")
+        core, cas, cross, total = lines[0]
+        self.assertAlmostEqual(core + cas, pyscf_ss, delta=2e-7)
+        self.assertAlmostEqual(core + cas + cross, total, delta=3e-7)
+        self.assertAlmostEqual(total, spin_square(mc)[0], delta=2e-7)
 
     def test_mc2step(self):
         ref = mcscf.UCASSCF(m, NCAS, NELECAS)
         ref.verbose = 0
         ref.conv_tol = 1e-10
-        e_ref = ref.mc2step()[0]
+        ref.mc2step()
         mc = mcscf.UCASSCF(m, NCAS, NELECAS)
         mc.fcisolver = DMRGCI(mol, max_bond=MAX_BOND, e_conv=1e-10)
         mc.verbose = 0
         mc.conv_tol = 1e-10
         mc.mc2step()
-        self._check(mc, e_ref)
+        self._check(mc, ref)
 
 
 @requires_engine
@@ -412,6 +429,8 @@ class UnrestrictedActiveSpaceEdges(unittest.TestCase):
                 try:
                     mc.kernel()
                     self.assertAlmostEqual(mc.e_tot, e_ref, 10)
+                    # Unequal cores add 2 Sz_core Sz_cas to the core-active terms.
+                    self.assertAlmostEqual(spin_square(mc)[0], exact_spin_square(ref), delta=1e-6)
                     ha, hb = mc.get_h1eff()[0]
                     if ncore[0] != ncore[1]:
                         self.assertGreater(

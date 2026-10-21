@@ -858,12 +858,13 @@ installed in a serial run**, except the ⟨S²⟩ line below.
 and `density_fit()` make run them on themselves (#43).
 
 **One hook on a UHF reference, at any rank count.** A `UCASCI` / `UCASSCF` object also gets
-`_SpinSquareLogged`, another `_finalize` override. pyscf's own end-of-run line prints the total
-⟨S²⟩, core plus active space. This logs the two parts on the next line, at NOTE, the same level:
+`_SpinSquareLogged`, another `_finalize` override. pyscf's own end-of-run line prints core plus
+active space as ⟨S²⟩, without the terms that couple them. This logs the three parts and their
+sum on the next line, at NOTE, the same level:
 
-    S^2 of core = ...  S^2 of cas = ...
+    S^2 of core = ...  S^2 of cas = ...  core-cas = ...  S^2 = ...
 
-They are the two terms `gpu_dmrg_scf.spin_square(mc)` adds (§8). Skipped below NOTE and under
+The sum is what `gpu_dmrg_scf.spin_square(mc)` returns (§8). Skipped below NOTE and under
 `want_s2 = False`.
 
 (Hooking `casci` instead would have been a bug: on `CASCI` it delegates to `kernel`, but on
@@ -1041,13 +1042,15 @@ everything converges in 2 sweeps — and every physics gate in the suite sits at
 **`mcscf.spin_square(mc)` raises `AssertionError`** — pyscf's helper calls
 `fci.spin_op.spin_square(...)` *without* passing `fcisolver` (`mcscf/addons.py:833`), so it
 tries to build RDMs from `mc.ci` as a dense CI vector. `mc.ci` is an opaque token for any
-external solver. Use `gpu_dmrg_scf.spin_square(mc)` instead: same signature, and it assembles
-the physical total as *active space* (measured on the MPS with the α/β MO overlap) *plus*
-*core*. Both corrections matter with a UHF reference — on O2 CAS(4,(4,2))/cc-pVDZ the
-solver's bare value reads `2.000000` (a clean triplet!), the physical active part is
-`2.903709`, and the core adds `1.006814` for a total of `3.910522` against pyscf's
-`3.910533`. For a restricted reference it falls through to the plain measurement, since Cα =
-Cβ and a doubly-occupied core carries no spin. See
+external solver. Use `gpu_dmrg_scf.spin_square(mc)` instead: same signature, and it adds three
+parts: the *active space* (measured on the MPS with the α/β MO overlap), the *core*, and the
+*core-active* terms that couple them. pyscf's helper leaves out the last, even on its own
+objects. All three matter with a UHF reference — on O2 CAS(4,(4,2))/cc-pVDZ (UCASCI) the
+solver's bare value reads `2.000000` (a clean triplet!), the physical active part is `2.927145`,
+the core adds `1.007969` and the core-active terms `-1.893011`, for a total of `2.042103`. pyscf's
+CI vector over core + active gives `2.042103`, and pyscf's helper `3.935114`. The formula is in
+the ⟨S²⟩ section of `docs/pyscf.qmd`. For a restricted reference it falls through to the plain
+measurement, since Cα = Cβ and a doubly-occupied core carries no spin. See
 [examples/python/uhf_based_ucasscf.py](../examples/python/uhf_based_ucasscf.py).
 
 **DMRG-CASSCF converged to a different energy than pyscf's CASSCF** — check whether it is

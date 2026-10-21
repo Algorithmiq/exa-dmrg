@@ -150,6 +150,30 @@ def rdm_tolerance(mc, floor=1e-9, dw_factor=50.0):
     return max(floor, dw_factor * (mc.fcisolver.discarded_weight() or 0.0))
 
 
+def exact_spin_square(mc):
+    """⟨S²⟩ of a PySCF U-CAS object that holds a dense CI vector, core included.
+
+    The CI vector goes over the core and active orbitals of each spin, core first, and
+    `fci.spin_op.spin_square` takes the full occupied MOs and the AO overlap. Nothing is split
+    into core and active, so this checks `spin_square`'s three parts independently.
+    """
+    import numpy
+    from pyscf import fci
+    from pyscf.fci import cistring
+
+    ncore, ncas = mc.ncore, mc.ncas
+    n = max(ncore) + ncas
+    nelec = tuple(nc + ne for nc, ne in zip(ncore, mc.nelecas))
+    addr = []
+    for nc, ne in zip(ncore, mc.nelecas):
+        strings = cistring.make_strings(range(ncas), ne)
+        addr.append(cistring.strs2addr(n, ne + nc, (strings << nc) | ((1 << nc) - 1)))
+    civec = numpy.zeros([cistring.num_strings(n, ne) for ne in nelec])
+    civec[numpy.ix_(*addr)] = mc.ci
+    mo = tuple(c[:, :n] for c in mc.mo_coeff)
+    return fci.spin_op.spin_square(civec, n, nelec, mo_coeff=mo, ovlp=mc._scf.get_ovlp())[0]
+
+
 def binary_entropy(n):
     """-n ln n - (1-n) ln(1-n), elementwise and safe at the endpoints."""
     import numpy
