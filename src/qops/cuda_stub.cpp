@@ -182,6 +182,14 @@ bool GpuBondCtx::empty() const {
     return true;
 }
 void GpuBondCtx::release_buffer() {}
+void GpuBondCtx::park() {}
+void GpuBondCtx::unpark() {}
+bool GpuBondCtx::parked() const {
+    return false;
+}
+bool GpuBondCtx::has_own(const double*) const {
+    return false;
+}
 const double* GpuBondCtx::device(const double*) const {
     return nullptr;
 }
@@ -263,6 +271,21 @@ std::size_t qops_cd_region_bytes() {
     return 0;
 }
 void qops_cd_region_release() {}
+std::size_t qops_ab_region_bytes() {
+    return 0;
+}
+void qops_ab_region_release() {}
+void qops_park_stash_set(GpuBondCtx*) {}
+GpuBondCtx* qops_park_stash_get() {
+    return nullptr;
+}
+void qops_park_plan(bool) {}
+bool qops_park_planned() {
+    return false;
+}
+bool qops_park_fits(std::size_t) {
+    return false;
+}
 int gpu_region_max_inflight() {
     return 2;
 }
@@ -296,6 +319,9 @@ void gpu_block_dots(const double*,
     out.assign(beg.size() > 1 ? beg.size() - 1 : 0, 0.0); // no device: the host evaluator runs
 }
 void gpu_bs_cd_release_arm() {}
+bool gpu_bs_cd_release_armed() {
+    return false;
+}
 bool gpu_bs_cd_release_take() {
     return false;
 }

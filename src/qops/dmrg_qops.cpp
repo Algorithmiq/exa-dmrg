@@ -810,6 +810,9 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // device forming resolves its stored sources against it too.
     const GpuBondCtx *g1ok =
         (c.use_gpu && c.g1prev && (c.g1prevBond == b - 1 || c.g1prevBond == b + 2)) ? c.g1prev : nullptr;
+    // The same stash is the source of this bond's grow: the matvec may park it for the solve
+    // (qops_park_stash_set); the driver brings it back before the grow.
+    qops_park_stash_set(g1ok ? c.g1prev : nullptr);
     // Form the COMP side's block-level P,Q on demand from its A,B (the normal
     // side never needs them). Timed INSIDE the build bracket + its own summary
     // row (build/formPQ).
@@ -963,6 +966,10 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         plan.set_op_ctx(g1ok);
     }
     if (c.use_gpu) {
+        // The forming scratch (comp-S and P/Q slabs) has done its work for this bond; the grow
+        // re-allocates it after the solve. Freed here, it goes to U/V and the Davidson instead of
+        // sitting idle through the solve.
+        gpu_region_scratch_trim(0);
         // Ledger for the plan (see gpu_bs_set_external_resident_bytes): every resident device
         // buffer outside the pool that stays through the solve window. The cre/des region counts
         // only when it SURVIVES the solve — under the release policy the matvec ctor frees it
@@ -1170,6 +1177,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // The solve's hydration windows stay open: the grow consumes one of the two
     // blocks next and reuses its window (cd_hydrated); the driver closes both
     // right after the grow.
+    qops_park_stash_set(nullptr);
     return e;
 }
 
@@ -2470,6 +2478,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
                         // it is still g1prev).
                         if (ab_off && Lblk[b - 1].ab_stub && !in)
                             hydrate_ab(ensureL(b - 1), 'L', b - 1, false);
+                        if (in && g1prev->parked()) {        // parked for the solve: back for the projection
+                            gpu_bs_release_matvec_buffers(); // the matvec is done — its pool goes first
+                            g1prev->unpark();
+                        }
                         GpuBondCtx *out = &g1slot[g1fill];
                         // The projection pass is X=Lblk[b-1]'s LAST host reader (it is on
                         // disk since its own saveL and its sources are on the device) —
@@ -2690,6 +2702,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
                         const GpuBondCtx *in = (g1prevBond == b + 2) ? g1prev : nullptr;
                         if (ab_off && Rblk[b + 2].ab_stub && !in) // safety net (see the forward loop)
                             hydrate_ab(ensureR(b + 2), 'R', b + 2, false);
+                        if (in && g1prev->parked()) {        // parked for the solve: back for the projection
+                            gpu_bs_release_matvec_buffers(); // the matvec is done — its pool goes first
+                            g1prev->unpark();
+                        }
                         GpuBondCtx *out = &g1slot[g1fill];
                         // Free X=Rblk[b+2]'s host copy right after the projection (see the
                         // forward loop).

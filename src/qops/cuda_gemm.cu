@@ -3,6 +3,7 @@
 #include "common/cprof.hpp"        // prof_level — the lane report
 #include "common/cuda_runtime.hpp" // cuda_available
 #include "common/cuda_util.cuh"
+#include "common/rssmark.hpp"  // rss_mem_available_mb — the host room a parked context needs
 #include "qops/commledger.hpp" // per-collective volume/time/skew accounting
 #include "qops/config.hpp"     // qops_cfg — gemm_prof / gemm_chunk_doubles
 #include "qops/mpi.hpp"        // qops_allreduce_sum / cuda-aware — gpu_allreduce_region
@@ -2042,6 +2043,8 @@ struct GpuBondCtx::Impl {
     std::vector<const double*> hp;
     std::vector<int> hs;
     bool uploaded = false;
+    bool parked = false; // the device buffer sits in `hpark` (park())
+    std::vector<double> hpark;
     std::size_t up_total = 0; // doubles already on the device (prefix of the layout) — incremental finalize
     // Cross-bond chaining: a fallback ctx = the PREDECESSOR block's resident stash. add() skips
     // blocks already resident there (they are NOT re-uploaded), and device() falls back to it — so
@@ -2075,6 +2078,8 @@ struct GpuBondCtx::Impl {
         hs.clear();
         total = 0;
         uploaded = false;
+        parked = false; // a parked copy is dropped with the registry it belonged to
+        std::vector<double>().swap(hpark);
         up_total = 0;
     }
     // Scrub dying host keys: drop their resolution entries AND their pending uploads (finalize
@@ -2180,6 +2185,11 @@ struct GpuBondCtx::Impl {
     // Device-resident stash: size+zero the buffer, then a producer fills it in place (D2D) and
     // register_resident maps host block ptrs to offsets. uploaded=true so device()/finalize() do no H2D.
     void alloc_resident(std::size_t doubles) {
+        if (parked) { // its device buffer is gone (park freed it): allocate afresh
+            parked = false;
+            std::vector<double>().swap(hpark);
+            cap = 0;
+        }
         if (doubles > cap) {
             cudaFree(d);
             check_cuda(cudaMalloc(&d, (doubles ? doubles : 1) * sizeof(double)), "ctx alloc_resident");
@@ -2202,6 +2212,8 @@ struct GpuBondCtx::Impl {
         cap = 0;
     } // free the device stash entirely
     const double* device(const double* host, bool* transposed = nullptr) {
+        if (parked)
+            throw std::runtime_error("GpuBondCtx: a parked context was read before unpark()");
         if (transposed)
             *transposed = false;
         finalize();
@@ -2298,8 +2310,17 @@ const double* GpuBondCtx::cd_lookup(const double* h, bool* transposed) {
 const double* qops_cd_lookup(const double* h, bool* transposed) {
     return GpuBondCtx::cd_lookup(h, transposed);
 }
+GpuBondCtx* g_ab_owner = nullptr;
 void GpuBondCtx::set_ab(GpuBondCtx* ctx) {
     Impl::ab = ctx ? ctx->impl_ : nullptr;
+    g_ab_owner = ctx;
+}
+std::size_t qops_ab_region_bytes() {
+    return g_ab_owner ? g_ab_owner->resident_bytes() : 0;
+}
+void qops_ab_region_release() {
+    if (g_ab_owner)
+        g_ab_owner->release_buffer();
 }
 void qops_ab_ctx_set(GpuBondCtx* ctx) {
     GpuBondCtx::set_ab(ctx);
@@ -2354,7 +2375,55 @@ double* GpuBondCtx::resident_base() const {
     return impl_->d;
 }
 std::size_t GpuBondCtx::resident_bytes() const {
-    return impl_->cap * sizeof(double);
+    return impl_->parked ? 0 : impl_->cap * sizeof(double);
+}
+namespace {
+GpuBondCtx* g_park_stash = nullptr;
+bool g_park_planned = false;
+} // namespace
+// The host copy lives only while parked (freed by unpark): it adds to the solve's host footprint,
+// never to the grow's, which runs after unpark.
+void GpuBondCtx::park() {
+    Impl& m = *impl_;
+    if (m.parked || !m.d || m.cap == 0)
+        return;
+    m.hpark.resize(m.cap);
+    check_cuda(cudaMemcpy(m.hpark.data(), m.d, m.cap * sizeof(double), cudaMemcpyDeviceToHost), "park D2H");
+    check_cuda(cudaFree(m.d), "park free");
+    m.d = nullptr;
+    m.parked = true;
+}
+void GpuBondCtx::unpark() {
+    Impl& m = *impl_;
+    if (!m.parked)
+        return;
+    check_cuda(cudaMalloc(&m.d, m.cap * sizeof(double)), "unpark alloc");
+    check_cuda(cudaMemcpy(m.d, m.hpark.data(), m.cap * sizeof(double), cudaMemcpyHostToDevice), "unpark H2D");
+    std::vector<double>().swap(m.hpark);
+    m.parked = false;
+}
+void qops_park_plan(bool park) {
+    g_park_planned = park;
+}
+bool qops_park_planned() {
+    return g_park_planned;
+}
+bool qops_park_fits(std::size_t bytes) {
+    const double avail_mb = rss_mem_available_mb();
+    const int local = std::max(1, qops_node_local_size());
+    return avail_mb > 0.0 && static_cast<double>(bytes) / 1048576.0 <= 0.5 * avail_mb / local;
+}
+bool GpuBondCtx::parked() const {
+    return impl_->parked;
+}
+bool GpuBondCtx::has_own(const double* host) const {
+    return impl_->off.count(host) != 0;
+}
+void qops_park_stash_set(GpuBondCtx* ctx) {
+    g_park_stash = ctx;
+}
+GpuBondCtx* qops_park_stash_get() {
+    return g_park_stash;
 }
 
 namespace {

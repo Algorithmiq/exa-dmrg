@@ -180,6 +180,16 @@ struct QopsConfig {
                                             // spin-adapted device grow's complementary S (it scales as
                                             // externals × pairs of the block — the grow's dominant host
                                             // transient at large K); 0 = the whole recipe in one pass.
+    int stash_park = 1;                     // DMRG_QOPS_STASH_PARK: park the grow source (the device stash of the
+                                            // block being grown) in pinned host memory while the Davidson runs,
+                                            // when the bond's matvec reads nothing from it; 0 = keep it.
+    int ab_release = 1;                     // DMRG_QOPS_AB_RELEASE: free the A/B region before the Davidson when
+                                            // no operand of the bond's matvec lives there (the complementary
+                                            // block's A/B once its P/Q are formed); 0 = keep it.
+    int dot_comp = 1;                       // DMRG_QOPS_DOT_COMP: couple the complementary block to its dot
+                                            // through the block's P/Q of the dot's pairs (no normal pair
+                                            // operator of that block in the matvec); 0 = through every
+                                            // pair's A/B of the block.
     long compS_residual_budget = 0;         // DMRG_QOPS_COMPS_RESIDUAL_BUDGET: doubles of sources without a
                                             // device copy that the comp-S forming makes resident per call, and
                                             // that one per-entry executor piece may upload; 0 = 2 GB resident

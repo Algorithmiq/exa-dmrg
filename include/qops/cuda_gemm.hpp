@@ -184,6 +184,22 @@ GpuBondCtx* qops_cd_ctx_get();
 bool qops_cd_region_empty();
 std::size_t qops_cd_region_bytes();
 void qops_cd_region_release();
+// The installed A/B region's size and its release (the matvec hands it to the Davidson when none
+// of the bond's operands lives there).
+std::size_t qops_ab_region_bytes();
+void qops_ab_region_release();
+// The grow source the next grow will read (the device stash of the block being grown), installed by
+// the driver for the bond's solve: the matvec parks it when none of its operands lives there, and the
+// driver brings it back before the grow. nullptr = none.
+void qops_park_stash_set(GpuBondCtx* ctx);
+GpuBondCtx* qops_park_stash_get();
+// The plan's decision to park the installed stash for this bond's solve (the executor parks it only
+// when planned, so the U/V budget and the device agree), and whether the host can take `bytes`: a
+// parked copy lives in ordinary host memory for the solve, so it must fit well inside this rank's
+// share of the node's available memory.
+void qops_park_plan(bool park);
+bool qops_park_planned();
+bool qops_park_fits(std::size_t bytes);
 // Scrub dying host keys from EVERY live ctx registry (resolution maps and pending uploads). All
 // registries key device residency by host block pointers, so any producer of dying block data —
 // block frees, stubbing, hydration value swaps — must purge, or a recycled heap address can
@@ -409,6 +425,14 @@ public:
     static void purge_host_keys(const std::vector<const double*>& keys);
     bool empty() const;
     void release_buffer(); // free the device stash entirely (VRAM back to the pool for the matvec's U/V)
+    // Park the device buffer in host memory (its device memory freed, its registry kept) and bring it
+    // back (the host copy is freed then): a resident set nothing reads for a while — the grow source
+    // while the Davidson runs — leaves the device meanwhile. Reading a parked context throws; has()
+    // still answers.
+    void park();
+    void unpark();
+    bool parked() const;
+    bool has_own(const double* host) const; // resident in THIS context (no parent chain)
 
 private:
     struct Impl;

@@ -466,6 +466,9 @@ bool g_cd_release_armed = false;
 void gpu_bs_cd_release_arm() {
     g_cd_release_armed = true;
 }
+bool gpu_bs_cd_release_armed() {
+    return g_cd_release_armed;
+}
 bool gpu_bs_cd_release_take() {
     const bool a = g_cd_release_armed;
     g_cd_release_armed = false;
@@ -693,6 +696,27 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // at np=1 the region is never released, so the reference stays the cheaper choice there.
     std::vector<char> cd_copy_(plan.op_data.size(), 0);
     std::vector<std::pair<std::size_t, const double*>> cd_copies;
+    // The region is handed to the Davidson (see config.hpp cd_release) when forced, when the plan
+    // armed it, or when it is a large slice of the card — decided HERE, before resolution: only a
+    // region that goes away needs its operands copied; a kept region is referenced like any
+    // resident set. Rank-uniform: the policy is config, the region's size the rank-uniform union
+    // layout and the arming a rank-uniform plan decision.
+    const std::size_t cd_rb = qops_mpi().size > 1 && qops_cfg().cd_release != 0 ? qops_cd_region_bytes() : 0;
+    const bool cd_forced = qops_cfg().cd_release == 1;
+    const bool cd_armed = gpu_bs_cd_release_armed();
+    const bool cd_by_size = cd_rb * 8 >= gpu_total_vram_bytes();
+    const bool cd_release = cd_rb && (cd_forced || cd_armed || cd_by_size);
+    // A des key resolves to its cre slot (transposed): both share ONE d_op copy.
+    std::unordered_map<const double*, std::size_t> cd_slot;
+    // The operands a σ-GEMM reads in every apply. The others are forming sources: with the formed
+    // set resident they are read once, by this constructor's forming, before any region goes —
+    // so a region that is released only needs copies of its TERM operands.
+    std::vector<char> term_op(plan.op_data.size(), 0);
+    for (const GpuCompBsPlan::G1& e : plan.g1)
+        term_op[static_cast<std::size_t>(e.b_op)] = 1;
+    for (const GpuCompBsPlan::G2& e : plan.g2)
+        term_op[static_cast<std::size_t>(e.a_op)] = 1;
+    auto read_after_forming = [&](std::size_t i) { return term_op[i] != 0 || !plan.form_resident; };
     std::size_t op_tot = 0;
     // [vram-ledger] route of each operand: 0 uploaded, 1 formed, 2 cre/des region, 3 the bond's
     // context chain, 4 the A/B region
@@ -712,13 +736,16 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         const double* c = qops_cd_lookup(plan.op_data[i], &tr);
         if (c)
             route[i] = 2;
-        if (c && qops_mpi().size > 1) {
+        if (c && cd_release && read_after_forming(i)) {
             if (tr)
                 op_tr_[i] = 1; // the D2D copy preserves the slot's (transposed) layout
             cd_copy_[i] = 1;
-            cd_copies.emplace_back(i, c);
-            opoff[i] = op_tot;
-            op_tot += static_cast<std::size_t>(plan.op_size[i]);
+            const auto [slot, fresh] = cd_slot.try_emplace(c, op_tot);
+            opoff[i] = slot->second;
+            if (fresh) {
+                cd_copies.emplace_back(i, c);
+                op_tot += static_cast<std::size_t>(plan.op_size[i]);
+            }
             continue;
         }
         if (!c && op_ctx) {
@@ -751,8 +778,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         op_tot += static_cast<std::size_t>(plan.op_size[i]);
     }
     if (!plan.op_tag.empty() && qops_mpi().rank == 0) {
-        // [vram-ledger]: every operand's bytes by route × origin × family × key ownership. A cre/des
-        // region hit at more than one rank is a d_op copy (cd_copy_) as well as a region slot.
+        // [vram-ledger]: every operand's bytes by route × origin × family × key ownership (a cre and
+        // its des key both count, though a released region's copy serves them from one d_op slot).
         static const char* rname[5] = {"upload", "formed", "cd-region", "bond-ctx", "ab-region"};
         static const char* oname[5] = {"L", "R", "Ls", "Re", "?"};
         static const char* fname[8] = {"a", "A", "B", "S", "P", "Q", "H", "?"};
@@ -936,7 +963,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     }
 
     // cre/des-region operands land in their d_op slots by device copy (see the resolution loop);
-    // afterwards nothing in this plan points into the region.
+    // afterwards only forming sources point into the region, until the forming below is done.
     for (const auto& cc : cd_copies)
         check_cuda(cudaMemcpy(im.d_op + opoff[cc.first],
                               cc.second,
@@ -948,34 +975,6 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // its copy has landed — the host upload above ends in the same drain for the same reason.
     if (!cd_copies.empty())
         check_cuda(cudaDeviceSynchronize(), "cd operand D2D landed");
-    // Hand the region to the Davidson (see config.hpp cd_release). Rank-uniform: the policy is
-    // config, and the region's size is the rank-uniform union layout -- so the grow-side
-    // re-hydration collective stays aligned across ranks.
-    if (qops_mpi().size > 1 && qops_cfg().cd_release != 0) {
-        const std::size_t rb = qops_cd_region_bytes();
-        // Released when forced, when the region is a large slice of the card, or when the PLAN
-        // armed it (residency failed by no more than the region's size — see the form_res block).
-        // The reason is reported: the plan's own marker only shows its arming, and a release by
-        // size would otherwise happen silently.
-        const bool forced = qops_cfg().cd_release == 1;
-        const bool armed = gpu_bs_cd_release_take();
-        const bool by_size = rb * 8 >= gpu_total_vram_bytes();
-        if (rb && (forced || armed || by_size)) {
-            qops_cd_region_release();
-            if (prof_level() >= 3 && qops_mpi().rank == 0)
-                std::fprintf(stderr,
-                             "    [cd] region released before the solve: %.2f GB (%s)\n",
-                             rb / 1e9,
-                             forced  ? "forced"
-                             : armed ? "plan-armed"
-                                     : "size >= VRAM/8");
-        }
-        else if (rb && prof_level() >= 3 && qops_mpi().rank == 0) {
-            std::fprintf(stderr, "    [cd] region kept through the solve: %.2f GB\n", rb / 1e9);
-        }
-    }
-    gpu_bs_cd_release_take(); // an arming that could not fire must not leak into the next bond
-
     // Device pointer of each operator block: the resident ctx address or its d_op slot.
     // The GEMM pointer arrays below index this instead of (im.d_op + opoff[...]) so ctx and d_op blocks mix.
     std::vector<const double*> op_dev(plan.op_data.size());
@@ -1203,6 +1202,58 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         const std::vector<int> bad = nonfinite_slots(p, im.aud_len);
         report_nonfinite_ops_(bad, "after the bond's forming");
     }
+
+    // Hand the cre/des region to the Davidson (see config.hpp cd_release; decided before the
+    // resolution, which copied the operands read after this point). Rank-uniform: the policy is
+    // config, and the region's size is the rank-uniform union layout -- so the grow-side
+    // re-hydration collective stays aligned across ranks. The reason is reported: the plan's own
+    // marker only shows its arming, and a release by size would otherwise happen silently.
+    if (cd_release) {
+        qops_cd_region_release();
+        if (prof_level() >= 3 && qops_mpi().rank == 0)
+            std::fprintf(stderr,
+                         "    [cd] region released before the solve: %.2f GB (%s)\n",
+                         cd_rb / 1e9,
+                         cd_forced  ? "forced"
+                         : cd_armed ? "plan-armed"
+                                    : "size >= VRAM/8");
+    }
+    else if (cd_rb && prof_level() >= 3 && qops_mpi().rank == 0) {
+        std::fprintf(stderr, "    [cd] region kept through the solve: %.2f GB\n", cd_rb / 1e9);
+    }
+    gpu_bs_cd_release_take(); // an arming that could not fire must not leak into the next bond
+    // The A/B region (the frozen block's owned A/B, re-filled every bond) feeds the bond's forming
+    // and the normal side's operands. When nothing read after this point lives there, its VRAM goes
+    // to the Davidson.
+    if (qops_cfg().ab_release != 0 && qops_ab_region_bytes() > 0) {
+        bool used = false;
+        for (std::size_t i = 0; i < plan.op_data.size() && !used; ++i)
+            used = !is_formed(i) && read_after_forming(i) && qops_ab_lookup(plan.op_data[i]) != nullptr;
+        if (!used) {
+            const std::size_t rb = qops_ab_region_bytes();
+            qops_ab_region_release();
+            if (prof_level() >= 3 && qops_mpi().rank == 0)
+                std::fprintf(stderr, "    [ab] region released before the solve: %.2f GB\n", rb / 1e9);
+        }
+    }
+    // The grow source (the stash of the block being grown) waits for the grow after the solve; when the
+    // plan found nothing of its own in it and room on the host, it leaves the device for the Davidson
+    // (the driver brings it back before the grow). The test is repeated over every operand read from
+    // here on, so a plan/executor mismatch keeps the stash rather than losing an operand.
+    if (qops_park_planned())
+        if (GpuBondCtx* st = qops_park_stash_get(); st && !st->parked() && st->resident_bytes() > 0) {
+            bool used = false;
+            for (std::size_t i = 0; i < plan.op_data.size() && !used; ++i)
+                used = !is_formed(i) && read_after_forming(i) && st->has_own(plan.op_data[i]);
+            if (!used) {
+                const std::size_t sb = st->resident_bytes();
+                st->park();
+                if (prof_level() >= 3 && qops_mpi().rank == 0)
+                    std::fprintf(stderr,
+                                 "    [stash] grow source parked in host memory for the solve: %.2f GB\n",
+                                 sb / 1e9);
+            }
+        }
 
     im.d_psi = pd(1, im.total_psi);
     // U/V use the EXACT-FIT allocator (shrink as well as grow): the reserve-aware budget reserves the

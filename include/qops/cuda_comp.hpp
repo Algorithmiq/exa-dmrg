@@ -304,6 +304,7 @@ std::size_t gpu_bs_pool_bytes();       // the matvec pool's current holds (VRAM 
 // its U/V allocation (its region operands were copied into d_op). Cleared every bond.
 void gpu_bs_cd_release_arm();
 bool gpu_bs_cd_release_take();
+bool gpu_bs_cd_release_armed(); // the arming, read without consuming it
 // Matvec kernel split (process-cumulative, profiling mode): seconds per class
 // [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
 // [applies | chunk iterations | forming launches | zeta launches].

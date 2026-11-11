@@ -200,6 +200,49 @@ CompH build_comp(const RenormBlock& Lb,
     // JW parity that the fold baked into the block (·PX) is carried by odd=true + the dot's oP
     // column-scale (odd negates (l,c1) by (-1)^{N_L+N_c1}; dot·oP adds (-1)^{N_c1} ⇒ net (-1)^{N_L}
     // = the PX block-scale). A·P/B·Q are even (odd=false). Same total operator as the fold.
+    // The 2-index internal coupling of a block X with its dot d (A·P and B·Q over X's pairs below)
+    // equals, term class by term class, the complementary form over the dot's pairs — X's own
+    // P^X_pq/Q^X_pq for the dot's spin-orbitals (p, q) times the dot's A^d_pq = a†_p a†_q /
+    // B^d_pq = a†_p a_q, with the same ×2 / h.c. rules as the 2-index family. On the
+    // COMPLEMENTARY side the block carries exactly those operators (formed for every external,
+    // the dot included), so the coupling then reads them instead of X's normal A/B — the matvec
+    // needs no normal pair operator of the complementary block at all, only 4 terms instead of
+    // one per pair of X. The test is on the canonical keys, present on every rank (foreign ones
+    // empty), so the choice is rank-uniform.
+    auto has_dot_pq = [](const RenormBlock& X, int d) {
+        if (qops_cfg().dot_comp == 0 || X.e.orbs.empty() || !X.P.m.count({d, d, 0, 1}))
+            return false;
+        for (int s = 0; s < 2; ++s)
+            for (int t = s; t < 2; ++t)
+                if (!X.Q.m.count({d, d, s, t}))
+                    return false;
+        return true;
+    };
+    auto emit_dot_comp = [&](const RenormBlock& X, int d, const ExplicitBlock& dp, bool sys) {
+        for (int s = 0; s < 2; ++s)
+            for (int t = s; t < 2; ++t) {
+                const std::array<int, 4> k{d, d, s, t};
+                const int mi = d * 2 + s, mj = d * 2 + t;
+                const int ow = qops_pair_owner(mi, mj);
+                auto quad = [&](const BlockSparseOp* O, const DenseMatrix* D, double c, bool hc) {
+                    h.mu.push_back(sys ? Quad{O, D, nullptr, nullptr, c, hc, false, ow}
+                                       : Quad{nullptr, nullptr, D, O, c, hc, false, ow});
+                };
+                if (mi < mj) { // A·P: ×2 + h.c.
+                    h.mu_dots.push_back(matmul(dp.cre[0][s], dp.cre[0][t]));
+                    const DenseMatrix* Ad = &h.mu_dots.back();
+                    quad(&X.P.m.at(k), Ad, 2.0, false);
+                    quad(&X.P.m.at(k), Ad, 2.0, true);
+                }
+                h.mu_dots.push_back(matmul(dp.cre[0][s], dp.des[0][t])); // B·Q: h.c. off the diagonal
+                const DenseMatrix* Bd = &h.mu_dots.back();
+                quad(&X.Q.m.at(k), Bd, 1.0, false);
+                if (mi < mj)
+                    quad(&X.Q.m.at(k), Bd, 1.0, true);
+            }
+    };
+    const bool sys_dot_comp = !sys_normal && has_dot_pq(Lb, c1);
+    const bool env_dot_comp = sys_normal && has_dot_pq(Rb, c2);
     {
         const ExplicitBlock dpc1 = build_explicit_block({c1});
         const DenseMatrix oP = make_site_operators().parity.to_dense();
@@ -224,12 +267,14 @@ CompH build_comp(const RenormBlock& Lb,
             h.mu.push_back({S, d, nullptr, nullptr, -1.0, false, true, ow});
             h.mu.push_back({S, d, nullptr, nullptr, -1.0, true, true, ow});
         }
+        if (sys_dot_comp)
+            emit_dot_comp(Lb, c1, dpc1, /*sys=*/true);
         // A^Lb · comp_P^c1  and  B^Lb · comp_Q^c1  (even, odd=false; A·P h.c. via hc=true).
         // Base-only storage (KY09 §III.A), mirroring the 2-index family emission below: the (q,p)
         // term of the full ordered sum equals the (p,q) one for A·P (A_qp=−A_pq AND P^c1_qp=−P^c1_pq
         // ⇒ ×2) and its h.c. for B·Q (B_qp=B_pq^T, Q^c1_qp=Q^c1_pq^T ⇒ the hc=true Quad). Diagonal μ:
         // A_ii^{ss}=0 (skip); B_ii^{ss}·Q_ii^{ss} appears once (self-hermitian, no hc entry).
-        for (int gi : Lb.e.orbs)
+        for (int gi : sys_dot_comp ? std::vector<int>{} : Lb.e.orbs)
             for (int gj : Lb.e.orbs)
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
@@ -276,8 +321,10 @@ CompH build_comp(const RenormBlock& Lb,
             h.mu.push_back({nullptr, nullptr, d, S, 1.0, false, false, ow});
             h.mu.push_back({nullptr, nullptr, d, S, 1.0, true, false, ow});
         }
+        if (env_dot_comp)
+            emit_dot_comp(Rb, c2, dpc2, /*sys=*/false);
         // Base-only storage (KY09 §III.A): see the sys coupling above (×2 for A·P, hc partner for B·Q).
-        for (int gi : Rb.e.orbs)
+        for (int gi : env_dot_comp ? std::vector<int>{} : Rb.e.orbs)
             for (int gj : Rb.e.orbs)
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
