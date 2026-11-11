@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <unordered_map>
 #include <vector>
 
 #include "common/matrix.hpp" // BatchGemm (the shared CPU/GPU batched-GEMM spec)
@@ -280,6 +281,7 @@ private:
         double alpha;
     };
     std::vector<Op> ops_;
+    std::unordered_map<const double*, int> host_id_; // registered host blocks by pointer
     std::vector<Task> tasks_;
     double flops_ = 0.0;
     double* dev_ = nullptr;

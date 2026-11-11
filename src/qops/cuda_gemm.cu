@@ -1172,11 +1172,13 @@ GpuDenseBatch::~GpuDenseBatch() {
 }
 
 int GpuDenseBatch::host(const double* p, std::size_t n) {
-    for (std::size_t i = 0; i < ops_.size(); ++i)
-        if (ops_[i].host == p && ops_[i].n == n)
-            return static_cast<int>(i);
+    const auto it = host_id_.find(p);
+    if (it != host_id_.end() && ops_[static_cast<std::size_t>(it->second)].n == n)
+        return it->second;
     ops_.push_back({p, n, -1});
-    return static_cast<int>(ops_.size()) - 1;
+    const int id = static_cast<int>(ops_.size()) - 1;
+    host_id_[p] = id;
+    return id;
 }
 int GpuDenseBatch::out(std::size_t n) {
     ops_.push_back({nullptr, n, -1});
