@@ -383,6 +383,14 @@ target_link_libraries(test_qops_uhf PRIVATE dmrg_qops)
 add_test(NAME qops_uhf COMMAND test_qops_uhf
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 
+# The matvec plan's term chunking: exact under every U/V budget, and every chunk within it
+# (a run of terms that write no stage-1 intermediate still closes its chunk on the V extent).
+add_executable(test_qops_plan_chunks test_qops_plan_chunks.cpp)
+target_link_libraries(test_qops_plan_chunks PRIVATE dmrg_qops)
+add_test(NAME qops_plan_chunks COMMAND test_qops_plan_chunks
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(qops_plan_chunks PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
 # qops engine (GPU port, step 4): the device-resident GpuComp executor == CPU CompBatched to FP64
 # roundoff (<1e-10) on real bonds. Skips itself when no CUDA device is present.
 add_executable(test_qops_gpu test_qops_gpu.cpp)

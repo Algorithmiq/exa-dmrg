@@ -308,8 +308,14 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget) {
         const TermPlan& tp = tps[ti];
         if (tp.g1.empty() && tp.g2.empty() && tp.red.empty())
             continue;
-        if (uoff > 0 && (uoff + tp.uloc > budget || voff + tp.vloc > budget))
+        // open = holds any entry (identity-R terms write no U, see the Abelian plan)
+        const bool open = static_cast<int>(p.g1.size()) > g1lo || static_cast<int>(p.g2.size()) > g2lo
+                          || static_cast<int>(p.red.size()) > redlo;
+        if (open && (uoff + tp.uloc > budget || voff + tp.vloc > budget))
             close_chunk();
+        if (static_cast<long long>(uoff) + tp.uloc > std::numeric_limits<int>::max()
+            || static_cast<long long>(voff) + tp.vloc > std::numeric_limits<int>::max())
+            throw std::runtime_error("su2 plan: a U/V chunk extent passes the 32-bit offset limit");
         const int bU = uoff, bV = voff;
         uoff += tp.uloc;
         voff += tp.vloc;
@@ -331,7 +337,8 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget) {
             p.red.push_back(e);
         }
     }
-    if (uoff > 0 || voff > 0 || g1lo < static_cast<int>(p.g1.size()) || redlo < static_cast<int>(p.red.size()))
+    if (g1lo < static_cast<int>(p.g1.size()) || g2lo < static_cast<int>(p.g2.size())
+        || redlo < static_cast<int>(p.red.size()))
         close_chunk();
     return d;
 }

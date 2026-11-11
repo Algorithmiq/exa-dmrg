@@ -894,8 +894,19 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                 for (std::size_t i = 0; i < tp.ops.size(); ++i)
                     if (!cseen.count(tp.ops[i]) && h.comp_forms.count(tp.ops[i]))
                         newf += tp.opsz[i];
-            if (uoff > 0 && (uoff + tp.uloc > budget || voff + tp.vloc > budget || cw + newf > form_budget))
+            // A chunk is open once it holds any entry — not only once it has a U extent: a term
+            // with the identity on the R block writes no U (stage 2 reads Ψ), and a run of them
+            // must still close the chunk on its V extent and window, or V grows without bound.
+            const bool open = g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo;
+            if (open && (uoff + tp.uloc > budget || voff + tp.vloc > budget || cw + newf > form_budget))
                 close_chunk();
+            // The chunk extents are 32-bit element offsets (descriptors and kernels): a wrap would
+            // turn into out-of-bounds device writes, so it aborts naming the sizes instead.
+            if (static_cast<long long>(uoff) + tp.uloc > std::numeric_limits<int>::max()
+                || static_cast<long long>(voff) + tp.vloc > std::numeric_limits<int>::max())
+                throw std::runtime_error("comp plan: a U/V chunk extent passes the 32-bit offset limit (U "
+                                         + std::to_string(uoff) + " + " + std::to_string(tp.uloc) + ", V "
+                                         + std::to_string(voff) + " + " + std::to_string(tp.vloc) + " doubles)");
             baseU[k] = uoff;
             baseV[k] = voff;
             uoff += tp.uloc;
@@ -994,8 +1005,8 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             tps_peak_b = std::max(tps_peak_b, b);
         }
     }
-    if (uoff > 0)
-        close_chunk(); // final partial chunk
+    if (g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo)
+        close_chunk(); // final partial chunk (it may hold no U: identity-R terms only)
     const double _ts3 = pprof ? bsprof_now() : 0.0;
 
     if (!h.comp_forms.empty()) {
