@@ -359,6 +359,29 @@ void* pool_get_shrink(int slot, std::size_t bytes) {
 // The operators are READ-ONLY during the matvec and re-used across the bond's ~40 Davidson applies, so
 // ReadMostly + a device preferred-location keep them device-side without write-back. A dedicated grow-
 // only buffer (the g_pool slots are all in use); cudaFree handles managed memory too.
+// Managed-memory hints on the current device. From CUDA 13 on the hint APIs take a cudaMemLocation
+// (and the prefetch a flags word) instead of a device ordinal.
+void advise_on_device(const void* p, std::size_t n, cudaMemoryAdvise advice, int dev) {
+#if CUDART_VERSION >= 13000
+    cudaMemLocation loc{};
+    loc.type = cudaMemLocationTypeDevice;
+    loc.id = dev;
+    cudaMemAdvise(p, n, advice, loc);
+#else
+    cudaMemAdvise(p, n, advice, dev);
+#endif
+}
+void prefetch_to_device(const void* p, std::size_t n, int dev) {
+#if CUDART_VERSION >= 13000
+    cudaMemLocation loc{};
+    loc.type = cudaMemLocationTypeDevice;
+    loc.id = dev;
+    cudaMemPrefetchAsync(p, n, loc, 0, 0);
+#else
+    cudaMemPrefetchAsync(p, n, dev);
+#endif
+}
+
 void* g_managed_op = nullptr;
 std::size_t g_managed_op_cap = 0;
 void* pool_get_managed_op(std::size_t bytes) {
@@ -368,8 +391,8 @@ void* pool_get_managed_op(std::size_t bytes) {
         g_managed_op_cap = bytes;
         int dev = 0;
         cudaGetDevice(&dev);
-        cudaMemAdvise(g_managed_op, bytes, cudaMemAdviseSetReadMostly, dev);
-        cudaMemAdvise(g_managed_op, bytes, cudaMemAdviseSetPreferredLocation, dev);
+        advise_on_device(g_managed_op, bytes, cudaMemAdviseSetReadMostly, dev);
+        advise_on_device(g_managed_op, bytes, cudaMemAdviseSetPreferredLocation, dev);
         cudaGetLastError(); // advise hints are optional (unsupported on e.g. WSL2) — clear, don't fail
     }
     return g_managed_op;
@@ -862,7 +885,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         if (managed_op) {
             int dev = 0;
             cudaGetDevice(&dev);
-            cudaMemPrefetchAsync(im.d_op, op_bytes, dev);
+            prefetch_to_device(im.d_op, op_bytes, dev);
             cudaGetLastError();
         }
     }
