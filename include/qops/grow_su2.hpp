@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -62,6 +63,11 @@ void form_PQ_su2(RenormBlock& Y, const Integrals& ints, const std::vector<int>& 
 // form_pq (only without pq_recursive): false leaves the P'/Q' stores EMPTY — the consumers then
 // form them from the block's A^k/B^k on demand (comp_PQ_recipe_su2 expands them), which is the
 // production mode: nothing of size K² · M² is ever stored.
+// h_only: the grown block's basis and Hamiltonian only, every other store empty — what choosing
+// the kept multiplets of a lossless block needs (the warm-up), at a fraction of the full grow.
+// release_source (device path): called once X's operators are resident on the device and no longer
+// read on the host — the caller may free X there (it is not touched again by this call), so X and
+// the grown block need not coexist in host memory.
 RenormBlock grow_su2(const RenormBlock& X,
                      int p,
                      const Integrals& ints,
@@ -70,6 +76,8 @@ RenormBlock grow_su2(const RenormBlock& X,
                      bool sysSide,
                      bool pq_recursive = false,
                      bool gpu = false,
-                     bool form_pq = true);
+                     bool form_pq = true,
+                     bool h_only = false,
+                     const std::function<void()>& release_source = {});
 
 } // namespace dmrg

@@ -65,6 +65,10 @@ struct SU2SweepOptions {
     // available in this mode yet.
     MeasureHook* measure = nullptr;
     bool verbose = false;
+    // The resource summary after the warm-up, every sweep and the measurement pass: per-rank host
+    // RAM and device peaks, phase times and the store sizes of the largest bond. Collective — set
+    // it on every rank (rank 0 prints).
+    bool summary = false;
 };
 
 SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2SweepOptions& o);

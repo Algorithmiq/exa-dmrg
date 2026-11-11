@@ -176,6 +176,10 @@ struct QopsConfig {
     long stack_budget_doubles = 128L << 20; // DMRG_QOPS_STACK_BUDGET: gather piece of the comp-S
                                             // stack-GEMM former (doubles); small values are
                                             // the multi-piece test lever.
+    long su2_grow_batch = 50000;            // DMRG_QOPS_SU2_GROW_BATCH: recipe contributions per batch of the
+                                            // spin-adapted device grow's complementary S (it scales as
+                                            // externals × pairs of the block — the grow's dominant host
+                                            // transient at large K); 0 = the whole recipe in one pass.
     int gpu_dense = -1;                     // DMRG_QOPS_GPU_DENSE: run the decimation's ρ build and the White
                                             // prediction as device GEMM batches. -1 auto = when a call carries at
                                             // least kGpuDenseMinFlop of GEMM work (below that the host is faster and

@@ -15,6 +15,7 @@
 #include "common/symmetry.hpp"
 #include "qops/block_pager.hpp"
 #include "qops/config.hpp"
+#include "qops/cuda_comp.hpp" // gpu_bs_*_peak_bytes — the device peaks of the summary
 #include "qops/grow_su2.hpp"
 #include "qops/matvec_su2.hpp"
 #include "qops/mpi.hpp"
@@ -22,6 +23,7 @@
 #include "qops/session.hpp" // SessionState — the retained state the session hands in
 #include "qops/uncouple_su2.hpp"
 #include "solver_internal.hpp"
+#include "sweep_prof.hpp" // renorm_doubles — the store sizes of the summary
 
 namespace dmrg {
 namespace {
@@ -287,6 +289,117 @@ int states_of(const RenormBlock& X) {
     return n;
 }
 
+// The phases of the resource summary: cprof buckets, indented where they nest in the one above.
+struct SummaryPhase {
+    const char* label;
+    const char* bucket;
+};
+constexpr SummaryPhase kSummaryPhases[] = {
+    {"warm-up", "su2/warmup"},
+    {"build_heff", "su2/build_heff"},
+    {"solve", "su2/solve"},
+    {"  plan", "su2/solve/plan"},
+    {"  upload+form", "su2/solve/upload+form"},
+    {"  davidson", "su2/solve/davidson"},
+    {"  davidson (host)", "su2/solve/davidson-host"},
+    {"decimate+grow", "su2/decimate+grow"},
+    {"  grow recipe", "su2/grow/recipe"},
+    {"  grow device", "su2/grow/device"},
+    {"  grow host", "su2/grow/host"},
+    {"predict", "su2/predict"},
+    {"measure", "su2/uncouple+measure"},
+};
+constexpr int kNumSummaryPhases = static_cast<int>(sizeof(kSummaryPhases) / sizeof(kSummaryPhases[0]));
+
+// The stores of the largest bond of a section: the two blocks the bond read, per family.
+struct BondStores {
+    RbB L, R;
+    std::size_t total() const { return L.total() + R.total(); }
+};
+
+// A section's resource accounting (the warm-up, a sweep, the measurement pass): opened with the
+// section, fed every bond's blocks, closed by the summary.
+struct SectionMeter {
+    double t0 = 0.0;
+    double phase0[kNumSummaryPhases] = {};
+    BondStores peak;
+    void open() {
+        rss_reset();
+        t0 = cprof_now();
+        for (int i = 0; i < kNumSummaryPhases; ++i)
+            phase0[i] = cprof_get(kSummaryPhases[i].bucket);
+        peak = BondStores();
+    }
+    void bond(const RenormBlock& L, const RenormBlock& R) {
+        BondStores b{renorm_doubles(L), renorm_doubles(R)};
+        if (b.total() > peak.total())
+            peak = b;
+    }
+    // Collective: every rank contributes its peaks, rank 0 prints.
+    void summary(const char* label) const {
+        const auto& mpi = qops_mpi();
+        const double mb = 1.0 / 1048576.0, d2mb = 8.0 * mb;
+        const RbB& L = peak.L;
+        const RbB& R = peak.R;
+        constexpr int kLoc = 12;
+        const double loc[kLoc] = {rss_peak_mb(),
+                                  rss_vmhwm_mb(),
+                                  gpu_bs_op_peak_bytes() * mb,
+                                  gpu_bs_vram_peak_bytes() * mb,
+                                  L.total() * d2mb,
+                                  R.total() * d2mb,
+                                  (L.cd + R.cd) * d2mb,
+                                  (L.A + R.A) * d2mb,
+                                  (L.B + R.B) * d2mb,
+                                  (L.P + R.P + L.Q + R.Q) * d2mb,
+                                  (L.S + R.S) * d2mb,
+                                  (L.H + R.H) * d2mb};
+        std::vector<double> all(static_cast<std::size_t>(kLoc) * mpi.size);
+        qops_gather_double(loc, kLoc, all.data());
+        if (mpi.rank != 0)
+            return;
+        std::fprintf(stderr, "\n################## SU(2) %s summary ##################\n", label);
+        for (int r = 0; r < mpi.size; ++r) {
+            const double* a = &all[static_cast<std::size_t>(kLoc) * r];
+            std::fprintf(stderr,
+                         "  Rank %d: Host RAM peak %.0f MB · VmHWM %.0f MB   device op-pool peak %.0f MB · "
+                         "total peak %.0f MB\n",
+                         r,
+                         a[0],
+                         a[1],
+                         a[2],
+                         a[3]);
+        }
+        const RssPeaks ph = rss_phase_peaks_sweep();
+        if (!ph.empty()) {
+            std::string line;
+            char buf[160];
+            for (std::size_t i = 0; i < ph.size() && i < 6; ++i) {
+                std::snprintf(buf, sizeof buf, "%s%s %.0f MB", i ? " · " : "", ph[i].first.c_str(), ph[i].second);
+                line += buf;
+            }
+            std::fprintf(stderr, "  Host RAM peak by phase (rank 0): %s\n", line.c_str());
+        }
+        std::fprintf(stderr,
+                     "  Block stores (largest bond, rank 0): L %.0f MB + R %.0f MB = cre/des %.0f · A %.0f · "
+                     "B %.0f · P/Q %.0f · S %.0f · H %.0f MB\n",
+                     all[4],
+                     all[5],
+                     all[6],
+                     all[7],
+                     all[8],
+                     all[9],
+                     all[10],
+                     all[11]);
+        std::fprintf(stderr, "  Timings (wall %.1f s)\n", cprof_now() - t0);
+        for (int i = 0; i < kNumSummaryPhases; ++i) {
+            const double d = cprof_get(kSummaryPhases[i].bucket) - phase0[i];
+            if (d >= 0.05)
+                std::fprintf(stderr, "    %-22s %8.1f s\n", kSummaryPhases[i].label, d);
+        }
+        std::fflush(stderr);
+    }
+};
 } // namespace
 
 DotBlockVec predict_forward_su2(const DotBlockVec& psi,
@@ -417,20 +530,29 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
     // P'/Q' storage follows the engine's setting: stored and recursively renormalized (mode A), or
     // never stored and formed by the consumers from A^k/B^k on demand (mode B, the default).
     const bool pq_rec = qops_cfg().pq_stored != 0;
-    auto grow_to = [&](const RenormBlock& X, int p, const std::vector<int>& orbs_after, bool sysSide, const BlockC* C) {
+    auto grow_to = [&](const RenormBlock& X,
+                       int p,
+                       const std::vector<int>& orbs_after,
+                       bool sysSide,
+                       const BlockC* C,
+                       const std::function<void()>& release_source = {}) {
         const std::vector<int> ext = externals_of(K, orbs_after);
         if (C)
-            return grow_su2(X, p, ints, ext, *C, sysSide, pq_rec, o.gpu, /*form_pq=*/false);
+            return grow_su2(X, p, ints, ext, *C, sysSide, pq_rec, o.gpu, /*form_pq=*/false, false, release_source);
         const CoupledBasis cb = couple(X.secs, X.dim(), sysSide);
         return grow_su2(X, p, ints, ext, blockc_identity_su2(cb, X.secs), sysSide, pq_rec, o.gpu, false);
     };
     // Warm-up: blocks from both ends; a step whose lossless block would exceed the cap is
     // truncated to the block Hamiltonian's low-energy multiplets, chosen round-robin over the
     // particle numbers around the proportional filling (the U(1) warm-up's rule).
+    // Only the lossless block's basis and Hamiltonian choose the kept multiplets, so a step that
+    // truncates grows that block's H alone and the full store once, through the chosen isometry.
     auto warm_grow = [&](const RenormBlock& X, int p, const std::vector<int>& orbs_after, bool sysSide) {
-        RenormBlock full = grow_to(X, p, orbs_after, sysSide, nullptr);
-        if (full.dim() <= cap)
-            return full;
+        const BlockC lossless = blockc_identity_su2(couple(X.secs, X.dim(), sysSide), X.secs);
+        if (lossless.keptDim <= cap)
+            return grow_to(X, p, orbs_after, sysSide, &lossless);
+        const RenormBlock full =
+            grow_su2(X, p, ints, externals_of(K, orbs_after), lossless, sysSide, pq_rec, o.gpu, false, /*h_only=*/true);
         const int n_target = static_cast<int>(std::lround(double(n_elec) * orbs_after.size() / K));
         // the rest of the chain (K − |block| orbitals) carries at most one unpaired electron per
         // orbital, so a block spin beyond 2S_target + that count can never couple to the target
@@ -516,6 +638,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
     const RenormBlock vac = init_vacuum_block(all);
     auto Lof = [&](int b) -> const RenormBlock& { return b == 0 ? vac : ensureL(b - 1); };
     auto Rof = [&](int b) -> const RenormBlock& { return b == K - 2 ? vac : ensureR(b + 2); };
+    SectionMeter meter; // the resource summary's accounting (o.summary)
     if (resume) {
         R = o.keep->Rblk;
         CR = o.keep->CenvBc;
@@ -531,25 +654,34 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
         saveL(0);
         R[K - 1] = init_renorm_block(K - 1, ints, externals_of(K, {K - 1}));
         saveR(K - 1);
-        for (int k = K - 2; k >= 2; --k) {
-            std::vector<int> orbs;
-            for (int q = k; q < K; ++q)
-                orbs.push_back(q);
-            if (trial) {
-                // take the retained isometry at this site; the block is rebuilt through it
-                const BlockC& C = o.keep->CenvBc[static_cast<std::size_t>(k)];
-                if (C.empty() || C.blockDim != ensureR(k + 1).dim())
-                    throw std::runtime_error("run_dmrg_su2: the trial chain's isometry at site " + std::to_string(k)
-                                             + " does not fit the rebuilt block");
-                R[k] = grow_to(ensureR(k + 1), k, orbs, false, &C);
-                CR[k] = C;
+        if (o.summary)
+            meter.open();
+        {
+            CProfScope _tw("su2/warmup");
+            for (int k = K - 2; k >= 2; --k) {
+                std::vector<int> orbs;
+                for (int q = k; q < K; ++q)
+                    orbs.push_back(q);
+                if (trial) {
+                    // take the retained isometry at this site; the block is rebuilt through it
+                    const BlockC& C = o.keep->CenvBc[static_cast<std::size_t>(k)];
+                    if (C.empty() || C.blockDim != ensureR(k + 1).dim())
+                        throw std::runtime_error("run_dmrg_su2: the trial chain's isometry at site " + std::to_string(k)
+                                                 + " does not fit the rebuilt block");
+                    R[k] = grow_to(ensureR(k + 1), k, orbs, false, &C);
+                    CR[k] = C;
+                }
+                else {
+                    R[k] = warm_grow(ensureR(k + 1), k, orbs, false);
+                }
+                if (o.summary)
+                    meter.bond(ensureR(k + 1), R[k]);
+                saveR(k);
+                freeR(k + 1); // the sweep reloads it when it gets there
             }
-            else {
-                R[k] = warm_grow(ensureR(k + 1), k, orbs, false);
-            }
-            saveR(k);
-            freeR(k + 1); // the sweep reloads it when it gets there
         }
+        if (o.summary)
+            meter.summary("Warm-up");
     }
     SU2SweepResult res;
     if (verbose)
@@ -571,6 +703,15 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
     auto heff = [&](const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) {
         CProfScope _t("su2/build_heff");
         return build_heff_su2(Lb, c1, Rb, c2, ints, target, device_forming);
+    };
+    // The next bond's Hamiltonian, built for the prediction of its guess: the next bond reads the
+    // same two blocks, so it takes this one over instead of building it again (null = build it).
+    std::unique_ptr<SU2Heff> next_h;
+    auto take_heff = [&](const RenormBlock& Lb, int b, const RenormBlock& Rb) {
+        std::unique_ptr<SU2Heff> h = std::move(next_h);
+        if (!h)
+            h.reset(new SU2Heff(heff(Lb, b, Rb, b + 1)));
+        return h;
     };
     auto solve = [&](const SU2Heff& h, DotBlockVec& psi, const DotBlockVec& transported) {
         CProfScope _t("su2/solve");
@@ -626,7 +767,9 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
         std::vector<int> orbs;
         for (int q = 0; q <= b; ++q)
             orbs.push_back(q);
-        L[static_cast<std::size_t>(b)] = grow_to(Lof(b), b, orbs, true, &C);
+        // out of core the source block L[b-1] is on the pager: it leaves host memory as soon as the
+        // device holds its operators, so it and the grown block do not coexist on the host
+        L[static_cast<std::size_t>(b)] = grow_to(Lof(b), b, orbs, true, &C, [&] { freeL(b - 1); });
         CL[static_cast<std::size_t>(b)] = C;
         saveL(b);
         return C;
@@ -637,13 +780,15 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
         std::vector<int> orbs;
         for (int q = b + 1; q < K; ++q)
             orbs.push_back(q);
-        R[static_cast<std::size_t>(b + 1)] = grow_to(Rof(b), b + 1, orbs, false, &C);
+        R[static_cast<std::size_t>(b + 1)] = grow_to(Rof(b), b + 1, orbs, false, &C, [&] { freeR(b + 2); });
         CR[static_cast<std::size_t>(b + 1)] = C;
         saveR(b + 1);
         return C;
     };
     for (int sweep = 0; sweep < o.n_sweeps; ++sweep) {
         const double t_sweep = cprof_now();
+        if (o.summary)
+            meter.open();
         double emin = 0.0, dwmax = 0.0;
         int mult_sweep = 0, states_sweep = 0; // the largest bond block of this sweep, in both currencies
         bool first = true;
@@ -651,9 +796,15 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
         res.bond_energies.clear();
         for (int step = 0; step < nb; ++step) {
             const int b = forward ? step : nb - 1 - step;
+            const double t_bond = cprof_now();
             const RenormBlock& Lb = Lof(b);
             const RenormBlock& Rb = Rof(b);
-            SU2Heff h = heff(Lb, b, Rb, b + 1);
+            if (o.summary)
+                meter.bond(Lb, Rb);
+            // the bond's block sizes, taken now: out of core the grow below releases its source block
+            const int l_mult = Lb.dim(), l_states = states_of(Lb), r_mult = Rb.dim(), r_states = states_of(Rb);
+            const std::unique_ptr<SU2Heff> hptr = take_heff(Lb, b, Rb);
+            const SU2Heff& h = *hptr;
             DotBlockVec psi;
             const DotBlockVec transported = std::move(guess); // consumed by this bond's solve
             guess = DotBlockVec();
@@ -672,9 +823,9 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
                 if (!last_step && !o.dense_solve) {
                     const BlockC& Ce = CR[static_cast<std::size_t>(b + 2)]; // R[b+2] = (b+2) ⊗ R[b+3]
                     if (!Ce.empty() && b + 2 < K - 1) {
-                        const SU2Heff hn = heff(ensureL(b), b + 1, Rof(b + 1), b + 2);
+                        next_h.reset(new SU2Heff(heff(ensureL(b), b + 1, Rof(b + 1), b + 2)));
                         CProfScope _t("su2/predict");
-                        guess = predict_forward_su2(psi, h, C, Ce, hn);
+                        guess = predict_forward_su2(psi, h, C, Ce, *next_h);
                     }
                 }
             }
@@ -683,9 +834,9 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
                 if (!last_step && !o.dense_solve) {
                     const BlockC& Cs = CL[static_cast<std::size_t>(b - 1)]; // L[b-1] = L[b-2] ⊗ (b-1)
                     if (!Cs.empty() && b - 1 > 0) {
-                        const SU2Heff hp = heff(Lof(b - 1), b - 1, ensureR(b + 1), b);
+                        next_h.reset(new SU2Heff(heff(Lof(b - 1), b - 1, ensureR(b + 1), b)));
                         CProfScope _t("su2/predict");
-                        guess = predict_backward_su2(psi, h, C, Cs, hp);
+                        guess = predict_backward_su2(psi, h, C, Cs, *next_h);
                     }
                 }
             }
@@ -702,20 +853,22 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
             }
             if (verbose)
                 std::fprintf(stderr,
-                             "[su2] sweep %d bond %d: L %d (%d states)  R %d (%d states)  E = %.12f  dw %.2e  it %d\n",
+                             "[su2] sweep %d bond %d: L %d (%d states)  R %d (%d states)  E = %.12f  dw %.2e  it %d  "
+                             "%.1f s\n",
                              sweep,
                              b,
-                             Lb.dim(),
-                             states_of(Lb),
-                             Rb.dim(),
-                             states_of(Rb),
+                             l_mult,
+                             l_states,
+                             r_mult,
+                             r_states,
                              e,
                              dw,
-                             o.gpu ? gpu_davidson_last_iters() : -1);
+                             o.gpu ? gpu_davidson_last_iters() : -1,
+                             cprof_now() - t_bond);
             dwmax = std::max(dwmax, dw);
-            res.states_kept = std::max(res.states_kept, std::max(states_of(Lb), states_of(Rb)));
-            mult_sweep = std::max(mult_sweep, std::max(Lb.dim(), Rb.dim()));
-            states_sweep = std::max(states_sweep, std::max(states_of(Lb), states_of(Rb)));
+            res.states_kept = std::max(res.states_kept, std::max(l_states, r_states));
+            mult_sweep = std::max(mult_sweep, std::max(l_mult, r_mult));
+            states_sweep = std::max(states_sweep, std::max(l_states, r_states));
             // out of core: the working set moves on — this bond's blocks are reloaded on the way back
             freeL(b - 1);
             freeR(b + 2);
@@ -734,6 +887,16 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
                          mult_sweep,
                          states_sweep,
                          cprof_now() - t_sweep);
+        if (o.summary) {
+            char label[64];
+            std::snprintf(label,
+                          sizeof label,
+                          "Sweep %d/%d (%s)",
+                          sweep + 1,
+                          o.n_sweeps,
+                          forward ? "forward" : "backward");
+            meter.summary(label);
+        }
         // Each direction against its own predecessor, and BOTH must have settled —
         // consecutive halves end at opposite chain ends, whose bond-energy floors differ, and
         // one direction can stand still while the other descends (see run_dmrg_qops).
@@ -754,27 +917,45 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
             break;
         }
         guess = DotBlockVec(); // the sweep turns around: the first bond of the next sweep starts cold
+        next_h.reset();
     }
     if (o.measure_rdm || o.measure_observables || o.measure) {
-        // One more forward pass: solve each bond from the transported guess and hand the M = S
-        // component of its state, with the two blocks uncoupled to the Abelian labels, to the
-        // U(1) engine's measurement passes (their bond index is this loop's b). Uncoupling is
-        // what makes them reusable verbatim: they read a two-site state and the block's stored
-        // operators, and both exist in the Abelian representation of the M = S component.
+        // One more forward pass, a frozen canonicalization of the state: the first bond holds it
+        // (the last sweep's own state when that sweep ended there, solved otherwise) and every
+        // later bond receives it TRANSPORTED through the pass's freshly decimated isometries,
+        // without a solve, so every bond measures the same state. The decimation of a transported
+        // state is exact: its environment part lies in the span of the environment chain, which
+        // has at most max_bond multiplets across every cut. A bond without an isometry to
+        // transport through (a chain that never swept backward) is solved instead.
+        // Each bond hands the M = S component of its state, with the two blocks uncoupled to the
+        // Abelian labels, to the U(1) engine's measurement passes (their bond index is this
+        // loop's b). Uncoupling is what makes them reusable verbatim: they read a two-site state
+        // and the block's stored operators, and both exist in the Abelian representation of the
+        // M = S component.
         std::unique_ptr<RdmPass> rdm;
         if (o.measure_rdm) // the grouped sandwich on the device in a device run (the uncoupled blocks are plain host
                            // blocks)
             rdm = std::make_unique<RdmPass>(K, o.gpu && cuda_available());
         MeasureSweep meas(o.measure_observables, K, /*uhf=*/false);
         DotBlockVec g;
+        if (last_bond_solved == 0 && !last_forward)
+            g = last_state;
         DotBlockVec last_psi;
         int last_bond = 0;
+        if (o.summary)
+            meter.open();
         for (int b = 0; b < nb; ++b) {
             const RenormBlock& Lb = Lof(b);
             const RenormBlock& Rb = Rof(b);
-            const SU2Heff h = heff(Lb, b, Rb, b + 1);
+            if (o.summary)
+                meter.bond(Lb, Rb);
+            const std::unique_ptr<SU2Heff> hptr = take_heff(Lb, b, Rb);
+            const SU2Heff& h = *hptr;
             DotBlockVec psi;
-            solve(h, psi, g);
+            if (g.empty())
+                solve(h, psi, g);
+            else
+                psi = std::move(g);
             CProfScope _tu("su2/uncouple+measure");
             const RenormBlock Lu = uncouple_block(Lb), Ru = uncouple_block(Rb);
             const DotBlockVec pu = uncouple_psi(psi, h.cbL, h.cbR, Lb.secs, Rb.secs, Lu, Ru, target);
@@ -792,15 +973,17 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
             if (b + 1 < nb) {
                 double dw = 0.0;
                 const BlockC C = grow_sys(b, psi, h, &dw);
-                const BlockC& Ce = CR[static_cast<std::size_t>(b + 2)];
-                if (!Ce.empty() && b + 2 < K - 1 && !o.dense_solve) {
-                    const SU2Heff hn = heff(ensureL(b), b + 1, Rof(b + 1), b + 2);
-                    g = predict_forward_su2(psi, h, C, Ce, hn);
+                const BlockC& Ce = CR[static_cast<std::size_t>(b + 2)]; // up to the edge site's own
+                if (!Ce.empty() && !o.dense_solve) {
+                    next_h.reset(new SU2Heff(heff(ensureL(b), b + 1, Rof(b + 1), b + 2)));
+                    g = predict_forward_su2(psi, h, C, Ce, *next_h);
                 }
                 freeL(b - 1);
                 freeR(b + 2);
             }
         }
+        if (o.summary)
+            meter.summary("Measurement pass");
         res.psi_last = std::move(last_psi);
         res.psi_bond = last_bond;
         const SymModeScope u1(SymMode::U1);

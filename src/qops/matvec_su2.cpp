@@ -31,12 +31,15 @@ SideOps reduce_side(SU2Heff& h,
     // forming recipe point into them
     h.keep.push_back(std::make_shared<BSBlock>(bs_block(X)));
     const BSBlock& bx = *h.keep.back();
+    // Only what the terms read: the sys side carries the normal pairs A^k/B^k (no P'/Q'), the env
+    // side the complementary P'^k/Q'^k (no A^k/B^k); both carry cre, S' and H.
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
-    comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
+    comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots, /*with_pairs=*/sysSide);
     comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
     comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
-    comp_PQ_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
+    if (!sysSide)
+        comp_PQ_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
     auto ops = reduce_recipe_su2(recipe, dots, bx, device_forming ? &h.forms : nullptr);
     SideOps out;
     for (auto& [fk, O] : ops) {

@@ -305,7 +305,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     const GpuBondCtx* src_ctx = nullptr,
     bool ab_offload = false,
     ShDevice* shd = nullptr,
-    bool distribute = true) {
+    bool distribute = true,
+    const std::function<void()>& on_sources_planned = {}) {
     auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
     // Group the recipe by (family, output operator key). The family tag keeps e.g. S {i,s,0,0} distinct
     // from A {i,0,0,0} in the UNIFIED call. keyList is SORTED so a chunk is a contiguous range of operators
@@ -930,6 +931,13 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         } // end fac-batch loop
     } // end per-key loop
     _p1.reset(); // close grow/fap_plan1 (PHASE 1 wall)
+    // PHASE 1 was the last reader of the sources' host structure, and the chunks below resolve them
+    // on the device by key: once `ctx` holds them (its upload is otherwise deferred to the first
+    // chunk), the caller may release their host copies.
+    if (on_sources_planned) {
+        ctx.ensure_uploaded();
+        on_sources_planned();
+    }
 
     // Flatten the per-key sub-plans into one list (the unit PHASE 2 chunks over). A structure-only
     // key never reaches it: its output is emitted here as a STUB (block keys + true dims from the
@@ -1298,7 +1306,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
 std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vector<SContrib>& recipe,
                                                                   const std::vector<DenseMatrix>& dots,
                                                                   const std::vector<SecRange>& secs,
-                                                                  const BlockC& C) {
+                                                                  const BlockC& C,
+                                                                  const std::function<void()>& on_sources_planned,
+                                                                  const GpuBondCtx* src_ctx) {
     gpu_bs_release_matvec_buffers(); // the bond's matvec is done → its pool is the grow's VRAM
     // replicated stores: every rank keeps every output (the terms are distributed instead)
     return form_and_project_facs_gpu(recipe,
@@ -1307,10 +1317,11 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vec
                                      C,
                                      /*ab_ctx=*/nullptr,
                                      /*ab_layout=*/nullptr,
-                                     /*src_ctx=*/nullptr,
+                                     src_ctx,
                                      /*ab_offload=*/false,
                                      /*shd=*/nullptr,
-                                     /*distribute=*/false);
+                                     /*distribute=*/false,
+                                     on_sources_planned);
 }
 
 // Build the complementary S factor lists (ENV dot order) on the GPU (complementary-operator "form intermediates on

@@ -1263,67 +1263,6 @@ double run_dmrg_qops(const FCIDUMP &fd,
         throw std::runtime_error("run_dmrg_qops: sym cannot be set to the unrestricted mode — the integrals "
                                  "decide that (an FCIDUMP with IUHF=1 selects it)");
     const SymModeScope sym_scope(opts.sym == SymMode::SU2 ? SymMode::SU2 : (fd.uhf ? SymMode::UHF_U1 : SymMode::U1));
-    if (sym_mode() == SymMode::SU2) {
-        // The spin-adapted sweep: its own driver over the coupled-basis pieces, with the same
-        // retained-state and measurement-hook contract as the Abelian one (the hook sees the
-        // bond objects UNCOUPLED, so the measurement passes are reused verbatim). The bond solve
-        // and the grow run on the device when asked (the Abelian executor and fused projection on
-        // the spin-adapted plan and recipe); above one rank the terms are distributed over
-        // replicated blocks; out-of-core paging holds the bond's working set only.
-        if (!opts.noise.empty())
-            throw std::runtime_error("run_dmrg_qops: the perturbative-noise schedule is not available in "
-                                     "SU(2) mode yet");
-        cprof_set_enabled(opts.profiling >= 1); // the phase buckets the spin-adapted sweep reports
-        prof_set_level(root ? opts.profiling : 0);
-        SU2SweepOptions so;
-        so.max_bond = max_bond;
-        so.n_sweeps = n_sweeps;
-        so.e_conv = opts.e_conv;
-        so.e_conv_min_sweeps = opts.e_conv_min_sweeps;
-        so.warmup_cap = opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond;
-        so.dav_rtol = opts.cfg.dav_rtol;
-        so.gpu = opts.gpu && cuda_available();
-        so.ooc = opts.ooc;
-        so.scratch_dir = opts.scratch_dir;
-        so.verbose = opts.profiling > 0 && root;
-        so.keep = keep;
-        so.measure = measure;
-        so.measure_observables = measure != nullptr; // the hook's passes want ⟨S²⟩/entropies too
-        const SU2SweepResult r = run_dmrg_su2(fd, n_elec, two_sz, so);
-        if (keep)
-            keep->isometries_only = false;
-        g_last_dw = r.discarded;
-        g_last_sweeps = static_cast<int>(r.sweep_energies.size());
-        g_last_converged = r.converged;
-        return r.energy;
-    }
-    // RESUME mode: `keep` doubles as the INPUT when it already holds a retained
-    // state — the run then starts from that MPS instead of the warm-up (the
-    // session's project(): re-decimating to a DIFFERENT max_bond at every bond of
-    // the first sweep IS the bond-dimension projection, up or down; the remaining
-    // sweeps re-optimize in the new basis). The retained chains/pager are moved
-    // in below and handed back through the same keep hook at return.
-    const bool resume = keep && keep->valid();
-    // A trial start is a resume whose retained operator blocks are void because the
-    // Hamiltonian changed under them. Only the isometry chain carries over, so the
-    // warm-up still runs — it takes each CenvBc[k] instead of deriving it, and
-    // grow_renorm_left_bs below rebuilds Rblk against the new `ints`.
-    const bool trial_start = resume && keep->isometries_only;
-    if (resume) {
-        if (keep->K != K || keep->n_elec != n_elec || keep->two_sz != two_sz)
-            throw std::runtime_error("run_dmrg_qops: retained MPS belongs to a different system");
-        if (keep->use_ooc != opts.ooc)
-            throw std::runtime_error("run_dmrg_qops: retained MPS has a different OOC mode");
-        if (n_sweeps < 1)
-            throw std::runtime_error("run_dmrg_qops: resume needs n_sweeps >= 1");
-        if (trial_start && static_cast<int>(keep->CenvBc.size()) != K)
-            throw std::runtime_error("run_dmrg_qops: a trial start needs a full-length isometry chain");
-    }
-    // A plain resume's first sweep solves in mixed bases — the side it re-decimates
-    // first is already at the new max_bond while the other is still in the old one —
-    // so its bond energies are not variational and must not set the sweep minimum.
-    // A trial start rebuilt the whole environment chain, so its sweep 0 counts.
-    const bool mixed_first = resume && !trial_start;
     // Explicit CUDA device selection. Must precede the first CUDA call of the
     // process — the cuBLAS handle and the device pools pin the then-current
     // device (see cuda_gemm.hpp).
@@ -1452,6 +1391,69 @@ double run_dmrg_qops(const FCIDUMP &fd,
                      use_gpu ? "on" : "off",
                      transport);
     }
+    if (sym_mode() == SymMode::SU2) {
+        // The spin-adapted sweep: its own driver over the coupled-basis pieces, with the same
+        // retained-state and measurement-hook contract as the Abelian one (the hook sees the
+        // bond objects UNCOUPLED, so the measurement passes are reused verbatim). The bond solve
+        // and the grow run on the device when asked (the Abelian executor and fused projection on
+        // the spin-adapted plan and recipe); above one rank the terms are distributed over
+        // replicated blocks; out-of-core paging holds the bond's working set only.
+        if (!opts.noise.empty())
+            throw std::runtime_error("run_dmrg_qops: the perturbative-noise schedule is not available in "
+                                     "SU(2) mode yet");
+        cprof_set_enabled(prof); // the phase buckets the spin-adapted sweep reports
+        prof_set_level(root ? profiling : 0);
+        SU2SweepOptions so;
+        so.max_bond = max_bond;
+        so.n_sweeps = n_sweeps;
+        so.e_conv = opts.e_conv;
+        so.e_conv_min_sweeps = opts.e_conv_min_sweeps;
+        so.warmup_cap = opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond;
+        so.dav_rtol = opts.cfg.dav_rtol;
+        so.gpu = use_gpu;
+        so.ooc = opts.ooc;
+        so.scratch_dir = opts.scratch_dir;
+        so.verbose = prof && root;
+        so.summary = prof;
+        so.keep = keep;
+        so.measure = measure;
+        so.measure_observables = measure != nullptr; // the hook's passes want ⟨S²⟩/entropies too
+        const SU2SweepResult r = run_dmrg_su2(fd, n_elec, two_sz, so);
+        rss_sampler_stop();
+        if (keep)
+            keep->isometries_only = false;
+        g_last_dw = r.discarded;
+        g_last_sweeps = static_cast<int>(r.sweep_energies.size());
+        g_last_converged = r.converged;
+        return r.energy;
+    }
+    // RESUME mode: `keep` doubles as the INPUT when it already holds a retained
+    // state — the run then starts from that MPS instead of the warm-up (the
+    // session's project(): re-decimating to a DIFFERENT max_bond at every bond of
+    // the first sweep IS the bond-dimension projection, up or down; the remaining
+    // sweeps re-optimize in the new basis). The retained chains/pager are moved
+    // in below and handed back through the same keep hook at return.
+    const bool resume = keep && keep->valid();
+    // A trial start is a resume whose retained operator blocks are void because the
+    // Hamiltonian changed under them. Only the isometry chain carries over, so the
+    // warm-up still runs — it takes each CenvBc[k] instead of deriving it, and
+    // grow_renorm_left_bs below rebuilds Rblk against the new `ints`.
+    const bool trial_start = resume && keep->isometries_only;
+    if (resume) {
+        if (keep->K != K || keep->n_elec != n_elec || keep->two_sz != two_sz)
+            throw std::runtime_error("run_dmrg_qops: retained MPS belongs to a different system");
+        if (keep->use_ooc != opts.ooc)
+            throw std::runtime_error("run_dmrg_qops: retained MPS has a different OOC mode");
+        if (n_sweeps < 1)
+            throw std::runtime_error("run_dmrg_qops: resume needs n_sweeps >= 1");
+        if (trial_start && static_cast<int>(keep->CenvBc.size()) != K)
+            throw std::runtime_error("run_dmrg_qops: a trial start needs a full-length isometry chain");
+    }
+    // A plain resume's first sweep solves in mixed bases — the side it re-decimates
+    // first is already at the new max_bond while the other is still in the old one —
+    // so its bond energies are not variational and must not set the sweep minimum.
+    // A trial start rebuilt the whole environment chain, so its sweep 0 counts.
+    const bool mixed_first = resume && !trial_start;
     // Comp-op device forming (comp_shell): on by default on the GPU path.
     // cfg.no_compshell forces the materialized build (comp-ops built + uploaded
     // on the host, GPU never forms) — same binary, so a single run toggles the

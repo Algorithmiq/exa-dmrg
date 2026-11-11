@@ -365,9 +365,13 @@ double davidson_su2_gpu(const SU2Heff& h, const DotBlockVec& diag, DotBlockVec& 
                 work += 2LL * g.rows * g.cols * g.k;
             for (const GpuCompBsPlan::G2& g : d->plan.g2)
                 work += 2LL * g.rows * g.cols * g.k;
+            double up_mb = 0.0; // the operand blocks the ctor uploads (the formed ones are built on the device)
+            for (std::size_t i = 0; i < d->plan.op_size.size(); ++i)
+                if (i >= d->plan.op_formed.size() || d->plan.op_formed[i] == 0)
+                    up_mb += d->plan.op_size[i] * 8.0 / 1048576.0;
             std::fprintf(stderr,
                          "[su2-plan] psi %d doubles · terms %zu · g1 %zu g2 %zu red %zu · chunks %zu · GEMM work %.3g "
-                         "flop · U/V %d/%d\n",
+                         "flop · U/V %d/%d · shells %zu formed from %zu entries · upload %.0f MB\n",
                          d->plan.total_psi,
                          h.terms.size(),
                          d->plan.g1.size(),
@@ -376,7 +380,10 @@ double davidson_su2_gpu(const SU2Heff& h, const DotBlockVec& diag, DotBlockVec& 
                          d->plan.chunks.size(),
                          static_cast<double>(work),
                          d->plan.total_U,
-                         d->plan.total_V);
+                         d->plan.total_V,
+                         h.forms.size(),
+                         d->plan.form.size(),
+                         up_mb);
         }
         std::unique_ptr<GpuCompBs> exec;
         {

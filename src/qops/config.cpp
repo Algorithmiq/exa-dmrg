@@ -114,6 +114,7 @@ QopsConfig QopsConfig::from_env() {
     c.form_cache_bytes = env_long("DMRG_QOPS_FORM_CACHE", c.form_cache_bytes);
     c.prof_level_env = static_cast<int>(env_long("DMRG_QOPS_PROF", c.prof_level_env));
     c.stack_budget_doubles = env_long("DMRG_QOPS_STACK_BUDGET", c.stack_budget_doubles);
+    c.su2_grow_batch = env_long("DMRG_QOPS_SU2_GROW_BATCH", c.su2_grow_batch);
     c.gpu_dense = env_tristate("DMRG_QOPS_GPU_DENSE");
     if (const char* gd = std::getenv("DMRG_QOPS_GPU_DENSE"))
         if (std::atoi(gd) == 2)

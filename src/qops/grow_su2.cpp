@@ -10,6 +10,8 @@
 
 #include "common/symmetry.hpp"
 #include "dotblocks_internal.hpp"
+#include "qops/config.hpp"
+#include "qops/cuda_gemm.hpp" // GpuBondCtx — X's operators resident across the grow's batches
 #include "qops/explicit_su2.hpp"
 #include "qops/site_su2.hpp"
 
@@ -82,7 +84,8 @@ void comp_normal_recipe_su2(const RenormBlock& X,
                             const BSBlock& bx,
                             bool sysSide,
                             std::vector<SContrib>& recipe,
-                            std::vector<DenseMatrix>& dots) {
+                            std::vector<DenseMatrix>& dots,
+                            bool with_pairs) {
     const SU2Dots& sd = su2_dots();
     const std::vector<int>& Sorb = X.e.orbs;
     // Dot registry: the recipe's `did` indexes `dots` (exact-value dedup, as the U(1) recipes).
@@ -129,6 +132,8 @@ void comp_normal_recipe_su2(const RenormBlock& X,
     else
         rec(0, {p, 0, 0, 0}, bx.IX, 0, sd.cre, 1, 1.0, false, false, false);
 
+    if (!with_pairs)
+        return;
     // --- A^k, B^k for canonical pairs i <= j over X.orbs ∪ {p}, in SPATIAL coupling order.
     std::vector<int> orbs = Sorb;
     if (sysSide)
@@ -804,16 +809,25 @@ RenormBlock grow_su2(const RenormBlock& X,
                      bool sysSide,
                      bool pq_recursive,
                      bool gpu,
-                     bool form_pq) {
+                     bool form_pq,
+                     bool h_only,
+                     const std::function<void()>& release_source) {
     const BSBlock bx = bs_block(X);
+    const bool device = gpu && cuda_available();
+    // On the device the complementary S goes in batches of externals: its recipe and the plan built
+    // from it scale as externals × pairs of X, the grow's dominant host transient on a long chain.
+    const long s_batch = qops_cfg().su2_grow_batch;
+    const bool batched_s = device && !h_only && s_batch > 0 && !externals.empty();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     {
         CProfScope _t("su2/grow/recipe");
-        comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
-        comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
+        if (!h_only)
+            comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
+        if (!h_only && !batched_s)
+            comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
         comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
-        if (pq_recursive)
+        if (pq_recursive && !h_only)
             comp_PQ_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
     }
 
@@ -860,26 +874,76 @@ RenormBlock grow_su2(const RenormBlock& X,
                 throw std::runtime_error("grow_su2: unexpected family in the normal recipe");
         }
     };
-    if (gpu && cuda_available()) {
-        // the fused device forming + projection of the whole recipe; blocks that are exactly
-        // zero are dropped as the host projection drops them
+    if (device) {
+        // the fused device forming + projection; blocks that are exactly zero are dropped as the
+        // host projection drops them
         CProfScope _t("su2/grow/device");
-        for (auto& [fk, R] : form_project_facs_gpu(recipe, dots, bx.secs, C)) {
-            BlockSparseOp nz;
-            for (int b = 0; b < R.nblocks(); ++b) {
-                bool any = false;
-                for (double v : R.blk[static_cast<std::size_t>(b)].data())
-                    if (v != 0.0) {
-                        any = true;
-                        break;
-                    }
-                if (!any)
-                    continue;
-                nz.bra.push_back(R.bra[static_cast<std::size_t>(b)]);
-                nz.ket.push_back(R.ket[static_cast<std::size_t>(b)]);
-                nz.blk.push_back(std::move(R.blk[static_cast<std::size_t>(b)]));
+        // With S in batches, X's operators are uploaded once and every batch references them.
+        GpuBondCtx xctx;
+        if (batched_s) {
+            std::vector<const double*> blocks;
+            std::vector<int> sizes;
+            auto add = [&](const BlockSparseOp& op) {
+                for (const DenseMatrix& m : op.blk) {
+                    blocks.push_back(m.data().data());
+                    sizes.push_back(static_cast<int>(m.data().size()));
+                }
+            };
+            for (const auto& [key, op] : X.A.m)
+                add(op);
+            for (const auto& [key, op] : X.B.m)
+                add(op);
+            for (const auto& [key, op] : X.S.m)
+                add(op);
+            for (std::size_t l = 0; l < X.cre.size(); ++l) {
+                add(X.cre[l][0]);
+                add(X.des[l][0]);
             }
-            place(fk[0], {fk[1], fk[2], fk[3], fk[4]}, std::move(nz));
+            xctx.add(blocks, sizes);
+            xctx.ensure_uploaded();
+        }
+        auto project = [&](const std::vector<SContrib>& rec,
+                           const std::vector<DenseMatrix>& dts,
+                           const std::function<void()>& release) {
+            for (auto& [fk, R] : form_project_facs_gpu(rec, dts, bx.secs, C, release, batched_s ? &xctx : nullptr)) {
+                BlockSparseOp nz;
+                for (int b = 0; b < R.nblocks(); ++b) {
+                    bool any = false;
+                    for (double v : R.blk[static_cast<std::size_t>(b)].data())
+                        if (v != 0.0) {
+                            any = true;
+                            break;
+                        }
+                    if (!any)
+                        continue;
+                    nz.bra.push_back(R.bra[static_cast<std::size_t>(b)]);
+                    nz.ket.push_back(R.ket[static_cast<std::size_t>(b)]);
+                    nz.blk.push_back(std::move(R.blk[static_cast<std::size_t>(b)]));
+                }
+                place(fk[0], {fk[1], fk[2], fk[3], fk[4]}, std::move(nz));
+            }
+        };
+        // The S batches: about 5·|X|² contributions per external (the pair sums t2, t3, t4).
+        std::vector<std::vector<int>> s_groups;
+        if (batched_s) {
+            const long nx = static_cast<long>(X.e.orbs.size());
+            const long per_ext = 5 * nx * nx + 8 * nx + 2;
+            const std::size_t per = static_cast<std::size_t>(std::max(1L, s_batch / per_ext));
+            for (std::size_t i = 0; i < externals.size(); i += per)
+                s_groups.emplace_back(
+                    externals.begin() + static_cast<std::ptrdiff_t>(i),
+                    externals.begin() + static_cast<std::ptrdiff_t>(std::min(externals.size(), i + per)));
+        }
+        // X is released after the plan of the last pass that reads it
+        project(recipe, dots, s_groups.empty() ? release_source : std::function<void()>());
+        for (std::size_t g = 0; g < s_groups.size(); ++g) {
+            std::vector<SContrib> rs;
+            std::vector<DenseMatrix> ds;
+            {
+                CProfScope _r("su2/grow/recipe");
+                comp_S_recipe_su2(X, p, ints, s_groups[g], bx, sysSide, rs, ds);
+            }
+            project(rs, ds, g + 1 == s_groups.size() ? release_source : std::function<void()>());
         }
     }
     else {
@@ -888,7 +952,7 @@ RenormBlock grow_su2(const RenormBlock& X,
         for (const auto& [fk, O] : ops)
             place(fk.first, fk.second, trunc_dot_facs_su2(O.facs, C, bx.secs));
     }
-    if (!pq_recursive && form_pq)
+    if (!pq_recursive && form_pq && !h_only)
         form_PQ_su2(Y, ints, externals);
     return Y;
 }

@@ -503,12 +503,20 @@ add_executable(test_cuda_resident test_cuda_resident.cpp)
 target_link_libraries(test_cuda_resident PRIVATE dmrg_qops)  # gpu_resident_batched_gemm now in the qops engine
 add_test(NAME cuda_resident COMMAND test_cuda_resident)
 
+# A test's PYTHONPATH extends the one CMake was configured under instead of replacing it:
+# module-based installations (Lmod/EasyBuild) provide numpy, scipy and mpi4py only through
+# PYTHONPATH.
+set(TEST_PYTHONPATH_TAIL "")
+if(NOT "$ENV{PYTHONPATH}" STREQUAL "")
+  set(TEST_PYTHONPATH_TAIL ":$ENV{PYTHONPATH}")
+endif()
+
 # Python import test: the freshly built _dmrg extension must load and work.
 add_test(
   NAME python_import
   COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_import.py)
 set_tests_properties(python_import PROPERTIES
-  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
+  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>${TEST_PYTHONPATH_TAIL}")
 
 # End-to-end Python driver test (FCIDUMP and PySCF -> DMRG -> energy).
 add_test(
@@ -516,7 +524,7 @@ add_test(
   COMMAND ${Python_EXECUTABLE} -m pytest -q
           ${CMAKE_CURRENT_SOURCE_DIR}/test_driver.py)
 set_tests_properties(driver PROPERTIES
-  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
+  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>${TEST_PYTHONPATH_TAIL}")
 
 # gpu_dmrg_scf: the PySCF fcisolver interface (python/gpu_dmrg/scf.py) driving the qops GPU
 # engine through stock mcscf.CASCI/CASSCF/UCASCI/UCASSCF. Two gates, split by what they need.
@@ -622,7 +630,7 @@ foreach(f IN LISTS QOPS_PYTEST_FILES)
   # passed or failed; a mixed run reads "= 6 passed, 2 skipped in ..." and does not match. Set
   # here rather than in the block at the end of the file because the gate names are generated.
   set_tests_properties(pyscf_dmrgci_${stem} PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;${qops_pytest_threads}"
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};${qops_pytest_threads}"
     SKIP_REGULAR_EXPRESSION "= [0-9]+ skipped")
 endforeach()
 
@@ -691,7 +699,7 @@ set_tests_properties(qops_sweep_gpu_slabmix_mpi2 PROPERTIES
 # policy reserves for large regions), the grow re-hydrates its side, and the tiny slab budgets
 # drive both pipelined completions (comp-S and P/Q) through multi-slab ping-pong.
 add_test(NAME qops_sweep_gpu_handback_mpi2
-         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_qops_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_gpu_handback_mpi2 PROPERTIES
@@ -701,7 +709,7 @@ set_tests_properties(qops_sweep_gpu_handback_mpi2 PROPERTIES
 # single-rank reference — the slicing changes which rank sums which rows, and the completions are
 # exact sums, so the sweep still lands on the same state.
 add_test(NAME qops_sweep_gpu_davdist_mpi2
-         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_qops_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_gpu_davdist_mpi2 PROPERTIES
@@ -746,7 +754,7 @@ add_test(NAME pyscf_dmrgci_mpi2
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
-    ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # The same 2 ranks on the large cell. M=512 is the cheapest point that still reproduces pyscf's
 # CASCI: M=128 misses it by 1.4e-04, and 256, 512 and 1024 agree with each other to 4e-14 while
@@ -755,7 +763,7 @@ add_test(NAME pyscf_dmrgci_mpi2_large
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
-    ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # No separate CASSCF gate for #27: reproducing the divergence takes ~14 macroiterations and is a
 # race. The design is the guarantee instead, with rank 0 deciding anything nondeterministic and
@@ -776,7 +784,7 @@ add_test(NAME twogpu_2rank
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_2rank PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # nccl_masked_2rank — the OTHER way to bind one card per rank must reach the same transport
 # (issue #9). twogpu_2rank above binds by ordinal, the whole node visible; this one masks with
@@ -797,7 +805,7 @@ add_test(NAME nccl_masked_2rank
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
 set_tests_properties(nccl_masked_2rank PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # --- Across a node boundary. Every MPI gate above runs on one node, because `mpirun -n 2` cannot
 # do otherwise, and both faces of #25 live strictly beyond the boundary: the default P/Q mode
@@ -818,13 +826,13 @@ add_test(NAME pyscf_dmrgci_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode PROPERTIES
-    ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
+    ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
 add_test(NAME pyscf_dmrgci_multinode_small
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode_small PROPERTIES
-    ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
+    ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
 # The distribution claim, across the boundary. No new assertion: twogpu_2rank's bound is already
 # np-generic — worst < (0.5 + 0.5/np) * solo — and its device check is already node-scoped.
@@ -832,7 +840,7 @@ add_test(NAME twogpu_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_multinode PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
 # (the SKIP_REGULAR_EXPRESSION for every self-skipping gate is at the end of this file, where all
 # of them exist)

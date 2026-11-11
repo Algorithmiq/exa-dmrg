@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -261,12 +262,14 @@ struct SContrib {
 // --- SU(2) growth recipes (grow_su2.cpp): the same SContrib, ranks set, spatial coupling order ---
 // The normal operators of the grown block: cre for every orbital, A^k/B^k for every canonical pair
 // (i <= j), keys (i, j, 2k, 0) / (i, 0). Families: cre = 0, A = 1, B = 2 (SContrib::family).
+// with_pairs = false emits cre only (a consumer that reads no A^k/B^k of this side).
 void comp_normal_recipe_su2(const RenormBlock& X,
                             int p,
                             const BSBlock& bx,
                             bool sysSide,
                             std::vector<SContrib>& recipe,
-                            std::vector<DenseMatrix>& dots);
+                            std::vector<DenseMatrix>& dots,
+                            bool with_pairs = true);
 
 // The Hamiltonian of the grown block: H_X ⊗ 1 + 1 ⊗ h_p + the cross terms of the bipartition
 // X | p — Σ_i [a†_i ⊗ S'_i(p)]⁰, [S'_p(X) ⊗ a†_p]⁰, Σ_ij Σ_k [A^k_ij ⊗ P'^k_ij(p)]⁰ and
@@ -358,10 +361,15 @@ void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool 
 // The fused device forming + projection of a recipe (grow_gpu.cpp) for a caller that builds its own
 // recipe — the spin-adapted grow: every family formed from the stored operators and projected with
 // C in one chunked device-resident pass, the recoupling scalar of each chain on its reduction.
-// Returns the projected operators keyed {family, k0..3}. Requires a device.
+// Returns the projected operators keyed {family, k0..3}. Requires a device. on_sources_planned runs
+// once every source block is resident on the device and the plan no longer reads their host copies:
+// the caller may release them there (the projection then resolves them on the device only).
+// src_ctx: a device context that already holds (some of) the sources — referenced, not re-uploaded.
 std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vector<SContrib>& recipe,
                                                                   const std::vector<DenseMatrix>& dots,
                                                                   const std::vector<SecRange>& secs,
-                                                                  const BlockC& C);
+                                                                  const BlockC& C,
+                                                                  const std::function<void()>& on_sources_planned = {},
+                                                                  const GpuBondCtx* src_ctx = nullptr);
 
 } // namespace dmrg
