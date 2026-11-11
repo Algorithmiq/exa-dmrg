@@ -180,6 +180,11 @@ struct QopsConfig {
                                             // spin-adapted device grow's complementary S (it scales as
                                             // externals × pairs of the block — the grow's dominant host
                                             // transient at large K); 0 = the whole recipe in one pass.
+    long compS_residual_budget = 0;         // DMRG_QOPS_COMPS_RESIDUAL_BUDGET: doubles of sources without a
+                                            // device copy that the comp-S forming makes resident per call, and
+                                            // that one per-entry executor piece may upload; 0 = 2 GB resident
+                                            // and a quarter of the free device memory per piece (small values:
+                                            // the test lever for the piecewise path).
     int su2_form_stack = 1;                 // DMRG_QOPS_SU2_FORM_STACK: the spin-adapted device forming of the
                                             // complementary factors as stacked GEMMs (one per factor class and
                                             // sector pair) where the stack is large enough, per-entry reductions

@@ -1605,7 +1605,9 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     GpuBondCtx s_ctx;
     s_ctx.set_parent(ctx_in); // cre/des, the A/B stash and window resolve through the chain
     {
-        constexpr std::size_t kSrcBudget = std::size_t{1} << 28; // doubles (2 GB)
+        const std::size_t kSrcBudget = qops_cfg().compS_residual_budget > 0
+                                           ? static_cast<std::size_t>(qops_cfg().compS_residual_budget)
+                                           : std::size_t{1} << 28; // doubles (2 GB)
         std::set<const BlockSparseOp*> seen;
         std::vector<const double*> sb;
         std::vector<int> ss;
@@ -2006,6 +2008,53 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         std::vector<int> piece; // gather piece of each union block (bounded stack)
         std::vector<long> psum; // rows (Σ elems) of each piece
     };
+    // The per-entry executor uploads every source it cannot resolve on the device into one pool, so
+    // a slab whose sources fell out of the device-resident sets would upload them all at once. The
+    // entries go in consecutive pieces whose unresolved sources fit a quarter of the free device
+    // memory; every piece accumulates into the same slab region (one piece when all fit).
+    auto reduce_pieces = [&](const std::vector<SContrib>& es,
+                             double* base,
+                             const std::map<std::array<int, 7>, long>& region_off) {
+        const std::size_t budget =
+            qops_cfg().compS_residual_budget > 0
+                ? static_cast<std::size_t>(qops_cfg().compS_residual_budget)
+                : std::max<std::size_t>(gpu_free_vram_bytes() / 4, std::size_t{256} << 20) / sizeof(double);
+        std::vector<SContrib> piece;
+        std::unordered_set<const BlockSparseOp*> seen;
+        std::size_t used = 0, total = 0;
+        int npieces = 0;
+        auto flush = [&] {
+            if (!piece.empty())
+                ++npieces;
+            if (!piece.empty())
+                reduce_facs_gpu(piece, dots, secs, M, /*pad_facs=*/false, base, &region_off, /*keep_only=*/true, ctx);
+            piece.clear();
+            seen.clear();
+            used = 0;
+        };
+        for (const SContrib& c : es) {
+            std::size_t n = 0;
+            if (c.src->nblocks() && !seen.count(c.src)) {
+                const double* h0 = c.src->blk[0].data().data();
+                if (!((ctx && ctx->has(h0)) || qops_cd_lookup(h0) || qops_ab_lookup(h0)))
+                    for (int x = 0; x < c.src->nblocks(); ++x)
+                        n += static_cast<std::size_t>(c.src->brows(x)) * c.src->bcols(x);
+            }
+            if (!piece.empty() && used + n > budget)
+                flush();
+            if (c.src->nblocks())
+                seen.insert(c.src);
+            used += n;
+            total += n;
+            piece.push_back(c);
+        }
+        flush();
+        if (npieces > 1 && prof_level() >= 3 && qops_mpi().rank == 0)
+            std::fprintf(stderr,
+                         "    [compS] residual entries in %d pieces · %.2f GB of sources off the device\n",
+                         npieces,
+                         total * 8 / 1e9);
+    };
     // Forms one slab's GEMM-able share into `base`; returns the residual entries (recipe order).
     const long kStackBudget = std::max(1L, qops_cfg().stack_budget_doubles); // doubles per gather piece
     auto form_slab_stack =
@@ -2355,30 +2404,14 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                 std::vector<SContrib> rest = form_slab_stack(bySlab[si], sb, base);
                 if (!rest.empty()) {
                     const double tr = sg_t0();
-                    reduce_facs_gpu(rest,
-                                    dots,
-                                    secs,
-                                    M,
-                                    /*pad_facs=*/false,
-                                    /*keep_dev=*/base,
-                                    &off_slab,
-                                    /*keep_only=*/true,
-                                    ctx);
+                    reduce_pieces(rest, base, off_slab);
                     sg_mark("compSg/form/residual", tr);
                     g_csf_cnt[4] += 1.0;
                 }
             }
             else {
                 const double tr = sg_t0();
-                reduce_facs_gpu(bySlab[si],
-                                dots,
-                                secs,
-                                M,
-                                /*pad_facs=*/false,
-                                /*keep_dev=*/base,
-                                &off_slab,
-                                /*keep_only=*/true,
-                                ctx);
+                reduce_pieces(bySlab[si], base, off_slab);
                 sg_mark("compSg/form/residual", tr);
                 g_csf_cnt[4] += 1.0;
             }
