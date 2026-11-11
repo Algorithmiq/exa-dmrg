@@ -439,8 +439,8 @@ class DMRGCI(lib.StreamObject):
         # high-spin target the two coincide, which is why PySCF's ``mol.spin`` carries over; a
         # singlet or a low-spin open-shell state is where the meaning differs (SU(2) can target
         # S = 0 with the bond dimension counting multiplets, U(1) only 2Sz = 0).
-        # The spin-adapted mode solves its bonds on the device like the Abelian one, but has no
-        # out-of-core paging, orbital reordering probe, perturbative noise, CI trial chain or
+        # The spin-adapted mode runs on the device, out of core and on several ranks like the
+        # Abelian one, but has no orbital reordering probe, perturbative noise, CI trial chain or
         # two-orbital mutual information.
         self.sym = sym
         self.spin = 0 if mol is None else mol.spin  # 2*Sz (2*S when sym='su2')
@@ -698,8 +698,6 @@ class DMRGCI(lib.StreamObject):
             if (n_tot - two_s) % 2:
                 raise ValueError('sym="su2": 2S = %d and %d electrons have different parity' % (two_s, n_tot))
             na, nb = (n_tot + two_s) // 2, (n_tot - two_s) // 2
-            if self.ooc:
-                raise NotImplementedError('sym="su2" has no out-of-core operator paging yet (ooc=True)')
             if self.reorder != "off":
                 raise NotImplementedError(
                     'sym="su2" has no orbital-reordering probe yet (reorder=%r)' % (self.reorder,)

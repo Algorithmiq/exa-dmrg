@@ -150,6 +150,25 @@ struct GpuCompBsPlan {
 // executor's reference, and the validation of every plan builder against its matvec.
 std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vector<double>& packed_psi);
 
+// The plan run on the HOST for production: BLAS GEMMs, the entries of a stage grouped by output
+// slot so slots run in parallel and the GEMMs into one slot accumulate in plan order. Built once
+// per bond over a plan whose operands are host-materialized; apply() is the bond's matvec.
+class HostPlanExec {
+public:
+    explicit HostPlanExec(const GpuCompBsPlan& plan);
+    std::vector<double> apply(const std::vector<double>& packed_psi) const;
+
+private:
+    const GpuCompBsPlan& plan_;
+    // per chunk: the stage-1 / stage-2 / reduction entry indices sorted by output slot, and the
+    // [lo, hi) ranges of equal slots
+    struct Stage {
+        std::vector<int> order;
+        std::vector<int> group;
+    };
+    std::vector<Stage> g1_, g2_, red_;
+};
+
 // Block-sparse GPU executor: runs a GpuCompBsPlan on the device. The ctor uploads the operator
 // blocks + builds the colored/scaled batched-GEMM pointer arrays and the identity/reduction
 // descriptor arrays once; apply() transfers only the PACKED Ψ (in) and σ (out) — VRAM is the

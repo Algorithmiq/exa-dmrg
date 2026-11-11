@@ -12,6 +12,7 @@
 #include "common/cuda_runtime.hpp" // cuda_available
 #include "common/fcidump.hpp"
 #include "common/symmetry.hpp"
+#include "qops/config.hpp"
 #include "qops/dmrg_qops.hpp"
 #include "qops/sweep_su2.hpp"
 #include "test_util.hpp"
@@ -57,6 +58,22 @@ int main(int argc, char** argv) {
         std::printf("  H4 S=0 lossless: prediction error %.2e\n", pr.prediction_error);
         CHECK_CLOSE(pr.energy, efci, 1e-9);
         CHECK(pr.prediction_error < 1e-9);
+    }
+    // P'/Q' stored and recursively renormalized (mode A) — the default forms them on demand from
+    // A^k/B^k (mode B); both are the same operators, so the sweeps agree.
+    {
+        QopsConfig c = qops_cfg();
+        c.pq_stored = 1;
+        qops_cfg_set(c);
+        const double ea = run_dmrg_qops(h4, 4, 0, 64, 2, [&] {
+            QopsOptions g = o;
+            g.sym = SymMode::SU2;
+            return g;
+        }());
+        c.pq_stored = 0;
+        qops_cfg_set(c);
+        std::printf("  H4 S=0 with stored P/Q (mode A): %.10f\n", ea);
+        CHECK_CLOSE(ea, efci, 1e-9);
     }
     // The device bond solve (the spin-adapted plan run by the Abelian executor) through the whole
     // production sweep: same energies as the host solve, truncated as well as lossless. Skipped

@@ -118,7 +118,7 @@ class TestSpinAdaptedGuards(unittest.TestCase):
 
     def test_unavailable_features_refuse(self):
         h1, eri, ecore = cas_integrals()
-        for attr, value in (("ooc", True), ("reorder", "fiedler")):
+        for attr, value in (("reorder", "fiedler"),):
             s = solver(0)
             setattr(s, attr, value)
             with self.assertRaises(NotImplementedError):
@@ -137,6 +137,13 @@ class TestSpinAdaptedGuards(unittest.TestCase):
         s = solver(0)
         s.gpu = True
         self.assertAlmostEqual(s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0], e_host, places=8)
+
+    def test_out_of_core_matches_in_core(self):
+        h1, eri, ecore = cas_integrals()
+        e_ram = solver(0).kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0]
+        s = solver(0)
+        s.ooc = True
+        self.assertAlmostEqual(s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0], e_ram, places=8)
 
     def test_parity_mismatch(self):
         h1, eri, ecore = cas_integrals()

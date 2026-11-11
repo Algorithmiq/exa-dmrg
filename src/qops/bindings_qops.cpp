@@ -727,6 +727,7 @@ NB_MODULE(_dmrg_qops, m) {
     // Peak device memory observed so far this process (MiB; 0 without CUDA). Readable mid-run
     // (e.g. from a timeout/SIGTERM handler) since the peak is reached at the first full-M bonds.
     m.def("gpu_vram_peak_mib", [] { return gpu_bs_vram_peak_bytes() / 1048576.0; });
+    m.def("gpu_gemm_flops", &gpu_comp_gemm_flops, "Cumulative FP64 GEMM work (2mnk) executed by the device matvec.");
     m.def("gpu_pool_peak_mib", [] { return gpu_bs_pool_peak_bytes() / 1048576.0; });
 
     // Which transport the device collectives actually chose, and why it is not NCCL. Meaningful

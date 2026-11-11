@@ -67,6 +67,21 @@ add_test(NAME qops_su2_plan COMMAND test_qops_su2_plan
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(qops_su2_plan PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
+# The spin-adapted growth step on the device (the fused device projection on the SU(2) recipe) equals
+# the host one, lossless and through a converged sweep's retained isometries. Skips without a device.
+add_executable(test_qops_su2_grow_gpu test_qops_su2_grow_gpu.cpp)
+target_link_libraries(test_qops_su2_grow_gpu PRIVATE dmrg_qops)
+add_test(NAME qops_su2_grow_gpu COMMAND test_qops_su2_grow_gpu
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(qops_su2_grow_gpu PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
+# The SU(2) block Hamiltonian carries the physical energies: its (N, S) spectra, each counted 2S+1
+# times, equal the U(1) block's (N, 2Sz) spectra of the same orbitals.
+add_executable(test_qops_su2_blockh test_qops_su2_blockh.cpp)
+target_link_libraries(test_qops_su2_blockh PRIVATE dmrg_qops)
+add_test(NAME qops_su2_blockh COMMAND test_qops_su2_blockh
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+
 # The SU(2) growth step (normal operators) vs the oracle's exact two-orbital block.
 add_executable(test_qops_su2_grow test_qops_su2_grow.cpp)
 target_link_libraries(test_qops_su2_grow PRIVATE dmrg_qops)
@@ -620,6 +635,15 @@ add_test(NAME qops_sweep_mpi2
                  $<TARGET_FILE:test_qops_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
+# The spin-adapted sweep above one rank: distributed terms over replicated blocks, rank 0's state
+# authoritative — the same gate as at one rank (its energies are exact references), both sides
+# of the device/host comparison included when a device is present.
+add_test(NAME qops_su2_sweep_mpi2
+         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
+                 $<TARGET_FILE:test_qops_su2_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(qops_su2_sweep_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
 add_test(NAME qops_sweep_gpu_mpi2
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_qops_sweep>

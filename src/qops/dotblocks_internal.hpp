@@ -11,6 +11,7 @@
 #include "common/site.hpp"  // SiteOperators (recipe signatures)
 #include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "qops/dotblocks.hpp"
+#include "qops/matvec_su2.hpp" // SU2FormEntry
 
 namespace dmrg {
 
@@ -307,13 +308,16 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                         std::vector<SContrib>& recipe,
                         std::vector<DenseMatrix>& dots);
 
-// Σ of a recipe on the host into (block ⊗ dot) factor lists, one DotOp per (family, key):
-// transposed contributions become the adjoint tensor, parity flags the sector signs, and the
-// ranks ride on every factor. Keys: cre (i,0,0,0) → family 0, A/B (i,j,2k,0) → 1/2, S (i,0,0,0)
-// → 3, H (0,0,0,0) → 4, P/Q → 5/6.
-std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(const std::vector<SContrib>& recipe,
-                                                                      const std::vector<DenseMatrix>& dots,
-                                                                      const BSBlock& bx);
+// The factor lists of an SU(2) recipe. Contributions merge by (family, key, dot, ranks, partner
+// class); a merged factor of a single trivial contribution BORROWS its stored operator. With
+// `forms` set, every other factor is a compact SHELL (structure + block diagonals) and `forms`
+// receives, per shell block (its data pointer), the weighted reductions of stored blocks that
+// produce it (the device forming); otherwise it is materialized on the host.
+std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
+    const std::vector<SContrib>& recipe,
+    const std::vector<DenseMatrix>& dots,
+    const BSBlock& bx,
+    std::map<const double*, std::vector<SU2FormEntry>>* forms = nullptr);
 
 // The complementary-S forming recipe (Eq. 24), env/sys dot order. Env order: the JW parity lives
 // in the 4×4 dot → pure reduction (one transpose flag for X.A^T). Sys order: the dot folds the JW
@@ -350,5 +354,14 @@ void comp_S_recipe_sys(const RenormBlock& X,
 //     X.S base term (kept, w=0 off rank 0) lays down the full structure on every rank, values stay
 //     owner-partial (mirrors the host materialization's shw0/shwp + addf_struct).
 void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight = false);
+
+// The fused device forming + projection of a recipe (grow_gpu.cpp) for a caller that builds its own
+// recipe — the spin-adapted grow: every family formed from the stored operators and projected with
+// C in one chunked device-resident pass, the recoupling scalar of each chain on its reduction.
+// Returns the projected operators keyed {family, k0..3}. Requires a device.
+std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vector<SContrib>& recipe,
+                                                                  const std::vector<DenseMatrix>& dots,
+                                                                  const std::vector<SecRange>& secs,
+                                                                  const BlockC& C);
 
 } // namespace dmrg

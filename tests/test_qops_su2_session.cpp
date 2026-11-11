@@ -137,11 +137,28 @@ int main(int argc, char** argv) {
     CHECK(refuses([&] { (void)sess.export_mps(); }, "not available in SU(2) mode yet"));
     CHECK(refuses([&] { (void)sess.mutual_information(); }, "not available in SU(2) mode yet"));
     CHECK(refuses([&] { (void)sess.trial_mps({}, 16, 1); }, "not available in SU(2) mode yet"));
+    // Out of core: the same session contract with the chain paged to scratch — compute, the
+    // on-demand observables and RDMs, and a projection down and back up, all equal to the in-core run.
     {
         QopsOptions g = su2_opts();
         g.ooc = true;
-        QopsSession bad(fd, fd.nelec, 0, g);
-        CHECK(refuses([&] { (void)bad.compute(16, 1); }, "not available in SU(2) mode yet"));
+        QopsSession oo(fd, fd.nelec, 0, g);
+        const double eo = oo.compute(64, 2);
+        CHECK_CLOSE(eo, e, 1e-9);
+        CHECK_CLOSE(oo.measure_s2(), s2, 1e-9);
+        const RdmResults& ro = oo.rdms();
+        double dr = 0.0;
+        for (std::size_t i = 0; i < r.dm1a.size(); ++i)
+            dr = std::fmax(dr, std::fabs(ro.dm1a[i] - r.dm1a[i]));
+        CHECK(dr < 1e-8);
+        const double epo = oo.project(3, 3);
+        CHECK_CLOSE(epo, ep, 1e-9);
+        CHECK_CLOSE(oo.project(64, 3), efci, 1e-9);
+        std::printf("  out of core: compute %.10f  s2 dev %.1e  1-RDM dev %.1e  project(3) %.10f\n",
+                    eo,
+                    std::fabs(oo.measure_s2() - s2),
+                    dr,
+                    epo);
     }
 
     // the serializer carries the mode: a block written in one mode is refused in the other

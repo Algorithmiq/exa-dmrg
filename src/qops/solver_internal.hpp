@@ -20,10 +20,17 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec&)>& 
                           double rtol = 1e-7,
                           bool trace = false);
 
+// Multi-rank: sum a rank-partial σ across the ranks in place (the terms are rank-distributed),
+// and broadcast rank 0's vector so its converged Ψ is authoritative. No-ops at one rank.
+void allreduce_dbv(DotBlockVec& v);
+void bcast_dbv(DotBlockVec& v);
+
 // The warm-up's kept basis: the M lowest (E − μN) eigenvectors of a block Hamiltonian, chosen
 // round-robin over the particle numbers around n_target so the seed spans the whole N range.
 // H is block-diagonal in `qn` (one label per row); the result's columns are sector-pure and
 // sector-contiguous.
-DenseMatrix lowest_h_eigvecs(const DenseMatrix& H, int M, const std::vector<SZ>& qn, int n_target);
+// two_s_cap (SU(2) mode, −1 = none): multiplets with 2S above it are not candidates — the spins the
+// rest of the chain cannot balance to the target.
+DenseMatrix lowest_h_eigvecs(const DenseMatrix& H, int M, const std::vector<SZ>& qn, int n_target, int two_s_cap = -1);
 
 } // namespace dmrg

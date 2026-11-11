@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "common/fcidump.hpp"
@@ -41,12 +42,16 @@ struct MeasureHook;
 struct SU2SweepOptions {
     int max_bond = 0; // multiplets kept per decimation
     int n_sweeps = 1;
-    double e_conv = 0.0;              // stop when two consecutive sweep minima agree to this (0 = off)
-    int e_conv_min_sweeps = 0;        // sweeps to run before e_conv may fire (see QopsOptions)
-    int warmup_cap = 0;               // multiplets kept by the warm-up's block-Hamiltonian truncation (0 = max_bond)
-    double dav_rtol = 1e-7;           // Davidson residual threshold
-    bool dense_solve = false;         // assemble H and diagonalize densely instead of Davidson (the reference)
-    bool gpu = false;                 // solve each bond with the device Davidson (plan_su2.hpp); host when unavailable
+    double e_conv = 0.0;       // stop when two consecutive sweep minima agree to this (0 = off)
+    int e_conv_min_sweeps = 0; // sweeps to run before e_conv may fire (see QopsOptions)
+    int warmup_cap = 0;        // multiplets kept by the warm-up's block-Hamiltonian truncation (0 = max_bond)
+    double dav_rtol = 1e-7;    // Davidson residual threshold
+    bool dense_solve = false;  // assemble H and diagonalize densely instead of Davidson (the reference)
+    bool gpu = false;          // solve each bond with the device Davidson (plan_su2.hpp); host when unavailable
+    // Out-of-core: page the renormalized blocks to a scratch directory (block_pager.hpp) and hold
+    // only the bond's working set in memory; the retained state then lives in that scratch.
+    bool ooc = false;
+    std::string scratch_dir;          // empty = the engine's default scratch root
     bool check_prediction = false;    // evaluate every transported guess's energy (exact at lossless M)
     bool measure_rdm = false;         // a final forward pass evaluating the RDMs at every bond (uncouple_su2.hpp)
     bool measure_observables = false; // the same pass evaluating ⟨S²⟩ and the orbital entropies

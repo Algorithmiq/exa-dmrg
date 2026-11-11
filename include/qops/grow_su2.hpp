@@ -56,12 +56,20 @@ void form_PQ_su2(RenormBlock& Y, const Integrals& ints, const std::vector<int>& 
 // cre/des/A/B of the grown block; the complementary and Hamiltonian families follow.
 // pq_recursive: renormalize P'/Q' recursively from X's stored ones (mode A, comp_PQ_recipe_su2);
 // otherwise form them from the grown block's A/B (mode B, form_PQ_su2).
+// gpu: form and project the recipe on the device (the engine's fused device projection, with the
+// recoupling scalar of every chain on its reduction — form_project_facs_gpu) instead of the host
+// reduction and trunc_dot_facs_su2; the host path when no device is present. Same result.
+// form_pq (only without pq_recursive): false leaves the P'/Q' stores EMPTY — the consumers then
+// form them from the block's A^k/B^k on demand (comp_PQ_recipe_su2 expands them), which is the
+// production mode: nothing of size K² · M² is ever stored.
 RenormBlock grow_su2(const RenormBlock& X,
                      int p,
                      const Integrals& ints,
                      const std::vector<int>& externals,
                      const BlockC& C,
                      bool sysSide,
-                     bool pq_recursive = false);
+                     bool pq_recursive = false,
+                     bool gpu = false,
+                     bool form_pq = true);
 
 } // namespace dmrg

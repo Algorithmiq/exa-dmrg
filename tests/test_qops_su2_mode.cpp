@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
     {
         QopsOptions g;
         g.sym = SymMode::SU2;
-        g.ooc = true;
+        g.noise = {1e-4};
         bool threw = false;
         try {
             run_dmrg_qops(fd, fd.nelec, fd.ms2, 16, 1, g);
@@ -57,6 +57,18 @@ int main(int argc, char** argv) {
         }
         CHECK(threw);
         CHECK(sym_mode() == SymMode::U1); // restored after the throw
+    }
+    // Out-of-core paging is spin-adapted: the paged run equals the in-core one.
+    {
+        QopsOptions g;
+        g.sym = SymMode::SU2;
+        g.n_threads = 1;
+        const double e_ram = run_dmrg_qops(fd, fd.nelec, fd.ms2, 16, 1, g);
+        g.ooc = true;
+        const double e_ooc = run_dmrg_qops(fd, fd.nelec, fd.ms2, 16, 1, g);
+        std::printf("  su2 out of core: %.10f (in core %.10f)\n", e_ooc, e_ram);
+        CHECK_CLOSE(e_ooc, e_ram, 1e-9);
+        CHECK(sym_mode() == SymMode::U1);
     }
 
     // Unrestricted integrals refuse the mode before anything runs.

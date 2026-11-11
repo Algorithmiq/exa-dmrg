@@ -9,6 +9,7 @@
 #include "dotblocks_internal.hpp"
 #include "qops/explicit_su2.hpp"
 #include "qops/grow_su2.hpp"
+#include "qops/mpi.hpp"
 
 namespace dmrg {
 namespace {
@@ -24,15 +25,19 @@ SideOps reduce_side(SU2Heff& h,
                     int p,
                     const Integrals& ints,
                     const std::vector<int>& externals,
-                    bool sysSide) {
-    const BSBlock bx = bs_block(X);
+                    bool sysSide,
+                    bool device_forming) {
+    // the identity/parity operands live as long as the Hamiltonian: borrowed factors and the
+    // forming recipe point into them
+    h.keep.push_back(std::make_shared<BSBlock>(bs_block(X)));
+    const BSBlock& bx = *h.keep.back();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
     comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
     comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
     comp_PQ_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
-    auto ops = reduce_recipe_su2(recipe, dots, bx);
+    auto ops = reduce_recipe_su2(recipe, dots, bx, device_forming ? &h.forms : nullptr);
     SideOps out;
     for (auto& [fk, O] : ops) {
         out.idx[fk] = static_cast<int>(h.ops.size());
@@ -48,9 +53,16 @@ const DotOp* find(const SU2Heff& h, const SideOps& s, int fam, const std::array<
 
 } // namespace
 
-SU2Heff build_heff_su2(const RenormBlock& L, int c1, const RenormBlock& R, int c2, const Integrals& ints, SZ target) {
+SU2Heff build_heff_su2(const RenormBlock& L,
+                       int c1,
+                       const RenormBlock& R,
+                       int c2,
+                       const Integrals& ints,
+                       SZ target,
+                       bool device_forming) {
     SU2Heff h;
     h.target = target;
+    h.shells = device_forming;
     h.Lsecs = L.secs;
     h.Rsecs = R.secs;
     h.cbL = couple(L.secs, L.dim(), /*sysSide=*/true);
@@ -61,8 +73,8 @@ SU2Heff build_heff_su2(const RenormBlock& L, int c1, const RenormBlock& R, int c
     std::vector<int> envExt = L.e.orbs;
     envExt.push_back(c1);
     // The two dot-extended blocks as factor lists (every family the bond needs).
-    const SideOps S = reduce_side(h, L, c1, ints, sysExt, /*sysSide=*/true);
-    const SideOps E = reduce_side(h, R, c2, ints, envExt, /*sysSide=*/false);
+    const SideOps S = reduce_side(h, L, c1, ints, sysExt, /*sysSide=*/true, device_forming);
+    const SideOps E = reduce_side(h, R, c2, ints, envExt, /*sysSide=*/false, device_forming);
     std::vector<int> sysOrbs = L.e.orbs;
     sysOrbs.push_back(c1);
     std::vector<int> envOrbs = R.e.orbs;
@@ -145,6 +157,10 @@ SU2Heff build_heff_su2(const RenormBlock& L, int c1, const RenormBlock& R, int c
                 emit(find(h, S, 2, {i, j, k, 0}), find(h, E, 6, {i, j, k, 0}), k, mult, false, true);
             }
         }
+    // the term partition: round-robin over the (rank-uniform) list
+    const int np = qops_mpi().size;
+    for (std::size_t t = 0; t < h.terms.size(); ++t)
+        h.terms[t].owner = static_cast<int>(t % static_cast<std::size_t>(np));
     return h;
 }
 
@@ -184,12 +200,15 @@ std::vector<EffBlock> effective_blocks_su2(const SU2Term& t, bool sysSide, const
     const int two_k = sysSide ? t.kL : t.kR;
     std::vector<EffBlock> out;
     if (!O) {
-        for (int s = 0; s < static_cast<int>(secs.size()); ++s)
-            out.push_back({s, s, nullptr, false, 1.0});
+        for (int s = 0; s < static_cast<int>(secs.size()); ++s) {
+            const int n = secs[static_cast<std::size_t>(s)].len;
+            out.push_back({s, s, nullptr, false, 1.0, n, n});
+        }
         return out;
     }
     for (int b = 0; b < O->nblocks(); ++b) {
         const int sb = O->bra[static_cast<std::size_t>(b)], sk = O->ket[static_cast<std::size_t>(b)];
+        const int rows = secs[static_cast<std::size_t>(sb)].len, cols = secs[static_cast<std::size_t>(sk)].len;
         // the adjoint tensor: bs_adjoint's block (bra = sk, ket = sb) = c_adj(S_sk, S_sb, k) · mᵀ;
         // the literal transpose (hc) transposes once more — an even count is the stored layout
         const double c =
@@ -197,7 +216,7 @@ std::vector<EffBlock> effective_blocks_su2(const SU2Term& t, bool sysSide, const
                 ? c_adj(secs[static_cast<std::size_t>(sk)].q.two_sz, secs[static_cast<std::size_t>(sb)].q.two_sz, two_k)
                 : 1.0;
         const bool tr = adjoint != t.hc;
-        out.push_back({tr ? sk : sb, tr ? sb : sk, &O->blk[static_cast<std::size_t>(b)], tr, c});
+        out.push_back({tr ? sk : sb, tr ? sb : sk, &O->blk[static_cast<std::size_t>(b)], tr, c, rows, cols});
     }
     return out;
 }
@@ -246,6 +265,9 @@ DotBlockVec canonical_psi_su2(const SU2Heff& h) {
 }
 
 DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi) {
+    if (h.shells)
+        throw std::runtime_error("apply_su2: the Hamiltonian's complementary factors are device-formed shells — "
+                                 "it has no host values to apply");
     const EntryIndex iL(h.cbL), iR(h.cbR);
     DotBlockVec sig = canonical_psi_su2(h);
     // output block lookup: (sys start, env start) → block
@@ -254,7 +276,10 @@ DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi) {
         for (BlockVec::Blk& b : bv.blocks)
             out[{b.r0, b.c0}] = &b.m;
 
+    const int rank = qops_mpi().rank;
     for (const SU2Term& t : h.terms) {
+        if (t.owner != rank)
+            continue;
         // The operator on each side as effective blocks (adjoint / literal transpose applied),
         // materialized per block here — the reference path; the device plan reads the same view.
         auto materialize = [](const std::vector<EffBlock>& eb, const std::vector<SecRange>& secs) {
@@ -331,8 +356,9 @@ DotBlockVec diagonal_su2(const SU2Heff& h) {
                                                  secs[static_cast<std::size_t>(sec)].q.two_sz,
                                                  two_k)
                                          : 1.0;
+                const bool compact = O->shell(); // a shell block IS its diagonal, as a column
                 for (int i = 0; i < m.rows(); ++i)
-                    v[static_cast<std::size_t>(i)] = c * m(i, i);
+                    v[static_cast<std::size_t>(i)] = c * (compact ? m(i, 0) : m(i, i));
             }
         return v;
     };

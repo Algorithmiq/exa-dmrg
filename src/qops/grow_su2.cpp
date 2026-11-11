@@ -1,8 +1,12 @@
 #include "qops/grow_su2.hpp"
 
+#include "common/cprof.hpp"
+#include "common/cuda_runtime.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
 
 #include "common/symmetry.hpp"
 #include "dotblocks_internal.hpp"
@@ -239,8 +243,8 @@ void comp_S_recipe_su2(const RenormBlock& X,
         SContrib c{{i, 0, 0, 0}, 0, &src, w, tr, false, false, /*family S*/ 3};
         DenseMatrix dot = D;
         if (sysSide && dot_odd) {
-            c.parKet = !tr;
-            c.parBra = tr;
+            c.parKet = true;
+            c.parBra = false;
         }
         if (!sysSide && src_odd)
             dot = matmul(D, sd.P);
@@ -332,8 +336,8 @@ void comp_H_recipe_su2(const RenormBlock& X,
     };
     // One rank-0 term and, when asked, its literal transpose: the same source (transposed
     // plainly), the parity-included dot transposed, the parity flags unchanged (they anchor to
-    // the stored matrix, and the transpose moves the parity to the other side of the effective
-    // operator), the recoupling scalar of the untransposed labels (hc_pair).
+    // the ket side of the STORED matrix, as every recipe's do; on the adjoint tensor that is the
+    // effective operator's bra), the recoupling scalar of the untransposed labels (hc_pair).
     auto rec = [&](const BlockSparseOp& src,
                    int k_src,
                    bool src_odd,
@@ -346,8 +350,8 @@ void comp_H_recipe_su2(const RenormBlock& X,
         SContrib c{{0, 0, 0, 0}, 0, &src, w, tr, false, false, /*family H*/ 4};
         DenseMatrix dot = D;
         if (sysSide && dot_odd) {
-            c.parKet = !tr;
-            c.parBra = tr;
+            c.parKet = true;
+            c.parBra = false;
         }
         if (!sysSide && src_odd)
             dot = matmul(D, sd.P);
@@ -460,8 +464,8 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
         SContrib c{key, 0, &src, w, tr, false, false, fam};
         DenseMatrix dot = D;
         if (sysSide && dot_odd) {
-            c.parKet = !tr;
-            c.parBra = tr;
+            c.parKet = true;
+            c.parBra = false;
         }
         if (!sysSide && src_odd)
             dot = matmul(D, sd.P);
@@ -473,6 +477,45 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
     };
     const ExplicitBlock dp = build_explicit_block({p});
     const SU2Basis basis1 = explicit_su2_basis(1);
+    // X's own P'/Q': the stored operators when the block carries them, otherwise their linear
+    // expansion in X's stored A^k / B^k (form_PQ_su2's relations, contribution by contribution —
+    // the block never stores them, the consumer forms them):
+    //   P'^k_ij = c_A[k] · ½ Σ_kl (ik|jl) · (−adj(A^k_lk)),
+    //   Q'^k_ij = Σ_kl [c_QX[k] (il|kj) + δ_k0 c_QC (−√2) (ij|kl)] · B^k_kl.
+    const bool stored = !X.P.m.empty() || !X.Q.m.empty();
+    auto own_P = [&](const std::array<int, 4>& key, int i, int j, int k) {
+        if (stored) {
+            rec(5, key, X.P.m.at(key), k, false, sd.I, 0, false, 1.0, false);
+            return;
+        }
+        const double cA = k == 0 ? SU2Coeffs::A0 : SU2Coeffs::A1;
+        for (int kk : Sorb)
+            for (int l : Sorb) {
+                const double v = 0.5 * ints.v(i, kk, j, l);
+                if (v == 0.0)
+                    continue;
+                const Fetched2 f = fetch_A(X, {l, kk, k, 0});
+                if (f.op)
+                    rec(5, key, *f.op, k, false, sd.I, 0, false, -cA * v * f.sign, /*adjoint*/ true);
+            }
+    };
+    auto own_Q = [&](const std::array<int, 4>& key, int i, int j, int k) {
+        if (stored) {
+            rec(6, key, X.Q.m.at(key), k, false, sd.I, 0, false, 1.0, false);
+            return;
+        }
+        for (int kk : Sorb)
+            for (int l : Sorb) {
+                double w = (k == 0 ? SU2Coeffs::QX0 : SU2Coeffs::QX1) * ints.v(i, l, kk, j);
+                if (k == 0)
+                    w += SU2Coeffs::QC * -1.4142135623730951 * ints.v(i, j, kk, l);
+                if (w == 0.0)
+                    continue;
+                const Fetched2 f = fetch_B(X, {kk, l, k, 0});
+                if (f.op)
+                    rec(6, key, *f.op, k, false, sd.I, 0, false, w * f.sign, f.tr);
+            }
+    };
     for (int i : externals)
         for (int j : externals) {
             if (i > j)
@@ -481,7 +524,7 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                 const int ki = k / 2;
                 if (!(k == 2 && i == j)) {
                     const std::array<int, 4> key{i, j, k, 0};
-                    rec(5, key, X.P.m.at(key), k, false, sd.I, 0, false, 1.0, false); // X's own
+                    own_P(key, i, j, k); // X's own
                     const std::map<int, DenseMatrix> Pp = comp_P_su2(dp, ints, i, j, k);
                     if (!Pp.empty())
                         rec(5, key, bx.IX, 0, false, dense_dot(su2_reduce(basis1, Pp, k, -2)), k, false, 1.0, false);
@@ -493,7 +536,7 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                     }
                 }
                 const std::array<int, 4> key{i, j, k, 0};
-                rec(6, key, X.Q.m.at(key), k, false, sd.I, 0, false, 1.0, false); // X's own
+                own_Q(key, i, j, k); // X's own
                 const std::map<int, DenseMatrix> Qp = comp_Q_su2(dp, ints, i, j, k);
                 if (!Qp.empty())
                     rec(6, key, bx.IX, 0, false, dense_dot(su2_reduce(basis1, Qp, k, 0)), k, false, 1.0, false);
@@ -515,48 +558,132 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
         }
 }
 
-std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(const std::vector<SContrib>& recipe,
-                                                                      const std::vector<DenseMatrix>& dots,
-                                                                      const BSBlock& bx) {
-    std::map<std::pair<int, std::array<int, 4>>, DotOp> out;
+std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
+    const std::vector<SContrib>& recipe,
+    const std::vector<DenseMatrix>& dots,
+    const BSBlock& bx,
+    std::map<const double*, std::vector<SU2FormEntry>>* forms) {
+    // Pass 1: group the contributions by output operator and factor identity, in order of first
+    // appearance (the merge key: dot, ranks, partner class — (Σ_k w_k B_k) ⊗ D is one factor only
+    // when every B_k has the same rank, since the projection's recoupling scalar is evaluated per
+    // factor from its ranks).
+    struct Group {
+        int family;
+        std::array<int, 4> key;
+        int did, two_k_src, two_k_dot, two_k_out;
+        bool hc_pair;
+        std::vector<const SContrib*> cs;
+    };
+    std::vector<Group> groups;
+    std::map<std::tuple<int, std::array<int, 4>, int, int, int, int, bool>, int> gidx;
     for (const SContrib& c : recipe) {
-        DotOp& O = out[{c.family, c.key}];
+        const auto k = std::make_tuple(c.family, c.key, c.did, c.two_k_src, c.two_k_dot, c.two_k_out, c.hc_pair);
+        auto it = gidx.find(k);
+        if (it == gidx.end()) {
+            it = gidx.emplace(k, static_cast<int>(groups.size())).first;
+            groups.push_back({c.family, c.key, c.did, c.two_k_src, c.two_k_dot, c.two_k_out, c.hc_pair, {}});
+        }
+        groups[static_cast<std::size_t>(it->second)].cs.push_back(&c);
+    }
+    auto parity = [&](int sec) { return bx.secs[static_cast<std::size_t>(sec)].q.is_odd() ? -1.0 : 1.0; };
+    // Pass 2: one factor per group.
+    std::map<std::pair<int, std::array<int, 4>>, DotOp> out;
+    for (const Group& g : groups) {
+        DotOp& O = out[{g.family, g.key}];
         if (O.secs.empty()) {
             O.secs = bx.secs;
             O.M = bx.M;
         }
-        // The effective block operator: the stored one or its adjoint tensor, with the sector
-        // parities; a literal-transpose partner (hc_pair) is the plain transpose of THAT.
-        BlockSparseOp B = c.tr ? bs_adjoint(*c.src, c.two_k_src, bx.secs) : *c.src;
-        if (c.parBra)
-            B = bs_diag_mul_left(bx.PX, B);
-        if (c.parKet)
-            B = bs_diag_mul_right(B, bx.PX);
-        if (c.hc_pair)
-            B = bs_transpose(B);
-        const DenseMatrix& D = dots[static_cast<std::size_t>(c.did)];
-        // Merge contributions that share the dot AND the ranks: (Σ_k w_k B_k) ⊗ D is one factor
-        // only when every B_k has the same rank — the recoupling scalar of the projection is
-        // evaluated per factor from its ranks.
-        Fac* target = nullptr;
-        for (Fac& f : O.facs)
-            if (f.two_k_src == c.two_k_src && f.two_k_dot == c.two_k_dot && f.two_k_out == c.two_k_out
-                && f.hc_pair == c.hc_pair && dot_eq(f.dot, D)) {
-                target = &f;
-                break;
-            }
-        if (!target) {
-            Fac nf;
-            nf.dot = D;
-            nf.coeff = 1.0;
-            nf.two_k_src = c.two_k_src;
-            nf.two_k_dot = c.two_k_dot;
-            nf.two_k_out = c.two_k_out;
-            nf.hc_pair = c.hc_pair;
+        Fac nf;
+        nf.dot = dots[static_cast<std::size_t>(g.did)];
+        nf.coeff = 1.0;
+        nf.two_k_src = g.two_k_src;
+        nf.two_k_dot = g.two_k_dot;
+        nf.two_k_out = g.two_k_out;
+        nf.hc_pair = g.hc_pair;
+        const SContrib& c0 = *g.cs.front();
+        if (g.cs.size() == 1 && c0.w == 1.0 && !c0.tr && !c0.parBra && !c0.parKet && !c0.hc_pair) {
+            nf.src = c0.src; // the factor IS a stored operator: borrow it
             O.facs.push_back(std::move(nf));
-            target = &O.facs.back();
+            continue;
         }
-        bs_axpy(target->block, B, c.w);
+        if (!forms) {
+            // The effective block operator of each contribution: the stored one with the sector
+            // parities on ITS bra / ket side (the flags anchor to the stored matrix), then its
+            // adjoint tensor when `tr` — the parity sign is a sector constant, so it commutes with
+            // the per-block adjoint scale; a literal-transpose partner (hc_pair) is the plain
+            // transpose of THAT.
+            for (const SContrib* cp : g.cs) {
+                const SContrib& c = *cp;
+                BlockSparseOp B = *c.src;
+                if (c.parBra)
+                    B = bs_diag_mul_left(bx.PX, B);
+                if (c.parKet)
+                    B = bs_diag_mul_right(B, bx.PX);
+                if (c.tr)
+                    B = bs_adjoint(B, c.two_k_src, bx.secs);
+                if (c.hc_pair)
+                    B = bs_transpose(B);
+                bs_axpy(nf.block, B, c.w);
+            }
+            O.facs.push_back(std::move(nf));
+            continue;
+        }
+        // A shell: per contribution and stored block, the effective (bra, ket) sectors — the
+        // adjoint and the partner each transpose once — and the weight with the parities and the
+        // adjoint's per-block scale; the block diagonal (bra == ket, unchanged by a transpose)
+        // accumulates on the host for the preconditioner, the values are the device's.
+        BlockSparseOp& sh = nf.block;
+        std::vector<std::vector<SU2FormEntry>> entries;
+        for (const SContrib* cp : g.cs) {
+            const SContrib& c = *cp;
+            const BlockSparseOp& src = *c.src;
+            for (int x = 0; x < src.nblocks(); ++x) {
+                const int sb = src.bra[static_cast<std::size_t>(x)], sk = src.ket[static_cast<std::size_t>(x)];
+                double w = c.w;
+                if (c.parBra)
+                    w *= parity(sb);
+                if (c.parKet)
+                    w *= parity(sk);
+                if (c.tr)
+                    w *= c_adj(bx.secs[static_cast<std::size_t>(sk)].q.two_sz,
+                               bx.secs[static_cast<std::size_t>(sb)].q.two_sz,
+                               c.two_k_src);
+                const bool tr = c.tr != c.hc_pair;
+                const int ob = tr ? sk : sb, ok = tr ? sb : sk;
+                const int rows = bx.secs[static_cast<std::size_t>(ob)].len,
+                          cols = bx.secs[static_cast<std::size_t>(ok)].len;
+                int b = -1;
+                for (int i = 0; i < sh.nblocks(); ++i)
+                    if (sh.bra[static_cast<std::size_t>(i)] == ob && sh.ket[static_cast<std::size_t>(i)] == ok) {
+                        b = i;
+                        break;
+                    }
+                if (b < 0) {
+                    sh.bra.push_back(ob);
+                    sh.ket.push_back(ok);
+                    sh.blk.emplace_back(std::min(rows, cols), 1, 0.0);
+                    sh.vrows.push_back(rows);
+                    sh.vcols.push_back(cols);
+                    entries.emplace_back();
+                    b = sh.nblocks() - 1;
+                }
+                if (w == 0.0)
+                    continue;
+                const DenseMatrix& m = src.blk[static_cast<std::size_t>(x)];
+                if (ob == ok) {
+                    DenseMatrix& d = sh.blk[static_cast<std::size_t>(b)];
+                    for (int i = 0; i < d.rows(); ++i)
+                        d(i, 0) += w * m(i, i);
+                }
+                entries[static_cast<std::size_t>(b)].push_back(
+                    {m.data().data(), w, tr, rows, cols, m.rows(), m.cols()});
+            }
+        }
+        for (int b = 0; b < sh.nblocks(); ++b)
+            (*forms)[sh.blk[static_cast<std::size_t>(b)].data().data()] =
+                std::move(entries[static_cast<std::size_t>(b)]);
+        O.facs.push_back(std::move(nf));
     }
     return out;
 }
@@ -675,16 +802,20 @@ RenormBlock grow_su2(const RenormBlock& X,
                      const std::vector<int>& externals,
                      const BlockC& C,
                      bool sysSide,
-                     bool pq_recursive) {
+                     bool pq_recursive,
+                     bool gpu,
+                     bool form_pq) {
     const BSBlock bx = bs_block(X);
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
-    comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
-    comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
-    comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
-    if (pq_recursive)
-        comp_PQ_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
-    const auto ops = reduce_recipe_su2(recipe, dots, bx);
+    {
+        CProfScope _t("su2/grow/recipe");
+        comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
+        comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
+        comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
+        if (pq_recursive)
+            comp_PQ_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
+    }
 
     RenormBlock Y;
     Y.e.orbs = X.e.orbs;
@@ -699,38 +830,65 @@ RenormBlock grow_su2(const RenormBlock& X,
     Y.setbasis();
     Y.cre.resize(Y.e.orbs.size());
     Y.des.resize(Y.e.orbs.size());
-    for (const auto& [fk, O] : ops) {
-        BlockSparseOp R = trunc_dot_facs_su2(O.facs, C, bx.secs);
-        switch (fk.first) {
+    auto place = [&](int fam, const std::array<int, 4>& key, BlockSparseOp R) {
+        switch (fam) {
             case 0: {
-                const int l = loc(Y, fk.second[0]);
+                const int l = loc(Y, key[0]);
                 Y.cre[static_cast<std::size_t>(l)][0] = std::move(R);
                 Y.des[static_cast<std::size_t>(l)][0] = bs_adjoint(Y.cre[static_cast<std::size_t>(l)][0], 1, Y.secs);
                 break;
             }
             case 1:
-                Y.A.set(fk.second, std::move(R));
+                Y.A.set(key, std::move(R));
                 break;
             case 2:
-                Y.B.set(fk.second, std::move(R));
+                Y.B.set(key, std::move(R));
                 break;
             case 3:
-                Y.S.set({fk.second[0], 0}, std::move(R));
+                Y.S.set({key[0], 0}, std::move(R));
                 break;
             case 4:
                 Y.H = std::move(R);
                 break;
             case 5:
-                Y.P.set(fk.second, std::move(R));
+                Y.P.set(key, std::move(R));
                 break;
             case 6:
-                Y.Q.set(fk.second, std::move(R));
+                Y.Q.set(key, std::move(R));
                 break;
             default:
                 throw std::runtime_error("grow_su2: unexpected family in the normal recipe");
         }
+    };
+    if (gpu && cuda_available()) {
+        // the fused device forming + projection of the whole recipe; blocks that are exactly
+        // zero are dropped as the host projection drops them
+        CProfScope _t("su2/grow/device");
+        for (auto& [fk, R] : form_project_facs_gpu(recipe, dots, bx.secs, C)) {
+            BlockSparseOp nz;
+            for (int b = 0; b < R.nblocks(); ++b) {
+                bool any = false;
+                for (double v : R.blk[static_cast<std::size_t>(b)].data())
+                    if (v != 0.0) {
+                        any = true;
+                        break;
+                    }
+                if (!any)
+                    continue;
+                nz.bra.push_back(R.bra[static_cast<std::size_t>(b)]);
+                nz.ket.push_back(R.ket[static_cast<std::size_t>(b)]);
+                nz.blk.push_back(std::move(R.blk[static_cast<std::size_t>(b)]));
+            }
+            place(fk[0], {fk[1], fk[2], fk[3], fk[4]}, std::move(nz));
+        }
     }
-    if (!pq_recursive)
+    else {
+        CProfScope _t("su2/grow/host");
+        const auto ops = reduce_recipe_su2(recipe, dots, bx);
+        for (const auto& [fk, O] : ops)
+            place(fk.first, fk.second, trunc_dot_facs_su2(O.facs, C, bx.secs));
+    }
+    if (!pq_recursive && form_pq)
         form_PQ_su2(Y, ints, externals);
     return Y;
 }

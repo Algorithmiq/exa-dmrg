@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "common/cuda_runtime.hpp"
 #include "common/fcidump.hpp"
 #include "common/symmetry.hpp"
 #include "qops/explicit_su2.hpp"
@@ -196,6 +197,27 @@ void rdms_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
     CHECK_CLOSE(tra - trb, two_s, 1e-8);
     // both sides are Davidson-converged states (rtol 1e-7); the arrays agree to that level
     CHECK(d1a < 1e-7 && d1b < 1e-7 && d2aa < 1e-7 && d2ab < 1e-7 && d2bb < 1e-7);
+
+    // The same RDMs with the bond solve, the grow and the grouped sandwich on the device (a device
+    // run's measurement pass) — skipped without one.
+    if (cuda_available()) {
+        SU2SweepOptions sg = so;
+        sg.gpu = true;
+        const SU2SweepResult rg = run_dmrg_su2(fd, fd.nelec, two_s, sg);
+        CHECK(rg.rdm.valid());
+        const double g1 = std::fmax(maxabs(rg.rdm.dm1a, r2.rdm.dm1a), maxabs(rg.rdm.dm1b, r2.rdm.dm1b));
+        const double g2 = std::fmax(maxabs(rg.rdm.dm2aa, r2.rdm.dm2aa),
+                                    std::fmax(maxabs(rg.rdm.dm2ab, r2.rdm.dm2ab), maxabs(rg.rdm.dm2bb, r2.rdm.dm2bb)));
+        std::printf("  device run: energy %.10f (host %.10f), RDM deviation from the host pass 1-RDM %.2e 2-RDM %.2e\n",
+                    rg.energy,
+                    r2.energy,
+                    g1,
+                    g2);
+        CHECK_CLOSE(rg.energy, r2.energy, 1e-9);
+        // the two runs converge the same state to the Davidson tolerance; the RDMs are first order
+        // in the state, the energy second order — the same margin as the host-vs-U(1) comparison
+        CHECK(g1 < 1e-7 && g2 < 1e-7);
+    }
 }
 
 } // namespace

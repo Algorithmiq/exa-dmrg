@@ -117,6 +117,8 @@ void pack_apply_unpack(DotBlockVec &v, Op &&op) {
         }
 }
 
+} // namespace
+
 // Sum a rank-partial σ across ranks, in place (the µ-terms are
 // rank-distributed, so each rank's matvec yields a partial σ). No-op with a
 // 1-rank communicator. Ψ-sized, so it goes through the device transport when
@@ -151,7 +153,6 @@ void bcast_dbv(DotBlockVec &v) {
 // block-sparse instead of dense 4M_L×4M_R. Psi is the warm-start guess
 // (canonical structure, possibly zero → randomized) and receives the converged
 // vector.
-} // namespace
 
 double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> &matvec,
                           const DotBlockVec &diag,
@@ -407,7 +408,7 @@ namespace { // reopen internal-linkage helpers
 // leftward-grown chain proportional instead of drifting up to half-filling.
 } // namespace
 
-DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> &qn, int n_target) {
+DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> &qn, int n_target, int two_s_cap) {
     const int n = H.rows();
     // Lossless steps (n ≤ M) run through the SAME path with keep = n: the result
     // is the full sector-pure block-H eigenbasis — a real isometry, NOT the empty
@@ -480,26 +481,58 @@ DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> 
     // round. Within an N, states are taken in (E − μN) order (favouring the
     // relevant 2Sz). Sector-complete seed (NOT noise): legitimate block-H
     // eigenvectors, only SELECTED to preserve the particle-number spread.
+    // The round-robin bucket is the particle number; within an N the states compete on energy (the
+    // 2Sz sectors of an N in the Abelian labels — the relevant projection wins). In SU(2) mode a
+    // multiplet whose spin exceeds two_s_cap is not a candidate at all: a block's lowest multiplets
+    // at a given N can be high-spin (an open-shell fragment's Hund's-rule states), and a spin the
+    // rest of the chain cannot balance to the target can never enter the wavefunction — keeping it
+    // would spend the budget on dead weight and leave the target sector empty at the first bonds.
     auto score = [&](const Pick &p) { return p.val - mu * sq[p.sec].n; };
-    std::map<int, std::vector<int>> byN; // particle number N → pick indices, lowest-score first
-    for (int i = 0; i < (int)picks.size(); ++i)
-        byN[sq[picks[i].sec].n].push_back(i);
+    auto bucket_of = [&](int sec) { return std::make_pair(sq[sec].n, 0); };
+    std::map<std::pair<int, int>, std::vector<int>> byN; // bucket → pick indices, lowest-score first
+    for (int i = 0; i < (int)picks.size(); ++i) {
+        if (two_s_cap >= 0 && sym_mode() == SymMode::SU2 && sq[picks[i].sec].two_sz > two_s_cap)
+            continue;
+        byN[bucket_of(picks[i].sec)].push_back(i);
+    }
     for (auto &kv : byN)
         std::sort(kv.second.begin(), kv.second.end(), [&](int a, int b) { return score(picks[a]) < score(picks[b]); });
-    std::vector<int> Norder; // particle numbers ordered by relevance |N − n_target|
+    // SU(2): within an N the spins take turns — round r of the list holds the r-th lowest
+    // multiplet of every S (S ascending), so a fragment whose lowest multiplets are all high-spin
+    // still seeds the low spins the target needs, at every N and at every step of the chain (the
+    // cap above only removes the spins that could never couple). The Abelian order is untouched.
+    if (sym_mode() == SymMode::SU2)
+        for (auto &kv : byN) {
+            std::vector<int> &lst = kv.second;
+            std::map<int, int> seen;                      // 2S → how many of that spin placed so far (= the round)
+            std::vector<std::tuple<int, int, int>> keyed; // (round, 2S, original position)
+            for (int pos = 0; pos < (int)lst.size(); ++pos) {
+                const int two_s = sq[picks[lst[pos]].sec].two_sz;
+                keyed.emplace_back(seen[two_s]++, two_s, pos);
+            }
+            std::sort(keyed.begin(), keyed.end());
+            std::vector<int> re;
+            re.reserve(lst.size());
+            for (const auto &k : keyed)
+                re.push_back(lst[std::get<2>(k)]);
+            lst.swap(re);
+        }
+    std::vector<std::pair<int, int>> Norder; // buckets ordered by relevance |N − n_target|
     for (const auto &kv : byN)
         Norder.push_back(kv.first);
-    std::sort(Norder.begin(), Norder.end(), [&](int a, int b) {
-        const int da = std::abs(a - n_target), db = std::abs(b - n_target);
-        return da != db ? da < db : a < b;
+    std::sort(Norder.begin(), Norder.end(), [&](const std::pair<int, int> &a, const std::pair<int, int> &b) {
+        const int da = std::abs(a.first - n_target), db = std::abs(b.first - n_target);
+        if (da != db)
+            return da < db;
+        return a != b ? a < b : false;
     });
     const int keep = std::min(M, n);
-    std::vector<int> chosen; // pick indices, round-robin over N
+    std::vector<int> chosen; // pick indices, round-robin over the buckets
     chosen.reserve(keep);
-    std::map<int, int> cursor; // next unused index per N
+    std::map<std::pair<int, int>, int> cursor; // next unused index per bucket
     while ((int)chosen.size() < keep) {
         bool any = false;
-        for (int N : Norder) {
+        for (const std::pair<int, int> &N : Norder) {
             if ((int)chosen.size() >= keep)
                 break;
             const std::vector<int> &lst = byN[N];
@@ -1234,15 +1267,14 @@ double run_dmrg_qops(const FCIDUMP &fd,
         // The spin-adapted sweep: its own driver over the coupled-basis pieces, with the same
         // retained-state and measurement-hook contract as the Abelian one (the hook sees the
         // bond objects UNCOUPLED, so the measurement passes are reused verbatim). The bond solve
-        // runs on the device when asked (the Abelian executor on the spin-adapted plan); the
-        // grow, out-of-core paging and multi-rank runs are not spin-adapted yet — refuse them
-        // rather than fall back to U(1).
-        if (opts.ooc || qops_mpi().size > 1)
-            throw std::runtime_error("run_dmrg_qops: OOC and multi-rank runs are not available in "
-                                     "SU(2) mode yet");
+        // and the grow run on the device when asked (the Abelian executor and fused projection on
+        // the spin-adapted plan and recipe); above one rank the terms are distributed over
+        // replicated blocks; out-of-core paging holds the bond's working set only.
         if (!opts.noise.empty())
             throw std::runtime_error("run_dmrg_qops: the perturbative-noise schedule is not available in "
                                      "SU(2) mode yet");
+        cprof_set_enabled(opts.profiling >= 1); // the phase buckets the spin-adapted sweep reports
+        prof_set_level(root ? opts.profiling : 0);
         SU2SweepOptions so;
         so.max_bond = max_bond;
         so.n_sweeps = n_sweeps;
@@ -1251,6 +1283,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
         so.warmup_cap = opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond;
         so.dav_rtol = opts.cfg.dav_rtol;
         so.gpu = opts.gpu && cuda_available();
+        so.ooc = opts.ooc;
+        so.scratch_dir = opts.scratch_dir;
         so.verbose = opts.profiling > 0 && root;
         so.keep = keep;
         so.measure = measure;
