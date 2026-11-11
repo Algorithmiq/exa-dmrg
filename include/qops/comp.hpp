@@ -44,6 +44,10 @@ struct Quad {
     // the grow, so a term's A/B/P/Q operands are local to its owner); terms over replicated
     // operators (a†/S/H/couplings) round-robin. Assigned in build_comp.
     int owner = 0;
+    // Spin rank (doubled) of the sys and env operators this µ-term couples to a scalar; the SU(2)
+    // recoupling scalar of each (l, r) → (l', r') GEMM chain is computed from it (term_factor,
+    // coupled.hpp). 0 in U1 mode.
+    int two_k = 0;
 };
 
 // Per-bond term-list container built by build_comp: owns the sys/env dot-extended
@@ -122,6 +126,7 @@ struct CompBatched {
         bool hc;                 // O^S,O^E transposed; coupling parity on the OUTPUT
         bool odd;                // apply the N(sys) coupling parity
         int owner;               // MPI owner rank (from the Quad; see Quad::owner)
+        int two_k = 0;           // coupled spin rank of the sys/env operator pair (Quad::two_k)
     };
     mutable std::vector<Term> terms; // sorted by output block (c1'*4+c2') (see `h` above)
     // MPI term slice [t_lo, t_hi): this rank's contiguous share of `terms`. Multi-rank, build()

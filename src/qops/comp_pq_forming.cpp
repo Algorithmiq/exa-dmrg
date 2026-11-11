@@ -156,7 +156,7 @@ bool resident_fits(long total_doubles) {
 // copy the ob==ok diagonals back to the host — the Davidson preconditioner reads them (Q only;
 // P has no diagonal sectors, ΔN=−2).
 BlockSparseOp make_diag_shell(const std::vector<SecRange>& secs,
-                              const std::vector<SZ>& dq,
+                              const OpSymSet& dq,
                               const std::vector<long>& off,
                               std::size_t k,
                               GpuBondCtx* out_ctx,
@@ -169,13 +169,7 @@ BlockSparseOp make_diag_shell(const std::vector<SecRange>& secs,
             const long o = off[static_cast<long>(ob) * nsec + ok];
             if (o < 0)
                 continue;
-            bool allowed = false;
-            for (const SZ& d : dq)
-                if (secs[ok].q + d == secs[ob].q) {
-                    allowed = true;
-                    break;
-                }
-            if (!allowed)
+            if (!sym_allows(dq, secs[ob].q, secs[ok].q))
                 continue;
             const int rows = secs[ob].len, cols = secs[ok].len;
             sh.bra.push_back(ob);
@@ -1026,7 +1020,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                     P.set({externals[C.outs[k][0]], externals[C.outs[k][1]], s, t}, std::move(C.host[k]));
                 continue;
             }
-            const std::vector<SZ> dq = op_allowed_dq(OpKind::P, s, t);
+            const OpSymSet dq = op_sym(OpKind::P, s, t);
             if (mpi) // owned outputs only, into the compact region (F2)
                 for (int k = C.lo; k < C.hi; ++k)
                     P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
@@ -1261,7 +1255,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                     Q.set({externals[C.outs[k][0]], externals[C.outs[k][1]], s, t}, std::move(C.host[k]));
                 continue;
             }
-            const std::vector<SZ> dq = op_allowed_dq(OpKind::Q, s, t);
+            const OpSymSet dq = op_sym(OpKind::Q, s, t);
             if (mpi) // owned outputs only, compact region (F2)
                 for (int k = C.lo; k < C.hi; ++k)
                     Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},

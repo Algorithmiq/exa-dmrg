@@ -3,6 +3,7 @@
 // the lazy per-bond executor build (ensure_gpu_bs) and the device-Davidson entry.
 // The CPU executor family (the bit-exact reference) lives in comp.cpp.
 #include "qops/comp.hpp"
+#include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -507,6 +509,8 @@ void wire_device_forming(GpuCompBsPlan& p,
 } // namespace
 
 GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
+    if (sym_mode() == SymMode::SU2) // same two-stage structure as build(), same reason
+        throw std::runtime_error("qops: the device matvec plan " + std::string("is not available in SU(2) mode yet"));
     const std::vector<SecRange>& Ls = h.sysSecs;
     const std::vector<SecRange>& Rs = h.envSecs;
     GpuCompBsPlan p;
@@ -716,7 +720,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         for (int t = t0; t < t1; ++t) {
             TP& tp = tps[t - t0];
             const Term& tm = terms[t];
-            const int cc = tm.c1 * 4 + tm.c2, ccp = tm.c1p * 4 + tm.c2p;
+            const int cc = dot_pair(tm.c1, tm.c2), ccp = dot_pair(tm.c1p, tm.c2p);
             const bool negIn = tm.odd && !tm.hc;
             std::unordered_map<const double*, int> lop; // per-term op dedup → local index
             // Registers (ptr, VIRTUAL size): for a compact shell the d_op slot must be the
@@ -774,7 +778,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             // Stage 1: U(li, r'-sec) = sgn · Ψ(li,rj) · op(O^R).
             for (const Cb& cb : cohort[cc]) {
                 const int li = cb.li, rj = cb.rj, a_off = cb.off, Ll = Ls[li].len, Rrj = Rs[rj].len;
-                const double sgn = (negIn && ((Ls[li].q.n + kSiteN[tm.c1]) & 1)) ? -1.0 : 1.0;
+                const double sgn = (negIn && ((Ls[li].q.n + dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
                 if (!tm.OR) {
                     // Identity O^R: skip the stage-1 copy — stage 2 reads the packed Ψ block
                     // directly (Ψ offsets are global, so no U space is consumed); the input

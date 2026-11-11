@@ -1,0 +1,158 @@
+// Gate: the spin-adapted matvec as a device plan. The host replay of make_plan_su2's plan must
+// reproduce apply_su2 on random wavefunctions in every target sector of two bonds — H4 at the
+// 2|2 split (both blocks lossless single-site) and Li CAS(5,3) with a lossless two-orbital sys
+// block (spins up to 1, so both entries of a doublet coupling and the rank-1 channels are live).
+// With a device present, the executor's σ must match the replay and the device Davidson must
+// reproduce the host Davidson's energy.
+//
+// Usage: test_qops_su2_plan <h4.fcidump> <li_cas53.fcidump>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+#include "common/cuda_runtime.hpp"
+#include "common/fcidump.hpp"
+#include "common/linalg.hpp"
+#include "common/symmetry.hpp"
+#include "qops/grow_su2.hpp"
+#include "qops/matvec_su2.hpp"
+#include "qops/plan_su2.hpp"
+#include "test_util.hpp"
+
+using namespace dmrg;
+
+namespace {
+
+double maxdiff(const DotBlockVec& a, const DotBlockVec& b) {
+    double d = 0.0;
+    for (int cc = 0; cc < 16; ++cc) {
+        const auto& A = a.blk[static_cast<std::size_t>(cc)].blocks;
+        const auto& B = b.blk[static_cast<std::size_t>(cc)].blocks;
+        CHECK(A.size() == B.size());
+        for (std::size_t i = 0; i < A.size() && i < B.size(); ++i) {
+            CHECK(A[i].r0 == B[i].r0 && A[i].c0 == B[i].c0);
+            for (std::size_t e = 0; e < A[i].m.data().size(); ++e)
+                d = std::fmax(d, std::fabs(A[i].m.data()[e] - B[i].m.data()[e]));
+        }
+    }
+    return d;
+}
+
+std::vector<double> flat(const DotBlockVec& v) {
+    std::vector<double> out;
+    for (const BlockVec& bv : v.blk)
+        for (const BlockVec::Blk& b : bv.blocks)
+            out.insert(out.end(), b.m.data().begin(), b.m.data().end());
+    return out;
+}
+
+void unflat(DotBlockVec& v, const std::vector<double>& x) {
+    std::size_t k = 0;
+    for (BlockVec& bv : v.blk)
+        for (BlockVec::Blk& b : bv.blocks)
+            for (double& e : b.m.data())
+                e = x[k++];
+}
+
+void randomize(DotBlockVec& v, unsigned long& seed) {
+    for (BlockVec& bv : v.blk)
+        for (BlockVec::Blk& b : bv.blocks)
+            for (double& x : b.m.data()) {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                x = static_cast<double>(seed % 20001) / 10000.0 - 1.0;
+            }
+}
+
+// Every target sector of the bond that has a nonempty structure: replay == apply_su2, and the
+// device executor == replay when a device is present.
+void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBlock& R, int c2, const Integrals& ints) {
+    unsigned long seed = 0x9e3779b97f4a7c15UL;
+    int nsec = 0;
+    double worst = 0.0, worst_dev = 0.0;
+    std::size_t chains = 0;
+    for (int n = 1; n <= 2 * (L.e.orbs.size() + R.e.orbs.size() + 2) - 1; ++n)
+        for (int two_s = n % 2; two_s <= n; two_s += 2) {
+            const SU2Heff h = build_heff_su2(L, c1, R, c2, ints, SZ{n, two_s});
+            DotBlockVec psi = canonical_psi_su2(h);
+            if (psi.empty())
+                continue;
+            randomize(psi, seed);
+            const DotBlockVec ref = apply_su2(h, psi);
+            const SU2DevicePlan d = make_plan_su2(h, /*uv_budget=*/4096); // small: several chunks
+            const DotBlockVec got = d.unpack(replay_plan_host(d.plan, d.pack(psi)));
+            const double diff = maxdiff(ref, got);
+            worst = std::fmax(worst, diff);
+            chains += d.plan.red.size();
+            if (cuda_available()) {
+                GpuCompBs exec(d.plan, nullptr);
+                std::vector<double> P = d.pack(psi), S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
+                exec.apply(P.data(), S.data());
+                worst_dev = std::fmax(worst_dev, maxdiff(ref, d.unpack(S)));
+            }
+            ++nsec;
+        }
+    std::printf("  %s: %d sectors, %zu reductions, worst replay deviation %.3e", name, nsec, chains, worst);
+    if (cuda_available())
+        std::printf(", worst device deviation %.3e", worst_dev);
+    std::printf("\n");
+    CHECK(nsec >= 5);
+    CHECK(worst < 1e-12);
+    CHECK(worst_dev < 1e-10);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::printf("usage: %s h4.fcidump li_cas53.fcidump\n", argv[0]);
+        return 1;
+    }
+    const SymModeScope scope(SymMode::SU2);
+    {
+        const FCIDUMP fd = read_fcidump(argv[1]);
+        const Integrals ints{&fd};
+        const RenormBlock L = init_renorm_block(0, ints, {1, 2, 3});
+        const RenormBlock R = init_renorm_block(3, ints, {0, 1, 2});
+        check_bond("H4 {0}|1|2|{3}", L, 1, R, 2, ints);
+    }
+    {
+        const FCIDUMP fd = read_fcidump(argv[2]);
+        const Integrals ints{&fd};
+        const RenormBlock X0 = init_renorm_block(0, ints, {1, 2, 3, 4});
+        const CoupledBasis cb0 = couple(X0.secs, X0.dim(), true);
+        const RenormBlock L = grow_su2(X0, 1, ints, {2, 3, 4}, blockc_identity_su2(cb0, X0.secs), true, true);
+        const RenormBlock R = init_renorm_block(4, ints, {0, 1, 2, 3});
+        check_bond("Li {0,1}|2|3|{4}", L, 2, R, 3, ints);
+        if (cuda_available()) {
+            // the device Davidson against the dense ground state of the bond's doublet sector
+            const SU2Heff h = build_heff_su2(L, 2, R, 3, ints, SZ{3, 1});
+            DotBlockVec e = canonical_psi_su2(h);
+            std::vector<double> x = flat(e);
+            const int dim = static_cast<int>(x.size());
+            DenseMatrix H(dim, dim, 0.0);
+            for (int k = 0; k < dim; ++k) {
+                std::fill(x.begin(), x.end(), 0.0);
+                x[static_cast<std::size_t>(k)] = 1.0;
+                unflat(e, x);
+                const std::vector<double> col = flat(apply_su2(h, e));
+                for (int r = 0; r < dim; ++r)
+                    H(r, k) = col[static_cast<std::size_t>(r)];
+            }
+            std::vector<double> w(static_cast<std::size_t>(dim));
+            eigh(H, w, nullptr);
+            const double e0 = *std::min_element(w.begin(), w.end());
+            DotBlockVec dev = canonical_psi_su2(h);
+            const double ed = davidson_su2_gpu(h, diagonal_su2(h), dev, 200, 1e-9);
+            std::printf("  Li bond doublet: dense ground state %.12f  device Davidson %.12f\n", e0, ed);
+            CHECK(!std::isnan(ed));
+            CHECK_CLOSE(e0, ed, 1e-8);
+        }
+        else
+            std::printf("  (no device: executor and device Davidson not exercised)\n");
+    }
+    return dmrg_test::summary();
+}

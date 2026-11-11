@@ -2,6 +2,7 @@
 // SContrib reductions over the stored qops), the reduce-only builders (test gates), and the
 // fused form+project executor (form_and_project_facs_gpu) behind the unified entry points
 // form_project_all_sys/env_gpu that the GPU grow (qops.cpp) calls.
+#include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "qops/dotblocks.hpp"
 
 #include <algorithm>
@@ -576,7 +577,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         for (const SContrib& c : recipe)
             for (int x = 0; x < c.src->nblocks(); ++x)
                 add(c.src->blk[x]);
-        for (int b = 0; b < 4; ++b)
+        for (int b = 0; b < n_dot_states(); ++b)
             for (int j = 0; j < C.slice[b].nblocks(); ++j)
                 add(C.slice[b].blk[j]);
         ctx.add(cb, cs);
@@ -664,9 +665,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         for (FacDesc& f : facs) {
             const DenseMatrix& dot = dots[f.did];
             std::size_t e = static_cast<std::size_t>(f.rows) * f.cols; // fac
-            for (int b = 0; b < 4; ++b) {
+            for (int b = 0; b < n_dot_states(); ++b) {
                 bool need = false;
-                for (int a = 0; a < 4; ++a)
+                for (int a = 0; a < n_dot_states(); ++a)
                     if (dot(a, b) != 0.0) {
                         need = true;
                         break;
@@ -678,8 +679,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                     if (f.ok == Cb.bra[j])
                         e += static_cast<std::size_t>(f.rows) * Cb.blk[j].cols(); // P1
             }
-            for (int a = 0; a < 4; ++a)
-                for (int b = 0; b < 4; ++b) {
+            for (int a = 0; a < n_dot_states(); ++a)
+                for (int b = 0; b < n_dot_states(); ++b) {
                     if (dot(a, b) == 0.0)
                         continue;
                     const BlockSparseOp& Cb = C.slice[b];
@@ -754,9 +755,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             for (const auto& fkv : opfacs) {
                 const int did = fkv.first;
                 const DenseMatrix& dot = dots[did];
-                for (int b = 0; b < 4; ++b) {
+                for (int b = 0; b < n_dot_states(); ++b) {
                     bool need = false;
-                    for (int a = 0; a < 4; ++a)
+                    for (int a = 0; a < n_dot_states(); ++a)
                         if (dot(a, b) != 0.0) {
                             need = true;
                             break;
@@ -808,8 +809,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             for (const auto& fkv : opfacs) {
                 const int did = fkv.first;
                 const DenseMatrix& dot = dots[did];
-                for (int a = 0; a < 4; ++a)
-                    for (int b = 0; b < 4; ++b) {
+                for (int a = 0; a < n_dot_states(); ++a)
+                    for (int b = 0; b < n_dot_states(); ++b) {
                         const double w = dot(a, b); // fac coeff folded into forming ⇒ just dot(a,b)
                         if (w == 0.0)
                             continue;
@@ -1577,10 +1578,10 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         std::vector<SZ> dqDot(dots.size());
         std::vector<char> dotZero(dots.size(), 1);
         for (std::size_t d = 0; d < dots.size(); ++d) {
-            for (int a = 0; a < 4; ++a)
-                for (int b = 0; b < 4; ++b)
+            for (int a = 0; a < n_dot_states(); ++a)
+                for (int b = 0; b < n_dot_states(); ++b)
                     if (dots[d](a, b) != 0.0) {
-                        const SZ dq = kSiteQN[a] - kSiteQN[b];
+                        const SZ dq = dot_qn(a) - dot_qn(b);
                         if (dotZero[d]) {
                             dqDot[d] = dq;
                             dotZero[d] = 0;

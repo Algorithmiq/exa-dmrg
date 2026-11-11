@@ -3,10 +3,13 @@
 #pragma once
 
 #include <array>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
-#include "common/site.hpp" // SiteOperators (recipe signatures)
+#include "common/site.hpp"  // SiteOperators (recipe signatures)
+#include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "qops/dotblocks.hpp"
 
 namespace dmrg {
@@ -168,12 +171,19 @@ void addf_impl(DotOp& O,
         O.facs.push_back(std::move(nf));
         return;
     }
-    for (int a = 0; a < 4; ++a)
-        for (int b = 0; b < 4; ++b) {
+    // Block mode: O_{ab} += coeff·D(a,b)·B, one scalar per dot transition. In SU(2) mode the
+    // output is indexed by the COUPLED sector, which (block sector, dot) does not determine, and
+    // every (block sector pair, coupled sector pair) block carries its own recoupling scalar
+    // (block_dot_factor) — a different output structure, not a different weight.
+    if (sym_mode() == SymMode::SU2)
+        throw std::runtime_error("qops: the dot-transfer block build "
+                                 + std::string("is not available in SU(2) mode yet"));
+    for (int a = 0; a < n_dot_states(); ++a)
+        for (int b = 0; b < n_dot_states(); ++b) {
             const double d = D(a, b);
             if (d == 0.0)
                 continue;
-            bs_axpy(O.blk[a * 4 + b], B, coeff * d);
+            bs_axpy(O.blk[dot_pair(a, b)], B, coeff * d);
         }
 }
 
@@ -236,7 +246,74 @@ struct SContrib {
     int family = 0; // operator family (cre=0, A=1, B=2, S=3, H=4) — disambiguates keys in the
                     // UNIFIED fused call (S {i,s,0,0} would collide with A {i,0,0,0}); ignored by
                     // reduce_facs_gpu (single-family).
+    // Spin ranks (doubled) of the source block operator, the dot operator and their coupled
+    // product — the labels the SU(2) recoupling scalar of each (source block, dot transition) →
+    // output block GEMM is computed from (block_dot_factor, coupled.hpp). All 0 in U1 mode.
+    int two_k_src = 0, two_k_dot = 0, two_k_out = 0;
+    // The hermitian partner of a rank-0 cross term is the LITERAL transpose of the assembled
+    // term (CONVENTIONS.md): the effective block operator (adjoint if `tr`, parities applied) and
+    // the parity-included dot plainly transposed, and the recoupling scalar evaluated with the
+    // bra/ket roles of the untransposed term.
+    bool hc_pair = false;
 };
+
+// --- SU(2) growth recipes (grow_su2.cpp): the same SContrib, ranks set, spatial coupling order ---
+// The normal operators of the grown block: cre for every orbital, A^k/B^k for every canonical pair
+// (i <= j), keys (i, j, 2k, 0) / (i, 0). Families: cre = 0, A = 1, B = 2 (SContrib::family).
+void comp_normal_recipe_su2(const RenormBlock& X,
+                            int p,
+                            const BSBlock& bx,
+                            bool sysSide,
+                            std::vector<SContrib>& recipe,
+                            std::vector<DenseMatrix>& dots);
+
+// The Hamiltonian of the grown block: H_X ⊗ 1 + 1 ⊗ h_p + the cross terms of the bipartition
+// X | p — Σ_i [a†_i ⊗ S'_i(p)]⁰, [S'_p(X) ⊗ a†_p]⁰, Σ_ij Σ_k [A^k_ij ⊗ P'^k_ij(p)]⁰ and
+// [B^k_ij ⊗ Q'^k_ij(p)]⁰ over all ordered pairs, every term plus its literal transpose, all
+// with the scalar 1 (the Hamiltonian scalars are folded into the complementary tensors).
+// Family 4, key (0,0,0,0).
+void comp_H_recipe_su2(const RenormBlock& X,
+                       int p,
+                       const Integrals& ints,
+                       const BSBlock& bx,
+                       bool sysSide,
+                       std::vector<SContrib>& recipe,
+                       std::vector<DenseMatrix>& dots);
+
+// The complementary S of the grown block for every external orbital i: S'_i(X ⊗ p) as the
+// recursion over X's stored S'_i, the site's own S'_i(p), and the cross terms of Σ_jkl (ij|kl)
+// n_kl ~a_j with one to two indices on p — each in its spin-rank channels with the weights the
+// oracle fitted (ref/su2_recipe_coeffs.json; they differ by side on the rank-1 channels of the
+// terms whose X-side product is coupled). Family 3, keys (i, 0, 0, 0).
+void comp_S_recipe_su2(const RenormBlock& X,
+                       int p,
+                       const Integrals& ints,
+                       const std::vector<int>& externals,
+                       const BSBlock& bx,
+                       bool sysSide,
+                       std::vector<SContrib>& recipe,
+                       std::vector<DenseMatrix>& dots);
+
+// The complementary P'^k / Q'^k of the grown block for external i, j (the recursion, mode A):
+// X's own operator extended by the identity, the site's own on the identity of X, and the cross
+// pairs with one index on p in their rank channels — weights fitted per side and rank
+// (ref/su2_recipe_coeffs.json). Families P = 5, Q = 6; keys (i, j, 2k, 0), base-only i <= j.
+void comp_PQ_recipe_su2(const RenormBlock& X,
+                        int p,
+                        const Integrals& ints,
+                        const std::vector<int>& externals,
+                        const BSBlock& bx,
+                        bool sysSide,
+                        std::vector<SContrib>& recipe,
+                        std::vector<DenseMatrix>& dots);
+
+// Σ of a recipe on the host into (block ⊗ dot) factor lists, one DotOp per (family, key):
+// transposed contributions become the adjoint tensor, parity flags the sector signs, and the
+// ranks ride on every factor. Keys: cre (i,0,0,0) → family 0, A/B (i,j,2k,0) → 1/2, S (i,0,0,0)
+// → 3, H (0,0,0,0) → 4, P/Q → 5/6.
+std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(const std::vector<SContrib>& recipe,
+                                                                      const std::vector<DenseMatrix>& dots,
+                                                                      const BSBlock& bx);
 
 // The complementary-S forming recipe (Eq. 24), env/sys dot order. Env order: the JW parity lives
 // in the 4×4 dot → pure reduction (one transpose flag for X.A^T). Sys order: the dot folds the JW

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "common/fcidump.hpp"
+#include "common/symmetry.hpp"
 #include "qops/async_ooc.hpp"
 #include "qops/block_pager.hpp"
 #include "qops/blockvec.hpp"
@@ -49,6 +50,9 @@ struct SessionState {
     // belong to a different Hamiltonian, or were never built, and must be rebuilt. The warm-up
     // then takes each CenvBc[k] instead of deriving it. run_dmrg_qops clears this on the way out.
     bool isometries_only = false;
+    // Which symmetry the retained blocks were built in: their labels are (N, 2Sz) in U1/UHF mode
+    // and (N, 2S) over multiplet bases in SU2 mode, so a cross-mode reuse is refused.
+    SymMode sym = SymMode::U1;
     bool valid() const { return K > 0; }
 };
 

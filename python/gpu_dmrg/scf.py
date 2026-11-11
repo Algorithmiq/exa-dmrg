@@ -349,6 +349,7 @@ class DMRGCI(lib.StreamObject):
         scratch_dir: str | None = None,
         tuning: dict[str, Any] | None = None,
         comm: Comm | None = None,
+        sym: str = "u1",
     ) -> None:
         """Bind the run settings.
 
@@ -433,7 +434,16 @@ class DMRGCI(lib.StreamObject):
         # --- pyscf fcisolver contract; every attribute PySCF writes must
         #     predate the _keys freeze or check_sanity warns ---
         self.nroots = 1
-        self.spin = 0 if mol is None else mol.spin  # 2*Sz
+        # ``sym='u1'``: the Abelian solve, ``spin`` is 2*Sz. ``sym='su2'``: spin-adapted, and
+        # ``spin`` is then 2*S — the total spin of the target multiplet, not a projection. For a
+        # high-spin target the two coincide, which is why PySCF's ``mol.spin`` carries over; a
+        # singlet or a low-spin open-shell state is where the meaning differs (SU(2) can target
+        # S = 0 with the bond dimension counting multiplets, U(1) only 2Sz = 0).
+        # The spin-adapted mode solves its bonds on the device like the Abelian one, but has no
+        # out-of-core paging, orbital reordering probe, perturbative noise, CI trial chain or
+        # two-orbital mutual information.
+        self.sym = sym
+        self.spin = 0 if mol is None else mol.spin  # 2*Sz (2*S when sym='su2')
         self.orbsym = []  # PySCF WRITES this (casci.py:385)
         self.wfnsym = None
         self.groupname = None
@@ -459,7 +469,11 @@ class DMRGCI(lib.StreamObject):
         log = logger.new_logger(self, verbose)
         log.info("")
         log.info("******** %s ********", self.__class__)
-        log.info("backend = in-process _dmrg_qops (GPU, SZ, two-site)")
+        log.info(
+            "backend = in-process _dmrg_qops (%s, %s, two-site)",
+            "CPU" if self.spin_adapted else "GPU",
+            "SU(2)" if self.spin_adapted else "SZ",
+        )
         log.info(
             "max_bond = %d  warmup_bond = %s  n_sweeps = %d  e_conv = %g",
             self.max_bond,
@@ -509,7 +523,13 @@ class DMRGCI(lib.StreamObject):
         )
         if self.tuning:
             log.info("tuning = %s", self.tuning)
-        log.info("nroots = %d  spin (2Sz) = %s  want_s2 = %s", self.nroots, self.spin, self.want_s2)
+        log.info(
+            "nroots = %d  spin (%s) = %s  want_s2 = %s",
+            self.nroots,
+            "2S" if self.spin_adapted else "2Sz",
+            self.spin,
+            self.want_s2,
+        )
         if self._last:
             log.info(
                 "last run (%s): E = %.12f  E_cas = %.12f  ecore = %.12f",
@@ -670,8 +690,25 @@ class DMRGCI(lib.StreamObject):
                 "point-group symmetry is ignored: the qops engine has no irrep gate. The solve targets (N, 2Sz) only."
             )
 
-        na, nb = _unpack_nelec(nelec, self.spin)
-        self.spin = na - nb
+        if self.spin_adapted:
+            # 2S labels the multiplet; the electron count fixes its parity, and nothing about the
+            # run depends on a projection. Keep `spin` as the caller set it.
+            two_s = int(self.spin)
+            n_tot = int(np.sum(nelec)) if np.ndim(nelec) else int(nelec)
+            if (n_tot - two_s) % 2:
+                raise ValueError('sym="su2": 2S = %d and %d electrons have different parity' % (two_s, n_tot))
+            na, nb = (n_tot + two_s) // 2, (n_tot - two_s) // 2
+            if self.ooc:
+                raise NotImplementedError('sym="su2" has no out-of-core operator paging yet (ooc=True)')
+            if self.reorder != "off":
+                raise NotImplementedError(
+                    'sym="su2" has no orbital-reordering probe yet (reorder=%r)' % (self.reorder,)
+                )
+            if self.noise is not None and len(np.ravel(self.noise)):
+                raise NotImplementedError('sym="su2" has no perturbative-noise schedule yet')
+        else:
+            na, nb = _unpack_nelec(nelec, self.spin)
+            self.spin = na - nb
         # Broadcast BEFORE normalizing: the restricted ERI is 4-fold packed until
         # `restore(1)` expands it, so this moves ~4x less for the same result.
         h1e, eri, ecore = self._sync_integrals(h1e, eri, ecore, log)
@@ -704,7 +741,7 @@ class DMRGCI(lib.StreamObject):
         else:
             # A retained MPS beats any CI guess, so the trial is only ever built on the branch
             # that would otherwise start cold — the two never compete.
-            chain = self._build_trial(ci0, h0, g0, norb, (na, nb), log)
+            chain = None if self.spin_adapted else self._build_trial(ci0, h0, g0, norb, (na, nb), log)
             self.cleanup()  # the session holds at most one MPS
             self._drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
             if chain is None:
@@ -982,6 +1019,7 @@ class DMRGCI(lib.StreamObject):
     def _engine_kwargs(self) -> dict[str, Any]:
         device = self.resolved_gpu_device()
         kw = {
+            "sym": "su2" if self.spin_adapted else None,
             "gpu": self.gpu,
             "ooc": self.ooc,
             "profiling": self.profiling,
@@ -993,6 +1031,14 @@ class DMRGCI(lib.StreamObject):
             "comm": self.comm,
         }
         return {k: v for k, v in kw.items() if v is not None}
+
+    @property
+    def spin_adapted(self) -> bool:
+        """Whether this solver runs the spin-adapted (SU(2)) engine mode."""
+        sym = str(self.sym).lower()
+        if sym not in ("u1", "su2"):
+            raise ValueError("sym must be 'u1' or 'su2', got %r" % (self.sym,))
+        return sym == "su2"
 
     def _finish(
         self,

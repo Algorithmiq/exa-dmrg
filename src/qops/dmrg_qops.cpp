@@ -1,5 +1,7 @@
 #include "qops/dmrg_qops.hpp"
+
 #include "common/malloc_compat.hpp"
+#include "solver_internal.hpp"
 
 #include <unistd.h> // gethostname — the failing-node id in the device-selection error
 
@@ -24,12 +26,14 @@
 #include "common/cuda_runtime.hpp" // cuda_available
 #include "common/linalg.hpp"
 #include "common/matrix.hpp"
-#include "common/rssmark.hpp"   // host RSS peak attribution (shared with comp apply_bs)
+#include "common/rssmark.hpp"
+#include "common/symmetry.hpp" // SymModeScope — the run's symmetry mode   // host RSS peak attribution (shared with comp apply_bs)
 #include "qops/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
 #include "qops/block_pager.hpp" // out-of-core renorm-block paging
 #include "qops/bsprof.hpp"
 #include "qops/comp.hpp"
 #include "qops/config.hpp"    // qops_cfg_set — publish opts.cfg process-wide at run entry
+#include "qops/coupled.hpp"   // couple/coupled_labels — the dot-extended basis of a block
 #include "qops/cuda_comp.hpp" // gpu_bs_vram_peak_bytes()
 #include "qops/cuda_gemm.hpp"
 #include "qops/dotblocks.hpp" // build_env_dotblocks / materialize_env / project_env_dotblocks (warm-up)
@@ -38,6 +42,7 @@
 #include "qops/qops.hpp"
 #include "qops/renorm_bs.hpp" // BlockC, blockc_from_dense, predict_*_bs (block-sparse renorm)
 #include "qops/session.hpp"   // SessionState — the keep-hook of the compute-then-measure flow
+#include "qops/sweep_su2.hpp" // the spin-adapted sweep driver
 #include "sweep_prof.hpp"
 
 // Drive BLAS threading explicitly. The one-time warm-up (the block-sparse
@@ -146,12 +151,14 @@ void bcast_dbv(DotBlockVec &v) {
 // block-sparse instead of dense 4M_L×4M_R. Psi is the warm-start guess
 // (canonical structure, possibly zero → randomized) and receives the converged
 // vector.
+} // namespace
+
 double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> &matvec,
                           const DotBlockVec &diag,
                           DotBlockVec &Psi,
-                          int max_it = 120,
-                          double rtol = 1e-7,
-                          bool trace = false) {
+                          int max_it,
+                          double rtol,
+                          bool trace) {
     // The caller passes a guess already in the matvec's canonical block structure
     // (or empty), so every subspace vector shares one structure and the
     // index-aligned dot/axpy stay valid.
@@ -183,7 +190,7 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> 
         int mcc = -1;
         std::size_t mb = 0, me = 0;
         double mv = std::numeric_limits<double>::max();
-        for (int cc = 0; cc < 16; ++cc)
+        for (int cc = 0; cc < n_dot_pairs(); ++cc)
             for (std::size_t bi = 0; bi < diag.blk[cc].blocks.size(); ++bi) {
                 const auto &dd = diag.blk[cc].blocks[bi].m.data();
                 for (std::size_t e = 0; e < dd.size(); ++e)
@@ -272,7 +279,7 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> 
         // canonical structure.
         DotBlockVec t = r;
 #pragma omp parallel for schedule(dynamic, 1) // distinct t.blk[bi] → no race
-        for (int bi = 0; bi < 16; ++bi)
+        for (int bi = 0; bi < n_dot_pairs(); ++bi)
             for (std::size_t b = 0; b < t.blk[bi].blocks.size(); ++b) {
                 auto &td = t.blk[bi].blocks[b].m.data();
                 const auto &dd = diag.blk[bi].blocks[b].m.data();
@@ -317,6 +324,8 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> 
     g_bond_dav_iters = it_done;
     return lam;
 }
+
+namespace {
 
 // Sector-resolved eigenvector selection. A is symmetric and block-diagonal in
 // the (N,2Sz) sectors of `qn` (a density matrix ΨΨᵀ/ΨᵀΨ, or a block
@@ -396,6 +405,8 @@ namespace { // reopen internal-linkage helpers
 // n_target, so the kept states center on the target filling (with the natural
 // curvature spread). Applied at EVERY warm-up step, this keeps the whole
 // leftward-grown chain proportional instead of drifting up to half-filling.
+} // namespace
+
 DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> &qn, int n_target) {
     const int n = H.rows();
     // Lossless steps (n ≤ M) run through the SAME path with keep = n: the result
@@ -513,6 +524,8 @@ DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> 
     }
     return C;
 }
+
+namespace {
 
 // All orbitals OUTSIDE {lo..hi} — complementary operators are kept for the full
 // complement of a block. lo=-1,hi=-1 yields every orbital (the vacuum block's
@@ -1044,11 +1057,11 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         std::uint64_t h = 0x9e3779b97f4a7c15ULL ^ (static_cast<std::uint64_t>(b) << 20)
                           ^ (static_cast<std::uint64_t>(c.noise_seed) << 40);
         std::size_t nel = 0;
-        for (int cc = 0; cc < 16; ++cc)
+        for (int cc = 0; cc < n_dot_pairs(); ++cc)
             for (const BlockVec::Blk &blk : psiBv.blk[cc].blocks)
                 nel += blk.m.data().size();
         const double amp = c.noise_lam * seed_n1 / std::sqrt(static_cast<double>(nel ? nel : 1));
-        for (int cc = 0; cc < 16; ++cc)
+        for (int cc = 0; cc < n_dot_pairs(); ++cc)
             for (BlockVec::Blk &blk : psiBv.blk[cc].blocks)
                 for (double &v : blk.m.data()) {
                     h += 0x9e3779b97f4a7c15ULL; // splitmix64
@@ -1165,6 +1178,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
     if (qops_mpi().size > 1) {
         struct Payload { // the rank-0-authoritative POD slice of QopsOptions
             QopsConfig cfg;
+            SymMode sym;
             bool gpu, ooc;
             int profiling;
             long gpu_chunk_doubles;
@@ -1172,6 +1186,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
             double e_conv;
             int e_conv_min_sweeps;
         } b{opts.cfg,
+            opts.sym,
             opts.gpu,
             opts.ooc,
             opts.profiling,
@@ -1183,6 +1198,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
             opts.e_conv_min_sweeps};
         qops_bcast_bytes(&b, sizeof b);
         opts.cfg = b.cfg;
+        opts.sym = b.sym;
         opts.gpu = b.gpu;
         opts.ooc = b.ooc;
         opts.profiling = b.profiling;
@@ -1204,6 +1220,49 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // Publish the tuning configuration process-wide BEFORE anything consults it.
     // From here on the engine reads qops_cfg(), never the environment.
     qops_cfg_set(opts.cfg);
+    // The symmetry mode for this run, from the broadcast config and the integrals: spin-adapted
+    // labels need a spin-independent Hamiltonian, so unrestricted integrals and "su2" exclude each
+    // other. Held for the run, restored on every exit path (the mode is process-global).
+    if (opts.sym == SymMode::SU2 && fd.uhf)
+        throw std::runtime_error("run_dmrg_qops: sym=\"su2\" needs restricted integrals — the Hamiltonian of an "
+                                 "unrestricted (UHF) FCIDUMP is not a spin scalar");
+    if (opts.sym == SymMode::UHF_U1)
+        throw std::runtime_error("run_dmrg_qops: sym cannot be set to the unrestricted mode — the integrals "
+                                 "decide that (an FCIDUMP with IUHF=1 selects it)");
+    const SymModeScope sym_scope(opts.sym == SymMode::SU2 ? SymMode::SU2 : (fd.uhf ? SymMode::UHF_U1 : SymMode::U1));
+    if (sym_mode() == SymMode::SU2) {
+        // The spin-adapted sweep: its own driver over the coupled-basis pieces, with the same
+        // retained-state and measurement-hook contract as the Abelian one (the hook sees the
+        // bond objects UNCOUPLED, so the measurement passes are reused verbatim). The bond solve
+        // runs on the device when asked (the Abelian executor on the spin-adapted plan); the
+        // grow, out-of-core paging and multi-rank runs are not spin-adapted yet — refuse them
+        // rather than fall back to U(1).
+        if (opts.ooc || qops_mpi().size > 1)
+            throw std::runtime_error("run_dmrg_qops: OOC and multi-rank runs are not available in "
+                                     "SU(2) mode yet");
+        if (!opts.noise.empty())
+            throw std::runtime_error("run_dmrg_qops: the perturbative-noise schedule is not available in "
+                                     "SU(2) mode yet");
+        SU2SweepOptions so;
+        so.max_bond = max_bond;
+        so.n_sweeps = n_sweeps;
+        so.e_conv = opts.e_conv;
+        so.e_conv_min_sweeps = opts.e_conv_min_sweeps;
+        so.warmup_cap = opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond;
+        so.dav_rtol = opts.cfg.dav_rtol;
+        so.gpu = opts.gpu && cuda_available();
+        so.verbose = opts.profiling > 0 && root;
+        so.keep = keep;
+        so.measure = measure;
+        so.measure_observables = measure != nullptr; // the hook's passes want ⟨S²⟩/entropies too
+        const SU2SweepResult r = run_dmrg_su2(fd, n_elec, two_sz, so);
+        if (keep)
+            keep->isometries_only = false;
+        g_last_dw = r.discarded;
+        g_last_sweeps = static_cast<int>(r.sweep_energies.size());
+        g_last_converged = r.converged;
+        return r.energy;
+    }
     // RESUME mode: `keep` doubles as the INPUT when it already holds a retained
     // state — the run then starts from that MPS instead of the warm-up (the
     // session's project(): re-decimating to a DIFFERENT max_bond at every bond of
@@ -2180,25 +2239,21 @@ double run_dmrg_qops(const FCIDUMP &fd,
             throw std::runtime_error("run_dmrg_qops: frozen measurement transport lost the state");
         const RenormBlock &Lb = (b == 0) ? vac : ensureL(b - 1);
         const RenormBlock &Rb = (b == K - 2) ? vac : ensureR(b + 2);
-        const int ML = Lb.dim(), MR = Rb.dim();
-        qL.resize(static_cast<std::size_t>(4) * ML);
-        qR.resize(static_cast<std::size_t>(4) * MR);
-        for (int x = 0; x < ML; ++x)
-            for (int d = 0; d < 4; ++d)
-                qL[static_cast<std::size_t>(x) * 4 + d] = Lb.qn[x] + kSiteQN[d];
-        for (int c2 = 0; c2 < 4; ++c2)
-            for (int r = 0; r < MR; ++r)
-                qR[static_cast<std::size_t>(c2) * MR + r] = kSiteQN[c2] + Rb.qn[r];
+        qL = coupled_labels(couple(Lb.qn, /*sysSide=*/true));
+        qR = coupled_labels(couple(Rb.qn, /*sysSide=*/false));
     };
     // The trivial edge isometry (the single-site init blocks were never
     // truncated): the frozen transport crosses the chain ends exactly with it
     // (the optimizer never predicts there — it re-solves instead).
     auto edge_bc = [&](bool sysSide) {
-        DenseMatrix I4(4, 4, 0.0);
-        for (int i = 0; i < 4; ++i)
-            I4(i, i) = 1.0;
-        const std::vector<SZ> qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
-        return blockc_from_dense(I4, qn, /*blockDim=*/1, sysSide);
+        const int nd = n_dot_states();
+        DenseMatrix I(nd, nd, 0.0);
+        std::vector<SZ> qn;
+        for (int a = 0; a < nd; ++a) {
+            I(a, a) = 1.0;
+            qn.push_back(dot_qn(a));
+        }
+        return blockc_from_dense(I, qn, /*blockDim=*/1, sysSide);
     };
     // Collective-throughput report (opt-in): the reference an exchange rate is
     // read against. Once per process, before the sweeps, so a killed diagnostic
@@ -2340,7 +2395,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                     // Decimation: per-sector ρ_sys = Ψ Ψᵀ → BlockC (no dense ρ, no dense
                     // C). On CPU, as in the paper (§3, "the decimation step is simply
                     // done on CPU").
-                    const int ML = (int)qL.size() / 4, MR = (int)qR.size() / 4;
+                    const int ML = (int)qL.size() / n_dot_states(), MR = (int)qR.size() / n_dot_states();
                     // Perturbative noise (issue #5): mix the per-channel densities of the
                     // CONSUMED left block's owned operators into ρ_sys — the
                     // integral-weighted S and pair A/B are what point the injected
@@ -2572,7 +2627,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                     double t0 = prof ? now() : 0;
                     // Decimation: per-sector ρ_env = Ψᵀ Ψ → BlockC (no dense ρ, no dense
                     // C). On CPU (paper §3).
-                    const int ML = (int)qL.size() / 4, MR = (int)qR.size() / 4;
+                    const int ML = (int)qL.size() / n_dot_states(), MR = (int)qR.size() / n_dot_states();
                     // Perturbative noise, env mirror: the CONSUMED right block's owned
                     // channels (see the forward loop).
                     rss_phase_push("decimate");
@@ -2884,6 +2939,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
 QopsOptions QopsOptions::from_env() {
     QopsOptions o; // o.cfg is already environment-initialized (default member
                    // initializer)
+    if (const char *e = std::getenv("DMRG_QOPS_SYM"))
+        o.sym = sym_mode_from_name(e);
     o.gpu = std::getenv("DMRG_QOPS_GPU") != nullptr;
     o.ooc = std::getenv("DMRG_QOPS_OOC") != nullptr;
     // profiling is a Python-kwarg-only knob (int 0-3) — intentionally NOT read

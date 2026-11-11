@@ -145,6 +145,11 @@ struct GpuCompBsPlan {
     }
 };
 
+// Host replay of a plan on packed buffers — the stage-1/stage-2 GEMMs and the ζ-reduction in
+// exactly the device kernels' arithmetic, chunk by chunk over the reused U/V buffers. The
+// executor's reference, and the validation of every plan builder against its matvec.
+std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vector<double>& packed_psi);
+
 // Block-sparse GPU executor: runs a GpuCompBsPlan on the device. The ctor uploads the operator
 // blocks + builds the colored/scaled batched-GEMM pointer arrays and the identity/reduction
 // descriptor arrays once; apply() transfers only the PACKED Ψ (in) and σ (out) — VRAM is the

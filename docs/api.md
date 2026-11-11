@@ -76,6 +76,7 @@ call it in the same order (`compute`, the measurements and `cleanup` contain col
 | `gpu_device` | int (−1) | CUDA device index for this process (map local rank → device); −1 = runtime default |
 | `gpu_chunk_doubles` | long (0 = adaptive) | explicit U/V stage-buffer budget per buffer (doubles); overrides the adaptive VRAM split |
 | `plan_batch` | int (0 = 32768) | matvec plan build batch (host-RAM bound of the per-term transient) |
+| `sym` | str (`"u1"`) | Symmetry of the renormalized bases (`DMRG_QOPS_SYM`): `"u1"` = the Abelian (N, 2Sz) labels — unrestricted integrals select their UHF variant by themselves; `"su2"` = spin-adapted (N, S) multiplets, restricted integrals only. In `"su2"` mode `two_sz` is **2·S** (the total spin of the target multiplet, not a projection) and `max_bond` counts **multiplets**. The bond solve runs on the device with `gpu=True` (the renormalization stays on the host); the paths that are not spin-adapted yet (out-of-core, multi-rank, noise, orbital reordering, trial chains, two-orbital information) refuse the mode rather than silently running the Abelian solve. |
 | `pq_stored` | int (0) | P/Q storage mode, see the gate of the same name below |
 | `scratch_dir` | str (env `DMRG_QOPS_SCRATCH` → `TMPDIR` → `.`) | OOC scratch root; a unique `host_pid_token` subdirectory is created inside |
 | `tuning` | dict (None) | engine gates by name — the full table below. Applied last (wins over the environment and the explicit kwargs) |

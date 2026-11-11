@@ -3,12 +3,15 @@
 // block-sparse preconditioner diagonal. Everything here is the bit-exact reference the
 // GPU executor is gated against. The GPU plan/executor glue lives in comp_plan.cpp.
 #include "qops/comp.hpp"
+#include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "common/cprof.hpp" // prof_level — per-bond [COMPB] term-count line at profiling>=2
@@ -25,14 +28,14 @@ void dot_transitions(const DenseMatrix* O, bool hc, std::vector<std::array<int, 
     io.clear();
     val.clear();
     if (!O) {
-        for (int c = 0; c < 4; ++c) {
+        for (int c = 0; c < n_dot_states(); ++c) {
             io.push_back({c, c});
             val.push_back(1.0);
         }
         return;
     }
-    for (int cout = 0; cout < 4; ++cout)
-        for (int cin = 0; cin < 4; ++cin) {
+    for (int cout = 0; cout < n_dot_states(); ++cout)
+        for (int cin = 0; cin < n_dot_states(); ++cin) {
             const double v = hc ? (*O)(cin, cout) : (*O)(cout, cin);
             if (v != 0.0) {
                 io.push_back({cin, cout});
@@ -53,7 +56,7 @@ std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> psi_block_look
     for (int j = 0; j < static_cast<int>(Rs.size()); ++j)
         rOf[Rs[j].start] = j;
     std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> in;
-    for (int cc = 0; cc < 16; ++cc)
+    for (int cc = 0; cc < n_dot_pairs(); ++cc)
         for (const BlockVec::Blk& bk : psi.blk[cc].blocks) {
             const auto li = lOf.find(bk.r0), ri = rOf.find(bk.c0);
             if (li != lOf.end() && ri != rOf.end())
@@ -64,6 +67,13 @@ std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> psi_block_look
 } // namespace
 
 void CompBatched::build(CompH&& src) {
+    // The two-stage contraction (U summed over the contracted env sector, then O^L) is exact only
+    // while the per-term weight is constant over that sum. The SU(2) scalar of a (l, r) → (l', r')
+    // chain depends on the contracted sector (term_factor), so the stage-1 slots of that mode must
+    // be keyed by the input sector as well and the scalar ride as the stage-2 GEMM alpha.
+    if (sym_mode() == SymMode::SU2)
+        throw std::runtime_error("qops: the two-stage matvec plan "
+                                 + std::string("is not available in SU(2) mode yet"));
     h = std::move(src);
     ML = h.ML;
     MR = h.MR;
@@ -89,6 +99,7 @@ void CompBatched::build(CompH&& src) {
                 t.hc = q.hc;
                 t.odd = q.odd;
                 t.owner = q.owner;
+                t.two_k = q.two_k;
                 terms.push_back(t);
             }
     }
@@ -111,7 +122,7 @@ void CompBatched::build(CompH&& src) {
 
     // Sort by output dot-block (c1',c2') so the per-output reduction groups are contiguous.
     std::stable_sort(terms.begin(), terms.end(), [](const Term& a, const Term& b) {
-        return a.c1p * 4 + a.c2p < b.c1p * 4 + b.c2p;
+        return dot_pair(a.c1p, a.c2p) < dot_pair(b.c1p, b.c2p);
     });
     // MPI term slice: group the (identical-on-every-rank) term list by OWNER (assigned in
     // build_comp: 2-index terms follow qops_pair_owner — the same map that splits the P/Q
@@ -178,14 +189,14 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
     // caller Allreduces; with a 1-rank communicator the slice is the full list.
     for (int t = t_lo; t < t_hi; ++t) {
         const Term& tm = terms[t];
-        const int cc = tm.c1 * 4 + tm.c2, ccp = tm.c1p * 4 + tm.c2p;
+        const int cc = dot_pair(tm.c1, tm.c2), ccp = dot_pair(tm.c1p, tm.c2p);
         const bool negIn = tm.odd && !tm.hc; // input sys-coupling parity (else on the output side)
 
         // stage 1: U(l-sec, r'-sec) = op(O^R) on input(l-sec, r-sec), with the input parity sign.
         BMap U;
         for (const auto& [key, mp] : in[cc]) {
             const int li = key.first, rj = key.second;
-            const double sgn = (negIn && ((Ls[li].q.n + kSiteN[tm.c1]) & 1)) ? -1.0 : 1.0;
+            const double sgn = (negIn && ((Ls[li].q.n + dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
             if (!tm.OR) {
                 acc(U, {li, rj}, scaled(*mp, sgn));
                 continue;
@@ -274,7 +285,10 @@ DotBlockVec CompBatched::unpack_sig(const GpuCompBsPlan& plan, const std::vector
 // reference). Packs psi, runs the stage-1/stage-2 GEMMs + ζ-reduction on raw packed buffers
 // (exactly the device kernels' arithmetic), unpacks σ.
 DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotBlockVec& psi) const {
-    std::vector<double> P = pack_psi(plan, psi);
+    return unpack_sig(plan, replay_plan_host(plan, pack_psi(plan, psi)));
+}
+
+std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vector<double>& P) {
     std::vector<double> U(plan.total_U, 0.0), V(plan.total_V, 0.0), S(plan.total_sig, 0.0);
     // Process terms chunk-by-chunk: zero the REUSED U/V buffers, run the chunk's g1→U / g2→V, then
     // accumulate ζ·V into the (persistent) σ. Mirrors GpuCompBs::apply so it stays the GPU oracle.
@@ -319,7 +333,7 @@ DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotB
                 Sp[i] += r.zeta * Vp[i];
         }
     }
-    return unpack_sig(plan, S);
+    return S;
 }
 
 DotBlockVec CompBatched::diagonal_bs() const {
@@ -374,9 +388,9 @@ DotBlockVec CompBatched::diagonal_bs() const {
             continue;                      // only diagonal dot transitions
         getL(t.OL, t.hc && t.odd && t.OL); // pre-fill the caches (sequential)
         getR(t.OR);
-        diag_terms[t.c1 * 4 + t.c2].push_back(&t);
+        diag_terms[dot_pair(t.c1, t.c2)].push_back(&t);
     }
-    for (int cc = 0; cc < 16; ++cc) {
+    for (int cc = 0; cc < n_dot_pairs(); ++cc) {
         const std::vector<const Term*>& tl = diag_terms[cc];
         if (tl.empty())
             continue;

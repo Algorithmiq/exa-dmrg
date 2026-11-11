@@ -16,6 +16,8 @@
 namespace dmrg {
 
 struct QopsConfig {
+    // (The run's symmetry mode is NOT a tuning knob: it is QopsOptions::sym — a property of the
+    // problem, not of the engine's plan choices.)
     // --- Diagnostics ---------------------------------------------------------------------
     bool debug = false;      // DMRG_QOPS_DEBUG: warm-up sector-coverage lines + per-bond [PLAN]
                              // host-memory breakdown dumps

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "common/matrix.hpp"
+#include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "qops/qops.hpp"
 
 // Dot-transfer blocks: build a renormalized block's operators as DOT-TRANSFER BLOCKS,
@@ -39,6 +40,10 @@ struct Fac {
     const BlockSparseOp* src = nullptr;
     DenseMatrix dot; // 4 × 4 (on the centre site)
     double coeff = 1.0;
+    // Spin ranks (doubled) of block, dot and their coupled product (see SContrib); 0 in U1 mode.
+    // Factors are merged by dot on insert; in SU(2) mode the ranks are part of that merge key.
+    int two_k_src = 0, two_k_dot = 0, two_k_out = 0;
+    bool hc_pair = false; // the literal-transpose partner of a rank-0 cross term (SContrib::hc_pair)
     // Borrowed operand carries an OPEN (-1)^{N_L} ket scale (the sys JW parity the fold used to
     // bake into the block via ·PX): the fac means (src·PX) ⊗ dot with `dot` kept PURE. The µ
     // emission realizes it as the Quad's odd flag plus a dot·oP copy (odd's (-1)^{N_L+N_c1}
@@ -56,7 +61,7 @@ struct Fac {
 struct DotOp {
     int M = 0;                         // block dimension
     std::vector<SecRange> secs;        // block (M-dim) sector ranges (bra == ket basis)
-    std::array<BlockSparseOp, 16> blk; // blk[a*4+b] = O_{ab} (block-sparse, M×M)
+    std::array<BlockSparseOp, 16> blk; // blk[dot_pair(a, b)] = O_{ab} (block-sparse, M×M)
     std::vector<Fac> facs;             // (block,dot) factors (only if with_factors)
     // Device-resident matvec forming: when set, addf builds each factor's block as a ZERO-filled shell
     // (bs_axpy_shell — structure, no host reduction) instead of materializing Σ coeff·B. Used for the
@@ -64,9 +69,9 @@ struct DotOp {
     // bs_axpy is skipped, only the shape is kept for the plan. The trivial identity-extension fac (= a
     // single stored op, uploaded not formed) is built BEFORE this is set, so it stays materialized.
     bool shell_mode = false;
-    bool has(int a, int b) const { return blk[a * 4 + b].nblocks() > 0; }
+    bool has(int a, int b) const { return blk[dot_pair(a, b)].nblocks() > 0; }
     DenseMatrix dense(int a, int b) const { // reconstruct the (a,b) M×M block, dense
-        return blk[a * 4 + b].to_dense(secs, M, secs, M);
+        return blk[dot_pair(a, b)].to_dense(secs, M, secs, M);
     }
 };
 

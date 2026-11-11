@@ -3,12 +3,15 @@
 // (per-op, bond-batched, factor-form, device-resident) that the qops_gpu_renorm test gates
 // bit-exact against it. Consumers: qops.cpp (grow), dotblocks_build.cpp (fused build+project),
 // tests (the GPU ladder).
+#include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "qops/dotblocks.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <map>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -25,13 +28,13 @@ namespace dmrg {
 // indexes the kept-basis sectors. Used by the projection pass AND by the fused-grow build path.
 BlockSparseOp trunc_dot_bs(const DotOp& O, const BlockC& C) {
     BlockSparseOp R;
-    for (int a = 0; a < 4; ++a) {
+    for (int a = 0; a < n_dot_states(); ++a) {
         const BlockSparseOp CaT = bs_transpose(C.slice[a]); // (kept × block)
-        for (int b = 0; b < 4; ++b) {
+        for (int b = 0; b < n_dot_states(); ++b) {
             if (!O.has(a, b))
                 continue;
-            const BlockSparseOp T = bs_matmul(O.blk[a * 4 + b], C.slice[b]); // (block × kept)
-            bs_axpy(R, bs_matmul(CaT, T), 1.0);                              // (kept × kept)
+            const BlockSparseOp T = bs_matmul(O.blk[dot_pair(a, b)], C.slice[b]); // (block × kept)
+            bs_axpy(R, bs_matmul(CaT, T), 1.0);                                   // (kept × kept)
         }
     }
     return R;
@@ -142,13 +145,13 @@ static BlockSparseOp bs_matmul_gpu(const BlockSparseOp& A, const BlockSparseOp& 
 // the qops_gpu_renorm test against the CPU trunc_dot_bs.
 BlockSparseOp trunc_dot_bs_gpu(const DotOp& O, const BlockC& C) {
     BlockSparseOp R;
-    for (int a = 0; a < 4; ++a) {
+    for (int a = 0; a < n_dot_states(); ++a) {
         const BlockSparseOp CaT = bs_transpose(C.slice[a]); // (kept × block)
-        for (int b = 0; b < 4; ++b) {
+        for (int b = 0; b < n_dot_states(); ++b) {
             if (!O.has(a, b))
                 continue;
-            const BlockSparseOp T = bs_matmul_gpu(O.blk[a * 4 + b], C.slice[b]); // (block × kept)
-            bs_axpy(R, bs_matmul_gpu(CaT, T), 1.0);                              // (kept × kept)
+            const BlockSparseOp T = bs_matmul_gpu(O.blk[dot_pair(a, b)], C.slice[b]); // (block × kept)
+            bs_axpy(R, bs_matmul_gpu(CaT, T), 1.0);                                   // (kept × kept)
         }
     }
     return R;
@@ -165,17 +168,17 @@ BlockSparseOp trunc_dot_bs_gpu(const DotOp& O, const BlockC& C) {
 std::vector<BlockSparseOp> trunc_dot_bs_gpu_batch(const std::vector<const DotOp*>& ops, const BlockC& C) {
     const int nop = static_cast<int>(ops.size());
     std::array<BlockSparseOp, 4> CaT; // (kept × block) per dot-state, transposed once
-    for (int a = 0; a < 4; ++a)
+    for (int a = 0; a < n_dot_states(); ++a)
         CaT[a] = bs_transpose(C.slice[a]);
 
     // STAGE A: T[(oi,ab)] = O.blk[ab] · C.slice[b], block-sparse over (block-bra, kept-ket). One batch.
     std::size_t nA = 0;
     for (int oi = 0; oi < nop; ++oi)
-        for (int a = 0; a < 4; ++a)
-            for (int b = 0; b < 4; ++b) {
+        for (int a = 0; a < n_dot_states(); ++a)
+            for (int b = 0; b < n_dot_states(); ++b) {
                 if (!ops[oi]->has(a, b))
                     continue;
-                const BlockSparseOp& Oab = ops[oi]->blk[a * 4 + b];
+                const BlockSparseOp& Oab = ops[oi]->blk[dot_pair(a, b)];
                 const BlockSparseOp& Cb = C.slice[b];
                 for (int i = 0; i < Oab.nblocks(); ++i)
                     for (int j = 0; j < Cb.nblocks(); ++j)
@@ -189,11 +192,11 @@ std::vector<BlockSparseOp> trunc_dot_bs_gpu_batch(const std::vector<const DotOp*
     std::vector<std::array<int, 4>> tagA; // (oi, ab, T-bra, T-ket)
     tagA.reserve(nA);
     for (int oi = 0; oi < nop; ++oi)
-        for (int a = 0; a < 4; ++a)
-            for (int b = 0; b < 4; ++b) {
+        for (int a = 0; a < n_dot_states(); ++a)
+            for (int b = 0; b < n_dot_states(); ++b) {
                 if (!ops[oi]->has(a, b))
                     continue;
-                const BlockSparseOp& Oab = ops[oi]->blk[a * 4 + b];
+                const BlockSparseOp& Oab = ops[oi]->blk[dot_pair(a, b)];
                 const BlockSparseOp& Cb = C.slice[b];
                 for (int i = 0; i < Oab.nblocks(); ++i)
                     for (int j = 0; j < Cb.nblocks(); ++j) {
@@ -201,7 +204,7 @@ std::vector<BlockSparseOp> trunc_dot_bs_gpu_batch(const std::vector<const DotOp*
                             continue;
                         outA.emplace_back(Oab.blk[i].rows(), Cb.blk[j].cols(), 0.0);
                         push_gemm(batchA, 1.0, Oab.blk[i], Cb.blk[j], outA.back());
-                        tagA.push_back({oi, a * 4 + b, Oab.bra[i], Cb.ket[j]});
+                        tagA.push_back({oi, dot_pair(a, b), Oab.bra[i], Cb.ket[j]});
                     }
             }
     {
@@ -294,19 +297,33 @@ static double oddl_wx(const Fac& f, int ket, double w, const std::vector<signed 
     return psgn[static_cast<std::size_t>(ket)] < 0 ? -w : w;
 }
 
+// The factor projections below evaluate Cᵀ O C in two stages, T^a = Σ_{f,b} w·f.block·C_b then
+// R = Σ_a C_aᵀ·T^a; the sums over the dot ket b and over the block ket sector happen before the
+// kept bra sector is known. The SU(2) scalar of a (block sector pair, dot transition, kept sector
+// pair) GEMM chain (block_dot_factor) depends on all of these, so in that mode the stage-A
+// intermediates must stay resolved by b and by block ket sector, with the scalar as the stage-B
+// GEMM alpha. Until that exists the projections refuse the mode rather than mis-weight.
+namespace {
+void require_u1_projection(const char* what) {
+    if (sym_mode() == SymMode::SU2)
+        throw std::runtime_error(std::string("qops: ") + what + " is not available in SU(2) mode yet");
+}
+} // namespace
+
 BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs,
                                  const BlockC& C,
                                  const std::vector<SecRange>* block_secs) {
+    require_u1_projection("the factor projection");
     const std::vector<signed char> psgn = oddl_psgn(block_secs);
     std::array<BlockSparseOp, 4> CaT;
-    for (int a = 0; a < 4; ++a)
+    for (int a = 0; a < n_dot_states(); ++a)
         CaT[a] = bs_transpose(C.slice[a]);
 
     // STAGE A: T^a (block-bra, kept-ket) += w · f.block · C.slice[b],  w = f.coeff·f.dot(a,b).
     std::size_t nA = 0;
     for (const Fac& f : facs)
-        for (int a = 0; a < 4; ++a)
-            for (int b = 0; b < 4; ++b) {
+        for (int a = 0; a < n_dot_states(); ++a)
+            for (int b = 0; b < n_dot_states(); ++b) {
                 if (f.coeff * f.dot(a, b) == 0.0)
                     continue;
                 const BlockSparseOp& Cb = C.slice[b];
@@ -322,8 +339,8 @@ BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs,
     std::vector<std::array<int, 3>> tagA; // (a, T-bra, T-ket)
     tagA.reserve(nA);
     for (const Fac& f : facs)
-        for (int a = 0; a < 4; ++a)
-            for (int b = 0; b < 4; ++b) {
+        for (int a = 0; a < n_dot_states(); ++a)
+            for (int b = 0; b < n_dot_states(); ++b) {
                 const double w = f.coeff * f.dot(a, b);
                 if (w == 0.0)
                     continue;
@@ -346,7 +363,7 @@ BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs,
     for (std::size_t t = 0; t < outA.size(); ++t)
         acc_into(Tacc[tagA[t][0]], std::pair<int, int>{tagA[t][1], tagA[t][2]}, std::move(outA[t]));
     std::array<BlockSparseOp, 4> T;
-    for (int a = 0; a < 4; ++a)
+    for (int a = 0; a < n_dot_states(); ++a)
         for (auto& kv : Tacc[a]) {
             T[a].bra.push_back(kv.first.first);
             T[a].ket.push_back(kv.first.second);
@@ -355,7 +372,7 @@ BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs,
 
     // STAGE B: R (kept,kept) += C.slice[a]^T · T^a.
     std::size_t nB = 0;
-    for (int a = 0; a < 4; ++a)
+    for (int a = 0; a < n_dot_states(); ++a)
         for (int i = 0; i < CaT[a].nblocks(); ++i)
             for (int j = 0; j < T[a].nblocks(); ++j)
                 if (CaT[a].ket[i] == T[a].bra[j])
@@ -366,7 +383,7 @@ BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs,
     batchB.reserve(nB);
     std::vector<std::pair<int, int>> tagB;
     tagB.reserve(nB);
-    for (int a = 0; a < 4; ++a) {
+    for (int a = 0; a < n_dot_states(); ++a) {
         const BlockSparseOp& Cat = CaT[a];
         const BlockSparseOp& t = T[a];
         for (int i = 0; i < Cat.nblocks(); ++i)
@@ -403,18 +420,19 @@ BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs,
 std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std::vector<Fac>*>& ops,
                                                     const std::vector<SecRange>* block_secs,
                                                     const BlockC& C) {
+    require_u1_projection("the batched factor projection");
     const std::vector<signed char> psgn = oddl_psgn(block_secs);
     const int nop = static_cast<int>(ops.size());
     std::array<BlockSparseOp, 4> CaT;
-    for (int a = 0; a < 4; ++a)
+    for (int a = 0; a < n_dot_states(); ++a)
         CaT[a] = bs_transpose(C.slice[a]);
 
     // STAGE A: T[(oi,a)] (block-bra, kept-ket) += w · f.block · C.slice[b],  w = f.coeff·f.dot(a,b).
     std::size_t nA = 0;
     for (int oi = 0; oi < nop; ++oi)
         for (const Fac& f : *ops[oi])
-            for (int a = 0; a < 4; ++a)
-                for (int b = 0; b < 4; ++b) {
+            for (int a = 0; a < n_dot_states(); ++a)
+                for (int b = 0; b < n_dot_states(); ++b) {
                     if (f.coeff * f.dot(a, b) == 0.0)
                         continue;
                     const BlockSparseOp& Cb = C.slice[b];
@@ -431,8 +449,8 @@ std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std:
     tagA.reserve(nA);
     for (int oi = 0; oi < nop; ++oi)
         for (const Fac& f : *ops[oi])
-            for (int a = 0; a < 4; ++a)
-                for (int b = 0; b < 4; ++b) {
+            for (int a = 0; a < n_dot_states(); ++a)
+                for (int b = 0; b < n_dot_states(); ++b) {
                     const double w = f.coeff * f.dot(a, b);
                     if (w == 0.0)
                         continue;
@@ -524,6 +542,7 @@ std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std:
 std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const std::vector<Fac>*>& ops,
                                                          const std::vector<SecRange>* block_secs,
                                                          const BlockC& C) {
+    require_u1_projection("the resident factor projection");
     const std::vector<signed char> psgn = oddl_psgn(block_secs);
     const int nop = static_cast<int>(ops.size());
     std::vector<BlockSparseOp> Rs(nop);
@@ -571,9 +590,9 @@ std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const
             const int oi = hi;
             int fid = 0;
             for (const Fac& f : *ops[oi]) {
-                for (int b = 0; b < 4; ++b) {
+                for (int b = 0; b < n_dot_states(); ++b) {
                     bool need = false;
-                    for (int a = 0; a < 4; ++a)
+                    for (int a = 0; a < n_dot_states(); ++a)
                         if (f.coeff * f.dot(a, b) != 0.0) {
                             need = true;
                             break;
@@ -639,8 +658,8 @@ std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const
         for (int oi = lo; oi < hi; ++oi) {
             int fid = 0;
             for (const Fac& f : *ops[oi]) {
-                for (int a = 0; a < 4; ++a)
-                    for (int b = 0; b < 4; ++b) {
+                for (int a = 0; a < n_dot_states(); ++a)
+                    for (int b = 0; b < n_dot_states(); ++b) {
                         const double w0 = f.coeff * f.dot(a, b);
                         if (w0 == 0.0)
                             continue;

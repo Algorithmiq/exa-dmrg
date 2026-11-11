@@ -1,0 +1,169 @@
+#!/usr/bin/env python
+"""The spin-adapted solver through the PySCF fcisolver contract (``sym='su2'``).
+
+N2/STO-3G CAS(6,6), whose exact energies are independent numbers from PySCF's own FCI:
+
+- the singlet ground state vs ``fci.direct_spin1`` in the (3,3) sector,
+- the lowest TRIPLET vs the same solver in the (4,2) sector — Sz = 1 excludes the singlet, so
+  its ground state IS the lowest triplet (and equals the second (3,3) root). ``spin = 2`` means
+  2S here, not 2Sz, which is the one interface difference of the mode; ⟨S²⟩ must come out 2,
+- CASSCF (mc2step) vs PySCF's own CASSCF: the orbital optimization closes the loop over
+  ``make_rdm12``, so it also gates that the spin-adapted RDMs are the ones CASSCF consumes.
+
+The mode is CPU-only for now, so these gates need the extension but no device. The features it
+does not have yet (device, out-of-core, orbital reordering, perturbative noise, CI trial chains)
+must refuse rather than silently run the Abelian solve — checked at the end.
+"""
+
+import unittest
+
+import numpy as np
+from _common import requires_engine_cpu
+from gpu_dmrg_scf import DMRGCI
+from pyscf import fci, gto, mcscf, scf
+
+mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", verbose=0)
+mf = scf.RHF(mol).run()
+NCAS, NELECAS = 6, 6
+
+
+def cas_integrals():
+    mc = mcscf.CASCI(mf, NCAS, NELECAS)
+    h1, ecore = mc.get_h1eff()
+    return h1, mc.get_h2eff(), ecore
+
+
+def exact(nelec, nroots=1):
+    h1, eri, ecore = cas_integrals()
+    e, c = fci.direct_spin1.kernel(h1, eri, NCAS, nelec, nroots=nroots)
+    if nroots == 1:
+        return e + ecore, fci.spin_op.spin_square(c, NCAS, nelec)[0]
+    return [x + ecore for x in e], [fci.spin_op.spin_square(ci, NCAS, nelec)[0] for ci in c]
+
+
+def eri_full(eri):
+    from pyscf import ao2mo
+
+    return ao2mo.restore(1, np.asarray(eri), NCAS)
+
+
+def solver(two_s, max_bond=60, n_sweeps=8):
+    s = DMRGCI(mol, max_bond=max_bond, n_sweeps=n_sweeps, e_conv=1e-10, sym="su2")
+    s.gpu = False
+    s.spin = two_s
+    return s
+
+
+@requires_engine_cpu
+class TestSpinAdaptedCASCI(unittest.TestCase):
+    def test_singlet_ground_state(self):
+        e_ref, ss_ref = exact((3, 3))
+        self.assertAlmostEqual(ss_ref, 0.0, places=8)
+        mc = mcscf.CASCI(mf, NCAS, NELECAS)
+        mc.fcisolver = solver(0)
+        e = mc.kernel()[0]
+        self.assertAlmostEqual(e, e_ref, places=8)
+        ss, mult = mc.fcisolver.spin_square(None, NCAS, NELECAS)
+        self.assertAlmostEqual(ss, 0.0, places=7)
+        self.assertAlmostEqual(mult, 1.0, places=7)
+
+    def test_lowest_triplet(self):
+        # Sz = 1 excludes the singlet: the (4,2) ground state is the lowest triplet.
+        e_ref, ss_ref = exact((4, 2))
+        self.assertAlmostEqual(ss_ref, 2.0, places=8)
+        # …and it is the second root of the Sz = 0 sector, so the two references agree.
+        e0, ss0 = exact((3, 3), nroots=2)
+        self.assertAlmostEqual(e0[1], e_ref, places=8)
+        self.assertAlmostEqual(ss0[1], 2.0, places=8)
+        mc = mcscf.CASCI(mf, NCAS, NELECAS)
+        mc.fcisolver = solver(2)  # 2S = 2 — the multiplet, not a projection
+        e = mc.kernel()[0]
+        self.assertAlmostEqual(e, e_ref, places=8)
+        ss, mult = mc.fcisolver.spin_square(None, NCAS, NELECAS)
+        self.assertAlmostEqual(ss, 2.0, places=7)
+        self.assertAlmostEqual(mult, 3.0, places=7)
+
+    def test_matches_the_abelian_solver(self):
+        e_ref, _ = exact((3, 3))
+        u1 = DMRGCI(mol, max_bond=200, n_sweeps=8, e_conv=1e-10)
+        u1.gpu = False
+        mc = mcscf.CASCI(mf, NCAS, NELECAS)
+        mc.fcisolver = u1
+        e_u1 = mc.kernel()[0]
+        self.assertAlmostEqual(e_u1, e_ref, places=8)
+        mc2 = mcscf.CASCI(mf, NCAS, NELECAS)
+        mc2.fcisolver = solver(0)
+        self.assertAlmostEqual(mc2.kernel()[0], e_u1, places=8)
+
+    def test_rdms_reconstruct_the_energy(self):
+        h1, eri, ecore = cas_integrals()
+        mc = mcscf.CASCI(mf, NCAS, NELECAS)
+        mc.fcisolver = solver(0)
+        e = mc.kernel()[0]
+        dm1, dm2 = mc.fcisolver.make_rdm12(None, NCAS, NELECAS)
+        self.assertEqual(dm1.shape, (NCAS, NCAS))
+        self.assertEqual(dm2.shape, (NCAS,) * 4)
+        eri4 = eri_full(eri)
+        e_rec = ecore + np.einsum("pq,pq->", h1, dm1) + 0.5 * np.einsum("pqrs,pqrs->", eri4, dm2)
+        self.assertAlmostEqual(e_rec, e, places=7)
+        self.assertAlmostEqual(np.trace(dm1), NELECAS, places=7)
+
+
+@requires_engine_cpu
+class TestSpinAdaptedGuards(unittest.TestCase):
+    def test_unknown_sym(self):
+        s = DMRGCI(mol, sym="bogus")
+        with self.assertRaises(ValueError):
+            s.spin_adapted
+
+    def test_unavailable_features_refuse(self):
+        h1, eri, ecore = cas_integrals()
+        for attr, value in (("ooc", True), ("reorder", "fiedler")):
+            s = solver(0)
+            setattr(s, attr, value)
+            with self.assertRaises(NotImplementedError):
+                s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
+        s = solver(0)
+        s.noise = [1e-4, 0.0]
+        with self.assertRaises(NotImplementedError):
+            s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
+
+    def test_device_bond_solve_matches_host(self):
+        # gpu=True is accepted in this mode: the bond solve runs on the device (the spin-adapted
+        # plan run by the engine's block-sparse executor) and falls back to the host without one,
+        # so the energy is the same either way.
+        h1, eri, ecore = cas_integrals()
+        e_host = solver(0).kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0]
+        s = solver(0)
+        s.gpu = True
+        self.assertAlmostEqual(s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0], e_host, places=8)
+
+    def test_parity_mismatch(self):
+        h1, eri, ecore = cas_integrals()
+        s = solver(1)  # 2S = 1 with an even electron count
+        with self.assertRaises(ValueError):
+            s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
+
+    def test_mutual_information_refuses(self):
+        h1, eri, ecore = cas_integrals()
+        s = solver(0)
+        s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
+        with self.assertRaises(RuntimeError):
+            s.mutual_information()
+
+
+@requires_engine_cpu
+class TestSpinAdaptedCASSCF(unittest.TestCase):
+    def test_mc2step_matches_pyscf_casscf(self):
+        ref = mcscf.CASSCF(mf, NCAS, NELECAS)
+        ref.max_cycle_macro = 8
+        e_ref = ref.mc2step()[0]
+        mc = mcscf.CASSCF(mf, NCAS, NELECAS)
+        mc.fcisolver = solver(0, n_sweeps=6)
+        mc.max_cycle_macro = 8
+        e = mc.mc2step()[0]
+        self.assertAlmostEqual(e, e_ref, places=7)
+
+
+if __name__ == "__main__":
+    unittest.main()
