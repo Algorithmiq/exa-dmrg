@@ -16,6 +16,7 @@
 #include "common/fcidump.hpp"
 #include "common/linalg.hpp"
 #include "common/symmetry.hpp"
+#include "qops/config.hpp"
 #include "qops/grow_su2.hpp"
 #include "qops/matvec_su2.hpp"
 #include "qops/plan_su2.hpp"
@@ -165,39 +166,66 @@ int main(int argc, char** argv) {
             // Device forming: the same bond with its complementary factors as shells the device
             // forms from the stored operators. The preconditioner diagonal must equal the
             // materialized one, and the device σ must equal the host application of the
-            // materialized Hamiltonian, in every target sector.
-            unsigned long seed = 0x2545f4914f6cdd1dUL;
-            double worst_sig = 0.0, worst_diag = 0.0;
-            int nsec = 0, nformed = 0;
-            for (int n = 1; n <= 9; ++n)
-                for (int two_s = n % 2; two_s <= n; two_s += 2) {
-                    const SU2Heff hm = build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s});
-                    const SU2Heff hf = build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s}, /*device_forming=*/true);
-                    DotBlockVec psi = canonical_psi_su2(hm);
-                    if (psi.empty())
-                        continue;
-                    CHECK(hf.shells && !hf.forms.empty());
-                    nformed = static_cast<int>(hf.forms.size());
-                    worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(hf)));
-                    randomize(psi, seed);
-                    const DotBlockVec ref = apply_su2(hm, psi);
-                    SU2DevicePlan d = make_plan_su2(hf, 4096);
-                    CHECK(!d.plan.form.empty());
-                    GpuCompBs exec(d.plan, nullptr);
-                    std::vector<double> P = d.pack(psi), S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
-                    exec.apply(P.data(), S.data());
-                    worst_sig = std::fmax(worst_sig, maxdiff(ref, d.unpack(S)));
-                    ++nsec;
-                }
-            std::printf("  Li device forming: %d sectors, %d formed blocks, worst σ deviation %.3e, "
-                        "worst diagonal deviation %.3e\n",
-                        nsec,
-                        nformed,
-                        worst_sig,
-                        worst_diag);
-            CHECK(nsec >= 5);
-            CHECK(worst_sig < 1e-10);
-            CHECK(worst_diag < 1e-12);
+            // materialized Hamiltonian, in every target sector — with one reduction per (shell
+            // block, source block), with the stacks split between GEMMs and reductions by size,
+            // and with every stack as a GEMM (all in one pass; in passes that break between stacks
+            // under a small budget; in pieces of one source and one output under a budget smaller
+            // than any block).
+            const QopsConfig cfg0 = qops_cfg();
+            struct Mode {
+                const char* name;
+                int stack;
+                long budget;
+            };
+            for (const Mode& mode : {Mode{"per entry", 0, cfg0.stack_budget_doubles},
+                                     Mode{"stacked, auto", 1, cfg0.stack_budget_doubles},
+                                     Mode{"stacked, all GEMM", 2, cfg0.stack_budget_doubles},
+                                     Mode{"stacked, small passes", 2, 64},
+                                     Mode{"stacked, one-block pieces", 2, 1}}) {
+                QopsConfig c = cfg0;
+                c.su2_form_stack = mode.stack;
+                c.stack_budget_doubles = mode.budget;
+                qops_cfg_set(c);
+                unsigned long seed = 0x2545f4914f6cdd1dUL;
+                double worst_sig = 0.0, worst_diag = 0.0;
+                int nsec = 0;
+                std::size_t nformed = 0;
+                for (int n = 1; n <= 9; ++n)
+                    for (int two_s = n % 2; two_s <= n; two_s += 2) {
+                        const SU2Heff hm = build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s});
+                        const SU2Heff hf = build_heff_su2(L, 2, R, 3, ints, SZ{n, two_s}, /*device_forming=*/true);
+                        DotBlockVec psi = canonical_psi_su2(hm);
+                        if (psi.empty())
+                            continue;
+                        CHECK(hf.shells && (mode.stack ? !hf.stacks.empty() : !hf.forms.empty()));
+                        CHECK(mode.stack ? hf.forms.empty() : hf.stacks.empty());
+                        worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(hf)));
+                        randomize(psi, seed);
+                        const DotBlockVec ref = apply_su2(hm, psi);
+                        SU2DevicePlan d = make_plan_su2(hf, 4096);
+                        CHECK(mode.stack == 2 ? !d.plan.sform.empty() && d.plan.form.empty()
+                                              : !d.plan.form.empty() || !d.plan.sform.empty());
+                        nformed = 0;
+                        for (char f : d.plan.op_formed)
+                            nformed += f != 0;
+                        GpuCompBs exec(d.plan, nullptr);
+                        std::vector<double> P = d.pack(psi), S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
+                        exec.apply(P.data(), S.data());
+                        worst_sig = std::fmax(worst_sig, maxdiff(ref, d.unpack(S)));
+                        ++nsec;
+                    }
+                std::printf("  Li device forming (%s): %d sectors, %zu formed blocks, worst σ deviation %.3e, "
+                            "worst diagonal deviation %.3e\n",
+                            mode.name,
+                            nsec,
+                            nformed,
+                            worst_sig,
+                            worst_diag);
+                CHECK(nsec >= 5);
+                CHECK(worst_sig < 1e-10);
+                CHECK(worst_diag < 1e-12);
+            }
+            qops_cfg_set(cfg0);
             // the device Davidson on the formed Hamiltonian reaches the same ground state
             const SU2Heff hf = build_heff_su2(L, 2, R, 3, ints, SZ{3, 1}, true);
             DotBlockVec devf = canonical_psi_su2(hf);

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_map>
 
 #include "common/symmetry.hpp"
 #include "dotblocks_internal.hpp"
@@ -567,7 +568,9 @@ std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
     const std::vector<SContrib>& recipe,
     const std::vector<DenseMatrix>& dots,
     const BSBlock& bx,
-    std::map<const double*, std::vector<SU2FormEntry>>* forms) {
+    std::map<const double*, std::vector<SU2FormEntry>>* forms,
+    std::vector<SU2StackForm>* stacks,
+    const std::vector<char>* live) {
     // Pass 1: group the contributions by output operator and factor identity, in order of first
     // appearance (the merge key: dot, ranks, partner class — (Σ_k w_k B_k) ⊗ D is one factor only
     // when every B_k has the same rank, since the projection's recoupling scalar is evaluated per
@@ -591,9 +594,64 @@ std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
         groups[static_cast<std::size_t>(it->second)].cs.push_back(&c);
     }
     auto parity = [&](int sec) { return bx.secs[static_cast<std::size_t>(sec)].q.is_odd() ? -1.0 : 1.0; };
+    // One shell contribution: contribution c's stored block x lands on the shell block (ob, ok) —
+    // the adjoint and the partner each transpose once — with the weight w carrying the parities
+    // and the adjoint's per-block scale.
+    struct Hit {
+        int ob, ok;
+        bool tr;
+        double w;
+    };
+    auto hit = [&](const SContrib& c, int x) {
+        const BlockSparseOp& src = *c.src;
+        const int sb = src.bra[static_cast<std::size_t>(x)], sk = src.ket[static_cast<std::size_t>(x)];
+        double w = c.w;
+        if (c.parBra)
+            w *= parity(sb);
+        if (c.parKet)
+            w *= parity(sk);
+        if (c.tr)
+            w *= c_adj(bx.secs[static_cast<std::size_t>(sk)].q.two_sz,
+                       bx.secs[static_cast<std::size_t>(sb)].q.two_sz,
+                       c.two_k_src);
+        const bool tr = c.tr != c.hc_pair;
+        return Hit{tr ? sk : sb, tr ? sb : sk, tr, w};
+    };
+    // Stacked forming: one builder per factor class (the group key without the output key) and
+    // shell sector pair. The groups below register the shell blocks as rows and the source blocks
+    // as columns, and append each weight to its row; the dense W is assembled at the end, when
+    // the column count of every builder is known, summing a row's weights in recipe order. A
+    // source block of one class always lands in the same builder (its sector pair follows from
+    // the block and the transpose), so its column is cached per (class, source operator) and
+    // looked up once per contribution, not once per block.
+    const long nsec = static_cast<long>(bx.secs.size());
+    auto pair_key = [nsec](int ob, int ok) { return static_cast<long>(ob) * nsec + ok; };
+    struct Builder {
+        int rows, cols;
+        std::vector<const double*> out;
+        std::vector<const double*> src;
+        std::vector<char> tr;
+        std::vector<std::vector<std::pair<int, double>>> wrow; // per row: (column, weight)
+    };
+    std::vector<Builder> builders;
+    std::map<std::tuple<int, int, int, int, int, bool>, int> cidx; // factor class → index
+    std::vector<std::unordered_map<long, int>> cbld;               // per class: sector pair → builder
+    // per class: source operator → column per (block, transpose), −1 until registered
+    std::vector<std::unordered_map<const BlockSparseOp*, std::vector<int>>> ccol;
+    // per shell block of the current group (in the shell's block order): its (builder, row), or
+    // (-1, -1) while no nonzero contribution has reached it
+    std::vector<std::pair<int, int>> brow;
+    // the shell block of a sector pair: a short linear scan (a factor has few blocks)
+    auto find_blk = [](const BlockSparseOp& sh, int ob, int ok) {
+        for (int i = 0; i < sh.nblocks(); ++i)
+            if (sh.bra[static_cast<std::size_t>(i)] == ob && sh.ket[static_cast<std::size_t>(i)] == ok)
+                return i;
+        return -1;
+    };
     // Pass 2: one factor per group.
     std::map<std::pair<int, std::array<int, 4>>, DotOp> out;
-    for (const Group& g : groups) {
+    for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+        const Group& g = groups[gi];
         DotOp& O = out[{g.family, g.key}];
         if (O.secs.empty()) {
             O.secs = bx.secs;
@@ -612,7 +670,7 @@ std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
             O.facs.push_back(std::move(nf));
             continue;
         }
-        if (!forms) {
+        if (!forms && !stacks) {
             // The effective block operator of each contribution: the stored one with the sector
             // parities on ITS bra / ket side (the flags anchor to the stored matrix), then its
             // adjoint tensor when `tr` — the parity sign is a sector constant, so it commutes with
@@ -634,36 +692,41 @@ std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
             O.facs.push_back(std::move(nf));
             continue;
         }
-        // A shell: per contribution and stored block, the effective (bra, ket) sectors — the
-        // adjoint and the partner each transpose once — and the weight with the parities and the
-        // adjoint's per-block scale; the block diagonal (bra == ket, unchanged by a transpose)
-        // accumulates on the host for the preconditioner, the values are the device's.
+        // A shell: per contribution and stored block, the shell block it lands on (Hit); the
+        // block diagonal (bra == ket, unchanged by a transpose) accumulates on the host for the
+        // preconditioner, the values are the device's.
         BlockSparseOp& sh = nf.block;
         std::vector<std::vector<SU2FormEntry>> entries;
+        brow.clear();
+        int cls = -1;
+        if (stacks) {
+            const auto ck = std::make_tuple(g.family, g.did, g.two_k_src, g.two_k_dot, g.two_k_out, g.hc_pair);
+            auto it = cidx.find(ck);
+            if (it == cidx.end()) {
+                it = cidx.emplace(ck, static_cast<int>(cbld.size())).first;
+                cbld.emplace_back();
+                ccol.emplace_back();
+            }
+            cls = it->second;
+        }
         for (const SContrib* cp : g.cs) {
             const SContrib& c = *cp;
             const BlockSparseOp& src = *c.src;
+            std::vector<int>* scol = nullptr; // this source's columns, (block, transpose) → column
+            if (stacks)
+                scol = &ccol[static_cast<std::size_t>(cls)]
+                            .try_emplace(c.src, static_cast<std::size_t>(2 * src.nblocks()), -1)
+                            .first->second;
             for (int x = 0; x < src.nblocks(); ++x) {
-                const int sb = src.bra[static_cast<std::size_t>(x)], sk = src.ket[static_cast<std::size_t>(x)];
-                double w = c.w;
-                if (c.parBra)
-                    w *= parity(sb);
-                if (c.parKet)
-                    w *= parity(sk);
-                if (c.tr)
-                    w *= c_adj(bx.secs[static_cast<std::size_t>(sk)].q.two_sz,
-                               bx.secs[static_cast<std::size_t>(sb)].q.two_sz,
-                               c.two_k_src);
-                const bool tr = c.tr != c.hc_pair;
-                const int ob = tr ? sk : sb, ok = tr ? sb : sk;
+                const Hit h = hit(c, x);
+                if (live && (!(*live)[static_cast<std::size_t>(h.ob)] || !(*live)[static_cast<std::size_t>(h.ok)]))
+                    continue; // a block no wavefunction of the bond reaches
+                const int ob = h.ob, ok = h.ok;
+                const bool tr = h.tr;
+                const double w = h.w;
                 const int rows = bx.secs[static_cast<std::size_t>(ob)].len,
                           cols = bx.secs[static_cast<std::size_t>(ok)].len;
-                int b = -1;
-                for (int i = 0; i < sh.nblocks(); ++i)
-                    if (sh.bra[static_cast<std::size_t>(i)] == ob && sh.ket[static_cast<std::size_t>(i)] == ok) {
-                        b = i;
-                        break;
-                    }
+                int b = find_blk(sh, ob, ok);
                 if (b < 0) {
                     sh.bra.push_back(ob);
                     sh.ket.push_back(ok);
@@ -671,6 +734,8 @@ std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
                     sh.vrows.push_back(rows);
                     sh.vcols.push_back(cols);
                     entries.emplace_back();
+                    if (stacks)
+                        brow.emplace_back(-1, -1);
                     b = sh.nblocks() - 1;
                 }
                 if (w == 0.0)
@@ -681,14 +746,61 @@ std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
                     for (int i = 0; i < d.rows(); ++i)
                         d(i, 0) += w * m(i, i);
                 }
+                if (stacks) {
+                    if ((tr ? m.cols() : m.rows()) != rows || (tr ? m.rows() : m.cols()) != cols)
+                        throw std::runtime_error("reduce_recipe_su2: a source block off its sector shape");
+                    std::pair<int, int>& at = brow[static_cast<std::size_t>(b)];
+                    if (at.first < 0) {
+                        const auto [bit, bnew] =
+                            cbld[static_cast<std::size_t>(cls)].try_emplace(pair_key(ob, ok),
+                                                                            static_cast<int>(builders.size()));
+                        if (bnew) {
+                            Builder nb;
+                            nb.rows = rows;
+                            nb.cols = cols;
+                            builders.push_back(std::move(nb));
+                        }
+                        Builder& B = builders[static_cast<std::size_t>(bit->second)];
+                        at = {bit->second, static_cast<int>(B.out.size())};
+                        B.out.push_back(sh.blk[static_cast<std::size_t>(b)].data().data());
+                        B.wrow.emplace_back();
+                    }
+                    Builder& B = builders[static_cast<std::size_t>(at.first)];
+                    int& col = (*scol)[static_cast<std::size_t>(2 * x + (tr ? 1 : 0))];
+                    if (col < 0) {
+                        col = static_cast<int>(B.src.size());
+                        B.src.push_back(m.data().data());
+                        B.tr.push_back(tr ? 1 : 0);
+                    }
+                    B.wrow[static_cast<std::size_t>(at.second)].emplace_back(col, w);
+                    continue;
+                }
                 entries[static_cast<std::size_t>(b)].push_back(
                     {m.data().data(), w, tr, rows, cols, m.rows(), m.cols()});
             }
         }
-        for (int b = 0; b < sh.nblocks(); ++b)
-            (*forms)[sh.blk[static_cast<std::size_t>(b)].data().data()] =
-                std::move(entries[static_cast<std::size_t>(b)]);
+        if (!stacks)
+            for (int b = 0; b < sh.nblocks(); ++b)
+                (*forms)[sh.blk[static_cast<std::size_t>(b)].data().data()] =
+                    std::move(entries[static_cast<std::size_t>(b)]);
         O.facs.push_back(std::move(nf));
+    }
+    if (!stacks)
+        return out;
+    for (Builder& B : builders) {
+        SU2StackForm f;
+        f.rows = B.rows;
+        f.cols = B.cols;
+        f.out = std::move(B.out);
+        f.src = std::move(B.src);
+        f.tr = std::move(B.tr);
+        f.W.assign(f.out.size() * f.src.size(), 0.0);
+        for (std::size_t g = 0; g < f.out.size(); ++g) {
+            for (const auto& [col, w] : B.wrow[g])
+                f.W[g * f.src.size() + static_cast<std::size_t>(col)] += w;
+            B.wrow[g] = {};
+        }
+        stacks->push_back(std::move(f));
     }
     return out;
 }

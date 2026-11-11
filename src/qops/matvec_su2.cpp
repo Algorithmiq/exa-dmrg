@@ -7,6 +7,7 @@
 
 #include "common/symmetry.hpp"
 #include "dotblocks_internal.hpp"
+#include "qops/config.hpp"
 #include "qops/explicit_su2.hpp"
 #include "qops/grow_su2.hpp"
 #include "qops/mpi.hpp"
@@ -26,7 +27,8 @@ SideOps reduce_side(SU2Heff& h,
                     const Integrals& ints,
                     const std::vector<int>& externals,
                     bool sysSide,
-                    bool device_forming) {
+                    bool device_forming,
+                    const std::vector<char>& live) {
     // the identity/parity operands live as long as the Hamiltonian: borrowed factors and the
     // forming recipe point into them
     h.keep.push_back(std::make_shared<BSBlock>(bs_block(X)));
@@ -40,7 +42,13 @@ SideOps reduce_side(SU2Heff& h,
     comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
     if (!sysSide)
         comp_PQ_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
-    auto ops = reduce_recipe_su2(recipe, dots, bx, device_forming ? &h.forms : nullptr);
+    const bool stacked = device_forming && qops_cfg().su2_form_stack != 0;
+    auto ops = reduce_recipe_su2(recipe,
+                                 dots,
+                                 bx,
+                                 device_forming && !stacked ? &h.forms : nullptr,
+                                 stacked ? &h.stacks : nullptr,
+                                 device_forming ? &live : nullptr);
     SideOps out;
     for (auto& [fk, O] : ops) {
         out.idx[fk] = static_cast<int>(h.ops.size());
@@ -75,9 +83,18 @@ SU2Heff build_heff_su2(const RenormBlock& L,
         sysExt.push_back(o);
     std::vector<int> envExt = L.e.orbs;
     envExt.push_back(c1);
+    // The block sectors a wavefunction of the target reaches (a device-formed shell needs no
+    // other block: no term reads it).
+    std::vector<char> liveL(L.secs.size(), 0), liveR(R.secs.size(), 0);
+    for (const CoupledEntry& a : h.cbL.e)
+        for (const CoupledEntry& b : h.cbR.e)
+            if (in_target_su2(a, b, target)) {
+                liveL[static_cast<std::size_t>(a.bsec)] = 1;
+                liveR[static_cast<std::size_t>(b.bsec)] = 1;
+            }
     // The two dot-extended blocks as factor lists (every family the bond needs).
-    const SideOps S = reduce_side(h, L, c1, ints, sysExt, /*sysSide=*/true, device_forming);
-    const SideOps E = reduce_side(h, R, c2, ints, envExt, /*sysSide=*/false, device_forming);
+    const SideOps S = reduce_side(h, L, c1, ints, sysExt, /*sysSide=*/true, device_forming, liveL);
+    const SideOps E = reduce_side(h, R, c2, ints, envExt, /*sysSide=*/false, device_forming, liveR);
     std::vector<int> sysOrbs = L.e.orbs;
     sysOrbs.push_back(c1);
     std::vector<int> envOrbs = R.e.orbs;

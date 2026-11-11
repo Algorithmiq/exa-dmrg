@@ -70,6 +70,20 @@ struct SU2FormEntry {
     int src_rows, src_cols;
 };
 
+// The stacked form of the device forming. Every shell block of one factor CLASS (the factors of
+// one family, dot and rank pattern — e.g. the complementary P'^k of all external pairs) and one
+// sector pair is a weighted sum over the same set of stored source blocks, so the class forms as
+// one GEMM, out_g += Σ_s W[g, s] · op(src_s), instead of one block reduction per (g, s) pair.
+// op(src) is the source block brought into the output's rows × cols layout (its transpose when
+// `tr`); every weight already carries the sector parities and the adjoint's per-block scale.
+struct SU2StackForm {
+    int rows = 0, cols = 0;
+    std::vector<const double*> out; // shell blocks, by their data pointer (as SU2Heff::forms)
+    std::vector<const double*> src; // stored source blocks
+    std::vector<char> tr;           // per source: op(src) = srcᵀ
+    std::vector<double> W;          // out.size() × src.size(), row-major
+};
+
 struct SU2Heff {
     SZ target;
     CoupledBasis cbL, cbR;              // the dot-extended coupled bases of sys and env
@@ -85,6 +99,8 @@ struct SU2Heff {
     // in place of uploading them. A factor that IS one stored operator borrows it. Such a
     // Hamiltonian cannot be applied on the host (apply_su2 refuses it).
     std::map<const double*, std::vector<SU2FormEntry>> forms;
+    // The same forming as stacked GEMMs (QopsConfig::su2_form_stack); `forms` stays empty then.
+    std::vector<SU2StackForm> stacks;
     std::vector<std::shared_ptr<BSBlock>> keep; // the identity/parity operands the recipes point into
     bool shells = false;
 };

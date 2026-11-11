@@ -12,7 +12,7 @@
 #include "common/site.hpp"  // SiteOperators (recipe signatures)
 #include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "qops/dotblocks.hpp"
-#include "qops/matvec_su2.hpp" // SU2FormEntry
+#include "qops/matvec_su2.hpp" // SU2FormEntry, SU2StackForm
 
 namespace dmrg {
 
@@ -315,12 +315,17 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
 // class); a merged factor of a single trivial contribution BORROWS its stored operator. With
 // `forms` set, every other factor is a compact SHELL (structure + block diagonals) and `forms`
 // receives, per shell block (its data pointer), the weighted reductions of stored blocks that
-// produce it (the device forming); otherwise it is materialized on the host.
+// produce it (the device forming); otherwise it is materialized on the host. With `stacks` set
+// instead, the shells' forming goes there as stacked GEMMs (SU2StackForm), one per factor class
+// and sector pair. `live` (per block sector) restricts the shells to the blocks between live
+// sectors — those a wavefunction can reach; the others are never read.
 std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
     const std::vector<SContrib>& recipe,
     const std::vector<DenseMatrix>& dots,
     const BSBlock& bx,
-    std::map<const double*, std::vector<SU2FormEntry>>* forms = nullptr);
+    std::map<const double*, std::vector<SU2FormEntry>>* forms = nullptr,
+    std::vector<SU2StackForm>* stacks = nullptr,
+    const std::vector<char>* live = nullptr);
 
 // The complementary-S forming recipe (Eq. 24), env/sys dot order. Env order: the JW parity lives
 // in the 4×4 dot → pure reduction (one transpose flag for X.A^T). Sys order: the dot folds the JW

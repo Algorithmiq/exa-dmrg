@@ -180,6 +180,12 @@ struct QopsConfig {
                                             // spin-adapted device grow's complementary S (it scales as
                                             // externals × pairs of the block — the grow's dominant host
                                             // transient at large K); 0 = the whole recipe in one pass.
+    int su2_form_stack = 1;                 // DMRG_QOPS_SU2_FORM_STACK: the spin-adapted device forming of the
+                                            // complementary factors as stacked GEMMs (one per factor class and
+                                            // sector pair) where the stack is large enough, per-entry reductions
+                                            // below; 2 = every stack as a GEMM (test mode); 0 = the per-entry
+                                            // forming of the recipe, one reduction per (shell block, source
+                                            // block) — the reference path.
     int gpu_dense = -1;                     // DMRG_QOPS_GPU_DENSE: run the decimation's ρ build and the White
                                             // prediction as device GEMM batches. -1 auto = when a call carries at
                                             // least kGpuDenseMinFlop of GEMM work (below that the host is faster and

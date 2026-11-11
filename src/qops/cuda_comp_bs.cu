@@ -1118,6 +1118,31 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 // its own. Measured: removing it moved ~60 s per sweep into the comp-S allreduce.
                 check_cuda(cudaDeviceSynchronize(), "sync form");
             }
+            if (!plan.sform.empty()) {
+                // The stacked forming: per class and sector pair one gather + GEMM + scatter. The
+                // storage orientation of a source composes with its own transpose, as above.
+                std::vector<GpuStackForm> sf(plan.sform.size());
+                for (std::size_t i = 0; i < plan.sform.size(); ++i) {
+                    const GpuCompBsPlan::SForm& f = plan.sform[i];
+                    GpuStackForm& g = sf[i];
+                    g.rows = f.rows;
+                    g.cols = f.cols;
+                    g.W = f.W.data();
+                    for (std::size_t c = 0; c < f.src_op.size(); ++c) {
+                        const std::size_t op = static_cast<std::size_t>(f.src_op[c]);
+                        g.src.push_back(op_dev[op]);
+                        g.tr.push_back((f.src_tr[c] != 0) != (op_tr_[op] != 0) ? 1 : 0);
+                    }
+                    for (int o : f.out_op)
+                        g.out.push_back(im.d_op + opoff[static_cast<std::size_t>(o)]);
+                }
+                const std::size_t budget =
+                    std::min<std::size_t>(static_cast<std::size_t>(std::max(1L, qops_cfg().stack_budget_doubles)),
+                                          gpu_free_vram_bytes() / sizeof(double) / 4);
+                gpu_stack_form(sf, budget);
+                check_cuda(cudaDeviceSynchronize(), "sync stack form");
+                gpu_stack_scratch_release();
+            }
         }
     }
     if (prof) {

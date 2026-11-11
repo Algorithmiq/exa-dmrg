@@ -285,6 +285,81 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget) {
         p.op_formed.resize(p.op_data.size(), 0);
         p.form_resident = true;
     }
+    // Stacked forming: the rows whose shell block a term reads (the others are never formed) and
+    // the sources those rows weigh, uploaded as ordinary operands. A stack runs as a GEMM where its
+    // outputs share the sources and it carries enough weights (or work) to outweigh a launch —
+    // whatever the block size: a class of many outputs over many sources on one-element blocks is
+    // a GEMV that the per-entry reductions would walk entry by entry. A stack of one output, or a
+    // small one, goes to the per-entry reductions (one grouped launch for all of them).
+    // QopsConfig::su2_form_stack = 2 sends every stack to the GEMM path.
+    if (!h.stacks.empty()) {
+        constexpr double kStackGemmMinFlop = 1e6;
+        constexpr std::size_t kStackGemmMinWeights = 4096;
+        const bool all_gemm = qops_cfg().su2_form_stack >= 2;
+        const int n0 = static_cast<int>(p.op_data.size());
+        std::unordered_map<const double*, int> opi; // the operand blocks the terms read
+        for (int i = 0; i < n0; ++i)
+            opi.emplace(p.op_data[static_cast<std::size_t>(i)], i);
+        for (const SU2StackForm& f : h.stacks) {
+            const std::size_t ns = f.src.size();
+            std::vector<int> rows, rop; // kept rows and their operand index
+            for (std::size_t g = 0; g < f.out.size(); ++g) {
+                const auto it = opi.find(f.out[g]);
+                if (it == opi.end())
+                    continue;
+                rows.push_back(static_cast<int>(g));
+                rop.push_back(it->second);
+            }
+            if (rows.empty())
+                continue;
+            std::vector<char> used(ns, 0);
+            for (int g : rows)
+                for (std::size_t c = 0; c < ns; ++c)
+                    used[c] = used[c] || f.W[static_cast<std::size_t>(g) * ns + c] != 0.0;
+            std::vector<int> cols;
+            for (std::size_t c = 0; c < ns; ++c)
+                if (used[c])
+                    cols.push_back(static_cast<int>(c));
+            const double flop = 2.0 * f.rows * f.cols * static_cast<double>(rows.size()) * cols.size();
+            if (!all_gemm
+                && (rows.size() < 2
+                    || (flop < kStackGemmMinFlop && rows.size() * cols.size() < kStackGemmMinWeights))) {
+                for (std::size_t r = 0; r < rows.size(); ++r) { // contiguous per formed block, as the executor requires
+                    const int g = rows[r], op = rop[r];
+                    p.op_formed[static_cast<std::size_t>(op)] = 1;
+                    for (int c : cols) {
+                        const double w = f.W[static_cast<std::size_t>(g) * ns + static_cast<std::size_t>(c)];
+                        if (w != 0.0)
+                            p.form.push_back({op,
+                                              global_op(f.src[static_cast<std::size_t>(c)], f.rows * f.cols),
+                                              w,
+                                              f.tr[static_cast<std::size_t>(c)] ? 1 : 0,
+                                              f.rows,
+                                              f.cols});
+                    }
+                }
+                continue;
+            }
+            GpuCompBsPlan::SForm sf;
+            sf.rows = f.rows;
+            sf.cols = f.cols;
+            for (int op : rop) {
+                p.op_formed[static_cast<std::size_t>(op)] = 1;
+                sf.out_op.push_back(op);
+            }
+            for (int c : cols) {
+                sf.src_op.push_back(global_op(f.src[static_cast<std::size_t>(c)], f.rows * f.cols));
+                sf.src_tr.push_back(f.tr[static_cast<std::size_t>(c)]);
+            }
+            sf.W.reserve(rows.size() * cols.size());
+            for (int g : rows)
+                for (int c : cols)
+                    sf.W.push_back(f.W[static_cast<std::size_t>(g) * ns + static_cast<std::size_t>(c)]);
+            p.sform.push_back(std::move(sf));
+        }
+        p.op_formed.resize(p.op_data.size(), 0);
+        p.form_resident = true;
+    }
     const long budget = uv_budget_of(p, uv_budget);
     int uoff = 0, voff = 0, g1lo = 0, g2lo = 0, redlo = 0;
     auto close_chunk = [&] {
@@ -365,13 +440,19 @@ double davidson_su2_gpu(const SU2Heff& h, const DotBlockVec& diag, DotBlockVec& 
                 work += 2LL * g.rows * g.cols * g.k;
             for (const GpuCompBsPlan::G2& g : d->plan.g2)
                 work += 2LL * g.rows * g.cols * g.k;
+            std::size_t nshell = 0, nweight = 0;
+            for (char f : d->plan.op_formed)
+                nshell += f != 0;
+            for (const GpuCompBsPlan::SForm& f : d->plan.sform)
+                nweight += f.W.size();
             double up_mb = 0.0; // the operand blocks the ctor uploads (the formed ones are built on the device)
             for (std::size_t i = 0; i < d->plan.op_size.size(); ++i)
                 if (i >= d->plan.op_formed.size() || d->plan.op_formed[i] == 0)
                     up_mb += d->plan.op_size[i] * 8.0 / 1048576.0;
             std::fprintf(stderr,
                          "[su2-plan] psi %d doubles · terms %zu · g1 %zu g2 %zu red %zu · chunks %zu · GEMM work %.3g "
-                         "flop · U/V %d/%d · shells %zu formed from %zu entries · upload %.0f MB\n",
+                         "flop · U/V %d/%d · shells %zu formed from %zu entries · %zu stacks of %.3g weights · "
+                         "upload %.0f MB\n",
                          d->plan.total_psi,
                          h.terms.size(),
                          d->plan.g1.size(),
@@ -381,8 +462,10 @@ double davidson_su2_gpu(const SU2Heff& h, const DotBlockVec& diag, DotBlockVec& 
                          static_cast<double>(work),
                          d->plan.total_U,
                          d->plan.total_V,
-                         h.forms.size(),
+                         nshell,
                          d->plan.form.size(),
+                         d->plan.sform.size(),
+                         static_cast<double>(nweight),
                          up_mb);
         }
         std::unique_ptr<GpuCompBs> exec;
