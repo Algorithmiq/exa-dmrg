@@ -13,8 +13,10 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -83,6 +85,46 @@ __global__ void red_gather_kernel(const double* V,
             s[e] = acc;
         }
     }
+}
+
+// Non-finite audit (config nan_check): flags[b] = 1 when slot b holds a NaN or an Inf. One block
+// row per slot, grid.y tiles a long slot; a hit only ever writes 1, so the races are benign.
+__global__ void nonfinite_kernel(const double* const* slot, const long* len, int n, int* flags) {
+    const int b = blockIdx.x;
+    if (b >= n || !slot[b])
+        return;
+    const double* p = slot[b];
+    for (long e = blockIdx.y * static_cast<long>(blockDim.x) + threadIdx.x; e < len[b];
+         e += static_cast<long>(gridDim.y) * blockDim.x)
+        if (!isfinite(p[e])) {
+            flags[b] = 1;
+            return;
+        }
+}
+
+// Which of the device slots (ptr, length in doubles) hold a non-finite value. Synchronous; temporary
+// device arrays (an audit path, not the pool).
+std::vector<int> nonfinite_slots(const std::vector<const double*>& ptr, const std::vector<long>& len) {
+    const int n = static_cast<int>(ptr.size());
+    std::vector<int> flags(static_cast<std::size_t>(n), 0);
+    if (n == 0)
+        return flags;
+    const double** dp = nullptr;
+    long* dl = nullptr;
+    int* df = nullptr;
+    check_cuda(cudaMalloc(reinterpret_cast<void**>(&dp), n * sizeof(double*)), "nan audit ptrs");
+    check_cuda(cudaMalloc(reinterpret_cast<void**>(&dl), n * sizeof(long)), "nan audit lens");
+    check_cuda(cudaMalloc(reinterpret_cast<void**>(&df), n * sizeof(int)), "nan audit flags");
+    check_cuda(cudaMemcpy(dp, ptr.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "nan audit H2D");
+    check_cuda(cudaMemcpy(dl, len.data(), n * sizeof(long), cudaMemcpyHostToDevice), "nan audit H2D");
+    check_cuda(cudaMemset(df, 0, n * sizeof(int)), "nan audit zero");
+    nonfinite_kernel<<<dim3(static_cast<unsigned>(n), 8), 256>>>(dp, dl, n, df);
+    check_cuda(cudaGetLastError(), "nan audit kernel");
+    check_cuda(cudaMemcpy(flags.data(), df, n * sizeof(int), cudaMemcpyDeviceToHost), "nan audit D2H");
+    cudaFree(dp);
+    cudaFree(dl);
+    cudaFree(df);
+    return flags;
 }
 
 // Zero the formed op slots in ONE launch (one block per slot) — replaces a per-slot cudaMemset loop,
@@ -513,6 +555,16 @@ struct GpuCompBs::Impl {
     std::vector<signed char> dbg_fam;      // CD_REG audit: per-op family tag
     std::vector<signed char> dbg_formed;   // CD_REG audit: per-op formed classification
     std::vector<int> h_rg_cpre;            // host copy — the launch needs the chunk count of its range
+    // nan_check audit: every operand's device address and size, its class and family, the stage
+    // descriptors (to name the GEMM behind a non-finite U/V value) and the chunk entry ranges.
+    std::vector<const double*> aud_dev;
+    std::vector<long> aud_len;
+    std::vector<char>
+        aud_cls; // 'u' uploaded · 'f' formed · 'd' cre/des region copy · 'a' A/B region · 'c' other context
+    std::vector<signed char> aud_fam;
+    std::vector<GpuCompBsPlan::G1> aud_g1;
+    std::vector<GpuCompBsPlan::Chunk> aud_chunks;
+    int aud_bond_applies = 0;
     int* d_rg_elo = nullptr;
     int* d_rg_ehi = nullptr;
 
@@ -861,6 +913,26 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     std::vector<const double*> op_dev(plan.op_data.size());
     for (std::size_t i = 0; i < plan.op_data.size(); ++i)
         op_dev[i] = op_ctxptr[i] ? op_ctxptr[i] : (im.d_op + opoff[i]);
+    if (qops_cfg().nan_check) {
+        im.aud_dev = op_dev;
+        im.aud_len.assign(plan.op_size.begin(), plan.op_size.end());
+        im.aud_cls.assign(plan.op_data.size(), 'u');
+        im.aud_fam.assign(plan.op_data.size(), -1);
+        for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
+            if (is_formed(i))
+                im.aud_cls[i] = 'f';
+            else if (cd_copy_[i])
+                im.aud_cls[i] = 'd'; // copied out of the cre/des region into d_op
+            else if (op_ctxptr[i])
+                im.aud_cls[i] = qops_ab_lookup(plan.op_data[i]) ? 'a' : 'c';
+            const auto it = plan.op_fam_dbg.find(plan.op_data[i]);
+            if (it != plan.op_fam_dbg.end())
+                im.aud_fam[i] = it->second;
+        }
+        im.aud_g1 = plan.g1;
+        im.dbg_g2 = plan.g2;
+        im.aud_chunks = plan.chunks;
+    }
     if (std::getenv("CD_REG")) {
         im.dbg_g2 = plan.g2;
         im.dbg_ctx.assign(op_ctxptr.size(), 0);
@@ -1028,6 +1100,15 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     if (prof) {
         form_time = bsprof_now() - t_form0;
         bsprof_add(BsPhase::CtorForm, form_time);
+    }
+    if (qops_cfg().nan_check) { // every operand of this bond, after the forming (rolling windows excepted)
+        check_cuda(cudaDeviceSynchronize(), "nan audit drain");
+        std::vector<const double*> p = im.aud_dev;
+        for (std::size_t i = 0; i < p.size(); ++i)
+            if (im.aud_cls[i] == 'f' && !plan.form_resident && plan.op_formed[i] != 2)
+                p[i] = nullptr; // lives in the per-chunk window, formed inside every apply
+        const std::vector<int> bad = nonfinite_slots(p, im.aud_len);
+        report_nonfinite_ops_(bad, "after the bond's forming");
     }
 
     im.d_psi = pd(1, im.total_psi);
@@ -1719,6 +1800,8 @@ void GpuCompBs::apply(const double* psi, double* sig) {
         bsprof_add(BsPhase::H2D, t - tp);
     }
     pipeline_();
+    if (qops_cfg().nan_check)
+        audit_apply_();
     if (std::getenv("CD_REG")) { // stage-level NaN localization (audit only, one scan per apply)
         static int shots = 0;
         if (shots < 6) {
@@ -1795,7 +1878,151 @@ void GpuCompBs::apply_dev(const double* d_psi, double* d_sig) {
         return;
     check_cuda(cudaMemcpy(im.d_psi, d_psi, im.total_psi * sizeof(double), cudaMemcpyDeviceToDevice), "D2D psi");
     pipeline_();
+    if (qops_cfg().nan_check)
+        audit_apply_();
     check_cuda(cudaMemcpy(d_sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToDevice), "D2D sig");
+}
+
+// Name the operands holding non-finite values (nan_check) and stop: a non-finite operand makes every
+// σ of the bond wrong, so going on would only bury the first evidence.
+void GpuCompBs::report_nonfinite_ops_(const std::vector<int>& bad, const char* when) const {
+    const Impl& im = *impl_;
+    long n_bad = 0;
+    long by_cls[5] = {0, 0, 0, 0, 0};
+    long by_fam[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    const char* cls_name = "ufdac";
+    int first = -1;
+    for (std::size_t i = 0; i < bad.size(); ++i)
+        if (bad[i]) {
+            ++n_bad;
+            const char c = im.aud_cls[i];
+            for (int k = 0; k < 5; ++k)
+                if (cls_name[k] == c)
+                    ++by_cls[k];
+            ++by_fam[im.aud_fam[i] >= 0 && im.aud_fam[i] < 7 ? im.aud_fam[i] : 7];
+            // name a SOURCE first: a formed operand inherits non-finite values from its inputs
+            if (first < 0 || (im.aud_cls[static_cast<std::size_t>(first)] == 'f' && c != 'f'))
+                first = static_cast<int>(i);
+        }
+    if (!n_bad)
+        return;
+    std::fprintf(stderr,
+                 "[nan] rank %d %s: %ld of %zu operands non-finite · uploaded %ld · formed %ld · cre/des region %ld · "
+                 "A/B region %ld · other resident %ld · by family a/A/B/S/P/Q/H/? %ld/%ld/%ld/%ld/%ld/%ld/%ld/%ld · "
+                 "first source op %d (class %c, family %d, %ld doubles at %p)\n",
+                 qops_mpi().rank,
+                 when,
+                 n_bad,
+                 bad.size(),
+                 by_cls[0],
+                 by_cls[1],
+                 by_cls[2],
+                 by_cls[3],
+                 by_cls[4],
+                 by_fam[0],
+                 by_fam[1],
+                 by_fam[2],
+                 by_fam[3],
+                 by_fam[4],
+                 by_fam[5],
+                 by_fam[6],
+                 by_fam[7],
+                 first,
+                 im.aud_cls[static_cast<std::size_t>(first)],
+                 im.aud_fam[static_cast<std::size_t>(first)],
+                 im.aud_len[static_cast<std::size_t>(first)],
+                 static_cast<const void*>(im.aud_dev[static_cast<std::size_t>(first)]));
+    throw std::runtime_error(std::string("non-finite matvec operands ") + when + " (see the [nan] line)");
+}
+
+// After an apply (nan_check): σ finite → nothing. Otherwise locate the first evidence: Ψ, the
+// operands, the stage buffers of the last chunk (with the GEMM that wrote the first bad value).
+void GpuCompBs::audit_apply_() {
+    Impl& im = *impl_;
+    ++im.aud_bond_applies;
+    check_cuda(cudaDeviceSynchronize(), "nan audit drain");
+    if (!nonfinite_slots({im.d_sig}, {im.total_sig})[0])
+        return;
+    const bool psi_bad = nonfinite_slots({im.d_psi}, {im.total_psi})[0] != 0;
+    const std::vector<int> bad_op = nonfinite_slots(im.aud_dev, im.aud_len);
+    long n_op = 0;
+    for (int b : bad_op)
+        n_op += b;
+    // the stage buffers hold the LAST chunk only
+    const GpuCompBsPlan::Chunk* lc = im.aud_chunks.empty() ? nullptr : &im.aud_chunks.back();
+    const long u_used = lc ? lc->u_used : 0, v_used = lc ? lc->v_used : 0;
+    auto first_bad = [](const double* d, long n) -> long {
+        if (!d || n <= 0)
+            return -1;
+        std::vector<double> h(static_cast<std::size_t>(n));
+        cudaMemcpy(h.data(), d, static_cast<std::size_t>(n) * sizeof(double), cudaMemcpyDeviceToHost);
+        for (long e = 0; e < n; ++e)
+            if (!std::isfinite(h[static_cast<std::size_t>(e)]))
+                return e;
+        return -1;
+    };
+    const long ub = first_bad(im.d_U, u_used), vb = first_bad(im.d_V, v_used);
+    std::fprintf(stderr,
+                 "[nan] rank %d: non-finite σ at apply %d of this bond · Ψ %s · operands non-finite %ld of %zu · "
+                 "last chunk (of %zu): U first bad %ld of %ld · V first bad %ld of %ld\n",
+                 qops_mpi().rank,
+                 im.aud_bond_applies,
+                 psi_bad ? "NON-FINITE" : "finite",
+                 n_op,
+                 bad_op.size(),
+                 im.aud_chunks.size(),
+                 ub,
+                 u_used,
+                 vb,
+                 v_used);
+    auto name_writer = [&](long pos, bool stage2) {
+        if (pos < 0 || !lc)
+            return;
+        int shown = 0;
+        if (!stage2) {
+            for (int i = lc->g1_lo; i < lc->g1_hi && shown < 3; ++i) {
+                const GpuCompBsPlan::G1& e = im.aud_g1[static_cast<std::size_t>(i)];
+                if (pos >= e.u_off && pos < e.u_off + static_cast<long>(e.rows) * e.cols) {
+                    std::fprintf(stderr,
+                                 "[nan]   U@%ld <- G1 %dx%d k=%d a_off=%d b_op=%d (%c fam %d, operand %s)\n",
+                                 pos,
+                                 e.rows,
+                                 e.cols,
+                                 e.k,
+                                 e.a_off,
+                                 e.b_op,
+                                 im.aud_cls[static_cast<std::size_t>(e.b_op)],
+                                 im.aud_fam[static_cast<std::size_t>(e.b_op)],
+                                 bad_op[static_cast<std::size_t>(e.b_op)] ? "non-finite" : "finite");
+                    ++shown;
+                }
+            }
+            return;
+        }
+        for (int i = lc->g2_lo; i < lc->g2_hi && shown < 3; ++i) {
+            const GpuCompBsPlan::G2& e = im.dbg_g2[static_cast<std::size_t>(i)];
+            if (pos >= e.v_off && pos < e.v_off + static_cast<long>(e.rows) * e.cols) {
+                std::fprintf(stderr,
+                             "[nan]   V@%ld <- G2 %dx%d k=%d a_op=%d (%c fam %d, operand %s) b_off=%d from %s\n",
+                             pos,
+                             e.rows,
+                             e.cols,
+                             e.k,
+                             e.a_op,
+                             im.aud_cls[static_cast<std::size_t>(e.a_op)],
+                             im.aud_fam[static_cast<std::size_t>(e.a_op)],
+                             bad_op[static_cast<std::size_t>(e.a_op)] ? "non-finite" : "finite",
+                             e.b_off,
+                             e.b_psi ? "Ψ" : "U");
+                ++shown;
+            }
+        }
+    };
+    name_writer(ub, false);
+    name_writer(vb, true);
+    if (n_op)
+        report_nonfinite_ops_(bad_op, "at the failing apply");
+    throw std::runtime_error("non-finite σ from the device matvec (see the [nan] lines)");
 }
 
 } // namespace dmrg

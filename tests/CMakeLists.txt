@@ -383,6 +383,14 @@ target_link_libraries(test_qops_uhf PRIVATE dmrg_qops)
 add_test(NAME qops_uhf COMMAND test_qops_uhf
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 
+# Non-finite values in the device matvec are named: the Davidson stops on a non-finite projection,
+# and the nan_check audit names a non-finite operand at construction and traces a non-finite σ.
+add_executable(test_qops_nan_audit test_qops_nan_audit.cpp)
+target_link_libraries(test_qops_nan_audit PRIVATE dmrg_qops)
+add_test(NAME qops_nan_audit COMMAND test_qops_nan_audit
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(qops_nan_audit PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
 # The matvec plan's term chunking: exact under every U/V budget, and every chunk within it
 # (a run of terms that write no stage-1 intermediate still closes its chunk on the V extent).
 add_executable(test_qops_plan_chunks test_qops_plan_chunks.cpp)

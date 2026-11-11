@@ -556,7 +556,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             auto ff = op_family.find(ptr);
             if (ff != op_family.end())
                 p.op_fam[ff->second] += size;
-            if (qops_cfg().poison_foreign || std::getenv("CD_REG"))
+            if (qops_cfg().poison_foreign || qops_cfg().nan_check || std::getenv("CD_REG"))
                 if (ff != op_family.end())
                     p.op_fam_dbg[ptr] = ff->second;
             opidx.emplace(ptr, id);
@@ -578,7 +578,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         auto ff = op_family.find(ptr); // attribute this distinct block to its family
         if (ff != op_family.end())
             p.op_fam[ff->second] += size;
-        if (qops_cfg().poison_foreign || std::getenv("CD_REG"))
+        if (qops_cfg().poison_foreign || qops_cfg().nan_check || std::getenv("CD_REG"))
             if (ff != op_family.end())
                 p.op_fam_dbg[ptr] = ff->second;
         opidx.emplace(ptr, id);

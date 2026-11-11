@@ -195,7 +195,9 @@ public:
     void apply_dev(const double* d_psi, double* d_sig);
 
 private:
-    void pipeline_(); // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
+    void pipeline_();    // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
+    void audit_apply_(); // config nan_check
+    void report_nonfinite_ops_(const std::vector<int>& bad, const char* when) const; // config nan_check
     struct Impl;
     Impl* impl_;
 };

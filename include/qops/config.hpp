@@ -49,6 +49,12 @@ struct QopsConfig {
                              // wavefunction resident per bond, the operators referenced in their
                              // device regions, the small traces as one reduction). -1 = auto (on with
                              // CUDA), 0 = kill switch (the host evaluator, which is the reference).
+    int nan_check = 0;       // DMRG_QOPS_NAN_CHECK: after every device matvec, test σ for non-finite
+                             // values and, on the first hit, scan Ψ, every operand (uploaded, formed,
+                             // referenced in a resident region) and the U/V stages, report what holds
+                             // the non-finite values (rank, family, formed/referenced, the GEMM that
+                             // wrote them) and stop. The formed operator set is also scanned once per
+                             // bond right after it is formed. Audit only — it reads every operand back.
     int poison_foreign = 0;  // DMRG_QOPS_POISON_FOREIGN (np>1): overwrite the VALUES of
                              // foreign-owned stores with NaN after every grow — the distribution
                              // audit. A consumer that reads a foreign value poisons its result and

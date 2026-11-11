@@ -33,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace dmrg {
@@ -386,6 +387,14 @@ double gpu_davidson_ground(GpuCompBs& hx,
             qops_allreduce_sum(hss.data(), hss.size());
             qops_bcast_bytes(hss.data(), hss.size() * sizeof(double));
         }
+        // A non-finite projection means a non-finite σ: no restart can recover from it, and a
+        // NaN energy handed back would read as "device unavailable" to the caller. Stop and say so
+        // (every rank holds the same completed matrix, so every rank stops together).
+        for (const double x : hss)
+            if (!std::isfinite(x))
+                throw std::runtime_error("gpu_davidson: non-finite projected Hamiltonian at iteration "
+                                         + std::to_string(it + 1)
+                                         + " (a non-finite σ from the matvec; DMRG_QOPS_NAN_CHECK=1 locates it)");
         DenseMatrix A(k, k, 0.0);
         for (int i = 0; i < k; ++i)
             for (int j = 0; j < k; ++j)
