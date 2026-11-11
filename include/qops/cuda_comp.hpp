@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <stdexcept>
 #include <unordered_map>
@@ -27,7 +28,10 @@ struct GpuCompBsPlan {
     // block is added to d_op (post content-dedup), so it sums to op_size.
     long op_fam[7] = {0, 0, 0, 0, 0, 0, 0};
     std::unordered_map<const double*, signed char> op_fam_dbg; // audit only: ptr → family
-    std::unordered_map<const double*, int> op_hostsz;          // audit only: SHORT host buffers (stubs)
+    // Profiling ≥ 3, parallel to op_data: (origin, family, owned) of each operand (OpTag in
+    // comp.hpp; origin −1 = untagged) — the executor's [vram-ledger] attribution.
+    std::vector<std::array<signed char, 3>> op_tag;
+    std::unordered_map<const double*, int> op_hostsz; // audit only: SHORT host buffers (stubs)
 
     struct Blk {
         int off, rows, cols;

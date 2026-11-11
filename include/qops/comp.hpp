@@ -26,6 +26,14 @@
 
 namespace dmrg {
 
+// Where an operand block comes from, for the device-memory attribution: a stored operator of the
+// left or right block, or a dot-extended factor of the sys (L⊗c1) or env (c2⊗R) side. owned: this
+// rank owns the block's key (pair / S-term owner), 0 = a foreign key, −1 = no owner (H).
+struct OpTag {
+    enum Origin : signed char { StoredL = 0, StoredR = 1, SysFac = 2, EnvFac = 3 };
+    signed char origin = 0, fam = 0, owned = -1;
+};
+
 // One µ-term, as a (sys = O^L⊗O^C1 | env = O^C2⊗O^R) factored product. The L/C1 and
 // C2/R internal Jordan-Wigner strings are already baked into the factor operators
 // (the PX/oP factors), so the only remaining sign is the sys|env coupling parity on
@@ -70,6 +78,9 @@ struct CompH {
     // the STORED Lb/Rb operators that the relocated coupling Quads reference — so make_gpu_comp_plan_bs
     // attributes a relocated block correctly even when it is uploaded before its content-dedup partner.
     std::unordered_map<const double*, signed char> op_family;
+    // Profiling ≥ 3: per block data ptr its origin (OpTag::Origin), family and whether this rank
+    // owns its key — the [vram-ledger] attribution of what the bond's matvec holds on the device.
+    std::unordered_map<const double*, OpTag> op_tag;
     // Device-resident comp-ops: per host comp-op OUTPUT block (keyed by its data ptr) the
     // forming reductions Σ w·op(src) that reproduce it from the stored ops. make_gpu_comp_plan_bs marks
     // those op_data blocks FORMED and emits plan.form so GpuCompBs builds them IN d_op (no upload). Empty

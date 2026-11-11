@@ -694,8 +694,12 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     std::vector<char> cd_copy_(plan.op_data.size(), 0);
     std::vector<std::pair<std::size_t, const double*>> cd_copies;
     std::size_t op_tot = 0;
+    // [vram-ledger] route of each operand: 0 uploaded, 1 formed, 2 cre/des region, 3 the bond's
+    // context chain, 4 the A/B region
+    std::vector<signed char> route(plan.op_data.size(), 0);
     for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
         if (is_formed(i)) {
+            route[i] = 1;
             if (!plan.form_resident && plan.op_formed[i] != 2)
                 continue;      // rolling-window block: lives in the reused window, NOT d_op
             opoff[i] = op_tot; // ctor-formed: a d_op slot, filled by the ctor forming pass below
@@ -706,6 +710,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         // The region lookup runs FIRST: a chained ctx falls through to the same region, and a hit
         // must take the copy route above all reference routes.
         const double* c = qops_cd_lookup(plan.op_data[i], &tr);
+        if (c)
+            route[i] = 2;
         if (c && qops_mpi().size > 1) {
             if (tr)
                 op_tr_[i] = 1; // the D2D copy preserves the slot's (transposed) layout
@@ -715,10 +721,16 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             op_tot += static_cast<std::size_t>(plan.op_size[i]);
             continue;
         }
-        if (!c && op_ctx)
+        if (!c && op_ctx) {
             c = op_ctx->device(plan.op_data[i], &tr);
-        if (!c)
+            if (c)
+                route[i] = 3;
+        }
+        if (!c) {
             c = qops_ab_lookup(plan.op_data[i], &tr); // frozen-side A/B device region
+            if (c)
+                route[i] = 4;
+        }
         if (tr)
             op_tr_[i] = 1; // the slot stores this block TRANSPOSED (a des key on its cre slot)
         if (c) {
@@ -737,6 +749,39 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         }
         opoff[i] = op_tot;
         op_tot += static_cast<std::size_t>(plan.op_size[i]);
+    }
+    if (!plan.op_tag.empty() && qops_mpi().rank == 0) {
+        // [vram-ledger]: every operand's bytes by route × origin × family × key ownership. A cre/des
+        // region hit at more than one rank is a d_op copy (cd_copy_) as well as a region slot.
+        static const char* rname[5] = {"upload", "formed", "cd-region", "bond-ctx", "ab-region"};
+        static const char* oname[5] = {"L", "R", "Ls", "Re", "?"};
+        static const char* fname[8] = {"a", "A", "B", "S", "P", "Q", "H", "?"};
+        static const char* wname[3] = {"-", "f", "o"};
+        std::map<std::array<int, 4>, double> acc; // (route, origin, fam, owned) → bytes
+        double tot[5] = {0, 0, 0, 0, 0};
+        for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
+            const auto& t = plan.op_tag[i];
+            const double b = static_cast<double>(plan.op_size[i]) * sizeof(double);
+            const int r = route[i];
+            acc[{r, t[0] < 0 ? 4 : t[0], t[1] < 0 ? 7 : t[1], t[2] + 1}] += b;
+            tot[r] += b;
+        }
+        for (int r = 0; r < 5; ++r) {
+            if (tot[r] == 0.0)
+                continue;
+            std::vector<std::pair<double, std::string>> parts;
+            for (const auto& [k, b] : acc)
+                if (k[0] == r && b >= 0.005 * tot[r])
+                    parts.emplace_back(b, std::string(oname[k[1]]) + "." + fname[k[2]] + "." + wname[k[3]]);
+            std::sort(parts.begin(), parts.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+            std::string line;
+            for (const auto& [b, n] : parts) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%s%s %.2f", line.empty() ? "" : " · ", n.c_str(), b / 1e9);
+                line += buf;
+            }
+            std::fprintf(stderr, "    [vram-ledger] %-9s %6.2f GB = %s\n", rname[r], tot[r] / 1e9, line.c_str());
+        }
     }
     { // the formed operator set of this bond, wherever it lives (d_op resident or the window)
         std::size_t formed_b = 0;

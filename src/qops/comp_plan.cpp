@@ -1103,6 +1103,14 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                      static_cast<unsigned long long>(setH),
                      static_cast<unsigned long long>(dimH));
     }
+    if (!h.op_tag.empty()) {
+        p.op_tag.assign(p.op_data.size(), {-1, -1, -1});
+        for (std::size_t i = 0; i < p.op_data.size(); ++i) {
+            const auto it = h.op_tag.find(p.op_data[i]);
+            if (it != h.op_tag.end())
+                p.op_tag[i] = {it->second.origin, it->second.fam, it->second.owned};
+        }
+    }
     return p;
 }
 

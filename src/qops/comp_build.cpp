@@ -385,6 +385,54 @@ CompH build_comp(const RenormBlock& Lb,
         };
         tag_sysenv(h.sys);
         tag_sysenv(h.env);
+        if (prof_level() >= 3) {
+            // the [vram-ledger] tags: origin, family and key ownership of every operand block
+            const int rank = qops_mpi().rank;
+            auto put = [&](const BlockSparseOp& o, signed char origin, signed char fam, int owner) {
+                const signed char own = owner < 0 ? -1 : (owner == rank ? 1 : 0);
+                for (const DenseMatrix& m : o.blk)
+                    h.op_tag[m.data().data()] = OpTag{origin, fam, own};
+            };
+            auto pair_own = [](const std::array<int, 4>& k) {
+                return qops_pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]);
+            };
+            auto facs = [&](const auto& m, signed char origin, signed char fam, auto own_of) {
+                for (const auto& kv : m)
+                    for (const Fac& f : kv.second.facs)
+                        put(f.ref(), origin, fam, own_of(kv.first));
+            };
+            auto side_facs = [&](const auto& X, signed char og) {
+                auto one = [](const auto& k) { return qops_s_term_owner(k[0], k[1]); };
+                facs(X.cre, og, 0, one);
+                facs(X.A, og, 1, pair_own);
+                facs(X.B, og, 2, pair_own);
+                facs(X.S, og, 3, one);
+                facs(X.P, og, 4, pair_own);
+                facs(X.Q, og, 5, pair_own);
+                for (const Fac& f : X.H.facs)
+                    put(f.ref(), og, 6, -1);
+            };
+            side_facs(h.sys, OpTag::SysFac);
+            side_facs(h.env, OpTag::EnvFac);
+            for (int side = 0; side < 2; ++side) {
+                const RenormBlock& B = side == 0 ? Lb : Rb;
+                const signed char og = side == 0 ? OpTag::StoredL : OpTag::StoredR;
+                for (std::size_t a = 0; a < B.cre.size(); ++a)
+                    for (int sp = 0; sp < static_cast<int>(B.cre[a].size()); ++sp)
+                        put(B.cre[a][static_cast<std::size_t>(sp)], og, 0, qops_s_term_owner(B.e.orbs[a], sp));
+                for (const auto& kv : B.A.m)
+                    put(kv.second, og, 1, pair_own(kv.first));
+                for (const auto& kv : B.B.m)
+                    put(kv.second, og, 2, pair_own(kv.first));
+                for (const auto& kv : B.S.m)
+                    put(kv.second, og, 3, qops_s_term_owner(kv.first[0], kv.first[1]));
+                for (const auto& kv : B.P.m)
+                    put(kv.second, og, 4, pair_own(kv.first));
+                for (const auto& kv : B.Q.m)
+                    put(kv.second, og, 5, pair_own(kv.first));
+                put(B.H, og, 6, -1);
+            }
+        }
         auto tag_block = [&](const RenormBlock& B) {
             for (const auto& cc : B.cre)
                 for (const BlockSparseOp& o : cc)
