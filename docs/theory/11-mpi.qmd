@@ -92,9 +92,11 @@ Davidson iteration completes it. Three lockstep rules keep the ranks bit-identic
 - **Scalar decisions are pinned to rank 0** (convergence and breakdown norms) and
   **capacity decisions are voted** (device-path availability, subspace fit, restarts) —
   every rank takes the same branch of every collective sequence.
-- **After each bond solve, rank 0's converged $\Psi$ and energy are broadcast**, so
+- **After each bond solve every rank holds the same converged $\Psi$ and energy**, so
   decimation, growth and prediction run on bit-identical data everywhere and per-solve
-  floating-point drift can never accumulate across bonds.
+  floating-point drift can never accumulate across bonds. The device Davidson returns the
+  all-gather of the ranks' slices, which is already identical everywhere. After the host
+  loop rank 0's $\Psi$ is broadcast.
 
 ## The growth under MPI
 
