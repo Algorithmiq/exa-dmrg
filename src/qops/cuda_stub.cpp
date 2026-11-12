@@ -116,6 +116,9 @@ int gpu_allreduce_region_begin(double* d, std::size_t n) {
 }
 void gpu_allreduce_region_end(int) {}
 void gpu_region_scratch_trim(std::size_t) {}
+double gpu_region_scratch_alloc_seconds() {
+    return 0.0;
+}
 int gpu_davidson_last_iters() {
     return 0;
 }

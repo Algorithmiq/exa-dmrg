@@ -359,7 +359,9 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
         double* fb = nullptr;
         {
             CProfScope _z("formPQ/slab-zero");
+            const double a0 = gpu_region_scratch_alloc_seconds();
             fb = gpu_region_scratch_slot(static_cast<std::size_t>(t), cur);
+            cprof_add("formPQ/slab-zero/alloc", gpu_region_scratch_alloc_seconds() - a0);
         } // zeroed
         {
             CProfScope _f("formPQ/form");

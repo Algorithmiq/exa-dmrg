@@ -117,6 +117,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.csg_f[4] = cprof_get("compSg/form/zero");
     s.csg_f[5] = cprof_get("compSg/form/residual");
     comps_form_counts(s.csg_c);
+    comps_form_work(s.csw);
     s.b_asm = cprof_get("build/assembly");
     s.b_fpq = cprof_get("build/formPQ");
     s.b_fp1 = cprof_get("formPQ/pass1");
@@ -125,6 +126,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.fq_wait = cprof_get("formPQ/ooc-wait");
     s.fq_desc = cprof_get("formPQ/wdesc");
     s.fq_zero = cprof_get("formPQ/slab-zero");
+    s.fq_zalloc = cprof_get("formPQ/slab-zero/alloc");
     s.fq_form = cprof_get("formPQ/form");
     s.fq_copy = cprof_get("formPQ/own-copy");
     s.fq_vote = cprof_get("formPQ/vote");
@@ -166,6 +168,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.cd_wait = cprof_get("bond/hydrate_cd-wait");
     s.csg_skew = cprof_get("compSg/skew-issue");
     s.csg_fimb = cprof_get("compSg/form-imbalance");
+    s.csg_floss = cprof_get("compSg/form-loss");
     s.formed_pk = static_cast<double>(gpu_bs_formed_peak_bytes());
     s.sh_pk = cprof_get("bsmerge/pack");
     s.sh_xf = cprof_get("bsmerge/xfer");
@@ -311,6 +314,34 @@ void prof_emit_summary(const char *label,
                                  wmin[i + 1] / 1e12,
                                  wsum[i + 1] / np / 1e12,
                                  wmax[i + 1] / 1e12);
+            std::fprintf(stderr, "\n");
+        }
+    }
+    // comp-S forming work per rank by source class (A/B, cre/des, S, replicated), min/mean/max over
+    // the ranks — what the slab collectives' forming spread comes from. Collective.
+    if (np > 1) {
+        double w[5], wmin[5], wmax[5], wsum[5];
+        w[0] = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            w[i + 1] = dl(a.csw[i], b.csw[i]);
+            w[0] += w[i + 1];
+        }
+        for (int i = 0; i < 5; ++i)
+            wmin[i] = wmax[i] = wsum[i] = w[i];
+        qops_allreduce_min_doubles(wmin, 5);
+        qops_allreduce_max_doubles(wmax, 5);
+        qops_allreduce_sum(wsum, 5);
+        if (rank == 0) {
+            const char *cname[5] = {"total", "A/B", "cre/des", "S", "replicated"};
+            std::fprintf(stderr, "  [csload] comp-S forming work per rank min/mean/max (G elem)");
+            for (int i = 0; i < 5; ++i)
+                std::fprintf(stderr,
+                             "%s %s %.3g/%.3g/%.3g",
+                             i ? " ·" : ":",
+                             cname[i],
+                             wmin[i] / 1e9,
+                             wsum[i] / np / 1e9,
+                             wmax[i] / 1e9);
             std::fprintf(stderr, "\n");
         }
     }
@@ -536,6 +567,7 @@ void prof_emit_summary(const char *label,
     kid(4, "vote (arrival rendezvous)", "[skew]", dl(a.fq_vote, b.fq_vote));
     kid(4, "form (per-slab call)", "[GPU·CPU]", dl(a.fq_form, b.fq_form));
     kid(4, "slab-zero (memset)", "[GPU]", dl(a.fq_zero, b.fq_zero));
+    kid(6, "scratch re-alloc (device sync)", "[GPU]", dl(a.fq_zalloc, b.fq_zalloc));
     kid(4, "own-copy (D2D)", "[GPU]", dl(a.fq_copy, b.fq_copy));
     kid(4,
         "(other)",
@@ -679,6 +711,7 @@ void prof_emit_summary(const char *label,
         // Not wall-time shares of the parent: the rank-to-rank spread each slab collective absorbs.
         kid(4, "issue skew Σ(max−min)", "[skew]", dl(a.csg_skew, b.csg_skew));
         kid(4, "form imbalance Σmax−Σmin", "[skew]", dl(a.csg_fimb, b.csg_fimb));
+        kid(4, "form loss Σ(max−mean)", "[skew]", dl(a.csg_floss, b.csg_floss));
         kid(4,
             "(other)",
             "[CPU]",

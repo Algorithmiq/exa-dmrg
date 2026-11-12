@@ -1451,10 +1451,17 @@ void gpu_stack_gemm(int elems,
                              static_cast<int>(ld_out)),
                  "stack gemm");
 }
+namespace {
+double g_region_scratch_alloc_s = 0.0;
+} // namespace
+double gpu_region_scratch_alloc_seconds() {
+    return g_region_scratch_alloc_s;
+}
 double* gpu_region_scratch_slot(std::size_t n, int slot) {
     double*& buf = g_region_scratch[slot];
     std::size_t& cap = g_region_scratch_cap[slot];
     if (n > cap) {
+        const auto t0 = std::chrono::steady_clock::now();
         if (buf)
             check_cuda(cudaFree(buf), "free region scratch");
         buf = nullptr; // the cache is gone — keep the state consistent if the alloc throws
@@ -1474,6 +1481,7 @@ double* gpu_region_scratch_slot(std::size_t n, int slot) {
             check_cuda(e, msg);
         }
         cap = n;
+        g_region_scratch_alloc_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     }
     if (n)
         check_cuda(cudaMemset(buf, 0, n * sizeof(double)), "zero region scratch");

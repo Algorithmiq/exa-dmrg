@@ -396,6 +396,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
 // unresolved), 4 = executor residual calls. Accumulated in comp_S_region_reduce; the per-sweep
 // print takes deltas.
 void comps_form_counts(double out[8]);
+// This rank's matvec comp-S forming work so far by source class [A/B, cre/des, S, replicated]:
+// Σ over its weighted contributions of the elements of the region slot each is formed into.
+void comps_form_work(double out[4]);
 
 // Reassemble a DotOp into the full 4M×4M operator (for gating). materialize: dot is
 // the LEAST significant factor (system, X⊗dot); materialize_env: dot MOST significant

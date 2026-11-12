@@ -110,7 +110,9 @@ struct ProfSnap {
                         // completion, waited for ahead of the build
     // comp-S arrival skew: per-slab issue-time spread across ranks (wall clock) and the spread of
     // the forming seconds — what each slab collective waits for beyond its wire time.
-    double csg_skew = 0, csg_fimb = 0;
+    double csg_skew = 0, csg_fimb = 0, csg_floss = 0;
+    double csw[4] = {0, 0, 0, 0}; // comp-S forming work by source class (comps_form_work)
+    double fq_zalloc = 0;         // formPQ slab-zero: the scratch (re)allocation share
     double formed_pk = 0;         // largest per-bond formed operator set (bytes) — streaming numerator
     double ks[4] = {0, 0, 0, 0};  // exec-kern split [zero|gather|reduce|accumulate]
     double mks[4] = {0, 0, 0, 0}; // matvec kern split [form|memsetU|memsetV|zeta]

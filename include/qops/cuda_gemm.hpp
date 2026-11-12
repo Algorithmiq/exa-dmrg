@@ -123,6 +123,9 @@ double* gpu_region_scratch(std::size_t n);
 // Same cache, two independent slots (the compS slab pipeline's ping-pong: slab k+1 forms into
 // one while slab k reduces out of the other). Slot 0 IS gpu_region_scratch's buffer.
 double* gpu_region_scratch_slot(std::size_t n, int slot);
+// Host seconds spent (re)allocating the region scratch slots so far (cudaFree + cudaMalloc, which
+// wait for the device to drain).
+double gpu_region_scratch_alloc_seconds();
 // Release the cached region scratch when it grew past keep_bytes (0 = always release). The cache
 // avoids per-bond cudaMalloc churn for the ~GB comp-S regions — but the P/Q forming regions at a
 // CN bond reach tens of GB, and RETAINING that through the rest of the sweep starves the
