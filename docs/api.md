@@ -135,7 +135,7 @@ e, dw = drv.compute(max_bond=2000, n_sweeps=20, e_conv=1e-9,
 
 Sweep *s* runs with amplitude `noise[s]` (relative to tr ρ); sweeps beyond the list run
 noise-free. A noisy sweep perturbs the optimization in two places, both scaled by the
-amplitude and both needed — the traps come in two mechanisms:
+amplitude — the traps come in two mechanisms:
 
 - **Density enrichment.** Every decimation mixes the per-operator channel densities
   Σ_O tr_env[(O⊗1)Ψ][(O⊗1)Ψ]ᵀ into ρ, over the consumed block's stored operators
@@ -149,6 +149,13 @@ amplitude and both needed — the traps come in two mechanisms:
   term, even at a bond whose two-site space is complete. A hash-indexed, sector-conserving
   jitter of the guess makes the residual nonzero; the subspace minimum is then free to
   leave the root.
+
+`noise_jitter` (the gate table below) drops the second half and keeps the first, which is
+block2's noise model. Measured on the trapped cells, the two halves are not symmetric: on the
+OH band the density half alone stays on the noiseless trap and only the jitter escapes, on O2
+bd = 8 the density half leaves the excited state but stops short of CASCI — and the jitter also
+causes the one known regression, issue #15's quintet, because it conserves only `(N, 2Sz)`. Numbers in `docs/pyscf.qmd` §"A cell where the schedule
+makes things worse".
 
 Rules of thumb:
 
@@ -180,8 +187,9 @@ Rules of thumb:
 
 The regression gate is `tests/python/test_noise_escape.py`: the issue's OH CAS(6,7) ladder
 reaches CASCI at every bond dimension of the trapped band, the same schedule reproduces to the
-bit, a noiseless run that sits on an exact excited eigenstate (O2 bd = 8) must leave it, and
-`e_conv` cannot stop a run before its schedule has run out. The same file gates the
+bit, the OH band escapes only with the jitter, a noiseless run that sits on an exact excited
+eigenstate (O2 bd = 8) must leave it, and `e_conv` cannot stop a run before its schedule has run
+out. The same file gates the
 PySCF side (`DMRGCI.noise`), including that the schedule survives the `ci_guess` path.
 
 A schedule is not universally an improvement — one measured cell converges to a quintet with
@@ -223,6 +231,12 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 | `dav_rtol_warm` | `DMRG_QOPS_DAV_RTOL_WARM` | float (0 = off) | LOOSER threshold for the first `dav_warm_sweeps` sweeps (early sweeps refine the basis anyway — tight per-bond convergence there only buys matvecs) |
 | `dav_warm_sweeps` | `DMRG_QOPS_DAV_WARM_SWEEPS` | int (0) | how many leading sweeps use `dav_rtol_warm` |
 | `host_davidson` | `DMRG_QOPS_HOST_DAVIDSON` | bool (false) | kill switch: force the host Davidson loop (device matvec per iteration, subspace on CPU). Debug/fallback only — much slower. |
+
+### Perturbative noise
+
+| tuning key | env var | type (default) | function |
+|---|---|---|---|
+| `noise_jitter` | `DMRG_NOISE_JITTER` | tristate (−1 = on) | which halves of a `noise` sweep perturb. −1/1 = both (default): density enrichment in the decimation **and** the guess jitter in the bond solve. 0 = kill switch for the jitter — density enrichment only, which is block2's noise model. The A/B isolation gate for the two halves (issue #15); inert on a sweep whose amplitude is 0, so it changes nothing without a `noise` schedule |
 
 ### Matvec plan / complementary-operator forming
 

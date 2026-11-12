@@ -1093,7 +1093,10 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // (splitmix64 — reproducible, no RNG state, identical on every rank), scaled
     // to noise_lam of the guess norm. The residual is then nonzero, the subspace
     // expands, and the Davidson minimum is free to leave the root.
-    if (c.noise_lam > 0.0 && seed_n1 > 1e-8) {
+    // cfg.noise_jitter = 0 drops this half and leaves the decimation's density
+    // enrichment alone (block2's noise model), so the two halves can be told apart.
+    // The jitter conserves only (N, 2Sz), not the total spin.
+    if (c.noise_lam > 0.0 && seed_n1 > 1e-8 && c.opts.cfg.noise_jitter != 0) {
         std::uint64_t h = 0x9e3779b97f4a7c15ULL ^ (static_cast<std::uint64_t>(b) << 20)
                           ^ (static_cast<std::uint64_t>(c.noise_seed) << 40);
         std::size_t nel = 0;
@@ -2857,14 +2860,18 @@ double run_dmrg_qops(const FCIDUMP &fd,
             // and dw are not final-quality figures, and that must be visible in the
             // output (issue #5's complaint was exactly that nothing flags a
             // questionable number).
+            // A jitter-gated sweep (cfg.noise_jitter = 0) perturbs only the density —
+            // say so, so an A/B log states which half ran instead of relying on the
+            // launcher environment.
             if (noise_lam > 0.0)
                 std::snprintf(label,
                               sizeof(label),
-                              "Sweep %d/%d (%s, noise %.0e)",
+                              "Sweep %d/%d (%s, noise %.0e%s)",
                               sweep + 1,
                               n_sweeps,
                               fwd_half ? "forward" : "backward",
-                              noise_lam);
+                              noise_lam,
+                              opts.cfg.noise_jitter == 0 ? ", rho-only" : "");
             else
                 std::snprintf(label,
                               sizeof(label),
