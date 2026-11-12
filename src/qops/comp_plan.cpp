@@ -1151,17 +1151,20 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
 
     if (!h.comp_forms.empty()) {
         // Budget for the PARTIAL formed-residency of rolling mode: whatever the card has left
-        // after the uploaded blocks, the ACTUAL U/V buffers (known post-chunking), Ψ/σ, the
-        // rolling window and the Davidson V/W reserve — under the same 12.5% margin as the
-        // resident/rolling decision. QopsConfig::form_persist_doubles overrides; 0 disables.
+        // after the resident buffers outside the pool (the driver's ledger), the uploaded blocks,
+        // the ACTUAL U/V buffers (known post-chunking), Ψ/σ, the rolling window and the Davidson
+        // V/W reserve — under the same 12.5% margin as the resident/rolling decision. The tight
+        // plan reads the VRAM actually free instead, which already excludes the ledger.
+        // QopsConfig::form_persist_doubles overrides; 0 disables.
         long persist = 0;
         if (!pb.form_resident) {
-            const std::size_t cf = gpu_bs_clean_free_bytes() / sizeof(double);
+            const std::size_t cf = (g_plan_tight ? gpu_free_vram_bytes() : gpu_bs_clean_free_bytes()) / sizeof(double);
             if (cf) {
                 const std::size_t usable = cf - cf / 8;
                 const std::size_t need = pb.up_doubles + pb.dav_reserve + static_cast<std::size_t>(p.total_psi)
                                          + p.total_sig + static_cast<std::size_t>(p.total_U) + p.total_V
-                                         + static_cast<std::size_t>(p.window_doubles);
+                                         + static_cast<std::size_t>(p.window_doubles)
+                                         + (g_plan_tight ? 0 : gpu_bs_external_resident_bytes() / sizeof(double));
                 if (usable > need)
                     persist = static_cast<long>(usable - need);
             }
