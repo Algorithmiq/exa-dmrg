@@ -1132,7 +1132,8 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
                                                                          c.dav_rtol,
                                                                          /*diag_partial=*/!diag_summed)
                                                   : std::numeric_limits<double>::quiet_NaN();
-    if (!std::isnan(e))
+    const bool device_solved = !std::isnan(e);
+    if (device_solved)
         g_bond_dav_iters = gpu_davidson_last_iters();
     else {
         // A/B host-offload: with A/B stubs in play the HOST executor would read
@@ -1155,8 +1156,10 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         // Make rank 0's converged Ψ and energy authoritative: decimation, grow and
         // prediction then run on bit-identical data on every rank, so per-solve FP
         // drift across ranks can never accumulate across bonds (the
-        // replicated-operator model depends on this).
-        {
+        // replicated-operator model depends on this). The device Davidson already
+        // returns the same bits on every rank (its answer is the all-gather of the
+        // ranks' slices), so only the host loop's per-rank result is broadcast.
+        if (!device_solved) {
             CProfScope _pb("mv/psi-bcast");
             bcast_dbv(psiBv);
         }
