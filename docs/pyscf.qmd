@@ -537,18 +537,22 @@ noise model — puts the quintet squarely on it:
 Dropping the jitter removes the quintet and recovers 24.8 mHa. (It does not fully replace the
 noiseless run: that cell then fails to converge within 30 sweeps, $|dE| = 6.7\times10^{-6}$, and
 sits slightly above the noiseless $+3.4\times10^{-3}$.)
+The noiseless fixed point of this truncated cell is not stable across builds: the same cold run
+can also end in a septet ($+7.7\times10^{-2}$, $\langle \hat S^2\rangle = 12$), while the two
+schedules reproduce the table to a few tenths of a mHa.
 
 The jitter cannot simply be deleted, though, because on the cells the schedule exists for it is
-the half doing all of the work:
+the half that reaches CASCI:
 
 | cell | noiseless | both halves | density only |
 |---|---|---|---|
-| OH CAS(6,7), $bd$ = 16 / 24 / 40 | $+2.641\times10^{-3}$, trapped | CASCI to $10^{-13}$ | $+2.641\times10^{-3}$, the noiseless number |
-| OH CAS(6,7), $bd$ = 12 | $+1.696\times10^{-1}$, third eigenstate | $+3.3\times10^{-5}$ | $+1.696\times10^{-1}$ |
-| O2 STO-3G CAS(8,6), $bd$ = 8 | $+2.211\times10^{-1}$, second eigenstate | $+2.9\times10^{-3}$ | $+2.211\times10^{-1}$ |
+| OH CAS(6,7), $bd$ = 16 / 40 | $+2.641\times10^{-3}$, trapped | CASCI | $+2.641\times10^{-3}$, the noiseless number |
+| O2 STO-3G CAS(8,6), $bd$ = 8 | $+2.211\times10^{-1}$, second eigenstate | CASCI | $+2.9\times10^{-3}$ |
+| O2 STO-3G CAS(8,6), $bd$ = 10 | $+2.211\times10^{-1}$, second eigenstate | CASCI | CASCI |
 
-On every trapped cell the density enrichment alone changes *nothing* — exactly what a
-residual-zero solve predicts, which is why the jitter was added. A truncated cell is no test of
+On the OH band the density enrichment alone changes *nothing*, which is what a residual-zero
+solve predicts and why the jitter was added. On the O2 cell it does leave the excited state, but
+at $bd$ = 8 it stops 2.9 mHa short of CASCI. A truncated cell is no test of
 either half: on N2 STO-3G at $bd$ = 8 the schedule lands above or below the noiseless run
 depending on the orbital order and the integral bytes (issue #15).
 
