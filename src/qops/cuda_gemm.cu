@@ -2110,12 +2110,18 @@ struct GpuBondCtx::Impl {
             return false; // the process-wide regions are checked once, at the chain tail
         return (cd && cd != this && cd->off.count(h) != 0) || (ab && ab != this && ab->off.count(h) != 0);
     }
+    // Resident in the parent chain or, with no parent, in a process-wide region.
+    bool resident_elsewhere(const double* h) const {
+        if (parent)
+            return parent->has(h);
+        return (cd && cd != this && cd->off.count(h) != 0) || (ab && ab != this && ab->off.count(h) != 0);
+    }
     void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes) {
         for (std::size_t i = 0; i < blocks.size(); ++i) {
             if (off.count(blocks[i]))
                 continue;
-            if (parent && parent->has(blocks[i]))
-                continue; // resident in the predecessor → reference, no upload
+            if (resident_elsewhere(blocks[i]))
+                continue; // resident in the predecessor or a region → reference, no upload
             off.emplace(blocks[i], total);
             total += sizes[i];
             hp.push_back(blocks[i]);
