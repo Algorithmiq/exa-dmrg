@@ -196,6 +196,9 @@ std::vector<MpsSite> QopsSession::export_isometries() const {
 }
 
 MpsState QopsSession::export_state() {
+    // MpsState is the Abelian form (see export_isometries).
+    if (session_is_su2(st_))
+        throw std::runtime_error("QopsSession: export_state is not available in SU(2) mode yet");
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
     const int K = st_.K;

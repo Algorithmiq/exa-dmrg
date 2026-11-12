@@ -704,6 +704,12 @@ class DMRGCI(lib.StreamObject):
                 )
             if self.noise is not None and len(np.ravel(self.noise)):
                 raise NotImplementedError('sym="su2" has no perturbative-noise schedule yet')
+            guess = ci0 if looks_like_ci_guess(ci0) else self.ci_guess
+            if guess is not None and not (isinstance(guess, str) and guess == "off"):
+                raise NotImplementedError(
+                    'sym="su2" has no CI trial start yet (ci_guess=%s)'
+                    % (guess if isinstance(guess, str) else type(guess).__name__,)
+                )
         else:
             na, nb = _unpack_nelec(nelec, self.spin)
             self.spin = na - nb
@@ -1092,6 +1098,8 @@ class DMRGCI(lib.StreamObject):
         mps.save('n2.mps.npz')
         tn = mps.to_quimb()
         """
+        if self.spin_adapted:
+            raise NotImplementedError('sym="su2" has no MPS export yet')
         return self._stamp(Mps.from_engine(self._session()))
 
     def _export_isometries(self) -> Mps:
@@ -1099,8 +1107,11 @@ class DMRGCI(lib.StreamObject):
 
         Private: what `trial_mps` takes back, not a state.
         """
+        if self.spin_adapted:
+            raise NotImplementedError('sym="su2" has no MPS export yet')
+        session = self._session()
         norb = int(self._mps_key[0])
-        return self._stamp(Mps.from_isometries(self._session().export_isometries(), norb))
+        return self._stamp(Mps.from_isometries(session.export_isometries(), norb))
 
     def _stamp(self, mps: Mps) -> Mps:
         """Record the run's orbital map, so it reads back in the caller's labels."""
