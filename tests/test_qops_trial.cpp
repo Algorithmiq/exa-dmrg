@@ -365,9 +365,9 @@ int main(int argc, char** argv) {
     if (qops_mpi().size > 1) {
         const int rk = qops_mpi().rank;
         const bool faulty = rk == 1;
-        std::vector<MpsSite> nan_chain = chain;
+        std::vector<MpsSite> nan_iso = iso;
         if (faulty)
-            nan_chain[1].c(0, 0) = std::nan("");
+            nan_iso[1].c(0, 0) = std::nan("");
         QopsSession s(n2, n2.nelec, 0, QopsOptions{});
         struct Call {
             const char* name;
@@ -375,7 +375,7 @@ int main(int argc, char** argv) {
             std::function<void()> run;
         };
         const Call calls[] = {
-            {"trial_mps", "not finite", [&] { s.trial_mps(nan_chain, M, 1); }},
+            {"trial_mps", "not finite", [&] { s.trial_mps(nan_iso, M, 1); }},
             {"project", "n_sweeps >= 1", [&] { ref.project(M, faulty ? 0 : 1); }},
             {"restart", "n_sweeps >= 1", [&] { ref.restart(n2, M, faulty ? 0 : 1); }},
         };

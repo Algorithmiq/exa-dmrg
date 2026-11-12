@@ -1,7 +1,7 @@
 // The session in SU(2) mode: compute() retains the spin-adapted chain, the on-demand observables
 // and RDMs come from it (through the uncoupled measurement passes), project() re-optimizes at a
 // different multiplet count, restart() reuses the chain on rotated integrals, and the paths whose
-// contract is Abelian (export_mps/trial_mps, the two-orbital mutual information) refuse the mode
+// contract is Abelian (the MPS export, trial_mps, the two-orbital mutual information) refuse the mode
 // instead of returning something meaningless. The serializer's mode byte is gated too.
 
 #include <cmath>
@@ -134,7 +134,8 @@ int main(int argc, char** argv) {
     CHECK_CLOSE(er, efci, 1e-9);
 
     // the Abelian-only contracts refuse the mode
-    CHECK(refuses([&] { (void)sess.export_mps(); }, "not available in SU(2) mode yet"));
+    CHECK(refuses([&] { (void)sess.export_isometries(); }, "not available in SU(2) mode yet"));
+    CHECK(refuses([&] { (void)sess.export_state(); }, "not available in SU(2) mode yet"));
     CHECK(refuses([&] { (void)sess.mutual_information(); }, "not available in SU(2) mode yet"));
     CHECK(refuses([&] { (void)sess.trial_mps({}, 16, 1); }, "not available in SU(2) mode yet"));
     // Out of core: the same session contract with the chain paged to scratch — compute, the
