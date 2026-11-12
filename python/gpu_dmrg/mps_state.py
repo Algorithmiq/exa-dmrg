@@ -11,6 +11,8 @@ the file, `ci_to_mps` owns the CI conversion, and this is the interface over the
     Mps.load(path)                       a file
 
     mps.isometries()                     the triples `Dmrg.trial_mps` takes
+    mps.overlap(other)                   <mps|other> in the engine; other an Mps or a Dmrg
+    mps.export_state()                   the engine's state form, for `Dmrg.overlap`
     mps.save(path)                       the block-sparse file
     mps.to_fcivec()                      a PySCF FCI-shaped array, size permitting
     mps.amplitude(occ)                   one coefficient
@@ -69,6 +71,15 @@ ENGINE = "engine"
 _FCI_DIM_CAP = 100_000
 """The most (alpha, beta) string pairs `to_fcivec` builds by default; it walks the chain once per
 pair. `max_dim` overrides it."""
+
+
+def _sector_order(qn: list[QN]) -> list[int] | None:
+    """A stable permutation that makes each charge one run, or None when it already is."""
+    first: dict[QN, int] = {}
+    for i, c in enumerate(qn):
+        first.setdefault(c, i)
+    perm = sorted(range(len(qn)), key=lambda i: first[qn[i]])
+    return None if perm == list(range(len(qn))) else perm
 
 
 class Mps:
@@ -389,6 +400,66 @@ class Mps:
         set that could not be a trial start raises here rather than inside the engine.
         """
         return mps_io.tensors_to_isometries(self.tensors, self.bond_qs)
+
+    def export_state(self) -> dict[str, Any]:
+        """The state in `Dmrg.export_state()`'s form, which `Dmrg.overlap` takes.
+
+            drv.overlap(Mps.load('d500.mps.npz'), Mps.load('d1200.mps.npz'))
+
+        The centre goes at bond 0: ``psi`` is sites 0 and 1 contracted, and sites 2..K-2 are the
+        env isometries. Two changes of basis are made on the way, neither of which changes the
+        state: a bond whose charges are not contiguous is sorted, and site K-1 is folded into
+        K-2 unless it already is the engine's 4-state edge. ``order`` is passed on when recorded,
+        so the overlap can refuse two different ones.
+        """
+        self._require_measurable("export_state")
+        k_last = self.norb - 1
+        if self.norb < 4:
+            raise ValueError(f"Mps.export_state: needs at least 4 orbitals, got {self.norb}")
+        t = list(self.tensors)
+        q = [list(b) for b in self.bond_qs]
+        for k in range(1, self.norb):
+            perm = _sector_order(q[k])
+            if perm is not None:
+                q[k] = [q[k][i] for i in perm]
+                t[k - 1] = t[k - 1][:, :, perm]
+                t[k] = t[k][perm]
+        edge = np.eye(4).reshape(4, 4, 1)
+        if q[k_last] != list(ci_to_mps.QLOC) or t[k_last].shape != edge.shape or not np.array_equal(t[k_last], edge):
+            t[k_last - 1] = np.einsum("lnr,rs->lns", t[k_last - 1], t[k_last][:, :, 0])
+            t[k_last] = edge
+            q[k_last] = list(ci_to_mps.QLOC)
+        psi = np.einsum("anm,mcr->ancr", t[0], t[1]).reshape(4, 4 * len(q[2]))  # row c1, col c2*|r| + r
+        iso = [
+            (k, np.ascontiguousarray(t[k].transpose(1, 2, 0).reshape(4 * len(q[k + 1]), len(q[k]))), q[k + 1], q[k])
+            for k in range(2, k_last)
+        ]
+        state = {
+            "norb": self.norb,
+            "center_bond": 0,
+            "sys_fresh": False,
+            "target": self.qtot,
+            "psi": np.ascontiguousarray(psi),
+            "l_qn": [(0, 0)],
+            "r_qn": q[2],
+            "isometries": iso,
+        }
+        if self.order is not None:
+            state["order"] = self.order
+        return state
+
+    def overlap(self, other: Mps | Session, gpu: bool | None = None) -> float:
+        """``<self|other>``, computed in the engine on its block-sparse form, like `Dmrg.overlap`.
+
+            Mps.load('d500.mps.npz').overlap(Mps.load('d1200.mps.npz'))
+            mps.overlap(drv)            # a run's retained state, read in place
+
+        ``other`` is an `Mps`, a `Dmrg`, or an ``export_state()`` dict. On the current device
+        when there is one, ``gpu=False`` for the host. Signed and not normalized.
+        """
+        from .utils import _import_qops
+
+        return float(_import_qops().overlap(self, other, gpu=gpu))
 
     def to_quimb(self) -> MatrixProductState:
         """A `quimb.tensor.MatrixProductState` of symmray fermionic arrays (`mps_quimb`)."""
