@@ -97,6 +97,8 @@ QopsConfig QopsConfig::from_env() {
     c.formpq_resident = env_tristate("DMRG_FORMPQ_RESIDENT");
     c.wastack_chunk_doubles = env_long("DMRG_WASTACK_CHUNK", c.wastack_chunk_doubles);
     c.node_comm_split = env_int("DMRG_QOPS_NODE_COMM_SPLIT", c.node_comm_split);
+    c.owner_map = env_int("DMRG_QOPS_OWNER_MAP", c.owner_map);
+    c.owner_s_weight = env_double("DMRG_QOPS_OWNER_S_WEIGHT", c.owner_s_weight);
     c.s_inflight = env_int("DMRG_QOPS_S_INFLIGHT", c.s_inflight);
     c.s_serialize = env_int("DMRG_QOPS_S_SERIALIZE", c.s_serialize);
     c.cd_async = env_int("DMRG_QOPS_CD_ASYNC", c.cd_async);

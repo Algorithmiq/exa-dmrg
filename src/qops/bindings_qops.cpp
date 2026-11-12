@@ -330,6 +330,10 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
             c.device_mpi = nb::cast<int>(v);
         else if (key == "s_device_reduce")
             c.s_device_reduce = nb::cast<bool>(v);
+        else if (key == "owner_map")
+            c.owner_map = nb::cast<int>(v);
+        else if (key == "owner_s_weight")
+            c.owner_s_weight = nb::cast<double>(v);
         // --- out-of-core ---
         else if (key == "async_ooc")
             c.async_ooc = nb::cast<bool>(v);

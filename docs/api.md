@@ -276,6 +276,8 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 |---|---|---|---|
 | `device_mpi` | `DMRG_QOPS_DEVICE_MPI` | tristate (−1 = auto) | pass device pointers into the MPI collectives / bootstrap NCCL. 0 = kill switch: host-staged transport everywhere (also skips NCCL). |
 | `s_device_reduce` | `DMRG_QOPS_S_DEVICE_REDUCE` | bool (false) | force the matvec-S device-region reduce without a device transport (host-staged allreduce) — test/CI knob; normally auto when NCCL or CUDA-aware MPI is up |
+| `owner_map` | `DMRG_QOPS_OWNER_MAP` | int (1) | the spin-orbital pair → rank map behind the term, P/Q-forming and A/B-store distribution. 1 = balanced: every left and every right block holds its pairs of each spin class, and their matvec cost, spread as evenly over the ranks as the counts allow (computed once per run on rank 0). 0 = the pair index round-robin, which leaves the right blocks unbalanced at many ranks. |
+| `owner_s_weight` | `DMRG_QOPS_OWNER_S_WEIGHT` | float (1.5) | matvec cost of one S key in units of an opposite-spin pair term; the balanced map gives the ranks that hold more S keys fewer pairs in the blocks up to the middle of the chain. 0 = S keys not counted. |
 
 ### Out-of-core
 

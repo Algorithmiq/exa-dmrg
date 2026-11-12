@@ -119,6 +119,13 @@ struct QopsConfig {
                                      // resident renorm batch; <=0 = default (8 Mi)
     int formpq_resident = -1;        // DMRG_FORMPQ_RESIDENT: on-demand P/Q forming output —
                                      // -1 = adaptive VRAM fit, 0 = force host, 1 = force resident
+    // DMRG_QOPS_OWNER_MAP: the spin-orbital pair map that distributes the terms, the P/Q forming and
+    // the A/B stores (qops_owner_map_setup). 1 = balanced on every left and right block, 0 = round
+    // robin over the pair index.
+    int owner_map = 1;
+    // DMRG_QOPS_OWNER_S_WEIGHT: matvec cost of one S key in opposite-spin pair terms, which the
+    // balanced map offsets against the pairs of the blocks up to the middle (0 = S keys not counted).
+    double owner_s_weight = 1.5;
     // DMRG_QOPS_NODE_COMM_SPLIT: derive the per-host device communicator from the global one
     // (default) instead of creating it from its own unique id. Off restores the independent
     // communicator, which costs the global collectives some of their channels and buffers.

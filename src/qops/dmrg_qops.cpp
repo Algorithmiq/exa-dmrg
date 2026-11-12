@@ -1289,6 +1289,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // Publish the tuning configuration process-wide BEFORE anything consults it.
     // From here on the engine reads qops_cfg(), never the environment.
     qops_cfg_set(opts.cfg);
+    qops_owner_map_setup(K, opts.cfg.owner_map, opts.cfg.owner_s_weight);
     // The symmetry mode for this run, from the broadcast config and the integrals: spin-adapted
     // labels need a spin-independent Hamiltonian, so unrestricted integrals and "su2" exclude each
     // other. Held for the run, restored on every exit path (the mode is process-global).
