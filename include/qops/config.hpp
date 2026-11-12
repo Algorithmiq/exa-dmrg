@@ -181,7 +181,7 @@ struct QopsConfig {
                                             // the later ones copy it back instead of re-forming. -1 auto
                                             // (a bounded default), 0 = off, N = byte budget. Chunks past the
                                             // budget re-form as before.
-    int s_complete = 0;                     // DMRG_QOPS_S_COMPLETE: how the comp-S region is completed across
+    int s_complete = 1;                     // DMRG_QOPS_S_COMPLETE: how the comp-S region is completed across
                                             // ranks. 0 = one all-reduce per slab (every rank ends up with the
                                             // whole slab); 1 = slabs grouped by the OWNER'S HOST and completed
                                             // with a directed reduce to that host's leader plus a node-local
