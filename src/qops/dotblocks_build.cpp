@@ -3,6 +3,7 @@
 // host builders build_sys_dotblocks / build_env_dotblocks (block, factor, fused-grow and
 // shell modes). Consumers: the matvec build (comp_build.cpp), the CPU grow (qops.cpp) and
 // the warm-up (dmrg_qops.cpp).
+#include "qops/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
 #include "qops/dotblocks.hpp"
 
 #include <algorithm>
@@ -190,15 +191,16 @@ BSBlock bs_block(const RenormBlock& X) {
 
 DenseMatrix materialize(const DotOp& O) { // sys: dot least significant (index x*4+a)
     const int M = O.M;
-    DenseMatrix F(4 * M, 4 * M, 0.0);
-    for (int a = 0; a < 4; ++a)
-        for (int b = 0; b < 4; ++b) {
+    const DotLayout lay{n_dot_states(), M, /*sysSide=*/true};
+    DenseMatrix F(lay.dim(), lay.dim(), 0.0);
+    for (int a = 0; a < n_dot_states(); ++a)
+        for (int b = 0; b < n_dot_states(); ++b) {
             if (!O.has(a, b))
                 continue;
             const DenseMatrix blk = O.dense(a, b);
             for (int x = 0; x < M; ++x)
                 for (int y = 0; y < M; ++y)
-                    F(x * 4 + a, y * 4 + b) = blk(x, y);
+                    F(lay.flat(x, a), lay.flat(y, b)) = blk(x, y);
         }
     return F;
 }
@@ -206,8 +208,8 @@ DenseMatrix materialize(const DotOp& O) { // sys: dot least significant (index x
 DenseMatrix materialize_env(const DotOp& O) { // env: dot most significant (index c*M+r)
     const int M = O.M;
     DenseMatrix F(4 * M, 4 * M, 0.0);
-    for (int c = 0; c < 4; ++c)
-        for (int d = 0; d < 4; ++d) {
+    for (int c = 0; c < n_dot_states(); ++c)
+        for (int d = 0; d < n_dot_states(); ++d) {
             if (!O.has(c, d))
                 continue;
             const DenseMatrix blk = O.dense(c, d);
@@ -342,10 +344,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     Y.M = M;
     Y.orbs = Sorb;
     Y.orbs.insert(Y.orbs.begin(), p);
-    Y.qn.resize(4 * M);
-    for (int c = 0; c < 4; ++c)
-        for (int r = 0; r < M; ++r)
-            Y.qn[c * M + r] = kSiteQN[c] + X.qn[r];
+    Y.qn = coupled_labels(couple(X.qn, /*sysSide=*/false));
     // Heap-owned once (ADDRESS-STABLE across the Y/CompH moves — a direct member would relocate
     // on return-by-value/move and dangle every borrow); borrow-fac targets.
     if (borrow) {
@@ -815,10 +814,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
     Y.M = M;
     Y.orbs = Sorb;
     Y.orbs.push_back(p);
-    Y.qn.resize(4 * M);
-    for (int x = 0; x < M; ++x)
-        for (int d = 0; d < 4; ++d)
-            Y.qn[x * 4 + d] = X.qn[x] + kSiteQN[d];
+    Y.qn = coupled_labels(couple(X.qn, /*sysSide=*/true));
     // Heap-owned once (address-stable across Y/CompH moves; see build_env_dotblocks).
     if (borrow) {
         Y.IX = std::make_shared<BlockSparseOp>(bx.IX);

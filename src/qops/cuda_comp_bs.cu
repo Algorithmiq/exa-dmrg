@@ -13,8 +13,10 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -83,6 +85,46 @@ __global__ void red_gather_kernel(const double* V,
             s[e] = acc;
         }
     }
+}
+
+// Non-finite audit (config nan_check): flags[b] = 1 when slot b holds a NaN or an Inf. One block
+// row per slot, grid.y tiles a long slot; a hit only ever writes 1, so the races are benign.
+__global__ void nonfinite_kernel(const double* const* slot, const long* len, int n, int* flags) {
+    const int b = blockIdx.x;
+    if (b >= n || !slot[b])
+        return;
+    const double* p = slot[b];
+    for (long e = blockIdx.y * static_cast<long>(blockDim.x) + threadIdx.x; e < len[b];
+         e += static_cast<long>(gridDim.y) * blockDim.x)
+        if (!isfinite(p[e])) {
+            flags[b] = 1;
+            return;
+        }
+}
+
+// Which of the device slots (ptr, length in doubles) hold a non-finite value. Synchronous; temporary
+// device arrays (an audit path, not the pool).
+std::vector<int> nonfinite_slots(const std::vector<const double*>& ptr, const std::vector<long>& len) {
+    const int n = static_cast<int>(ptr.size());
+    std::vector<int> flags(static_cast<std::size_t>(n), 0);
+    if (n == 0)
+        return flags;
+    const double** dp = nullptr;
+    long* dl = nullptr;
+    int* df = nullptr;
+    check_cuda(cudaMalloc(reinterpret_cast<void**>(&dp), n * sizeof(double*)), "nan audit ptrs");
+    check_cuda(cudaMalloc(reinterpret_cast<void**>(&dl), n * sizeof(long)), "nan audit lens");
+    check_cuda(cudaMalloc(reinterpret_cast<void**>(&df), n * sizeof(int)), "nan audit flags");
+    check_cuda(cudaMemcpy(dp, ptr.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "nan audit H2D");
+    check_cuda(cudaMemcpy(dl, len.data(), n * sizeof(long), cudaMemcpyHostToDevice), "nan audit H2D");
+    check_cuda(cudaMemset(df, 0, n * sizeof(int)), "nan audit zero");
+    nonfinite_kernel<<<dim3(static_cast<unsigned>(n), 8), 256>>>(dp, dl, n, df);
+    check_cuda(cudaGetLastError(), "nan audit kernel");
+    check_cuda(cudaMemcpy(flags.data(), df, n * sizeof(int), cudaMemcpyDeviceToHost), "nan audit D2H");
+    cudaFree(dp);
+    cudaFree(dl);
+    cudaFree(df);
+    return flags;
 }
 
 // Zero the formed op slots in ONE launch (one block per slot) — replaces a per-slot cudaMemset loop,
@@ -317,6 +359,29 @@ void* pool_get_shrink(int slot, std::size_t bytes) {
 // The operators are READ-ONLY during the matvec and re-used across the bond's ~40 Davidson applies, so
 // ReadMostly + a device preferred-location keep them device-side without write-back. A dedicated grow-
 // only buffer (the g_pool slots are all in use); cudaFree handles managed memory too.
+// Managed-memory hints on the current device. From CUDA 13 on the hint APIs take a cudaMemLocation
+// (and the prefetch a flags word) instead of a device ordinal.
+void advise_on_device(const void* p, std::size_t n, cudaMemoryAdvise advice, int dev) {
+#if CUDART_VERSION >= 13000
+    cudaMemLocation loc{};
+    loc.type = cudaMemLocationTypeDevice;
+    loc.id = dev;
+    cudaMemAdvise(p, n, advice, loc);
+#else
+    cudaMemAdvise(p, n, advice, dev);
+#endif
+}
+void prefetch_to_device(const void* p, std::size_t n, int dev) {
+#if CUDART_VERSION >= 13000
+    cudaMemLocation loc{};
+    loc.type = cudaMemLocationTypeDevice;
+    loc.id = dev;
+    cudaMemPrefetchAsync(p, n, loc, 0, 0);
+#else
+    cudaMemPrefetchAsync(p, n, dev);
+#endif
+}
+
 void* g_managed_op = nullptr;
 std::size_t g_managed_op_cap = 0;
 void* pool_get_managed_op(std::size_t bytes) {
@@ -326,8 +391,8 @@ void* pool_get_managed_op(std::size_t bytes) {
         g_managed_op_cap = bytes;
         int dev = 0;
         cudaGetDevice(&dev);
-        cudaMemAdvise(g_managed_op, bytes, cudaMemAdviseSetReadMostly, dev);
-        cudaMemAdvise(g_managed_op, bytes, cudaMemAdviseSetPreferredLocation, dev);
+        advise_on_device(g_managed_op, bytes, cudaMemAdviseSetReadMostly, dev);
+        advise_on_device(g_managed_op, bytes, cudaMemAdviseSetPreferredLocation, dev);
         cudaGetLastError(); // advise hints are optional (unsupported on e.g. WSL2) — clear, don't fail
     }
     return g_managed_op;
@@ -400,6 +465,9 @@ bool g_cd_release_armed = false;
 }
 void gpu_bs_cd_release_arm() {
     g_cd_release_armed = true;
+}
+bool gpu_bs_cd_release_armed() {
+    return g_cd_release_armed;
 }
 bool gpu_bs_cd_release_take() {
     const bool a = g_cd_release_armed;
@@ -513,6 +581,16 @@ struct GpuCompBs::Impl {
     std::vector<signed char> dbg_fam;      // CD_REG audit: per-op family tag
     std::vector<signed char> dbg_formed;   // CD_REG audit: per-op formed classification
     std::vector<int> h_rg_cpre;            // host copy — the launch needs the chunk count of its range
+    // nan_check audit: every operand's device address and size, its class and family, the stage
+    // descriptors (to name the GEMM behind a non-finite U/V value) and the chunk entry ranges.
+    std::vector<const double*> aud_dev;
+    std::vector<long> aud_len;
+    std::vector<char>
+        aud_cls; // 'u' uploaded · 'f' formed · 'd' cre/des region copy · 'a' A/B region · 'c' other context
+    std::vector<signed char> aud_fam;
+    std::vector<GpuCompBsPlan::G1> aud_g1;
+    std::vector<GpuCompBsPlan::Chunk> aud_chunks;
+    int aud_bond_applies = 0;
     int* d_rg_elo = nullptr;
     int* d_rg_ehi = nullptr;
 
@@ -618,9 +696,34 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // at np=1 the region is never released, so the reference stays the cheaper choice there.
     std::vector<char> cd_copy_(plan.op_data.size(), 0);
     std::vector<std::pair<std::size_t, const double*>> cd_copies;
+    // The region is handed to the Davidson (see config.hpp cd_release) when forced, when the plan
+    // armed it, or when it is a large slice of the card — decided HERE, before resolution: only a
+    // region that goes away needs its operands copied; a kept region is referenced like any
+    // resident set. Rank-uniform: the policy is config, the region's size the rank-uniform union
+    // layout and the arming a rank-uniform plan decision.
+    const std::size_t cd_rb = qops_mpi().size > 1 && qops_cfg().cd_release != 0 ? qops_cd_region_bytes() : 0;
+    const bool cd_forced = qops_cfg().cd_release == 1;
+    const bool cd_armed = gpu_bs_cd_release_armed();
+    const bool cd_by_size = cd_rb * 8 >= gpu_total_vram_bytes();
+    const bool cd_release = cd_rb && (cd_forced || cd_armed || cd_by_size);
+    // A des key resolves to its cre slot (transposed): both share ONE d_op copy.
+    std::unordered_map<const double*, std::size_t> cd_slot;
+    // The operands a σ-GEMM reads in every apply. The others are forming sources: with the formed
+    // set resident they are read once, by this constructor's forming, before any region goes —
+    // so a region that is released only needs copies of its TERM operands.
+    std::vector<char> term_op(plan.op_data.size(), 0);
+    for (const GpuCompBsPlan::G1& e : plan.g1)
+        term_op[static_cast<std::size_t>(e.b_op)] = 1;
+    for (const GpuCompBsPlan::G2& e : plan.g2)
+        term_op[static_cast<std::size_t>(e.a_op)] = 1;
+    auto read_after_forming = [&](std::size_t i) { return term_op[i] != 0 || !plan.form_resident; };
     std::size_t op_tot = 0;
+    // [vram-ledger] route of each operand: 0 uploaded, 1 formed, 2 cre/des region, 3 the bond's
+    // context chain, 4 the A/B region
+    std::vector<signed char> route(plan.op_data.size(), 0);
     for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
         if (is_formed(i)) {
+            route[i] = 1;
             if (!plan.form_resident && plan.op_formed[i] != 2)
                 continue;      // rolling-window block: lives in the reused window, NOT d_op
             opoff[i] = op_tot; // ctor-formed: a d_op slot, filled by the ctor forming pass below
@@ -631,19 +734,30 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         // The region lookup runs FIRST: a chained ctx falls through to the same region, and a hit
         // must take the copy route above all reference routes.
         const double* c = qops_cd_lookup(plan.op_data[i], &tr);
-        if (c && qops_mpi().size > 1) {
+        if (c)
+            route[i] = 2;
+        if (c && cd_release && read_after_forming(i)) {
             if (tr)
                 op_tr_[i] = 1; // the D2D copy preserves the slot's (transposed) layout
             cd_copy_[i] = 1;
-            cd_copies.emplace_back(i, c);
-            opoff[i] = op_tot;
-            op_tot += static_cast<std::size_t>(plan.op_size[i]);
+            const auto [slot, fresh] = cd_slot.try_emplace(c, op_tot);
+            opoff[i] = slot->second;
+            if (fresh) {
+                cd_copies.emplace_back(i, c);
+                op_tot += static_cast<std::size_t>(plan.op_size[i]);
+            }
             continue;
         }
-        if (!c && op_ctx)
+        if (!c && op_ctx) {
             c = op_ctx->device(plan.op_data[i], &tr);
-        if (!c)
+            if (c)
+                route[i] = 3;
+        }
+        if (!c) {
             c = qops_ab_lookup(plan.op_data[i], &tr); // frozen-side A/B device region
+            if (c)
+                route[i] = 4;
+        }
         if (tr)
             op_tr_[i] = 1; // the slot stores this block TRANSPOSED (a des key on its cre slot)
         if (c) {
@@ -662,6 +776,39 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         }
         opoff[i] = op_tot;
         op_tot += static_cast<std::size_t>(plan.op_size[i]);
+    }
+    if (!plan.op_tag.empty() && qops_mpi().rank == 0) {
+        // [vram-ledger]: every operand's bytes by route × origin × family × key ownership (a cre and
+        // its des key both count, though a released region's copy serves them from one d_op slot).
+        static const char* rname[5] = {"upload", "formed", "cd-region", "bond-ctx", "ab-region"};
+        static const char* oname[5] = {"L", "R", "Ls", "Re", "?"};
+        static const char* fname[8] = {"a", "A", "B", "S", "P", "Q", "H", "?"};
+        static const char* wname[3] = {"-", "f", "o"};
+        std::map<std::array<int, 4>, double> acc; // (route, origin, fam, owned) → bytes
+        double tot[5] = {0, 0, 0, 0, 0};
+        for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
+            const auto& t = plan.op_tag[i];
+            const double b = static_cast<double>(plan.op_size[i]) * sizeof(double);
+            const int r = route[i];
+            acc[{r, t[0] < 0 ? 4 : t[0], t[1] < 0 ? 7 : t[1], t[2] + 1}] += b;
+            tot[r] += b;
+        }
+        for (int r = 0; r < 5; ++r) {
+            if (tot[r] == 0.0)
+                continue;
+            std::vector<std::pair<double, std::string>> parts;
+            for (const auto& [k, b] : acc)
+                if (k[0] == r && b >= 0.005 * tot[r])
+                    parts.emplace_back(b, std::string(oname[k[1]]) + "." + fname[k[2]] + "." + wname[k[3]]);
+            std::sort(parts.begin(), parts.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+            std::string line;
+            for (const auto& [b, n] : parts) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%s%s %.2f", line.empty() ? "" : " · ", n.c_str(), b / 1e9);
+                line += buf;
+            }
+            std::fprintf(stderr, "    [vram-ledger] %-9s %6.2f GB = %s\n", rname[r], tot[r] / 1e9, line.c_str());
+        }
     }
     { // the formed operator set of this bond, wherever it lives (d_op resident or the window)
         std::size_t formed_b = 0;
@@ -810,13 +957,13 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         if (managed_op) {
             int dev = 0;
             cudaGetDevice(&dev);
-            cudaMemPrefetchAsync(im.d_op, op_bytes, dev);
+            prefetch_to_device(im.d_op, op_bytes, dev);
             cudaGetLastError();
         }
     }
 
     // cre/des-region operands land in their d_op slots by device copy (see the resolution loop);
-    // afterwards nothing in this plan points into the region.
+    // afterwards only forming sources point into the region, until the forming below is done.
     for (const auto& cc : cd_copies)
         check_cuda(cudaMemcpy(im.d_op + opoff[cc.first],
                               cc.second,
@@ -828,39 +975,31 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // its copy has landed — the host upload above ends in the same drain for the same reason.
     if (!cd_copies.empty())
         check_cuda(cudaDeviceSynchronize(), "cd operand D2D landed");
-    // Hand the region to the Davidson (see config.hpp cd_release). Rank-uniform: the policy is
-    // config, and the region's size is the rank-uniform union layout -- so the grow-side
-    // re-hydration collective stays aligned across ranks.
-    if (qops_mpi().size > 1 && qops_cfg().cd_release != 0) {
-        const std::size_t rb = qops_cd_region_bytes();
-        // Released when forced, when the region is a large slice of the card, or when the PLAN
-        // armed it (residency failed by no more than the region's size — see the form_res block).
-        // The reason is reported: the plan's own marker only shows its arming, and a release by
-        // size would otherwise happen silently.
-        const bool forced = qops_cfg().cd_release == 1;
-        const bool armed = gpu_bs_cd_release_take();
-        const bool by_size = rb * 8 >= gpu_total_vram_bytes();
-        if (rb && (forced || armed || by_size)) {
-            qops_cd_region_release();
-            if (prof_level() >= 3 && qops_mpi().rank == 0)
-                std::fprintf(stderr,
-                             "    [cd] region released before the solve: %.2f GB (%s)\n",
-                             rb / 1e9,
-                             forced  ? "forced"
-                             : armed ? "plan-armed"
-                                     : "size >= VRAM/8");
-        }
-        else if (rb && prof_level() >= 3 && qops_mpi().rank == 0) {
-            std::fprintf(stderr, "    [cd] region kept through the solve: %.2f GB\n", rb / 1e9);
-        }
-    }
-    gpu_bs_cd_release_take(); // an arming that could not fire must not leak into the next bond
-
     // Device pointer of each operator block: the resident ctx address or its d_op slot.
     // The GEMM pointer arrays below index this instead of (im.d_op + opoff[...]) so ctx and d_op blocks mix.
     std::vector<const double*> op_dev(plan.op_data.size());
     for (std::size_t i = 0; i < plan.op_data.size(); ++i)
         op_dev[i] = op_ctxptr[i] ? op_ctxptr[i] : (im.d_op + opoff[i]);
+    if (qops_cfg().nan_check) {
+        im.aud_dev = op_dev;
+        im.aud_len.assign(plan.op_size.begin(), plan.op_size.end());
+        im.aud_cls.assign(plan.op_data.size(), 'u');
+        im.aud_fam.assign(plan.op_data.size(), -1);
+        for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
+            if (is_formed(i))
+                im.aud_cls[i] = 'f';
+            else if (cd_copy_[i])
+                im.aud_cls[i] = 'd'; // copied out of the cre/des region into d_op
+            else if (op_ctxptr[i])
+                im.aud_cls[i] = qops_ab_lookup(plan.op_data[i]) ? 'a' : 'c';
+            const auto it = plan.op_fam_dbg.find(plan.op_data[i]);
+            if (it != plan.op_fam_dbg.end())
+                im.aud_fam[i] = it->second;
+        }
+        im.aud_g1 = plan.g1;
+        im.dbg_g2 = plan.g2;
+        im.aud_chunks = plan.chunks;
+    }
     if (std::getenv("CD_REG")) {
         im.dbg_g2 = plan.g2;
         im.dbg_ctx.assign(op_ctxptr.size(), 0);
@@ -1023,12 +1162,98 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 // its own. Measured: removing it moved ~60 s per sweep into the comp-S allreduce.
                 check_cuda(cudaDeviceSynchronize(), "sync form");
             }
+            if (!plan.sform.empty()) {
+                // The stacked forming: per class and sector pair one gather + GEMM + scatter. The
+                // storage orientation of a source composes with its own transpose, as above.
+                std::vector<GpuStackForm> sf(plan.sform.size());
+                for (std::size_t i = 0; i < plan.sform.size(); ++i) {
+                    const GpuCompBsPlan::SForm& f = plan.sform[i];
+                    GpuStackForm& g = sf[i];
+                    g.rows = f.rows;
+                    g.cols = f.cols;
+                    g.W = f.W.data();
+                    for (std::size_t c = 0; c < f.src_op.size(); ++c) {
+                        const std::size_t op = static_cast<std::size_t>(f.src_op[c]);
+                        g.src.push_back(op_dev[op]);
+                        g.tr.push_back((f.src_tr[c] != 0) != (op_tr_[op] != 0) ? 1 : 0);
+                    }
+                    for (int o : f.out_op)
+                        g.out.push_back(im.d_op + opoff[static_cast<std::size_t>(o)]);
+                }
+                const std::size_t budget =
+                    std::min<std::size_t>(static_cast<std::size_t>(std::max(1L, qops_cfg().stack_budget_doubles)),
+                                          gpu_free_vram_bytes() / sizeof(double) / 4);
+                gpu_stack_form(sf, budget);
+                check_cuda(cudaDeviceSynchronize(), "sync stack form");
+                gpu_stack_scratch_release();
+            }
         }
     }
     if (prof) {
         form_time = bsprof_now() - t_form0;
         bsprof_add(BsPhase::CtorForm, form_time);
     }
+    if (qops_cfg().nan_check) { // every operand of this bond, after the forming (rolling windows excepted)
+        check_cuda(cudaDeviceSynchronize(), "nan audit drain");
+        std::vector<const double*> p = im.aud_dev;
+        for (std::size_t i = 0; i < p.size(); ++i)
+            if (im.aud_cls[i] == 'f' && !plan.form_resident && plan.op_formed[i] != 2)
+                p[i] = nullptr; // lives in the per-chunk window, formed inside every apply
+        const std::vector<int> bad = nonfinite_slots(p, im.aud_len);
+        report_nonfinite_ops_(bad, "after the bond's forming");
+    }
+
+    // Hand the cre/des region to the Davidson (see config.hpp cd_release; decided before the
+    // resolution, which copied the operands read after this point). Rank-uniform: the policy is
+    // config, and the region's size is the rank-uniform union layout -- so the grow-side
+    // re-hydration collective stays aligned across ranks. The reason is reported: the plan's own
+    // marker only shows its arming, and a release by size would otherwise happen silently.
+    if (cd_release) {
+        qops_cd_region_release();
+        if (prof_level() >= 3 && qops_mpi().rank == 0)
+            std::fprintf(stderr,
+                         "    [cd] region released before the solve: %.2f GB (%s)\n",
+                         cd_rb / 1e9,
+                         cd_forced  ? "forced"
+                         : cd_armed ? "plan-armed"
+                                    : "size >= VRAM/8");
+    }
+    else if (cd_rb && prof_level() >= 3 && qops_mpi().rank == 0) {
+        std::fprintf(stderr, "    [cd] region kept through the solve: %.2f GB\n", cd_rb / 1e9);
+    }
+    gpu_bs_cd_release_take(); // an arming that could not fire must not leak into the next bond
+    // The A/B region (the frozen block's owned A/B, re-filled every bond) feeds the bond's forming
+    // and the normal side's operands. When nothing read after this point lives there, its VRAM goes
+    // to the Davidson.
+    if (qops_cfg().ab_release != 0 && qops_ab_region_bytes() > 0) {
+        bool used = false;
+        for (std::size_t i = 0; i < plan.op_data.size() && !used; ++i)
+            used = !is_formed(i) && read_after_forming(i) && qops_ab_lookup(plan.op_data[i]) != nullptr;
+        if (!used) {
+            const std::size_t rb = qops_ab_region_bytes();
+            qops_ab_region_release();
+            if (prof_level() >= 3 && qops_mpi().rank == 0)
+                std::fprintf(stderr, "    [ab] region released before the solve: %.2f GB\n", rb / 1e9);
+        }
+    }
+    // The grow source (the stash of the block being grown) waits for the grow after the solve; when the
+    // plan found nothing of its own in it and room on the host, it leaves the device for the Davidson
+    // (the driver brings it back before the grow). The test is repeated over every operand read from
+    // here on, so a plan/executor mismatch keeps the stash rather than losing an operand.
+    if (qops_park_planned())
+        if (GpuBondCtx* st = qops_park_stash_get(); st && !st->parked() && st->resident_bytes() > 0) {
+            bool used = false;
+            for (std::size_t i = 0; i < plan.op_data.size() && !used; ++i)
+                used = !is_formed(i) && read_after_forming(i) && st->has_own(plan.op_data[i]);
+            if (!used) {
+                const std::size_t sb = st->resident_bytes();
+                st->park();
+                if (prof_level() >= 3 && qops_mpi().rank == 0)
+                    std::fprintf(stderr,
+                                 "    [stash] grow source parked in host memory for the solve: %.2f GB\n",
+                                 sb / 1e9);
+            }
+        }
 
     im.d_psi = pd(1, im.total_psi);
     // U/V use the EXACT-FIT allocator (shrink as well as grow): the reserve-aware budget reserves the
@@ -1719,6 +1944,8 @@ void GpuCompBs::apply(const double* psi, double* sig) {
         bsprof_add(BsPhase::H2D, t - tp);
     }
     pipeline_();
+    if (qops_cfg().nan_check)
+        audit_apply_();
     if (std::getenv("CD_REG")) { // stage-level NaN localization (audit only, one scan per apply)
         static int shots = 0;
         if (shots < 6) {
@@ -1795,7 +2022,151 @@ void GpuCompBs::apply_dev(const double* d_psi, double* d_sig) {
         return;
     check_cuda(cudaMemcpy(im.d_psi, d_psi, im.total_psi * sizeof(double), cudaMemcpyDeviceToDevice), "D2D psi");
     pipeline_();
+    if (qops_cfg().nan_check)
+        audit_apply_();
     check_cuda(cudaMemcpy(d_sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToDevice), "D2D sig");
+}
+
+// Name the operands holding non-finite values (nan_check) and stop: a non-finite operand makes every
+// σ of the bond wrong, so going on would only bury the first evidence.
+void GpuCompBs::report_nonfinite_ops_(const std::vector<int>& bad, const char* when) const {
+    const Impl& im = *impl_;
+    long n_bad = 0;
+    long by_cls[5] = {0, 0, 0, 0, 0};
+    long by_fam[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    const char* cls_name = "ufdac";
+    int first = -1;
+    for (std::size_t i = 0; i < bad.size(); ++i)
+        if (bad[i]) {
+            ++n_bad;
+            const char c = im.aud_cls[i];
+            for (int k = 0; k < 5; ++k)
+                if (cls_name[k] == c)
+                    ++by_cls[k];
+            ++by_fam[im.aud_fam[i] >= 0 && im.aud_fam[i] < 7 ? im.aud_fam[i] : 7];
+            // name a SOURCE first: a formed operand inherits non-finite values from its inputs
+            if (first < 0 || (im.aud_cls[static_cast<std::size_t>(first)] == 'f' && c != 'f'))
+                first = static_cast<int>(i);
+        }
+    if (!n_bad)
+        return;
+    std::fprintf(stderr,
+                 "[nan] rank %d %s: %ld of %zu operands non-finite · uploaded %ld · formed %ld · cre/des region %ld · "
+                 "A/B region %ld · other resident %ld · by family a/A/B/S/P/Q/H/? %ld/%ld/%ld/%ld/%ld/%ld/%ld/%ld · "
+                 "first source op %d (class %c, family %d, %ld doubles at %p)\n",
+                 qops_mpi().rank,
+                 when,
+                 n_bad,
+                 bad.size(),
+                 by_cls[0],
+                 by_cls[1],
+                 by_cls[2],
+                 by_cls[3],
+                 by_cls[4],
+                 by_fam[0],
+                 by_fam[1],
+                 by_fam[2],
+                 by_fam[3],
+                 by_fam[4],
+                 by_fam[5],
+                 by_fam[6],
+                 by_fam[7],
+                 first,
+                 im.aud_cls[static_cast<std::size_t>(first)],
+                 im.aud_fam[static_cast<std::size_t>(first)],
+                 im.aud_len[static_cast<std::size_t>(first)],
+                 static_cast<const void*>(im.aud_dev[static_cast<std::size_t>(first)]));
+    throw std::runtime_error(std::string("non-finite matvec operands ") + when + " (see the [nan] line)");
+}
+
+// After an apply (nan_check): σ finite → nothing. Otherwise locate the first evidence: Ψ, the
+// operands, the stage buffers of the last chunk (with the GEMM that wrote the first bad value).
+void GpuCompBs::audit_apply_() {
+    Impl& im = *impl_;
+    ++im.aud_bond_applies;
+    check_cuda(cudaDeviceSynchronize(), "nan audit drain");
+    if (!nonfinite_slots({im.d_sig}, {im.total_sig})[0])
+        return;
+    const bool psi_bad = nonfinite_slots({im.d_psi}, {im.total_psi})[0] != 0;
+    const std::vector<int> bad_op = nonfinite_slots(im.aud_dev, im.aud_len);
+    long n_op = 0;
+    for (int b : bad_op)
+        n_op += b;
+    // the stage buffers hold the LAST chunk only
+    const GpuCompBsPlan::Chunk* lc = im.aud_chunks.empty() ? nullptr : &im.aud_chunks.back();
+    const long u_used = lc ? lc->u_used : 0, v_used = lc ? lc->v_used : 0;
+    auto first_bad = [](const double* d, long n) -> long {
+        if (!d || n <= 0)
+            return -1;
+        std::vector<double> h(static_cast<std::size_t>(n));
+        cudaMemcpy(h.data(), d, static_cast<std::size_t>(n) * sizeof(double), cudaMemcpyDeviceToHost);
+        for (long e = 0; e < n; ++e)
+            if (!std::isfinite(h[static_cast<std::size_t>(e)]))
+                return e;
+        return -1;
+    };
+    const long ub = first_bad(im.d_U, u_used), vb = first_bad(im.d_V, v_used);
+    std::fprintf(stderr,
+                 "[nan] rank %d: non-finite σ at apply %d of this bond · Ψ %s · operands non-finite %ld of %zu · "
+                 "last chunk (of %zu): U first bad %ld of %ld · V first bad %ld of %ld\n",
+                 qops_mpi().rank,
+                 im.aud_bond_applies,
+                 psi_bad ? "NON-FINITE" : "finite",
+                 n_op,
+                 bad_op.size(),
+                 im.aud_chunks.size(),
+                 ub,
+                 u_used,
+                 vb,
+                 v_used);
+    auto name_writer = [&](long pos, bool stage2) {
+        if (pos < 0 || !lc)
+            return;
+        int shown = 0;
+        if (!stage2) {
+            for (int i = lc->g1_lo; i < lc->g1_hi && shown < 3; ++i) {
+                const GpuCompBsPlan::G1& e = im.aud_g1[static_cast<std::size_t>(i)];
+                if (pos >= e.u_off && pos < e.u_off + static_cast<long>(e.rows) * e.cols) {
+                    std::fprintf(stderr,
+                                 "[nan]   U@%ld <- G1 %dx%d k=%d a_off=%d b_op=%d (%c fam %d, operand %s)\n",
+                                 pos,
+                                 e.rows,
+                                 e.cols,
+                                 e.k,
+                                 e.a_off,
+                                 e.b_op,
+                                 im.aud_cls[static_cast<std::size_t>(e.b_op)],
+                                 im.aud_fam[static_cast<std::size_t>(e.b_op)],
+                                 bad_op[static_cast<std::size_t>(e.b_op)] ? "non-finite" : "finite");
+                    ++shown;
+                }
+            }
+            return;
+        }
+        for (int i = lc->g2_lo; i < lc->g2_hi && shown < 3; ++i) {
+            const GpuCompBsPlan::G2& e = im.dbg_g2[static_cast<std::size_t>(i)];
+            if (pos >= e.v_off && pos < e.v_off + static_cast<long>(e.rows) * e.cols) {
+                std::fprintf(stderr,
+                             "[nan]   V@%ld <- G2 %dx%d k=%d a_op=%d (%c fam %d, operand %s) b_off=%d from %s\n",
+                             pos,
+                             e.rows,
+                             e.cols,
+                             e.k,
+                             e.a_op,
+                             im.aud_cls[static_cast<std::size_t>(e.a_op)],
+                             im.aud_fam[static_cast<std::size_t>(e.a_op)],
+                             bad_op[static_cast<std::size_t>(e.a_op)] ? "non-finite" : "finite",
+                             e.b_off,
+                             e.b_psi ? "Ψ" : "U");
+                ++shown;
+            }
+        }
+    };
+    name_writer(ub, false);
+    name_writer(vb, true);
+    if (n_op)
+        report_nonfinite_ops_(bad_op, "at the failing apply");
+    throw std::runtime_error("non-finite σ from the device matvec (see the [nan] lines)");
 }
 
 } // namespace dmrg
