@@ -30,7 +30,8 @@ namespace {
 // Engine options for the Dmrg session constructor: environment baseline (QopsOptions::from_env,
 // so env-driven scripts keep working) overridden by any explicitly-passed kwarg. Per-run
 // parameters (max_bond, n_sweeps, warmup_bond, e_conv) belong to compute(), not here.
-QopsOptions make_options(const std::optional<bool>& gpu,
+QopsOptions make_options(const std::optional<std::string>& sym,
+                         const std::optional<bool>& gpu,
                          const std::optional<bool>& ooc,
                          const std::optional<int>& profiling,
                          const std::optional<long>& gpu_chunk_doubles,
@@ -40,6 +41,11 @@ QopsOptions make_options(const std::optional<bool>& gpu,
                          const std::optional<int>& pq_stored,
                          const std::optional<std::string>& scratch_dir) {
     QopsOptions o = QopsOptions::from_env();
+    // The run's symmetry: "u1" (default) or "su2" (spin-adapted — then two_sz is 2*S and the
+    // bond dimension counts multiplets). Unrestricted integrals select the UHF variant of "u1"
+    // themselves, so "uhf" is not a choice the caller makes.
+    if (sym)
+        o.sym = sym_mode_from_name(sym->c_str());
     if (gpu)
         o.gpu = *gpu;
     if (ooc)
@@ -67,9 +73,9 @@ using Arr2 = nb::ndarray<const double, nb::ndim<2>, nb::c_contig>;
 using Arr4 = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
 
 // ---- MPS exchange form (QopsSession::MpsSite) <-> Python -----------------------------------
-// A chain is a LIST of (C, block_qn, kept_qn) triples, ascending in site, the site index carried
-// by the position — verbatim what section 4's python/ci_to_mps.py dets_to_chain() returns for a
-// CI wavefunction, so a converted chain goes straight into trial_mps() with no adapter. QNs are
+// The isometries are a list of (C, block_qn, kept_qn) triples, ascending in site, the site index
+// carried by the position — verbatim what section 4's python/ci_to_mps.py dets_to_isometries()
+// returns for a CI wavefunction, so a converted one goes straight into trial_mps() with no adapter. QNs are
 // [(N, 2Sz), ...] lists on the Python side, matching that module's bond_qs.
 using QnList = std::vector<std::pair<int, int>>;
 
@@ -98,25 +104,36 @@ nb::ndarray<nb::numpy, double> dense_to_numpy(const DenseMatrix& m) {
                                           {static_cast<std::size_t>(m.rows()), static_cast<std::size_t>(m.cols())},
                                           owner);
 }
-// Unpack a Python chain. Runs with the GIL held, before the sweep releases it.
-std::vector<MpsSite> chain_from_list(const nb::list& chain) {
+// The same, taking the buffer over instead of copying it, so a large export is held once.
+nb::ndarray<nb::numpy, double> dense_to_numpy(DenseMatrix&& m) {
+    if (m.data().empty())
+        return dense_to_numpy(static_cast<const DenseMatrix&>(m));
+    auto* keep = new DenseMatrix(std::move(m));
+    nb::capsule owner(keep, [](void* p) noexcept { delete static_cast<DenseMatrix*>(p); });
+    return nb::ndarray<nb::numpy, double>(
+        keep->data().data(),
+        {static_cast<std::size_t>(keep->rows()), static_cast<std::size_t>(keep->cols())},
+        owner);
+}
+// Unpack the Python triples. Runs with the GIL held, before the sweep releases it.
+std::vector<MpsSite> isometries_from_list(const nb::list& iso) {
     std::vector<MpsSite> out;
-    out.reserve(chain.size());
-    for (std::size_t i = 0; i < chain.size(); ++i) {
+    out.reserve(iso.size());
+    for (std::size_t i = 0; i < iso.size(); ++i) {
         nb::tuple t;
         try {
-            t = nb::cast<nb::tuple>(chain[i]);
+            t = nb::cast<nb::tuple>(iso[i]);
         }
         catch (const nb::cast_error&) {
-            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i)
+            throw std::runtime_error("trial_mps: entry " + std::to_string(i)
                                      + " is not a (C, block_qn, kept_qn) tuple");
         }
         if (t.size() != 3)
-            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i) + " has " + std::to_string(t.size())
+            throw std::runtime_error("trial_mps: entry " + std::to_string(i) + " has " + std::to_string(t.size())
                                      + " fields, expected 3 (C, block_qn, kept_qn)");
         const Arr2 c = nb::cast<Arr2>(t[0]);
         MpsSite s;
-        s.site = static_cast<int>(i) + 1; // positional: the chain covers sites 1..K-2
+        s.site = static_cast<int>(i) + 1; // positional: they cover sites 1..K-2
         s.c = DenseMatrix(static_cast<int>(c.shape(0)),
                           static_cast<int>(c.shape(1)),
                           std::vector<double>(c.data(), c.data() + c.shape(0) * c.shape(1)));
@@ -125,6 +142,84 @@ std::vector<MpsSite> chain_from_list(const nb::list& chain) {
         out.push_back(std::move(s));
     }
     return out;
+}
+
+// export_state()'s dict back into MpsState, for an overlap operand. Runs with the GIL held.
+MpsState state_from_dict(const nb::dict& d, const char* which) {
+    const auto need = [&](const char* key) {
+        if (!d.contains(key))
+            throw std::invalid_argument(std::string("overlap: ") + which + " has no '" + key
+                                        + "' (expected export_state()'s dict)");
+        return d[key];
+    };
+    const auto dense = [](nb::handle h) {
+        const Arr2 a = nb::cast<Arr2>(h);
+        return DenseMatrix(static_cast<int>(a.shape(0)),
+                           static_cast<int>(a.shape(1)),
+                           std::vector<double>(a.data(), a.data() + a.shape(0) * a.shape(1)));
+    };
+    MpsState s;
+    s.norb = nb::cast<int>(need("norb"));
+    s.center_bond = nb::cast<int>(need("center_bond"));
+    s.sys_fresh = nb::cast<bool>(need("sys_fresh"));
+    const auto t = nb::cast<std::pair<int, int>>(need("target"));
+    s.target = SZ{t.first, t.second};
+    s.psi = dense(need("psi"));
+    s.l_qn = qn_from_pairs(nb::cast<QnList>(need("l_qn")));
+    s.r_qn = qn_from_pairs(nb::cast<QnList>(need("r_qn")));
+    const nb::list iso = nb::cast<nb::list>(need("isometries"));
+    for (std::size_t i = 0; i < iso.size(); ++i) {
+        const nb::tuple e = nb::cast<nb::tuple>(iso[i]);
+        if (e.size() != 4)
+            throw std::invalid_argument(std::string("overlap: ") + which + "'s isometry " + std::to_string(i)
+                                        + " is not a (site, C, block_qn, kept_qn) tuple");
+        MpsSite m;
+        m.site = nb::cast<int>(e[0]);
+        m.c = dense(e[1]);
+        m.block_qn = qn_from_pairs(nb::cast<QnList>(e[2]));
+        m.kept_qn = qn_from_pairs(nb::cast<QnList>(e[3]));
+        s.isometries.push_back(std::move(m));
+    }
+    return s;
+}
+
+// One overlap operand: a session read in place, or a state from outside.
+struct OverlapSide {
+    QopsSession* session = nullptr;
+    MpsState state;
+    std::optional<std::vector<int>> order;
+};
+OverlapSide overlap_side(nb::handle x, const char* which) {
+    OverlapSide out;
+    if (nb::isinstance<QopsSession>(x)) {
+        out.session = nb::cast<QopsSession*>(x);
+        return out;
+    }
+    nb::object d = nb::borrow<nb::object>(x);
+    if (!nb::isinstance<nb::dict>(d) && nb::hasattr(d, "export_state"))
+        d = d.attr("export_state")(); // an Mps
+    if (!nb::isinstance<nb::dict>(d))
+        throw nb::type_error((std::string("overlap: ") + which
+                              + " is not a Dmrg, an export_state() dict, or an object with export_state()")
+                                 .c_str());
+    const nb::dict dd = nb::cast<nb::dict>(d);
+    out.state = state_from_dict(dd, which);
+    if (dd.contains("order") && !dd["order"].is_none())
+        out.order = nb::cast<std::vector<int>>(dd["order"]);
+    return out;
+}
+
+// Both operands into chains and the contraction, for Dmrg.overlap and the free overlap().
+// gpu: 1/0, or -1 for the session's setting (the free function passes it resolved).
+double overlap_of(nb::handle a, nb::handle b, const QopsSession* s, int gpu, double tol) {
+    OverlapSide A = overlap_side(a, "a"); // needs the GIL
+    OverlapSide B = overlap_side(b, "b");
+    if (A.order && B.order && *A.order != *B.order)
+        throw std::invalid_argument("overlap: a and b are in different orbital orders");
+    nb::gil_scoped_release rel;
+    const MpsChain ca = A.session ? A.session->chain() : MpsChain::from_state(A.state, tol);
+    const MpsChain cb = B.session ? B.session->chain() : MpsChain::from_state(B.state, tol);
+    return s ? s->overlap(ca, cb, gpu) : mps_overlap(ca, cb, gpu != 0);
 }
 
 // Dense integral arrays → FCIDUMP (chemist notation). Shared by the free-function entries and
@@ -241,6 +336,8 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
         // --- measurements ---
         else if (key == "measure_sweep")
             c.measure_sweep = nb::cast<int>(v);
+        else if (key == "meas_ab_device")
+            c.meas_ab_device = nb::cast<int>(v);
         else
             throw std::runtime_error("Dmrg tuning: unknown gate '" + key + "' (see docs/api.md for the gate table)");
     }
@@ -270,7 +367,8 @@ NB_MODULE(_dmrg_qops, m) {
     // so observables run on demand afterwards. The session holds at most ONE MPS (a new
     // compute() drops the previous one); cleanup() (or garbage collection) deletes it. At np>1
     // every method is collective across the run's communicator.
-    auto session_opts = [](std::optional<bool> gpu,
+    auto session_opts = [](std::optional<std::string> sym,
+                           std::optional<bool> gpu,
                            std::optional<bool> ooc,
                            std::optional<int> profiling,
                            std::optional<long> gpu_chunk_doubles,
@@ -280,7 +378,8 @@ NB_MODULE(_dmrg_qops, m) {
                            std::optional<int> pq_stored,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::object> comm) {
-        QopsOptions o = make_options(gpu,
+        QopsOptions o = make_options(sym,
+                                     gpu,
                                      ooc,
                                      profiling,
                                      gpu_chunk_doubles,
@@ -305,6 +404,7 @@ NB_MODULE(_dmrg_qops, m) {
                            double ecore,
                            int n_elec,
                            int two_sz,
+                           std::optional<std::string> sym,
                            std::optional<bool> gpu,
                            std::optional<bool> ooc,
                            std::optional<int> profiling,
@@ -316,7 +416,8 @@ NB_MODULE(_dmrg_qops, m) {
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
                            std::optional<nb::object> comm) {
-                QopsOptions o = session_opts(gpu,
+                QopsOptions o = session_opts(sym,
+                                             gpu,
                                              ooc,
                                              profiling,
                                              gpu_chunk_doubles,
@@ -335,6 +436,7 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("ecore"),
             nb::arg("n_elec"),
             nb::arg("two_sz") = 0,
+            nb::arg("sym") = std::optional<std::string>(),
             nb::arg("gpu") = std::optional<bool>(),
             nb::arg("ooc") = std::optional<bool>(),
             nb::arg("profiling") = std::optional<int>(),
@@ -357,6 +459,7 @@ NB_MODULE(_dmrg_qops, m) {
                            double ecore,
                            int n_elec,
                            int two_sz,
+                           std::optional<std::string> sym,
                            std::optional<bool> gpu,
                            std::optional<bool> ooc,
                            std::optional<int> profiling,
@@ -368,7 +471,8 @@ NB_MODULE(_dmrg_qops, m) {
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
                            std::optional<nb::object> comm) {
-                QopsOptions o = session_opts(gpu,
+                QopsOptions o = session_opts(sym,
+                                             gpu,
                                              ooc,
                                              profiling,
                                              gpu_chunk_doubles,
@@ -393,6 +497,7 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("ecore"),
             nb::arg("n_elec"),
             nb::arg("two_sz") = 0,
+            nb::arg("sym") = std::optional<std::string>(),
             nb::arg("gpu") = std::optional<bool>(),
             nb::arg("ooc") = std::optional<bool>(),
             nb::arg("profiling") = std::optional<int>(),
@@ -498,16 +603,16 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("n_sweeps"),
             nb::arg("e_conv") = 0.0,
             nb::arg("noise") = std::vector<double>(),
-            "Restart on NEW integrals, reusing the retained MPS's isometry chain as the warm-up "
+            "Restart on new integrals, reusing the retained MPS's isometries as the warm-up "
             "seed. The renormalized operator blocks are rebuilt from the new Hamiltonian (they "
             "have to be — they were renormalized against the old one), so only the MPS shape "
             "carries over. This is the CASSCF macroiteration path: after an orbital rotation the "
-            "correlation structure barely moves, so the previous chain beats a cold warm-up, and "
+            "correlation structure barely moves, so the previous ones beat a cold warm-up, and "
             "the trial warm-up is itself cheaper (no per-site block-Hamiltonian eigensolve). The "
             "active space (norb / n_elec / two_sz) must match the retained MPS. Returns "
             "(energy, discarded_weight) like compute(). Throws without a retained MPS. `noise` "
             "is compute()'s per-sweep schedule and matters MORE here: trial-start starts inside "
-            "the previous chain's basin by construction, which is the point when the orbitals "
+            "the previous state's basin by construction, which is the point when the orbitals "
             "barely moved and a liability when the retained state was itself trapped.")
         .def(
             "restart", // UHF overload — mirrors the unrestricted constructor
@@ -548,34 +653,74 @@ NB_MODULE(_dmrg_qops, m) {
             "restricted overload. The retained MPS must itself come from an unrestricted "
             "session — restart() cannot switch flavour.")
         .def(
-            "export_mps",
+            "export_isometries",
             [](const QopsSession& s) {
-                std::vector<MpsSite> chain;
+                std::vector<MpsSite> iso;
                 {
                     nb::gil_scoped_release rel;
-                    chain = s.export_mps();
+                    iso = s.export_isometries();
                 }
                 nb::list out;
-                for (const MpsSite& m : chain)
-                    out.append(nb::make_tuple(dense_to_numpy(m.c), qn_to_pairs(m.block_qn), qn_to_pairs(m.kept_qn)));
+                for (MpsSite& m : iso)
+                    out.append(nb::make_tuple(dense_to_numpy(std::move(m.c)),
+                                              qn_to_pairs(m.block_qn),
+                                              qn_to_pairs(m.kept_qn)));
                 return out;
             },
-            "Export the retained MPS's right-canonical environment chain as a list of "
+            "Export the retained MPS's right-canonical environment isometries as a list of "
             "(C, block_qn, kept_qn) triples for sites 1..K-2 in ascending order — the same "
-            "exchange form the CI->MPS converter's dets_to_chain() produces from a CI "
+            "exchange form the CI->MPS converter's dets_to_isometries() produces from a CI "
             "wavefunction. C is (4*|block_qn|, |kept_qn|), row = dot*|block_qn| + block; QNs are "
             "[(N, 2Sz), ...]. Read-only. Feeding it back to trial_mps() on a fresh session is the "
             "round trip that gates the trial path itself. Throws without a retained MPS.")
         .def(
+            "export_state",
+            [](QopsSession& s) {
+                MpsState st;
+                {
+                    nb::gil_scoped_release rel;
+                    st = s.export_state();
+                }
+                nb::list iso;
+                for (MpsSite& m : st.isometries)
+                    iso.append(nb::make_tuple(m.site,
+                                              dense_to_numpy(std::move(m.c)),
+                                              qn_to_pairs(m.block_qn),
+                                              qn_to_pairs(m.kept_qn)));
+                nb::dict d;
+                d["norb"] = st.norb;
+                d["center_bond"] = st.center_bond;
+                d["sys_fresh"] = st.sys_fresh;
+                d["target"] = nb::make_tuple(st.target.n, st.target.two_sz);
+                d["psi"] = dense_to_numpy(std::move(st.psi));
+                d["l_qn"] = qn_to_pairs(st.l_qn);
+                d["r_qn"] = qn_to_pairs(st.r_qn);
+                d["isometries"] = iso;
+                return d;
+            },
+            "Export the retained MPS as a complete state: unlike export_isometries() it carries "
+            "the two-site centre, so what comes back can be contracted and measured outside the "
+            "engine. Returns a dict: 'psi' the centre as (4*|l_qn|, 4*|r_qn|) with row = l*4 + c1 "
+            "and col = c2*|r_qn| + r; 'l_qn'/'r_qn' the bases it couples (orbitals 0..bond-1 and "
+            "bond+2..norb-1); 'center_bond'; 'sys_fresh'; 'target' the state's (N, 2Sz); 'norb'; "
+            "and 'isometries', (site, C, block_qn, kept_qn) tuples for the fresh side only. "
+            "Which side that is depends on the parity of the sweep count: sys_fresh=True gives "
+            "sites 1..bond-1 with rows l*4+c1 and QNs labelled by the left charge (orbitals "
+            "0..site-1 / 0..site), sys_fresh=False gives sites bond+2..norb-2 in export_isometries()'s "
+            "env form. The two edge isometries are 4x4 identities and are not sent. "
+            "python/mps_state.py's Mps.from_engine() assembles all of this into the "
+            "right-canonical form and is what you should normally call. Throws without a retained "
+            "MPS, and on a centre that is not at a chain end.")
+        .def(
             "trial_mps",
             [](QopsSession& s,
-               nb::list chain,
+               nb::list iso,
                int max_bond,
                int n_sweeps,
                double e_conv,
                double tol,
                std::vector<double> noise) {
-                std::vector<MpsSite> sites = chain_from_list(chain); // needs the GIL
+                std::vector<MpsSite> sites = isometries_from_list(iso); // needs the GIL
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
@@ -583,23 +728,39 @@ NB_MODULE(_dmrg_qops, m) {
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
-            nb::arg("chain"),
+            nb::arg("isometries"),
             nb::arg("max_bond"),
             nb::arg("n_sweeps"),
             nb::arg("e_conv") = 0.0,
             nb::arg("tol") = 1e-10,
             nb::arg("noise") = std::vector<double>(),
-            "Take an externally built right-canonical chain as the TRIAL MPS and sweep "
-            "from it (export_mps()'s format) — the CI/CISD starting guess. The renormalized "
+            "Take externally built right-canonical isometries as the trial MPS and sweep "
+            "from it (export_isometries()'s format) — the CI/CISD starting guess. The renormalized "
             "blocks are still built by the warm-up against this session's integrals; only "
             "the isometries are taken, so what carries over is the correlation STRUCTURE. "
-            "The chain is validated first "
+            "They are validated first "
             "(shape, adjacent-site agreement, sector-ordering, sector purity of every kept "
             "state, and C^T C = 1 to `tol`) and a bad one raises instead of renormalizing "
             "against a mislabelled basis. Drops a previously retained MPS like compute(). "
-            "Returns (energy, discarded_weight). Under MPI every rank must pass the same chain. "
+            "Returns (energy, discarded_weight). Under MPI every rank must pass the same triples. "
             "`noise` is compute()'s per-sweep schedule: a trial MPS CHOOSES the starting basin, it "
             "does not give the sweeps a way to leave one.")
+        .def(
+            "overlap",
+            [](const QopsSession& s, nb::object a, nb::object b, std::optional<bool> gpu, double tol) {
+                return overlap_of(a, b, &s, gpu ? static_cast<int>(*gpu) : -1, tol);
+            },
+            nb::arg("a"),
+            nb::arg("b"),
+            nb::arg("gpu") = std::optional<bool>(),
+            nb::arg("tol") = 1e-10,
+            "<a|b> of two MPS, computed in the engine on its block-sparse form. Each of a and b is "
+            "a Dmrg (its retained state, read in place; OOC included), a dict in export_state()'s "
+            "form, or an object with export_state(), such as a stored Mps. Runs on this session's "
+            "device when it has gpu=True and one is present, else on the host; gpu= overrides. "
+            "Signed and not normalized. States in different (N, 2Sz) sectors give 0; different "
+            "orbital counts, or two recorded orbital orders that differ, raise. A stored state is "
+            "checked first, and an entry outside its sector above tol raises. Not collective.")
         .def(
             "make_rdm1",
             [](QopsSession& s) {
@@ -713,9 +874,22 @@ NB_MODULE(_dmrg_qops, m) {
             "Drop the retained MPS (frees RAM and removes the OOC scratch directory).")
         .def("has_mps", &QopsSession::has_mps, "Whether a converged MPS is currently retained.");
 
+    m.def(
+        "overlap",
+        [](nb::object a, nb::object b, std::optional<bool> gpu, double tol) {
+            return overlap_of(a, b, nullptr, gpu ? static_cast<int>(*gpu) : 1, tol);
+        },
+        nb::arg("a"),
+        nb::arg("b"),
+        nb::arg("gpu") = std::optional<bool>(),
+        nb::arg("tol") = 1e-10,
+        "Dmrg.overlap without a session: <a|b> in the engine, on the current device when one is "
+        "present (gpu=False for the host). What Mps.overlap calls.");
+
     // Peak device memory observed so far this process (MiB; 0 without CUDA). Readable mid-run
     // (e.g. from a timeout/SIGTERM handler) since the peak is reached at the first full-M bonds.
     m.def("gpu_vram_peak_mib", [] { return gpu_bs_vram_peak_bytes() / 1048576.0; });
+    m.def("gpu_gemm_flops", &gpu_comp_gemm_flops, "Cumulative FP64 GEMM work (2mnk) executed by the device matvec.");
     m.def("gpu_pool_peak_mib", [] { return gpu_bs_pool_peak_bytes() / 1048576.0; });
 
     // Which transport the device collectives actually chose, and why it is not NCCL. Meaningful

@@ -1,0 +1,194 @@
+// The session in SU(2) mode: compute() retains the spin-adapted chain, the on-demand observables
+// and RDMs come from it (through the uncoupled measurement passes), project() re-optimizes at a
+// different multiplet count, restart() reuses the chain on rotated integrals, and the paths whose
+// contract is Abelian (the MPS export, trial_mps, the two-orbital mutual information) refuse the mode
+// instead of returning something meaningless. The serializer's mode byte is gated too.
+
+#include <cmath>
+#include <cstdio>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "common/fcidump.hpp"
+#include "common/symmetry.hpp"
+#include "qops/serialize.hpp"
+#include "qops/session.hpp"
+#include "test_util.hpp"
+
+using namespace dmrg;
+
+namespace {
+
+bool refuses(const std::function<void()>& f, const char* needle) {
+    try {
+        f();
+    }
+    catch (const std::runtime_error& e) {
+        return std::string(e.what()).find(needle) != std::string::npos;
+    }
+    return false;
+}
+
+QopsOptions su2_opts() {
+    QopsOptions o;
+    o.n_threads = 1;
+    o.sym = SymMode::SU2;
+    return o;
+}
+
+// An orthogonal rotation of the active orbitals leaves the exact energy invariant.
+FCIDUMP rotate(const FCIDUMP& fd, double theta) {
+    const int K = fd.norb;
+    std::vector<double> U(static_cast<std::size_t>(K) * K, 0.0);
+    for (int p = 0; p < K; ++p)
+        U[static_cast<std::size_t>(p) * K + p] = 1.0;
+    const double c = std::cos(theta), s = std::sin(theta);
+    U[0] = c;
+    U[1] = -s;
+    U[static_cast<std::size_t>(K)] = s;
+    U[static_cast<std::size_t>(K) + 1] = c;
+    FCIDUMP out = fd;
+    std::vector<double> h1(static_cast<std::size_t>(K) * K, 0.0);
+    for (int p = 0; p < K; ++p)
+        for (int q = 0; q < K; ++q) {
+            double v = 0.0;
+            for (int a = 0; a < K; ++a)
+                for (int b = 0; b < K; ++b)
+                    v += U[static_cast<std::size_t>(a) * K + p] * U[static_cast<std::size_t>(b) * K + q] * fd.h1(a, b);
+            h1[static_cast<std::size_t>(p) * K + q] = v;
+        }
+    std::vector<double> g(static_cast<std::size_t>(K) * K * K * K, 0.0);
+    for (int p = 0; p < K; ++p)
+        for (int q = 0; q < K; ++q)
+            for (int r = 0; r < K; ++r)
+                for (int t = 0; t < K; ++t) {
+                    double v = 0.0;
+                    for (int a = 0; a < K; ++a)
+                        for (int b = 0; b < K; ++b)
+                            for (int cc = 0; cc < K; ++cc)
+                                for (int d = 0; d < K; ++d)
+                                    v += U[static_cast<std::size_t>(a) * K + p] * U[static_cast<std::size_t>(b) * K + q]
+                                         * U[static_cast<std::size_t>(cc) * K + r]
+                                         * U[static_cast<std::size_t>(d) * K + t] * fd.h2(a, b, cc, d);
+                    g[(((static_cast<std::size_t>(p) * K + q) * K + r) * K) + t] = v;
+                }
+    out.h1e = h1;
+    out.h2e = g;
+    return out;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::printf("usage: %s h4.fcidump E_fci\n", argv[0]);
+        return 1;
+    }
+    const FCIDUMP fd = read_fcidump(argv[1]);
+    const double efci = std::atof(argv[2]);
+
+    QopsSession sess(fd, fd.nelec, 0, su2_opts());
+    const double e = sess.compute(64, 2);
+    std::printf("  session compute (SU(2), lossless): %.10f\n", e);
+    CHECK_CLOSE(e, efci, 1e-9);
+    CHECK(sess.has_mps());
+
+    // observables and RDMs of the retained state, through the uncoupled passes
+    const double s2 = sess.measure_s2();
+    const RdmResults& r = sess.rdms();
+    double tr = 0.0, erec = fd.ecore;
+    const Integrals ints{&fd};
+    const int K = fd.norb;
+    for (int p = 0; p < K; ++p) {
+        tr += r.dm1a[static_cast<std::size_t>(p) * K + p] + r.dm1b[static_cast<std::size_t>(p) * K + p];
+        for (int q = 0; q < K; ++q)
+            erec += ints.h(p, q)
+                    * (r.dm1a[static_cast<std::size_t>(q) * K + p] + r.dm1b[static_cast<std::size_t>(q) * K + p]);
+    }
+    for (int p = 0; p < K; ++p)
+        for (int q = 0; q < K; ++q)
+            for (int rr = 0; rr < K; ++rr)
+                for (int s = 0; s < K; ++s) {
+                    const std::size_t i = ((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s;
+                    erec += 0.5 * ints.v(p, q, rr, s) * (r.dm2aa[i] + r.dm2bb[i] + 2.0 * r.dm2ab[i]);
+                }
+    std::printf("  session observables: <S^2> %.2e  tr dm1 %.6f  E from RDMs %.10f\n", s2, tr, erec);
+    CHECK(std::fabs(s2) < 1e-9);
+    CHECK_CLOSE(tr, fd.nelec, 1e-8);
+    CHECK_CLOSE(erec, e, 1e-7);
+    CHECK(static_cast<int>(sess.orbital_entropy().size()) == K);
+
+    // project: re-optimize at a smaller multiplet count, then back up
+    const double ep = sess.project(3, 3);
+    std::printf("  session project M=3: %.10f (+%.2e)  dw %.1e\n", ep, ep - efci, sess.discarded_weight());
+    CHECK(ep >= efci - 1e-10);
+    const double eu = sess.project(64, 3);
+    std::printf("  session project back to lossless: %.10f\n", eu);
+    CHECK_CLOSE(eu, efci, 1e-9);
+
+    // restart on rotated integrals: the exact energy is invariant, so the chain is a legal trial
+    const double er = sess.restart(rotate(fd, 0.3), 64, 3);
+    std::printf("  session restart (rotated integrals): %.10f\n", er);
+    CHECK_CLOSE(er, efci, 1e-9);
+
+    // the Abelian-only contracts refuse the mode
+    CHECK(refuses([&] { (void)sess.export_isometries(); }, "not available in SU(2) mode yet"));
+    CHECK(refuses([&] { (void)sess.export_state(); }, "not available in SU(2) mode yet"));
+    CHECK(refuses([&] { (void)sess.chain(); }, "not available in SU(2) mode yet"));
+    CHECK(refuses([&] { (void)sess.mutual_information(); }, "not available in SU(2) mode yet"));
+    CHECK(refuses([&] { (void)sess.trial_mps({}, 16, 1); }, "not available in SU(2) mode yet"));
+    // Out of core: the same session contract with the chain paged to scratch — compute, the
+    // on-demand observables and RDMs, and a projection down and back up, all equal to the in-core run.
+    {
+        QopsOptions g = su2_opts();
+        g.ooc = true;
+        QopsSession oo(fd, fd.nelec, 0, g);
+        const double eo = oo.compute(64, 2);
+        CHECK_CLOSE(eo, e, 1e-9);
+        CHECK_CLOSE(oo.measure_s2(), s2, 1e-9);
+        const RdmResults& ro = oo.rdms();
+        double dr = 0.0;
+        for (std::size_t i = 0; i < r.dm1a.size(); ++i)
+            dr = std::fmax(dr, std::fabs(ro.dm1a[i] - r.dm1a[i]));
+        CHECK(dr < 1e-8);
+        const double epo = oo.project(3, 3);
+        CHECK_CLOSE(epo, ep, 1e-9);
+        CHECK_CLOSE(oo.project(64, 3), efci, 1e-9);
+        std::printf("  out of core: compute %.10f  s2 dev %.1e  1-RDM dev %.1e  project(3) %.10f\n",
+                    eo,
+                    std::fabs(oo.measure_s2() - s2),
+                    dr,
+                    epo);
+    }
+
+    // the serializer carries the mode: a block written in one mode is refused in the other
+    {
+        const SymModeScope su2(SymMode::SU2);
+        const RenormBlock b = init_renorm_block(0, ints, {1, 2, 3});
+        std::stringstream ss;
+        write_renorm_block(ss, b);
+        const std::string bytes = ss.str();
+        {
+            std::stringstream in(bytes);
+            const RenormBlock back = read_renorm_block(in);
+            CHECK(back.dim() == b.dim());
+            CHECK(back.secs.size() == b.secs.size());
+            // des is regenerated through the adjoint tensor, not a plain transpose
+            const DenseMatrix d0 = b.des[0][0].to_dense(b.secs, b.dim(), b.secs, b.dim());
+            const DenseMatrix d1 = back.des[0][0].to_dense(back.secs, back.dim(), back.secs, back.dim());
+            double w = 0.0;
+            for (std::size_t i = 0; i < d0.data().size(); ++i)
+                w = std::fmax(w, std::fabs(d0.data()[i] - d1.data()[i]));
+            std::printf("  serializer round trip in SU(2) mode: des deviation %.2e\n", w);
+            CHECK(w == 0.0);
+        }
+        set_sym_mode(SymMode::U1);
+        std::stringstream in2(bytes);
+        CHECK(refuses([&] { (void)read_renorm_block(in2); }, "different symmetry mode"));
+        set_sym_mode(SymMode::SU2);
+    }
+    CHECK(sym_mode() == SymMode::U1);
+    return dmrg_test::summary();
+}

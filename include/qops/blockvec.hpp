@@ -44,14 +44,14 @@ void axpy(BlockVec& y, double alpha, const BlockVec& x); // y += alpha·x  (matc
 void scal(BlockVec& v, double alpha);                    // v *= alpha
 double norm(const BlockVec& v);                          // sqrt(dot(v,v))
 
-// Dot-resolved block-sparse wavefunction: the 16 centre-dot blocks B[c1*4+c2], each a BlockVec
+// Dot-resolved block-sparse wavefunction: the centre-dot blocks B[dot_pair(c1,c2)], each a BlockVec
 // over the L-block / R-block QN sectors (the M_L / M_R block bases, NOT the dot-extended 4M
 // bases). This is the representation the matvec operates on: the operator O^L/O^R GEMMs are
 // already per (l-sector, r-sector) block over exactly these sectors. Equivalent to the dense
 // 4M_L×4M_R Ψ (row l*4+c1, col c2*M_R+r), block-sparse — only QN-allowed (l-sec, r-sec) blocks
 // are stored, per dot pair. The Davidson layer carries this as the wavefunction end-to-end.
 struct DotBlockVec {
-    std::array<BlockVec, 16> blk; // blk[c1*4+c2]
+    std::array<BlockVec, 16> blk; // blk[dot_pair(c1, c2)] — the last slots stay empty in SU2 mode
     bool empty() const {
         for (const BlockVec& b : blk)
             if (!b.blocks.empty())
@@ -59,14 +59,15 @@ struct DotBlockVec {
         return true;
     }
 
-    // From a dense 4M_L×4M_R Ψ, given the L-block and R-block sector ranges (over M_L / M_R) and
-    // the target QN: dot pair (c1,c2) keeps (l-sec,j-sec) iff Lsec.q + Rsec.q == target - q_dot(c1)
-    // - q_dot(c2). (For the matvec Ψ is built directly; this conversion is for init/validation.)
+    // From a dense (dot-extended sys)×(dot-extended env) Ψ, given the L-block and R-block sector
+    // ranges (over M_L / M_R) and the target QN: dot pair (c1,c2) keeps the (l-sec, r-sec) blocks
+    // that couple to the target. (For the matvec Ψ is built directly; this conversion is for
+    // init/validation.)
     static DotBlockVec from_dense(const DenseMatrix& Psi,
                                   const std::vector<SecRange>& Lsecs,
                                   const std::vector<SecRange>& Rsecs,
                                   SZ target);
-    DenseMatrix to_dense(int fourML, int fourMR) const;
+    DenseMatrix to_dense(int sysDim, int envDim) const;
     long stored() const;
 };
 

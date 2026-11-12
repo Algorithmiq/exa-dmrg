@@ -2,22 +2,22 @@
 
 The two halves of this path are gated separately and neither one alone is enough:
 
-  * `ci_to_mps` gates the CONVERSION in numpy — the chain is right-canonical, the row index is
+  * `ci_to_mps` gates the conversion in numpy — the result is right-canonical, the row index is
     the one the engine reads, and (the energy case) `mps_to_fcivec` round trips a CISD
     wavefunction back to pyscf's own contraction. That last one is the only check anywhere that
     sees the Eq. (13) sign convention.
   * `qops_trial` (tests/test_qops_trial.cpp) gates the ENGINE side bit-exactly against restart(),
     with no pyscf in the loop.
 
-What is left, and what this file is, is the JOIN: hand the engine a chain that pyscf produced and
-ask whether the state it starts from is the state the chain describes. The criterion is the one
+What is left, and what this file is, is the join: hand the engine isometries that pyscf produced
+and ask whether the state it starts from is the state they describe. The criterion is the one
 that matters -- the energy has to be right ON THE FIRST SWEEP. A trial run converging to the right
 answer proves nothing, because a cold run gets there too.
 
 The measured payoff, LiH/STO-3G at 1.6 A, one sweep each, against the FAIREST cold reference
 (warmup_bond = 0, i.e. the engine's best cold start rather than a deliberately cheap one):
 
-    chain    M    E_trial - E_FCI    E_cold - E_FCI
+    guess    M    E_trial - E_FCI    E_cold - E_FCI
     FCI      16   0.0               -5e-15   (M=16 is lossless here; see the FCI test)
     CISD     11   5.4e-06            2.5e-03   -> 467x closer after one sweep
 """
@@ -38,7 +38,7 @@ from gpu_dmrg import ci_to_mps
 @requires_engine
 class CiTrial(unittest.TestCase):
     """LiH/STO-3G — small enough that FCI is available as the exact reference and that the FCI
-    chain itself fits losslessly, which is what makes the sharpest test below possible."""
+    guess itself fits losslessly, which is what makes the sharpest test below possible."""
 
     @classmethod
     def setUpClass(cls):
@@ -70,23 +70,23 @@ class CiTrial(unittest.TestCase):
         v = vec.ravel()
         return float(v @ hc.ravel()) / float(v @ v) + self.ecore
 
-    def chain_of(self, civec, Dmax=None):
-        """(chain, M, E_chain): the engine-ready isometries, the bond dimension that holds them
+    def mps_of(self, civec, Dmax=None):
+        """(iso, M, E): the engine-ready isometries, the bond dimension that holds them
         losslessly, and the EXACT energy of the state they describe."""
         dets = ci_to_mps.ci_to_dets(civec, self.norb, self.nelec, tol=1e-12)
         d, dvals = ci_to_mps.ci_encoding(dets, self.norb)
         tensors, bond_qs, _ = ci_to_mps.dets_to_mps(d, dvals, self.norb, Dmax=Dmax)
-        chain = ci_to_mps.mps_env_isometries(tensors, bond_qs)
+        iso = ci_to_mps.mps_env_isometries(tensors, bond_qs)
         dims = [t.shape[0] for t in tensors] + [tensors[-1].shape[2]]
-        e_chain = self.rayleigh(ci_to_mps.mps_to_fcivec(tensors, self.norb, self.nelec))
-        return chain, max(dims), e_chain
+        e_mps = self.rayleigh(ci_to_mps.mps_to_fcivec(tensors, self.norb, self.nelec))
+        return iso, max(dims), e_mps
 
-    def trial(self, chain, M, n_sweeps=1):
+    def trial(self, iso, M, n_sweeps=1):
         import _dmrg_qops
 
         s = _dmrg_qops.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
         try:
-            return s.trial_mps(chain, M, n_sweeps)[0]
+            return s.trial_mps(iso, M, n_sweeps)[0]
         finally:
             s.cleanup()
 
@@ -103,38 +103,38 @@ class CiTrial(unittest.TestCase):
 
     # -------------------------------------------------------------------------- the tests
 
-    def test_an_fci_chain_trials_the_exact_energy(self):
-        """The sharpest form of "matching energies": the FCI chain is the exact ground state, so
+    def test_an_fci_guess_trials_the_exact_energy(self):
+        """The sharpest form of "matching energies": the FCI guess is the exact ground state, so
         a correctly trial engine has nothing left to optimize and must report E_FCI immediately.
         Any corruption of the handoff -- a transposed row index, a mislabelled sector, a dropped
         state -- puts the engine in a different space, and a different space cannot contain the
         exact ground state, so the energy would come out ABOVE. It does not: the gap is 1.8e-15.
         """
-        chain, M, e_chain = self.chain_of(self.fcivec)
+        iso, M, e_mps = self.mps_of(self.fcivec)
         self.assertAlmostEqual(
-            e_chain,
+            e_mps,
             self.e_fci,
             places=10,
-            msg="the FCI chain does not describe the FCI state — a converter "
+            msg="the FCI guess does not describe the FCI state — a converter "
             "problem, not a trial-start one (see ci_to_mps)",
         )
-        e_trial = self.trial(chain, M)
-        self.assertLess(abs(e_trial - e_chain), 1e-10, f"trial {e_trial!r} but the chain describes {e_chain!r}")
+        e_trial = self.trial(iso, M)
+        self.assertLess(abs(e_trial - e_mps), 1e-10, f"trial {e_trial!r} but the guess describes {e_mps!r}")
 
-    def test_a_cisd_chain_trials_between_its_own_energy_and_fci(self):
-        """Two exact bounds, no tuning. The trial superblock CONTAINS the chain's state, so one
-        variational sweep can only improve on it (E_trial <= E_chain); and no state beats FCI
+    def test_a_cisd_guess_trials_between_its_own_energy_and_fci(self):
+        """Two exact bounds, no tuning. The trial superblock contains the guess's state, so one
+        variational sweep can only improve on it (E_trial <= E_guess); and no state beats FCI
         (E_trial >= E_FCI). A corrupted handoff breaks the upper bound, because a basis that does
-        not contain the chain's state has no reason to reach its energy.
+        not contain the guess's state has no reason to reach its energy.
         """
-        chain, M, e_chain = self.chain_of(self.cisdvec)
-        e_trial = self.trial(chain, M)
+        iso, M, e_mps = self.mps_of(self.cisdvec)
+        e_trial = self.trial(iso, M)
         self.assertGreaterEqual(e_trial, self.e_fci - 1e-10, "trial below FCI — not variational")
         self.assertLessEqual(
             e_trial,
-            e_chain + 1e-10,
-            f"trial {e_trial!r} is WORSE than the chain it was trial with "
-            f"({e_chain!r}) — the engine is not starting from that state",
+            e_mps + 1e-10,
+            f"trial {e_trial!r} is worse than the guess it started from "
+            f"({e_mps!r}) — the engine is not starting from that state",
         )
 
     def test_the_cisd_trial_beats_the_best_cold_start(self):
@@ -142,8 +142,8 @@ class CiTrial(unittest.TestCase):
         cold sweep at the same bond dimension. Measured 467x; asserted at 10x so this gates a
         regression rather than the exact cell.
         """
-        chain, M, _ = self.chain_of(self.cisdvec)
-        err_trial = self.trial(chain, M) - self.e_fci
+        iso, M, _ = self.mps_of(self.cisdvec)
+        err_trial = self.trial(iso, M) - self.e_fci
         err_cold = self.cold(M) - self.e_fci
         self.assertGreater(err_cold, 0.0)
         self.assertLess(
@@ -152,27 +152,27 @@ class CiTrial(unittest.TestCase):
             f"trial error {err_trial:.2e} vs cold {err_cold:.2e} — the starting guess is not buying anything",
         )
 
-    def test_truncating_the_chain_degrades_the_trial_gracefully(self):
+    def test_truncating_the_guess_degrades_the_trial_gracefully(self):
         """The "up to truncation error" half. At every bond dimension the two exact bounds still
-        hold, and a coarser chain trials a worse state. Dmax = 2 is deliberately absent: its last
+        hold, and a coarser guess trials a worse state. Dmax = 2 is deliberately absent: its last
         bond cannot span all four occupations of the final orbital and the converter refuses it
         outright (gated in ci_to_mps).
         """
         errs = []
         for Dmax in (4, 8, 16):
             with self.subTest(Dmax=Dmax):
-                chain, M, e_chain = self.chain_of(self.cisdvec, Dmax=Dmax)
-                e_trial = self.trial(chain, M)
+                iso, M, e_mps = self.mps_of(self.cisdvec, Dmax=Dmax)
+                e_trial = self.trial(iso, M)
                 self.assertGreaterEqual(e_trial, self.e_fci - 1e-10)
-                self.assertLessEqual(e_trial, e_chain + 1e-10)
+                self.assertLessEqual(e_trial, e_mps + 1e-10)
                 errs.append(e_trial - self.e_fci)
-        self.assertGreater(errs[0], errs[-1], f"a coarser chain did not give a worse state: {errs}")
+        self.assertGreater(errs[0], errs[-1], f"a coarser guess did not give a worse state: {errs}")
 
     def test_the_trial_is_blind_to_the_eq13_phase(self):
         """A documented INVARIANT, not an oversight — and the reason ci_to_mps has to carry the
         energy check.
 
-        Dropping the Eq. (13) sign changes which state the chain describes (11.8 mHa worth, see
+        Dropping the Eq. (13) sign changes which state the guess describes (11.8 mHa worth, see
         test_ci_to_mps.test_the_energy_gate_detects_a_sign_error) but NOT the trial energy. The
         phase is (-1)^(sum_{i<j} n_ja n_ib); bipartitioned at a bond it factorizes into a left
         part, a right part, and a cross term that depends only on the particle numbers of the two
@@ -196,7 +196,7 @@ class CiTrial(unittest.TestCase):
             trial.append(self.trial(ci_to_mps.mps_env_isometries(tensors, bond_qs), max(dims)))
         e_good, e_bad = trial
 
-        # The premise: the two chains really do describe DIFFERENT states. Without this the
+        # The premise: the two really do describe different states. Without this the
         # invariant below would be trivially true and would stop meaning anything.
         e_state_good = self.rayleigh(
             ci_to_mps.mps_to_fcivec(ci_to_mps.dets_to_mps(occ, signed, self.norb)[0], self.norb, self.nelec)
@@ -214,7 +214,7 @@ class CiTrial(unittest.TestCase):
             f"NOT a pure gauge here and this invariant needs rewriting",
         )
 
-    def test_a_chain_with_a_short_final_bond_trials(self):
+    def test_a_guess_with_a_short_final_bond_trials(self):
         """The padded last block, end to end. `mps_env_isometries` puts back the occupations of
         the final orbital a CI vector never reached, as zero rows; this is the check that the
         engine takes the result rather than just that the matrix has the right shape.
@@ -246,26 +246,26 @@ class CiTrial(unittest.TestCase):
             "the last bond is already full — this test is not exercising padding",
         )
 
-        chain = ci_to_mps.mps_env_isometries(tensors, bond_qs)
-        self.assertEqual(chain[-1][1], ci_to_mps.QLOC)
+        iso = ci_to_mps.mps_env_isometries(tensors, bond_qs)
+        self.assertEqual(iso[-1][1], ci_to_mps.QLOC)
         M = max([t.shape[0] for t in tensors] + [tensors[-1].shape[2]])
-        e_chain = self.rayleigh(ci_to_mps.mps_to_fcivec(tensors, self.norb, self.nelec))
+        e_mps = self.rayleigh(ci_to_mps.mps_to_fcivec(tensors, self.norb, self.nelec))
 
-        e = self.trial(chain, M)
+        e = self.trial(iso, M)
         self.assertLess(
             e,
-            e_chain + 1e-8,
-            f"trialling from the padded chain ({e!r}) started worse than the state it encodes ({e_chain!r})",
+            e_mps + 1e-8,
+            f"trialling from the padded guess ({e!r}) started worse than the state it encodes ({e_mps!r})",
         )
         self.assertGreater(e, self.e_fci - 1e-8, "below FCI, which is not possible")
 
-    def test_a_malformed_chain_is_rejected_by_the_engine(self):
+    def test_a_malformed_guess_is_rejected_by_the_engine(self):
         """The validation is reachable from Python, not just from C++ (qops_trial gates what it
         checks). Scaling a column breaks C^T C = 1, which is the cheapest way to be sure the
-        chain is inspected at all rather than trusted."""
-        chain, M, _ = self.chain_of(self.cisdvec)
-        c, block_qn, kept_qn = chain[0]
-        broken = [(np.array(c) * np.where(np.arange(c.shape[1]) == 0, 1.5, 1.0), block_qn, kept_qn), *chain[1:]]
+        guess is inspected at all rather than trusted."""
+        iso, M, _ = self.mps_of(self.cisdvec)
+        c, block_qn, kept_qn = iso[0]
+        broken = [(np.array(c) * np.where(np.arange(c.shape[1]) == 0, 1.5, 1.0), block_qn, kept_qn), *iso[1:]]
         with self.assertRaises(RuntimeError):
             self.trial(broken, M)
 

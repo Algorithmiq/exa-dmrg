@@ -6,6 +6,12 @@
 
 namespace dmrg {
 
+// Which symmetry labels the renormalized bases of a run. U1 is the spin-restricted Abelian mode
+// (labels (N, 2Sz)), UHF_U1 the same labels with spin-unrestricted integrals, SU2 the spin-adapted
+// mode in which the second label is 2*S and one label stands for a whole multiplet. The accessors
+// and every symmetry-dependent operation live in common/symmetry.hpp.
+enum class SymMode { U1, UHF_U1, SU2 };
+
 // Abelian SZ quantum number: particle number N and twice the spin projection
 // (2*S_z, integer so half-integer S_z stays exact). This is the only symmetry
 // used in M1. Fusion of quantum numbers is additive (an Abelian group).

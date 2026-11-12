@@ -12,8 +12,8 @@
 #
 #     sbatch -A <account> -p <partition> tests/multinode/slurm.sbatch
 #
-# Give it an hour: the four rungs include a 420 s deadlock cap, so a short-queue QoS will not
-# fit. Do not run it under srun, since run.sh opens its own steps and nesting deadlocks on the
+# Give it an hour: two rungs run a CAS(8,8) CASSCF at 8 ranks, so a short-queue QoS may not fit.
+# Do not run it under srun, since run.sh opens its own steps and nesting deadlocks on the
 # allocation.
 
 set -uo pipefail

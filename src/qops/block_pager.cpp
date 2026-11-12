@@ -1,16 +1,21 @@
 #include "qops/block_pager.hpp"
 #include "common/rssmark.hpp" // RssPhase
 
-#include <unistd.h> // getpid, gethostname
+#include <fcntl.h>  // open
+#include <unistd.h> // getpid, gethostname, read, write, close
 
+#include <cerrno>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
+#include <istream>
+#include <memory>
 #include <mutex>
+#include <ostream>
 #include <random>
 #include <stdexcept>
+#include <streambuf>
 #include <thread>
 
 #include "qops/serialize.hpp"
@@ -75,21 +80,113 @@ bool BlockPager::has(const std::string& tag, int idx) const {
 }
 
 namespace {
+// The stream every pager file is written and read through. The serializers emit one header and
+// one payload per block, and std::filebuf hands every request above 1 KiB straight to the kernel,
+// so a block-sparse operator costs one system call per block. On a network or virtualized file
+// system each call is a round trip to the server, and the pager's throughput collapses to that
+// latency. This buffer gathers the stream into requests of kPagerBuf bytes in both directions.
+constexpr std::size_t kPagerBuf = std::size_t(32) << 20;
+
+class PagerFile : public std::streambuf {
+public:
+    PagerFile(const std::string& p, bool out) : out_(out), buf_(new char[kPagerBuf]) {
+        fd_ = out ? ::open(p.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)
+                  : ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+        if (out_)
+            setp(buf_.get(), buf_.get() + kPagerBuf);
+        else
+            setg(buf_.get(), buf_.get(), buf_.get());
+    }
+    PagerFile(const PagerFile&) = delete;
+    PagerFile& operator=(const PagerFile&) = delete;
+    ~PagerFile() override {
+        if (fd_ >= 0) {
+            if (out_)
+                drain();
+            ::close(fd_);
+        }
+    }
+
+    bool is_open() const { return fd_ >= 0; }
+
+    // Writes the buffered tail and closes the file. False if a write or the close failed: a
+    // network file system may report a failed write-back only at close.
+    bool finish() {
+        if (fd_ < 0)
+            return false;
+        const bool drained = !out_ || drain();
+        const bool closed = ::close(fd_) == 0;
+        fd_ = -1;
+        return drained && closed;
+    }
+
+protected:
+    int_type overflow(int_type c) override {
+        if (!drain())
+            return traits_type::eof();
+        if (!traits_type::eq_int_type(c, traits_type::eof())) {
+            *pptr() = traits_type::to_char_type(c);
+            pbump(1);
+        }
+        return traits_type::not_eof(c);
+    }
+
+    int sync() override { return !out_ || drain() ? 0 : -1; }
+
+    int_type underflow() override {
+        if (gptr() < egptr())
+            return traits_type::to_int_type(*gptr());
+        ssize_t n;
+        do
+            n = ::read(fd_, buf_.get(), kPagerBuf);
+        while (n < 0 && errno == EINTR);
+        if (n <= 0)
+            return traits_type::eof();
+        setg(buf_.get(), buf_.get(), buf_.get() + n);
+        return traits_type::to_int_type(*gptr());
+    }
+
+private:
+    // Writes the put area out and empties it.
+    bool drain() {
+        const char* p = pbase();
+        std::size_t left = static_cast<std::size_t>(pptr() - pbase());
+        while (left > 0) {
+            const ssize_t w = ::write(fd_, p, left);
+            if (w < 0) {
+                if (errno == EINTR)
+                    continue;
+                return false;
+            }
+            p += w;
+            left -= static_cast<std::size_t>(w);
+        }
+        setp(buf_.get(), buf_.get() + kPagerBuf);
+        return true;
+    }
+
+    bool out_;
+    int fd_ = -1;
+    std::unique_ptr<char[]> buf_; // uninitialized: a small file touches only the pages it uses
+};
+
 // Shared open/write/throw and open/read boilerplate of the typed save/load pairs below.
 template <class Writer>
 void save_file(const std::string& p, const char* what, Writer&& write) {
-    std::ofstream os(p, std::ios::binary | std::ios::trunc);
-    if (!os)
+    PagerFile fb(p, /*out=*/true);
+    if (!fb.is_open())
         throw std::runtime_error(std::string(what) + ": cannot open '" + p + "'");
+    std::ostream os(&fb);
     write(os);
-    if (!os)
+    if (!os || !fb.finish())
         throw std::runtime_error(std::string(what) + ": write failed for '" + p + "'");
 }
 template <class Reader>
 auto load_file(const std::string& p, const char* what, Reader&& read) {
-    std::ifstream is(p, std::ios::binary);
-    if (!is)
+    PagerFile fb(p, /*out=*/false);
+    if (!fb.is_open())
         throw std::runtime_error(std::string(what) + ": cannot open '" + p + "'");
+    std::istream is(&fb);
     return read(is);
 }
 } // namespace
@@ -137,24 +234,26 @@ void BlockPager::save_ab(char side,
                          int idx,
                          const std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& ops) const {
     const std::string p = path(ab_tag(side), idx);
-    std::ofstream os(p, std::ios::binary | std::ios::trunc);
-    if (!os)
+    PagerFile fb(p, /*out=*/true);
+    if (!fb.is_open())
         throw std::runtime_error("BlockPager: cannot write " + p);
+    std::ostream os(&fb);
     wr_raw<std::int64_t>(os, static_cast<std::int64_t>(ops.size()));
     for (const auto& kv : ops) {
         for (int e = 0; e < 5; ++e)
             wr_raw<std::int32_t>(os, kv.first[static_cast<std::size_t>(e)]);
         write_bsop(os, kv.second);
     }
-    if (!os)
+    if (!os || !fb.finish())
         throw std::runtime_error("BlockPager: short write " + p);
 }
 
 void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
     const std::string p = path(ab_tag(side), idx);
-    std::ifstream is(p, std::ios::binary);
-    if (!is)
+    PagerFile fb(p, /*out=*/false);
+    if (!fb.is_open())
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
+    std::istream is(&fb);
     const auto n = rd_raw<std::int64_t>(is);
     std::vector<const double*> dying; // replaced stub payloads (see the purge below)
     for (std::int64_t i = 0; i < n; ++i) {
@@ -185,9 +284,10 @@ std::size_t BlockPager::load_ab_device(char side,
                                        double* dev,
                                        std::size_t cursor) const {
     const std::string p = path(ab_tag(side), idx);
-    std::ifstream is(p, std::ios::binary);
-    if (!is)
+    PagerFile fb(p, /*out=*/false);
+    if (!fb.is_open())
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
+    std::istream is(&fb);
     const auto n = rd_raw<std::int64_t>(is);
     for (std::int64_t i = 0; i < n; ++i) {
         const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
