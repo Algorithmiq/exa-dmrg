@@ -170,6 +170,11 @@ struct QopsConfig {
                                             // the later ones copy it back instead of re-forming. -1 auto
                                             // (a bounded default), 0 = off, N = byte budget. Chunks past the
                                             // budget re-form as before.
+    int s_spread = 1;                       // DMRG_QOPS_S_SPREAD: which rank forms a comp-S contribution of a
+                                            // single-orbital (cre/des) or replicated source. 1 = the owner of
+                                            // the (source, output) spin-orbital pair, so the work spreads like
+                                            // the pair operators (reads foreign cre/des from the solve's
+                                            // region); 0 = the source orbital's owner, replicated sources rank 0.
     int s_complete = 0;                     // DMRG_QOPS_S_COMPLETE: how the comp-S region is completed across
                                             // ranks. 0 = one all-reduce per slab (every rank ends up with the
                                             // whole slab); 1 = slabs grouped by the OWNER'S HOST and completed
