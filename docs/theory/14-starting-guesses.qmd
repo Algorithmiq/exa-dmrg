@@ -81,7 +81,7 @@ rather than to starting guesses:
 | `restart()` | the isometries | the Hamiltonian | CASSCF macroiterations |
 
 Usage is in [MPS restart across macroiterations](../pyscf.qmd#sec-restart); an externally
-built chain enters through the same door via `export_mps`/`trial_mps`.
+built MPS enters through the same door via `export_isometries`/`trial_mps`.
 
 ## A CI wavefunction
 

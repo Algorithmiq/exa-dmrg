@@ -73,9 +73,9 @@ using Arr2 = nb::ndarray<const double, nb::ndim<2>, nb::c_contig>;
 using Arr4 = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
 
 // ---- MPS exchange form (QopsSession::MpsSite) <-> Python -----------------------------------
-// A chain is a LIST of (C, block_qn, kept_qn) triples, ascending in site, the site index carried
-// by the position — verbatim what section 4's python/ci_to_mps.py dets_to_chain() returns for a
-// CI wavefunction, so a converted chain goes straight into trial_mps() with no adapter. QNs are
+// The isometries are a list of (C, block_qn, kept_qn) triples, ascending in site, the site index
+// carried by the position — verbatim what section 4's python/ci_to_mps.py dets_to_isometries()
+// returns for a CI wavefunction, so a converted one goes straight into trial_mps() with no adapter. QNs are
 // [(N, 2Sz), ...] lists on the Python side, matching that module's bond_qs.
 using QnList = std::vector<std::pair<int, int>>;
 
@@ -104,25 +104,36 @@ nb::ndarray<nb::numpy, double> dense_to_numpy(const DenseMatrix& m) {
                                           {static_cast<std::size_t>(m.rows()), static_cast<std::size_t>(m.cols())},
                                           owner);
 }
-// Unpack a Python chain. Runs with the GIL held, before the sweep releases it.
-std::vector<MpsSite> chain_from_list(const nb::list& chain) {
+// The same, taking the buffer over instead of copying it, so a large export is held once.
+nb::ndarray<nb::numpy, double> dense_to_numpy(DenseMatrix&& m) {
+    if (m.data().empty())
+        return dense_to_numpy(static_cast<const DenseMatrix&>(m));
+    auto* keep = new DenseMatrix(std::move(m));
+    nb::capsule owner(keep, [](void* p) noexcept { delete static_cast<DenseMatrix*>(p); });
+    return nb::ndarray<nb::numpy, double>(
+        keep->data().data(),
+        {static_cast<std::size_t>(keep->rows()), static_cast<std::size_t>(keep->cols())},
+        owner);
+}
+// Unpack the Python triples. Runs with the GIL held, before the sweep releases it.
+std::vector<MpsSite> isometries_from_list(const nb::list& iso) {
     std::vector<MpsSite> out;
-    out.reserve(chain.size());
-    for (std::size_t i = 0; i < chain.size(); ++i) {
+    out.reserve(iso.size());
+    for (std::size_t i = 0; i < iso.size(); ++i) {
         nb::tuple t;
         try {
-            t = nb::cast<nb::tuple>(chain[i]);
+            t = nb::cast<nb::tuple>(iso[i]);
         }
         catch (const nb::cast_error&) {
-            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i)
+            throw std::runtime_error("trial_mps: entry " + std::to_string(i)
                                      + " is not a (C, block_qn, kept_qn) tuple");
         }
         if (t.size() != 3)
-            throw std::runtime_error("trial_mps: chain entry " + std::to_string(i) + " has " + std::to_string(t.size())
+            throw std::runtime_error("trial_mps: entry " + std::to_string(i) + " has " + std::to_string(t.size())
                                      + " fields, expected 3 (C, block_qn, kept_qn)");
         const Arr2 c = nb::cast<Arr2>(t[0]);
         MpsSite s;
-        s.site = static_cast<int>(i) + 1; // positional: the chain covers sites 1..K-2
+        s.site = static_cast<int>(i) + 1; // positional: they cover sites 1..K-2
         s.c = DenseMatrix(static_cast<int>(c.shape(0)),
                           static_cast<int>(c.shape(1)),
                           std::vector<double>(c.data(), c.data() + c.shape(0) * c.shape(1)));
@@ -511,16 +522,16 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("n_sweeps"),
             nb::arg("e_conv") = 0.0,
             nb::arg("noise") = std::vector<double>(),
-            "Restart on NEW integrals, reusing the retained MPS's isometry chain as the warm-up "
+            "Restart on new integrals, reusing the retained MPS's isometries as the warm-up "
             "seed. The renormalized operator blocks are rebuilt from the new Hamiltonian (they "
             "have to be — they were renormalized against the old one), so only the MPS shape "
             "carries over. This is the CASSCF macroiteration path: after an orbital rotation the "
-            "correlation structure barely moves, so the previous chain beats a cold warm-up, and "
+            "correlation structure barely moves, so the previous ones beat a cold warm-up, and "
             "the trial warm-up is itself cheaper (no per-site block-Hamiltonian eigensolve). The "
             "active space (norb / n_elec / two_sz) must match the retained MPS. Returns "
             "(energy, discarded_weight) like compute(). Throws without a retained MPS. `noise` "
             "is compute()'s per-sweep schedule and matters MORE here: trial-start starts inside "
-            "the previous chain's basin by construction, which is the point when the orbitals "
+            "the previous state's basin by construction, which is the point when the orbitals "
             "barely moved and a liability when the retained state was itself trapped.")
         .def(
             "restart", // UHF overload — mirrors the unrestricted constructor
@@ -561,34 +572,74 @@ NB_MODULE(_dmrg_qops, m) {
             "restricted overload. The retained MPS must itself come from an unrestricted "
             "session — restart() cannot switch flavour.")
         .def(
-            "export_mps",
+            "export_isometries",
             [](const QopsSession& s) {
-                std::vector<MpsSite> chain;
+                std::vector<MpsSite> iso;
                 {
                     nb::gil_scoped_release rel;
-                    chain = s.export_mps();
+                    iso = s.export_isometries();
                 }
                 nb::list out;
-                for (const MpsSite& m : chain)
-                    out.append(nb::make_tuple(dense_to_numpy(m.c), qn_to_pairs(m.block_qn), qn_to_pairs(m.kept_qn)));
+                for (MpsSite& m : iso)
+                    out.append(nb::make_tuple(dense_to_numpy(std::move(m.c)),
+                                              qn_to_pairs(m.block_qn),
+                                              qn_to_pairs(m.kept_qn)));
                 return out;
             },
-            "Export the retained MPS's right-canonical environment chain as a list of "
+            "Export the retained MPS's right-canonical environment isometries as a list of "
             "(C, block_qn, kept_qn) triples for sites 1..K-2 in ascending order — the same "
-            "exchange form the CI->MPS converter's dets_to_chain() produces from a CI "
+            "exchange form the CI->MPS converter's dets_to_isometries() produces from a CI "
             "wavefunction. C is (4*|block_qn|, |kept_qn|), row = dot*|block_qn| + block; QNs are "
             "[(N, 2Sz), ...]. Read-only. Feeding it back to trial_mps() on a fresh session is the "
             "round trip that gates the trial path itself. Throws without a retained MPS.")
         .def(
+            "export_state",
+            [](QopsSession& s) {
+                MpsState st;
+                {
+                    nb::gil_scoped_release rel;
+                    st = s.export_state();
+                }
+                nb::list iso;
+                for (MpsSite& m : st.isometries)
+                    iso.append(nb::make_tuple(m.site,
+                                              dense_to_numpy(std::move(m.c)),
+                                              qn_to_pairs(m.block_qn),
+                                              qn_to_pairs(m.kept_qn)));
+                nb::dict d;
+                d["norb"] = st.norb;
+                d["center_bond"] = st.center_bond;
+                d["sys_fresh"] = st.sys_fresh;
+                d["target"] = nb::make_tuple(st.target.n, st.target.two_sz);
+                d["psi"] = dense_to_numpy(std::move(st.psi));
+                d["l_qn"] = qn_to_pairs(st.l_qn);
+                d["r_qn"] = qn_to_pairs(st.r_qn);
+                d["isometries"] = iso;
+                return d;
+            },
+            "Export the retained MPS as a complete state: unlike export_isometries() it carries "
+            "the two-site centre, so what comes back can be contracted and measured outside the "
+            "engine. Returns a dict: 'psi' the centre as (4*|l_qn|, 4*|r_qn|) with row = l*4 + c1 "
+            "and col = c2*|r_qn| + r; 'l_qn'/'r_qn' the bases it couples (orbitals 0..bond-1 and "
+            "bond+2..norb-1); 'center_bond'; 'sys_fresh'; 'target' the state's (N, 2Sz); 'norb'; "
+            "and 'isometries', (site, C, block_qn, kept_qn) tuples for the fresh side only. "
+            "Which side that is depends on the parity of the sweep count: sys_fresh=True gives "
+            "sites 1..bond-1 with rows l*4+c1 and QNs labelled by the left charge (orbitals "
+            "0..site-1 / 0..site), sys_fresh=False gives sites bond+2..norb-2 in export_isometries()'s "
+            "env form. The two edge isometries are 4x4 identities and are not sent. "
+            "python/mps_state.py's Mps.from_engine() assembles all of this into the "
+            "right-canonical form and is what you should normally call. Throws without a retained "
+            "MPS, and on a centre that is not at a chain end.")
+        .def(
             "trial_mps",
             [](QopsSession& s,
-               nb::list chain,
+               nb::list iso,
                int max_bond,
                int n_sweeps,
                double e_conv,
                double tol,
                std::vector<double> noise) {
-                std::vector<MpsSite> sites = chain_from_list(chain); // needs the GIL
+                std::vector<MpsSite> sites = isometries_from_list(iso); // needs the GIL
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
@@ -596,21 +647,21 @@ NB_MODULE(_dmrg_qops, m) {
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
-            nb::arg("chain"),
+            nb::arg("isometries"),
             nb::arg("max_bond"),
             nb::arg("n_sweeps"),
             nb::arg("e_conv") = 0.0,
             nb::arg("tol") = 1e-10,
             nb::arg("noise") = std::vector<double>(),
-            "Take an externally built right-canonical chain as the TRIAL MPS and sweep "
-            "from it (export_mps()'s format) — the CI/CISD starting guess. The renormalized "
+            "Take externally built right-canonical isometries as the trial MPS and sweep "
+            "from it (export_isometries()'s format) — the CI/CISD starting guess. The renormalized "
             "blocks are still built by the warm-up against this session's integrals; only "
             "the isometries are taken, so what carries over is the correlation STRUCTURE. "
-            "The chain is validated first "
+            "They are validated first "
             "(shape, adjacent-site agreement, sector-ordering, sector purity of every kept "
             "state, and C^T C = 1 to `tol`) and a bad one raises instead of renormalizing "
             "against a mislabelled basis. Drops a previously retained MPS like compute(). "
-            "Returns (energy, discarded_weight). Under MPI every rank must pass the same chain. "
+            "Returns (energy, discarded_weight). Under MPI every rank must pass the same triples. "
             "`noise` is compute()'s per-sweep schedule: a trial MPS CHOOSES the starting basin, it "
             "does not give the sweeps a way to leave one.")
         .def(

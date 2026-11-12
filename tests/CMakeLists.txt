@@ -263,7 +263,7 @@ add_test(NAME qops_project COMMAND test_qops_project
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 # MPS restart (session restart): the blocks are REBUILT against a new Hamiltonian while the
-# retained isometry chain is reused as the warm-up seed — the CASSCF macroiteration path, and the
+# retained isometries are reused as the warm-up seed — the CASSCF macroiteration path, and the
 # trial-MPS primitive an external import lands on. Oracle: the exact energy is invariant under an
 # orthogonal orbital rotation, so on lossless H4 cold(rotated) == trial(rotated) == FCI. Truncated
 # N2 then gates what invariance cannot: one trial sweep recovers a converged energy (the rebuild
@@ -281,16 +281,16 @@ add_test(NAME qops_restart COMMAND test_qops_restart
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 96 12)
 set_tests_properties(qops_restart PROPERTIES
                      ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
-# Trial MPS (session export_mps/trial_mps): a right-canonical chain built OUTSIDE the engine
+# Trial MPS (session export_isometries/trial_mps): a right-canonical MPS built outside the engine
 # becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
 # section 4's ci_to_mps.py produces. Oracle: restart(). Both routes trial start the driver with the
-# same chain, one passing the BlockC through and one round-tripping it via dense + QNs, and
+# same isometries, one passing the BlockC through and one round-tripping it via dense + QNs, and
 # qops_blockc already proves that round trip bit-identical — so the gate is EQUALITY, no
 # tolerance. A tolerance would hide precisely the failures that matter here (a permuted sector
 # list, a mislabelled kept state) since they move the energy by less than any convergence
 # threshold while corrupting the basis. Also gates the validation, including the negative control
 # for SECTOR PURITY: an orthogonal mixing of two kept states from different sectors leaves the
-# chain normalized, orthonormal, sector-ordered, correctly labelled and even dominant-row
+# isometries normalized, orthonormal, sector-ordered, correctly labelled and even dominant-row
 # identical — so blockc_from_dense's QN inference cannot see it — and the test asserts both that
 # it is rejected and that disarming the check changes the energy.
 add_executable(test_qops_trial test_qops_trial.cpp)
@@ -549,11 +549,11 @@ add_test(
 set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 
 # ci_to_mps — ci_to_mps.dets_to_mps, the CI wavefunction -> right-canonical MPS decomposition
-# (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the trial-start path its isometry chain.
+# (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the trial-start path its isometries.
 # Registered separately for the same reason as pyscf_contract: pure numpy, no CUDA device and no
 # built extension, so a build failure cannot mask it. ~1 s.
-# What it proves, all of it silent-failure territory: the chain is RIGHT-canonical and provably
-# not left-canonical (a left-canonical chain has the right shapes everywhere and would start the
+# What it proves, all of it silent-failure territory: the MPS is right-canonical and provably
+# not left-canonical (a left-canonical one has the right shapes everywhere and would start the
 # env warm-up against a non-orthonormal basis — wrong energy, no crash); the env row index really
 # is c*blockDim + r, checked element by element rather than by shape, since swapping the two
 # indices leaves an isometry of the same size; bonds are sector-CONTIGUOUS and in kSiteQN order,
@@ -578,6 +578,41 @@ add_test(
 # lib.num_threads(1) reaches pyscf's OpenMP but not MKL's reductions inside numpy (#6).
 set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 
+# mps_io — the block-sparse MPS file. Beside ci_to_mps for the same reason: pure numpy, so it
+# must not need the extension to run. Its three silent failures (the block set, the C/T
+# transpose, the bond index order) are all checked, and an energy carries the sign convention.
+add_test(
+  NAME mps_io
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_io.py)
+set_tests_properties(mps_io PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+
+# mps_state — the Mps object over the two. Gates the contract, not the numerics: that an exported
+# export reports itself partial and refuses to be measured, that a complete one reads its own
+# (n_elec, 2Sz) off bond 0, and that to_fcivec's size guard fires before the work.
+# NAME mps_state, not mps: `mps` is already test_mps.cpp's gate.
+add_test(
+  NAME mps_state
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py)
+set_tests_properties(mps_state PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+
+# mps_quimb — the symmray/quimb conversion. CI installs both libraries, so this runs there; the
+# skip regex covers a tree without them, where a run that converts nothing must report Skipped
+# rather than green (issue #13).
+# An all-skipped run collects nothing and exits 5, so the regex is what makes it Skipped rather
+# than Failed. Two things have to be off for it to match: -q, which drops the "=" fill, and
+# colour, which puts an escape between "= " and the count. CI has colour on, a terminal does not.
+# -W error::UserWarning: symmray warns when an odd-parity array is built without a dummy mode,
+# which is a dropped sign rather than a note. The energy cases undo it with a mark, which takes
+# precedence over the command line — a module-level pytestmark would not, it wins over marks.
+add_test(
+  NAME mps_quimb
+  COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --color=no -W error::UserWarning
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_quimb.py)
+set_tests_properties(mps_quimb PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1"
+                     SKIP_REGULAR_EXPRESSION "no tests ran|= [0-9]+ skipped")
+
 # pyscf_dmrgci_* — everything, including the cases that actually solve: the RDM conventions
 # against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
 # reference (an independent number, not a self-comparison). Engine-driving cases self-skip
@@ -586,8 +621,8 @@ set_tests_properties(ci_to_mps PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM
 # fixed (2026-08-05) and are now its regression gate; tests/python/SOLVED-qops-rdm-atoms.md
 # records it, and repro_qops_rdm_atoms.py is the standalone diagnostic (exits 0 now).
 # test_ci_trial.py is the JOIN between ci_to_mps and qops_trial — those two gate the conversion
-# and the engine separately, and neither answers whether a chain pyscf produced gives the right
-# energy ON THE FIRST SWEEP. It needs pyscf and a device, so it is generated here, not beside
+# and the engine separately, and neither answers whether what pyscf produced gives the right
+# energy on the first sweep. It needs pyscf and a device, so it is generated here, not beside
 # ci_to_mps.
 #
 # One gate per file, not one for the directory (issue #20). As a single invocation the whole
@@ -606,9 +641,13 @@ file(GLOB QOPS_PYTEST_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/python
 # test_contract.py is pyscf_contract's alone: that gate deliberately gets no PYTHONPATH and no
 # target dependency so it cannot be masked by a build failure, and a uniform gate here would hand
 # it the extension and weaken the claim.
-# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason.
+# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason; test_mps_io.py and
+# test_mps_state.py likewise.
 list(REMOVE_ITEM QOPS_PYTEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py
-                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py)
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_io.py
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_quimb.py
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py)
 # The one file that must stay threaded: TestIntegralReproducibility is a live sentinel for #6
 # ("if this ever starts passing, the constraint has gone away"). Pinned to 1 it would skip
 # permanently and stop watching.
@@ -721,9 +760,9 @@ add_test(NAME qops_ooc_mpi2
                  $<TARGET_FILE:test_qops_ooc> ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 set_tests_properties(qops_ooc_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
 # trial_mps validation at 2 ranks. The single-rank gate cannot reach the cross-rank checksum, and
-# that is where a non-finite chain is worst: NaN == NaN is false, so `sum == root` fails on every
-# rank at once and the chain is reported as a rank DISAGREEMENT, which it is not. Gates both
-# directions — a non-finite chain named as non-finite, a genuinely per-rank one still caught.
+# that is where a non-finite input is worst: NaN == NaN is false, so `sum == root` fails on every
+# rank at once and it is reported as a rank disagreement, which it is not. Gates both
+# directions — a non-finite set named as non-finite, a genuinely per-rank one still caught.
 add_test(NAME qops_trial_mpi2
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_qops_trial>

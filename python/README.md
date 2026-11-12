@@ -76,7 +76,7 @@ VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 keeps `__file__` pointing at `python/gpu_dmrg/`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
 
-**One package, six modules.** The split rule is that code stays in `gpu_dmrg.scf` only if it
+**One package, eight modules.** The split rule is that code stays in `gpu_dmrg.scf` only if it
 touches a PySCF API *and* is part of the fcisolver surface; everything else has its own file,
 so the interface module is the interface and nothing else.
 
@@ -84,16 +84,18 @@ so the interface module is the interface and nothing else.
 |---|---|---|
 | `gpu_dmrg.scf` | `DMRGCI`, `DMRGSCF`/`DMRGCASCI`, `sync_orbitals` | yes |
 | `gpu_dmrg.utils` | finding the built extension, the launcher/device layout, MPI array broadcasts, the orbital-reordering algebra | no |
-| `gpu_dmrg.ci_to_mps` | CI wavefunction → right-canonical isometry chain | no |
+| `gpu_dmrg.ci_to_mps` | CI wavefunction → right-canonical isometries | no |
 | `gpu_dmrg.ci_guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
 | `gpu_dmrg.analysis` | `spin_square`, `analyze_convergence`, `rdm_energy_residual` | yes |
 | `gpu_dmrg.unrestricted_fcidump` | writing an active space out for an external SCI solver | no |
+| `gpu_dmrg.mps_io` | the block-sparse MPS file — save/load | no |
+| `gpu_dmrg.mps_state` | the `Mps` object over the tensors and the QN tables | no |
 
 `gpu_dmrg` re-exports the fcisolver surface, so `from gpu_dmrg import DMRGCI, spin_square`
 resolves. `gpu_dmrg.scf` re-exports the public names of `utils` and `analysis`, so
 `from gpu_dmrg.scf import local_rank, spin_square, analyze_convergence` does too.
-`utils` and `ci_to_mps` import neither `pyscf` nor `_dmrg_qops` at module scope and can be used
-and tested on a machine with neither.
+`utils`, `ci_to_mps`, `mps_io` and `mps_state` import neither `pyscf` nor `_dmrg_qops` at module
+scope and can be used and tested on a machine with neither.
 
 `gpu_dmrg_scf` stays as a top-level shim: it rebinds `sys.modules` to `gpu_dmrg.scf`, so
 `import gpu_dmrg_scf` hands back that same module object and every existing import, attribute
@@ -507,7 +509,7 @@ sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
 
 DMRG represents a 1D chain, so entangled orbitals placed far apart cost bond dimension. The
 exact CI energy is invariant under an orbital permutation, so any gain at fixed `max_bond` is
-free. The engine has no ordering concept — the chain order **is** the integral index order — so
+free. The engine has no ordering concept — the site order **is** the integral index order — so
 `DMRGCI` permutes the integrals going in and pulls every result back coming out:
 
 ```python
@@ -534,7 +536,7 @@ previous call's MPS as the warm-up seed instead:
 mc.fcisolver.mps_restart = True
 ```
 
-Only the **isometry chain** carries over. The renormalized operator blocks cannot: they were
+Only the **isometries** carry over. The renormalized operator blocks cannot: they were
 built against the previous macroiteration's orbitals, so the engine rebuilds them from the
 rotated integrals and takes the isometries as given. That rebuild also skips the dense per-site
 eigensolve that dominates a cold warm-up, so it is cheaper than the warm-up it replaces.
@@ -557,15 +559,16 @@ trajectory, and on this very cell it reports the trial run 5.2e-04 *lower* while
 probe reports it higher.
 
 The solver refuses a restart automatically when it would be meaningless: different active space,
-different spin sector, or a changed orbital order. That last case is the dangerous one — chain
+different spin sector, or a changed orbital order. That last case is the dangerous one —
 site `i` holds orbital `order[i]`, so a re-derived permutation makes every retained isometry
 describe a different orbital *with the dimensions still lining up*, which nothing downstream
 would catch.
 
 Runnable: [`examples/python/mps_restart.py`](../examples/python/mps_restart.py) for the in-process
 restart (the engine call, then the same DMRGSCF with and without the flag), and
-[`examples/python/mps_export_trial.py`](../examples/python/mps_export_trial.py) for taking the chain
-*out* of the session — `export_mps()` to a file and `trial_mps()` back on a fresh one.
+[`examples/python/mps_export_trial.py`](../examples/python/mps_export_trial.py) for taking the
+isometries *out* of the session — `export_isometries()` to a file and `trial_mps()` back on a
+fresh one. That file is the block-sparse format under [Storing an MPS](#storing-an-mps).
 
 ### CI starting guess
 
@@ -584,7 +587,12 @@ Five forms, all funnelling through one interchange format — the determinant li
 | `[((alpha_str, beta_str), coeff), ...]` | an external selected-CI solver (Dice/Arrow), or a hand-built guess |
 | `(occ, coeff)` | the same list as an `(ndet, ncas)` uint8 occupation array of `0/1/2/3` |
 | dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
-| isometry chain | `Dmrg.export_mps()`, or `ci_to_mps.dets_to_chain(...)` |
+| `Mps` | `Mps.load(path)`, `solver.export_state()`, or `Mps.from_isometries(drv.export_isometries(), norb)` |
+
+Raw `(C, block_qn, kept_qn)` triples raise, pointing at `Mps.from_isometries`. They do not
+record the orbital order it was built under, so one from a `reorder`ed run describes a different
+orbital at every site with the dimensions still lining up; `mps.order` carries it, and the solver
+warns only when it disagrees with the run's.
 
 The two determinant encodings are the same wavefunction and differ only in reach: the bit-string
 form tops out at 64 orbitals — 63 through PySCF, whose `cistring.addrs2str` refuses `norb >= 64`
@@ -593,14 +601,14 @@ occupation array has no width limit.
 
 PySCF's `ci0` takes the same forms and overrides the attribute for one call; anything else is
 **ignored**, because CASSCF hands `mc.ci` back as `ci0` and for this solver that is an opaque
-token. With `reorder` active the guess is permuted into chain order automatically, fermionic
+token. With `reorder` active the guess is permuted into site order automatically, fermionic
 sign included.
 
 Three knobs shape the trial:
 
 | attribute | default | meaning |
 |---|---|---|
-| `ci_guess_bond` | `max_bond` | the trial run's **warm-up dimension** — the trial-start path adopts each isometry verbatim, so the chain's bond dimensions replace `warmup_bond`, which does not apply. Hard cap, clamped to `max_bond` |
+| `ci_guess_bond` | `max_bond` | the trial run's **warm-up dimension** — the trial-start path adopts each isometry verbatim, so their bond dimensions replace `warmup_bond`, which does not apply. Hard cap, clamped to `max_bond` |
 | `ci_guess_tol` | `1e-8` | threshold: keep determinants with \|c\| above it. Cuts derived determinants (CISD, CI vector); a list passed in directly is kept whole |
 | `ci_guess_max_dets` | `None` | budget: keep at most this many, largest \|c\| first. Cuts every source |
 
@@ -611,7 +619,7 @@ dense per-site eigensolve the trial-start path never performs; capping the trial
 Fidelity lost by dropping determinants is exactly half the coefficient weight dropped, and is
 *not* absorbed by the bond-dimension truncation — but it saturates fast. On C₂H₄/cc-pVDZ CISD the
 top 5000 of 20543 determinants carry 99.69 % of the weight, costing 1.5e-3 against the 2.1e-2 the
-chain's own M = 50 truncation already costs.
+state's own M = 50 truncation already costs.
 
 Measured against the exact CASCI of the same space, `warmup_bond` set on both sides:
 
@@ -624,7 +632,7 @@ Measured against the exact CASCI of the same space, `warmup_bond` set on both si
 
 Under a full CASSCF the trial fires on every macro- and micro-iteration, and it pays: N₂/6-31g
 CAS(10,8) at M = 64 reaches the **same converged energy to 12 digits** in **51.5 s against
-167.2 s** (3.2×), because every solve in the chain converges in fewer sweeps.
+167.2 s** (3.2×), because every solve in the sequence converges in fewer sweeps.
 
 **Off by default**, on the same reasoning as `mps_restart`: the LiH row is a cold run *trapping*
 1.7e-01 above the exact answer while the trial starts in a different basin, so this changes
@@ -648,11 +656,11 @@ computed CISD, a Dice/Arrow output and a hand-built guess share every line of co
 point — and therefore every test.
 
 ```python
-from ci_to_mps import as_dets, cisd_dets, ci_to_dets, dets_to_chain
+from gpu_dmrg.ci_to_mps import as_dets, cisd_dets, ci_to_dets, dets_to_isometries
 
 dets = cisd_dets(myci)                         # (U)CISD amplitudes, no dense FCI vector
 dets = ci_to_dets(civec, norb, nelec)          # ... or a dense CI/CASCI vector, or an SCIvector
-chain, disc = dets_to_chain(dets, ncas, Dmax=64)          # ready for Dmrg.trial_mps
+iso, disc = dets_to_isometries(dets, ncas, Dmax=64)            # ready for Dmrg.trial_mps
 ```
 
 `as_dets` accepts **two encodings of that list** and normalizes them to one:
@@ -670,7 +678,7 @@ handed. The width ceiling on the string form is PySCF's, not ours: `cistring.add
 CISD to encode; the occupation form exists for external sources.
 
 `as_dets` is also where the two list-shortening cuts live — `min_coeff` (a threshold) and
-`max_dets` (a budget); `dets_to_chain` forwards both.
+`max_dets` (a budget); `dets_to_isometries` forwards both.
 
 **Scale.** The conversion is linear in the determinant count and in `Dmax`: 1.39 M determinants
 over 80 orbitals convert in 34 s (2.4 s of it `ci_encoding`), with a peak buffer of 3.4 GB at
@@ -687,8 +695,8 @@ conversion is not slow but impossible. Reading the five address patterns `to_fci
 gives the same 6364 determinants in 0.02 s, bit for bit. The signs come from pyscf's own
 `tn_addrs_signs` rather than being re-derived.
 
-**With `reorder` active, pass the permutation.** Determinants name *orbitals*; the chain names
-*sites*. `dets_to_chain(..., order=order)` applies `reorder_dets` first, which carries the
+**With `reorder` active, pass the permutation.** Determinants name *orbitals*; an MPS names
+*sites*. `dets_to_isometries(..., order=order)` applies `reorder_dets` first, which carries the
 fermionic sign — the parity of the permutation induced on each spin string. Dropping it leaves
 every dimension right and every site describing the wrong orbital; on N2/STO-3G it moves the
 energy by 1.6e-01 Ha.
@@ -706,16 +714,23 @@ tensors, bond_qs, disc = dets_to_mps(d, dv, ncas, Dmax=64)
 `(N, 2Sz)` of bond `i` (the bond *left* of site `i`), so it has `ncas + 1` entries running from
 `[qtot]` down to `[(0,0)]`; `disc` is the total discarded weight.
 
-Right-canonical is the form that matters here, because that is what the engine's environment chain
-stores and what `restart()` adopts. `mps_env_isometries(tensors, bond_qs)` returns the chain in the
+Right-canonical is the form that matters here, because that is what the engine's environment
+stores and what `restart()` adopts. `mps_env_isometries(tensors, bond_qs)` returns them in the
 engine's own layout — the `(4·blockDim × keptDim)` matrices for `CenvBc[1..K-2]`, row index
 `c*blockDim + r` — which is eq. 11 transposed and needs no re-canonicalization step.
 
-Three checkers come with it, and they are worth using: `mps_amplitude(tensors, occ)` contracts the
-chain down to one determinant's coefficient, `mps_canonical_error(tensors, side)` reports
-`max |Σ_n T_n T_nᵀ − I|` per site, and `mps_to_fcivec(tensors, norb, nelec)` contracts the whole
-chain back to a PySCF FCI-shaped array. All the failure modes here are silent — a left-canonical
-chain has correct shapes everywhere, and so does one with the two env row indices transposed.
+Four checkers come with it, and they are worth using: `mps_amplitude(tensors, occ)` contracts the
+MPS down to one determinant's coefficient, `mps_canonical_error(tensors, side)` reports
+`max |Σ_n T_n T_nᵀ − I|` per site, `mps_to_fcivec(tensors, norb, nelec)` contracts the whole
+state back to a PySCF FCI-shaped array, and `mps_schmidt_weights(tensors)` gives the squared
+Schmidt values per bond (assuming right-canonical form, which is what makes it cheap). All the
+failure modes here are silent — a left-canonical MPS has correct shapes everywhere, and so does
+one with the two env row indices transposed.
+
+`right_canonicalize(tensors, bond_qs, from_site=None)` is the repair rather than a check: it
+re-gauges an MPS into the form above by a sweep of per-sector SVDs, keeping V† and pushing Uσ
+left. Its caller is the engine export below — a sweep half that ends going forward hands over a
+left-canonical MPS, which is the same state in the wrong gauge.
 
 **Check the energy, not just the amplitudes.** The eq. 13 sign convention is the one error the
 other checkers cannot see: dropping it leaves the discarded weight, the amplitude reconstruction
@@ -732,21 +747,21 @@ e    = back.ravel() @ direct_spin1.contract_2e(h2e, back, norb, nelec).ravel() +
 Untruncated that reproduces the source wavefunction's energy exactly (1.8e-15 on a LiH/STO-3G
 CISD); truncated, it degrades in step with the discarded weight.
 
-**Hand it to the engine** with `Dmrg.trial_mps(chain, max_bond, n_sweeps)`. It takes exactly what
+**Hand it to the engine** with `Dmrg.trial_mps(iso, max_bond, n_sweeps)`. It takes exactly what
 `mps_env_isometries` returns, works on a *fresh* session (nothing needs to be retained first), and
 rides the same trial-start path as `restart()`: the renormalized blocks are still built by the warm-up
 against this session's integrals, so what carries over is the correlation structure, not any
-operator. `Dmrg.export_mps()` is the inverse and emits the same format.
+operator. `Dmrg.export_isometries()` is the inverse and emits the same format.
 
 ```python
-chain, disc = dets_to_chain(dets, ncas, Dmax=64)
-e, dw = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(chain, max_bond=64, n_sweeps=4)
+iso, disc = dets_to_isometries(dets, ncas, Dmax=64)
+e, dw = q.Dmrg(h1e, eri, ecore, sum(nelec), 0, gpu=True).trial_mps(iso, max_bond=64, n_sweeps=4)
 ```
 
-The chain is validated before the session is touched — sector-ordering, sector purity of every
+They are validated before the session is touched — sector-ordering, sector purity of every
 kept state, adjacent sites naming the same basis, `CᵀC = 1` — and a bad one raises rather than
 renormalizing against a mislabelled basis, which would be a wrong energy with no crash. What it
-buys, LiH/STO-3G after **one** sweep: a CISD chain lands within 5.4e-06 of FCI, where the best
+buys, LiH/STO-3G after **one** sweep: a CISD start lands within 5.4e-06 of FCI, where the best
 cold start at the same bond dimension is 2.5e-03.
 
 One thing the engine side deliberately cannot check: **the eq. 13 phase is invisible to it.**
@@ -758,6 +773,153 @@ an invariant). The numpy energy check above is the only place that error is ever
 Gates: `ctest -R ci_to_mps` for the decomposition (pure numpy — neither a GPU nor the built
 extension), `ctest -R qops_trial` for the engine side (no pyscf), and `test_ci_trial.py` for the
 join.
+
+### Storing an MPS
+
+`mps_io` is the file and `mps_state.Mps` is the object over it. Both are pure numpy, so an MPS
+can be written, read and inspected on a machine with neither pyscf nor the extension.
+
+**Block-sparse, because the symmetry already says most of the array is zero.**
+`q_left = q_phys + q_right`, so a left sector plus a physical index fixes the right sector and
+everything outside that is exactly zero. The file stores the charge-allowed blocks plus one
+`(N, 2Sz)` table per bond, as an `.npz` with a JSON header — numpy only, no new dependency. On
+CISD states that is 13–20% of the dense elements (the table below). At these sizes the JSON header
+and the compressor's own overhead are most of the file, so the fill is the number that describes
+the format and the KiB is not.
+
+```python
+from gpu_dmrg.mps_io import save_mps, load_mps, save_isometries, load_isometries
+
+save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)     # dets_to_mps's output
+tensors, bond_qs, meta = load_mps(path)
+
+save_isometries(path, drv.export_isometries(), norb)           # the engine's env basis
+iso, meta = load_isometries(path)                              # ready for trial_mps
+```
+
+`tensors` is a list of length `norb` with `None` at absent sites, so `tensors[k]` is always site
+`k` and a gap stays visible. Extra keywords go into the header verbatim, and come back in `meta`.
+
+Round trips are **bit-exact**: blocks are stored and replaced verbatim, with no re-sorting on load
+— which is deliberate, since re-sorting a bond table renames every kept state while leaving all
+the dimensions lining up. The loader re-derives the charge rule from the tables in the same file
+rather than trusting the block records, and refuses a physical basis that is not this build's
+`QLOC`, because then the site index means something else.
+
+**The object.**
+
+```python
+from gpu_dmrg.mps_state import Mps
+
+mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or .load(path)
+Mps.from_isometries(export_isometries(), norb)     # a basis — see below; it will not measure
+mps.isometries()      mps.save(path)         # what trial_mps takes; the file
+mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
+mps.to_quimb()      Mps.from_quimb(tn)     # a quimb MPS of symmray arrays
+mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
+mps.order           # site k holds original orbital order[k], or None for orbital order
+mps.sparsity()      mps.canonical_error()  mps.fci_dim()
+```
+
+`from_ci` takes the same cuts and permutation the guess path uses — `order=`, `max_dets=`,
+`min_coeff=` — and records the order it applied, so a reordered MPS can say what it describes.
+
+The solver hands one back rather than a dict of arrays, and the CAS object carries the same call:
+
+```python
+mps = solver.export_state()      # the converged state, centre included, orbital order stamped
+mps = mc.export_state()          # DMRGSCF/DMRGCASCI, straight through to the fcisolver
+```
+
+That is the whole public surface: what comes out is a wavefunction. The isometries are reachable
+as `mps.isometries()`, which is what `Dmrg.trial_mps` takes.
+
+It reimplements nothing — `mps_io` owns the file, `ci_to_mps` owns the conversion — so there is
+one code path under the gates.
+
+**One class covers both, because they are all MPS.** A wavefunction and an environment basis have
+the same tensors, the same bond tables, the same canonical form and the same file on disk;
+everything structural above works on either. What differs is whether the collection is a state or
+a frame of isometries — which is not visible in the tensors, so `origin` records it and
+`is_measurable` reads it. That is why only `to_fcivec` and `amplitude`, the two operations that
+actually need a wavefunction, are gated at all.
+
+Of the three checkers, `sparsity()` returns
+`(block elements, dense elements)`, `canonical_error()` returns `max |X − I|` **per site** (take
+the max yourself, as `mps/01-inspect_a_file.py` does) and `fci_dim()` is the string-pair count `to_fcivec`
+would walk. `canonical_error` needs a *complete* MPS: the check is structural, but an exported
+basis has no site 0 to start from.
+
+**A complete MPS describes itself.** Bond 0 is one-dimensional and holds `(n_elec, 2Sz)`, so
+`n_elec`/`two_sz`/`nelec` are read *off the state* instead of being passed in and possibly
+disagreeing with it. A partial one takes them from the header if they were recorded.
+
+**Whether it can be measured is a fact about where it came from, so it is recorded rather than
+inferred.** `Dmrg.export_isometries()` gives the environment isometries — sites 1..K−2, no edges
+and no retained centre. That stores and starts a run, but it is not a wavefunction, so
+`to_fcivec` and `amplitude` refuse it (`origin` `'engine-env'`); `is_measurable` answers without
+raising. The refusal is on `origin` and not on the site count, because a hand-completed basis would pass a
+site count and still not be a state. `Mps.from_isometries` is the constructor, named for what it
+holds rather than for the call it came from.
+
+**`Dmrg.export_state()` is the route that carries the centre**, and `Mps.from_engine` turns it
+into an `'engine'` state that measures like a CI-built one:
+
+```python
+drv.compute(max_bond=64, n_sweeps=8)
+mps = Mps.from_engine(drv)                    # the retained state, centre included
+mps.to_fcivec()                               # works — this one is a wavefunction
+mps.save('converged.mps.npz')
+```
+
+The two routes do not compose into one, which is why there are two rather than a basis plus an
+optional centre. `from_engine` also absorbs a parity: an odd `n_sweeps` ends going forward and
+leaves the centre at bond K−2 with the *system* side fresh (left-canonical), an even one ends
+backward at bond 0 with the *environment* side fresh (already right-canonical). Either way what
+comes back is the same right-canonical form, and `meta['regauged']` says whether the re-gauge was
+needed. [`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasoning behind both.
+
+**The bond widths depend on that parity; the state does not.** A decimation keeps
+`min(4M, max_bond)` states whether or not the last of them carry weight, so a backward-ending run
+comes back at the engine's env widths and a forward-ending one at the Schmidt ranks — on
+H2O/STO-3G at `max_bond = 64` that is `[1, 4, 64, 64, 64, 16, 4, 1]` against
+`[1, 4, 16, 29, 19, 16, 4, 1]` for the same state. Both are right-canonical, the energies agree to
+1e-14 and the Schmidt spectra agree bond for bond; `ci_to_mps.mps_schmidt_weights(tensors)` shows
+the padding as zeros at the tail of a bond.
+
+**`to_fcivec` has a size guard**, because it walks every site once per (α, β) string pair — 4,900
+pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` overrides it, and
+`fci_dim()` is the number it checks. Sampling, which is what replaces the enumeration once the FCI
+space is too large to walk, is not here yet. The file's `center` slot stays reserved and unused: a
+canonicalized state carries its weight in site 0, so an engine state is an ordinary complete MPS
+on disk and the format needs no version bump.
+
+**What truncation actually costs.** H2O/STO-3G, all 7 orbitals active so pyscf's own CISD is the
+reference (E(CISD) = −75.011941214207), the same wavefunction converted, stored and read back at
+each `Dmax` (`mps/03-truncation_cost.py`):
+
+| `Dmax` | max bond | discarded | fill | file | dE from CISD |
+|---|---|---|---|---|---|
+| 2 | 2 | 1.3e-02 | 20% | 2.4 KiB | +2.59e-02 |
+| 4 | 4 | 6.2e-03 | 20% | 2.8 KiB | +1.49e-02 |
+| 8 | 8 | 5.1e-04 | 15% | 3.7 KiB | +9.59e-04 |
+| 16 | 13 | 7.1e-36 | 13% | 4.1 KiB | −2.84e-14 |
+| none | 13 | 7.1e-36 | 13% | 4.1 KiB | −2.84e-14 |
+
+The energy error tracks the discarded weight, and the fill barely moves: *which* blocks exist is
+decided by (N, 2Sz) conservation, not by the bond dimension, so truncation makes the blocks
+smaller rather than fewer. The last two rows are the same file because this state's widest
+Schmidt rank is 13 — above that `Dmax` stops binding.
+
+Runnable: [`examples/python/mps/`](../examples/python/mps/) — eight short ones, all on
+H2O/STO-3G, from `00-save_and_load.py` through `07-hand_it_to_quimb.py`. Read
+`02-state_or_isometries.py` first if you only read one. `docs/examples/mps.qmd` is the same
+material as prose.
+
+Gates: `ctest -R mps_io`, `ctest -R mps_state` and `ctest -R mps_quimb`. The first two are pure
+numpy and take ~1.5 s; the third skips without quimb and symmray. All three are registered on
+their own rather than through the pytest directory loop for the same reason `ci_to_mps` is: a
+build failure must not be able to mask them.
 
 ### Bond-dimension ladders: drive the session, not the solver
 

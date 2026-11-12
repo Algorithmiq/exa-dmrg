@@ -129,5 +129,7 @@ runs:
           scipy \
           "pyscf>=2.5" \
           mpi4py \
-          pytest
+          pytest \
+          quimb \
+          symmray
         uv pip install --system -e python/
