@@ -1,5 +1,7 @@
 #include "qops/blockvec.hpp"
 
+#include "qops/coupled.hpp"
+
 #include <cassert>
 #include <cmath>
 #include <map>
@@ -78,28 +80,32 @@ DotBlockVec DotBlockVec::from_dense(const DenseMatrix& Psi,
                                     const std::vector<SecRange>& Lsecs,
                                     const std::vector<SecRange>& Rsecs,
                                     SZ target) {
-    const int ML = Psi.rows() / 4, MR = Psi.cols() / 4;
+    const int nd = n_dot_states();
+    const int ML = Psi.rows() / nd, MR = Psi.cols() / nd;
+    const DotLayout sysLay{nd, ML, /*sysSide=*/true}, envLay{nd, MR, /*sysSide=*/false};
     DotBlockVec v;
-    for (int c1 = 0; c1 < 4; ++c1)
-        for (int c2 = 0; c2 < 4; ++c2) {
+    for (int c1 = 0; c1 < nd; ++c1)
+        for (int c2 = 0; c2 < nd; ++c2) {
             DenseMatrix D(ML, MR, 0.0); // transient dot-block (l, r); conversion boundary only
             for (int l = 0; l < ML; ++l)
                 for (int r = 0; r < MR; ++r)
-                    D(l, r) = Psi(l * 4 + c1, c2 * MR + r);
-            v.blk[c1 * 4 + c2] = BlockVec::from_dense(D, Lsecs, Rsecs, target - kSiteQN[c1] - kSiteQN[c2]);
+                    D(l, r) = Psi(sysLay.flat(l, c1), envLay.flat(r, c2));
+            v.blk[dot_pair(c1, c2)] = BlockVec::from_dense(D, Lsecs, Rsecs, target - dot_qn(c1) - dot_qn(c2));
         }
     return v;
 }
 
-DenseMatrix DotBlockVec::to_dense(int fourML, int fourMR) const {
-    const int ML = fourML / 4, MR = fourMR / 4;
-    DenseMatrix Psi(fourML, fourMR, 0.0);
-    for (int c1 = 0; c1 < 4; ++c1)
-        for (int c2 = 0; c2 < 4; ++c2) {
-            const DenseMatrix D = blk[c1 * 4 + c2].to_dense(ML, MR);
+DenseMatrix DotBlockVec::to_dense(int sysDim, int envDim) const {
+    const int nd = n_dot_states();
+    const int ML = sysDim / nd, MR = envDim / nd;
+    const DotLayout sysLay{nd, ML, /*sysSide=*/true}, envLay{nd, MR, /*sysSide=*/false};
+    DenseMatrix Psi(sysDim, envDim, 0.0);
+    for (int c1 = 0; c1 < nd; ++c1)
+        for (int c2 = 0; c2 < nd; ++c2) {
+            const DenseMatrix D = blk[dot_pair(c1, c2)].to_dense(ML, MR);
             for (int l = 0; l < ML; ++l)
                 for (int r = 0; r < MR; ++r)
-                    Psi(l * 4 + c1, c2 * MR + r) = D(l, r);
+                    Psi(sysLay.flat(l, c1), envLay.flat(r, c2)) = D(l, r);
         }
     return Psi;
 }
@@ -121,25 +127,25 @@ double dot(const DotBlockVec& a, const DotBlockVec& b) {
     // SERIALLY in fixed block order. A reduction(+:s) would combine them in non-deterministic thread
     // order — ULP noise (~1e-6 at E~200) that is harmless in itself but tips a fragile sweep into a
     // different local minimum, making runs irreproducible. The serial combine of 16 doubles is free.
-    double p[16];
+    double p[16] = {0};
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int i = 0; i < 16; ++i)
+    for (int i = 0; i < n_dot_pairs(); ++i)
         p[i] = dot(a.blk[i], b.blk[i]);
     double s = 0.0;
-    for (int i = 0; i < 16; ++i)
+    for (int i = 0; i < n_dot_pairs(); ++i)
         s += p[i];
     return s;
 }
 
 void axpy(DotBlockVec& y, double alpha, const DotBlockVec& x) {
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int i = 0; i < 16; ++i)
+    for (int i = 0; i < n_dot_pairs(); ++i)
         axpy(y.blk[i], alpha, x.blk[i]); // distinct y.blk[i] → no race
 }
 
 void scal(DotBlockVec& v, double alpha) {
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int i = 0; i < 16; ++i)
+    for (int i = 0; i < n_dot_pairs(); ++i)
         scal(v.blk[i], alpha);
 }
 
@@ -149,7 +155,7 @@ double norm(const DotBlockVec& v) {
 
 DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref) {
     DotBlockVec out;
-    for (int cc = 0; cc < 16; ++cc) {
+    for (int cc = 0; cc < n_dot_pairs(); ++cc) {
         std::map<std::pair<int, int>, const DenseMatrix*> lk;
         for (const BlockVec::Blk& vb : v.blk[cc].blocks)
             lk[{vb.r0, vb.c0}] = &vb.m;
@@ -166,13 +172,15 @@ DotBlockVec match_structure(const DotBlockVec& v, const DotBlockVec& ref) {
 
 DenseMatrix density_sys(const DotBlockVec& psi, int ML, int MR) {
     (void)MR;
-    DenseMatrix rho(4 * ML, 4 * ML, 0.0);
+    const int nd = n_dot_states();
+    const DotLayout lay{nd, ML, /*sysSide=*/true};
+    DenseMatrix rho(lay.dim(), lay.dim(), 0.0);
     // ρ_sys((l,c1),(l',c1')) = Σ_{c2,r} Ψ(l,c1,c2,r) Ψ(l',c1',c2,r); contract r (matching R-sector).
-    for (int c2 = 0; c2 < 4; ++c2)
-        for (int c1 = 0; c1 < 4; ++c1)
-            for (int c1p = 0; c1p < 4; ++c1p) {
-                const BlockVec& A = psi.blk[c1 * 4 + c2];
-                const BlockVec& B = psi.blk[c1p * 4 + c2];
+    for (int c2 = 0; c2 < nd; ++c2)
+        for (int c1 = 0; c1 < nd; ++c1)
+            for (int c1p = 0; c1p < nd; ++c1p) {
+                const BlockVec& A = psi.blk[dot_pair(c1, c2)];
+                const BlockVec& B = psi.blk[dot_pair(c1p, c2)];
                 for (const BlockVec::Blk& ba : A.blocks)
                     for (const BlockVec::Blk& bb : B.blocks) {
                         if (ba.c0 != bb.c0)
@@ -180,7 +188,7 @@ DenseMatrix density_sys(const DotBlockVec& psi, int ML, int MR) {
                         const DenseMatrix P = matmul(ba.m, transpose(bb.m)); // L_a × L_b
                         for (int a = 0; a < P.rows(); ++a)
                             for (int b = 0; b < P.cols(); ++b)
-                                rho((ba.r0 + a) * 4 + c1, (bb.r0 + b) * 4 + c1p) += P(a, b);
+                                rho(lay.flat(ba.r0 + a, c1), lay.flat(bb.r0 + b, c1p)) += P(a, b);
                     }
             }
     return rho;
@@ -188,13 +196,15 @@ DenseMatrix density_sys(const DotBlockVec& psi, int ML, int MR) {
 
 DenseMatrix density_env(const DotBlockVec& psi, int ML, int MR) {
     (void)ML;
-    DenseMatrix rho(4 * MR, 4 * MR, 0.0);
+    const int nd = n_dot_states();
+    const DotLayout lay{nd, MR, /*sysSide=*/false};
+    DenseMatrix rho(lay.dim(), lay.dim(), 0.0);
     // ρ_env((c2,r),(c2',r')) = Σ_{l,c1} Ψ(l,c1,c2,r) Ψ(l,c1,c2',r'); contract l (matching L-sector).
-    for (int c1 = 0; c1 < 4; ++c1)
-        for (int c2 = 0; c2 < 4; ++c2)
-            for (int c2p = 0; c2p < 4; ++c2p) {
-                const BlockVec& A = psi.blk[c1 * 4 + c2];
-                const BlockVec& B = psi.blk[c1 * 4 + c2p];
+    for (int c1 = 0; c1 < nd; ++c1)
+        for (int c2 = 0; c2 < nd; ++c2)
+            for (int c2p = 0; c2p < nd; ++c2p) {
+                const BlockVec& A = psi.blk[dot_pair(c1, c2)];
+                const BlockVec& B = psi.blk[dot_pair(c1, c2p)];
                 for (const BlockVec::Blk& ba : A.blocks)
                     for (const BlockVec::Blk& bb : B.blocks) {
                         if (ba.r0 != bb.r0)
@@ -202,7 +212,7 @@ DenseMatrix density_env(const DotBlockVec& psi, int ML, int MR) {
                         const DenseMatrix P = matmul(transpose(ba.m), bb.m); // R_a × R_b
                         for (int a = 0; a < P.rows(); ++a)
                             for (int b = 0; b < P.cols(); ++b)
-                                rho(c2 * MR + ba.c0 + a, c2p * MR + bb.c0 + b) += P(a, b);
+                                rho(lay.flat(ba.c0 + a, c2), lay.flat(bb.c0 + b, c2p)) += P(a, b);
                     }
             }
     return rho;

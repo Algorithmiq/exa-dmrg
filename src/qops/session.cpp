@@ -11,6 +11,9 @@
 // The chain edges (the un-truncated single-site init blocks) use trivial identity isometries.
 #include "qops/session.hpp"
 
+#include "qops/coupled.hpp"   // dot_pair / n_dot_states — the centre-site index space
+#include "qops/sweep_su2.hpp" // session_is_su2 — the retained state's symmetry
+
 #include <algorithm>
 #include "common/rssmark.hpp" // RssPhase — names the post-sweep completions for the crash report
 
@@ -170,6 +173,11 @@ std::string sci(double v) {
 } // namespace
 
 std::vector<MpsSite> QopsSession::export_mps() const {
+    // MpsSite is the Abelian exchange form: 4·blockDim rows in the four-dot-state order, labels
+    // (N, 2Sz). A spin-adapted chain has three dot multiplets and (N, 2S) sectors — a different
+    // contract, not a relabelling of this one.
+    if (session_is_su2(st_))
+        throw std::runtime_error("QopsSession: export_mps is not available in SU(2) mode yet");
     if (!st_.valid())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
     std::vector<MpsSite> chain;
@@ -191,7 +199,9 @@ namespace {
 // Each site's BlockC from a trial chain, checked. Throws on the first violation.
 std::vector<BlockC> trial_env(const std::vector<MpsSite>& chain, int K, double tol) {
     const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
-    const std::vector<SZ> edge_qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
+    std::vector<SZ> edge_qn;
+    for (int a = 0; a < n_dot_states(); ++a)
+        edge_qn.push_back(dot_qn(a));
     std::vector<BlockC> env(static_cast<std::size_t>(K));
     for (int k = 1; k <= K - 2; ++k) {
         const MpsSite& s = chain[static_cast<std::size_t>(k - 1)];
@@ -222,13 +232,14 @@ std::vector<BlockC> trial_env(const std::vector<MpsSite>& chain, int K, double t
                             + " reappears after an interruption)");
         // Sector purity, and with it the validity of blockc_from_dense's dominant-row inference:
         // all of column m's weight must sit on rows whose QN is kept_qn[m].
-        for (int a = 0; a < 4; ++a)
+        const DotLayout lay{n_dot_states(), bd, /*sysSide=*/false};
+        for (int a = 0; a < n_dot_states(); ++a)
             for (int r = 0; r < bd; ++r) {
-                const SZ q = kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)];
+                const SZ q = dot_qn(a) + s.block_qn[static_cast<std::size_t>(r)];
                 for (int m = 0; m < kd; ++m) {
                     if (q == s.kept_qn[static_cast<std::size_t>(m)])
                         continue;
-                    const double v = s.c(a * bd + r, m);
+                    const double v = s.c(lay.flat(r, a), m);
                     if (std::fabs(v) > tol)
                         bad(at + "kept state " + std::to_string(m) + " is labelled "
                             + s.kept_qn[static_cast<std::size_t>(m)].str() + " but carries weight " + sci(v)
@@ -250,11 +261,11 @@ std::vector<BlockC> trial_env(const std::vector<MpsSite>& chain, int K, double t
             std::vector<double> g;
             for (const SecRange& sec : ksec) {
                 g.assign(static_cast<std::size_t>(sec.len) * sec.len, 0.0);
-                for (int a = 0; a < 4; ++a)
+                for (int a = 0; a < n_dot_states(); ++a)
                     for (int r = 0; r < bd; ++r) {
-                        if (!(kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)] == sec.q))
+                        if (!(dot_qn(a) + s.block_qn[static_cast<std::size_t>(r)] == sec.q))
                             continue;
-                        const int row = a * bd + r;
+                        const int row = lay.flat(r, a);
                         for (int m = 0; m < sec.len; ++m) {
                             const double v = s.c(row, sec.start + m);
                             if (v == 0.0)
@@ -272,11 +283,11 @@ std::vector<BlockC> trial_env(const std::vector<MpsSite>& chain, int K, double t
                     }
             }
         }
-        // Row QN of the dot-extended (4·blockDim) basis, env row order a·blockDim + r.
-        std::vector<SZ> qn(static_cast<std::size_t>(4 * bd));
-        for (int a = 0; a < 4; ++a)
+        // Row QN of the dot-extended basis, in the env flat order.
+        std::vector<SZ> qn(static_cast<std::size_t>(lay.dim()));
+        for (int a = 0; a < n_dot_states(); ++a)
             for (int r = 0; r < bd; ++r)
-                qn[static_cast<std::size_t>(a * bd + r)] = kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)];
+                qn[static_cast<std::size_t>(lay.flat(r, a))] = dot_qn(a) + s.block_qn[static_cast<std::size_t>(r)];
         env[static_cast<std::size_t>(k)] = blockc_from_dense(s.c, qn, bd, /*sysSide=*/false);
     }
     return env;
@@ -289,6 +300,9 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
                               double e_conv,
                               double tol,
                               std::vector<double> noise) {
+    // The chain's convention is the Abelian one (see export_mps).
+    if (opts_.sym == SymMode::SU2)
+        throw std::runtime_error("QopsSession: trial_mps is not available in SU(2) mode yet");
     const int K = fd_.norb;
     const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
     agree_on([&] {
@@ -381,13 +395,16 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
 namespace {
 // Trivial identity isometry of a chain-edge superblock (vacuum ⊗ dot, or dot ⊗ vacuum): the
 // single-site init blocks are never decimated, so no BlockC was stored for them — the mapping
-// onto the init block's basis is the 4×4 identity (the init basis is the site basis).
+// onto the init block's basis is the identity on the dot (the init basis is the site basis).
 BlockC edge_blockc(bool sysSide) {
-    DenseMatrix I4(4, 4, 0.0);
-    for (int i = 0; i < 4; ++i)
-        I4(i, i) = 1.0;
-    const std::vector<SZ> qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
-    return blockc_from_dense(I4, qn, /*blockDim=*/1, sysSide);
+    const int nd = n_dot_states();
+    DenseMatrix I(nd, nd, 0.0);
+    std::vector<SZ> qn;
+    for (int a = 0; a < nd; ++a) {
+        I(a, a) = 1.0;
+        qn.push_back(dot_qn(a));
+    }
+    return blockc_from_dense(I, qn, /*blockDim=*/1, sysSide);
 }
 
 double vn_entropy(std::vector<double> ev) { // von-Neumann entropy of a spectrum (nats)
@@ -440,6 +457,13 @@ struct SweepMeasureHook final : MeasureHook {
 void QopsSession::measurement_sweep(bool want_rdm, bool want_mi) {
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+    // The spin-adapted run's hook sees the bond objects UNCOUPLED to the Abelian labels, which
+    // is what lets MeasureSweep and RdmPass run on them unchanged. The two-orbital pass also
+    // needs the bond's ISOMETRY in that representation (it grows its auxiliary transitions
+    // through it) — that uncoupling does not exist yet.
+    if (session_is_su2(st_) && want_mi)
+        throw std::runtime_error("QopsSession: the two-orbital mutual information is not available in "
+                                 "SU(2) mode yet");
     // One warm resume sweep that ends FORWARD: a forward-retained state resumes backward first
     // (the driver's alternation), so it needs two halves; a backward-retained one needs one.
     const int nswp = st_.psi_fwd ? 2 : 1;

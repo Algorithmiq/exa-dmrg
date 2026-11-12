@@ -44,26 +44,18 @@ DenseMatrix BlockSparseOp::to_dense(const std::vector<SecRange>& braS,
 BlockSparseOp to_blocksparse(const DenseMatrix& O,
                              const std::vector<SecRange>& braS,
                              const std::vector<SecRange>& ketS,
-                             const std::vector<SZ>& allowed_dq) {
+                             const OpSymSet& allowed) {
     // Block-sparse DMRG sparsity is STRUCTURAL — no magnitude tolerance. A (bra-sector,
-    // ket-sector) block exists iff the operator's quantum-number selection rule allows that
-    // transition, i.e. braS.q − ketS.q is one of the operator's QN shifts `allowed_dq`.
+    // ket-sector) block exists iff the operator's symmetry allows that transition (sym_allows).
     // Symmetry-forbidden blocks (zero up to GEMM roundoff in the densely-computed operator)
-    // are simply not in the allowed set and are dropped; every allowed block is kept in full,
-    // regardless of magnitude. Multi-Δq operators (e.g. Q) pass several shifts in allowed_dq.
+    // are simply not allowed and are dropped; every allowed block is kept in full, regardless of
+    // magnitude. An operator may carry several symmetries (e.g. the U(1) Q).
     BlockSparseOp bs;
     const int NB = static_cast<int>(braS.size());
     const int NK = static_cast<int>(ketS.size());
     for (int bi = 0; bi < NB; ++bi)
         for (int kj = 0; kj < NK; ++kj) {
-            const SZ dq = braS[bi].q - ketS[kj].q;
-            bool allowed = false;
-            for (const SZ& a : allowed_dq)
-                if (a == dq) {
-                    allowed = true;
-                    break;
-                }
-            if (!allowed)
+            if (!sym_allows(allowed, braS[bi].q, ketS[kj].q))
                 continue;
             const SecRange& br = braS[bi];
             const SecRange& kt = ketS[kj];
@@ -76,6 +68,21 @@ BlockSparseOp to_blocksparse(const DenseMatrix& O,
             bs.blk.push_back(std::move(m));
         }
     return bs;
+}
+
+BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs) {
+    BlockSparseOp C = bs_transpose(A);
+    if (sym_mode() != SymMode::SU2)
+        return C;
+    for (int b = 0; b < C.nblocks(); ++b) {
+        // C's block b maps ket = A's bra → bra = A's ket; c_adj(S', S, k) with S' = the new bra.
+        const double c = c_adj(secs[static_cast<std::size_t>(C.bra[static_cast<std::size_t>(b)])].q.two_sz,
+                               secs[static_cast<std::size_t>(C.ket[static_cast<std::size_t>(b)])].q.two_sz,
+                               two_k);
+        for (double& x : C.blk[static_cast<std::size_t>(b)].data())
+            x *= c;
+    }
+    return C;
 }
 
 namespace {

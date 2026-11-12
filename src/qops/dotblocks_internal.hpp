@@ -3,11 +3,16 @@
 #pragma once
 
 #include <array>
+#include <functional>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
-#include "common/site.hpp" // SiteOperators (recipe signatures)
+#include "common/site.hpp"  // SiteOperators (recipe signatures)
+#include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "qops/dotblocks.hpp"
+#include "qops/matvec_su2.hpp" // SU2FormEntry, SU2StackForm
 
 namespace dmrg {
 
@@ -168,12 +173,19 @@ void addf_impl(DotOp& O,
         O.facs.push_back(std::move(nf));
         return;
     }
-    for (int a = 0; a < 4; ++a)
-        for (int b = 0; b < 4; ++b) {
+    // Block mode: O_{ab} += coeff·D(a,b)·B, one scalar per dot transition. In SU(2) mode the
+    // output is indexed by the COUPLED sector, which (block sector, dot) does not determine, and
+    // every (block sector pair, coupled sector pair) block carries its own recoupling scalar
+    // (block_dot_factor) — a different output structure, not a different weight.
+    if (sym_mode() == SymMode::SU2)
+        throw std::runtime_error("qops: the dot-transfer block build "
+                                 + std::string("is not available in SU(2) mode yet"));
+    for (int a = 0; a < n_dot_states(); ++a)
+        for (int b = 0; b < n_dot_states(); ++b) {
             const double d = D(a, b);
             if (d == 0.0)
                 continue;
-            bs_axpy(O.blk[a * 4 + b], B, coeff * d);
+            bs_axpy(O.blk[dot_pair(a, b)], B, coeff * d);
         }
 }
 
@@ -236,7 +248,84 @@ struct SContrib {
     int family = 0; // operator family (cre=0, A=1, B=2, S=3, H=4) — disambiguates keys in the
                     // UNIFIED fused call (S {i,s,0,0} would collide with A {i,0,0,0}); ignored by
                     // reduce_facs_gpu (single-family).
+    // Spin ranks (doubled) of the source block operator, the dot operator and their coupled
+    // product — the labels the SU(2) recoupling scalar of each (source block, dot transition) →
+    // output block GEMM is computed from (block_dot_factor, coupled.hpp). All 0 in U1 mode.
+    int two_k_src = 0, two_k_dot = 0, two_k_out = 0;
+    // The hermitian partner of a rank-0 cross term is the LITERAL transpose of the assembled
+    // term (CONVENTIONS.md): the effective block operator (adjoint if `tr`, parities applied) and
+    // the parity-included dot plainly transposed, and the recoupling scalar evaluated with the
+    // bra/ket roles of the untransposed term.
+    bool hc_pair = false;
 };
+
+// --- SU(2) growth recipes (grow_su2.cpp): the same SContrib, ranks set, spatial coupling order ---
+// The normal operators of the grown block: cre for every orbital, A^k/B^k for every canonical pair
+// (i <= j), keys (i, j, 2k, 0) / (i, 0). Families: cre = 0, A = 1, B = 2 (SContrib::family).
+// with_pairs = false emits cre only (a consumer that reads no A^k/B^k of this side).
+void comp_normal_recipe_su2(const RenormBlock& X,
+                            int p,
+                            const BSBlock& bx,
+                            bool sysSide,
+                            std::vector<SContrib>& recipe,
+                            std::vector<DenseMatrix>& dots,
+                            bool with_pairs = true);
+
+// The Hamiltonian of the grown block: H_X ⊗ 1 + 1 ⊗ h_p + the cross terms of the bipartition
+// X | p — Σ_i [a†_i ⊗ S'_i(p)]⁰, [S'_p(X) ⊗ a†_p]⁰, Σ_ij Σ_k [A^k_ij ⊗ P'^k_ij(p)]⁰ and
+// [B^k_ij ⊗ Q'^k_ij(p)]⁰ over all ordered pairs, every term plus its literal transpose, all
+// with the scalar 1 (the Hamiltonian scalars are folded into the complementary tensors).
+// Family 4, key (0,0,0,0).
+void comp_H_recipe_su2(const RenormBlock& X,
+                       int p,
+                       const Integrals& ints,
+                       const BSBlock& bx,
+                       bool sysSide,
+                       std::vector<SContrib>& recipe,
+                       std::vector<DenseMatrix>& dots);
+
+// The complementary S of the grown block for every external orbital i: S'_i(X ⊗ p) as the
+// recursion over X's stored S'_i, the site's own S'_i(p), and the cross terms of Σ_jkl (ij|kl)
+// n_kl ~a_j with one to two indices on p — each in its spin-rank channels with the weights the
+// oracle fitted (ref/su2_recipe_coeffs.json; they differ by side on the rank-1 channels of the
+// terms whose X-side product is coupled). Family 3, keys (i, 0, 0, 0).
+void comp_S_recipe_su2(const RenormBlock& X,
+                       int p,
+                       const Integrals& ints,
+                       const std::vector<int>& externals,
+                       const BSBlock& bx,
+                       bool sysSide,
+                       std::vector<SContrib>& recipe,
+                       std::vector<DenseMatrix>& dots);
+
+// The complementary P'^k / Q'^k of the grown block for external i, j (the recursion, mode A):
+// X's own operator extended by the identity, the site's own on the identity of X, and the cross
+// pairs with one index on p in their rank channels — weights fitted per side and rank
+// (ref/su2_recipe_coeffs.json). Families P = 5, Q = 6; keys (i, j, 2k, 0), base-only i <= j.
+void comp_PQ_recipe_su2(const RenormBlock& X,
+                        int p,
+                        const Integrals& ints,
+                        const std::vector<int>& externals,
+                        const BSBlock& bx,
+                        bool sysSide,
+                        std::vector<SContrib>& recipe,
+                        std::vector<DenseMatrix>& dots);
+
+// The factor lists of an SU(2) recipe. Contributions merge by (family, key, dot, ranks, partner
+// class); a merged factor of a single trivial contribution BORROWS its stored operator. With
+// `forms` set, every other factor is a compact SHELL (structure + block diagonals) and `forms`
+// receives, per shell block (its data pointer), the weighted reductions of stored blocks that
+// produce it (the device forming); otherwise it is materialized on the host. With `stacks` set
+// instead, the shells' forming goes there as stacked GEMMs (SU2StackForm), one per factor class
+// and sector pair. `live` (per block sector) restricts the shells to the blocks between live
+// sectors — those a wavefunction can reach; the others are never read.
+std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
+    const std::vector<SContrib>& recipe,
+    const std::vector<DenseMatrix>& dots,
+    const BSBlock& bx,
+    std::map<const double*, std::vector<SU2FormEntry>>* forms = nullptr,
+    std::vector<SU2StackForm>* stacks = nullptr,
+    const std::vector<char>* live = nullptr);
 
 // The complementary-S forming recipe (Eq. 24), env/sys dot order. Env order: the JW parity lives
 // in the 4×4 dot → pure reduction (one transpose flag for X.A^T). Sys order: the dot folds the JW
@@ -273,5 +362,19 @@ void comp_S_recipe_sys(const RenormBlock& X,
 //     X.S base term (kept, w=0 off rank 0) lays down the full structure on every rank, values stay
 //     owner-partial (mirrors the host materialization's shw0/shwp + addf_struct).
 void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight = false);
+
+// The fused device forming + projection of a recipe (grow_gpu.cpp) for a caller that builds its own
+// recipe — the spin-adapted grow: every family formed from the stored operators and projected with
+// C in one chunked device-resident pass, the recoupling scalar of each chain on its reduction.
+// Returns the projected operators keyed {family, k0..3}. Requires a device. on_sources_planned runs
+// once every source block is resident on the device and the plan no longer reads their host copies:
+// the caller may release them there (the projection then resolves them on the device only).
+// src_ctx: a device context that already holds (some of) the sources — referenced, not re-uploaded.
+std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vector<SContrib>& recipe,
+                                                                  const std::vector<DenseMatrix>& dots,
+                                                                  const std::vector<SecRange>& secs,
+                                                                  const BlockC& C,
+                                                                  const std::function<void()>& on_sources_planned = {},
+                                                                  const GpuBondCtx* src_ctx = nullptr);
 
 } // namespace dmrg
