@@ -1094,9 +1094,8 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // to noise_lam of the guess norm. The residual is then nonzero, the subspace
     // expands, and the Davidson minimum is free to leave the root.
     // cfg.noise_jitter = 0 drops this half and leaves the decimation's density
-    // enrichment alone (block2's noise model) — the A/B gate that separates the
-    // two, since the jitter conserves only (N, 2Sz) and is the suspect in issue
-    // #15's quintet.
+    // enrichment alone (block2's noise model), so the two halves can be told apart.
+    // The jitter conserves only (N, 2Sz), not the total spin.
     if (c.noise_lam > 0.0 && seed_n1 > 1e-8 && c.opts.cfg.noise_jitter != 0) {
         std::uint64_t h = 0x9e3779b97f4a7c15ULL ^ (static_cast<std::uint64_t>(b) << 20)
                           ^ (static_cast<std::uint64_t>(c.noise_seed) << 40);

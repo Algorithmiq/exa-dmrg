@@ -85,7 +85,7 @@ struct QopsConfig {
     // --- Perturbative noise ----------------------------------------------------------------
     int noise_jitter = -1; // DMRG_NOISE_JITTER: the guess jitter of a `noise` sweep. -1/1 = on
                            // (default), 0 = off: density enrichment only, block2's noise model.
-                           // No effect on a sweep with noise 0 (#15).
+                           // No effect on a sweep with noise 0.
 
     // --- Complementary-operator forming / matvec plan --------------------------------------
     long form_chunk_doubles = 0;    // DMRG_COMP_FORM_CHUNK: rolling forming-window budget
