@@ -19,6 +19,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -28,6 +29,26 @@
 #include "qops/mpi.hpp"
 
 namespace dmrg {
+
+namespace {
+// Run `checks`; throw on every rank if they failed on any. The failing rank rethrows its own.
+template <class Checks>
+void agree_on(Checks&& checks) {
+    std::exception_ptr local;
+    try {
+        checks();
+    }
+    catch (...) {
+        local = std::current_exception();
+    }
+    int bad = local ? 1 : 0;
+    qops_allreduce_max(bad);
+    if (local)
+        std::rethrow_exception(local);
+    if (bad)
+        throw std::runtime_error("QopsSession: the call was rejected on another rank, see its error");
+}
+} // namespace
 
 QopsSession::QopsSession(FCIDUMP fd, int n_elec, int two_sz, QopsOptions opts)
     : fd_(std::move(fd)),
@@ -60,10 +81,12 @@ double QopsSession::project(int max_bond,
                             double e_conv,
                             std::vector<double> noise,
                             int e_conv_min_sweeps) {
-    if (!st_.valid() || st_.psi0.empty())
-        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
-    if (n_sweeps < 1)
-        throw std::runtime_error("QopsSession: project needs n_sweeps >= 1");
+    agree_on([&] {
+        if (!st_.valid() || st_.psi0.empty())
+            throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+        if (n_sweeps < 1)
+            throw std::runtime_error("QopsSession: project needs n_sweeps >= 1");
+    });
     measured_ = false; // the projected state replaces the measured one
     meas_ = Measurements();
     rdm_done_ = false;
@@ -89,18 +112,22 @@ double QopsSession::restart(FCIDUMP fd,
                             double e_conv,
                             std::vector<double> noise,
                             int e_conv_min_sweeps) {
-    if (!st_.valid())
-        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
-    if (n_sweeps < 1)
-        throw std::runtime_error("QopsSession: restart needs n_sweeps >= 1");
-    // The isometry chain is indexed by chain site, so a different orbital count cannot describe
-    // the same chain. Reject rather than let the driver's per-site dimension check report it as a
-    // corrupt trial chain — the caller passed the wrong active space, and saying so is more useful.
-    if (fd.norb != st_.K)
-        throw std::runtime_error("QopsSession: restart integrals span " + std::to_string(fd.norb)
-                                 + " orbitals, the retained MPS " + std::to_string(st_.K));
-    if (fd.uhf != fd_.uhf)
-        throw std::runtime_error("QopsSession: restart cannot switch between restricted and unrestricted integrals");
+    agree_on([&] {
+        if (!st_.valid())
+            throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+        if (n_sweeps < 1)
+            throw std::runtime_error("QopsSession: restart needs n_sweeps >= 1");
+        // The isometry chain is indexed by chain site, so a different orbital count cannot
+        // describe the same chain. Reject rather than let the driver's per-site dimension check
+        // report it as a corrupt trial chain — the caller passed the wrong active space, and
+        // saying so is more useful.
+        if (fd.norb != st_.K)
+            throw std::runtime_error("QopsSession: restart integrals span " + std::to_string(fd.norb)
+                                     + " orbitals, the retained MPS " + std::to_string(st_.K));
+        if (fd.uhf != fd_.uhf)
+            throw std::runtime_error(
+                "QopsSession: restart cannot switch between restricted and unrestricted integrals");
+    });
     // The retained observables describe the OLD Hamiltonian's state — drop them before the state
     // they belong to disappears, exactly as project() does.
     measured_ = false;
@@ -168,65 +195,10 @@ std::vector<MpsSite> QopsSession::export_mps() const {
     return chain;
 }
 
-double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
-                              int max_bond,
-                              int n_sweeps,
-                              double e_conv,
-                              double tol,
-                              std::vector<double> noise) {
-    // The chain's convention is the Abelian one (see export_mps).
-    if (opts_.sym == SymMode::SU2)
-        throw std::runtime_error("QopsSession: trial_mps is not available in SU(2) mode yet");
-    const int K = fd_.norb;
-    if (n_sweeps < 1)
-        throw std::runtime_error("QopsSession: trial_mps needs n_sweeps >= 1");
+namespace {
+// Each site's BlockC from a trial chain, checked. Throws on the first violation.
+std::vector<BlockC> trial_env(const std::vector<MpsSite>& chain, int K, double tol) {
     const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
-    // Sites 1..K-2, each exactly once, ascending — the order the warm-up consumes them in, so an
-    // out-of-order chain is a caller mistake worth naming rather than sorting away.
-    const int want = std::max(0, K - 2);
-    if (static_cast<int>(chain.size()) != want)
-        bad("trial_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) + ") for "
-            + std::to_string(K) + " orbitals, got " + std::to_string(chain.size()));
-    for (int i = 0; i < want; ++i)
-        if (chain[static_cast<std::size_t>(i)].site != i + 1)
-            bad("trial_mps site " + std::to_string(i) + " of the chain is labelled "
-                + std::to_string(chain[static_cast<std::size_t>(i)].site) + ", expected " + std::to_string(i + 1)
-                + " (the chain must be ascending, sites 1..K-2)");
-    // fabs(NaN) > tol is false, so every check below waves a non-finite entry through. It also
-    // breaks the checksum compare (NaN != NaN), which would report a rank disagreement that
-    // is not one.
-    for (const MpsSite& s : chain) {
-        const std::vector<double>& d = s.c.data();
-        for (std::size_t i = 0; i < d.size(); ++i)
-            if (!std::isfinite(d[i]))
-                bad("trial_mps site " + std::to_string(s.site) + ": C element " + std::to_string(i) + " is not finite");
-    }
-    // Under MPI every rank must pass the IDENTICAL chain: the isometries fix the renormalized
-    // bases, ranks that disagree build different block structures and the per-Davidson-iteration
-    // Allreduce then sums partial σ of different operators. Checksum + compare against rank 0
-    // rather than broadcast the chain — this is a caller bug (each rank converted its own CI
-    // vector), and reporting it beats papering over it.
-    if (qops_mpi().size > 1) {
-        double sum = 0.0;
-        for (const MpsSite& s : chain) { // fixed traversal → deterministic summation order
-            sum += s.site + 7.0 * s.c.rows() + 13.0 * s.c.cols();
-            const std::vector<double>& d = s.c.data();
-            for (std::size_t i = 0; i < d.size(); ++i)
-                sum += d[i] * static_cast<double>(i % 97 + 1);
-            for (const SZ& q : s.block_qn)
-                sum += 3.0 * q.n + 5.0 * q.two_sz;
-            for (const SZ& q : s.kept_qn)
-                sum += 11.0 * q.n + 17.0 * q.two_sz;
-        }
-        double root = sum;
-        qops_bcast_double(root);
-        int differs = (sum == root) ? 0 : 1;
-        qops_allreduce_max(differs);
-        if (differs)
-            bad("trial_mps was given a different chain on different ranks");
-    }
-    // Build (and check) every BlockC BEFORE touching the session: a rejected chain must leave a
-    // retained MPS intact, so nothing below this loop can throw.
     std::vector<SZ> edge_qn;
     for (int a = 0; a < n_dot_states(); ++a)
         edge_qn.push_back(dot_qn(a));
@@ -318,6 +290,74 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
                 qn[static_cast<std::size_t>(lay.flat(r, a))] = dot_qn(a) + s.block_qn[static_cast<std::size_t>(r)];
         env[static_cast<std::size_t>(k)] = blockc_from_dense(s.c, qn, bd, /*sysSide=*/false);
     }
+    return env;
+}
+} // namespace
+
+double QopsSession::trial_mps(const std::vector<MpsSite>& chain,
+                              int max_bond,
+                              int n_sweeps,
+                              double e_conv,
+                              double tol,
+                              std::vector<double> noise) {
+    // The chain's convention is the Abelian one (see export_mps).
+    if (opts_.sym == SymMode::SU2)
+        throw std::runtime_error("QopsSession: trial_mps is not available in SU(2) mode yet");
+    const int K = fd_.norb;
+    const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
+    agree_on([&] {
+        if (n_sweeps < 1)
+            throw std::runtime_error("QopsSession: trial_mps needs n_sweeps >= 1");
+        // Sites 1..K-2, each exactly once, ascending — the order the warm-up consumes them in, so
+        // an out-of-order chain is a caller mistake worth naming rather than sorting away.
+        const int want = std::max(0, K - 2);
+        if (static_cast<int>(chain.size()) != want)
+            bad("trial_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) + ") for "
+                + std::to_string(K) + " orbitals, got " + std::to_string(chain.size()));
+        for (int i = 0; i < want; ++i)
+            if (chain[static_cast<std::size_t>(i)].site != i + 1)
+                bad("trial_mps site " + std::to_string(i) + " of the chain is labelled "
+                    + std::to_string(chain[static_cast<std::size_t>(i)].site) + ", expected " + std::to_string(i + 1)
+                    + " (the chain must be ascending, sites 1..K-2)");
+        // fabs(NaN) > tol is false, so every check below waves a non-finite entry through. It
+        // also breaks the checksum compare (NaN != NaN), which would report a rank disagreement
+        // that is not one.
+        for (const MpsSite& s : chain) {
+            const std::vector<double>& d = s.c.data();
+            for (std::size_t i = 0; i < d.size(); ++i)
+                if (!std::isfinite(d[i]))
+                    bad("trial_mps site " + std::to_string(s.site) + ": C element " + std::to_string(i)
+                        + " is not finite");
+        }
+    });
+    // Under MPI every rank must pass the IDENTICAL chain: the isometries fix the renormalized
+    // bases, ranks that disagree build different block structures and the per-Davidson-iteration
+    // Allreduce then sums partial σ of different operators. Checksum + compare against rank 0
+    // rather than broadcast the chain — this is a caller bug (each rank converted its own CI
+    // vector), and reporting it beats papering over it.
+    if (qops_mpi().size > 1) {
+        double sum = 0.0;
+        for (const MpsSite& s : chain) { // fixed traversal → deterministic summation order
+            sum += s.site + 7.0 * s.c.rows() + 13.0 * s.c.cols();
+            const std::vector<double>& d = s.c.data();
+            for (std::size_t i = 0; i < d.size(); ++i)
+                sum += d[i] * static_cast<double>(i % 97 + 1);
+            for (const SZ& q : s.block_qn)
+                sum += 3.0 * q.n + 5.0 * q.two_sz;
+            for (const SZ& q : s.kept_qn)
+                sum += 11.0 * q.n + 17.0 * q.two_sz;
+        }
+        double root = sum;
+        qops_bcast_double(root);
+        int differs = (sum == root) ? 0 : 1;
+        qops_allreduce_max(differs);
+        if (differs)
+            bad("trial_mps was given a different chain on different ranks");
+    }
+    // Build (and check) every BlockC BEFORE touching the session: a rejected chain must leave a
+    // retained MPS intact, so nothing below this can throw.
+    std::vector<BlockC> env;
+    agree_on([&] { env = trial_env(chain, K, tol); });
 
     cleanup(); // at most ONE retained MPS, exactly as compute() does
     st_.K = K;

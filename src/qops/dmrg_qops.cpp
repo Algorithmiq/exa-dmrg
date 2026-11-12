@@ -1274,6 +1274,9 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // Explicit CUDA device selection. Must precede the first CUDA call of the
     // process — the cuBLAS handle and the device pools pin the then-current
     // device (see cuda_gemm.hpp).
+    const bool mpi_gpu = opts.gpu && qops_mpi().size > 1;
+    int no_device = 0;
+    char msg[384] = "";
     if (opts.gpu_device >= 0) {
         if (const char *err = gpu_set_device_error(opts.gpu_device)) {
             // Identify the failing HOST: on a large allocation this is typically ONE
@@ -1282,7 +1285,6 @@ double run_dmrg_qops(const FCIDUMP &fd,
             char host[128] = "?";
             gethostname(host, sizeof host);
             const char *pid = std::getenv("SLURM_PROCID");
-            char msg[384];
             std::snprintf(msg,
                           sizeof msg,
                           "[qops] cudaSetDevice(%d) failed on host %s (SLURM_PROCID=%s): %s "
@@ -1296,10 +1298,18 @@ double run_dmrg_qops(const FCIDUMP &fd,
             // the WHOLE job to the CPU executor (use_gpu is an allreduce-min) — fail
             // loudly instead so the broken node is excluded rather than the job
             // burning its allocation on CPU.
-            if (opts.gpu && qops_mpi().size > 1)
-                throw std::runtime_error(msg);
-            std::fprintf(stderr, "%s — using the default device\n", msg);
+            if (mpi_gpu)
+                no_device = 1;
+            else
+                std::fprintf(stderr, "%s — using the default device\n", msg);
         }
+    }
+    // All ranks throw or none.
+    if (qops_mpi().size > 1) {
+        int any = no_device;
+        qops_allreduce_max(any);
+        if (any)
+            throw std::runtime_error(no_device ? msg : "[qops] another rank could not select its CUDA device");
     }
     if (opts.n_threads > 0)
         omp_set_num_threads(opts.n_threads); // else inherit OMP_NUM_THREADS
