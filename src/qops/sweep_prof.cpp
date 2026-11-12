@@ -244,11 +244,14 @@ void prof_emit_summary(const char *label,
     // Per-rank phase imbalance: the spread of each phase's wall time across ranks. The phase whose
     // spread is largest is the one that makes the ranks arrive at the next bond apart — the skew
     // the bond's first blocking collective then absorbs. A collective: every rank reaches it.
-    constexpr int kImb = 9;
+    // The matvec's GEMM time (device, no waiting in it) shows how evenly the terms are spread; the
+    // phase walls above it end in collectives and come out level.
+    constexpr int kImb = 10;
     double imb_v[kImb] = {dl(a.build, b.build),
                           dl(a.b_fpq, b.b_fpq),
                           dl(a.b_csfg, b.b_csfg),
                           dl(a.mv, b.mv),
+                          dl(a.bs[2], b.bs[2]),
                           dl(a.dec, b.dec),
                           dl(a.grow, b.grow),
                           dl(a.pred, b.pred),
@@ -264,8 +267,16 @@ void prof_emit_summary(const char *label,
         qops_allreduce_min_doubles(imb_min, kImb);
     }
     if (rank == 0 && np > 1) {
-        const char *nm[kImb] =
-            {"build", "formPQ", "compS", "matvec", "decimate", "grow", "predict", "ooc-save-wait", "ooc-load"};
+        const char *nm[kImb] = {"build",
+                                "formPQ",
+                                "compS",
+                                "matvec",
+                                "matvec-gemm",
+                                "decimate",
+                                "grow",
+                                "predict",
+                                "ooc-save-wait",
+                                "ooc-load"};
         std::fprintf(stderr, "  [imbalance] per-rank phase wall min/here/max (s):");
         for (int i = 0; i < kImb; ++i)
             std::fprintf(stderr, " %s %.0f/%.0f/%.0f ·", nm[i], imb_min[i], imb_v[i], imb_max[i]);
