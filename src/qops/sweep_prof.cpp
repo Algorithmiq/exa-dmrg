@@ -89,6 +89,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     gpu_res_prof_seconds(s.rg);
     gpu_res_prof_hpsplit(s.hp);
     s.mvf = gpu_comp_gemm_flops();
+    gpu_comp_gemm_flops_by_family(s.mvff);
     s.gwf = gpu_res_gemm_flops();
     for (int i = 0; i < 5; ++i)
         s.fpq[i] = t.fpq_rg[i];
@@ -281,6 +282,37 @@ void prof_emit_summary(const char *label,
         for (int i = 0; i < kImb; ++i)
             std::fprintf(stderr, " %s %.0f/%.0f/%.0f ·", nm[i], imb_min[i], imb_v[i], imb_max[i]);
         std::fprintf(stderr, "\n");
+    }
+    // Matvec work per rank: the GEMM flops this rank's term share executed, min/mean/max over the
+    // ranks — the work behind the arrival skew the σ reduce waits for. Split by the operand family
+    // of each GEMM when the plan carries tags (profiling >= 3). Collective: every rank reaches it.
+    if (np > 1) {
+        double w[9], wmin[9], wmax[9], wsum[9];
+        w[0] = dl(a.mvf, b.mvf);
+        for (int i = 0; i < 8; ++i)
+            w[i + 1] = dl(a.mvff[i], b.mvff[i]);
+        for (int i = 0; i < 9; ++i)
+            wmin[i] = wmax[i] = wsum[i] = w[i];
+        qops_allreduce_min_doubles(wmin, 9);
+        qops_allreduce_max_doubles(wmax, 9);
+        qops_allreduce_sum(wsum, 9);
+        if (rank == 0) {
+            std::fprintf(stderr,
+                         "  [mvload] matvec GEMM work per rank min/mean/max (Tflop): %.0f/%.0f/%.0f",
+                         wmin[0] / 1e12,
+                         wsum[0] / np / 1e12,
+                         wmax[0] / 1e12);
+            const char *fname[8] = {"a", "A", "B", "S", "P", "Q", "H", "?"};
+            for (int i = 0; i < 8; ++i)
+                if (wsum[i + 1] > 0.0)
+                    std::fprintf(stderr,
+                                 " · %s %.0f/%.0f/%.0f",
+                                 fname[i],
+                                 wmin[i + 1] / 1e12,
+                                 wsum[i + 1] / np / 1e12,
+                                 wmax[i + 1] / 1e12);
+            std::fprintf(stderr, "\n");
+        }
     }
     // Aggregate device-GEMM throughput: sum each rank's flop-rate → TOTAL across all GPUs; /np →
     // per-GPU average (read efficiency vs the ~19.5 TFLOPS A100 FP64 peak directly). Three figures:

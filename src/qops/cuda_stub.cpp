@@ -348,6 +348,10 @@ const double* GpuBondCtx::cd_lookup(const double*, bool* tr) {
 }
 void gpu_region_transpose(double*, const std::vector<std::array<long, 4>>&) {}
 void gpu_region_h2d(double*, std::size_t, const double*, std::size_t) {}
+void gpu_comp_gemm_flops_by_family(double out[8]) {
+    for (int i = 0; i < 8; ++i)
+        out[i] = 0.0;
+}
 double gpu_comp_gemm_flops() {
     return 0.0;
 }

@@ -630,7 +630,8 @@ struct GpuCompBs::Impl {
     };
     std::vector<CExec> chunks;
 
-    double plan_flops = 0.0; // Σ 2·m·n·k over the plan's real GEMMs (per apply; TFLOPS counter)
+    double plan_flops = 0.0;  // Σ 2·m·n·k over the plan's real GEMMs (per apply; TFLOPS counter)
+    double fam_flops[8] = {}; // plan_flops by operand family (profiling >= 3)
 
     // Buffers are borrowed from g_pool (reused across bonds) — nothing to free here.
     ~Impl() = default;
@@ -652,6 +653,16 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         im.plan_flops += 2.0 * g.rows * g.cols * g.k;
     for (const auto& g : plan.g2)
         im.plan_flops += 2.0 * g.rows * g.cols * g.k;
+    if (!plan.op_tag.empty()) { // the same work by the family of each GEMM's stored operand
+        const auto fam = [&](int op) {
+            const int f = op >= 0 && static_cast<std::size_t>(op) < plan.op_tag.size() ? plan.op_tag[op][1] : -1;
+            return f < 0 || f > 6 ? 7 : f;
+        };
+        for (const auto& g : plan.g1)
+            im.fam_flops[fam(g.b_op)] += 2.0 * g.rows * g.cols * g.k;
+        for (const auto& g : plan.g2)
+            im.fam_flops[fam(g.a_op)] += 2.0 * g.rows * g.cols * g.k;
+    }
 
     auto up_i = [](int* d, const std::vector<int>& v) {
         if (!v.empty())
@@ -1618,9 +1629,14 @@ GpuCompBs::~GpuCompBs() {
 // the gemm seconds → achieved TFLOPS (the paper reaches 13-15 on an A100 via FP64 tensor cores).
 namespace {
 double g_comp_flops = 0.0;
-}
+double g_comp_fam_flops[8] = {};
+} // namespace
 double gpu_comp_gemm_flops() {
     return g_comp_flops;
+}
+void gpu_comp_gemm_flops_by_family(double out[8]) {
+    for (int i = 0; i < 8; ++i)
+        out[i] = g_comp_fam_flops[i];
 }
 
 // The chunked stage-1/stage-2/ζ pipeline over the internal buffers (im.d_psi → im.d_sig).
@@ -1628,6 +1644,8 @@ double gpu_comp_gemm_flops() {
 void GpuCompBs::pipeline_() {
     Impl& im = *impl_;
     g_comp_flops += im.plan_flops;
+    for (int i = 0; i < 8; ++i)
+        g_comp_fam_flops[i] += im.fam_flops[i];
     const double one = 1.0;
 
     // One GEMM stage's groups, issued over the concurrent streams (fork from / join back into the
