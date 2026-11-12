@@ -2110,7 +2110,7 @@ struct GpuBondCtx::Impl {
             return false; // the process-wide regions are checked once, at the chain tail
         return (cd && cd != this && cd->off.count(h) != 0) || (ab && ab != this && ab->off.count(h) != 0);
     }
-    // Resident in the parent chain or, with no parent, in a process-wide region (#25).
+    // Resident in the parent chain or, with no parent, in a process-wide region.
     bool resident_elsewhere(const double* h) const {
         if (parent)
             return parent->has(h);
