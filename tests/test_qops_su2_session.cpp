@@ -136,6 +136,7 @@ int main(int argc, char** argv) {
     // the Abelian-only contracts refuse the mode
     CHECK(refuses([&] { (void)sess.export_isometries(); }, "not available in SU(2) mode yet"));
     CHECK(refuses([&] { (void)sess.export_state(); }, "not available in SU(2) mode yet"));
+    CHECK(refuses([&] { (void)sess.chain(); }, "not available in SU(2) mode yet"));
     CHECK(refuses([&] { (void)sess.mutual_information(); }, "not available in SU(2) mode yet"));
     CHECK(refuses([&] { (void)sess.trial_mps({}, 16, 1); }, "not available in SU(2) mode yet"));
     // Out of core: the same session contract with the chain paged to scratch — compute, the

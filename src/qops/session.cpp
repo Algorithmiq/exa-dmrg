@@ -254,6 +254,9 @@ MpsState QopsSession::export_state() {
 }
 
 MpsChain QopsSession::chain() const {
+    // The overlap reads the Abelian form (see export_isometries).
+    if (session_is_su2(st_))
+        throw std::runtime_error("QopsSession: overlap is not available in SU(2) mode yet");
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
     const int K = st_.K;
