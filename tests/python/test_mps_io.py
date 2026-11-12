@@ -228,6 +228,76 @@ def test_a_mislabelled_bond_table_is_rejected(tmp_path):
         save_mps(tmp_path / "c.npz", tensors, bad)
 
 
+def test_a_charge_in_two_runs_of_a_bond_survives(tmp_path):
+    """A charge can sit in two separate runs of a bond, e.g. after a basis permutation. Each pair
+    of runs is a block of its own, so the round trip stays exact."""
+    tensors, bond_qs, _ = mps_of(6, 3, 3)
+    split = None
+    for k in range(1, len(tensors)):
+        secs = mps_io._sectors(bond_qs[k])
+        for _, a, b in secs[:-1]:  # a run that is not the last one, of two or more states
+            if b - a >= 2:
+                split = (k, a)
+                break
+        if split:
+            break
+    assert split, "no bond with a run to split"
+    k, a = split
+    perm = [i for i in range(len(bond_qs[k])) if i != a] + [a]
+    bond_qs = [list(q) for q in bond_qs]
+    bond_qs[k] = [bond_qs[k][i] for i in perm]
+    tensors = list(tensors)
+    tensors[k - 1] = tensors[k - 1][:, :, perm]
+    tensors[k] = tensors[k][perm, :, :]
+    p = tmp_path / "c.npz"
+    save_mps(p, tensors, bond_qs)
+    got, got_qs, _ = load_mps(p)
+    assert got_qs[k] == bond_qs[k]
+    for j, (t, g) in enumerate(zip(tensors, got)):
+        assert np.array_equal(t, g), f"site {j} changed on the round trip"
+
+
+def test_weight_outside_the_charge_rule_is_refused(tmp_path):
+    """Entries outside the allowed blocks are not written, so a tensor that has any is a different
+    state from the file's. Roundoff below `tol` is dropped; real weight raises."""
+    tensors, bond_qs, _ = mps_of(4, 2, 2)
+    for k, t in enumerate(tensors):
+        mask = np.ones(t.shape, dtype=bool)
+        for n, (l0, l1), (r0, r1) in blocks_of(bond_qs[k], bond_qs[k + 1]):
+            mask[l0:l1, n, r0:r1] = False
+        if mask.any():
+            pos = tuple(int(i[0]) for i in np.nonzero(mask))
+            break
+    tensors = list(tensors)
+    tensors[k] = tensors[k].copy()
+    tensors[k][pos] = 1e-7
+    save_mps(tmp_path / "small.npz", tensors, bond_qs)
+    tensors[k][pos] = 0.5
+    with pytest.raises(ValueError, match="outside its charge-allowed blocks"):
+        save_mps(tmp_path / "big.npz", tensors, bond_qs)
+
+
+def test_the_file_describes_itself(tmp_path):
+    """The structure keys are computed on every save: a caller's values, or a loaded file's carried
+    into a new save, never reach the header."""
+    from gpu_dmrg.mps_state import Mps
+
+    tensors, bond_qs, _ = mps_of(4, 2, 2)
+    p = tmp_path / "c.npz"
+    head = save_mps(p, tensors, bond_qs, version=mps_io.VERSION + 1, sites=[0], format="x", note="kept")
+    assert head["version"] == mps_io.VERSION
+    assert head["format"] == mps_io.FORMAT
+    assert head["sites"] == list(range(4))
+    assert head["note"] == "kept"
+    mps = Mps.load(p)
+    assert not set(mps_io.STRUCTURE_KEYS) & set(mps.meta)
+    mps.save(tmp_path / "d.npz")
+    got, _, meta = load_mps(tmp_path / "d.npz")
+    assert meta["note"] == "kept"
+    for t, g in zip(tensors, got):
+        assert np.array_equal(t, g)
+
+
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_blocks_beat_dense(ncas, na, nb):
     """The claim in the module docstring, as a number rather than a comment."""

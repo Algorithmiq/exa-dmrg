@@ -372,7 +372,8 @@ class Mps:
     def load(cls, path: str | Path) -> Mps:
         """From a `mps_io` file."""
         tensors, bond_qs, head = mps_io.load_mps(path)
-        head.pop("blocks", None)  # the block index is the file's business
+        for key in mps_io.STRUCTURE_KEYS:  # the file's own description, recomputed on save
+            head.pop(key, None)
         return cls(tensors, bond_qs, **head)
 
     # --------------------------------------------------------------------------------- export

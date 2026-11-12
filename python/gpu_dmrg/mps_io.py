@@ -39,6 +39,7 @@ BondQs = list[list[QN] | None]  # norb + 1 tables, None at an absent bond
 
 __all__ = [
     "FORMAT",
+    "STRUCTURE_KEYS",
     "VERSION",
     "blocks_of",
     "check_shapes",
@@ -72,14 +73,18 @@ def _sectors(qn: list[QN] | np.ndarray) -> list[tuple[QN, int, int]]:
 
 
 def blocks_of(left_qn: list[QN], right_qn: list[QN]) -> list[tuple[int, tuple[int, int], tuple[int, int]]]:
-    """The charge-allowed blocks between two bonds, as ``(n, (l0, l1), (r0, r1))``."""
-    right = {c: (a, b) for c, a, b in _sectors(right_qn)}
+    """The charge-allowed blocks between two bonds, as ``(n, (l0, l1), (r0, r1))``.
+
+    A charge can sit in several runs of a bond; every pair of runs is its own block.
+    """
+    right: dict[QN, list[tuple[int, int]]] = {}
+    for c, a, b in _sectors(right_qn):
+        right.setdefault(c, []).append((a, b))
     out = []
     for cl, l0, l1 in _sectors(left_qn):
         for n, (dn, dsz) in enumerate(QLOC):
-            cr = (cl[0] - dn, cl[1] - dsz)
-            if cr in right:
-                out.append((n, (l0, l1), right[cr]))
+            for rr in right.get((cl[0] - dn, cl[1] - dsz), ()):
+                out.append((n, (l0, l1), rr))
     return out
 
 
@@ -158,11 +163,19 @@ def tensors_to_isometries(tensors: Tensors, bond_qs: BondQs) -> Isometries:
 # ------------------------------------------------------------------------------------ the file
 
 
-def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, **meta: Any) -> dict[str, Any]:
+# Header keys that describe the file itself. `save_mps` computes them, so a caller's (or a loaded
+# file's) values never reach the header.
+STRUCTURE_KEYS = ("format", "version", "norb", "phys_qn", "sites", "blocks")
+
+
+def save_mps(
+    path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1e-10, **meta: Any
+) -> dict[str, Any]:
     """Write site tensors + bond tables as blocks. Extra keywords go into the header verbatim.
 
-    Only charge-allowed blocks are written; anything outside them is dropped, which is what it
-    was. ``norb`` defaults to ``len(tensors)``.
+    Only charge-allowed blocks are written. Everything outside them has to be zero: a site whose
+    entries outside the blocks weigh more than ``tol`` (squared norm) raises, because the file
+    would hold a different state. ``norb`` defaults to ``len(tensors)``.
     """
     norb = int(meta.pop("norb", len(tensors)))
     if len(tensors) != norb:
@@ -172,23 +185,33 @@ def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, **meta: Any) -
     arrays, records, off = [], [], 0
     for k in present:
         t = np.ascontiguousarray(tensors[k], dtype=np.float64)
+        outside = np.ones(t.shape, dtype=bool)
         for n, (l0, l1), (r0, r1) in blocks_of(bond_qs[k], bond_qs[k + 1]):
             blk = np.ascontiguousarray(t[l0:l1, n, r0:r1])
             arrays.append(blk.ravel())
             records.append({"site": k, "n": n, "l": [l0, l1], "r": [r0, r1], "off": off})
             off += blk.size
+            outside[l0:l1, n, r0:r1] = False
+        dropped = float(np.sum(np.square(t[outside])))
+        if dropped > tol:
+            raise ValueError(
+                f"save_mps: site {k} has weight {dropped:.3e} outside its charge-allowed blocks; "
+                "the bond tables do not describe this tensor"
+            )
 
-    head = {
-        "format": FORMAT,
-        "version": VERSION,
-        "norb": norb,
-        "canonical": meta.pop("canonical", "right"),
-        "phys_qn": [list(q) for q in QLOC],
-        "sites": present,
-        "center": meta.pop("center", None),
-        "blocks": records,
-    }
-    head.update(meta)
+    head = {key: v for key, v in meta.items() if key not in STRUCTURE_KEYS}
+    head.update(
+        {
+            "format": FORMAT,
+            "version": VERSION,
+            "norb": norb,
+            "canonical": meta.get("canonical", "right"),
+            "phys_qn": [list(q) for q in QLOC],
+            "sites": present,
+            "center": meta.get("center"),
+            "blocks": records,
+        }
+    )
 
     out = {"meta": np.array(json.dumps(head)), "data": np.concatenate(arrays) if arrays else np.zeros(0)}
     for k, q in enumerate(bond_qs):
