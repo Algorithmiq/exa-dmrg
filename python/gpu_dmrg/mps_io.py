@@ -2,18 +2,18 @@
 
 An MPS with (N, 2Sz) symmetry is block-sparse: ``q_left = q_phys + q_right``, so a left sector
 and a physical index fix the right sector, and everything else is exactly zero. The file stores
-the charge-allowed blocks plus the bond quantum-number tables. Measured on CISD states that is
-10-17% of the dense elements, and 4-10x smaller on disk than writing them out dense.
+the charge-allowed blocks plus the bond quantum-number tables, a small fraction of the dense
+elements.
 
 Site tensors are ``T[l, n, r]`` -- left bond, physical, right bond -- which is what
 `ci_to_mps.dets_to_mps` returns. The engine's environment isometries (`Dmrg.export_isometries`) are the
 same data transposed, ``C[n*Dr + r, l] = T[l, n, r]``; `isometries_to_tensors` and `tensors_to_isometries`
 convert both ways.
 
-Exported isometries cover sites 1..K-2 only: site 0 is never a block, site K-1 is the untruncated
-`init_renorm_block` edge, and the retained centre is not exported. A file records which sites it
-holds, and `center` is reserved for when the engine can emit it. A partial file is a trial
-start; it is not a state you can measure.
+`Dmrg.export_isometries` covers sites 1..K-2 only (site 0 is never a block, site K-1 is the
+untruncated `init_renorm_block` edge), so its file is partial: a trial start, not a state you can
+measure. `Mps.from_engine` adds the centre and the edges, and its file is the complete state. A
+file records which sites it holds.
 
     from gpu_dmrg.mps_io import save_mps, load_mps
     save_mps('n2.mps.npz', tensors, bond_qs, n_elec=14, two_sz=0)
@@ -83,8 +83,7 @@ def blocks_of(left_qn: list[QN], right_qn: list[QN]) -> list[tuple[int, tuple[in
     out = []
     for cl, l0, l1 in _sectors(left_qn):
         for n, (dn, dsz) in enumerate(QLOC):
-            for rr in right.get((cl[0] - dn, cl[1] - dsz), ()):
-                out.append((n, (l0, l1), rr))
+            out.extend((n, (l0, l1), rr) for rr in right.get((cl[0] - dn, cl[1] - dsz), ()))
     return out
 
 
@@ -168,9 +167,7 @@ def tensors_to_isometries(tensors: Tensors, bond_qs: BondQs) -> Isometries:
 STRUCTURE_KEYS = ("format", "version", "norb", "phys_qn", "sites", "blocks")
 
 
-def save_mps(
-    path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1e-10, **meta: Any
-) -> dict[str, Any]:
+def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1e-10, **meta: Any) -> dict[str, Any]:
     """Write site tensors + bond tables as blocks. Extra keywords go into the header verbatim.
 
     Only charge-allowed blocks are written. Everything outside them has to be zero: a site whose
@@ -217,8 +214,8 @@ def save_mps(
     for k, q in enumerate(bond_qs):
         if q is not None:
             out[f"bond{k}"] = np.asarray(q, dtype=np.int32).reshape(-1, 2)
-    # Not compressed: the blocks are all nonzero doubles, which deflate by ~3 % at ~30 MB/s on
-    # one core. `load_mps` reads either.
+    # Not compressed: the blocks are nonzero doubles, which barely deflate. `load_mps` reads
+    # either.
     np.savez(Path(path), **out)
     return head
 

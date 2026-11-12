@@ -67,8 +67,8 @@ ENGINE = "engine"
 # site 0, so the file is an ordinary complete MPS and the format needs no version bump.
 
 _FCI_DIM_CAP = 100_000
-"""`to_fcivec` walks the chain once per (alpha, beta) string pair. Measured: 4,900 pairs 0.13 s,
-63,504 pairs 13 s -- so the cap is about half a minute. `max_dim` overrides it."""
+"""The most (alpha, beta) string pairs `to_fcivec` builds by default; it walks the chain once per
+pair. `max_dim` overrides it."""
 
 
 class Mps:
@@ -82,6 +82,10 @@ class Mps:
     (`isometries`, `save`, `sparsity`, `canonical_error`, `bond_dims`) works on either. Which of the
     two it is is not visible in the tensors -- `origin` records it -- so only `to_fcivec` and
     `amplitude`, the two that need a wavefunction, are gated.
+
+    Every site is held dense, ``D_l * 4 * D_r`` doubles (about 0.5 GB at D = 4000), so an `Mps`
+    suits small and mid-size states rather than a production run. Under MPI every rank holds the
+    same state: save it from one rank.
     """
 
     def __init__(self, tensors: Tensors, bond_qs: BondQs, **meta: Any) -> None:
@@ -219,7 +223,7 @@ class Mps:
             sweeps it back.
 
         ``meta['regauged']`` records which case it was, ``meta['gauge_dropped']`` the weight the
-        re-gauge threw away (~1e-30) -- that number is what says the isometries had the ranks
+        re-gauge threw away (roundoff for a consistent state) -- that number is what says the isometries had the ranks
         their bond tables claimed.
 
         The bond widths depend on the parity; the state does not. A decimation keeps

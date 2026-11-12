@@ -452,7 +452,7 @@ def mps_canonical_error(tensors: list[np.ndarray], side: str = "right") -> list[
     """
     out = []
     for t in tensors:
-        # One GEMM per site. A plain np.einsum runs its own single-threaded loop, minutes at D=3000.
+        # One GEMM per site; a plain np.einsum would run its own single-threaded loop.
         if side == "right":
             m = t.reshape(t.shape[0], -1)
             x = m @ m.T
