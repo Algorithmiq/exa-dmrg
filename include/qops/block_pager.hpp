@@ -54,6 +54,8 @@ public:
     std::size_t load_ab_device(char side, int idx, RenormBlock& b, GpuBondCtx& reg, double* dev, std::size_t cursor)
         const;
     bool has_ab(char side, int idx) const;
+    // Delete a block's files (the block and its A/B spill) once nothing reads them any more.
+    void remove(char side, int idx) const;
 
     const std::string& dir() const { return dir_; }
 

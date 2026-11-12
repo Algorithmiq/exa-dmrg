@@ -321,6 +321,12 @@ bool BlockPager::has_ab(char side, int idx) const {
     return fs::exists(path(ab_tag(side), idx));
 }
 
+void BlockPager::remove(char side, int idx) const {
+    std::error_code ec;
+    fs::remove(path(side, idx), ec);
+    fs::remove(path(ab_tag(side), idx), ec);
+}
+
 // ---- AbWriter ---------------------------------------------------------------------------------
 
 struct AbWriter::Impl {

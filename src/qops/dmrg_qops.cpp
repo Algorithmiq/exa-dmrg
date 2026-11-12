@@ -1715,6 +1715,17 @@ double run_dmrg_qops(const FCIDUMP &fd,
         qops_purge_block_keys(Rblk[i]);
         Rblk[i] = RenormBlock();
     };
+    // A block of the opposite side is read by one bond of a half (the solve's environment or
+    // system block), and the half that follows grows that side anew, so its files go as soon as
+    // that bond is done. The one-orbital edge blocks L[0] and R[K-1] are never re-grown and stay.
+    auto dropBlock = [&](char side, int i) {
+        if (!use_ooc || (side == 'L' && i <= 0) || (side == 'R' && i >= K - 1))
+            return;
+        ooc->wait_saved(side, i);
+        if (abw)
+            abw->wait(side, i);
+        pager->remove(side, i);
+    };
     auto ensureL = [&](int i) -> RenormBlock & {
         if (use_ooc && Lblk[i].dim() == 0)
             Lblk[i] = ooc->ensure('L', i);
@@ -1955,7 +1966,35 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 tim.decimate += now() - tp;
                 tp = now();
             }
-            Rblk[k] = grow_renorm_left_bs(Xr, k, ints, complement(k, K - 1), CenvBc[k]);
+            if (use_gpu && trial_start) {
+                // A trial start takes its isometries from the chain, so no step needs the grown
+                // block's full operators (a cold start builds the next step's block Hamiltonian
+                // from them). It grows as the backward sweep does: this rank keeps its own A/B
+                // only (spilled to the pager, stubs in the block) and the P/Q are left to the
+                // consuming bond, so the warm-up blocks take the scratch the sweep's blocks take.
+                RenormBlock &X = ensureR(k + 1);
+                if (ab_off && X.ab_stub)
+                    hydrate_ab(X, 'R', k + 1, false);
+                qops_hydrate_cd(X);
+                qops_purge_block_keys(Rblk[k]);
+                std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
+                Rblk[k] = grow_renorm_left_bs_gpu(X,
+                                                  k,
+                                                  ints,
+                                                  complement(k, K - 1),
+                                                  CenvBc[k],
+                                                  nullptr,
+                                                  nullptr,
+                                                  {},
+                                                  /*form_pq=*/false,
+                                                  ab_off ? &spill : nullptr);
+                qops_localize_stores(X);
+                if (ab_off && !spill.empty())
+                    abw->submit('R', k, std::move(spill));
+            }
+            else {
+                Rblk[k] = grow_renorm_left_bs(Xr, k, ints, complement(k, K - 1), CenvBc[k]);
+            }
             if (prof)
                 tim.grow += now() - tp;
             if (dbg_warm && !rawqn.empty()) { // warm-up sector-coverage diagnostic
@@ -2698,6 +2737,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 // madvise walk per bond) and returns the churn before it accumulates.
                 malloc_trim_if_supported();
                 cost_dump_bond(sweep, 'F', b);
+                dropBlock('R', b + 2);
                 bond_line('F', b, bsnap);
             }
             // End of the forward half. OOC: free the last system block (Lblk[K-2], a
@@ -2876,6 +2916,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                           b);               // OOC: persist this bond's converged warm-start, free RAM
                 malloc_trim_if_supported(); // per-bond trim (see the forward loop)
                 cost_dump_bond(sweep, 'B', b);
+                dropBlock('L', b - 1);
                 bond_line('B', b, bsnap);
             }
             // End of the backward half. Free Rblk[1] (a following forward half only
