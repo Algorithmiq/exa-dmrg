@@ -422,6 +422,10 @@ void qops_hydrate_cd_wait();
 // SINGLE-THREADED BY CONTRACT: the download bounces through one shared pinned staging buffer.
 // A caller that needs many operators materializes them in a serial pass before its threads start.
 BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub);
+// The same for a stubbed pair in the A/B device window, and for an operator held by a device
+// context (its stash, its parents and both regions).
+BlockSparseOp qops_ab_fetch_host(const BlockSparseOp& stub);
+BlockSparseOp qops_ctx_fetch_host(const BlockSparseOp& stub, const GpuBondCtx& ctx);
 
 RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,
                                int p,

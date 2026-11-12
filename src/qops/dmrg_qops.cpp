@@ -1588,11 +1588,13 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // One bond's A/B window, both sides at once. Device mode streams the spill files straight
     // into the region (host stays stubs); the fallback (kill switch, VRAM pressure, CPU path)
     // hydrates in place as before. The previous bond's window is released here either way.
+    int ab_win_r = -100; // the R block whose owned A/B share is in the window, else -100
     auto hydrate_ab_bond = [&](RenormBlock *L, int li, bool covL, RenormBlock *R, int ri, bool covR) {
         RenormBlock *w[2] = {(L && L->ab_stub && !covL) ? L : nullptr, (R && R->ab_stub && !covR) ? R : nullptr};
         const char ws[2] = {'L', 'R'};
         const int wi[2] = {li, ri};
         ab_ctx.release_buffer();
+        ab_win_r = -100;
         if (!w[0] && !w[1])
             return;
         bool dev = ab_device;
@@ -1625,6 +1627,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
             }
         if (cur != total)
             throw std::runtime_error("hydrate_ab_bond: the A/B spill stream does not match the owned share");
+        if (w[1])
+            ab_win_r = ri;
         if (prof)
             tim.ooc_load += steady_now() - t0;
     };
@@ -2180,14 +2184,12 @@ double run_dmrg_qops(const FCIDUMP &fd,
     };
     // Measurement-sweep hook dispatch (see MeasureHook in dmrg_qops.hpp): measure this bond's
     // freshly converged Ψ against the live blocks, basis-consistent by construction. Under the
-    // A/B offload: the passes read HOST values, so both sides' A/B stores must be hydrated in
-    // place — the solve's device window streams the shares to the GPU and leaves the host stubs,
-    // and a stash-covered side is not hydrated at all. Hydrating the L side invalidates the stash
-    // registrations (the stub allocations are replaced), so the chain is reset first — the
-    // following grow uploads from the (real) host values instead; slower, but only during the
-    // one measurement sweep, and immune to stale-pointer false hits. The R side is a transient
-    // (freed after the hook), and only for a hook that actually reads it — see needs_env_ab;
-    // load_ab purges its replaced stub pointers from the device table.
+    // A/B offload a stubbed block is read where the solve sweep reads it (meas_ab_device): L's
+    // B_ii off the grow stash, R's pairs in the A/B window. Otherwise it is hydrated on the host.
+    // Hydrating L replaces the stub allocations, so the stash chain is reset first and the next
+    // grow uploads from the host values. R is a transient (freed after the hook), hydrated only
+    // for a hook that reads it (needs_env_ab); load_ab purges its replaced stub pointers from the
+    // device table.
     // Distributed cre/des in a frozen sweep: no solve opens the per-bond device region, yet the
     // grow's new-site cross terms and the RDM pass read foreign values. Device mode opens the
     // region the solve would open (the values stay on the GPU — the grow resolves them there, the
@@ -2207,15 +2209,18 @@ double run_dmrg_qops(const FCIDUMP &fd,
     int cd_window_bond = -100; // bond whose measurement hook opened the window (its grow reuses it)
     auto measure_bond = [&](int b, const DotBlockVec &psiBv, const BlockC *cs) {
         const double m0 = prof ? now() : 0;
-        if (ab_off && b >= 1 && Lblk[b - 1].ab_stub) {
+        const bool on_dev = ab_off && use_gpu && qops_meas_ab_device_mode();
+        const bool l_dev = on_dev && b >= 1 && g1prev && !g1prev->empty() && g1prevBond == b - 1;
+        if (ab_off && b >= 1 && Lblk[b - 1].ab_stub && !l_dev) {
             g1_reset();
             hydrate_ab(ensureL(b - 1), 'L', b - 1, false);
         }
         if (ab_off && b <= K - 3 && measure->needs_env_ab()) {
             RenormBlock &R = ensureR(b + 2);
-            if (R.ab_stub)
+            if (R.ab_stub && !(on_dev && ab_win_r == b + 2))
                 hydrate_ab(R, 'R', b + 2, false);
         }
+        measure->sys_stash = l_dev ? g1prev : nullptr;
         // Distributed cre/des: the frozen sweep never runs solve_bond, so no window is open —
         // open it for both blocks (the 2-RDM's single elementary ops sit on either side); the
         // re-grow behind the hook reuses it.

@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <utility>
 
 #include "common/cprof.hpp" // prof_level — the full per-orbital entropy list at profiling>=1
@@ -77,7 +78,7 @@ MeasureSweep::MeasureSweep(bool enabled, int K, bool uhf) : on_(enabled), K_(K),
         p_.assign(static_cast<std::size_t>(K), {0.0, 0.0, 0.0, 0.0});
 }
 
-void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b) {
+void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, const GpuBondCtx* sys_stash) {
     if (!on_)
         return;
     const SiteSpin& d = site_spin();
@@ -122,10 +123,19 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b) {
         const Fetched2 f = fetch_B(Lb, k);
         if (!f.op || f.op->nblocks() == 0)
             return;
+        // A stubbed B_ii is read off the grow stash.
+        const BlockSparseOp* op = f.op;
+        BlockSparseOp host;
+        if (op->shell()) {
+            if (!sys_stash)
+                throw std::runtime_error("MeasureSweep: B_ii is a stub and no device stash holds it");
+            host = qops_ctx_fetch_host(*op, *sys_stash);
+            op = &host;
+        }
         if (f.tr)
-            bs_axpy(acc, bs_transpose(*f.op), w * f.sign);
+            bs_axpy(acc, bs_transpose(*op), w * f.sign);
         else
-            bs_axpy(acc, *f.op, w * f.sign);
+            bs_axpy(acc, *op, w * f.sign);
     };
     // Explicit per-component owner gate: grown stores are owned-share (the gate is then a
     // no-op), but the INIT single-orbital blocks are replicated on every rank — without the

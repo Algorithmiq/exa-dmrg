@@ -259,6 +259,36 @@ def main():
     check(abs(e_ooc - e_casci) < 1e-9, "OOC reproduces the in-RAM energy", "dE = %+.3e" % (e_ooc - e_casci))
     agree(e_ooc, "OOC energy identical on every rank")
     say("       scratch root: %s" % mc_ooc.fcisolver.resolved_scratch_dir())
+    o1a, o1b = mc_ooc.fcisolver.make_rdm1s(mc_ooc.ci, ncas, mc_ooc.nelecas)
+    _dm1, o2 = mc_ooc.fcisolver.make_rdm12(mc_ooc.ci, ncas, mc_ooc.nelecas)
+    s2_ooc = mc_ooc.fcisolver._drv.measure_s2()
+    # Two runs at np > 1 are not bit-identical: their RDMs differ at the Davidson tolerance (~1e-8).
+    d_ram = max(float(numpy.max(numpy.abs(o1a - d1a))), float(numpy.max(numpy.abs(o2 - dm2))))
+    check(d_ram < 1e-6, "OOC reproduces the in-RAM RDMs", "max |dRDM| = %.3e" % d_ram)
+    agree(o2, "OOC 2-RDM identical on every rank")
+
+    # The measurement sweep reads its A/B on the device by default. With meas_ab_device = 0 it
+    # hydrates them on the host instead, and the values must not change.
+    mc_host = mcscf.CASCI(m, ncas, nelecas)
+    mc_host.fcisolver = DMRGCI(mol)
+    mc_host.fcisolver.max_bond, mc_host.fcisolver.n_sweeps = max_bond, 8
+    mc_host.fcisolver.warmup_bond = max_bond // 2
+    mc_host.fcisolver.ooc = True
+    mc_host.fcisolver.tuning = {"meas_ab_device": 0}
+    mc_host.casci()
+    h1a, h1b = mc_host.fcisolver.make_rdm1s(mc_host.ci, ncas, mc_host.nelecas)
+    _dm1, h2 = mc_host.fcisolver.make_rdm12(mc_host.ci, ncas, mc_host.nelecas)
+    s2_host = mc_host.fcisolver._drv.measure_s2()
+    d_ab = max(
+        float(numpy.max(numpy.abs(h1a - o1a))),
+        float(numpy.max(numpy.abs(h1b - o1b))),
+        float(numpy.max(numpy.abs(h2 - o2))),
+    )
+    check(
+        d_ab < 1e-6 and abs(s2_host - s2_ooc) < 1e-10,
+        "the RDMs and <S^2> do not depend on where the measurement reads A/B",
+        "max |dRDM| = %.3e, |d<S^2>| = %.3e" % (d_ab, abs(s2_host - s2_ooc)),
+    )
 
     # ------------------------------------------------- 7. orbital synchronization
     #

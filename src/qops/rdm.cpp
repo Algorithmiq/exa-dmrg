@@ -63,13 +63,11 @@ struct SideOp {
     const BlockSparseOp* get() const { return owns ? &own : op; }
 };
 
-// The passes read HOST values. A structure-only stub has no payload behind its logical
-// dimensions, so a dense product on it would read past the placeholder. Single-orbital operators
-// are stubs whenever the distribution keeps their values in the per-bond device region: those are
-// fetched (O(M²) per operator, cached by the caller). A stubbed PAIR means the block's A/B store
-// was never hydrated on the host, which no fetch can repair — that is a caller error.
-constexpr const char* kStubMsg =
-    "rdm: side pair operator is a structure-only stub (its A/B store was not hydrated on the host)";
+// The host evaluator reads host values, and a stub has no payload behind its dimensions. So a
+// stubbed operator is fetched from its device region: cre/des from the per-bond region, pairs
+// from the A/B window. A stubbed pair in no window is a caller error.
+constexpr const char* kStubMsg = "rdm: side pair operator is a structure-only stub (its A/B store was not hydrated "
+                                 "on the host, nor is it in the A/B device window)";
 
 // The stored operator a side of one element resolves to, WITHOUT touching its values: the store
 // entry, whether the element needs its transpose, and the reordering sign. Structure is all the
@@ -80,7 +78,7 @@ struct SideView {
     bool tr = false;                    // the element needs the transpose of `src`
     double sign = 1.0;
     bool zero = false;
-    bool pair = false; // two elementary ops → a stored A/B pair, never fetchable
+    bool pair = false; // two elementary ops → a stored A/B pair
     int bra(int o) const { return tr ? src->ket[o] : src->bra[o]; }
     int ket(int o) const { return tr ? src->bra[o] : src->ket[o]; }
 };
@@ -133,9 +131,8 @@ SideView resolve_side_view(const RenormBlock& X, const std::vector<ElemOp>& v) {
     return r;
 }
 
-// Host values for a view: a single-orbital operator whose values live in the per-bond device
-// region is pulled over (O(M²) for that one operator), a needed transpose is materialized, and a
-// stubbed PAIR is a caller error that no fetch can repair. Only the host evaluator needs this.
+// Host values for a view: a stubbed operator is fetched from its device region, and a needed
+// transpose is materialized. Only the host evaluator needs this.
 SideOp materialize(const SideView& vw) {
     SideOp r;
     r.sign = vw.sign;
@@ -145,8 +142,11 @@ SideOp materialize(const SideView& vw) {
     const BlockSparseOp* src = vw.src;
     if (src->shell()) {
         if (vw.pair)
-            throw std::runtime_error(kStubMsg);
-        r.own = qops_cd_fetch_host(*src);
+            for (int x = 0; x < src->nblocks(); ++x)
+                if (src->brows(x) > 0 && src->bcols(x) > 0
+                    && !qops_ab_lookup(src->blk[static_cast<std::size_t>(x)].data().data()))
+                    throw std::runtime_error(kStubMsg);
+        r.own = vw.pair ? qops_ab_fetch_host(*src) : qops_cd_fetch_host(*src);
         r.fetched = r.own.elems();
         if (vw.tr)
             r.own = bs_transpose(r.own);

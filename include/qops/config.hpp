@@ -253,6 +253,9 @@ struct QopsConfig {
                               // leaves the host peak, and the per-call forming/matvec source
                               // uploads collapse into one pinned stream per bond. -1 = auto (on),
                               // 0 = host windows as before.
+    int meas_ab_device = -1;  // DMRG_QOPS_MEAS_AB_DEVICE: the measurement sweep reads the A/B pairs
+                              // from the device window and B_ii from the grow stash, and hydrates
+                              // neither block on the host. -1 = auto (on), 0 = off.
     int pq_stored = 0;        // DMRG_QOPS_PQ_STORED: 1 = mode A — the GPU grow also renormalizes the
                               // complementary P/Q RECURSIVELY (pair-local; stored/serialized like
                               // A/B; no per-bond forming and no forming communication — the many-node
@@ -308,6 +311,9 @@ inline bool qops_cd_des_transposed() {
 }
 inline bool qops_ab_device_mode() {
     return qops_cfg().ab_device != 0;
+}
+inline bool qops_meas_ab_device_mode() {
+    return qops_cfg().meas_ab_device != 0;
 }
 
 inline std::size_t qops_forming_budget_doubles() {

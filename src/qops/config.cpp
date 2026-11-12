@@ -102,6 +102,7 @@ QopsConfig QopsConfig::from_env() {
     c.comps_slab_doubles = env_long("DMRG_COMPS_SLAB", c.comps_slab_doubles);
     c.cd_des_transposed = env_tristate("DMRG_QOPS_CD_DES_T");
     c.ab_device = env_tristate("DMRG_QOPS_AB_DEVICE");
+    c.meas_ab_device = env_tristate("DMRG_QOPS_MEAS_AB_DEVICE");
     c.cd_release = env_tristate("DMRG_QOPS_CD_RELEASE");
     c.gpu_eigh = env_tristate("DMRG_QOPS_GPU_EIGH");
     c.mv_overlap = env_tristate("DMRG_QOPS_MV_OVERLAP");
