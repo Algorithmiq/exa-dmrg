@@ -31,7 +31,7 @@
 namespace dmrg {
 
 namespace {
-// Run `checks`; throw on every rank if they failed on any (#44). The failing rank rethrows its own.
+// Run `checks`; throw on every rank if they failed on any. The failing rank rethrows its own.
 template <class Checks>
 void agree_on(Checks&& checks) {
     std::exception_ptr local;

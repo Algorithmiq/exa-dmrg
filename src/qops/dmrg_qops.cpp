@@ -1304,7 +1304,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 std::fprintf(stderr, "%s — using the default device\n", msg);
         }
     }
-    // All ranks throw or none (#44).
+    // All ranks throw or none.
     if (qops_mpi().size > 1) {
         int any = no_device;
         qops_allreduce_max(any);
