@@ -5,6 +5,7 @@
 
 #include "common/matrix.hpp"
 #include "common/quantum_number.hpp"
+#include "common/symmetry.hpp"
 
 // Block-sparse operator storage for the qops engine. The renormalized basis is SECTOR-ORDERED
 // (kept states sorted by (N,2Sz) quantum number), so each symmetry sector is a CONTIGUOUS index
@@ -27,6 +28,8 @@ std::vector<SecRange> sector_ranges(const std::vector<SZ>& qn);
 
 // The four centre-site (dot) states |0>, |↑>, |↓>, |↑↓>: quantum number and particle count of
 // each. Shared by every layer that resolves a dot index (wavefunction, decimation, term builds).
+// These are the U(1) states; the mode-aware accessors are dot_qn()/n_dot_states()
+// (common/symmetry.hpp), which agree with this table in U1 mode.
 inline const SZ kSiteQN[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};
 inline constexpr int kSiteN[4] = {0, 1, 1, 2};
 
@@ -71,14 +74,15 @@ struct BlockSparseOp {
 
 // Build a block-sparse operator from a dense one by QUANTUM-NUMBER SELECTION (block-sparse
 // DMRG: sparsity is structural, from symmetry — NO magnitude threshold). A
-// (bra-sector, ket-sector) block is kept iff its QN shift braS.q − ketS.q is one of the
-// operator's allowed shifts `allowed_dq`; every such block is kept in full, all others are
-// structural zeros and dropped. An operator may carry several shifts (e.g. Q). braS/ketS are
-// the sector ranges of O's row/column basis. See op_allowed_dq() in qops.hpp for the shifts.
+// (bra-sector, ket-sector) block is kept iff the operator's symmetry allows that transition
+// (sym_allows, common/symmetry.hpp); every such block is kept in full, all others are
+// structural zeros and dropped. An operator may carry several symmetries (e.g. the U(1) Q, whose
+// Coulomb and exchange parts shift S_z differently). braS/ketS are the sector ranges of O's
+// row/column basis. See op_sym() in qops.hpp for an operator family's symmetry.
 BlockSparseOp to_blocksparse(const DenseMatrix& O,
                              const std::vector<SecRange>& braS,
                              const std::vector<SecRange>& ketS,
-                             const std::vector<SZ>& allowed_dq);
+                             const OpSymSet& allowed);
 
 // --- Block-sparse arithmetic over a single (bra==ket) sector basis -----------------------
 // Structural (no tolerance): used to build renormalized operators without ever forming the
@@ -117,6 +121,11 @@ BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O);
 
 // C = Aᵀ   ((bra,ket) → (ket,bra), each block transposed).
 BlockSparseOp bs_transpose(const BlockSparseOp& A);
+
+// The ADJOINT tensor of a stored rank-k operator over the sector list `secs`: each block
+// transposed and scaled by c_adj(S_bra, S_ket, k) of the seam — exactly bs_transpose in U1 mode
+// (c_adj ≡ 1), the des-from-cre / partner-from-canonical relation in SU2 mode.
+BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<SecRange>& secs);
 
 // Shrink a FULL operator in place to a compact stub: each block becomes its diagonal column
 // (min(rows,cols) × 1 — the only host data any consumer reads from a shell: diagonal_bs), the

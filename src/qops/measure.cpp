@@ -13,6 +13,7 @@
 // B_ii entries are empty; the centre-site-only terms are counted on rank 0 alone) and finish()
 // Allreduces it. The entropies are computed from the replicated Ψ (identical on every rank).
 #include "qops/measure.hpp"
+#include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 
 #include <algorithm>
 #include <array>
@@ -102,15 +103,15 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, co
                 a += x * x;
         return a;
     };
-    for (int k = 0; k < 4; ++k) {
+    for (int k = 0; k < n_dot_states(); ++k) {
         double pc2 = 0.0;
-        for (int c1 = 0; c1 < 4; ++c1)
-            pc2 += blk_n2(psi.blk[c1 * 4 + k]);
+        for (int c1 = 0; c1 < n_dot_states(); ++c1)
+            pc2 += blk_n2(psi.blk[dot_pair(c1, k)]);
         p_[static_cast<std::size_t>(b) + 1][k] = pc2 / n2;
         if (b == 0) {
             double pc1 = 0.0;
-            for (int c2 = 0; c2 < 4; ++c2)
-                pc1 += blk_n2(psi.blk[k * 4 + c2]);
+            for (int c2 = 0; c2 < n_dot_states(); ++c2)
+                pc1 += blk_n2(psi.blk[dot_pair(k, c2)]);
             p_[0][k] = pc1 / n2;
         }
     }
@@ -154,7 +155,7 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, co
 
     // Ψ block lookup per output dot pair, keyed by the (row, col) start offsets.
     std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> in;
-    for (int cc = 0; cc < 16; ++cc)
+    for (int cc = 0; cc < n_dot_pairs(); ++cc)
         for (const BlockVec::Blk& bk : psi.blk[cc].blocks)
             in[cc][{bk.r0, bk.c0}] = &bk.m;
 
@@ -167,18 +168,18 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, co
         return f;
     };
     auto term = [&](const BlockSparseOp* OL, const DenseMatrix& D1, const DenseMatrix& D2, double w) {
-        for (int c1p = 0; c1p < 4; ++c1p)
-            for (int c1 = 0; c1 < 4; ++c1) {
+        for (int c1p = 0; c1p < n_dot_states(); ++c1p)
+            for (int c1 = 0; c1 < n_dot_states(); ++c1) {
                 const double w1 = D1(c1p, c1);
                 if (w1 == 0.0)
                     continue;
-                for (int c2p = 0; c2p < 4; ++c2p)
-                    for (int c2 = 0; c2 < 4; ++c2) {
+                for (int c2p = 0; c2p < n_dot_states(); ++c2p)
+                    for (int c2 = 0; c2 < n_dot_states(); ++c2) {
                         const double w12 = w * w1 * D2(c2p, c2);
                         if (w12 == 0.0)
                             continue;
-                        const auto& out = in[c1p * 4 + c2p];
-                        for (const BlockVec::Blk& bk : psi.blk[c1 * 4 + c2].blocks) {
+                        const auto& out = in[dot_pair(c1p, c2p)];
+                        for (const BlockVec::Blk& bk : psi.blk[dot_pair(c1, c2)].blocks) {
                             if (!OL) {
                                 const auto it = out.find({bk.r0, bk.c0});
                                 if (it != out.end())
@@ -236,7 +237,7 @@ void MeasureSweep::finish() {
     for (int i = 0; i < K_; ++i) {
         // Spatial: the four dot-state probabilities (basis order |0>, |α>, |β>, |αβ>).
         double S1 = 0.0;
-        for (int k = 0; k < 4; ++k) {
+        for (int k = 0; k < n_dot_states(); ++k) {
             const double p = p_[static_cast<std::size_t>(i)][k];
             if (p > 1e-15)
                 S1 -= p * std::log(p);

@@ -1,5 +1,6 @@
 // RDM element kernel + sweep pass — see rdm.hpp for the factorization/parity design.
 #include "qops/rdm.hpp"
+#include "qops/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 
 #include <omp.h>
 
@@ -275,7 +276,7 @@ double bond_sandwich(const DotBlockVec& psi,
     auto rpar = [&](int sec) { return (Rs[sec].q.n & 1) ? -1.0 : 1.0; };
 
     std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> in;
-    for (int cc = 0; cc < 16; ++cc)
+    for (int cc = 0; cc < n_dot_pairs(); ++cc)
         for (const BlockVec::Blk& bk : psi.blk[cc].blocks)
             in[cc][{bk.r0, bk.c0}] = &bk.m;
 
@@ -461,7 +462,7 @@ BondView make_view(const DotBlockVec& psi,
         lof[Ls[static_cast<std::size_t>(i)].start] = i;
     for (int i = 0; i < static_cast<int>(Rs.size()); ++i)
         rof[Rs[static_cast<std::size_t>(i)].start] = i;
-    for (std::size_t cc = 0; cc < 16; ++cc)
+    for (std::size_t cc = 0; cc < static_cast<std::size_t>(n_dot_pairs()); ++cc)
         for (const BlockVec::Blk& bk : psi.blk[cc].blocks) {
             const auto li = lof.find(bk.r0), ri = rof.find(bk.c0);
             if (li == lof.end() || ri == rof.end())
@@ -1503,7 +1504,7 @@ void SpatialMiPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, c
     const BlockC& C = *cs_next;
     const BlockSparseOp PL = parity_diag(C.blockSecs, C.blockDim);
     std::vector<BlockSparseOp> ct(4);
-    for (int a = 0; a < 4; ++a)
+    for (int a = 0; a < n_dot_states(); ++a)
         ct[a] = bs_transpose(C.slice[a]);
     std::vector<int> grown;
     for (int p = 0; p < b; ++p)
@@ -1516,7 +1517,7 @@ void SpatialMiPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, c
             if (ops[static_cast<std::size_t>(t)].nblocks() == 0)
                 continue;
             BlockSparseOp acc;
-            for (int a = 0; a < 4; ++a) {
+            for (int a = 0; a < n_dot_states(); ++a) {
                 if (C.slice[a].nblocks() == 0)
                     continue;
                 bs_axpy(acc, bs_matmul(ct[a], bs_matmul(ops[static_cast<std::size_t>(t)], C.slice[a])), 1.0);
@@ -1526,8 +1527,8 @@ void SpatialMiPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, c
     }
     { // orbital b's fresh transitions
         auto& ops = aux_[static_cast<std::size_t>(b)];
-        for (int x = 0; x < 4; ++x)
-            for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < n_dot_states(); ++x)
+            for (int y = 0; y < n_dot_states(); ++y) {
                 BlockSparseOp acc;
                 const bool odd = trans_odd(x, y);
                 // E_xy(a,c) = δ_ax δ_cy → single (a,c) = (x,y) term.

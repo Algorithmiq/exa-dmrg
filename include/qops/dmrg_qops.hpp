@@ -6,6 +6,7 @@
 #include "common/fcidump.hpp"
 #include "common/matrix.hpp"
 #include "common/quantum_number.hpp"
+#include "common/symmetry.hpp"
 #include "qops/config.hpp"
 
 namespace dmrg {
@@ -20,6 +21,12 @@ namespace dmrg {
 // broadcasts rank 0's instance so all ranks compute identical plans — nothing else is read from
 // the environment once the run starts (scratch location aside, which may differ per rank).
 struct QopsOptions {
+    // The symmetry the renormalized bases are labelled by (DMRG_QOPS_SYM=u1|su2, Python kwarg
+    // `sym`). U1: the Abelian (N, 2Sz) labels, and `two_sz` is 2*S_z; unrestricted integrals
+    // select UHF_U1 by themselves. SU2: spin-adapted (N, S) multiplets — `two_sz` is then 2*S,
+    // the total spin of the target, and the bond dimension counts MULTIPLETS. Restricted
+    // integrals only. Setting UHF_U1 here is an error: the integrals decide that.
+    SymMode sym = SymMode::U1;
     bool gpu = false; // DMRG_QOPS_GPU — device-resident matvec (falls back to CPU if none)
     bool ooc = false; // DMRG_QOPS_OOC — page renorm blocks to disk (out-of-core operator streaming)
     // Profiling verbosity (Python kwarg only — no env). 0 = silent (final energy only); 1 = warmup +

@@ -16,6 +16,8 @@
 namespace dmrg {
 
 struct QopsConfig {
+    // (The run's symmetry mode is NOT a tuning knob: it is QopsOptions::sym — a property of the
+    // problem, not of the engine's plan choices.)
     // --- Diagnostics ---------------------------------------------------------------------
     bool debug = false;      // DMRG_QOPS_DEBUG: warm-up sector-coverage lines + per-bond [PLAN]
                              // host-memory breakdown dumps
@@ -47,6 +49,12 @@ struct QopsConfig {
                              // wavefunction resident per bond, the operators referenced in their
                              // device regions, the small traces as one reduction). -1 = auto (on with
                              // CUDA), 0 = kill switch (the host evaluator, which is the reference).
+    int nan_check = 0;       // DMRG_QOPS_NAN_CHECK: after every device matvec, test σ for non-finite
+                             // values and, on the first hit, scan Ψ, every operand (uploaded, formed,
+                             // referenced in a resident region) and the U/V stages, report what holds
+                             // the non-finite values (rank, family, formed/referenced, the GEMM that
+                             // wrote them) and stop. The formed operator set is also scanned once per
+                             // bond right after it is formed. Audit only — it reads every operand back.
     int poison_foreign = 0;  // DMRG_QOPS_POISON_FOREIGN (np>1): overwrite the VALUES of
                              // foreign-owned stores with NaN after every grow — the distribution
                              // audit. A consumer that reads a foreign value poisons its result and
@@ -168,6 +176,31 @@ struct QopsConfig {
     long stack_budget_doubles = 128L << 20; // DMRG_QOPS_STACK_BUDGET: gather piece of the comp-S
                                             // stack-GEMM former (doubles); small values are
                                             // the multi-piece test lever.
+    long su2_grow_batch = 50000;            // DMRG_QOPS_SU2_GROW_BATCH: recipe contributions per batch of the
+                                            // spin-adapted device grow's complementary S (it scales as
+                                            // externals × pairs of the block — the grow's dominant host
+                                            // transient at large K); 0 = the whole recipe in one pass.
+    int stash_park = 1;                     // DMRG_QOPS_STASH_PARK: park the grow source (the device stash of the
+                                            // block being grown) in pinned host memory while the Davidson runs,
+                                            // when the bond's matvec reads nothing from it; 0 = keep it.
+    int ab_release = 1;                     // DMRG_QOPS_AB_RELEASE: free the A/B region before the Davidson when
+                                            // no operand of the bond's matvec lives there (the complementary
+                                            // block's A/B once its P/Q are formed); 0 = keep it.
+    int dot_comp = 1;                       // DMRG_QOPS_DOT_COMP: couple the complementary block to its dot
+                                            // through the block's P/Q of the dot's pairs (no normal pair
+                                            // operator of that block in the matvec); 0 = through every
+                                            // pair's A/B of the block.
+    long compS_residual_budget = 0;         // DMRG_QOPS_COMPS_RESIDUAL_BUDGET: doubles of sources without a
+                                            // device copy that the comp-S forming makes resident per call, and
+                                            // that one per-entry executor piece may upload; 0 = 2 GB resident
+                                            // and a quarter of the free device memory per piece (small values:
+                                            // the test lever for the piecewise path).
+    int su2_form_stack = 1;                 // DMRG_QOPS_SU2_FORM_STACK: the spin-adapted device forming of the
+                                            // complementary factors as stacked GEMMs (one per factor class and
+                                            // sector pair) where the stack is large enough, per-entry reductions
+                                            // below; 2 = every stack as a GEMM (test mode); 0 = the per-entry
+                                            // forming of the recipe, one reduction per (shell block, source
+                                            // block) — the reference path.
     int gpu_dense = -1;                     // DMRG_QOPS_GPU_DENSE: run the decimation's ρ build and the White
                                             // prediction as device GEMM batches. -1 auto = when a call carries at
                                             // least kGpuDenseMinFlop of GEMM work (below that the host is faster and

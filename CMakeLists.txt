@@ -55,6 +55,8 @@ add_library(dmrg_common STATIC
   src/common/fcidump.cpp
   src/common/linalg.cpp
   src/common/site.cpp
+  src/common/symmetry.cpp
+  src/common/wigner.cpp
   src/common/block_matrix.cpp
   src/common/full_hamiltonian.cpp
   src/common/cprof.cpp
@@ -92,6 +94,14 @@ add_library(dmrg_qops STATIC
   src/qops/comp_plan.cpp
   src/qops/blocksparse.cpp
   src/qops/blockvec.cpp
+  src/qops/coupled.cpp
+  src/qops/explicit_su2.cpp
+  src/qops/grow_su2.cpp
+  src/qops/matvec_su2.cpp
+  src/qops/plan_su2.cpp
+  src/qops/sweep_su2.cpp
+  src/qops/uncouple_su2.cpp
+  src/qops/site_su2.cpp
   src/qops/renorm_bs.cpp
   src/qops/serialize.cpp
   src/qops/block_pager.cpp

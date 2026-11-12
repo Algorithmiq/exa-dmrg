@@ -88,6 +88,7 @@ QopsConfig QopsConfig::from_env() {
     c.gpu_chunk_doubles = env_long("DMRG_COMP_GPU_CHUNK", c.gpu_chunk_doubles);
     c.plan_batch = env_int("DMRG_COMP_PLAN_BATCH", c.plan_batch);
     c.gemm_streams = env_tristate("DMRG_COMP_GEMM_STREAMS");
+    c.nan_check = env_flag("DMRG_QOPS_NAN_CHECK") ? 1 : 0;
     c.gpu_managed = env_tristate("DMRG_QOPS_GPU_MANAGED");
     c.gemm_chunk_doubles = env_long("DMRG_GEMM_CHUNK", c.gemm_chunk_doubles);
     c.resident_chunk_doubles = env_long("DMRG_RESIDENT_CHUNK", c.resident_chunk_doubles);
@@ -114,6 +115,12 @@ QopsConfig QopsConfig::from_env() {
     c.form_cache_bytes = env_long("DMRG_QOPS_FORM_CACHE", c.form_cache_bytes);
     c.prof_level_env = static_cast<int>(env_long("DMRG_QOPS_PROF", c.prof_level_env));
     c.stack_budget_doubles = env_long("DMRG_QOPS_STACK_BUDGET", c.stack_budget_doubles);
+    c.su2_grow_batch = env_long("DMRG_QOPS_SU2_GROW_BATCH", c.su2_grow_batch);
+    c.su2_form_stack = env_int("DMRG_QOPS_SU2_FORM_STACK", c.su2_form_stack);
+    c.compS_residual_budget = env_long("DMRG_QOPS_COMPS_RESIDUAL_BUDGET", c.compS_residual_budget);
+    c.dot_comp = env_int("DMRG_QOPS_DOT_COMP", c.dot_comp);
+    c.ab_release = env_int("DMRG_QOPS_AB_RELEASE", c.ab_release);
+    c.stash_park = env_int("DMRG_QOPS_STASH_PARK", c.stash_park);
     c.gpu_dense = env_tristate("DMRG_QOPS_GPU_DENSE");
     if (const char* gd = std::getenv("DMRG_QOPS_GPU_DENSE"))
         if (std::atoi(gd) == 2)
