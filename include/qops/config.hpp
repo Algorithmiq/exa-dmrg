@@ -62,6 +62,10 @@ struct QopsConfig {
                              // store must eliminate. Bit mask: 1 = cre/des, 2 = S ("cd"/"s"/"all"
                              // accepted). A family whose gates are poison-green is PROVEN free of
                              // foreign-value reads — the precondition for actually dropping it.
+    int cost_dump = 0;       // DMRG_QOPS_COST_DUMP: after every bond, append the matvec GEMM work of
+                             // each of this rank's term keys (Quad::key, Σ over the bond's applies)
+                             // to cost_r<rank>.tsv in the working directory — the input of an
+                             // offline study of the term-to-rank map.
     bool net_probe = false;  // DMRG_QOPS_NET_PROBE: measure the machine's collective throughput
                              // (per-owner broadcasts vs allgather vs one big broadcast) before the
                              // first sweep and print an [net] report — the reference a measured

@@ -90,6 +90,28 @@ double g_last_dw = std::numeric_limits<double>::quiet_NaN(); // qops_last_dw()
 int g_last_sweeps = 0;                                       // qops_last_sweeps(): sweeps the most recent run executed
 bool g_last_converged = false; // qops_last_converged(): e_conv criterion met (false if off)
 
+// DMRG_QOPS_COST_DUMP: append this bond's matvec GEMM work per term key (Quad::key) to
+// cost_r<rank>.tsv: sweep, direction, bond, key, flops. Keys -1 and -2 carry the rank's measured
+// matvec GEMM and kernel seconds of the bond (bsprof, profiling >= 1).
+void cost_dump_bond(int sweep, char dir, int b) {
+    if (!qops_cfg().cost_dump)
+        return;
+    static double prev[kBsPhases] = {};
+    double now[kBsPhases];
+    bsprof_snapshot(now);
+    std::vector<std::pair<int, double>> kf = gpu_comp_take_key_flops();
+    std::sort(kf.begin(), kf.end());
+    kf.push_back({-1, now[2] - prev[2]});
+    kf.push_back({-2, now[3] - prev[3]});
+    std::copy(now, now + kBsPhases, prev);
+    const std::string name = "cost_r" + std::to_string(qops_mpi().rank) + ".tsv";
+    if (FILE *f = std::fopen(name.c_str(), "a")) {
+        for (const auto &e : kf)
+            std::fprintf(f, "%d\t%c\t%d\t%d\t%.6e\n", sweep, dir, b, e.first, e.second);
+        std::fclose(f);
+    }
+}
+
 // Flatten-pack a DotBlockVec's block data (the canonical structure is identical
 // on every rank), run `op` on the contiguous buffer, and scatter back. Carrier
 // of the two multi-rank vector collectives below.
@@ -2637,6 +2659,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 // and stack into a host peak that dwarfs the tiny live set. Cheap (one
                 // madvise walk per bond) and returns the churn before it accumulates.
                 malloc_trim_if_supported();
+                cost_dump_bond(sweep, 'F', b);
                 bond_line('F', b, bsnap);
             }
             // End of the forward half. OOC: free the last system block (Lblk[K-2], a
@@ -2814,6 +2837,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 saveFreeG("Gb", guessBbv,
                           b);               // OOC: persist this bond's converged warm-start, free RAM
                 malloc_trim_if_supported(); // per-bond trim (see the forward loop)
+                cost_dump_bond(sweep, 'B', b);
                 bond_line('B', b, bsnap);
             }
             // End of the backward half. Free Rblk[1] (a following forward half only

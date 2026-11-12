@@ -352,6 +352,9 @@ void gpu_comp_gemm_flops_by_family(double out[8]) {
     for (int i = 0; i < 8; ++i)
         out[i] = 0.0;
 }
+std::vector<std::pair<int, double>> gpu_comp_take_key_flops() {
+    return {};
+}
 double gpu_comp_gemm_flops() {
     return 0.0;
 }

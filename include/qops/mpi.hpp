@@ -41,13 +41,16 @@ void qops_mpi_set(long comm_f);
 // output split — so a pair's stored A/B, its formed P/Q and every term touching them live on
 // the SAME rank (device-residency/stash locality, no cross-rank operand traffic). With a
 // 1-rank communicator everything is owned locally.
-inline int qops_pair_owner(int mi, int mj) {
+inline long long qops_pair_index(int mi, int mj) {
     if (mi > mj) {
         const int t = mi;
         mi = mj;
         mj = t;
     }
-    return static_cast<int>((static_cast<long long>(mj) * (mj + 1) / 2 + mi) % qops_mpi().size);
+    return static_cast<long long>(mj) * (mj + 1) / 2 + mi;
+}
+inline int qops_pair_owner(int mi, int mj) {
+    return static_cast<int>(qops_pair_index(mi, mj) % qops_mpi().size);
 }
 
 // Deterministic owner of a matvec comp-S coupling term (the a†_i·S_i / S_i·a†_i µ-terms and the

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace dmrg {
@@ -32,6 +33,8 @@ struct GpuCompBsPlan {
     // comp.hpp; origin −1 = untagged) — the executor's [vram-ledger] attribution.
     std::vector<std::array<signed char, 3>> op_tag;
     std::unordered_map<const double*, int> op_hostsz; // audit only: SHORT host buffers (stubs)
+    // DMRG_QOPS_COST_DUMP: (Quad::key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
+    std::vector<std::pair<int, double>> key_flops;
 
     struct Blk {
         int off, rows, cols;
@@ -261,6 +264,8 @@ double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuCompBs::apply (T
 // The same work split by the operand family of each GEMM (stage 1: the env operator, stage 2: the
 // sys operator; a A B S P Q H, index 7 = untagged). Profiling >= 3 only (the plan's op_tag).
 void gpu_comp_gemm_flops_by_family(double out[8]);
+// The work executed since the last call, per term key (Quad::key; DMRG_QOPS_COST_DUMP only), and reset.
+std::vector<std::pair<int, double>> gpu_comp_take_key_flops();
 std::size_t gpu_bs_op_peak_bytes(); // running max d_op (resident operator pool) — the meaningful
                                     // operator VRAM (total VRAM is dominated by the dynamic U/V budget)
 // The device Davidson's hard minimum subspace: below this it falls back to the host (see the

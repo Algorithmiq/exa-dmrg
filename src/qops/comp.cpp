@@ -100,6 +100,7 @@ void CompBatched::build(CompH&& src) {
                 t.odd = q.odd;
                 t.owner = q.owner;
                 t.two_k = q.two_k;
+                t.key = q.key;
                 terms.push_back(t);
             }
     }

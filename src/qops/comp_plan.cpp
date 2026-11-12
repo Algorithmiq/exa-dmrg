@@ -1091,6 +1091,16 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                     cw += tp.opsz[i];
                 }
             }
+            if (qops_cfg().cost_dump) {
+                double f = 0.0;
+                for (const auto& g : tp.g1)
+                    f += 2.0 * g.rows * g.cols * g.k;
+                for (const auto& g : tp.g2)
+                    f += 2.0 * g.rows * g.cols * g.k;
+                if (p.key_flops.empty() || p.key_flops.back().first != terms[t].key)
+                    p.key_flops.push_back({terms[t].key, 0.0});
+                p.key_flops.back().second += f;
+            }
             o1[k] = g1cnt;
             o2[k] = g2cnt;
             orr[k] = redcnt;

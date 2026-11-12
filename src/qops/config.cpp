@@ -90,6 +90,7 @@ QopsConfig QopsConfig::from_env() {
     c.plan_batch = env_int("DMRG_COMP_PLAN_BATCH", c.plan_batch);
     c.gemm_streams = env_tristate("DMRG_COMP_GEMM_STREAMS");
     c.nan_check = env_flag("DMRG_QOPS_NAN_CHECK") ? 1 : 0;
+    c.cost_dump = env_flag("DMRG_QOPS_COST_DUMP") ? 1 : 0;
     c.gpu_managed = env_tristate("DMRG_QOPS_GPU_MANAGED");
     c.gemm_chunk_doubles = env_long("DMRG_GEMM_CHUNK", c.gemm_chunk_doubles);
     c.resident_chunk_doubles = env_long("DMRG_RESIDENT_CHUNK", c.resident_chunk_doubles);

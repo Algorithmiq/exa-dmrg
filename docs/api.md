@@ -299,3 +299,4 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 | `DMRG_QOPS_SCRATCH` | OOC scratch root (the `scratch_dir` kwarg supersedes it) |
 | `DMRG_QOPS_PROF` | legacy switch for the fine-grained profilers — superseded by the `profiling` kwarg |
 | `DMRG_QOPS_GPU` / `DMRG_QOPS_OOC` / `DMRG_QOPS_DEVICE` / `DMRG_QOPS_WARMUP_BD` / `DMRG_QOPS_E_CONV` | env defaults of the `gpu` / `ooc` / `gpu_device` / `warmup_bond` / `e_conv` kwargs |
+| `DMRG_QOPS_COST_DUMP` | after every bond, append the matvec GEMM work of each of the rank's term keys and its measured GEMM/kernel seconds to `cost_r<rank>.tsv` in the working directory — the input for studying the term-to-rank map offline |
