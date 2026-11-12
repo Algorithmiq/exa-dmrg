@@ -1453,6 +1453,7 @@ void gpu_stack_gemm(int elems,
 }
 namespace {
 double g_region_scratch_alloc_s = 0.0;
+std::size_t g_region_scratch_hwm = 0; // largest slot request so far (doubles)
 } // namespace
 double gpu_region_scratch_alloc_seconds() {
     return g_region_scratch_alloc_s;
@@ -1466,7 +1467,12 @@ double* gpu_region_scratch_slot(std::size_t n, int slot) {
             check_cuda(cudaFree(buf), "free region scratch");
         buf = nullptr; // the cache is gone — keep the state consistent if the alloc throws
         cap = 0;
-        const std::size_t bytes = (n ? n : 1) * sizeof(double);
+        // A new slot takes the largest slab this process has needed so far at once: cudaFree and
+        // cudaMalloc wait for the whole device, and a slot grown step by step would re-allocate
+        // inside the formings, where the asynchronous collectives and the cre/des hydration run.
+        g_region_scratch_hwm = std::max(g_region_scratch_hwm, n);
+        const std::size_t alloc_n = g_region_scratch_hwm;
+        const std::size_t bytes = (alloc_n ? alloc_n : 1) * sizeof(double);
         const cudaError_t e = cudaMalloc(&buf, bytes);
         if (e != cudaSuccess) { // report the request against what the device had (as the res pool does)
             std::size_t fr = 0, tt = 0;
@@ -1480,7 +1486,7 @@ double* gpu_region_scratch_slot(std::size_t n, int slot) {
                           tt / 1073741824.0);
             check_cuda(e, msg);
         }
-        cap = n;
+        cap = alloc_n;
         g_region_scratch_alloc_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     }
     if (n)
