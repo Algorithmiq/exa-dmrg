@@ -16,6 +16,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,6 +42,7 @@
 #include "qops/mpi.hpp"       // communicator activation, σ-Allreduce, Ψ/options broadcast
 #include "qops/qops.hpp"
 #include "qops/renorm_bs.hpp" // BlockC, blockc_from_dense, predict_*_bs (block-sparse renorm)
+#include "qops/serialize.hpp" // write/read_dotblockvec — the warm starts rank 0 hands to the others
 #include "qops/session.hpp"   // SessionState — the keep-hook of the compute-then-measure flow
 #include "qops/sweep_su2.hpp" // the spin-adapted sweep driver
 #include "sweep_prof.hpp"
@@ -1741,6 +1743,37 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // through grow + predict, then is persisted (the other sweep direction
     // reloads it) and freed; the cross-bond predict input loads a fresh copy.
     // save/load timed into T_ooc_* like the blocks.
+    // Warm-start wavefunctions are the same on every rank (each bond's Ψ is), so only rank 0 keeps
+    // them on disk. A load is collective: rank 0 reads the entry and hands its bytes to the others.
+    auto saveGuess = [&](const char *tag, int b, const DotBlockVec &v) {
+        if (qops_mpi().rank == 0)
+            pager->save_dotvec(tag, b, v);
+    };
+    auto loadGuess = [&](const char *tag, int b, DotBlockVec &out) {
+        const bool root0 = qops_mpi().rank == 0;
+        int have = root0 && pager->has(tag, b) ? 1 : 0;
+        if (qops_mpi().size > 1)
+            qops_bcast_bytes(&have, sizeof have);
+        if (!have)
+            return false;
+        if (qops_mpi().size == 1) {
+            out = pager->load_dotvec(tag, b);
+            return true;
+        }
+        std::string bytes;
+        if (root0) {
+            std::ostringstream os;
+            write_dotblockvec(os, pager->load_dotvec(tag, b));
+            bytes = os.str();
+        }
+        long long nb = static_cast<long long>(bytes.size());
+        qops_bcast_bytes(&nb, sizeof nb);
+        bytes.resize(static_cast<std::size_t>(nb));
+        qops_bcast_bytes(bytes.data(), bytes.size());
+        std::istringstream is(bytes);
+        out = read_dotblockvec(is);
+        return true;
+    };
     auto saveFreeCs = [&](int b) {
         if (!use_ooc)
             return;
@@ -2219,8 +2252,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         const char *gtag = start_fwd ? "Gf" : "Gb";
         const int gb = start_fwd ? 0 : K - 2;
         if (use_ooc)
-            pager->save_dotvec(gtag, gb,
-                               keep->psi0); // loadG picks it up at the first bond
+            saveGuess(gtag, gb, keep->psi0); // loadG picks it up at the first bond
         else
             (start_fwd ? guessFbv : guessBbv)[static_cast<std::size_t>(gb)] = std::move(keep->psi0);
     }
@@ -2230,10 +2262,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // iteration, save+free it at the bottom (it is only reused by the same
     // bond/direction one sweep later). tag Gf/Gb.
     auto loadG = [&](const char *tag, std::vector<DotBlockVec> &g, int b) {
-        if (!use_ooc || !pager->has(tag, b))
+        if (!use_ooc)
             return;
         const double t = prof ? now() : 0;
-        g[b] = pager->load_dotvec(tag, b);
+        loadGuess(tag, b, g[b]);
         if (prof)
             tim.ooc_load += now() - t;
     };
@@ -2241,7 +2273,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         if (!use_ooc)
             return;
         const double t = prof ? now() : 0;
-        pager->save_dotvec(tag, b, g[b]);
+        saveGuess(tag, b, g[b]);
         if (prof)
             tim.ooc_save += now() - t;
         g[b] = DotBlockVec();
@@ -2725,7 +2757,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 // after this half's re-grows.
                 if (b == K - 2) {
                     if (use_ooc)
-                        pager->save_dotvec("Gb", K - 2, psiBv);
+                        saveGuess("Gb", K - 2, psiBv);
                     else
                         guessBbv[K - 2] = psiBv;
                 }
@@ -2908,7 +2940,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 // cross-sweep "Gf" entry is a full sweep staler.
                 if (b == 0) {
                     if (use_ooc)
-                        pager->save_dotvec("Gf", 0, psiBv);
+                        saveGuess("Gf", 0, psiBv);
                     else
                         guessFbv[0] = psiBv;
                 }
@@ -3098,9 +3130,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
         keep->psi_bond = keep->psi_fwd ? K - 2 : 0;
         const char *gtag = keep->psi_fwd ? "Gf" : "Gb";
         std::vector<DotBlockVec> &gvec = keep->psi_fwd ? guessFbv : guessBbv;
-        if (use_ooc && pager && pager->has(gtag, keep->psi_bond))
-            keep->psi0 = pager->load_dotvec(gtag, keep->psi_bond);
-        else if (!gvec.empty())
+        const bool loaded = use_ooc && pager && loadGuess(gtag, keep->psi_bond, keep->psi0);
+        if (!loaded && !gvec.empty())
             keep->psi0 = std::move(gvec[static_cast<std::size_t>(keep->psi_bond)]);
         if (!use_ooc) { // retain the warm starts for a later resume (OOC: on the
                         // pager)
