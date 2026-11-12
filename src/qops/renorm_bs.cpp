@@ -53,6 +53,12 @@ void allreduce_dbv_flat(DotBlockVec& v) {
         }
 }
 
+// A block another rank produces: only its shape is kept here (zeros, once), for the packed completion.
+void shape_block(BMap& M, std::pair<int, int> key, int rows, int cols) {
+    if (M.find(key) == M.end())
+        M.emplace(key, DenseMatrix(rows, cols, 0.0));
+}
+
 void acc_block(BMap& M, std::pair<int, int> key, const DenseMatrix& P) {
     auto it = M.find(key);
     if (it == M.end()) {
@@ -1007,16 +1013,35 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
     return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M, owner, dw);
 }
 
-// Multi-rank ownership of the prediction's 16 output dot-blocks: round-robin, so the assignment is
-// rank-uniform and every block has exactly one producer. The prediction is a pure function of Ψ and
-// the two truncation matrices, so every rank used to compute the SAME 16 blocks of M³-class GEMMs
-// per bond — a cost that does not shrink with the rank count. Non-producers fill their blocks with
-// zeros of the right shape (the structure must stay rank-uniform for the packed completion, and
-// stage 2 reads the intermediate's dimensions), and one allreduce completes the result: adding zeros
-// is exact, so the values are bit-identical to the replicated computation.
-int predict_owner(int a, int b) {
+// Multi-rank split of the prediction. It is a pure function of Ψ and the two truncation matrices,
+// so every rank could compute all of it. Instead the work goes out in units of one block of the
+// intermediate (dot, row sector, column sector): its owner forms it (stage 1) and its contributions
+// to the output blocks (stage 2), so every output block is a sum of partial blocks from the ranks
+// that own its contributing units. The units go out by their GEMM work, the largest first to the
+// least loaded rank; every rank computes the same assignment from the same structures. Blocks a rank
+// does not contribute to are zeros of the right shape (the structure must stay rank-uniform for the
+// packed completion), and one allreduce sums the partial blocks.
+using PredUnit = std::array<int, 3>;
+std::map<PredUnit, int> predict_unit_owners(const std::map<PredUnit, double>& cost) {
+    std::map<PredUnit, int> own;
     const int np = qops_mpi().size;
-    return np <= 1 ? qops_mpi().rank : (dot_pair(a, b)) % np;
+    if (np <= 1) {
+        for (const auto& kv : cost)
+            own[kv.first] = qops_mpi().rank;
+        return own;
+    }
+    std::vector<std::pair<double, PredUnit>> v;
+    v.reserve(cost.size());
+    for (const auto& kv : cost)
+        v.push_back({kv.second, kv.first});
+    std::stable_sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<double> load(static_cast<std::size_t>(np), 0.0);
+    for (const auto& [c, u] : v) {
+        const auto r = std::min_element(load.begin(), load.end()) - load.begin();
+        load[static_cast<std::size_t>(r)] += c;
+        own[u] = static_cast<int>(r);
+    }
+    return own;
 }
 
 DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
@@ -1024,28 +1049,44 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
     if (Csys.empty() || Cenv.empty())
         return out; // lossless → caller falls back
     const int rank = qops_mpi().rank;
-    bool needG[4] = {false, false, false, false}; // the c1' rows this rank produces
+    // Units (c1', G block): stage 1 forms the block, stage 2 its σ contributions, by GEMM work.
+    std::map<PredUnit, double> ucost;
+    std::array<std::map<std::pair<int, int>, std::pair<int, int>>, 4> gshape; // G block → (rows, cols)
     for (int c1p = 0; c1p < n_dot_states(); ++c1p)
-        for (int c2p = 0; c2p < n_dot_states(); ++c2p)
-            if (predict_owner(c1p, c2p) == rank)
-                needG[c1p] = true;
+        for (int c1 = 0; c1 < n_dot_states(); ++c1) {
+            const BlockSparseOp& S = Csys.slice[c1];
+            const BlockVec& P = psi.blk[dot_pair(c1, c1p)];
+            for (int o = 0; o < S.nblocks(); ++o) {
+                const int lnStart = Csys.keptSecs[S.ket[o]].start;
+                for (const BlockVec::Blk& pb : P.blocks)
+                    if (pb.r0 == Csys.blockSecs[S.bra[o]].start) {
+                        ucost[{c1p, lnStart, pb.c0}] += 2.0 * S.blk[o].cols() * pb.m.cols() * S.blk[o].rows();
+                        gshape[c1p][{lnStart, pb.c0}] = {S.blk[o].cols(), pb.m.cols()};
+                    }
+            }
+        }
+    for (int c1p = 0; c1p < n_dot_states(); ++c1p)
+        for (int c2p = 0; c2p < n_dot_states(); ++c2p) {
+            const BlockSparseOp& E = Cenv.slice[c2p];
+            for (const auto& [key, sh] : gshape[c1p])
+                for (int o = 0; o < E.nblocks(); ++o)
+                    if (Cenv.keptSecs[E.ket[o]].start == key.second)
+                        ucost[{c1p, key.first, key.second}] += 2.0 * sh.first * E.blk[o].rows() * E.blk[o].cols();
+        }
+    const std::map<PredUnit, int> uown = predict_unit_owners(ucost);
+    auto mine_u = [&](int c, int a, int b) {
+        const auto it = uown.find({c, a, b});
+        return it != uown.end() && it->second == rank;
+    };
 
     // The two stages as ONE device batch when the work warrants it: stage 1 writes the G blocks
     // as device outputs, stage 2 reads them there (no round-trip), only σ comes down. Non-owned
     // blocks stay zero-shaped on the host exactly as in the host path.
     double flops = 0.0;
-    for (int c1p = 0; c1p < n_dot_states(); ++c1p)
-        for (int c1 = 0; c1 < n_dot_states(); ++c1) {
-            const BlockSparseOp& S = Csys.slice[c1];
-            const BlockVec& P = psi.blk[dot_pair(c1, c1p)];
-            if (!needG[c1p])
-                continue;
-            for (int o = 0; o < S.nblocks(); ++o)
-                for (const BlockVec::Blk& pb : P.blocks)
-                    if (pb.r0 == Csys.blockSecs[S.bra[o]].start)
-                        flops += 2.0 * S.blk[o].cols() * pb.m.cols() * S.blk[o].rows();
-        }
-    const bool dev = gpu_dense_wanted(flops * 2.0); // stage 2 is of the same order
+    for (const auto& [u, c] : ucost)
+        if (mine_u(u[0], u[1], u[2]))
+            flops += c;
+    const bool dev = gpu_dense_wanted(flops);
     GpuDenseBatch gb;
 
     // Stage 1: G[c1'](Lnew, Rold) = Σ_{c1} Csys_c1ᵀ · Ψ[c1*4+c1'].  (contract the old sys sector)
@@ -1060,11 +1101,14 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
                 const int lnStart = Csys.keptSecs[S.ket[o]].start;  // new (kept) L sector
                 for (const BlockVec::Blk& pb : P.blocks)
                     if (pb.r0 == loStart) {
+                        const bool mine = mine_u(c1p, lnStart, pb.c0);
                         const int rows = S.blk[o].cols(), cols = pb.m.cols(), K = S.blk[o].rows();
-                        if (!needG[c1p] || !dev) {
-                            acc_block(G[c1p],
-                                      {lnStart, pb.c0},
-                                      needG[c1p] ? matmul(transpose(S.blk[o]), pb.m) : DenseMatrix(rows, cols, 0.0));
+                        if (!mine) {
+                            shape_block(G[c1p], {lnStart, pb.c0}, rows, cols);
+                            continue;
+                        }
+                        if (!dev) {
+                            acc_block(G[c1p], {lnStart, pb.c0}, matmul(transpose(S.blk[o]), pb.m));
                             continue;
                         }
                         const std::pair<int, int> key{lnStart, pb.c0};
@@ -1099,20 +1143,22 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
     for (int c1p = 0; c1p < n_dot_states(); ++c1p)
         for (int c2p = 0; c2p < n_dot_states(); ++c2p) {
             const BlockSparseOp& E = Cenv.slice[c2p];
-            const bool mine = predict_owner(c1p, c2p) == rank;
             BMap acc;
             std::map<std::pair<int, int>, int> aid;
             for (const auto& [key, Gm] : G[c1p])
                 for (int o = 0; o < E.nblocks(); ++o) {
+                    const bool mine = mine_u(c1p, key.first, key.second);
                     const int reStart = Cenv.blockSecs[E.bra[o]].start; // new env sector
                     const int roStart = Cenv.keptSecs[E.ket[o]].start;  // old env sector (kept)
                     if (roStart != key.second)
                         continue;
                     const int rows = Gm.rows(), cols = E.blk[o].rows(), K = E.blk[o].cols();
-                    if (!mine || !dev) {
-                        acc_block(acc,
-                                  {key.first, reStart},
-                                  mine ? matmul(Gm, transpose(E.blk[o])) : DenseMatrix(rows, cols, 0.0));
+                    if (!mine) {
+                        shape_block(acc, {key.first, reStart}, rows, cols);
+                        continue;
+                    }
+                    if (!dev) {
+                        acc_block(acc, {key.first, reStart}, matmul(Gm, transpose(E.blk[o])));
                         continue;
                     }
                     const std::pair<int, int> okey{key.first, reStart};
@@ -1175,27 +1221,42 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
     if (Csys.empty() || Cenv.empty())
         return out;
     const int rank = qops_mpi().rank;
-    bool needH[4] = {false, false, false, false}; // the c1 columns this rank produces
-    for (int c1pp = 0; c1pp < n_dot_states(); ++c1pp)
-        for (int c1 = 0; c1 < n_dot_states(); ++c1)
-            if (predict_owner(c1pp, c1) == rank)
-                needH[c1] = true;
-
-    // Device batch (mirror of predict_forward_bs): stage 1 outputs H device-resident, stage 2
-    // reads them there; only σ comes down.
-    double flops = 0.0;
+    // Units (c1, H block): stage 1 forms the block, stage 2 its σ contributions, by GEMM work.
+    std::map<PredUnit, double> ucost;
+    std::array<std::map<std::pair<int, int>, std::pair<int, int>>, 4> hshape; // H block → (rows, cols)
     for (int c1 = 0; c1 < n_dot_states(); ++c1)
         for (int c2 = 0; c2 < n_dot_states(); ++c2) {
-            if (!needH[c1])
-                continue;
             const BlockSparseOp& E = Cenv.slice[c2];
             const BlockVec& P = psi.blk[dot_pair(c1, c2)];
             for (const BlockVec::Blk& pb : P.blocks)
                 for (int o = 0; o < E.nblocks(); ++o)
-                    if (pb.c0 == Cenv.blockSecs[E.bra[o]].start)
-                        flops += 2.0 * pb.m.rows() * E.blk[o].cols() * pb.m.cols();
+                    if (pb.c0 == Cenv.blockSecs[E.bra[o]].start) {
+                        const int rnStart = Cenv.keptSecs[E.ket[o]].start;
+                        ucost[{c1, pb.r0, rnStart}] += 2.0 * pb.m.rows() * E.blk[o].cols() * pb.m.cols();
+                        hshape[c1][{pb.r0, rnStart}] = {pb.m.rows(), E.blk[o].cols()};
+                    }
         }
-    const bool dev = gpu_dense_wanted(flops * 2.0);
+    for (int c1pp = 0; c1pp < n_dot_states(); ++c1pp)
+        for (int c1 = 0; c1 < n_dot_states(); ++c1) {
+            const BlockSparseOp& S = Csys.slice[c1pp];
+            for (const auto& [key, sh] : hshape[c1])
+                for (int o = 0; o < S.nblocks(); ++o)
+                    if (Csys.keptSecs[S.ket[o]].start == key.first)
+                        ucost[{c1, key.first, key.second}] += 2.0 * S.blk[o].rows() * sh.second * sh.first;
+        }
+    const std::map<PredUnit, int> uown = predict_unit_owners(ucost);
+    auto mine_u = [&](int c, int a, int b) {
+        const auto it = uown.find({c, a, b});
+        return it != uown.end() && it->second == rank;
+    };
+
+    // Device batch (mirror of predict_forward_bs): stage 1 outputs H device-resident, stage 2
+    // reads them there; only σ comes down.
+    double flops = 0.0;
+    for (const auto& [u, c] : ucost)
+        if (mine_u(u[0], u[1], u[2]))
+            flops += c;
+    const bool dev = gpu_dense_wanted(flops);
     GpuDenseBatch gb;
 
     // Stage 1: H[c1](Lold, Rnew) = Σ_{c2} Ψ[c1*4+c2] · Cenv_c2.  (contract the old env sector)
@@ -1212,10 +1273,12 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
                     if (pb.c0 != roStart)
                         continue;
                     const int rows = pb.m.rows(), cols = E.blk[o].cols(), K = pb.m.cols();
-                    if (!needH[c1] || !dev) {
-                        acc_block(H[c1],
-                                  {pb.r0, rnStart},
-                                  needH[c1] ? matmul(pb.m, E.blk[o]) : DenseMatrix(rows, cols, 0.0));
+                    const bool mine = mine_u(c1, pb.r0, rnStart);
+                    if (!mine || !dev) {
+                        if (mine)
+                            acc_block(H[c1], {pb.r0, rnStart}, matmul(pb.m, E.blk[o]));
+                        else
+                            shape_block(H[c1], {pb.r0, rnStart}, rows, cols);
                         continue;
                     }
                     const std::pair<int, int> key{pb.r0, rnStart};
@@ -1250,20 +1313,22 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
     for (int c1pp = 0; c1pp < n_dot_states(); ++c1pp)
         for (int c1 = 0; c1 < n_dot_states(); ++c1) {
             const BlockSparseOp& S = Csys.slice[c1pp];
-            const bool mine = predict_owner(c1pp, c1) == rank;
             BMap acc;
             std::map<std::pair<int, int>, int> aid;
             for (const auto& [key, Hm] : H[c1])
                 for (int o = 0; o < S.nblocks(); ++o) {
+                    const bool mine = mine_u(c1, key.first, key.second);
                     const int lnStart = Csys.blockSecs[S.bra[o]].start; // new sys sector
                     const int loStart = Csys.keptSecs[S.ket[o]].start;  // old sys sector (kept)
                     if (loStart != key.first)
                         continue;
                     const int rows = S.blk[o].rows(), cols = Hm.cols(), K = Hm.rows();
-                    if (!mine || !dev) {
-                        acc_block(acc,
-                                  {lnStart, key.second},
-                                  mine ? matmul(S.blk[o], Hm) : DenseMatrix(rows, cols, 0.0));
+                    if (!mine) {
+                        shape_block(acc, {lnStart, key.second}, rows, cols);
+                        continue;
+                    }
+                    if (!dev) {
+                        acc_block(acc, {lnStart, key.second}, matmul(S.blk[o], Hm));
                         continue;
                     }
                     const std::pair<int, int> okey{lnStart, key.second};
