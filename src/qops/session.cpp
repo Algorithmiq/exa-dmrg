@@ -218,16 +218,6 @@ MpsState QopsSession::export_state() {
     out.sys_fresh = st_.psi_fwd;
     out.target = SZ(st_.n_elec, st_.two_sz);
 
-    // Under OOC load_L/load_R hand back a reference to the same scratch slot, so this copies out
-    // of the first before asking for the second.
-    const RenormBlock& L = load_L(b);
-    out.l_qn = L.qn;
-    const int ML = L.dim();
-    const RenormBlock& R = load_R(b);
-    out.r_qn = R.qn;
-    const int MR = R.dim();
-    out.psi = st_.psi0.to_dense(4 * ML, 4 * MR);
-
     const bool want_sys = st_.psi_fwd;
     const char* tag = want_sys ? "Cs" : "Ce";
     auto load = [&](int j) -> BlockC {
@@ -252,6 +242,13 @@ MpsState QopsSession::export_state() {
         s.kept_qn = expand_secs(bc.keptSecs, bc.keptDim);
         out.isometries.push_back(std::move(s));
     }
+    // The bases Ψ couples: the vacuum on the side with no orbitals, and on the other the kept
+    // basis of the isometry next to the centre, which is that block's basis. So no operator block
+    // is loaded for it.
+    const std::vector<SZ>& inner = want_sys ? out.isometries.back().kept_qn : out.isometries.front().kept_qn;
+    out.l_qn = want_sys ? inner : st_.vac.qn;
+    out.r_qn = want_sys ? st_.vac.qn : inner;
+    out.psi = st_.psi0.to_dense(4 * static_cast<int>(out.l_qn.size()), 4 * static_cast<int>(out.r_qn.size()));
     return out;
 }
 
