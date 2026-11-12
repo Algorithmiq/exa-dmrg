@@ -205,7 +205,7 @@ MpsChain MpsChain::from_state(const MpsState& s, double tol) {
                 for (int j = 0; j < kd; ++j)
                     sl(x, j) = m.c(sys ? x * 4 + a : a * bd + x, j);
             bc.slice[static_cast<std::size_t>(a)] =
-                to_blocksparse(sl, bc.blockSecs, bc.keptSecs, {SZ{0, 0} - kSiteQN[a]});
+                to_blocksparse(sl, bc.blockSecs, bc.keptSecs, {u1_sym(SZ{0, 0} - kSiteQN[a])});
         }
     }
     const MpsSite& inner = s.isometries[static_cast<std::size_t>(sys ? last - first : 0)];
