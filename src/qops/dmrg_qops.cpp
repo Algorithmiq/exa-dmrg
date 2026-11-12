@@ -1805,6 +1805,43 @@ double run_dmrg_qops(const FCIDUMP &fd,
                             double de = std::numeric_limits<double>::quiet_NaN(),
                             const char *energy_note = nullptr) {
         prof_emit_summary(label, energy, a, b, ooc_dir_mb(), use_ooc, deep, dw, de, energy_note);
+        // The scratch by kind of file: renormalized blocks (blk_*), their spilled A/B (ab_*), the
+        // truncation matrices (Cs/Ce) and the warm-start wavefunctions (Gf/Gb) — summed over the
+        // ranks, and the largest rank's. Collective (every rank reaches the summary).
+        if (use_ooc && pager) {
+            double kb[5] = {0, 0, 0, 0, 0};
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(pager->dir(), ec), end; !ec && it != end; ++it) {
+                if (!it->is_regular_file(ec))
+                    continue;
+                const std::string f = it->path().filename().string();
+                const int k = f.rfind("blk_", 0) == 0                              ? 0
+                              : f.rfind("ab_", 0) == 0                             ? 1
+                              : (f.rfind("Cs_", 0) == 0 || f.rfind("Ce_", 0) == 0) ? 2
+                              : (f.rfind("Gf_", 0) == 0 || f.rfind("Gb_", 0) == 0) ? 3
+                                                                                   : 4;
+                kb[k] += static_cast<double>(it->file_size(ec)) / 1e9;
+            }
+            double ks[5], km[5];
+            std::copy(kb, kb + 5, ks);
+            std::copy(kb, kb + 5, km);
+            qops_allreduce_sum(ks, 5);
+            qops_allreduce_max_doubles(km, 5);
+            if (root)
+                std::fprintf(stderr,
+                             "  OOC scratch by kind, GB (all ranks / largest rank): blocks %.0f/%.1f · A/B spill "
+                             "%.0f/%.1f · truncation %.0f/%.1f · warm starts %.0f/%.1f · other %.0f/%.1f\n",
+                             ks[0],
+                             km[0],
+                             ks[1],
+                             km[1],
+                             ks[2],
+                             km[2],
+                             ks[3],
+                             km[3],
+                             ks[4],
+                             km[4]);
+        }
     };
     ProfSnap snap_run0; // baseline before the warm-up (all accumulators ≈ 0)
     if (prof)
