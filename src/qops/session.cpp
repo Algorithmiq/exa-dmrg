@@ -11,11 +11,15 @@
 // The chain edges (the un-truncated single-site init blocks) use trivial identity isometries.
 #include "qops/session.hpp"
 
+#include "qops/coupled.hpp"   // dot_pair / n_dot_states — the centre-site index space
+#include "qops/sweep_su2.hpp" // session_is_su2 — the retained state's symmetry
+
 #include <algorithm>
 #include "common/rssmark.hpp" // RssPhase — names the post-sweep completions for the crash report
 
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -25,6 +29,26 @@
 #include "qops/mpi.hpp"
 
 namespace dmrg {
+
+namespace {
+// Run `checks`; throw on every rank if they failed on any. The failing rank rethrows its own.
+template <class Checks>
+void agree_on(Checks&& checks) {
+    std::exception_ptr local;
+    try {
+        checks();
+    }
+    catch (...) {
+        local = std::current_exception();
+    }
+    int bad = local ? 1 : 0;
+    qops_allreduce_max(bad);
+    if (local)
+        std::rethrow_exception(local);
+    if (bad)
+        throw std::runtime_error("QopsSession: the call was rejected on another rank, see its error");
+}
+} // namespace
 
 QopsSession::QopsSession(FCIDUMP fd, int n_elec, int two_sz, QopsOptions opts)
     : fd_(std::move(fd)),
@@ -57,10 +81,12 @@ double QopsSession::project(int max_bond,
                             double e_conv,
                             std::vector<double> noise,
                             int e_conv_min_sweeps) {
-    if (!st_.valid() || st_.psi0.empty())
-        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
-    if (n_sweeps < 1)
-        throw std::runtime_error("QopsSession: project needs n_sweeps >= 1");
+    agree_on([&] {
+        if (!st_.valid() || st_.psi0.empty())
+            throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+        if (n_sweeps < 1)
+            throw std::runtime_error("QopsSession: project needs n_sweeps >= 1");
+    });
     measured_ = false; // the projected state replaces the measured one
     meas_ = Measurements();
     rdm_done_ = false;
@@ -86,18 +112,22 @@ double QopsSession::restart(FCIDUMP fd,
                             double e_conv,
                             std::vector<double> noise,
                             int e_conv_min_sweeps) {
-    if (!st_.valid())
-        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
-    if (n_sweeps < 1)
-        throw std::runtime_error("QopsSession: restart needs n_sweeps >= 1");
-    // The isometries are indexed by site, so a different orbital count cannot describe the same
-    // state. Reject rather than let the driver's per-site dimension check report it as a corrupt
-    // trial start — the caller passed the wrong active space, and saying so is more useful.
-    if (fd.norb != st_.K)
-        throw std::runtime_error("QopsSession: restart integrals span " + std::to_string(fd.norb)
-                                 + " orbitals, the retained MPS " + std::to_string(st_.K));
-    if (fd.uhf != fd_.uhf)
-        throw std::runtime_error("QopsSession: restart cannot switch between restricted and unrestricted integrals");
+    agree_on([&] {
+        if (!st_.valid())
+            throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+        if (n_sweeps < 1)
+            throw std::runtime_error("QopsSession: restart needs n_sweeps >= 1");
+        // The isometries are indexed by site, so a different orbital count cannot describe the
+        // same state. Reject rather than let the driver's per-site dimension check report it as a
+        // corrupt trial start — the caller passed the wrong active space, and saying so is more
+        // useful.
+        if (fd.norb != st_.K)
+            throw std::runtime_error("QopsSession: restart integrals span " + std::to_string(fd.norb)
+                                     + " orbitals, the retained MPS " + std::to_string(st_.K));
+        if (fd.uhf != fd_.uhf)
+            throw std::runtime_error(
+                "QopsSession: restart cannot switch between restricted and unrestricted integrals");
+    });
     // The retained observables describe the OLD Hamiltonian's state — drop them before the state
     // they belong to disappears, exactly as project() does.
     measured_ = false;
@@ -143,6 +173,11 @@ std::string sci(double v) {
 } // namespace
 
 std::vector<MpsSite> QopsSession::export_isometries() const {
+    // MpsSite is the Abelian exchange form: 4·blockDim rows in the four-dot-state order, labels
+    // (N, 2Sz). A spin-adapted chain has three dot multiplets and (N, 2S) sectors — a different
+    // contract, not a relabelling of this one.
+    if (session_is_su2(st_))
+        throw std::runtime_error("QopsSession: export_isometries is not available in SU(2) mode yet");
     if (!st_.valid())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
     std::vector<MpsSite> iso;
@@ -217,63 +252,13 @@ MpsState QopsSession::export_state() {
     return out;
 }
 
-double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
-                              int max_bond,
-                              int n_sweeps,
-                              double e_conv,
-                              double tol,
-                              std::vector<double> noise) {
-    const int K = fd_.norb;
-    if (n_sweeps < 1)
-        throw std::runtime_error("QopsSession: trial_mps needs n_sweeps >= 1");
+namespace {
+// Each site's BlockC from trial isometries, checked. Throws on the first violation.
+std::vector<BlockC> trial_env(const std::vector<MpsSite>& iso, int K, double tol) {
     const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
-    // Sites 1..K-2, each exactly once, ascending — the order the warm-up consumes them in, so an
-    // an out-of-order set is a caller mistake worth naming rather than sorting away.
-    const int want = std::max(0, K - 2);
-    if (static_cast<int>(iso.size()) != want)
-        bad("trial_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) + ") for "
-            + std::to_string(K) + " orbitals, got " + std::to_string(iso.size()));
-    for (int i = 0; i < want; ++i)
-        if (iso[static_cast<std::size_t>(i)].site != i + 1)
-            bad("trial_mps site " + std::to_string(i) + " is labelled "
-                + std::to_string(iso[static_cast<std::size_t>(i)].site) + ", expected " + std::to_string(i + 1)
-                + " (they must be ascending, sites 1..K-2)");
-    // fabs(NaN) > tol is false, so every check below waves a non-finite entry through. It also
-    // breaks the checksum compare (NaN != NaN), which would report a rank disagreement that
-    // is not one.
-    for (const MpsSite& s : iso) {
-        const std::vector<double>& d = s.c.data();
-        for (std::size_t i = 0; i < d.size(); ++i)
-            if (!std::isfinite(d[i]))
-                bad("trial_mps site " + std::to_string(s.site) + ": C element " + std::to_string(i) + " is not finite");
-    }
-    // Under MPI every rank must pass identical isometries: they fix the renormalized
-    // bases, ranks that disagree build different block structures and the per-Davidson-iteration
-    // Allreduce then sums partial σ of different operators. Checksum + compare against rank 0
-    // rather than broadcast them — this is a caller bug (each rank converted its own CI
-    // vector), and reporting it beats papering over it.
-    if (qops_mpi().size > 1) {
-        double sum = 0.0;
-        for (const MpsSite& s : iso) { // fixed traversal → deterministic summation order
-            sum += s.site + 7.0 * s.c.rows() + 13.0 * s.c.cols();
-            const std::vector<double>& d = s.c.data();
-            for (std::size_t i = 0; i < d.size(); ++i)
-                sum += d[i] * static_cast<double>(i % 97 + 1);
-            for (const SZ& q : s.block_qn)
-                sum += 3.0 * q.n + 5.0 * q.two_sz;
-            for (const SZ& q : s.kept_qn)
-                sum += 11.0 * q.n + 17.0 * q.two_sz;
-        }
-        double root = sum;
-        qops_bcast_double(root);
-        int differs = (sum == root) ? 0 : 1;
-        qops_allreduce_max(differs);
-        if (differs)
-            bad("trial_mps was given different isometries on different ranks");
-    }
-    // Build (and check) every BlockC before touching the session: a rejected set must leave a
-    // retained MPS intact, so nothing below this loop can throw.
-    const std::vector<SZ> edge_qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
+    std::vector<SZ> edge_qn;
+    for (int a = 0; a < n_dot_states(); ++a)
+        edge_qn.push_back(dot_qn(a));
     std::vector<BlockC> env(static_cast<std::size_t>(K));
     for (int k = 1; k <= K - 2; ++k) {
         const MpsSite& s = iso[static_cast<std::size_t>(k - 1)];
@@ -304,13 +289,14 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
                             + " reappears after an interruption)");
         // Sector purity, and with it the validity of blockc_from_dense's dominant-row inference:
         // all of column m's weight must sit on rows whose QN is kept_qn[m].
-        for (int a = 0; a < 4; ++a)
+        const DotLayout lay{n_dot_states(), bd, /*sysSide=*/false};
+        for (int a = 0; a < n_dot_states(); ++a)
             for (int r = 0; r < bd; ++r) {
-                const SZ q = kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)];
+                const SZ q = dot_qn(a) + s.block_qn[static_cast<std::size_t>(r)];
                 for (int m = 0; m < kd; ++m) {
                     if (q == s.kept_qn[static_cast<std::size_t>(m)])
                         continue;
-                    const double v = s.c(a * bd + r, m);
+                    const double v = s.c(lay.flat(r, a), m);
                     if (std::fabs(v) > tol)
                         bad(at + "kept state " + std::to_string(m) + " is labelled "
                             + s.kept_qn[static_cast<std::size_t>(m)].str() + " but carries weight " + sci(v)
@@ -332,11 +318,11 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
             std::vector<double> g;
             for (const SecRange& sec : ksec) {
                 g.assign(static_cast<std::size_t>(sec.len) * sec.len, 0.0);
-                for (int a = 0; a < 4; ++a)
+                for (int a = 0; a < n_dot_states(); ++a)
                     for (int r = 0; r < bd; ++r) {
-                        if (!(kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)] == sec.q))
+                        if (!(dot_qn(a) + s.block_qn[static_cast<std::size_t>(r)] == sec.q))
                             continue;
-                        const int row = a * bd + r;
+                        const int row = lay.flat(r, a);
                         for (int m = 0; m < sec.len; ++m) {
                             const double v = s.c(row, sec.start + m);
                             if (v == 0.0)
@@ -354,13 +340,81 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
                     }
             }
         }
-        // Row QN of the dot-extended (4·blockDim) basis, env row order a·blockDim + r.
-        std::vector<SZ> qn(static_cast<std::size_t>(4 * bd));
-        for (int a = 0; a < 4; ++a)
+        // Row QN of the dot-extended basis, in the env flat order.
+        std::vector<SZ> qn(static_cast<std::size_t>(lay.dim()));
+        for (int a = 0; a < n_dot_states(); ++a)
             for (int r = 0; r < bd; ++r)
-                qn[static_cast<std::size_t>(a * bd + r)] = kSiteQN[a] + s.block_qn[static_cast<std::size_t>(r)];
+                qn[static_cast<std::size_t>(lay.flat(r, a))] = dot_qn(a) + s.block_qn[static_cast<std::size_t>(r)];
         env[static_cast<std::size_t>(k)] = blockc_from_dense(s.c, qn, bd, /*sysSide=*/false);
     }
+    return env;
+}
+} // namespace
+
+double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
+                              int max_bond,
+                              int n_sweeps,
+                              double e_conv,
+                              double tol,
+                              std::vector<double> noise) {
+    // The isometries use the Abelian convention (see export_isometries).
+    if (opts_.sym == SymMode::SU2)
+        throw std::runtime_error("QopsSession: trial_mps is not available in SU(2) mode yet");
+    const int K = fd_.norb;
+    const auto bad = [](const std::string& m) { throw std::runtime_error("QopsSession: " + m); };
+    agree_on([&] {
+        if (n_sweeps < 1)
+            throw std::runtime_error("QopsSession: trial_mps needs n_sweeps >= 1");
+        // Sites 1..K-2, each exactly once, ascending — the order the warm-up consumes them in, so
+        // an out-of-order set is a caller mistake worth naming rather than sorting away.
+        const int want = std::max(0, K - 2);
+        if (static_cast<int>(iso.size()) != want)
+            bad("trial_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) + ") for "
+                + std::to_string(K) + " orbitals, got " + std::to_string(iso.size()));
+        for (int i = 0; i < want; ++i)
+            if (iso[static_cast<std::size_t>(i)].site != i + 1)
+                bad("trial_mps site " + std::to_string(i) + " is labelled "
+                    + std::to_string(iso[static_cast<std::size_t>(i)].site) + ", expected " + std::to_string(i + 1)
+                    + " (they must be ascending, sites 1..K-2)");
+        // fabs(NaN) > tol is false, so every check below waves a non-finite entry through. It
+        // also breaks the checksum compare (NaN != NaN), which would report a rank disagreement
+        // that is not one.
+        for (const MpsSite& s : iso) {
+            const std::vector<double>& d = s.c.data();
+            for (std::size_t i = 0; i < d.size(); ++i)
+                if (!std::isfinite(d[i]))
+                    bad("trial_mps site " + std::to_string(s.site) + ": C element " + std::to_string(i)
+                        + " is not finite");
+        }
+    });
+    // Under MPI every rank must pass identical isometries: they fix the renormalized bases, ranks
+    // that disagree build different block structures and the per-Davidson-iteration Allreduce then
+    // sums partial σ of different operators. Checksum + compare against rank 0 rather than
+    // broadcast them — this is a caller bug (each rank converted its own CI vector), and reporting
+    // it beats papering over it.
+    if (qops_mpi().size > 1) {
+        double sum = 0.0;
+        for (const MpsSite& s : iso) { // fixed traversal → deterministic summation order
+            sum += s.site + 7.0 * s.c.rows() + 13.0 * s.c.cols();
+            const std::vector<double>& d = s.c.data();
+            for (std::size_t i = 0; i < d.size(); ++i)
+                sum += d[i] * static_cast<double>(i % 97 + 1);
+            for (const SZ& q : s.block_qn)
+                sum += 3.0 * q.n + 5.0 * q.two_sz;
+            for (const SZ& q : s.kept_qn)
+                sum += 11.0 * q.n + 17.0 * q.two_sz;
+        }
+        double root = sum;
+        qops_bcast_double(root);
+        int differs = (sum == root) ? 0 : 1;
+        qops_allreduce_max(differs);
+        if (differs)
+            bad("trial_mps was given different isometries on different ranks");
+    }
+    // Build (and check) every BlockC BEFORE touching the session: a rejected set must leave a
+    // retained MPS intact, so nothing below this can throw.
+    std::vector<BlockC> env;
+    agree_on([&] { env = trial_env(iso, K, tol); });
 
     cleanup(); // at most ONE retained MPS, exactly as compute() does
     st_.K = K;
@@ -398,13 +452,16 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
 namespace {
 // Trivial identity isometry of a chain-edge superblock (vacuum ⊗ dot, or dot ⊗ vacuum): the
 // single-site init blocks are never decimated, so no BlockC was stored for them — the mapping
-// onto the init block's basis is the 4×4 identity (the init basis is the site basis).
+// onto the init block's basis is the identity on the dot (the init basis is the site basis).
 BlockC edge_blockc(bool sysSide) {
-    DenseMatrix I4(4, 4, 0.0);
-    for (int i = 0; i < 4; ++i)
-        I4(i, i) = 1.0;
-    const std::vector<SZ> qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
-    return blockc_from_dense(I4, qn, /*blockDim=*/1, sysSide);
+    const int nd = n_dot_states();
+    DenseMatrix I(nd, nd, 0.0);
+    std::vector<SZ> qn;
+    for (int a = 0; a < nd; ++a) {
+        I(a, a) = 1.0;
+        qn.push_back(dot_qn(a));
+    }
+    return blockc_from_dense(I, qn, /*blockDim=*/1, sysSide);
 }
 
 double vn_entropy(std::vector<double> ev) { // von-Neumann entropy of a spectrum (nats)
@@ -457,6 +514,13 @@ struct SweepMeasureHook final : MeasureHook {
 void QopsSession::measurement_sweep(bool want_rdm, bool want_mi) {
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+    // The spin-adapted run's hook sees the bond objects UNCOUPLED to the Abelian labels, which
+    // is what lets MeasureSweep and RdmPass run on them unchanged. The two-orbital pass also
+    // needs the bond's ISOMETRY in that representation (it grows its auxiliary transitions
+    // through it) — that uncoupling does not exist yet.
+    if (session_is_su2(st_) && want_mi)
+        throw std::runtime_error("QopsSession: the two-orbital mutual information is not available in "
+                                 "SU(2) mode yet");
     // One warm resume sweep that ends FORWARD: a forward-retained state resumes backward first
     // (the driver's alternation), so it needs two halves; a backward-retained one needs one.
     const int nswp = st_.psi_fwd ? 2 : 1;

@@ -82,6 +82,10 @@ def node_gather(comm, value):
 HAVE_CUDA = cuda_device_count() > 0
 HAVE_QOPS = qops_importable()
 
+# The spin-adapted (sym='su2') mode solves on the host unless a device is present, so its gates
+# need the extension but no device.
+requires_engine_cpu = unittest.skipUnless(HAVE_QOPS, "needs an importable _dmrg_qops")
+
 requires_engine = unittest.skipUnless(
     HAVE_CUDA and HAVE_QOPS,
     "needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is "

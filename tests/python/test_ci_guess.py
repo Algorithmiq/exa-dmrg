@@ -471,7 +471,10 @@ class InternalCisdIsTheMolecularCisd(unittest.TestCase):
         want = dict(ci_to_mps.cisd_dets(ref, tol=1e-10))
         got = dict(dets)
         self.assertEqual(set(want), set(got), "determinant sets differ")
-        worst = max(abs(want[k] - got[k]) for k in want)
+        # A CI vector is defined up to its global sign, and which one the eigensolver returns
+        # depends on the platform.
+        sign = 1.0 if sum(want[k] * got[k] for k in want) >= 0.0 else -1.0
+        worst = max(abs(want[k] - sign * got[k]) for k in want)
         self.assertLess(worst, 1e-8, f"coefficients differ by up to {worst:.3e}")
 
     def test_restricted(self):

@@ -30,7 +30,8 @@ namespace {
 // Engine options for the Dmrg session constructor: environment baseline (QopsOptions::from_env,
 // so env-driven scripts keep working) overridden by any explicitly-passed kwarg. Per-run
 // parameters (max_bond, n_sweeps, warmup_bond, e_conv) belong to compute(), not here.
-QopsOptions make_options(const std::optional<bool>& gpu,
+QopsOptions make_options(const std::optional<std::string>& sym,
+                         const std::optional<bool>& gpu,
                          const std::optional<bool>& ooc,
                          const std::optional<int>& profiling,
                          const std::optional<long>& gpu_chunk_doubles,
@@ -40,6 +41,11 @@ QopsOptions make_options(const std::optional<bool>& gpu,
                          const std::optional<int>& pq_stored,
                          const std::optional<std::string>& scratch_dir) {
     QopsOptions o = QopsOptions::from_env();
+    // The run's symmetry: "u1" (default) or "su2" (spin-adapted — then two_sz is 2*S and the
+    // bond dimension counts multiplets). Unrestricted integrals select the UHF variant of "u1"
+    // themselves, so "uhf" is not a choice the caller makes.
+    if (sym)
+        o.sym = sym_mode_from_name(sym->c_str());
     if (gpu)
         o.gpu = *gpu;
     if (ooc)
@@ -280,7 +286,8 @@ NB_MODULE(_dmrg_qops, m) {
     // so observables run on demand afterwards. The session holds at most ONE MPS (a new
     // compute() drops the previous one); cleanup() (or garbage collection) deletes it. At np>1
     // every method is collective across the run's communicator.
-    auto session_opts = [](std::optional<bool> gpu,
+    auto session_opts = [](std::optional<std::string> sym,
+                           std::optional<bool> gpu,
                            std::optional<bool> ooc,
                            std::optional<int> profiling,
                            std::optional<long> gpu_chunk_doubles,
@@ -290,7 +297,8 @@ NB_MODULE(_dmrg_qops, m) {
                            std::optional<int> pq_stored,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::object> comm) {
-        QopsOptions o = make_options(gpu,
+        QopsOptions o = make_options(sym,
+                                     gpu,
                                      ooc,
                                      profiling,
                                      gpu_chunk_doubles,
@@ -315,6 +323,7 @@ NB_MODULE(_dmrg_qops, m) {
                            double ecore,
                            int n_elec,
                            int two_sz,
+                           std::optional<std::string> sym,
                            std::optional<bool> gpu,
                            std::optional<bool> ooc,
                            std::optional<int> profiling,
@@ -326,7 +335,8 @@ NB_MODULE(_dmrg_qops, m) {
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
                            std::optional<nb::object> comm) {
-                QopsOptions o = session_opts(gpu,
+                QopsOptions o = session_opts(sym,
+                                             gpu,
                                              ooc,
                                              profiling,
                                              gpu_chunk_doubles,
@@ -345,6 +355,7 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("ecore"),
             nb::arg("n_elec"),
             nb::arg("two_sz") = 0,
+            nb::arg("sym") = std::optional<std::string>(),
             nb::arg("gpu") = std::optional<bool>(),
             nb::arg("ooc") = std::optional<bool>(),
             nb::arg("profiling") = std::optional<int>(),
@@ -367,6 +378,7 @@ NB_MODULE(_dmrg_qops, m) {
                            double ecore,
                            int n_elec,
                            int two_sz,
+                           std::optional<std::string> sym,
                            std::optional<bool> gpu,
                            std::optional<bool> ooc,
                            std::optional<int> profiling,
@@ -378,7 +390,8 @@ NB_MODULE(_dmrg_qops, m) {
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
                            std::optional<nb::object> comm) {
-                QopsOptions o = session_opts(gpu,
+                QopsOptions o = session_opts(sym,
+                                             gpu,
                                              ooc,
                                              profiling,
                                              gpu_chunk_doubles,
@@ -403,6 +416,7 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("ecore"),
             nb::arg("n_elec"),
             nb::arg("two_sz") = 0,
+            nb::arg("sym") = std::optional<std::string>(),
             nb::arg("gpu") = std::optional<bool>(),
             nb::arg("ooc") = std::optional<bool>(),
             nb::arg("profiling") = std::optional<int>(),
@@ -766,6 +780,7 @@ NB_MODULE(_dmrg_qops, m) {
     // Peak device memory observed so far this process (MiB; 0 without CUDA). Readable mid-run
     // (e.g. from a timeout/SIGTERM handler) since the peak is reached at the first full-M bonds.
     m.def("gpu_vram_peak_mib", [] { return gpu_bs_vram_peak_bytes() / 1048576.0; });
+    m.def("gpu_gemm_flops", &gpu_comp_gemm_flops, "Cumulative FP64 GEMM work (2mnk) executed by the device matvec.");
     m.def("gpu_pool_peak_mib", [] { return gpu_bs_pool_peak_bytes() / 1048576.0; });
 
     // Which transport the device collectives actually chose, and why it is not NCCL. Meaningful

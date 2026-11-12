@@ -20,6 +20,118 @@ add_executable(test_quantum_number test_quantum_number.cpp)
 target_link_libraries(test_quantum_number PRIVATE dmrg_common)
 add_test(NAME quantum_number COMMAND test_quantum_number)
 
+# Wigner symbols and the recoupling scalars vs the Python oracle's exact values.
+add_executable(test_wigner test_wigner.cpp)
+target_link_libraries(test_wigner PRIVATE dmrg_common)
+add_test(NAME wigner COMMAND test_wigner)
+set_tests_properties(wigner PROPERTIES
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+
+# The session in SU(2) mode: retained state, on-demand observables/RDMs, project/restart, the
+# Abelian-only contracts refused, and the serializer's mode byte.
+add_executable(test_qops_su2_session test_qops_su2_session.cpp)
+target_link_libraries(test_qops_su2_session PRIVATE dmrg_qops)
+add_test(NAME qops_su2_session COMMAND test_qops_su2_session
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
+set_tests_properties(qops_su2_session PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
+# SU(2) RDMs through the uncoupled U(1) pass, vs the U(1) engine's RDMs of the same states.
+add_executable(test_qops_su2_rdm test_qops_su2_rdm.cpp)
+target_link_libraries(test_qops_su2_rdm PRIVATE dmrg_qops)
+add_test(NAME qops_su2_rdm COMMAND test_qops_su2_rdm
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(qops_su2_rdm PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
+# Phase-2 exit: the SU(2) sweep (lossless and truncated) vs the U(1) engine on the same integrals.
+add_executable(test_qops_su2_sweep test_qops_su2_sweep.cpp)
+target_link_libraries(test_qops_su2_sweep PRIVATE dmrg_qops)
+add_test(NAME qops_su2_sweep COMMAND test_qops_su2_sweep
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+
+# The SU(2) two-site Hamiltonian (term list + apply) vs the oracle's bond spectra.
+add_executable(test_qops_su2_matvec test_qops_su2_matvec.cpp)
+target_link_libraries(test_qops_su2_matvec PRIVATE dmrg_qops)
+add_test(NAME qops_su2_matvec COMMAND test_qops_su2_matvec
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+set_tests_properties(qops_su2_matvec PROPERTIES
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+
+# The spin-adapted matvec as a device plan: host replay == apply_su2; executor == replay and
+# device Davidson == host Davidson when a device is present (skips those parts otherwise).
+add_executable(test_qops_su2_plan test_qops_su2_plan.cpp)
+target_link_libraries(test_qops_su2_plan PRIVATE dmrg_qops)
+add_test(NAME qops_su2_plan COMMAND test_qops_su2_plan
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(qops_su2_plan PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
+# The spin-adapted growth step on the device (the fused device projection on the SU(2) recipe) equals
+# the host one, lossless and through a converged sweep's retained isometries. Skips without a device.
+add_executable(test_qops_su2_grow_gpu test_qops_su2_grow_gpu.cpp)
+target_link_libraries(test_qops_su2_grow_gpu PRIVATE dmrg_qops)
+add_test(NAME qops_su2_grow_gpu COMMAND test_qops_su2_grow_gpu
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(qops_su2_grow_gpu PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
+# The SU(2) block Hamiltonian carries the physical energies: its (N, S) spectra, each counted 2S+1
+# times, equal the U(1) block's (N, 2Sz) spectra of the same orbitals.
+add_executable(test_qops_su2_blockh test_qops_su2_blockh.cpp)
+target_link_libraries(test_qops_su2_blockh PRIVATE dmrg_qops)
+add_test(NAME qops_su2_blockh COMMAND test_qops_su2_blockh
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+
+# The SU(2) growth step (normal operators) vs the oracle's exact two-orbital block.
+add_executable(test_qops_su2_grow test_qops_su2_grow.cpp)
+target_link_libraries(test_qops_su2_grow PRIVATE dmrg_qops)
+add_test(NAME qops_su2_grow COMMAND test_qops_su2_grow
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+set_tests_properties(qops_su2_grow PROPERTIES
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+
+# The SU(2) single-orbital block vs the oracle's reduced (folded) operators.
+add_executable(test_qops_su2_init test_qops_su2_init.cpp)
+target_link_libraries(test_qops_su2_init PRIVATE dmrg_qops)
+add_test(NAME qops_su2_init COMMAND test_qops_su2_init
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+set_tests_properties(qops_su2_init PROPERTIES
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+
+# The SU(2) mode switch: refused for UHF integrals, loud (never silent U(1)) in the engine, restored.
+add_executable(test_qops_su2_mode test_qops_su2_mode.cpp)
+target_link_libraries(test_qops_su2_mode PRIVATE dmrg_qops)
+add_test(NAME qops_su2_mode COMMAND test_qops_su2_mode
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
+# The centre site's reduced operator table vs the oracle.
+add_executable(test_site_su2 test_site_su2.cpp)
+target_link_libraries(test_site_su2 PRIVATE dmrg_qops)
+add_test(NAME site_su2 COMMAND test_site_su2
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+set_tests_properties(site_su2 PROPERTIES
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+
+# Coupled basis + Wigner-Eckart reduction of an explicit block, vs the Python oracle's tables.
+add_executable(test_qops_su2_reduce test_qops_su2_reduce.cpp)
+target_link_libraries(test_qops_su2_reduce PRIVATE dmrg_qops)
+add_test(NAME qops_su2_reduce COMMAND test_qops_su2_reduce
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+set_tests_properties(qops_su2_reduce PROPERTIES
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+
+# Dot-extended basis table: the U(1) flat layout, and the SU(2) multiplet counts vs the oracle.
+add_executable(test_coupled test_coupled.cpp)
+target_link_libraries(test_coupled PRIVATE dmrg_qops)
+add_test(NAME coupled COMMAND test_coupled)
+set_tests_properties(coupled PROPERTIES
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+
+# Symmetry seam: the U(1) rules the engine was written against, and the SU(2) branches.
+add_executable(test_symmetry test_symmetry.cpp)
+target_link_libraries(test_symmetry PRIVATE dmrg_qops)
+add_test(NAME symmetry COMMAND test_symmetry)
+
 # Block-sparse tensor layer (DenseMatrix, Basis, BlockMatrix).
 add_executable(test_block_matrix test_block_matrix.cpp)
 target_link_libraries(test_block_matrix PRIVATE dmrg_common)
@@ -271,6 +383,22 @@ target_link_libraries(test_qops_uhf PRIVATE dmrg_qops)
 add_test(NAME qops_uhf COMMAND test_qops_uhf
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 
+# Non-finite values in the device matvec are named: the Davidson stops on a non-finite projection,
+# and the nan_check audit names a non-finite operand at construction and traces a non-finite σ.
+add_executable(test_qops_nan_audit test_qops_nan_audit.cpp)
+target_link_libraries(test_qops_nan_audit PRIVATE dmrg_qops)
+add_test(NAME qops_nan_audit COMMAND test_qops_nan_audit
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(qops_nan_audit PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
+# The matvec plan's term chunking: exact under every U/V budget, and every chunk within it
+# (a run of terms that write no stage-1 intermediate still closes its chunk on the V extent).
+add_executable(test_qops_plan_chunks test_qops_plan_chunks.cpp)
+target_link_libraries(test_qops_plan_chunks PRIVATE dmrg_qops)
+add_test(NAME qops_plan_chunks COMMAND test_qops_plan_chunks
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(qops_plan_chunks PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
 # qops engine (GPU port, step 4): the device-resident GpuComp executor == CPU CompBatched to FP64
 # roundoff (<1e-10) on real bonds. Skips itself when no CUDA device is present.
 add_executable(test_qops_gpu test_qops_gpu.cpp)
@@ -375,12 +503,20 @@ add_executable(test_cuda_resident test_cuda_resident.cpp)
 target_link_libraries(test_cuda_resident PRIVATE dmrg_qops)  # gpu_resident_batched_gemm now in the qops engine
 add_test(NAME cuda_resident COMMAND test_cuda_resident)
 
+# A test's PYTHONPATH extends the one CMake was configured under instead of replacing it:
+# module-based installations (Lmod/EasyBuild) provide numpy, scipy and mpi4py only through
+# PYTHONPATH.
+set(TEST_PYTHONPATH_TAIL "")
+if(NOT "$ENV{PYTHONPATH}" STREQUAL "")
+  set(TEST_PYTHONPATH_TAIL ":$ENV{PYTHONPATH}")
+endif()
+
 # Python import test: the freshly built _dmrg extension must load and work.
 add_test(
   NAME python_import
   COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_import.py)
 set_tests_properties(python_import PROPERTIES
-  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
+  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>${TEST_PYTHONPATH_TAIL}")
 
 # End-to-end Python driver test (FCIDUMP and PySCF -> DMRG -> energy).
 add_test(
@@ -388,7 +524,7 @@ add_test(
   COMMAND ${Python_EXECUTABLE} -m pytest -q
           ${CMAKE_CURRENT_SOURCE_DIR}/test_driver.py)
 set_tests_properties(driver PROPERTIES
-  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>")
+  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>${TEST_PYTHONPATH_TAIL}")
 
 # gpu_dmrg_scf: the PySCF fcisolver interface (python/gpu_dmrg/scf.py) driving the qops GPU
 # engine through stock mcscf.CASCI/CASSCF/UCASCI/UCASSCF. Two gates, split by what they need.
@@ -533,7 +669,7 @@ foreach(f IN LISTS QOPS_PYTEST_FILES)
   # passed or failed; a mixed run reads "= 6 passed, 2 skipped in ..." and does not match. Set
   # here rather than in the block at the end of the file because the gate names are generated.
   set_tests_properties(pyscf_dmrgci_${stem} PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;${qops_pytest_threads}"
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};${qops_pytest_threads}"
     SKIP_REGULAR_EXPRESSION "= [0-9]+ skipped")
 endforeach()
 
@@ -562,6 +698,15 @@ add_test(NAME qops_sweep_mpi2
                  $<TARGET_FILE:test_qops_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
+# The spin-adapted sweep above one rank: distributed terms over replicated blocks, rank 0's state
+# authoritative — the same gate as at one rank (its energies are exact references), both sides
+# of the device/host comparison included when a device is present.
+add_test(NAME qops_su2_sweep_mpi2
+         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
+                 $<TARGET_FILE:test_qops_su2_sweep>
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635
+                 ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(qops_su2_sweep_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
 add_test(NAME qops_sweep_gpu_mpi2
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_qops_sweep>
@@ -593,7 +738,7 @@ set_tests_properties(qops_sweep_gpu_slabmix_mpi2 PROPERTIES
 # policy reserves for large regions), the grow re-hydrates its side, and the tiny slab budgets
 # drive both pipelined completions (comp-S and P/Q) through multi-slab ping-pong.
 add_test(NAME qops_sweep_gpu_handback_mpi2
-         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_qops_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_gpu_handback_mpi2 PROPERTIES
@@ -603,7 +748,7 @@ set_tests_properties(qops_sweep_gpu_handback_mpi2 PROPERTIES
 # single-rank reference — the slicing changes which rank sums which rows, and the completions are
 # exact sums, so the sweep still lands on the same state.
 add_test(NAME qops_sweep_gpu_davdist_mpi2
-         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 --bind-to none --oversubscribe
+         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_qops_sweep>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
 set_tests_properties(qops_sweep_gpu_davdist_mpi2 PROPERTIES
@@ -662,7 +807,7 @@ add_test(NAME pyscf_dmrgci_mpi2
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2 PROPERTIES
-    ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # The same 2 ranks on the large cell. M=512 is the cheapest point that still reproduces pyscf's
 # CASCI: M=128 misses it by 1.4e-04, and 256, 512 and 1024 agree with each other to 4e-14 while
@@ -671,7 +816,7 @@ add_test(NAME pyscf_dmrgci_mpi2_large
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_mpi2_large PROPERTIES
-    ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # No separate CASSCF gate for #27: reproducing the divergence takes ~14 macroiterations and is a
 # race. The design is the guarantee instead, with rank 0 deciding anything nondeterministic and
@@ -692,7 +837,7 @@ add_test(NAME twogpu_2rank
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_2rank PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # nccl_masked_2rank — the OTHER way to bind one card per rank must reach the same transport
 # (issue #9). twogpu_2rank above binds by ordinal, the whole node visible; this one masks with
@@ -713,7 +858,7 @@ add_test(NAME nccl_masked_2rank
          COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)
 set_tests_properties(nccl_masked_2rank PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # --- Across a node boundary. Every MPI gate above runs on one node. #25 was first seen across
 # nodes, but it follows the rank count, not the layout: qops_sweep_gpu_np6 and
@@ -733,13 +878,13 @@ add_test(NAME pyscf_dmrgci_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode PROPERTIES
-    ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
+    ENVIRONMENT "DMRG_TEST_CELL=10,10,512;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
 add_test(NAME pyscf_dmrgci_multinode_small
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mpi2_driver.py)
 set_tests_properties(pyscf_dmrgci_multinode_small PROPERTIES
-    ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
+    ENVIRONMENT "DMRG_TEST_CELL=4,4,200;PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
 # The distribution claim, across the boundary. No new assertion: twogpu_2rank's bound is already
 # np-generic — worst < (0.5 + 0.5/np) * solo — and its device check is already node-scoped.
@@ -747,7 +892,7 @@ add_test(NAME twogpu_multinode
          COMMAND ${QOPS_MPI_GATE} --np 8 --nodes 2 --timeout 900 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/twogpu_2rank.py)
 set_tests_properties(twogpu_multinode PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>;OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU")
 
 # (the SKIP_REGULAR_EXPRESSION for every self-skipping gate is at the end of this file, where all
 # of them exist)
