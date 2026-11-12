@@ -633,8 +633,12 @@ struct GpuCompBs::Impl {
     double plan_flops = 0.0;  // Σ 2·m·n·k over the plan's real GEMMs (per apply; TFLOPS counter)
     double fam_flops[8] = {}; // plan_flops by operand family (profiling >= 3)
 
-    // Buffers are borrowed from g_pool (reused across bonds) — nothing to free here.
-    ~Impl() = default;
+    // Buffers are borrowed from g_pool (reused across bonds). The pinned window cache is this
+    // executor's own.
+    ~Impl() {
+        if (h_cache)
+            cudaFreeHost(h_cache);
+    }
 };
 
 GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl_(new Impl) {
