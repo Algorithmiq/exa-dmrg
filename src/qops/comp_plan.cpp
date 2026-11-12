@@ -31,6 +31,15 @@
 
 namespace dmrg {
 
+namespace {
+// Set while an executor that did not fit the device is planned again (davidson_bs_gpu): the plan
+// forms the comp set on the fly and sizes U/V from the VRAM actually free.
+bool g_plan_tight = false;
+void qops_plan_tight(bool on) {
+    g_plan_tight = on;
+}
+} // namespace
+
 void CompBatched::set_use_gpu(bool on) {
     use_gpu_ = on;
     if (!on) {
@@ -108,14 +117,36 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
     // together (where each rank's apply_bs still uses its own best executor).
     int ok = (use_gpu_ && !qops_cfg().host_davidson) ? 1 : 0;
     if (ok) {
-        try {
-            ensure_gpu_bs();
-            if (bsplan_->total_psi <= 0 || bsplan_->total_sig != bsplan_->total_psi)
+        // A rank whose executor does not fit the device builds it once more with the tight plan:
+        // rolling forming and U/V sized from the VRAM actually free. Plan and executor
+        // construction run no collectives, so only the failing ranks repeat them.
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            try {
+                qops_plan_tight(attempt > 0);
+                ensure_gpu_bs();
+                qops_plan_tight(false);
+                if (bsplan_->total_psi <= 0 || bsplan_->total_sig != bsplan_->total_psi)
+                    ok = 0;
+                break;
+            }
+            catch (const std::exception& ex) {
+                qops_plan_tight(false);
+                const bool oom = std::strstr(ex.what(), "out of memory") != nullptr;
+                if (attempt == 0 && oom) {
+                    std::fprintf(stderr,
+                                 "[davidson-gpu] rank %d executor does not fit the device (%s), rebuilding it with "
+                                 "rolling forming\n",
+                                 qops_mpi().rank,
+                                 ex.what());
+                    gpu_bs_.reset();
+                    bsplan_.reset();
+                    gpu_bs_release_matvec_buffers();
+                    continue;
+                }
+                std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", qops_mpi().rank, ex.what());
                 ok = 0;
-        }
-        catch (const std::exception& ex) {
-            std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", qops_mpi().rank, ex.what());
-            ok = 0;
+                break;
+            }
         }
     }
     qops_allreduce_min(ok);
@@ -355,6 +386,8 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
         }
         if (qops_cfg().form_resident >= 0)
             form_res = qops_cfg().form_resident != 0;
+        if (g_plan_tight)
+            form_res = false;
         // Reported AFTER every step that can change it — the fit, the cre/des arming and the
         // config override — so the line always names the residency the bond actually runs with.
         if (prof_level() >= 3 && qops_mpi().rank == 0)
@@ -397,6 +430,23 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
         const std::size_t adaptive = gpu_adaptive_uv_budget_doubles(reserve);
         if (adaptive > 16UL << 20)
             budget = static_cast<long>(adaptive); // only ever RAISE above the floor
+    }
+    // Tight plan (an executor that did not fit): size U/V from the VRAM actually free now, after
+    // the failed attempt's buffers were released, instead of from the clean-free bookkeeping.
+    if (g_plan_tight) {
+        const std::size_t op_doubles = up_doubles + static_cast<std::size_t>(fb);
+        const std::size_t need =
+            (op_doubles + dav_reserve + static_cast<std::size_t>(p.total_psi) + p.total_sig) * sizeof(double)
+            + (std::size_t{2} << 30);
+        const std::size_t freeB = gpu_free_vram_bytes();
+        const long fit = freeB > need ? static_cast<long>((freeB - need) / 2 / sizeof(double)) : 0;
+        budget = std::max(16L << 20, std::min(budget, fit));
+        if (qops_mpi().rank == 0 || prof_level() >= 2)
+            std::fprintf(stderr,
+                         "    [plan] rank %d tight: rolling forming, U/V %.2f GB per buffer (free %.1f GB)\n",
+                         qops_mpi().rank,
+                         budget * 8 / 1e9,
+                         freeB / 1e9);
     }
     // INT-SAFETY CLAMP (applies to all three budget sources): uoff/voff, total_U/total_V and the
     // g1/g2 u_off/v_off descriptors are all 32-bit, so one chunk's buffer must stay below 2^31
