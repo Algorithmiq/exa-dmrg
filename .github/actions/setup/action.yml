@@ -121,6 +121,8 @@ runs:
 
     - name: Install Python dependencies
       shell: bash
+      env:
+        USE_CUDA: ${{ inputs.use-cuda }}
       run: |
         set -euo pipefail
         uv pip install --system \
@@ -132,4 +134,9 @@ runs:
           pytest \
           quimb \
           symmray
-        uv pip install --system -e python/
+        if [[ "$USE_CUDA" == "ON" ]]; then
+          # cupy, so the device tests of the determinant search run instead of skipping
+          uv pip install --system -e "python/[gpu]"
+        else
+          uv pip install --system -e python/
+        fi

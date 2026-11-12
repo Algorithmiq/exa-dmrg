@@ -360,13 +360,25 @@ def test_weight_and_energy_against_the_cutoff(name, atom, spin, bond):
     assert rows[-1][2] > 0.99, f"{name}: only {rows[-1][2]:.6f} of the weight at 1e-5"
 
 
+def _have_cupy():
+    try:
+        import cupy  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+DEVICES = ["cpu", pytest.param("gpu", marks=pytest.mark.skipif(not _have_cupy(), reason="needs cupy"))]
+
+
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("name,atom,spin,bond", CELLS + UHF_CELLS, ids=[c[0] for c in CELLS + UHF_CELLS])
-def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond):
+def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond, device):
     """Every determinant of the sector by name, no cutoff: the coefficients and their weights,
     against pyscf's FCI vector by the solve, as above."""
     cell, mps, _ = cell_and_mps(name, atom, spin, bond)
     occ = every_determinant(cell["norb"], cell["nelec"])
-    got_occ, got = mps.dets(reference_set=occ)
+    got_occ, got = mps.dets(reference_set=occ, device=device)
     assert np.array_equal(got_occ, occ)
 
     want = cell["fcivec"].ravel()
@@ -377,8 +389,9 @@ def test_a_reference_set_is_pyscfs_vector(name, atom, spin, bond):
     assert abs(got @ got - 1.0) < 1e-10
 
 
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
-def test_a_reference_set_is_the_engines_state(name, atom, spin, bond):
+def test_a_reference_set_is_the_engines_state(name, atom, spin, bond, device):
     """Every determinant of the sector, exact or truncated, with no FCI or block2 to compare to.
 
     Against the MPS's own dense vector (`to_fcivec`, one chain walk per determinant) the read-out
@@ -387,21 +400,22 @@ def test_a_reference_set_is_the_engines_state(name, atom, spin, bond):
     """
     cell, mps, _ = cell_and_mps(name, atom, spin, bond)
     occ = every_determinant(cell["norb"], cell["nelec"])
-    got = mps.dets(reference_set=occ)[1]
+    got = mps.dets(reference_set=occ, device=device)[1]
     np.testing.assert_allclose(got, mps.to_fcivec().ravel(), rtol=0, atol=1e-12)
     assert abs(got @ got - 1.0) < 1e-10
     e = energy_of(cell, got)
     assert abs(e - cell["e_retained"]) < 1e-10, f"{name}: {e:.12f} vs the engine's {cell['e_retained']:.12f}"
 
 
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
-def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond):
+def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond, device):
     """The search at 1e-4 returns the sector's determinants above 1e-4, with their coefficients."""
     cutoff = 1e-4
     cell, mps, _ = cell_and_mps(name, atom, spin, bond)
     occ = every_determinant(cell["norb"], cell["nelec"])
-    every = as_map(occ, mps.dets(reference_set=occ)[1])
-    found = as_map(*mps.dets(coeff_cutoff=cutoff))
+    every = as_map(occ, mps.dets(reference_set=occ, device=device)[1])
+    found = as_map(*mps.dets(coeff_cutoff=cutoff, device=device))
     above = {det for det, c in every.items() if abs(c) > cutoff}
     assert set(found) == above, f"missing {sorted(above - set(found))[:5]}, extra {sorted(set(found) - above)[:5]}"
     worst = max(abs(c - every[det]) for det, c in found.items())
@@ -409,8 +423,9 @@ def test_the_search_is_the_sector_cut_at_the_cutoff(name, atom, spin, bond):
 
 
 @pytest.mark.skipif(not HAVE_BLOCK2, reason="needs block2 (pip install block2)")
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("name,atom,spin,bond", ALL, ids=[c[0] for c in ALL])
-def test_block2_reads_the_engines_state_as_we_do(name, atom, spin, bond, tmp_path):
+def test_block2_reads_the_engines_state_as_we_do(name, atom, spin, bond, device, tmp_path):
     """The engine's own MPS, exact or truncated, handed to block2: one state read two ways.
 
     block2's search at 1e-4 against ours, and block2's ``given_dets`` over every determinant of the
@@ -419,9 +434,9 @@ def test_block2_reads_the_engines_state_as_we_do(name, atom, spin, bond, tmp_pat
     cell, mps, _ = cell_and_mps(name, atom, spin, bond)
     drv = DMRGDriver(scratch=str(tmp_path), symm_type=SymmetryTypes.SZ, n_threads=1)
     drv.initialize_system(n_sites=cell["norb"], n_elec=sum(cell["nelec"]), spin=cell["two_sz"])
-    theirs_mps = to_block2(mps, f"ENGINE-{name}")
+    theirs_mps = to_block2(mps, f"ENGINE-{name}-{device}")
 
-    ours = as_map(*mps.dets(coeff_cutoff=1e-4))
+    ours = as_map(*mps.dets(coeff_cutoff=1e-4, device=device))
     theirs = as_map(*drv.get_csf_coefficients(theirs_mps, cutoff=1e-4, fci_conv=True, iprint=0))
     assert set(theirs) == set(ours), (
         f"we have {sorted(set(ours) - set(theirs))[:5]} extra, {sorted(set(theirs) - set(ours))[:5]} missing"
@@ -430,7 +445,7 @@ def test_block2_reads_the_engines_state_as_we_do(name, atom, spin, bond, tmp_pat
     assert worst < 1e-12, f"the search, read two ways, differs by {worst:.2e}"
 
     occ = every_determinant(cell["norb"], cell["nelec"])
-    ours = as_map(*mps.dets(reference_set=occ))
+    ours = as_map(*mps.dets(reference_set=occ, device=device))
     given = [occ_of(r) for r in occ]
     theirs = as_map(*drv.get_csf_coefficients(theirs_mps, cutoff=0.0, given_dets=given, fci_conv=True, iprint=0))
     assert set(theirs) == set(ours)

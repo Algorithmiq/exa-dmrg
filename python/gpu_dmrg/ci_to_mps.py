@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -187,17 +188,17 @@ def as_dets(dets: Dets, ncas: int, max_dets: int | None = None, min_coeff: float
     return occ, coeff
 
 
-def interleave_sign(occ: np.ndarray) -> np.ndarray:
+def interleave_sign(occ: np.ndarray, xp: ModuleType = np) -> np.ndarray:
     """The +-1 that carries PySCF's spin-grouped operator order into site order, per determinant.
 
     Takes ``occ``, an (ndet, ncas) array of 0/1/2/3, and returns an (ndet,) array of +-1. Its own
     inverse, so the same call converts either way -- `ci_encoding` applies it going in and
-    `mps_to_fcivec` and `mps_dets` apply it coming out.
+    `mps_to_fcivec` and `mps_dets` apply it coming out. `xp` is numpy, or cupy for device arrays.
     """
-    occ = np.asarray(occ, dtype=np.uint8)
+    occ = xp.asarray(occ, dtype=np.uint8)
     a, b = occ & 1, occ >> 1
     # Only the parity is used, and uint8 keeps it: a count that wraps at 256 keeps its low bit.
-    suffix = np.cumsum(a[:, ::-1], axis=1, dtype=np.uint8)[:, ::-1] - a  # strictly p > q
+    suffix = xp.cumsum(a[:, ::-1], axis=1, dtype=np.uint8)[:, ::-1] - a  # strictly p > q
     nperm = (b & suffix).sum(1, dtype=np.uint8)  # b is 0/1, so b & suffix has the parity of b * suffix
     return 1.0 - 2.0 * (nperm & 1)
 
@@ -205,7 +206,7 @@ def interleave_sign(occ: np.ndarray) -> np.ndarray:
 _RELABEL_ROWS = 1 << 14  # determinants per `relabel_sign` GEMM; 2^12 to 2^16 time the same
 
 
-def relabel_sign(occ_site: np.ndarray, order: Sequence[int] | np.ndarray) -> np.ndarray:
+def relabel_sign(occ_site: np.ndarray, order: Sequence[int] | np.ndarray, xp: ModuleType = np) -> np.ndarray:
     """The sign that carries PySCF-convention coefficients between site and orbital order.
 
         occ_site  (ndet, norb) occupations in site order, site 0 first
@@ -219,21 +220,21 @@ def relabel_sign(occ_site: np.ndarray, order: Sequence[int] | np.ndarray) -> np.
 
     A closed-shell determinant is therefore always ``+1``: alpha and beta occupy the same
     orbitals, so the two counts are equal and their sum is even. Only open shells can flip, which
-    is why a plain column permutation looks almost right.
+    is why a plain column permutation looks almost right. `xp` is numpy, or cupy for device arrays.
     """
     site_to_orb = np.asarray(order, dtype=np.int64)
     # M[i, j] marks the site pairs i < j whose orbitals the permutation swaps the order of.
-    M = np.triu(site_to_orb[:, None] > site_to_orb[None, :], k=1).astype(np.float32)
-    occ_site = np.asarray(occ_site, dtype=np.uint8)
-    sign = np.empty(len(occ_site))
+    M = xp.asarray(np.triu(site_to_orb[:, None] > site_to_orb[None, :], k=1).astype(np.float32))
+    occ_site = xp.asarray(occ_site, dtype=np.uint8)
+    sign = xp.empty(len(occ_site))
     # One GEMM per spin and block of rows, then a row dot. float32 is exact: every count is an
     # integer below norb**2 / 2, far under 2**24.
     for lo in range(0, len(occ_site), _RELABEL_ROWS):
         o = occ_site[lo : lo + _RELABEL_ROWS]
-        inv = np.zeros(len(o))
+        inv = xp.zeros(len(o))
         for x in (o & 1, o >> 1):
             x = x.astype(np.float32)
-            inv += np.einsum("di,di->d", x @ M, x)
+            inv += xp.einsum("di,di->d", x @ M, x)
         sign[lo : lo + len(o)] = 1.0 - 2.0 * (inv % 2)
     return sign
 

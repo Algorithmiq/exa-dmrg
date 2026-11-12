@@ -798,6 +798,17 @@ add_test(NAME qops_trial_mpi2
                  $<TARGET_FILE:test_qops_trial>
                  ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 24 3)
 set_tests_properties(qops_trial_mpi2 PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}")
+
+# mps_dets_mpi2/3 — `dets_from_mps(comm=...)`: rank 0 holds the serial call's answer, the shares
+# add up to it, and a failure on one rank is raised on all. Three ranks as well as two, so the deal
+# is not only ever halves. The shares themselves are gated serially in test_mps_dets.py.
+foreach(np 2 3)
+  add_test(NAME mps_dets_mpi${np}
+           COMMAND ${QOPS_MPI_GATE} --np ${np} --timeout 300 --
+                   ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/mps_dets_mpi.py)
+  set_tests_properties(mps_dets_mpi${np} PROPERTIES ENVIRONMENT "${QOPS_MPI_ENV}"
+                       SKIP_REGULAR_EXPRESSION "SKIP:")
+endforeach()
 # #25 on one card. At np=6 rank 0 owns none of H4's right-edge P/Q outputs, and it used to skip
 # the forming the other ranks ran (MPI_ERR_TRUNCATE, or a hang).
 add_test(NAME qops_sweep_gpu_np6

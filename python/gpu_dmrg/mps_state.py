@@ -42,6 +42,7 @@ from .ci_to_mps import QN, Dets, Isometries
 from .mps_io import BondQs, Tensors
 
 if TYPE_CHECKING:  # pragma: no cover
+    from mpi4py.MPI import Comm
     from quimb.tensor import MatrixProductState
 
 # The engine handle: a nanobind class out of the CMake-built `_dmrg_qops`, a build artifact and
@@ -539,7 +540,11 @@ class Mps:
         frontier_bytes: int | None = None,
         order: mps_dets.Order | None = None,
         reference_set: mps_dets.ReferenceSet | None = None,
-    ) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]]:
+        device: str = "cpu",
+        packed: bool = False,
+        comm: Comm | None = None,
+        gather: bool = True,
+    ) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]] | None:
         """The leading determinants and their coefficients, largest first.
 
         Searches the MPS where `to_fcivec` enumerates the sector, so it reaches spaces
@@ -556,6 +561,15 @@ class Mps:
         rather than dropping anything. By default there is no row cap and the byte budget is read
         from the free memory at the call. Under `reference_set` a smaller byte budget blocks the
         read-out instead, exact at any setting.
+
+        ``device="gpu"`` searches on the current CUDA device, through cupy (`dets_from_mps`). Past
+        the byte budget it goes on in parts instead of raising.
+
+        ``packed=True`` returns each determinant as its (alpha, beta) strings, an (ndet, 2) uint64
+        array: 24 bytes a row, for long lists. Up to 64 orbitals.
+
+        ``comm`` shares the search over MPI ranks, collectively. Rank 0 returns the list and the
+        other ranks ``None``; with ``gather=False`` each rank keeps its own share.
         """
         self._require_measurable("dets")
         return mps_dets.dets_from_mps(
@@ -568,6 +582,10 @@ class Mps:
             frontier_bytes=frontier_bytes,
             order=self._read_order(order),
             reference_set=reference_set,
+            device=device,
+            packed=packed,
+            comm=comm,
+            gather=gather,
         )
 
     def print_dets(

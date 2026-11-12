@@ -57,6 +57,19 @@ CUTOFF = 1e-3
 BOND = 200
 
 
+def _have_device():
+    try:
+        import cupy
+
+        return cupy.cuda.runtime.getDeviceCount() > 0
+    except (ImportError, RuntimeError):
+        return False
+
+
+# Our search on the host and, with cupy and a CUDA device, on the device.
+DEVICES = ["cpu", pytest.param("gpu", marks=pytest.mark.skipif(not _have_device(), reason="needs cupy and a device"))]
+
+
 def cell(atom, spin):
     """Integrals, the FCI vector, and our MPS built from it -- no engine anywhere."""
     from pyscf import ao2mo, gto, lib, scf
@@ -121,11 +134,12 @@ def case(request, tmp_path_factory):
     return name, c, drv, ket
 
 
-def test_the_same_determinants(case):
+@pytest.mark.parametrize("device", DEVICES)
+def test_the_same_determinants(case, device):
     """Same set at the same cutoff. block2 walks its own MPS with its own pruning, so this is two
     searches agreeing, not one search checked against itself."""
     _, c, drv, ket = case
-    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF))
+    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device))
     b2_occ, b2_vals = drv.get_csf_coefficients(ket, cutoff=CUTOFF, fci_conv=True, iprint=0)
     theirs = as_map(b2_occ, b2_vals)
 
@@ -134,10 +148,11 @@ def test_the_same_determinants(case):
     )
 
 
-def test_the_same_coefficients(case):
+@pytest.mark.parametrize("device", DEVICES)
+def test_the_same_coefficients(case, device):
     """And the same numbers, up to the overall phase block2 documents."""
     _, c, drv, ket = case
-    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF))
+    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device))
     b2_occ, b2_vals = drv.get_csf_coefficients(ket, cutoff=CUTOFF, fci_conv=True, iprint=0)
     theirs = aligned(ours, as_map(b2_occ, b2_vals))
 
@@ -145,11 +160,12 @@ def test_the_same_coefficients(case):
         assert abs(v - theirs[det]) < 1e-6, f"{det}: ours {v:.9f} vs block2 {theirs[det]:.9f}"
 
 
-def test_block2_agrees_on_our_own_determinant_list(case):
+@pytest.mark.parametrize("device", DEVICES)
+def test_block2_agrees_on_our_own_determinant_list(case, device):
     """`given_dets=` ours, so block2 evaluates exactly the determinants we returned — the
     amplitudes compared with the search taken out of the way."""
     _, c, drv, ket = case
-    occ, coeff = dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF)
+    occ, coeff = dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device)
     ours = as_map(occ, coeff)
     given = ["".join("0ab2"[int(x)] for x in row) for row in occ]
 
@@ -173,11 +189,13 @@ def test_fci_conv_is_our_interleave_sign(case):
     np.testing.assert_array_equal(theirs, ours)
 
 
-def test_our_reference_set_is_block2s_given_dets(case):
+@pytest.mark.parametrize("device", DEVICES)
+def test_our_reference_set_is_block2s_given_dets(case, device):
     """Every determinant of the sector, no cutoff: ours by `reference_set`, block2's by
     ``given_dets`` on its own solve. The coefficients and their weights, down to the smallest."""
     _, c, drv, ket = case
-    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], reference_set=every_determinant(c["norb"], c["nelec"])))
+    occ = every_determinant(c["norb"], c["nelec"])
+    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], reference_set=occ, device=device))
     b2_occ, b2_vals = drv.get_csf_coefficients(ket, cutoff=0.0, given_dets=list(ours), fci_conv=True, iprint=0)
     theirs = aligned(ours, as_map(b2_occ, b2_vals))
 
@@ -189,12 +207,14 @@ def test_our_reference_set_is_block2s_given_dets(case):
     assert abs(sum(v * v for v in theirs.values()) - 1.0) < 1e-10
 
 
-def test_block2_reads_our_mps_as_our_reference_set_does(case):
+@pytest.mark.parametrize("device", DEVICES)
+def test_block2_reads_our_mps_as_our_reference_set_does(case, device):
     """One state, two read-outs: our MPS as a block2 MPS, every determinant through ``given_dets``,
     against our `reference_set`. No solve and no free sign between them, so only rounding."""
     _, c, drv, _ = case
-    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], reference_set=every_determinant(c["norb"], c["nelec"])))
-    mine = to_block2(Mps(c["tensors"], c["bond_qs"]), "OURS")
+    occ = every_determinant(c["norb"], c["nelec"])
+    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], reference_set=occ, device=device))
+    mine = to_block2(Mps(c["tensors"], c["bond_qs"]), f"OURS-{device}")
     b2_occ, b2_vals = drv.get_csf_coefficients(mine, cutoff=0.0, given_dets=list(ours), fci_conv=True, iprint=0)
     theirs = as_map(b2_occ, b2_vals)
 
@@ -203,12 +223,13 @@ def test_block2_reads_our_mps_as_our_reference_set_does(case):
     assert worst < 1e-12, f"one state read two ways differs by {worst:.2e}"
 
 
-def test_block2_searches_our_mps_as_we_do(case):
+@pytest.mark.parametrize("device", DEVICES)
+def test_block2_searches_our_mps_as_we_do(case, device):
     """One state, two searches: our MPS as a block2 MPS, block2's own search at the cutoff against
     ours. The same set, and the coefficients to rounding, sign included."""
     _, c, drv, _ = case
-    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF))
-    mine = to_block2(Mps(c["tensors"], c["bond_qs"]), "OURS-SEARCH")
+    ours = as_map(*dets_from_mps(c["tensors"], c["bond_qs"], coeff_cutoff=CUTOFF, device=device))
+    mine = to_block2(Mps(c["tensors"], c["bond_qs"]), f"OURS-SEARCH-{device}")
     theirs = as_map(*drv.get_csf_coefficients(mine, cutoff=CUTOFF, fci_conv=True, iprint=0))
 
     assert set(theirs) == set(ours), (

@@ -202,6 +202,41 @@ answer matters, run it both ways and compare ⟨S²⟩ as well as the energy.
 
 ---
 
+## Determinants from an `Mps`
+
+`Mps.dets()` reads a stored state back out as its leading determinants; it forwards to
+`gpu_dmrg.mps_dets.dets_from_mps(tensors, bond_qs, ...)`. It runs in Python on the stored tensors,
+not in the engine. [`python/README.md`](../python/README.md) has the details and
+[MPS: determinants, isometries and states](examples/mps.qmd) the reasoning.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-5)                    # host, numpy
+occ, coeff = mps.dets(reference_set=occ)                    # these determinants, no search
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu")      # current CUDA device, through cupy
+rows, coeff = mps.dets(coeff_cutoff=1e-7, device="gpu", packed=True, comm=comm, gather=False)
+```
+
+| parameter | default | meaning |
+|---|---|---|
+| `coeff_cutoff` | `1e-3` | keep every determinant with \|coeff\| above it. `0.0` keeps all; `None` finds a cutoff for `max_dets` |
+| `max_dets` | `None` | at most this many, largest first |
+| `pyscf_encoding` | `False` | `True` returns Python lists: one int per determinant, α bits `0..norb-1`, β bits `norb..2norb-1` |
+| `max_frontier` | `None` | live prefixes the search may hold before it raises |
+| `frontier_bytes` | `None` | bytes the search may hold before it raises; on the device, before it goes on in parts. `None`: 90% of the free memory, the device's on the device |
+| `order` | the MPS's | site k holds orbital `order[k]`; the read-out comes back in orbital order, sign included |
+| `reference_set` | `None` | evaluate these determinants instead of searching: rows as given, no cutoff, `max_dets` refused |
+| `device` | `"cpu"` | `"gpu"` searches on the current CUDA device through cupy (`pip install -e 'python/[gpu]'`). Past `frontier_bytes` it goes on in parts instead of raising. `reference_set` is read there too |
+| `packed` | `False` | `True` returns `(strings uint64 (ndet, 2), coeff)`, PySCF's `(alpha_str, beta_str)` with orbital k at bit k: 24 bytes a determinant. Up to 64 orbitals, not with `pyscf_encoding` |
+| `comm` | `None` | an mpi4py communicator to share the search over. Collective: every rank makes the same call on the same MPS. One GPU per rank with `device="gpu"`. Not with `reference_set` |
+| `gather` | `True` | with `comm`: `True` merges the shares on rank 0 and the other ranks return `None`; `False` leaves each rank its own share, sorted, `max_dets` counted over all ranks |
+
+Returns `(occ, coeff)`: `occ` an `(ndet, norb)` uint8 array of 0/1/2/3 = empty/α/β/both, `coeff`
+in PySCF's convention, largest \|coeff\| first (a reference set comes back in the order given).
+The device and the ranks return the host's determinants, with coefficients to ~1e-16; rows of
+equal \|coeff\| may come in another order.
+
+---
+
 ## Engine gates (the `tuning` dict / `DMRG_*` environment variables)
 
 Every gate exists as an environment variable (read once at run entry) **and** as a `tuning`
