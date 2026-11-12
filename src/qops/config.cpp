@@ -113,7 +113,6 @@ QopsConfig QopsConfig::from_env() {
     c.s_stackgemm = env_tristate("DMRG_QOPS_S_STACKGEMM");
     c.sh_device = env_tristate("DMRG_QOPS_SH_DEVICE");
     c.s_complete = static_cast<int>(env_long("DMRG_QOPS_S_COMPLETE", c.s_complete));
-    c.s_spread = static_cast<int>(env_long("DMRG_QOPS_S_SPREAD", c.s_spread));
     c.form_cache_bytes = env_long("DMRG_QOPS_FORM_CACHE", c.form_cache_bytes);
     c.prof_level_env = static_cast<int>(env_long("DMRG_QOPS_PROF", c.prof_level_env));
     c.stack_budget_doubles = env_long("DMRG_QOPS_STACK_BUDGET", c.stack_budget_doubles);

@@ -2995,11 +2995,7 @@ void comp_PQ_recipe_sys(const RenormBlock& X,
 // filter_sh_recipe (declared in dotblocks_internal.hpp — SHARED by the grow AND the matvec-S GPU
 // forming): drop the S/H (family 3/4) contributions this rank does not own — an A/B (2-index)-sourced
 // contribution belongs to its pair's OWNER rank, one from a replicated source (cre/des/S/H/IX/PX/site
-// pieces) to rank 0 — so every contribution is counted exactly once across ranks. With
-// cfg.s_spread, an S contribution of a single-orbital source belongs to the owner of the (source,
-// output) spin-orbital pair and one of a replicated source to the output's owner: a block has only
-// 2K single-orbital keys, too few to balance many ranks, while the pairs spread like the pair
-// operators. Those ranks read foreign cre/des from the solve's region, which holds all of them. The projected/formed
+// pieces) to rank 0 — so every contribution is counted exactly once across ranks. The projected/formed
 // S/H come out PARTIAL and are completed by a rank merge / device reduce (grow: allreduce_grow_sh —
 // the paper's "communication of Ŝp and Ĥ"; matvec-S: build_comp's S merge). The A/B outputs (family
 // 1/2) are output-filtered in form_and_project_facs_gpu; cre stays replicated-compute. No-op at
@@ -3027,29 +3023,12 @@ void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool 
         }
     for (const auto& kv : X.S.m)
         owner.emplace(&kv.second, qops_s_term_owner(kv.first[0], kv.first[1]));
-    const bool spread = qops_cfg().s_spread != 0;
-    std::unordered_map<const BlockSparseOp*, int> single; // single-orbital source → its spin-orbital
-    if (spread)
-        for (std::size_t a = 0; a < X.e.orbs.size(); ++a)
-            for (int s = 0; s < 2; ++s) {
-                if (a < X.cre.size())
-                    single.emplace(&X.cre[a][s], X.e.orbs[a] * 2 + s);
-                if (a < X.des.size())
-                    single.emplace(&X.des[a][s], X.e.orbs[a] * 2 + s);
-            }
     std::vector<SContrib> kept;
     kept.reserve(recipe.size());
     for (SContrib c : recipe) {
         if (c.family == 3 || c.family == 4) {
             const auto it = owner.find(c.src);
-            int ow = it != owner.end() ? it->second : 0; // replicated source → rank 0
-            if (spread && c.family == 3) {
-                const int out = c.key[0] * 2 + c.key[1]; // S output key {orbital, spin}
-                if (const auto sg = single.find(c.src); sg != single.end())
-                    ow = qops_pair_owner(sg->second, out);
-                else if (it == owner.end())
-                    ow = qops_pair_owner(out, out);
-            }
+            const int ow = it != owner.end() ? it->second : 0; // replicated source → rank 0
             if (ow != mpi.rank) {
                 if (!zero_weight)
                     continue; // DROP (grow: the projection uniformizes the structure)
