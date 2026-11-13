@@ -905,6 +905,7 @@ void prof_emit_summary(const char *label,
                          mi.retained_mb);
     }
     sweep_vram2_report_and_reset();
+    arrival_report_and_reset();
     // Per-collective ledger last: the rows above say how long a phase took, this says how much of
     // that was wire time, how much was waiting for the slowest rank, and what the link delivered.
     comm_ledger_report();
@@ -922,6 +923,66 @@ void sweep_vram2_note(const double mb[9]) {
     g_v2free = g_v2free < 0 ? mb[8] : std::min(g_v2free, mb[8]);
     g_v2any = true;
 }
+namespace {
+double g_arr_last = -1.0;                // time of the last mark (< 0: no open interval)
+double g_arr_step[kArrSteps] = {};       // this bond's step times on this rank
+double g_arr_excess[kArrSteps + 1] = {}; // Σ over the bonds of (max − mean), last entry the total
+int g_arr_bonds = 0;
+} // namespace
+
+void arrival_reset() {
+    if (!cprof_on() || qops_mpi().size <= 1)
+        return;
+    g_arr_last = cprof_now();
+    for (double &v : g_arr_step)
+        v = 0.0;
+}
+void arrival_mark(int step) {
+    if (g_arr_last < 0.0)
+        return;
+    const double t = cprof_now();
+    g_arr_step[step] += t - g_arr_last;
+    g_arr_last = t;
+}
+void arrival_settle() {
+    if (!cprof_on() || qops_mpi().size <= 1)
+        return;
+    const bool open = g_arr_last >= 0.0;
+    if (open)
+        arrival_mark(kArrBuild);
+    double v[kArrSteps + 1], mx[kArrSteps + 1], sm[kArrSteps + 1];
+    v[kArrSteps] = 0.0;
+    for (int i = 0; i < kArrSteps; ++i) {
+        v[i] = open ? g_arr_step[i] : 0.0;
+        v[kArrSteps] += v[i];
+    }
+    for (int i = 0; i <= kArrSteps; ++i)
+        mx[i] = sm[i] = v[i];
+    qops_allreduce_max_doubles(mx, kArrSteps + 1);
+    qops_allreduce_sum(sm, kArrSteps + 1);
+    for (int i = 0; i <= kArrSteps; ++i)
+        g_arr_excess[i] += mx[i] - sm[i] / qops_mpi().size;
+    g_arr_bonds += mx[kArrSteps] > 0.0 ? 1 : 0;
+    g_arr_last = -1.0;
+}
+void arrival_report_and_reset() {
+    if (g_arr_bonds > 0 && qops_mpi().rank == 0)
+        std::fprintf(stderr,
+                     "    [arrival] latest rank's excess over the mean, sum over %d bonds (s): saves %.1f · "
+                     "malloc_trim %.1f · pre-solve (warm start, A/B load) %.1f · bond start (cre/des issue, block "
+                     "loads) %.1f · build to vote %.1f · all steps %.1f\n",
+                     g_arr_bonds,
+                     g_arr_excess[kArrSave],
+                     g_arr_excess[kArrTrim],
+                     g_arr_excess[kArrPre],
+                     g_arr_excess[kArrStart],
+                     g_arr_excess[kArrBuild],
+                     g_arr_excess[kArrSteps]);
+    for (double &v : g_arr_excess)
+        v = 0.0;
+    g_arr_bonds = 0;
+}
+
 void sweep_vram2_report_and_reset() {
     if (g_v2any && qops_mpi().rank == 0)
         std::fprintf(stderr,

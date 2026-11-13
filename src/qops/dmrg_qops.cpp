@@ -819,6 +819,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         if (b != c.K - 2)
             scan(Rb, "Rb");
     }
+    arrival_mark(kArrStart);
     const double tb0 = c.prof ? steady_now() : 0; // start build timing AFTER the OOC loads
     // Free the PREVIOUS bond's matvec device pool (d_op + U/V — idle since its
     // Davidson ended) BEFORE this bond's build: the P/Q forming and the comp-S
@@ -2572,6 +2573,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                               qR); // no solve — Ψ is the transported retained state
                 }
                 else {
+                    arrival_mark(kArrPre);
                     const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
                     bond_e = eb;
                     if (opts.cfg.debug && root)
@@ -2768,7 +2770,9 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 // downloads, plan build) would otherwise be RETAINED by the glibc arena
                 // and stack into a host peak that dwarfs the tiny live set. Cheap (one
                 // madvise walk per bond) and returns the churn before it accumulates.
+                arrival_mark(kArrSave);
                 malloc_trim_if_supported();
+                arrival_mark(kArrTrim);
                 cost_dump_bond(sweep, 'F', b);
                 dropBlock('R', b + 2);
                 bond_line('F', b, bsnap);
@@ -2815,6 +2819,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                               qR); // no solve — frozen transport (see the forward loop)
                 }
                 else {
+                    arrival_mark(kArrPre);
                     const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
                     bond_e = eb;
                     if (opts.cfg.debug && root)
@@ -2946,8 +2951,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
                         guessFbv[0] = psiBv;
                 }
                 saveFreeG("Gb", guessBbv,
-                          b);               // OOC: persist this bond's converged warm-start, free RAM
+                          b); // OOC: persist this bond's converged warm-start, free RAM
+                arrival_mark(kArrSave);
                 malloc_trim_if_supported(); // per-bond trim (see the forward loop)
+                arrival_mark(kArrTrim);
                 cost_dump_bond(sweep, 'B', b);
                 dropBlock('L', b - 1);
                 bond_line('B', b, bsnap);

@@ -15,6 +15,7 @@
 #include "qops/coupled.hpp"   // DotLayout — the flat index of a (block state, dot state) pair
 #include "qops/cuda_gemm.hpp" // qops_nccl_available / gpu_allreduce_host_region — (ws,Vs) share
 #include "qops/mpi.hpp"       // MPI: distribute the per-sector density build + eigh (F3)
+#include "sweep_prof.hpp"     // arrival probe
 
 namespace dmrg {
 
@@ -1213,6 +1214,7 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
         CProfScope _p("pred/share");
         allreduce_dbv_flat(out);
     }
+    arrival_reset();
     return out;
 }
 
@@ -1383,6 +1385,7 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
         CProfScope _p("pred/share");
         allreduce_dbv_flat(out);
     }
+    arrival_reset();
     return out;
 }
 

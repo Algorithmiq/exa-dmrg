@@ -62,6 +62,16 @@ std::size_t dbv_doubles(const DotBlockVec& v);
 void sweep_vram2_note(const double mb[9]);
 void sweep_vram2_report_and_reset();
 
+// Arrival probe (profiling, several ranks): every rank times the steps between the prediction's
+// share, the last collective all ranks leave together, and the next bond's P/Q forming vote, the
+// first one they meet again. At the vote the steps are compared across the ranks: the sum over the
+// bonds of (max − mean) per step is what the latest rank brings to the vote and the others wait for.
+enum ArrivalStep { kArrSave = 0, kArrTrim, kArrPre, kArrStart, kArrBuild, kArrSteps };
+void arrival_reset();
+void arrival_mark(int step); // closes `step`: the time since the previous mark
+void arrival_settle();       // collective: every rank calls it at the vote
+void arrival_report_and_reset();
+
 struct SweepTimers {
     double build = 0, mv = 0, decimate = 0, grow = 0, predict = 0;
     // Measurement-hook wall (the frozen sweep's per-bond RDM/observable evaluation) and its

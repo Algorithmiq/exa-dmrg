@@ -24,6 +24,7 @@
 #include "qops/cuda_gemm.hpp"
 #include "qops/mpi.hpp"     // qops_pair_owner — the per-rank source split
 #include "qops/mpi_ops.hpp" // qops_allreduce_bsops — rank merge of the host partials
+#include "sweep_prof.hpp"   // arrival probe
 
 namespace dmrg {
 
@@ -949,6 +950,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
     const long need = mpi ? ctotal + max_slab + piped_slab_budget() : total;
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
     {
+        arrival_settle();
         CProfScope _v("formPQ/vote");
         qops_allreduce_min(res_vote);
     } // the bond's first blocking rendezvous
@@ -1169,6 +1171,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
     const long need = mpi ? ctotal + max_slab + piped_slab_budget() : total;
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
     {
+        arrival_settle();
         CProfScope _v("formPQ/vote");
         qops_allreduce_min(res_vote);
     } // the bond's first blocking rendezvous
