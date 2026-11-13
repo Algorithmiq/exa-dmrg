@@ -20,6 +20,8 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -28,6 +30,7 @@
 #include "qops/blocksparse.hpp" // kSiteQN — the trivial edge-isometry quantum numbers
 #include "qops/cuda_gemm.hpp"   // gpu_set_device
 #include "qops/mpi.hpp"
+#include "qops/serialize.hpp" // write_blockc/read_blockc — the block-sparse isometry save
 
 namespace dmrg {
 
@@ -452,6 +455,15 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
     std::vector<BlockC> env;
     agree_on([&] { env = trial_env(iso, K, tol); });
 
+    return trial_start_(std::move(env), max_bond, n_sweeps, e_conv, std::move(noise));
+}
+
+double QopsSession::trial_start_(std::vector<BlockC> env,
+                                 int max_bond,
+                                 int n_sweeps,
+                                 double e_conv,
+                                 std::vector<double> noise) {
+    const int K = fd_.norb;
     cleanup(); // at most ONE retained MPS, exactly as compute() does
     st_.K = K;
     st_.n_elec = n_elec_;
@@ -485,6 +497,74 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
     sweeps_done_ = qops_last_sweeps();
     converged_ = qops_last_converged();
     return e;
+}
+
+void QopsSession::save_isometries(const std::string& dir) const {
+    if (session_is_su2(st_))
+        throw std::runtime_error("QopsSession: save_isometries is not available in SU(2) mode yet");
+    if (!st_.valid())
+        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+    if (qops_mpi().rank != 0)
+        return;
+    namespace fs = std::filesystem;
+    const fs::path out(dir), tmp(dir + ".new"), old(dir + ".old");
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp);
+    for (int k = 1; k <= st_.K - 2; ++k) {
+        const BlockC bc = st_.use_ooc ? st_.pager->load_blockc("Ce", k) : st_.CenvBc[static_cast<std::size_t>(k)];
+        if (bc.empty() || bc.sysSide)
+            throw std::runtime_error("QopsSession: save_isometries has no env isometry at site " + std::to_string(k));
+        std::ofstream f(tmp / ("Ce_" + std::to_string(k) + ".bin"), std::ios::binary);
+        write_blockc(f, bc);
+        if (!f)
+            throw std::runtime_error("QopsSession: save_isometries could not write site " + std::to_string(k));
+    }
+    {
+        // Written last: a directory without it is an interrupted save.
+        std::ofstream h(tmp / "chain.txt");
+        h << st_.K << ' ' << st_.n_elec << ' ' << st_.two_sz << '\n';
+        if (!h)
+            throw std::runtime_error("QopsSession: save_isometries could not write " + (tmp / "chain.txt").string());
+    }
+    fs::remove_all(old, ec);
+    if (fs::exists(out))
+        fs::rename(out, old);
+    fs::rename(tmp, out);
+    fs::remove_all(old, ec);
+}
+
+double QopsSession::trial_isometries(const std::string& dir,
+                                     int max_bond,
+                                     int n_sweeps,
+                                     double e_conv,
+                                     std::vector<double> noise) {
+    if (opts_.sym == SymMode::SU2)
+        throw std::runtime_error("QopsSession: trial_isometries is not available in SU(2) mode yet");
+    namespace fs = std::filesystem;
+    const int K = fd_.norb;
+    std::vector<BlockC> env;
+    agree_on([&] {
+        if (n_sweeps < 1)
+            throw std::runtime_error("QopsSession: trial_isometries needs n_sweeps >= 1");
+        std::ifstream h(fs::path(dir) / "chain.txt");
+        int k_saved = -1, n_saved = -1, s_saved = 0;
+        if (!(h >> k_saved >> n_saved >> s_saved))
+            throw std::runtime_error("QopsSession: trial_isometries finds no complete save in " + dir);
+        if (k_saved != K || n_saved != n_elec_ || s_saved != two_sz_)
+            throw std::runtime_error("QopsSession: trial_isometries: the save in " + dir + " is for "
+                                     + std::to_string(k_saved) + " orbitals, N = " + std::to_string(n_saved)
+                                     + ", 2Sz = " + std::to_string(s_saved));
+        env.assign(static_cast<std::size_t>(K), BlockC());
+        for (int k = 1; k <= K - 2; ++k) {
+            std::ifstream f(fs::path(dir) / ("Ce_" + std::to_string(k) + ".bin"), std::ios::binary);
+            env[static_cast<std::size_t>(k)] = read_blockc(f);
+            if (!f || env[static_cast<std::size_t>(k)].empty() || env[static_cast<std::size_t>(k)].sysSide)
+                throw std::runtime_error("QopsSession: trial_isometries cannot read site " + std::to_string(k)
+                                         + " from " + dir);
+        }
+    });
+    return trial_start_(std::move(env), max_bond, n_sweeps, e_conv, std::move(noise));
 }
 
 namespace {

@@ -752,6 +752,40 @@ NB_MODULE(_dmrg_qops, m) {
             "`noise` is compute()'s per-sweep schedule: a trial MPS CHOOSES the starting basin, it "
             "does not give the sweeps a way to leave one.")
         .def(
+            "save_isometries",
+            [](const QopsSession& s, const std::string& dir) {
+                nb::gil_scoped_release rel;
+                s.save_isometries(dir);
+            },
+            nb::arg("dir"),
+            "Write the retained MPS's environment isometries in their stored block-sparse form, one "
+            "file per site under `dir` (replaced as a whole) — the restart point of a run longer "
+            "than one job, where export_isometries()'s dense form does not fit. Only rank 0 writes; "
+            "not collective. Throws without a retained MPS.")
+        .def(
+            "trial_isometries",
+            [](QopsSession& s,
+               const std::string& dir,
+               int max_bond,
+               int n_sweeps,
+               double e_conv,
+               std::vector<double> noise) {
+                double e = 0.0;
+                {
+                    nb::gil_scoped_release rel;
+                    e = s.trial_isometries(dir, max_bond, n_sweeps, e_conv, std::move(noise));
+                }
+                return nb::make_tuple(e, s.discarded_weight());
+            },
+            nb::arg("dir"),
+            nb::arg("max_bond"),
+            nb::arg("n_sweeps"),
+            nb::arg("e_conv") = 0.0,
+            nb::arg("noise") = std::vector<double>(),
+            "trial_mps() from save_isometries()'s files: every rank reads them, and they must come "
+            "from a session of the same orbital count and target. Returns (energy, "
+            "discarded_weight).")
+        .def(
             "overlap",
             [](const QopsSession& s, nb::object a, nb::object b, std::optional<bool> gpu, double tol) {
                 return overlap_of(a, b, &s, gpu ? static_cast<int>(*gpu) : -1, tol);

@@ -180,6 +180,18 @@ public:
                      double tol = 1e-10,
                      std::vector<double> noise = {});
 
+    // The retained MPS's environment isometries in their stored block-sparse form, one file per
+    // site under `dir` (replaced as a whole) — the restart point of a run longer than one job,
+    // where export_isometries()'s dense form no longer fits. Only rank 0 writes; not collective.
+    void save_isometries(const std::string& dir) const;
+    // trial_mps() from save_isometries()'s files: every rank reads them, and they must come from a
+    // session of the same orbital count and target.
+    double trial_isometries(const std::string& dir,
+                            int max_bond,
+                            int n_sweeps,
+                            double e_conv = 0.0,
+                            std::vector<double> noise = {});
+
     // The retained MPS as mps_overlap reads it: in place, through the pager under OOC, nothing
     // copied or densified. Valid until the session's state changes. Throws without one, and on a
     // centre that is not at a chain end.
@@ -228,6 +240,8 @@ public:
     bool has_mps() const { return st_.valid(); }
 
 private:
+    // The common tail of the trial starts: the environment isometries become the retained state.
+    double trial_start_(std::vector<BlockC> env, int max_bond, int n_sweeps, double e_conv, std::vector<double> noise);
     void ensure_measured(); // the post-run forward measurement pass (see session.cpp)
     // Transport the retained Ψ across every bond, in whichever direction matches the retained
     // chain end, calling visit(psi, b) once per bond. The legacy walk behind the measurement
