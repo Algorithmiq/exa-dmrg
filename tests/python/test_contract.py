@@ -580,6 +580,18 @@ class Shortcuts(unittest.TestCase):
             self.assertIsInstance(mc, cls)
             self.assertIsInstance(mc.fcisolver, DMRGCI)
 
+    def test_the_spin_line_goes_on_unrestricted_objects_only(self):
+        """`_SpinSquareLogged` is on a U-CAS object and not a restricted one, and a scanner
+        copy keeps it (#43)."""
+        for factory in (DMRGCASCI, DMRGSCF):
+            with self.subTest(factory=factory.__name__):
+                u, r = factory(self.uhf, NORB, (2, 2)), factory(self.rhf, NORB, 4)
+                self._drop_chkfile(u)
+                self._drop_chkfile(r)
+                self.assertIsInstance(u, gpu_dmrg_scf._SpinSquareLogged)
+                self.assertNotIsInstance(r, gpu_dmrg_scf._SpinSquareLogged)
+                self.assertIsInstance(u.as_scanner(), gpu_dmrg_scf._SpinSquareLogged)
+
     def test_casci_without_a_chkfile_attribute_does_not_raise(self):
         """Regression: `_install` used `mc.chkfile` unguarded and CASCI/UCASCI have no
         such attribute, so every DMRGCASCI construction died with AttributeError."""
@@ -630,6 +642,9 @@ class SyncHookInstall(unittest.TestCase):
         def Get_size(self):
             return self._size
 
+        def Get_rank(self):
+            return 0
+
         def bcast(self, obj, root=0):  # noqa: ARG002
             return obj
 
@@ -641,9 +656,9 @@ class SyncHookInstall(unittest.TestCase):
         cls.mol = gto.M(atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0)
         cls.mf = scf.RHF(cls.mol).run()
 
-    def mc(self, comm):
+    def mc(self, comm, factory=DMRGSCF):
         with mock.patch.dict(os.environ, {}, clear=True):  # no launcher, anywhere
-            mc = DMRGSCF(self.mf, NORB, 4, solver_kwargs={"comm": comm})
+            mc = factory(self.mf, NORB, 4, solver_kwargs={"comm": comm})
         path = getattr(mc, "chkfile", None)
         if path and path != getattr(mc._scf, "chkfile", None) and os.path.isfile(path):
             self.addCleanup(os.remove, path)
@@ -651,18 +666,68 @@ class SyncHookInstall(unittest.TestCase):
 
     def test_an_explicit_communicator_installs_them_with_no_launcher(self):
         mc = self.mc(self.Comm(2))
-        self.assertIn("rotate_orb_cc", vars(mc), "_sync_micro_ did not install (#27)")
+        self.assertIsInstance(mc, gpu_dmrg_scf._RotateSynced, "_sync_micro_ did not install (#27)")
+        self.assertIsInstance(mc, gpu_dmrg_scf._FinalizeSynced, "_sync_macro_ did not install")
         self.assertIn("callback", vars(mc), "_sync_macro_ did not install")
 
     def test_a_size_one_communicator_is_serial(self):
         """The documented way to run a single-rank reference inside a bigger job. Nothing to
         synchronize, so nothing is wrapped."""
         mc = self.mc(self.Comm(1))
-        self.assertNotIn("rotate_orb_cc", vars(mc))
+        self.assertNotIsInstance(mc, gpu_dmrg_scf._RotateSynced)
+        self.assertNotIn("callback", vars(mc))
 
     def test_no_communicator_and_no_launcher_is_serial(self):
         mc = self.mc(None)
-        self.assertNotIn("rotate_orb_cc", vars(mc))
+        self.assertNotIsInstance(mc, gpu_dmrg_scf._RotateSynced)
+
+
+class SyncHooksFollowACopy(unittest.TestCase):
+    """#43: the sync hooks run on the copy ``as_scanner()`` or ``density_fit()`` makes."""
+
+    Comm = SyncHookInstall.Comm
+    mc = SyncHookInstall.mc
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mol = gto.M(atom="H 0 0 0; H 0 0 .9; H 0 0 1.8; H 0 0 2.7", basis="sto-3g", verbose=0)
+        cls.mf = scf.RHF(cls.mol).run()
+
+    def test_a_scanner_finalizes_itself(self):
+        scan = self.mc(self.Comm(2), DMRGCASCI).as_scanner()
+        scan.verbose = 0
+        scan.e_tot = scan.e_cas = 0.0  # set by a solve; the original's stay None
+        synced = []
+        with mock.patch.object(gpu_dmrg_scf, "sync_orbitals", side_effect=synced.append):
+            scan._finalize()
+        self.assertEqual(len(synced), 1)
+        self.assertIs(synced[0], scan)
+
+    def test_a_scanner_rotates_its_own_orbitals(self):
+        scan = self.mc(self.Comm(2)).as_scanner()
+        seen = []
+
+        def rota(casscf, *a, **k):
+            seen.append(casscf)
+            yield "step"
+
+        with mock.patch.object(mcscf.mc1step.CASSCF, "rotate_orb_cc", rota):
+            self.assertEqual(list(scan.rotate_orb_cc()), ["step"])
+        self.assertEqual(len(seen), 1)
+        self.assertIs(seen[0], scan)
+
+    def test_density_fit_keeps_both_hooks(self):
+        mc = self.mc(self.Comm(2)).density_fit()
+        self.assertIsInstance(mc, gpu_dmrg_scf._RotateSynced)
+        self.assertIsInstance(mc, gpu_dmrg_scf._FinalizeSynced)
+
+    def test_the_stock_helpers_stay_pyscf_s(self):
+        """`StockPyscfHelpers` on a multi-rank object: the hooks shadow none of the helpers."""
+        for factory in (DMRGCASCI, DMRGSCF):
+            cls = type(self.mc(self.Comm(2), factory))
+            for name in StockPyscfHelpers.STOCK:
+                with self.subTest(factory=factory.__name__, helper=name):
+                    self.assertTrue(getattr(getattr(cls, name), "__module__", "").startswith("pyscf"))
 
 
 class SyncMicroUnderMpi(unittest.TestCase):
@@ -686,10 +751,13 @@ class SyncMicroUnderMpi(unittest.TestCase):
             return obj if self.rank == root else self.reply
 
     def mc(self, comm, rota):
-        mc = mock.Mock(spec=["fcisolver", "rotate_orb_cc"])
+        class Stock:  # a class to install the hook on
+            def rotate_orb_cc(self, *a, **k):
+                return rota(*a, **k)
+
+        mc = Stock()
         mc.fcisolver = mock.Mock(spec=["comm"])
         mc.fcisolver.comm = comm
-        mc.rotate_orb_cc = rota
         return gpu_dmrg_scf._sync_micro_(mc)
 
     def test_a_failure_on_rank_0_raises_there(self):
