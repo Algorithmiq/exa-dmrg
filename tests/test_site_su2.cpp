@@ -1,0 +1,77 @@
+// The centre site's reduced operator table: it equals the oracle's ref/dot_reduced.json entry by
+// entry, its sectors are the SU(2) dot multiplets of the symmetry seam, and the one-orbital
+// Hamiltonian reproduces the oracle's per-orbital H of H4 (ref/h4_reduced.json).
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+#include "common/fcidump.hpp"
+#include "common/symmetry.hpp"
+#include "qops/site_su2.hpp"
+#include "su2_ref.hpp"
+#include "test_util.hpp"
+
+using namespace dmrg;
+
+namespace {
+
+void cmp(const char* label, const ReducedOp& op, const su2ref::Value& want) {
+    const su2ref::ReducedOp w = su2ref::reduced_op(want);
+    CHECK(op.two_k == w.two_k);
+    CHECK(op.dn == w.dn);
+    CHECK(op.blocks.size() == w.blocks.size());
+    for (const auto& [key, m] : op.blocks) {
+        const su2ref::Sector bra{key.first.n, key.first.two_sz}, ket{key.second.n, key.second.two_sz};
+        const auto it = w.blocks.find({bra, ket});
+        CHECK(it != w.blocks.end());
+        if (it == w.blocks.end()) {
+            std::printf("  %s: block (%d,%d)<-(%d,%d) missing from the oracle\n",
+                        label,
+                        bra.n,
+                        bra.two_s,
+                        ket.n,
+                        ket.two_s);
+            continue;
+        }
+        CHECK(m.rows() == 1 && m.cols() == 1); // one multiplet per single-orbital sector
+        CHECK_CLOSE(m(0, 0), it->second[0][0], 1e-13);
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const SiteSU2& s = site_su2();
+
+    // The sectors are the dot multiplets the seam reports in SU(2) mode, in the same order.
+    set_sym_mode(SymMode::SU2);
+    CHECK(static_cast<int>(s.secs.size()) == n_dot_states());
+    for (int a = 0; a < n_dot_states() && a < static_cast<int>(s.secs.size()); ++a) {
+        CHECK(s.secs[static_cast<std::size_t>(a)].q == dot_qn(a));
+        CHECK(s.secs[static_cast<std::size_t>(a)].len == 1);
+    }
+    set_sym_mode(SymMode::U1);
+
+    su2ref::Value t;
+    if (su2ref::load("dot_reduced.json", t)) {
+        cmp("cre", s.cre, t["cre"]);
+        cmp("des", s.des, t["des"]);
+        cmp("a0", s.a0, t["a0"]);
+        cmp("b0", s.b0, t["b0"]);
+        cmp("b2", s.b2, t["b2"]);
+    }
+
+    // The table is built once and handed out by reference.
+    CHECK(&site_su2() == &s);
+
+    if (argc > 1 && su2ref::load("h4_reduced.json", t)) {
+        const FCIDUMP fd = read_fcidump(argv[1]);
+        const Integrals ints{&fd};
+        for (int p = 0; p < 4; ++p)
+            cmp("h",
+                site_su2_hamiltonian(ints.h(p, p), ints.v(p, p, p, p)),
+                t["site"]["orbitals"][std::to_string(p)]["h"]);
+    }
+    return dmrg_test::summary();
+}

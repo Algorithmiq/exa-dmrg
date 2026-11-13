@@ -11,7 +11,8 @@ gradients, scanners — then works unchanged, with an MPS where the CI vector us
 
 It is pure Python —
 [`python/gpu_dmrg/scf.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/gpu_dmrg/scf.py)
-is the whole interface, with `utils`, `ci_to_mps`, `ci_guess` and `analysis` beside it in the
+is the whole interface, with `utils`, `ci_to_mps`, `ci_guess`, `analysis`, `mps_io` and
+`mps_state` beside it in the
 `gpu_dmrg` package for what is not part of the fcisolver contract (see `python/README.md` for
 the split);
 the compute lives in the `_dmrg_qops` extension documented in [Python API](api.md). The backend
@@ -161,7 +162,7 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 DMRG represents a 1D chain, so the bond dimension needed at a cut is set by the entanglement
 *across* that cut, and strongly entangled orbitals placed far apart are expensive. Orbital order
 is not physics — the exact CI energy is invariant under a permutation — so any gain at fixed
-`max_bond` is free. This engine has no ordering concept of its own: the chain order **is** the
+`max_bond` is free. This engine has no ordering concept of its own: the site order **is** the
 integral index order, so `DMRGCI` permutes `h1e`/`eri` before building the session and pulls
 every result back afterwards.
 
@@ -187,7 +188,7 @@ clearly not a free substitute for the MI, having bought a fifth of what the MI b
 `mutual_information` are all returned in **your** orbital order, so a reordered run is a drop-in
 replacement. `ab_ovlp` goes the other way — you supply it in your order and the solver permutes
 it in. The one thing you must not do is read `mc.mo_coeff` against un-pulled-back results from
-somewhere else: a CASSCF orbital gradient built in the chain order is not an approximation, it
+somewhere else: a CASSCF orbital gradient built in the site order is not an approximation, it
 is a different molecule, and nothing about the shapes or traces would show it. That pull-back is
 what `tests/python/test_orbital_reordering.py` gates, element for element against a canonical
 run at the exact-CI bond dimension.
@@ -222,7 +223,7 @@ mc = gpu_dmrg_scf.DMRGSCF(mf, ncas, nelecas, max_bond=64)
 mc.fcisolver.mps_restart = True
 ```
 
-What carries over is only the **isometry chain** — the shape of the MPS. The renormalized
+What carries over is only the **isometries** — the shape of the MPS. The renormalized
 operator blocks *cannot* carry over: they were renormalized against the previous
 macroiteration's orbitals, and reusing them would silently mix two Hamiltonians into one energy.
 So the engine rebuilds them from the rotated integrals and takes the isometries as given
@@ -250,7 +251,8 @@ twice, identical but for the flag:
 `examples/python/mps_restart.py` runs both halves of that — the engine call directly, then the
 same DMRGSCF with and without the flag — on a cell sized for about two minutes. The state never
 leaves the process there; `examples/python/mps_export_trial.py` is the other half, taking the
-chain out through `export_mps()` to a file and back in through `trial_mps()` on a fresh session.
+isometries out through `export_isometries()` to a file and back in through `trial_mps()` on a fresh
+session.
 
 ::: {.callout-warning title="Off by default: on a hard cell the trial costs accuracy"}
 Take the energies in that table with care. A full-CASSCF comparison confounds two things, the
@@ -284,7 +286,7 @@ to $10^{-6}$. The numbers are in @sec-noise; the default stays off.
 
 A restart is refused automatically whenever it would be meaningless: a different active space,
 a different spin sector, or a **changed orbital order** (@sec-reorder). That last one matters —
-chain site $i$ holds orbital `_order[i]`, so a re-derived permutation makes every retained
+site $i$ holds orbital `_order[i]`, so a re-derived permutation makes every retained
 isometry describe a different orbital with the dimensions still lining up. Nothing downstream
 would catch it, so the solver refuses rather than checks.
 :::
@@ -309,7 +311,13 @@ list:
 | `[((alpha_str, beta_str), coeff), ...]` | an external selected-CI solver (Dice/Arrow), or a hand-built guess |
 | `(occ, coeff)` | the same list as an `(ndet, ncas)` uint8 occupation array of `0/1/2/3` |
 | a dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
-| an isometry chain | `Dmrg.export_mps()` output, or `ci_to_mps.dets_to_chain(...)` |
+| an `Mps` | `Mps.load(path)`, `solver.export_state()`, or `Mps.from_isometries(drv.export_isometries(), norb)` |
+
+Raw `(C, block_qn, kept_qn)` triples are **not** accepted, and passing them raises pointing at
+`Mps.from_isometries`. They carry no record of the orbital order they were built under, so one
+exported from a `reorder`ed run describes a different orbital at every site while every dimension
+still lines up. `Mps` carries the order (`mps.order`), and the solver warns only when it actually
+disagrees with the run's.
 
 The two determinant encodings are the same wavefunction — coefficients in PySCF's spin-grouped
 convention either way — and differ only in reach. **The bit-string form tops out at 64
@@ -317,7 +325,7 @@ orbitals, and at 63 through PySCF**, whose `cistring.addrs2str` refuses `norb >=
 whose `make_strings` returns occupation *lists* above it; passing a wider one warns. The
 occupation array has no width limit, and is what an external SCI code emits anyway.
 
-PySCF's own `ci0` argument accepts the same five and overrides the attribute for one call. It is
+PySCF's own `ci0` argument accepts the same forms and overrides the attribute for one call. It is
 **ignored** when it is anything else, because CASSCF hands `mc.ci` straight back as `ci0` and for
 this solver that is an opaque token — raising would make `ci_guess` unusable under CASSCF, which
 is where it matters most.
@@ -334,16 +342,16 @@ where FCI is an exact reference: the determinant list, the check that the MPS bu
 the CISD wavefunction (same energy to 1e-13 — the only check that sees the sign conventions), the
 trial engine call against a cold one, and both ways of supplying the guess.
 
-With `reorder` active (@sec-reorder) the guess is permuted into chain order automatically,
+With `reorder` active (@sec-reorder) the guess is permuted into site order automatically,
 carrying the fermionic sign. That sign is not decoration: determinants name *orbitals* and the
-chain names *sites*, and dropping it leaves every dimension correct while every site describes a
+MPS names *sites*, and dropping it leaves every dimension correct while every site describes a
 different orbital. On N₂/STO-3G it moves the energy by 1.6e-01 Ha.
 
 #### The trial's bond dimension {.unnumbered}
 
 `ci_guess_bond` is **the trial run's warm-up dimension**, not an internal detail of the
 conversion. The trial-start path adopts each supplied isometry verbatim instead of deriving one from
-a block-Hamiltonian eigenbasis, so the chain's bond dimensions *are* the environment block
+a block-Hamiltonian eigenbasis, so the guess's bond dimensions *are* the environment block
 dimensions and **`warmup_bond` does not apply**.
 
 It defaults to `max_bond`, not to `warmup_bond`, which is the less obvious choice and worth the
@@ -356,7 +364,7 @@ Nor is the wider cap usually expensive, because a CI wavefunction's exact MPS ra
 even binding.
 
 It is a **hard** cap: a tie among singular values degenerate across sectors used to push the kept
-count past it, which made the chain's shape depend on 1e-16 differences between two sources of
+count past it, which made the guess's shape depend on 1e-16 differences between two sources of
 the same CI vector. The sweeps still run at `max_bond` either way; only the starting basis is
 the trial's.
 
@@ -377,10 +385,10 @@ budget bounds the conversion's cost and memory but says nothing about what it co
 compose — threshold first, then budget.
 
 Dropping determinants is not free, and it is *not* absorbed by the later SVD truncation: measured,
-the fidelity loss against the untruncated chain is exactly **half the coefficient weight dropped,
+the fidelity loss against the untruncated state is exactly **half the coefficient weight dropped,
 independent of `ci_guess_bond`**. It is still usually the right trade for a trial. On C₂H₄/cc-pVDZ
 CISD the top 5000 of 20543 determinants carry 99.69 % of the weight, costing $1.5\times10^{-3}$ in
-fidelity where the chain's own truncation at $M = 50$ already costs $2.1\times10^{-2}$.
+fidelity where the state's own truncation at $M = 50$ already costs $2.1\times10^{-2}$.
 
 Conversion cost is linear in the determinant count and in the bond dimension — 1.39 M
 determinants over 80 orbitals convert in 34 s, with a peak buffer of 3.4 GB at $M = 100$. That
@@ -411,7 +419,7 @@ the CISD of the *current* active space is always a fresh, cheap, and relevant gu
 
 ::: {.callout-note title="Where the guess and the restart meet"}
 They never compete. `ci_guess` is only consulted on the branch that would otherwise start cold,
-so once a run has a retained MPS and `mps_restart` is on, the retained chain wins.
+so once a run has a retained MPS and `mps_restart` is on, the retained state wins.
 :::
 
 ### Perturbative noise {#sec-noise}
@@ -513,15 +521,49 @@ schedule stays at $\langle \hat S^2\rangle = 0$ and improves slightly ($+3.63\ti
 noiseless, $+3.45\times10^{-3}$ with the schedule). The two engines agree to within
 $3\times10^{-4}$ on this cell *without* noise, so what differs is the noise, not the solver.
 
-One difference is a natural suspect but is not yet demonstrated: block2's perturbative noise
-enriches the density matrix, whereas this engine's does that **and** jitters the Davidson guess
+The difference that was suspected when this was filed is now measured. Block2's perturbative
+noise enriches the density matrix; this engine's does that **and** jitters the Davidson guess
 (the half that exists because a ρ-side term cannot move a solve whose residual is already zero).
-The jitter perturbs $\Psi$ itself and conserves only $(N, 2S_z)$, so it can inject quintet
-character directly, where a density term only widens the basis. Isolating the two halves needs
-a kill switch the engine does not currently expose.
+Only the jitter perturbs $\Psi$ itself, conserving $(N, 2S_z)$ and nothing else, and the
+`noise_jitter` gate — which drops the jitter and keeps the density enrichment, i.e. block2's
+noise model — puts the quintet squarely on it:
 
-Until that is settled: `noise` is off by default, and on a cell that matters, run it once with
-and once without and compare $\langle \hat S^2\rangle$ as well as the energy.
+| N2/cc-pVDZ CAS(10,10), $M = 64$, cold `compute()` | $E - E_\text{exact}$ | $\langle \hat S^2\rangle$ |
+|---|---|---|
+| no schedule | $+3.365\times10^{-3}$ | 0.00 |
+| schedule, both halves | $+2.929\times10^{-2}$ | 6.00 |
+| schedule, density half only | $+4.498\times10^{-3}$ | 0.00 |
+
+Dropping the jitter removes the quintet and recovers 24.8 mHa. (It does not fully replace the
+noiseless run: that cell then fails to converge within 30 sweeps, $|dE| = 6.7\times10^{-6}$, and
+sits slightly above the noiseless $+3.4\times10^{-3}$.)
+The noiseless fixed point of this truncated cell is not stable across builds: the same cold run
+can also end in a septet ($+7.7\times10^{-2}$, $\langle \hat S^2\rangle = 12$), while the two
+schedules reproduce the table to a few tenths of a mHa.
+
+The jitter cannot simply be deleted, though, because on the cells the schedule exists for it is
+the half that reaches CASCI:
+
+| cell | noiseless | both halves | density only |
+|---|---|---|---|
+| OH CAS(6,7), $bd$ = 16 / 40 | $+2.641\times10^{-3}$, trapped | CASCI | $+2.641\times10^{-3}$, the noiseless number |
+| O2 STO-3G CAS(8,6), $bd$ = 8 | $+2.211\times10^{-1}$, second eigenstate | CASCI | $+2.9\times10^{-3}$ |
+| O2 STO-3G CAS(8,6), $bd$ = 10 | $+2.211\times10^{-1}$, second eigenstate | CASCI | CASCI |
+
+On the OH band the density enrichment alone changes *nothing*, which is what a residual-zero
+solve predicts and why the jitter was added. On the O2 cell it does leave the excited state, but
+at $bd$ = 8 it stops 2.9 mHa short of CASCI. A truncated cell is no test of
+either half: on N2 STO-3G at $bd$ = 8 the schedule lands above or below the noiseless run
+depending on the orbital order and the integral bytes (issue #15).
+
+So the remedy is to narrow the jitter to the solves that are actually stalled, not to remove
+it; a solve that converges in one Davidson iteration
+has accepted its transported guess untouched and is precisely the case the jitter was written
+for, while a solve that is already moving is the case where it only selects a basin.
+
+Until that lands: `noise` is off by default, and on a cell that matters, run it once with and
+once without and compare $\langle \hat S^2\rangle$ as well as the energy. `noise_jitter = 0` is
+available as a third position — it is the weaker escape, but it cannot make a quintet.
 
 ::: {.callout-warning title="Escaping a trap is not detecting one"}
 `analyze_convergence` still cannot see this trap — the schedule removes it, nothing here got
@@ -685,6 +727,70 @@ Two reasons it is the session and not the fcisolver:
   ~1e-8 under threaded BLAS), so re-deriving integrals per rung puts every rung on a slightly
   different Hamiltonian. Computing them once is the only way a ladder compares like with like.
 
+## Storing an MPS {#sec-mps-io}
+
+`mps_io` is the file format and `mps_state.Mps` the object over it — pure numpy, so an MPS can
+be written, read and inspected on a machine with neither pyscf nor the extension.
+Neither is part of the fcisolver contract: `mps_restart` (@sec-restart) keeps a state *inside* a
+process, and this is how one leaves it.
+
+```python
+from gpu_dmrg.mps_state import Mps
+
+mps = Mps.from_engine(drv)                 # the engine's own converged state
+mps = Mps.from_ci(dets, ncas, Dmax=64)     # ... or one built from a CI wavefunction
+mps.save('n2.mps.npz')
+
+iso = Mps.load('n2.mps.npz').isometries()    # another process, a fresh session
+e, dw = drv.trial_mps(iso, max_bond=64, n_sweeps=4)
+```
+
+**Block-sparse, because the symmetry already says most of the array is zero.**
+$q_\text{left} = q_\text{phys} + q_\text{right}$, so a left sector plus a physical index fixes the
+right sector and everything outside that is exactly zero. The file holds the charge-allowed blocks
+plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header. On CISD states that is
+10–17% of the dense elements, and the round trip is bit-exact.
+
+**Whether an MPS can be measured is a fact about where it came from, so it is recorded rather
+than inferred.** There are two engine routes and they are not interchangeable. `export_isometries()`
+gives the environment isometries — sites $1..K-2$, no edges, and not the retained centre: that
+is a trial start and it stores, but it is not a wavefunction, so `to_fcivec()` and `amplitude()` refuse it
+(`origin` `engine-env`, and the constructor is `Mps.from_isometries`, named for what it holds).
+`export_state()` adds the two-site centre, and `Mps.from_engine()` turns that into an `engine`
+state which measures like a CI-built one. The refusal is on `origin` rather than on the site count
+because a hand-completed basis would pass a site count and still not be a state;
+`is_measurable` answers it without raising.
+
+The two routes are alternatives, not steps: a centre cannot be attached to an exported basis,
+because the centre at bond 0 spans orbitals 0 *and* 1, so a state's site 1 **is** the centre while
+its site 1 is an isometry onto the truncated basis of orbitals $1..K-1$. `export_state()`
+therefore ships its own isometries — the sites the centre does not cover — rather than reusing the
+other one.
+
+**Which isometry side is fresh depends on the parity of the sweep count**, and `from_engine`
+absorbs that so callers do not have to. A sweep half updates one side and leaves the other
+belonging to the previous half: an odd `n_sweeps` ends going forward, leaving the centre at bond
+$K-2$ and the *system* side fresh, which is left-canonical; an even one ends backward, centre at
+bond 0, *environment* side fresh, already right-canonical. The left-canonical case is re-gauged
+by a sweep of per-sector SVDs, so what comes back is the same right-canonical form either way.
+
+What makes the export exact is that a retained centre always sits at an **end**, where the
+side not exported is empty rather than stale. Transporting the centre along the chain would go
+through the driver's White prediction — a starting guess projected onto the retained bases, not a
+change of gauge — so `export_state()` refuses a centre anywhere else instead of returning a
+projection.
+
+`to_fcivec()` walks every site once per $(\alpha, \beta)$ string pair — 4,900 pairs in 0.13 s,
+63,504 in 13 s — so it is capped at 100,000 pairs; `max_dim=` overrides, `fci_dim()` is the number.
+Past that the answer is sampling, which is the one piece still missing: it needs amplitudes, and
+amplitudes needed every site.
+
+[MPS: determinants, isometries and states](examples/mps.qmd) is this section as prose, with what
+each of the three things is and which one measures; `examples/python/mps/` runs it, eight short
+examples on one cell. `python/README.md` has the free functions, the header contents and what
+truncation costs at each bond dimension. Gates:
+`ctest -R 'mps_io|mps_state|mps_engine_state'`.
+
 ## Checking a run before you trust it
 
 Call `analyze_convergence(mc)` after `kernel()`. It collects every partial indicator that exists
@@ -766,8 +872,8 @@ Deliberately out, all by design:
 | `nroots > 1`, state-average, state-specific | raises | single-root engine (but `state_average_mix_()` with one root per solver works) |
 | point-group symmetry | ignored, warned once | no irrep gate in `qops` |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine |
-| in-process MPS restart | supported, opt-in | `mps_restart`, @sec-restart — a CASSCF macroiteration reuses the previous chain instead of warming up cold |
-| dmrgscf's `fullrestart` | not implemented | that restarts from block2's MPS **files**; `export_mps()` hands the chain to Python, but there is no portable on-disk format in C++ |
+| in-process MPS restart | supported, opt-in | `mps_restart`, @sec-restart — a CASSCF macroiteration reuses the previous isometries instead of warming up cold |
+| dmrgscf's `fullrestart` | not implemented | that restarts from block2's MPS **files**; `export_isometries()` hands them to Python, but there is no portable on-disk format in C++ |
 | `noise` | supported | per-sweep schedule, @sec-noise — deterministic (no RNG), so bit-reproducibility survives |
 | `twodot_to_onedot` | n/a | two-site only |
 | S²-adapted (SU(2)) solve | never | SZ only — $\langle \hat S^2\rangle$ is *measured*, not imposed |
@@ -818,9 +924,12 @@ Install, troubleshooting and the full validation record are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md) and
 [`python/VALIDATION.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/VALIDATION.md).
 Runnable examples — plain CASCI/CASSCF, a defined `caslst`, spin multiplicities, a UHF-based
-`UCASSCF`, a PySCF-vs-GPU comparison, and for the two starting guesses `mps_restart.py`,
+`UCASSCF`, a PySCF-vs-GPU comparison, and for the starting guesses `mps_restart.py`,
 `mps_export_trial.py` and `ci_guess_cisd.py` — live in
-[`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python).
+[`examples/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python), with MPS
+storage in
+[`examples/python/mps/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python/mps)
+and all of them indexed under [Examples](examples/index.qmd).
 The gates are
 [`tests/python/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/tests/python).
 :::

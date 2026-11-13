@@ -55,7 +55,8 @@ class MeasureSweep {
 public:
     MeasureSweep(bool enabled, int K, bool uhf = false);
     bool enabled() const { return on_; }
-    void bond(const DotBlockVec& psi, const RenormBlock& Lb, int b);
+    // sys_stash: the device context that holds Lb's stubbed B_ii (see MeasureHook::sys_stash).
+    void bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, const GpuBondCtx* sys_stash = nullptr);
     void finish();
 
 private:

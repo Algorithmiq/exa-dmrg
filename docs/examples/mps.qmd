@@ -1,0 +1,165 @@
+---
+title: "MPS: determinants, isometries and states"
+---
+
+Three things in this codebase are all "an MPS", and confusing them is the easiest way to get a
+plausible number that means nothing. This page says what each one is, which one you can measure,
+and which example runs it.
+
+Runnable versions of everything here live in
+[`examples/python/mps/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/python/mps) —
+short, one idea each, all on H2O/STO-3G with every orbital active so pyscf's own CISD and FCI are
+independent references.
+
+## What is what
+
+**A determinant list** is the interchange format on the way in. Occupations `0/1/2/3` =
+empty / α / β / doubly, one row per determinant, plus a coefficient each. An SCI code's output
+(Dice, Arrow), an internal CISD and a hand-written guess are the same object from here on, so
+they share every line of code below this point — and therefore every test.
+
+**Isometries** are the engine's exchange form: one truncation matrix per site, sites $1..K-2$,
+in the layout `Dmrg.trial_mps()` consumes and `Dmrg.export_isometries()` emits. They are a change
+of basis, and a detail of the binding rather than a currency — everything above passes an `Mps`,
+and `isometries()` is called at the one call that needs the triples. They also carry no record of
+the orbital order they were built under, which is why `ci_guess` takes an `Mps` and refuses raw
+triples.
+
+**A state** is a wavefunction — every site present, the amplitudes included. `to_fcivec()` and
+`amplitude()` work on one.
+
+## They are all MPS. Only one thing separates them
+
+Same tensors `T[l, n, r]`, same $(N, 2S_z)$ table per bond, same right-canonical form, same file
+on disk. One class, `mps_state.Mps`, covers all of it, and everything structural — `isometries()`,
+`save()`, `sparsity()`, `canonical_error()`, `bond_dims` — works on any of them.
+
+What differs is whether the collection is a wavefunction or a frame of isometries, and **that is
+not visible in the tensors**. So it is recorded rather than inferred:
+
+| `origin` | built by | is | measures |
+|---|---|---|---|
+| `ci` | `Mps.from_ci(dets, norb)` | the whole wavefunction | yes |
+| `engine` | `Mps.from_engine(drv)` | the retained state, centre included | yes |
+| `engine-env` | `Mps.from_isometries(drv.export_isometries(), norb)` | isometries, sites $1..K-2$ | **no** |
+
+`is_measurable` answers it without raising, and only the two operations that genuinely need a
+wavefunction are gated at all.
+
+::: {.callout-note title="Why isometries cannot be promoted to a state"}
+Site 0 is missing, and site 0 is the amplitudes. It cannot be derived from the rest: the
+isometries fix an orthonormal **frame**, and any unit vector of coefficients on bond 1 gives a
+valid, normalized, right-canonical state in that frame. Infinitely many states share one frame,
+so the frame cannot say which was meant.
+
+Nor can a centre simply be attached. The retained centre at bond 0 spans orbitals 0 *and* 1, so a
+state's site 1 **is** the centre, while an exported site 1 is an isometry onto the truncated basis
+of orbitals $1..K-1$ — same site, different objects. That is why `export_state()` ships its own
+isometries (the sites the centre does not cover) rather than reusing `export_isometries()`'s.
+:::
+
+So there are three ways to get a state, and they are not the same operation:
+
+| you have | you get |
+|---|---|
+| isometries | a basis — a subspace, no state |
+| isometries + the centre (`export_state()`) | **the** state, exactly |
+| isometries + a Hamiltonian + a sweep (`trial_mps()`) | *a* state, re-derived in that basis |
+
+The third is the trial-start path, and it is why a basis is worth storing at all. After a converged
+run on the same Hamiltonian it lands very close to the original; on a rotated one it deliberately
+gives you a different state, which is the CASSCF macroiteration case.
+
+## The storage format
+
+Block-sparse, because the symmetry already says most of the array is zero:
+$q_\text{left} = q_\text{phys} + q_\text{right}$, so a left sector plus a physical index fixes the
+right sector and everything outside that is exactly zero. The file holds the charge-allowed blocks
+plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header — numpy only, no new
+dependency. On CISD states that is 13–20% of the dense elements, and the round trip is bit-exact.
+
+```python
+from gpu_dmrg.mps_state import Mps
+
+mps = Mps.from_ci(dets, norb, Dmax=64)
+mps.save('h2o.mps.npz', source='CISD')     # extra keywords go into the header verbatim
+back = Mps.load('h2o.mps.npz')
+```
+
+`examples/python/mps/00-save_and_load.py` and `01-inspect_a_file.py`.
+
+## What truncation costs
+
+Same wavefunction stored at a series of `Dmax` (`03-truncation_cost.py`). The energy error tracks
+the discarded weight, the file grows with the bond dimension, and the **fill barely moves**:
+which blocks exist is decided by $(N, 2S_z)$ conservation, not by how hard you truncate, so
+truncation makes the blocks smaller rather than fewer.
+
+## Getting the engine's own state
+
+`export_isometries()` gives the basis; `export_state()` adds the retained two-site centre, and
+`Mps.from_engine()` assembles it (`06-export_the_engine_state.py`).
+
+The one subtlety is that a sweep half updates one isometry side and leaves the other belonging to
+the previous half, so **which side is fresh depends on the parity of the sweep count**: an odd
+`n_sweeps` ends going forward, leaving the centre at bond $K-2$ and the *system* side fresh,
+which is left-canonical; an even one ends backward, centre at bond 0, *environment* side fresh,
+already right-canonical. `from_engine` re-gauges the first case, so both come back in the same
+form. What makes the export exact either way is that a retained centre always sits at an
+**end**, where the side not exported is empty rather than stale.
+
+Bond widths do differ by parity while the state does not — re-gauging an already right-canonical
+set trims nothing, since such a tensor's singular values are all 1 and the weight that never
+reaches a padded direction is in the tensors to its *left*. `ci_to_mps.mps_schmidt_weights` is
+what shows that.
+
+## Handing it to quimb
+
+`mps.to_quimb()` gives a `quimb.tensor.MatrixProductState` whose arrays are symmray
+`U1U1FermionicArray`s — block-sparse, one dense block per allowed $(N, 2S_z)$ sector, the same
+blocks the file stores. `Mps.from_quimb(tn)` comes back.
+
+```python
+mps = solver.export_state()
+tn = mps.to_quimb()
+print(tn.H @ tn)            # 1.0, through symmray's own contraction
+```
+
+Four conventions have to line up, and each is fixed by a definition rather than by trying it:
+
+| | |
+|---|---|
+| charges | $(n_\alpha, n_\beta)$, not $(N, 2S_z)$ — symmray reads parity as the sum of the two fields, and $N + 2S_z$ is always even |
+| duals | `(False, True, True)`, which is $q_l - q_p - q_r = 0$: our storage rule as symmray's block condition |
+| edges | the dimension-1 end bonds are dropped for quimb's `lpr` layout, so site 0 carries charge $-q_\text{tot}$ |
+| sign | none applied |
+
+The last one is where block2 differs: [its own conversion](https://block2.readthedocs.io/en/latest/tutorial/mpo-mps-quimb.html)
+multiplies a block by $-1$ when the left bond and the physical index are both odd in $N$, which
+converts *its* storage convention. Ours is already occupation-number ordered, and an MPS
+contracted left to right crosses no modes, so the factor is 1. Comparing coefficients with block2
+therefore goes through the Eq. (13) phase, exactly as the determinant read-out does.
+
+symmray sorts every chargemap, so bonds come back in charge order and the physical axis in
+$(n_\alpha, n_\beta)$ — which puts $\beta$ before $\alpha$. `from_quimb` restores `0/a/b/2`; a
+naive read swaps the two and keeps the norm.
+
+Neither library is needed to run the engine, and the gate reports Skipped rather than green on a
+tree without them. CI installs both, so the conversion is gated on every platform.
+[`07-hand_it_to_quimb.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/examples/python/mps/07-hand_it_to_quimb.py)
+runs the conversion and prints the charges, the duals and the contracted amplitudes.
+
+## Not here yet
+
+Sampling. `to_fcivec()` enumerates every $(\alpha, \beta)$ string pair, so it stops being
+possible long before DMRG does — block2 samples determinants with probability $|c|^2$ instead.
+That needs amplitudes, and amplitudes needed every site, so it comes after the centre
+rather than instead of it.
+
+## Reference
+
+The format, the free functions and the full API are in
+[`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md); the
+engine calls are in [Python API](../api.md), and the fcisolver side in
+[PySCF interface](../pyscf.qmd). Gates:
+`ctest -R 'mps_io|mps_state|mps_engine_state|ci_to_mps'`.

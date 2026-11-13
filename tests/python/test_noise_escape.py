@@ -16,6 +16,9 @@ The two published reproducers, used as the regression gate for the `noise` sched
 - O2 triplet / STO-3G / CAS(8,6) at bd 8, whose noiseless run sits on an exact excited
   eigenstate (the second, 221 mHa up). The schedule must leave it.
 
+- On the OH band, only the guess jitter escapes: with `noise_jitter = 0` the density
+  enrichment alone leaves the run where it is.
+
 A truncated cell is no gate for the schedule: noise is not bound to beat a noiseless run that
 is not trapped, and which of two truncated fixed points a run reaches follows the integral
 bytes (#15). The OH band pins determinism too: the same schedule twice must give the same
@@ -66,10 +69,10 @@ class OhTrapBand(unittest.TestCase):
     def setUpClass(cls):
         cls.h1e, cls.g2e, cls.ecore, cls.e_casci = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
 
-    def _run(self, bd, noise):
+    def _run(self, bd, noise, tuning=None):
         import _dmrg_qops as q
 
-        d = q.Dmrg(self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1)
+        d = q.Dmrg(self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1, tuning=tuning)
         try:
             e, _dw = d.compute(bd, 30, e_conv=1e-10, noise=noise)
             return e, d.measure_s2()
@@ -93,6 +96,22 @@ class OhTrapBand(unittest.TestCase):
         e1, _ = self._run(40, NOISE)
         e2, _ = self._run(40, NOISE)
         self.assertEqual(e1, e2)
+
+    def test_the_escape_is_the_jitter_half_alone(self):
+        """`noise_jitter = 0` keeps the density enrichment and drops the guess jitter.
+
+        At bd 16 the noiseless run is stuck 2.641 mHa above CASCI. The schedule reaches CASCI
+        with the jitter and leaves the run where it is without, so the escape is the jitter's.
+        """
+        trapped, s2 = self._run(16, [])
+        if trapped - self.e_casci < 1e-3:
+            self.skipTest("bd 16 did not trap in this process (%s)" % _where(trapped, s2, self.e_casci))
+        rho_only, s2_rho = self._run(16, NOISE, {"noise_jitter": 0})
+        both, s2_both = self._run(16, NOISE)
+        self.assertAlmostEqual(rho_only, trapped, delta=1e-8, msg=_where(rho_only, s2_rho, self.e_casci))
+        self.assertLess(both - self.e_casci, 1e-4, _where(both, s2_both, self.e_casci))
+        # Gating one half must not cost the determinism of the other.
+        self.assertEqual(rho_only, self._run(16, NOISE, {"noise_jitter": 0})[0])
 
 
 @requires_engine

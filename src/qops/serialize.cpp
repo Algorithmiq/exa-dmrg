@@ -12,7 +12,11 @@ namespace dmrg {
 
 namespace {
 
-constexpr std::uint32_t kMagic = 0x51425332; // "QBS2"; des is NOT stored (regenerated as cre^T on load)
+// "QBS3": the block header carries the run's symmetry mode, because the labels (N, 2Sz) vs
+// (N, 2S) and the des-from-cre relation (a transpose vs the adjoint tensor) differ between them.
+// des is NOT stored — it is regenerated from cre through bs_adjoint, which IS the transpose in
+// the Abelian mode.
+constexpr std::uint32_t kMagic = 0x51425333;
 
 template <class T>
 void wr(std::ostream& os, const T& v) {
@@ -141,6 +145,7 @@ BlockSparseOp read_bsop(std::istream& is) {
 
 void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
     wr<std::uint32_t>(os, kMagic);
+    wr<std::uint8_t>(os, static_cast<std::uint8_t>(sym_mode()));
     wr_vec<int>(os, rb.e.orbs);
     wr<std::int32_t>(os, static_cast<std::int32_t>(rb.e.dim));
     wr<std::int64_t>(os, static_cast<std::int64_t>(rb.qn.size()));
@@ -158,9 +163,9 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
     for (std::int64_t a = 0; a < nl; ++a)
         for (int s = 0; s < 2; ++s)
             write_bsop(os, rb.cre[static_cast<std::size_t>(a)][s]);
-    // des is NOT written: des = cre^T is a construction invariant of every block producer
-    // (grow_renorm_*, project_env_dotblocks, truncate_block), so the reader regenerates it
-    // bit-identically instead of paying scratch space and load traffic for it.
+    // des is NOT written: des = adjoint(cre) is a construction invariant of every block producer
+    // (grow_renorm_*, project_env_dotblocks, truncate_block, grow_su2), so the reader regenerates
+    // it bit-identically instead of paying scratch space and load traffic for it.
     write_bsop(os, rb.H);
     wr<std::uint8_t>(os, rb.ab_stub ? 1 : 0); // A/B host-offload marker (stubs in A/B stores)
 }
@@ -169,6 +174,8 @@ RenormBlock read_renorm_block(std::istream& is) {
     RenormBlock rb;
     if (rd<std::uint32_t>(is) != kMagic)
         throw std::runtime_error("read_renorm_block: bad magic");
+    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != sym_mode())
+        throw std::runtime_error("read_renorm_block: the block was written in a different symmetry mode");
     rb.e.orbs = rd_vec<int>(is);
     rb.e.dim = rd<std::int32_t>(is);
     const auto nq = static_cast<std::size_t>(rd<std::int64_t>(is));
@@ -189,13 +196,18 @@ RenormBlock read_renorm_block(std::istream& is) {
     for (std::size_t a = 0; a < nl; ++a)
         for (int s = 0; s < 2; ++s) {
             rb.cre[a][s] = read_bsop(is);
-            rb.des[a][s] = bs_transpose(rb.cre[a][s]); // regenerated, not stored (see writer)
+            // regenerated, not stored (see the writer): the adjoint tensor of a†, which is its
+            // plain transpose in the Abelian mode and carries c_adj per block in SU(2) mode
+            rb.des[a][s] = bs_adjoint(rb.cre[a][s], 1, rb.secs);
         }
     rb.H = read_bsop(is);
     rb.ab_stub = rd<std::uint8_t>(is) != 0;
     return rb;
 }
 
+// A checkpoint holds the FULL centre-site slot range (four dot slices, sixteen dot pairs) whatever
+// the run's symmetry mode, so the layout is mode-independent; the slots a mode does not use are
+// empty and cost their length field.
 void write_blockc(std::ostream& os, const BlockC& c) {
     for (int a = 0; a < 4; ++a)
         write_bsop(os, c.slice[a]);

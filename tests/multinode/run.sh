@@ -100,37 +100,26 @@ rung() {
 # ---------------------------------------------------------------------------------- correctness
 # Both cells, named here as the ctest gates name them. Everything the single-node gate proves,
 # on a layout where the integral broadcast crosses the fabric. The small one skips: CAS(4,4)
-# hangs at 6 ranks and above in the default P/Q mode (#25).
+# comes out 5.7e-4 Ha below exact at 8 ranks (#42).
 rung mpi2       900 DMRG_TEST_CELL=10,10,512 -- "$TESTS/mpi2_driver.py"
 rung mpi2_small 900 DMRG_TEST_CELL=4,4,200   -- "$TESTS/mpi2_driver.py"
 
 # The working set must still distribute when the ranks are not on one box. Bound is np-generic.
 rung distrib 900 -- "$TESTS/twogpu_2rank.py"
 
-# ---------------------------------------------------------------------------- the #25 reproducer
-# Expected red, and here rather than in ctest for that reason. CAS(8,8) at np=8 deadlocks across
-# nodes in the default P/Q mode, at the first sweep turnaround, every rank on the same edge bond
-# (ML=256 MR=1). The pair is the point: the same cell with pq_stored=1 completes in seconds, which
-# is what makes the first rung a deadlock rather than a slow cell. Remove both when #25 closes.
-#
-# The caps are asymmetric on purpose. 420 s is far more than this cell's solve needs, so it is
-# ample to call the default mode hung. Mode A does not hang and runs the whole file including a
-# CAS(8,8) CASSCF, which is ~100 solves through approx_kernel: at a 420 s cap it was still
-# progressing in section [6], and a cap kill there reads as a second deadlock.
-rung deadlock_25       420 DMRG_TEST_CELL=8,8,256                          -- "$TESTS/mpi2_driver.py"
-rung deadlock_25_modeA 1500 DMRG_TEST_CELL=8,8,256 DMRG_QOPS_PQ_STORED=1   -- "$TESTS/mpi2_driver.py"
+# ------------------------------------------------------------------------------------- #25
+# CAS(8,8) at np=8 leaves two ranks without an edge-bond P/Q output. Before the fix the default
+# mode deadlocked there; pq_stored=1 is the control. Both run the whole file, including a CAS(8,8)
+# CASSCF of ~100 solves, hence the cap.
+rung pq_25       1500 DMRG_TEST_CELL=8,8,256                          -- "$TESTS/mpi2_driver.py"
+rung pq_25_modeA 1500 DMRG_TEST_CELL=8,8,256 DMRG_QOPS_PQ_STORED=1   -- "$TESTS/mpi2_driver.py"
 
 echo
 echo "############ summary ############"
 printf "  PASS    %s\n" "${PASS[*]:-none}"
 printf "  FAIL    %s\n" "${FAIL[*]:-none}"
 printf "  SKIP    %s\n" "${SKIP[*]:-none}"
-echo "  (deadlock_25 is expected in FAIL until #25 closes; deadlock_25_modeA is expected to PASS)"
 echo "  logs: $OUT"
 
-# Only the rungs that are supposed to be green decide the exit code: deadlock_25 failing is the
-# documented state of #25, not a result of this run.
-for f in ${FAIL[@]+"${FAIL[@]}"}; do
-    [[ $f == "deadlock_25 "* ]] || exit 1
-done
+[[ ${#FAIL[@]} -eq 0 ]] || exit 1
 exit 0

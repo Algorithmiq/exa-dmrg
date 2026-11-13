@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <stdexcept>
 #include <unordered_map>
@@ -27,7 +28,10 @@ struct GpuCompBsPlan {
     // block is added to d_op (post content-dedup), so it sums to op_size.
     long op_fam[7] = {0, 0, 0, 0, 0, 0, 0};
     std::unordered_map<const double*, signed char> op_fam_dbg; // audit only: ptr → family
-    std::unordered_map<const double*, int> op_hostsz;          // audit only: SHORT host buffers (stubs)
+    // Profiling ≥ 3, parallel to op_data: (origin, family, owned) of each operand (OpTag in
+    // comp.hpp; origin −1 = untagged) — the executor's [vram-ledger] attribution.
+    std::vector<std::array<signed char, 3>> op_tag;
+    std::unordered_map<const double*, int> op_hostsz; // audit only: SHORT host buffers (stubs)
 
     struct Blk {
         int off, rows, cols;
@@ -106,6 +110,17 @@ struct GpuCompBsPlan {
         int rows, cols; // out block dims
     };
     std::vector<Form> form;
+    // STACKED device forming (the spin-adapted plan): every out_op block (rows × cols, formed) of
+    // one SForm is out_g += Σ_s W[g, s] · op(op_data[src_op[s]]), op = transpose when src_tr[s] —
+    // one gather + GEMM + scatter instead of n_out × n_src Form entries. W is row-major
+    // out_op.size() × src_op.size(). Ctor-formed like `form` (resident forming only).
+    struct SForm {
+        int rows = 0, cols = 0;
+        std::vector<int> out_op, src_op;
+        std::vector<char> src_tr;
+        std::vector<double> W;
+    };
+    std::vector<SForm> sform;
     // Per op_data block: 0 = uploaded; 1 = formed in the rolling window (re-formed per chunk
     // inside every apply); 2 = formed ONCE into its d_op slot by the executor ctor (the partial
     // residency of rolling mode — see form_resident below).
@@ -139,10 +154,35 @@ struct GpuCompBsPlan {
         g1 = {};
         g2 = {};
         red = {};
+        sform = {};
         op_data = {};
         op_size = {};
         chunks = {};
     }
+};
+
+// Host replay of a plan on packed buffers — the stage-1/stage-2 GEMMs and the ζ-reduction in
+// exactly the device kernels' arithmetic, chunk by chunk over the reused U/V buffers. The
+// executor's reference, and the validation of every plan builder against its matvec.
+std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vector<double>& packed_psi);
+
+// The plan run on the HOST for production: BLAS GEMMs, the entries of a stage grouped by output
+// slot so slots run in parallel and the GEMMs into one slot accumulate in plan order. Built once
+// per bond over a plan whose operands are host-materialized; apply() is the bond's matvec.
+class HostPlanExec {
+public:
+    explicit HostPlanExec(const GpuCompBsPlan& plan);
+    std::vector<double> apply(const std::vector<double>& packed_psi) const;
+
+private:
+    const GpuCompBsPlan& plan_;
+    // per chunk: the stage-1 / stage-2 / reduction entry indices sorted by output slot, and the
+    // [lo, hi) ranges of equal slots
+    struct Stage {
+        std::vector<int> order;
+        std::vector<int> group;
+    };
+    std::vector<Stage> g1_, g2_, red_;
 };
 
 // Block-sparse GPU executor: runs a GpuCompBsPlan on the device. The ctor uploads the operator
@@ -171,7 +211,9 @@ public:
     void apply_dev(const double* d_psi, double* d_sig);
 
 private:
-    void pipeline_(); // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
+    void pipeline_();    // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
+    void audit_apply_(); // config nan_check
+    void report_nonfinite_ops_(const std::vector<int>& bad, const char* when) const; // config nan_check
     struct Impl;
     Impl* impl_;
 };
@@ -262,6 +304,7 @@ std::size_t gpu_bs_pool_bytes();       // the matvec pool's current holds (VRAM 
 // its U/V allocation (its region operands were copied into d_op). Cleared every bond.
 void gpu_bs_cd_release_arm();
 bool gpu_bs_cd_release_take();
+bool gpu_bs_cd_release_armed(); // the arming, read without consuming it
 // Matvec kernel split (process-cumulative, profiling mode): seconds per class
 // [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
 // [applies | chunk iterations | forming launches | zeta launches].

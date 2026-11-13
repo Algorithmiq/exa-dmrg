@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <unordered_map>
 #include <vector>
 
 #include "common/matrix.hpp" // BatchGemm (the shared CPU/GPU batched-GEMM spec)
@@ -183,6 +184,22 @@ GpuBondCtx* qops_cd_ctx_get();
 bool qops_cd_region_empty();
 std::size_t qops_cd_region_bytes();
 void qops_cd_region_release();
+// The installed A/B region's size and its release (the matvec hands it to the Davidson when none
+// of the bond's operands lives there).
+std::size_t qops_ab_region_bytes();
+void qops_ab_region_release();
+// The grow source the next grow will read (the device stash of the block being grown), installed by
+// the driver for the bond's solve: the matvec parks it when none of its operands lives there, and the
+// driver brings it back before the grow. nullptr = none.
+void qops_park_stash_set(GpuBondCtx* ctx);
+GpuBondCtx* qops_park_stash_get();
+// The plan's decision to park the installed stash for this bond's solve (the executor parks it only
+// when planned, so the U/V budget and the device agree), and whether the host can take `bytes`: a
+// parked copy lives in ordinary host memory for the solve, so it must fit well inside this rank's
+// share of the node's available memory.
+void qops_park_plan(bool park);
+bool qops_park_planned();
+bool qops_park_fits(std::size_t bytes);
 // Scrub dying host keys from EVERY live ctx registry (resolution maps and pending uploads). All
 // registries key device residency by host block pointers, so any producer of dying block data —
 // block frees, stubbing, hydration value swaps — must purge, or a recycled heap address can
@@ -218,6 +235,21 @@ void gpu_stack_gemm(int elems,
                     double* out,
                     long ld_out,
                     double beta = 1.0);
+// Stacked forming (the spin-adapted complementary factors): for every form, each output block g
+// (rows × cols, row-major, on the device) gets += Σ_s W[g, s] · op(src_s), op(src_s) the device
+// source brought into the output's layout — its memory is rows × cols, or cols × rows when tr[s]
+// (transposed on the gather). Sources are gathered into a stack piece by piece and contracted with
+// the weights in one GEMM per piece; the result columns are added onto the outputs. The pieces
+// stay within budget_doubles of the stack scratch (one source and one output at least). Fixed
+// piece order and one writer per output element per launch → deterministic.
+struct GpuStackForm {
+    int rows = 0, cols = 0;
+    std::vector<const double*> src;
+    std::vector<char> tr;
+    std::vector<double*> out;
+    const double* W = nullptr; // host, out.size() × src.size(), row-major
+};
+void gpu_stack_form(const std::vector<GpuStackForm>& forms, std::size_t budget_doubles);
 // Scatter-add of a piece product T[sum × nkeys] (column-major, ld = sum) into the slab region:
 // block b's rows [rowoff_b, rowoff_b + elems_b) of every key column k go to
 // out + dstoff_b + k·col_stride, scaled by alpha_b. One writer per element (deterministic).
@@ -280,6 +312,7 @@ private:
         double alpha;
     };
     std::vector<Op> ops_;
+    std::unordered_map<const double*, int> host_id_; // registered host blocks by pointer
     std::vector<Task> tasks_;
     double flops_ = 0.0;
     double* dev_ = nullptr;
@@ -392,6 +425,14 @@ public:
     static void purge_host_keys(const std::vector<const double*>& keys);
     bool empty() const;
     void release_buffer(); // free the device stash entirely (VRAM back to the pool for the matvec's U/V)
+    // Park the device buffer in host memory (its device memory freed, its registry kept) and bring it
+    // back (the host copy is freed then): a resident set nothing reads for a while — the grow source
+    // while the Davidson runs — leaves the device meanwhile. Reading a parked context throws; has()
+    // still answers.
+    void park();
+    void unpark();
+    bool parked() const;
+    bool has_own(const double* host) const; // resident in THIS context (no parent chain)
 
 private:
     struct Impl;

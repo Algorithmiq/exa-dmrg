@@ -98,7 +98,7 @@ from .analysis import (
     spin_square,
 )
 from .ci_guess import Guess, build_trial, looks_like_ci_guess
-from .ci_to_mps import Chain
+from .mps_state import Mps
 
 # Imported by name rather than as `utils.x` so they stay module attributes of THIS module:
 # `mock.patch.object(gpu_dmrg_scf, '_import_qops', ...)` still works
@@ -351,6 +351,7 @@ class DMRGCI(lib.StreamObject):
         scratch_dir: str | None = None,
         tuning: dict[str, Any] | None = None,
         comm: Comm | None = None,
+        sym: str = "u1",
     ) -> None:
         """Bind the run settings.
 
@@ -387,7 +388,7 @@ class DMRGCI(lib.StreamObject):
         # changes where a run converges, not only how fast. That is why both are opt-in; the
         # measured payoff is in python/README.md and docs/pyscf.qmd @sec-ciguess.
         #
-        # `mps_restart` reuses the retained chain as the next solve's warm-up seed (the blocks
+        # `mps_restart` reuses the retained isometries as the next solve's warm-up seed (the blocks
         # are rebuilt from the new integrals — they must be). Worth 2-3x after a small orbital
         # rotation, but restart_trap_sweep.py finds 3 of 10 cells converging ~2e-04 higher, same
         # sign every time, with no escapes. That is a poor trade against a CASSCF gradient.
@@ -397,10 +398,10 @@ class DMRGCI(lib.StreamObject):
         # start cold. `'cisd'` runs (U)CISD on the active space internally; see `ci_guess`.
         #
         # `ci_guess_bond` is the trial run's warm-up dimension: a trial start takes each
-        # isometry verbatim, so the chain's bonds are the environment block dimensions and
+        # isometry verbatim, so the trial's bonds are the environment block dimensions and
         # `warmup_bond` does not apply. It defaults to max_bond because `warmup_bond` exists to
         # bound the dense per-site eigensolve a trial start skips.
-        self.ci_guess = None  # None/'off' | 'cisd' | dets | CI vector | chain
+        self.ci_guess = None  # None/'off' | 'cisd' | dets | CI vector | Mps
         self.ci_guess_bond = None  # trial bond dim = the warm-up's; None = max_bond
         # ci_guess_tol is a threshold on DERIVED determinants (CISD, CI vector); a list
         # passed in directly is kept whole.
@@ -435,7 +436,16 @@ class DMRGCI(lib.StreamObject):
         # --- pyscf fcisolver contract; every attribute PySCF writes must
         #     predate the _keys freeze or check_sanity warns ---
         self.nroots = 1
-        self.spin = 0 if mol is None else mol.spin  # 2*Sz
+        # ``sym='u1'``: the Abelian solve, ``spin`` is 2*Sz. ``sym='su2'``: spin-adapted, and
+        # ``spin`` is then 2*S — the total spin of the target multiplet, not a projection. For a
+        # high-spin target the two coincide, which is why PySCF's ``mol.spin`` carries over; a
+        # singlet or a low-spin open-shell state is where the meaning differs (SU(2) can target
+        # S = 0 with the bond dimension counting multiplets, U(1) only 2Sz = 0).
+        # The spin-adapted mode runs on the device, out of core and on several ranks like the
+        # Abelian one, but has no orbital reordering probe, perturbative noise, CI trial chain or
+        # two-orbital mutual information.
+        self.sym = sym
+        self.spin = 0 if mol is None else mol.spin  # 2*Sz (2*S when sym='su2')
         self.orbsym = []  # PySCF WRITES this (casci.py:385)
         self.wfnsym = None
         self.groupname = None
@@ -445,7 +455,7 @@ class DMRGCI(lib.StreamObject):
         self.lindep = 1e-14  # ... onto whichever solver is installed
 
         self._drv = None  # the live session; holds the MPS
-        self._order = None  # chain site i holds original orbital _order[i]
+        self._order = None  # site i holds original orbital _order[i]
         self._order_inv = None  # argsort(_order); pulls engine results back
         self._mps_key = None  # (norb, na, nb, order, uhf) the retained MPS describes
         self._last = {}
@@ -461,7 +471,11 @@ class DMRGCI(lib.StreamObject):
         log = logger.new_logger(self, verbose)
         log.info("")
         log.info("******** %s ********", self.__class__)
-        log.info("backend = in-process _dmrg_qops (GPU, SZ, two-site)")
+        log.info(
+            "backend = in-process _dmrg_qops (%s, %s, two-site)",
+            "CPU" if self.spin_adapted else "GPU",
+            "SU(2)" if self.spin_adapted else "SZ",
+        )
         log.info(
             "max_bond = %d  warmup_bond = %s  n_sweeps = %d  e_conv = %g",
             self.max_bond,
@@ -511,7 +525,13 @@ class DMRGCI(lib.StreamObject):
         )
         if self.tuning:
             log.info("tuning = %s", self.tuning)
-        log.info("nroots = %d  spin (2Sz) = %s  want_s2 = %s", self.nroots, self.spin, self.want_s2)
+        log.info(
+            "nroots = %d  spin (%s) = %s  want_s2 = %s",
+            self.nroots,
+            "2S" if self.spin_adapted else "2Sz",
+            self.spin,
+            self.want_s2,
+        )
         if self._last:
             log.info(
                 "last run (%s): E = %.12f  E_cas = %.12f  ecore = %.12f",
@@ -577,7 +597,7 @@ class DMRGCI(lib.StreamObject):
 
         ``ci0`` is honoured when it is a starting guess this solver understands — a
         dense CI/CASCI vector, an ``SCIvector``, a determinant list, an isometry
-        chain, or ``'cisd'`` — and ignored otherwise (see `_build_trial`). The
+        MPS, or ``'cisd'`` — and ignored otherwise (see `_build_trial`). The
         persistent equivalent is the ``ci_guess`` attribute, which is what to set
         for CASSCF. ``verbose`` arrives as a Logger, and
         ``tol``/``max_memory``/``max_cycle`` as kwargs; all are swallowed.
@@ -672,8 +692,29 @@ class DMRGCI(lib.StreamObject):
                 "point-group symmetry is ignored: the qops engine has no irrep gate. The solve targets (N, 2Sz) only."
             )
 
-        na, nb = _unpack_nelec(nelec, self.spin)
-        self.spin = na - nb
+        if self.spin_adapted:
+            # 2S labels the multiplet; the electron count fixes its parity, and nothing about the
+            # run depends on a projection. Keep `spin` as the caller set it.
+            two_s = int(self.spin)
+            n_tot = int(np.sum(nelec)) if np.ndim(nelec) else int(nelec)
+            if (n_tot - two_s) % 2:
+                raise ValueError('sym="su2": 2S = %d and %d electrons have different parity' % (two_s, n_tot))
+            na, nb = (n_tot + two_s) // 2, (n_tot - two_s) // 2
+            if self.reorder != "off":
+                raise NotImplementedError(
+                    'sym="su2" has no orbital-reordering probe yet (reorder=%r)' % (self.reorder,)
+                )
+            if self.noise is not None and len(np.ravel(self.noise)):
+                raise NotImplementedError('sym="su2" has no perturbative-noise schedule yet')
+            guess = ci0 if looks_like_ci_guess(ci0) else self.ci_guess
+            if guess is not None and not (isinstance(guess, str) and guess == "off"):
+                raise NotImplementedError(
+                    'sym="su2" has no CI trial start yet (ci_guess=%s)'
+                    % (guess if isinstance(guess, str) else type(guess).__name__,)
+                )
+        else:
+            na, nb = _unpack_nelec(nelec, self.spin)
+            self.spin = na - nb
         # Broadcast BEFORE normalizing: the restricted ERI is 4-fold packed until
         # `restore(1)` expands it, so this moves ~4x less for the same result.
         h1e, eri, ecore = self._sync_integrals(h1e, eri, ecore, log)
@@ -699,27 +740,28 @@ class DMRGCI(lib.StreamObject):
         # overload a session built restricted.
         key = (norb, na, nb, None if self._order is None else tuple(self._order.tolist()), isinstance(h, tuple))
         if self.mps_restart and self._drv is not None and self._mps_key == key and self._drv.has_mps():
-            log.debug("mps_restart: reusing the retained isometry chain as the warm-up seed")
+            log.debug("mps_restart: reusing the retained isometries as the warm-up seed")
             e, dw = self._drv.restart(
                 *args, float(ecore), na + nb, na - nb, self.max_bond, n_sweeps, e_conv=e_conv, noise=noise
             )
         else:
             # A retained MPS beats any CI guess, so the trial is only ever built on the branch
             # that would otherwise start cold — the two never compete.
-            chain = self._build_trial(ci0, h0, g0, norb, (na, nb), log)
+            trial = None if self.spin_adapted else self._build_trial(ci0, h0, g0, norb, (na, nb), log)
             self.cleanup()  # the session holds at most one MPS
             self._drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
-            if chain is None:
+            if trial is None:
                 e, dw = self._drv.compute(
                     self.max_bond, n_sweeps, warmup_bond=self.warmup_bond, e_conv=e_conv, noise=noise
                 )
             else:
-                e, dw = self._drv.trial_mps(chain, self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
+                # the one place the isometries are needed: what the engine's binding takes
+                e, dw = self._drv.trial_mps(trial.isometries(), self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
         self._mps_key = key
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
 
-    def _build_trial(self, ci0: Guess, h: H1e, g: ERI, norb: int, nelec: tuple[int, int], log: Logger) -> Chain | None:
-        """Resolve ``ci0``/``ci_guess`` and hand it to `ci_guess.build_trial`. Chain, or None.
+    def _build_trial(self, ci0: Guess, h: H1e, g: ERI, norb: int, nelec: tuple[int, int], log: Logger) -> Mps | None:
+        """Resolve ``ci0``/``ci_guess`` and hand it to `ci_guess.build_trial`. An `Mps`, or None.
 
         ``ci0`` wins over the attribute when it is a guess this solver understands, and is
         otherwise ignored — PySCF passes ``mc.ci`` back as ``ci0`` on every CASSCF
@@ -728,7 +770,7 @@ class DMRGCI(lib.StreamObject):
         ``ci_guess`` unusable underneath CASSCF.
 
         The trial replaces the warm-up, so ``ci_guess_bond`` is the dimension the run starts at
-        and ``warmup_bond`` does not apply. Clamped to ``max_bond``: a chain wider than that is
+        and ``warmup_bond`` does not apply. Clamped to ``max_bond``: a guess wider than that is
         not one the sweeps could hold.
         """
         guess = self.ci_guess
@@ -742,7 +784,7 @@ class DMRGCI(lib.StreamObject):
             )
 
         Dmax = min(self.ci_guess_bond or self.max_bond, self.max_bond)
-        chain, ndet, disc = build_trial(
+        trial, ndet, disc = build_trial(
             guess,
             h,
             g,
@@ -755,30 +797,30 @@ class DMRGCI(lib.StreamObject):
             comm=_resolve_comm(self.comm),
             log=log,
         )
-        if chain is None:
+        if trial is None:
             return None
         if ndet is None:
-            log.debug("ci_guess: starting from a pre-built isometry chain (%d sites)", len(chain))
-            if self._order is not None:
-                # A chain is taken in site order and never permuted, so one exported under a
+            log.debug("ci_guess: starting from a pre-built %r", trial)
+            if self._order is not None and trial.order != [int(i) for i in self._order]:
+                # A guess is taken in site order and never permuted, so one built under a
                 # different `reorder` describes a different orbital at every site. The engine
                 # sees only dimensions, which still line up.
                 log.warn(
-                    "ci_guess: a pre-built chain is used as given, but reorder=%r permuted "
-                    "the orbitals for this run. Unless the chain was exported under the "
-                    "same order, every site now describes a different orbital and nothing "
-                    "downstream can detect it.",
+                    "ci_guess: the Mps given is used as given, but reorder=%r permuted the "
+                    "orbitals for this run and its own order is %s. Every site now "
+                    "describes a different orbital and nothing downstream can detect it.",
                     self.reorder,
+                    "unrecorded" if trial.order is None else trial.order,
                 )
         else:
             log.info(
-                "ci_guess = %s: %d determinants -> trial chain at M = %d, discarded weight %.3e",
+                "ci_guess = %s: %d determinants -> trial MPS at M = %d, discarded weight %.3e",
                 guess if isinstance(guess, str) else "determinants",
                 ndet,
                 Dmax,
                 disc,
             )
-        return chain
+        return trial
 
     def _noise_schedule(self, n_sweeps: int, e_conv: float, log: Logger, truncate: bool = False) -> list[float]:
         """Validate ``self.noise`` against this call's sweep budget. Returns a list (``[]`` = off).
@@ -843,7 +885,7 @@ class DMRGCI(lib.StreamObject):
         log: Logger,
         noise: Sequence[float] = (),
     ) -> tuple[H1e, ERI]:
-        """Pick the chain order and permute the integrals into it. Returns ``(h, g)``.
+        """Pick the site order and permute the integrals into it. Returns ``(h, g)``.
 
         ``reorder = 'off'`` returns the arguments untouched and clears the stored permutation,
         which is what keeps the default bit-identical.
@@ -912,9 +954,9 @@ class DMRGCI(lib.StreamObject):
         return reorder_integrals(h, g, order)
 
     def _pull_back(self, x: npt.ArrayLike, spin_orbital: bool = False) -> np.ndarray:
-        """Undo the chain permutation on an engine result, into the caller's orbital order.
+        """Undo the site permutation on an engine result, into the caller's orbital order.
 
-        Everything the session returns is indexed by chain site, and a CASSCF orbital gradient
+        Everything the session returns is indexed by site, and a CASSCF orbital gradient
         built from RDMs in the wrong orbital order is not an approximation but a different
         molecule — with nothing in the shapes or the trace to show it. Applies to every axis,
         so it covers 1-RDMs, 2-RDMs and MI matrices alike.
@@ -984,6 +1026,7 @@ class DMRGCI(lib.StreamObject):
     def _engine_kwargs(self) -> dict[str, Any]:
         device = self.resolved_gpu_device()
         kw = {
+            "sym": "su2" if self.spin_adapted else None,
             "gpu": self.gpu,
             "ooc": self.ooc,
             "profiling": self.profiling,
@@ -995,6 +1038,14 @@ class DMRGCI(lib.StreamObject):
             "comm": self.comm,
         }
         return {k: v for k, v in kw.items() if v is not None}
+
+    @property
+    def spin_adapted(self) -> bool:
+        """Whether this solver runs the spin-adapted (SU(2)) engine mode."""
+        sym = str(self.sym).lower()
+        if sym not in ("u1", "su2"):
+            raise ValueError("sym must be 'u1' or 'su2', got %r" % (self.sym,))
+        return sym == "su2"
 
     def _finish(
         self,
@@ -1039,6 +1090,37 @@ class DMRGCI(lib.StreamObject):
         if e_conv > 0 and not self._last["converged"]:
             log.warn("DMRG did not reach e_conv = %g in %d sweeps", e_conv, self._last["sweeps_done"])
         return e, self._ncall
+
+    # --------------------------------------------------------------- the MPS out
+
+    def export_state(self) -> Mps:
+        """The converged state as an `Mps`: every site, the centre included, right-canonical.
+
+        mps = solver.export_state()
+        mps.save('n2.mps.npz')
+        tn = mps.to_quimb()
+        """
+        if self.spin_adapted:
+            raise NotImplementedError('sym="su2" has no MPS export yet')
+        return self._stamp(Mps.from_engine(self._session()))
+
+    def _export_isometries(self) -> Mps:
+        """The environment isometries as an `Mps` -- sites 1..K-2, no centre, does not measure.
+
+        Private: what `trial_mps` takes back, not a state.
+        """
+        if self.spin_adapted:
+            raise NotImplementedError('sym="su2" has no MPS export yet')
+        session = self._session()
+        norb = int(self._mps_key[0])
+        return self._stamp(Mps.from_isometries(session.export_isometries(), norb))
+
+    def _stamp(self, mps: Mps) -> Mps:
+        """Record the run's orbital map, so it reads back in the caller's labels."""
+        if self._order is not None:
+            mps.meta["order"] = [int(i) for i in self._order]
+            mps.meta["reorder"] = self.reorder
+        return mps
 
     # ------------------------------------------------------------- the RDM family
     #
@@ -1406,6 +1488,16 @@ def _install(mc: CASObject, mol: Mole, max_bond: int, e_conv: float, **kwargs: A
         fd, path = tempfile.mkstemp(prefix="dmrgscf-", dir=lib.param.TMPDIR)
         os.close(fd)
         mc.chkfile = path
+
+    # the same exports on the CAS object, solver looked up per call rather than bound here
+    def export_state() -> Mps:
+        return mc.fcisolver.export_state()
+
+    def export_isometries() -> Mps:
+        return mc.fcisolver._export_isometries()
+
+    mc.export_state = export_state
+    mc._export_isometries = export_isometries
     return mc
 
 

@@ -83,8 +83,10 @@ The frozen transport lives in the sweep driver
 ([`src/qops/dmrg_qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)):
 a run with a `MeasureHook` skips `solve_bond` (`frozen_qn` supplies the superblock sector
 lists), crosses the untruncated chain edges with identity isometries, and fires the hook
-once per bond after the decimation, with both blocks live and host-readable (the A/B
-offload's stubs are hydrated first). `QopsSession::measurement_sweep`
+once per bond after the decimation, with both blocks live. Under the A/B offload a stubbed
+block is read where the solve reads it: the environment block's pairs in the A/B device
+window, the system block's in the grow stash. A block that neither holds is hydrated on the
+host first (`meas_ab_device`, `DMRG_QOPS_MEAS_AB_DEVICE`). `QopsSession::measurement_sweep`
 ([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp))
 sizes the run — one half from a backward-retained state, two halves from a forward-retained
 one — and refreshes *all* cached observables in the same sweep, so every cached result

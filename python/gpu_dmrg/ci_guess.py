@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""The CI starting guess: a CI wavefunction -> the isometry chain ``Dmrg.trial_mps`` takes.
+"""The CI starting guess: a CI wavefunction -> the `Mps` the solver starts a run from.
 
 The pyscf-facing layer above `ci_to_mps`: runs (U)CISD on the active-space Hamiltonian and
 recognizes the forms a caller may pass as ``DMRGCI.ci_guess`` / PySCF's ``ci0``.
 
-Everything except an already-built chain is funnelled through the determinant list, so an
+Everything except an already-built MPS is funnelled through the determinant list, so an
 internal CISD and an external SCI solver share every line below. See `docs/pyscf.qmd`
 @sec-ciguess for the user-facing description.
 """
@@ -17,7 +17,8 @@ import numpy as np
 import numpy.typing as npt
 from pyscf import ao2mo
 
-from .ci_to_mps import Chain, DetList, Dets, ci_to_dets, cisd_dets, dets_to_chain
+from .ci_to_mps import DetList, Dets, ci_to_dets, cisd_dets
+from .mps_state import Mps
 from .utils import ERI, H1e
 
 if TYPE_CHECKING:
@@ -26,7 +27,8 @@ if TYPE_CHECKING:
     from pyscf.scf.hf import SCF
 
 # Everything `build_trial` accepts as `ci_guess` / PySCF's `ci0` -- see `looks_like_ci_guess`.
-Guess = str | Dets | Chain | np.ndarray | None
+# Raw (C, block_qn, kept_qn) triples are not one of them: wrap them with `Mps.from_isometries`.
+Guess = str | Dets | Mps | np.ndarray | None
 
 __all__ = ["build_trial", "looks_like_ci_guess"]
 
@@ -34,8 +36,8 @@ __all__ = ["build_trial", "looks_like_ci_guess"]
 # ------------------------------------------------------------------ form recognition
 
 
-def _looks_like_chain(x: object) -> bool:
-    """``[(C, block_qn, kept_qn), ...]`` — what `Dmrg.export_mps` returns and `trial_mps` takes."""
+def _looks_like_isometries(x: object) -> bool:
+    """``[(C, block_qn, kept_qn), ...]`` — what `Dmrg.export_isometries` returns and `trial_mps` takes."""
     if not isinstance(x, (list, tuple)) or not len(x):
         return False
     e = x[0]
@@ -72,11 +74,12 @@ def looks_like_ci_guess(x: object) -> bool:
     """
     if x is None:
         return False
-    if isinstance(x, str) or hasattr(x, "_strs"):  # policy name, or a PySCF SCIvector
+    if isinstance(x, (str, Mps)) or hasattr(x, "_strs"):  # policy name, an Mps, a PySCF SCIvector
         return True
     if isinstance(x, np.ndarray):
         return x.ndim >= 2
-    return _looks_like_chain(x) or _looks_like_dets(x)
+    # Raw triples still count as recognized so that `build_trial` can say what to do with them.
+    return _looks_like_isometries(x) or _looks_like_dets(x)
 
 
 # ------------------------------------------------------------------- the internal CISD
@@ -156,8 +159,8 @@ def _cas_cisd_dets(
     """(U)CISD of the active-space Hamiltonian → ``[((alpha_str, beta_str), coeff), ...]``.
 
     The same format an external solver would hand in, so nothing downstream knows where the
-    guess came from. Never materializes a dense FCI vector. The list is in the INCOMING orbital
-    order; `build_trial` permutes it into chain order.
+    guess came from. Never materializes a dense FCI vector. The list is in the incoming orbital
+    order; `build_trial` permutes it into site order.
     """
     from pyscf import ci
 
@@ -201,15 +204,15 @@ def build_trial(
     order: npt.ArrayLike | None = None,
     comm: Comm | None = None,
     log: Logger | None = None,
-) -> tuple[Chain | None, int | None, float]:
-    """``guess`` → an isometry chain for `Dmrg.trial_mps`, or None for ``'off'``.
+) -> tuple[Mps | None, int | None, float]:
+    """``guess`` → an `Mps` for `Dmrg.trial_mps`, or None for ``'off'``.
 
     ``guess`` is ``'cisd'``, a determinant list in either encoding, a dense CI vector or
-    ``SCIvector``, or an already-built chain (returned as is: it is already in SITE order and
-    sector-labelled, so permuting it here would be wrong twice over).
+    ``SCIvector``, or an `Mps` (returned as is: it is already in site order and sector-labelled,
+    so permuting it here would be wrong twice over).
 
-    ``order`` is the chain permutation, and applying it is not optional — determinants name
-    ORBITALS, the chain names SITES. `dets_to_chain` carries the fermionic sign with it;
+    ``order`` is the site permutation, and applying it is not optional — determinants name
+    orbitals, an MPS names sites. `Mps.from_ci` carries the fermionic sign with it;
     skipping it leaves every dimension correct and every site describing the wrong orbital.
 
     ``tol`` cuts the determinants this function derives — from CISD, or from a CI vector. A
@@ -220,24 +223,30 @@ def build_trial(
     rank-dependent, since a raise on rank 0 alone is a hang rather than an error. A CISD that
     fails on rank 0 is broadcast as a failure for the same reason, and every rank raises.
 
-    Returns ``(chain, ndet, discarded_weight)``; ``ndet`` is None for a pre-built chain, which
-    was not converted here.
+    Returns ``(mps, ndet, discarded_weight)``; ``ndet`` is None for a pre-built `Mps`, which was
+    not converted here.
     """
     if guess is None or (isinstance(guess, str) and guess.lower() == "off"):
         return None, None, 0.0
-    if _looks_like_chain(guess):
-        return list(guess), None, 0.0
+    if isinstance(guess, Mps):
+        return guess, None, 0.0
+    if _looks_like_isometries(guess):
+        raise TypeError(
+            "ci_guess: raw (C, block_qn, kept_qn) triples are not accepted. Wrap them with "
+            "Mps.from_isometries(iso, norb), which records that they are an environment basis "
+            "rather than a state, or load one with Mps.load(path)."
+        )
     if isinstance(guess, str) and guess.lower() not in ("cisd", "ucisd"):
         raise ValueError(
-            "ci_guess must be 'off', 'cisd', a determinant list, a dense CI vector or an isometry chain; got %r" % guess
+            "ci_guess must be 'off', 'cisd', a determinant list, a dense CI vector or an Mps; got %r" % guess
         )
 
     from_caller = False
     if isinstance(guess, str):
-        # CISD is an iterative solve, so rank 0's is everyone's — ranks given different chains
+        # CISD is an iterative solve, so rank 0's is everyone's — ranks given different guesses
         # build different bases, and Allreducing a partial sigma across those is silent
-        # nonsense. `trial_mps` checksums the chain, and this keeps that a backstop rather than
-        # the common case. The DETERMINANTS travel: a chain at M = 1000 is gigabytes.
+        # nonsense. `trial_mps` checksums what it is given, and this keeps that a backstop
+        # rather than the common case. The determinants travel: an MPS at M = 1000 is gigabytes.
         if comm is None:
             dets = _cas_cisd_dets(h, g, norb, nelec, tol=tol, max_dets=max_dets, log=log)
         else:
@@ -262,8 +271,8 @@ def build_trial(
 
     # `tol` is the cut on determinants this function derived. A list the caller passed in is
     # theirs, and dropping entries below 1e-8 from it would discard coefficients they chose.
-    chain, disc = dets_to_chain(
+    mps = Mps.from_ci(
         dets, norb, Dmax=Dmax, tol=1e-12, order=order, max_dets=max_dets, min_coeff=0.0 if from_caller else tol
     )
     ndet = len(dets[1]) if isinstance(dets, tuple) else len(dets)
-    return chain, ndet, disc
+    return mps, ndet, float(mps.meta["discarded"])

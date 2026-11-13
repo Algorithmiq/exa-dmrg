@@ -11,18 +11,20 @@
 #include <vector>
 
 #include "common/fcidump.hpp"
+#include "common/symmetry.hpp"
 #include "qops/async_ooc.hpp"
 #include "qops/block_pager.hpp"
 #include "qops/blockvec.hpp"
 #include "qops/dmrg_qops.hpp"
 #include "qops/measure.hpp"
+#include "qops/overlap.hpp"
 #include "qops/qops.hpp"
 #include "qops/rdm.hpp"
 #include "qops/renorm_bs.hpp"
 
 namespace dmrg {
 
-// The retained end-of-run state (run_dmrg_qops's `keep`). The MPS is the isometry chains
+// The retained end-of-run state (run_dmrg_qops's `keep`). The MPS is the two isometry sides
 // (CsysBc/CenvBc) plus the final two-site state psi0; the renormalized blocks carry the operators
 // the measurements read. With OOC these live in the pager's scratch.
 //
@@ -49,12 +51,15 @@ struct SessionState {
     // belong to a different Hamiltonian, or were never built, and must be rebuilt. The warm-up
     // then takes each CenvBc[k] instead of deriving it. run_dmrg_qops clears this on the way out.
     bool isometries_only = false;
+    // Which symmetry the retained blocks were built in: their labels are (N, 2Sz) in U1/UHF mode
+    // and (N, 2S) over multiplet bases in SU2 mode, so a cross-mode reuse is refused.
+    SymMode sym = SymMode::U1;
     bool valid() const { return K > 0; }
 };
 
-// One site of the right-canonical environment chain in exchange form: the dense truncation matrix
-// plus the quantum numbers of the two bases it connects. A BlockC without the engine's internal
-// block structure, so a chain can be built or checked outside the engine — python/ci_to_mps.py
+// One site of the right-canonical environment isometries in exchange form: the dense truncation
+// matrix plus the quantum numbers of the two bases it connects. A BlockC without the engine's
+// internal block structure, so one can be built or checked outside the engine — python/ci_to_mps.py
 // emits exactly this, and trial_mps() rebuilds the block structure from the QNs.
 //
 // `c` is (4·blockDim) × keptDim in the engine's env row order, row = a·blockDim + r (dot index
@@ -62,13 +67,40 @@ struct SessionState {
 // kept basis of orbitals site..K-1. So block_qn.size() == blockDim, kept_qn.size() == keptDim ==
 // c.cols(), c.rows() == 4·blockDim.
 //
-// The chain runs site = 1 .. K-2 ascending: site K-1 is the never-truncated init_renorm_block edge
+// They run site = 1 .. K-2 ascending: site K-1 is the never-truncated init_renorm_block edge
 // (its basis is the 4-state site basis, kSiteQN) and site 0 is never a block.
 struct MpsSite {
     int site = 0;
     DenseMatrix c;
     std::vector<SZ> block_qn; // basis of orbitals site+1..K-1  (== kept_qn of site+1)
     std::vector<SZ> kept_qn;  // basis of orbitals site..K-1     (== block_qn of site-1)
+};
+
+// The retained MPS as a state: export_isometries()'s output plus the two-site centre Ψ, which is
+// what makes an MPS a wavefunction rather than a basis.
+//
+// A sweep half leaves one isometry side fresh and the other belonging to the previous half, so
+// this exports the fresh side and says which it is. The export is exact because a retained centre
+// always sits at a chain end, where the side not exported is empty:
+//     backward half   Ψ at bond 0      ⊗  CenvBc[2..K-2]     env fresh, nothing to its left
+//     forward  half   CsysBc[1..K-3]   ⊗  Ψ at bond K-2      sys fresh, nothing to its right
+// A centre anywhere else would need both sides, so export_state() refuses it rather than
+// transporting Ψ through predict_*_bs — that is a projected guess, not a re-gauge.
+//
+// The two chain-edge isometries are 4×4 identities (the init blocks are never decimated, so no
+// BlockC is stored for them) and are not sent. python/mps_state.py rebuilds them, assembles the
+// site tensors and puts them in the right-canonical form python/ci_to_mps.py defines.
+struct MpsState {
+    int norb = 0;
+    int center_bond = 0;             // 0 after a backward half, norb-2 after a forward one
+    bool sys_fresh = false;          // true = the left (system) isometries are the fresh ones
+    DenseMatrix psi;                 // the centre, (4·|l_qn|) × (4·|r_qn|): row = l*4 + c1,
+                                     // col = c2·|r_qn| + r — blockvec.hpp's dense Ψ layout
+    std::vector<SZ> l_qn, r_qn;      // the bases Ψ couples: orbitals 0..bond-1 / bond+2..norb-1
+    std::vector<MpsSite> isometries; // the fresh side's stored isometries, ascending by site. Rows
+                                     // are l*4+c1 when sys_fresh, dot*|block_qn|+block otherwise —
+                                     // MpsSite's comment above describes the env case.
+    SZ target;                       // (n_elec, 2Sz) of the whole state
 };
 
 class QopsSession {
@@ -100,7 +132,7 @@ public:
                    std::vector<double> noise = {},
                    int e_conv_min_sweeps = 0);
 
-    // Restart on a new Hamiltonian, reusing the retained MPS's isometry chain as the warm-up seed.
+    // Restart on a new Hamiltonian, reusing the retained MPS's isometries as the warm-up seed.
     // The operator blocks are rebuilt from `fd` — they were renormalized against the old integrals
     // — so only the MPS shape carries over. This is the CASSCF macroiteration path (issue #10).
     //
@@ -114,13 +146,19 @@ public:
                    std::vector<double> noise = {},
                    int e_conv_min_sweeps = 0);
 
-    // Export the retained MPS's right-canonical environment chain (sites 1..K-2, ascending) in the
+    // Export the retained MPS's right-canonical environment isometries (sites 1..K-2, ascending)
     // exchange form above. Read-only. Throws without a retained state.
-    std::vector<MpsSite> export_mps() const;
+    std::vector<MpsSite> export_isometries() const;
 
-    // Take a chain built outside the engine and sweep from it. Downstream this is restart()'s
-    // machinery, but the chain comes from the caller, so it is validated first:
-    //  • shape and chain consistency — c.rows() == 4·|block_qn|, c.cols() == |kept_qn|, adjacent
+    // The retained MPS as a complete state — the centre plus the fresh isometry side (see
+    // MpsState). Where `export_isometries()` gives a basis, this gives a wavefunction, so what
+    // comes back can be contracted and measured outside the engine. Not const: the OOC path loads
+    // blocks through the session's scratch slot.
+    MpsState export_state();
+
+    // Take isometries built outside the engine and sweep from them. Downstream this is
+    // restart()'s machinery, but they come from the caller, so they are validated first:
+    //  • shape and consistency — c.rows() == 4·|block_qn|, c.cols() == |kept_qn|, adjacent
     //    sites agreeing (kept_qn[k] == block_qn[k-1]), the k = K-2 end pinned to kSiteQN. The
     //    driver checks only the dimension at each site, which two different bases can share.
     //  • kept_qn sector-contiguity — sector_ranges() groups maximal equal-QN runs, so an
@@ -130,17 +168,27 @@ public:
     //    from its column's dominant row, which mislabels a column that mixes sectors.
     //  • orthonormality, CᵀC = 1 — a non-isometric C is not a change of basis. Also rules out a
     //    zero column, where the dominant-row rule would pick row 0 arbitrarily.
-    // `tol` is the absolute threshold for the last two. Under MPI the per-rank chains are
+    // `tol` is the absolute threshold for the last two. Under MPI the per-rank sets are
     // checksummed and required to agree.
     //
-    // OOC is supported: the chain is written into a fresh pager scratch. Like compute(), a
+    // OOC is supported: they are written into a fresh pager scratch. Like compute(), a
     // previously retained MPS is dropped first.
-    double trial_mps(const std::vector<MpsSite>& chain,
+    double trial_mps(const std::vector<MpsSite>& iso,
                      int max_bond,
                      int n_sweeps,
                      double e_conv = 0.0,
                      double tol = 1e-10,
                      std::vector<double> noise = {});
+
+    // The retained MPS as mps_overlap reads it: in place, through the pager under OOC, nothing
+    // copied or densified. Valid until the session's state changes. Throws without one, and on a
+    // centre that is not at a chain end.
+    MpsChain chain() const;
+
+    // ⟨a|b⟩ in the engine (qops/overlap.hpp). Either side can be this session's chain(), another
+    // session's, or MpsChain::from_state() of a stored state. gpu: 1 or 0, or -1 for this
+    // session's own setting. Not collective: each rank computes it from its own copy.
+    double overlap(const MpsChain& a, const MpsChain& b, int gpu = -1) const;
 
     // On-demand observables of the retained MPS (one shared measurement pass, lazy and cached
     // until the next compute()/cleanup()). Throws without a retained state.

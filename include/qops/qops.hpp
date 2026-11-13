@@ -93,8 +93,8 @@ DenseMatrix comp_S(const ExplicitBlock& X, const Integrals& ints, int i, int sig
 DenseMatrix comp_P(const ExplicitBlock& X, const Integrals& ints, int i, int j, int s, int t);
 DenseMatrix comp_Q(const ExplicitBlock& X, const Integrals& ints, int i, int j, int s, int t);
 
-// Operator family and its quantum-number selection rule (the STRUCTURAL block-sparsity
-// pattern; no magnitude tolerance). a† adds (ΔN,Δ2Sz) = (+1, σ), with σ(↑)=+1, σ(↓)=−1.
+// Operator family and its symmetry (the STRUCTURAL block-sparsity pattern; no magnitude
+// tolerance). a† adds (ΔN,Δ2Sz) = (+1, σ), with σ(↑)=+1, σ(↓)=−1.
 //   A=a†a† : (+2, σs+σt)   B=a†a : (0, σs−σt)   P=aa : (−2, −σs−σt)   S : (−1, −σs)
 //   Q = Σ_λ a†_λ a_λ − a†_t a_s : {(0,0), (0, σt−σs)}  (two shifts unless s=t)   H : (0,0)
 enum class OpKind { A, B, P, Q, S, H };
@@ -103,26 +103,47 @@ inline int two_sz_of_spin(int s) {
     return s == 0 ? +1 : -1;
 }
 
-inline std::vector<SZ> op_allowed_dq(OpKind kind, int s, int t) {
+// The symmetry of one operator of a family, read off its store key. U1/UHF: the key's spin
+// labels s, t give the exact (dN, d2Sz) shift(s). SU2: the same key slots mean (2k, 0) — the
+// doubled spin rank of the tensor operator — for the two-index families and are unused for the
+// one-index ones (a† and S are rank-1/2 tensors), so the store layout is shared by both modes.
+inline OpSymSet op_sym(OpKind kind, int s, int t) {
+    if (sym_mode() == SymMode::SU2) {
+        switch (kind) {
+            case OpKind::A:
+                return {OpSym{+2, s}};
+            case OpKind::B:
+                return {OpSym{0, s}};
+            case OpKind::P:
+                return {OpSym{-2, s}};
+            case OpKind::Q:
+                return {OpSym{0, s}};
+            case OpKind::S:
+                return {OpSym{-1, 1}};
+            case OpKind::H:
+                return {OpSym{0, 0}};
+        }
+        return {};
+    }
     const int ss = two_sz_of_spin(s);
     switch (kind) {
         case OpKind::A:
-            return {SZ(+2, ss + two_sz_of_spin(t))};
+            return {OpSym{+2, ss + two_sz_of_spin(t)}};
         case OpKind::B:
-            return {SZ(0, ss - two_sz_of_spin(t))};
+            return {OpSym{0, ss - two_sz_of_spin(t)}};
         case OpKind::P:
-            return {SZ(-2, -ss - two_sz_of_spin(t))};
+            return {OpSym{-2, -ss - two_sz_of_spin(t)}};
         case OpKind::S:
-            return {SZ(-1, -ss)};
+            return {OpSym{-1, -ss}};
         case OpKind::Q: {
-            std::vector<SZ> v{SZ(0, 0)};
-            const SZ d(0, two_sz_of_spin(t) - ss);
+            OpSymSet v{OpSym{0, 0}};
+            const OpSym d{0, two_sz_of_spin(t) - ss};
             if (!(d == v[0]))
                 v.push_back(d);
             return v;
         }
         case OpKind::H:
-            return {SZ(0, 0)};
+            return {OpSym{0, 0}};
     }
     return {};
 }
@@ -159,7 +180,7 @@ struct OpStore {
     void set(const Key& k, const DenseMatrix& dense) {
         int s = 0, t = 0;
         op_key_spins(k, s, t);
-        m[k] = to_blocksparse(dense, secs, secs, op_allowed_dq(kind, s, t));
+        m[k] = to_blocksparse(dense, secs, secs, op_sym(kind, s, t));
     }
     // Store a pre-built block-sparse operator directly (NO dense intermediate). The op's
     // bra/ket must already index `secs` (the renormalized-basis sector ranges). Used by the
@@ -173,6 +194,27 @@ struct OpStore {
 // cre = a†_σ adds an electron of spin σ (α→+1, β→−1).
 inline SZ dq_cre(int s) {
     return SZ(+1, s == 0 ? +1 : -1);
+}
+
+// The same as an operator symmetry, for the block-sparse builders. In SU(2) mode a† is one
+// rank-1/2 tensor per orbital (stored at spin slot 0), so the spin argument is ignored there.
+inline OpSymSet sym_cre(int s) {
+    if (sym_mode() == SymMode::SU2)
+        return {OpSym{+1, 1}};
+    return {u1_sym(dq_cre(s))};
+}
+
+// The key channels of a mode: the values the "spin" slots of the store keys run over.
+//   U1/UHF: one-index keys carry a spin s in {0,1}; two-index keys a spin pair (s, t).
+//   SU2:    one-index keys carry nothing (slot 0); two-index keys the doubled rank 2k in {0, 2}
+//           in the first slot and 0 in the second.
+inline int n_one_channels() {
+    return sym_mode() == SymMode::SU2 ? 1 : 2;
+}
+inline std::vector<std::array<int, 2>> pair_channels() {
+    if (sym_mode() == SymMode::SU2)
+        return {{0, 0}, {2, 0}};
+    return {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
 }
 
 // A renormalized DMRG block: the operators carried by a block of orbitals in its
@@ -237,6 +279,21 @@ struct Fetched2 {
     bool tr;
 };
 inline Fetched2 fetch2(const OpStore<std::array<int, 4>>& S, std::array<int, 4> k, bool anti) {
+    if (sym_mode() == SymMode::SU2) {
+        // Keys (i, j, 2k, 0); canonical iff i <= j. The partner of a rank-k tensor pair:
+        //   A^k_ji = (-1)^k A^k_ij            (same matrix, a sign),
+        //   B^k_ji = (-1)^k · adj(B^k_ij)     (the adjoint tensor: transpose with c_adj per block —
+        //                                     `tr` means bs_adjoint(op, 2k, secs) in this mode).
+        if (k[0] <= k[1]) {
+            const auto it = S.m.find(k);
+            return {it == S.m.end() ? nullptr : &it->second, 1.0, false};
+        }
+        const auto it = S.m.find({k[1], k[0], k[2], k[3]});
+        if (it == S.m.end())
+            return {nullptr, 1.0, false};
+        const double ph = (k[2] / 2) & 1 ? -1.0 : 1.0;
+        return anti ? Fetched2{&it->second, ph, false} : Fetched2{&it->second, ph, true};
+    }
     const int mi = k[0] * 2 + k[2], mj = k[1] * 2 + k[3];
     if (mi <= mj) {
         // canonical (or the anti diagonal, which is a zero op — return the direct hit if stored)
@@ -365,6 +422,10 @@ void qops_hydrate_cd_wait();
 // SINGLE-THREADED BY CONTRACT: the download bounces through one shared pinned staging buffer.
 // A caller that needs many operators materializes them in a serial pass before its threads start.
 BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub);
+// The same for a stubbed pair in the A/B device window, and for an operator held by a device
+// context (its stash, its parents and both regions).
+BlockSparseOp qops_ab_fetch_host(const BlockSparseOp& stub);
+BlockSparseOp qops_ctx_fetch_host(const BlockSparseOp& stub, const GpuBondCtx& ctx);
 
 RenormBlock grow_renorm_bs_gpu(const RenormBlock& X,
                                int p,
