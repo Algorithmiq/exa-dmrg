@@ -1759,7 +1759,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // sweep) under otherwise identical conditions — the two profile rows then compare directly.
     static long s_call = 0;
     const int s_mode = qops_cfg().s_complete;
-    const bool s_directed = (s_mode == 1 || (s_mode == 2 && (s_call++ & 1) != 0)) && qops_nccl_node_available();
+    const bool s_directed = (s_mode == 1 || (s_mode == 2 && (s_call++ & 1) != 0)) && qops_node_directed_ok();
     // Directed completion (see config s_complete): only ONE rank ever reads a key's values
     // (qops_s_term_owner — the same map build_comp keys the µ S-coupling terms by), so grouping
     // the keys by their owner's HOST makes every slab the property of a single host. Its
@@ -1905,7 +1905,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     for (const auto& kv : X.B.m)
         src_AB.insert(&kv.second);
     auto finish_slab = [&](const RSlab& sb, double* base) {
-        if (directed && base)
+        if (directed && base && sb.host == qops_node_leader(qops_mpi().rank))
             gpu_bcast_region_node(base, static_cast<std::size_t>(sb.len));
     };
     // Queue one completed slab's OWNED keys to the download lane. Only qops_s_term_owner(i,s)'s

@@ -94,8 +94,12 @@ void qops_reduce_doubles(double* data, std::size_t n, int root);
 // inside the node first — so a directed completion targets the OWNER'S NODE LEADER and the node
 // hands the result on over its local links.
 int qops_node_leader(int rank); // the lowest rank sharing `rank`'s host (itself when alone)
-int qops_node_local_rank();     // this rank's index within its host
-int qops_node_local_size();     // ranks sharing this host
+// True on every rank when each host with more than one rank has its node-local device communicator:
+// a directed completion (reduce to a host leader plus a node-local broadcast) is then available.
+// A rank alone on its host needs none (its broadcast is a no-op). Rank-uniform.
+bool qops_node_directed_ok();
+int qops_node_local_rank(); // this rank's index within its host
+int qops_node_local_size(); // ranks sharing this host
 void qops_reduce_scatter_doubles(const double* send, double* recv, std::size_t n_loc);
 // Assemble the concatenation of every rank's n_loc doubles: recv[r·n_loc … ) = rank r's send.
 // The inverse of the above — how the distributed Davidson rebuilds a full Krylov vector for the

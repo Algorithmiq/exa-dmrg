@@ -278,6 +278,7 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 | `s_device_reduce` | `DMRG_QOPS_S_DEVICE_REDUCE` | bool (false) | force the matvec-S device-region reduce without a device transport (host-staged allreduce) — test/CI knob; normally auto when NCCL or CUDA-aware MPI is up |
 | `owner_map` | `DMRG_QOPS_OWNER_MAP` | int (1) | the spin-orbital pair → rank map behind the term, P/Q-forming and A/B-store distribution. 1 = balanced: every left and every right block holds its pairs of each spin class, and their matvec cost, spread as evenly over the ranks as the counts allow (computed once per run on rank 0). 0 = the pair index round-robin, which leaves the right blocks unbalanced at many ranks. |
 | `owner_s_weight` | `DMRG_QOPS_OWNER_S_WEIGHT` | float (1.5) | matvec cost of one S key in units of an opposite-spin pair term; the balanced map gives the ranks that hold more S keys fewer pairs in the blocks up to the middle of the chain. 0 = S keys not counted. |
+| `s_complete` | `DMRG_QOPS_S_COMPLETE` | int (1) | how the comp-S slabs are completed across ranks. 1 = slabs grouped by the owner's host, a reduce to that host's leader plus a broadcast on the host (half the wire volume of an all-reduce); 0 = one all-reduce per slab; 2 = alternate per bond (A/B within one run). The host-local communicator is set up at the NCCL start-up only when this is non-zero there. |
 
 ### Out-of-core
 

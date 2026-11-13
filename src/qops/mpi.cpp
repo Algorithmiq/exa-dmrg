@@ -53,6 +53,7 @@ MpiCtx g_ctx;
 bool g_active = false;         // g_comm/g_ctx valid (set or lazily defaulted)
 bool g_we_initialized = false; // this library called MPI_Init → it must finalize
 std::string g_nccl_skip;       // why the device collectives are not on NCCL ("" = they are)
+bool g_node_directed = false;  // qops_node_directed_ok
 
 void finalize_if_ours() {
     int fin = 0;
@@ -481,9 +482,16 @@ void qops_nccl_bootstrap() {
                 stderr,
                 "[nccl] node comm via %s\n",
                 split_ok ? "ncclCommSplit (shares the global comm's resources)" : "a fresh unique id (own channels)");
+        int ok_node = (ls == 1 || qops_nccl_node_available()) ? 1 : 0;
+        MPI_Allreduce(MPI_IN_PLACE, &ok_node, 1, MPI_INT, MPI_MIN, g_comm);
+        g_node_directed = ok_node != 0;
         MPI_Comm_free(&local);
     }
     std::atexit(qops_nccl_finalize); // LIFO before finalize_if_ours' MPI_Finalize
+}
+
+bool qops_node_directed_ok() {
+    return g_node_directed;
 }
 
 const char* qops_nccl_skip_reason() {
