@@ -346,7 +346,7 @@ def main():
     # renames it, so check the wrapper is really on. Waiting for the ranks to drift apart takes
     # ~14 macroiterations and is a race.
     check(
-        "rotate_orb_cc" in vars(mcscf_run),
+        isinstance(mcscf_run, gpu_dmrg_scf._RotateSynced),
         "the micro-iteration count is rank-0 authoritative (#27): _sync_micro_ wrapped rotate_orb_cc",
     )
     # Manual reproducer, not used by any gate: cap the macroiterations to keep a run short.

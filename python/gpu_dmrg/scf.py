@@ -81,7 +81,7 @@ import contextlib
 import os
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1280,6 +1280,73 @@ def _solver_comm(mc: CASObject) -> Comm | None:
     return _resolve_comm(getattr(getattr(mc, "fcisolver", None), "comm", None))
 
 
+_MIXED: dict[tuple[type, type], type] = {}
+
+
+def _mixed(cls: type, mixin: type) -> type:
+    """``cls`` with ``mixin`` in front, built once per pair, keeping ``cls``'s name.
+
+    The sync hooks go on the class so the copies ``as_scanner()`` and ``density_fit()`` make run
+    them on themselves (#43).
+    """
+    if issubclass(cls, mixin):
+        return cls
+    if (cls, mixin) not in _MIXED:
+        _MIXED[cls, mixin] = type(cls.__name__, (mixin, cls), {})
+    return _MIXED[cls, mixin]
+
+
+class _FinalizeSynced:
+    """``_finalize``, then `sync_orbitals`. See `_sync_macro_`."""
+
+    def _finalize(self) -> object:
+        out = super()._finalize()
+        sync_orbitals(self)
+        return out
+
+
+class _RotateSynced:
+    """``rotate_orb_cc`` on rank 0, its steps broadcast. See `_sync_micro_`."""
+
+    def rotate_orb_cc(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        prior = super().rotate_orb_cc
+        return _rank0_steps(_solver_comm(self), lambda: prior(*args, **kwargs))
+
+
+def _rank0_steps(comm: Comm | None, start: Callable[[], Iterator[Any]]) -> Iterator[Any]:
+    """Yield the steps of ``start()``, run on rank 0 and broadcast to the others."""
+    if comm is None or comm.Get_size() < 2:
+        yield from start()
+        return
+    root = comm.Get_rank() == 0
+    # Only rank 0 builds the generator: a non-root rank must not run the orbital rotation at
+    # all, or it is back to computing its own answer and merely being overruled.
+    gen = start() if root else None
+    try:
+        while True:
+            # The failure has to travel with the step. Raising on rank 0 alone leaves every
+            # other rank waiting in this bcast for a message that is never sent.
+            sent = None
+            if root:
+                try:
+                    sent = (None, next(gen))
+                except StopIteration:
+                    sent = (None, None)  # None is the sentinel: the generator is exhausted
+                except Exception as exc:
+                    sent = ("%s: %s" % (type(exc).__name__, exc), None)
+            failure, step = comm.bcast(sent, root=0)
+            if failure is not None:
+                raise RuntimeError("_sync_micro_: rotate_orb_cc failed on rank 0 (%s)" % failure)
+            if step is None:
+                return
+            yield step
+    finally:
+        # pyscf calls rota.close() when the micro loop breaks, which raises GeneratorExit in
+        # here; the inner generator has to be closed too or its frame leaks.
+        if gen is not None:
+            gen.close()
+
+
 def _sync_macro_(mc: CASObject) -> CASObject:
     """Keep the orbitals rank-0-authoritative for a whole run, not just its start.
 
@@ -1305,9 +1372,9 @@ def _sync_macro_(mc: CASObject) -> CASObject:
     inner per-macroiteration step — so the sync would have fired in the wrong place.
 
     The callback chains onto any existing one rather than replacing it, since ``mc.callback``
-    is user-facing. Nothing is installed at all in a serial run. Both hooks are instance
-    attributes on objects this module constructed, so nothing on the `StockPyscfHelpers` list
-    is shadowed; python/README.md §7 records them anyway.
+    is user-facing, and syncs ``envs['casscf']``, the object that runs. ``_finalize`` goes on
+    the class (`_mixed`, #43). Nothing is installed at all in a serial run. Neither hook is on
+    the `StockPyscfHelpers` list; python/README.md §7 records them anyway.
 
     The install gate asks the solver's own communicator, not the launcher: an explicit
     multi-rank ``comm`` is supported by ``_resolve_comm``, and ``launcher_size()`` deliberately
@@ -1326,7 +1393,7 @@ def _sync_macro_(mc: CASObject) -> CASObject:
     prior_cb = getattr(mc, "callback", None)
 
     def _cb(envs: dict[str, Any]) -> object:
-        comm = _resolve_comm(getattr(mc.fcisolver, "comm", None))
+        comm = _solver_comm(envs.get("casscf", mc))
         if comm is not None:
             _bcast_mo(comm, envs.get("mo"))
         if callable(prior_cb):
@@ -1334,15 +1401,7 @@ def _sync_macro_(mc: CASObject) -> CASObject:
         return None
 
     mc.callback = _cb
-
-    prior_fin = getattr(mc, "_finalize", None)
-
-    def _finalize() -> object:
-        out = prior_fin() if callable(prior_fin) else None
-        sync_orbitals(mc)  # the canonical orbitals, post-canonicalization
-        return out
-
-    mc._finalize = _finalize
+    mc.__class__ = _mixed(type(mc), _FinalizeSynced)
     return mc
 
 
@@ -1373,46 +1432,12 @@ def _sync_micro_(mc: CASObject) -> CASObject:
 
     Costs one ``bcast`` of ``(u, g_orb, njk, r0)`` per micro-iteration against the orbital
     rotation every non-root rank now skips — a saving, not an overhead.
+
+    Installed on the class (`_RotateSynced`, see `_mixed`).
     """
     if _solver_comm(mc) is None or not hasattr(mc, "rotate_orb_cc"):
         return mc
-
-    prior = mc.rotate_orb_cc  # bound, so the replacement takes no self — as in _sync_macro_
-
-    def _rota(*args: Any, **kwargs: Any) -> Iterator[Any]:
-        comm = _resolve_comm(getattr(mc.fcisolver, "comm", None))
-        if comm is None or comm.Get_size() < 2:
-            yield from prior(*args, **kwargs)
-            return
-        root = comm.Get_rank() == 0
-        # Only rank 0 builds the generator: a non-root rank must not run the orbital rotation at
-        # all, or it is back to computing its own answer and merely being overruled.
-        gen = prior(*args, **kwargs) if root else None
-        try:
-            while True:
-                # The failure has to travel with the step. Raising on rank 0 alone leaves every
-                # other rank waiting in this bcast for a message that is never sent.
-                sent = None
-                if root:
-                    try:
-                        sent = (None, next(gen))
-                    except StopIteration:
-                        sent = (None, None)  # None is the sentinel: the generator is exhausted
-                    except Exception as exc:
-                        sent = ("%s: %s" % (type(exc).__name__, exc), None)
-                failure, step = comm.bcast(sent, root=0)
-                if failure is not None:
-                    raise RuntimeError("_sync_micro_: rotate_orb_cc failed on rank 0 (%s)" % failure)
-                if step is None:
-                    return
-                yield step
-        finally:
-            # pyscf calls rota.close() when the micro loop breaks, which raises GeneratorExit in
-            # here; the inner generator has to be closed too or its frame leaks.
-            if gen is not None:
-                gen.close()
-
-    mc.rotate_orb_cc = _rota
+    mc.__class__ = _mixed(type(mc), _RotateSynced)
     return mc
 
 
