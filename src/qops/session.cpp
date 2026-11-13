@@ -471,9 +471,11 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
         // start needs
         // that a restart() gets for free from the previous run's pager.
         st_.pager = std::make_unique<BlockPager>(opts_.scratch_dir.empty() ? ooc_scratch_root() : opts_.scratch_dir);
+        st_.pager->share_root_entries();
         st_.ooc = std::make_unique<AsyncOoc>(*st_.pager, opts_.cfg.async_ooc);
         for (int k = 1; k <= K - 2; ++k)
             st_.pager->save_blockc("Ce", k, st_.CenvBc[static_cast<std::size_t>(k)]);
+        qops_barrier(); // rank 0's shared copies are written before any rank reads them
     }
     QopsOptions o = opts_;
     o.e_conv = e_conv;

@@ -1548,6 +1548,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         }
         else {
             pager = std::make_unique<BlockPager>(opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir);
+            pager->share_root_entries();
             // async ON only with cfg.async_ooc (default OFF → synchronous fallback).
             // Declared AFTER Lblk/Rblk+pager → destroyed first, so ~AsyncOoc drains
             // its queue while the borrowed blocks are still alive.

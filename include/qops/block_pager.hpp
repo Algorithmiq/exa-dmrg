@@ -59,10 +59,19 @@ public:
 
     const std::string& dir() const { return dir_; }
 
+    // Truncation matrices ("Cs"/"Ce") are the same on every rank. When every rank can read rank 0's
+    // scratch directory (a shared file system), only rank 0 writes them and every rank reads rank 0's
+    // files; otherwise every rank keeps its own copy. Collective: every rank calls it once, before
+    // the first truncation matrix is saved.
+    void share_root_entries();
+
 private:
     std::string dir_;
+    std::string root_dir_; // rank 0's directory once the truncation matrices are shared, else empty
+    bool root_writer_ = true;
     std::string path(char side, int idx) const;
     std::string path(const std::string& tag, int idx) const;
+    static bool shared_tag(const std::string& tag) { return tag == "Cs" || tag == "Ce"; }
 };
 
 // Scratch root for out-of-core paging: DMRG_QOPS_SCRATCH, else TMPDIR, else ".".

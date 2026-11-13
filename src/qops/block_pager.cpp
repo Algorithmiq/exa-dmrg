@@ -22,6 +22,7 @@
 #include <thread>
 
 #include "qops/cuda_gemm.hpp" // the staged upload lane of the A/B read-back
+#include "qops/mpi.hpp"       // share_root_entries: rank 0's directory, the visibility vote
 #include "qops/serialize.hpp"
 
 namespace dmrg {
@@ -75,7 +76,8 @@ std::string BlockPager::path(char side, int idx) const {
 }
 
 std::string BlockPager::path(const std::string& tag, int idx) const {
-    return (fs::path(dir_) / (tag + "_" + std::to_string(idx) + ".bin")).string();
+    const std::string& d = !root_dir_.empty() && shared_tag(tag) ? root_dir_ : dir_;
+    return (fs::path(d) / (tag + "_" + std::to_string(idx) + ".bin")).string();
 }
 
 bool BlockPager::has(const std::string& tag, int idx) const {
@@ -232,7 +234,36 @@ RenormBlock BlockPager::load(char side, int idx) const {
     return load_file(path(side, idx), "BlockPager::load", [](std::istream& is) { return read_renorm_block(is); });
 }
 
+void BlockPager::share_root_entries() {
+    if (qops_mpi().size <= 1)
+        return;
+    std::string root = dir_;
+    long long n = static_cast<long long>(root.size());
+    qops_bcast_bytes(&n, sizeof n);
+    root.resize(static_cast<std::size_t>(n));
+    qops_bcast_bytes(root.data(), root.size());
+    const std::string probe = (fs::path(root) / "share_probe").string();
+    if (qops_mpi().rank == 0) {
+        PagerFile f(probe, /*out=*/true);
+        if (!f.is_open() || !f.finish())
+            throw std::runtime_error("BlockPager: cannot write " + probe);
+    }
+    qops_barrier();
+    std::error_code ec;
+    int seen = fs::exists(probe, ec) ? 1 : 0;
+    qops_allreduce_min(seen);
+    qops_barrier(); // every rank has looked before the probe goes
+    if (qops_mpi().rank == 0)
+        fs::remove(probe, ec);
+    if (!seen)
+        return;
+    root_dir_ = root;
+    root_writer_ = qops_mpi().rank == 0;
+}
+
 void BlockPager::save_blockc(const std::string& tag, int idx, const BlockC& c) const {
+    if (!root_dir_.empty() && shared_tag(tag) && !root_writer_)
+        return; // rank 0 writes the shared copy
     save_file(path(tag, idx), "BlockPager::save_blockc", [&](std::ostream& os) { write_blockc(os, c); });
 }
 BlockC BlockPager::load_blockc(const std::string& tag, int idx) const {
