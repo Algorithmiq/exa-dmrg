@@ -232,6 +232,7 @@ void GpuCompBs::apply(const double*, double*) {
 void GpuCompBs::apply_dev(const double*, double*) {
     throw std::runtime_error("GpuCompBs: built without CUDA support");
 }
+void GpuCompBs::stream_slice(const double*, std::size_t, std::size_t) {}
 void GpuCompBs::pipeline_() {}
 void GpuCompBs::audit_apply_() {}
 void GpuCompBs::report_nonfinite_ops_(const std::vector<int>&, const char*) const {}

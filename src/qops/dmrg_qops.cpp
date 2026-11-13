@@ -638,6 +638,9 @@ struct SweepCtx {
     // perturb differently.
     double noise_lam = 0.0;
     int noise_seed = 0;
+    // The grow that follows this bond's solve: +1 grows L(b-1) by site b, -1 grows R(b+2) by site
+    // b+1, 0 none. A streamed cre/des region keeps the cre that grow reads.
+    int grow_dir = 0;
 
     // OOC-aware block access: reload a paged-out block on demand (mirrors the
     // driver's ensureL/ensureR closures, which the warm-up needs before this
@@ -775,7 +778,8 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
             const RenormBlock *Lp = (b == 0) ? nullptr : &c.ensureL(b - 1);
             const RenormBlock *Rp = (b == c.K - 2) ? nullptr : &c.ensureR(b + 2);
             CProfScope _h("bond/hydrate_cd"); // the solve window's cre/des region, disk->device
-            qops_hydrate_cd_device(Lp, Rp, c.cd_ctx);
+            const RenormBlock *gs = c.grow_dir > 0 ? Lp : (c.grow_dir < 0 ? Rp : nullptr);
+            qops_cd_prepare(Lp, Rp, gs, c.grow_dir > 0 ? b : (c.grow_dir < 0 ? b + 1 : -1), c.cd_ctx);
         }
         else {
             if (b != 0)
@@ -1007,7 +1011,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         gpu_bs_set_external_resident_bytes(c.formpq_qout.resident_bytes() + c.formpq_pout.resident_bytes()
                                            + c.formpq_ctx.resident_bytes() + (cd_freed ? 0 : cd_b)
                                            + c.ab_ctx.resident_bytes() + (g1ok ? g1ok->resident_bytes() : 0)
-                                           + gpu_region_scratch_bytes());
+                                           + gpu_region_scratch_bytes() + qops_cd_stream_reserve_bytes());
     }
     if (c.use_gpu && c.per_bond) {
         // [vram2]: the RESIDENT device buffers that live OUTSIDE the executor g_res
@@ -2576,6 +2580,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 }
                 else {
                     arrival_mark(kArrPre);
+                    sctx.grow_dir = b >= 1 ? 1 : 0;
                     const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
                     bond_e = eb;
                     if (opts.cfg.debug && root)
@@ -2822,6 +2827,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 }
                 else {
                     arrival_mark(kArrPre);
+                    sctx.grow_dir = b <= K - 3 ? -1 : 0;
                     const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
                     bond_e = eb;
                     if (opts.cfg.debug && root)

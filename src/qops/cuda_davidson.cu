@@ -156,10 +156,11 @@ double gpu_davidson_ground(GpuCompBs& hx,
     const long fit = fit_of(free_b);
     int fitI = static_cast<int>(fit > INT_MAX ? INT_MAX : fit);
     if (fitI < kDavMinSubspace && qops_mpi().size > 1 && qops_cfg().cd_release != 0 && qops_cd_region_bytes()
-        && !gpu_bs_cd_region_referenced()) {
+        && !gpu_bs_cd_region_referenced() && !qops_cd_stream_served()) {
         // Last-resort VRAM: the solve window's cre/des region is releasable here when the matvec
         // reads nothing from it, and the grow re-hydrates collectively (rank-local releases are
-        // safe). Hand it to the subspace before giving up.
+        // safe). Hand it to the subspace before giving up. A streamed region's need set is not:
+        // the grow reads it without rebuilding.
         qops_cd_region_release();
         cudaMemGetInfo(&free_b, &tot_b);
         cudaGetLastError();

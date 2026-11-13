@@ -578,9 +578,14 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 cs.push_back(static_cast<int>(m.data().size()));
             }
         };
-        for (const SContrib& c : recipe)
+        // A stub source (another rank's cre/des or A/B) holds no values here: it resolves through
+        // the chain (stash, regions) at execution or is never executed, never by an upload.
+        for (const SContrib& c : recipe) {
+            if (c.src->shell())
+                continue;
             for (int x = 0; x < c.src->nblocks(); ++x)
                 add(c.src->blk[x]);
+        }
         for (int b = 0; b < n_dot_states(); ++b)
             for (int j = 0; j < C.slice[b].nblocks(); ++j)
                 add(C.slice[b].blk[j]);

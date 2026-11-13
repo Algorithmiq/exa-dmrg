@@ -50,16 +50,23 @@ void CompBatched::set_use_gpu(bool on) {
 
 // Lazy per-bond device build (plan + GpuCompBs executor + fh release) — shared by apply_bs and
 // the device Davidson (davidson_bs_gpu), whichever runs first.
-void CompBatched::ensure_gpu_bs() const {
-    if (gpu_bs_)
+void CompBatched::ensure_gpu_plan() const {
+    if (bsplan_)
         return;
-    RssPhase _ph("mvplan"); // the fh + plan-descriptor + upload-staging transient, by name
     const bool prof = bsprof_on();
     gpu_res_release_buffers(); // grow done for the prev bond → free its pool so the matvec reuses VRAM
     const double tb = prof ? bsprof_now() : 0.0;
     bsplan_ = std::make_unique<GpuCompBsPlan>(make_gpu_comp_plan_bs());
     if (prof)
         bsprof_add(BsPhase::PlanEnum, bsprof_now() - tb);
+}
+
+void CompBatched::ensure_gpu_bs() const {
+    if (gpu_bs_)
+        return;
+    RssPhase _ph("mvplan"); // the fh + plan-descriptor + upload-staging transient, by name
+    const bool prof = bsprof_on();
+    ensure_gpu_plan();
     // RSS peak candidate: fh (h.sys/env, the dot-extended matvec ops) AND the just-built O(nterm)
     // plan descriptors (g1/g2/red) are BOTH live here. Mark before the upload+free so the memory
     // summary can attribute it.
@@ -116,6 +123,30 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
     // switch, setup/VRAM failure) vetoes it for all ranks — they fall back to the host loop
     // together (where each rank's apply_bs still uses its own best executor).
     int ok = (use_gpu_ && !qops_cfg().host_davidson) ? 1 : 0;
+    // A streamed cre/des region is read once, by a resident forming. Every rank plans first; one
+    // rolling plan anywhere turns the layout into the whole region, and the plans are made again
+    // against it.
+    if (qops_cd_stream_active()) {
+        int full = 0;
+        if (ok) {
+            try {
+                ensure_gpu_plan();
+                full = bsplan_->form_resident ? 0 : 1;
+            }
+            catch (const std::exception&) {
+                full = 1;
+                bsplan_.reset();
+            }
+        }
+        qops_allreduce_max(full);
+        if (full) {
+            bsplan_.reset();
+            if (GpuBondCtx* cd = qops_cd_ctx_get())
+                qops_cd_stream_full(*cd);
+            else
+                qops_cd_stream_end();
+        }
+    }
     if (ok) {
         // A rank whose executor does not fit the device builds it once more with the tight plan:
         // rolling forming and U/V sized from the VRAM actually free. Plan and executor
@@ -150,6 +181,14 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
         }
     }
     qops_allreduce_min(ok);
+    // The executors read the streamed region now, slice by slice (collective: every rank runs the
+    // slices, with or without an executor).
+    if (qops_cd_stream_active())
+        qops_cd_stream_run(static_cast<std::size_t>(std::max(1L, qops_cfg().cd_stream_slice)),
+                           [this](const double* dev, std::size_t lo, std::size_t hi) {
+                               if (gpu_bs_)
+                                   gpu_bs_->stream_slice(dev, lo, hi);
+                           });
     if (!ok)
         return std::numeric_limits<double>::quiet_NaN();
     try {
@@ -262,6 +301,13 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
                         cd_doubles += n;
                     continue;
                 }
+                std::size_t so = 0;
+                if (qops_cd_stream_slot(ptr, &so, nullptr, nullptr)) {
+                    // the slot's offset in the streamed layout stands in for its device address
+                    if (cd_seen.insert(reinterpret_cast<const double*>(so + 1)).second)
+                        cd_doubles += n;
+                    continue;
+                }
                 const bool in_ab = qops_ab_lookup(ptr) != nullptr;
                 ab_used = ab_used || in_ab;
                 const bool referenced = (op_ctx && op_ctx->has(ptr)) || in_ab;
@@ -348,7 +394,9 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
     // (forced, or a large slice of the card) — then its hits are d_op copies and the driver's
     // ledger already excludes the region — or kept, its hits referenced in place.
     const std::size_t cd_rb = qops_mpi().size > 1 && qops_cfg().cd_release != 0 ? qops_cd_region_bytes() : 0;
-    const bool cd_policy_release = cd_rb && (qops_cfg().cd_release == 1 || cd_rb * 8 >= gpu_total_vram_bytes());
+    // A streamed region gives its term operands d_op copies, like a released one.
+    const bool cd_policy_release =
+        (cd_rb && (qops_cfg().cd_release == 1 || cd_rb * 8 >= gpu_total_vram_bytes())) || qops_cd_stream_active();
     if (cd_policy_release)
         up_doubles += cd_doubles;
     else
@@ -513,7 +561,8 @@ void wire_device_forming(GpuCompBsPlan& p,
         // source (never a µ-term operand → not in opidx) has meaningless host bytes — reference
         // its resident device copy instead. Checked BEFORE hashing (the hash would read the stub
         // out of bounds). Mirrors add_op's ctx fast path: never a dedup candidate.
-        if ((src_ctx && src_ctx->has(ptr)) || qops_cd_lookup(ptr) || qops_ab_lookup(ptr)) {
+        if ((src_ctx && src_ctx->has(ptr)) || qops_cd_lookup(ptr) || qops_ab_lookup(ptr)
+            || qops_cd_stream_slot(ptr, nullptr, nullptr, nullptr)) {
             const int id = static_cast<int>(p.op_data.size());
             p.op_data.push_back(ptr);
             p.op_size.push_back(size);
@@ -687,8 +736,8 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         // referenced by ptr in the ctor, so (a) content-dedup onto another block would DROP the
         // ptr from op_data and forfeit the resident reference, and (b) a diag-shell's host bytes
         // are shorter than op_size — the memcmp would read out of bounds.
-        if (h.comp_forms.count(ptr) != 0 || (op_ctx_ && op_ctx_->has(ptr)) || qops_cd_lookup(ptr)
-            || qops_ab_lookup(ptr)) {
+        if (h.comp_forms.count(ptr) != 0 || (op_ctx_ && op_ctx_->has(ptr)) || qops_cd_lookup(ptr) || qops_ab_lookup(ptr)
+            || qops_cd_stream_slot(ptr, nullptr, nullptr, nullptr)) {
             const int id = static_cast<int>(p.op_data.size());
             p.op_data.push_back(ptr);
             p.op_size.push_back(size);

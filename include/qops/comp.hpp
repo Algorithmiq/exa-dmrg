@@ -209,6 +209,7 @@ struct CompBatched {
 private:
     // Lazy per-bond device build (plan + executor + fh release) — shared by apply_bs and
     // davidson_bs_gpu, whichever runs first.
+    void ensure_gpu_plan() const; // the device plan alone (the executor reads it in ensure_gpu_bs)
     void ensure_gpu_bs() const;
 
     bool use_gpu_ = false;

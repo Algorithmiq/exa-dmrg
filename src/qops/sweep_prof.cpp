@@ -162,6 +162,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.g_hyd = cprof_get("grow/hydrate_cd");
     s.g_reh = cprof_get("grow/cd-rehydrate");
     s.b_hyd = cprof_get("bond/hydrate_cd");
+    s.cd_stream = cprof_get("cd/stream");
     s.cd_lay = cprof_get("cd/layout (host)");
     s.cd_alloc = cprof_get("cd/alloc (zero)");
     s.cd_fill = cprof_get("cd/fill (owner H2D)");
@@ -530,6 +531,11 @@ void prof_emit_summary(const char *label,
         const double bw = dl(a.cd_wait, b.cd_wait);
         if (bw > 0.05)
             row(0, "hydrate_cd wait (pre-build)", "[IO]", bw, "");
+        // A streamed region is filled slice by slice while the matvec setup reads it (part of the
+        // matvec row below).
+        const double bs = dl(a.cd_stream, b.cd_stream);
+        if (bs > 0.05)
+            row(0, "cre/des stream (in matvec)", "[IO]", bs, "");
     }
     row(0, "build", "[CPU]", d_build, "");
     // formPQ (on-demand block-P/Q forming): the wastack executor's device

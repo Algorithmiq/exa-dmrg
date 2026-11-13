@@ -156,7 +156,8 @@ __global__ void form_grouped_kernel(double* const* dst,
                                     const double* const* src,
                                     const double* w,
                                     const int* tr,
-                                    int nout) {
+                                    int nout,
+                                    int accumulate) {
     const int o = blockIdx.x;
     if (o >= nout)
         return;
@@ -172,7 +173,7 @@ __global__ void form_grouped_kernel(double* const* dst,
                 double acc = 0.0;
                 for (int j = lo; j < hi; ++j)
                     acc += w[j] * (tr[j] ? src[j][c * rw + r] : src[j][e]);
-                d[e] = acc;
+                d[e] = accumulate ? d[e] + acc : acc;
             }
         return;
     }
@@ -181,7 +182,7 @@ __global__ void form_grouped_kernel(double* const* dst,
         const int r = cl > 0 ? e / cl : 0, c = cl > 0 ? e % cl : 0;
         for (int j = lo; j < hi; ++j)
             acc += w[j] * (tr[j] ? src[j][c * rw + r] : src[j][e]);
-        d[e] = acc;
+        d[e] = accumulate ? d[e] + acc : acc;
     }
 }
 
@@ -621,6 +622,28 @@ struct GpuCompBs::Impl {
     int* d_fg_clo = nullptr;
     int* d_fg_chi = nullptr;
     bool form_resident = true;
+    // Streamed cre/des region (qops_cd_stream_run): what the ctor left to the slices. Term operands
+    // land in their d_op slots by device copy, forming contributions accumulate into the formed
+    // slots, and the stacked formings run their region columns per slice.
+    struct StreamCopy {
+        std::size_t off, n, dst; // cre-prefix [off, off+n) → d_op + dst
+    };
+    std::vector<StreamCopy> s_copy;
+    struct StreamForm {
+        double* dst;
+        int rows, cols, tr;
+        std::size_t off; // the source's cre-prefix offset
+        double w;
+    };
+    std::vector<StreamForm> s_form; // in plan order: contiguous per output
+    struct StreamStack {
+        int rows, cols;
+        std::vector<double*> out;
+        std::vector<std::size_t> off; // per region column: its cre-prefix offset
+        std::vector<char> tr;
+        std::vector<double> W; // out × region columns, row-major
+    };
+    std::vector<StreamStack> s_stack;
 
     // Per-chunk execution ranges (term chunking → reused U/V buffers). rg indexes the ζ-reduction
     // GROUP arrays; g1g/g2g index the Group vectors. apply() zeroes U/V then runs each chunk's
@@ -739,6 +762,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     for (const GpuCompBsPlan::G2& e : plan.g2)
         term_op[static_cast<std::size_t>(e.a_op)] = 1;
     auto read_after_forming = [&](std::size_t i) { return term_op[i] != 0 || !plan.form_resident; };
+    const bool streaming = qops_cd_stream_active();
+    std::vector<std::size_t> s_src(plan.op_data.size(), static_cast<std::size_t>(-1)); // streamed: prefix offset
+    std::unordered_map<std::size_t, std::size_t> s_slot; // streamed term operand: prefix offset → d_op slot
+    auto streamed = [&](int op) { return s_src[static_cast<std::size_t>(op)] != static_cast<std::size_t>(-1); };
     std::size_t op_tot = 0;
     // [vram-ledger] route of each operand: 0 uploaded, 1 formed, 2 cre/des region, 3 the bond's
     // context chain, 4 the A/B region
@@ -753,6 +780,30 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             continue;
         }
         bool tr = false;
+        // A key of the streamed region: a term operand gets a d_op slot that its slice fills, a
+        // forming source is read slice by slice. A rolling forming would read it every apply.
+        if (streaming) {
+            std::size_t so = 0, sn = 0;
+            bool str = false;
+            if (qops_cd_stream_slot(plan.op_data[i], &so, &sn, &str)) {
+                route[i] = 2;
+                if (!plan.form_resident)
+                    throw std::runtime_error("GpuCompBs: the streamed cre/des region needs a resident forming");
+                if (str)
+                    op_tr_[i] = 1;
+                s_src[i] = so;
+                if (term_op[i]) {
+                    cd_copy_[i] = 1;
+                    const auto [slot, fresh] = s_slot.try_emplace(so, op_tot);
+                    opoff[i] = slot->second;
+                    if (fresh) {
+                        im.s_copy.push_back({so, sn, op_tot});
+                        op_tot += static_cast<std::size_t>(plan.op_size[i]);
+                    }
+                }
+                continue;
+            }
+        }
         // The region lookup runs FIRST: a chained ctx falls through to the same region, and a hit
         // must take the copy route above all reference routes.
         const double* c = qops_cd_lookup(plan.op_data[i], &tr);
@@ -947,10 +998,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             filled = 0;
         };
         for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
-            if (op_ctxptr[i] || is_formed(i) || cd_copy_[i]) {
+            if (op_ctxptr[i] || is_formed(i) || cd_copy_[i] || s_src[i] != static_cast<std::size_t>(-1)) {
                 flush();
                 continue;
-            } // ctx-ref, formed or D2D-copied below
+            } // ctx-ref, formed, D2D-copied below or read from the streamed region
             const std::size_t sz = plan.op_size[i];
             if (qops_cfg().poison_foreign || std::getenv("CD_REG")) { // audit: NaN uploads
                 bool bad = false;
@@ -1091,6 +1142,15 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             const auto& f = plan.form[j]; // entries are contiguous per out_op (plan Pass B)
             if (!plan.form_resident && plan.op_formed[f.out_op] != 2)
                 continue;
+            if (streamed(f.src_op)) { // accumulated from its slice after the zeroing below
+                im.s_form.push_back({im.d_op + opoff[f.out_op],
+                                     f.rows,
+                                     f.cols,
+                                     f.transpose != (op_tr_[static_cast<std::size_t>(f.src_op)] != 0) ? 1 : 0,
+                                     s_src[static_cast<std::size_t>(f.src_op)],
+                                     f.w});
+                continue;
+            }
             if (f.out_op != prev_out)
                 open_group(im.d_op + opoff[f.out_op], f.rows, f.cols);
             prev_out = f.out_op;
@@ -1176,7 +1236,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                                                                 im.d_cf_src,
                                                                 im.d_cf_w,
                                                                 im.d_cf_tr,
-                                                                ng_ctor);
+                                                                ng_ctor,
+                                                                /*accumulate=*/0);
                 check_cuda(cudaGetLastError(), "form_grouped ctor");
                 // Keep the constructor's forming INSIDE this phase. Dropping this sync does not
                 // save the work — it lets it run past the phase boundary, where the next
@@ -1188,19 +1249,49 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 // The stacked forming: per class and sector pair one gather + GEMM + scatter. The
                 // storage orientation of a source composes with its own transpose, as above.
                 std::vector<GpuStackForm> sf(plan.sform.size());
+                // A stacked forming with streamed columns keeps them for the slices: its W is
+                // split by column, and both parts add into the zeroed outputs.
+                std::vector<std::vector<double>> w_kept(plan.sform.size());
                 for (std::size_t i = 0; i < plan.sform.size(); ++i) {
                     const GpuCompBsPlan::SForm& f = plan.sform[i];
                     GpuStackForm& g = sf[i];
                     g.rows = f.rows;
                     g.cols = f.cols;
-                    g.W = f.W.data();
-                    for (std::size_t c = 0; c < f.src_op.size(); ++c) {
+                    std::vector<std::size_t> keep_c, str_c;
+                    for (std::size_t c = 0; c < f.src_op.size(); ++c)
+                        (streamed(f.src_op[c]) ? str_c : keep_c).push_back(c);
+                    const std::size_t nout = f.out_op.size(), ncol = f.src_op.size();
+                    for (std::size_t c : keep_c) {
                         const std::size_t op = static_cast<std::size_t>(f.src_op[c]);
                         g.src.push_back(op_dev[op]);
                         g.tr.push_back((f.src_tr[c] != 0) != (op_tr_[op] != 0) ? 1 : 0);
                     }
                     for (int o : f.out_op)
                         g.out.push_back(im.d_op + opoff[static_cast<std::size_t>(o)]);
+                    if (str_c.empty()) {
+                        g.W = f.W.data();
+                        continue;
+                    }
+                    auto sub_w = [&](const std::vector<std::size_t>& cols) {
+                        std::vector<double> w(nout * cols.size());
+                        for (std::size_t r = 0; r < nout; ++r)
+                            for (std::size_t k = 0; k < cols.size(); ++k)
+                                w[r * cols.size() + k] = f.W[r * ncol + cols[k]];
+                        return w;
+                    };
+                    w_kept[i] = sub_w(keep_c);
+                    g.W = w_kept[i].data();
+                    Impl::StreamStack st;
+                    st.rows = f.rows;
+                    st.cols = f.cols;
+                    st.out = g.out;
+                    for (std::size_t c : str_c) {
+                        const std::size_t op = static_cast<std::size_t>(f.src_op[c]);
+                        st.off.push_back(s_src[op]);
+                        st.tr.push_back((f.src_tr[c] != 0) != (op_tr_[op] != 0) ? 1 : 0);
+                    }
+                    st.W = sub_w(str_c);
+                    im.s_stack.push_back(std::move(st));
                 }
                 const std::size_t budget =
                     std::min<std::size_t>(static_cast<std::size_t>(std::max(1L, qops_cfg().stack_budget_doubles)),
@@ -1248,7 +1339,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // forming sources of every apply), so nothing may free it while the executor lives.
     g_cd_referenced = false;
     for (std::size_t i = 0; i < plan.op_data.size() && !g_cd_referenced; ++i)
-        g_cd_referenced = route[i] == 2 && !cd_copy_[i];
+        g_cd_referenced = route[i] == 2 && !cd_copy_[i] && s_src[i] == static_cast<std::size_t>(-1);
     // The A/B region (the frozen block's owned A/B, re-filled every bond) feeds the bond's forming
     // and the normal side's operands. When nothing read after this point lives there, its VRAM goes
     // to the Davidson.
@@ -1636,6 +1727,119 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         bsprof_add(BsPhase::CtorGroup, bsprof_now() - t_grp0);
 }
 
+void GpuCompBs::stream_slice(const double* dev, std::size_t lo, std::size_t hi) {
+    Impl& im = *impl_;
+    const auto in = [lo, hi](std::size_t off) { return off >= lo && off < hi; };
+    std::vector<std::array<long, 3>> segs;
+    for (const Impl::StreamCopy& c : im.s_copy)
+        if (in(c.off))
+            segs.push_back({static_cast<long>(c.dst), static_cast<long>(c.off - lo), static_cast<long>(c.n)});
+    if (!segs.empty())
+        gpu_region_copy(im.d_op, dev, segs);
+    // Grouped contributions, one group per formed block (its entries are contiguous): they add to
+    // what the constructor and the earlier slices formed.
+    std::vector<const double*> hs;
+    std::vector<double> hw;
+    std::vector<int> htr, ge, gr, gc, glo, ghi;
+    std::vector<double*> gd;
+    int max_rows = 1;
+    for (const Impl::StreamForm& f : im.s_form) {
+        if (!in(f.off))
+            continue;
+        if (gd.empty() || gd.back() != f.dst) {
+            gd.push_back(f.dst);
+            ge.push_back(f.rows * f.cols);
+            gr.push_back(f.rows);
+            gc.push_back(f.cols);
+            glo.push_back(static_cast<int>(hs.size()));
+            ghi.push_back(0);
+            max_rows = std::max(max_rows, f.rows);
+        }
+        hs.push_back(dev + (f.off - lo));
+        hw.push_back(f.w);
+        htr.push_back(f.tr);
+        ghi.back() = static_cast<int>(hs.size());
+    }
+    if (!gd.empty()) {
+        const int nf = static_cast<int>(hs.size()), ng = static_cast<int>(gd.size());
+        const std::size_t bytes =
+            nf * (sizeof(double*) + sizeof(double) + sizeof(int)) + ng * sizeof(double*) + 5ul * ng * sizeof(int) + 64;
+        char* buf = nullptr;
+        check_cuda(cudaMalloc(&buf, bytes), "stream forming descriptors");
+        char* p = buf;
+        auto take = [&p](std::size_t n) {
+            char* q = p;
+            p += (n + 7) & ~std::size_t{7};
+            return q;
+        };
+        auto* d_src = reinterpret_cast<const double**>(take(nf * sizeof(double*)));
+        auto* d_w = reinterpret_cast<double*>(take(nf * sizeof(double)));
+        auto* d_tr = reinterpret_cast<int*>(take(nf * sizeof(int)));
+        auto* d_dst = reinterpret_cast<double**>(take(ng * sizeof(double*)));
+        auto* d_gi = reinterpret_cast<int*>(take(5ul * ng * sizeof(int)));
+        check_cuda(cudaMemcpy(d_src, hs.data(), nf * sizeof(double*), cudaMemcpyHostToDevice), "H2D stream src");
+        check_cuda(cudaMemcpy(d_w, hw.data(), nf * sizeof(double), cudaMemcpyHostToDevice), "H2D stream w");
+        check_cuda(cudaMemcpy(d_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D stream tr");
+        check_cuda(cudaMemcpy(d_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D stream dst");
+        std::vector<int> gi;
+        gi.reserve(5ul * ng);
+        for (const std::vector<int>* v : {&ge, &gr, &gc, &glo, &ghi})
+            gi.insert(gi.end(), v->begin(), v->end());
+        check_cuda(cudaMemcpy(d_gi, gi.data(), gi.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D stream groups");
+        form_grouped_kernel<<<dim3(ng, std::min(max_rows, 128)), 128>>>(d_dst,
+                                                                        d_gi,
+                                                                        d_gi + ng,
+                                                                        d_gi + 2ul * ng,
+                                                                        d_gi + 3ul * ng,
+                                                                        d_gi + 4ul * ng,
+                                                                        d_src,
+                                                                        d_w,
+                                                                        d_tr,
+                                                                        ng,
+                                                                        /*accumulate=*/1);
+        check_cuda(cudaGetLastError(), "form_grouped stream");
+        check_cuda(cudaDeviceSynchronize(), "sync stream form");
+        cudaFree(buf);
+    }
+    // Stacked formings: the region columns that live in this slice.
+    std::vector<GpuStackForm> sf;
+    std::vector<std::vector<double>> wsub;
+    wsub.reserve(im.s_stack.size());
+    for (const Impl::StreamStack& st : im.s_stack) {
+        std::vector<std::size_t> cols;
+        for (std::size_t k = 0; k < st.off.size(); ++k)
+            if (in(st.off[k]))
+                cols.push_back(k);
+        if (cols.empty())
+            continue;
+        GpuStackForm g;
+        g.rows = st.rows;
+        g.cols = st.cols;
+        g.out = st.out;
+        for (std::size_t k : cols) {
+            g.src.push_back(dev + (st.off[k] - lo));
+            g.tr.push_back(st.tr[k]);
+        }
+        const std::size_t nout = st.out.size(), ncol = st.off.size();
+        std::vector<double> w(nout * cols.size());
+        for (std::size_t r = 0; r < nout; ++r)
+            for (std::size_t k = 0; k < cols.size(); ++k)
+                w[r * cols.size() + k] = st.W[r * ncol + cols[k]];
+        wsub.push_back(std::move(w));
+        g.W = wsub.back().data();
+        sf.push_back(std::move(g));
+    }
+    if (!sf.empty()) {
+        const std::size_t budget =
+            std::min<std::size_t>(static_cast<std::size_t>(std::max(1L, qops_cfg().stack_budget_doubles)),
+                                  gpu_free_vram_bytes() / sizeof(double) / 4);
+        gpu_stack_form(sf, budget);
+        check_cuda(cudaDeviceSynchronize(), "sync stream stack form");
+        gpu_stack_scratch_release();
+    }
+    check_cuda(cudaDeviceSynchronize(), "stream slice done");
+}
+
 GpuCompBs::~GpuCompBs() {
     delete impl_;
 }
@@ -1845,7 +2049,8 @@ void GpuCompBs::pipeline_() {
                                                                          im.d_cf_src,
                                                                          im.d_cf_w,
                                                                          im.d_cf_tr,
-                                                                         nfo);
+                                                                         nfo,
+                                                                         /*accumulate=*/0);
             }
             if (coff >= 0 && c.win_doubles > 0) // first pass: keep it for the applies to come
                 check_cuda(cudaMemcpyAsync(im.h_cache + coff,

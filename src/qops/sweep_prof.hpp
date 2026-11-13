@@ -111,6 +111,7 @@ struct ProfSnap {
     double g_hyd = 0;                // grow: distributed cre/des hydration windows (collective)
     double g_reh = 0;                // grow: cre/des region rebuilt after the solve released it
     double b_hyd = 0;                // per-bond solve-window cre/des hydration (device region)
+    double cd_stream = 0;            // the streamed cre/des region's slices (inside the matvec setup)
     // Hydration sub-phases. The completion's wall time is only interpretable once the layout walk,
     // the region zeroing, the owner uploads, the arrival skew and the transfer are separated.
     double cd_lay = 0, cd_alloc = 0, cd_fill = 0, cd_red = 0, cd_tr = 0;

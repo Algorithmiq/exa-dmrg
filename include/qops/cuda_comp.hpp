@@ -212,6 +212,9 @@ public:
     // transfer. The ctor's pointer arrays bake in the internal buffers, so this D2D-copies
     // in/out of them — negligible next to the GEMMs.
     void apply_dev(const double* d_psi, double* d_sig);
+    // One slice of the streamed cre/des region (qops_cd_stream_run): dev holds the cre prefix
+    // [lo, hi). Copies this executor's term operands from it and runs the forming that reads it.
+    void stream_slice(const double* dev, std::size_t lo, std::size_t hi);
 
 private:
     void pipeline_();    // the chunked stage-1/stage-2/ζ pipeline over the internal buffers

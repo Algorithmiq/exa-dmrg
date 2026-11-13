@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -183,6 +184,17 @@ void qops_cd_ctx_set(GpuBondCtx* ctx); // implemented as GpuBondCtx::set_cd (fri
 // Direct lookup in the process-wide cd region (nullptr on miss / when unset) — the fallback for
 // resolution sites that run WITHOUT a per-bond ctx object.
 const double* qops_cd_lookup(const double* h, bool* transposed = nullptr);
+// Streamed region (qops.cpp, qops_cd_prepare): the layout is kept but not resident. A key of the
+// layout reports its offset and length in the cre prefix and whether it reads its slot transposed.
+bool qops_cd_stream_active();
+bool qops_cd_stream_served(); // the stream ran for this bond: the grow's need region is installed
+bool qops_cd_stream_slot(const double* h, std::size_t* off, std::size_t* n, bool* transposed);
+// What a kept layout will occupy while it streams: one slice and the grow's need region (0 otherwise).
+std::size_t qops_cd_stream_reserve_bytes();
+// Fill the region slice by slice (≤ budget doubles each, cut at slot ends) and hand every slice to
+// visit(dev, lo, hi): dev holds the cre prefix [lo, hi). Fills the grow's need region on the way.
+// Collective: every rank runs it with the same budget.
+void qops_cd_stream_run(std::size_t budget, const std::function<void(const double*, std::size_t, std::size_t)>& visit);
 // Second process-wide fallback region, same contract as the cre/des pair above: the frozen
 // solve block's owned A/B, streamed disk->device per bond (the host store keeps its stubs).
 // Every GpuBondCtx chain falls through to it, so consumers need no per-call-site wiring.

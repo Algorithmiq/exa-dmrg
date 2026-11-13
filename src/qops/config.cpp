@@ -108,6 +108,8 @@ QopsConfig QopsConfig::from_env() {
     c.ab_device = env_tristate("DMRG_QOPS_AB_DEVICE");
     c.meas_ab_device = env_tristate("DMRG_QOPS_MEAS_AB_DEVICE");
     c.cd_release = env_tristate("DMRG_QOPS_CD_RELEASE");
+    c.cd_stream = env_tristate("DMRG_QOPS_CD_STREAM");
+    c.cd_stream_slice = env_long("DMRG_QOPS_CD_STREAM_SLICE", c.cd_stream_slice);
     c.gpu_eigh = env_tristate("DMRG_QOPS_GPU_EIGH");
     c.mv_overlap = env_tristate("DMRG_QOPS_MV_OVERLAP");
     if (c.mv_overlap < 0)
