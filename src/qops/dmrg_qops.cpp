@@ -1887,6 +1887,31 @@ double run_dmrg_qops(const FCIDUMP &fd,
                              km[4]);
         }
     };
+    // Distributed cre/des device region (cd_device mode): re-filled per bond by solve_bond or
+    // cd_window_open, resolved by EVERY GpuBondCtx chain as its last resort (qops_cd_ctx_set
+    // below). Cleared on exit so no dangling process-wide pointer survives this run.
+    GpuBondCtx cd_ctx;
+    qops_cd_ctx_set(&cd_ctx);
+    struct CdCtxClear {
+        ~CdCtxClear() { qops_cd_ctx_set(nullptr); }
+    } cd_ctx_clear;
+    // Distributed cre/des in a frozen sweep or a trial warm-up: no solve opens the per-bond device
+    // region, yet the grow's new-site cross terms and the RDM pass read foreign values. Device mode
+    // opens the region the solve would open (the values stay on the GPU — the grow resolves them
+    // there, the pass fetches single operators from it); the host fallback hydrates the full union
+    // in place.
+    auto cd_window_open = [&](RenormBlock *L, RenormBlock *R) {
+        if (use_gpu && qops_cd_device_mode()) {
+            qops_hydrate_cd_device(L, R, cd_ctx);
+            qops_hydrate_cd_wait();
+        }
+        else {
+            if (L)
+                qops_hydrate_cd(*L, /*force_host=*/true);
+            if (R)
+                qops_hydrate_cd(*R, /*force_host=*/true);
+        }
+    };
     ProfSnap snap_run0; // baseline before the warm-up (all accumulators ≈ 0)
     if (prof)
         take_snap(snap_run0);
@@ -2008,7 +2033,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 RenormBlock &X = ensureR(k + 1);
                 if (ab_off && X.ab_stub)
                     hydrate_ab(X, 'R', k + 1, false);
-                qops_hydrate_cd(X);
+                cd_window_open(nullptr, &X);
                 qops_purge_block_keys(Rblk[k]);
                 std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
                 Rblk[k] = grow_renorm_left_bs_gpu(X,
@@ -2022,6 +2047,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                                                   /*form_pq=*/false,
                                                   ab_off ? &spill : nullptr);
                 qops_localize_stores(X);
+                qops_cd_region_release();
                 if (ab_off && !spill.empty())
                     abw->submit('R', k, std::move(spill));
             }
@@ -2115,15 +2141,6 @@ double run_dmrg_qops(const FCIDUMP &fd,
     GpuBondCtx formpq_pout, formpq_qout;
     RenormBlock *formpq_blk = nullptr;
     GpuBondCtx *g1prev = nullptr;
-    // Distributed cre/des device region (cd_device mode): re-filled per bond by
-    // solve_bond, resolved by EVERY GpuBondCtx chain as its last resort
-    // (qops_cd_ctx_set below). Cleared on exit so no dangling process-wide
-    // pointer survives this run.
-    GpuBondCtx cd_ctx;
-    qops_cd_ctx_set(&cd_ctx);
-    struct CdCtxClear {
-        ~CdCtxClear() { qops_cd_ctx_set(nullptr); }
-    } cd_ctx_clear;
     int g1prevBond = -100, g1fill = 0;
     // Chain break: ALSO release both slots' device buffers + registries. Under
     // the A/B offload the registries key STUB host pointers — the blocks they
@@ -2338,22 +2355,6 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // grow uploads from the host values. R is a transient (freed after the hook), hydrated only
     // for a hook that reads it (needs_env_ab); load_ab purges its replaced stub pointers from the
     // device table.
-    // Distributed cre/des in a frozen sweep: no solve opens the per-bond device region, yet the
-    // grow's new-site cross terms and the RDM pass read foreign values. Device mode opens the
-    // region the solve would open (the values stay on the GPU — the grow resolves them there, the
-    // pass fetches single operators from it); the host fallback hydrates the full union in place.
-    auto cd_window_open = [&](RenormBlock *L, RenormBlock *R) {
-        if (use_gpu && qops_cd_device_mode()) {
-            qops_hydrate_cd_device(L, R, cd_ctx);
-            qops_hydrate_cd_wait();
-        }
-        else {
-            if (L)
-                qops_hydrate_cd(*L, /*force_host=*/true);
-            if (R)
-                qops_hydrate_cd(*R, /*force_host=*/true);
-        }
-    };
     int cd_window_bond = -100; // bond whose measurement hook opened the window (its grow reuses it)
     auto measure_bond = [&](int b, const DotBlockVec &psiBv, const BlockC *cs) {
         const double m0 = prof ? now() : 0;
