@@ -2973,6 +2973,18 @@ double run_dmrg_qops(const FCIDUMP &fd,
             freeR(1);
             if (use_ooc && sweep + 1 < n_sweeps && K - 1 >= 2)
                 ooc->prefetch('R', 2);
+            // Checkpoint: after a backward half every environment isometry belongs to this sweep.
+            if (!opts.checkpoint_dir.empty() && !frozen && root) {
+                const double t = prof ? now() : 0;
+                write_isometry_dir(opts.checkpoint_dir, K, n_elec, two_sz, [&](int k) {
+                    return use_ooc ? loadCe(k) : CenvBc[static_cast<std::size_t>(k)];
+                });
+                if (prof)
+                    std::fprintf(stderr,
+                                 "  [checkpoint] isometries saved to %s (%.1f s)\n",
+                                 opts.checkpoint_dir.c_str(),
+                                 now() - t);
+            }
         }
         // Energy difference vs the previous sweep (NaN on the first) and the
         // convergence decision. The bond energies are rank-synchronized (the

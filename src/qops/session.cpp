@@ -506,32 +506,9 @@ void QopsSession::save_isometries(const std::string& dir) const {
         throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
     if (qops_mpi().rank != 0)
         return;
-    namespace fs = std::filesystem;
-    const fs::path out(dir), tmp(dir + ".new"), old(dir + ".old");
-    std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::create_directories(tmp);
-    for (int k = 1; k <= st_.K - 2; ++k) {
-        const BlockC bc = st_.use_ooc ? st_.pager->load_blockc("Ce", k) : st_.CenvBc[static_cast<std::size_t>(k)];
-        if (bc.empty() || bc.sysSide)
-            throw std::runtime_error("QopsSession: save_isometries has no env isometry at site " + std::to_string(k));
-        std::ofstream f(tmp / ("Ce_" + std::to_string(k) + ".bin"), std::ios::binary);
-        write_blockc(f, bc);
-        if (!f)
-            throw std::runtime_error("QopsSession: save_isometries could not write site " + std::to_string(k));
-    }
-    {
-        // Written last: a directory without it is an interrupted save.
-        std::ofstream h(tmp / "chain.txt");
-        h << st_.K << ' ' << st_.n_elec << ' ' << st_.two_sz << '\n';
-        if (!h)
-            throw std::runtime_error("QopsSession: save_isometries could not write " + (tmp / "chain.txt").string());
-    }
-    fs::remove_all(old, ec);
-    if (fs::exists(out))
-        fs::rename(out, old);
-    fs::rename(tmp, out);
-    fs::remove_all(old, ec);
+    write_isometry_dir(dir, st_.K, st_.n_elec, st_.two_sz, [this](int k) {
+        return st_.use_ooc ? st_.pager->load_blockc("Ce", k) : st_.CenvBc[static_cast<std::size_t>(k)];
+    });
 }
 
 double QopsSession::trial_isometries(const std::string& dir,

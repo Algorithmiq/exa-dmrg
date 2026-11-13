@@ -184,6 +184,9 @@ public:
     // site under `dir` (replaced as a whole) — the restart point of a run longer than one job,
     // where export_isometries()'s dense form no longer fits. Only rank 0 writes; not collective.
     void save_isometries(const std::string& dir) const;
+    // Checkpoints for the runs that follow: after every backward half of a solving sweep, rank 0
+    // saves the isometries to `dir` as save_isometries() does. Empty turns them off.
+    void set_checkpoint(const std::string& dir) { opts_.checkpoint_dir = dir; }
     // trial_mps() from save_isometries()'s files: every rank reads them, and they must come from a
     // session of the same orbital count and target.
     double trial_isometries(const std::string& dir,

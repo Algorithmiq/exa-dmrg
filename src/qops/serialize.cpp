@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <istream>
 #include <ostream>
 #include <stdexcept>
@@ -271,6 +273,39 @@ DotBlockVec read_dotblockvec(std::istream& is) {
         }
     }
     return v;
+}
+
+void write_isometry_dir(const std::string& dir,
+                        int K,
+                        int n_elec,
+                        int two_sz,
+                        const std::function<BlockC(int)>& env_at) {
+    namespace fs = std::filesystem;
+    const fs::path out(dir), tmp(dir + ".new"), old(dir + ".old");
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp);
+    for (int k = 1; k <= K - 2; ++k) {
+        const BlockC bc = env_at(k);
+        if (bc.empty() || bc.sysSide)
+            throw std::runtime_error("write_isometry_dir: no environment isometry at site " + std::to_string(k));
+        std::ofstream f(tmp / ("Ce_" + std::to_string(k) + ".bin"), std::ios::binary);
+        write_blockc(f, bc);
+        if (!f)
+            throw std::runtime_error("write_isometry_dir: cannot write site " + std::to_string(k) + " under " + dir);
+    }
+    {
+        // Written last: a directory without it is an interrupted save.
+        std::ofstream h(tmp / "chain.txt");
+        h << K << ' ' << n_elec << ' ' << two_sz << '\n';
+        if (!h)
+            throw std::runtime_error("write_isometry_dir: cannot write " + (tmp / "chain.txt").string());
+    }
+    fs::remove_all(old, ec);
+    if (fs::exists(out))
+        fs::rename(out, old);
+    fs::rename(tmp, out);
+    fs::remove_all(old, ec);
 }
 
 } // namespace dmrg

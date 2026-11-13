@@ -763,6 +763,13 @@ NB_MODULE(_dmrg_qops, m) {
             "than one job, where export_isometries()'s dense form does not fit. Only rank 0 writes; "
             "not collective. Throws without a retained MPS.")
         .def(
+            "set_checkpoint",
+            [](QopsSession& s, const std::string& dir) { s.set_checkpoint(dir); },
+            nb::arg("dir"),
+            "Checkpoints for the runs that follow: after every backward half of a solving sweep, "
+            "rank 0 saves the isometries to `dir` as save_isometries() does (trial_isometries() "
+            "continues from them). An empty string turns them off.")
+        .def(
             "trial_isometries",
             [](QopsSession& s,
                const std::string& dir,
