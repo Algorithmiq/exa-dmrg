@@ -336,6 +336,10 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
             }
         // Same transport gate as qops_allreduce_bsops: NVLink beats the containerized host MPI.
         if (qops_nccl_available()) {
+            // The ranks arrive after eighs of different length. Across hosts, waiting for the
+            // latest one inside the device collective costs many times the arrival gap; a host
+            // barrier first costs the gap only.
+            qops_barrier();
             gpu_allreduce_host_region(wbuf.data(), wbuf.size());
             gpu_allreduce_host_region(vbuf.data(), vbuf.size());
         }
