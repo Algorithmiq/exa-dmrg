@@ -1,4 +1,5 @@
 #include "qops/block_pager.hpp"
+#include "common/cprof.hpp"   // CProfScope -- the A/B read-back uploads
 #include "common/rssmark.hpp" // RssPhase
 
 #include <fcntl.h>  // open
@@ -309,7 +310,10 @@ std::size_t BlockPager::load_ab_device(char side,
                 throw std::runtime_error("BlockPager: A/B spill block shape differs from the stub");
             if (nel == 0)
                 continue; // an empty payload has no stable pointer to register
-            gpu_region_upload(dev + cursor, op.blk[x].data().data(), nel);
+            {
+                CProfScope _u("ooc/ab-upload");
+                gpu_region_upload(dev + cursor, op.blk[x].data().data(), nel);
+            }
             reg.register_resident(stub.blk[x].data().data(), cursor);
             cursor += nel;
         }

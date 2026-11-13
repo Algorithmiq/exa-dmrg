@@ -1632,6 +1632,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // hydrates in place as before. The previous bond's window is released here either way.
     int ab_win_r = -100; // the R block whose owned A/B share is in the window, else -100
     auto hydrate_ab_bond = [&](RenormBlock *L, int li, bool covL, RenormBlock *R, int ri, bool covR) {
+        CProfScope _ab("ooc/ab-load");
         RenormBlock *w[2] = {(L && L->ab_stub && !covL) ? L : nullptr, (R && R->ab_stub && !covR) ? R : nullptr};
         const char ws[2] = {'L', 'R'};
         const int wi[2] = {li, ri};

@@ -123,6 +123,8 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.b_fp1 = cprof_get("formPQ/pass1");
     s.fq_prep = cprof_get("formPQ/prep");
     s.fq_cmp = cprof_get("formPQ/complete");
+    s.ab_load = cprof_get("ooc/ab-load");
+    s.ab_up = cprof_get("ooc/ab-upload");
     s.fq_wait = cprof_get("formPQ/ooc-wait");
     s.fq_desc = cprof_get("formPQ/wdesc");
     s.fq_zero = cprof_get("formPQ/slab-zero");
@@ -879,10 +881,13 @@ void prof_emit_summary(const char *label,
     row(0, "predict", "[CPU]", dl(a.pred, b.pred), "");
     // ooc [IO] — disk save + load (async residual: the wait NOT hidden behind
     // compute)
-    const double d_os = dl(a.os, b.os), d_ol = dl(a.ol, b.ol);
-    row(0, "ooc", "[IO]", d_os + d_ol, "");
+    // The A/B spill of the block a bond does not grow is read back before its solve, synchronously.
+    const double d_os = dl(a.os, b.os), d_ol = dl(a.ol, b.ol), d_ab = dl(a.ab_load, b.ab_load);
+    row(0, "ooc", "[IO]", d_os + d_ol + d_ab, "");
     kid(2, "save", "[IO]", d_os);
     kid(2, "load", "[IO]", d_ol);
+    kid(2, "A/B spill read (before the solve)", "[IO]", d_ab);
+    kid(4, "upload (H2D)", "[IO]", dl(a.ab_up, b.ab_up));
     if (deep) { // profiling=3: grow host-prep breakdown + glibc arena
                 // fragmentation
         std::fprintf(stderr,
