@@ -113,6 +113,149 @@ set trims nothing, since such a tensor's singular values are all 1 and the weigh
 reaches a padded direction is in the tensors to its *left*. `ci_to_mps.mps_schmidt_weights` is
 what shows that.
 
+## Reading it back out as determinants
+
+`to_fcivec()` enumerates every $(\alpha, \beta)$ string pair, so it stops being possible long
+before DMRG does. `mps.dets()` searches the MPS instead, and returns the determinants above the
+cutoff with their coefficients, largest first; `mps.print_dets()` is the same as a table.
+`coeff_cutoff` defaults to `1e-3` and `show_limit` to 100 rows.
+
+`max_dets=M` asks for a budget rather than a threshold. It is a diagnostic: a fixed count is not a
+physical statement, since which determinants make the top M depends on the orbital basis and the
+ordering, and it hides how much was left behind — which the cutoff and the captured weight report.
+
+The cut is exact rather than sampled, and right-canonicality is what buys that. Fix a prefix of
+site occupations and the MPS leaves a vector $v$ on the open bond; everything below it is
+orthonormal, so the weight of all completions of that prefix is exactly $\lVert v \rVert^2$. That
+makes $\lVert v \rVert$ a bound on $|c|$ for every determinant under the prefix, so a branch
+pruned below the cutoff cannot have contained one above it.
+
+The walk is a sweep rather than a tree of independent contractions: one step per orbital, carrying
+every surviving prefix together through four matrix products. Its cost follows the number of
+determinants that survive, not the size of the FCI space.
+
+### A list you already have
+
+`reference_set=` returns the coefficients of the determinants you hand it, and searches for
+nothing — block2's `given_dets`. It is the same sweep with the branching removed: instead of
+trying all four site states and pruning, it follows the one digit each determinant names.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-4)     # search
+occ, coeff = mps.dets(reference_set=occ)     # exactly these, on another state
+```
+
+Two things follow from there being no search. **No cutoff applies**, so a determinant the search
+would have pruned still comes back exact — which is the whole point when the list was chosen
+somewhere else. And **rows come back in the order given**, not sorted by magnitude, so the result
+stays aligned with whatever produced the list; `max_dets` is refused for the same reason, the set
+being its own budget.
+
+Determinants that agree on a prefix share its work — the frontier carries one row per distinct
+prefix, not one per determinant — so a list of leading determinants, which tend to start alike,
+costs well under one chain walk each.
+
+The set is read in the same encoding and the same orbital order as the return, so a read-out feeds
+straight back in. `'0ab2'` strings, `0/1/2/3` occupations, packed integers and PySCF
+$(\alpha, \beta)$ string pairs are all accepted. A determinant outside the state's $(N, 2S_z)$
+raises: its amplitude is an exact zero by symmetry, and returning it would read as a very small
+coefficient.
+
+It is for evaluating a *fixed* list against a *changing* state — a CASSCF macroiteration, a
+geometry scan, or an external SCI code's determinant set.
+
+### What comes back
+
+Two encodings, and they differ only in how the determinant is written. The coefficient is the
+same number in both: `dets_from_mps` applies the Eq. (13) phase before the encoding branch, so
+what you get is always PySCF's convention, never the MPS's occupation-order amplitude.
+
+| `pyscf_encoding` | determinant | coefficient |
+|---|---|---|
+| `False` (default) | `(ndet, norb)` uint8, one digit per **spatial** orbital, `0/1/2/3` | PySCF convention |
+| `True` | one packed int per determinant, **spin-orbital** bits: α at $0..K-1$, β at $K..2K-1$ | PySCF convention |
+
+`0/1/2/3` packs a spatial orbital's α and β bits into one digit, which looks like the interleaved
+ordering, but the sign attached to it is the blocked one. The representation and the phase
+convention are separate choices, and conflating them is the mistake the next section is about.
+
+## Orbital order
+
+`reorder` permutes the orbitals before the solve, so the MPS is in **site** order: site $k$
+holds original orbital `order[k]`. A determinant printed straight off it is therefore in a
+labelling only that run knows.
+
+```python
+mps = Mps.from_engine(drv.export_state())
+
+mps.dets()                    # as the MPS holds it -- site order
+mps.dets(order=solver._order)  # original orbital order, sign included
+mps.order, mps.reorder         # the map and how it was produced, when the MPS kept them
+```
+
+`Mps.order` is used automatically when the MPS recorded one, so a stored one reads back in
+orbital order with nothing passed. Without a map the occupations stay in site order; if it
+says it was reordered but kept no map, `dets` warns rather than guessing.
+
+**It is not a column permutation.** Relabelling fermion operators carries a sign: the parity of
+the inversions of the occupied orbitals, counted per spin channel because the coefficients are in
+PySCF's convention, where the determinant is every α creation operator and then every β one.
+
+$$
+\text{sign} = (-1)^{\,\mathrm{inv}_\alpha + \mathrm{inv}_\beta}
+$$
+
+A closed-shell determinant is always $+1$ — α and β occupy the same orbitals, so the two counts
+are equal and their sum is even. Only open shells can flip. That is what makes an unsigned
+permutation dangerous: it is correct on exactly the determinants anyone checks by eye.
+
+`08-orbital_order.py` solves LiH/STO-3G twice, once on integrals permuted by
+`[5, 2, 0, 4, 1, 3]`. Both runs reach FCI to $10^{-14}$, so the state is never in question:
+
+```
+       og run       permuted     permuted + order=
+0      220000       002020       220000
+1      200002       202000       200002
+2      20b00a       ab2000       20b00a
+3      20a00b       ba2000       20a00b
+4      2ba000       0b20a0       2ab000
+5      2ab000       0a20b0       2ba000
+```
+
+Against pyscf's own determinant list, over the 60 determinants above $10^{-4}$:
+
+| read-out | determinants shared | coefficients agreeing |
+|---|---|---|
+| as the MPS holds it | 35 / 60 | 0 |
+| columns permuted, no sign | 60 / 60 | 38 |
+| `order=`, sign included | 60 / 60 | **60** |
+
+The middle row is the trap. The determinant set is completely right and nearly two thirds of the
+coefficients are right, so nothing about it looks broken.
+
+Two ways to judge a truncated list, and they differ. Keeping the MPS coefficients and dropping the
+rest gives an energy that converges but need not improve at every step, since dropping a
+determinant is not a variational operation on the others. Rediagonalizing $H$ in the span of the
+selected determinants — the selected-CI question — falls monotonically: the sets are nested, and a
+larger subspace cannot raise the lowest eigenvalue. `07-determinants_from_an_mps.py` prints both.
+
+The procedure keeps block2's name, sampling, although nothing is drawn at random. block2's author
+says the same of theirs, in
+[block2-preview#22](https://github.com/block-hczhai/block2-preview/issues/22#issuecomment-1292325697):
+
+> Note that the word `sampling` in the keyword can be misleading. We are not doing any sampling
+> here. This is an exhaustive searching algorithm. It will try to find **all** CSFs with the
+> weights above the given cutoff. Note that the printed value is the "coefficients" not "weights"
+> (weights are coefficients squared).
+
+Hence `coeff_cutoff` rather than a bare `cutoff`, and a weight column of its own next to the
+coefficient. The same comment is where the cost of a low cutoff is spelled out — the search goes
+exponential, which is what the frontier guard turns into a message instead of an out-of-memory kill.
+
+Reading determinant amplitudes out of a DMRG wavefunction is what [@lee2021] does to build an
+external source for coupled cluster, and [@zhai2023] is block2's own description of the
+determinant and CSF coefficients.
+
 ## Handing it to quimb
 
 `mps.to_quimb()` gives a `quimb.tensor.MatrixProductState` whose arrays are symmray
@@ -151,10 +294,10 @@ runs the conversion and prints the charges, the duals and the contracted amplitu
 
 ## Not here yet
 
-Sampling. `to_fcivec()` enumerates every $(\alpha, \beta)$ string pair, so it stops being
-possible long before DMRG does — block2 samples determinants with probability $|c|^2$ instead.
-That needs amplitudes, and amplitudes needed every site, so it comes after the centre
-rather than instead of it.
+Random sampling. `dets()` is exhaustive: it finds everything above a cutoff, and its cost
+follows how many that is. Drawing determinants with probability $|c|^2$ instead is the other
+question, and the one to ask when the answer wanted is $N$ samples rather than a complete
+list.
 
 ## Reference
 
@@ -162,4 +305,4 @@ The format, the free functions and the full API are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md); the
 engine calls are in [Python API](../api.md), and the fcisolver side in
 [PySCF interface](../pyscf.qmd). Gates:
-`ctest -R 'mps_io|mps_state|mps_engine_state|ci_to_mps'`.
+`ctest -R 'mps_io|mps_state|mps_dets|mps_engine_state|ci_to_mps'`.

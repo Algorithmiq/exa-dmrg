@@ -30,13 +30,14 @@ A complete MPS carries its own quantum numbers: bond 0 is one-dimensional and ho
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from . import ci_to_mps, mps_io
+from . import ci_to_mps, mps_dets, mps_io
 from .ci_to_mps import QN, Dets, Isometries
 from .mps_io import BondQs, Tensors
 
@@ -137,6 +138,11 @@ class Mps:
         """
         o = self.meta.get("order")
         return None if o is None else [int(i) for i in o]
+
+    @property
+    def reorder(self) -> str | None:
+        """The reordering that produced the MPS (`'fiedler'`, `'off'`, ...), or None."""
+        return self.meta.get("reorder")
 
     @property
     def is_measurable(self) -> bool:
@@ -523,6 +529,85 @@ class Mps:
         if len(occ) != self.norb:
             raise ValueError(f"Mps.amplitude: {len(occ)} occupations for {self.norb} orbitals")
         return ci_to_mps.mps_amplitude(self.tensors, occ)
+
+    def dets(
+        self,
+        coeff_cutoff: float | None = mps_dets.COEFF_CUTOFF,
+        max_dets: int | None = None,
+        pyscf_encoding: bool = False,
+        max_frontier: int | None = None,
+        frontier_bytes: int | None = None,
+        order: mps_dets.Order | None = None,
+        reference_set: mps_dets.ReferenceSet | None = None,
+    ) -> tuple[np.ndarray, np.ndarray] | tuple[list[int], list[float]]:
+        """The leading determinants and their coefficients, largest first.
+
+        Searches the MPS where `to_fcivec` enumerates the sector, so it reaches spaces
+        `to_fcivec` cannot. No pyscf. Defaults and `max_dets`' limits are in `mps_dets`.
+
+        Occupations come back in original orbital order when the MPS records one (`order`, or
+        the argument overriding it), sign included. Without a recorded order they are in
+        site order, which is the same thing only for an unreordered run.
+
+        `reference_set` evaluates a determinant list instead of searching for one, in the order
+        given and with no cutoff -- for a fixed list read against a changing state.
+
+        `max_frontier` and `frontier_bytes` bound the search's frontier, which raises past either
+        rather than dropping anything. By default there is no row cap and the byte budget is read
+        from the free memory at the call. Under `reference_set` a smaller byte budget blocks the
+        read-out instead, exact at any setting.
+        """
+        self._require_measurable("dets")
+        return mps_dets.dets_from_mps(
+            self.tensors,
+            self.bond_qs,
+            coeff_cutoff=coeff_cutoff,
+            max_dets=max_dets,
+            pyscf_encoding=pyscf_encoding,
+            max_frontier=max_frontier,
+            frontier_bytes=frontier_bytes,
+            order=self._read_order(order),
+            reference_set=reference_set,
+        )
+
+    def print_dets(
+        self,
+        show_limit: int | None = mps_dets.SHOW_LIMIT,
+        coeff_cutoff: float | None = mps_dets.COEFF_CUTOFF,
+        max_dets: int | None = None,
+        max_frontier: int | None = None,
+        frontier_bytes: int | None = None,
+        order: mps_dets.Order | None = None,
+        reference_set: mps_dets.ReferenceSet | None = None,
+    ) -> None:
+        """`dets`, as a table of determinant, coefficient, weight and cumulative weight."""
+        occ, coeff = self.dets(
+            coeff_cutoff=coeff_cutoff,
+            max_dets=max_dets,
+            max_frontier=max_frontier,
+            frontier_bytes=frontier_bytes,
+            order=order,
+            reference_set=reference_set,
+        )
+        mps_dets.print_dets(occ, coeff, show_limit)
+
+    def _read_order(self, order: mps_dets.Order | None) -> mps_dets.Order | None:
+        """The orbital map to apply: the argument, else the MPS's own, else none.
+
+        Warns when the MPS says it was reordered but did not keep the map.
+        """
+        if order is not None:
+            return order
+        if self.order is not None:
+            return self.order
+        if self.reorder not in (None, "off"):
+            warnings.warn(
+                f"Mps.dets: this MPS records reorder={self.reorder!r} but no orbital map, so "
+                "the occupations are printed in site order and are not the original "
+                "orbital order. Pass order= to convert them.",
+                stacklevel=3,
+            )
+        return None
 
     # --------------------------------------------------------------------------------- checks
 

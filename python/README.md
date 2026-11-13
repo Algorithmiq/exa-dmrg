@@ -815,8 +815,10 @@ mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or 
 Mps.from_isometries(export_isometries(), norb)     # a basis — see below; it will not measure
 mps.isometries()      mps.save(path)         # what trial_mps takes; the file
 mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
+mps.dets()          mps.print_dets()       # the leading determinants; the same as a table
 mps.to_quimb()      Mps.from_quimb(tn)     # a quimb MPS of symmray arrays
 mps.overlap(other)  drv.overlap(a, b)      # <a|b> in the engine; runs, stored states, or mixed
+mps.order           mps.reorder            # site k holds orbital order[k]; how it was ordered
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
 mps.order           # site k holds original orbital order[k], or None for orbital order
 mps.sparsity()      mps.canonical_error()  mps.fci_dim()
@@ -906,9 +908,11 @@ that differ; an unrecorded order cannot be checked.
 
 **`to_fcivec` has a size guard**, because it walks every site once per (α, β) string pair — 4,900
 pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` overrides it, and
-`fci_dim()` is the number it checks. Sampling, which is what replaces the enumeration once the FCI
-space is too large to walk, is not here yet. The file's `center` slot stays reserved and unused: a
-canonicalized state carries its weight in site 0, so an engine state is an ordinary complete MPS
+`fci_dim()` is the number it checks. **`dets()` is what to use past that** — it searches the
+isometries instead of enumerating the sector, so its cost follows the number of determinants above
+the cutoff rather than the size of the FCI space. The file's `center` slot stays reserved and
+unused: a canonicalized state carries its weight in site 0, so an engine state is an ordinary
+complete MPS
 on disk and the format needs no version bump.
 
 **What truncation actually costs.** H2O/STO-3G, all 7 orbitals active so pyscf's own CISD is the
@@ -928,15 +932,117 @@ decided by (N, 2Sz) conservation, not by the bond dimension, so truncation makes
 smaller rather than fewer. The last two rows are the same file because this state's widest
 Schmidt rank is 13 — above that `Dmax` stops binding.
 
-Runnable: [`examples/python/mps/`](../examples/python/mps/) — eight short ones, all on
-H2O/STO-3G, from `00-save_and_load.py` through `07-hand_it_to_quimb.py`. Read
+**Reading a state back out as determinants.** `mps.dets()` returns `(occ, coeff)` — an
+`(ndet, norb)` uint8 array of 0/1/2/3 and the coefficients in PySCF's convention, largest first —
+and `mps.print_dets()` is the same as a table with the weights and the running total.
+`pyscf_encoding=True` returns spin-orbital bitstrings rather than occupations.
+
+`coeff_cutoff` defaults to `1e-3` and `print_dets` shows `show_limit=100` rows. block2's
+`get_csf_coefficients` defaults to a coarser `cutoff=0.1`.
+
+`coeff_cutoff=0.0` keeps everything, which is an exponential walk. The search raises with the
+orbital it gave up at when its frontier passes `frontier_bytes`, so a cutoff set too low reports
+rather than being killed. By default that is 90% of the memory free at the call (the Slurm job's
+limit, or `MemAvailable`), and `max_frontier` adds a cap on live prefixes if you want one. Each
+live prefix costs a row the width of its bond sector, so the frontier and not the output is what
+sets the memory.
+
+**A list you already have.** `reference_set=` returns the coefficients of the determinants you
+pass, instead of searching for any — block2's `given_dets`. Same sweep with the branching removed:
+it follows the one digit each determinant names, and rows sharing a prefix share its work.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-4)     # search
+occ, coeff = mps.dets(reference_set=occ)     # exactly these, on another state
+```
+
+No cutoff applies, so a determinant the search would have pruned comes back exact. Rows come back
+in the order given rather than sorted, so they stay aligned with the list, and `max_dets` is
+refused because the set is already the budget. `'0ab2'` strings, `0/1/2/3` occupations, packed
+ints and PySCF `(alpha, beta)` pairs are all accepted, in the same orbital order the return uses.
+A determinant outside the state's `(N, 2Sz)` raises rather than returning the exact zero its
+amplitude is.
+
+**Both encodings return the same coefficient.** The Eq. (13) phase is applied before the encoding
+branch, so `coeff` is in PySCF's convention either way — the MPS's occupation-order amplitude
+never leaves the function. What `pyscf_encoding` switches is the determinant: `False` gives one
+digit per *spatial* orbital (`0/1/2/3`), `True` gives packed *spin-orbital* bits, alpha at
+`0..norb-1` and beta at `norb..2*norb-1`. The `0/1/2/3` digit packs a spatial orbital's alpha and
+beta bits together, which looks interleaved, but the sign on it is the blocked one. Representation
+and phase convention are separate choices.
+
+**Orbital order.** A reordered run's MPS is in site order: site k holds original orbital
+`order[k]`, so a determinant printed off it is in a labelling only that run knows.
+
+```python
+mps.dets()                       # as held -- site order
+mps.dets(order=solver._order)    # original orbital order, sign included
+mps.order    mps.reorder         # the map, and how it was produced, when the MPS kept them
+```
+
+`Mps.order` is used automatically when recorded, so a stored MPS reads back in orbital order with
+nothing passed. Without a map the occupations stay in site order; when the MPS says it was
+reordered but kept none, `dets` warns rather than guessing.
+
+This is not a column permutation. Relabelling fermion operators carries the parity of the
+inversions of the occupied orbitals, counted per spin channel because the coefficients are in
+PySCF's convention. A closed-shell determinant is always `+1` — alpha and beta occupy the same
+orbitals, so the two counts cancel — so an unsigned permutation is right on closed shells and
+wrong on open ones. LiH/STO-3G solved twice, once on integrals permuted by `[5, 2, 0, 4, 1, 3]`,
+both runs at FCI to 1e-14, over the 60 determinants above 1e-4
+(`mps/08-orbital_order.py`):
+
+| read-out | determinants shared | coefficients agreeing |
+|---|---|---|
+| as the MPS holds it | 35 / 60 | 0 |
+| columns permuted, no sign | 60 / 60 | 38 |
+| `order=`, sign included | 60 / 60 | **60** |
+
+The middle row is why the sign is gated: the determinant set is completely right and most of the
+coefficients are, so nothing about it looks broken.
+
+`max_dets=M` takes the top M instead, finding a cutoff if none is given. Asking for more than the
+state has returns a shorter list, not an error. It is a diagnostic rather than a production knob,
+and block2 offers no equivalent.
+
+The cut is exact rather than sampled, and the walk is a sweep whose cost tracks the number of
+surviving determinants rather than the FCI dimension.
+[`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasoning behind both. The
+procedure keeps block2's name, sampling, although nothing here is drawn at random — block2's
+author says the same of theirs in
+[block2-preview#22](https://github.com/block-hczhai/block2-preview/issues/22#issuecomment-1292325697):
+*"We are not doing any sampling here. This is an exhaustive searching algorithm."* That comment is
+also why the argument is `coeff_cutoff` and not `cutoff`, and why the table carries a weight
+column of its own: the printed value is the coefficient, and the weight is its square.
+[arXiv:2102.12703](https://arxiv.org/abs/2102.12703) takes determinant amplitudes out of a DMRG
+wavefunction to feed coupled cluster; [arXiv:2310.03920](https://arxiv.org/abs/2310.03920) is
+block2's own account of the determinant and CSF coefficients.
+
+H2O/STO-3G CISD, all 7 orbitals active (`mps/08-determinants_from_an_mps.py`):
+
+| cutoff | dets | weight | dE (frozen) | dE (subspace) |
+|---|---|---|---|---|
+| 1e-1 | 1 | 0.97449036 | +4.89e-02 | +4.89e-02 |
+| 1e-2 | 25 | 0.99995085 | +1.58e-04 | +1.57e-04 |
+| 1e-3 | 29 | 0.99999691 | +7.79e-05 | +7.79e-05 |
+| 1e-4 | 47 | 1.00000000 | +3.46e-08 | +3.45e-08 |
+| 1e-5 | 49 | 1.00000000 | −2.84e-14 | −1.07e-11 |
+
+Both energies are against E(CISD). `dE (frozen)` keeps the MPS coefficients and drops the rest;
+`dE (subspace)` rediagonalizes H in the span of the selected determinants. Only the second is
+monotone in the cutoff.
+
+Runnable: [`examples/python/mps/`](../examples/python/mps/) — ten short ones, from
+`00-save_and_load.py` through `09-orbital_order.py`, all on H2O/STO-3G except `09` (LiH). Read
 `02-state_or_isometries.py` first if you only read one. `docs/examples/mps.qmd` is the same
 material as prose.
 
-Gates: `ctest -R mps_io`, `ctest -R mps_state` and `ctest -R mps_quimb`. The first two are pure
-numpy and take ~1.5 s; the third skips without quimb and symmray. All three are registered on
-their own rather than through the pytest directory loop for the same reason `ci_to_mps` is: a
-build failure must not be able to mask them.
+Gates: `ctest -R mps_io`, `ctest -R mps_state`, `ctest -R mps_dets` and `ctest -R mps_quimb`.
+The first three are pure numpy; the fourth skips without quimb and symmray. All are registered
+on their own rather than through the pytest directory loop for the same reason `ci_to_mps` is:
+a build failure must not be able to mask them. `ctest -R mps_dets_block2` checks
+the read-out against block2's `get_csf_coefficients`; it skips unless block2 is installed, and is
+registered so an absent block2 reports Skipped rather than green.
 
 ### Bond-dimension ladders: drive the session, not the solver
 

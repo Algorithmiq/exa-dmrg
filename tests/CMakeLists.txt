@@ -613,6 +613,32 @@ add_test(
 set_tests_properties(mps_quimb PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1"
                      SKIP_REGULAR_EXPRESSION "no tests ran|= [0-9]+ skipped")
 
+# mps_dets — the MPS read back out as determinants. The pruning claims to lose nothing above
+# the cutoff, which holds only because it is right-canonical, so the set is checked against
+# brute force: every determinant of the sector, one amplitude each, no pruning. The bound is then
+# broken on purpose and required to lose determinants, or that comparison proves nothing. The
+# interleave sign is invisible to all of it and carries its own energy gate and negative control.
+add_test(
+  NAME mps_dets
+  COMMAND ${Python_EXECUTABLE} -m pytest -q -p no:cacheprovider
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_dets.py)
+set_tests_properties(mps_dets PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+
+# mps_dets_block2 — the same read-out against block2's get_csf_coefficients, which is an
+# independent implementation with identical conventions (SZ mode returns the same 0/1/2/3 digits,
+# and fci_conv is our interleave_sign). Our side builds its MPS from pyscf's FCI vector rather
+# than from a solve, so what is compared is the read-out alone. SKIP_REGULAR_EXPRESSION because a
+# missing external oracle must report Skipped and not green (issue #13) — that is the whole risk
+# of a gate whose dependency is not installed by default. No -q and no colour, as for mps_quimb:
+# either one keeps the regex from matching.
+add_test(
+  NAME mps_dets_block2
+  COMMAND ${Python_EXECUTABLE} -m pytest -p no:cacheprovider --color=no
+          ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_dets_block2.py)
+set_tests_properties(mps_dets_block2 PROPERTIES
+  ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
+  SKIP_REGULAR_EXPRESSION "= [0-9]+ skipped")
+
 # pyscf_dmrgci_* — everything, including the cases that actually solve: the RDM conventions
 # against pyscf's own make_rdm1s, and the N2 CAS(4,4) energy against dmrgscf's published
 # reference (an independent number, not a self-comparison). Engine-driving cases self-skip
@@ -641,13 +667,17 @@ file(GLOB QOPS_PYTEST_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/python
 # test_contract.py is pyscf_contract's alone: that gate deliberately gets no PYTHONPATH and no
 # target dependency so it cannot be masked by a build failure, and a uniform gate here would hand
 # it the extension and weaken the claim.
-# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason; test_mps_io.py and
-# test_mps_state.py likewise.
+# test_ci_to_mps.py is the ci_to_mps gate's, for exactly the same reason; test_mps_io.py,
+# test_mps_state.py and test_mps_dets.py likewise, and test_mps_dets_block2.py, which needs no
+# extension either. test_mps_dets_physics.py stays in the glob: it drives the engine, so it
+# belongs with the family that needs a device.
 list(REMOVE_ITEM QOPS_PYTEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py
                                    ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci_to_mps.py
                                    ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_io.py
                                    ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_quimb.py
-                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py)
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_state.py
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_dets.py
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/python/test_mps_dets_block2.py)
 # The one file that must stay threaded: TestIntegralReproducibility is a live sentinel for #6
 # ("if this ever starts passing, the constraint has gone away"). Pinned to 1 it would skip
 # permanently and stop watching.
