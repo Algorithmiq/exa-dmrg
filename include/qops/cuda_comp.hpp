@@ -313,6 +313,9 @@ std::size_t gpu_bs_pool_bytes();       // the matvec pool's current holds (VRAM 
 void gpu_bs_cd_release_arm();
 bool gpu_bs_cd_release_take();
 bool gpu_bs_cd_release_armed(); // the arming, read without consuming it
+// True while the live matvec executor reads operands in place from the cre/des region (it kept
+// the region instead of copying them): the region must not be freed then.
+bool gpu_bs_cd_region_referenced();
 // Matvec kernel split (process-cumulative, profiling mode): seconds per class
 // [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
 // [applies | chunk iterations | forming launches | zeta launches].

@@ -338,6 +338,9 @@ bool gpu_bs_cd_release_armed() {
 bool gpu_bs_cd_release_take() {
     return false;
 }
+bool gpu_bs_cd_region_referenced() {
+    return false;
+}
 void gpu_mv_kern_split(double out[4], long cnt[4]) {
     for (int i = 0; i < 4; ++i) {
         out[i] = 0.0;

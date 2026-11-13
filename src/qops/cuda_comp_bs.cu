@@ -462,6 +462,10 @@ std::size_t gpu_bs_pool_bytes() {
 }
 namespace {
 bool g_cd_release_armed = false;
+bool g_cd_referenced = false; // the live executor reads operands in place from the cre/des region
+} // namespace
+bool gpu_bs_cd_region_referenced() {
+    return g_cd_referenced;
 }
 void gpu_bs_cd_release_arm() {
     g_cd_release_armed = true;
@@ -639,6 +643,7 @@ struct GpuCompBs::Impl {
     ~Impl() {
         if (h_cache)
             cudaFreeHost(h_cache);
+        g_cd_referenced = false;
     }
 };
 
@@ -1239,6 +1244,11 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         std::fprintf(stderr, "    [cd] region kept through the solve: %.2f GB\n", cd_rb / 1e9);
     }
     gpu_bs_cd_release_take(); // an arming that could not fire must not leak into the next bond
+    // A kept region is read in place by this executor (its term operands, and in rolling mode the
+    // forming sources of every apply), so nothing may free it while the executor lives.
+    g_cd_referenced = false;
+    for (std::size_t i = 0; i < plan.op_data.size() && !g_cd_referenced; ++i)
+        g_cd_referenced = route[i] == 2 && !cd_copy_[i];
     // The A/B region (the frozen block's owned A/B, re-filled every bond) feeds the bond's forming
     // and the normal side's operands. When nothing read after this point lives there, its VRAM goes
     // to the Davidson.
