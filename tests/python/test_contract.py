@@ -580,6 +580,18 @@ class Shortcuts(unittest.TestCase):
             self.assertIsInstance(mc, cls)
             self.assertIsInstance(mc.fcisolver, DMRGCI)
 
+    def test_the_spin_line_goes_on_unrestricted_objects_only(self):
+        """`_SpinSquareLogged` is on a U-CAS object and not a restricted one, and a scanner
+        copy keeps it (#43)."""
+        for factory in (DMRGCASCI, DMRGSCF):
+            with self.subTest(factory=factory.__name__):
+                u, r = factory(self.uhf, NORB, (2, 2)), factory(self.rhf, NORB, 4)
+                self._drop_chkfile(u)
+                self._drop_chkfile(r)
+                self.assertIsInstance(u, gpu_dmrg_scf._SpinSquareLogged)
+                self.assertNotIsInstance(r, gpu_dmrg_scf._SpinSquareLogged)
+                self.assertIsInstance(u.as_scanner(), gpu_dmrg_scf._SpinSquareLogged)
+
     def test_casci_without_a_chkfile_attribute_does_not_raise(self):
         """Regression: `_install` used `mc.chkfile` unguarded and CASCI/UCASCI have no
         such attribute, so every DMRGCASCI construction died with AttributeError."""
