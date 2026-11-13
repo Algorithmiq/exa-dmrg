@@ -125,6 +125,26 @@ void write_bsop(std::ostream& os, const BlockSparseOp& op) {
     for (const DenseMatrix& b : op.blk)
         wr_dense(os, b);
 }
+std::int64_t stream_bsop_values(std::istream& is,
+                                const std::function<void(std::int64_t, int, int, std::istream&)>& take) {
+    const auto tag = rd<std::int64_t>(is);
+    const std::int64_t nb = tag >= 0 ? tag : -(tag + 1);
+    (void)rd_vec<int>(is); // bra
+    (void)rd_vec<int>(is); // ket
+    if (tag < 0) {
+        (void)rd_vec<int>(is); // vrows
+        (void)rd_vec<int>(is); // vcols
+    }
+    for (std::int64_t x = 0; x < nb; ++x) {
+        const int r = rd<std::int32_t>(is);
+        const int c = rd<std::int32_t>(is);
+        const auto n = rd<std::int64_t>(is);
+        if (!is || n != static_cast<std::int64_t>(r) * c)
+            throw std::runtime_error("stream_bsop_values: block payload does not match its shape");
+        take(x, r, c, is);
+    }
+    return nb;
+}
 BlockSparseOp read_bsop(std::istream& is) {
     // See write_bsop: negative count = shell/stub with vrows/vcols.
 

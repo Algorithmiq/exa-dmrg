@@ -147,6 +147,15 @@ bool qops_nccl_node_available() {
     return false;
 }
 void gpu_bcast_region_node(double*, std::size_t) {}
+std::size_t gpu_upload_stage_doubles() {
+    return 0;
+}
+void gpu_upload_stage_begin() {}
+double* gpu_upload_stage(int) {
+    throw std::runtime_error("gpu_upload_stage: built without CUDA support");
+}
+void gpu_upload_stage_issue(int, double*, std::size_t) {}
+void gpu_upload_stage_drain() {}
 void qops_nccl_finalize() {}
 
 void gpu_batched_gemm(const std::vector<BatchGemm>&) {

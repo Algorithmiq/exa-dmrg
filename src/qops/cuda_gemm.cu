@@ -927,6 +927,54 @@ void gpu_region_download_drain() {
         check_cuda(cudaStreamSynchronize(g_dl_stream), "drain download lane");
 }
 
+// ---- Staged upload lane ------------------------------------------------------------------------
+// Two pinned buffers on their own stream: the host fills one while the other's copy to the device
+// is in flight, so a stream of many small host blocks reaches the device in large copies and the
+// host never waits for a copy it does not need to reuse.
+namespace {
+constexpr std::size_t kUpStage = std::size_t{8} << 20; // doubles per buffer (64 MB)
+double* g_up_buf[2] = {nullptr, nullptr};
+cudaStream_t g_up_stream = nullptr;
+cudaEvent_t g_up_done[2] = {};
+cudaEvent_t g_up_order = nullptr;
+void ensure_up() {
+    if (g_up_stream)
+        return;
+    check_cuda(cudaStreamCreateWithFlags(&g_up_stream, cudaStreamNonBlocking), "create upload lane");
+    for (int i = 0; i < 2; ++i) {
+        check_cuda(cudaMallocHost(&g_up_buf[i], kUpStage * sizeof(double)), "alloc upload stage");
+        check_cuda(cudaEventCreateWithFlags(&g_up_done[i], cudaEventDisableTiming), "create upload event");
+        check_cuda(cudaEventRecord(g_up_done[i], g_up_stream), "arm upload event");
+    }
+    check_cuda(cudaEventCreateWithFlags(&g_up_order, cudaEventDisableTiming), "create upload order event");
+}
+} // namespace
+std::size_t gpu_upload_stage_doubles() {
+    return kUpStage;
+}
+void gpu_upload_stage_begin() {
+    ensure_up();
+    // The destination region is set up on stream 0 (allocation, zeroing): the lane runs after it.
+    check_cuda(cudaEventRecord(g_up_order, 0), "record upload order");
+    check_cuda(cudaStreamWaitEvent(g_up_stream, g_up_order, 0), "order uploads after stream 0");
+}
+double* gpu_upload_stage(int i) {
+    ensure_up();
+    check_cuda(cudaEventSynchronize(g_up_done[i]), "wait upload stage");
+    return g_up_buf[i];
+}
+void gpu_upload_stage_issue(int i, double* dev, std::size_t n) {
+    if (n == 0)
+        return;
+    check_cuda(cudaMemcpyAsync(dev, g_up_buf[i], n * sizeof(double), cudaMemcpyHostToDevice, g_up_stream),
+               "staged upload");
+    check_cuda(cudaEventRecord(g_up_done[i], g_up_stream), "record staged upload");
+}
+void gpu_upload_stage_drain() {
+    if (g_up_stream)
+        check_cuda(cudaStreamSynchronize(g_up_stream), "drain upload lane");
+}
+
 // ---- Dedicated ticket for the cre/des hydration -------------------------------------------------
 // The hydration's collective runs beside the P/Q forming, whose own completions rotate through the
 // shared ticket ring; a ring slot re-recorded under it would make the wait fall on a later

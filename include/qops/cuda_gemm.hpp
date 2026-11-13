@@ -50,6 +50,14 @@ double* gpu_pinned_stage(std::size_t doubles);
 std::size_t gpu_pinned_stage_bytes();
 void gpu_region_download_async(double* host_pinned, const double* dev, std::size_t n, int slot);
 void gpu_region_slot_reuse_fence(int slot);
+// Staged upload lane: two pinned buffers of gpu_upload_stage_doubles() each. begin() orders the
+// lane after stream 0; stage(i) waits until buffer i's previous copy has left it and returns it;
+// issue(i, dev, n) copies its first n doubles to `dev`; drain() waits for every copy.
+std::size_t gpu_upload_stage_doubles();
+void gpu_upload_stage_begin();
+double* gpu_upload_stage(int i);
+void gpu_upload_stage_issue(int i, double* dev, std::size_t n);
+void gpu_upload_stage_drain();
 void gpu_region_download_drain();
 // The cre/des hydration's collective on its own ticket: begin returns true when it was issued
 // asynchronously (NCCL) and end must be called before the region's VALUES are read; false means

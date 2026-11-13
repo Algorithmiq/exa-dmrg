@@ -5,10 +5,12 @@
 #include <fcntl.h>  // open
 #include <unistd.h> // getpid, gethostname, read, write, close
 
+#include <algorithm>
 #include <cerrno>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <istream>
 #include <memory>
@@ -19,6 +21,7 @@
 #include <streambuf>
 #include <thread>
 
+#include "qops/cuda_gemm.hpp" // the staged upload lane of the A/B read-back
 #include "qops/serialize.hpp"
 
 namespace dmrg {
@@ -133,6 +136,36 @@ protected:
     }
 
     int sync() override { return !out_ || drain() ? 0 : -1; }
+
+    // A large request is read straight into the destination once the buffered bytes are used up:
+    // the operator payloads are most of every file, and the detour through the buffer copies each
+    // of them once more.
+    std::streamsize xsgetn(char* s, std::streamsize n) override {
+        std::streamsize got = 0;
+        while (got < n) {
+            const std::streamsize avail = egptr() - gptr();
+            if (avail > 0) {
+                const std::streamsize k = std::min(avail, n - got);
+                std::memcpy(s + got, gptr(), static_cast<std::size_t>(k));
+                gbump(static_cast<int>(k));
+                got += k;
+                continue;
+            }
+            if (n - got >= static_cast<std::streamsize>(kPagerBuf / 4)) {
+                ssize_t r;
+                do
+                    r = ::read(fd_, s + got, static_cast<std::size_t>(n - got));
+                while (r < 0 && errno == EINTR);
+                if (r <= 0)
+                    break;
+                got += r;
+                continue;
+            }
+            if (traits_type::eq_int_type(underflow(), traits_type::eof()))
+                break;
+        }
+        return got;
+    }
 
     int_type underflow() override {
         if (gptr() < egptr())
@@ -289,35 +322,65 @@ std::size_t BlockPager::load_ab_device(char side,
     if (!fb.is_open())
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
     std::istream is(&fb);
+    // The values are read straight into two pinned buffers that take turns going to the device:
+    // no host operator is built, and the copies overlap the reads. A block larger than a buffer
+    // goes up on its own.
+    const std::size_t cap = gpu_upload_stage_doubles();
+    gpu_upload_stage_begin();
+    int sb = 0;
+    double* stage = gpu_upload_stage(sb);
+    std::size_t sfill = 0, sdev = cursor; // doubles in the current buffer / their device offset
+    auto flush = [&] {
+        CProfScope _u("ooc/ab-upload");
+        gpu_upload_stage_issue(sb, dev + sdev, sfill);
+        sb ^= 1;
+        stage = gpu_upload_stage(sb);
+        sfill = 0;
+        sdev = cursor;
+    };
     const auto n = rd_raw<std::int64_t>(is);
     for (std::int64_t i = 0; i < n; ++i) {
         const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
         std::array<int, 4> k;
         for (int e = 0; e < 4; ++e)
             k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
-        BlockSparseOp op = read_bsop(is); // full values -- ONE operator lives at a time
         const auto& store = fam == 1 ? b.A : b.B;
         const auto it = store.m.find(k);
         if (it == store.m.end())
             throw std::runtime_error("BlockPager: A/B spill key not in the block");
         const BlockSparseOp& stub = it->second;
-        if (stub.nblocks() != op.nblocks())
-            throw std::runtime_error("BlockPager: A/B spill block count differs from the stub");
-        for (int x = 0; x < op.nblocks(); ++x) {
-            const std::size_t nel = op.blk[x].data().size();
-            const std::size_t vel = static_cast<std::size_t>(stub.brows(x)) * static_cast<std::size_t>(stub.bcols(x));
-            if (nel != vel)
+        const std::int64_t nb = stream_bsop_values(is, [&](std::int64_t x, int rows, int cols, std::istream& in) {
+            if (x >= stub.nblocks() || rows != stub.brows(static_cast<int>(x))
+                || cols != stub.bcols(static_cast<int>(x)))
                 throw std::runtime_error("BlockPager: A/B spill block shape differs from the stub");
+            const std::size_t nel = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
             if (nel == 0)
-                continue; // an empty payload has no stable pointer to register
-            {
+                return; // an empty payload has no stable pointer to register
+            if (nel > cap) {
+                flush();
+                std::unique_ptr<double[]> tmp(new double[nel]);
+                in.read(reinterpret_cast<char*>(tmp.get()), static_cast<std::streamsize>(nel * sizeof(double)));
                 CProfScope _u("ooc/ab-upload");
-                gpu_region_upload(dev + cursor, op.blk[x].data().data(), nel);
+                gpu_region_upload(dev + cursor, tmp.get(), nel);
+                sdev = cursor + nel;
             }
-            reg.register_resident(stub.blk[x].data().data(), cursor);
+            else {
+                if (sfill + nel > cap)
+                    flush();
+                in.read(reinterpret_cast<char*>(stage + sfill), static_cast<std::streamsize>(nel * sizeof(double)));
+                sfill += nel;
+            }
+            reg.register_resident(stub.blk[static_cast<std::size_t>(x)].data().data(), cursor);
             cursor += nel;
-        }
+        });
+        if (nb != stub.nblocks())
+            throw std::runtime_error("BlockPager: A/B spill block count differs from the stub");
     }
+    if (!is)
+        throw std::runtime_error("BlockPager: short read " + p);
+    flush();
+    CProfScope _u("ooc/ab-upload");
+    gpu_upload_stage_drain();
     return cursor;
 }
 

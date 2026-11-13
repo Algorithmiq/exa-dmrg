@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include <iosfwd>
 
 #include "qops/blocksparse.hpp"
@@ -24,6 +26,11 @@ RenormBlock read_renorm_block(std::istream& is);
 // shells exist only in per-bond transients, never in paged blocks.
 void write_bsop(std::ostream& os, const BlockSparseOp& op);
 BlockSparseOp read_bsop(std::istream& is);
+// Streams one operator written by write_bsop without building it: for each block x,
+// `take(x, rows, cols, is)` consumes exactly rows·cols doubles from `is`, wherever it wants them.
+// Returns the block count.
+std::int64_t stream_bsop_values(std::istream& is,
+                                const std::function<void(std::int64_t, int, int, std::istream&)>& take);
 
 // The MPS/renormalization side of out-of-core: the truncation matrices (BlockC) and the
 // warm-start wavefunctions (DotBlockVec) so the sweep holds only an O(1-bond) window of them
