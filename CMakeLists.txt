@@ -55,6 +55,8 @@ add_library(dmrg_common STATIC
   src/common/fcidump.cpp
   src/common/linalg.cpp
   src/common/site.cpp
+  src/common/symmetry.cpp
+  src/common/wigner.cpp
   src/common/block_matrix.cpp
   src/common/full_hamiltonian.cpp
   src/common/cprof.cpp
@@ -82,6 +84,7 @@ add_library(dmrg_qops STATIC
   src/qops/measure.cpp
   src/qops/rdm.cpp
   src/qops/session.cpp
+  src/qops/overlap.cpp
   src/qops/dotblocks_build.cpp
   src/qops/dotblocks_project.cpp
   src/qops/comp_pq_forming.cpp
@@ -92,6 +95,14 @@ add_library(dmrg_qops STATIC
   src/qops/comp_plan.cpp
   src/qops/blocksparse.cpp
   src/qops/blockvec.cpp
+  src/qops/coupled.cpp
+  src/qops/explicit_su2.cpp
+  src/qops/grow_su2.cpp
+  src/qops/matvec_su2.cpp
+  src/qops/plan_su2.cpp
+  src/qops/sweep_su2.cpp
+  src/qops/uncouple_su2.cpp
+  src/qops/site_su2.cpp
   src/qops/renorm_bs.cpp
   src/qops/serialize.cpp
   src/qops/block_pager.cpp
@@ -127,7 +138,8 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   target_link_libraries(dmrg_common PUBLIC CUDA::cudart)
   target_compile_definitions(dmrg_common PUBLIC DMRG_USE_CUDA)
   # qops complementary-operator GPU backend.
-  target_sources(dmrg_qops PRIVATE src/qops/cuda_gemm.cu src/qops/cuda_comp_bs.cu src/qops/cuda_davidson.cu)
+  target_sources(dmrg_qops PRIVATE src/qops/cuda_gemm.cu src/qops/cuda_comp_bs.cu src/qops/cuda_davidson.cu
+                                   src/qops/cuda_overlap.cu)
   target_link_libraries(dmrg_qops PUBLIC CUDA::cublas CUDA::cusolver CUDA::cudart)
   target_compile_definitions(dmrg_qops PUBLIC DMRG_USE_CUDA)
   set_target_properties(dmrg_qops PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")

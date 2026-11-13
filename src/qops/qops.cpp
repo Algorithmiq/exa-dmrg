@@ -1,5 +1,9 @@
 #include "qops/qops.hpp"
 
+#include "qops/coupled.hpp"      // dot_pair / n_dot_states — the centre-site index space
+#include "qops/explicit_su2.hpp" // the SU(2) init block: reductions of the explicit operators
+#include "qops/site_su2.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -259,10 +263,56 @@ std::vector<SZ> dominant_qn(const DenseMatrix& C, const std::vector<SZ>& rowQn) 
 
 } // namespace
 
-RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<int>& externals) {
+namespace {
+
+// The SU(2) single-orbital block: every stored operator is the Wigner-Eckart reduction of the
+// explicit one (site_su2 for the normal operators, the explicit complementary tensors for the
+// externals), in the same stores and key slots the U(1) block uses — keys (i, j, 2k, 0) / (i, 0).
+RenormBlock init_renorm_block_su2(int orb, const Integrals& ints, const std::vector<int>& externals) {
     RenormBlock B;
     B.e = build_explicit_block({orb});
-    B.qn = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
+    // The renormalized basis counts MULTIPLETS: three, not the four Fock states the explicit
+    // operators (e.cre/e.des, still 4 × 4 and used below to form the complementary tensors) act on.
+    B.e.dim = n_dot_states();
+    for (int a = 0; a < n_dot_states(); ++a)
+        B.qn.push_back(dot_qn(a));
+    B.setbasis();
+    const SiteSU2& site = site_su2();
+    B.A.set({orb, orb, 0, 0}, from_reduced(site.a0, B.secs)); // A^1_pp vanishes identically
+    B.B.set({orb, orb, 0, 0}, from_reduced(site.b0, B.secs));
+    B.B.set({orb, orb, 2, 0}, from_reduced(site.b2, B.secs));
+    const SU2Basis basis = explicit_su2_basis(1);
+    for (int i : externals) {
+        B.S.set({i, 0}, from_reduced(su2_reduce(basis, comp_S_su2(B.e, ints, i), 1, -1), B.secs));
+        for (int j : externals)
+            for (const int two_k : {0, 2}) {
+                // Base-only store, canonical iff i <= j (fetch2); A^1-type pairs vanish on i == j.
+                if (i < j || (i == j && two_k == 0))
+                    B.P.set({i, j, two_k, 0},
+                            from_reduced(su2_reduce(basis, comp_P_su2(B.e, ints, i, j, two_k), two_k, -2), B.secs));
+                if (i <= j)
+                    B.Q.set({i, j, two_k, 0},
+                            from_reduced(su2_reduce(basis, comp_Q_su2(B.e, ints, i, j, two_k), two_k, 0), B.secs));
+            }
+    }
+    B.H = from_reduced(site_su2_hamiltonian(ints.h(orb, orb), ints.v(orb, orb, orb, orb)), B.secs);
+    B.cre.resize(1);
+    B.des.resize(1);
+    B.cre[0][0] = from_reduced(site.cre, B.secs);
+    B.des[0][0] = bs_adjoint(B.cre[0][0], 1, B.secs); // ~a = adj(a†): c_adj per block
+    return B;
+}
+
+} // namespace
+
+RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<int>& externals) {
+    if (sym_mode() == SymMode::SU2)
+        return init_renorm_block_su2(orb, ints, externals);
+    RenormBlock B;
+    B.e = build_explicit_block({orb});
+    B.qn.clear();
+    for (int a = 0; a < n_dot_states(); ++a)
+        B.qn.push_back(dot_qn(a));
     B.setbasis();
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
@@ -286,13 +336,13 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<
                         B.Q.set({i, j, s, t}, comp_Q(B.e, ints, i, j, s, t));
                 }
     }
-    B.H = to_blocksparse(block_hamiltonian(B.e, ints), B.secs, B.secs, {SZ(0, 0)});
+    B.H = to_blocksparse(block_hamiltonian(B.e, ints), B.secs, B.secs, {OpSym{0, 0}});
     // Block-sparse renormalized site operators (from this 1-orbital block's dense explicit ops).
     B.cre.resize(B.e.nloc());
     B.des.resize(B.e.nloc());
     for (int i = 0; i < B.e.nloc(); ++i)
         for (int s = 0; s < 2; ++s) {
-            B.cre[i][s] = to_blocksparse(B.e.cre[i][s], B.secs, B.secs, {dq_cre(s)});
+            B.cre[i][s] = to_blocksparse(B.e.cre[i][s], B.secs, B.secs, sym_cre(s));
             // des = cre^T invariant (see RenormBlock): bit-identical to extracting e.des
             // (both copy the same dense values), and it lets the serializer skip des.
             B.des[i][s] = bs_transpose(B.cre[i][s]);
@@ -314,16 +364,15 @@ RenormBlock init_vacuum_block(const std::vector<int>& externals) {
     B.setbasis();
     const DenseMatrix zero(1, 1, 0.0);
     for (int i : externals) {
-        for (int s = 0; s < 2; ++s)
+        for (int s = 0; s < n_one_channels(); ++s)
             B.S.set({i, s}, zero);
         for (int j : externals)
-            for (int s = 0; s < 2; ++s)
-                for (int t = 0; t < 2; ++t) {
-                    B.P.set({i, j, s, t}, zero);
-                    B.Q.set({i, j, s, t}, zero);
-                }
+            for (const std::array<int, 2>& st : pair_channels()) {
+                B.P.set({i, j, st[0], st[1]}, zero);
+                B.Q.set({i, j, st[0], st[1]}, zero);
+            }
     }
-    B.H = to_blocksparse(zero, B.secs, B.secs, {SZ(0, 0)}); // 1×1 zero; cre/des empty (no orbitals)
+    B.H = to_blocksparse(zero, B.secs, B.secs, {OpSym{0, 0}}); // 1×1 zero; cre/des empty (no orbitals)
     return B;
 }
 
@@ -587,12 +636,14 @@ void qops_hydrate_cd_wait() {
     gpu_cd_allreduce_end();
     g_cd_pending = false;
 }
-// Each block is downloaded into its true dimensions; a des key registered on its cre slot
-// (des = creᵀ, see the hydration) arrives transposed and is transposed back on the host.
+// Each block is downloaded into its true dimensions; a key registered transposed (des on its cre
+// slot) arrives transposed and is transposed back on the host.
 // SINGLE-THREADED BY CONTRACT: the download bounces through one shared pinned staging buffer, so
 // concurrent calls would read each other's bytes. Callers that need many operators materialize
 // them in a serial pass before starting their threads.
-BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
+namespace {
+template <class Lookup>
+BlockSparseOp fetch_host_via(const BlockSparseOp& stub, Lookup lookup, const char* missing) {
     BlockSparseOp out = stub;
     out.vrows.clear();
     out.vcols.clear();
@@ -602,9 +653,9 @@ BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
         DenseMatrix m(r, c, 0.0);
         if (n) {
             bool tr = false;
-            const double* dev = GpuBondCtx::cd_lookup(stub.blk[static_cast<std::size_t>(x)].data().data(), &tr);
+            const double* dev = lookup(stub.blk[static_cast<std::size_t>(x)].data().data(), &tr);
             if (!dev)
-                throw std::runtime_error("qops_cd_fetch_host: operator block is not in the cre/des device window");
+                throw std::runtime_error(missing);
             if (!tr) {
                 gpu_region_download(m.data().data(), dev, n);
             }
@@ -617,6 +668,25 @@ BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
         out.blk[static_cast<std::size_t>(x)] = std::move(m);
     }
     return out;
+}
+} // namespace
+BlockSparseOp qops_cd_fetch_host(const BlockSparseOp& stub) {
+    return fetch_host_via(
+        stub,
+        [](const double* h, bool* tr) { return GpuBondCtx::cd_lookup(h, tr); },
+        "qops_cd_fetch_host: operator block is not in the cre/des device window");
+}
+BlockSparseOp qops_ab_fetch_host(const BlockSparseOp& stub) {
+    return fetch_host_via(
+        stub,
+        [](const double* h, bool* tr) { return qops_ab_lookup(h, tr); },
+        "qops_ab_fetch_host: pair block is not in the A/B device window");
+}
+BlockSparseOp qops_ctx_fetch_host(const BlockSparseOp& stub, const GpuBondCtx& ctx) {
+    return fetch_host_via(
+        stub,
+        [&ctx](const double* h, bool* tr) { return ctx.device(h, tr); },
+        "qops_ctx_fetch_host: operator block is not in the device context");
 }
 void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd) {
     if (const char* cr = std::getenv("CD_REG"))
@@ -922,16 +992,17 @@ namespace {
 // a*Dx+x, dot most significant) and the lossless materialization.
 template <class DotOpsT>
 RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, bool sysSide) {
+    const DotLayout lay{n_dot_states(), Dx, sysSide};
     const bool lossless = (C.rows() == 0);
-    const int Mnew = lossless ? 4 * Dx : C.cols();
+    const int Mnew = lossless ? lay.dim() : C.cols();
 
     std::array<DenseMatrix, 4> Ca; // dot-slices of C (see above)
     if (!lossless)
-        for (int a = 0; a < 4; ++a) {
+        for (int a = 0; a < n_dot_states(); ++a) {
             Ca[a] = DenseMatrix(Dx, Mnew, 0.0);
             for (int x = 0; x < Dx; ++x)
                 for (int m = 0; m < Mnew; ++m)
-                    Ca[a](x, m) = C(sysSide ? x * 4 + a : a * Dx + x, m);
+                    Ca[a](x, m) = C(lay.flat(x, a), m);
         }
     // Factored truncation O_Y = Σ_{a,b} C_aᵀ O_{ab} C_b — equals Cᵀ·(4·dim operator)·C
     // bit-for-bit but never materializes the 4·dim operator.
@@ -939,8 +1010,8 @@ RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, 
         if (lossless)
             return sysSide ? materialize(O) : materialize_env(O);
         DenseMatrix R(Mnew, Mnew, 0.0);
-        for (int a = 0; a < 4; ++a)
-            for (int b = 0; b < 4; ++b) {
+        for (int a = 0; a < n_dot_states(); ++a)
+            for (int b = 0; b < n_dot_states(); ++b) {
                 if (!O.has(a, b))
                     continue;
                 const DenseMatrix blk = O.dense(a, b);
@@ -961,7 +1032,7 @@ RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, 
     for (int a = 0; a < nloc; ++a) {
         const int g = S.orbs[a];
         for (int s = 0; s < 2; ++s) {
-            Y.cre[a][s] = to_blocksparse(trunc_dot(S.cre.at({g, s})), Y.secs, Y.secs, {dq_cre(s)});
+            Y.cre[a][s] = to_blocksparse(trunc_dot(S.cre.at({g, s})), Y.secs, Y.secs, sym_cre(s));
             Y.des[a][s] = bs_transpose(Y.cre[a][s]); // des = cre† (truncation commutes with ᵀ)
         }
     }
@@ -975,7 +1046,7 @@ RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, 
         Y.Q.set(kv.first, trunc_dot(kv.second));
     for (const auto& kv : S.S)
         Y.S.set(kv.first, trunc_dot(kv.second));
-    Y.H = to_blocksparse(trunc_dot(S.H), Y.secs, Y.secs, {SZ(0, 0)});
+    Y.H = to_blocksparse(trunc_dot(S.H), Y.secs, Y.secs, {OpSym{0, 0}});
     {
         CProfScope _t("grow/mpi_reduceSH");
         allreduce_grow_sh(Y);
@@ -1452,7 +1523,7 @@ RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {
     Y.cre.resize(B.e.nloc());
     for (int i = 0; i < B.e.nloc(); ++i)
         for (int s = 0; s < 2; ++s) {
-            Y.cre[i][s] = to_blocksparse(trunc(B.cred(i, s), C), Y.secs, Y.secs, {dq_cre(s)});
+            Y.cre[i][s] = to_blocksparse(trunc(B.cred(i, s), C), Y.secs, Y.secs, sym_cre(s));
             // des = cre^T is a global invariant (every producer constructs it that way);
             // deriving it here too — instead of independently projecting desd — keeps the
             // invariant exact so the serializer can regenerate des on load.
@@ -1468,7 +1539,7 @@ RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {
         Y.Q.set(kv.first, trunc(B.Q.at(kv.first), C));
     for (const auto& kv : B.S.m)
         Y.S.set(kv.first, trunc(B.S.at(kv.first), C));
-    Y.H = to_blocksparse(trunc(B.Hd(), C), Y.secs, Y.secs, {SZ(0, 0)});
+    Y.H = to_blocksparse(trunc(B.Hd(), C), Y.secs, Y.secs, {OpSym{0, 0}});
     return Y;
 }
 

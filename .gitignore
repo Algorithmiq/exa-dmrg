@@ -5,6 +5,8 @@ local/
 # Claude Code operational files (must live at the repo root; excluded from the repo)
 .claude/
 CLAUDE.md
+# Except the root CLAUDE.md, which only imports AGENTS.md
+!/CLAUDE.md
 
 # Build output (build-nocuda: the USE_CUDA=OFF link-check tree; build-container: built inside the
 # dev container, whose toolchain — CUDA 12.6 + g++-13, with NCCL — differs from the host's, so it

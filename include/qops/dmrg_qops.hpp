@@ -6,6 +6,7 @@
 #include "common/fcidump.hpp"
 #include "common/matrix.hpp"
 #include "common/quantum_number.hpp"
+#include "common/symmetry.hpp"
 #include "qops/config.hpp"
 
 namespace dmrg {
@@ -20,6 +21,12 @@ namespace dmrg {
 // broadcasts rank 0's instance so all ranks compute identical plans — nothing else is read from
 // the environment once the run starts (scratch location aside, which may differ per rank).
 struct QopsOptions {
+    // The symmetry the renormalized bases are labelled by (DMRG_QOPS_SYM=u1|su2, Python kwarg
+    // `sym`). U1: the Abelian (N, 2Sz) labels, and `two_sz` is 2*S_z; unrestricted integrals
+    // select UHF_U1 by themselves. SU2: spin-adapted (N, S) multiplets — `two_sz` is then 2*S,
+    // the total spin of the target, and the bond dimension counts MULTIPLETS. Restricted
+    // integrals only. Setting UHF_U1 here is an error: the integrals decide that.
+    SymMode sym = SymMode::U1;
     bool gpu = false; // DMRG_QOPS_GPU — device-resident matvec (falls back to CPU if none)
     bool ooc = false; // DMRG_QOPS_OOC — page renorm blocks to disk (out-of-core operator streaming)
     // Profiling verbosity (Python kwarg only — no env). 0 = silent (final energy only); 1 = warmup +
@@ -101,20 +108,24 @@ struct SessionState;
 // Per-bond measurement hook of the MEASUREMENT SWEEP (session.cpp): fired on the LAST sweep of a
 // hooked run, which must be a FORWARD half (the caller sizes n_sweeps so exactly one forward half
 // ends the run; e_conv must be off). Called once per bond after the solve and (b >= 1) the
-// decimation, while BOTH blocks are still live and host-readable (under the A/B offload the
-// driver hydrates the L side first): psi = the freshly converged two-site state (rank-0
-// broadcast, normalized), Lb/Rb = the blocks the solve used ({0..b-1} / {b+2..K-1}, vacuum at
-// the edges), cs = the isometry this bond's decimation just produced (nullptr at b = 0). The
-// measured state is therefore basis-consistent at every bond — the canonical-MPS measurement.
+// decimation, while BOTH blocks are still live (under the A/B offload a stubbed pair is read on
+// the device: Rb's in the A/B window, Lb's in sys_stash): psi = the freshly converged two-site
+// state (rank-0 broadcast, normalized), Lb/Rb = the blocks the solve used ({0..b-1} / {b+2..K-1},
+// vacuum at the edges), cs = the isometry this bond's decimation just produced (nullptr at b = 0).
+// The measured state is therefore basis-consistent at every bond — the canonical-MPS measurement.
 struct DotBlockVec;
 struct RenormBlock;
 struct BlockC;
+class GpuBondCtx;
 struct MeasureHook {
     virtual void bond(const DotBlockVec& psi,
                       const RenormBlock& Lb,
                       const RenormBlock& Rb,
                       int b,
                       const BlockC* cs) = 0;
+    // Set by the sweep before each bond(): the grow stash holding Lb's stubbed A/B, or nullptr when
+    // Lb's A/B are on the host.
+    const GpuBondCtx* sys_stash = nullptr;
     // Whether any attached pass reads the ENVIRONMENT block's stored pairs. Under the A/B
     // host-offload that decides whether the sweep reads that block's spill back per bond, which is
     // the frozen sweep's largest disk cost — so a hook that only measures the system side says no.

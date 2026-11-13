@@ -122,8 +122,9 @@ flake8-annotations.allow-star-arg-any = true
 "tests/**/test_*.py" = ["I002"]
 # examples/ and docs/ are standalone scripts, not a package: run by path rather than
 # imported (INP001), they print their results (T201), and a module docstring is the
-# documentation a script needs (D).
-"examples/**" = ["ANN", "D", "INP001", "PTH", "T201"]
+# documentation a script needs (D). An example also asserts the invariant it is
+# demonstrating (S101), which is the point it is making.
+"examples/**" = ["ANN", "D", "INP001", "PTH", "S101", "T201"]
 "docs/**" = ["ANN", "D", "INP001", "PTH", "T201"]
 "python/*.py" = ["INP001"]
 

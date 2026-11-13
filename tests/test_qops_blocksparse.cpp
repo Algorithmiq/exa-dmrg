@@ -74,9 +74,9 @@ int main(int argc, char** argv) {
     };
     int fails = 0;
     std::size_t dense_tot = 0, bs_tot = 0;
-    auto check = [&](const char* name, const DenseMatrix& Odense, const std::vector<SZ>& allowed_dq) {
+    auto check = [&](const char* name, const DenseMatrix& Odense, const OpSymSet& allowed) {
         const DenseMatrix O = permute(Odense);
-        const BlockSparseOp bs = to_blocksparse(O, secs, secs, allowed_dq);
+        const BlockSparseOp bs = to_blocksparse(O, secs, secs, allowed);
         const DenseMatrix O2 = bs.to_dense(secs, n, secs, n);
         const double d = maxdiff(O, O2);
         dense_tot += static_cast<std::size_t>(n) * n;
@@ -93,12 +93,12 @@ int main(int argc, char** argv) {
         if (d > 1e-13)
             ++fails;
     };
-    // Allowed QN shift of an operator family stored by key (its spins).
-    auto dq4 = [](OpKind k, const std::array<int, 4>& key) { return op_allowed_dq(k, key[2], key[3]); };
+    // Symmetry of an operator family stored by key (its spins).
+    auto dq4 = [](OpKind k, const std::array<int, 4>& key) { return op_sym(k, key[2], key[3]); };
 
     std::printf("block {0..%d}:\n", b);
-    check("H", X.Hd(), op_allowed_dq(OpKind::H, 0, 0));
-    check("cre", X.cred(0, 0), {SZ(+1, +1)}); // a†_↑ adds (N=+1, 2Sz=+1)
+    check("H", X.Hd(), op_sym(OpKind::H, 0, 0));
+    check("cre", X.cred(0, 0), {OpSym{+1, +1}}); // a†_↑ adds (N=+1, 2Sz=+1)
     if (!X.A.empty())
         check("A", X.A.at(X.A.m.begin()->first), dq4(OpKind::A, X.A.m.begin()->first));
     if (!X.B.empty())
@@ -109,16 +109,16 @@ int main(int argc, char** argv) {
         check("Q", X.Q.at(X.Q.m.begin()->first), dq4(OpKind::Q, X.Q.m.begin()->first));
     if (!X.S.empty()) {
         const auto sk = X.S.m.begin()->first;
-        check("S", X.S.at(sk), op_allowed_dq(OpKind::S, sk[1], 0));
+        check("S", X.S.at(sk), op_sym(OpKind::S, sk[1], 0));
     }
 
     // Block-sparse arithmetic (bs_matmul / bs_transpose / bs_axpy / bs_diag) vs dense.
     {
         const DenseMatrix H = permute(X.Hd());
-        const BlockSparseOp Hs = to_blocksparse(H, secs, secs, op_allowed_dq(OpKind::H, 0, 0));
+        const BlockSparseOp Hs = to_blocksparse(H, secs, secs, op_sym(OpKind::H, 0, 0));
         const double dmm = maxdiff(bs_matmul(Hs, Hs).to_dense(secs, n, secs, n), matmul(H, H));
         const DenseMatrix cre = permute(X.cred(0, 0));
-        const BlockSparseOp cs = to_blocksparse(cre, secs, secs, {SZ(+1, +1)});
+        const BlockSparseOp cs = to_blocksparse(cre, secs, secs, {OpSym{+1, +1}});
         DenseMatrix creT(n, n, 0.0);
         for (int i = 0; i < n; ++i)
             for (int j = 0; j < n; ++j)

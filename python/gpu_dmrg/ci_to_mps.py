@@ -6,13 +6,13 @@ One pipeline: every step moves a wavefunction to the format the next one takes.
     a determinant list                       <- `cisd_dets` / `ci_to_dets`, or an external
                                                 solver (Dice/Arrow, a hand-built guess)
       -> `as_dets`                           normalize the encoding, apply the coefficient cuts
-      -> `reorder_dets`                      permute into chain order, with the fermionic sign
+      -> `reorder_dets`                      permute into site order, with the fermionic sign
       -> `ci_encoding`                       occupation-number form + the paper's Eq. (13) phase
       -> `dets_to_mps`                       per-sector SVD sweep (Li 2021 §2.2)
       -> `mps_env_isometries`                the layout `CenvBc` stores
       -> `Dmrg.trial_mps`
 
-`dets_to_chain` is that whole tail in one call. The determinant list is the interchange format
+`dets_to_isometries` is that whole tail in one call. The determinant list is the interchange format
 on purpose: an internal (U)CISD and one handed in from outside are the same object from there
 on, so neither path gets a code route the other's tests miss.
 
@@ -60,13 +60,15 @@ __all__ = [
     "ci_encoding",
     "ci_to_dets",
     "cisd_dets",
-    "dets_to_chain",
+    "dets_to_isometries",
     "dets_to_mps",
     "mps_amplitude",
     "mps_canonical_error",
     "mps_env_isometries",
+    "mps_schmidt_weights",
     "mps_to_fcivec",
     "reorder_dets",
+    "right_canonicalize",
 ]
 
 # The shapes this module passes around, named once so the signatures here and the ones in
@@ -76,7 +78,7 @@ QN = tuple[int, int]  # (N, 2Sz)
 DetList = list[tuple[tuple[int, int], float]]  # [((alpha_str, beta_str), coeff), ...]
 OccForm = tuple[np.ndarray, np.ndarray]  # (occ (ndet, ncas) uint8, coeff (ndet,) float)
 Dets = DetList | OccForm
-Chain = list[tuple[np.ndarray, list[QN], list[QN]]]  # [(CenvBc[k], block_qs, kept_qs), ...]
+Isometries = list[tuple[np.ndarray, list[QN], list[QN]]]  # [(CenvBc[k], block_qs, kept_qs), ...]
 
 QLOC = [(0, 0), (1, 1), (1, -1), (2, 0)]  # 0, a, b, 2  ->  (dN, d2Sz)
 _QN = np.array(QLOC, dtype=np.int64)
@@ -450,9 +452,142 @@ def mps_canonical_error(tensors: list[np.ndarray], side: str = "right") -> list[
     """
     out = []
     for t in tensors:
-        x = np.einsum("anb,cnb->ac", t, t) if side == "right" else np.einsum("anb,anc->bc", t, t)
+        # One GEMM per site; a plain np.einsum would run its own single-threaded loop.
+        if side == "right":
+            m = t.reshape(t.shape[0], -1)
+            x = m @ m.T
+        else:
+            m = t.reshape(-1, t.shape[2])
+            x = m.T @ m
         out.append(float(np.abs(x - np.eye(x.shape[0])).max()))
     return out
+
+
+def mps_schmidt_weights(tensors: list[np.ndarray]) -> list[np.ndarray]:
+    """Squared Schmidt values per bond, one array per bond, descending.
+
+    Assumes the chain is right-canonical, which is what makes it cheap: with the right half
+    orthonormal the bond-b reduced density matrix is the left Gram matrix swept in from site 0,
+    D^3 per site instead of the 4^b of contracting the half chain.
+
+    Use it to find bonds wider than the state's Schmidt rank -- an engine decimation keeps
+    min(4M, max_bond) states whether or not the last of them carry weight, and a right-canonical
+    tensor cannot show that on its own. A padded bond comes back with zeros at the tail.
+    """
+    e = np.ones((1, 1))
+    out = [np.ones(1)]
+    for t in tensors:
+        x = e @ t.reshape(t.shape[0], -1)  # sum_b e[a,b] t[b,n,c], rows a
+        e = t.reshape(-1, t.shape[2]).T @ x.reshape(-1, t.shape[2])  # then sum_(a,n) t[a,n,m] x[a,n,c]
+        out.append(np.clip(np.linalg.eigvalsh(e)[::-1], 0.0, None))
+    return out
+
+
+def right_canonicalize(
+    tensors: list[np.ndarray],
+    bond_qs: list[list[QN]],
+    from_site: int | None = None,
+    tol: float = 1e-12,
+    *,
+    in_place: bool = False,
+) -> tuple[list[np.ndarray], list[list[QN]], float]:
+    """Re-gauge a complete chain into the right-canonical form, exactly.
+
+    Same form ``dets_to_mps`` returns and the engine's ``CenvBc`` stores: every site from 1 up is
+    right-orthonormal and the norm sits in site 0. A gauge change, not an approximation -- only
+    the bond bases move -- so it is what turns the engine's retained state into a chain this
+    module's other functions can read.
+
+    Needed because a sweep half that ends going forward leaves the chain left-canonical (the
+    system isometries). Those tensors describe the same state in the wrong gauge for everything
+    downstream here, and re-gauging is a sweep of per-sector SVDs rather than a reconversion.
+
+    Sweeps right to left, keeping V^dagger as the site tensor and pushing U*sigma into the
+    neighbour -- the same move as ``dets_to_mps``'s inner loop, one site at a time instead of over
+    a coefficient matrix. Each bond is rebuilt sector-contiguous in ``_qkey`` order, the layout
+    the engine assumes.
+
+    Args:
+        tensors:   ``tensors[k]`` of shape ``(D_k, 4, D_{k+1})``; every site must be present.
+        bond_qs:   ``norb + 1`` bond tables, ``(N, 2Sz)`` of the part to the right of the bond.
+        from_site: sweep from here leftward; ``None`` = the last site. A chain already
+                   right-canonical from site ``j`` on only needs ``from_site=j-1``, and passing
+                   that leaves the bonds above it -- and their bases -- untouched.
+        tol:       singular values at or below this are dropped as numerical zeros.
+        in_place:  replace the entries of the given ``tensors`` list rather than of a copy, so
+                   each old site can be freed as the sweep passes it. No array is ever written.
+
+    Returns ``(tensors, bond_qs, dropped)``. Sites the sweep rewrites are new arrays; the ones
+    above ``from_site`` are the caller's own, not copies. ``dropped`` is the summed squared weight
+    thrown away; on a re-gauge anything but ~0 means the chain did not have the ranks its bond
+    tables claimed.
+    """
+    if not in_place:
+        tensors = list(tensors)
+    for k, t in enumerate(tensors):
+        if t is not None:
+            tensors[k] = np.asarray(t, dtype=float)
+    bond_qs = [None if q is None else [(int(a), int(b)) for a, b in q] for q in bond_qs]
+    norb = len(tensors)
+    absent = [k for k, t in enumerate(tensors) if t is None]
+    if absent:
+        raise ValueError(
+            f"right_canonicalize: sites {absent} are absent; canonicalizing needs "
+            "the whole chain, since the gauge is pushed through it"
+        )
+    if from_site is None:
+        from_site = norb - 1
+    dropped = 0.0
+
+    for k in range(from_site, 0, -1):
+        dl, _, dr = tensors[k].shape
+        a = tensors[k].reshape(dl, 4 * dr)  # column n*dr + r, the engine's env layout
+
+        # A row carries bond_qs[k][row]; a column (n, r) carries QLOC[n] + bond_qs[k+1][r]. The
+        # charge rule q_left = q_phys + q_right makes those the same label, so one row group and
+        # one column group of a given charge are the whole block -- no search.
+        rows, cols = {}, {}
+        for row, q in enumerate(bond_qs[k]):
+            rows.setdefault(q, []).append(row)
+        for n, (dn, dsz) in enumerate(QLOC):
+            for r, q in enumerate(bond_qs[k + 1]):
+                cols.setdefault((q[0] + dn, q[1] + dsz), []).append(n * dr + r)
+
+        pieces = []
+        for q in sorted(set(rows) & set(cols), key=_qkey):
+            ri = np.asarray(rows[q])
+            ci = np.asarray(cols[q])
+            sub = a[np.ix_(ri, ci)]
+            if not np.any(sub):
+                continue
+            u, s, vh = np.linalg.svd(sub, full_matrices=False)
+            keep = int((s > tol).sum())
+            dropped += float((s[keep:] ** 2).sum())
+            if keep:
+                pieces.append((q, ri, ci, u[:, :keep] * s[:keep], vh[:keep]))
+        if not pieces:
+            raise ValueError(
+                f"right_canonicalize: site {k} has no symmetry-allowed block above "
+                f"tol={tol:g}; its bond tables and its entries disagree"
+            )
+
+        tot = sum(p[4].shape[0] for p in pieces)
+        t = np.zeros((tot, 4 * dr))
+        carry = np.zeros((dl, tot))  # old left index -> new bond state
+        newq, off = [], 0
+        for q, ri, ci, us, vh in pieces:
+            m = vh.shape[0]
+            t[np.ix_(np.arange(off, off + m), ci)] = vh
+            carry[np.ix_(ri, np.arange(off, off + m))] = us
+            newq.extend([q] * m)
+            off += m
+
+        tensors[k] = t.reshape(tot, 4, dr)
+        bond_qs[k] = newq
+        prev = tensors[k - 1]
+        tensors[k - 1] = (prev.reshape(-1, dl) @ carry).reshape(prev.shape[0], 4, tot)  # a GEMM, not einsum
+
+    return tensors, bond_qs, dropped
 
 
 def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) -> np.ndarray:
@@ -488,14 +623,14 @@ def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) 
     return vec
 
 
-def mps_env_isometries(tensors: list[np.ndarray], bond_qs: list[list[QN]]) -> Chain:
-    """Right-canonical chain -> the dense truncation matrices the engine's env chain stores.
+def mps_env_isometries(tensors: list[np.ndarray], bond_qs: list[list[QN]]) -> Isometries:
+    """A right-canonical MPS -> the dense truncation matrices the engine's env side stores.
 
     ``CenvBc[k]`` (``blockc_from_dense(..., sysSide=false)``) wants a (4*blockDim x keptDim)
     matrix whose row index is ``c*blockDim + r`` -- dot index major, block index minor -- over the
     basis of orbitals k+1..K-1, with columns the kept basis of orbitals k..K-1. That is exactly
     Eq. (11) transposed, ``C[n*Dr + r, l] = T[l, n, r]``, which is why no re-canonicalization
-    step is needed once the chain is built right-canonical.
+    step is needed once it is built right-canonical.
 
     Only k = 1..K-2 is returned: the warm-up loop runs ``for k = K-2 down to 1``, site K-1 being
     the untruncated ``init_renorm_block`` edge and site 0 never a block.
@@ -762,7 +897,7 @@ def reorder_dets(dets: Dets, order: Sequence[int] | np.ndarray) -> Dets:
     return [((sa, sb), float(c)) for sa, sb, c in zip(a, b, coeff * sign)]
 
 
-def dets_to_chain(
+def dets_to_isometries(
     dets: Dets,
     ncas: int,
     Dmax: int | None = None,
@@ -770,15 +905,15 @@ def dets_to_chain(
     order: Sequence[int] | np.ndarray | None = None,
     max_dets: int | None = None,
     min_coeff: float = 0.0,
-) -> tuple[Chain, float]:
-    """A determinant list -> the chain `Dmrg.trial_mps` takes. Either encoding (`as_dets`).
+) -> tuple[Isometries, float]:
+    """A determinant list -> the isometries `Dmrg.trial_mps` takes. Either encoding (`as_dets`).
 
     The whole conversion in one call: the coefficient cuts (`as_dets`), the paper's Eq. (13)
     phase (`ci_encoding`), the per-sector SVD sweep (`dets_to_mps`), and the isometry layout the
-    engine's environment chain stores (`mps_env_isometries`). Returns
-    ``(chain, discarded_weight)``.
+    engine's environment side stores (`mps_env_isometries`). Returns
+    ``(iso, discarded_weight)``.
 
-    ``order`` permutes the determinants into chain order first, with the fermionic sign -- pass
+    ``order`` permutes the determinants into site order first, with the fermionic sign -- pass
     the SAME array used to permute the integrals, or the trial describes a different orbital at
     every site while every dimension still lines up.
 
@@ -828,8 +963,8 @@ if __name__ == "__main__":
     print("max |MPS(det) - coeff|:", max(abs(mps_amplitude(tensors, cfg) - c) for cfg, c in zip(d, dv)))  # noqa: T201
     print("right-canonical error per site:", mps_canonical_error(tensors, "right"))  # noqa: T201
 
-    chain, disc = dets_to_chain(dets, norb, Dmax=16)
-    print("chain (CenvBc[1..K-2]) shapes:", [C.shape for C, _, _ in chain])  # noqa: T201
+    iso, disc = dets_to_isometries(dets, norb, Dmax=16)
+    print("isometry (CenvBc[1..K-2]) shapes:", [C.shape for C, _, _ in iso])  # noqa: T201
 
     # And the reordering sign, which is the other convention that fails silently: permuting the
     # determinants and permuting them back has to return the input exactly.

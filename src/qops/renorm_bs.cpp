@@ -12,6 +12,7 @@
 #include "common/cprof.hpp"   // dec/rho|eigh|share|assemble — the decimate sub-splits
 #include "common/linalg.hpp"  // eigh (per-sector density-matrix diagonalization)
 #include "qops/config.hpp"    // qops_cfg().debug — [DEC] sector-coverage diagnostic
+#include "qops/coupled.hpp"   // DotLayout — the flat index of a (block state, dot state) pair
 #include "qops/cuda_gemm.hpp" // qops_nccl_available / gpu_allreduce_host_region — (ws,Vs) share
 #include "qops/mpi.hpp"       // MPI: distribute the per-sector density build + eigh (F3)
 
@@ -103,11 +104,11 @@ double dense_maxref(const DenseMatrix& a) {
     return m;
 }
 
-// dense slice a of C: sys → C(l*4+a, m); env → C(a*blockDim+r, m). [blockDim × keptDim]
-DenseMatrix dense_slice(const DenseMatrix& C, int a, int blockDim, bool sysSide) {
-    DenseMatrix S(blockDim, C.cols(), 0.0);
-    for (int x = 0; x < blockDim; ++x) {
-        const int row = sysSide ? (x * 4 + a) : (a * blockDim + x);
+// dense slice a of C: the rows of the dot-extended basis at dot state a. [blockDim × keptDim]
+DenseMatrix dense_slice(const DenseMatrix& C, int a, const DotLayout& lay) {
+    DenseMatrix S(lay.blockDim, C.cols(), 0.0);
+    for (int x = 0; x < lay.blockDim; ++x) {
+        const int row = lay.flat(x, a);
         for (int m = 0; m < C.cols(); ++m)
             S(x, m) = C(row, m);
     }
@@ -116,6 +117,7 @@ DenseMatrix dense_slice(const DenseMatrix& C, int a, int blockDim, bool sysSide)
 } // namespace
 
 BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int blockDim, bool sysSide) {
+    const DotLayout lay{n_dot_states(), blockDim, sysSide};
     BlockC bc;
     bc.blockDim = blockDim;
     bc.keptDim = C.cols();
@@ -123,10 +125,10 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
     if (C.rows() == 0 || C.cols() == 0)
         return bc; // lossless / empty
 
-    // Old block-basis QN (the dot-|0> slice a=0): sys row l*4, env row r.
+    // Old block-basis QN: the dot-|0> slice, whose dot label is (0,0).
     std::vector<SZ> blockQN(blockDim);
     for (int x = 0; x < blockDim; ++x)
-        blockQN[x] = sysSide ? qn[x * 4] : qn[x];
+        blockQN[x] = qn[static_cast<std::size_t>(lay.flat(x, 0))];
     // Kept-state QN = dominant (largest |·|) row of each column (== sector_vecs' sector-pure column).
     std::vector<SZ> keptQN(C.cols());
     for (int m = 0; m < C.cols(); ++m) {
@@ -143,20 +145,20 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
     bc.keptSecs = sector_ranges(keptQN);
 
     // Slice a couples block sector q to kept sector q + q_dot(a) → shift braS.q − ketS.q = −q_dot(a).
-    for (int a = 0; a < 4; ++a)
-        bc.slice[a] =
-            to_blocksparse(dense_slice(C, a, blockDim, sysSide), bc.blockSecs, bc.keptSecs, {SZ{0, 0} - kSiteQN[a]});
+    for (int a = 0; a < n_dot_states(); ++a)
+        bc.slice[a] = to_blocksparse(dense_slice(C, a, lay), bc.blockSecs, bc.keptSecs, {u1_sym(SZ{0, 0} - dot_qn(a))});
     return bc;
 }
 
 DenseMatrix BlockC::to_dense() const {
     if (keptDim == 0)
         return DenseMatrix();
-    DenseMatrix C(4 * blockDim, keptDim, 0.0);
-    for (int a = 0; a < 4; ++a) {
+    const DotLayout lay{n_dot_states(), blockDim, sysSide};
+    DenseMatrix C(lay.dim(), keptDim, 0.0);
+    for (int a = 0; a < n_dot_states(); ++a) {
         const DenseMatrix S = slice[a].to_dense(blockSecs, blockDim, keptSecs, keptDim);
         for (int x = 0; x < blockDim; ++x) {
-            const int row = sysSide ? (x * 4 + a) : (a * blockDim + x);
+            const int row = lay.flat(x, a);
             for (int m = 0; m < keptDim; ++m)
                 C(row, m) = S(x, m);
         }
@@ -392,9 +394,10 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
         colSec[c] = picks[c].sec;
         colEig[c] = picks[c].col;
     }
+    const DotLayout lay{n_dot_states(), blockDim, sysSide};
     std::vector<SZ> blockQN(blockDim);
     for (int x = 0; x < blockDim; ++x)
-        blockQN[x] = qn[sysSide ? x * 4 : x];
+        blockQN[x] = qn[static_cast<std::size_t>(lay.flat(x, 0))];
 
     BlockC bc;
     bc.blockDim = blockDim;
@@ -403,20 +406,20 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
     bc.blockSecs = sector_ranges(blockQN);
     bc.keptSecs = sector_ranges(keptQN);
     // Slice a couples block sector q to kept sector q + q_dot(a). Build each (block-sec, kept-sec)
-    // block directly from the sector eigenvectors: row x → 4M-index (sys: (l)*4+a, env: a*M_b+r),
-    // whose intra-sector position indexes V[sector]. No dense 4M×M_kept C ever exists.
-    for (int a = 0; a < 4; ++a) {
+    // block directly from the sector eigenvectors: row x → its dot-extended index, whose
+    // intra-sector position indexes V[sector]. No dense (dot-extended)×M_kept C ever exists.
+    for (int a = 0; a < n_dot_states(); ++a) {
         BlockSparseOp& sl = bc.slice[a];
         for (int ki = 0; ki < (int)bc.keptSecs.size(); ++ki) {
             const SecRange& ks = bc.keptSecs[ki];
             const int s = colSec[ks.start]; // qL-sector of this kept-sec (all its cols share it)
             for (int pi = 0; pi < (int)bc.blockSecs.size(); ++pi) {
                 const SecRange& ps = bc.blockSecs[pi];
-                if (!(ps.q + kSiteQN[a] == ks.q))
+                if (!(ps.q + dot_qn(a) == ks.q))
                     continue; // QN selection (= to_blocksparse rule)
                 DenseMatrix blk(ps.len, ks.len, 0.0);
                 for (int x = 0; x < ps.len; ++x) {
-                    const int i4 = sysSide ? (ps.start + x) * 4 + a : a * blockDim + (ps.start + x);
+                    const int i4 = lay.flat(ps.start + x, a);
                     if (g.sec_of[i4] != s)
                         continue; // defensive (QN match ⇒ always in sector s)
                     const int loc = g.pos[i4];
@@ -446,9 +449,10 @@ void mix_noise_density(std::vector<DenseMatrix>& rhoB,
                        const DotBlockVec& psi,
                        const QnGroups& g,
                        const std::vector<int>& owner,
-                       int Mblk,
-                       bool sysSide,
+                       const DotLayout& lay,
                        const NoiseSource& noise) {
+    const bool sysSide = lay.sysSide;
+    const int Mblk = lay.blockDim;
     const std::vector<SecRange>& secs = *noise.secs;
     std::vector<int> sec_of_start(static_cast<std::size_t>(Mblk), -1);
     for (int i = 0; i < static_cast<int>(secs.size()); ++i)
@@ -457,91 +461,264 @@ void mix_noise_density(std::vector<DenseMatrix>& rhoB,
     std::vector<DenseMatrix> nB(g.sq.size());
     for (int s = 0; s < static_cast<int>(g.sq.size()); ++s)
         nB[s] = DenseMatrix(static_cast<int>(g.idx[s].size()), static_cast<int>(g.idx[s].size()), 0.0);
-    // Per channel: transform Ψ (independent GEMMs, parallel — each w entry written exactly
-    // once), then accumulate the density SECTOR-GROUPED in the ψ-ρ build's pattern: a task's
-    // target sector is unique, so sectors run concurrently with NO races, and within a sector
-    // the original enumeration order is kept → bit-identical for any thread count. The channel
-    // loop itself stays serial (per-channel densities, no cross-channel terms; the transient w
-    // stays one channel large).
+    // One channel's work: the transformed blocks w = (O ⊗ 1)Ψ per dot slice (sys transforms the
+    // row (block) index, env the column) and the density tasks over pairs of them, sector-grouped
+    // (per op: no cross-operator terms). A task's rows and columns are consecutive sector
+    // positions — the four dot states carry distinct QNs, as in the ψ density build.
     struct WBlk {
         int r0, c0;
+        int rows, cols;
         const DenseMatrix* om;
         const DenseMatrix* pm;
         DenseMatrix m;
     };
-    for (const BlockSparseOp* op : noise.ops) {
-        if (!op || op->shell() || op->nblocks() == 0)
-            continue;
-        // w = (O ⊗ 1)Ψ per dot slice: sys transforms the row (block) index, env the column.
-        std::array<std::vector<WBlk>, 16> w;
-        std::vector<std::pair<int, int>> flat; // (cc, index) — the parallel transform worklist
-        for (int cc = 0; cc < 16; ++cc)
+    struct Task {
+        int a, b; // indices into the channel's w list
+        int ca, cb;
+    };
+    struct Channel {
+        std::vector<WBlk> w;
+        std::vector<std::vector<Task>> bySec;
+        std::size_t dev_doubles = 0; // device footprint: the transforms + the operator's blocks
+        double flops = 0.0;
+    };
+    auto plan_channel = [&](const BlockSparseOp& op) {
+        Channel ch;
+        for (const DenseMatrix& b : op.blk)
+            ch.dev_doubles += b.data().size();
+        std::array<std::vector<int>, 16> byDot; // w indices per dot pair
+        for (int cc = 0; cc < n_dot_pairs(); ++cc)
             for (const BlockVec::Blk& b : psi.blk[cc].blocks) {
                 const int bsec = sysSide ? sec_of_start[static_cast<std::size_t>(b.r0)]
                                          : sec_of_start[static_cast<std::size_t>(b.c0)];
                 if (bsec < 0)
                     continue;
-                for (int k = 0; k < op->nblocks(); ++k) {
-                    if (op->ket[static_cast<std::size_t>(k)] != bsec)
+                for (int k = 0; k < op.nblocks(); ++k) {
+                    if (op.ket[static_cast<std::size_t>(k)] != bsec)
                         continue;
-                    const int osec = op->bra[static_cast<std::size_t>(k)];
+                    const int osec = op.bra[static_cast<std::size_t>(k)];
                     const int st = secs[static_cast<std::size_t>(osec)].start;
-                    flat.emplace_back(cc, static_cast<int>(w[cc].size()));
-                    w[cc].push_back({sysSide ? st : b.r0,
-                                     sysSide ? b.c0 : st,
-                                     &op->blk[static_cast<std::size_t>(k)],
-                                     &b.m,
-                                     DenseMatrix()});
+                    const DenseMatrix& om = op.blk[static_cast<std::size_t>(k)];
+                    const int rows = sysSide ? om.rows() : b.m.rows(), cols = sysSide ? b.m.cols() : om.rows();
+                    byDot[static_cast<std::size_t>(cc)].push_back(static_cast<int>(ch.w.size()));
+                    ch.w.push_back({sysSide ? st : b.r0, sysSide ? b.c0 : st, rows, cols, &om, &b.m, DenseMatrix()});
+                    ch.dev_doubles += static_cast<std::size_t>(rows) * cols;
+                    ch.flops += 2.0 * rows * cols * (sysSide ? om.cols() : b.m.cols());
                 }
             }
+        ch.bySec.resize(g.sq.size());
+        const int nd = n_dot_states();
+        for (int x = 0; x < nd; ++x)
+            for (int c = 0; c < nd; ++c)
+                for (int cp = 0; cp < nd; ++cp) {
+                    // sys: the env dot c2 = x is contracted, c1 = c / c1' = cp; env: c1 = x, c2 = c / c2' = cp
+                    const auto& A = byDot[static_cast<std::size_t>(sysSide ? dot_pair(c, x) : dot_pair(x, c))];
+                    const auto& B = byDot[static_cast<std::size_t>(sysSide ? dot_pair(cp, x) : dot_pair(x, cp))];
+                    for (int ia : A)
+                        for (int ib : B) {
+                            const WBlk& wa = ch.w[static_cast<std::size_t>(ia)];
+                            const WBlk& wb = ch.w[static_cast<std::size_t>(ib)];
+                            if (sysSide ? (wa.c0 != wb.c0 || wa.cols != wb.cols)
+                                        : (wa.r0 != wb.r0 || wa.rows != wb.rows))
+                                continue;
+                            const int s = g.sec_of[lay.flat(sysSide ? wa.r0 : wa.c0, c)];
+                            if (g.sec_of[lay.flat(sysSide ? wb.r0 : wb.c0, cp)] != s)
+                                continue; // block-diagonal: O has one ΔQ, so this never triggers
+                            ch.bySec[static_cast<std::size_t>(s)].push_back({ia, ib, c, cp});
+                            ch.flops += sysSide ? 2.0 * wa.rows * wb.rows * wa.cols : 2.0 * wa.cols * wb.cols * wa.rows;
+                        }
+                }
+        return ch;
+    };
+    // The host path: per channel, transform Ψ (independent GEMMs, parallel — each w written
+    // exactly once), then accumulate the density SECTOR-GROUPED in the ψ-ρ build's pattern: a
+    // task's target sector is unique, so sectors run concurrently with NO races, and within a
+    // sector the enumeration order is fixed → bit-identical for any thread count. The channel
+    // loop itself stays serial (the transient w stays one channel large).
+    auto host_channel = [&](Channel& ch, std::vector<DenseMatrix>& dst) {
 #pragma omp parallel for schedule(dynamic, 4)
-        for (long i = 0; i < static_cast<long>(flat.size()); ++i) {
-            WBlk& e = w[flat[static_cast<std::size_t>(i)].first]
-                       [static_cast<std::size_t>(flat[static_cast<std::size_t>(i)].second)];
+        for (long i = 0; i < static_cast<long>(ch.w.size()); ++i) {
+            WBlk& e = ch.w[static_cast<std::size_t>(i)];
             e.m = sysSide ? matmul(*e.om, *e.pm) : matmul(*e.pm, transpose(*e.om));
-        }
-        // Density accumulation, sector-grouped (per-op: no cross-operator terms).
-        struct Task {
-            const WBlk *ba, *bb;
-            int ca, cb;
-        };
-        std::vector<std::vector<Task>> bySec(g.sq.size());
-        if (sysSide) {
-            for (int c2 = 0; c2 < 4; ++c2)
-                for (int c1 = 0; c1 < 4; ++c1)
-                    for (int c1p = 0; c1p < 4; ++c1p)
-                        for (const WBlk& ba : w[c1 * 4 + c2])
-                            for (const WBlk& bb : w[c1p * 4 + c2]) {
-                                if (ba.c0 != bb.c0 || ba.m.cols() != bb.m.cols())
-                                    continue;
-                                bySec[g.sec_of[ba.r0 * 4 + c1]].push_back({&ba, &bb, c1, c1p});
-                            }
-        }
-        else {
-            for (int c1 = 0; c1 < 4; ++c1)
-                for (int c2 = 0; c2 < 4; ++c2)
-                    for (int c2p = 0; c2p < 4; ++c2p)
-                        for (const WBlk& ba : w[c1 * 4 + c2])
-                            for (const WBlk& bb : w[c1 * 4 + c2p]) {
-                                if (ba.r0 != bb.r0 || ba.m.rows() != bb.m.rows())
-                                    continue;
-                                bySec[g.sec_of[c2 * Mblk + ba.c0]].push_back({&ba, &bb, c2, c2p});
-                            }
         }
 #pragma omp parallel for schedule(dynamic, 1)
         for (int s = 0; s < static_cast<int>(g.sq.size()); ++s) {
-            for (const Task& t : bySec[s]) {
-                const DenseMatrix P =
-                    sysSide ? matmul(t.ba->m, transpose(t.bb->m)) : matmul(transpose(t.ba->m), t.bb->m);
+            for (const Task& t : ch.bySec[static_cast<std::size_t>(s)]) {
+                const WBlk& wa = ch.w[static_cast<std::size_t>(t.a)];
+                const WBlk& wb = ch.w[static_cast<std::size_t>(t.b)];
+                const DenseMatrix P = sysSide ? matmul(wa.m, transpose(wb.m)) : matmul(transpose(wa.m), wb.m);
                 for (int a = 0; a < P.rows(); ++a)
                     for (int b2 = 0; b2 < P.cols(); ++b2) {
-                        const int row = sysSide ? (t.ba->r0 + a) * 4 + t.ca : t.ca * Mblk + t.ba->c0 + a;
-                        const int col = sysSide ? (t.bb->r0 + b2) * 4 + t.cb : t.cb * Mblk + t.bb->c0 + b2;
+                        const int row = lay.flat(sysSide ? wa.r0 + a : wa.c0 + a, t.ca);
+                        const int col = lay.flat(sysSide ? wb.r0 + b2 : wb.c0 + b2, t.cb);
                         if (s != g.sec_of[col])
                             continue;
-                        nB[s](g.pos[row], g.pos[col]) += P(a, b2);
+                        dst[static_cast<std::size_t>(s)](g.pos[row], g.pos[col]) += P(a, b2);
                     }
             }
+        }
+        ch.w.clear();
+    };
+    std::vector<const BlockSparseOp*> chans;
+    for (const BlockSparseOp* op : noise.ops)
+        if (op && !op->shell() && op->nblocks() > 0)
+            chans.push_back(op);
+    // Device path (the decimation's dense GEMM batches, same switch and threshold): channels in
+    // batches that fit the free device memory; per batch the transforms are device outputs that
+    // the density GEMMs read in place, accumulated straight into the sector matrices, downloaded
+    // and added up on the host. The total work decides the path; a single channel too large for
+    // the card keeps the host path.
+    double flops = 0.0;
+    std::size_t max_ch = 0;
+    for (const BlockSparseOp* op : chans) {
+        const Channel ch = plan_channel(*op);
+        flops += ch.flops;
+        max_ch = std::max(max_ch, ch.dev_doubles);
+    }
+    std::size_t budget = 0;
+    if (!chans.empty() && gpu_dense_wanted(flops)) {
+        std::size_t fixed = 0; // Ψ and the sector outputs ride along in every batch
+        for (int cc = 0; cc < n_dot_pairs(); ++cc)
+            for (const BlockVec::Blk& b : psi.blk[cc].blocks)
+                fixed += b.m.data().size();
+        for (const DenseMatrix& m : nB)
+            fixed += m.data().size();
+        const std::size_t free_d = gpu_free_vram_bytes() / sizeof(double);
+        const std::size_t margin = free_d / 8 + (std::size_t{512} << 20) / sizeof(double);
+        const std::size_t usable = free_d > margin + fixed ? free_d - margin - fixed : 0;
+        budget = usable >= max_ch ? usable : 0;
+    }
+    if (budget > 0) {
+        std::size_t c0 = 0;
+        while (c0 < chans.size()) {
+            std::vector<Channel> batch;
+            std::size_t used = 0;
+            while (c0 < chans.size()) {
+                Channel ch = plan_channel(*chans[c0]);
+                if (!batch.empty() && used + ch.dev_doubles > budget)
+                    break; // re-planned as the next batch's first channel
+                used += ch.dev_doubles;
+                batch.push_back(std::move(ch));
+                ++c0;
+            }
+            GpuDenseBatch gb;
+            std::vector<int> nid(g.sq.size(), -1);
+            for (int s = 0; s < static_cast<int>(g.sq.size()); ++s) {
+                bool any = false;
+                for (const Channel& ch : batch)
+                    any = any || !ch.bySec[static_cast<std::size_t>(s)].empty();
+                if (any)
+                    nid[s] = gb.out(nB[s].data().size());
+            }
+            for (const Channel& ch : batch) {
+                std::vector<int> wid(ch.w.size());
+                for (std::size_t i = 0; i < ch.w.size(); ++i) {
+                    const WBlk& e = ch.w[i];
+                    wid[i] = gb.out(static_cast<std::size_t>(e.rows) * e.cols);
+                    const int o = gb.host(e.om->data().data(), e.om->data().size());
+                    const int pp = gb.host(e.pm->data().data(), e.pm->data().size());
+                    if (sysSide) // w = O · Ψ_b
+                        gb.gemm(o,
+                                false,
+                                e.om->cols(),
+                                pp,
+                                false,
+                                e.pm->cols(),
+                                e.rows,
+                                e.cols,
+                                e.om->cols(),
+                                wid[i],
+                                0,
+                                e.cols,
+                                1.0);
+                    else // w = Ψ_b · Oᵀ
+                        gb.gemm(pp,
+                                false,
+                                e.pm->cols(),
+                                o,
+                                true,
+                                e.om->cols(),
+                                e.rows,
+                                e.cols,
+                                e.pm->cols(),
+                                wid[i],
+                                0,
+                                e.cols,
+                                1.0);
+                }
+                for (int s = 0; s < static_cast<int>(g.sq.size()); ++s) {
+                    const int dim = nB[s].rows();
+                    for (const Task& t : ch.bySec[static_cast<std::size_t>(s)]) {
+                        const WBlk& wa = ch.w[static_cast<std::size_t>(t.a)];
+                        const WBlk& wb = ch.w[static_cast<std::size_t>(t.b)];
+                        if (sysSide) { // P = wa · wbᵀ at rows (r0_a, c1), cols (r0_b, c1')
+                            const long off =
+                                static_cast<long>(g.pos[lay.flat(wa.r0, t.ca)]) * dim + g.pos[lay.flat(wb.r0, t.cb)];
+                            gb.gemm(wid[static_cast<std::size_t>(t.a)],
+                                    false,
+                                    wa.cols,
+                                    wid[static_cast<std::size_t>(t.b)],
+                                    true,
+                                    wb.cols,
+                                    wa.rows,
+                                    wb.rows,
+                                    wa.cols,
+                                    nid[s],
+                                    off,
+                                    dim,
+                                    1.0);
+                        }
+                        else { // P = waᵀ · wb at rows (c0_a, c2), cols (c0_b, c2')
+                            const long off =
+                                static_cast<long>(g.pos[lay.flat(wa.c0, t.ca)]) * dim + g.pos[lay.flat(wb.c0, t.cb)];
+                            gb.gemm(wid[static_cast<std::size_t>(t.a)],
+                                    true,
+                                    wa.cols,
+                                    wid[static_cast<std::size_t>(t.b)],
+                                    false,
+                                    wb.cols,
+                                    wa.cols,
+                                    wb.cols,
+                                    wa.rows,
+                                    nid[s],
+                                    off,
+                                    dim,
+                                    1.0);
+                        }
+                    }
+                }
+            }
+            gb.run();
+            std::vector<double> buf;
+            for (int s = 0; s < static_cast<int>(g.sq.size()); ++s) {
+                if (nid[s] < 0)
+                    continue;
+                buf.resize(nB[s].data().size());
+                gb.download(nid[s], buf.data(), buf.size());
+                for (std::size_t e = 0; e < buf.size(); ++e)
+                    nB[s].data()[e] += buf[e];
+            }
+        }
+        if (gpu_dense_selfcheck()) {
+            std::vector<DenseMatrix> ref(nB.size());
+            for (std::size_t s = 0; s < nB.size(); ++s)
+                ref[s] = DenseMatrix(nB[s].rows(), nB[s].cols(), 0.0);
+            for (const BlockSparseOp* op : chans) {
+                Channel ch = plan_channel(*op);
+                host_channel(ch, ref);
+            }
+            double ma = 0.0, mr = 0.0;
+            for (std::size_t s = 0; s < nB.size(); ++s) {
+                ma = std::max(ma, dense_maxabs(ref[s], nB[s]));
+                mr = std::max(mr, dense_maxref(ref[s]));
+            }
+            gpu_dense_report(sysSide ? "noise(sys)" : "noise(env)", ma, mr);
+        }
+    }
+    else {
+        for (const BlockSparseOp* op : chans) {
+            Channel ch = plan_channel(*op);
+            host_channel(ch, nB);
         }
     }
     // Complete across ranks (op sets are owner-partitioned), normalize to λ·tr(ρ_ψ) = λ·⟨Ψ|Ψ⟩,
@@ -569,7 +746,7 @@ void mix_noise_density(std::vector<DenseMatrix>& rhoB,
     for (int s = 0; s < static_cast<int>(g.sq.size()); ++s)
         for (int i = 0; i < nB[s].rows(); ++i)
             tr_n += nB[s](i, i);
-    for (int cc = 0; cc < 16; ++cc)
+    for (int cc = 0; cc < n_dot_pairs(); ++cc)
         for (const BlockVec::Blk& b : psi.blk[cc].blocks)
             for (const double v : b.m.data())
                 tr_psi += v * v;
@@ -596,7 +773,8 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
                        double* dw,
                        const NoiseSource* noise) {
     (void)MR;
-    const QnGroups g = group_by_qn(qn);                // over the 4*ML dot-extended sys basis
+    const DotLayout lay{n_dot_states(), ML, /*sysSide=*/true};
+    const QnGroups g = group_by_qn(qn);                // over the dot-extended sys basis
     const std::vector<int> owner = decimate_owners(g); // F3: sector→rank (all 0 at np=1)
     const int rank = qops_mpi().rank;
     std::vector<DenseMatrix> rhoB(g.sq.size());
@@ -616,16 +794,16 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
     std::vector<std::vector<Task>> bySec(g.sq.size());
     {
         CProfScope _r("dec/rho");
-        for (int c2 = 0; c2 < 4; ++c2)
-            for (int c1 = 0; c1 < 4; ++c1)
-                for (int c1p = 0; c1p < 4; ++c1p) {
-                    const BlockVec& A = psi.blk[c1 * 4 + c2];
-                    const BlockVec& B = psi.blk[c1p * 4 + c2];
+        for (int c2 = 0; c2 < n_dot_states(); ++c2)
+            for (int c1 = 0; c1 < n_dot_states(); ++c1)
+                for (int c1p = 0; c1p < n_dot_states(); ++c1p) {
+                    const BlockVec& A = psi.blk[dot_pair(c1, c2)];
+                    const BlockVec& B = psi.blk[dot_pair(c1p, c2)];
                     for (const BlockVec::Blk& ba : A.blocks)
                         for (const BlockVec::Blk& bb : B.blocks) {
                             if (ba.c0 != bb.c0)
                                 continue; // same R-block sector (contracted r)
-                            bySec[g.sec_of[ba.r0 * 4 + c1]].push_back({&ba, &bb, c1, c1p});
+                            bySec[g.sec_of[lay.flat(ba.r0, c1)]].push_back({&ba, &bb, c1, c1p});
                         }
                 }
         // Device path: every owned sector's tasks as one GEMM batch straight into the sector
@@ -647,7 +825,7 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
                 rid[s] = gb.out(static_cast<std::size_t>(dim) * dim);
                 for (const Task& t : bySec[s]) {
                     const int La = t.ba->m.rows(), Lb = t.bb->m.rows(), K = t.ba->m.cols();
-                    const int pr = g.pos[(t.ba->r0) * 4 + t.c1], pc = g.pos[(t.bb->r0) * 4 + t.c1p];
+                    const int pr = g.pos[lay.flat(t.ba->r0, t.c1)], pc = g.pos[lay.flat(t.bb->r0, t.c1p)];
                     gb.gemm(gb.host(t.ba->m.data().data(), t.ba->m.data().size()),
                             false,
                             K,
@@ -677,7 +855,8 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
                         const DenseMatrix P = matmul(t.ba->m, transpose(t.bb->m));
                         for (int a = 0; a < P.rows(); ++a)
                             for (int b = 0; b < P.cols(); ++b)
-                                ref(g.pos[(t.ba->r0 + a) * 4 + t.c1], g.pos[(t.bb->r0 + b) * 4 + t.c1p]) += P(a, b);
+                                ref(g.pos[lay.flat(t.ba->r0 + a, t.c1)], g.pos[lay.flat(t.bb->r0 + b, t.c1p)]) +=
+                                    P(a, b);
                     }
                     ma = std::max(ma, dense_maxabs(ref, rhoB[s]));
                     mr = std::max(mr, dense_maxref(ref));
@@ -694,8 +873,8 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
                     const DenseMatrix P = matmul(t.ba->m, transpose(t.bb->m)); // L_a × L_b
                     for (int a = 0; a < P.rows(); ++a)
                         for (int b = 0; b < P.cols(); ++b) {
-                            const int row = (t.ba->r0 + a) * 4 + t.c1;
-                            const int col = (t.bb->r0 + b) * 4 + t.c1p;
+                            const int row = lay.flat(t.ba->r0 + a, t.c1);
+                            const int col = lay.flat(t.bb->r0 + b, t.c1p);
                             if (s != g.sec_of[col])
                                 continue; // block-diagonal (always true)
                             rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
@@ -706,7 +885,7 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
     }
     if (noise && noise->lambda > 0.0 && noise->secs) { // COLLECTIVE when active (rank-uniform λ)
         CProfScope _n("dec/noise");
-        mix_noise_density(rhoB, psi, g, owner, ML, /*sysSide=*/true, *noise);
+        mix_noise_density(rhoB, psi, g, owner, lay, *noise);
     }
     return decimate_core(rhoB, g, qn, ML, /*sysSide=*/true, M, owner, dw);
 }
@@ -719,7 +898,8 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
                        double* dw,
                        const NoiseSource* noise) {
     (void)ML;
-    const QnGroups g = group_by_qn(qn);                // over the 4*MR dot-extended env basis
+    const DotLayout lay{n_dot_states(), MR, /*sysSide=*/false};
+    const QnGroups g = group_by_qn(qn);                // over the dot-extended env basis
     const std::vector<int> owner = decimate_owners(g); // F3: sector→rank (all 0 at np=1)
     const int rank = qops_mpi().rank;
     std::vector<DenseMatrix> rhoB(g.sq.size());
@@ -734,16 +914,16 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
     std::vector<std::vector<Task>> bySec(g.sq.size());
     {
         CProfScope _r("dec/rho");
-        for (int c1 = 0; c1 < 4; ++c1)
-            for (int c2 = 0; c2 < 4; ++c2)
-                for (int c2p = 0; c2p < 4; ++c2p) {
-                    const BlockVec& A = psi.blk[c1 * 4 + c2];
-                    const BlockVec& B = psi.blk[c1 * 4 + c2p];
+        for (int c1 = 0; c1 < n_dot_states(); ++c1)
+            for (int c2 = 0; c2 < n_dot_states(); ++c2)
+                for (int c2p = 0; c2p < n_dot_states(); ++c2p) {
+                    const BlockVec& A = psi.blk[dot_pair(c1, c2)];
+                    const BlockVec& B = psi.blk[dot_pair(c1, c2p)];
                     for (const BlockVec::Blk& ba : A.blocks)
                         for (const BlockVec::Blk& bb : B.blocks) {
                             if (ba.r0 != bb.r0)
                                 continue; // same L-block sector (contracted l)
-                            bySec[g.sec_of[c2 * MR + ba.c0]].push_back({&ba, &bb, c2, c2p});
+                            bySec[g.sec_of[lay.flat(ba.c0, c2)]].push_back({&ba, &bb, c2, c2p});
                         }
                 }
         // Device path (see decimate_sys_bs): rows c2·MR + c0 + a are consecutive sector positions.
@@ -762,7 +942,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
                 rid[s] = gb.out(static_cast<std::size_t>(dim) * dim);
                 for (const Task& t : bySec[s]) {
                     const int Ra = t.ba->m.cols(), Rb = t.bb->m.cols(), K = t.ba->m.rows();
-                    const int pr = g.pos[t.c2 * MR + t.ba->c0], pc = g.pos[t.c2p * MR + t.bb->c0];
+                    const int pr = g.pos[lay.flat(t.ba->c0, t.c2)], pc = g.pos[lay.flat(t.bb->c0, t.c2p)];
                     gb.gemm(gb.host(t.ba->m.data().data(), t.ba->m.data().size()),
                             true,
                             Ra,
@@ -792,7 +972,8 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
                         const DenseMatrix P = matmul(transpose(t.ba->m), t.bb->m);
                         for (int a = 0; a < P.rows(); ++a)
                             for (int b = 0; b < P.cols(); ++b)
-                                ref(g.pos[t.c2 * MR + t.ba->c0 + a], g.pos[t.c2p * MR + t.bb->c0 + b]) += P(a, b);
+                                ref(g.pos[lay.flat(t.ba->c0 + a, t.c2)], g.pos[lay.flat(t.bb->c0 + b, t.c2p)]) +=
+                                    P(a, b);
                     }
                     ma = std::max(ma, dense_maxabs(ref, rhoB[s]));
                     mr = std::max(mr, dense_maxref(ref));
@@ -809,8 +990,8 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
                     const DenseMatrix P = matmul(transpose(t.ba->m), t.bb->m); // R_a × R_b
                     for (int a = 0; a < P.rows(); ++a)
                         for (int b = 0; b < P.cols(); ++b) {
-                            const int row = t.c2 * MR + t.ba->c0 + a;
-                            const int col = t.c2p * MR + t.bb->c0 + b;
+                            const int row = lay.flat(t.ba->c0 + a, t.c2);
+                            const int col = lay.flat(t.bb->c0 + b, t.c2p);
                             if (s != g.sec_of[col])
                                 continue;
                             rhoB[s](g.pos[row], g.pos[col]) += P(a, b);
@@ -821,7 +1002,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
     }
     if (noise && noise->lambda > 0.0 && noise->secs) { // COLLECTIVE when active (rank-uniform λ)
         CProfScope _n("dec/noise");
-        mix_noise_density(rhoB, psi, g, owner, MR, /*sysSide=*/false, *noise);
+        mix_noise_density(rhoB, psi, g, owner, lay, *noise);
     }
     return decimate_core(rhoB, g, qn, MR, /*sysSide=*/false, M, owner, dw);
 }
@@ -835,7 +1016,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
 // is exact, so the values are bit-identical to the replicated computation.
 int predict_owner(int a, int b) {
     const int np = qops_mpi().size;
-    return np <= 1 ? qops_mpi().rank : (a * 4 + b) % np;
+    return np <= 1 ? qops_mpi().rank : (dot_pair(a, b)) % np;
 }
 
 DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const BlockC& Cenv) {
@@ -844,8 +1025,8 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
         return out; // lossless → caller falls back
     const int rank = qops_mpi().rank;
     bool needG[4] = {false, false, false, false}; // the c1' rows this rank produces
-    for (int c1p = 0; c1p < 4; ++c1p)
-        for (int c2p = 0; c2p < 4; ++c2p)
+    for (int c1p = 0; c1p < n_dot_states(); ++c1p)
+        for (int c2p = 0; c2p < n_dot_states(); ++c2p)
             if (predict_owner(c1p, c2p) == rank)
                 needG[c1p] = true;
 
@@ -853,10 +1034,10 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
     // as device outputs, stage 2 reads them there (no round-trip), only σ comes down. Non-owned
     // blocks stay zero-shaped on the host exactly as in the host path.
     double flops = 0.0;
-    for (int c1p = 0; c1p < 4; ++c1p)
-        for (int c1 = 0; c1 < 4; ++c1) {
+    for (int c1p = 0; c1p < n_dot_states(); ++c1p)
+        for (int c1 = 0; c1 < n_dot_states(); ++c1) {
             const BlockSparseOp& S = Csys.slice[c1];
-            const BlockVec& P = psi.blk[c1 * 4 + c1p];
+            const BlockVec& P = psi.blk[dot_pair(c1, c1p)];
             if (!needG[c1p])
                 continue;
             for (int o = 0; o < S.nblocks(); ++o)
@@ -870,10 +1051,10 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
     // Stage 1: G[c1'](Lnew, Rold) = Σ_{c1} Csys_c1ᵀ · Ψ[c1*4+c1'].  (contract the old sys sector)
     std::array<BMap, 4> G;
     std::array<std::map<std::pair<int, int>, int>, 4> Gid; // device-path: G block → batch output
-    for (int c1p = 0; c1p < 4; ++c1p)
-        for (int c1 = 0; c1 < 4; ++c1) {
+    for (int c1p = 0; c1p < n_dot_states(); ++c1p)
+        for (int c1 = 0; c1 < n_dot_states(); ++c1) {
             const BlockSparseOp& S = Csys.slice[c1];
-            const BlockVec& P = psi.blk[c1 * 4 + c1p];
+            const BlockVec& P = psi.blk[dot_pair(c1, c1p)];
             for (int o = 0; o < S.nblocks(); ++o) {
                 const int loStart = Csys.blockSecs[S.bra[o]].start; // old L sector
                 const int lnStart = Csys.keptSecs[S.ket[o]].start;  // new (kept) L sector
@@ -915,8 +1096,8 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
         int id;
     };
     std::vector<OutRef> outs;
-    for (int c1p = 0; c1p < 4; ++c1p)
-        for (int c2p = 0; c2p < 4; ++c2p) {
+    for (int c1p = 0; c1p < n_dot_states(); ++c1p)
+        for (int c2p = 0; c2p < n_dot_states(); ++c2p) {
             const BlockSparseOp& E = Cenv.slice[c2p];
             const bool mine = predict_owner(c1p, c2p) == rank;
             BMap acc;
@@ -939,7 +1120,7 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
                     if (it == aid.end()) {
                         it = aid.emplace(okey, gb.out(static_cast<std::size_t>(rows) * cols)).first;
                         acc.emplace(okey, DenseMatrix(rows, cols, 0.0));
-                        outs.push_back({c1p * 4 + c2p, okey.first, okey.second, it->second});
+                        outs.push_back({dot_pair(c1p, c2p), okey.first, okey.second, it->second});
                     }
                     gb.gemm(Gid[c1p].at(key),
                             false,
@@ -956,7 +1137,7 @@ DotBlockVec predict_forward_bs(const DotBlockVec& psi, const BlockC& Csys, const
                             1.0);
                 }
             for (auto& [key, m] : acc)
-                out.blk[c1p * 4 + c2p].blocks.push_back({key.first, key.second, std::move(m)});
+                out.blk[dot_pair(c1p, c2p)].blocks.push_back({key.first, key.second, std::move(m)});
         }
     if (dev && !outs.empty()) {
         gb.run();
@@ -995,20 +1176,20 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
         return out;
     const int rank = qops_mpi().rank;
     bool needH[4] = {false, false, false, false}; // the c1 columns this rank produces
-    for (int c1pp = 0; c1pp < 4; ++c1pp)
-        for (int c1 = 0; c1 < 4; ++c1)
+    for (int c1pp = 0; c1pp < n_dot_states(); ++c1pp)
+        for (int c1 = 0; c1 < n_dot_states(); ++c1)
             if (predict_owner(c1pp, c1) == rank)
                 needH[c1] = true;
 
     // Device batch (mirror of predict_forward_bs): stage 1 outputs H device-resident, stage 2
     // reads them there; only σ comes down.
     double flops = 0.0;
-    for (int c1 = 0; c1 < 4; ++c1)
-        for (int c2 = 0; c2 < 4; ++c2) {
+    for (int c1 = 0; c1 < n_dot_states(); ++c1)
+        for (int c2 = 0; c2 < n_dot_states(); ++c2) {
             if (!needH[c1])
                 continue;
             const BlockSparseOp& E = Cenv.slice[c2];
-            const BlockVec& P = psi.blk[c1 * 4 + c2];
+            const BlockVec& P = psi.blk[dot_pair(c1, c2)];
             for (const BlockVec::Blk& pb : P.blocks)
                 for (int o = 0; o < E.nblocks(); ++o)
                     if (pb.c0 == Cenv.blockSecs[E.bra[o]].start)
@@ -1020,10 +1201,10 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
     // Stage 1: H[c1](Lold, Rnew) = Σ_{c2} Ψ[c1*4+c2] · Cenv_c2.  (contract the old env sector)
     std::array<BMap, 4> H;
     std::array<std::map<std::pair<int, int>, int>, 4> Hid;
-    for (int c1 = 0; c1 < 4; ++c1)
-        for (int c2 = 0; c2 < 4; ++c2) {
+    for (int c1 = 0; c1 < n_dot_states(); ++c1)
+        for (int c2 = 0; c2 < n_dot_states(); ++c2) {
             const BlockSparseOp& E = Cenv.slice[c2];
-            const BlockVec& P = psi.blk[c1 * 4 + c2];
+            const BlockVec& P = psi.blk[dot_pair(c1, c2)];
             for (const BlockVec::Blk& pb : P.blocks)
                 for (int o = 0; o < E.nblocks(); ++o) {
                     const int roStart = Cenv.blockSecs[E.bra[o]].start; // old env sector
@@ -1066,8 +1247,8 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
         int id;
     };
     std::vector<OutRef> outs;
-    for (int c1pp = 0; c1pp < 4; ++c1pp)
-        for (int c1 = 0; c1 < 4; ++c1) {
+    for (int c1pp = 0; c1pp < n_dot_states(); ++c1pp)
+        for (int c1 = 0; c1 < n_dot_states(); ++c1) {
             const BlockSparseOp& S = Csys.slice[c1pp];
             const bool mine = predict_owner(c1pp, c1) == rank;
             BMap acc;
@@ -1090,7 +1271,7 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
                     if (it == aid.end()) {
                         it = aid.emplace(okey, gb.out(static_cast<std::size_t>(rows) * cols)).first;
                         acc.emplace(okey, DenseMatrix(rows, cols, 0.0));
-                        outs.push_back({c1pp * 4 + c1, okey.first, okey.second, it->second});
+                        outs.push_back({dot_pair(c1pp, c1), okey.first, okey.second, it->second});
                     }
                     gb.gemm(gb.host(S.blk[o].data().data(), S.blk[o].data().size()),
                             false,
@@ -1107,7 +1288,7 @@ DotBlockVec predict_backward_bs(const DotBlockVec& psi, const BlockC& Csys, cons
                             1.0);
                 }
             for (auto& [key, m] : acc)
-                out.blk[c1pp * 4 + c1].blocks.push_back({key.first, key.second, std::move(m)});
+                out.blk[dot_pair(c1pp, c1)].blocks.push_back({key.first, key.second, std::move(m)});
         }
     if (dev && !outs.empty()) {
         gb.run();
