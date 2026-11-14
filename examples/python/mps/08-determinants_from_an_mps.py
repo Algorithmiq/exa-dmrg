@@ -72,7 +72,7 @@ def subspace_energy(occ):
 print("H2O/STO-3G, E(CISD) = %.12f\n" % mycisd.e_tot)
 print("%-9s %-7s %-12s %-13s %s" % ("cutoff", "dets", "weight", "dE (frozen)", "dE (subspace)"))
 for cutoff in (1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6):
-    occ, coeff = mps.dets(coeff_cutoff=cutoff)
+    occ, coeff = mps.dets(coeff_cutoff=cutoff)  # device="gpu" searches on a GPU, with the [gpu] extra
     print(
         "%-9.0e %-7d %-12.8f %+-13.2e %+.2e"
         % (

@@ -72,6 +72,8 @@ If the venv has no `pip` — one created by `uv venv` does not — use `uv` inst
 VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 ```
 
+`python/[gpu]` instead adds cupy, which `Mps.dets(device="gpu")` needs; the engine does not.
+
 **Editable (`-e`) on purpose.** The package is developed in-tree, so an editable install
 keeps `__file__` pointing at `python/gpu_dmrg/`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
@@ -963,6 +965,43 @@ ints and PySCF `(alpha, beta)` pairs are all accepted, in the same orbital order
 A determinant outside the state's `(N, 2Sz)` raises rather than returning the exact zero its
 amplitude is.
 
+**On a GPU, and over MPI ranks.** Three arguments are for searches the host path is too slow
+for or cannot hold. None of them changes which determinants come back.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu")      # on the current CUDA device
+rows, coeff = mps.dets(coeff_cutoff=1e-6, packed=True)      # (alpha, beta) strings, uint64
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu", comm=comm)                # list on rank 0
+rows, coeff = mps.dets(coeff_cutoff=1e-7, device="gpu", comm=comm, gather=False) # a share a rank
+```
+
+- `device="gpu"` runs the search through cupy, an optional dependency:
+  `pip install -e 'python/[gpu]'` adds `cupy-cuda12x`; for another CUDA, install its cupy. The
+  frontier is held in device memory. Past `frontier_bytes`, by default 90% of the device's free
+  memory, the search goes on in parts, with the rest of a level waiting on the host, so it does
+  not raise. Coefficients agree with the host's to ~1e-16, and rows of equal |coeff| may come in
+  another order. `reference_set` is read on the device too.
+- `packed=True` returns `(strings, coeff)` with `strings` an `(ndet, 2)` uint64 array: PySCF's
+  `(alpha_str, beta_str)`, orbital k at bit k. That is 24 bytes a determinant against
+  `norb + 8`. Up to 64 orbitals, not with `pyscf_encoding`, and `reference_set` reads it back.
+- `comm`, an mpi4py communicator, shares the search over its ranks. Every rank makes the same call
+  on the same MPS. Rank 0 walks the heaviest prefixes of each level and deals the rest out by
+  weight, and each rank walks its share, on its own GPU with `device="gpu"`; two ranks on one GPU
+  are refused. `gather=True`, the default, merges the shares on rank 0, and the other ranks
+  return `None`. `gather=False` leaves each rank its own share, sorted, with `max_dets` counted
+  over all ranks: for lists one host cannot hold. Not with `reference_set`.
+
+A 50-site hydrogen chain from saved states, `packed=True`, one A100 64 GB per GPU on Leonardo:
+
+| state, cutoff | dets | 1 GPU | 4 GPUs, gathered | 32 GPUs, shares |
+|---|---|---|---|---|
+| D2000, 1e-6 | 856M | 33.8 s | 19.8 s | |
+| D5000, 1e-6 | 1.32G | 112.0 s | 44.6 s | |
+| D5000, 1e-7 | 12.57G | | | 39.8 s |
+
+At D5000 and 1e-6 one GPU peaks at 59.7 GiB of host memory, packed. At 1e-7 the 12.57G
+determinants are ~300 GB packed, so they stay on the ranks: at most 24.6 GiB a rank.
+
 **Both encodings return the same coefficient.** The Eq. (13) phase is applied before the encoding
 branch, so `coeff` is in PySCF's convention either way — the MPS's occupation-order amplitude
 never leaves the function. What `pyscf_encoding` switches is the determinant: `False` gives one
@@ -1042,7 +1081,9 @@ The first three are pure numpy; the fourth skips without quimb and symmray. All 
 on their own rather than through the pytest directory loop for the same reason `ci_to_mps` is:
 a build failure must not be able to mask them. `ctest -R mps_dets_block2` checks
 the read-out against block2's `get_csf_coefficients`; it skips unless block2 is installed, and is
-registered so an absent block2 reports Skipped rather than green.
+registered so an absent block2 reports Skipped rather than green. The `device="gpu"` cases in
+these files run with cupy and a GPU and skip otherwise; the T4 job in CI installs the `[gpu]`
+extra. `ctest -R mps_dets_mpi` runs `comm=` at 2 and 3 ranks against the serial call.
 
 ### Bond-dimension ladders: drive the session, not the solver
 

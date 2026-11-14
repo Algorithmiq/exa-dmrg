@@ -2,6 +2,7 @@
 # juggling or sys.path inserts in every script:
 #
 #     .venv/bin/pip install -e python/
+#     .venv/bin/pip install -e 'python/[gpu]'    # adds cupy, for Mps.dets(device="gpu")
 #
 # Editable on purpose: this is developed in-tree, and an editable install keeps `__file__`
 # pointing at python/gpu_dmrg/ so edits take effect with no reinstall.
@@ -47,6 +48,10 @@ description = "PySCF fcisolver interface to the gpu-dmrg qops GPU DMRG engine"
 readme = "VALIDATION.md"
 requires-python = ">=3.10"
 dependencies = ["numpy", "pyscf>=2.5"]
+
+[project.optional-dependencies]
+# The determinant search on a GPU. The engine does not use it. Another CUDA: install its cupy.
+gpu = ["cupy-cuda12x"]
 
 [tool.setuptools]
 packages = ["gpu_dmrg"]

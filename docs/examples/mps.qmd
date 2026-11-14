@@ -164,16 +164,41 @@ coefficient.
 It is for evaluating a *fixed* list against a *changing* state — a CASSCF macroiteration, a
 geometry scan, or an external SCI code's determinant set.
 
+### On a GPU, and over MPI ranks
+
+The count grows quickly as the cutoff falls: on a 50-site hydrogen chain at $D = 5000$ it is 1.32G
+determinants at $10^{-6}$ and 12.6G at $10^{-7}$. Three arguments are for that range, and none of
+them changes which determinants come back.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu")      # on the current CUDA device
+rows, coeff = mps.dets(coeff_cutoff=1e-6, packed=True)      # (alpha, beta) strings, uint64
+rows, coeff = mps.dets(coeff_cutoff=1e-7, device="gpu", comm=comm, gather=False)  # a share a rank
+```
+
+`device="gpu"` runs the same sweep through cupy, which `pip install -e 'python/[gpu]'` adds. When
+a level no longer fits on the device, the search goes on in parts: the rest of the level waits
+on the host until the part ahead of it is done, so the walk never repeats work and never drops a
+row. `packed=True` returns each determinant as its α and β strings, 24 bytes a row instead of
+`norb + 8`, for lists the host barely holds. `comm` shares the walk over MPI ranks: rank 0 walks
+the heaviest prefixes of each level and deals the rest out by weight, and each rank walks its
+share on its own GPU. With `gather=False` the shares stay on the ranks, for a list larger than one
+node holds.
+
+On A100s, the $D = 5000$ chain at $10^{-6}$ takes 112 s on one GPU and 45 s on four; at
+$10^{-7}$ it takes 40 s on 32, left on the ranks.
+
 ### What comes back
 
-Two encodings, and they differ only in how the determinant is written. The coefficient is the
-same number in both: `dets_from_mps` applies the Eq. (13) phase before the encoding branch, so
+Three encodings, and they differ only in how the determinant is written. The coefficient is the
+same number in each: `dets_from_mps` applies the Eq. (13) phase before the encoding branch, so
 what you get is always PySCF's convention, never the MPS's occupation-order amplitude.
 
-| `pyscf_encoding` | determinant | coefficient |
+| call | determinant | coefficient |
 |---|---|---|
-| `False` (default) | `(ndet, norb)` uint8, one digit per **spatial** orbital, `0/1/2/3` | PySCF convention |
-| `True` | one packed int per determinant, **spin-orbital** bits: α at $0..K-1$, β at $K..2K-1$ | PySCF convention |
+| default | `(ndet, norb)` uint8, one digit per **spatial** orbital, `0/1/2/3` | PySCF convention |
+| `pyscf_encoding=True` | one packed int per determinant, **spin-orbital** bits: α at $0..K-1$, β at $K..2K-1$ | PySCF convention |
+| `packed=True` | `(ndet, 2)` uint64, the α and the β string, orbital $k$ at bit $k$; up to 64 orbitals | PySCF convention |
 
 `0/1/2/3` packs a spatial orbital's α and β bits into one digit, which looks like the interleaved
 ordering, but the sign attached to it is the blocked one. The representation and the phase
