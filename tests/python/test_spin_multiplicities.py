@@ -37,7 +37,7 @@ eigenstate that later sweeps reproduced self-consistently. In that regime a grid
 `max_bond` in {24…64} showed N2 and OH failing the energy-reconstruction invariant at
 scattered bond dimensions with no reliably safe choice, while O2 was clean at all six. Since
 the engine fix the same grid is clean everywhere `dw == 0`, so the restriction is gone and all
-nine cells now gate the RDMs, ⟨S²⟩ against `mcscf.spin_square`, and the entropy/RDM tie.
+nine cells now gate the RDMs, ⟨S²⟩, and the entropy/RDM tie.
 
 One caveat kept from that investigation: at *intermediate* bond dimensions OH has still been
 seen a few mHa above pyscf with `dw == 0` (3e-03, intermittently — and the RHF and ROHF rows
@@ -48,7 +48,14 @@ ceiling, which is what this file uses, all nine cells are clean.
 import unittest
 
 import numpy
-from _common import assert_entanglement_consistent, rdm_energy_residual, rdm_tolerance, requires_engine
+from _common import (
+    assert_entanglement_consistent,
+    exact_spin_square,
+    is_unrestricted,
+    rdm_energy_residual,
+    rdm_tolerance,
+    requires_engine,
+)
 from gpu_dmrg_scf import DMRGCASCI, spin_square
 from pyscf import gto, mcscf, scf
 
@@ -200,19 +207,23 @@ class MeasuredObservables(unittest.TestCase):
                     self.assertLess(rdm_energy_residual(mc), rdm_tolerance(mc))
 
     def test_spin_square_matches_pyscf(self):
-        """`gpu_dmrg_scf.spin_square` against `mcscf.spin_square` on the pyscf object — the
-        one place the alpha/beta overlap and the core contribution can be checked, and they are only
-        both non-trivial for the UHF row."""
+        """`gpu_dmrg_scf.spin_square` against pyscf's state: `mcscf.spin_square` on the
+        restricted rows, the CI vector over core + active on the UHF rows. Only there are the
+        alpha/beta overlap, the core and the core-active terms non-trivial, and
+        `mcscf.spin_square` leaves the last out."""
         for label in self.SYSTEMS:
             for ref in REFERENCES:
                 with self.subTest(system=label, reference=ref):
                     mc, reference = dmrg_case(label, ref)
                     ss = spin_square(mc)[0]
-                    self.assertAlmostEqual(ss, mcscf.spin_square(reference)[0], delta=1e-6)
+                    if is_unrestricted(reference):
+                        self.assertAlmostEqual(ss, exact_spin_square(reference), delta=1e-6)
+                    else:
+                        self.assertAlmostEqual(ss, mcscf.spin_square(reference)[0], delta=1e-6)
 
     def test_restricted_orbitals_give_a_spin_pure_state(self):
         """With C_alpha = C_beta the sector's ground state IS the spin eigenstate, and the SZ engine
-        measures it as such — a result, not an imposed constraint. Also checks that the two
+        measures it as such — a result, not an imposed constraint. Also checks that the
         `spin_square` corrections vanish there, i.e. the bare solver value already equals the
         physical one."""
         for label in self.SYSTEMS:
@@ -243,7 +254,7 @@ class MeasuredObservables(unittest.TestCase):
 
     def test_the_ab_overlap_and_core_corrections_are_never_a_no_op(self):
         """On the UHF rows the solver's bare active-space value differs from the physical
-        total, so `gpu_dmrg_scf.spin_square`'s two corrections are doing real work. Note this
+        total, so `gpu_dmrg_scf.spin_square`'s corrections are doing real work. Note this
         holds even for N2, where the STATE is spin-pure but the bare value still reads
         0.045 — being spin-pure does not make the same-spatial-basis convention correct."""
         for label in self.SYSTEMS:

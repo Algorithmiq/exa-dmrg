@@ -35,7 +35,7 @@ s1s = drv.spin_orbital_entropy()   # same pass (spin orbitals, 2·norb values)
 # RDMs + everything built on them (lazy dedicated pass, cached; MPI-collective):
 dm1a, dm1b = drv.make_rdm1()                 # pyscf make_rdm1s convention
 dm2aa, dm2ab, dm2bb = drv.make_rdm2()        # pyscf make_rdm12s convention
-s2_phys = drv.measure_s2(ab_ovlp=W)          # PHYSICAL <S^2> for UHF orbitals (W = Ca.T@S@Cb)
+s2_phys = drv.measure_s2(ab_ovlp=W)          # PHYSICAL active-space <S^2> for UHF orbitals (W = Ca.T@S@Cb)
 mi  = drv.mutual_information()               # spatial orbital-pair MI (norb x norb, nats)
 mis = drv.mutual_information(spin_orbital=True)   # spin-orbital MI (2*norb x 2*norb)
 # Bond-dimension extrapolation: project the retained MPS DOWN step by step (no warm-up —
@@ -100,7 +100,7 @@ call it in the same order (`compute`, the measurements and `cleanup` contain col
 | `export_state()` | dict | the retained MPS as a **state**: `export_isometries()` gives a basis, this carries the two-site centre as well, so what comes out can be contracted and measured outside the engine. Keys: `psi` the centre, `(4*|l_qn|, 4*|r_qn|)` with row `= l*4 + c1` and col `= c2*|r_qn| + r`; `l_qn`/`r_qn` the bases it couples (orbitals 0..bond−1 and bond+2..norb−1); `center_bond`; `sys_fresh`; `target` the state's `(N, 2Sz)`; `norb`; and `isometries`, `(site, C, block_qn, kept_qn)` tuples for the fresh side only. A sweep half updates one side and leaves the other belonging to the previous half, so which side you get depends on the parity of `n_sweeps`: `sys_fresh=True` (odd, ended forward) gives sites 1..bond−1 with rows `l*4+c1` and QNs labelled by the left charge, `sys_fresh=False` (even, ended backward) gives sites bond+2..norb−2 in `export_isometries()`'s env form. Exact because a retained centre always sits at an end, where the side not exported is empty rather than stale — a centre elsewhere is refused rather than projected. The two edge isometries are 4×4 identities and are not sent. `python/mps_state.py`'s `Mps.from_engine()` assembles all of it, re-gauges the left-canonical case and is what you should normally call. Throws without a retained MPS |
 | `trial_mps(iso, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=[])` | (float, float) | take isometries built **outside** the engine (`export_isometries()`'s format) — the CI/CISD starting guess. Same trial start as `restart()` (the blocks are built by the warm-up against this session's integrals; only the isometries are taken), but nothing needs to be retained first, so this works on a fresh session. The warm-up **adopts** each isometry rather than deriving one, so their bond dimensions are the warm-up's environment block dimensions — `warmup_bond` does not apply on this path, and the incoming bond dimension is what the run starts at. The sweeps still run at `max_bond`. They are validated before anything is touched — shape, adjacent sites naming the same basis, sector-ordering, sector purity of every kept state, and CᵀC = 1 to `tol` — and a bad set raises instead of renormalizing against a mislabelled basis. Drops a previously retained MPS like `compute()`. Under MPI every rank must pass the same triples (checked). Measured on LiH/STO-3G: a CISD start lands within 5.4e-06 of FCI after one sweep, where the best cold start at the same bond dimension is 2.5e-03. `noise` is `compute()`'s schedule: a trial MPS chooses the starting basin, it does not give the sweeps a way to leave one, so the two compose rather than substitute |
 | `overlap(a, b, gpu=None, tol=1e-10)` | float | ⟨a\|b⟩ of two MPS, computed in the engine on its block-sparse form (the isometries and the centre, never densified). Each of `a` and `b` is a `Dmrg` (its retained state, read in place, OOC included), an `export_state()` dict, or an object with `export_state()` such as a stored `Mps` — so two runs, two stored states, or one of each. On this session's device when it has `gpu=True` and one is present, else host BLAS; `gpu=` overrides. Signed, not normalized. Different `(N, 2Sz)` gives 0; different orbital counts, or two recorded orbital orders that differ, raise. A stored state is checked first (shapes, bases, sector order, and any entry outside its sector above `tol`). Not collective |
-| `measure_s2(ab_ovlp=None)` | float | ⟨Ŝ²⟩ of the retained MPS (spin-contamination check; log also prints S from S(S+1)=⟨S²⟩). **Without `ab_ovlp`**: the inexpensive sweep-pass value in the same-spatial-basis convention Ŝ₊ = Σᵢ a†ᵢαaᵢβ (identical to Block2's native spin-square MPO — verified); NOT physical for **UHF orbitals** (Cα ≠ Cβ). **With `ab_ovlp` = the α/β active-MO overlap W = CαᵀS_AO Cβ** (norb×norb): the PHYSICAL ⟨Ŝ²⟩ via the RDM contraction (pyscf `spin_square_general` port; gated exactly against UHF-FCI) |
+| `measure_s2(ab_ovlp=None)` | float | ⟨Ŝ²⟩ of the retained MPS (spin-contamination check; log also prints S from S(S+1)=⟨S²⟩). **Without `ab_ovlp`**: the inexpensive sweep-pass value in the same-spatial-basis convention Ŝ₊ = Σᵢ a†ᵢαaᵢβ (identical to Block2's native spin-square MPO — verified); NOT physical for **UHF orbitals** (Cα ≠ Cβ). **With `ab_ovlp` = the α/β active-MO overlap W = CαᵀS_AO Cβ** (norb×norb): the PHYSICAL ⟨Ŝ²⟩ of the active space via the RDM contraction (pyscf `spin_square_general` port; gated exactly against UHF-FCI). With a core, `gpu_dmrg.spin_square(mc)` adds the core and the core-active terms |
 | `make_rdm1()` | (ndarray, ndarray) | spin-resolved 1-RDMs `(dm1a, dm1b)`, norb×norb, pyscf `make_rdm1s` convention `dm1[p,q] = ⟨a†_q a_p⟩`. Lazy dedicated exact pass over the retained MPS, cached until the next `compute()`/`project()`/`cleanup()` |
 | `make_rdm2()` | (ndarray, ndarray, ndarray) | spin-resolved 2-RDMs `(dm2aa, dm2ab, dm2bb)`, norb⁴, pyscf `make_rdm12s` convention `dm2ab[p,q,r,s] = ⟨a†_pα a†_rβ a_sβ a_qα⟩` — feed `pyscf.fci.spin_op.spin_square_general` directly. Same pass/cache. Element-wise gated against pyscf FCI (RHF + UHF); energy reconstruction Σh·γ + ½Σg·Γ = E is a suite gate |
 | `mutual_information(spin_orbital=False)` | ndarray | orbital-pair mutual information I_pq = ½(S1_p + S1_q − S2_pq), nats, diagonal 0 (the Block2/QCMaquis convention — gated exactly against the mode-reordering partial trace == Block2 `get_orbital_entropies`). `spin_orbital=True`: 2·norb × 2·norb over spin orbitals (index p·2+s, s: 0 = α), assembled exactly from the RDMs. Spatial needs an extra exact pass (renormalized transition operators) |
@@ -135,7 +135,7 @@ e, dw = drv.compute(max_bond=2000, n_sweeps=20, e_conv=1e-9,
 
 Sweep *s* runs with amplitude `noise[s]` (relative to tr ρ); sweeps beyond the list run
 noise-free. A noisy sweep perturbs the optimization in two places, both scaled by the
-amplitude and both needed — the traps come in two mechanisms:
+amplitude — the traps come in two mechanisms:
 
 - **Density enrichment.** Every decimation mixes the per-operator channel densities
   Σ_O tr_env[(O⊗1)Ψ][(O⊗1)Ψ]ᵀ into ρ, over the consumed block's stored operators
@@ -149,6 +149,13 @@ amplitude and both needed — the traps come in two mechanisms:
   term, even at a bond whose two-site space is complete. A hash-indexed, sector-conserving
   jitter of the guess makes the residual nonzero; the subspace minimum is then free to
   leave the root.
+
+`noise_jitter` (the gate table below) drops the second half and keeps the first, which is
+block2's noise model. Measured on the trapped cells, the two halves are not symmetric: on the
+OH band the density half alone stays on the noiseless trap and only the jitter escapes, on O2
+bd = 8 the density half leaves the excited state but stops short of CASCI — and the jitter also
+causes the one known regression, issue #15's quintet, because it conserves only `(N, 2Sz)`. Numbers in `docs/pyscf.qmd` §"A cell where the schedule
+makes things worse".
 
 Rules of thumb:
 
@@ -180,8 +187,9 @@ Rules of thumb:
 
 The regression gate is `tests/python/test_noise_escape.py`: the issue's OH CAS(6,7) ladder
 reaches CASCI at every bond dimension of the trapped band, the same schedule reproduces to the
-bit, a noiseless run that sits on an exact excited eigenstate (O2 bd = 8) must leave it, and
-`e_conv` cannot stop a run before its schedule has run out. The same file gates the
+bit, the OH band escapes only with the jitter, a noiseless run that sits on an exact excited
+eigenstate (O2 bd = 8) must leave it, and `e_conv` cannot stop a run before its schedule has run
+out. The same file gates the
 PySCF side (`DMRGCI.noise`), including that the schedule survives the `ci_guess` path.
 
 A schedule is not universally an improvement — one measured cell converges to a quintet with
@@ -258,6 +266,12 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 | `dav_rtol_warm` | `DMRG_QOPS_DAV_RTOL_WARM` | float (0 = off) | LOOSER threshold for the first `dav_warm_sweeps` sweeps (early sweeps refine the basis anyway — tight per-bond convergence there only buys matvecs) |
 | `dav_warm_sweeps` | `DMRG_QOPS_DAV_WARM_SWEEPS` | int (0) | how many leading sweeps use `dav_rtol_warm` |
 | `host_davidson` | `DMRG_QOPS_HOST_DAVIDSON` | bool (false) | kill switch: force the host Davidson loop (device matvec per iteration, subspace on CPU). Debug/fallback only — much slower. |
+
+### Perturbative noise
+
+| tuning key | env var | type (default) | function |
+|---|---|---|---|
+| `noise_jitter` | `DMRG_NOISE_JITTER` | tristate (−1 = on) | which halves of a `noise` sweep perturb. −1/1 = both (default): density enrichment in the decimation **and** the guess jitter in the bond solve. 0 = kill switch for the jitter — density enrichment only, which is block2's noise model. The A/B isolation gate for the two halves (issue #15); inert on a sweep whose amplitude is 0, so it changes nothing without a `noise` schedule |
 
 ### Matvec plan / complementary-operator forming
 

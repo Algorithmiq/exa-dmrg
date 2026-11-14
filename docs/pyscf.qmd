@@ -521,15 +521,49 @@ schedule stays at $\langle \hat S^2\rangle = 0$ and improves slightly ($+3.63\ti
 noiseless, $+3.45\times10^{-3}$ with the schedule). The two engines agree to within
 $3\times10^{-4}$ on this cell *without* noise, so what differs is the noise, not the solver.
 
-One difference is a natural suspect but is not yet demonstrated: block2's perturbative noise
-enriches the density matrix, whereas this engine's does that **and** jitters the Davidson guess
+The difference that was suspected when this was filed is now measured. Block2's perturbative
+noise enriches the density matrix; this engine's does that **and** jitters the Davidson guess
 (the half that exists because a ρ-side term cannot move a solve whose residual is already zero).
-The jitter perturbs $\Psi$ itself and conserves only $(N, 2S_z)$, so it can inject quintet
-character directly, where a density term only widens the basis. Isolating the two halves needs
-a kill switch the engine does not currently expose.
+Only the jitter perturbs $\Psi$ itself, conserving $(N, 2S_z)$ and nothing else, and the
+`noise_jitter` gate — which drops the jitter and keeps the density enrichment, i.e. block2's
+noise model — puts the quintet squarely on it:
 
-Until that is settled: `noise` is off by default, and on a cell that matters, run it once with
-and once without and compare $\langle \hat S^2\rangle$ as well as the energy.
+| N2/cc-pVDZ CAS(10,10), $M = 64$, cold `compute()` | $E - E_\text{exact}$ | $\langle \hat S^2\rangle$ |
+|---|---|---|
+| no schedule | $+3.365\times10^{-3}$ | 0.00 |
+| schedule, both halves | $+2.929\times10^{-2}$ | 6.00 |
+| schedule, density half only | $+4.498\times10^{-3}$ | 0.00 |
+
+Dropping the jitter removes the quintet and recovers 24.8 mHa. (It does not fully replace the
+noiseless run: that cell then fails to converge within 30 sweeps, $|dE| = 6.7\times10^{-6}$, and
+sits slightly above the noiseless $+3.4\times10^{-3}$.)
+The noiseless fixed point of this truncated cell is not stable across builds: the same cold run
+can also end in a septet ($+7.7\times10^{-2}$, $\langle \hat S^2\rangle = 12$), while the two
+schedules reproduce the table to a few tenths of a mHa.
+
+The jitter cannot simply be deleted, though, because on the cells the schedule exists for it is
+the half that reaches CASCI:
+
+| cell | noiseless | both halves | density only |
+|---|---|---|---|
+| OH CAS(6,7), $bd$ = 16 / 40 | $+2.641\times10^{-3}$, trapped | CASCI | $+2.641\times10^{-3}$, the noiseless number |
+| O2 STO-3G CAS(8,6), $bd$ = 8 | $+2.211\times10^{-1}$, second eigenstate | CASCI | $+2.9\times10^{-3}$ |
+| O2 STO-3G CAS(8,6), $bd$ = 10 | $+2.211\times10^{-1}$, second eigenstate | CASCI | CASCI |
+
+On the OH band the density enrichment alone changes *nothing*, which is what a residual-zero
+solve predicts and why the jitter was added. On the O2 cell it does leave the excited state, but
+at $bd$ = 8 it stops 2.9 mHa short of CASCI. A truncated cell is no test of
+either half: on N2 STO-3G at $bd$ = 8 the schedule lands above or below the noiseless run
+depending on the orbital order and the integral bytes (issue #15).
+
+So the remedy is to narrow the jitter to the solves that are actually stalled, not to remove
+it; a solve that converges in one Davidson iteration
+has accepted its transported guess untouched and is precisely the case the jitter was written
+for, while a solve that is already moving is the case where it only selects a basin.
+
+Until that lands: `noise` is off by default, and on a cell that matters, run it once with and
+once without and compare $\langle \hat S^2\rangle$ as well as the energy. `noise_jitter = 0` is
+available as a third position — it is the weaker escape, but it cannot make a quintet.
 
 ::: {.callout-warning title="Escaping a trap is not detecting one"}
 `analyze_convergence` still cannot see this trap — the schedule removes it, nothing here got
@@ -557,20 +591,46 @@ sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q
 `mcscf.spin_square(mc)` **cannot** be used with an MPS solver, and this affects dmrgscf equally:
 it calls `fci.spin_op.spin_square(...)` *without* passing `fcisolver` (`mcscf/addons.py:833`), so
 PySCF tries to build RDMs from `mc.ci` as a dense CI vector. Use `gpu_dmrg_scf.spin_square(mc)`
-instead — same signature, and it assembles the physical total as *active space* (measured on the
-MPS with the α/β MO overlap $W = C_\alpha^\dagger S_{\text{AO}} C_\beta$) **plus** *core*.
+instead, with the same signature. It adds three parts:
 
-With a UHF reference both corrections are large. On O₂ CAS(4,(4,2))/cc-pVDZ:
+- the *active space*, measured on the MPS with the α/β MO overlap
+  $W = C_\alpha^\dagger S_{\text{AO}} C_\beta$;
+- the *core*, the UHF value of the core orbitals;
+- the *core-active* terms, which PySCF's `mcscf.spin_square` leaves out, even on its own objects:
+
+$$
+-\sum_{i \in \text{core}_\alpha} \sum_{q,s \in \text{act}}
+  \langle i^\alpha | q^\beta \rangle \langle i^\alpha | s^\beta \rangle \gamma^\beta_{qs}
+-\sum_{j \in \text{core}_\beta} \sum_{p,r \in \text{act}}
+  \langle p^\alpha | j^\beta \rangle \langle r^\alpha | j^\beta \rangle \gamma^\alpha_{pr}
++ 2 S_z^{\text{core}} S_z^{\text{act}}
+$$
+
+Here $\gamma^\sigma$ are the active 1-RDMs. The last term is zero unless the two spins have cores
+of different sizes.
+
+With a UHF reference all three are large. On O₂ CAS(4,(4,2))/cc-pVDZ, UCASCI:
 
 | | $\langle \hat S^2\rangle$ |
 |---|---|
 | the solver's bare value (`ab_ovlp=None`) | 2.000000 — a textbook-clean triplet, and misleading |
-| with `ab_ovlp` — physical, active space | 2.903709 |
-| $+$ core contribution (UHF core orbitals are spin-broken too) | 1.006814 |
-| $=$ total, against PySCF's 3.910533 | **3.910522** |
+| with `ab_ovlp`, active space | 2.927145 |
+| $+$ core (UHF core orbitals are spin-broken too) | 1.007969 |
+| $+$ core-active terms | −1.893011 |
+| $=$ total | **2.042103** |
+| PySCF's CI vector over core + active | 2.042103 |
+| PySCF's `mcscf.spin_square`: active space + core only | 3.935114 |
 
 For a restricted reference it falls through to the plain measurement, since $C_\alpha = C_\beta$
 and a doubly-occupied core carries no spin — so it is safe to call on either path.
+
+`DMRGCASCI` and `DMRGSCF` on a UHF reference also log the three parts and their sum at the end
+of the run, at the same verbosity, on the line after PySCF's own `S^2`. PySCF's value there is
+core + cas, without the core-active terms:
+
+```
+S^2 of core = ...  S^2 of cas = ...  core-cas = ...  S^2 = ...
+```
 
 ## What stock PySCF gives you
 

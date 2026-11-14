@@ -286,6 +286,9 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
             c.dav_rtol_warm = nb::cast<double>(v);
         else if (key == "dav_warm_sweeps")
             c.dav_warm_sweeps = nb::cast<int>(v);
+        // --- perturbative noise ---
+        else if (key == "noise_jitter")
+            c.noise_jitter = nb::cast<int>(v);
         // --- matvec plan / comp-op forming ---
         else if (key == "form_chunk_doubles")
             c.form_chunk_doubles = nb::cast<long>(v);
