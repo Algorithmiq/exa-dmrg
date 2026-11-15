@@ -529,8 +529,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // Make slab j's buffer live (zeroed); the slot it takes belonged to slab j-2, which must be
     // complete by then (the two-slab chunk cut guarantees it is). A rank whose recipe never
     // touched slab j-2 still owes the collective its zero contribution, so that slab is given a
-    // buffer, begun and drained here before its slot is reused. Begins stay in slab order on every
-    // rank (the completion loop below also begins in slab order), so the collectives match.
+    // buffer, begun and drained here before its slot is reused. The collectives match only if
+    // every rank begins them in slab order, so every slab before j-2 that has not begun yet (a
+    // rank whose first chunk already reaches far into the S keys) begins first, in order.
     std::function<void(int)> sh_ensure = [&](int j) {
         ShSlab& sl = shs[static_cast<std::size_t>(j)];
         if (sl.buf)
@@ -538,11 +539,13 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         if (j >= 2) {
             ShSlab& prev = shs[static_cast<std::size_t>(j) - 2];
             if (!prev.drained) {
-                if (!prev.buf)
-                    sh_ensure(j - 2);
-                if (!prev.begun) {
-                    prev.ticket = gpu_allreduce_region_begin(prev.buf, static_cast<std::size_t>(prev.len));
-                    prev.begun = true;
+                for (int t = 0; t <= j - 2; ++t) {
+                    ShSlab& st = shs[static_cast<std::size_t>(t)];
+                    if (st.begun)
+                        continue;
+                    sh_ensure(t);
+                    st.ticket = gpu_allreduce_region_begin(st.buf, static_cast<std::size_t>(st.len));
+                    st.begun = true;
                 }
                 sh_drain(j - 2);
             }
