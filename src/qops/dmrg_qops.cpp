@@ -1929,6 +1929,21 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 qops_hydrate_cd(*R, /*force_host=*/true);
         }
     };
+    // The cre/des window of a trial warm-up grow from X onto site p. In device mode it is the
+    // sweep's: the full region when it is small, else (qops_cd_prepare) only the operators the grow
+    // reads, streamed slice by slice, since a full region of a large block does not fit the device.
+    auto cd_grow_window_open = [&](RenormBlock &X, bool sysSide, int p) {
+        if (use_gpu && qops_cd_device_mode()) {
+            if (qops_cd_prepare(sysSide ? &X : nullptr, sysSide ? nullptr : &X, &X, p, cd_ctx))
+                qops_cd_stream_run(static_cast<std::size_t>(std::max(1L, qops_cfg().cd_stream_slice)),
+                                   [](const double *, std::size_t, std::size_t) {});
+            else
+                qops_hydrate_cd_wait();
+        }
+        else {
+            cd_window_open(sysSide ? &X : nullptr, sysSide ? nullptr : &X);
+        }
+    };
     ProfSnap snap_run0; // baseline before the warm-up (all accumulators ≈ 0)
     if (prof)
         take_snap(snap_run0);
@@ -1969,7 +1984,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 // pager, stubs in the block) and the P/Q are left to the consuming bond.
                 if (ab_off && X.ab_stub)
                     hydrate_ab(X, 'L', k - 1, false);
-                cd_window_open(&X, nullptr);
+                cd_grow_window_open(X, /*sysSide=*/true, k);
                 qops_purge_block_keys(Lblk[k]);
                 std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
                 Lblk[k] = grow_renorm_bs_gpu(X,
@@ -1983,6 +1998,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                                              /*form_pq=*/false,
                                              ab_off ? &spill : nullptr);
                 qops_localize_stores(X);
+                qops_cd_stream_end();
                 qops_cd_region_release();
                 if (ab_off && !spill.empty())
                     abw->submit('L', k, std::move(spill));
@@ -2116,7 +2132,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 RenormBlock &X = ensureR(k + 1);
                 if (ab_off && X.ab_stub)
                     hydrate_ab(X, 'R', k + 1, false);
-                cd_window_open(nullptr, &X);
+                cd_grow_window_open(X, /*sysSide=*/false, k);
                 qops_purge_block_keys(Rblk[k]);
                 std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
                 Rblk[k] = grow_renorm_left_bs_gpu(X,
@@ -2130,6 +2146,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                                                   /*form_pq=*/false,
                                                   ab_off ? &spill : nullptr);
                 qops_localize_stores(X);
+                qops_cd_stream_end();
                 qops_cd_region_release();
                 if (ab_off && !spill.empty())
                     abw->submit('R', k, std::move(spill));
