@@ -38,13 +38,15 @@ std::int64_t stream_bsop_values(std::istream& is,
 // in RAM (alongside the renormalized blocks).
 void write_blockc(std::ostream& os, const BlockC& c);
 BlockC read_blockc(std::istream& is);
-// The environment isometries of sites 1..K-2 as one block-sparse file per site under `dir`, with a
-// chain.txt (K, N, 2Sz) written last; the directory is replaced as a whole. env_at(k) gives site k.
+// The isometries of sites 1..K-2 of one side as one block-sparse file per site under `dir`
+// (Ce_k.bin for the environment, Cs_k.bin for the system side), with a chain.txt (K, N, 2Sz, side)
+// written last; the directory is replaced as a whole. at(k) gives site k.
 void write_isometry_dir(const std::string& dir,
                         int K,
                         int n_elec,
                         int two_sz,
-                        const std::function<BlockC(int)>& env_at);
+                        bool sys,
+                        const std::function<BlockC(int)>& at);
 void write_dotblockvec(std::ostream& os, const DotBlockVec& v);
 DotBlockVec read_dotblockvec(std::istream& is);
 

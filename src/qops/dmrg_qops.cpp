@@ -1493,6 +1493,9 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // warm-up still runs — it takes each CenvBc[k] instead of deriving it, and
     // grow_renorm_left_bs below rebuilds Rblk against the new `ints`.
     const bool trial_start = resume && keep->isometries_only;
+    // A trial start from the system chain (a save after a forward half) rebuilds the left blocks
+    // instead and starts with a backward half.
+    const bool trial_sys = trial_start && keep->trial_sys;
     if (resume) {
         if (keep->K != K || keep->n_elec != n_elec || keep->two_sz != two_sz)
             throw std::runtime_error("run_dmrg_qops: retained MPS belongs to a different system");
@@ -1500,7 +1503,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
             throw std::runtime_error("run_dmrg_qops: retained MPS has a different OOC mode");
         if (n_sweeps < 1)
             throw std::runtime_error("run_dmrg_qops: resume needs n_sweeps >= 1");
-        if (trial_start && static_cast<int>(keep->CenvBc.size()) != K)
+        if (trial_start && static_cast<int>((trial_sys ? keep->CsysBc : keep->CenvBc).size()) != K)
             throw std::runtime_error("run_dmrg_qops: a trial start needs a full-length isometry chain");
     }
     // A plain resume's first sweep solves in mixed bases — the side it re-decimates
@@ -1569,13 +1572,20 @@ double run_dmrg_qops(const FCIDUMP &fd,
         else {
             // These were renormalized against the previous Hamiltonian, so keeping them
             // would mix two Hamiltonians into one energy. Released here, not at the
-            // handoff, so the rebuild never holds two chains at once. The sys chain
-            // stays empty: sweep 0 builds it as a fresh run does.
+            // handoff, so the rebuild never holds two chains at once. The other side's
+            // chain stays empty: sweep 0 builds it as a fresh run does.
             keep->Lblk.clear();
             keep->Rblk.clear();
-            keep->CsysBc.clear();
+            if (trial_sys) {
+                CsysBc = std::move(keep->CsysBc);
+                keep->CenvBc.clear();
+            }
+            else {
+                keep->CsysBc.clear();
+            }
         }
-        CenvBc = std::move(keep->CenvBc);
+        if (!trial_sys)
+            CenvBc = std::move(keep->CenvBc);
     }
     // A/B host-offload (config.hpp ab_offload, AUTO-ON): the grow spills the
     // freshly renormalized A/B to the pager (AbWriter, background) and keeps
@@ -1930,7 +1940,73 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // let BLAS use threads here; the sweep resets it to 1. A plain resume skips it
     // entirely — the retained state already carries the full block chain. A trial
     // start runs it, rebuilding the blocks, but takes the isometries.
-    if (!resume || trial_start) {
+    // A trial start from a system chain is the mirror image: the left blocks are grown rightward
+    // from {0} with the supplied isometries, as the forward sweep grows them, and the run starts
+    // backward at bond K-2, which reads L[K-3] and the init block {K-1}.
+    if (trial_sys) {
+        set_blas_threads(omp_get_max_threads());
+        Lblk[0] = init_renorm_block(0, ints, complement(0, 0));
+        saveL(0);
+        for (int k = 1; k <= K - 3; ++k) {
+            double tp = prof ? now() : 0;
+            if (use_ooc)
+                CsysBc[k] = loadCs(k);
+            RenormBlock &X = ensureL(k - 1);
+            if (CsysBc[k].empty())
+                throw std::runtime_error("run_dmrg_qops: the trial chain is missing the isometry at site "
+                                         + std::to_string(k));
+            if (CsysBc[k].blockDim != X.dim() || !CsysBc[k].sysSide)
+                throw std::runtime_error("run_dmrg_qops: trial chain isometry at site " + std::to_string(k) + " is "
+                                         + (CsysBc[k].sysSide ? "sys-side" : "env-side")
+                                         + " with blockDim=" + std::to_string(CsysBc[k].blockDim)
+                                         + ", expected sys-side blockDim=" + std::to_string(X.dim()));
+            if (prof) {
+                tim.decimate += now() - tp;
+                tp = now();
+            }
+            if (use_gpu) {
+                // As the forward sweep grows: this rank keeps its own A/B only (spilled to the
+                // pager, stubs in the block) and the P/Q are left to the consuming bond.
+                if (ab_off && X.ab_stub)
+                    hydrate_ab(X, 'L', k - 1, false);
+                cd_window_open(&X, nullptr);
+                qops_purge_block_keys(Lblk[k]);
+                std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
+                Lblk[k] = grow_renorm_bs_gpu(X,
+                                             k,
+                                             ints,
+                                             complement(0, k),
+                                             CsysBc[k],
+                                             nullptr,
+                                             nullptr,
+                                             {},
+                                             /*form_pq=*/false,
+                                             ab_off ? &spill : nullptr);
+                qops_localize_stores(X);
+                qops_cd_region_release();
+                if (ab_off && !spill.empty())
+                    abw->submit('L', k, std::move(spill));
+            }
+            else {
+                Lblk[k] = grow_renorm_bs(X, k, ints, complement(0, k), CsysBc[k]);
+            }
+            if (prof)
+                tim.grow += now() - tp;
+            saveL(k);
+            freeL(k - 1);
+            saveFreeCs(k); // OOC: persist the isometry; the backward predict reloads it
+        }
+        Rblk[K - 1] = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
+        saveR(K - 1);
+        freeR(K - 1); // loaded on demand at backward bond K-3
+        freeL(K - 3); // last warm-up block, on disk; the sweep loads L blocks on demand
+        if (prof) {   // ALL ranks (emit_summary runs collectives; only rank 0 prints)
+            ProfSnap snap_w;
+            take_snap(snap_w);
+            emit_summary("Warmup", std::nan(""), snap_run0, snap_w);
+        }
+    }
+    if (!resume || (trial_start && !trial_sys)) {
         set_blas_threads(omp_get_max_threads());
         Rblk[K - 1] = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
         saveR(K - 1); // OOC: persist every R block; the sweep reloads them on demand
@@ -2251,9 +2327,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
     }
     // Sweep-direction offset: a fresh run starts forward; a resumed run starts
     // opposite to the half its retained state ended on, continuing the alternation.
-    // A trial start always begins forward from bond 0 — its warm-up rebuilt the env
-    // chain right-to-left and left the sys chain empty, a fresh run's configuration.
-    const int dir0 = (resume && !trial_start && keep->psi_fwd) ? 1 : 0;
+    // A trial start begins forward from bond 0 — its warm-up rebuilt the env chain
+    // right-to-left and left the sys chain empty, a fresh run's configuration — or,
+    // from a system chain, backward from bond K-2 after rebuilding the left blocks.
+    const int dir0 = ((resume && !trial_start && keep->psi_fwd) || trial_sys) ? 1 : 0;
     // Measurement-sweep contract (MeasureHook): the hook fires on the run's LAST
     // sweep, which must be a forward half, and the run must not stop early — the
     // caller (the session's measurement sweep) sizes n_sweeps accordingly and
@@ -2792,6 +2869,18 @@ double run_dmrg_qops(const FCIDUMP &fd,
             freeL(K - 2);
             if (use_ooc && sweep + 1 < n_sweeps && K - 3 >= 0)
                 ooc->prefetch('L', K - 3);
+            // Checkpoint: after a forward half every system isometry belongs to this sweep.
+            if (!opts.checkpoint_dir.empty() && !frozen && root) {
+                const double t = prof ? now() : 0;
+                write_isometry_dir(opts.checkpoint_dir, K, n_elec, two_sz, /*sys=*/true, [&](int k) {
+                    return use_ooc ? loadCs(k) : CsysBc[static_cast<std::size_t>(k)];
+                });
+                if (prof)
+                    std::fprintf(stderr,
+                                 "  [checkpoint] system isometries saved to %s (%.1f s)\n",
+                                 opts.checkpoint_dir.c_str(),
+                                 now() - t);
+            }
         }
         else {
             // backward (b = K-2 .. 0): solve each bond, grow the right block R[b+1]
@@ -2976,12 +3065,12 @@ double run_dmrg_qops(const FCIDUMP &fd,
             // Checkpoint: after a backward half every environment isometry belongs to this sweep.
             if (!opts.checkpoint_dir.empty() && !frozen && root) {
                 const double t = prof ? now() : 0;
-                write_isometry_dir(opts.checkpoint_dir, K, n_elec, two_sz, [&](int k) {
+                write_isometry_dir(opts.checkpoint_dir, K, n_elec, two_sz, /*sys=*/false, [&](int k) {
                     return use_ooc ? loadCe(k) : CenvBc[static_cast<std::size_t>(k)];
                 });
                 if (prof)
                     std::fprintf(stderr,
-                                 "  [checkpoint] isometries saved to %s (%.1f s)\n",
+                                 "  [checkpoint] environment isometries saved to %s (%.1f s)\n",
                                  opts.checkpoint_dir.c_str(),
                                  now() - t);
             }
@@ -3151,6 +3240,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         keep->use_ooc = use_ooc;
         keep->vac = vac;
         keep->isometries_only = false; // the run rebuilt the blocks — a complete state again
+        keep->trial_sys = false;
         // The final state sits at the END of the last EXECUTED sweep (early
         // convergence stops before n_sweeps - 1): bond K-2 after a forward half,
         // bond 0 after a backward one.
