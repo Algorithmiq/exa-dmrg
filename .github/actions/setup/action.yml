@@ -125,7 +125,9 @@ runs:
         USE_CUDA: ${{ inputs.use-cuda }}
       run: |
         set -euo pipefail
-        uv pip install --system \
+        # pyscf from wheels only: a release published without a wheel for the runner would build
+        # from its sdist, and that build fails on macOS; uv then takes the newest version with one.
+        uv pip install --system --only-binary pyscf \
           nanobind \
           numpy \
           scipy \
