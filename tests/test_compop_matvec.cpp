@@ -1,8 +1,8 @@
-// Q2 (matvec kernel): apply the factorized effective Hamiltonian to a wavefunction
+// Matvec kernel: apply the factorized effective Hamiltonian to a wavefunction
 // WITHOUT forming the full matrix — σ = Σ_µ ±(O^L_µ · Ψ · O^R_µ^T) — and verify it
 // equals H_full·Ψ on an explicit (untruncated) L|R split. This is the contraction
-// the batched/GPU matvec (Q3/Q4) will execute. The two contraction helpers mirror
-// the validated Q1a assembly (T·Ψ and Tᵀ·Ψ) so signs are correct by construction.
+// the batched/GPU matvec executes. The two contraction helpers mirror the assembly
+// gated in test_compop_factorized (T·Ψ and Tᵀ·Ψ) so signs are correct by construction.
 //
 // Usage: test_compop_matvec <fcidump>
 

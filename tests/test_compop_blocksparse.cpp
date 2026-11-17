@@ -1,7 +1,7 @@
-// Block-sparse operator storage (stage 1+2 of the block-sparse migration): verify the
-// to_blocksparse / to_dense round-trip is exact on real renormalized operators, and report
-// the memory footprint (dense vs block-sparse) on a SECTOR-ORDERED basis — the ~d_max/D
-// sparsity that the migration exploits for large systems.
+// Block-sparse operator storage: verify the to_blocksparse / to_dense round-trip is exact on
+// real renormalized operators, and report the memory footprint (dense vs block-sparse) on a
+// SECTOR-ORDERED basis — the ~d_max/D sparsity that block-sparse storage exploits for large
+// systems.
 //
 // Usage: test_compop_blocksparse <fcidump>
 

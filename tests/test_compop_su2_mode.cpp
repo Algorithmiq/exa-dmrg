@@ -1,5 +1,5 @@
 // The SU(2) mode switch: it is refused for unrestricted integrals, it runs the spin-adapted
-// sweep for restricted ones, the paths that are not spin-adapted yet refuse it (never a silent
+// sweep for restricted ones, the paths that are not spin-adapted refuse it (never a silent
 // U(1) run), and the process-wide mode is restored after every exit, including a throw.
 
 #include <cstdio>
@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
     std::printf("  su2 on restricted H4: %s\n", msg.empty() ? "(ran through)" : msg.c_str());
     CHECK(msg.empty());
     CHECK(sym_mode() == SymMode::U1);
-    // The paths that are not spin-adapted yet refuse the mode instead of running U(1).
+    // The paths that are not spin-adapted refuse the mode instead of running U(1).
     {
         RunOptions g;
         g.sym = SymMode::SU2;

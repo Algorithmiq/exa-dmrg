@@ -1,4 +1,4 @@
-// Gate (S1 of the device-resident complementary-operator GPU rebuild): gpu_resident_batched_gemm — the VRAM-minimal
+// Gate: gpu_resident_batched_gemm — the VRAM-minimal
 // primitive that uploads distinct operand blocks ONCE (single copy each) and runs the batch via
 // pointer arrays into the two resident pools (op = read-only operators, res = results re-readable as
 // inputs for chained stages), alpha=1, beta/color accumulation. Validates: pointer-SHARING (one op
@@ -96,7 +96,7 @@ int main() {
     const double r0 = maxdiff(out[0], exp0), r1 = maxdiff(out[1], exp1);
     std::printf("red out0(-3.5·AB)=%.1e out1(3·C·AB)=%.1e\n", r0, r1);
 
-    // Variant-2 shared per-bond context: put A,B,C,D into a GpuBondCtx (resident once) and re-run the
+    // Shared per-bond context: put A,B,C,D into a GpuBondCtx (resident once) and re-run the
     // SAME batch — the executor must REFERENCE the ctx blocks (not re-upload) and give identical results.
     GpuBondCtx ctx;
     ctx.add(op_data, op_size);

@@ -1,7 +1,5 @@
-// Gate (block-sparse migration, stage A): the BlockVec block-sparse wavefunction type round-trips
-// a QN-masked dense Ψ bit-for-bit, and its sector dot/axpy/scal/norm match the dense operations.
-// This is the storage Ψ + the matvec intermediates will move to (complementary-operator keeps them block-sparse;
-// we currently store them dense). No engine behaviour changes yet — this only validates the type.
+// Gate: the BlockVec block-sparse wavefunction type round-trips a QN-masked dense Ψ bit-for-bit,
+// and its sector dot/axpy/scal/norm match the dense operations.
 //
 // Usage: test_compop_blockvec <fcidump>
 

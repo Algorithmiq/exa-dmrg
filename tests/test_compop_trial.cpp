@@ -1,6 +1,6 @@
 // Trial-MPS gate (Session::export_isometries / trial_mps): externally built right-canonical
 // isometries become the warm-up's. This is the landing site for a CI/CISD starting guess
-// (Li 2021 §2.2) — section 4's ci_to_mps.py converts a CI wavefunction into the exchange form
+// (Li 2021 §2.2) — gpu_dmrg.state.ci converts a CI wavefunction into the exchange form
 // export_isometries() emits, so the engine side is gated on its own, without pyscf in the loop.
 //
 // The oracle is restart(). Both routes hand the driver the same trial start: restart() passes the
@@ -26,7 +26,7 @@
 //      that can see it is sector purity. The test asserts BOTH halves: it throws at the default
 //      tol, and with the check disarmed (tol large) the engine happily runs and returns a
 //      DIFFERENT energy. That second half is what makes the first one load-bearing.
-//  (f) >1 rank: a fault on rank 1 only (trial_mps, project, restart) raises on every rank (#44).
+//  (f) >1 rank: a fault on rank 1 only (trial_mps, project, restart) raises on every rank.
 //
 // Usage: test_compop_trial <n2 fcidump> [M] [sweeps]
 #include <cmath>
@@ -361,7 +361,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ------------------------------------------ (f) a fault on one rank raises on every rank (#44)
+    // ------------------------------------------------ (f) a fault on one rank raises on every rank
     if (compop_mpi().size > 1) {
         const int rk = compop_mpi().rank;
         const bool faulty = rk == 1;

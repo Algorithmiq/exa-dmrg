@@ -1,4 +1,4 @@
-// complementary-operator 4-index Stage 3 gate: the dot-transfer-block construction (build directly
+// Gate: the dot-transfer-block construction (build directly
 // from the M-dimensional block + dot, no 4M materialization) must reassemble exactly
 // to grow_renorm's materialized operators.
 //
@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
             for (int j : Y.orbs)
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
-                        // Base-only store (M2d): both sides keep the canonical half only.
+                        // Base-only store: both sides keep the canonical half only.
                         if (i * 2 + s < j * 2 + t)
                             d = std::max(d, maxdiff(materialize(Y.A.at({i, j, s, t})), G.A.at({i, j, s, t})));
                         if (i * 2 + s <= j * 2 + t)
@@ -110,7 +110,7 @@ int main(int argc, char** argv) {
             for (int j : ext)
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
-                        // Base-only store (M2d): canonical half only.
+                        // Base-only store: canonical half only.
                         if (i * 2 + s < j * 2 + t)
                             d = std::max(d, maxdiff(materialize_env(Y.P.at({i, j, s, t})), G.P.at({i, j, s, t})));
                         if (i * 2 + s <= j * 2 + t)

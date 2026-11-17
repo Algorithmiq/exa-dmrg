@@ -1,4 +1,4 @@
-// Gate (out-of-core compop, stage 1): write_renorm_block / read_renorm_block round-trip a block-
+// Gate (out-of-core): write_renorm_block / read_renorm_block round-trip a block-
 // sparse renormalized block (qn, orbs/dim, A/B/P/Q/S, cre/des, H) BIT-FOR-BIT through a binary
 // stream. Serialization is a pure copy — no arithmetic — so the reconstructed block must equal the
 // original EXACTLY (maxdiff == 0). This is the foundation for paging blocks to disk so peak RAM is

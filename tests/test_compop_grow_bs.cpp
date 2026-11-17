@@ -1,4 +1,4 @@
-// Gate (block-sparse migration, stage C3): the block-sparse renormalization grow_renorm_bs /
+// Gate: the block-sparse renormalization grow_renorm_bs /
 // grow_renorm_left_bs (operators projected Cᵀ O C entirely via bs_matmul over the BlockC dot-
 // slices — no dense Ca, no dense O(a,b), no dense M×M intermediate) reproduces the dense
 // grow_renorm / grow_renorm_left BIT-FOR-BIT, for every operator family (A,B,P,Q,S,cre,des,H) and

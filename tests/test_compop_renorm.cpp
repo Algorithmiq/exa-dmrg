@@ -1,4 +1,4 @@
-// Q2 (renormalization recursion): when a block grows by one orbital to the right,
+// Renormalization recursion: when a block grows by one orbital to the right,
 // the complementary operators P_ij, Q_ij (external i,j) are updated from the STORED
 // block operators + the new site (the KY09 Eq.27-style recursion), NOT rebuilt from
 // scratch — that is what makes the M-truncated sweep possible. Here we validate the

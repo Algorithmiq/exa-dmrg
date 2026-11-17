@@ -1,8 +1,8 @@
-// Gate (block-sparse migration, stage B2): the block-sparse matvec CompBatched::apply_bs
+// Gate: the block-sparse matvec CompBatched::apply_bs
 // (DotBlockVec → DotBlockVec, no dense M_L×M_R intermediates) reproduces the dense CompBatched
 // ::apply bit-for-bit (up to summation-order roundoff) on real renormalized bonds, including the
-// truncated / multi-Δq case. This is the core of the complementary-operator "dense intermediates are never formed"
-// rewrite; the dense apply stays as the oracle.
+// truncated / multi-Δq case. This is the core of the complementary-operator "dense intermediates
+// are never formed" guarantee; the dense apply is the oracle.
 //
 // Usage: test_compop_bsmatvec <fcidump>
 
@@ -59,7 +59,7 @@ DenseMatrix heff_diagonal(const RenormBlock& L, const RenormBlock& R) {
         for (int j : L.e.orbs)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
-                    // Base-only store (M2d): the (j,i) partner has the SAME diagonal
+                    // Base-only store: the (j,i) partner has the SAME diagonal
                     // (transposes share the diagonal) → ×2 off-diagonal-μ, ×1 diagonal.
                     const int mi = i * 2 + s, mj = j * 2 + t;
                     if (mi > mj)
@@ -120,11 +120,11 @@ double bs_diff(int K,
     // C2.1: block-sparse density matrices == dense Ψ Ψᵀ / Ψᵀ Ψ.
     const double drs = maxdiff(density_sys(psi, fb.ML, fb.MR), matmul(Psi, transpose(Psi)));
     const double dre = maxdiff(density_env(psi, fb.ML, fb.MR), matmul(transpose(Psi), Psi));
-    // C3: block-sparse Davidson preconditioner diagonal == from_dense(dense diagonal reference).
+    // Block-sparse Davidson preconditioner diagonal == from_dense(dense diagonal reference).
     const DotBlockVec dvd = fb.diagonal_bs();
     const DotBlockVec dvdRef = DotBlockVec::from_dense(heff_diagonal(SS, EE), fb.h.sysSecs, fb.h.envSecs, target);
     const double ddiag = maxdiff(dvd.to_dense(nr, nc), dvdRef.to_dense(nr, nc));
-    // D1: block-sparse GPU plan replayed on the CPU == apply_bs (validates the static GEMM list).
+    // Block-sparse GPU plan replayed on the CPU == apply_bs (validates the static GEMM list).
     const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
     const DotBlockVec sigp = fb.apply_bs_via_plan(plan, psi);
     const double dplan = maxdiff(sigp.to_dense(nr, nc), sig.to_dense(nr, nc));

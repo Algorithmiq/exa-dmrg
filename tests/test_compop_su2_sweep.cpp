@@ -1,4 +1,4 @@
-// Phase-2 exit gate: a full SU(2) two-site sweep reproduces the exact energies. H4/STO-3G: the
+// Gate: a full SU(2) two-site sweep reproduces the exact energies. H4/STO-3G: the
 // lossless sweep equals FCI for the singlet and matches the U(1) engine's lossless run for the
 // singlet and the triplet; truncated sweeps are variational and improve with the multiplet count.
 // Li CAS(5,3): the lossless SU(2) sweep equals the U(1) engine's lossless sweep on the same

@@ -90,7 +90,7 @@ DenseMatrix apply_heff(const RenormBlock& L, const RenormBlock& R, const DenseMa
             acc(sig, a);
             acc(sig, b);
         }
-    // Base-only store (M2d): canonical half; (j,i) partner = same A·P term (×2) / B·Q h.c.
+    // Base-only store: canonical half; (j,i) partner = same A·P term (×2) / B·Q h.c.
     auto acc2 = [&](DenseMatrix m) {
         for (double& x : m.data())
             x *= 2.0;

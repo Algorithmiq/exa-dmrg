@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
     const FCIDUMP h4 = read_fcidump(argv[1]);
     const FCIDUMP n2 = read_fcidump(argv[2]);
     // The truncated gates need a cell that actually CONVERGES — below that, cold and trial runs
-    // sit in different basins (issue #5) and their gap measures the trapping, not the restart.
+    // sit in different basins and their gap measures the trapping, not the restart.
     // Exposed as arguments so the cell can be re-tuned without editing the binary, the way the
     // reference energies of the other gates are.
     const int M = argc > 3 ? std::atoi(argv[3]) : 12;
@@ -175,11 +175,10 @@ int main(int argc, char** argv) {
 
     // ---------------------------------------------------------- (b,c) truncated, N2, same H
     // e_conv, and the convergence flag is ASSERTED rather than assumed. Below the bond dimension
-    // where this cell converges the sweep traps (issue #5) — N2/STO-3G sits 1.7e-02 from its own
-    // restart at M=24 and 1.3e-04 at M=48 — and two trapped runs differ by a margin that has
-    // nothing to do with the trial start. Comparing them would gate the trapping, not the
-    // restart, so the
-    // test refuses to draw that conclusion and says which it is.
+    // where this cell converges the sweep traps in a non-global fixed point — N2/STO-3G sits
+    // 1.7e-02 from its own restart at M=24 and 1.3e-04 at M=48 — and two trapped runs differ by a
+    // margin that has nothing to do with the trial start. Comparing them would gate the trapping,
+    // not the restart, so the test refuses to draw that conclusion and says which it is.
     const double E_CONV = 1e-9;
     auto converged_cold = [&](const FCIDUMP& fd, Session& s, const char* what) {
         const double e = s.compute(M, NSWEEP, /*warmup_bond=*/0, E_CONV);
@@ -217,8 +216,8 @@ int main(int argc, char** argv) {
         const double e_re = sess.restart(n2, M, NSWEEP, E_CONV);
         std::printf("N2 M=%d: full identity restart %.12f  (dE %+.2e, must be <= 0)\n", M, e_re, e_re - e_cold);
         // Tolerance is E_CONV, not something tighter: both runs stopped once |dE| between sweeps
-        // fell below it, so two converged energies may legitimately differ by that much. A 1e-10
-        // bound passed on an A100 and failed a CPU-only build at +2.17e-10. A restart that is
+        // fell below it, so two converged energies may legitimately differ by that much, and by
+        // how much depends on the build (device or host summation order). A restart that is
         // genuinely worse misses by 1e-2 to 1e-1 on this cell, so 1e-9 still discriminates.
         if (e_re - e_cold > E_CONV) {
             std::printf("  a restart came out WORSE than the state it resumed from\n");

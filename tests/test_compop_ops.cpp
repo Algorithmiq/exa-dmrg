@@ -1,6 +1,6 @@
-// Q0 of the compop engine: validate the explicit operator construction (Jordan-
-// Wigner signs, integral routing, block Hamiltonian) against exact second
-// quantization and FCI, before any renormalization / block-sparse machinery.
+// Validate the explicit operator construction (Jordan-Wigner signs, integral
+// routing, block Hamiltonian) against exact second quantization and FCI, without
+// any renormalization / block-sparse machinery.
 //
 // Usage: test_compop_ops <h4.fcidump> <fci_energy>
 

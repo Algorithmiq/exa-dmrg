@@ -1,9 +1,9 @@
-// Gate (complementary-operator 1:1, Stage 1a): the complementary-operator FORMING form_comp_P / form_comp_Q (P,Q as a
-// linear combination of the stored normal A,B blocks — complementary-operator Eqs 22-24, "formed on the fly to reduce
+// Gate: the complementary-operator FORMING form_comp_P / form_comp_Q (P,Q as a linear combination
+// of the stored normal A,B blocks — complementary-operator Eqs 22-24, "formed on the fly to reduce
 // memory cost") reproduces the recursion-grown X.P / X.Q for every external pair and every bond, on
 // BOTH the rightward-grown system block and the leftward-grown environment block. This is the
-// correctness gate for dropping P,Q from storage and forming them from A,B (Stage 2). CPU-only — runs
-// on every build (no CUDA needed); the GPU W·Astack counterpart is gated in test_compop_gpu_renorm.
+// correctness gate for forming P,Q from A,B instead of storing them. CPU-only — runs on every build
+// (no CUDA needed); the GPU W·Astack counterpart is gated in test_compop_gpu_renorm.
 //
 // Usage: test_compop_form_comp <fcidump>
 

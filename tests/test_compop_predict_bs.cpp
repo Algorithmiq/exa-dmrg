@@ -1,4 +1,4 @@
-// Gate (block-sparse migration, stage C2.3): the block-sparse White prediction predict_forward_bs /
+// Gate: the block-sparse White prediction predict_forward_bs /
 // predict_backward_bs (DotBlockVec + BlockC → DotBlockVec, no dense Ψ) reproduces the dense
 // predict_forward / predict_backward bit-for-bit. The dense predict is replicated inline here (it is
 // file-local to driver.cpp); Csys/Cenv are synthetic sector-pure matrices over the bond's QN

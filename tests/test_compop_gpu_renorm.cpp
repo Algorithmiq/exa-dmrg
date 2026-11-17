@@ -195,7 +195,7 @@ int main(int argc, char** argv) {
         const RenormBlock Yge = grow_renorm_left_bs_gpu(Rb, b + 1, ints, complement(K, b + 1, K - 1), bce);
         const double dgrowE = cmp_block(Yce, Yge);
 
-        // B-S1: the complementary S formed on the GPU (Eq 24, env dot order — a pure device-resident
+        // The complementary S formed on the GPU (Eq 24, env dot order — a pure device-resident
         // reduction over the stored compop) == the CPU env S factor list, fac-for-fac (dot-matched).
         const std::vector<int> extE = complement(K, b + 1, K - 1);
         const EnvDotOps Ef = build_env_dotblocks(Rb,
@@ -225,7 +225,7 @@ int main(int argc, char** argv) {
             }
             dS = std::max(dS, x);
         }
-        // B-S3: the same on the SYS side (Sf is the CPU sys S factor build, with_factors=true) — the
+        // The same on the SYS side (Sf is the CPU sys S factor build, with_factors=true) — the
         // sector-constant block parity is folded into the reduction weight (parBra/parKet).
         const std::map<std::array<int, 2>, DotOp> Sgs = build_comp_S_facs_sys_gpu(L, b, ints, complement(K, 0, b));
         double dSs = (Sf.S.size() == Sgs.size()) ? 0.0 : -1.0;
@@ -243,7 +243,7 @@ int main(int argc, char** argv) {
             dSs = std::max(dSs, x);
         }
 
-        // B-S5 (Stage 3 device forming): the comp-S FORMING recipe reproduces the host comp-S blocks —
+        // Device forming: the comp-S FORMING recipe reproduces the host comp-S blocks —
         // reconstruct each output block = Σ w·op(src) from build_comp_S_forming and compare to the host
         // block (the recipe is what GpuCompBs's form_kernel replays on the device).
         double dSform = 0.0;
@@ -271,9 +271,9 @@ int main(int argc, char** argv) {
                     }
         };
         check_forming(Sgs, L, b, complement(K, 0, b), /*sys=*/true);
-        check_forming(Ef.S, Rb, b + 1, extE, /*sys=*/false); // env side (was untested)
+        check_forming(Ef.S, Rb, b + 1, extE, /*sys=*/false); // env side
 
-        // B-S4: the FOLDED block Hamiltonian H formed on the GPU == the CPU folded H (keep_h_fold=true),
+        // The FOLDED block Hamiltonian H formed on the GPU == the CPU folded H (keep_h_fold=true),
         // fac-for-fac. Ef (env) is already keep_h_fold=true; build a keep_h_fold=true sys reference too.
         const double dHe = cmp_facs(Ef.H, build_comp_H_facs_env_gpu(Rb, b + 1, ints));
         const SysDotOps Sfh = build_sys_dotblocks(L,

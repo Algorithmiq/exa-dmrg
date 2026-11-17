@@ -1,12 +1,12 @@
-// Gate (block-sparse migration, stage C2.2): the block-sparse truncation matrix BlockC (the C / MPS
+// Gate: the block-sparse truncation matrix BlockC (the C / MPS
 // tensor stored as 4 dot-slices) round-trips a sector-pure dense C bit-for-bit, for both the sys
 // (row = l*4+c1) and env (row = c*M_block+r) layouts. A real decimation's C is sector-pure per
 // column (sector_vecs diagonalizes per QN sector), which is exactly what this exercises.
 //
 // It gates BOTH directions, which are different claims:
-//   dense -> block -> dense   the reconstruction is faithful (the original stage-C2.2 check);
+//   dense -> block -> dense   the reconstruction is faithful;
 //   block -> dense -> block   an EXPORTED BlockC re-imports to the IDENTICAL object, structure
-//                             included -- the §2b export/trial exchange format. That one compares
+//                             included -- the export/trial exchange format. That one compares
 //                             the stored slices, sector lists and dims, not just the densification:
 //                             two BlockCs can densify identically while carrying different block
 //                             structure, and a trial chain renormalizes against the STRUCTURE.

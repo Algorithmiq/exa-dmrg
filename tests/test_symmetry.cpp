@@ -1,5 +1,5 @@
-// The symmetry seam: in U1 mode every accessor reproduces the Abelian rules the engine was
-// written against (and the dot table of blocksparse.hpp), the recoupling scalars are exactly 1,
+// The symmetry seam: in U1 mode every accessor reproduces the Abelian U(1) rules (and the dot
+// table of blocksparse.hpp), the recoupling scalars are exactly 1,
 // and in SU2 mode the labels fuse by the Clebsch-Gordan triangle, a label counts a multiplet, and
 // the unimplemented paths throw instead of silently falling back.
 
@@ -25,7 +25,7 @@ void u1_mode() {
     CHECK(mult(SZ(0, 0)) == 1);
     CHECK(mult(SZ(7, 3)) == 1);
 
-    // The dot: four Fock states, identical to the table the engine indexes today.
+    // The dot: four Fock states, identical to the table the engine indexes.
     CHECK(n_dot_states() == 4);
     for (int a = 0; a < 4; ++a) {
         CHECK(dot_qn(a) == kSiteQN[a]);
@@ -112,7 +112,7 @@ void su2_mode() {
     // Half-integer and integer spin never mix (the parity half of the triangle rule).
     CHECK(!sym_allows(rank1, SZ(3, 2), SZ(3, 1)));
 
-    // The recoupling scalars are no longer the identity; their values are gated against the
+    // In SU2 mode the recoupling scalars are not the identity; their values are gated against the
     // oracle in test_wigner. Here: the trivial couplings, and a zero outside the triangle.
     CHECK_CLOSE(f1(0, 0, 0, 0, 0, 0, 0, 0, 0), 1.0, 1e-14);
     CHECK_CLOSE(f2(0, 0, 0, 0, 0, 0), 1.0, 1e-14);

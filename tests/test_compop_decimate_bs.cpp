@@ -1,4 +1,4 @@
-// Gate (block-sparse migration, stage C3): the block-sparse decimation decimate_sys_bs /
+// Gate: the block-sparse decimation decimate_sys_bs /
 // decimate_env_bs — ρ built and diagonalized PER SECTOR straight from the DotBlockVec, kept
 // eigenvectors assembled directly into the BlockC dot-slices (no dense 4M×4M ρ, no dense
 // 4M×M_kept C) — reproduces the dense path blockc_from_dense(sector_vecs(density_sys/env(ψ)))
@@ -49,7 +49,7 @@ double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
         d = std::max(d, std::fabs(a.data()[n] - b.data()[n]));
     return d;
 }
-// Reference: dense decimation (forms dense ρ then dense C), exactly the engine's old bs path.
+// Reference: dense decimation (forms dense ρ then dense C).
 BlockC ref_sys(const DotBlockVec& psi, int ML, int MR, const std::vector<SZ>& qn, int M) {
     return blockc_from_dense(sector_vecs(density_sys(psi, ML, MR), qn, M, false), qn, ML, true);
 }

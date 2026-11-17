@@ -6,8 +6,8 @@
 // E − ecore = Σ h·γ + ½ Σ g·Γ, which exercises every element class at once. H2 gates the
 // pure-state identities (the (0,1) pair IS the whole system: S2 = 0, S1_0 = S1_1). Both
 // retention paths (in-RAM and OOC) and the project-invalidates-cache semantics are covered.
-// Li/def2-SVP CAS(5,3) (open-shell, degenerate p shell, fully lossless) is the regression for
-// the cold-start excited-state trap — see the gate's comment below.
+// Li/def2-SVP CAS(5,3) (open-shell, degenerate p shell, fully lossless) gates the cold-start
+// excited-state trap — see the gate's comment below.
 // Usage: test_compop_rdm <h4 fcidump> <h2 fcidump> [<li fcidump>] [<beh2 fcidump>]
 #include <cmath>
 #include <cstdio>
@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
         sess.cleanup();
     }
 
-    // ---- Li/def2-SVP CAS(5,3): the degenerate-atom regression (open-shell, 2Sz = 1) --------
+    // ---- Li/def2-SVP CAS(5,3): the degenerate-atom gate (open-shell, 2Sz = 1) --------------
     // A fully lossless run (M = 64 covers the whole Hilbert space) that guards two failure
     // modes at once: (a) an all-lossless warm-up must still produce real isometries — with
     // empty "lossless marker" BlockCs the first sweep has no White transport and every bond
@@ -209,9 +209,9 @@ int main(int argc, char** argv) {
     // The sharpest trigger of the retained-state failure class: with 4 active orbitals the
     // exact bond-dimension ceiling is 16. Below it (bd = 12) the run truncates and stays
     // healthy; AT and above it every warm-up step is lossless — precisely the regime where a
-    // cold-started sweep once locked onto a pure triplet eigenstate (E_rec off by 0.26 Ha and
-    // ⟨S²⟩ = 2.000000 on a singlet, bit-stable for every bd ≥ 16). Gates both sides of the
-    // bracket: ground-state energy, E_rec == E, and ⟨S²⟩ = 0.
+    // cold-started sweep can lock onto a pure triplet eigenstate (E_rec off by 0.26 Ha and
+    // ⟨S²⟩ = 2 on a singlet, for every bd ≥ 16). Gates both sides of the bracket: ground-state
+    // energy, E_rec == E, and ⟨S²⟩ = 0.
     if (argc >= 5) {
         const FCIDUMP fd4 = read_fcidump(argv[4]);
         const int K4 = fd4.norb;

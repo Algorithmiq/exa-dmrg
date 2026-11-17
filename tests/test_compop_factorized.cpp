@@ -1,8 +1,8 @@
-// Q1a gate: the factorized complementary-operator Hamiltonian (NC partition,
+// Gate: the factorized complementary-operator Hamiltonian (NC partition,
 // Block2 Eq. B5 / KY09 Eq. 13, spin-restricted SZ) must reconstruct the TRUE
 // many-body Hamiltonian on an explicit L|R orbital split — validating the
 // complementary operators (S,P,Q), the µ-enumeration and ALL fermion signs,
-// with no renormalization yet.
+// with no renormalization involved.
 //
 // Usage: test_compop_factorized <fcidump>
 

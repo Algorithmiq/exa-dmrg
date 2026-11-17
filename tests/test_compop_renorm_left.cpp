@@ -1,4 +1,4 @@
-// Q2 (left growth): grow_renorm_left must, lossless, reproduce the explicit operators
+// Left growth: grow_renorm_left must, lossless, reproduce the explicit operators
 // of the prepended block. Build a right block {1..K-1} by prepending orbitals and
 // compare its elementary, complementary (S,P,Q) and Hamiltonian operators to the
 // explicit construction. Validates the mirror renormalization recursion.
@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
                 dS = std::max(dS, mad(R.S.at({i, s}), comp_S(E, ints, i, s)));
                 for (int j : ext)
                     for (int t = 0; t < 2; ++t) {
-                        // Base-only store (M2d): only the canonical half is stored.
+                        // Base-only store: only the canonical half is stored.
                         if (i * 2 + s < j * 2 + t)
                             dP = std::max(dP, mad(R.P.at({i, j, s, t}), comp_P(E, ints, i, j, s, t)));
                         if (i * 2 + s <= j * 2 + t)

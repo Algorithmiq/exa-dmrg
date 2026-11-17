@@ -1,4 +1,4 @@
-// Q1b gate: the DMRG blocking recursion (grow_block: a_iσ^{L*}=a_iσ^L⊗I,
+// Gate: the DMRG blocking recursion (grow_block: a_iσ^{L*}=a_iσ^L⊗I,
 // a_pσ^{L*}=P^L⊗a_pσ) must, without truncation, reproduce the explicit operators of
 // the combined block. Growing one site at a time over the whole lattice and
 // comparing to build_explicit_block bit-for-bit validates the tensor-product +
