@@ -45,26 +45,32 @@ int main() {
     if (gpu_available()) {
         // A slab scratch slot and a tagged resident context: booked under their tags, and the
         // device's free memory drops by the booked bytes (allowing the allocation granularity).
+        // Another process on the same device can move the free memory in between, so the device
+        // comparison gets three attempts.
         constexpr std::size_t n = std::size_t{32} << 20; // doubles, 256 MiB
-        constexpr std::size_t slack = std::size_t{8} << 20;
-        gpu_region_scratch_trim(0);
-        const std::size_t free0 = gpu_free_vram_bytes();
-        const std::size_t book0 = mem_ledger_total(MemKind::Device).now;
-        gpu_region_scratch_slot(n, 0);
-        expect(mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now >= n * sizeof(double), "scratch booked");
-        GpuBondCtx ctx;
-        ctx.set_mem_tag(MemTag::Stash);
-        ctx.alloc_resident(n);
-        expect(mem_ledger_get(MemTag::Stash, MemKind::Device).now == n * sizeof(double), "stash booked");
-        const std::size_t booked = mem_ledger_total(MemKind::Device).now - book0;
-        const std::size_t taken = free0 - gpu_free_vram_bytes();
-        std::printf("booked %zu MiB, device reports %zu MiB taken\n", booked >> 20, taken >> 20);
-        expect(taken + slack >= booked && taken <= booked + slack, "booked bytes match the device");
-        ctx.release_buffer();
-        gpu_region_scratch_trim(0);
-        expect(mem_ledger_get(MemTag::Stash, MemKind::Device).now == 0, "stash released");
-        expect(mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now == 0, "scratch released");
-        expect(mem_ledger_total(MemKind::Device).now == book0, "device total back");
+        constexpr long long slack = 8ll << 20;
+        bool matched = false;
+        for (int attempt = 0; attempt < 3 && !matched; ++attempt) {
+            gpu_region_scratch_trim(0);
+            const long long free0 = static_cast<long long>(gpu_free_vram_bytes());
+            const std::size_t book0 = mem_ledger_total(MemKind::Device).now;
+            gpu_region_scratch_slot(n, 0);
+            expect(mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now >= n * sizeof(double), "scratch booked");
+            GpuBondCtx ctx;
+            ctx.set_mem_tag(MemTag::Stash);
+            ctx.alloc_resident(n);
+            expect(mem_ledger_get(MemTag::Stash, MemKind::Device).now == n * sizeof(double), "stash booked");
+            const long long booked = static_cast<long long>(mem_ledger_total(MemKind::Device).now - book0);
+            const long long taken = free0 - static_cast<long long>(gpu_free_vram_bytes());
+            std::printf("booked %lld MiB, device reports %lld MiB taken\n", booked >> 20, taken >> 20);
+            matched = taken + slack >= booked && taken <= booked + slack;
+            ctx.release_buffer();
+            gpu_region_scratch_trim(0);
+            expect(mem_ledger_get(MemTag::Stash, MemKind::Device).now == 0, "stash released");
+            expect(mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now == 0, "scratch released");
+            expect(mem_ledger_total(MemKind::Device).now == book0, "device total back");
+        }
+        expect(matched, "booked bytes match the device");
     }
     else {
         std::printf("no GPU: bookkeeping only\n");

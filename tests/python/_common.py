@@ -79,6 +79,28 @@ def node_gather(comm, value):
         node.Free()
 
 
+def device_bus(device):
+    """PCI bus id of the card `device` names (the runtime default card for -1)."""
+    import _compop
+
+    return _compop.gpu_pci_bus_id(max(device, 0))
+
+
+def one_card_per_rank(comm):
+    """Whether every rank on this rank's node can run on a card of its own.
+
+    The two layouts the engine's device choice accepts: every rank sees at least as many cards
+    as the node has ranks, or each rank is masked to one card and the cards differ. Collective
+    on `comm`; the answer is per node, so callers reduce it over `comm` for a unanimous skip.
+    """
+    ndev = cuda_device_count()
+    bus = device_bus(0) if ndev >= 1 and compop_importable() else ""
+    claims = node_gather(comm, (ndev, bus))
+    if any(n < 1 or not b for n, b in claims):
+        return False
+    return all(n >= len(claims) for n, _ in claims) or len({b for _, b in claims}) == len(claims)
+
+
 HAVE_CUDA = cuda_device_count() > 0
 HAVE_COMPOP = compop_importable()
 

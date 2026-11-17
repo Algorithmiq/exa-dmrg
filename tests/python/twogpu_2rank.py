@@ -44,9 +44,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
 
 from _common import (
     compop_importable,
-    cuda_device_count,
+    device_bus,
     node_gather,
-    node_rank_count,
+    one_card_per_rank,
 )
 from mpi4py import MPI
 
@@ -91,16 +91,12 @@ def main():
         return 0
 
     # Unanimous skip: one rank skipping while another proceeds into a collective is a hang.
-    #
-    # Against nlocal, not SIZE: `ndev` counts the cards on this node, so on 2 nodes x 2 GPUs
-    # `ndev >= SIZE` reads 2 >= 4 and the gate would skip the multi-node layout entirely.
-    ndev = cuda_device_count()
-    nlocal = node_rank_count(COMM)
-    ready = 1 if (ndev >= nlocal and compop_importable()) else 0
+    # Judged per node: device ordinals and card counts are node-local.
+    ready = 1 if (compop_importable() and one_card_per_rank(COMM)) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
         say(
-            "SKIP: needs >= %d CUDA devices (one per rank on this node) and an importable "
-            "_compop on every rank (this rank sees %d for %d local rank(s))." % (nlocal, ndev, nlocal)
+            "SKIP: needs a card of its own for every rank on each node (all cards visible, or "
+            "each rank masked to a different one) and an importable _compop on every rank."
         )
         return 0
 
@@ -127,13 +123,13 @@ def main():
     pool_par = float(q.gpu_pool_peak_mib())
 
     devs = COMM.allgather(dev)
-    # Distinct within the node: ordinals are node-local, so a correct 2x2 layout is
-    # [0, 1, 0, 1] globally and only the per-node view can judge it.
-    devs_node = node_gather(COMM, dev)
+    # Distinct cards within the node, by PCI bus id: ordinals are node-local, and ranks masked
+    # to one card each all resolve ordinal 0.
+    buses_node = node_gather(COMM, device_bus(dev))
     check(
-        len(set(devs_node)) == len(devs_node),
-        "the ranks resolve distinct devices per node",
-        "this node: %s   all ranks: %s" % (devs_node, devs),
+        len(set(buses_node)) == len(buses_node),
+        "the ranks run on distinct cards per node",
+        "this node: %s   devices of all ranks: %s" % (buses_node, devs),
     )
     check(all(d >= 0 for d in devs), "no rank fell through to -1 (which puts every rank on card 0)")
 
