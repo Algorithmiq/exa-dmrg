@@ -7,9 +7,9 @@
 #include <utility>
 #include <vector>
 
+#include "mpo/bipartite.hpp"
 #include "mpo/core/linalg.hpp"
 #include "mpo/core/site.hpp"
-#include "mpo/bipartite.hpp"
 
 namespace mpo {
 
