@@ -223,20 +223,27 @@ def _static_checks(mc: CASObject, sol: DMRGCI, last: dict[str, Any], dw: float) 
 
     try:
         ss = float(spin_square(mc)[0])
-        na, nb = mc.nelecas if isinstance(mc.nelecas, (tuple, list)) else (None, None)
-        if na is None:
+        # The target spin: 2S itself for a spin-adapted solve, otherwise the lowest S that the
+        # (na, nb) split allows.
+        if getattr(sol, "spin_adapted", False):
+            s_ref, label = 0.5 * sol.spin, "2S=%d" % sol.spin
+        elif isinstance(mc.nelecas, (tuple, list)):
+            na, nb = mc.nelecas
+            s_ref, label = 0.5 * abs(na - nb), "2Sz=%d" % (na - nb)
+        else:
+            s_ref, label = None, ""
+        if s_ref is None:
             add("s2", "n/a", "%.6f" % ss, "no (na, nb) to compare against")
         else:
-            sz = 0.5 * (na - nb)
-            want = sz * (sz + 1.0)
+            want = s_ref * (s_ref + 1.0)
             s_meas = 0.5 * (np.sqrt(max(0.0, 1.0 + 4.0 * ss)) - 1.0)
-            steps = abs(s_meas - sz)
+            steps = abs(s_meas - s_ref)
             add(
                 "s2",
                 "ok" if steps < 0.5 else "FAIL",
                 "%.6f" % ss,
-                "expected %.3f for 2Sz=%d; S = %.2f vs %.2f%s"
-                % (want, round(2 * sz), s_meas, sz, "  <-- a different spin state" if steps >= 0.5 else ""),
+                "expected %.3f for %s; S = %.2f vs %.2f%s"
+                % (want, label, s_meas, s_ref, "  <-- a different spin state" if steps >= 0.5 else ""),
             )
     except Exception as exc:
         add("s2", "n/a", "-", "not measurable: %s" % exc)
@@ -342,10 +349,11 @@ def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
         probe.warmup_bond = seed
         probe.tuning = dict(sol.tuning)
         probe.comm = sol.comm
-        # The execution options come across too, or the probe is not measuring the same run:
+        # The symmetry, the target spin, the noise schedule and the execution options come across
+        # too, or the probe is not measuring the same run:
         # another card, or out of core when the run was in memory, is a different measurement,
         # and module_path is what lets the probe find the extension at all.
-        for k in ("gpu", "ooc", "n_threads", "gpu_device", "pq_stored", "scratch_dir", "module_path"):
+        for k in ("sym", "spin", "noise", "gpu", "ooc", "n_threads", "gpu_device", "pq_stored", "scratch_dir", "module_path"):
             setattr(probe, k, getattr(sol, k))
         h1e, ecore = mc.get_h1eff()
         eri = mc.get_h2eff()

@@ -10,16 +10,16 @@ N2/STO-3G CAS(6,6), whose exact energies are independent numbers from PySCF's ow
 - CASSCF (mc2step) vs PySCF's own CASSCF: the orbital optimization closes the loop over
   ``make_rdm12``, so it also gates that the spin-adapted RDMs are the ones CASSCF consumes.
 
-The mode is CPU-only for now, so these gates need the extension but no device. The features it
-does not have yet (device, out-of-core, orbital reordering, perturbative noise, CI trial chains)
-must refuse rather than silently run the Abelian solve — checked at the end.
+Most gates run on the CPU, so they need the extension but no device; the device and out-of-core
+gates compare against the CPU run. The features the mode does not have yet (orbital reordering,
+perturbative noise, CI trial chains) must refuse rather than silently run the Abelian solve.
 """
 
 import unittest
 
 import numpy as np
 from _common import requires_engine_cpu
-from gpu_dmrg_scf import DMRGCI
+from gpu_dmrg_scf import DMRGCI, analyze_convergence
 from pyscf import fci, gto, mcscf, scf
 
 mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="sto-3g", verbose=0)
@@ -82,6 +82,9 @@ class TestSpinAdaptedCASCI(unittest.TestCase):
         ss, mult = mc.fcisolver.spin_square(None, NCAS, NELECAS)
         self.assertAlmostEqual(ss, 2.0, places=7)
         self.assertAlmostEqual(mult, 3.0, places=7)
+        # the convergence analysis compares against the solver's 2S, not the Sz of the (3,3) split
+        rep = analyze_convergence(mc, verbose=False)
+        self.assertEqual(rep["checks"]["s2"]["status"], "ok")
 
     def test_matches_the_abelian_solver(self):
         e_ref, _ = exact((3, 3))
