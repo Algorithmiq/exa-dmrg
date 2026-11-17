@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace dmrg {
+namespace compop {
 
 namespace {
 
@@ -122,4 +122,4 @@ DenseMatrix apply_heff_dense(const RenormBlock& L, const RenormBlock& R, const D
     return sig;
 }
 
-} // namespace dmrg
+} // namespace compop

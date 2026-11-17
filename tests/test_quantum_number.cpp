@@ -1,9 +1,9 @@
 #include <unordered_map>
 
-#include "common/quantum_number.hpp"
+#include "compop/core/quantum_number.hpp"
 #include "test_util.hpp"
 
-using dmrg::SZ;
+using compop::SZ;
 
 int main() {
     const SZ up(1, 1);    // one spin-up electron
@@ -27,9 +27,9 @@ int main() {
     CHECK(!(SZ(1, 1) < SZ(1, 1)));
 
     // Exchange sign: only odd-odd flips.
-    CHECK(dmrg::exchange_sign(true, true) == -1);
-    CHECK(dmrg::exchange_sign(true, false) == 1);
-    CHECK(dmrg::exchange_sign(false, false) == 1);
+    CHECK(compop::exchange_sign(true, true) == -1);
+    CHECK(compop::exchange_sign(true, false) == 1);
+    CHECK(compop::exchange_sign(false, false) == 1);
 
     // Usable as an unordered_map key.
     std::unordered_map<SZ, int> m;

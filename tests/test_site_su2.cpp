@@ -6,13 +6,13 @@
 #include <cstdio>
 #include <string>
 
-#include "common/fcidump.hpp"
-#include "common/symmetry.hpp"
-#include "qops/site_su2.hpp"
+#include "compop/core/fcidump.hpp"
+#include "compop/core/site_su2.hpp"
+#include "compop/core/symmetry.hpp"
 #include "su2_ref.hpp"
 #include "test_util.hpp"
 
-using namespace dmrg;
+using namespace compop;
 
 namespace {
 

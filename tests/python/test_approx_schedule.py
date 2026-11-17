@@ -9,7 +9,7 @@ CASSCF run.
 
 So this file asserts the schedule itself, in two layers:
 
-  * `ScheduleReachesTheEngine` — no GPU and no extension. A stub `_dmrg_qops` records the
+  * `ScheduleReachesTheEngine` — no GPU and no extension. A stub `_compop` records the
     exact `compute(max_bond, n_sweeps, warmup_bond, e_conv)` each entry point issues, which
     is the only way to see `e_conv` at all: it is not stored on the solver, and the observable
     consequences (sweeps used, `converged`) are indirect and system-dependent. This layer is
@@ -50,7 +50,7 @@ NORB, NELEC = 4, (2, 2)
 
 
 class StubDmrg:
-    """Enough of `_dmrg_qops.Dmrg` for `DMRGCI._solve` to complete, recording every call.
+    """Enough of `_compop.Dmrg` for `DMRGCI._solve` to complete, recording every call.
 
     Deliberately not a `mock.Mock`: `_solve` unpacks `compute()`'s return value and `_finish`
     calls three more methods, so an auto-speccing mock would need all of that configured
@@ -94,7 +94,7 @@ class ScheduleReachesTheEngine(unittest.TestCase):
 
     def setUp(self):
         StubDmrg.calls = []
-        patcher = mock.patch.object(gpu_dmrg_scf, "_import_qops", return_value=StubModule)
+        patcher = mock.patch.object(gpu_dmrg_scf, "_import_compop", return_value=StubModule)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.h1e = numpy.zeros((NORB, NORB))

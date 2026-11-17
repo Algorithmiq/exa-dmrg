@@ -13,8 +13,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # --- Dependencies ------------------------------------------------------------
 find_package(OpenMP REQUIRED)  # shared-memory task parallelism for the sweep
 
-# MPI is a hard dependency of the qops engine (distributed µ-term matvec with σ-Allreduce).
-# Only the C API is used (mpi.h, encapsulated in src/qops/mpi.cpp, which defines
+# MPI is a hard dependency of the compop engine (distributed µ-term matvec with σ-Allreduce).
+# Only the C API is used (mpi.h, encapsulated in src/compop/comm/mpi.cpp, which defines
 # OMPI_SKIP_MPICXX); a run without mpirun is a 1-rank world and behaves like a serial build.
 find_package(MPI REQUIRED COMPONENTS CXX)
 
@@ -37,103 +37,93 @@ if(NOT OPENBLAS_LIB)
 endif()
 message(STATUS "Using OpenBLAS: ${OPENBLAS_LIB}")
 
-# --- Libraries ----------------------------------------------------------------
-#   dmrg_common : numerics, FCIDUMP, single-site operators, symmetry, the full-CI oracle.
-#   dmrg_qops   : the complementary-operator engine (block-sparse, CPU and GPU, MPI).
-# The MPO/MPS engine in mpo/ is a separate subproject (GPU_DMRG_BUILD_MPO).
-
-# Shared low-level core.
-add_library(dmrg_common STATIC
-  src/common/matrix.cpp
-  src/common/fcidump.cpp
-  src/common/linalg.cpp
-  src/common/site.cpp
-  src/common/symmetry.cpp
-  src/common/wigner.cpp
-  src/common/block_matrix.cpp
-  src/common/full_hamiltonian.cpp
-  src/common/cprof.cpp
-  src/common/rssmark.cpp
+# --- The engine ------------------------------------------------------------------
+# compop: the complementary-operator DMRG engine (block-sparse, CPU and GPU, MPI), one directory
+# per component under include/compop and src/compop. The MPO/MPS engine in mpo/ is a separate
+# subproject (GPU_DMRG_BUILD_MPO).
+add_library(compop STATIC
+  src/compop/algebra/comp_forming_match.cpp
+  src/compop/algebra/comp_pq_forming.cpp
+  src/compop/algebra/dotblocks_build.cpp
+  src/compop/algebra/dotblocks_project.cpp
+  src/compop/api/session.cpp
+  src/compop/comm/commledger.cpp
+  src/compop/comm/mpi.cpp
+  src/compop/comm/mpi_ops.cpp
+  src/compop/core/block_matrix.cpp
+  src/compop/core/blocksparse.cpp
+  src/compop/core/blockvec.cpp
+  src/compop/core/coupled.cpp
+  src/compop/core/explicit_su2.cpp
+  src/compop/core/fcidump.cpp
+  src/compop/core/full_hamiltonian.cpp
+  src/compop/core/linalg.cpp
+  src/compop/core/matrix.cpp
+  src/compop/core/site.cpp
+  src/compop/core/site_su2.cpp
+  src/compop/core/symmetry.cpp
+  src/compop/core/wigner.cpp
+  src/compop/decimate/renorm_bs.cpp
+  src/compop/heff/comp.cpp
+  src/compop/heff/comp_build.cpp
+  src/compop/heff/matvec_su2.cpp
+  src/compop/matvec/comp_plan.cpp
+  src/compop/matvec/plan_su2.cpp
+  src/compop/measure/measure.cpp
+  src/compop/measure/rdm.cpp
+  src/compop/renorm/grow_gpu.cpp
+  src/compop/renorm/grow_su2.cpp
+  src/compop/state/overlap.cpp
+  src/compop/state/uncouple_su2.cpp
+  src/compop/store/async_ooc.cpp
+  src/compop/store/block_pager.cpp
+  src/compop/store/renorm_block.cpp
+  src/compop/store/serialize.cpp
+  src/compop/sweep/driver.cpp
+  src/compop/sweep/sweep_prof.cpp
+  src/compop/sweep/sweep_su2.cpp
+  src/compop/util/bsprof.cpp
+  src/compop/util/config.cpp
+  src/compop/util/cprof.cpp
+  src/compop/util/rssmark.cpp
 )
-target_include_directories(dmrg_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_features(dmrg_common PUBLIC cxx_std_20)
-target_link_libraries(dmrg_common PUBLIC ${OPENBLAS_LIB} OpenMP::OpenMP_CXX)
-set_target_properties(dmrg_common PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-# New engine: complementary operators (block-sparse, GPU-oriented).
-add_library(dmrg_qops STATIC
-  src/qops/qops.cpp
-  src/qops/measure.cpp
-  src/qops/rdm.cpp
-  src/qops/session.cpp
-  src/qops/overlap.cpp
-  src/qops/dotblocks_build.cpp
-  src/qops/dotblocks_project.cpp
-  src/qops/comp_pq_forming.cpp
-  src/qops/grow_gpu.cpp
-  src/qops/comp_forming_match.cpp
-  src/qops/comp.cpp
-  src/qops/comp_build.cpp
-  src/qops/comp_plan.cpp
-  src/qops/blocksparse.cpp
-  src/qops/blockvec.cpp
-  src/qops/coupled.cpp
-  src/qops/explicit_su2.cpp
-  src/qops/grow_su2.cpp
-  src/qops/matvec_su2.cpp
-  src/qops/plan_su2.cpp
-  src/qops/sweep_su2.cpp
-  src/qops/uncouple_su2.cpp
-  src/qops/site_su2.cpp
-  src/qops/renorm_bs.cpp
-  src/qops/serialize.cpp
-  src/qops/block_pager.cpp
-  src/qops/async_ooc.cpp
-  src/qops/bsprof.cpp
-  src/qops/config.cpp
-  src/qops/mpi.cpp
-  src/qops/mpi_ops.cpp
-  src/qops/dmrg_qops.cpp
-  src/qops/sweep_prof.cpp
-  src/qops/commledger.cpp
-)
-target_link_libraries(dmrg_qops PUBLIC dmrg_common MPI::MPI_CXX)
-set_target_properties(dmrg_qops PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# include/ holds the component headers; src/ the headers private to the engine.
+target_include_directories(compop PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(compop PUBLIC cxx_std_20)
+target_link_libraries(compop PUBLIC ${OPENBLAS_LIB} OpenMP::OpenMP_CXX MPI::MPI_CXX)
+set_target_properties(compop PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # --- GPU (cuBLAS) backend, optional ------------------------------------------
-# dmrg_qops has the batched-GEMM device executor and the GpuCompBs matvec (src/qops/cuda_gemm.cu,
-# cuda_comp_bs.cu); dmrg_common holds only the cuda_available() device probe (plain host C++, cudart
-# only). Built when a CUDA toolkit is present; otherwise stubs keep the symbols defined so CPU-only
-# builds still link.
+# The device executors, the device Davidson and the device overlap. Built when a CUDA toolkit is
+# present; otherwise stubs keep the symbols defined so CPU-only builds still link.
 option(USE_CUDA "Build the cuBLAS GPU backend" ON)
 include(CheckLanguage)
 check_language(CUDA)
 # "native" builds for the GPU in this machine; override for a different target (e.g. an A100 container
-# built on another host: -DDMRG_CUDA_ARCH=80; Hopper: 90). See dmrg_qops.def.
+# built on another host: -DDMRG_CUDA_ARCH=80; Hopper: 90). See gpu_dmrg.def.
 set(DMRG_CUDA_ARCH "native" CACHE STRING "CUDA architecture(s) for the GPU backend (e.g. 80, 90)")
 if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
-  # Shared device probe in dmrg_common (host C++; only needs cudart, no device code).
-  target_sources(dmrg_common PRIVATE src/common/cuda_runtime.cpp)
-  target_link_libraries(dmrg_common PUBLIC CUDA::cudart)
-  target_compile_definitions(dmrg_common PUBLIC DMRG_USE_CUDA)
-  # qops complementary-operator GPU backend.
-  target_sources(dmrg_qops PRIVATE src/qops/cuda_gemm.cu src/qops/cuda_comp_bs.cu src/qops/cuda_davidson.cu
-                                   src/qops/cuda_overlap.cu)
-  target_link_libraries(dmrg_qops PUBLIC CUDA::cublas CUDA::cusolver CUDA::cudart)
-  target_compile_definitions(dmrg_qops PUBLIC DMRG_USE_CUDA)
-  set_target_properties(dmrg_qops PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
+  target_sources(compop PRIVATE src/compop/backend/cuda_runtime.cpp
+                                src/compop/backend/cuda_gemm.cu
+                                src/compop/matvec/cuda_comp_bs.cu
+                                src/compop/solver/cuda_davidson.cu
+                                src/compop/state/cuda_overlap.cu)
+  target_link_libraries(compop PUBLIC CUDA::cublas CUDA::cusolver CUDA::cudart)
+  target_compile_definitions(compop PUBLIC DMRG_USE_CUDA)
+  set_target_properties(compop PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
   # NCCL (optional): NVLink/GPUDirect GPU collectives, INDEPENDENT of the MPI's CUDA-awareness — the
-  # transport for the device-region S/σ reductions (MPI.md §4.1 Stufe 1). Auto-detected; the code
+  # transport for the device-region S/σ reductions. Auto-detected; the code
   # falls back to CUDA-aware MPI / host-staging when absent. -DUSE_NCCL=OFF to force it off.
   option(USE_NCCL "Use NCCL for the device GPU collectives (falls back to MPI when off/absent)" ON)
   find_library(NCCL_LIB NAMES nccl HINTS ${CUDAToolkit_LIBRARY_DIR})
   find_path(NCCL_INCLUDE NAMES nccl.h HINTS ${CUDAToolkit_INCLUDE_DIRS})
   if(USE_NCCL AND NCCL_LIB AND NCCL_INCLUDE)
-    target_link_libraries(dmrg_qops PUBLIC ${NCCL_LIB})
-    target_include_directories(dmrg_qops PRIVATE ${NCCL_INCLUDE})
-    target_compile_definitions(dmrg_qops PRIVATE QOPS_USE_NCCL)
+    target_link_libraries(compop PUBLIC ${NCCL_LIB})
+    target_include_directories(compop PRIVATE ${NCCL_INCLUDE})
+    target_compile_definitions(compop PRIVATE COMPOP_USE_NCCL)
     message(STATUS "NCCL: ON (${NCCL_LIB})")
   else()
     message(STATUS "NCCL: OFF (device collectives via CUDA-aware MPI / host staging)")
@@ -142,12 +132,11 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   # after the D2H) is embarrassingly parallel per operator block and dominates the grow host-prep at
   # scale. Forward -fopenmp to nvcc's HOST compiler so those `#pragma omp` loops thread: the
   # OpenMP::OpenMP_CXX interface flag is gated on COMPILE_LANGUAGE:CXX, so the .cu host pass misses it
-  # (the runtime, libgomp, is already linked transitively via dmrg_common).
-  target_compile_options(dmrg_qops PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
+  # (the runtime, libgomp, is already linked through OpenMP::OpenMP_CXX).
+  target_compile_options(compop PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
   message(STATUS "CUDA backend: ON (${CMAKE_CUDA_COMPILER}), arch=${DMRG_CUDA_ARCH}")
 else()
-  target_sources(dmrg_common PRIVATE src/common/cuda_runtime_stub.cpp)
-  target_sources(dmrg_qops PRIVATE src/qops/cuda_stub.cpp)
+  target_sources(compop PRIVATE src/compop/backend/cuda_runtime_stub.cpp src/compop/backend/cuda_stub.cpp)
   message(STATUS "CUDA backend: OFF (CPU-only stubs)")
 endif()
 
@@ -161,8 +150,8 @@ execute_process(
   OUTPUT_VARIABLE nanobind_ROOT)
 find_package(nanobind CONFIG REQUIRED)
 
-nanobind_add_module(_dmrg_qops src/qops/bindings_qops.cpp)
-target_link_libraries(_dmrg_qops PRIVATE dmrg_qops)
+nanobind_add_module(_compop src/compop/api/bindings.cpp)
+target_link_libraries(_compop PRIVATE compop)
 
 # --- Tests -------------------------------------------------------------------
 enable_testing()

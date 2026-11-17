@@ -4,7 +4,7 @@ subtitle: "`gpu_dmrg_scf` — DMRG as a drop-in `fcisolver`"
 ---
 
 `gpu_dmrg_scf` lets **stock** `pyscf.mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the
-`qops` GPU DMRG engine as their FCI solver, the way
+`compop` GPU DMRG engine as their FCI solver, the way
 [pyscf/dmrgscf](https://github.com/pyscf/dmrgscf) swaps in Block/StackBlock. Everything PySCF
 builds on top of a CI solver — active-space selection, orbital optimization, natural orbitals,
 gradients, scanners — then works unchanged, with an MPS where the CI vector used to be.
@@ -15,8 +15,8 @@ is the whole interface, with `utils`, `ci_to_mps`, `ci_guess`, `analysis`, `mps_
 `mps_state` beside it in the
 `gpu_dmrg` package for what is not part of the fcisolver contract (see `python/README.md` for
 the split);
-the compute lives in the `_dmrg_qops` extension documented in [Python API](api.md). The backend
-is **in-process**: the module imports `_dmrg_qops` lazily and keeps the engine session — and its
+the compute lives in the `_compop` extension documented in [Python API](api.md). The backend
+is **in-process**: the module imports `_compop` lazily and keeps the engine session — and its
 MPS — alive, so the RDMs and $\langle \hat S^2\rangle$ PySCF asks for afterwards are measured
 against the very state that produced the energy, not a re-solve.
 
@@ -47,20 +47,20 @@ dmrgscf, where `DMRGCI` is likewise the solver class.
 
 **Which entry point.** This one when you want PySCF's machinery wrapped around the solve —
 orbital optimization, active-space selection, natural orbitals, gradients, scanners. The
-`_dmrg_qops` session directly ([Python API](api.md)) when the *sweep* is what you are steering:
+`_compop` session directly ([Python API](api.md)) when the *sweep* is what you are steering:
 its schedule, the retained MPS, `project()` ladders, the engine gates. Same engine either way,
 and the two mix — *Bond-dimension ladders* below drops to the session from inside a PySCF run.
 
 ::: {.callout-note title="Installation"}
-Two separate things: the **extension** `_dmrg_qops` is a CMake build artifact (never
+Two separate things: the **extension** `_compop` is a CMake build artifact (never
 pip-installed), and the **interface** `gpu_dmrg_scf` is `pip install -e python/`. The install
 step is optional — the module locates a sibling `build/` directory by itself, so a plain
 checkout needs no environment variables at all. Full instructions, including the CUDA/host-compiler
-pinning and the `QOPS_MODULEPATH` override, are in
+pinning and the `COMPOP_MODULEPATH` override, are in
 [`python/README.md`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/python/README.md).
 
 The engine is **GPU-only by design** through this interface: `gpu = True` is hardcoded and passed
-explicitly to the engine rather than left to `DMRG_QOPS_GPU`, which several session code paths
+explicitly to the engine rather than left to `COMPOP_GPU`, which several session code paths
 ignore. There is no `gpu` key in the `tuning` table either.
 :::
 
@@ -151,7 +151,7 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 | `n_sweeps` | 20 | sweep **cap**, not a target |
 | `warmup_bond` | 0 | warm-up seed dimension; 0 = seed at `max_bond`. See the trap below |
 | `approx_n_sweeps` / `approx_e_conv` | 8 / 1e-5 | the cheaper `approx_kernel` schedule used inside CASSCF |
-| `ooc`, `n_threads`, `gpu_device`, `profiling`, `tuning` | engine defaults | forwarded to `_dmrg_qops.Dmrg` — the full gate table is in [Python API](api.md) |
+| `ooc`, `n_threads`, `gpu_device`, `profiling`, `tuning` | engine defaults | forwarded to `_compop.Dmrg` — the full gate table is in [Python API](api.md) |
 | `scratch_dir` | `pyscf.lib.param.TMPDIR/dmrg` | OOC scratch root. Deliberately **not** the engine's own chain, which ends at the working directory |
 | `want_s2` | `True` | measure $\langle \hat S^2\rangle$ alongside the energy (an extra pass per call) |
 | `comm` | `None` | mpi4py communicator; `None` = `MPI_COMM_WORLD` |
@@ -262,7 +262,7 @@ take different orbital steps and end somewhere different, so their energy differ
 isolate the trial. On that cell it happens to favour the restart (−5.2e-04); a *controlled*
 probe on the same cell says the opposite.
 
-`examples/qops/restart_trap_sweep.py` is that probe — converge on $H$, rotate the orbitals,
+`examples/compop/restart_trap_sweep.py` is that probe — converge on $H$, rotate the orbitals,
 solve $H'$ cold and from a trial, and measure both against the rotation-invariant exact energy. Over
 ten cells, including every trap this repo documents:
 
@@ -501,7 +501,7 @@ is not implicated either: that run converges at sweep 28 with the 8-entry schedu
 finished, and 22 clean sweeps do not bring it back out.
 
 So the standing caution belongs on `noise`, not on the combination — see
-[the cold-run caveat](#sec-noise-caveat) below. `examples/qops/restart_trap_sweep.py` reruns
+[the cold-run caveat](#sec-noise-caveat) below. `examples/compop/restart_trap_sweep.py` reruns
 the comparison (`NOISE=...`) and now reports the trial's own on-H energy as its own column, so
 a trapped precondition is visible instead of being read as a restart effect.
 
@@ -703,7 +703,7 @@ one warm-up in total rather than one per rung. It lives on the engine session, a
 deliberately no `DMRGCI.project()`**:
 
 ```python
-import numpy, _dmrg_qops as q
+import numpy, _compop as q
 from pyscf import ao2mo
 
 h1e, ecore = mc.get_h1eff()                                  # ONCE — see below
@@ -867,7 +867,7 @@ but note what did and did not change: the escape exists, the *detection* did not
 matters, run a schedule rather than trust a clean report.
 :::
 
-[`examples/qops/convergence_ladder.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/examples/qops/convergence_ladder.py)
+[`examples/compop/convergence_ladder.py`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/examples/compop/convergence_ladder.py)
 runs both checks as a bond-dimension ladder, reports a verdict and a $dw$-extrapolation, and diffs
 two runs with `--json` / `--baseline`.
 
@@ -878,7 +878,7 @@ Deliberately out, all by design:
 | dmrgscf feature | status | why |
 |---|---|---|
 | `nroots > 1`, state-average, state-specific | raises | single-root engine (but `state_average_mix_()` with one root per solver works) |
-| point-group symmetry | ignored, warned once | no irrep gate in `qops` |
+| point-group symmetry | ignored, warned once | no irrep gate in `compop` |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine |
 | in-process MPS restart | supported, opt-in | `mps_restart`, @sec-restart — a CASSCF macroiteration reuses the previous isometries instead of warming up cold |
 | dmrgscf's `fullrestart` | not implemented | that restarts from block2's MPS **files**; `export_isometries()` hands them to Python, but there is no portable on-disk format in C++ |

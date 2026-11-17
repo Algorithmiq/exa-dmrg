@@ -12,11 +12,11 @@
 #include <cstdio>
 #include <vector>
 
-#include "common/cuda_runtime.hpp" // cuda_available
-#include "common/matrix.hpp"
-#include "qops/cuda_gemm.hpp"
+#include "compop/backend/cuda_gemm.hpp"
+#include "compop/backend/cuda_runtime.hpp" // cuda_available
+#include "compop/core/matrix.hpp"
 
-using namespace dmrg;
+using namespace compop;
 
 namespace {
 DenseMatrix rnd(int r, int c, unsigned long& seed) {

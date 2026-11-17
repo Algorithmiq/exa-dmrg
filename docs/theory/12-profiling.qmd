@@ -62,7 +62,7 @@ After every sweep the engine prints one block containing:
 Level 3 adds the growth's host-preparation breakdown, glibc allocator-arena statistics
 (fragmentation), out-of-core queue probes, and the plan-stability hashes that report
 whether consecutive sweeps could reuse a matvec plan. Independent gates exist for
-special-purpose output: `debug` (`DMRG_QOPS_DEBUG`) prints the warm-up sector coverage and
+special-purpose output: `debug` (`COMPOP_DEBUG`) prints the warm-up sector coverage and
 per-bond plan memory dumps.
 
 Under MPI, two further surfaces show *how* the run communicates: the one-time **transport
@@ -92,10 +92,10 @@ replicated floor marks the point beyond which adding ranks stops helping memory-
 
 | output | function | file |
 |---|---|---|
-| per-sweep summary + capacity line | `prof_emit_summary`, store peaks in `solve_bond` | `src/qops/sweep_prof.cpp`, `src/qops/dmrg_qops.cpp` |
-| `[vram]` | matvec executor constructor | `src/qops/cuda_comp_bs.cu` |
-| `[vram2]`, bond headers, `[bondT]` | `solve_bond` / sweep loops | `src/qops/dmrg_qops.cpp` |
-| `[pqform]` | sweep summary | `src/qops/sweep_prof.cpp` |
-| transport banner | `run_dmrg_qops` | `src/qops/dmrg_qops.cpp` |
-| device peak accessors | `gpu_vram_peak_mib`, `gpu_pool_peak_mib` | `src/qops/bindings_qops.cpp` |
-| run outputs | `discarded_weight` / `sweeps_done` / `converged` | `src/qops/session.cpp` |
+| per-sweep summary + capacity line | `prof_emit_summary`, store peaks in `solve_bond` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/sweep/driver.cpp` |
+| `[vram]` | matvec executor constructor | `src/compop/matvec/cuda_comp_bs.cu` |
+| `[vram2]`, bond headers, `[bondT]` | `solve_bond` / sweep loops | `src/compop/sweep/driver.cpp` |
+| `[pqform]` | sweep summary | `src/compop/sweep/sweep_prof.cpp` |
+| transport banner | `run_dmrg` | `src/compop/sweep/driver.cpp` |
+| device peak accessors | `gpu_vram_peak_mib`, `gpu_pool_peak_mib` | `src/compop/api/bindings.cpp` |
+| run outputs | `discarded_weight` / `sweeps_done` / `converged` | `src/compop/api/session.cpp` |

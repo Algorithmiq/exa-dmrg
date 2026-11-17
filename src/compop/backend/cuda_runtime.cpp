@@ -1,0 +1,18 @@
+#include "compop/backend/cuda_runtime.hpp"
+
+#include <cuda_runtime.h>
+
+// The one CUDA symbol shared by both engines: a runtime device-presence check. Plain host C++ (the CUDA
+// runtime API cudaGetDeviceCount is callable without the CUDA language), so the engine only needs to
+// link CUDA::cudart — no device code. The CPU-only build replaces this TU with cuda_runtime_stub.cpp.
+
+namespace compop {
+
+bool cuda_available() {
+    int n = 0;
+    if (cudaGetDeviceCount(&n) != cudaSuccess)
+        return false;
+    return n > 0;
+}
+
+} // namespace compop

@@ -46,8 +46,8 @@ each of these can do with one.
 
 ## The engine directly
 
-[`examples/qops/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/qops) drives
-`_dmrg_qops` with no pyscf in the loop — bond-dimension ladders (`convergence_ladder.py`),
+[`examples/compop/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/examples/compop) drives
+`_compop` with no pyscf in the loop — bond-dimension ladders (`convergence_ladder.py`),
 restart traps (`restart_trap_sweep.py`), orbital reordering, and the block2 comparisons.
 [`mpo/examples/`](https://github.com/Algorithmiq/gpu-dmrg/tree/main/mpo/examples) is the MPO engine's side.
 The calls themselves are documented in [Python API](../api.md).

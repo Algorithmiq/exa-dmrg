@@ -6,11 +6,11 @@
 #include <map>
 #include <vector>
 
-#include "qops/coupled.hpp"
+#include "compop/core/coupled.hpp"
 #include "su2_ref.hpp"
 #include "test_util.hpp"
 
-using namespace dmrg;
+using namespace compop;
 
 namespace {
 

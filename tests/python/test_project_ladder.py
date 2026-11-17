@@ -1,4 +1,4 @@
-"""`_dmrg_qops.Dmrg.project()` — re-optimizing a retained MPS at a different bond dimension.
+"""`_compop.Dmrg.project()` — re-optimizing a retained MPS at a different bond dimension.
 
 This is the bond-dimension extrapolation ladder: `project()` resumes from the retained state
 with **no warm-up** — the first sweep's decimation performs the projection and the rest
@@ -15,7 +15,7 @@ its own RDMs describe, and `mc.cas_natorb()` consumes that mixture without compl
 Driving the session directly is also the *correct* way to run a ladder for a second reason:
 `mc.get_h1eff()` is not byte-reproducible for a fixed `mf`, so re-deriving the integrals per
 rung would put every rung on a slightly different Hamiltonian. Compute them once, hand them
-to one session, and project — which is what `examples/qops/convergence_ladder.py` does.
+to one session, and project — which is what `examples/compop/convergence_ladder.py` does.
 
 WHAT THIS FILE IS CAREFUL ABOUT. A projected ladder is cheaper than independent runs, and
 the temptation is to treat it as equivalent. It is not, in either direction:
@@ -39,7 +39,7 @@ from _common import requires_engine
 from pyscf import ao2mo, fci, gto, lib, mcscf, scf
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
-from gpu_dmrg_scf import _import_qops
+from gpu_dmrg_scf import _import_compop
 
 
 def _hamiltonian(atom, basis, ncas, nelecas):
@@ -84,7 +84,7 @@ def _hamiltonian(atom, basis, ncas, nelecas):
 
 
 def _session(ham):
-    q = _import_qops()
+    q = _import_compop()
     na, nb = ham["nelecas"]
     return q.Dmrg(ham["h1e"], ham["eri"], ham["ecore"], na + nb, na - nb, gpu=True)
 

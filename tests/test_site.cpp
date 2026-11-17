@@ -1,10 +1,10 @@
 #include <algorithm>
 #include <cmath>
 
-#include "common/site.hpp"
+#include "compop/core/site.hpp"
 #include "test_util.hpp"
 
-using namespace dmrg;
+using namespace compop;
 
 namespace {
 

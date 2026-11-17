@@ -1,16 +1,16 @@
 # Installing `gpu_dmrg_scf` — the PySCF DMRGCI / DMRGSCF interface
 
-`gpu_dmrg_scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `qops`
+`gpu_dmrg_scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `compop`
 GPU DMRG engine as their FCI solver, the way [pyscf/dmrgscf][dmrgscf] swaps in
 Block/StackBlock. It is pure Python — [gpu_dmrg_scf.py](gpu_dmrg_scf.py) is the interface, with
 five sibling modules beside it (listed in [§2](#2-install-the-interface)); the compute lives in
-the `_dmrg_qops` C++/CUDA extension built by CMake.
+the `_compop` C++/CUDA extension built by CMake.
 
 So installation is two separate things:
 
 | | what | how |
 |---|---|---|
-| 1 | the **extension** `_dmrg_qops` | built by CMake, never pip-installed (it is a build artifact) |
+| 1 | the **extension** `_compop` | built by CMake, never pip-installed (it is a build artifact) |
 | 2 | the **interface** `gpu_dmrg_scf` | `pip install -e python/` |
 
 Step 2 is optional but recommended: without it you must put `python/` on `PYTHONPATH`
@@ -42,10 +42,10 @@ Step 2 is optional but recommended: without it you must put `python/` on `PYTHON
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native \
       -DPython_EXECUTABLE=$PWD/.venv/bin/python
-cmake --build build --target _dmrg_qops -j8
+cmake --build build --target _compop -j8
 ```
 
-- `--target _dmrg_qops` builds just the Python module and skips the C++ test binaries.
+- `--target _compop` builds just the Python module and skips the C++ test binaries.
 - `DMRG_CUDA_ARCH` defaults to `native`. Set it explicitly to cross-compile or when
   `native` misdetects: `86` (RTX 3090), `80` (A100), `90` (H100).
 - **`Python_EXECUTABLE` must point at the interpreter you will run with**, or configure
@@ -58,7 +58,7 @@ cmake --build build --target _dmrg_qops -j8
   -DCMAKE_CXX_COMPILER=/usr/bin/g++-12 -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12
   ```
 
-Success looks like `build/_dmrg_qops.cpython-3XX-<platform>.so`.
+Success looks like `build/_compop.cpython-3XX-<platform>.so`.
 
 ## 2. Install the interface
 
@@ -96,7 +96,7 @@ so the interface module is the interface and nothing else.
 `gpu_dmrg` re-exports the fcisolver surface, so `from gpu_dmrg import DMRGCI, spin_square`
 resolves. `gpu_dmrg.scf` re-exports the public names of `utils` and `analysis`, so
 `from gpu_dmrg.scf import local_rank, spin_square, analyze_convergence` does too.
-`utils`, `ci_to_mps`, `mps_io` and `mps_state` import neither `pyscf` nor `_dmrg_qops` at module
+`utils`, `ci_to_mps`, `mps_io` and `mps_state` import neither `pyscf` nor `_compop` at module
 scope and can be used and tested on a machine with neither.
 
 `gpu_dmrg_scf` stays as a top-level shim: it rebinds `sys.modules` to `gpu_dmrg.scf`, so
@@ -135,17 +135,17 @@ happily and answers wrongly, so it is round-trip gated by
 [tests/python/test_unrestricted_fcidump.py](../tests/python/test_unrestricted_fcidump.py) against a
 parser that places values by permutational symmetry rather than replaying the writer's loops.
 
-## 3. How `_dmrg_qops` is located
+## 3. How `_compop` is located
 
 The interface imports the extension lazily, on the first `kernel()` call, searching in
 this order:
 
-1. an ordinary `import _dmrg_qops` — i.e. already on `PYTHONPATH`;
+1. an ordinary `import _compop` — i.e. already on `PYTHONPATH`;
 2. the `DMRGCI.module_path` attribute;
-3. the `QOPS_MODULEPATH` environment variable;
+3. the `COMPOP_MODULEPATH` environment variable;
 4. **`<repo>/build`**, resolved relative to `gpu_dmrg_scf.py`.
 
-Step 4 is why a plain checkout needs no environment variables at all. Use `QOPS_MODULEPATH`
+Step 4 is why a plain checkout needs no environment variables at all. Use `COMPOP_MODULEPATH`
 when the build tree lives somewhere else (a container image, a shared scratch build).
 
 ## 4. Verify
@@ -154,8 +154,8 @@ when the build tree lives somewhere else (a container image, a shared scratch bu
 python -c "
 import gpu_dmrg_scf as G
 print('interface:', G.__file__)
-print('extension:', G._import_qops().__file__)
-print('version:  ', G._import_qops().version())
+print('extension:', G._import_compop().__file__)
+print('version:  ', G._import_compop().version())
 "
 ```
 
@@ -359,7 +359,7 @@ So the caution belongs on `noise` alone: that cold run goes from +3.4e-03 (`<S²
 +2.9e-02 (`<S²>` = 6) when a schedule is switched on, and stays there through 22 clean sweeps.
 Block2 at the same bond dimension, forced to `SymmetryTypes.SZ` so it has the same freedom to
 leave the singlet, does not — same schedule, `<S²>` = 0, slightly improved. The two engines
-agree to 3e-04 on this cell without noise. `examples/qops/restart_trap_sweep.py` reruns the
+agree to 3e-04 on this cell without noise. `examples/compop/restart_trap_sweep.py` reruns the
 comparison (`NOISE=1e-3,1e-3,...`) and reports the trial's own on-H energy as its own column, so
 a trapped precondition cannot be misread as a restart effect again.
 
@@ -368,7 +368,7 @@ available: it catches the septet traps above, but the OH trap sits at the correc
 `<S²>` = 0.75 throughout.
 
 The interactive counterpart is
-[examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py) — run a
+[examples/compop/convergence_ladder.py](../examples/compop/convergence_ladder.py) — run a
 bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two runs with
 `--json` / `--baseline` to tell whether an escaping method actually escapes.
 
@@ -378,7 +378,7 @@ bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two ru
   ([test_approx_schedule.py](../tests/python/test_approx_schedule.py)). `test_contract.py`
   proves `approx_kernel` exists and binds; nothing proved it was *cheaper*. A solver whose
   `approx_kernel` quietly ran the full schedule passes every existing test and every energy
-  assertion — it is just slower, in the inner loop of every CASSCF. A stub `_dmrg_qops`
+  assertion — it is just slower, in the inner loop of every CASSCF. A stub `_compop`
   records the exact `compute(...)` each entry point issues (the only way to observe `e_conv`,
   which is not stored anywhere), and a real solve at `max_bond = 24` confirms fewer sweeps is
   less work. It also pins the `tol` arithmetic, which reads backwards: pyscf passes
@@ -426,7 +426,7 @@ process holding device memory. The two paths agree on the energy to 1.4e-14, ins
 `< 1e-10` GPU-vs-CPU tolerance the layered-oracle discipline specifies.
 
 `gpu` is deliberately **not** a constructor keyword — it is hardcoded `self.gpu = True` and
-passed explicitly to the engine rather than left to `DMRG_QOPS_GPU`, which several session
+passed explicitly to the engine rather than left to `COMPOP_GPU`, which several session
 code paths ignore. There is no `gpu` key in the `tuning` table either, so the only way to
 reach the CPU executor is to assign the attribute by hand, which is what the control arm of
 that gate does and the one legitimate use.
@@ -521,7 +521,7 @@ unrestricted both. On stretched N₂/6-31G CAS(10e,8o) at `max_bond = 24`, the t
 Every RDM and entropy comes back in **your** orbital order, so this is a drop-in change;
 `ab_ovlp` is the one input that goes the other way and the solver permutes it in for you. See
 [docs/pyscf.qmd](../docs/pyscf.qmd) for the trade between the two sources, and
-`examples/qops/reorder_vs_block2.py` for the Block2 cross-check.
+`examples/compop/reorder_vs_block2.py` for the Block2 cross-check.
 
 ### MPS restart across macroiterations
 
@@ -541,7 +541,7 @@ On N₂/cc-pVDZ CAS(10,10) at 1.6 Å, `max_bond = 64`, 8 macroiterations: **462 
 
 It is **off by default because on a hard cell the trial costs accuracy.** A trial decides which
 basin a noiseless sweep settles into (issue #5), so it changes *where* a run converges, not just
-how fast it gets there. `examples/qops/restart_trap_sweep.py` measures that directly — converge
+how fast it gets there. `examples/compop/restart_trap_sweep.py` measures that directly — converge
 on `H`, rotate the orbitals, solve `H'` cold and from a trial, compare both to the rotation-invariant
 exact energy. Over ten cells including every documented trap: 6 identical, 1 trapped identically
 either way (stretched N₂/STO-3G at +5.4e-02, ⟨S²⟩ = 12 — a septet), and **3 where the trial run
@@ -767,7 +767,7 @@ never the trial energy (`test_ci_trial.test_the_trial_is_blind_to_the_eq13_phase
 an invariant). The numpy energy check above is the only place that error is ever visible.
 
 Gates: `ctest -R ci_to_mps` for the decomposition (pure numpy — neither a GPU nor the built
-extension), `ctest -R qops_trial` for the engine side (no pyscf), and `test_ci_trial.py` for the
+extension), `ctest -R compop_trial` for the engine side (no pyscf), and `test_ci_trial.py` for the
 join.
 
 ### Storing an MPS
@@ -1084,10 +1084,10 @@ extra. `ctest -R mps_dets_mpi` runs `comm=` at 2 and 3 ranks against the serial 
 `project()` re-optimizes a retained MPS at a new `max_bond`, up or down, resuming with **no
 warm-up** — the first sweep's decimation performs the projection and the rest re-optimize —
 so a ladder costs one warm-up in total rather than one per rung. It lives on the engine
-session, `_dmrg_qops.Dmrg`, and **there is deliberately no `DMRGCI.project()`**:
+session, `_compop.Dmrg`, and **there is deliberately no `DMRGCI.project()`**:
 
 ```python
-import numpy, _dmrg_qops as q
+import numpy, _compop as q
 from pyscf import ao2mo
 
 h1e, ecore = mc.get_h1eff()                                  # ONCE — see below
@@ -1118,7 +1118,7 @@ direction: ramping up carries a trap on stretched N2/cc-pVDZ CAS(10,10) (32 → 
 where a cold M=64 run lands in a septet 5.4e-02 high while the projected ladder reaches exact
 CI. Both are gated in
 [test_project_ladder.py](../tests/python/test_project_ladder.py). Compare the two before
-trusting either — [examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py)
+trusting either — [examples/compop/convergence_ladder.py](../examples/compop/convergence_ladder.py)
 does exactly that as its `cold` and `ramp` strategies.
 
 **These describe whatever state the sweep retained, so validate the state first.** All three
@@ -1250,7 +1250,7 @@ energy-reconstruction invariant before trusting a gradient; the snippet is in §
 running a different interpreter than the one you installed into. Check with
 `python -c "import sys; print(sys.executable)"`.
 
-**`ImportError: _dmrg_qops is not importable`** — step 1 was skipped or the `.so` is
+**`ImportError: _compop is not importable`** — step 1 was skipped or the `.so` is
 elsewhere. The message lists every directory that was searched. Note that a *sandboxed* or
 container build can report success while leaving no artifact behind: confirm with
 `ls build/*.so` before believing it.
@@ -1260,7 +1260,7 @@ its signature is `DMRGCI(mol=None, max_bond=1000, e_conv=1e-7, ...)`, so that ca
 means `max_bond=6, e_conv=8`. For "6 orbitals, 8 electrons" you want
 `DMRGCASCI(mf, 6, 8)`.
 
-**`NotImplementedError: the qops engine is single-root`** — `nroots > 1`, `state_average_()`
+**`NotImplementedError: the compop engine is single-root`** — `nroots > 1`, `state_average_()`
 and `state_specific_()` are out of scope, as are `trans_rdm12` and NEVPT2. **But
 `state_average_mix_()` with one root per solver does work**, and is the supported way to get
 several states: give it one `DMRGCI` per spin sector, each left at `nroots = 1`, and PySCF
@@ -1284,14 +1284,14 @@ the gate table in [docs/api.md](../docs/api.md). Tristate gates (`ab_offload`,
 
 **Where do the temporary files go, and what do I clean up after a killed job?** Two places.
 
-*The OOC pages* — one directory per session, `qops_ooc_<host>_<pid>_<8hex>/`, holding every
+*The OOC pages* — one directory per session, `compop_ooc_<host>_<pid>_<8hex>/`, holding every
 renormalized block (`blk_L_*.bin`, `blk_R_*.bin`) plus the A/B spill. Many GB at production
 sizes. Its root is resolved by this interface as
 
 | order | source |
 |---|---|
 | 1 | an explicit `DMRGCI(..., scratch_dir=...)` |
-| 2 | `$DMRG_QOPS_SCRATCH` |
+| 2 | `$COMPOP_SCRATCH` |
 | 3 | **`pyscf.lib.param.TMPDIR + "/dmrg"`** — i.e. `$PYSCF_TMPDIR` → `$TMPDIR` → `/tmp` |
 
 `mc.fcisolver.resolved_scratch_dir()` returns it and `dump_flags()` prints it. Note the
@@ -1305,7 +1305,7 @@ a node failure never runs it, and the directory survives:
 
 ```bash
 find "$(python -c 'import gpu_dmrg_scf as g; print(g.default_scratch_root())')" \
-     -maxdepth 1 -name 'qops_ooc_*' -type d -printf '%T@ %p\n' | sort -n
+     -maxdepth 1 -name 'compop_ooc_*' -type d -printf '%T@ %p\n' | sort -n
 ```
 
 The name carries the PID, so `ps -p <pid>` distinguishes a live run from a corpse. The random
@@ -1321,7 +1321,7 @@ point, but nothing reaps it and the name does not say which molecule it belongs 
 find "${PYSCF_TMPDIR:-/tmp}" -maxdepth 1 -name 'dmrgscf-*' -user "$USER" -mtime +1 -delete
 ```
 
-**`DMRG_QOPS_WARMUP_BD` seems to be ignored.** It is, through this interface. `warmup_bond`
+**`COMPOP_WARMUP_BOND` seems to be ignored.** It is, through this interface. `warmup_bond`
 travels on `compute()` rather than the constructor and `DMRGCI` always passes it explicitly,
 so the explicit kwarg wins over the environment default every time. Set
 `solver.warmup_bond` instead — and see the next entry for what it defaults to.
@@ -1417,7 +1417,7 @@ assert abs(e_rec - mc.e_tot) < max(1e-9, 50 * mc.fcisolver.discarded_weight())
 ```
 
 Both sides of the old BeH2 CAS(4,4) bracket (bond 12 vs 16, same integrals) are now permanent
-C++ gates in `qops_rdm`, together with Li/def2-SVP CAS(5,3); the four atoms in
+C++ gates in `compop_rdm`, together with Li/def2-SVP CAS(5,3); the four atoms in
 `tests/python/test_rdm1s.py` are the Python-side regression. See
 [examples/python/spin_multiplicities.py](../examples/python/spin_multiplicities.py),
 which runs the check on every row.
@@ -1432,7 +1432,7 @@ energy-reconstruction invariant above does **not**
 detect it: a trapped state is perfectly self-consistent, so the residual stays at O(dw). Two
 things do, and neither needs a reference energy — `measure_s2()`, since the trapped states
 here are septets reached from a 2Sz = 0 request, and a second run at a different
-`warmup_bond`. [examples/qops/convergence_ladder.py](../examples/qops/convergence_ladder.py)
+`warmup_bond`. [examples/compop/convergence_ladder.py](../examples/compop/convergence_ladder.py)
 runs both as a ladder.
 
 **Which GPU is it using?** `mc.fcisolver.dump_flags()` prints the *resolved* device.

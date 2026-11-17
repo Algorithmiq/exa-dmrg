@@ -5,12 +5,12 @@
 #include <cmath>
 #include <cstdio>
 
-#include "common/symmetry.hpp"
-#include "common/wigner.hpp"
+#include "compop/core/symmetry.hpp"
+#include "compop/core/wigner.hpp"
 #include "su2_ref.hpp"
 #include "test_util.hpp"
 
-using namespace dmrg;
+using namespace compop;
 
 namespace {
 

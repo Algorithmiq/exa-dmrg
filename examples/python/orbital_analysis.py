@@ -100,7 +100,7 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
 # ------------------------------------------------------------------------ Fiedler ordering
 #
 # The ordering algebra is not redefined here. It ships in `python/gpu_dmrg/utils.py` and is what
-# `DMRGCI.reorder` uses, gated against Block2 by `examples/qops/reorder_vs_block2.py` and by
+# `DMRGCI.reorder` uses, gated against Block2 by `examples/compop/reorder_vs_block2.py` and by
 # `tests/python/test_orbital_reordering.py`. An example that carried its own copy would be
 # demonstrating something other than what the solver does.
 #

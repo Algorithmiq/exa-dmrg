@@ -1,6 +1,6 @@
 """Take the engine's converged state out and measure it: `export_state()` / `from_engine()`.
 
-    OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build python 06-export_the_engine_state.py
+    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build python 06-export_the_engine_state.py
 
 Needs a GPU. `export_isometries()` gives a basis (see 02); `export_state()` adds the retained two-site
 centre, so what comes back is the wavefunction and `to_fcivec()` works on it.
@@ -20,7 +20,7 @@ import sys
 
 import numpy
 from gpu_dmrg.mps_state import Mps
-from gpu_dmrg.utils import _import_qops, cuda_device_count
+from gpu_dmrg.utils import _import_compop, cuda_device_count
 from pyscf import ao2mo, fci, gto, lib, scf
 from pyscf.fci import direct_spin1
 
@@ -32,7 +32,7 @@ if not cuda_device_count():
         "back to CPU stubs (issue #19)."
     )
     sys.exit(0)
-q = _import_qops()
+q = _import_compop()
 
 mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()

@@ -20,9 +20,9 @@ Every multi-rank gate in tests/CMakeLists.txt goes through this. It does three t
 
 Multi-node is not tied to one batch system. Two mechanisms cover the field: a resource-manager
 launcher that knows the allocation on its own (srun), and a hostfile handed to mpirun or mpiexec,
-which is what PBS, LSF and a bare cluster provide (DMRG_TEST_HOSTFILE names one directly). The
+which is what PBS, LSF and a bare cluster provide (GPU_DMRG_TEST_HOSTFILE names one directly). The
 candidates are probed in order, so a site whose flag spellings differ falls through to the next
-rather than failing the gate, and DMRG_TEST_MULTINODE=srun|hostfile forces one.
+rather than failing the gate, and GPU_DMRG_TEST_MULTINODE=srun|hostfile forces one.
 
 It still usually skips, because a cross-node layout has to be created from outside a container
 (`srun` wraps `singularity exec`, and an image ships no Slurm client), so a gate running inside
@@ -63,8 +63,8 @@ def _int_env(*names):
 
 
 # Where a batch system leaves the list of nodes this job owns, one host per line. Checked in
-# order, and DMRG_TEST_HOSTFILE first so a site with none of the others can still say what to use.
-HOSTFILE_ENV = ("DMRG_TEST_HOSTFILE", "PBS_NODEFILE", "LSB_DJOB_HOSTFILE", "HOSTFILE")
+# order, and GPU_DMRG_TEST_HOSTFILE first so a site with none of the others can still say what to use.
+HOSTFILE_ENV = ("GPU_DMRG_TEST_HOSTFILE", "PBS_NODEFILE", "LSB_DJOB_HOSTFILE", "HOSTFILE")
 
 # Node counts the same systems export, for the case where the hostfile is absent but a count is
 # not. Slurm exports a count and a compressed nodelist that only `scontrol` can expand, which is
@@ -121,9 +121,9 @@ def multinode_launches(np_, nodes, launcher):
     returned in preference order and probed by the caller, so a site whose flag spellings differ
     falls through to the next rather than failing the gate.
 
-    DMRG_TEST_MULTINODE=srun|hostfile forces one mechanism.
+    GPU_DMRG_TEST_MULTINODE=srun|hostfile forces one mechanism.
     """
-    want = os.environ.get("DMRG_TEST_MULTINODE", "").strip().lower()
+    want = os.environ.get("GPU_DMRG_TEST_MULTINODE", "").strip().lower()
     per_node = -(-np_ // nodes)  # ceil, so an uneven split still fills
     out = []
 
@@ -138,7 +138,7 @@ def multinode_launches(np_, nodes, launcher):
         srun = ["srun", "--nodes=%d" % nodes, "--ntasks=%d" % np_, "--ntasks-per-node=%d" % per_node, "--label"]
         # Site-specific and overridable; an empty value asks srun for its own default rather than
         # forcing a PMI flavour that may not be built in.
-        pmi = os.environ.get("DMRG_TEST_SRUN_MPI", "pmix_v3")
+        pmi = os.environ.get("GPU_DMRG_TEST_SRUN_MPI", "pmix_v3")
         out.append(srun + (["--mpi=%s" % pmi] if pmi else []))
 
     path, _ = hostfile()

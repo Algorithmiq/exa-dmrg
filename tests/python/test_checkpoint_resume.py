@@ -47,9 +47,9 @@ class CheckpointResume(unittest.TestCase):
 
     @classmethod
     def session(cls, tag):
-        import _dmrg_qops
+        import _compop
 
-        return _dmrg_qops.Dmrg(*cls.args, gpu=True, ooc=True, scratch_dir=os.path.join(cls.tmp.name, "scr_" + tag))
+        return _compop.Dmrg(*cls.args, gpu=True, ooc=True, scratch_dir=os.path.join(cls.tmp.name, "scr_" + tag))
 
     def split(self, first, side):
         """`first` sweeps with checkpoints, then the remaining 4 - first from the saved chain."""

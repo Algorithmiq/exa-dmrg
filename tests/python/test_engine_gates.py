@@ -262,7 +262,7 @@ class TestGatePlumbing(unittest.TestCase):
     def test_warmup_bond_is_not_an_engine_kwarg(self):
         """It travels on `compute()`, not the constructor. Stated as a test because the
         consequence is surprising: the interface always passes it explicitly, so the
-        DMRG_QOPS_WARMUP_BD environment default can never take effect through DMRGCI."""
+        COMPOP_WARMUP_BOND environment default can never take effect through DMRGCI."""
         self.assertNotIn("warmup_bond", self.solver(warmup_bond=4)._engine_kwargs())
 
     @requires_engine
@@ -291,8 +291,8 @@ class TestGatePlumbing(unittest.TestCase):
             sol = self.solver(ooc=True, scratch_dir=scratch)
             sol.kernel(h1e, eri, NCAS, NELECAS, ecore=ecore)
             entries = os.listdir(scratch)
-            self.assertEqual(len(entries), 1, "expected one qops scratch subdirectory, got %r" % (entries,))
-            self.assertTrue(entries[0].startswith("qops_ooc_"))
+            self.assertEqual(len(entries), 1, "expected one compop scratch subdirectory, got %r" % (entries,))
+            self.assertTrue(entries[0].startswith("compop_ooc_"))
             self.assertTrue(
                 os.listdir(os.path.join(scratch, entries[0])), "scratch subdirectory is empty — nothing was paged"
             )
@@ -376,8 +376,8 @@ class TestIntegralReproducibility(unittest.TestCase):
 _PROBE = """
 import sys, numpy
 from pyscf import gto, mcscf, scf
-from gpu_dmrg_scf import DMRGCI, _import_qops
-q = _import_qops()
+from gpu_dmrg_scf import DMRGCI, _import_compop
+q = _import_compop()
 mol = gto.M(atom='N 0 0 0; N 0 0 1.1', basis='sto-3g', verbose=0)
 mf = scf.RHF(mol); mf.verbose = 0; mf.kernel()
 mc = mcscf.CASCI(mf, 6, 6); mc.verbose = 0
@@ -396,7 +396,7 @@ print('RESULT %%.17g %%.6f %%.6f' %% (e, q.gpu_vram_peak_mib(), q.gpu_pool_peak_
 class TheGpuPathIsActuallyTaken(unittest.TestCase):
     """Does the shipped configuration reach the GPU, or is it quietly on the CPU executor?
 
-    Worth a gate because the demotion is SILENT by construction. `dmrg_qops.cpp:827` reads
+    Worth a gate because the demotion is SILENT by construction. `driver.cpp:827` reads
     `use_gpu = opts.gpu && cuda_available()`, so a build without CUDA, a broken driver or a
     hidden `CUDA_VISIBLE_DEVICES=` gives correct energies on the CPU block-sparse executor
     with no warning — and that executor is the deliberate fallback *and* the correctness
@@ -437,7 +437,7 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
 
     def test_the_shipped_configuration_allocates_device_memory(self):
         """`gpu` is hardcoded True in `__init__` and passed explicitly rather than left to
-        `DMRG_QOPS_GPU`, which several session code paths ignore. This is the evidence that
+        `COMPOP_GPU`, which several session code paths ignore. This is the evidence that
         the flag does something: a fresh process running one default solve must come out
         with a non-zero device high-water mark."""
         self.assertGreater(

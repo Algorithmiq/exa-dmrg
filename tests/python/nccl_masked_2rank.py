@@ -5,7 +5,7 @@
     srun --mpi=pmix_v3 -n 2 python tests/python/nccl_masked_2rank.py
 
 Covers the masked way of binding one GPU to each rank. There are two: hand the engine an ordinal
-(`DMRG_QOPS_DEVICE` or `gpu_device`, whole node visible), or mask the node down
+(`COMPOP_GPU_DEVICE` or `gpu_device`, whole node visible), or mask the node down
 (`CUDA_VISIBLE_DEVICES=$LOCAL_RANK`, one card visible, always ordinal 0). Launchers and container
 runtimes commonly do the second, and this is the only configuration that separates the two keys
 the engine can use to tell one rank's device from another's.
@@ -46,7 +46,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
 # every rank fell back to '0', masked onto the same card, and the gate self-skipped: green,
 # having tested nothing, on the one launcher a Slurm site uses.
 #
-# Importing utils here touches neither libcuda nor mpi4py nor _dmrg_qops at module scope
+# Importing utils here touches neither libcuda nor mpi4py nor _compop at module scope
 # (utils.py:12-16 states that as a rule), so it does not break the invariant below. -1 means no
 # launcher variable at all, and the np gate below skips anyway.
 from gpu_dmrg.utils import local_rank
@@ -56,7 +56,7 @@ from gpu_dmrg.utils import local_rank
 # and infers the box from the bus ids, and two ranks reporting distinct cards is the claim.
 os.environ["CUDA_VISIBLE_DEVICES"] = str(max(local_rank(), 0))
 
-from _common import cuda_device_count, qops_importable
+from _common import compop_importable, cuda_device_count
 from mpi4py import MPI
 
 COMM = MPI.COMM_WORLD
@@ -96,17 +96,17 @@ def main():
     # different cards is the configuration under test. Anything else is not this gate's business.
     bus = device_pci_bus_id(0) if cuda_device_count() >= 1 else ""
     buses = COMM.allgather(bus)
-    ready = 1 if (bus and len(set(buses)) == SIZE and qops_importable()) else 0
+    ready = 1 if (bus and len(set(buses)) == SIZE and compop_importable()) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
         say(
             "SKIP: needs one distinct masked CUDA device per rank and an importable "
-            "_dmrg_qops (this launch sees %s)." % (buses,)
+            "_compop (this launch sees %s)." % (buses,)
         )
         return 0
 
     say("masked bus ids: %s" % (buses,))
 
-    import _dmrg_qops as q
+    import _compop as q
     from gpu_dmrg_scf import DMRGCI
     from pyscf import gto, mcscf, scf
 

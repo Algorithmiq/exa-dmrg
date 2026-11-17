@@ -27,7 +27,7 @@ Two adaptations forced by scope, plus a note on what these four cases now gate:
   Hamiltonians. Instead each case *asserts* ⟨S²⟩ against the expected `S(S+1)` — for these
   S-state ground states the lowest state at the target Sz already has the target
   multiplicity, and this proves it instead of assuming it. That check is only possible
-  because qops measures ⟨S²⟩; dmrgscf returns the exact value by construction (Block is
+  because compop measures ⟨S²⟩; dmrgscf returns the exact value by construction (Block is
   SU(2)-adapted) and so cannot make the same assertion.
 """
 

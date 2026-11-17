@@ -13,7 +13,7 @@ both are gitignored at the repo root, but the script runs from anywhere, so a sc
 directory is what keeps them out of the tree you happen to be standing in:
 
     mkdir -p /tmp/dmrgscf-h8 && cd /tmp/dmrgscf-h8
-    OMP_NUM_THREADS=4 QOPS_MODULEPATH=<repo>/build \\
+    OMP_NUM_THREADS=4 COMPOP_MODULEPATH=<repo>/build \\
         python -u <repo>/examples/python/dmrgscf_h8.py
 
 ``PYTHONPATH`` is not needed — the script adds ``<repo>/python`` to ``sys.path``

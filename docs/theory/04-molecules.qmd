@@ -20,7 +20,7 @@ $\hat P = (-1)^{\hat N}$ measures whether the site holds an even or odd number o
 
 ::: {.callout-note title="In the code"}
 `make_site_operators()` in
-[`src/common/site.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/common/site.cpp)
+[`src/compop/core/site.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/site.cpp)
 builds each of the three operators once, as a literal dense 4×4 matrix over
 $\{|0\rangle, |{\uparrow}\rangle, |{\downarrow}\rangle, |{\uparrow\downarrow}\rangle\}$
 (`SiteOperators`). Every dot-site factor the engine ever contracts is one of these matrices
@@ -53,7 +53,7 @@ $q$-sectors. Two consequences:
 
 ::: {.callout-note title="In the code"}
 The label @eq-qn is the `SZ` struct of
-[`include/qops/blocksparse.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/blocksparse.hpp)
+[`include/compop/core/blocksparse.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blocksparse.hpp)
 — the sector key of every basis and operator block (chapter 6). The target sector is fixed
 once, from the electron count and $2S_z$ the user passes to the `Dmrg` session, and enters
 the algorithm only through the wavefunction's allowed-block structure (chapter 6): no
@@ -86,8 +86,8 @@ The string of @eq-jw never exists as a stored operator. Because $\hat P$ is sect
 it is applied as a set of per-block sign flips (`bs_diag_mul_left` / `bs_diag_mul_right`,
 or a sign folded into a GEMM weight — chapter 6 gives the block-scaling rules). Against the
 sign-error risk the engine (a) normal-orders every operator string once, at a single site
-([`rdm_eval`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/rdm.cpp) in
-`src/qops/rdm.cpp` illustrates the pattern most clearly), and (b) gates every operator
+([`rdm_eval`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/rdm.cpp) in
+`src/compop/measure/rdm.cpp` illustrates the pattern most clearly), and (b) gates every operator
 family element-wise against exact diagonalization in the test suite.
 :::
 

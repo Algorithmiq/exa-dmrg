@@ -268,7 +268,7 @@ def ci_encoding(dets: Dets, ncas: int, verbose: bool = False) -> tuple[np.ndarra
 
 
 # Sector order within a bond. Ascending (N, -2Sz), which on a single orbital reproduces QLOC —
-# and therefore the engine's kSiteQN (include/qops/blocksparse.hpp) — exactly. That is not
+# and therefore the engine's kSiteQN (include/compop/core/blocksparse.hpp) — exactly. That is not
 # cosmetic: the last bond of the chain has to line up index-for-index with the 4-state basis
 # `init_renorm_block` builds, or the trial cannot be chained onto it. See mps_env_isometries.
 def _qkey(q: QN) -> QN:
@@ -299,7 +299,7 @@ def dets_to_mps(
                each row of ``dets``.
         Dmax:  HARD bond-dimension cap; ``None`` keeps every state above ``tol``.
                THIS IS THE TRIAL RUN'S STARTING BOND DIMENSION, not just a conversion detail:
-               ``run_dmrg_qops``' trial-start path takes each ``CenvBc[k]`` verbatim instead of
+               ``run_dmrg``' trial-start path takes each ``CenvBc[k]`` verbatim instead of
                deriving it from a block-H eigenbasis, so the chain's bond dimensions ARE the
                warm-up's environment dimensions and ``warmup_bond`` is bypassed entirely.
         tol:   singular values at or below this are discarded.

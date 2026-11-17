@@ -45,7 +45,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from mpi4py.MPI import Comm
     from quimb.tensor import MatrixProductState
 
-# The engine handle: a nanobind class out of the CMake-built `_dmrg_qops`, a build artifact and
+# The engine handle: a nanobind class out of the CMake-built `_compop`, a build artifact and
 # so not importable at type-check time either. Same reasoning as `Session` in scf.py.
 Session = Any
 
@@ -62,8 +62,8 @@ ENGINE = "engine"
 """`Dmrg.export_state()` through `Mps.from_engine`: the centre travels with it, so it measures."""
 
 # Where the centre comes from, since that is the difference between the two engine origins.
-# `QopsSession::export_isometries` returns `st_.CenvBc[k]` for k = 1..K-2, which is a basis;
-# `QopsSession::export_state` (src/qops/session.cpp) adds `st_.psi0` — the retained two-site
+# `Session::export_isometries` returns `st_.CenvBc[k]` for k = 1..K-2, which is a basis;
+# `Session::export_state` (src/compop/api/session.cpp) adds `st_.psi0` — the retained two-site
 # centre — plus the basis its indices live in, and says which side the last sweep half left
 # fresh. `from_engine` takes that side, re-gauging it when it is the system one.
 #
@@ -464,9 +464,9 @@ class Mps:
         ``other`` is an `Mps`, a `Dmrg`, or an ``export_state()`` dict. On the current device
         when there is one, ``gpu=False`` for the host. Signed and not normalized.
         """
-        from .utils import _import_qops
+        from .utils import _import_compop
 
-        return float(_import_qops().overlap(self, other, gpu=gpu))
+        return float(_import_compop().overlap(self, other, gpu=gpu))
 
     def to_quimb(self) -> MatrixProductState:
         """A `quimb.tensor.MatrixProductState` of symmray fermionic arrays (`mps_quimb`)."""

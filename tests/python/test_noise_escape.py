@@ -70,7 +70,7 @@ class OhTrapBand(unittest.TestCase):
         cls.h1e, cls.g2e, cls.ecore, cls.e_casci = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
 
     def _run(self, bd, noise, tuning=None):
-        import _dmrg_qops as q
+        import _compop as q
 
         d = q.Dmrg(self.h1e, self.g2e, self.ecore, 7, 1, gpu=True, n_threads=1, tuning=tuning)
         try:
@@ -124,7 +124,7 @@ class O2ExcitedStateTrap(unittest.TestCase):
     """
 
     def test_noise_leaves_the_excited_state(self):
-        import _dmrg_qops as q
+        import _compop as q
 
         h1e, g2e, ecore, e_casci = _cas_ints("O 0 0 0; O 0 0 1.21", "sto-3g", 2, 6, 8)
         d = q.Dmrg(h1e, g2e, ecore, 8, 2, gpu=True, n_threads=1)
@@ -159,7 +159,7 @@ class EConvWaitsOutTheSchedule(unittest.TestCase):
     """
 
     def _sweeps(self, e_conv):
-        import _dmrg_qops as q
+        import _compop as q
 
         h1e, g2e, ecore, e_casci = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
         d = q.Dmrg(h1e, g2e, ecore, 7, 1, gpu=True, n_threads=1)

@@ -1,6 +1,6 @@
 """Start a fresh DMRG run from a stored MPS: the file is a starting guess, not a result.
 
-    OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build python 05-start_a_run_from_a_file.py
+    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build python 05-start_a_run_from_a_file.py
 
 Needs a GPU. What you should see: one sweep from the file lands closer to the converged energy
 than one cold sweep. Only the isometries travel -- the renormalized operator blocks are always
@@ -21,7 +21,7 @@ import tempfile
 import numpy
 from gpu_dmrg.ci_to_mps import cisd_dets
 from gpu_dmrg.mps_state import Mps
-from gpu_dmrg.utils import _import_qops, cuda_device_count
+from gpu_dmrg.utils import _import_compop, cuda_device_count
 from pyscf import ao2mo, ci, gto, lib, scf
 
 M = 32
@@ -32,7 +32,7 @@ if not cuda_device_count():
         "back to CPU stubs (issue #19)."
     )
     sys.exit(0)
-q = _import_qops()
+q = _import_compop()
 
 mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()

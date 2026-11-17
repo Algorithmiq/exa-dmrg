@@ -22,7 +22,7 @@ to disk.
 ## Out-of-core paging
 
 With `ooc=True`, each rank owns a private scratch directory (under `scratch_dir`,
-`DMRG_QOPS_SCRATCH`, or `TMPDIR`, named by host, process id and a random token so nodes on
+`COMPOP_SCRATCH`, or `TMPDIR`, named by host, process id and a random token so nodes on
 a shared filesystem and leftovers of crashed runs never collide) that is deleted when the
 session ends. Four kinds of state are paged:
 
@@ -44,10 +44,10 @@ which halves the serialized bytes — the avoided volume is reported by the `[pq
 
 ::: {.callout-note title="In the code"}
 `BlockPager`
-([`src/qops/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/block_pager.cpp))
+([`src/compop/store/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/block_pager.cpp))
 owns the scratch directory and the file formats (`blk_L_<i>.bin`, `Cs_<b>.bin`,
 `Gf_<b>.bin`, `ab_L_<i>.bin`, …). `AsyncOoc`
-([`src/qops/async_ooc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/async_ooc.cpp))
+([`src/compop/store/async_ooc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/async_ooc.cpp))
 adds the save/load worker threads. The sweep driver wires them through small closures (`saveL`, `ensureR`,
 `freeL`, `saveFreeCs`, …) at the paging hooks visible in the sweep loops of chapter 3.
 :::
@@ -75,18 +75,18 @@ therefore redundant while the stash lives. The offload exploits this exactly:
 
 The offload is exact and bit-identical: it moves bytes, never approximates. It activates
 automatically when its premises hold — GPU path, out-of-core enabled, mode B — and is
-controlled by `ab_offload` (`DMRG_QOPS_AB_OFFLOAD`, −1 auto / 0 kill switch / 1 force). Two
+controlled by `ab_offload` (`COMPOP_AB_OFFLOAD`, −1 auto / 0 kill switch / 1 force). Two
 consistency rules protect it: consumers must read dimensions through the virtual accessors
 (`brows`/`bcols` — a stub's stored blocks have the wrong shape), and a host-Davidson
 fallback at a stubbed bond throws rather than silently read stub bytes as operator values.
 
 ::: {.callout-note title="In the code"}
 The stub writer is `bs_to_stub`
-([`src/qops/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/blocksparse.cpp)),
+([`src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/blocksparse.cpp)),
 the spill/stub step `spill_ab`
-([`src/qops/qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/qops.cpp))
+([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp))
 — gated on a successful stash, all-or-nothing per growth — and the background writer
-`AbWriter` ([`src/qops/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/block_pager.cpp)).
+`AbWriter` ([`src/compop/store/block_pager.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/block_pager.cpp)).
 Rehydration is `hydrate_ab` → `BlockPager::load_ab` in the sweep driver, gated by the
 stash-coverage checks (`covL`/`covR`). The `ab_stub` flag on `RenormBlock` marks a stubbed
 block.
@@ -108,9 +108,9 @@ retain it and resident memory would ratchet upward.
 
 | concept | function / type | file |
 |---|---|---|
-| scratch + file formats | `BlockPager`, `ooc_scratch_root`, `unique_scratch_suffix` | `src/qops/block_pager.cpp` |
-| async paging | `AsyncOoc` (save/load workers, `prefetch`, `bump_save`) | `src/qops/async_ooc.cpp` |
-| paging hooks | `saveL`/`ensureL`/`freeL`/`saveFreeCs`/… closures | `src/qops/dmrg_qops.cpp` |
-| stub format | `bs_to_stub`, `vrows`/`vcols`, `velems` | `src/qops/blocksparse.cpp` |
-| spill + rehydration | `spill_ab`, `AbWriter`, `hydrate_ab` / `load_ab` | `src/qops/qops.cpp`, `src/qops/block_pager.cpp`, `src/qops/dmrg_qops.cpp` |
-| in-bond releases | fh release in `ensure_gpu_bs`, `on_sources_done`, `malloc_trim` | `src/qops/comp_plan.cpp`, `src/qops/qops.cpp`, `src/qops/dmrg_qops.cpp` |
+| scratch + file formats | `BlockPager`, `ooc_scratch_root`, `unique_scratch_suffix` | `src/compop/store/block_pager.cpp` |
+| async paging | `AsyncOoc` (save/load workers, `prefetch`, `bump_save`) | `src/compop/store/async_ooc.cpp` |
+| paging hooks | `saveL`/`ensureL`/`freeL`/`saveFreeCs`/… closures | `src/compop/sweep/driver.cpp` |
+| stub format | `bs_to_stub`, `vrows`/`vcols`, `velems` | `src/compop/core/blocksparse.cpp` |
+| spill + rehydration | `spill_ab`, `AbWriter`, `hydrate_ab` / `load_ab` | `src/compop/store/renorm_block.cpp`, `src/compop/store/block_pager.cpp`, `src/compop/sweep/driver.cpp` |
+| in-bond releases | fh release in `ensure_gpu_bs`, `on_sources_done`, `malloc_trim` | `src/compop/matvec/comp_plan.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/sweep/driver.cpp` |

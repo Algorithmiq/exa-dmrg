@@ -26,9 +26,9 @@ Do not confuse it with `project()`, its mirror image:
     restart()   keeps the isometries,      changes the Hamiltonian      -> CASSCF
 
 Run it (``PYTHONPATH`` is not needed for the interface — the script adds ``<repo>/python`` to
-``sys.path`` itself; ``QOPS_MODULEPATH`` points at the CMake build directory):
+``sys.path`` itself; ``COMPOP_MODULEPATH`` points at the CMake build directory):
 
-    OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build \\
+    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build \\
         python -u <repo>/examples/python/mps_restart.py
 
 OMP_NUM_THREADS=1 is not a performance suggestion: `get_h1eff()` is not byte-reproducible
@@ -51,7 +51,7 @@ import numpy
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
 
 import gpu_dmrg_scf
-from gpu_dmrg.utils import _import_qops
+from gpu_dmrg.utils import _import_compop
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
 # Defaults sized to run in ~2 minutes while still showing the effect. The cell is stretched on
@@ -81,7 +81,7 @@ print()
 # `Dmrg.restart` directly, so the mechanism is visible without CASSCF in the way. Converge
 # once, then hand the same session a rotated Hamiltonian and let it reuse the chain.
 
-q = _import_qops()
+q = _import_compop()
 
 mc = mcscf.CASCI(mf, NCAS, NELECAS)
 with lib.with_omp_threads(1):  # issue #6, see the module docstring

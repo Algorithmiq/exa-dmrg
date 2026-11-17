@@ -53,7 +53,7 @@ matrices never reach the GPU — they exist only inside $w$.
 ::: {.callout-note title="In the code"}
 The $\mu$-term list (`CompH::mu`, entries of type `Quad` with the four operator pointers)
 comes from `build_comp` (chapter 5). `CompBatched::build`
-([`src/qops/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp.cpp))
+([`src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp.cpp))
 expands it over the dot transitions (`dot_transitions`) into the flat `CompBatched::Term`
 list — `{c1, c2, c1p, c2p, w, OL, OR, hc, odd, owner}` — stable-sorted by output channel.
 `OL`/`OR` equal to `nullptr` encode identity factors. Under MPI each rank executes only its
@@ -86,14 +86,14 @@ carries signs, $\pm 1$.)
 
 ::: {.callout-note title="In the code"}
 The GPU plan `GpuCompBsPlan`
-([`include/qops/cuda_comp.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/cuda_comp.hpp))
+([`include/compop/matvec/cuda_comp.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/cuda_comp.hpp))
 holds the three stages as flat descriptor arrays: `G1` (stage-1 GEMMs into the packed $U$
 buffer), `G2` (stage-2 GEMMs into $V$), `Red` (the weighted reduction
 $\sigma[\text{dst}] \mathrel{+}= \zeta \cdot V[\text{src}]$, with `from_u` marking
 identity-$O^L$ terms). It is built once per bond by `CompBatched::make_gpu_comp_plan_bs`
-([`src/qops/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp_plan.cpp))
+([`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp))
 and executed by `GpuCompBs`
-([`src/qops/cuda_comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/cuda_comp_bs.cu)).
+([`src/compop/matvec/cuda_comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/cuda_comp_bs.cu)).
 The CPU reference `CompBatched::apply_bs` performs the identical contraction on the host and
 is the bit-exact oracle. `apply_bs_via_plan` replays the *plan* on the CPU, chunk by chunk,
 to validate that plan and reference agree before the device ever runs it.
@@ -154,15 +154,15 @@ sources are the already-uploaded $A/B$ blocks. Two execution modes exist:
 ::: {.callout-note title="In the code"}
 `build_comp` emits the forming recipes as `CompFormRed` lists (`CompH::comp_forms`), one per
 shell output block. `wire_device_forming` in
-[`src/qops/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp_plan.cpp)
+[`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp)
 turns them into the plan's `Form` (resident) and `CForm` (rolling, per chunk) entries and
 decides the mode (`form_resident`, adaptive by default). The promotion budget is
-`form_persist_doubles` (`DMRG_COMP_FORM_PERSIST`, −1 = adaptive, 0 = off). The device kernel
+`form_persist_doubles` (`COMPOP_FORM_PERSIST_DOUBLES`, −1 = adaptive, 0 = off). The device kernel
 is `form_grouped_kernel`. The block-level $P/Q$ of the complementary side (mode B of
 chapter 5) are formed separately per bond by `ensure_block_pq`
-([`src/qops/dmrg_qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp))
+([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp))
 into device-resident buffers the plan then references via its operator context. The
-kill switch `no_compshell` (`DMRG_COMP_NO_COMPSHELL`) forces the fully materialized host
+kill switch `no_compshell` (`COMPOP_NO_COMPSHELL`) forces the fully materialized host
 build.
 :::
 
@@ -205,19 +205,19 @@ re-orthogonalize twice per iteration. The diagonal itself is assembled block-spa
 the number-conserving, dot-diagonal terms only — a small subset of the term list.
 
 ::: {.callout-note title="In the code"}
-[`davidson_ground_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)
+[`davidson_ground_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)
 (host) and
-[`gpu_davidson_ground`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/cuda_davidson.cu)
+[`gpu_davidson_ground`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/cuda_davidson.cu)
 (device) — the device path is entered through `CompBatched::davidson_bs_gpu` and falls back
 to the host loop if the device cannot host the subspace (a collective decision under MPI).
 The preconditioner is `CompBatched::diagonal_bs`. Warm-start guesses are canonicalized onto
 the bond's block structure by `match_structure`
-([`include/qops/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/blockvec.hpp)),
+([`include/compop/core/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp)),
 which also defines the subspace algebra (`dot`, `axpy`, `norm`) of `DotBlockVec`. The
-convergence knobs are `dav_rtol` (`DMRG_QOPS_DAV_RTOL`, default $10^{-7}$), the warm-sweep
+convergence knobs are `dav_rtol` (`COMPOP_DAV_RTOL`, default $10^{-7}$), the warm-sweep
 relaxation `dav_rtol_warm`/`dav_warm_sweeps`, the device subspace cap `dav_maxdim`
-(`DMRG_QOPS_DAV_MAXDIM`, default 40), and the host-loop kill switch `host_davidson`
-(`DMRG_QOPS_HOST_DAVIDSON`).
+(`COMPOP_DAV_MAXDIM`, default 40), and the host-loop kill switch `host_davidson`
+(`COMPOP_HOST_DAVIDSON`).
 :::
 
 ## Memory choreography of one bond solve
@@ -233,14 +233,14 @@ solver's peak.
 
 | object | equation | function / type | file |
 |---|---|---|---|
-| $\mu$-term assembly | chapter 5 | `build_comp`, `Quad`, `CompH` | `src/qops/comp_build.cpp`, `include/qops/comp.hpp` |
-| term expansion | @eq-term | `CompBatched::build`, `Term`, `dot_transitions` | `src/qops/comp.cpp` |
-| CPU reference matvec | @eq-twostage | `CompBatched::apply_bs` | `src/qops/comp.cpp` |
-| GPU plan | @eq-twostage | `make_gpu_comp_plan_bs`, `GpuCompBsPlan` | `src/qops/comp_plan.cpp` |
-| GPU executor | @eq-twostage | `GpuCompBs` (`pipeline_`, `red_gather_kernel`, `form_grouped_kernel`) | `src/qops/cuda_comp_bs.cu` |
-| plan replay oracle | — | `apply_bs_via_plan`, `pack_psi` / `unpack_sig` | `src/qops/comp.cpp` |
-| canonical block order | — | `for_each_canonical_block` | `src/qops/comp_internal.hpp` |
-| shells / device forming | — | `wire_device_forming`, `CompFormRed`, `ensure_block_pq` | `src/qops/comp_plan.cpp`, `src/qops/dmrg_qops.cpp` |
-| Davidson (host / device) | — | `davidson_ground_bs`, `gpu_davidson_ground` | `src/qops/dmrg_qops.cpp`, `src/qops/cuda_davidson.cu` |
-| preconditioner | — | `CompBatched::diagonal_bs` | `src/qops/comp.cpp` |
-| wavefunction algebra | — | `DotBlockVec` `dot`/`axpy`/`norm`, `match_structure` | `include/qops/blockvec.hpp` |
+| $\mu$-term assembly | chapter 5 | `build_comp`, `Quad`, `CompH` | `src/compop/heff/comp_build.cpp`, `include/compop/heff/comp.hpp` |
+| term expansion | @eq-term | `CompBatched::build`, `Term`, `dot_transitions` | `src/compop/heff/comp.cpp` |
+| CPU reference matvec | @eq-twostage | `CompBatched::apply_bs` | `src/compop/heff/comp.cpp` |
+| GPU plan | @eq-twostage | `make_gpu_comp_plan_bs`, `GpuCompBsPlan` | `src/compop/matvec/comp_plan.cpp` |
+| GPU executor | @eq-twostage | `GpuCompBs` (`pipeline_`, `red_gather_kernel`, `form_grouped_kernel`) | `src/compop/matvec/cuda_comp_bs.cu` |
+| plan replay oracle | — | `apply_bs_via_plan`, `pack_psi` / `unpack_sig` | `src/compop/heff/comp.cpp` |
+| canonical block order | — | `for_each_canonical_block` | `src/compop/matvec/comp_internal.hpp` |
+| shells / device forming | — | `wire_device_forming`, `CompFormRed`, `ensure_block_pq` | `src/compop/matvec/comp_plan.cpp`, `src/compop/sweep/driver.cpp` |
+| Davidson (host / device) | — | `davidson_ground_bs`, `gpu_davidson_ground` | `src/compop/sweep/driver.cpp`, `src/compop/solver/cuda_davidson.cu` |
+| preconditioner | — | `CompBatched::diagonal_bs` | `src/compop/heff/comp.cpp` |
+| wavefunction algebra | — | `DotBlockVec` `dot`/`axpy`/`norm`, `match_structure` | `include/compop/core/blockvec.hpp` |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""PySCF fcisolver interface to the gpu-dmrg ``qops`` engine.
+"""PySCF fcisolver interface to the gpu-dmrg ``compop`` engine.
 
 Drop-in replacement for ``pyscf.fci`` inside ``mcscf.CASCI`` / ``CASSCF`` /
 ``UCASCI`` / ``UCASSCF``, the way `pyscf/dmrgscf <https://github.com/pyscf/dmrgscf>`_
@@ -27,13 +27,13 @@ swaps in Block/StackBlock. This module is the interface and nothing else: the
     mc.fcisolver = DMRGCI(mol, max_bond=1000)
     mc.kernel()
 
-The solver runs the engine **in-process** — it imports ``_dmrg_qops`` on the first
+The solver runs the engine **in-process** — it imports ``_compop`` on the first
 ``kernel()`` call and keeps the converged MPS alive in the session, so the RDMs and
 ⟨S²⟩ that PySCF asks for afterwards are measured against the state that produced the
-energy. Point ``QOPS_MODULEPATH`` (or ``PYTHONPATH``) at the build tree.
+energy. Point ``COMPOP_MODULEPATH`` (or ``PYTHONPATH``) at the build tree.
 
-Always the GPU engine: ``gpu=True`` is passed explicitly to ``_dmrg_qops.Dmrg``
-rather than left to ``DMRG_QOPS_GPU``, which several session code paths ignore.
+Always the GPU engine: ``gpu=True`` is passed explicitly to ``_compop.Dmrg``
+rather than left to ``COMPOP_GPU``, which several session code paths ignore.
 There is no CPU-DMRG fallback.
 
 Limitations, all deliberate:
@@ -103,7 +103,7 @@ from .ci_guess import Guess, build_trial, looks_like_ci_guess
 from .mps_state import Mps
 
 # Imported by name rather than as `utils.x` so they stay module attributes of THIS module:
-# `mock.patch.object(gpu_dmrg_scf, '_import_qops', ...)` still works
+# `mock.patch.object(gpu_dmrg_scf, '_import_compop', ...)` still works
 # (tests/python/test_approx_schedule.py:89) and `from gpu_dmrg_scf import local_rank` callers
 # did not have to change. The four this module never calls itself are re-exports for that same
 # reason -- `from gpu_dmrg_scf import launcher_size` is live in tests/python/test_launcher_env.py
@@ -115,7 +115,7 @@ from .utils import (
     _bcast_integrals,
     _c,
     _check_one_gpu_per_rank,
-    _import_qops,
+    _import_compop,
     _resolve_comm,
     _sibling_build_dir,  # noqa: F401
     cuda_device_count,
@@ -136,8 +136,8 @@ if TYPE_CHECKING:
     from pyscf.lib.logger import Logger
     from pyscf.scf.hf import SCF
 
-# The engine handle `_import_qops()` returns: a nanobind class out of the CMake-built
-# `_dmrg_qops`, which is a build artifact rather than a distributable wheel and so is not
+# The engine handle `_import_compop()` returns: a nanobind class out of the CMake-built
+# `_compop`, which is a build artifact rather than a distributable wheel and so is not
 # importable at type-check time either. See `CASObject` in utils.py for the same reasoning.
 Session = Any
 
@@ -286,7 +286,7 @@ def _normalize_integrals(h1e: H1e, eri: ERI, norb: int) -> tuple[H1e, ERI]:
 
 
 class DMRGCI(lib.StreamObject):
-    """DMRG fcisolver backed by the ``qops`` GPU engine.
+    """DMRG fcisolver backed by the ``compop`` GPU engine.
 
     One class covers restricted and unrestricted: it dispatches on whether PySCF
     hands it tuple integrals (``_normalize_integrals``). The engine is SZ, so a
@@ -428,7 +428,7 @@ class DMRGCI(lib.StreamObject):
         # synchronization from it -- and it builds the solver, so an afterwards-assigned comm
         # arrives too late for that decision.
         self.comm = comm  # mpi4py comm; None = MPI_COMM_WORLD
-        self.module_path = os.environ.get("QOPS_MODULEPATH", "")
+        self.module_path = os.environ.get("COMPOP_MODULEPATH", "")
 
         # --- what to measure alongside the energy ---
         self.want_s2 = True
@@ -473,7 +473,7 @@ class DMRGCI(lib.StreamObject):
         log.info("")
         log.info("******** %s ********", self.__class__)
         log.info(
-            "backend = in-process _dmrg_qops (%s, %s, two-site)",
+            "backend = in-process _compop (%s, %s, two-site)",
             "GPU" if self.gpu else "CPU",
             "SU(2)" if self.spin_adapted else "SZ",
         )
@@ -514,12 +514,12 @@ class DMRGCI(lib.StreamObject):
         # never runs.
         scratch = self.resolved_scratch_dir()
         log.info(
-            "scratch_dir = %s%s  (pages land in <scratch_dir>/qops_ooc_<host>_<pid>_<rand>/ when ooc is on)",
+            "scratch_dir = %s%s  (pages land in <scratch_dir>/compop_ooc_<host>_<pid>_<rand>/ when ooc is on)",
             scratch,
             ""
             if self.scratch_dir
-            else " (from $DMRG_QOPS_SCRATCH)"
-            if os.environ.get("DMRG_QOPS_SCRATCH")
+            else " (from $COMPOP_SCRATCH)"
+            if os.environ.get("COMPOP_SCRATCH")
             else " (auto: pyscf TMPDIR/dmrg)",
         )
         if self.tuning:
@@ -648,7 +648,7 @@ class DMRGCI(lib.StreamObject):
         log = logger.new_logger(self, kwargs.get("verbose"))
         if self.nroots != 1:
             raise NotImplementedError(
-                "the qops engine is single-root; nroots = %d is unsupported. "
+                "the compop engine is single-root; nroots = %d is unsupported. "
                 "state_average_() and state_specific_() are out of scope; "
                 "state_average_mix_() with ONE root per solver does work." % self.nroots
             )
@@ -660,7 +660,7 @@ class DMRGCI(lib.StreamObject):
             # unconstrained. Both halves are invisible, hence a raise.
             msg = (
                 "this solver deliberately has no contract_2e, and something has added "
-                "one — almost certainly fci.addons.fix_spin_. The qops engine targets "
+                "one — almost certainly fci.addons.fix_spin_. The compop engine targets "
                 "(N, 2Sz) sectors only and cannot apply an S^2 penalty, so the "
                 "constraint would be silently ignored while the injected contract_2e "
                 "invites PySCF into dense CI algebra. undo_fix_spin() returns a NEW "
@@ -677,7 +677,7 @@ class DMRGCI(lib.StreamObject):
             # or CASSCF with canonicalization off would take as the energy. Logged at error
             # (pyscf writes that to stderr unconditionally) as well as raised.
             msg = (
-                "the qops engine sweeps two sites at a time and needs at least one "
+                "the compop engine sweeps two sites at a time and needs at least one "
                 "bond, i.e. at least 2 active orbitals; got norb = %d. A CAS(n,1) "
                 "active space has no bond to optimize, and the engine would return a "
                 "sentinel energy (1e18) rather than fail. Use pyscf's own FCI solver "
@@ -688,7 +688,7 @@ class DMRGCI(lib.StreamObject):
         if not self._warned_sym and _requests_symmetry(kwargs.get("orbsym"), self.orbsym, self.wfnsym, self.groupname):
             self._warned_sym = True
             log.warn(
-                "point-group symmetry is ignored: the qops engine has no irrep gate. The solve targets (N, 2Sz) only."
+                "point-group symmetry is ignored: the compop engine has no irrep gate. The solve targets (N, 2Sz) only."
             )
 
         if self.spin_adapted:
@@ -719,7 +719,7 @@ class DMRGCI(lib.StreamObject):
         h1e, eri, ecore = self._sync_integrals(h1e, eri, ecore, log)
         h, g = _normalize_integrals(h1e, eri, norb)
 
-        q = _import_qops(self.module_path)
+        q = _import_compop(self.module_path)
         # before the reorder probe uses it. approx_kernel runs the shorter approx_n_sweeps, so a
         # schedule sized for n_sweeps is cut to fit rather than failing the CASSCF mid-run.
         noise = self._noise_schedule(n_sweeps, e_conv, log, truncate=(tag == "approx_kernel"))
@@ -1012,7 +1012,7 @@ class DMRGCI(lib.StreamObject):
         """The OOC scratch root actually handed to the engine.
 
         Precedence follows the repo's environment < explicit-kwargs rule: ``scratch_dir``,
-        then ``$DMRG_QOPS_SCRATCH`` (the documented engine gate — this must not shadow it),
+        then ``$COMPOP_SCRATCH`` (the documented engine gate — this must not shadow it),
         then `default_scratch_root`. Passing it explicitly is what removes the engine's
         ``.``-in-the-working-directory fallback. Excluded from the MPI broadcast by design:
         ranks share a root on a shared filesystem and the pager's ``<host>_<pid>_<rand>``
@@ -1020,7 +1020,7 @@ class DMRGCI(lib.StreamObject):
         """
         if self.scratch_dir:
             return self.scratch_dir
-        return os.environ.get("DMRG_QOPS_SCRATCH") or default_scratch_root()
+        return os.environ.get("COMPOP_SCRATCH") or default_scratch_root()
 
     def _engine_kwargs(self) -> dict[str, Any]:
         device = self.resolved_gpu_device()

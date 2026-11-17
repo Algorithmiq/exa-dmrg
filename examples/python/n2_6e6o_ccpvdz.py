@@ -5,7 +5,7 @@ No sys.path insert and no PYTHONPATH needed — install the interface once with
     .venv/bin/pip install -e python/       # or: VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 
 after which `import gpu_dmrg_scf` works from anywhere, and the module locates the
-`_dmrg_qops` extension in the repo's build/ directory by itself. Then just
+`_compop` extension in the repo's build/ directory by itself. Then just
 
     OMP_NUM_THREADS=4 .venv/bin/python -u examples/python/n2_6e6o_ccpvdz.py
 

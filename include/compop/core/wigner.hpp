@@ -1,0 +1,38 @@
+#pragma once
+
+namespace compop {
+
+// Clebsch-Gordan coefficients and Wigner 6j/9j symbols on DOUBLED angular momenta: every
+// argument is 2j or 2m as an int, so half-integer spins stay exact. Condon-Shortley phase
+// convention (the one every quantum-chemistry and DMRG code uses):
+//   <j1 j1; j2 (J-j1) | J J>  >  0.
+//
+// The Racah closed forms are evaluated through a table of log-factorials, so each term of the
+// alternating sum carries full relative accuracy and the only error left is the cancellation
+// between terms. The reference values of local/su2/oracle (exact rational arithmetic,
+// cross-checked against sympy) are the gate. What that cancellation costs, measured:
+//   * 6j: machine precision at every label size.
+//   * 9j: machine precision as long as some entries are small, which is the only shape the
+//     engine asks for (a dot spin and a rank of at most 1 sit in every 9j it evaluates, so the
+//     inner sum is a handful of terms). Nine large entries would lose digits.
+//   * CG: machine precision up to 2j ~ 40, then degrading; unusable beyond 2j ~ 80. The engine
+//     needs it only where the labels are single digits — the explicit coupling of small blocks
+//     and the density-matrix expansion — never on a renormalized bond.
+//
+// All three return exactly 0.0 when the arguments violate a triangle, a projection bound or the
+// integrality of a sum, so callers may pass unfiltered label combinations.
+
+// |a - b| <= c <= a + b with a + b + c integer, on doubled values.
+constexpr bool triangle(int two_a, int two_b, int two_c) {
+    const int d = two_a > two_b ? two_a - two_b : two_b - two_a;
+    return d <= two_c && two_c <= two_a + two_b && ((two_a + two_b + two_c) & 1) == 0;
+}
+
+// <j1 m1; j2 m2 | J M> — all six arguments doubled.
+double clebsch_gordan(int two_j1, int two_m1, int two_j2, int two_m2, int two_J, int two_M);
+
+// {j1 j2 j3; j4 j5 j6} and {a b c; d e f; g h i}, all arguments doubled.
+double wigner_6j(int two_j1, int two_j2, int two_j3, int two_j4, int two_j5, int two_j6);
+double wigner_9j(int two_a, int two_b, int two_c, int two_d, int two_e, int two_f, int two_g, int two_h, int two_i);
+
+} // namespace compop

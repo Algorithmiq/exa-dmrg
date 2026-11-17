@@ -15,12 +15,12 @@ from __future__ import annotations
 import numpy as np
 from gpu_dmrg import ci_to_mps
 from gpu_dmrg.mps_state import Mps
-from gpu_dmrg.utils import _import_qops
+from gpu_dmrg.utils import _import_compop
 from pyscf import ao2mo, gto, lib, scf
 from pyscf.fci import direct_spin1
 
 BOND, SWEEPS, CUT = 256, 12, 1e-4
-qops = _import_qops()
+compop = _import_compop()
 
 mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()
@@ -39,7 +39,7 @@ print("E(FCI)  = %.12f" % e_fci)
 
 def solve(h, g, tag):
     """One DMRG run, returned as an Mps."""
-    s = qops.Dmrg(np.ascontiguousarray(h), np.ascontiguousarray(g), ecore, sum(nelec), nelec[0] - nelec[1], gpu=True)
+    s = compop.Dmrg(np.ascontiguousarray(h), np.ascontiguousarray(g), ecore, sum(nelec), nelec[0] - nelec[1], gpu=True)
     try:
         e = s.compute(BOND, SWEEPS)[0]
         mps = Mps.from_engine(s.export_state())

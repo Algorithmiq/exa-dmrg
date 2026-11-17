@@ -1,12 +1,12 @@
-# qops Python API and engine gates
+# compop Python API and engine gates
 
-The `_dmrg_qops` module drives the complementary-operator DMRG engine
+The `_compop` module drives the complementary-operator DMRG engine
 (arXiv:2311.02854): two-site sweeps, SZ = (N, 2S_z) sectors, block-sparse throughout,
 device-resident matvec/renormalization with `gpu=True`, MPI operator parallelism via an
 mpi4py communicator.
 
 ```python
-import _dmrg_qops as q
+import _compop as q
 ```
 
 ---
@@ -76,15 +76,15 @@ call it in the same order (`compute`, the measurements and `cleanup` contain col
 
 | kwarg | type (default) | meaning |
 |---|---|---|
-| `gpu` | bool (env `DMRG_QOPS_GPU`) | device-resident matvec + renormalization; falls back to CPU when no device is present |
-| `ooc` | bool (env `DMRG_QOPS_OOC`) | page renormalized blocks to disk (out-of-core operator streaming); also where the retained MPS lives |
+| `gpu` | bool (env `COMPOP_GPU`) | device-resident matvec + renormalization; falls back to CPU when no device is present |
+| `ooc` | bool (env `COMPOP_OOC`) | page renormalized blocks to disk (out-of-core operator streaming); also where the retained MPS lives |
 | `profiling` | int 0–3 (0) | 0 silent · 1 per-sweep summary tree · 2 + per-bond blocks (`##### Bond`, `[bondT]`, `[vram]`, `[pqform]`) · 3 + deep debug (plan signatures, arena stats) |
 | `n_threads` | int (OMP_NUM_THREADS) | OpenMP threads per rank |
 | `gpu_device` | int (−1) | CUDA device index for this process (map local rank → device); −1 = runtime default |
 | `gpu_chunk_doubles` | long (0 = adaptive) | explicit U/V stage-buffer budget per buffer (doubles); overrides the adaptive VRAM split |
 | `plan_batch` | int (0 = 32768) | matvec plan build batch (host-RAM bound of the per-term transient) |
-| `sym` | str (`"u1"`) | Symmetry of the renormalized bases (`DMRG_QOPS_SYM`): `"u1"` = the Abelian (N, 2Sz) labels — unrestricted integrals select their UHF variant by themselves; `"su2"` = spin-adapted (N, S) multiplets, restricted integrals only. In `"su2"` mode `two_sz` is **2·S** (the total spin of the target multiplet, not a projection) and `max_bond` counts **multiplets**. It runs on the device, out of core and on several ranks like the Abelian solve; the paths that are not spin-adapted yet (noise, orbital reordering, trial chains, two-orbital information) refuse the mode rather than silently running the Abelian solve. |
-| `scratch_dir` | str (env `DMRG_QOPS_SCRATCH` → `TMPDIR` → `.`) | OOC scratch root; a unique `host_pid_token` subdirectory is created inside |
+| `sym` | str (`"u1"`) | Symmetry of the renormalized bases (`COMPOP_SYM`): `"u1"` = the Abelian (N, 2Sz) labels — unrestricted integrals select their UHF variant by themselves; `"su2"` = spin-adapted (N, S) multiplets, restricted integrals only. In `"su2"` mode `two_sz` is **2·S** (the total spin of the target multiplet, not a projection) and `max_bond` counts **multiplets**. It runs on the device, out of core and on several ranks like the Abelian solve; the paths that are not spin-adapted yet (noise, orbital reordering, trial chains, two-orbital information) refuse the mode rather than silently running the Abelian solve. |
+| `scratch_dir` | str (env `COMPOP_SCRATCH` → `TMPDIR` → `.`) | OOC scratch root; a unique `host_pid_token` subdirectory is created inside |
 | `tuning` | dict (None) | engine gates by name — the full table below. Applied last (wins over the environment and the explicit kwargs) |
 | `comm` | mpi4py comm / int (None) | MPI communicator (or Fortran handle); None = `MPI_COMM_WORLD`; a 1-rank communicator is the serial case |
 
@@ -247,88 +247,118 @@ equal \|coeff\| may come in another order.
 
 ---
 
-## Engine gates (the `tuning` dict / `DMRG_*` environment variables)
+## Engine gates (the `tuning` dict / `COMPOP_*` environment variables)
 
-Every gate exists as an environment variable (read once at run entry) **and** as a `tuning`
-key on the `Dmrg` constructor. Precedence: environment < explicit kwargs < `tuning`.
-"Tristate" gates take −1 = adaptive/auto (default), 0 = force off, 1 = force on. Budgets
-are in **doubles** (× 8 = bytes). Under MPI the configuration is broadcast from rank 0, so
-all ranks always compute with identical gates.
+Every gate is a `tuning` key on the `Dmrg` constructor **and** the environment variable
+`COMPOP_<KEY>` in capitals (read once at run entry; `prof_level_env` is `COMPOP_PROFILING`).
+Precedence: environment < explicit kwargs < `tuning`. `_compop.config_fields()` lists every key
+with its environment name, type and default. A `COMPOP_*` variable that names nothing the engine
+reads stops the run before it starts; `DMRG_*` variables no longer configure the engine and are
+named once in the log. Bool gates take a Python `bool` in `tuning` and `0`/`1` in the
+environment. "Tristate" gates take −1 = adaptive/auto (default), 0 = force off, 1 = force on.
+Budgets are in **doubles** (× 8 = bytes). Under MPI the configuration is broadcast from rank 0,
+so all ranks always compute with identical gates.
 
-Defaults are chosen so that **no gate needs touching for a correct, fast run** — they are
-kill switches for A/B isolation and VRAM/host-RAM budgets for machines where the adaptive
-choices misjudge.
+Defaults are chosen so that **no gate needs touching for a correct, fast run** — the gates are
+budgets for machines where the adaptive choices misjudge, levers that force a path the tests
+compare, and diagnostics.
 
 ### Davidson eigensolver
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `dav_maxdim` | `DMRG_QOPS_DAV_MAXDIM` | int (40) | Krylov subspace cap of the device Davidson. Also sizes the V/W VRAM reserve (2·maxdim·n doubles) subtracted from the U/V budget — smaller values free VRAM for larger GEMM chunks (16 is a good A/B). Floor 8. |
-| `dav_rtol` | `DMRG_QOPS_DAV_RTOL` | float (1e-7) | residual-norm convergence threshold of every bond solve |
-| `dav_rtol_warm` | `DMRG_QOPS_DAV_RTOL_WARM` | float (0 = off) | LOOSER threshold for the first `dav_warm_sweeps` sweeps (early sweeps refine the basis anyway — tight per-bond convergence there only buys matvecs) |
-| `dav_warm_sweeps` | `DMRG_QOPS_DAV_WARM_SWEEPS` | int (0) | how many leading sweeps use `dav_rtol_warm` |
-| `host_davidson` | `DMRG_QOPS_HOST_DAVIDSON` | bool (false) | kill switch: force the host Davidson loop (device matvec per iteration, subspace on CPU). Debug/fallback only — much slower. |
+| `dav_maxdim` | `COMPOP_DAV_MAXDIM` | int (40) | Krylov subspace cap of the device Davidson. Also sizes the V/W VRAM reserve (2·maxdim·n doubles) subtracted from the U/V budget — smaller values free VRAM for larger GEMM chunks (16 is a good A/B). Floor 8. |
+| `dav_rtol` | `COMPOP_DAV_RTOL` | float (1e-7) | residual-norm convergence threshold of every bond solve |
+| `dav_rtol_warm` | `COMPOP_DAV_RTOL_WARM` | float (0 = off) | LOOSER threshold for the first `dav_warm_sweeps` sweeps (early sweeps refine the basis anyway — tight per-bond convergence there only buys matvecs) |
+| `dav_warm_sweeps` | `COMPOP_DAV_WARM_SWEEPS` | int (0) | how many leading sweeps use `dav_rtol_warm` |
+| `host_davidson` | `COMPOP_HOST_DAVIDSON` | bool (false) | kill switch: force the host Davidson loop (device matvec per iteration, subspace on CPU). Debug/fallback only — much slower. |
 
 ### Perturbative noise
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `noise_jitter` | `DMRG_NOISE_JITTER` | tristate (−1 = on) | which halves of a `noise` sweep perturb. −1/1 = both (default): density enrichment in the decimation **and** the guess jitter in the bond solve. 0 = kill switch for the jitter — density enrichment only, which is block2's noise model. The A/B isolation gate for the two halves (issue #15); inert on a sweep whose amplitude is 0, so it changes nothing without a `noise` schedule |
+| `noise_jitter` | `COMPOP_NOISE_JITTER` | tristate (−1 = on) | which halves of a `noise` sweep perturb. −1/1 = both (default): density enrichment in the decimation **and** the guess jitter in the bond solve. 0 = kill switch for the jitter — density enrichment only, which is block2's noise model. The A/B isolation gate for the two halves (issue #15); inert on a sweep whose amplitude is 0, so it changes nothing without a `noise` schedule |
 
 ### Matvec plan / complementary-operator forming
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `gpu_chunk_doubles` | `DMRG_COMP_GPU_CHUNK` | long (0 = adaptive) | U/V stage-buffer budget per buffer. Adaptive = free VRAM minus d_op/Ψ/σ/Davidson reserve, split in two. Set explicitly for deterministic multi-process budgeting. |
-| `plan_batch` | `DMRG_COMP_PLAN_BATCH` | int (0 = 32768) | terms per plan-build batch — bounds the host transient of the per-term descriptor build |
-| `form_resident` | `DMRG_COMP_FORM_RESIDENT` | tristate (−1) | formed comp-ops (S/P/Q values built in d_op): −1 keeps them RESIDENT when they fit VRAM, else ROLLS through a window re-formed per chunk per apply. 1/0 forces the mode. |
-| `form_chunk_doubles` | `DMRG_COMP_FORM_CHUNK` | long (0 = 128 Mi) | rolling forming-window budget |
-| `form_persist_doubles` | `DMRG_COMP_FORM_PERSIST` | long (−1 = adaptive) | partial formed-residency budget in rolling mode (the most frequently accessed window blocks are formed once per bond instead of per chunk). 0 disables. |
-| `no_compshell` | `DMRG_COMP_NO_COMPSHELL` | bool (false) | kill switch: materialize the comp-ops on the host and upload them (the GPU never forms). A/B isolation of the device forming. |
+| `gpu_chunk_doubles` | `COMPOP_GPU_CHUNK_DOUBLES` | long (0 = adaptive) | U/V stage-buffer budget per buffer. Adaptive = free VRAM minus d_op/Ψ/σ/Davidson reserve, split in two. Set explicitly for deterministic multi-process budgeting. |
+| `plan_batch` | `COMPOP_PLAN_BATCH` | int (0 = 32768) | terms per plan-build batch — bounds the host transient of the per-term descriptor build |
+| `form_resident` | `COMPOP_FORM_RESIDENT` | tristate (−1) | formed comp-ops (S/P/Q values built in d_op): −1 keeps them RESIDENT when they fit VRAM, else ROLLS through a window re-formed per chunk per apply. 1/0 forces the mode. |
+| `form_chunk_doubles` | `COMPOP_FORM_CHUNK_DOUBLES` | long (0 = 128 Mi) | rolling forming-window budget |
+| `form_persist_doubles` | `COMPOP_FORM_PERSIST_DOUBLES` | long (−1 = adaptive) | partial formed-residency budget in rolling mode (the most frequently accessed window blocks are formed once per bond instead of per chunk). 0 disables. |
+| `no_compshell` | `COMPOP_NO_COMPSHELL` | bool (false) | kill switch: materialize the comp-ops on the host and upload them (the GPU never forms). A/B isolation of the device forming. |
 
 ### Device memory / chunk budgets
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `gpu_managed` | `DMRG_QOPS_GPU_MANAGED` | tristate (−1) | d_op in CUDA managed (unified) memory as a LAST RESORT when the operators cannot fit VRAM as plain allocations. 1/0 forces. Managed paging is slow — treat a forced 1 as an experiment. |
-| `grow_res_chunk_doubles` | `DMRG_GROW_RES_CHUNK` | long (0 = 256 Mi) | grow-projection result-pool cap (formed facs + intermediates per executor chunk). Raise on big cards for fewer/larger chunks. |
-| `wastack_chunk_doubles` | `DMRG_WASTACK_CHUNK` | long (0 = 256 Mi) | per-group result-pool budget of the W·Astack P/Q forming |
-| `formpq_resident` | `DMRG_FORMPQ_RESIDENT` | tristate (−1) | on-demand-formed P/Q outputs stay device-resident (referenced by the matvec) when they fit; 0 forces the host path |
-| `ab_stash_doubles` | `DMRG_AB_STASH` | long (−1 = auto) | cross-bond device-resident A/B stash budget (the grow's outputs stay on the GPU for the next bond's forming/projection). Auto = 1 Gi doubles, EXCEPT under the active A/B host-offload where only the free-VRAM-aware cap applies (the stash gates the spill there). 0 disables the stash (and with it the offload's saving). |
+| `gpu_managed` | `COMPOP_GPU_MANAGED` | tristate (−1) | d_op in CUDA managed (unified) memory as a LAST RESORT when the operators cannot fit VRAM as plain allocations. 1/0 forces. Managed paging is slow — treat a forced 1 as an experiment. |
+| `grow_res_chunk_doubles` | `COMPOP_GROW_RES_CHUNK_DOUBLES` | long (0 = 256 Mi) | grow-projection result-pool cap (formed facs + intermediates per executor chunk). Raise on big cards for fewer/larger chunks. |
+| `wastack_chunk_doubles` | `COMPOP_WASTACK_CHUNK_DOUBLES` | long (0 = 256 Mi) | per-group result-pool budget of the W·Astack P/Q forming |
+| `formpq_resident` | `COMPOP_FORMPQ_RESIDENT` | tristate (−1) | on-demand-formed P/Q outputs stay device-resident (referenced by the matvec) when they fit; 0 forces the host path |
+| `comps_slab_doubles` | `COMPOP_COMPS_SLAB_DOUBLES` | long (0) | slab size of the matvec comp-S region, the unit of its completion collective; 0 = the forming budget (`wastack_chunk_doubles`) |
+| `comps_residual_budget_doubles` | `COMPOP_COMPS_RESIDUAL_BUDGET_DOUBLES` | long (0) | sources without a device copy that the comp-S forming makes resident per call; 0 = 2 GB resident and a quarter of the free device memory per piece |
+| `stack_budget_doubles` | `COMPOP_STACK_BUDGET_DOUBLES` | long (128 Mi) | gather piece of the comp-S stack-GEMM former |
+| `form_cache_bytes` | `COMPOP_FORM_CACHE_BYTES` | long (−1 = auto) | pinned-host cache of the comp-op set formed inside every apply (rolling residency): the first apply keeps a copy, the later ones copy it back; 0 = off, N = byte budget |
+| `su2_grow_batch` | `COMPOP_SU2_GROW_BATCH` | long (50000) | recipe contributions per batch of the spin-adapted device grow's complementary S; 0 = one pass |
+| `dav_reserve_dim` | `COMPOP_DAV_RESERVE_DIM` | int (−1 = auto) | Krylov vectors the plan reserves device memory for; auto = the runtime's minimum (8) |
+| `rdm_batch_mb` | `COMPOP_RDM_BATCH_MB` | long (0 = auto) | device budget per batch of the grouped RDM evaluation; auto = a quarter of the free memory, at most 1 GB |
+| `ab_stash_doubles` | `COMPOP_AB_STASH_DOUBLES` | long (−1 = auto) | cross-bond device-resident A/B stash budget (the grow's outputs stay on the GPU for the next bond's forming/projection). Auto = 1 Gi doubles, EXCEPT under the active A/B host-offload where only the free-VRAM-aware cap applies (the stash gates the spill there). 0 disables the stash (and with it the offload's saving). |
 
-### P/Q storage mode
+### A/B offload and device residency
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `ab_offload` | `DMRG_QOPS_AB_OFFLOAD` | tristate (−1 = auto-ON) | A/B host-offload: the grow spills the renormalized A/B per-op to the OOC scratch; the grown side lives as diagonal stubs backed by the device stash and never re-enters host RAM (the dominant per-rank RAM saving at high bond dimension), the other half hydrates per bond. Exact and bit-identical; degrades gracefully (no spill) when the stash does not fit VRAM. Auto = ON whenever `gpu` + `ooc`; 0 = kill switch |
-| `meas_ab_device` | `DMRG_QOPS_MEAS_AB_DEVICE` | tristate (−1 = on) | under the A/B offload, the measurement sweep reads the environment block's pairs from the A/B device window and the system block's B_ii from the grow stash, as the solve sweep does, instead of hydrating both blocks on the host per bond. A block that neither holds is hydrated on the host as before. Same values, so the RDMs and ⟨S²⟩ do not change. 0 = host hydration |
+| `ab_offload` | `COMPOP_AB_OFFLOAD` | tristate (−1 = auto-ON) | A/B host-offload: the grow spills the renormalized A/B per-op to the OOC scratch; the grown side lives as diagonal stubs backed by the device stash and never re-enters host RAM (the dominant per-rank RAM saving at high bond dimension), the other half hydrates per bond. Exact and bit-identical; degrades gracefully (no spill) when the stash does not fit VRAM. Auto = ON whenever `gpu` + `ooc`; 0 = kill switch |
+| `cd_device` | `COMPOP_CD_DEVICE` | tristate (−1 = auto) | at more than one rank, hydrate the distributed cre/des of the solve window into a device region instead of the host stores; 0 = host windows |
+| `cd_release` | `COMPOP_CD_RELEASE` | tristate (−1 = auto) | hand the cre/des region to the Davidson: the matvec copies the few operands it reads from it and frees it; auto = when the region is at least 1/8 of the device |
+| `cd_stream` | `COMPOP_CD_STREAM` | tristate (−1 = auto) | never hold the cre/des region whole: a resident forming reads it once, slice by slice, and the grow keeps only the cre its pairs need; auto = when the region is at least 1/8 of the device |
+| `cd_stream_slice` | `COMPOP_CD_STREAM_SLICE` | long (256 Mi) | doubles per streamed cre/des slice |
+| `stash_park` | `COMPOP_STASH_PARK` | int (1) | park the grow source's device stash in pinned host memory while the Davidson runs, when the matvec reads nothing from it; 0 = keep it |
+| `ab_release` | `COMPOP_AB_RELEASE` | int (1) | free the A/B region before the Davidson when the matvec reads nothing from it; 0 = keep it |
+| `meas_ab_device` | `COMPOP_MEAS_AB_DEVICE` | tristate (−1 = on) | under the A/B offload, the measurement sweep reads the environment block's pairs from the A/B device window and the system block's B_ii from the grow stash, as the solve sweep does, instead of hydrating both blocks on the host per bond. A block that neither holds is hydrated on the host as before. Same values, so the RDMs and ⟨S²⟩ do not change. 0 = host hydration |
 
 ### MPI transport
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `device_mpi` | `DMRG_QOPS_DEVICE_MPI` | tristate (−1 = auto) | pass device pointers into the MPI collectives / bootstrap NCCL. 0 = kill switch: host-staged transport everywhere (also skips NCCL). |
-| `s_device_reduce` | `DMRG_QOPS_S_DEVICE_REDUCE` | bool (false) | force the matvec-S device-region reduce without a device transport (host-staged allreduce) — test/CI knob; normally auto when NCCL or CUDA-aware MPI is up |
-| `owner_s_weight` | `DMRG_QOPS_OWNER_S_WEIGHT` | float (1.5) | matvec cost of one S key in units of an opposite-spin pair term; the balanced map gives the ranks that hold more S keys fewer pairs in the blocks up to the middle of the chain. 0 = S keys not counted. |
+| `device_mpi` | `COMPOP_DEVICE_MPI` | tristate (−1 = auto) | pass device pointers into the MPI collectives / bootstrap NCCL. 0 = kill switch: host-staged transport everywhere (also skips NCCL). |
+| `s_device_reduce` | `COMPOP_S_DEVICE_REDUCE` | bool (false) | force the matvec-S device-region reduce without a device transport (host-staged allreduce) — test/CI knob; normally auto when NCCL or CUDA-aware MPI is up |
+| `s_inflight` | `COMPOP_S_INFLIGHT` | int (2) | comp-S slab completions kept in flight while the next slab forms (2 = ping-pong) |
+| `owner_s_weight` | `COMPOP_OWNER_S_WEIGHT` | float (1.5) | matvec cost of one S key in units of an opposite-spin pair term; the balanced map gives the ranks that hold more S keys fewer pairs in the blocks up to the middle of the chain. 0 = S keys not counted. |
 
-### Out-of-core
+### Decimation
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
+| `gpu_dense` | `COMPOP_GPU_DENSE` | int (−1 = auto) | the decimation's ρ build and the White prediction as device GEMM batches; auto = from a minimum GEMM work up; 1 = always, 2 = always with a host self-check, 0 = host only |
+| `gpu_eigh` | `COMPOP_GPU_EIGH` | tristate (−1 = auto) | the decimation's eigensolves on the device; auto = sectors of dimension ≥ 1024; 1 = from dimension 64 up, 0 = host only |
 
 ### Diagnostics
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `debug` | `DMRG_QOPS_DEBUG` | bool (false) | warm-up sector-coverage lines + per-bond `[PLAN]` host-memory dumps |
+| `debug` | `COMPOP_DEBUG` | bool (false) | warm-up sector-coverage lines + per-bond `[PLAN]` host-memory dumps |
+| `prof_level_env` | `COMPOP_PROFILING` | int (0) | raise the profiling level of a run launched without the `profiling` kwarg |
+| `rdm_verify` | `COMPOP_RDM_VERIFY` | bool (false) | evaluate every RDM element a second time through the per-element reference and report the largest deviation per bond (slow) |
+| `nan_check` | `COMPOP_NAN_CHECK` | int (0) | after every device matvec, test σ for non-finite values and, on the first hit, report which operand or GEMM holds them and stop |
+| `poison_foreign` | `COMPOP_POISON_FOREIGN` | int (0) | at more than one rank, overwrite foreign-owned store values with NaN after every grow (the distribution audit); bit mask 1 = cre/des, 2 = S |
+| `cost_dump` | `COMPOP_COST_DUMP` | int (0) | after every bond, append the matvec GEMM work of each of the rank's term keys and its measured seconds to `cost_r<rank>.tsv` in the working directory |
+| `comm_skew` | `COMPOP_COMM_SKEW` | int (0) | a barrier before each blocking collective, so the collective ledger books the wait for the latest rank as skew |
+| `net_probe` | `COMPOP_NET_PROBE` | bool (false) | measure the collective throughput before the first sweep and print an `[net]` report |
+| `crash_trace` | `COMPOP_CRASH_TRACE` | tristate (−1 = on) | on a fatal signal report rank, phase and call stack; 0 = the launcher's report |
 
-### Environment-only knobs (no tuning key)
+### Environment variables that are not gates
 
 | env var | function |
 |---|---|
 | `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` | thread counts; the engine pins BLAS to 1 thread during sweeps (its own OpenMP parallelism) unless `OPENBLAS_NUM_THREADS` is set explicitly |
-| `DMRG_QOPS_SCRATCH` | OOC scratch root (the `scratch_dir` kwarg supersedes it) |
-| `DMRG_QOPS_PROF` | legacy switch for the fine-grained profilers — superseded by the `profiling` kwarg |
-| `DMRG_QOPS_GPU` / `DMRG_QOPS_OOC` / `DMRG_QOPS_DEVICE` / `DMRG_QOPS_WARMUP_BD` / `DMRG_QOPS_E_CONV` | env defaults of the `gpu` / `ooc` / `gpu_device` / `warmup_bond` / `e_conv` kwargs |
-| `DMRG_QOPS_COST_DUMP` | after every bond, append the matvec GEMM work of each of the rank's term keys and its measured GEMM/kernel seconds to `cost_r<rank>.tsv` in the working directory — the input for studying the term-to-rank map offline |
-| `DMRG_QOPS_COLL_TRACE` | a directory: every collective call appends its function name and byte count to `coll.<rank>.txt` there, in call order — two runs whose files differ issued different collective sequences |
+| `COMPOP_SCRATCH` | OOC scratch root (the `scratch_dir` kwarg supersedes it) |
+| `COMPOP_SYM` / `COMPOP_GPU` / `COMPOP_OOC` / `COMPOP_GPU_DEVICE` / `COMPOP_WARMUP_BOND` / `COMPOP_E_CONV` | env defaults of the `sym` / `gpu` / `ooc` / `gpu_device` / `warmup_bond` / `e_conv` kwargs |
+| `COMPOP_RSS_TRACE` / `COMPOP_RSS_ALARM_MB` / `COMPOP_RSS_LIMIT_MB` / `COMPOP_RSS_SAMPLE_MS` | the host-memory sampler: trace lines, an alarm threshold, a hard limit that stops the run, the sampling period |
+| `COMPOP_MALLOC_MMAP_KB` / `COMPOP_MALLOC_ARENAS` | glibc allocator settings applied at run entry |
+| `COMPOP_SU2_VERBOSE` | per-bond lines of the spin-adapted sweep |
+| `COMPOP_MODULEPATH` | where the Python package looks for `_compop` |
+| `COMPOP_COLL_TRACE` | a directory: every collective call appends its function name and byte count to `coll.<rank>.txt` there, in call order — two runs whose files differ issued different collective sequences |

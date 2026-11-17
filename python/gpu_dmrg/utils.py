@@ -2,7 +2,7 @@
 """Helpers for ``gpu_dmrg.scf`` that are not about PySCF.
 
 A function lives here unless it touches a PySCF API or is part of the fcisolver interface.
-Nothing here imports ``pyscf``, and nothing imports ``_dmrg_qops`` at module scope, so these
+Nothing here imports ``pyscf``, and nothing imports ``_compop`` at module scope, so these
 work on a machine with neither; ``mpi4py`` and ``ctypes``/``libcuda`` are imported inside the
 functions that need them. ``gpu_dmrg.scf`` re-exports everything below.
 """
@@ -64,34 +64,34 @@ def _sibling_build_dir() -> str:
     return str(Path(__file__).resolve().parents[2] / "build")
 
 
-def _import_qops(module_path: str = "") -> ModuleType:
-    """Import ``_dmrg_qops``, searching progressively wider for the built extension.
+def _import_compop(module_path: str = "") -> ModuleType:
+    """Import ``_compop``, searching progressively wider for the built extension.
 
     Order: an ordinary import (already on ``PYTHONPATH``) → ``DMRGCI.module_path`` →
-    ``$QOPS_MODULEPATH`` → ``<repo>/build``.
+    ``$COMPOP_MODULEPATH`` → ``<repo>/build``.
     """
     try:
-        import _dmrg_qops
+        import _compop
     except ImportError:
         pass
     else:
-        return _dmrg_qops
-    cands = [p for p in (module_path or os.environ.get("QOPS_MODULEPATH", "")).split(os.pathsep) if p]
+        return _compop
+    cands = [p for p in (module_path or os.environ.get("COMPOP_MODULEPATH", "")).split(os.pathsep) if p]
     cands.append(_sibling_build_dir())
     for p in reversed(cands):
         if Path(p).is_dir() and p not in sys.path:
             sys.path.insert(0, p)
     try:
-        import _dmrg_qops
+        import _compop
     except ImportError:
         raise ImportError(
-            "_dmrg_qops is not importable. Build it with\n"
-            "    cmake --build build --target _dmrg_qops -j8\n"
-            "then either put the build directory on PYTHONPATH, set QOPS_MODULEPATH / "
+            "_compop is not importable. Build it with\n"
+            "    cmake --build build --target _compop -j8\n"
+            "then either put the build directory on PYTHONPATH, set COMPOP_MODULEPATH / "
             "DMRGCI.module_path to it, or keep it at %s.\nSearched: %s" % (_sibling_build_dir(), ", ".join(cands))
         )
     else:
-        return _dmrg_qops
+        return _compop
 
 
 # ------------------------------------------------------- launcher and device layout
@@ -115,7 +115,7 @@ def local_rank() -> int:
 def cuda_device_count() -> int:
     """Visible CUDA devices, via the driver API. 0 on any failure — the safe answer.
 
-    Deliberately not routed through ``_dmrg_qops``: this is needed by the one-GPU-per-rank
+    Deliberately not routed through ``_compop``: this is needed by the one-GPU-per-rank
     preflight, which must run *before* the extension is imported and before any CUDA context
     is created (``gpu_set_device`` has to precede the first CUDA call of the process). It
     respects ``CUDA_VISIBLE_DEVICES``, which is the point — it must count what this rank can
@@ -329,7 +329,7 @@ def _bcast_integrals(comm: Comm, h: H1e, g: ERI, ecore: float) -> tuple[H1e, ERI
 # Two sources for the interaction matrix, a genuine trade rather than a fallback:
 # `exchange_interaction_matrix` is free, a converged/probe MI costs one extra DMRG. Measured on
 # stretched N2/6-31g CAS(10,8), the surrogate recovers about a fifth of what the MI does; see
-# `examples/qops/reorder_vs_block2.py`, which also gates both against Block2.
+# `examples/compop/reorder_vs_block2.py`, which also gates both against Block2.
 
 
 def fiedler_order(interaction_matrix: npt.ArrayLike) -> np.ndarray:

@@ -3,7 +3,7 @@
 A from-scratch **Density Matrix Renormalization Group (DMRG)** solver for quantum-chemistry
 ground states, written in C++20 with a CUDA (cuBLAS) backend and a Python (nanobind) interface.
 
-The core engine (`qops`) is a fully **block-sparse, GPU-device-resident** implementation of the
+The core engine (`compop`) is a fully **block-sparse, GPU-device-resident** implementation of the
 σ = HΨ matvec and the block renormalization. It uses **complementary operators** to keep the
 operator count at O(K²) and forms the effective Hamiltonian on the fly (batched cuBLAS GEMMs over
 quantum-number sector blocks). An earlier MPO / Block2-style CPU engine lives in [`mpo/`](mpo), built
@@ -35,7 +35,7 @@ in [`docs/`](docs/) and is published as an internal wiki via GitHub Pages on eve
 ## Quick start (Python)
 
 ```python
-import _dmrg_qops as q      # add the build/ directory to PYTHONPATH
+import _compop as q      # add the build/ directory to PYTHONPATH
 
 # h1e, g2e, ecore: active-space integrals (PySCF, chemist notation);
 # n_elec, two_sz define the target (N, 2Sz) sector.
@@ -58,15 +58,15 @@ Container recipes for the two production targets are checked in:
 
 | recipe | GPU | notes |
 |---|---|---|
-| [`dmrg_qops.def`](dmrg_qops.def) | A100 (`sm_80`) | CINECA Leonardo Booster |
-| [`dmrg_qops_h100.def`](dmrg_qops_h100.def) | H100 (`sm_90`) | H100 clusters (e.g. 4 GPUs/node) |
+| [`gpu_dmrg.def`](gpu_dmrg.def) | A100 (`sm_80`) | CINECA Leonardo Booster |
+| [`gpu_dmrg_h100.def`](gpu_dmrg_h100.def) | H100 (`sm_90`) | H100 clusters (e.g. 4 GPUs/node) |
 
 ```bash
-singularity build --fakeroot dmrg_qops.sif dmrg_qops.def   # no GPU needed at build time
+singularity build --fakeroot gpu_dmrg.sif gpu_dmrg.def   # no GPU needed at build time
 # single GPU:
-srun singularity exec --nv dmrg_qops.sif python -u driver.py
+srun singularity exec --nv gpu_dmrg.sif python -u driver.py
 # multi-GPU / multi-node (hybrid launch — the host MPI places the ranks):
-srun --mpi=pmix -n <ranks> singularity exec --nv dmrg_qops.sif python -u driver.py
+srun --mpi=pmix -n <ranks> singularity exec --nv gpu_dmrg.sif python -u driver.py
 ```
 
 ## Local build (development / tests)
@@ -97,10 +97,10 @@ by CI on every push to `main`; [`docs/api.md`](docs/api.md) is the API reference
 
 | path | contents |
 |------|----------|
-| `src/`, `include/` | the complementary-operator engine (`qops`) and the shared core |
+| `include/compop/`, `src/compop/` | the complementary-operator engine (`compop`), one directory per component |
 | `mpo/` | the MPO/MPS CPU engine, a separate subproject (`-DGPU_DMRG_BUILD_MPO=ON`) |
 | `tests/` | CTest suite (energy vs Full-CI, GPU-vs-CPU bit-exactness, RDM/measurement gates, …) |
 | `examples/` | PySCF-driven example runs |
 | `docs/` | user documentation |
-| `dmrg_qops.def`, `dmrg_qops_h100.def` | Singularity/Apptainer container recipes |
+| `gpu_dmrg.def`, `gpu_dmrg_h100.def` | Singularity/Apptainer container recipes |
 | `paper.pdf` | method reference (arXiv:2311.02854) |

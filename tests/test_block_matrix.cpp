@@ -1,10 +1,10 @@
 #include <algorithm>
 #include <cmath>
 
-#include "common/block_matrix.hpp"
+#include "compop/core/block_matrix.hpp"
 #include "test_util.hpp"
 
-using namespace dmrg;
+using namespace compop;
 
 namespace {
 

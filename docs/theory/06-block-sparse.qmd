@@ -24,7 +24,7 @@ quantum number, and $\sum_i \text{len}_i = M$.
 
 ::: {.callout-note title="In the code"}
 `SZ` and `SecRange` in
-[`include/qops/blocksparse.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/blocksparse.hpp);
+[`include/compop/core/blocksparse.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blocksparse.hpp);
 a `RenormBlock` carries its basis as `qn` (per-state labels) and `secs` (the ranges).
 :::
 
@@ -49,7 +49,7 @@ representation. Moreover, the sparsity is exact, not thresholded: no accuracy is
 
 ::: {.callout-note title="In the code"}
 
-[`BlockSparseOp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/blocksparse.hpp)
+[`BlockSparseOp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blocksparse.hpp)
 stores only the non-zero blocks, as three parallel arrays indexed by a running block counter
 $k = 0, \dots, n_\text{blocks}-1$: entry $k$ is the dense sub-matrix `blk[k]`, and it
 connects ket sector `ket[k]` to bra sector `bra[k]` (both are indices into the `secs` lists
@@ -68,7 +68,7 @@ so $n_\text{blocks} \le$ the number of sectors. Two refinements become relevant 
 :::
 
 Families of operators are grouped in an
-[`OpStore`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/qops.hpp) — a keyed
+[`OpStore`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp) — a keyed
 map (`{i, j, s, t}` for $A/B/P/Q$, `{i, s}` for $S$) with the basis metadata attached. The
 allowed $\Delta q$ of each family is a fixed structural rule (`op_allowed_dq`, keyed by the
 `OpKind` and the spin labels — e.g. $A$ shifts $N$ by $+2$, $S$ by $-1$), so the block
@@ -76,7 +76,7 @@ structure of every stored operator is known before any value is computed.
 
 ::: {.callout-note title="In the code"}
 The block-sparse *algebra* lives in
-[`src/qops/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/blocksparse.cpp):
+[`src/compop/core/blocksparse.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/core/blocksparse.cpp):
 `bs_axpy` (accumulate), `bs_matmul` (sector-matched product), `bs_transpose`,
 `bs_diag_mul_left` / `_right` (sector-diagonal scaling, the parity folding below),
 `to_blocksparse` / `to_dense` (structural conversion — blocks are selected by quantum
@@ -101,7 +101,7 @@ blocks simply do not exist, so no projector or penalty term is required.
 
 ::: {.callout-note title="In the code"}
 
-[`DotBlockVec`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/blockvec.hpp)
+[`DotBlockVec`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp)
 holds 16 channels `blk[c1*4 + c2]`. Each channel is a `BlockVec`, a list of allowed $(l, r)$
 sector blocks `{r0, c0, m}` with `m` the dense sub-matrix. The canonical block enumeration
 (the packed layout every GPU kernel uses) is `for_each_canonical_block()`.
@@ -147,7 +147,7 @@ shape the GPU executes (chapter 8).
 
 ::: {.callout-note title="In the code"}
 
-[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/renorm_bs.hpp)
+[`BlockC`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/decimate/renorm_bs.hpp)
 holds `slice[a]` (four `BlockSparseOp`s, @eq-blockc) plus the metadata of the *new* basis:
 `keptSecs` and `keptDim` become the `secs`/dimension of the next `RenormBlock`, so the
 `BlockC` is literally the bridge between two consecutive bases. `decimate_sys_bs` /
@@ -182,9 +182,9 @@ the per-block GEMM weight (chapters 7 and 8 indicate each occurrence). The site-
 
 | concept | equation | type / function | file |
 |---|---|---|---|
-| sector list | @eq-secs | `SZ`, `SecRange`, `sector_ranges` | `include/qops/blocksparse.hpp` |
-| block-sparse operator | @eq-blocksparsity | `BlockSparseOp` (+ shells `vrows`/`vcols`) | `include/qops/blocksparse.hpp` |
-| operator family store | — | `OpStore<key>` | `include/qops/qops.hpp` |
-| block-sparse $\Psi$ | @eq-target | `DotBlockVec`, `for_each_canonical_block` | `include/qops/blockvec.hpp` |
-| block-sparse isometry | @eq-blockc | `BlockC::slice[4]` | `include/qops/renorm_bs.hpp` |
-| parity folding | @eq-parity | `bs_diag_mul_left/right`, `bs_transpose` | `src/qops/blocksparse.cpp` |
+| sector list | @eq-secs | `SZ`, `SecRange`, `sector_ranges` | `include/compop/core/blocksparse.hpp` |
+| block-sparse operator | @eq-blocksparsity | `BlockSparseOp` (+ shells `vrows`/`vcols`) | `include/compop/core/blocksparse.hpp` |
+| operator family store | — | `OpStore<key>` | `include/compop/store/renorm_block.hpp` |
+| block-sparse $\Psi$ | @eq-target | `DotBlockVec`, `for_each_canonical_block` | `include/compop/core/blockvec.hpp` |
+| block-sparse isometry | @eq-blockc | `BlockC::slice[4]` | `include/compop/decimate/renorm_bs.hpp` |
+| parity folding | @eq-parity | `bs_diag_mul_left/right`, `bs_transpose` | `src/compop/core/blocksparse.cpp` |

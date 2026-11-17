@@ -1,6 +1,6 @@
 #include <cstdio>
 
-#include "common/fcidump.hpp"
+#include "compop/core/fcidump.hpp"
 #include "test_util.hpp"
 
 int main(int argc, char** argv) {
@@ -9,7 +9,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    const dmrg::FCIDUMP fd = dmrg::read_fcidump(argv[1]);
+    const compop::FCIDUMP fd = compop::read_fcidump(argv[1]);
 
     // Header.
     CHECK(fd.norb == 2);

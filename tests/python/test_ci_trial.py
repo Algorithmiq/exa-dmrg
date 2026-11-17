@@ -6,7 +6,7 @@ The two halves of this path are gated separately and neither one alone is enough
     the one the engine reads, and (the energy case) `mps_to_fcivec` round trips a CISD
     wavefunction back to pyscf's own contraction. That last one is the only check anywhere that
     sees the Eq. (13) sign convention.
-  * `qops_trial` (tests/test_qops_trial.cpp) gates the ENGINE side bit-exactly against restart(),
+  * `compop_trial` (tests/test_compop_trial.cpp) gates the ENGINE side bit-exactly against restart(),
     with no pyscf in the loop.
 
 What is left, and what this file is, is the join: hand the engine isometries that pyscf produced
@@ -82,18 +82,18 @@ class CiTrial(unittest.TestCase):
         return iso, max(dims), e_mps
 
     def trial(self, iso, M, n_sweeps=1):
-        import _dmrg_qops
+        import _compop
 
-        s = _dmrg_qops.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
+        s = _compop.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
         try:
             return s.trial_mps(iso, M, n_sweeps)[0]
         finally:
             s.cleanup()
 
     def cold(self, M, n_sweeps=1):
-        import _dmrg_qops
+        import _compop
 
-        s = _dmrg_qops.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
+        s = _compop.Dmrg(self.h1e, self.eri, self.ecore, sum(self.nelec), 0, gpu=True)
         try:
             # warmup_bond = 0 (i.e. max_bond) on purpose: the engine's BEST cold start. A cheap
             # warm-up would flatter the trial, and the point is a conservative comparison.
@@ -260,7 +260,7 @@ class CiTrial(unittest.TestCase):
         self.assertGreater(e, self.e_fci - 1e-8, "below FCI, which is not possible")
 
     def test_a_malformed_guess_is_rejected_by_the_engine(self):
-        """The validation is reachable from Python, not just from C++ (qops_trial gates what it
+        """The validation is reachable from Python, not just from C++ (compop_trial gates what it
         checks). Scaling a column breaks C^T C = 1, which is the cheapest way to be sure the
         guess is inspected at all rather than trusted."""
         iso, M, _ = self.mps_of(self.cisdvec)

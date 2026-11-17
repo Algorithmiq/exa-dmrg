@@ -27,12 +27,12 @@ After `compute()` the session keeps everything needed to revisit the converged w
 
 ::: {.callout-note title="In the code"}
 The container is `SessionState`
-([`include/qops/session.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/session.hpp)),
+([`include/compop/api/session.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/api/session.hpp)),
 populated by the keep-hook at the end of
-[`run_dmrg_qops`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp).
+[`run_dmrg`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp).
 Its `pager` member is declared first so it is destroyed last — the asynchronous out-of-core
 front-end must drain its queue against still-existing files. `load_L(b)` / `load_R(b)` in
-[`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp)
+[`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp)
 return the blocks of a bond transparently, rehydrating paged and host-offloaded stores where
 needed.
 :::
@@ -73,14 +73,14 @@ which is a roundoff-level guard in sweep mode.
 
 ::: {.callout-note title="In the code"}
 The frozen transport lives in the sweep driver
-([`src/qops/dmrg_qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)):
+([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)):
 a run with a `MeasureHook` skips `solve_bond` (`frozen_qn` supplies the superblock sector
 lists), crosses the untruncated chain edges with identity isometries, and fires the hook
 once per bond after the decimation, with both blocks live. Under the A/B offload a stubbed
 block is read where the solve reads it: the environment block's pairs in the A/B device
 window, the system block's in the grow stash. A block that neither holds is hydrated on the
-host first (`meas_ab_device`, `DMRG_QOPS_MEAS_AB_DEVICE`). `QopsSession::measurement_sweep`
-([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp))
+host first (`meas_ab_device`, `COMPOP_MEAS_AB_DEVICE`). `Session::measurement_sweep`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp))
 sizes the run — one half from a backward-retained state, two halves from a forward-retained
 one — and refreshes *all* cached observables in the same sweep, so every cached result
 always describes one state. The retained MPS is re-retained in its canonicalized form.
@@ -122,7 +122,7 @@ physical $\langle \hat S^2 \rangle$ — the RDM-based route below is.
 
 ::: {.callout-note title="In the code"}
 `MeasureSweep` in
-[`src/qops/measure.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/measure.cpp):
+[`src/compop/measure/measure.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/measure.cpp):
 `bond()` contracts, per bond, the centre-site terms, the dot-pair term, and the
 $(L, \text{dot})$ pair terms of @eq-s2, using @eq-spin-from-b via `fetch_B`. `finish()`
 performs the MPI allreduce, fills the entropy arrays, and logs
@@ -180,14 +180,14 @@ wavefunctions) are applied at the end.
 **Under MPI:** No operator store is ever communicated. Because @eq-rdm-bond guarantees at
 most one right-side $A/B$ pair per element, an element's only rank-local dependence is that
 pair — so it is evaluated entirely on the pair's owner rank (the same
-`qops_pair_owner` map that distributed the stores in the first place, chapter 11). Elements
+`compop_pair_owner` map that distributed the stores in the first place, chapter 11). Elements
 that touch only replicated data are distributed round-robin. The per-rank partial arrays are
 summed with one allreduce before the mirrors, so every rank finishes with the identical full
 RDMs at serial-level peak memory and $\sim 1/n_p$ of the work.
 
 ::: {.callout-note title="In the code"}
-[`RdmPass`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/rdm.cpp)
-(`src/qops/rdm.cpp`): `bond()` enumerates the elements assigned to the bond (OpenMP over
+[`RdmPass`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/rdm.cpp)
+(`src/compop/measure/rdm.cpp`): `bond()` enumerates the elements assigned to the bond (OpenMP over
 elements) and calls `rdm_eval`, which performs the factorization, normal ordering and sign
 bookkeeping and hands the four factor views to the shared contractor `bond_sandwich`. Side
 factors are resolved to single stored operators by `resolve_side` (`fetch_A` / `fetch_B` +
@@ -207,8 +207,8 @@ $\text{dm2}^{\alpha\beta}$ weighted by two factors of $W$. Passing $W = 1$ repro
 same-basis convention of @eq-s2 from the RDMs — a useful cross-check between the two routes.
 
 ::: {.callout-note title="In the code"}
-`measure_s2(ab_ovlp=W)` → `QopsSession::measure_s2_ovlp`
-([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp)),
+`measure_s2(ab_ovlp=W)` → `Session::measure_s2_ovlp`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp)),
 a direct port of `pyscf.fci.spin_op.spin_square_general` for orthonormal spin sets, gated
 against UHF-FCI. It consumes the cached RDMs (`ensure_rdm`), so its cost after an RDM run is
 negligible.
@@ -240,10 +240,10 @@ entropies $S_2$ — the von-Neumann entropy of the reduced density matrix of the
   enter as the familiar per-block parity scalings.
 
 ::: {.callout-note title="In the code"}
-`QopsSession::mutual_information(spin_orbital=...)`
-([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp)).
+`Session::mutual_information(spin_orbital=...)`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp)).
 The spatial mode runs
-[`SpatialMiPass`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/rdm.cpp): its
+[`SpatialMiPass`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/rdm.cpp): its
 auxiliary operators grow with the sweep (fresh transitions of the newly passed orbital,
 existing ones projected through `BlockC`), each pair matrix is completed to the symmetric
 pair RDM and diagonalized per pair. The aux recursion grows the left side, so the pass runs
@@ -267,11 +267,11 @@ $(E, \varepsilon)$ pair.
 
 | object | equation | function / type | file |
 |---|---|---|---|
-| retained state | — | `SessionState`, keep-hook in `run_dmrg_qops` | `include/qops/session.hpp`, `src/qops/dmrg_qops.cpp` |
-| measurement sweep | @eq-walk-norm | `measurement_sweep`, `frozen_qn` hook | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
-| $\langle \hat S^2\rangle$ (same basis) + entropies | @eq-s2, @eq-spin-from-b | `MeasureSweep`, `Measurements` | `src/qops/measure.cpp` |
-| RDMs | @eq-rdm-def, @eq-rdm-bond | `RdmPass`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/qops/rdm.cpp` |
-| physical $\langle \hat S^2\rangle$ (UHF) | — | `measure_s2_ovlp` | `src/qops/session.cpp` |
-| mutual information | @eq-mi | `mutual_information`, `SpatialMiPass` | `src/qops/session.cpp`, `src/qops/rdm.cpp` |
-| extrapolation rung | — | `QopsSession::project` | `src/qops/session.cpp` |
-| Python surface | — | `Dmrg` bindings | `src/qops/bindings_qops.cpp` |
+| retained state | — | `SessionState`, keep-hook in `run_dmrg` | `include/compop/api/session.hpp`, `src/compop/sweep/driver.cpp` |
+| measurement sweep | @eq-walk-norm | `measurement_sweep`, `frozen_qn` hook | `src/compop/api/session.cpp`, `src/compop/sweep/driver.cpp` |
+| $\langle \hat S^2\rangle$ (same basis) + entropies | @eq-s2, @eq-spin-from-b | `MeasureSweep`, `Measurements` | `src/compop/measure/measure.cpp` |
+| RDMs | @eq-rdm-def, @eq-rdm-bond | `RdmPass`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/compop/measure/rdm.cpp` |
+| physical $\langle \hat S^2\rangle$ (UHF) | — | `measure_s2_ovlp` | `src/compop/api/session.cpp` |
+| mutual information | @eq-mi | `mutual_information`, `SpatialMiPass` | `src/compop/api/session.cpp`, `src/compop/measure/rdm.cpp` |
+| extrapolation rung | — | `Session::project` | `src/compop/api/session.cpp` |
+| Python surface | — | `Dmrg` bindings | `src/compop/api/bindings.cpp` |

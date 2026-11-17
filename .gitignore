@@ -35,7 +35,7 @@ out-casscf
 
 # DMRG / OOC scratch (renormalized operators, temporary dumps, pager pages, Block2 output)
 scratch/
-qops_ooc_*/
+compop_ooc_*/
 nodex/
 
 # Built Singularity/Apptainer image (multi-GB) — never commit

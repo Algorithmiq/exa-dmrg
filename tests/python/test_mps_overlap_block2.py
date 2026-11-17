@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import HAVE_CUDA, HAVE_QOPS
+from _common import HAVE_COMPOP, HAVE_CUDA
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
 from gpu_dmrg import ci_to_mps, mps_io
@@ -34,8 +34,8 @@ except ImportError:
     HAVE_BLOCK2 = False
 
 pytestmark = pytest.mark.skipif(
-    not (HAVE_BLOCK2 and HAVE_CUDA and HAVE_QOPS),
-    reason="needs block2, a CUDA device and an importable _dmrg_qops",
+    not (HAVE_BLOCK2 and HAVE_CUDA and HAVE_COMPOP),
+    reason="needs block2, a CUDA device and an importable _compop",
 )
 
 # One of each multiplicity, so a 2Sz != 0 target is contracted too.
@@ -106,13 +106,13 @@ def from_block2(drv, ket, norb):
 
 @pytest.fixture(scope="module", params=CELLS, ids=[c[0] for c in CELLS])
 def case(request, tmp_path_factory):
-    import _dmrg_qops
+    import _compop
 
     name, atom, spin = request.param
     c = integrals(atom, spin)
     runs = {}
     for key, (bond, sweeps) in OURS.items():
-        s = _dmrg_qops.Dmrg(c["h1e"], c["eri"], c["ecore"], c["n_elec"], c["two_sz"], gpu=True)
+        s = _compop.Dmrg(c["h1e"], c["eri"], c["ecore"], c["n_elec"], c["two_sz"], gpu=True)
         s.compute(bond, sweeps)
         runs[key] = s
     drv = DMRGDriver(scratch=str(tmp_path_factory.mktemp(f"b2-{name}")), symm_type=SymmetryTypes.SZ, n_threads=1)

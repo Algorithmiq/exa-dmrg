@@ -43,10 +43,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
 
 from _common import (
+    compop_importable,
     cuda_device_count,
     node_gather,
     node_rank_count,
-    qops_importable,
 )
 from mpi4py import MPI
 
@@ -96,15 +96,15 @@ def main():
     # `ndev >= SIZE` reads 2 >= 4 and the gate would skip the multi-node layout entirely.
     ndev = cuda_device_count()
     nlocal = node_rank_count(COMM)
-    ready = 1 if (ndev >= nlocal and qops_importable()) else 0
+    ready = 1 if (ndev >= nlocal and compop_importable()) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
         say(
             "SKIP: needs >= %d CUDA devices (one per rank on this node) and an importable "
-            "_dmrg_qops on every rank (this rank sees %d for %d local rank(s))." % (nlocal, ndev, nlocal)
+            "_compop on every rank (this rank sees %d for %d local rank(s))." % (nlocal, ndev, nlocal)
         )
         return 0
 
-    import _dmrg_qops as q
+    import _compop as q
     from gpu_dmrg_scf import DMRGCASCI, DMRGCI
     from pyscf import gto, mcscf, scf
 

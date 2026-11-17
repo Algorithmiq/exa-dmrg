@@ -1,6 +1,6 @@
 """MPS restart across solver calls (`DMRGCI.mps_restart`, engine `Dmrg.restart`).
 
-The engine gate for the restart itself is `qops_restart` (tests/test_qops_restart.cpp), which
+The engine gate for the restart itself is `compop_restart` (tests/test_compop_restart.cpp), which
 proves the rebuild against the rotation-invariance oracle. What is tested here is the solver
 policy on top of it: when a restart is legal, when it must not happen, and that turning it on
 does not change the answer.
@@ -34,7 +34,7 @@ NORB, NELEC = 4, (2, 2)
 
 
 class StubDmrg:
-    """`_dmrg_qops.Dmrg` reduced to what `_solve` touches, recording init/compute/restart.
+    """`_compop.Dmrg` reduced to what `_solve` touches, recording init/compute/restart.
 
     Same shape as `test_approx_schedule.StubDmrg` (see its docstring for why a real object
     beats a Mock here) plus `restart` and `has_mps`, which is what this file is about.
@@ -78,7 +78,7 @@ class RestartEligibility(unittest.TestCase):
 
     def setUp(self):
         StubDmrg.calls = []
-        patcher = mock.patch.object(gpu_dmrg_scf, "_import_qops", return_value=StubModule)
+        patcher = mock.patch.object(gpu_dmrg_scf, "_import_compop", return_value=StubModule)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.h1e = numpy.zeros((NORB, NORB))

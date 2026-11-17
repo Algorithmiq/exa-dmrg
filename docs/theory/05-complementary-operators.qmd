@@ -34,7 +34,7 @@ structure, spin-resolved values (the `Dmrg` UHF constructor).
 
 ::: {.callout-note title="In the code"}
 Integrals enter through the
-[`Integrals`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/qops.hpp) view.
+[`Integrals`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp) view.
 `ints.h(i, p, s)` and `ints.v(i, j, k, l, s, t)` are the (spin-resolved) accessors every
 formula below uses.
 :::
@@ -123,7 +123,7 @@ quantum-number sectors, chapter 6: a `BlockSparseOp`). $\hat O^{R}_{ij}$ is one 
 over the *right* block's basis, and the $O(K^2)$ matrices of a family live in an `OpStore`
 keyed by the *left* orbital indices `{i, j}` (plus spin labels). A block therefore "is"
 nothing more than its quantum-number metadata plus these operator matrices:
-[`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/qops.hpp) =
+[`RenormBlock`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp) =
 `qn`/`secs` (the basis labels) + the `OpStore`s of the families defined below + the block
 Hamiltonian `H`. The folding sum of @eq-comp-idea is never executed as written during the
 matvec — it happens during block growth, where it is one weighted GEMM over stacked blocks
@@ -257,13 +257,13 @@ $L$-operator and one stored $R$-operator.
 
 ::: {.callout-note title="In the code"}
 The $\mu$-term list of a bond is emitted by
-[`build_comp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp_build.cpp)
-(`src/qops/comp_build.cpp`). Its `two_index()` helper walks the canonical $(i\sigma) <
+[`build_comp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp_build.cpp)
+(`src/compop/heff/comp_build.cpp`). Its `two_index()` helper walks the canonical $(i\sigma) <
 (j\tau)$ half and emits the $A\otimes P$ pairs with weight ×2 and the $B\otimes Q$ pairs with
 an explicit conjugate twin — the conjugate partners of @eq-decomposition. The one-index
 coupling emits $a^\dagger_i \otimes S_i$ with $+1$ and $S_i \otimes
 a^\dagger_i$ with $-1$ (a fermionic reordering sign). Each emitted
-[`CompBatched::Term`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/comp.hpp)
+[`CompBatched::Term`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/heff/comp.hpp)
 carries the operand pointers, the weight $\zeta_\mu$, and the parity flags chapter 7 consumes.
 :::
 
@@ -280,7 +280,7 @@ $K_\text{short}^2$ term count, and decides per bond:
 
 ::: {.callout-note title="In the code"}
 The `sys_normal` flag at the top of
-[`solve_bond`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp). The
+[`solve_bond`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp). The
 per-bond header (profiling ≥ 2) prints `sys-normal(NC)` / `env-normal(CN)`.
 :::
 
@@ -294,7 +294,7 @@ $(i\sigma) < (j\tau)$ is ever stored. Consumers reconstruct the partner operator
 ::: {.callout-note title="In the code"}
 The stores are `OpStore` members of `RenormBlock` keyed `{i, j, s, t}`
 (`A`, `B`, `P`, `Q`) and `{i, s}` (`S`).
-[`fetch_A` / `fetch_B`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/qops.hpp)
+[`fetch_A` / `fetch_B`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/store/renorm_block.hpp)
 resolve *any* index pair to the canonical stored operator plus a sign / transpose flag. The
 same economy applies to the elementary operators: the invariant `des = creᵀ` holds
 throughout (real bases), so only `cre` is ever serialized and `des` is regenerated on load.
@@ -304,9 +304,9 @@ $P/Q$ are never stored. Because $P, Q$ are *linear* in the stored $A, B$ (@eq-p,
 can be formed at the consuming bond from the renormalized $A, B$ — renormalizing them is
 equivalent to forming them from the renormalized inputs. The forming is one
 weight-matrix-times-stacked-blocks GEMM per output sector pair
-([`form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp_pq_forming.cpp),
-`src/qops/comp_pq_forming.cpp`), triggered per bond by `ensure_block_pq()`
-([`src/qops/dmrg_qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)).
+([`form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp),
+`src/compop/algebra/comp_pq_forming.cpp`), triggered per bond by `ensure_block_pq()`
+([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)).
 This halves the stored/serialized block bytes. The per-sweep forming cost is printed as
 `[pqform]`.
 
@@ -314,15 +314,15 @@ This halves the stored/serialized block bytes. The per-sweep forming cost is pri
 
 | object | equation | store / function | file |
 |---|---|---|---|
-| integrals $h$, $(pq\vert rs)$ | @eq-hamiltonian | `Integrals::h`, `Integrals::v` | `include/qops/qops.hpp` |
-| $A, B$ | @eq-ab | `RenormBlock::A`, `::B` (canonical half) | `include/qops/qops.hpp` |
-| $P, Q$ | @eq-p, @eq-q | formed on demand | `src/qops/comp_pq_forming.cpp` |
-| $S$ | @eq-s | `RenormBlock::S` | `include/qops/qops.hpp` |
-| block Hamiltonians $\hat H_L$, $\hat H_R$ | @eq-decomposition | `RenormBlock::H` | `include/qops/qops.hpp` |
-| partner reconstruction | — | `fetch_A`, `fetch_B` | `include/qops/qops.hpp` |
-| $\mu$-term emission | @eq-decomposition | `build_comp`, `CompBatched::Term` | `src/qops/comp_build.cpp` |
-| NC/CN switch | — | `sys_normal` in `solve_bond` | `src/qops/dmrg_qops.cpp` |
-| on-demand $P/Q$ forming | @eq-p, @eq-q | `ensure_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/qops/comp_pq_forming.cpp` |
+| integrals $h$, $(pq\vert rs)$ | @eq-hamiltonian | `Integrals::h`, `Integrals::v` | `include/compop/store/renorm_block.hpp` |
+| $A, B$ | @eq-ab | `RenormBlock::A`, `::B` (canonical half) | `include/compop/store/renorm_block.hpp` |
+| $P, Q$ | @eq-p, @eq-q | formed on demand | `src/compop/algebra/comp_pq_forming.cpp` |
+| $S$ | @eq-s | `RenormBlock::S` | `include/compop/store/renorm_block.hpp` |
+| block Hamiltonians $\hat H_L$, $\hat H_R$ | @eq-decomposition | `RenormBlock::H` | `include/compop/store/renorm_block.hpp` |
+| partner reconstruction | — | `fetch_A`, `fetch_B` | `include/compop/store/renorm_block.hpp` |
+| $\mu$-term emission | @eq-decomposition | `build_comp`, `CompBatched::Term` | `src/compop/heff/comp_build.cpp` |
+| NC/CN switch | — | `sys_normal` in `solve_bond` | `src/compop/sweep/driver.cpp` |
+| on-demand $P/Q$ forming | @eq-p, @eq-q | `ensure_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/compop/algebra/comp_pq_forming.cpp` |
 
 ## References {.unnumbered}
 

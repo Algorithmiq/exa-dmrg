@@ -258,7 +258,7 @@ class UnrestrictedCASCI(unittest.TestCase):
         assert_entanglement_consistent(self, self.mc)
 
     def test_converged_flag_is_not_the_engine_value_verbatim(self):
-        """qops' `converged()` means "met its e_conv criterion", so it is False whenever
+        """compop' `converged()` means "met its e_conv criterion", so it is False whenever
         e_conv was off. Mirroring that verbatim makes CASCI report a false "not converged"
         (casci.py:1172 does `numpy.all(fcisolver.converged)`)."""
         mc = mcscf.UCASCI(m, NCAS, NELECAS)

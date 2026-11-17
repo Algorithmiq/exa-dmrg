@@ -52,16 +52,16 @@ block parity $\hat P_L$ — sector-constant, folded into the per-sector sign of 
 
 ::: {.callout-note title="In the code"}
 A contribution is an `SContrib`
-([`src/qops/dotblocks_internal.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dotblocks_internal.hpp)):
+([`src/compop/algebra/dotblocks_internal.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/dotblocks_internal.hpp)):
 `{key, did, src, w, tr, parBra, parKet, family}`, with `did` an index into the shared dot
 pool (deduplicated by `DotIndex`). The recipes are emitted by the `comp_*_recipe_{sys,env}`
 builders in
-[`src/qops/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/grow_gpu.cpp)
+[`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)
 — `comp_normal_recipe_*` (cre/$A$/$B$), `comp_S_recipe_*`, `comp_H_recipe_*`. The block-side
 sources come from `BSBlock`
 (sector list, identity, parity diagonal, $H$, `cre`/`des`), the exact small-block matrices
 (site Hamiltonians, one-orbital complementary operators) from the dense explicit-block layer
-in [`src/qops/qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/qops.cpp)
+in [`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)
 (`build_explicit_block`, `block_hamiltonian`, `comp_S`/`comp_P`/`comp_Q` — also the
 engine's exact-diagonalization oracles for small systems).
 :::
@@ -92,7 +92,7 @@ bounded by a result-pool budget. An operator whose contributions exceed the budg
 into several sub-plans whose partial outputs *accumulate* — the folded $H$, whose
 intermediates reach tens of GB at large $M$, routinely spans many chunks, while
 cre/$A$/$B$/$S$ each fit one. Splitting the contribution sum is mathematically invariant.
-The budget is `grow_res_chunk_doubles` (`DMRG_GROW_RES_CHUNK`, default 2 GB).
+The budget is `grow_res_chunk_doubles` (`COMPOP_GROW_RES_CHUNK_DOUBLES`, default 2 GB).
 
 **Freeing mid-grow:** The grown block $Y$ and its predecessor $X$ coexisting is the
 dominant host-RAM peak. A callback fires the moment the projection has consumed $X$'s host
@@ -100,17 +100,17 @@ data, letting the driver free $X$ before $Y$ is completed.
 
 ::: {.callout-note title="In the code"}
 Entry points `form_project_all_sys_gpu` / `form_project_all_env_gpu`
-([`src/qops/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/grow_gpu.cpp))
+([`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp))
 assemble the unified recipe for all families, release the matvec's device pool
 (`gpu_bs_release_matvec_buffers` — matvec and grow share the VRAM), and run
 `form_and_project_facs_gpu`: phase 1 builds each operator's sub-plans in parallel, phase 2
 packs them into budget-bounded chunks and executes them through the generic device-resident
 executor `gpu_resident_batched_gemm`
-([`src/qops/cuda_gemm.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/cuda_gemm.cu))
+([`src/compop/backend/cuda_gemm.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/cuda_gemm.cu))
 — `pre_reds` (forming) → colored GEMMs (projection) → `reds` (dot-weighted reduction), with
 the same deterministic grouped-reduction kernel as chapter 7. The drivers are
 `grow_renorm_bs_gpu` / `grow_renorm_left_bs_gpu`
-([`src/qops/qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/qops.cpp)),
+([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)),
 with `grow_renorm_bs` / `grow_renorm_left_bs` the fused CPU equivalents and `grow_renorm` /
 `grow_renorm_left` the dense reference path. The `on_sources_done` callback implements the
 mid-grow free.
@@ -138,9 +138,9 @@ partial outputs of a pair are summed.
 
 ::: {.callout-note title="In the code"}
 `form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`
-([`src/qops/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp_pq_forming.cpp)),
-budget `wastack_chunk_doubles` (`DMRG_WASTACK_CHUNK`, default 2 GB), output residency gate
-`formpq_resident` (`DMRG_FORMPQ_RESIDENT`, adaptive). `form_comp_P` / `form_comp_Q` are the
+([`src/compop/algebra/comp_pq_forming.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp)),
+budget `wastack_chunk_doubles` (`COMPOP_WASTACK_CHUNK_DOUBLES`, default 2 GB), output residency gate
+`formpq_resident` (`COMPOP_FORMPQ_RESIDENT`, adaptive). `form_comp_P` / `form_comp_Q` are the
 CPU references. The per-sweep forming cost appears as the `[pqform]` profiling line.
 :::
 
@@ -153,7 +153,7 @@ per-bond device buffer, and the chunk loop accumulates directly into it. Two buf
 alternate in a ping-pong: the stash written by growth $n$ is the resident source of growth
 $n{+}1$, whose own outputs fill the other slot. The stash is capped by a VRAM-aware budget
 (it backs off to per-chunk uploads rather than crowd the matvec), by `ab_stash_doubles`
-(`DMRG_AB_STASH`, 0 = never stash), and it is the gate for the A/B host-offload of
+(`COMPOP_AB_STASH_DOUBLES`, 0 = never stash), and it is the gate for the A/B host-offload of
 chapter 10.
 
 ## Decimation, in block-sparse detail
@@ -179,9 +179,9 @@ and one flat allreduce shares the spectra and eigenvectors (chapter 11).
 
 ::: {.callout-note title="In the code"}
 `decimate_sys_bs` / `decimate_env_bs` and the shared `decimate_core` in
-[`src/qops/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/renorm_bs.cpp).
+[`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp).
 `density_sys` / `density_env`
-([`include/qops/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/qops/blockvec.hpp))
+([`include/compop/core/blockvec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/core/blockvec.hpp))
 are the dense test oracles for the same quantity.
 :::
 
@@ -197,7 +197,7 @@ canonicalization of chapter 7 fills those with zeros).
 
 ::: {.callout-note title="In the code"}
 `predict_forward_bs` / `predict_backward_bs`
-([`src/qops/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/renorm_bs.cpp)).
+([`src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/decimate/renorm_bs.cpp)).
 The same two functions transport the state during the measurement walk (chapter 13).
 :::
 
@@ -217,7 +217,7 @@ full operator set exists for the first sweep.
 
 ::: {.callout-note title="In the code"}
 The warm-up loop in
-[`run_dmrg_qops`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp):
+[`run_dmrg`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp):
 `build_env_dotblocks(..., only_h=true)` → `lowest_h_eigvecs` (the $\mu$-biased round-robin
 selection) → `blockc_from_dense` → `grow_renorm_left_bs`. The chain edges are dimension-1
 vacuum blocks (`init_vacuum_block`), which make the first and last bonds ordinary
@@ -229,13 +229,13 @@ superblocks. Single-orbital blocks start from `init_renorm_block`. A resumed ses
 
 | object | equation | function / type | file |
 |---|---|---|---|
-| recipe contribution | @eq-recipe | `SContrib`, `DotIndex`, `BSBlock` | `src/qops/dotblocks_internal.hpp`, `src/qops/grow_gpu.cpp` |
-| family recipes | @eq-recipe | `comp_normal/S/H/PQ_recipe_{sys,env}` | `src/qops/grow_gpu.cpp` |
-| fused build+projection | @eq-fused | `form_project_all_{sys,env}_gpu`, `form_and_project_facs_gpu` | `src/qops/grow_gpu.cpp` |
-| device executor | — | `gpu_resident_batched_gemm`, `ResidentGemm`, `ResidentRed`, `GpuBondCtx` | `src/qops/cuda_gemm.cu`, `include/qops/cuda_gemm.hpp` |
-| grow drivers | — | `grow_renorm_bs_gpu` / `_left_bs_gpu` (+ CPU and dense references) | `src/qops/qops.cpp` |
-| P/Q forming | @eq-wastack | `form_comp_P/Q_gpu`, `wastack_gpu` | `src/qops/comp_pq_forming.cpp` |
-| decimation | chapter 3 | `decimate_sys_bs` / `decimate_env_bs`, `decimate_core`, `blockc_from_dense` | `src/qops/renorm_bs.cpp` |
-| prediction | chapter 3 | `predict_forward_bs` / `predict_backward_bs` | `src/qops/renorm_bs.cpp` |
-| warm-up seeding | — | `lowest_h_eigvecs`, `init_renorm_block`, `init_vacuum_block` | `src/qops/dmrg_qops.cpp`, `src/qops/qops.cpp` |
-| explicit small blocks | — | `build_explicit_block`, `block_hamiltonian`, `comp_S/P/Q` (dense) | `src/qops/qops.cpp` |
+| recipe contribution | @eq-recipe | `SContrib`, `DotIndex`, `BSBlock` | `src/compop/algebra/dotblocks_internal.hpp`, `src/compop/renorm/grow_gpu.cpp` |
+| family recipes | @eq-recipe | `comp_normal/S/H/PQ_recipe_{sys,env}` | `src/compop/renorm/grow_gpu.cpp` |
+| fused build+projection | @eq-fused | `form_project_all_{sys,env}_gpu`, `form_and_project_facs_gpu` | `src/compop/renorm/grow_gpu.cpp` |
+| device executor | — | `gpu_resident_batched_gemm`, `ResidentGemm`, `ResidentRed`, `GpuBondCtx` | `src/compop/backend/cuda_gemm.cu`, `include/compop/backend/cuda_gemm.hpp` |
+| grow drivers | — | `grow_renorm_bs_gpu` / `_left_bs_gpu` (+ CPU and dense references) | `src/compop/store/renorm_block.cpp` |
+| P/Q forming | @eq-wastack | `form_comp_P/Q_gpu`, `wastack_gpu` | `src/compop/algebra/comp_pq_forming.cpp` |
+| decimation | chapter 3 | `decimate_sys_bs` / `decimate_env_bs`, `decimate_core`, `blockc_from_dense` | `src/compop/decimate/renorm_bs.cpp` |
+| prediction | chapter 3 | `predict_forward_bs` / `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |
+| warm-up seeding | — | `lowest_h_eigvecs`, `init_renorm_block`, `init_vacuum_block` | `src/compop/sweep/driver.cpp`, `src/compop/store/renorm_block.cpp` |
+| explicit small blocks | — | `build_explicit_block`, `block_hamiltonian`, `comp_S/P/Q` (dense) | `src/compop/store/renorm_block.cpp` |

@@ -7,7 +7,7 @@
 Covers `gpu_dmrg_scf` above one rank: the integral broadcast, the device mapping, the energy and
 both RDM families, out-of-core, orbital synchronization, and a CASSCF through the
 micro-iteration path. Every check is written over the rank count with an allreduce or an
-allgather, so any np works. The cell comes from DMRG_TEST_CELL, set by the gate, and the run
+allgather, so any np works. The cell comes from GPU_DMRG_TEST_CELL, set by the gate, and the run
 skips above ncas ranks, where small cells stop being reliable (#42).
 
 Expects, at every rank count: the DMRG-CASCI energy equal to pyscf's own CASCI for the same
@@ -20,8 +20,8 @@ Catches:
      `get_h1eff()` for itself, and that is not byte-reproducible under threaded BLAS (issue #6),
      so the non-root ranks are handed integrals corrupted by 1e-3 Ha and must still return rank
      0's energy. Without `_sync_integrals` they build mu-terms from different integrals.
-  2. A silent demotion to the CPU executor. `use_gpu` is an `qops_allreduce_min`
-     (dmrg_qops.cpp:827-834), so one rank without a visible device demotes every rank, with
+  2. A silent demotion to the CPU executor. `use_gpu` is an `compop_allreduce_min`
+     (sweep/driver.cpp), so one rank without a visible device demotes every rank, with
      correct energies at a fraction of the speed.
   3. A broadcast that does not cover something: any drift between ranks in the energy, either
      RDM family, the discarded weight or the optimized orbitals.
@@ -50,10 +50,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
 
 from _common import (
+    compop_importable,
     cuda_device_count,
     node_gather,
     node_rank_count,
-    qops_importable,
 )
 from mpi4py import MPI
 
@@ -113,7 +113,7 @@ def corrupt(x, scale=1e-3):
 
 # The cell, named by the gate and not derived from the rank count, so what is tested does not
 # depend on how it is run. "ncas,nelecas,M".
-CELL = tuple(int(f) for f in os.environ.get("DMRG_TEST_CELL", "4,4,200").split(","))
+CELL = tuple(int(f) for f in os.environ.get("GPU_DMRG_TEST_CELL", "4,4,200").split(","))
 
 
 def main():
@@ -145,11 +145,11 @@ def main():
     # compares (utils.py:140).
     ndev = cuda_device_count()
     nlocal = node_rank_count(COMM)
-    ready = 1 if (ndev >= nlocal and qops_importable()) else 0
+    ready = 1 if (ndev >= nlocal and compop_importable()) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:
         say(
             "SKIP: needs >= %d CUDA devices (one per rank on this node) and an importable "
-            "_dmrg_qops on every rank (this rank sees %d devices for %d local rank(s)). The "
+            "_compop on every rank (this rank sees %d devices for %d local rank(s)). The "
             "GPU path is the only supported one; the CPU executor is not a valid stand-in." % (nlocal, ndev, nlocal)
         )
         return 0
@@ -350,7 +350,7 @@ def main():
         "the micro-iteration count is rank-0 authoritative (#27): _sync_micro_ wrapped rotate_orb_cc",
     )
     # Manual reproducer, not used by any gate: cap the macroiterations to keep a run short.
-    macro_cap = int(os.environ.get("DMRG_TEST_MACRO", "0"))
+    macro_cap = int(os.environ.get("GPU_DMRG_TEST_MACRO", "0"))
     if macro_cap:
         mcscf_run.max_cycle_macro = macro_cap
         say("       max_cycle_macro = %d, lockstep only, convergence not asserted" % macro_cap)
@@ -410,9 +410,9 @@ def main():
 
 def _probe(name):
     try:
-        import _dmrg_qops
+        import _compop
 
-        return float(getattr(_dmrg_qops, name)())
+        return float(getattr(_compop, name)())
     except Exception:
         return 0.0
 

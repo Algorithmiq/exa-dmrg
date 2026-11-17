@@ -64,8 +64,8 @@ requires_block2 = unittest.skipUnless(
 # run and -7.0e-08 in the other. Those elements are zero by symmetry and what differs is the
 # convergence residual, not the ordering.
 #
-# The same argument, independently confirmed: qops and Block2 at the exact ceiling agree to
-# 3.8e-13 in energy and 2.1e-07 in S1 (examples/qops/reorder_vs_block2.py).
+# The same argument, independently confirmed: compop and Block2 at the exact ceiling agree to
+# 3.8e-13 in energy and 2.1e-07 in S1 (examples/compop/reorder_vs_block2.py).
 #
 # A pull-back bug does not hide under this. Getting the permutation wrong moves O(1) weight to
 # the wrong orbital — the failures look like 0.96 where 0.037 belongs, not like 1e-7.

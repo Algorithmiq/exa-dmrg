@@ -1,6 +1,6 @@
 # gpu-dmrg agent guide
 
-A DMRG solver for quantum-chemistry ground states. `qops` is the block-sparse C++20/CUDA engine and
+A DMRG solver for quantum-chemistry ground states. `compop` is the block-sparse C++20/CUDA engine and
 `python/gpu_dmrg` is the Python package with the PySCF interface. `mpo/` holds an earlier MPO-based
 CPU engine as a separate subproject. `README.md` covers the build and the features.
 
@@ -17,8 +17,8 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
 - New work on an open PR goes in a new comment. Do not rewrite the description.
 - Commits and PR titles: `<type>(<optional scope>): <gitmoji> <description>`. Types: `feat` (minor),
   `fix` (patch), `docs`, `style`, `refactor`, `test`, `chore`; `!` for breaking changes.
-  The scope can be related to the part of the code (e.g. `qops`, `pyscf`, `mps_dets`, `python`, `examples`). Example:
-  `feat(qops): compare same-direction sweeps for convergence`.
+  The scope can be related to the part of the code (e.g. `compop`, `pyscf`, `mps_dets`, `python`, `examples`). Example:
+  `feat(compop): compare same-direction sweeps for convergence`.
 - Agent commits carry `Assisted-by: <harness>:<model>` and no `Co-authored-by`.
 
 ## Rules
@@ -38,7 +38,10 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
 
 ## Layout
 
-- `src/` and `include/` hold the shared core (`common`) and the engine (`qops`).
+- `include/compop/<component>/` and `src/compop/<component>/` hold the engine (`compop`), one
+  directory per component (core, util, backend, comm, store, algebra, renorm, heff, matvec, solver,
+  decimate, sweep, measure, state, api). `src/` is also the include root of the headers private to
+  the engine.
 - `mpo/` is the MPO/MPS engine with its own copy of the numerics it needs, built only with
   `-DGPU_DMRG_BUILD_MPO=ON` (ctest label `mpo`).
 - `python/gpu_dmrg` is the Python package.

@@ -11,7 +11,7 @@ in the wrong parameter.
 
 Two properties make this the cheapest gate in the suite and the one worth running first:
 
-1. **It needs no CUDA device and no `_dmrg_qops`.** The extension is imported lazily inside
+1. **It needs no CUDA device and no `_compop`.** The extension is imported lazily inside
    `_solve`, *after* the guards checked here, so the whole file runs on a GPU-less machine
    in well under a second. It imports `_common` for nothing and deliberately carries no
    `requires_engine`.
@@ -471,8 +471,8 @@ class DeviceResolution(unittest.TestCase):
 class ScratchDirResolution(unittest.TestCase):
     """Where the OOC pages land, and why it is never the working directory.
 
-    The engine's own chain is `$DMRG_QOPS_SCRATCH` → `$TMPDIR` → `.`, and the last entry is
-    a real hazard: with no `TMPDIR`, an OOC run drops a `qops_ooc_<host>_<pid>_<rand>/`
+    The engine's own chain is `$COMPOP_SCRATCH` → `$TMPDIR` → `.`, and the last entry is
+    a real hazard: with no `TMPDIR`, an OOC run drops a `compop_ooc_<host>_<pid>_<rand>/`
     directory holding every renormalized block into wherever the job was launched — many GB
     at production sizes, and left behind entirely when the job is killed, since the pager
     removes it from a destructor that SIGKILL never runs.
@@ -497,7 +497,7 @@ class ScratchDirResolution(unittest.TestCase):
         """`lib.param.TMPDIR = ...` in a script must be honoured — reading it at import time
         would freeze whatever the environment was when the module was first imported.
 
-        `clear=True` because this asserts the TMPDIR rung and `$DMRG_QOPS_SCRATCH` outranks it:
+        `clear=True` because this asserts the TMPDIR rung and `$COMPOP_SCRATCH` outranks it:
         without clearing, the test passes where that variable is unset and fails on every
         cluster that sets it.
         """
@@ -509,14 +509,14 @@ class ScratchDirResolution(unittest.TestCase):
                 self.assertEqual(sol.resolved_scratch_dir(), os.path.join("/second", "dmrg"))
 
     def test_the_env_gate_is_not_shadowed(self):
-        """`$DMRG_QOPS_SCRATCH` is a documented engine gate. Resolving in Python must respect
+        """`$COMPOP_SCRATCH` is a documented engine gate. Resolving in Python must respect
         it rather than silently override it with the new default."""
-        with mock.patch.dict(os.environ, {"DMRG_QOPS_SCRATCH": "/fast/nvme"}):
+        with mock.patch.dict(os.environ, {"COMPOP_SCRATCH": "/fast/nvme"}):
             self.assertEqual(DMRGCI().resolved_scratch_dir(), "/fast/nvme")
 
     def test_an_explicit_scratch_dir_wins_over_the_environment(self):
         """environment < explicit kwargs, the repo-wide precedence rule."""
-        with mock.patch.dict(os.environ, {"DMRG_QOPS_SCRATCH": "/fast/nvme"}):
+        with mock.patch.dict(os.environ, {"COMPOP_SCRATCH": "/fast/nvme"}):
             self.assertEqual(DMRGCI(scratch_dir="/mine").resolved_scratch_dir(), "/mine")
 
     def test_the_resolved_value_reaches_the_engine_kwargs(self):
@@ -542,7 +542,7 @@ class ScratchDirResolution(unittest.TestCase):
         is actually on.
 
         `clear=True` because the claim is that resolution has no side effect, which only means
-        anything if resolution lands where this test put it. With `$DMRG_QOPS_SCRATCH` set it
+        anything if resolution lands where this test put it. With `$COMPOP_SCRATCH` set it
         outranks TMPDIR and `resolved` is the cluster's scratch directory, which the job script
         has usually created already.
         """

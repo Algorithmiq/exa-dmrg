@@ -493,7 +493,7 @@ class KnownTrap(unittest.TestCase):
         exactly here — 12.0 (septet) trapped, 2.0 (triplet) partly, 0.0 escaped. Note it is
         Not universal either: the OH trap above sits at the correct <S^2> = 0.75 throughout.
 
-    `examples/qops/convergence_ladder.py` runs this comparison interactively as its `cold`
+    `examples/compop/convergence_ladder.py` runs this comparison interactively as its `cold`
     and `warm` strategies.
     """
 

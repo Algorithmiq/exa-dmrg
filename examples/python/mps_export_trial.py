@@ -12,7 +12,7 @@ loaded `Mps` reports `origin='engine-env'` and refuses to be measured — see
 
 `mps_restart.py` is the same idea without the file, `restart()` inside one process.
 
-    OMP_NUM_THREADS=1 QOPS_MODULEPATH=<repo>/build \\
+    OMP_NUM_THREADS=1 COMPOP_MODULEPATH=<repo>/build \\
         python -u <repo>/examples/python/mps_export_trial.py
 
 OMP_NUM_THREADS=1 because `get_h1eff()` is not reproducible under threaded BLAS (issue #6) and
@@ -33,7 +33,7 @@ import numpy
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
 
 from gpu_dmrg.mps_state import Mps
-from gpu_dmrg.utils import _import_qops
+from gpu_dmrg.utils import _import_compop
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
 NCAS, NELECAS, DIST = 8, 8, 1.6
@@ -65,7 +65,7 @@ with lib.with_omp_threads(1):  # issue #6
     g2 = ao2mo.restore(1, mc.get_h2eff(), NCAS)
 h1, g2, ecore = numpy.ascontiguousarray(h1), numpy.ascontiguousarray(g2), float(ecore)
 
-q = _import_qops()
+q = _import_compop()
 print("N2 cc-pVDZ CAS(%de,%do) at %.2f A, max_bond = %d" % (NELECAS, NCAS, DIST, M))
 
 

@@ -27,7 +27,7 @@ is not a substitute for running on two nodes — see the module docstring of
 and it covers `SLURM_LOCALID`, which is what `srun --mpi=pmix` sets and which no test on
 this machine has ever executed.
 
-Needs no GPU, no MPI and no `_dmrg_qops`.
+Needs no GPU, no MPI and no `_compop`.
 """
 
 import os

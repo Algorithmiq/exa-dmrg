@@ -1,6 +1,6 @@
-"""Make `gpu_dmrg_scf`, `_dmrg_qops` and `_common` importable however pytest is invoked.
+"""Make `gpu_dmrg_scf`, `_compop` and `_common` importable however pytest is invoked.
 
-ctest passes `PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>`, but these files must also run
+ctest passes `PYTHONPATH=$<TARGET_FILE_DIR:_compop>`, but these files must also run
 straight from a checkout (`python -m pytest tests/python`), so the paths are added here
 rather than assumed.
 """
@@ -23,8 +23,8 @@ for _p in (
 # The built extension, if it lives there — a FALLBACK, so it is appended rather than inserted.
 # Inserting it at the front would shadow an explicitly-provided PYTHONPATH, which is how the
 # module is selected whenever the build directory is not `<root>/build`: ctest passes
-# `PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_qops>`, and a container build (different compiler and CUDA
-# than the host tree) needs its own directory. A stale `<root>/build/_dmrg_qops*.so` winning over
+# `PYTHONPATH=$<TARGET_FILE_DIR:_compop>`, and a container build (different compiler and CUDA
+# than the host tree) needs its own directory. A stale `<root>/build/_compop*.so` winning over
 # the one under test is silent — the tests pass, against the wrong binary.
 _BUILD = os.path.join(_ROOT, "build")
 if os.path.isdir(_BUILD) and _BUILD not in sys.path:

@@ -40,7 +40,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import HAVE_CUDA, HAVE_QOPS
+from _common import HAVE_COMPOP, HAVE_CUDA
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
 from gpu_dmrg import ci_to_mps
@@ -60,8 +60,8 @@ except ImportError:
     HAVE_BLOCK2 = False
 
 pytestmark = pytest.mark.skipif(
-    not (HAVE_CUDA and HAVE_QOPS),
-    reason="needs a CUDA device and an importable _dmrg_qops (GPU-only engine; the CPU path is "
+    not (HAVE_CUDA and HAVE_COMPOP),
+    reason="needs a CUDA device and an importable _compop (GPU-only engine; the CPU path is "
     "not a valid stand-in — its energies differ)",
 )
 
@@ -170,11 +170,11 @@ def cell_and_mps(name, atom, spin, bond):
     """One solve per cell, reused by every test below -- they are read-only on it. The cell also
     keeps `e_retained`, the energy of the state the engine retained, from its RDMs."""
     if name not in _CACHE:
-        import _dmrg_qops
+        import _compop
 
         c = build(atom, spin, uhf=name in UHF)
         ints = (*c["h1e"], *c["eri"]) if c["uhf"] else (c["h1e"], c["eri"])
-        s = _dmrg_qops.Dmrg(*ints, c["ecore"], sum(c["nelec"]), c["two_sz"], gpu=True)
+        s = _compop.Dmrg(*ints, c["ecore"], sum(c["nelec"]), c["two_sz"], gpu=True)
         try:
             e = s.compute(bond, SWEEPS)[0]
             c["e_retained"] = retained_energy(c, s)
@@ -460,14 +460,14 @@ def test_a_reordered_run_reads_back_in_the_original_orbital_order():
     state is never wrong -- so what is being gated is only the labelling, which is exactly the
     failure that returns a plausible list nobody can check by eye.
     """
-    import _dmrg_qops
+    import _compop
 
     cell = build("Li 0 0 0; H 0 0 1.6", 0)
     norb, nelec = cell["norb"], cell["nelec"]
     order = np.random.default_rng(7).permutation(norb)
 
     def solve(h, g):
-        s = _dmrg_qops.Dmrg(
+        s = _compop.Dmrg(
             np.ascontiguousarray(h), np.ascontiguousarray(g), cell["ecore"], sum(nelec), cell["two_sz"], gpu=True
         )
         try:
@@ -511,13 +511,13 @@ def test_the_packed_encoding_is_built_after_the_relabelling():
     Packing first would give bit positions in site order -- still valid-looking integers,
     addressing the wrong determinants.
     """
-    import _dmrg_qops
+    import _compop
     from pyscf.fci import cistring
 
     cell = build("Li 0 0 0; H 0 0 1.6", 0)
     norb, nelec = cell["norb"], cell["nelec"]
     order = np.random.default_rng(7).permutation(norb)
-    s = _dmrg_qops.Dmrg(
+    s = _compop.Dmrg(
         np.ascontiguousarray(cell["h1e"][np.ix_(order, order)]),
         np.ascontiguousarray(cell["eri"][np.ix_(order, order, order, order)]),
         cell["ecore"],

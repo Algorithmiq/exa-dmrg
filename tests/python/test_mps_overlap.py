@@ -19,14 +19,14 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import HAVE_CUDA, HAVE_QOPS
+from _common import HAVE_COMPOP, HAVE_CUDA
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
 from gpu_dmrg import ci_to_mps
 from gpu_dmrg.mps_state import Mps
 
 pytestmark = pytest.mark.skipif(
-    not (HAVE_CUDA and HAVE_QOPS), reason="needs a CUDA device and an importable _dmrg_qops (GPU-only engine)"
+    not (HAVE_CUDA and HAVE_COMPOP), reason="needs a CUDA device and an importable _compop (GPU-only engine)"
 )
 
 # (bond dimension, sweeps). An odd count ends forward (sys side fresh), an even one backward.
@@ -57,9 +57,9 @@ def cell():
 
 
 def session(cell, **kw):
-    import _dmrg_qops
+    import _compop
 
-    return _dmrg_qops.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True, **kw)
+    return _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True, **kw)
 
 
 @pytest.fixture(scope="module")

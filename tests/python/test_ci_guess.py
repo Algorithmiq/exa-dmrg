@@ -60,7 +60,7 @@ def _lih():
 
 
 class StubDmrg:
-    """Enough of `_dmrg_qops.Dmrg` for `_solve` to complete, recording every call.
+    """Enough of `_compop.Dmrg` for `_solve` to complete, recording every call.
 
     Same shape as `test_approx_schedule.StubDmrg` and for the same reason — a real object keeps
     the recorded arguments readable in a failure message — plus `trial_mps`, which is the call
@@ -131,7 +131,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def setUp(self):
         StubDmrg.calls = []
-        p = mock.patch.object(gpu_dmrg_scf, "_import_qops", return_value=StubModule)
+        p = mock.patch.object(gpu_dmrg_scf, "_import_compop", return_value=StubModule)
         p.start()
         self.addCleanup(p.stop)
 
@@ -236,7 +236,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_the_trial_bond_dimension_is_max_bond_not_the_warm_up_one(self):
         """The guess's bond dimension is the trial run's warm-up dimension — the trial-start branch
-        of `run_dmrg_qops` adopts each `CenvBc[k]` instead of deriving one from a block-H
+        of `run_dmrg` adopts each `CenvBc[k]` instead of deriving one from a block-H
         eigenbasis, so `warmup_bond` is bypassed and this number replaces it — and it defaults
         to `max_bond`, not to `warmup_bond`.
 

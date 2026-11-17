@@ -1,0 +1,164 @@
+// Gate (out-of-core compop, stage 1): write_renorm_block / read_renorm_block round-trip a block-
+// sparse renormalized block (qn, orbs/dim, A/B/P/Q/S, cre/des, H) BIT-FOR-BIT through a binary
+// stream. Serialization is a pure copy — no arithmetic — so the reconstructed block must equal the
+// original EXACTLY (maxdiff == 0). This is the foundation for paging blocks to disk so peak RAM is
+// O(1-2 bonds) instead of O(K bonds). secs is not stored; it is rebuilt from qn via setbasis().
+//
+// Usage: test_compop_serialize <fcidump>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <sstream>
+#include <vector>
+
+#include "compop/core/fcidump.hpp"
+#include "compop/core/matrix.hpp"
+#include "compop/store/block_pager.hpp"
+#include "compop/store/renorm_block.hpp"
+#include "compop/store/serialize.hpp"
+
+using namespace compop;
+
+namespace {
+std::vector<int> complement(int K, int lo, int hi) {
+    std::vector<int> v;
+    for (int o = 0; o < K; ++o)
+        if (o < lo || o > hi)
+            v.push_back(o);
+    return v;
+}
+RenormBlock cap_block(RenormBlock blk, int Mmax) {
+    if (blk.dim() <= Mmax)
+        return blk;
+    const int stride = (blk.dim() + Mmax - 1) / Mmax;
+    std::vector<int> keep;
+    for (int i = 0; i < blk.dim(); i += stride)
+        keep.push_back(i);
+    DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
+    for (int c = 0; c < static_cast<int>(keep.size()); ++c)
+        C(keep[c], c) = 1.0;
+    return truncate_block(blk, C);
+}
+double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
+    if (a.rows() != b.rows() || a.cols() != b.cols())
+        return 1e9;
+    double d = 0.0;
+    for (std::size_t n = 0; n < a.data().size(); ++n)
+        d = std::max(d, std::fabs(a.data()[n] - b.data()[n]));
+    return d;
+}
+template <class Store>
+double cmp_store(const Store& a, const Store& b) {
+    if (a.m.size() != b.m.size())
+        return -1.0;
+    double d = 0.0;
+    for (const auto& kv : a.m) {
+        if (!b.m.count(kv.first))
+            return -1.0;
+        d = std::max(d, maxdiff(a.at(kv.first), b.at(kv.first)));
+    }
+    return d;
+}
+// Largest |A - B| over every operator family + structural checks; -1 on any structural mismatch.
+double cmp_block(const RenormBlock& A, const RenormBlock& B) {
+    if (A.e.dim != B.e.dim || A.e.orbs != B.e.orbs || A.qn != B.qn || A.secs.size() != B.secs.size())
+        return -1.0;
+    double d = 0.0;
+    for (double x :
+         {cmp_store(A.A, B.A), cmp_store(A.B, B.B), cmp_store(A.P, B.P), cmp_store(A.Q, B.Q), cmp_store(A.S, B.S)}) {
+        if (x < 0)
+            return -1.0;
+        d = std::max(d, x);
+    }
+    d = std::max(d, maxdiff(A.Hd(), B.Hd()));
+    if (A.cre.size() != B.cre.size() || A.des.size() != B.des.size())
+        return -1.0;
+    for (std::size_t i = 0; i < A.cre.size(); ++i)
+        for (int s = 0; s < 2; ++s) {
+            d = std::max(d, maxdiff(A.cred((int)i, s), B.cred((int)i, s)));
+            d = std::max(d, maxdiff(A.desd((int)i, s), B.desd((int)i, s)));
+        }
+    return d;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::printf("usage: %s <fcidump>\n", argv[0]);
+        return 2;
+    }
+    const FCIDUMP fd = read_fcidump(argv[1]);
+    const int K = fd.norb;
+    const Integrals ints{&fd};
+    const DenseMatrix none;
+    const int Mmax = 24;
+    int failures = 0;
+
+    // Grow a left block a few orbitals (capped like the sweep) → non-trivial A/B (normal) +
+    // P/Q/S (complementary, for the external orbitals) + cre/des + H. Round-trip each via a binary
+    // stringstream and require an EXACT match (serialization is a pure copy).
+    for (int upto = 0; upto <= std::min(3, K - 2); ++upto) {
+        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        for (int p = 1; p <= upto; ++p)
+            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        write_renorm_block(ss, L);
+        const RenormBlock L2 = read_renorm_block(ss);
+
+        const double d = cmp_block(L, L2);
+        const bool ok = (d == 0.0); // pure copy → bit-identical
+        std::printf("[serialize] L(orbs 0..%d) dim=%3d  maxdiff=%.3e  %s\n", upto, L.dim(), d, ok ? "OK" : "FAIL");
+        if (!ok)
+            ++failures;
+    }
+
+    // BlockPager: same round-trip through a real on-disk file (validates file I/O + dir lifecycle).
+    {
+        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        for (int p = 1; p <= std::min(2, K - 2); ++p)
+            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+        const std::string root = std::filesystem::temp_directory_path().string();
+        double d;
+        {
+            BlockPager pager(root);
+            pager.save('L', 3, L);
+            const RenormBlock L2 = pager.load('L', 3);
+            d = cmp_block(L, L2);
+        } // pager destructor removes its scratch subdir
+        const bool ok = (d == 0.0);
+        std::printf("[pager] file round-trip dim=%3d  maxdiff=%.3e  %s\n", L.dim(), d, ok ? "OK" : "FAIL");
+        if (!ok)
+            ++failures;
+    }
+
+    // Saved isometry files: the header round-trips, and a headerless file of an earlier save reads.
+    {
+        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        for (int p = 1; p <= std::min(2, K - 2); ++p)
+            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+        const int m = std::min(6, 4 * L.dim());
+        DenseMatrix C(4 * L.dim(), m, 0.0);
+        for (int j = 0; j < m; ++j)
+            C(j, j) = 1.0;
+        const BlockC bc = blockc_from_dense(C, L.qn, L.dim(), /*sysSide=*/true);
+        for (const bool header : {true, false}) {
+            std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+            if (header)
+                write_isometry_file(ss, bc);
+            else
+                write_blockc(ss, bc);
+            const BlockC bc2 = read_isometry_file(ss);
+            const bool same = bc2.blockDim == bc.blockDim && bc2.keptDim == bc.keptDim && bc2.sysSide == bc.sysSide
+                              && maxdiff(bc.to_dense(), bc2.to_dense()) == 0.0;
+            std::printf("[isometry file] %s  %s\n", header ? "with header" : "headerless ", same ? "OK" : "FAIL");
+            if (!same)
+                ++failures;
+        }
+    }
+
+    std::printf(failures ? "FAIL (%d)\n" : "PASS\n", failures);
+    return failures ? 1 : 0;
+}

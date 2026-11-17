@@ -6,12 +6,12 @@
 #include <cmath>
 #include <vector>
 
-#include "common/symmetry.hpp"
-#include "qops/blocksparse.hpp" // kSiteQN — the U(1) dot table dot_qn() must agree with
-#include "qops/qops.hpp"        // op_sym
+#include "compop/core/blocksparse.hpp" // kSiteQN — the U(1) dot table dot_qn() must agree with
+#include "compop/core/symmetry.hpp"
+#include "compop/store/renorm_block.hpp" // op_sym
 #include "test_util.hpp"
 
-using namespace dmrg;
+using namespace compop;
 
 namespace {
 

@@ -1,0 +1,44 @@
+// Gate (out-of-core compop): a full block-sparse DMRG with COMPOP_OOC=1 — renormalized
+// blocks paged to disk, only an O(1-bond) sliding window resident — yields the EXACT same energy as
+// the in-memory path. Run deterministically (single-thread, CPU matvec) so the two must agree
+// bit-for-bit: this catches any staleness / wrong-eviction bug in the sliding-window paging that a
+// non-deterministic GPU/threaded run (where the under-converged energy wobbles ~1e-5) would mask.
+//
+// Usage: test_compop_ooc <fcidump>
+
+#include <omp.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+
+#include "compop/core/fcidump.hpp"
+#include "compop/sweep/driver.hpp"
+
+using namespace compop;
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::printf("usage: %s <fcidump>\n", argv[0]);
+        return 2;
+    }
+    const FCIDUMP fd = read_fcidump(argv[1]);
+    omp_set_num_threads(1); // deterministic reductions (no thread-order FP variation)
+    unsetenv("COMPOP_GPU"); // CPU matvec — deterministic
+    const int M = 20, sweeps = 3;
+
+    unsetenv("COMPOP_OOC");
+    const double e_mem = run_dmrg(fd, fd.nelec, fd.ms2, M, sweeps);
+
+    const std::string scratch = std::filesystem::temp_directory_path().string();
+    setenv("COMPOP_SCRATCH", scratch.c_str(), 1);
+    setenv("COMPOP_OOC", "1", 1);
+    const double e_ooc = run_dmrg(fd, fd.nelec, fd.ms2, M, sweeps);
+
+    const double d = std::fabs(e_mem - e_ooc);
+    const bool ok = (d == 0.0); // deterministic run + bit-identical block serialization → exact
+    std::printf("[ooc] E_inmem=%.12f  E_ooc=%.12f  |dE|=%.2e  %s\n", e_mem, e_ooc, d, ok ? "OK" : "FAIL");
+    return ok ? 0 : 1;
+}

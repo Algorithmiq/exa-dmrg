@@ -3,7 +3,7 @@
 
     OMP_NUM_THREADS=4 python -u examples/python/comparison_pyscf_vs_GPU.py 2>/dev/null
 
-(`2>/dev/null` drops the engine's per-run `[qops]` progress lines, which go to stderr and
+(`2>/dev/null` drops the engine's per-run `[compop]` progress lines, which go to stderr and
 are not silenced by `mc.verbose = 0`.)
 
 The point of this example is not "the numbers agree" — it is knowing which comparison is
@@ -126,8 +126,8 @@ print("     gradient looks like.")
 # make_rdm1/make_rdm2 described a state that was NOT the one the reported energy belonged to
 # — exact sweep energy, dw == 0, exact integral traces, and yet E_rec off by up to ~15 Ha,
 # which was the excitation energy to the state actually retained. The four atoms in
-# tests/python/test_rdm1s.py and the BeH2 bracket in the C++ qops_rdm gate are the
-# regressions; tests/python/repro_qops_rdm_atoms.py is the standalone diagnostic and now
+# tests/python/test_rdm1s.py and the BeH2 bracket in the C++ compop_rdm gate are the
+# regressions; tests/python/repro_compop_rdm_atoms.py is the standalone diagnostic and now
 # exits 0.
 #
 # The check remains a NECESSARY condition rather than a sufficient one: passing means this
@@ -156,5 +156,5 @@ print("\n  Needing no reference wavefunction is what makes this usable at active
 print("  where no oracle exists — and it is what caught the retained-state defect fixed on")
 print("  2026-08-05, where the reported energy was exact but the RETAINED state was an")
 print("  excited eigenstate. It stays a NECESSARY condition, not a sufficient one: read a")
-print('  pass as "this case is self-consistent". tests/python/repro_qops_rdm_atoms.py is the')
+print('  pass as "this case is self-consistent". tests/python/repro_compop_rdm_atoms.py is the')
 print("  standalone diagnostic and now exits 0 on every section.")
