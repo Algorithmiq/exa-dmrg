@@ -95,9 +95,10 @@ target_link_libraries(compop PUBLIC ${OPENBLAS_LIB} OpenMP::OpenMP_CXX MPI::MPI_
 set_target_properties(compop PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # --- GPU backend, optional ------------------------------------------------------
-# The device executors, collectives, Davidson and overlap. Built when a CUDA toolkit is present;
-# otherwise gpu_stub.cpp keeps the symbols defined so CPU-only builds still link. The sources reach
-# the vendor libraries only through compop/backend/gpu_port.hpp.
+# src/compop/backend/gpu holds every source with vendor GPU code (device runtime, transfers,
+# kernels, collectives, residency and the device executors); they reach the vendor libraries only
+# through backend/gpu/port.hpp. Built when a CUDA toolkit is present; otherwise
+# backend/host/gpu_stub.cpp keeps the symbols defined so CPU-only builds still link.
 option(USE_CUDA "Build the cuBLAS GPU backend" ON)
 include(CheckLanguage)
 check_language(CUDA)
@@ -107,17 +108,17 @@ set(DMRG_CUDA_ARCH "native" CACHE STRING "CUDA architecture(s) for the GPU backe
 if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
-  target_sources(compop PRIVATE src/compop/backend/gpu_runtime.cpp
-                                src/compop/backend/device.cu
-                                src/compop/backend/kernels.cu
-                                src/compop/backend/pool.cu
-                                src/compop/backend/transfer.cu
-                                src/compop/comm/device_coll.cu
-                                src/compop/store/residency.cu
-                                src/compop/algebra/resident_exec.cu
-                                src/compop/matvec/gpu_comp_bs.cu
-                                src/compop/solver/gpu_davidson.cu
-                                src/compop/state/gpu_overlap.cu)
+  target_sources(compop PRIVATE src/compop/backend/gpu/runtime.cpp
+                                src/compop/backend/gpu/device.cu
+                                src/compop/backend/gpu/kernels.cu
+                                src/compop/backend/gpu/pool.cu
+                                src/compop/backend/gpu/transfer.cu
+                                src/compop/backend/gpu/device_coll.cu
+                                src/compop/backend/gpu/residency.cu
+                                src/compop/backend/gpu/resident_exec.cu
+                                src/compop/backend/gpu/comp_bs.cu
+                                src/compop/backend/gpu/davidson.cu
+                                src/compop/backend/gpu/overlap.cu)
   target_link_libraries(compop PUBLIC CUDA::cublas CUDA::cusolver CUDA::cudart)
   set_target_properties(compop PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
   # NCCL (optional): NVLink/GPUDirect GPU collectives, INDEPENDENT of the MPI's CUDA-awareness — the
@@ -142,7 +143,7 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   target_compile_options(compop PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
   message(STATUS "CUDA backend: ON (${CMAKE_CUDA_COMPILER}), arch=${DMRG_CUDA_ARCH}")
 else()
-  target_sources(compop PRIVATE src/compop/backend/gpu_stub.cpp)
+  target_sources(compop PRIVATE src/compop/backend/host/gpu_stub.cpp)
   message(STATUS "CUDA backend: OFF (CPU-only stubs)")
 endif()
 

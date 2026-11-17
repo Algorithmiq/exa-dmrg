@@ -3,10 +3,10 @@
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/transfer.hpp"
 
-#include "compop/backend/gpu_util.hpp"
-#include "compop/backend/gpu_internal.cuh"
+#include "compop/backend/gpu/internal.cuh"
+#include "compop/backend/gpu/util.hpp"
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -159,7 +159,7 @@ void gpu_block_dots(const double* d_region,
     block_dots_kernel<<<nslot, 256>>>(d_region, d_ops, d_spec, d_w, d_tr, d_beg, d_out);
     check_gpu(cudaGetLastError(), "block-dot kernel launch");
     check_gpu(cudaMemcpy(out.data(), d_out, static_cast<std::size_t>(nslot) * sizeof(double), cudaMemcpyDeviceToHost),
-               "D2H block dots");
+              "D2H block dots");
 }
 
 // Contract in kernels.hpp (grow-only, no zeroing — every byte is written before it is read).
@@ -276,7 +276,7 @@ void gpu_stack_form(const std::vector<GpuStackForm>& forms, std::size_t budget_d
                             wh[static_cast<std::size_t>(g - g0) * (s1 - s0) + (c - s0)] =
                                 f.W[static_cast<std::size_t>(g) * ns + c];
                     check_gpu(cudaMemcpy(w, wh.data(), wh.size() * sizeof(double), cudaMemcpyHostToDevice),
-                               "stack form weights h2d");
+                              "stack form weights h2d");
                     gpu_stack_gemm(static_cast<int>(L), g1 - g0, s1 - s0, 1.0, stack, L, w, T, L, s0 == 0 ? 0.0 : 1.0);
                 }
                 ao.assign(f.out.begin() + g0, f.out.begin() + g1);
@@ -334,7 +334,7 @@ void gpu_stack_form(const std::vector<GpuStackForm>& forms, std::size_t budget_d
         }
         gpu_stack_gather(sp, stack, segs);
         check_gpu(cudaMemcpy(w, wh.data(), wh.size() * sizeof(double), cudaMemcpyHostToDevice),
-                   "stack form weights h2d");
+                  "stack form weights h2d");
         so = to = 0;
         std::size_t wo = 0;
         for (std::size_t k = i; k < j; ++k) {
@@ -506,20 +506,20 @@ void GpuDenseBatch::run() {
     const double one = 1.0;
     for (const Task& t : tasks_) {
         check_blas(cublasDgemm(blas_handle(),
-                                 t.tB ? CUBLAS_OP_T : CUBLAS_OP_N,
-                                 t.tA ? CUBLAS_OP_T : CUBLAS_OP_N,
-                                 t.n,
-                                 t.m,
-                                 t.k,
-                                 &t.alpha,
-                                 dev_ + ops_[t.B].off,
-                                 t.ldb,
-                                 dev_ + ops_[t.A].off,
-                                 t.lda,
-                                 &one,
-                                 dev_ + ops_[t.C].off + t.c_off,
-                                 t.ldc),
-                     "dense batch gemm");
+                               t.tB ? CUBLAS_OP_T : CUBLAS_OP_N,
+                               t.tA ? CUBLAS_OP_T : CUBLAS_OP_N,
+                               t.n,
+                               t.m,
+                               t.k,
+                               &t.alpha,
+                               dev_ + ops_[t.B].off,
+                               t.ldb,
+                               dev_ + ops_[t.A].off,
+                               t.lda,
+                               &one,
+                               dev_ + ops_[t.C].off + t.c_off,
+                               t.ldc),
+                   "dense batch gemm");
     }
     check_gpu(cudaStreamSynchronize(0), "dense batch sync");
 }
@@ -543,20 +543,20 @@ void gpu_stack_gemm(int elems,
                     long ld_out,
                     double beta) {
     check_blas(cublasDgemm(blas_handle(),
-                             CUBLAS_OP_N,
-                             CUBLAS_OP_N,
-                             elems,
-                             nkeys,
-                             nc,
-                             &alpha,
-                             stack,
-                             static_cast<int>(ld_stack),
-                             v,
-                             nc,
-                             &beta,
-                             out,
-                             static_cast<int>(ld_out)),
-                 "stack gemm");
+                           CUBLAS_OP_N,
+                           CUBLAS_OP_N,
+                           elems,
+                           nkeys,
+                           nc,
+                           &alpha,
+                           stack,
+                           static_cast<int>(ld_stack),
+                           v,
+                           nc,
+                           &beta,
+                           out,
+                           static_cast<int>(ld_out)),
+               "stack gemm");
 }
 
 } // namespace compop

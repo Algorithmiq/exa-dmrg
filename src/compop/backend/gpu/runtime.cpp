@@ -1,6 +1,6 @@
 #include "compop/backend/gpu_runtime.hpp"
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 // The one CUDA symbol shared by both engines: a runtime device-presence check. Plain host C++ (the CUDA
 // runtime API cudaGetDeviceCount is callable without the CUDA language), so the engine only needs to

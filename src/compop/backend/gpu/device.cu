@@ -1,10 +1,10 @@
 #include "compop/backend/device.hpp"
 
+#include "compop/backend/gpu/internal.cuh"
+#include "compop/backend/gpu/util.hpp"
 #include "compop/backend/gpu_runtime.hpp"
-#include "compop/backend/gpu_util.hpp"
-#include "compop/backend/gpu_internal.cuh"
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 #include <cstddef>
 #include <cstring>
@@ -187,7 +187,7 @@ bool gpu_eigh(int n, const double* a, double* w, double* v) {
     if (info != 0)
         return false; // host eigh fallback decides the failure handling
     check_gpu(cudaMemcpy(w, g_eig_w, static_cast<std::size_t>(n) * sizeof(double), cudaMemcpyDeviceToHost),
-               "eig w download");
+              "eig w download");
     check_gpu(cudaMemcpy(v, g_eig_a, nn * sizeof(double), cudaMemcpyDeviceToHost), "eig v download");
     return true;
 }

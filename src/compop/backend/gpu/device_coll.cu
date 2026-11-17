@@ -1,13 +1,13 @@
 #include "compop/comm/device_coll.hpp"
 
+#include "compop/backend/gpu/internal.cuh"
+#include "compop/backend/gpu/util.hpp"
 #include "compop/backend/gpu_runtime.hpp"
-#include "compop/backend/gpu_util.hpp"
-#include "compop/backend/gpu_internal.cuh"
 #include "compop/comm/commledger.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/util/cprof.hpp"
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -203,12 +203,12 @@ Transport transport() {
 
 const char* transport_name() {
     switch (transport()) {
-    case Transport::Nccl:
-        return "NCCL";
-    case Transport::GpuMpi:
-        return "CUDA-aware MPI";
-    case Transport::HostStaged:
-        return "host-staged";
+        case Transport::Nccl:
+            return "NCCL";
+        case Transport::GpuMpi:
+            return "CUDA-aware MPI";
+        case Transport::HostStaged:
+            return "host-staged";
     }
     return "";
 }
@@ -217,26 +217,26 @@ const char* transport_name() {
 enum class InPlace { AllReduce, Reduce, Bcast };
 void mpi_in_place(InPlace op, int root, double* p, std::size_t n) {
     switch (op) {
-    case InPlace::AllReduce:
-        compop_allreduce_sum(p, n);
-        return;
-    case InPlace::Reduce:
-        compop_reduce_doubles(p, n, root);
-        return;
-    case InPlace::Bcast:
-        compop_bcast_bytes(p, n * sizeof(double), root);
-        return;
+        case InPlace::AllReduce:
+            compop_allreduce_sum(p, n);
+            return;
+        case InPlace::Reduce:
+            compop_reduce_doubles(p, n, root);
+            return;
+        case InPlace::Bcast:
+            compop_bcast_bytes(p, n * sizeof(double), root);
+            return;
     }
 }
 #ifdef COMPOP_USE_NCCL
 ncclResult_t nccl_in_place(InPlace op, int root, double* d, std::size_t n, cudaStream_t s) {
     switch (op) {
-    case InPlace::AllReduce:
-        return ncclAllReduce(d, d, n, ncclDouble, ncclSum, g_nccl, s);
-    case InPlace::Reduce:
-        return ncclReduce(d, d, n, ncclDouble, ncclSum, root, g_nccl, s);
-    case InPlace::Bcast:
-        return ncclBroadcast(d, d, n, ncclDouble, root, g_nccl, s);
+        case InPlace::AllReduce:
+            return ncclAllReduce(d, d, n, ncclDouble, ncclSum, g_nccl, s);
+        case InPlace::Reduce:
+            return ncclReduce(d, d, n, ncclDouble, ncclSum, root, g_nccl, s);
+        case InPlace::Bcast:
+            return ncclBroadcast(d, d, n, ncclDouble, root, g_nccl, s);
     }
     return ncclInvalidArgument;
 }
@@ -245,20 +245,20 @@ ncclResult_t nccl_in_place(InPlace op, int root, double* d, std::size_t n, cudaS
 // host chunks of it.
 void region_blocking(InPlace op, int root, double* d_region, std::size_t n, const char* what) {
     switch (transport()) {
-    case Transport::Nccl:
+        case Transport::Nccl:
 #ifdef COMPOP_USE_NCCL
-        // Default stream: the rest of the pipeline is stream-0 too, so the sync serialises correctly.
-        check_nccl(nccl_in_place(op, root, d_region, n, 0), what);
-        check_gpu(cudaStreamSynchronize(0), what);
+            // Default stream: the rest of the pipeline is stream-0 too, so the sync serialises correctly.
+            check_nccl(nccl_in_place(op, root, d_region, n, 0), what);
+            check_gpu(cudaStreamSynchronize(0), what);
 #endif
-        return;
-    case Transport::GpuMpi:
-        check_gpu(cudaDeviceSynchronize(), what);
-        mpi_in_place(op, root, d_region, n);
-        return;
-    case Transport::HostStaged:
-        region_host_staged(d_region, n, [op, root](double* p, std::size_t m) { mpi_in_place(op, root, p, m); });
-        return;
+            return;
+        case Transport::GpuMpi:
+            check_gpu(cudaDeviceSynchronize(), what);
+            mpi_in_place(op, root, d_region, n);
+            return;
+        case Transport::HostStaged:
+            region_host_staged(d_region, n, [op, root](double* p, std::size_t m) { mpi_in_place(op, root, p, m); });
+            return;
     }
 }
 } // namespace
@@ -289,30 +289,30 @@ void gpu_reduce_scatter_region(const double* d_send, double* d_recv, std::size_t
     }
     CommTime _ct(__func__, n_loc * sizeof(double));
     switch (transport()) {
-    case Transport::Nccl:
+        case Transport::Nccl:
 #ifdef COMPOP_USE_NCCL
-        check_nccl(ncclReduceScatter(d_send, d_recv, n_loc, ncclDouble, ncclSum, g_nccl, 0), __func__);
-        check_gpu(cudaStreamSynchronize(0), __func__);
+            check_nccl(ncclReduceScatter(d_send, d_recv, n_loc, ncclDouble, ncclSum, g_nccl, 0), __func__);
+            check_gpu(cudaStreamSynchronize(0), __func__);
 #endif
-        return;
-    case Transport::GpuMpi:
-        check_gpu(cudaDeviceSynchronize(), __func__);
-        compop_reduce_scatter_doubles(d_send, d_recv, n_loc);
-        return;
-    case Transport::HostStaged: {
-        const std::size_t total = n_loc * static_cast<std::size_t>(np);
-        std::vector<double> h(total);
-        check_gpu(cudaMemcpy(h.data(), d_send, total * sizeof(double), cudaMemcpyDeviceToHost),
-                  "D2H reduce-scatter");
-        compop_allreduce_sum(h.data(), total);
-        check_gpu(cudaMemcpy(d_recv,
-                             h.data() + static_cast<std::size_t>(compop_mpi().rank) * n_loc,
-                             n_loc * sizeof(double),
-                             cudaMemcpyHostToDevice),
-                  "H2D reduce-scatter");
-        check_gpu(cudaStreamSynchronize(0), "reduce-scatter H2D landed"); // see region_host_staged
-        return;
-    }
+            return;
+        case Transport::GpuMpi:
+            check_gpu(cudaDeviceSynchronize(), __func__);
+            compop_reduce_scatter_doubles(d_send, d_recv, n_loc);
+            return;
+        case Transport::HostStaged: {
+            const std::size_t total = n_loc * static_cast<std::size_t>(np);
+            std::vector<double> h(total);
+            check_gpu(cudaMemcpy(h.data(), d_send, total * sizeof(double), cudaMemcpyDeviceToHost),
+                      "D2H reduce-scatter");
+            compop_allreduce_sum(h.data(), total);
+            check_gpu(cudaMemcpy(d_recv,
+                                 h.data() + static_cast<std::size_t>(compop_mpi().rank) * n_loc,
+                                 n_loc * sizeof(double),
+                                 cudaMemcpyHostToDevice),
+                      "H2D reduce-scatter");
+            check_gpu(cudaStreamSynchronize(0), "reduce-scatter H2D landed"); // see region_host_staged
+            return;
+        }
     }
 }
 
@@ -328,35 +328,35 @@ void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_lo
     }
     CommTime _ct(__func__, n_loc * sizeof(double));
     switch (transport()) {
-    case Transport::Nccl:
+        case Transport::Nccl:
 #ifdef COMPOP_USE_NCCL
-        check_nccl(ncclAllGather(d_send, d_recv, n_loc, ncclDouble, g_nccl, 0), __func__);
-        check_gpu(cudaStreamSynchronize(0), __func__);
+            check_nccl(ncclAllGather(d_send, d_recv, n_loc, ncclDouble, g_nccl, 0), __func__);
+            check_gpu(cudaStreamSynchronize(0), __func__);
 #endif
-        return;
-    case Transport::GpuMpi:
-        check_gpu(cudaDeviceSynchronize(), __func__);
-        compop_allgather_doubles(d_send, d_recv, n_loc);
-        return;
-    case Transport::HostStaged: {
-        constexpr std::size_t CH = std::size_t{8} << 20; // doubles of the local block per stage
-        std::vector<double> hs(std::min(n_loc, CH));
-        std::vector<double> hr(std::min(n_loc, CH) * static_cast<std::size_t>(np));
-        for (std::size_t off = 0; off < n_loc; off += CH) {
-            const std::size_t m = std::min(CH, n_loc - off);
-            check_gpu(cudaMemcpy(hs.data(), d_send + off, m * sizeof(double), cudaMemcpyDeviceToHost),
-                      "D2H allgather");
-            compop_allgather_doubles(hs.data(), hr.data(), m);
-            for (int r = 0; r < np; ++r)
-                check_gpu(cudaMemcpy(d_recv + static_cast<std::size_t>(r) * n_loc + off,
-                                     hr.data() + static_cast<std::size_t>(r) * m,
-                                     m * sizeof(double),
-                                     cudaMemcpyHostToDevice),
-                          "H2D allgather");
+            return;
+        case Transport::GpuMpi:
+            check_gpu(cudaDeviceSynchronize(), __func__);
+            compop_allgather_doubles(d_send, d_recv, n_loc);
+            return;
+        case Transport::HostStaged: {
+            constexpr std::size_t CH = std::size_t{8} << 20; // doubles of the local block per stage
+            std::vector<double> hs(std::min(n_loc, CH));
+            std::vector<double> hr(std::min(n_loc, CH) * static_cast<std::size_t>(np));
+            for (std::size_t off = 0; off < n_loc; off += CH) {
+                const std::size_t m = std::min(CH, n_loc - off);
+                check_gpu(cudaMemcpy(hs.data(), d_send + off, m * sizeof(double), cudaMemcpyDeviceToHost),
+                          "D2H allgather");
+                compop_allgather_doubles(hs.data(), hr.data(), m);
+                for (int r = 0; r < np; ++r)
+                    check_gpu(cudaMemcpy(d_recv + static_cast<std::size_t>(r) * n_loc + off,
+                                         hr.data() + static_cast<std::size_t>(r) * m,
+                                         m * sizeof(double),
+                                         cudaMemcpyHostToDevice),
+                              "H2D allgather");
+            }
+            check_gpu(cudaStreamSynchronize(0), "allgather H2D landed"); // see region_host_staged
+            return;
         }
-        check_gpu(cudaStreamSynchronize(0), "allgather H2D landed"); // see region_host_staged
-        return;
-    }
     }
 }
 
@@ -479,7 +479,7 @@ void gpu_allreduce_host_region(double* h_region, std::size_t n) {
         }
         else {
             check_gpu(cudaMemcpy(h_region + off, g_hr_dev, m * sizeof(double), cudaMemcpyDeviceToHost),
-                       "D2H host-region");
+                      "D2H host-region");
         }
     }
 }
@@ -493,10 +493,7 @@ void compop_net_probe() {
     if (np <= 1 || !gpu_available())
         return;
     if (rank == 0)
-        std::fprintf(stderr,
-                     "[net] probe: np=%d transport=%s\n",
-                     np,
-                     transport_name());
+        std::fprintf(stderr, "[net] probe: np=%d transport=%s\n", np, transport_name());
     const std::size_t sizes[] = {128ul << 10, 2ul << 20, 32ul << 20}; // 1 MB, 16 MB, 256 MB
     for (std::size_t n : sizes) {
         double* buf = nullptr;

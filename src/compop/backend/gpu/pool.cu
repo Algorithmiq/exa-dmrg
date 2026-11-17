@@ -1,9 +1,9 @@
 #include "compop/backend/device.hpp"
 
-#include "compop/backend/gpu_util.hpp"
-#include "compop/backend/gpu_internal.cuh"
+#include "compop/backend/gpu/internal.cuh"
+#include "compop/backend/gpu/util.hpp"
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 #include <cstddef>
 #include <cstdio>

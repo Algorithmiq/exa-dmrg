@@ -1,11 +1,11 @@
 #include "compop/algebra/resident_exec.hpp"
 
+#include "compop/backend/gpu/internal.cuh"
+#include "compop/backend/gpu/util.hpp"
 #include "compop/backend/gpu_runtime.hpp"
-#include "compop/backend/gpu_util.hpp"
-#include "compop/backend/gpu_internal.cuh"
 #include "compop/store/residency.hpp"
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -73,10 +73,10 @@ void download_blocks(std::vector<std::vector<double>>& out,
         if (static_cast<std::size_t>(sizes[j]) > g_hr_cap) { // oversized single block: direct
             out[j].resize(sizes[j]);
             check_gpu(cudaMemcpy(out[j].data(),
-                                  d_src + offs[j],
-                                  static_cast<std::size_t>(sizes[j]) * sizeof(double),
-                                  cudaMemcpyDeviceToHost),
-                       "D2H block (oversized)");
+                                 d_src + offs[j],
+                                 static_cast<std::size_t>(sizes[j]) * sizeof(double),
+                                 cudaMemcpyDeviceToHost),
+                      "D2H block (oversized)");
             ++j;
             continue;
         }
@@ -88,7 +88,7 @@ void download_blocks(std::vector<std::vector<double>>& out,
             ++j;
         }
         check_gpu(cudaMemcpy(g_hr_pin, d_src + base, (end - base) * sizeof(double), cudaMemcpyDeviceToHost),
-                   "D2H block chunk");
+                  "D2H block chunk");
 #pragma omp parallel for schedule(dynamic, 64) if (j - j0 > 128)
         for (long k = j0; k < j; ++k) {
             if (!sizes[k])
@@ -634,21 +634,21 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         const cublasOperation_t opB = g.transB ? CUBLAS_OP_T : CUBLAS_OP_N;
         const double beta = g.beta;
         check_blas(cublasDgemmBatched(blas_handle(),
-                                        opB,
-                                        opA,
-                                        g.n,
-                                        g.m,
-                                        g.k,
-                                        &one,
-                                        dBp + r0,
-                                        Bc,
-                                        dAp + r0,
-                                        Ac,
-                                        &beta,
-                                        dCp + r0,
-                                        g.n,
-                                        r1 - r0),
-                     "cublasDgemmBatched");
+                                      opB,
+                                      opA,
+                                      g.n,
+                                      g.m,
+                                      g.k,
+                                      &one,
+                                      dBp + r0,
+                                      Bc,
+                                      dAp + r0,
+                                      Ac,
+                                      &beta,
+                                      dCp + r0,
+                                      g.n,
+                                      r1 - r0),
+                   "cublasDgemmBatched");
         r0 = r1;
     }
     // Stream-scoped, not device-wide: every executor phase (cuBLAS, the gather/reduce kernels, the
@@ -788,8 +788,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             const std::size_t i = static_cast<std::size_t>(r.first);
             if (!out_size[i])
                 continue;
-            check_blas(cublasDaxpy(blas_handle(), out_size[i], &one, d_out + outoff[i], 1, r.second, 1),
-                         "route axpy");
+            check_blas(cublasDaxpy(blas_handle(), out_size[i], &one, d_out + outoff[i], 1, r.second, 1), "route axpy");
             skip[i] = 1;
         }
     }

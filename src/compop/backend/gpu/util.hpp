@@ -5,7 +5,7 @@
 // all translation units share ONE handle (the inline function's local static is merged across
 // TUs). Not a public API.
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 #include <cstddef>
 #include <stdexcept>

@@ -22,8 +22,8 @@
 #include "compop/backend/device.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp"         // compop_pair_owner — the per-rank source split
-#include "compop/comm/mpi_ops.hpp"     // compop_allreduce_bsops — rank merge of the host partials
+#include "compop/comm/mpi.hpp"        // compop_pair_owner — the per-rank source split
+#include "compop/comm/mpi_ops.hpp"    // compop_allreduce_bsops — rank merge of the host partials
 #include "compop/matvec/gpu_comp.hpp" // gpu_bs_clean_free_bytes -- the piped slab-budget cap
 #include "compop/store/residency.hpp"
 #include "compop/sweep/sweep_prof.hpp" // arrival probe

@@ -1,0 +1,100 @@
+#pragma once
+
+// Vendor portability of the GPU sources. They are written against the CUDA runtime, cuBLAS,
+// cuSOLVER and NCCL. With COMPOP_HIP defined, the names the engine uses map to HIP, hipBLAS,
+// hipSOLVER and RCCL, so one source can serve both vendors. The build has no HIP target yet and the
+// mapping is untested: it is the starting point for AMD support.
+
+#ifdef COMPOP_HIP
+
+#include <hip/hip_runtime.h>
+#include <hipblas/hipblas.h>
+#include <hipsolver/hipsolver.h>
+#ifdef COMPOP_USE_NCCL
+#include <rccl/rccl.h> // RCCL keeps the NCCL names
+#endif
+
+// Runtime: types and constants.
+#define cudaError_t                       hipError_t
+#define cudaSuccess                       hipSuccess
+#define cudaStream_t                      hipStream_t
+#define cudaEvent_t                       hipEvent_t
+#define cudaStreamNonBlocking             hipStreamNonBlocking
+#define cudaEventDisableTiming            hipEventDisableTiming
+#define cudaMemcpyHostToDevice            hipMemcpyHostToDevice
+#define cudaMemcpyDeviceToHost            hipMemcpyDeviceToHost
+#define cudaMemcpyDeviceToDevice          hipMemcpyDeviceToDevice
+#define cudaPointerAttributes             hipPointerAttribute_t
+#define cudaMemoryAdvise                  hipMemoryAdvise
+#define cudaMemAdviseSetReadMostly        hipMemAdviseSetReadMostly
+#define cudaMemAdviseSetPreferredLocation hipMemAdviseSetPreferredLocation
+
+// Runtime: functions.
+#define cudaGetDeviceCount               hipGetDeviceCount
+#define cudaGetDevice                    hipGetDevice
+#define cudaSetDevice                    hipSetDevice
+#define cudaDeviceGetPCIBusId            hipDeviceGetPCIBusId
+#define cudaDeviceGetStreamPriorityRange hipDeviceGetStreamPriorityRange
+#define cudaDeviceSynchronize            hipDeviceSynchronize
+#define cudaGetLastError                 hipGetLastError
+#define cudaGetErrorString               hipGetErrorString
+#define cudaMemGetInfo                   hipMemGetInfo
+#define cudaMalloc                       hipMalloc
+#define cudaFree                         hipFree
+#define cudaMallocHost                   hipHostMalloc
+#define cudaHostAlloc                    hipHostMalloc
+#define cudaFreeHost                     hipHostFree
+#define cudaMallocManaged                hipMallocManaged
+#define cudaMemAdvise                    hipMemAdvise
+#define cudaMemPrefetchAsync             hipMemPrefetchAsync
+#define cudaPointerGetAttributes         hipPointerGetAttributes
+#define cudaMemcpy                       hipMemcpy
+#define cudaMemcpyAsync                  hipMemcpyAsync
+#define cudaMemcpy2D                     hipMemcpy2D
+#define cudaMemset                       hipMemset
+#define cudaMemsetAsync                  hipMemsetAsync
+#define cudaStreamCreateWithFlags        hipStreamCreateWithFlags
+#define cudaStreamCreateWithPriority     hipStreamCreateWithPriority
+#define cudaStreamSynchronize            hipStreamSynchronize
+#define cudaStreamWaitEvent              hipStreamWaitEvent
+#define cudaEventCreateWithFlags         hipEventCreateWithFlags
+#define cudaEventRecord                  hipEventRecord
+#define cudaEventSynchronize             hipEventSynchronize
+
+// BLAS.
+#define cublasHandle_t        hipblasHandle_t
+#define cublasStatus_t        hipblasStatus_t
+#define cublasOperation_t     hipblasOperation_t
+#define CUBLAS_STATUS_SUCCESS HIPBLAS_STATUS_SUCCESS
+#define CUBLAS_OP_N           HIPBLAS_OP_N
+#define CUBLAS_OP_T           HIPBLAS_OP_T
+#define cublasCreate          hipblasCreate
+#define cublasSetStream       hipblasSetStream
+#define cublasGetStream       hipblasGetStream
+#define cublasDgemm           hipblasDgemm
+#define cublasDgemmBatched    hipblasDgemmBatched
+#define cublasDgemv           hipblasDgemv
+#define cublasDaxpy           hipblasDaxpy
+#define cublasDcopy           hipblasDcopy
+#define cublasDscal           hipblasDscal
+#define cublasDnrm2           hipblasDnrm2
+
+// Dense solver. The fill mode is used by the eigensolver only, so it maps to hipSOLVER's.
+#define cusolverDnHandle_t          hipsolverDnHandle_t
+#define CUSOLVER_STATUS_SUCCESS     HIPSOLVER_STATUS_SUCCESS
+#define CUSOLVER_EIG_MODE_VECTOR    HIPSOLVER_EIG_MODE_VECTOR
+#define CUBLAS_FILL_MODE_UPPER      HIPSOLVER_FILL_MODE_UPPER
+#define cusolverDnCreate            hipsolverDnCreate
+#define cusolverDnDsyevd_bufferSize hipsolverDnDsyevd_bufferSize
+#define cusolverDnDsyevd            hipsolverDnDsyevd
+
+#else
+
+#include <cublas_v2.h>
+#include <cuda_runtime.h>
+#include <cusolverDn.h>
+#ifdef COMPOP_USE_NCCL
+#include <nccl.h>
+#endif
+
+#endif

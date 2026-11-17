@@ -1,8 +1,8 @@
 #include "compop/matvec/gpu_comp.hpp"
 
-#include "compop/backend/gpu_runtime.hpp" // gpu_available()
-#include "compop/backend/gpu_util.hpp"
 #include "compop/backend/device.hpp"
+#include "compop/backend/gpu/util.hpp"
+#include "compop/backend/gpu_runtime.hpp" // gpu_available()
 #include "compop/backend/kernels.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/mpi.hpp" // compop_mpi / compop_node_local_size — rank id and ranks per host
@@ -12,7 +12,7 @@
 #include "compop/util/cprof.hpp"   // prof_level() — gate the per-bond [BSMEM] VRAM line at profiling>=2
 #include "compop/util/rssmark.hpp" // rss_mem_total_mb — the host-memory share the form cache may take
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -949,9 +949,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 stage = g_pin.p[cur];
             }
             else {
-                check_gpu(
-                    cudaMemcpy(im.d_op + opoff[span_blk], stage, filled * sizeof(double), cudaMemcpyHostToDevice),
-                    "H2D op");
+                check_gpu(cudaMemcpy(im.d_op + opoff[span_blk], stage, filled * sizeof(double), cudaMemcpyHostToDevice),
+                          "H2D op");
             }
             filled = 0;
         };
@@ -997,10 +996,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // afterwards only forming sources point into the region, until the forming below is done.
     for (const auto& cc : cd_copies)
         check_gpu(cudaMemcpy(im.d_op + opoff[cc.first],
-                              cc.second,
-                              static_cast<std::size_t>(plan.op_size[cc.first]) * sizeof(double),
-                              cudaMemcpyDeviceToDevice),
-                   "cd operand D2D");
+                             cc.second,
+                             static_cast<std::size_t>(plan.op_size[cc.first]) * sizeof(double),
+                             cudaMemcpyDeviceToDevice),
+                  "cd operand D2D");
     // The copies run on the legacy stream; the plan's GEMM and reduction streams are non-blocking
     // and take no implicit order from it. Without this drain an apply can read a d_op slot before
     // its copy has landed — the host upload above ends in the same drain for the same reason.
@@ -1819,21 +1818,21 @@ void GpuCompBs::pipeline_() {
                 for (int gi = lo; gi < hi; ++gi) {
                     const Group& g = gs[gi];
                     check_blas(cublasDgemmBatched(blas_handle(),
-                                                    g.opB,
-                                                    g.opA,
-                                                    g.n,
-                                                    g.m,
-                                                    g.k,
-                                                    &g.alpha,
-                                                    dB + g.off,
-                                                    g.ldb,
-                                                    dA + g.off,
-                                                    g.lda,
-                                                    &one,
-                                                    dC + g.off,
-                                                    g.ldc,
-                                                    g.cnt),
-                                 "bs stage");
+                                                  g.opB,
+                                                  g.opA,
+                                                  g.n,
+                                                  g.m,
+                                                  g.k,
+                                                  &g.alpha,
+                                                  dB + g.off,
+                                                  g.ldb,
+                                                  dA + g.off,
+                                                  g.lda,
+                                                  &one,
+                                                  dC + g.off,
+                                                  g.ldc,
+                                                  g.cnt),
+                               "bs stage");
                 }
                 return;
             }
@@ -1931,11 +1930,11 @@ void GpuCompBs::pipeline_() {
         const bool from_cache = im.cache_filled && coff >= 0 && c.win_doubles > 0;
         if (from_cache) {
             check_gpu(cudaMemcpyAsync(wb,
-                                       im.h_cache + coff,
-                                       static_cast<std::size_t>(c.win_doubles) * sizeof(double),
-                                       cudaMemcpyHostToDevice,
-                                       cudaStream_t{0}),
-                       "H2D cached window");
+                                      im.h_cache + coff,
+                                      static_cast<std::size_t>(c.win_doubles) * sizeof(double),
+                                      cudaMemcpyHostToDevice,
+                                      cudaStream_t{0}),
+                      "H2D cached window");
         }
         else {
             if (c.win_doubles)
@@ -1958,11 +1957,11 @@ void GpuCompBs::pipeline_() {
             }
             if (coff >= 0 && c.win_doubles > 0) // first pass: keep it for the applies to come
                 check_gpu(cudaMemcpyAsync(im.h_cache + coff,
-                                           wb,
-                                           static_cast<std::size_t>(c.win_doubles) * sizeof(double),
-                                           cudaMemcpyDeviceToHost,
-                                           cudaStream_t{0}),
-                           "D2H window cache");
+                                          wb,
+                                          static_cast<std::size_t>(c.win_doubles) * sizeof(double),
+                                          cudaMemcpyDeviceToHost,
+                                          cudaStream_t{0}),
+                          "D2H window cache");
         }
         {
             double t = prof ? mark("prof sync (forming)") : 0.0;

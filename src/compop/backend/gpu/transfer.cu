@@ -1,9 +1,9 @@
 #include "compop/backend/transfer.hpp"
 
-#include "compop/backend/gpu_util.hpp"
-#include "compop/backend/gpu_internal.cuh"
+#include "compop/backend/gpu/internal.cuh"
+#include "compop/backend/gpu/util.hpp"
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -63,10 +63,10 @@ void gpu_region_copy(double* dst, const double* src, const std::vector<std::arra
     for (const std::array<long, 3>& s : segs)
         if (s[2] > 0)
             check_gpu(cudaMemcpy(dst + s[0],
-                                  src + s[1],
-                                  static_cast<std::size_t>(s[2]) * sizeof(double),
-                                  cudaMemcpyDeviceToDevice),
-                       "region compact D2D");
+                                 src + s[1],
+                                 static_cast<std::size_t>(s[2]) * sizeof(double),
+                                 cudaMemcpyDeviceToDevice),
+                      "region compact D2D");
 }
 
 // Contract in transfer.hpp. The H2D mirror of gpu_region_download, sharing the cached pinned
@@ -84,7 +84,7 @@ void gpu_region_upload(double* dev, const double* host, std::size_t n) {
         const std::size_t c = std::min(kHrChunk, n - o);
         hr_copy(g_hr_pin, host + o, c);
         check_gpu(cudaMemcpy(dev + o, g_hr_pin, c * sizeof(double), cudaMemcpyHostToDevice),
-                   "region upload (pinned chunk)");
+                  "region upload (pinned chunk)");
     }
 }
 
@@ -153,7 +153,7 @@ void gpu_region_download_async(double* host_pinned, const double* dev, std::size
     check_gpu(cudaEventRecord(g_dl_order, 0), "record stream-0 order");
     check_gpu(cudaStreamWaitEvent(g_dl_stream, g_dl_order, 0), "order download after stream 0");
     check_gpu(cudaMemcpyAsync(host_pinned, dev, n * sizeof(double), cudaMemcpyDeviceToHost, g_dl_stream),
-               "async D2H owned keys");
+              "async D2H owned keys");
     check_gpu(cudaEventRecord(g_dl_done[slot], g_dl_stream), "record download done");
 }
 void gpu_region_slot_reuse_fence(int slot) {
@@ -208,7 +208,7 @@ void gpu_upload_stage_issue(int i, double* dev, std::size_t n) {
     if (n == 0)
         return;
     check_gpu(cudaMemcpyAsync(dev, g_up_buf[i], n * sizeof(double), cudaMemcpyHostToDevice, g_up_stream),
-               "staged upload");
+              "staged upload");
     check_gpu(cudaEventRecord(g_up_done[i], g_up_stream), "record staged upload");
 }
 void gpu_upload_stage_drain() {
@@ -307,13 +307,13 @@ void gpu_download_diag(const double* dev_block, int len, int cols, double* host_
     if (len <= 0)
         return;
     check_gpu(cudaMemcpy2D(host_diag,
-                            sizeof(double),
-                            dev_block,
-                            (static_cast<std::size_t>(cols) + 1) * sizeof(double),
-                            sizeof(double),
-                            len,
-                            cudaMemcpyDeviceToHost),
-               "D2H diag");
+                           sizeof(double),
+                           dev_block,
+                           (static_cast<std::size_t>(cols) + 1) * sizeof(double),
+                           sizeof(double),
+                           len,
+                           cudaMemcpyDeviceToHost),
+              "D2H diag");
 }
 
 } // namespace compop

@@ -10,8 +10,8 @@
 #include <unordered_map>
 
 #include <cstdio>
-#include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/device.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"

@@ -23,10 +23,10 @@
 
 #include <omp.h>
 
-#include "compop/algebra/dotblocks.hpp"    // build_env_dotblocks / materialize_env / project_env_dotblocks (warm-up)
-#include "compop/api/session.hpp"          // SessionState — the keep-hook of the compute-then-measure flow
-#include "compop/backend/gpu_runtime.hpp" // gpu_available
+#include "compop/algebra/dotblocks.hpp" // build_env_dotblocks / materialize_env / project_env_dotblocks (warm-up)
+#include "compop/api/session.hpp"       // SessionState — the keep-hook of the compute-then-measure flow
 #include "compop/backend/device.hpp"
+#include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"     // communicator activation, σ-Allreduce, Ψ/options broadcast
@@ -36,7 +36,7 @@
 #include "compop/core/symmetry.hpp" // SymModeScope — the run's symmetry mode   // host RSS peak attribution (shared with comp apply_bs)
 #include "compop/decimate/renorm_bs.hpp" // BlockC, blockc_from_dense, predict_*_bs (block-sparse renorm)
 #include "compop/heff/comp.hpp"
-#include "compop/matvec/gpu_comp.hpp"  // gpu_bs_vram_peak_bytes()
+#include "compop/matvec/gpu_comp.hpp"   // gpu_bs_vram_peak_bytes()
 #include "compop/measure/measure.hpp"   // compop_measurements_reset — observables publish via the session pass
 #include "compop/store/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
@@ -1432,9 +1432,9 @@ double run_dmrg(const FCIDUMP &fd,
     if (use_gpu && compop_mpi().size > 1 && compop_cfg().device_mpi != 0)
         compop_nccl_bootstrap();
     if (root && compop_mpi().size > 1) {
-        const char *transport = compop_nccl_available()   ? "NCCL (NVLink/GPUDirect)"
+        const char *transport = compop_nccl_available()  ? "NCCL (NVLink/GPUDirect)"
                                 : compop_mpi_gpu_aware() ? "CUDA-aware MPI (device-direct)"
-                                                          : "host-staged MPI";
+                                                         : "host-staged MPI";
         std::fprintf(stderr,
                      "[compop] MPI np=%d · GPU=%s · device collectives: %s\n",
                      compop_mpi().size,

@@ -21,12 +21,12 @@
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp" // CProfScope — attribute the two per-iteration device collectives
 
+#include "compop/backend/gpu/util.hpp"
 #include "compop/backend/gpu_runtime.hpp" // gpu_available()
-#include "compop/backend/gpu_util.hpp"
-#include "compop/comm/mpi.hpp"    // slice-reduction completions + rank-synchronized stop/restart decisions
-#include "compop/core/linalg.hpp" // eigh (the k×k Rayleigh problem stays on the host)
+#include "compop/comm/mpi.hpp"            // slice-reduction completions + rank-synchronized stop/restart decisions
+#include "compop/core/linalg.hpp"         // eigh (the k×k Rayleigh problem stays on the host)
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -383,7 +383,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
         // PCIe, and one k² all-reduce completes the projection. Same matrix the host loop builds
         // from k² block-sparse dots (dot(V_i, W_j)).
         check_blas(cublasDgemm(h, CUBLAS_OP_T, CUBLAS_OP_N, k, k, nli, &one, dV.p, nli, dW.p, nli, &zero, dHss.p, k),
-                     "hss gemm");
+                   "hss gemm");
         std::vector<double> hss(static_cast<std::size_t>(k) * k);
         check_gpu(cudaMemcpy(hss.data(), dHss.p, hss.size() * sizeof(double), cudaMemcpyDeviceToHost), "D2H hss");
         if (nranks > 1) { // every rank must run the Rayleigh problem on the SAME matrix

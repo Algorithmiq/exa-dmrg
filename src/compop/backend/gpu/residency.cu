@@ -1,11 +1,11 @@
 #include "compop/store/residency.hpp"
 
-#include "compop/backend/gpu_util.hpp"
-#include "compop/backend/gpu_internal.cuh"
+#include "compop/backend/gpu/internal.cuh"
+#include "compop/backend/gpu/util.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/util/rssmark.hpp"
 
-#include "compop/backend/gpu_port.hpp"
+#include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -158,7 +158,7 @@ struct GpuBondCtx::Impl {
                     return;
                 const double _th = g_res_prof ? gemm_now() : 0.0;
                 check_gpu(cudaMemcpy(d + span_off, stage.data(), filled * sizeof(double), cudaMemcpyHostToDevice),
-                           "ctx H2D");
+                          "ctx H2D");
                 if (g_res_prof)
                     th += gemm_now() - _th;
                 filled = 0;

@@ -93,7 +93,7 @@ replicated floor marks the point beyond which adding ranks stops helping memory-
 | output | function | file |
 |---|---|---|
 | per-sweep summary + capacity line | `prof_emit_summary`, store peaks in `solve_bond` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/sweep/driver.cpp` |
-| `[vram]` | matvec executor constructor | `src/compop/matvec/gpu_comp_bs.cu` |
+| `[vram]` | matvec executor constructor | `src/compop/backend/gpu/comp_bs.cu` |
 | `[vram2]`, bond headers, `[bondT]` | `solve_bond` / sweep loops | `src/compop/sweep/driver.cpp` |
 | `[pqform]` | sweep summary | `src/compop/sweep/sweep_prof.cpp` |
 | transport banner | `run_dmrg` | `src/compop/sweep/driver.cpp` |

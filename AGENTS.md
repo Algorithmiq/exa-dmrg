@@ -31,6 +31,8 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
 - Google-style Python docstrings, type hints in the code.
 - New engine features go in C++, on the engine's block-sparse form and GPU-aware. Python only
   forwards the call.
+- Vendor GPU code (CUDA runtime, cuBLAS, cuSOLVER, NCCL) lives only in `src/compop/backend/gpu` and
+  reaches the libraries through `backend/gpu/port.hpp`; a hook checks this.
 - Under MPI, every decision that changes control flow must come out the same on all ranks.
 - Run `prek run --from-ref origin/<base> --to-ref HEAD` and the relevant tests before pushing, and
   fix every finding. `lint.yml` runs the same hooks over the PR's commit range.
@@ -41,7 +43,8 @@ CPU engine as a separate subproject. `README.md` covers the build and the featur
 - `include/compop/<component>/` and `src/compop/<component>/` hold the engine (`compop`), one
   directory per component (core, util, backend, comm, store, algebra, renorm, heff, matvec, solver,
   decimate, sweep, measure, state, api). `src/` is also the include root of the headers private to
-  the engine.
+  the engine. `src/compop/backend/gpu` holds the GPU implementations, `src/compop/backend/host` what
+  a build without a GPU links instead.
 - `mpo/` is the MPO/MPS engine with its own copy of the numerics it needs, built only with
   `-DGPU_DMRG_BUILD_MPO=ON` (ctest label `mpo`).
 - `python/gpu_dmrg` is the Python package.
