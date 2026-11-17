@@ -47,7 +47,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     su2ref::Value t;
-    if (!su2ref::load("h4_reduced.json", t) || !t.has("bond22_spectra"))
+    t = su2ref::load("h4_reduced.json");
+    CHECK(t.has("bond22_spectra"));
+    if (!t.has("bond22_spectra"))
         return dmrg_test::summary();
     const FCIDUMP fd = read_fcidump(argv[1]);
     const Integrals ints{&fd};

@@ -54,7 +54,8 @@ int main(int argc, char** argv) {
     set_sym_mode(SymMode::U1);
 
     su2ref::Value t;
-    if (su2ref::load("dot_reduced.json", t)) {
+    t = su2ref::load("dot_reduced.json");
+    {
         cmp("cre", s.cre, t["cre"]);
         cmp("des", s.des, t["des"]);
         cmp("a0", s.a0, t["a0"]);
@@ -65,7 +66,8 @@ int main(int argc, char** argv) {
     // The table is built once and handed out by reference.
     CHECK(&site_su2() == &s);
 
-    if (argc > 1 && su2ref::load("h4_reduced.json", t)) {
+    if (argc > 1) {
+        t = su2ref::load("h4_reduced.json");
         const FCIDUMP fd = read_fcidump(argv[1]);
         const Integrals ints{&fd};
         for (int p = 0; p < 4; ++p)

@@ -61,8 +61,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     su2ref::Value t;
-    if (!su2ref::load("h4_reduced.json", t))
-        return dmrg_test::summary();
+    t = su2ref::load("h4_reduced.json");
     const FCIDUMP fd = read_fcidump(argv[1]);
     const Integrals ints{&fd};
     const SymModeScope scope(SymMode::SU2);
@@ -72,7 +71,8 @@ int main(int argc, char** argv) {
     CHECK(B.dim() == 3);
     CHECK(B.secs.size() == 3);
     su2ref::Value dot;
-    if (su2ref::load("dot_reduced.json", dot)) {
+    dot = su2ref::load("dot_reduced.json");
+    {
         cmp("cre", B.cre[0][0], B.secs, dot["cre"]);
         cmp("des", B.des[0][0], B.secs, dot["des"]);
         cmp("A0", B.A.m.at({3, 3, 0, 0}), B.secs, dot["a0"]);

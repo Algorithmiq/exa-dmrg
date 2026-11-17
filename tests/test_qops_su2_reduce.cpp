@@ -24,8 +24,7 @@ double worst_basis = 0.0;
 
 void basis_vs_oracle(int m) {
     su2ref::Value t;
-    if (!su2ref::load("couple_m" + std::to_string(m) + ".json", t))
-        return;
+    t = su2ref::load("couple_m" + std::to_string(m) + ".json");
     const SU2Basis b = explicit_su2_basis(m);
     CHECK(b.dim() == t["dim"].i());
     CHECK(b.m == t["m"].i());
@@ -90,8 +89,7 @@ void cmp_op(const char* label, const ReducedOp& op, const su2ref::Value& want) {
 
 void dot_vs_oracle() {
     su2ref::Value t;
-    if (!su2ref::load("dot_reduced.json", t))
-        return;
+    t = su2ref::load("dot_reduced.json");
     const SU2Basis b = explicit_su2_basis(1);
     const ExplicitBlock blk = build_explicit_block({0});
     const auto cre = cre_tensor(blk, 0);
@@ -107,8 +105,7 @@ void dot_vs_oracle() {
 
 void two_orbital_block_vs_oracle(const char* fcidump) {
     su2ref::Value t;
-    if (!su2ref::load("h4_reduced.json", t))
-        return;
+    t = su2ref::load("h4_reduced.json");
     const FCIDUMP fd = read_fcidump(fcidump);
     const Integrals ints{&fd};
     const SU2Basis b = explicit_su2_basis(2);

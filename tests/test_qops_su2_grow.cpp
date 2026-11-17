@@ -344,8 +344,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     su2ref::Value t;
-    if (!su2ref::load("h4_reduced.json", t))
-        return dmrg_test::summary();
+    t = su2ref::load("h4_reduced.json");
     const FCIDUMP fd = read_fcidump(argv[1]);
     const Integrals ints{&fd};
     const SymModeScope scope(SymMode::SU2);

@@ -25,7 +25,7 @@ add_executable(test_wigner test_wigner.cpp)
 target_link_libraries(test_wigner PRIVATE dmrg_common)
 add_test(NAME wigner COMMAND test_wigner)
 set_tests_properties(wigner PROPERTIES
-    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/data/su2_ref)
 
 # The session in SU(2) mode: retained state, on-demand observables/RDMs, project/restart, the
 # Abelian-only contracts refused, and the serializer's mode byte.
@@ -56,7 +56,7 @@ target_link_libraries(test_qops_su2_matvec PRIVATE dmrg_qops)
 add_test(NAME qops_su2_matvec COMMAND test_qops_su2_matvec
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
 set_tests_properties(qops_su2_matvec PROPERTIES
-    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/data/su2_ref)
 
 # The spin-adapted matvec as a device plan: host replay == apply_su2; executor == replay and
 # device Davidson == host Davidson when a device is present (skips those parts otherwise).
@@ -88,7 +88,7 @@ target_link_libraries(test_qops_su2_grow PRIVATE dmrg_qops)
 add_test(NAME qops_su2_grow COMMAND test_qops_su2_grow
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
 set_tests_properties(qops_su2_grow PROPERTIES
-    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/data/su2_ref)
 
 # The SU(2) single-orbital block vs the oracle's reduced (folded) operators.
 add_executable(test_qops_su2_init test_qops_su2_init.cpp)
@@ -96,7 +96,7 @@ target_link_libraries(test_qops_su2_init PRIVATE dmrg_qops)
 add_test(NAME qops_su2_init COMMAND test_qops_su2_init
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
 set_tests_properties(qops_su2_init PROPERTIES
-    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/data/su2_ref)
 
 # The SU(2) mode switch: refused for UHF integrals, loud (never silent U(1)) in the engine, restored.
 add_executable(test_qops_su2_mode test_qops_su2_mode.cpp)
@@ -110,7 +110,7 @@ target_link_libraries(test_site_su2 PRIVATE dmrg_qops)
 add_test(NAME site_su2 COMMAND test_site_su2
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
 set_tests_properties(site_su2 PROPERTIES
-    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/data/su2_ref)
 
 # Coupled basis + Wigner-Eckart reduction of an explicit block, vs the Python oracle's tables.
 add_executable(test_qops_su2_reduce test_qops_su2_reduce.cpp)
@@ -118,14 +118,14 @@ target_link_libraries(test_qops_su2_reduce PRIVATE dmrg_qops)
 add_test(NAME qops_su2_reduce COMMAND test_qops_su2_reduce
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
 set_tests_properties(qops_su2_reduce PROPERTIES
-    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/data/su2_ref)
 
 # Dot-extended basis table: the U(1) flat layout, and the SU(2) multiplet counts vs the oracle.
 add_executable(test_coupled test_coupled.cpp)
 target_link_libraries(test_coupled PRIVATE dmrg_qops)
 add_test(NAME coupled COMMAND test_coupled)
 set_tests_properties(coupled PROPERTIES
-    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_SOURCE_DIR}/local/su2/oracle/ref)
+    ENVIRONMENT DMRG_SU2_REF_DIR=${CMAKE_CURRENT_SOURCE_DIR}/data/su2_ref)
 
 # Symmetry seam: the U(1) rules the engine was written against, and the SU(2) branches.
 add_executable(test_symmetry test_symmetry.cpp)
