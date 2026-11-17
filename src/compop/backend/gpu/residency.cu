@@ -70,6 +70,7 @@ struct GpuBondCtx::Impl {
     }
     void reset() {
         off.clear();
+        tr_keys.clear();
         hp.clear();
         hs.clear();
         total = 0;
@@ -201,6 +202,7 @@ struct GpuBondCtx::Impl {
             check_gpu(cudaMemset(d, 0, doubles * sizeof(double)), "ctx zero stash");
         total = doubles;
         off.clear();
+        tr_keys.clear();
         hp.clear();
         hs.clear();
         up_total = doubles;
@@ -269,6 +271,8 @@ void GpuBondCtx::register_resident(const double* host, std::size_t o, bool trans
     impl_->register_resident(host, o);
     if (transposed)
         impl_->tr_keys.insert(host);
+    else
+        impl_->tr_keys.erase(host); // a key that used to name a transposed slot no longer does
 }
 void GpuBondCtx::set_parent(const GpuBondCtx* p) {
     impl_->parent = p ? p->impl_ : nullptr;
