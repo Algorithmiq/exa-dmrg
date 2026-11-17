@@ -67,12 +67,14 @@ std::string mem_ledger_summary(MemKind kind);
 // Enter a phase: the bytes held now and everything booked until the next phase count toward its
 // peaks.
 void mem_ledger_phase(MemPhase phase);
-// The largest simultaneous total of `kind` while `phase` was current, and the largest amount of
-// one tag, since the last phase reset.
+// The largest simultaneous total of `kind` while `phase` was current in this bond, and the largest
+// amount of one tag.
 std::size_t mem_ledger_phase_peak(MemPhase phase, MemKind kind);
 std::size_t mem_ledger_phase_tag_peak(MemPhase phase, MemTag tag, MemKind kind);
-void mem_ledger_reset_phase_peaks();
-// One line per phase that held device bytes: "phase total | tag peak ...", in GiB.
+// Close the bond: its phase peaks join the sweep's maxima and the bond's start over.
+void mem_ledger_end_bond();
+void mem_ledger_reset_phase_peaks(); // the bond's and the sweep's
+// One line per phase that held device bytes over the sweep: "phase total | tag peak ...", in GiB.
 std::string mem_ledger_phase_table(MemKind kind);
 
 } // namespace compop

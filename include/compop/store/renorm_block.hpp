@@ -408,6 +408,9 @@ void compop_purge_block_keys(const RenormBlock& X);
 // Device-side variant (cd_device mode): both solve blocks into ONE per-bond device region; the
 // host stores stay stubs permanently — the cre/des share leaves the host peak entirely.
 bool compop_cd_device_mode();
+// Doubles of the whole cre/des device region of the solve window (L, R): the cre blocks, each des
+// riding on its cre slot.
+std::size_t compop_cd_region_doubles(const RenormBlock* L, const RenormBlock* R);
 void compop_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd);
 // The solve window's cre/des region (collective): the whole union of L and R on the device, or --
 // when it is large and the config allows (cd_stream) -- only its layout, which the bond's matvec

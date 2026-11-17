@@ -37,8 +37,9 @@
 #include "compop/core/symmetry.hpp" // SymModeScope — the run's symmetry mode   // host RSS peak attribution (shared with comp apply_bs)
 #include "compop/decimate/renorm_bs.hpp" // BlockC, blockc_from_dense, predict_*_bs (block-sparse renorm)
 #include "compop/heff/comp.hpp"
-#include "compop/matvec/gpu_comp.hpp"   // gpu_bs_vram_peak_bytes()
-#include "compop/measure/measure.hpp"   // compop_measurements_reset — observables publish via the session pass
+#include "compop/matvec/gpu_comp.hpp" // gpu_bs_vram_peak_bytes()
+#include "compop/measure/measure.hpp" // compop_measurements_reset — observables publish via the session pass
+#include "compop/memory/forecast.hpp"
 #include "compop/store/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
 #include "compop/store/renorm_block.hpp"
@@ -645,6 +646,8 @@ struct SweepCtx {
     // The grow that follows this bond's solve: +1 grows L(b-1) by site b, -1 grows R(b+2) by site
     // b+1, 0 none. A streamed cre/des region keeps the cre that grow reads.
     int grow_dir = 0;
+    // The bond's predicted device sets, compared at its end with the ledger's phase peaks.
+    MemForecast forecast;
 
     // OOC-aware block access: reload a paged-out block on demand (mirrors the
     // driver's ensureL/ensureR closures, which the warm-up needs before this
@@ -843,12 +846,27 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         // The async OOC save reads the block BY REFERENCE — wait out a pending save
         // of this block before mutating it (wait_saved is a no-op when nothing is
         // pending).
+        if (c.use_gpu) {
+            c.forecast.add(MemTag::CdRegion, c.cd_ctx.resident_bytes(), MemPhase::Hydrate, MemPhase::Predict);
+            c.forecast.add(MemTag::AbRegion, c.ab_ctx.resident_bytes(), MemPhase::Hydrate, MemPhase::Predict);
+            c.forecast.add(MemTag::Stash, g1ok ? g1ok->resident_bytes() : 0, MemPhase::Hydrate, MemPhase::Grow);
+        }
+        // The formed P and Q of the complementary block, resident from the forming through the solve.
+        auto forecast_pq = [&](const RenormBlock &X, const std::vector<int> &ext) {
+            if (c.use_gpu)
+                c.forecast.add(
+                    MemTag::FormedPQ,
+                    (comp_pq_resident_doubles(X, ext, true) + comp_pq_resident_doubles(X, ext, false)) * sizeof(double),
+                    MemPhase::FormPQ,
+                    MemPhase::Davidson);
+        };
         if (sys_normal) {
             if (b != c.K - 2) {
                 if (c.use_ooc) {
                     CProfScope _w("formPQ/ooc-wait");
                     c.ooc->wait_saved('R', b + 2);
                 }
+                forecast_pq(c.ensureR(b + 2), complement_orbs(c.K, b + 2, c.K - 1));
                 ensure_block_pq(c, c.ensureR(b + 2), complement_orbs(c.K, b + 2, c.K - 1), g1ok);
             }
         }
@@ -857,6 +875,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
                 CProfScope _w("formPQ/ooc-wait");
                 c.ooc->wait_saved('L', b - 1);
             }
+            forecast_pq(c.ensureL(b - 1), complement_orbs(c.K, 0, b - 1));
             ensure_block_pq(c, c.ensureL(b - 1), complement_orbs(c.K, 0, b - 1), g1ok);
         }
     }
@@ -1066,6 +1085,13 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     rss_phase_push("davidson"); // diagonal + Krylov solve (the device plan build
                                 // lands inside)
     DotBlockVec dvDiag = plan.diagonal_bs();
+    if (c.use_gpu)
+        c.forecast.add(MemTag::Davidson,
+                       dav_device_bytes(std::max(compop_cfg().dav_maxdim, 8),
+                                        static_cast<int>(dvDiag.stored()),
+                                        compop_mpi().size),
+                       MemPhase::Davidson,
+                       MemPhase::Davidson);
     // Multi-rank: the diagonal is term-sliced like the matvec (each contribution counted once
     // globally) and has to be summed before it can precondition anything. Its BLOCK STRUCTURE is
     // rank-uniform already, so the uses that only read the structure (canonicalizing the guess)
@@ -2257,7 +2283,7 @@ double run_dmrg(const FCIDUMP &fd,
     // Released after each solve; the stale shells are CLEARED then (device data
     // gone — a later consumer must re-form).
     GpuBondCtx formpq_pout, formpq_qout;
-    formpq_ctx.set_mem_tag(MemTag::FormedPQ);
+    formpq_ctx.set_mem_tag(MemTag::BondCtx); // the forming's sources; the outputs are FormedPQ
     formpq_pout.set_mem_tag(MemTag::FormedPQ);
     formpq_qout.set_mem_tag(MemTag::FormedPQ);
     RenormBlock *formpq_blk = nullptr;
@@ -2654,6 +2680,8 @@ double run_dmrg(const FCIDUMP &fd,
                 bond_dw = std::numeric_limits<double>::quiet_NaN(); // set by this
                                                                     // bond's decimation
                 rss_set_bond(b);
+                mem_ledger_end_bond();
+                sctx.forecast.clear();
                 mem_ledger_phase(MemPhase::Hydrate);
                 bond_e = std::numeric_limits<double>::quiet_NaN(); // set by this bond's
                                                                    // solve
@@ -2903,6 +2931,11 @@ double run_dmrg(const FCIDUMP &fd,
                 arrival_mark(kArrTrim);
                 cost_dump_bond(sweep, 'F', b);
                 dropBlock('R', b + 2);
+                if (use_gpu && sctx.per_bond)
+                    std::fprintf(stderr,
+                                 "  [mem-forecast] b=%d predicted/measured GiB: %s\n",
+                                 b,
+                                 mem_forecast_line(sctx.forecast, MemPhase::Hydrate, MemPhase::Grow).c_str());
                 bond_line('F', b, bsnap);
             }
             // End of the forward half. OOC: free the last system block (Lblk[K-2], a
@@ -2932,6 +2965,8 @@ double run_dmrg(const FCIDUMP &fd,
             for (int b = K - 2; b >= 0; --b) {
                 bond_dw = std::numeric_limits<double>::quiet_NaN();
                 rss_set_bond(b);
+                mem_ledger_end_bond();
+                sctx.forecast.clear();
                 mem_ledger_phase(MemPhase::Hydrate);
                 bond_e = std::numeric_limits<double>::quiet_NaN();
                 const BondSnap bsnap = bond_snap();
@@ -3102,6 +3137,11 @@ double run_dmrg(const FCIDUMP &fd,
                 arrival_mark(kArrTrim);
                 cost_dump_bond(sweep, 'B', b);
                 dropBlock('L', b - 1);
+                if (use_gpu && sctx.per_bond)
+                    std::fprintf(stderr,
+                                 "  [mem-forecast] b=%d predicted/measured GiB: %s\n",
+                                 b,
+                                 mem_forecast_line(sctx.forecast, MemPhase::Hydrate, MemPhase::Grow).c_str());
                 bond_line('B', b, bsnap);
             }
             // End of the backward half. Free Rblk[1] (a following forward half only

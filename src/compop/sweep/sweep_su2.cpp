@@ -807,6 +807,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
                 meter.bond(Lb, Rb);
             // the bond's block sizes, taken now: out of core the grow below releases its source block
             const int l_mult = Lb.dim(), l_states = states_of(Lb), r_mult = Rb.dim(), r_states = states_of(Rb);
+            mem_ledger_end_bond();
             mem_ledger_phase(MemPhase::Matvec);
             const std::unique_ptr<SU2Heff> hptr = take_heff(Lb, b, Rb);
             const SU2Heff& h = *hptr;
@@ -957,6 +958,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
             const RenormBlock& Rb = Rof(b);
             if (o.summary)
                 meter.bond(Lb, Rb);
+            mem_ledger_end_bond();
             mem_ledger_phase(MemPhase::Matvec);
             const std::unique_ptr<SU2Heff> hptr = take_heff(Lb, b, Rb);
             const SU2Heff& h = *hptr;

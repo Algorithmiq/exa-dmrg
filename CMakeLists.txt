@@ -71,6 +71,7 @@ add_library(compop STATIC
   src/compop/matvec/comp_plan.cpp
   src/compop/matvec/plan_su2.cpp
   src/compop/measure/measure.cpp
+  src/compop/memory/forecast.cpp
   src/compop/measure/rdm.cpp
   src/compop/renorm/grow_gpu.cpp
   src/compop/renorm/grow_su2.cpp

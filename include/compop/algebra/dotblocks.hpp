@@ -137,6 +137,10 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                                             const std::vector<int>& externals,
                                             const GpuBondCtx* ctx = nullptr,
                                             GpuBondCtx* out_ctx = nullptr);
+// Doubles the resident P (or Q) outputs of X occupy on this rank: every (s,t) group's output
+// pairs (this rank's owned share above one rank) times the group's allowed sector pairs, as the
+// two formings lay them out.
+std::size_t comp_pq_resident_doubles(const RenormBlock& X, const std::vector<int>& externals, bool p);
 
 // Device-resident matvec forming: one forming reduction for a complementary-operator OUTPUT block —
 // out += w · op(src) (transpose ⇒ out[r,c] += w·src[c,r]). GpuCompBs forms the comp-op IN d_op from the

@@ -300,6 +300,13 @@ inline std::size_t dav_working_bytes(int dim, int n, int np) {
     const std::size_t full = np <= 1 ? std::size_t{0} : 2 * nl * static_cast<std::size_t>(np);
     return ((2 * static_cast<std::size_t>(dim) + 6) * nl + full) * sizeof(double) + kDavVramMarginBytes;
 }
+// What the device Davidson allocates at most for a subspace of `maxdim` columns: V and W slices,
+// four work vectors, the coefficients and the projected matrix, and the full pair above one rank.
+inline std::size_t dav_device_bytes(int maxdim, int n, int np) {
+    const std::size_t nl = dav_slice_len(n, np), d = static_cast<std::size_t>(maxdim);
+    const std::size_t full = np <= 1 ? std::size_t{0} : 2 * nl * static_cast<std::size_t>(np);
+    return ((2 * d + 4) * nl + d + d * d + full) * sizeof(double);
+}
 // Largest subspace dimension whose working set fits `free_bytes` (0 when even one does not).
 inline long dav_fit_dim(std::size_t free_bytes, int n, int np) {
     const std::size_t base = dav_working_bytes(0, n, np);

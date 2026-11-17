@@ -1285,4 +1285,39 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
     return Q;
 }
 
+// Contract in dotblocks.hpp. Mirrors the output enumeration and the union layout of
+// form_comp_P_gpu / form_comp_Q_gpu (outputs ext_i·2+s < ext_j·2+t for P, ≤ for Q; the Δq rule of
+// A^{st} or of the Q groups).
+std::size_t comp_pq_resident_doubles(const RenormBlock& X, const std::vector<int>& externals, bool p) {
+    const int ne = static_cast<int>(externals.size()), nsec = static_cast<int>(X.secs.size());
+    const bool mpi = compop_mpi().size > 1;
+    std::size_t total = 0;
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            std::size_t nout = 0;
+            for (int ii = 0; ii < ne; ++ii)
+                for (int jj = 0; jj < ne; ++jj) {
+                    const int a = externals[ii] * 2 + s, b = externals[jj] * 2 + t;
+                    if (p ? a < b : a <= b)
+                        if (!mpi || compop_pair_owner(a, b) == compop_mpi().rank)
+                            ++nout;
+                }
+            if (!nout)
+                continue;
+            std::size_t pairs = 0;
+            const SZ dqA(2, 2 - 2 * s - 2 * t), dq0(0, 0), dqp(0, 2 * (s - t)), dqm(0, 2 * (t - s));
+            for (int i = 0; i < nsec; ++i)
+                for (int j = 0; j < nsec; ++j) {
+                    // P: (ket i, bra j) with q_j = q_i + Δq(A^{st}); Q: (ob i, ok j) of the Q groups
+                    const bool allowed = p ? X.secs[j].q == X.secs[i].q + dqA
+                                           : ((s == t && X.secs[i].q == X.secs[j].q + dq0)
+                                              || X.secs[i].q == X.secs[j].q + dqp || X.secs[i].q == X.secs[j].q + dqm);
+                    if (allowed)
+                        pairs += static_cast<std::size_t>(X.secs[i].len) * X.secs[j].len;
+                }
+            total += nout * pairs;
+        }
+    return total;
+}
+
 } // namespace compop

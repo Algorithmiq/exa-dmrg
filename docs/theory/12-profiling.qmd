@@ -60,6 +60,10 @@ After every sweep the engine prints one block containing:
 - **`[ledger-phase]`** — at the end of a sweep, the largest device total of each bond phase
   (hydrate, P/Q forming, complementary S, matvec setup, Davidson, decimation, measurement,
   growth, prediction, warm-up) over the sweep, with the largest amount each tag held in it.
+- **`[mem-forecast]`** — per bond, the device sets the engine predicted before allocating
+  them (the cre/des and A/B regions, the incoming stash, the formed $P/Q$, the Davidson
+  working set) against what the ledger measured, then the predicted and measured totals per
+  phase. Sets without a prediction yet appear on the measured side only.
 - **`[pqform]`** — the price of mode B: the forming time spent this sweep and the volume of
   stored $P/Q$ it avoided (chapter 5).
 - **`[bondT]`** — per-bond phase timings, printed as the sweep proceeds (so a run killed by

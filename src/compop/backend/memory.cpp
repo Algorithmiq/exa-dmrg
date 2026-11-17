@@ -50,8 +50,20 @@ std::mutex g_mtx;
 MemLedgerCell g_cell[kKinds][kTags];
 MemLedgerCell g_total[kKinds];
 int g_phase = static_cast<int>(MemPhase::Hydrate);
-std::size_t g_phase_peak[kPhases][kKinds];
+std::size_t g_phase_peak[kPhases][kKinds]; // this bond
 std::size_t g_phase_tag_peak[kPhases][kKinds][kTags];
+std::size_t g_sweep_peak[kPhases][kKinds]; // maxima over the sweep's closed bonds
+std::size_t g_sweep_tag_peak[kPhases][kKinds][kTags];
+
+// The bond's phase peaks into the sweep's maxima (caller holds the lock).
+void fold_bond() {
+    for (int ph = 0; ph < kPhases; ++ph)
+        for (int k = 0; k < kKinds; ++k) {
+            g_sweep_peak[ph][k] = std::max(g_sweep_peak[ph][k], g_phase_peak[ph][k]);
+            for (int t = 0; t < kTags; ++t)
+                g_sweep_tag_peak[ph][k][t] = std::max(g_sweep_tag_peak[ph][k][t], g_phase_tag_peak[ph][k][t]);
+        }
+}
 
 // Raise the current phase's peaks to what is held now (caller holds the lock).
 void note_phase(int kind, int tag) {
@@ -151,32 +163,52 @@ std::size_t mem_ledger_phase_tag_peak(MemPhase phase, MemTag tag, MemKind kind) 
     return g_phase_tag_peak[static_cast<int>(phase)][static_cast<int>(kind)][static_cast<int>(tag)];
 }
 
-void mem_ledger_reset_phase_peaks() {
-    const std::lock_guard<std::mutex> lock(g_mtx);
+namespace {
+// Clear the bond's phase peaks and, when `sweep`, the sweep's; the current phase starts from what
+// is held (caller holds the lock).
+void clear_peaks(bool sweep) {
     for (int ph = 0; ph < kPhases; ++ph)
         for (int k = 0; k < kKinds; ++k) {
             g_phase_peak[ph][k] = 0;
-            for (int t = 0; t < kTags; ++t)
+            if (sweep)
+                g_sweep_peak[ph][k] = 0;
+            for (int t = 0; t < kTags; ++t) {
                 g_phase_tag_peak[ph][k][t] = 0;
+                if (sweep)
+                    g_sweep_tag_peak[ph][k][t] = 0;
+            }
         }
     for (int k = 0; k < kKinds; ++k)
         for (int t = 0; t < kTags; ++t)
             note_phase(k, t);
 }
+} // namespace
+
+void mem_ledger_end_bond() {
+    const std::lock_guard<std::mutex> lock(g_mtx);
+    fold_bond();
+    clear_peaks(false);
+}
+
+void mem_ledger_reset_phase_peaks() {
+    const std::lock_guard<std::mutex> lock(g_mtx);
+    clear_peaks(true);
+}
 
 std::string mem_ledger_phase_table(MemKind kind) {
     const std::lock_guard<std::mutex> lock(g_mtx);
+    fold_bond();
     const int k = static_cast<int>(kind);
     std::string s;
     char buf[64];
     for (int ph = 0; ph < kPhases; ++ph) {
-        if (g_phase_peak[ph][k] == 0)
+        if (g_sweep_peak[ph][k] == 0)
             continue;
-        std::snprintf(buf, sizeof buf, "%-9s %6.2f |", kPhaseNames[ph], g_phase_peak[ph][k] / 1073741824.0);
+        std::snprintf(buf, sizeof buf, "%-9s %6.2f |", kPhaseNames[ph], g_sweep_peak[ph][k] / 1073741824.0);
         s += buf;
         for (int t = 0; t < kTags; ++t)
-            if (g_phase_tag_peak[ph][k][t]) {
-                std::snprintf(buf, sizeof buf, " %s %.2f", kTagNames[t], g_phase_tag_peak[ph][k][t] / 1073741824.0);
+            if (g_sweep_tag_peak[ph][k][t]) {
+                std::snprintf(buf, sizeof buf, " %s %.2f", kTagNames[t], g_sweep_tag_peak[ph][k][t] / 1073741824.0);
                 s += buf;
             }
         s += "\n";
