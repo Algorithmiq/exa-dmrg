@@ -2,6 +2,7 @@
 #include "common/rssmark.hpp" // RssPhase — a per-thread phase name for the crash report
 
 #include <chrono>
+#include <exception>
 #include <utility>
 
 namespace dmrg {
@@ -49,11 +50,22 @@ void AsyncOoc::worker_loop(bool saves) {
             t = q.front();
             q.pop_front();
         }
+        // A failed save or load is kept and rethrown to the main thread by the next wait.
+        const auto fail = [&] {
+            std::lock_guard<std::mutex> lk(m_);
+            if (!error_)
+                error_ = std::current_exception();
+            saving_.erase(key(t.side, t.idx));
+            loading_.erase(key(t.side, t.idx));
+        };
         if (t.kind == Task::kSave) {
-            pager_.save(t.side, t.idx, *t.src); // read the borrowed block → disk (no lock held)
-            {
+            try {
+                pager_.save(t.side, t.idx, *t.src); // read the borrowed block → disk (no lock held)
                 std::lock_guard<std::mutex> lk(m_);
                 saving_.erase(key(t.side, t.idx));
+            }
+            catch (...) {
+                fail();
             }
             done_cv_.notify_all();
         }
@@ -65,13 +77,22 @@ void AsyncOoc::worker_loop(bool saves) {
                 // keeps this wait from spanning unrelated queued writes (see wait_saved).
                 std::unique_lock<std::mutex> lk(m_);
                 bump_save(key(t.side, t.idx));
-                done_cv_.wait(lk, [&] { return saving_.find(key(t.side, t.idx)) == saving_.end(); });
+                done_cv_.wait(lk, [&] { return error_ || saving_.find(key(t.side, t.idx)) == saving_.end(); });
+                if (error_) {
+                    loading_.erase(key(t.side, t.idx));
+                    lk.unlock();
+                    done_cv_.notify_all();
+                    continue;
+                }
             }
-            RenormBlock b = pager_.load(t.side, t.idx); // disk → block (no lock held)
-            {
+            try {
+                RenormBlock b = pager_.load(t.side, t.idx); // disk → block (no lock held)
                 std::lock_guard<std::mutex> lk(m_);
                 ready_[key(t.side, t.idx)] = std::move(b);
                 loading_.erase(key(t.side, t.idx));
+            }
+            catch (...) {
+                fail();
             }
             done_cv_.notify_all();
         }
@@ -101,8 +122,10 @@ void AsyncOoc::wait_saved(char side, int idx) {
     const auto t0 = std::chrono::steady_clock::now();
     std::unique_lock<std::mutex> lk(m_);
     bump_save(key(side, idx));
-    done_cv_.wait(lk, [&] { return saving_.find(key(side, idx)) == saving_.end(); });
+    done_cv_.wait(lk, [&] { return error_ || saving_.find(key(side, idx)) == saving_.end(); });
     save_wait_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (error_)
+        std::rethrow_exception(error_);
 }
 
 // Priority bump (caller holds m_): a waiter blocks until THIS key's write reaches disk, but the
@@ -145,8 +168,10 @@ RenormBlock AsyncOoc::ensure(char side, int idx) {
     std::unique_lock<std::mutex> lk(m_);
     if (loading_.count(k) || ready_.count(k)) { // prefetch was issued → wait for it (residual only)
         const auto t0 = std::chrono::steady_clock::now();
-        done_cv_.wait(lk, [&] { return ready_.count(k) != 0; });
+        done_cv_.wait(lk, [&] { return error_ || ready_.count(k) != 0; });
         load_wait_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (error_)
+            std::rethrow_exception(error_);
         RenormBlock b = std::move(ready_[k]);
         ready_.erase(k);
         return b;

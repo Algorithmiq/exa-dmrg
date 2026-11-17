@@ -3,6 +3,7 @@
 #include <array>
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <set>
@@ -77,6 +78,7 @@ private:
     std::set<Key> saving_;             // enqueued-or-in-flight writes
     std::set<Key> loading_;            // enqueued-or-in-flight prefetch reads
     std::map<Key, RenormBlock> ready_; // completed prefetch loads awaiting ensure()
+    std::exception_ptr error_;         // the first failed save or load; rethrown to every later waiter
     bool stop_ = false;
     bool async_ = true; // false ⇒ synchronous fallback (no worker; pager calls inline)
     double save_wait_s_ = 0.0, load_wait_s_ = 0.0;

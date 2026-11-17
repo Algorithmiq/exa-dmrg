@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <istream>
 #include <memory>
@@ -437,6 +438,7 @@ struct AbWriter::Impl {
     char side = 0;
     int idx = -1;
     std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> job;
+    std::exception_ptr error; // the first failed write; rethrown to the next submit/wait/drain
 
     explicit Impl(const BlockPager& p) : pager(p) {
         th = std::thread([this] {
@@ -450,9 +452,17 @@ struct AbWriter::Impl {
                     const char sd = side;
                     const int ix = idx;
                     lk.unlock();
-                    pager.save_ab(sd, ix, ops); // the write; ops free on scope exit
+                    std::exception_ptr failed;
+                    try {
+                        pager.save_ab(sd, ix, ops); // the write; ops free on scope exit
+                    }
+                    catch (...) {
+                        failed = std::current_exception();
+                    }
                     ops.clear();
                     lk.lock();
+                    if (failed && !error)
+                        error = failed;
                     busy = false;
                     cv.notify_all();
                 }
@@ -479,6 +489,8 @@ AbWriter::~AbWriter() {
 void AbWriter::submit(char side, int idx, std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>&& ops) {
     std::unique_lock<std::mutex> lk(impl_->mu);
     impl_->cv.wait(lk, [this] { return !impl_->busy; }); // backpressure: one job in flight
+    if (impl_->error)
+        std::rethrow_exception(impl_->error);
     impl_->side = side;
     impl_->idx = idx;
     impl_->job = std::move(ops);
@@ -489,11 +501,15 @@ void AbWriter::submit(char side, int idx, std::vector<std::pair<std::array<int, 
 void AbWriter::wait(char side, int idx) {
     std::unique_lock<std::mutex> lk(impl_->mu);
     impl_->cv.wait(lk, [&] { return !impl_->busy || impl_->side != side || impl_->idx != idx; });
+    if (impl_->error)
+        std::rethrow_exception(impl_->error);
 }
 
 void AbWriter::drain() {
     std::unique_lock<std::mutex> lk(impl_->mu);
     impl_->cv.wait(lk, [this] { return !impl_->busy; });
+    if (impl_->error)
+        std::rethrow_exception(impl_->error);
 }
 
 } // namespace dmrg
