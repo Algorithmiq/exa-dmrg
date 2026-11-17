@@ -9,9 +9,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "common/cprof.hpp"
@@ -688,44 +692,40 @@ BlockSparseOp qops_ctx_fetch_host(const BlockSparseOp& stub, const GpuBondCtx& c
         [&ctx](const double* h, bool* tr) { return ctx.device(h, tr); },
         "qops_ctx_fetch_host: operator block is not in the device context");
 }
-void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd) {
-    if (const char* cr = std::getenv("CD_REG"))
-        if (std::strcmp(cr, "skip") == 0)
-            return; // debug: no region at all (pure stub solve)
+namespace {
+// One bond's cre/des region layout (rank-uniform: stub dims are the true dims). CRE SLOTS FIRST,
+// then the des slots in the same order: only the cre half carries values into the collective (the
+// des half is derived from it), so the region sum runs over the prefix and half the wire disappears.
+// The two passes walk the blocks in one identical order.
+struct CdSlot {
+    const double* host;
+    std::size_t off, n;
+    bool is_des;
+};
+struct CdFill {
+    const double* host;
+    std::size_t off, n;
+};
+struct CdLayout {
+    std::vector<CdSlot> reg;
+    std::vector<std::array<long, 4>> tsegs; // des slots filled by transposing their cre slot
+    std::vector<CdFill> fills;              // this rank's owned cre slots
+    std::size_t cre_tot = 0, tot = 0;
+    bool des_t = true;
+};
+CdLayout cd_layout(const RenormBlock* A, const RenormBlock* B) {
     const RenormBlock* bl[2] = {A, B};
-    // Layout pass (rank-uniform: stub dims are the true dims). CRE SLOTS FIRST, then the des slots
-    // in the same order: only the cre half carries values into the collective (the des half is
-    // derived from it by the device transpose afterwards), so the region sum runs over the prefix
-    // and half the wire disappears. The two passes walk the blocks in one identical order.
-    struct Slot {
-        const double* host;
-        std::size_t off, n;
-        bool is_des;
-    };
-    std::vector<Slot> reg;
-    std::vector<std::array<long, 4>> tsegs;
-    struct Fill {
-        const double* host;
-        std::size_t off, n;
-    };
-    std::vector<Fill> fills;
-    std::size_t tot = 0;
+    CdLayout lay;
+    std::vector<CdSlot>& reg = lay.reg;
+    std::vector<std::array<long, 4>>& tsegs = lay.tsegs;
+    std::vector<CdFill>& fills = lay.fills;
+    std::size_t& tot = lay.tot;
     // des resolved as the TRANSPOSE of its cre slot (config cd_des_transposed): the region then
     // holds cre only — half the bytes, half the memset, and nothing to transpose afterwards. des =
     // creᵀ is exact (the grow's own invariant), and both executors XOR their per-operand transpose
     // flag for a slot registered this way, so no consumer changes.
     const bool des_t = qops_cd_des_transposed();
-    // Phase marks. A collective's wall time mixes wire time with the wait for the latest rank, and
-    // the fills, the region zeroing and the layout walk all land in the same scope otherwise —
-    // splitting them is the only way to tell a bandwidth problem from a load-imbalance one.
-    const bool cd_prof = cprof_on() && prof_level() >= 3;
-    const auto cd_mark = [cd_prof](const char* name, double t0) {
-        if (!cd_prof)
-            return;
-        gpu_sync_for_profile();
-        cprof_add(name, cprof_now() - t0);
-    };
-    const double t_layout = cd_prof ? cprof_now() : 0.0;
+    lay.des_t = des_t;
     auto walk = [&](bool des_pass) {
         for (const RenormBlock* Xp : bl) {
             if (!Xp || Xp->dim() == 0)
@@ -761,7 +761,7 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
         }
     };
     walk(/*des_pass=*/false);
-    const std::size_t cre_tot = tot; // the collective covers exactly this prefix
+    lay.cre_tot = tot; // the collective covers exactly this prefix
     walk(/*des_pass=*/true);
     // Pair each des entry with its cre slot: both passes emitted one entry per non-empty block in
     // the same order, so the k-th des entry belongs to the k-th cre slot. In transposed mode that
@@ -769,11 +769,11 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
     {
         std::vector<std::size_t> cre_off;
         cre_off.reserve(reg.size());
-        for (const Slot& sl : reg)
+        for (const CdSlot& sl : reg)
             if (!sl.is_des)
                 cre_off.push_back(sl.off);
         std::size_t k = 0;
-        for (Slot& sl : reg) {
+        for (CdSlot& sl : reg) {
             if (!sl.is_des)
                 continue;
             if (k >= cre_off.size())
@@ -787,6 +787,32 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
         if (!des_t && k != tsegs.size())
             throw std::runtime_error("qops_hydrate_cd_device: cre/des slot walks disagree");
     }
+    return lay;
+}
+} // namespace
+
+void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd) {
+    qops_cd_stream_end();
+    if (const char* cr = std::getenv("CD_REG"))
+        if (std::strcmp(cr, "skip") == 0)
+            return; // debug: no region at all (pure stub solve)
+    // Phase marks. A collective's wall time mixes wire time with the wait for the latest rank, and
+    // the fills, the region zeroing and the layout walk all land in the same scope otherwise —
+    // splitting them is the only way to tell a bandwidth problem from a load-imbalance one.
+    const bool cd_prof = cprof_on() && prof_level() >= 3;
+    const auto cd_mark = [cd_prof](const char* name, double t0) {
+        if (!cd_prof)
+            return;
+        gpu_sync_for_profile();
+        cprof_add(name, cprof_now() - t0);
+    };
+    const double t_layout = cd_prof ? cprof_now() : 0.0;
+    const CdLayout lay = cd_layout(A, B);
+    const std::vector<CdSlot>& reg = lay.reg;
+    const std::vector<std::array<long, 4>>& tsegs = lay.tsegs;
+    const std::vector<CdFill>& fills = lay.fills;
+    const std::size_t tot = lay.tot, cre_tot = lay.cre_tot;
+    const bool des_t = lay.des_t;
     if (cd_prof)
         cprof_add("cd/layout (host)", cprof_now() - t_layout);
     if (prof_level() >= 3 && qops_mpi().rank == 0)
@@ -807,7 +833,7 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
     std::size_t fill_n = 0;
     {
         const double t0 = cd_prof ? cprof_now() : 0.0;
-        for (const Fill& f : fills) {
+        for (const CdFill& f : fills) {
             gpu_region_h2d(base, f.off, f.host, f.n);
             fill_n += f.n;
         }
@@ -859,7 +885,7 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
         // des slots are transposed locally — then compare against the device region download.
         // The stub stores are never touched, so the checked bond still runs off the region.
         std::vector<double> exp(tot, 0.0);
-        for (const Fill& f : fills)
+        for (const CdFill& f : fills)
             std::memcpy(exp.data() + f.off, f.host, f.n * sizeof(double));
         qops_allreduce_sum(exp.data(), cre_tot); // mirrors the device collective's extent
         for (const auto& t : tsegs) {            // des slot = transpose of the cre slot (row-major r x c)
@@ -912,7 +938,7 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
     if (qops_cfg().debug) { // region self-check: owner slots must round-trip exactly
         int bad = 0, checked = 0;
         std::vector<double> back;
-        for (const Fill& f : fills) {
+        for (const CdFill& f : fills) {
             if (checked >= 8)
                 break;
             back.assign(f.n, 0.0);
@@ -937,6 +963,187 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
                      tot * 8.0 / 1e6,
                      reg.size(),
                      fills.size());
+}
+
+// ---- Streamed cre/des region -------------------------------------------------------------------
+// The full union of both blocks' cre is K·D² doubles on every rank. With the matvec's forming
+// resident, its foreign cre are read once, by the executor's constructor, so the union never has
+// to be resident as a whole: the layout is kept, the executor records what it reads, and
+// qops_cd_stream_run fills the union slice by slice (owners upload, one all-reduce per slice)
+// while the executor copies its term operands and runs its forming from each slice. The grow reads
+// only the cre its own new pairs need (and the owned ones): those land in a small per-rank need
+// region, which the grow resolves like the full region.
+namespace {
+struct CdStream {
+    bool active = false; // the layout is kept and the bond's matvec streams it
+    bool served = false; // the stream ran for this bond: the grow reads the need region
+    CdLayout lay;
+    std::unordered_map<const double*, std::size_t> slot_of; // key → index into lay.reg
+    std::vector<std::size_t> need;                          // indices into lay.reg (cre and des keys)
+};
+CdStream g_cds;
+} // namespace
+
+bool qops_cd_prepare(const RenormBlock* L,
+                     const RenormBlock* R,
+                     const RenormBlock* grow_src,
+                     int grow_site,
+                     GpuBondCtx& cd) {
+    qops_cd_stream_end();
+    const int mode = qops_cfg().cd_stream;
+    const bool may_stream = mode != 0 && qops_mpi().size > 1 && qops_cd_des_transposed();
+    if (may_stream) {
+        CdLayout lay = cd_layout(L, R);
+        const bool big = lay.cre_tot * sizeof(double) * 8 >= gpu_total_vram_bytes();
+        if (mode == 1 || big) {
+            g_cds.lay = std::move(lay);
+            g_cds.active = true;
+            for (std::size_t k = 0; k < g_cds.lay.reg.size(); ++k)
+                g_cds.slot_of.emplace(g_cds.lay.reg[k].host, k);
+            // The grow's need set: X's owned cre/des and those of every pair (i,p) this rank owns.
+            if (grow_src && grow_site >= 0) {
+                const RenormBlock& X = *grow_src;
+                const int rank = qops_mpi().rank;
+                for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
+                    for (int sp = 0; sp < 2; ++sp) {
+                        const int i = X.e.orbs[a] * 2 + sp;
+                        const bool want = qops_s_term_owner(X.e.orbs[a], sp) == rank
+                                          || qops_pair_owner(i, grow_site * 2) == rank
+                                          || qops_pair_owner(i, grow_site * 2 + 1) == rank;
+                        if (!want)
+                            continue;
+                        auto take = [&](const BlockSparseOp& op) {
+                            for (int x = 0; x < op.nblocks(); ++x) {
+                                const auto it = g_cds.slot_of.find(op.blk[static_cast<std::size_t>(x)].data().data());
+                                if (it != g_cds.slot_of.end())
+                                    g_cds.need.push_back(it->second);
+                            }
+                        };
+                        take(X.cre[a][sp]);
+                        if (a < X.des.size())
+                            take(X.des[a][sp]);
+                    }
+            }
+            cd.release_buffer(); // no region until the stream runs: buffer and registry go
+            return true;
+        }
+    }
+    qops_hydrate_cd_device(L, R, cd);
+    return false;
+}
+
+bool qops_cd_stream_active() {
+    return g_cds.active;
+}
+std::size_t qops_cd_stream_reserve_bytes() {
+    if (!g_cds.active)
+        return 0;
+    std::size_t need = 0;
+    std::unordered_set<std::size_t> seen;
+    for (std::size_t k : g_cds.need)
+        if (seen.insert(g_cds.lay.reg[k].off).second)
+            need += g_cds.lay.reg[k].n;
+    const std::size_t slice =
+        std::min(g_cds.lay.cre_tot, static_cast<std::size_t>(std::max(1L, qops_cfg().cd_stream_slice)));
+    return (slice + need) * sizeof(double);
+}
+bool qops_cd_stream_served() {
+    return g_cds.served;
+}
+
+bool qops_cd_stream_slot(const double* h, std::size_t* off, std::size_t* n, bool* transposed) {
+    if (!g_cds.active)
+        return false;
+    const auto it = g_cds.slot_of.find(h);
+    if (it == g_cds.slot_of.end())
+        return false;
+    const CdSlot& sl = g_cds.lay.reg[it->second];
+    if (off)
+        *off = sl.off;
+    if (n)
+        *n = sl.n;
+    if (transposed)
+        *transposed = sl.is_des;
+    return true;
+}
+
+void qops_cd_stream_run(std::size_t budget, const std::function<void(const double*, std::size_t, std::size_t)>& visit) {
+    if (!g_cds.active)
+        return;
+    CProfScope _s("cd/stream");
+    const CdLayout& lay = g_cds.lay;
+    // The need region: one slot per distinct cre slot, the des keys on it transposed.
+    GpuBondCtx* cd = qops_cd_ctx_get();
+    std::map<std::size_t, std::array<std::size_t, 2>> need_off; // cre-prefix offset → {need offset, length}
+    std::size_t need_tot = 0;
+    for (std::size_t k : g_cds.need) {
+        const CdSlot& sl = lay.reg[k];
+        if (need_off.emplace(sl.off, std::array<std::size_t, 2>{need_tot, sl.n}).second)
+            need_tot += sl.n;
+    }
+    if (cd) {
+        cd->alloc_resident(need_tot);
+        for (std::size_t k : g_cds.need) {
+            const CdSlot& sl = lay.reg[k];
+            cd->register_resident(sl.host, need_off.at(sl.off)[0], /*transposed=*/sl.is_des);
+        }
+    }
+    // Slices over the cre prefix, cut at slot ends (the cre slots tile [0, cre_tot) in order).
+    std::vector<std::size_t> cuts{0};
+    for (const CdSlot& sl : lay.reg) {
+        if (sl.is_des)
+            continue;
+        const std::size_t end = sl.off + sl.n;
+        if (end - cuts.back() > budget && sl.off > cuts.back())
+            cuts.push_back(sl.off);
+    }
+    if (lay.cre_tot > cuts.back())
+        cuts.push_back(lay.cre_tot);
+    for (std::size_t c = 0; c + 1 < cuts.size(); ++c) {
+        const std::size_t lo = cuts[c], hi = cuts[c + 1];
+        double* dev = gpu_region_scratch_slot(hi - lo, 0); // zeroed
+        for (const CdFill& f : lay.fills)
+            if (f.off >= lo && f.off < hi)
+                gpu_region_h2d(dev, f.off - lo, f.host, f.n);
+        gpu_allreduce_region(dev, hi - lo); // disjoint owner slots + zeros: the sum is the union
+        if (cd && need_tot) {
+            std::vector<std::array<long, 3>> segs;
+            for (auto it = need_off.lower_bound(lo); it != need_off.end() && it->first < hi; ++it)
+                segs.push_back({static_cast<long>(it->second[0]),
+                                static_cast<long>(it->first - lo),
+                                static_cast<long>(it->second[1])});
+            if (!segs.empty())
+                gpu_region_copy(cd->resident_base(), dev, segs);
+        }
+        visit(dev, lo, hi);
+    }
+    gpu_region_scratch_trim(0);
+    g_cds.active = false;
+    g_cds.served = true;
+}
+
+void qops_cd_stream_full(GpuBondCtx& cd) {
+    if (!g_cds.active)
+        return;
+    // Same layout, the whole union at once (a rolling forming reads its sources every apply).
+    const CdLayout& lay = g_cds.lay;
+    cd.alloc_resident(lay.tot);
+    double* base = cd.resident_base();
+    for (const CdFill& f : lay.fills)
+        gpu_region_h2d(base, f.off, f.host, f.n);
+    {
+        CProfScope _r("cd/reduce");
+        gpu_allreduce_region(base, lay.cre_tot);
+    }
+    if (!lay.des_t)
+        gpu_region_transpose(base, lay.tsegs);
+    for (const CdSlot& sl : lay.reg)
+        cd.register_resident(sl.host, sl.off, /*transposed=*/lay.des_t && sl.is_des);
+    qops_cd_stream_end();
+}
+
+void qops_cd_stream_end() {
+    g_cds = CdStream{};
 }
 
 // Scrub every stored block-data pointer of a dying RenormBlock from the live GPU registries
@@ -1299,8 +1506,9 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     // (DMRG_QOPS_CD_RELEASE): the projection's recipes read X's stored cre/des through that
     // region, so rebuild it here for X's side alone (half the solve hydration's volume). A live
     // region makes this a no-op; the policy is rank-uniform, so the collective stays aligned.
-    if (qops_mpi().size > 1 && qops_cd_device_mode()) {
-        // The release may be rank-local (the plan arms it from per-rank VRAM state), and the
+    if (qops_mpi().size > 1 && qops_cd_device_mode() && !qops_cd_stream_served()) {
+        // A streamed region left the cre this grow reads in its need region. Otherwise:
+        // the release may be rank-local (the plan arms it from per-rank VRAM state), and the
         // hydration is collective — agree first, then rebuild together (a rank with a live
         // region re-hydrates over it; alloc_resident starts fresh either way).
         int need = qops_cd_region_empty() ? 1 : 0;

@@ -116,6 +116,9 @@ int gpu_allreduce_region_begin(double* d, std::size_t n) {
 }
 void gpu_allreduce_region_end(int) {}
 void gpu_region_scratch_trim(std::size_t) {}
+double gpu_region_scratch_alloc_seconds() {
+    return 0.0;
+}
 int gpu_davidson_last_iters() {
     return 0;
 }
@@ -144,6 +147,15 @@ bool qops_nccl_node_available() {
     return false;
 }
 void gpu_bcast_region_node(double*, std::size_t) {}
+std::size_t gpu_upload_stage_doubles() {
+    return 0;
+}
+void gpu_upload_stage_begin() {}
+double* gpu_upload_stage(int) {
+    throw std::runtime_error("gpu_upload_stage: built without CUDA support");
+}
+void gpu_upload_stage_issue(int, double*, std::size_t) {}
+void gpu_upload_stage_drain() {}
 void qops_nccl_finalize() {}
 
 void gpu_batched_gemm(const std::vector<BatchGemm>&) {
@@ -220,6 +232,7 @@ void GpuCompBs::apply(const double*, double*) {
 void GpuCompBs::apply_dev(const double*, double*) {
     throw std::runtime_error("GpuCompBs: built without CUDA support");
 }
+void GpuCompBs::stream_slice(const double*, std::size_t, std::size_t) {}
 void GpuCompBs::pipeline_() {}
 void GpuCompBs::audit_apply_() {}
 void GpuCompBs::report_nonfinite_ops_(const std::vector<int>&, const char*) const {}
@@ -326,6 +339,9 @@ bool gpu_bs_cd_release_armed() {
 bool gpu_bs_cd_release_take() {
     return false;
 }
+bool gpu_bs_cd_region_referenced() {
+    return false;
+}
 void gpu_mv_kern_split(double out[4], long cnt[4]) {
     for (int i = 0; i < 4; ++i) {
         out[i] = 0.0;
@@ -348,6 +364,13 @@ const double* GpuBondCtx::cd_lookup(const double*, bool* tr) {
 }
 void gpu_region_transpose(double*, const std::vector<std::array<long, 4>>&) {}
 void gpu_region_h2d(double*, std::size_t, const double*, std::size_t) {}
+void gpu_comp_gemm_flops_by_family(double out[8]) {
+    for (int i = 0; i < 8; ++i)
+        out[i] = 0.0;
+}
+std::vector<std::pair<int, double>> gpu_comp_take_key_flops() {
+    return {};
+}
 double gpu_comp_gemm_flops() {
     return 0.0;
 }

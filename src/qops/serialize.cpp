@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <istream>
 #include <ostream>
 #include <stdexcept>
@@ -124,6 +126,26 @@ void write_bsop(std::ostream& os, const BlockSparseOp& op) {
     wr_vec<int>(os, op.ket);
     for (const DenseMatrix& b : op.blk)
         wr_dense(os, b);
+}
+std::int64_t stream_bsop_values(std::istream& is,
+                                const std::function<void(std::int64_t, int, int, std::istream&)>& take) {
+    const auto tag = rd<std::int64_t>(is);
+    const std::int64_t nb = tag >= 0 ? tag : -(tag + 1);
+    (void)rd_vec<int>(is); // bra
+    (void)rd_vec<int>(is); // ket
+    if (tag < 0) {
+        (void)rd_vec<int>(is); // vrows
+        (void)rd_vec<int>(is); // vcols
+    }
+    for (std::int64_t x = 0; x < nb; ++x) {
+        const int r = rd<std::int32_t>(is);
+        const int c = rd<std::int32_t>(is);
+        const auto n = rd<std::int64_t>(is);
+        if (!is || n != static_cast<std::int64_t>(r) * c)
+            throw std::runtime_error("stream_bsop_values: block payload does not match its shape");
+        take(x, r, c, is);
+    }
+    return nb;
 }
 BlockSparseOp read_bsop(std::istream& is) {
     // See write_bsop: negative count = shell/stub with vrows/vcols.
@@ -251,6 +273,41 @@ DotBlockVec read_dotblockvec(std::istream& is) {
         }
     }
     return v;
+}
+
+void write_isometry_dir(const std::string& dir,
+                        int K,
+                        int n_elec,
+                        int two_sz,
+                        bool sys,
+                        const std::function<BlockC(int)>& at) {
+    namespace fs = std::filesystem;
+    const fs::path out(dir), tmp(dir + ".new"), old(dir + ".old");
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp);
+    for (int k = 1; k <= K - 2; ++k) {
+        const BlockC bc = at(k);
+        if (bc.empty() || bc.sysSide != sys)
+            throw std::runtime_error(std::string("write_isometry_dir: no ") + (sys ? "system" : "environment")
+                                     + " isometry at site " + std::to_string(k));
+        std::ofstream f(tmp / ((sys ? "Cs_" : "Ce_") + std::to_string(k) + ".bin"), std::ios::binary);
+        write_blockc(f, bc);
+        if (!f)
+            throw std::runtime_error("write_isometry_dir: cannot write site " + std::to_string(k) + " under " + dir);
+    }
+    {
+        // Written last: a directory without it is an interrupted save.
+        std::ofstream h(tmp / "chain.txt");
+        h << K << ' ' << n_elec << ' ' << two_sz << ' ' << (sys ? "sys" : "env") << '\n';
+        if (!h)
+            throw std::runtime_error("write_isometry_dir: cannot write " + (tmp / "chain.txt").string());
+    }
+    fs::remove_all(old, ec);
+    if (fs::exists(out))
+        fs::rename(out, old);
+    fs::rename(tmp, out);
+    fs::remove_all(old, ec);
 }
 
 } // namespace dmrg

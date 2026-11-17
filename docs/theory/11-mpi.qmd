@@ -26,8 +26,22 @@ $$
 $$ {#eq-owner}
 
 Rank 0 owns pair numbers $0, n_p, 2 n_p, \dots$, rank 1 owns $1, n_p + 1, \dots$, and so
-on — a card-dealing distribution that is deterministic, needs no communication to evaluate,
-and balances the $O(K^2)$ pairs evenly. The point of using *one* map for everything is
+on — a card-dealing distribution that is deterministic and needs no communication to evaluate.
+It balances every left block, whose pairs are a prefix of the numbering. A right block holds
+the tail of every row of the triangle, and the rounding errors of these tails add up: at
+64 ranks a right block of 25 orbitals gives its busiest rank 25 % more pairs than the mean.
+
+The engine therefore uses the cyclic numbering only as the fallback (`owner_map=0`). By
+default it builds a **balanced owner table** once per run. Rank 0 places the pairs one by
+one, the pairs of the smallest blocks first, each on the rank whose fullest block stays
+lowest relative to its even share, and broadcasts the table. A pair $(m_i, m_j)$ lies in the
+left blocks $[0, a)$ with $a > m_j$ and in the right blocks $[b, 2K)$ with $b \le m_i$, and
+each block is balanced twice: per spin class (same-spin off-diagonal, opposite-spin, diagonal
+pairs, whose $\mu$-terms differ in cost by up to a factor of two) and by the summed matvec
+cost. In the blocks up to the middle of the chain, the ones the matvec takes its two-index
+terms from, the cost also counts the $S$ keys a rank holds (they go round-robin by
+spin-orbital, $m \bmod n_p$), so a rank with more $S$ keys gets fewer pairs there. The
+point of using *one* map for everything is
 **co-location**: a pair's stored operators, every $\mu$-term that reads them, every forming
 that consumes them, and every RDM element that contracts them all live on the same rank —
 so no operator store is ever sent between ranks.
@@ -64,7 +78,8 @@ a serialize-and-broadcast fallback as the last resort.
 ## The matvec under MPI
 
 The term list of chapter 7 is built identically on every rank, with each term carrying its
-owner (@eq-owner for two-index terms, round-robin for the terms over replicated operators).
+owner (the pair map above for two-index terms, the $S$ key for the $S$ couplings, round-robin for
+the terms over replicated operators).
 A rank executes only its own slice and obtains a *partial* $\sigma$, and one allreduce per
 Davidson iteration completes it. Three lockstep rules keep the ranks bit-identical:
 
@@ -77,9 +92,11 @@ Davidson iteration completes it. Three lockstep rules keep the ranks bit-identic
 - **Scalar decisions are pinned to rank 0** (convergence and breakdown norms) and
   **capacity decisions are voted** (device-path availability, subspace fit, restarts) —
   every rank takes the same branch of every collective sequence.
-- **After each bond solve, rank 0's converged $\Psi$ and energy are broadcast**, so
+- **After each bond solve every rank holds the same converged $\Psi$ and energy**, so
   decimation, growth and prediction run on bit-identical data everywhere and per-solve
-  floating-point drift can never accumulate across bonds.
+  floating-point drift can never accumulate across bonds. The device Davidson returns the
+  all-gather of the ranks' slices, which is already identical everywhere. After the host
+  loop rank 0's $\Psi$ is broadcast.
 
 ## The growth under MPI
 
@@ -144,7 +161,7 @@ collective on it.
 
 | concept | equation | function / type | file |
 |---|---|---|---|
-| ownership map | @eq-owner | `qops_pair_owner`, `qops_s_term_owner` | `include/qops/mpi.hpp` |
+| ownership map | @eq-owner, balanced table | `qops_pair_owner`, `qops_s_term_owner`, `qops_owner_map_setup` | `include/qops/mpi.hpp`, `src/qops/mpi.cpp` |
 | host collectives | — | `qops_allreduce_sum` / `_min` / `_max`, `qops_bcast_bytes`, `qops_all_agree_u64` | `src/qops/mpi.cpp` |
 | block-sparse merge | — | `qops_allreduce_bsops` (flat / pad-to-union / broadcast fallback) | `src/qops/mpi_ops.cpp` |
 | matvec term slice + σ reduce | — | owner tags in `build_comp`, `allreduce_dbv`, `gpu_allreduce_region` | `src/qops/comp_build.cpp`, `src/qops/dmrg_qops.cpp` |

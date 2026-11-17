@@ -51,6 +51,9 @@ struct SessionState {
     // belong to a different Hamiltonian, or were never built, and must be rebuilt. The warm-up
     // then takes each CenvBc[k] instead of deriving it. run_dmrg_qops clears this on the way out.
     bool isometries_only = false;
+    // Trial mode from the system chain instead (a save after a forward half): only CsysBc is
+    // meaningful, the warm-up rebuilds the left blocks from it and the run starts backward.
+    bool trial_sys = false;
     // Which symmetry the retained blocks were built in: their labels are (N, 2Sz) in U1/UHF mode
     // and (N, 2S) over multiplet bases in SU2 mode, so a cross-mode reuse is refused.
     SymMode sym = SymMode::U1;
@@ -180,6 +183,23 @@ public:
                      double tol = 1e-10,
                      std::vector<double> noise = {});
 
+    // The retained MPS's environment isometries in their stored block-sparse form, one file per
+    // site under `dir` (replaced as a whole) — the restart point of a run longer than one job,
+    // where export_isometries()'s dense form no longer fits. Only rank 0 writes; not collective.
+    void save_isometries(const std::string& dir) const;
+    // Checkpoints for the runs that follow: after every half of a solving sweep, rank 0 saves the
+    // isometries that half produced to `dir` (the environment chain after a backward half, as
+    // save_isometries() writes it, the system chain after a forward one). Empty turns them off.
+    void set_checkpoint(const std::string& dir) { opts_.checkpoint_dir = dir; }
+    // trial_mps() from save_isometries()'s or a checkpoint's files: every rank reads them, and they
+    // must come from a session of the same orbital count and target. A system chain (a checkpoint
+    // after a forward half) rebuilds the left blocks and starts with a backward half.
+    double trial_isometries(const std::string& dir,
+                            int max_bond,
+                            int n_sweeps,
+                            double e_conv = 0.0,
+                            std::vector<double> noise = {});
+
     // The retained MPS as mps_overlap reads it: in place, through the pager under OOC, nothing
     // copied or densified. Valid until the session's state changes. Throws without one, and on a
     // centre that is not at a chain end.
@@ -228,6 +248,14 @@ public:
     bool has_mps() const { return st_.valid(); }
 
 private:
+    // The common tail of the trial starts: the isometries of one side (sys = the system chain)
+    // become the retained state.
+    double trial_start_(std::vector<BlockC> chain,
+                        bool sys,
+                        int max_bond,
+                        int n_sweeps,
+                        double e_conv,
+                        std::vector<double> noise);
     void ensure_measured(); // the post-run forward measurement pass (see session.cpp)
     // Transport the retained Ψ across every bond, in whichever direction matches the retained
     // chain end, calling visit(psi, b) once per bond. The legacy walk behind the measurement

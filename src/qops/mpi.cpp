@@ -53,6 +53,7 @@ MpiCtx g_ctx;
 bool g_active = false;         // g_comm/g_ctx valid (set or lazily defaulted)
 bool g_we_initialized = false; // this library called MPI_Init → it must finalize
 std::string g_nccl_skip;       // why the device collectives are not on NCCL ("" = they are)
+bool g_node_directed = false;  // qops_node_directed_ok
 
 void finalize_if_ours() {
     int fin = 0;
@@ -93,6 +94,123 @@ const MpiCtx& qops_mpi() {
 void qops_mpi_set(long comm_f) {
     ensure_init();
     activate(comm_f < 0 ? MPI_COMM_WORLD : MPI_Comm_f2c(static_cast<MPI_Fint>(comm_f)));
+}
+
+namespace {
+std::vector<int> g_pair_owner;
+
+// Greedy balanced pair map over M = 2·n_orb spin-orbitals and n ranks. A pair (mi ≤ mj) lies in
+// the left blocks [0, a) with a > mj and in the right blocks [b, M) with b ≤ mi. Each block keeps
+// two balances: the pair count of every class (same-spin off-diagonal, opposite-spin, diagonal —
+// their matvec terms differ in cost), and the cost-weighted total, into which the blocks up to the
+// middle also count the S keys (s_weight each, spin-orbital round robin as in qops_s_term_owner).
+// Pairs are placed most constrained first (smallest block that holds them); each goes to the rank
+// whose worst block, relative to that block's even share, stays lowest.
+std::vector<int> balanced_pair_owners(int n_orb, int n, double s_weight) {
+    constexpr int kCls = 3;
+    const double wc[kCls] = {2.0, 1.0, 0.9}; // matvec cost per class relative to an opposite-spin pair
+    auto cls = [](int mi, int mj) { return mi == mj ? 2 : ((mi & 1) == (mj & 1) ? 0 : 1); };
+    const int M = 2 * n_orb;
+    const std::size_t S = static_cast<std::size_t>(M + 1);
+    // Per block (left a or right b): class counts, the even shares, and the per-rank tallies.
+    std::vector<double> nL(S * kCls, 0.0), nR(S * kCls, 0.0);
+    for (int mj = 0; mj < M; ++mj)
+        for (int mi = 0; mi <= mj; ++mi) {
+            const int c = cls(mi, mj);
+            for (int a = mj + 1; a <= M; ++a)
+                nL[a * kCls + c] += 1.0;
+            for (int b = 0; b <= mi; ++b)
+                nR[b * kCls + c] += 1.0;
+        }
+    std::vector<double> s_keys(n, 0.0);
+    for (int m = 0; m < M; ++m)
+        s_keys[m % n] += 1.0;
+    std::vector<double> tLc(S * kCls), tRc(S * kCls), tLw(S), tRw(S);
+    std::vector<double> CLc(S * kCls * n, 0.0), CRc(S * kCls * n, 0.0), CLw(S * n, 0.0), CRw(S * n, 0.0);
+    for (std::size_t x = 0; x < S; ++x) {
+        const bool smallL = 2 * static_cast<int>(x) <= M, smallR = 2 * (M - static_cast<int>(x)) <= M;
+        double wl = smallL ? s_weight * M : 0.0, wr = smallR ? s_weight * M : 0.0;
+        for (int c = 0; c < kCls; ++c) {
+            tLc[x * kCls + c] = std::max(nL[x * kCls + c] / n, 1e-12);
+            tRc[x * kCls + c] = std::max(nR[x * kCls + c] / n, 1e-12);
+            wl += wc[c] * nL[x * kCls + c];
+            wr += wc[c] * nR[x * kCls + c];
+        }
+        tLw[x] = std::max(wl / n, 1e-12);
+        tRw[x] = std::max(wr / n, 1e-12);
+        for (int r = 0; r < n; ++r) {
+            CLw[x * n + r] = smallL ? s_weight * s_keys[r] : 0.0;
+            CRw[x * n + r] = smallR ? s_weight * s_keys[r] : 0.0;
+        }
+    }
+    struct P {
+        long long size;
+        int mi, mj;
+    };
+    std::vector<P> order;
+    order.reserve(static_cast<std::size_t>(M) * (M + 1) / 2);
+    for (int mj = 0; mj < M; ++mj)
+        for (int mi = 0; mi <= mj; ++mi)
+            order.push_back(
+                {std::min<long long>(1LL * (mj + 1) * (mj + 2) / 2, 1LL * (M - mi) * (M - mi + 1) / 2), mi, mj});
+    std::stable_sort(order.begin(), order.end(), [](const P& x, const P& y) { return x.size < y.size; });
+    std::vector<int> own(order.size(), 0);
+    std::vector<double> score(n), tot(n, 0.0);
+    for (const P& q : order) {
+        const int c = cls(q.mi, q.mj);
+#pragma omp parallel for schedule(static) if (n >= 64)
+        for (int r = 0; r < n; ++r) {
+            double s = 0.0;
+            for (int a = q.mj + 1; a <= M; ++a) {
+                s = std::max(s, (CLc[(a * kCls + c) * n + r] + 1.0) / tLc[a * kCls + c]);
+                s = std::max(s, (CLw[a * n + r] + wc[c]) / tLw[a]);
+            }
+            for (int b = 0; b <= q.mi; ++b) {
+                s = std::max(s, (CRc[(b * kCls + c) * n + r] + 1.0) / tRc[b * kCls + c]);
+                s = std::max(s, (CRw[b * n + r] + wc[c]) / tRw[b]);
+            }
+            score[r] = s + 1e-9 * tot[r];
+        }
+        const int r = static_cast<int>(std::min_element(score.begin(), score.end()) - score.begin());
+        own[static_cast<std::size_t>(qops_pair_index(q.mi, q.mj))] = r;
+        for (int a = q.mj + 1; a <= M; ++a) {
+            CLc[(a * kCls + c) * n + r] += 1.0;
+            CLw[a * n + r] += wc[c];
+        }
+        for (int b = 0; b <= q.mi; ++b) {
+            CRc[(b * kCls + c) * n + r] += 1.0;
+            CRw[b * n + r] += wc[c];
+        }
+        tot[r] += 1.0;
+    }
+    return own;
+}
+} // namespace
+
+const std::vector<int>& qops_pair_owner_table() {
+    return g_pair_owner;
+}
+
+void qops_owner_map_setup(int n_orb, int mode, double s_weight) {
+    g_pair_owner.clear();
+    const int n = qops_mpi().size;
+    if (mode == 0 || n <= 1)
+        return;
+    std::vector<int> t;
+    if (qops_mpi().rank == 0) {
+        const double t0 = cprof_now();
+        t = balanced_pair_owners(n_orb, n, s_weight);
+        std::fprintf(stderr,
+                     "[qops] pair owner map: balanced over %d ranks (S weight %.2f), %.2f s\n",
+                     n,
+                     s_weight,
+                     cprof_now() - t0);
+    }
+    long long len = static_cast<long long>(t.size());
+    qops_bcast_bytes(&len, sizeof len);
+    t.resize(static_cast<std::size_t>(len));
+    qops_bcast_bytes(t.data(), t.size() * sizeof(int));
+    g_pair_owner = std::move(t);
 }
 
 void qops_allreduce_sum(double* data, std::size_t n) {
@@ -364,9 +482,16 @@ void qops_nccl_bootstrap() {
                 stderr,
                 "[nccl] node comm via %s\n",
                 split_ok ? "ncclCommSplit (shares the global comm's resources)" : "a fresh unique id (own channels)");
+        int ok_node = (ls == 1 || qops_nccl_node_available()) ? 1 : 0;
+        MPI_Allreduce(MPI_IN_PLACE, &ok_node, 1, MPI_INT, MPI_MIN, g_comm);
+        g_node_directed = ok_node != 0;
         MPI_Comm_free(&local);
     }
     std::atexit(qops_nccl_finalize); // LIFO before finalize_if_ours' MPI_Finalize
+}
+
+bool qops_node_directed_ok() {
+    return g_node_directed;
 }
 
 const char* qops_nccl_skip_reason() {

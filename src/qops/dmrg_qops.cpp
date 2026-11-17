@@ -16,6 +16,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,6 +42,7 @@
 #include "qops/mpi.hpp"       // communicator activation, σ-Allreduce, Ψ/options broadcast
 #include "qops/qops.hpp"
 #include "qops/renorm_bs.hpp" // BlockC, blockc_from_dense, predict_*_bs (block-sparse renorm)
+#include "qops/serialize.hpp" // write/read_dotblockvec — the warm starts rank 0 hands to the others
 #include "qops/session.hpp"   // SessionState — the keep-hook of the compute-then-measure flow
 #include "qops/sweep_su2.hpp" // the spin-adapted sweep driver
 #include "sweep_prof.hpp"
@@ -89,6 +91,28 @@ int g_bond_dav_iters = 0;        // last bond's Davidson iteration count (the [b
 double g_last_dw = std::numeric_limits<double>::quiet_NaN(); // qops_last_dw()
 int g_last_sweeps = 0;                                       // qops_last_sweeps(): sweeps the most recent run executed
 bool g_last_converged = false; // qops_last_converged(): e_conv criterion met (false if off)
+
+// DMRG_QOPS_COST_DUMP: append this bond's matvec GEMM work per term key (Quad::key) to
+// cost_r<rank>.tsv: sweep, direction, bond, key, flops. Keys -1 and -2 carry the rank's measured
+// matvec GEMM and kernel seconds of the bond (bsprof, profiling >= 1).
+void cost_dump_bond(int sweep, char dir, int b) {
+    if (!qops_cfg().cost_dump)
+        return;
+    static double prev[kBsPhases] = {};
+    double now[kBsPhases];
+    bsprof_snapshot(now);
+    std::vector<std::pair<int, double>> kf = gpu_comp_take_key_flops();
+    std::sort(kf.begin(), kf.end());
+    kf.push_back({-1, now[2] - prev[2]});
+    kf.push_back({-2, now[3] - prev[3]});
+    std::copy(now, now + kBsPhases, prev);
+    const std::string name = "cost_r" + std::to_string(qops_mpi().rank) + ".tsv";
+    if (FILE *f = std::fopen(name.c_str(), "a")) {
+        for (const auto &e : kf)
+            std::fprintf(f, "%d\t%c\t%d\t%d\t%.6e\n", sweep, dir, b, e.first, e.second);
+        std::fclose(f);
+    }
+}
 
 // Flatten-pack a DotBlockVec's block data (the canonical structure is identical
 // on every rank), run `op` on the contiguous buffer, and scatter back. Carrier
@@ -614,6 +638,9 @@ struct SweepCtx {
     // perturb differently.
     double noise_lam = 0.0;
     int noise_seed = 0;
+    // The grow that follows this bond's solve: +1 grows L(b-1) by site b, -1 grows R(b+2) by site
+    // b+1, 0 none. A streamed cre/des region keeps the cre that grow reads.
+    int grow_dir = 0;
 
     // OOC-aware block access: reload a paged-out block on demand (mirrors the
     // driver's ensureL/ensureR closures, which the warm-up needs before this
@@ -751,7 +778,8 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
             const RenormBlock *Lp = (b == 0) ? nullptr : &c.ensureL(b - 1);
             const RenormBlock *Rp = (b == c.K - 2) ? nullptr : &c.ensureR(b + 2);
             CProfScope _h("bond/hydrate_cd"); // the solve window's cre/des region, disk->device
-            qops_hydrate_cd_device(Lp, Rp, c.cd_ctx);
+            const RenormBlock *gs = c.grow_dir > 0 ? Lp : (c.grow_dir < 0 ? Rp : nullptr);
+            qops_cd_prepare(Lp, Rp, gs, c.grow_dir > 0 ? b : (c.grow_dir < 0 ? b + 1 : -1), c.cd_ctx);
         }
         else {
             if (b != 0)
@@ -795,6 +823,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         if (b != c.K - 2)
             scan(Rb, "Rb");
     }
+    arrival_mark(kArrStart);
     const double tb0 = c.prof ? steady_now() : 0; // start build timing AFTER the OOC loads
     // Free the PREVIOUS bond's matvec device pool (d_op + U/V — idle since its
     // Davidson ended) BEFORE this bond's build: the P/Q forming and the comp-S
@@ -982,7 +1011,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         gpu_bs_set_external_resident_bytes(c.formpq_qout.resident_bytes() + c.formpq_pout.resident_bytes()
                                            + c.formpq_ctx.resident_bytes() + (cd_freed ? 0 : cd_b)
                                            + c.ab_ctx.resident_bytes() + (g1ok ? g1ok->resident_bytes() : 0)
-                                           + gpu_region_scratch_bytes());
+                                           + gpu_region_scratch_bytes() + qops_cd_stream_reserve_bytes());
     }
     if (c.use_gpu && c.per_bond) {
         // [vram2]: the RESIDENT device buffers that live OUTSIDE the executor g_res
@@ -1132,7 +1161,8 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
                                                                          c.dav_rtol,
                                                                          /*diag_partial=*/!diag_summed)
                                                   : std::numeric_limits<double>::quiet_NaN();
-    if (!std::isnan(e))
+    const bool device_solved = !std::isnan(e);
+    if (device_solved)
         g_bond_dav_iters = gpu_davidson_last_iters();
     else {
         // A/B host-offload: with A/B stubs in play the HOST executor would read
@@ -1155,8 +1185,10 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         // Make rank 0's converged Ψ and energy authoritative: decimation, grow and
         // prediction then run on bit-identical data on every rank, so per-solve FP
         // drift across ranks can never accumulate across bonds (the
-        // replicated-operator model depends on this).
-        {
+        // replicated-operator model depends on this). The device Davidson already
+        // returns the same bits on every rank (its answer is the all-gather of the
+        // ranks' slices), so only the host loop's per-rank result is broadcast.
+        if (!device_solved) {
             CProfScope _pb("mv/psi-bcast");
             bcast_dbv(psiBv);
         }
@@ -1264,6 +1296,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // Publish the tuning configuration process-wide BEFORE anything consults it.
     // From here on the engine reads qops_cfg(), never the environment.
     qops_cfg_set(opts.cfg);
+    qops_owner_map_setup(K, opts.cfg.owner_map, opts.cfg.owner_s_weight);
     // The symmetry mode for this run, from the broadcast config and the integrals: spin-adapted
     // labels need a spin-independent Hamiltonian, so unrestricted integrals and "su2" exclude each
     // other. Held for the run, restored on every exit path (the mode is process-global).
@@ -1460,6 +1493,9 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // warm-up still runs — it takes each CenvBc[k] instead of deriving it, and
     // grow_renorm_left_bs below rebuilds Rblk against the new `ints`.
     const bool trial_start = resume && keep->isometries_only;
+    // A trial start from the system chain (a save after a forward half) rebuilds the left blocks
+    // instead and starts with a backward half.
+    const bool trial_sys = trial_start && keep->trial_sys;
     if (resume) {
         if (keep->K != K || keep->n_elec != n_elec || keep->two_sz != two_sz)
             throw std::runtime_error("run_dmrg_qops: retained MPS belongs to a different system");
@@ -1467,7 +1503,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
             throw std::runtime_error("run_dmrg_qops: retained MPS has a different OOC mode");
         if (n_sweeps < 1)
             throw std::runtime_error("run_dmrg_qops: resume needs n_sweeps >= 1");
-        if (trial_start && static_cast<int>(keep->CenvBc.size()) != K)
+        if (trial_start && static_cast<int>((trial_sys ? keep->CsysBc : keep->CenvBc).size()) != K)
             throw std::runtime_error("run_dmrg_qops: a trial start needs a full-length isometry chain");
     }
     // A plain resume's first sweep solves in mixed bases — the side it re-decimates
@@ -1519,6 +1555,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         }
         else {
             pager = std::make_unique<BlockPager>(opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir);
+            pager->share_root_entries();
             // async ON only with cfg.async_ooc (default OFF → synchronous fallback).
             // Declared AFTER Lblk/Rblk+pager → destroyed first, so ~AsyncOoc drains
             // its queue while the borrowed blocks are still alive.
@@ -1535,13 +1572,20 @@ double run_dmrg_qops(const FCIDUMP &fd,
         else {
             // These were renormalized against the previous Hamiltonian, so keeping them
             // would mix two Hamiltonians into one energy. Released here, not at the
-            // handoff, so the rebuild never holds two chains at once. The sys chain
-            // stays empty: sweep 0 builds it as a fresh run does.
+            // handoff, so the rebuild never holds two chains at once. The other side's
+            // chain stays empty: sweep 0 builds it as a fresh run does.
             keep->Lblk.clear();
             keep->Rblk.clear();
-            keep->CsysBc.clear();
+            if (trial_sys) {
+                CsysBc = std::move(keep->CsysBc);
+                keep->CenvBc.clear();
+            }
+            else {
+                keep->CsysBc.clear();
+            }
         }
-        CenvBc = std::move(keep->CenvBc);
+        if (!trial_sys)
+            CenvBc = std::move(keep->CenvBc);
     }
     // A/B host-offload (config.hpp ab_offload, AUTO-ON): the grow spills the
     // freshly renormalized A/B to the pager (AbWriter, background) and keeps
@@ -1603,6 +1647,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // hydrates in place as before. The previous bond's window is released here either way.
     int ab_win_r = -100; // the R block whose owned A/B share is in the window, else -100
     auto hydrate_ab_bond = [&](RenormBlock *L, int li, bool covL, RenormBlock *R, int ri, bool covR) {
+        CProfScope _ab("ooc/ab-load");
         RenormBlock *w[2] = {(L && L->ab_stub && !covL) ? L : nullptr, (R && R->ab_stub && !covR) ? R : nullptr};
         const char ws[2] = {'L', 'R'};
         const int wi[2] = {li, ri};
@@ -1689,6 +1734,17 @@ double run_dmrg_qops(const FCIDUMP &fd,
         qops_purge_block_keys(Rblk[i]);
         Rblk[i] = RenormBlock();
     };
+    // A block of the opposite side is read by one bond of a half (the solve's environment or
+    // system block), and the half that follows grows that side anew, so its files go as soon as
+    // that bond is done. The one-orbital edge blocks L[0] and R[K-1] are never re-grown and stay.
+    auto dropBlock = [&](char side, int i) {
+        if (!use_ooc || (side == 'L' && i <= 0) || (side == 'R' && i >= K - 1))
+            return;
+        ooc->wait_saved(side, i);
+        if (abw)
+            abw->wait(side, i);
+        pager->remove(side, i);
+    };
     auto ensureL = [&](int i) -> RenormBlock & {
         if (use_ooc && Lblk[i].dim() == 0)
             Lblk[i] = ooc->ensure('L', i);
@@ -1704,6 +1760,37 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // through grow + predict, then is persisted (the other sweep direction
     // reloads it) and freed; the cross-bond predict input loads a fresh copy.
     // save/load timed into T_ooc_* like the blocks.
+    // Warm-start wavefunctions are the same on every rank (each bond's Ψ is), so only rank 0 keeps
+    // them on disk. A load is collective: rank 0 reads the entry and hands its bytes to the others.
+    auto saveGuess = [&](const char *tag, int b, const DotBlockVec &v) {
+        if (qops_mpi().rank == 0)
+            pager->save_dotvec(tag, b, v);
+    };
+    auto loadGuess = [&](const char *tag, int b, DotBlockVec &out) {
+        const bool root0 = qops_mpi().rank == 0;
+        int have = root0 && pager->has(tag, b) ? 1 : 0;
+        if (qops_mpi().size > 1)
+            qops_bcast_bytes(&have, sizeof have);
+        if (!have)
+            return false;
+        if (qops_mpi().size == 1) {
+            out = pager->load_dotvec(tag, b);
+            return true;
+        }
+        std::string bytes;
+        if (root0) {
+            std::ostringstream os;
+            write_dotblockvec(os, pager->load_dotvec(tag, b));
+            bytes = os.str();
+        }
+        long long nb = static_cast<long long>(bytes.size());
+        qops_bcast_bytes(&nb, sizeof nb);
+        bytes.resize(static_cast<std::size_t>(nb));
+        qops_bcast_bytes(bytes.data(), bytes.size());
+        std::istringstream is(bytes);
+        out = read_dotblockvec(is);
+        return true;
+    };
     auto saveFreeCs = [&](int b) {
         if (!use_ooc)
             return;
@@ -1779,6 +1866,83 @@ double run_dmrg_qops(const FCIDUMP &fd,
                             double de = std::numeric_limits<double>::quiet_NaN(),
                             const char *energy_note = nullptr) {
         prof_emit_summary(label, energy, a, b, ooc_dir_mb(), use_ooc, deep, dw, de, energy_note);
+        // The scratch by kind of file: renormalized blocks (blk_*), their spilled A/B (ab_*), the
+        // truncation matrices (Cs/Ce) and the warm-start wavefunctions (Gf/Gb) — summed over the
+        // ranks, and the largest rank's. Collective (every rank reaches the summary).
+        if (use_ooc && pager) {
+            double kb[5] = {0, 0, 0, 0, 0};
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(pager->dir(), ec), end; !ec && it != end; ++it) {
+                if (!it->is_regular_file(ec))
+                    continue;
+                const std::string f = it->path().filename().string();
+                const int k = f.rfind("blk_", 0) == 0                              ? 0
+                              : f.rfind("ab_", 0) == 0                             ? 1
+                              : (f.rfind("Cs_", 0) == 0 || f.rfind("Ce_", 0) == 0) ? 2
+                              : (f.rfind("Gf_", 0) == 0 || f.rfind("Gb_", 0) == 0) ? 3
+                                                                                   : 4;
+                kb[k] += static_cast<double>(it->file_size(ec)) / 1e9;
+            }
+            double ks[5], km[5];
+            std::copy(kb, kb + 5, ks);
+            std::copy(kb, kb + 5, km);
+            qops_allreduce_sum(ks, 5);
+            qops_allreduce_max_doubles(km, 5);
+            if (root)
+                std::fprintf(stderr,
+                             "  OOC scratch by kind, GB (all ranks / largest rank): blocks %.0f/%.1f · A/B spill "
+                             "%.0f/%.1f · truncation %.0f/%.1f · warm starts %.0f/%.1f · other %.0f/%.1f\n",
+                             ks[0],
+                             km[0],
+                             ks[1],
+                             km[1],
+                             ks[2],
+                             km[2],
+                             ks[3],
+                             km[3],
+                             ks[4],
+                             km[4]);
+        }
+    };
+    // Distributed cre/des device region (cd_device mode): re-filled per bond by solve_bond or
+    // cd_window_open, resolved by EVERY GpuBondCtx chain as its last resort (qops_cd_ctx_set
+    // below). Cleared on exit so no dangling process-wide pointer survives this run.
+    GpuBondCtx cd_ctx;
+    qops_cd_ctx_set(&cd_ctx);
+    struct CdCtxClear {
+        ~CdCtxClear() { qops_cd_ctx_set(nullptr); }
+    } cd_ctx_clear;
+    // Distributed cre/des in a frozen sweep or a trial warm-up: no solve opens the per-bond device
+    // region, yet the grow's new-site cross terms and the RDM pass read foreign values. Device mode
+    // opens the region the solve would open (the values stay on the GPU — the grow resolves them
+    // there, the pass fetches single operators from it); the host fallback hydrates the full union
+    // in place.
+    auto cd_window_open = [&](RenormBlock *L, RenormBlock *R) {
+        if (use_gpu && qops_cd_device_mode()) {
+            qops_hydrate_cd_device(L, R, cd_ctx);
+            qops_hydrate_cd_wait();
+        }
+        else {
+            if (L)
+                qops_hydrate_cd(*L, /*force_host=*/true);
+            if (R)
+                qops_hydrate_cd(*R, /*force_host=*/true);
+        }
+    };
+    // The cre/des window of a trial warm-up grow from X onto site p. In device mode it is the
+    // sweep's: the full region when it is small, else (qops_cd_prepare) only the operators the grow
+    // reads, streamed slice by slice, since a full region of a large block does not fit the device.
+    auto cd_grow_window_open = [&](RenormBlock &X, bool sysSide, int p) {
+        if (use_gpu && qops_cd_device_mode()) {
+            if (qops_cd_prepare(sysSide ? &X : nullptr, sysSide ? nullptr : &X, &X, p, cd_ctx))
+                qops_cd_stream_run(static_cast<std::size_t>(std::max(1L, qops_cfg().cd_stream_slice)),
+                                   [](const double *, std::size_t, std::size_t) {});
+            else
+                qops_hydrate_cd_wait();
+        }
+        else {
+            cd_window_open(sysSide ? &X : nullptr, sysSide ? nullptr : &X);
+        }
     };
     ProfSnap snap_run0; // baseline before the warm-up (all accumulators ≈ 0)
     if (prof)
@@ -1791,7 +1955,74 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // let BLAS use threads here; the sweep resets it to 1. A plain resume skips it
     // entirely — the retained state already carries the full block chain. A trial
     // start runs it, rebuilding the blocks, but takes the isometries.
-    if (!resume || trial_start) {
+    // A trial start from a system chain is the mirror image: the left blocks are grown rightward
+    // from {0} with the supplied isometries, as the forward sweep grows them, and the run starts
+    // backward at bond K-2, which reads L[K-3] and the init block {K-1}.
+    if (trial_sys) {
+        set_blas_threads(omp_get_max_threads());
+        Lblk[0] = init_renorm_block(0, ints, complement(0, 0));
+        saveL(0);
+        for (int k = 1; k <= K - 3; ++k) {
+            double tp = prof ? now() : 0;
+            if (use_ooc)
+                CsysBc[k] = loadCs(k);
+            RenormBlock &X = ensureL(k - 1);
+            if (CsysBc[k].empty())
+                throw std::runtime_error("run_dmrg_qops: the trial chain is missing the isometry at site "
+                                         + std::to_string(k));
+            if (CsysBc[k].blockDim != X.dim() || !CsysBc[k].sysSide)
+                throw std::runtime_error("run_dmrg_qops: trial chain isometry at site " + std::to_string(k) + " is "
+                                         + (CsysBc[k].sysSide ? "sys-side" : "env-side")
+                                         + " with blockDim=" + std::to_string(CsysBc[k].blockDim)
+                                         + ", expected sys-side blockDim=" + std::to_string(X.dim()));
+            if (prof) {
+                tim.decimate += now() - tp;
+                tp = now();
+            }
+            if (use_gpu) {
+                // As the forward sweep grows: this rank keeps its own A/B only (spilled to the
+                // pager, stubs in the block) and the P/Q are left to the consuming bond.
+                if (ab_off && X.ab_stub)
+                    hydrate_ab(X, 'L', k - 1, false);
+                cd_grow_window_open(X, /*sysSide=*/true, k);
+                qops_purge_block_keys(Lblk[k]);
+                std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
+                Lblk[k] = grow_renorm_bs_gpu(X,
+                                             k,
+                                             ints,
+                                             complement(0, k),
+                                             CsysBc[k],
+                                             nullptr,
+                                             nullptr,
+                                             {},
+                                             /*form_pq=*/false,
+                                             ab_off ? &spill : nullptr);
+                qops_localize_stores(X);
+                qops_cd_stream_end();
+                qops_cd_region_release();
+                if (ab_off && !spill.empty())
+                    abw->submit('L', k, std::move(spill));
+            }
+            else {
+                Lblk[k] = grow_renorm_bs(X, k, ints, complement(0, k), CsysBc[k]);
+            }
+            if (prof)
+                tim.grow += now() - tp;
+            saveL(k);
+            freeL(k - 1);
+            saveFreeCs(k); // OOC: persist the isometry; the backward predict reloads it
+        }
+        Rblk[K - 1] = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
+        saveR(K - 1);
+        freeR(K - 1); // loaded on demand at backward bond K-3
+        freeL(K - 3); // last warm-up block, on disk; the sweep loads L blocks on demand
+        if (prof) {   // ALL ranks (emit_summary runs collectives; only rank 0 prints)
+            ProfSnap snap_w;
+            take_snap(snap_w);
+            emit_summary("Warmup", std::nan(""), snap_run0, snap_w);
+        }
+    }
+    if (!resume || (trial_start && !trial_sys)) {
         set_blas_threads(omp_get_max_threads());
         Rblk[K - 1] = init_renorm_block(K - 1, ints, complement(K - 1, K - 1));
         saveR(K - 1); // OOC: persist every R block; the sweep reloads them on demand
@@ -1892,7 +2123,37 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 tim.decimate += now() - tp;
                 tp = now();
             }
-            Rblk[k] = grow_renorm_left_bs(Xr, k, ints, complement(k, K - 1), CenvBc[k]);
+            if (use_gpu && trial_start) {
+                // A trial start takes its isometries from the chain, so no step needs the grown
+                // block's full operators (a cold start builds the next step's block Hamiltonian
+                // from them). It grows as the backward sweep does: this rank keeps its own A/B
+                // only (spilled to the pager, stubs in the block) and the P/Q are left to the
+                // consuming bond, so the warm-up blocks take the scratch the sweep's blocks take.
+                RenormBlock &X = ensureR(k + 1);
+                if (ab_off && X.ab_stub)
+                    hydrate_ab(X, 'R', k + 1, false);
+                cd_grow_window_open(X, /*sysSide=*/false, k);
+                qops_purge_block_keys(Rblk[k]);
+                std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
+                Rblk[k] = grow_renorm_left_bs_gpu(X,
+                                                  k,
+                                                  ints,
+                                                  complement(k, K - 1),
+                                                  CenvBc[k],
+                                                  nullptr,
+                                                  nullptr,
+                                                  {},
+                                                  /*form_pq=*/false,
+                                                  ab_off ? &spill : nullptr);
+                qops_localize_stores(X);
+                qops_cd_stream_end();
+                qops_cd_region_release();
+                if (ab_off && !spill.empty())
+                    abw->submit('R', k, std::move(spill));
+            }
+            else {
+                Rblk[k] = grow_renorm_left_bs(Xr, k, ints, complement(k, K - 1), CenvBc[k]);
+            }
             if (prof)
                 tim.grow += now() - tp;
             if (dbg_warm && !rawqn.empty()) { // warm-up sector-coverage diagnostic
@@ -1980,15 +2241,6 @@ double run_dmrg_qops(const FCIDUMP &fd,
     GpuBondCtx formpq_pout, formpq_qout;
     RenormBlock *formpq_blk = nullptr;
     GpuBondCtx *g1prev = nullptr;
-    // Distributed cre/des device region (cd_device mode): re-filled per bond by
-    // solve_bond, resolved by EVERY GpuBondCtx chain as its last resort
-    // (qops_cd_ctx_set below). Cleared on exit so no dangling process-wide
-    // pointer survives this run.
-    GpuBondCtx cd_ctx;
-    qops_cd_ctx_set(&cd_ctx);
-    struct CdCtxClear {
-        ~CdCtxClear() { qops_cd_ctx_set(nullptr); }
-    } cd_ctx_clear;
     int g1prevBond = -100, g1fill = 0;
     // Chain break: ALSO release both slots' device buffers + registries. Under
     // the A/B offload the registries key STUB host pointers — the blocks they
@@ -2092,9 +2344,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
     }
     // Sweep-direction offset: a fresh run starts forward; a resumed run starts
     // opposite to the half its retained state ended on, continuing the alternation.
-    // A trial start always begins forward from bond 0 — its warm-up rebuilt the env
-    // chain right-to-left and left the sys chain empty, a fresh run's configuration.
-    const int dir0 = (resume && !trial_start && keep->psi_fwd) ? 1 : 0;
+    // A trial start begins forward from bond 0 — its warm-up rebuilt the env chain
+    // right-to-left and left the sys chain empty, a fresh run's configuration — or,
+    // from a system chain, backward from bond K-2 after rebuilding the left blocks.
+    const int dir0 = ((resume && !trial_start && keep->psi_fwd) || trial_sys) ? 1 : 0;
     // Measurement-sweep contract (MeasureHook): the hook fires on the run's LAST
     // sweep, which must be a forward half, and the run must not stop early — the
     // caller (the session's measurement sweep) sizes n_sweeps accordingly and
@@ -2117,8 +2370,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         const char *gtag = start_fwd ? "Gf" : "Gb";
         const int gb = start_fwd ? 0 : K - 2;
         if (use_ooc)
-            pager->save_dotvec(gtag, gb,
-                               keep->psi0); // loadG picks it up at the first bond
+            saveGuess(gtag, gb, keep->psi0); // loadG picks it up at the first bond
         else
             (start_fwd ? guessFbv : guessBbv)[static_cast<std::size_t>(gb)] = std::move(keep->psi0);
     }
@@ -2128,10 +2380,10 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // iteration, save+free it at the bottom (it is only reused by the same
     // bond/direction one sweep later). tag Gf/Gb.
     auto loadG = [&](const char *tag, std::vector<DotBlockVec> &g, int b) {
-        if (!use_ooc || !pager->has(tag, b))
+        if (!use_ooc)
             return;
         const double t = prof ? now() : 0;
-        g[b] = pager->load_dotvec(tag, b);
+        loadGuess(tag, b, g[b]);
         if (prof)
             tim.ooc_load += now() - t;
     };
@@ -2139,7 +2391,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         if (!use_ooc)
             return;
         const double t = prof ? now() : 0;
-        pager->save_dotvec(tag, b, g[b]);
+        saveGuess(tag, b, g[b]);
         if (prof)
             tim.ooc_save += now() - t;
         g[b] = DotBlockVec();
@@ -2204,22 +2456,6 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // grow uploads from the host values. R is a transient (freed after the hook), hydrated only
     // for a hook that reads it (needs_env_ab); load_ab purges its replaced stub pointers from the
     // device table.
-    // Distributed cre/des in a frozen sweep: no solve opens the per-bond device region, yet the
-    // grow's new-site cross terms and the RDM pass read foreign values. Device mode opens the
-    // region the solve would open (the values stay on the GPU — the grow resolves them there, the
-    // pass fetches single operators from it); the host fallback hydrates the full union in place.
-    auto cd_window_open = [&](RenormBlock *L, RenormBlock *R) {
-        if (use_gpu && qops_cd_device_mode()) {
-            qops_hydrate_cd_device(L, R, cd_ctx);
-            qops_hydrate_cd_wait();
-        }
-        else {
-            if (L)
-                qops_hydrate_cd(*L, /*force_host=*/true);
-            if (R)
-                qops_hydrate_cd(*R, /*force_host=*/true);
-        }
-    };
     int cd_window_bond = -100; // bond whose measurement hook opened the window (its grow reuses it)
     auto measure_bond = [&](int b, const DotBlockVec &psiBv, const BlockC *cs) {
         const double m0 = prof ? now() : 0;
@@ -2437,6 +2673,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
                               qR); // no solve — Ψ is the transported retained state
                 }
                 else {
+                    arrival_mark(kArrPre);
+                    sctx.grow_dir = b >= 1 ? 1 : 0;
                     const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
                     bond_e = eb;
                     if (opts.cfg.debug && root)
@@ -2623,7 +2861,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 // after this half's re-grows.
                 if (b == K - 2) {
                     if (use_ooc)
-                        pager->save_dotvec("Gb", K - 2, psiBv);
+                        saveGuess("Gb", K - 2, psiBv);
                     else
                         guessBbv[K - 2] = psiBv;
                 }
@@ -2633,7 +2871,11 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 // downloads, plan build) would otherwise be RETAINED by the glibc arena
                 // and stack into a host peak that dwarfs the tiny live set. Cheap (one
                 // madvise walk per bond) and returns the churn before it accumulates.
+                arrival_mark(kArrSave);
                 malloc_trim_if_supported();
+                arrival_mark(kArrTrim);
+                cost_dump_bond(sweep, 'F', b);
+                dropBlock('R', b + 2);
                 bond_line('F', b, bsnap);
             }
             // End of the forward half. OOC: free the last system block (Lblk[K-2], a
@@ -2644,6 +2886,18 @@ double run_dmrg_qops(const FCIDUMP &fd,
             freeL(K - 2);
             if (use_ooc && sweep + 1 < n_sweeps && K - 3 >= 0)
                 ooc->prefetch('L', K - 3);
+            // Checkpoint: after a forward half every system isometry belongs to this sweep.
+            if (!opts.checkpoint_dir.empty() && !frozen && root) {
+                const double t = prof ? now() : 0;
+                write_isometry_dir(opts.checkpoint_dir, K, n_elec, two_sz, /*sys=*/true, [&](int k) {
+                    return use_ooc ? loadCs(k) : CsysBc[static_cast<std::size_t>(k)];
+                });
+                if (prof)
+                    std::fprintf(stderr,
+                                 "  [checkpoint] system isometries saved to %s (%.1f s)\n",
+                                 opts.checkpoint_dir.c_str(),
+                                 now() - t);
+            }
         }
         else {
             // backward (b = K-2 .. 0): solve each bond, grow the right block R[b+1]
@@ -2678,6 +2932,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
                               qR); // no solve — frozen transport (see the forward loop)
                 }
                 else {
+                    arrival_mark(kArrPre);
+                    sctx.grow_dir = b <= K - 3 ? -1 : 0;
                     const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
                     bond_e = eb;
                     if (opts.cfg.debug && root)
@@ -2804,13 +3060,17 @@ double run_dmrg_qops(const FCIDUMP &fd,
                 // cross-sweep "Gf" entry is a full sweep staler.
                 if (b == 0) {
                     if (use_ooc)
-                        pager->save_dotvec("Gf", 0, psiBv);
+                        saveGuess("Gf", 0, psiBv);
                     else
                         guessFbv[0] = psiBv;
                 }
                 saveFreeG("Gb", guessBbv,
-                          b);               // OOC: persist this bond's converged warm-start, free RAM
+                          b); // OOC: persist this bond's converged warm-start, free RAM
+                arrival_mark(kArrSave);
                 malloc_trim_if_supported(); // per-bond trim (see the forward loop)
+                arrival_mark(kArrTrim);
+                cost_dump_bond(sweep, 'B', b);
+                dropBlock('L', b - 1);
                 bond_line('B', b, bsnap);
             }
             // End of the backward half. Free Rblk[1] (a following forward half only
@@ -2819,6 +3079,18 @@ double run_dmrg_qops(const FCIDUMP &fd,
             freeR(1);
             if (use_ooc && sweep + 1 < n_sweeps && K - 1 >= 2)
                 ooc->prefetch('R', 2);
+            // Checkpoint: after a backward half every environment isometry belongs to this sweep.
+            if (!opts.checkpoint_dir.empty() && !frozen && root) {
+                const double t = prof ? now() : 0;
+                write_isometry_dir(opts.checkpoint_dir, K, n_elec, two_sz, /*sys=*/false, [&](int k) {
+                    return use_ooc ? loadCe(k) : CenvBc[static_cast<std::size_t>(k)];
+                });
+                if (prof)
+                    std::fprintf(stderr,
+                                 "  [checkpoint] environment isometries saved to %s (%.1f s)\n",
+                                 opts.checkpoint_dir.c_str(),
+                                 now() - t);
+            }
         }
         // Energy difference vs the previous sweep (NaN on the first) and the
         // convergence decision. The bond energies are rank-synchronized (the
@@ -2985,6 +3257,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         keep->use_ooc = use_ooc;
         keep->vac = vac;
         keep->isometries_only = false; // the run rebuilt the blocks — a complete state again
+        keep->trial_sys = false;
         // The final state sits at the END of the last EXECUTED sweep (early
         // convergence stops before n_sweeps - 1): bond K-2 after a forward half,
         // bond 0 after a backward one.
@@ -2992,9 +3265,8 @@ double run_dmrg_qops(const FCIDUMP &fd,
         keep->psi_bond = keep->psi_fwd ? K - 2 : 0;
         const char *gtag = keep->psi_fwd ? "Gf" : "Gb";
         std::vector<DotBlockVec> &gvec = keep->psi_fwd ? guessFbv : guessBbv;
-        if (use_ooc && pager && pager->has(gtag, keep->psi_bond))
-            keep->psi0 = pager->load_dotvec(gtag, keep->psi_bond);
-        else if (!gvec.empty())
+        const bool loaded = use_ooc && pager && loadGuess(gtag, keep->psi_bond, keep->psi0);
+        if (!loaded && !gvec.empty())
             keep->psi0 = std::move(gvec[static_cast<std::size_t>(keep->psi_bond)]);
         if (!use_ooc) { // retain the warm starts for a later resume (OOC: on the
                         // pager)

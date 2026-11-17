@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace dmrg {
@@ -32,6 +33,8 @@ struct GpuCompBsPlan {
     // comp.hpp; origin −1 = untagged) — the executor's [vram-ledger] attribution.
     std::vector<std::array<signed char, 3>> op_tag;
     std::unordered_map<const double*, int> op_hostsz; // audit only: SHORT host buffers (stubs)
+    // DMRG_QOPS_COST_DUMP: (Quad::key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
+    std::vector<std::pair<int, double>> key_flops;
 
     struct Blk {
         int off, rows, cols;
@@ -209,6 +212,9 @@ public:
     // transfer. The ctor's pointer arrays bake in the internal buffers, so this D2D-copies
     // in/out of them — negligible next to the GEMMs.
     void apply_dev(const double* d_psi, double* d_sig);
+    // One slice of the streamed cre/des region (qops_cd_stream_run): dev holds the cre prefix
+    // [lo, hi). Copies this executor's term operands from it and runs the forming that reads it.
+    void stream_slice(const double* dev, std::size_t lo, std::size_t hi);
 
 private:
     void pipeline_();    // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
@@ -257,7 +263,12 @@ int gpu_davidson_last_iters();
 // context — the true VRAM, WSL2-reliable unlike the nvidia-smi CLI). Both in bytes.
 std::size_t gpu_bs_pool_peak_bytes();
 std::size_t gpu_bs_vram_peak_bytes();
-double gpu_comp_gemm_flops();       // cumulative 2mnk executed by GpuCompBs::apply (TFLOPS counter)
+double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuCompBs::apply (TFLOPS counter)
+// The same work split by the operand family of each GEMM (stage 1: the env operator, stage 2: the
+// sys operator; a A B S P Q H, index 7 = untagged). Profiling >= 3 only (the plan's op_tag).
+void gpu_comp_gemm_flops_by_family(double out[8]);
+// The work executed since the last call, per term key (Quad::key; DMRG_QOPS_COST_DUMP only), and reset.
+std::vector<std::pair<int, double>> gpu_comp_take_key_flops();
 std::size_t gpu_bs_op_peak_bytes(); // running max d_op (resident operator pool) — the meaningful
                                     // operator VRAM (total VRAM is dominated by the dynamic U/V budget)
 // The device Davidson's hard minimum subspace: below this it falls back to the host (see the
@@ -305,6 +316,9 @@ std::size_t gpu_bs_pool_bytes();       // the matvec pool's current holds (VRAM 
 void gpu_bs_cd_release_arm();
 bool gpu_bs_cd_release_take();
 bool gpu_bs_cd_release_armed(); // the arming, read without consuming it
+// True while the live matvec executor reads operands in place from the cre/des region (it kept
+// the region instead of copying them): the region must not be freed then.
+bool gpu_bs_cd_region_referenced();
 // Matvec kernel split (process-cumulative, profiling mode): seconds per class
 // [win-memset+forming | memset-U | memset-V | zeta-reduction] and counters
 // [applies | chunk iterations | forming launches | zeta launches].

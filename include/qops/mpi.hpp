@@ -36,26 +36,46 @@ const MpiCtx& qops_mpi();
 void qops_mpi_set(long comm_f);
 
 // Deterministic owner of a canonical spin-orbital pair (m = 2·orbital + spin, unordered): the
-// upper-triangle pair index round-robins over the ranks. This ONE map drives the whole
-// distribution — the µ-term partition, the on-demand P/Q forming split and the grow's A/B
-// output split — so a pair's stored A/B, its formed P/Q and every term touching them live on
-// the SAME rank (device-residency/stash locality, no cross-rank operand traffic). With a
-// 1-rank communicator everything is owned locally.
-inline int qops_pair_owner(int mi, int mj) {
+// run's owner table (qops_owner_map_setup) or, without one, the upper-triangle pair index
+// round-robin over the ranks. This ONE map drives the whole distribution — the µ-term
+// partition, the on-demand P/Q forming split and the grow's A/B output split — so a pair's
+// stored A/B, its formed P/Q and every term touching them live on the SAME rank
+// (device-residency/stash locality, no cross-rank operand traffic). With a 1-rank
+// communicator everything is owned locally.
+inline long long qops_pair_index(int mi, int mj) {
     if (mi > mj) {
         const int t = mi;
         mi = mj;
         mj = t;
     }
-    return static_cast<int>((static_cast<long long>(mj) * (mj + 1) / 2 + mi) % qops_mpi().size);
+    return static_cast<long long>(mj) * (mj + 1) / 2 + mi;
+}
+// The run's owner table, indexed by qops_pair_index (empty: round robin).
+const std::vector<int>& qops_pair_owner_table();
+inline int qops_pair_owner(int mi, int mj) {
+    const long long p = qops_pair_index(mi, mj);
+    const std::vector<int>& t = qops_pair_owner_table();
+    if (static_cast<std::size_t>(p) < t.size())
+        return t[static_cast<std::size_t>(p)];
+    return static_cast<int>(p % qops_mpi().size);
 }
 
+// Install the owner table of a run over n_orb orbitals on the active communicator (mode 0 = round
+// robin, 1 = balanced: every left block, spin-orbitals [0, a), and every right block, [b, 2·n_orb),
+// holds its pairs spread over the ranks as evenly as their count allows). s_weight > 0 also counts
+// the matvec S terms in the blocks up to the middle, s_weight pair terms per S key of a rank, so
+// the ranks holding more S keys take fewer pairs there. Rank 0 computes the table and broadcasts it.
+void qops_owner_map_setup(int n_orb, int mode, double s_weight);
+
 // Deterministic owner of a matvec comp-S coupling term (the a†_i·S_i / S_i·a†_i µ-terms and the
-// S(i,s) operator values they read): the DIAGONAL pair of the same map. Keyed (not round-robin)
-// so the S-value ownership is known WHERE the S is formed (comp_S_region_reduce downloads and
+// S(i,s) operator values they read): the spin-orbital round robin with an owner table (the S keys
+// spread as evenly as their count allows), else the DIAGONAL pair of the pair map. Keyed by
+// (i, s), so the S-value ownership is known WHERE the S is formed (comp_S_region_reduce downloads and
 // unpacks only the owned (i,s) sub-regions — the plan's term slice reads no other S values).
 // build_comp's assembly and the region unpack MUST use this same function.
 inline int qops_s_term_owner(int i, int s) {
+    if (!qops_pair_owner_table().empty())
+        return (i * 2 + s) % qops_mpi().size;
     return qops_pair_owner(i * 2 + s, i * 2 + s);
 }
 
@@ -74,8 +94,12 @@ void qops_reduce_doubles(double* data, std::size_t n, int root);
 // inside the node first — so a directed completion targets the OWNER'S NODE LEADER and the node
 // hands the result on over its local links.
 int qops_node_leader(int rank); // the lowest rank sharing `rank`'s host (itself when alone)
-int qops_node_local_rank();     // this rank's index within its host
-int qops_node_local_size();     // ranks sharing this host
+// True on every rank when each host with more than one rank has its node-local device communicator:
+// a directed completion (reduce to a host leader plus a node-local broadcast) is then available.
+// A rank alone on its host needs none (its broadcast is a no-op). Rank-uniform.
+bool qops_node_directed_ok();
+int qops_node_local_rank(); // this rank's index within its host
+int qops_node_local_size(); // ranks sharing this host
 void qops_reduce_scatter_doubles(const double* send, double* recv, std::size_t n_loc);
 // Assemble the concatenation of every rank's n_loc doubles: recv[r·n_loc … ) = rank r's send.
 // The inverse of the above — how the distributed Davidson rebuilds a full Krylov vector for the

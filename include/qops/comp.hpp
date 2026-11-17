@@ -56,6 +56,11 @@ struct Quad {
     // recoupling scalar of each (l, r) → (l', r') GEMM chain is computed from it (term_factor,
     // coupled.hpp). 0 in U1 mode.
     int two_k = 0;
+    // Cost key for the per-key work dump (DMRG_QOPS_COST_DUMP): 8 · the canonical pair index of the
+    // key the owner is computed from (qops_pair_index; for an S term the diagonal pair of (i, s)) +
+    // the class: 0 two-index term, 1 S coupling, 2 internal two-index coupling, 3 internal S
+    // coupling, 4 round-robin term (the running index in place of the pair index).
+    int key = -1;
 };
 
 // Per-bond term-list container built by build_comp: owns the sys/env dot-extended
@@ -138,6 +143,7 @@ struct CompBatched {
         bool odd;                // apply the N(sys) coupling parity
         int owner;               // MPI owner rank (from the Quad; see Quad::owner)
         int two_k = 0;           // coupled spin rank of the sys/env operator pair (Quad::two_k)
+        int key = -1;            // cost key (Quad::key)
     };
     mutable std::vector<Term> terms; // sorted by output block (c1'*4+c2') (see `h` above)
     // MPI term slice [t_lo, t_hi): this rank's contiguous share of `terms`. Multi-rank, build()
@@ -203,6 +209,7 @@ struct CompBatched {
 private:
     // Lazy per-bond device build (plan + executor + fh release) — shared by apply_bs and
     // davidson_bs_gpu, whichever runs first.
+    void ensure_gpu_plan() const; // the device plan alone (the executor reads it in ensure_gpu_bs)
     void ensure_gpu_bs() const;
 
     bool use_gpu_ = false;

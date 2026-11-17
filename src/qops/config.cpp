@@ -90,12 +90,15 @@ QopsConfig QopsConfig::from_env() {
     c.plan_batch = env_int("DMRG_COMP_PLAN_BATCH", c.plan_batch);
     c.gemm_streams = env_tristate("DMRG_COMP_GEMM_STREAMS");
     c.nan_check = env_flag("DMRG_QOPS_NAN_CHECK") ? 1 : 0;
+    c.cost_dump = env_flag("DMRG_QOPS_COST_DUMP") ? 1 : 0;
     c.gpu_managed = env_tristate("DMRG_QOPS_GPU_MANAGED");
     c.gemm_chunk_doubles = env_long("DMRG_GEMM_CHUNK", c.gemm_chunk_doubles);
     c.resident_chunk_doubles = env_long("DMRG_RESIDENT_CHUNK", c.resident_chunk_doubles);
     c.formpq_resident = env_tristate("DMRG_FORMPQ_RESIDENT");
     c.wastack_chunk_doubles = env_long("DMRG_WASTACK_CHUNK", c.wastack_chunk_doubles);
     c.node_comm_split = env_int("DMRG_QOPS_NODE_COMM_SPLIT", c.node_comm_split);
+    c.owner_map = env_int("DMRG_QOPS_OWNER_MAP", c.owner_map);
+    c.owner_s_weight = env_double("DMRG_QOPS_OWNER_S_WEIGHT", c.owner_s_weight);
     c.s_inflight = env_int("DMRG_QOPS_S_INFLIGHT", c.s_inflight);
     c.s_serialize = env_int("DMRG_QOPS_S_SERIALIZE", c.s_serialize);
     c.cd_async = env_int("DMRG_QOPS_CD_ASYNC", c.cd_async);
@@ -105,6 +108,8 @@ QopsConfig QopsConfig::from_env() {
     c.ab_device = env_tristate("DMRG_QOPS_AB_DEVICE");
     c.meas_ab_device = env_tristate("DMRG_QOPS_MEAS_AB_DEVICE");
     c.cd_release = env_tristate("DMRG_QOPS_CD_RELEASE");
+    c.cd_stream = env_tristate("DMRG_QOPS_CD_STREAM");
+    c.cd_stream_slice = env_long("DMRG_QOPS_CD_STREAM_SLICE", c.cd_stream_slice);
     c.gpu_eigh = env_tristate("DMRG_QOPS_GPU_EIGH");
     c.mv_overlap = env_tristate("DMRG_QOPS_MV_OVERLAP");
     if (c.mv_overlap < 0)

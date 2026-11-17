@@ -20,6 +20,8 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -28,6 +30,7 @@
 #include "qops/blocksparse.hpp" // kSiteQN — the trivial edge-isometry quantum numbers
 #include "qops/cuda_gemm.hpp"   // gpu_set_device
 #include "qops/mpi.hpp"
+#include "qops/serialize.hpp" // write_blockc/read_blockc — the block-sparse isometry save
 
 namespace dmrg {
 
@@ -452,28 +455,41 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
     std::vector<BlockC> env;
     agree_on([&] { env = trial_env(iso, K, tol); });
 
+    return trial_start_(std::move(env), /*sys=*/false, max_bond, n_sweeps, e_conv, std::move(noise));
+}
+
+double QopsSession::trial_start_(std::vector<BlockC> chain,
+                                 bool sys,
+                                 int max_bond,
+                                 int n_sweeps,
+                                 double e_conv,
+                                 std::vector<double> noise) {
+    const int K = fd_.norb;
     cleanup(); // at most ONE retained MPS, exactly as compute() does
     st_.K = K;
     st_.n_elec = n_elec_;
     st_.two_sz = two_sz_;
     st_.max_bond = max_bond;
     st_.use_ooc = opts_.ooc;
-    st_.CenvBc = std::move(env);
+    (sys ? st_.CsysBc : st_.CenvBc) = std::move(chain);
+    st_.trial_sys = sys;
     // The trial start carries isometries and nothing else: no operator blocks (there was no previous
     // Hamiltonian to renormalize any against) and no Ψ. That is exactly restart()'s trial start
     // contract, so the driver's existing path applies unchanged — an empty psi0 lands in an
     // already-empty guess slot and the first bond starts from Davidson's deterministic seed.
     st_.isometries_only = true;
     if (st_.use_ooc) {
-        // The trial-start warm-up reads CenvBc[k] back from the pager under OOC, so they have
+        // The trial-start warm-up reads the chain back from the pager under OOC, so it has
         // to be THERE, not just in RAM. Creating the scratch here (instead of letting the driver
         // create it, which it only does for a non-resume run) is the one piece a fresh trial
         // start needs
         // that a restart() gets for free from the previous run's pager.
         st_.pager = std::make_unique<BlockPager>(opts_.scratch_dir.empty() ? ooc_scratch_root() : opts_.scratch_dir);
+        st_.pager->share_root_entries();
         st_.ooc = std::make_unique<AsyncOoc>(*st_.pager, opts_.cfg.async_ooc);
         for (int k = 1; k <= K - 2; ++k)
-            st_.pager->save_blockc("Ce", k, st_.CenvBc[static_cast<std::size_t>(k)]);
+            st_.pager->save_blockc(sys ? "Cs" : "Ce", k, (sys ? st_.CsysBc : st_.CenvBc)[static_cast<std::size_t>(k)]);
+        qops_barrier(); // rank 0's shared copies are written before any rank reads them
     }
     QopsOptions o = opts_;
     o.e_conv = e_conv;
@@ -483,6 +499,63 @@ double QopsSession::trial_mps(const std::vector<MpsSite>& iso,
     sweeps_done_ = qops_last_sweeps();
     converged_ = qops_last_converged();
     return e;
+}
+
+void QopsSession::save_isometries(const std::string& dir) const {
+    if (session_is_su2(st_))
+        throw std::runtime_error("QopsSession: save_isometries is not available in SU(2) mode yet");
+    if (!st_.valid())
+        throw std::runtime_error("QopsSession: no retained MPS — call compute() first");
+    if (qops_mpi().rank != 0)
+        return;
+    write_isometry_dir(dir, st_.K, st_.n_elec, st_.two_sz, /*sys=*/false, [this](int k) {
+        return st_.use_ooc ? st_.pager->load_blockc("Ce", k) : st_.CenvBc[static_cast<std::size_t>(k)];
+    });
+}
+
+double QopsSession::trial_isometries(const std::string& dir,
+                                     int max_bond,
+                                     int n_sweeps,
+                                     double e_conv,
+                                     std::vector<double> noise) {
+    if (opts_.sym == SymMode::SU2)
+        throw std::runtime_error("QopsSession: trial_isometries is not available in SU(2) mode yet");
+    namespace fs = std::filesystem;
+    const int K = fd_.norb;
+    std::vector<BlockC> chain;
+    bool sys = false;
+    agree_on([&] {
+        if (n_sweeps < 1)
+            throw std::runtime_error("QopsSession: trial_isometries needs n_sweeps >= 1");
+        std::ifstream h(fs::path(dir) / "chain.txt");
+        int k_saved = -1, n_saved = -1, s_saved = 0;
+        if (!(h >> k_saved >> n_saved >> s_saved))
+            throw std::runtime_error("QopsSession: trial_isometries finds no complete save in " + dir);
+        std::string side; // absent in a save from before the side was recorded: the environment
+        if (h >> side && side != "env" && side != "sys")
+            throw std::runtime_error("QopsSession: trial_isometries: unknown chain side '" + side + "' in " + dir);
+        sys = side == "sys";
+        if (k_saved != K || n_saved != n_elec_ || s_saved != two_sz_)
+            throw std::runtime_error("QopsSession: trial_isometries: the save in " + dir + " is for "
+                                     + std::to_string(k_saved) + " orbitals, N = " + std::to_string(n_saved)
+                                     + ", 2Sz = " + std::to_string(s_saved));
+        chain.assign(static_cast<std::size_t>(K), BlockC());
+        for (int k = 1; k <= K - 2; ++k) {
+            std::ifstream f(fs::path(dir) / ((sys ? "Cs_" : "Ce_") + std::to_string(k) + ".bin"), std::ios::binary);
+            BlockC& c = chain[static_cast<std::size_t>(k)];
+            c = read_blockc(f);
+            if (!f || c.empty() || c.sysSide != sys)
+                throw std::runtime_error("QopsSession: trial_isometries cannot read site " + std::to_string(k)
+                                         + " from " + dir);
+        }
+    });
+    // The side decides the direction of the first half, so every rank must have read the same one.
+    int sys_all = sys ? 1 : 0, sys_any = sys_all;
+    qops_allreduce_min(sys_all);
+    qops_allreduce_max(sys_any);
+    if (sys_all != sys_any)
+        throw std::runtime_error("QopsSession: trial_isometries: the ranks read different chain sides from " + dir);
+    return trial_start_(std::move(chain), sys, max_bond, n_sweeps, e_conv, std::move(noise));
 }
 
 namespace {

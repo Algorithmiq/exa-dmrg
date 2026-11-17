@@ -330,6 +330,12 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
             c.device_mpi = nb::cast<int>(v);
         else if (key == "s_device_reduce")
             c.s_device_reduce = nb::cast<bool>(v);
+        else if (key == "owner_map")
+            c.owner_map = nb::cast<int>(v);
+        else if (key == "owner_s_weight")
+            c.owner_s_weight = nb::cast<double>(v);
+        else if (key == "s_complete")
+            c.s_complete = nb::cast<int>(v);
         // --- out-of-core ---
         else if (key == "async_ooc")
             c.async_ooc = nb::cast<bool>(v);
@@ -745,6 +751,47 @@ NB_MODULE(_dmrg_qops, m) {
             "Returns (energy, discarded_weight). Under MPI every rank must pass the same triples. "
             "`noise` is compute()'s per-sweep schedule: a trial MPS CHOOSES the starting basin, it "
             "does not give the sweeps a way to leave one.")
+        .def(
+            "save_isometries",
+            [](const QopsSession& s, const std::string& dir) {
+                nb::gil_scoped_release rel;
+                s.save_isometries(dir);
+            },
+            nb::arg("dir"),
+            "Write the retained MPS's environment isometries in their stored block-sparse form, one "
+            "file per site under `dir` (replaced as a whole) — the restart point of a run longer "
+            "than one job, where export_isometries()'s dense form does not fit. Only rank 0 writes; "
+            "not collective. Throws without a retained MPS.")
+        .def(
+            "set_checkpoint",
+            [](QopsSession& s, const std::string& dir) { s.set_checkpoint(dir); },
+            nb::arg("dir"),
+            "Checkpoints for the runs that follow: after every backward half of a solving sweep, "
+            "rank 0 saves the isometries to `dir` as save_isometries() does (trial_isometries() "
+            "continues from them). An empty string turns them off.")
+        .def(
+            "trial_isometries",
+            [](QopsSession& s,
+               const std::string& dir,
+               int max_bond,
+               int n_sweeps,
+               double e_conv,
+               std::vector<double> noise) {
+                double e = 0.0;
+                {
+                    nb::gil_scoped_release rel;
+                    e = s.trial_isometries(dir, max_bond, n_sweeps, e_conv, std::move(noise));
+                }
+                return nb::make_tuple(e, s.discarded_weight());
+            },
+            nb::arg("dir"),
+            nb::arg("max_bond"),
+            nb::arg("n_sweeps"),
+            nb::arg("e_conv") = 0.0,
+            nb::arg("noise") = std::vector<double>(),
+            "trial_mps() from save_isometries()'s files: every rank reads them, and they must come "
+            "from a session of the same orbital count and target. Returns (energy, "
+            "discarded_weight).")
         .def(
             "overlap",
             [](const QopsSession& s, nb::object a, nb::object b, std::optional<bool> gpu, double tol) {

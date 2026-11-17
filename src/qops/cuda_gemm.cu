@@ -927,6 +927,54 @@ void gpu_region_download_drain() {
         check_cuda(cudaStreamSynchronize(g_dl_stream), "drain download lane");
 }
 
+// ---- Staged upload lane ------------------------------------------------------------------------
+// Two pinned buffers on their own stream: the host fills one while the other's copy to the device
+// is in flight, so a stream of many small host blocks reaches the device in large copies and the
+// host never waits for a copy it does not need to reuse.
+namespace {
+constexpr std::size_t kUpStage = std::size_t{8} << 20; // doubles per buffer (64 MB)
+double* g_up_buf[2] = {nullptr, nullptr};
+cudaStream_t g_up_stream = nullptr;
+cudaEvent_t g_up_done[2] = {};
+cudaEvent_t g_up_order = nullptr;
+void ensure_up() {
+    if (g_up_stream)
+        return;
+    check_cuda(cudaStreamCreateWithFlags(&g_up_stream, cudaStreamNonBlocking), "create upload lane");
+    for (int i = 0; i < 2; ++i) {
+        check_cuda(cudaMallocHost(&g_up_buf[i], kUpStage * sizeof(double)), "alloc upload stage");
+        check_cuda(cudaEventCreateWithFlags(&g_up_done[i], cudaEventDisableTiming), "create upload event");
+        check_cuda(cudaEventRecord(g_up_done[i], g_up_stream), "arm upload event");
+    }
+    check_cuda(cudaEventCreateWithFlags(&g_up_order, cudaEventDisableTiming), "create upload order event");
+}
+} // namespace
+std::size_t gpu_upload_stage_doubles() {
+    return kUpStage;
+}
+void gpu_upload_stage_begin() {
+    ensure_up();
+    // The destination region is set up on stream 0 (allocation, zeroing): the lane runs after it.
+    check_cuda(cudaEventRecord(g_up_order, 0), "record upload order");
+    check_cuda(cudaStreamWaitEvent(g_up_stream, g_up_order, 0), "order uploads after stream 0");
+}
+double* gpu_upload_stage(int i) {
+    ensure_up();
+    check_cuda(cudaEventSynchronize(g_up_done[i]), "wait upload stage");
+    return g_up_buf[i];
+}
+void gpu_upload_stage_issue(int i, double* dev, std::size_t n) {
+    if (n == 0)
+        return;
+    check_cuda(cudaMemcpyAsync(dev, g_up_buf[i], n * sizeof(double), cudaMemcpyHostToDevice, g_up_stream),
+               "staged upload");
+    check_cuda(cudaEventRecord(g_up_done[i], g_up_stream), "record staged upload");
+}
+void gpu_upload_stage_drain() {
+    if (g_up_stream)
+        check_cuda(cudaStreamSynchronize(g_up_stream), "drain upload lane");
+}
+
 // ---- Dedicated ticket for the cre/des hydration -------------------------------------------------
 // The hydration's collective runs beside the P/Q forming, whose own completions rotate through the
 // shared ticket ring; a ring slot re-recorded under it would make the wait fall on a later
@@ -1451,15 +1499,28 @@ void gpu_stack_gemm(int elems,
                              static_cast<int>(ld_out)),
                  "stack gemm");
 }
+namespace {
+double g_region_scratch_alloc_s = 0.0;
+std::size_t g_region_scratch_hwm = 0; // largest slot request so far (doubles)
+} // namespace
+double gpu_region_scratch_alloc_seconds() {
+    return g_region_scratch_alloc_s;
+}
 double* gpu_region_scratch_slot(std::size_t n, int slot) {
     double*& buf = g_region_scratch[slot];
     std::size_t& cap = g_region_scratch_cap[slot];
     if (n > cap) {
+        const auto t0 = std::chrono::steady_clock::now();
         if (buf)
             check_cuda(cudaFree(buf), "free region scratch");
         buf = nullptr; // the cache is gone — keep the state consistent if the alloc throws
         cap = 0;
-        const std::size_t bytes = (n ? n : 1) * sizeof(double);
+        // A new slot takes the largest slab this process has needed so far at once: cudaFree and
+        // cudaMalloc wait for the whole device, and a slot grown step by step would re-allocate
+        // inside the formings, where the asynchronous collectives and the cre/des hydration run.
+        g_region_scratch_hwm = std::max(g_region_scratch_hwm, n);
+        const std::size_t alloc_n = g_region_scratch_hwm;
+        const std::size_t bytes = (alloc_n ? alloc_n : 1) * sizeof(double);
         const cudaError_t e = cudaMalloc(&buf, bytes);
         if (e != cudaSuccess) { // report the request against what the device had (as the res pool does)
             std::size_t fr = 0, tt = 0;
@@ -1473,7 +1534,8 @@ double* gpu_region_scratch_slot(std::size_t n, int slot) {
                           tt / 1073741824.0);
             check_cuda(e, msg);
         }
-        cap = n;
+        cap = alloc_n;
+        g_region_scratch_alloc_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     }
     if (n)
         check_cuda(cudaMemset(buf, 0, n * sizeof(double)), "zero region scratch");

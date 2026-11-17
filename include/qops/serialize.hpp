@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include <iosfwd>
+#include <string>
 
 #include "qops/blocksparse.hpp"
 #include "qops/blockvec.hpp"
@@ -24,12 +27,26 @@ RenormBlock read_renorm_block(std::istream& is);
 // shells exist only in per-bond transients, never in paged blocks.
 void write_bsop(std::ostream& os, const BlockSparseOp& op);
 BlockSparseOp read_bsop(std::istream& is);
+// Streams one operator written by write_bsop without building it: for each block x,
+// `take(x, rows, cols, is)` consumes exactly rows·cols doubles from `is`, wherever it wants them.
+// Returns the block count.
+std::int64_t stream_bsop_values(std::istream& is,
+                                const std::function<void(std::int64_t, int, int, std::istream&)>& take);
 
 // The MPS/renormalization side of out-of-core: the truncation matrices (BlockC) and the
 // warm-start wavefunctions (DotBlockVec) so the sweep holds only an O(1-bond) window of them
 // in RAM (alongside the renormalized blocks).
 void write_blockc(std::ostream& os, const BlockC& c);
 BlockC read_blockc(std::istream& is);
+// The isometries of sites 1..K-2 of one side as one block-sparse file per site under `dir`
+// (Ce_k.bin for the environment, Cs_k.bin for the system side), with a chain.txt (K, N, 2Sz, side)
+// written last; the directory is replaced as a whole. at(k) gives site k.
+void write_isometry_dir(const std::string& dir,
+                        int K,
+                        int n_elec,
+                        int two_sz,
+                        bool sys,
+                        const std::function<BlockC(int)>& at);
 void write_dotblockvec(std::ostream& os, const DotBlockVec& v);
 DotBlockVec read_dotblockvec(std::istream& is);
 

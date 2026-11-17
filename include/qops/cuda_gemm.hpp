@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -50,6 +51,14 @@ double* gpu_pinned_stage(std::size_t doubles);
 std::size_t gpu_pinned_stage_bytes();
 void gpu_region_download_async(double* host_pinned, const double* dev, std::size_t n, int slot);
 void gpu_region_slot_reuse_fence(int slot);
+// Staged upload lane: two pinned buffers of gpu_upload_stage_doubles() each. begin() orders the
+// lane after stream 0; stage(i) waits until buffer i's previous copy has left it and returns it;
+// issue(i, dev, n) copies its first n doubles to `dev`; drain() waits for every copy.
+std::size_t gpu_upload_stage_doubles();
+void gpu_upload_stage_begin();
+double* gpu_upload_stage(int i);
+void gpu_upload_stage_issue(int i, double* dev, std::size_t n);
+void gpu_upload_stage_drain();
 void gpu_region_download_drain();
 // The cre/des hydration's collective on its own ticket: begin returns true when it was issued
 // asynchronously (NCCL) and end must be called before the region's VALUES are read; false means
@@ -123,6 +132,9 @@ double* gpu_region_scratch(std::size_t n);
 // Same cache, two independent slots (the compS slab pipeline's ping-pong: slab k+1 forms into
 // one while slab k reduces out of the other). Slot 0 IS gpu_region_scratch's buffer.
 double* gpu_region_scratch_slot(std::size_t n, int slot);
+// Host seconds spent (re)allocating the region scratch slots so far (cudaFree + cudaMalloc, which
+// wait for the device to drain).
+double gpu_region_scratch_alloc_seconds();
 // Release the cached region scratch when it grew past keep_bytes (0 = always release). The cache
 // avoids per-bond cudaMalloc churn for the ~GB comp-S regions — but the P/Q forming regions at a
 // CN bond reach tens of GB, and RETAINING that through the rest of the sweep starves the
@@ -172,6 +184,17 @@ void qops_cd_ctx_set(GpuBondCtx* ctx); // implemented as GpuBondCtx::set_cd (fri
 // Direct lookup in the process-wide cd region (nullptr on miss / when unset) — the fallback for
 // resolution sites that run WITHOUT a per-bond ctx object.
 const double* qops_cd_lookup(const double* h, bool* transposed = nullptr);
+// Streamed region (qops.cpp, qops_cd_prepare): the layout is kept but not resident. A key of the
+// layout reports its offset and length in the cre prefix and whether it reads its slot transposed.
+bool qops_cd_stream_active();
+bool qops_cd_stream_served(); // the stream ran for this bond: the grow's need region is installed
+bool qops_cd_stream_slot(const double* h, std::size_t* off, std::size_t* n, bool* transposed);
+// What a kept layout will occupy while it streams: one slice and the grow's need region (0 otherwise).
+std::size_t qops_cd_stream_reserve_bytes();
+// Fill the region slice by slice (≤ budget doubles each, cut at slot ends) and hand every slice to
+// visit(dev, lo, hi): dev holds the cre prefix [lo, hi). Fills the grow's need region on the way.
+// Collective: every rank runs it with the same budget.
+void qops_cd_stream_run(std::size_t budget, const std::function<void(const double*, std::size_t, std::size_t)>& visit);
 // Second process-wide fallback region, same contract as the cre/des pair above: the frozen
 // solve block's owned A/B, streamed disk->device per bond (the host store keeps its stubs).
 // Every GpuBondCtx chain falls through to it, so consumers need no per-call-site wiring.

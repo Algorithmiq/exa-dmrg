@@ -31,6 +31,15 @@
 
 namespace dmrg {
 
+namespace {
+// Set while an executor that did not fit the device is planned again (davidson_bs_gpu): the plan
+// forms the comp set on the fly and sizes U/V from the VRAM actually free.
+bool g_plan_tight = false;
+void qops_plan_tight(bool on) {
+    g_plan_tight = on;
+}
+} // namespace
+
 void CompBatched::set_use_gpu(bool on) {
     use_gpu_ = on;
     if (!on) {
@@ -41,16 +50,23 @@ void CompBatched::set_use_gpu(bool on) {
 
 // Lazy per-bond device build (plan + GpuCompBs executor + fh release) — shared by apply_bs and
 // the device Davidson (davidson_bs_gpu), whichever runs first.
-void CompBatched::ensure_gpu_bs() const {
-    if (gpu_bs_)
+void CompBatched::ensure_gpu_plan() const {
+    if (bsplan_)
         return;
-    RssPhase _ph("mvplan"); // the fh + plan-descriptor + upload-staging transient, by name
     const bool prof = bsprof_on();
     gpu_res_release_buffers(); // grow done for the prev bond → free its pool so the matvec reuses VRAM
     const double tb = prof ? bsprof_now() : 0.0;
     bsplan_ = std::make_unique<GpuCompBsPlan>(make_gpu_comp_plan_bs());
     if (prof)
         bsprof_add(BsPhase::PlanEnum, bsprof_now() - tb);
+}
+
+void CompBatched::ensure_gpu_bs() const {
+    if (gpu_bs_)
+        return;
+    RssPhase _ph("mvplan"); // the fh + plan-descriptor + upload-staging transient, by name
+    const bool prof = bsprof_on();
+    ensure_gpu_plan();
     // RSS peak candidate: fh (h.sys/env, the dot-extended matvec ops) AND the just-built O(nterm)
     // plan descriptors (g1/g2/red) are BOTH live here. Mark before the upload+free so the memory
     // summary can attribute it.
@@ -107,18 +123,72 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
     // switch, setup/VRAM failure) vetoes it for all ranks — they fall back to the host loop
     // together (where each rank's apply_bs still uses its own best executor).
     int ok = (use_gpu_ && !qops_cfg().host_davidson) ? 1 : 0;
-    if (ok) {
-        try {
-            ensure_gpu_bs();
-            if (bsplan_->total_psi <= 0 || bsplan_->total_sig != bsplan_->total_psi)
-                ok = 0;
+    // A streamed cre/des region is read once, by a resident forming. Every rank plans first; one
+    // rolling plan anywhere turns the layout into the whole region, and the plans are made again
+    // against it.
+    if (qops_cd_stream_active()) {
+        int full = 0;
+        if (ok) {
+            try {
+                ensure_gpu_plan();
+                full = bsplan_->form_resident ? 0 : 1;
+            }
+            catch (const std::exception&) {
+                full = 1;
+                bsplan_.reset();
+            }
         }
-        catch (const std::exception& ex) {
-            std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", qops_mpi().rank, ex.what());
-            ok = 0;
+        qops_allreduce_max(full);
+        if (full) {
+            bsplan_.reset();
+            if (GpuBondCtx* cd = qops_cd_ctx_get())
+                qops_cd_stream_full(*cd);
+            else
+                qops_cd_stream_end();
+        }
+    }
+    if (ok) {
+        // A rank whose executor does not fit the device builds it once more with the tight plan:
+        // rolling forming and U/V sized from the VRAM actually free. Plan and executor
+        // construction run no collectives, so only the failing ranks repeat them.
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            try {
+                qops_plan_tight(attempt > 0);
+                ensure_gpu_bs();
+                qops_plan_tight(false);
+                if (bsplan_->total_psi <= 0 || bsplan_->total_sig != bsplan_->total_psi)
+                    ok = 0;
+                break;
+            }
+            catch (const std::exception& ex) {
+                qops_plan_tight(false);
+                const bool oom = std::strstr(ex.what(), "out of memory") != nullptr;
+                if (attempt == 0 && oom) {
+                    std::fprintf(stderr,
+                                 "[davidson-gpu] rank %d executor does not fit the device (%s), rebuilding it with "
+                                 "rolling forming\n",
+                                 qops_mpi().rank,
+                                 ex.what());
+                    gpu_bs_.reset();
+                    bsplan_.reset();
+                    gpu_bs_release_matvec_buffers();
+                    continue;
+                }
+                std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", qops_mpi().rank, ex.what());
+                ok = 0;
+                break;
+            }
         }
     }
     qops_allreduce_min(ok);
+    // The executors read the streamed region now, slice by slice (collective: every rank runs the
+    // slices, with or without an executor).
+    if (qops_cd_stream_active())
+        qops_cd_stream_run(static_cast<std::size_t>(std::max(1L, qops_cfg().cd_stream_slice)),
+                           [this](const double* dev, std::size_t lo, std::size_t hi) {
+                               if (gpu_bs_)
+                                   gpu_bs_->stream_slice(dev, lo, hi);
+                           });
     if (!ok)
         return std::numeric_limits<double>::quiet_NaN();
     try {
@@ -231,6 +301,13 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
                         cd_doubles += n;
                     continue;
                 }
+                std::size_t so = 0;
+                if (qops_cd_stream_slot(ptr, &so, nullptr, nullptr)) {
+                    // the slot's offset in the streamed layout stands in for its device address
+                    if (cd_seen.insert(reinterpret_cast<const double*>(so + 1)).second)
+                        cd_doubles += n;
+                    continue;
+                }
                 const bool in_ab = qops_ab_lookup(ptr) != nullptr;
                 ab_used = ab_used || in_ab;
                 const bool referenced = (op_ctx && op_ctx->has(ptr)) || in_ab;
@@ -317,7 +394,9 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
     // (forced, or a large slice of the card) — then its hits are d_op copies and the driver's
     // ledger already excludes the region — or kept, its hits referenced in place.
     const std::size_t cd_rb = qops_mpi().size > 1 && qops_cfg().cd_release != 0 ? qops_cd_region_bytes() : 0;
-    const bool cd_policy_release = cd_rb && (qops_cfg().cd_release == 1 || cd_rb * 8 >= gpu_total_vram_bytes());
+    // A streamed region gives its term operands d_op copies, like a released one.
+    const bool cd_policy_release =
+        (cd_rb && (qops_cfg().cd_release == 1 || cd_rb * 8 >= gpu_total_vram_bytes())) || qops_cd_stream_active();
     if (cd_policy_release)
         up_doubles += cd_doubles;
     else
@@ -355,6 +434,8 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
         }
         if (qops_cfg().form_resident >= 0)
             form_res = qops_cfg().form_resident != 0;
+        if (g_plan_tight)
+            form_res = false;
         // Reported AFTER every step that can change it — the fit, the cre/des arming and the
         // config override — so the line always names the residency the bond actually runs with.
         if (prof_level() >= 3 && qops_mpi().rank == 0)
@@ -397,6 +478,23 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
         const std::size_t adaptive = gpu_adaptive_uv_budget_doubles(reserve);
         if (adaptive > 16UL << 20)
             budget = static_cast<long>(adaptive); // only ever RAISE above the floor
+    }
+    // Tight plan (an executor that did not fit): size U/V from the VRAM actually free now, after
+    // the failed attempt's buffers were released, instead of from the clean-free bookkeeping.
+    if (g_plan_tight) {
+        const std::size_t op_doubles = up_doubles + static_cast<std::size_t>(fb);
+        const std::size_t need =
+            (op_doubles + dav_reserve + static_cast<std::size_t>(p.total_psi) + p.total_sig) * sizeof(double)
+            + (std::size_t{2} << 30);
+        const std::size_t freeB = gpu_free_vram_bytes();
+        const long fit = freeB > need ? static_cast<long>((freeB - need) / 2 / sizeof(double)) : 0;
+        budget = std::max(16L << 20, std::min(budget, fit));
+        if (qops_mpi().rank == 0 || prof_level() >= 2)
+            std::fprintf(stderr,
+                         "    [plan] rank %d tight: rolling forming, U/V %.2f GB per buffer (free %.1f GB)\n",
+                         qops_mpi().rank,
+                         budget * 8 / 1e9,
+                         freeB / 1e9);
     }
     // INT-SAFETY CLAMP (applies to all three budget sources): uoff/voff, total_U/total_V and the
     // g1/g2 u_off/v_off descriptors are all 32-bit, so one chunk's buffer must stay below 2^31
@@ -463,7 +561,8 @@ void wire_device_forming(GpuCompBsPlan& p,
         // source (never a µ-term operand → not in opidx) has meaningless host bytes — reference
         // its resident device copy instead. Checked BEFORE hashing (the hash would read the stub
         // out of bounds). Mirrors add_op's ctx fast path: never a dedup candidate.
-        if ((src_ctx && src_ctx->has(ptr)) || qops_cd_lookup(ptr) || qops_ab_lookup(ptr)) {
+        if ((src_ctx && src_ctx->has(ptr)) || qops_cd_lookup(ptr) || qops_ab_lookup(ptr)
+            || qops_cd_stream_slot(ptr, nullptr, nullptr, nullptr)) {
             const int id = static_cast<int>(p.op_data.size());
             p.op_data.push_back(ptr);
             p.op_size.push_back(size);
@@ -637,8 +736,8 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         // referenced by ptr in the ctor, so (a) content-dedup onto another block would DROP the
         // ptr from op_data and forfeit the resident reference, and (b) a diag-shell's host bytes
         // are shorter than op_size — the memcmp would read out of bounds.
-        if (h.comp_forms.count(ptr) != 0 || (op_ctx_ && op_ctx_->has(ptr)) || qops_cd_lookup(ptr)
-            || qops_ab_lookup(ptr)) {
+        if (h.comp_forms.count(ptr) != 0 || (op_ctx_ && op_ctx_->has(ptr)) || qops_cd_lookup(ptr) || qops_ab_lookup(ptr)
+            || qops_cd_stream_slot(ptr, nullptr, nullptr, nullptr)) {
             const int id = static_cast<int>(p.op_data.size());
             p.op_data.push_back(ptr);
             p.op_size.push_back(size);
@@ -1041,6 +1140,16 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                     cw += tp.opsz[i];
                 }
             }
+            if (qops_cfg().cost_dump) {
+                double f = 0.0;
+                for (const auto& g : tp.g1)
+                    f += 2.0 * g.rows * g.cols * g.k;
+                for (const auto& g : tp.g2)
+                    f += 2.0 * g.rows * g.cols * g.k;
+                if (p.key_flops.empty() || p.key_flops.back().first != terms[t].key)
+                    p.key_flops.push_back({terms[t].key, 0.0});
+                p.key_flops.back().second += f;
+            }
             o1[k] = g1cnt;
             o2[k] = g2cnt;
             orr[k] = redcnt;
@@ -1101,17 +1210,20 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
 
     if (!h.comp_forms.empty()) {
         // Budget for the PARTIAL formed-residency of rolling mode: whatever the card has left
-        // after the uploaded blocks, the ACTUAL U/V buffers (known post-chunking), Ψ/σ, the
-        // rolling window and the Davidson V/W reserve — under the same 12.5% margin as the
-        // resident/rolling decision. QopsConfig::form_persist_doubles overrides; 0 disables.
+        // after the resident buffers outside the pool (the driver's ledger), the uploaded blocks,
+        // the ACTUAL U/V buffers (known post-chunking), Ψ/σ, the rolling window and the Davidson
+        // V/W reserve — under the same 12.5% margin as the resident/rolling decision. The tight
+        // plan reads the VRAM actually free instead, which already excludes the ledger.
+        // QopsConfig::form_persist_doubles overrides; 0 disables.
         long persist = 0;
         if (!pb.form_resident) {
-            const std::size_t cf = gpu_bs_clean_free_bytes() / sizeof(double);
+            const std::size_t cf = (g_plan_tight ? gpu_free_vram_bytes() : gpu_bs_clean_free_bytes()) / sizeof(double);
             if (cf) {
                 const std::size_t usable = cf - cf / 8;
                 const std::size_t need = pb.up_doubles + pb.dav_reserve + static_cast<std::size_t>(p.total_psi)
                                          + p.total_sig + static_cast<std::size_t>(p.total_U) + p.total_V
-                                         + static_cast<std::size_t>(p.window_doubles);
+                                         + static_cast<std::size_t>(p.window_doubles)
+                                         + (g_plan_tight ? 0 : gpu_bs_external_resident_bytes() / sizeof(double));
                 if (usable > need)
                     persist = static_cast<long>(usable - need);
             }

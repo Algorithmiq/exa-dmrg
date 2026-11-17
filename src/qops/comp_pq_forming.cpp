@@ -24,6 +24,7 @@
 #include "qops/cuda_gemm.hpp"
 #include "qops/mpi.hpp"     // qops_pair_owner — the per-rank source split
 #include "qops/mpi_ops.hpp" // qops_allreduce_bsops — rank merge of the host partials
+#include "sweep_prof.hpp"   // arrival probe
 
 namespace dmrg {
 
@@ -359,7 +360,9 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
         double* fb = nullptr;
         {
             CProfScope _z("formPQ/slab-zero");
+            const double a0 = gpu_region_scratch_alloc_seconds();
             fb = gpu_region_scratch_slot(static_cast<std::size_t>(t), cur);
+            cprof_add("formPQ/slab-zero/alloc", gpu_region_scratch_alloc_seconds() - a0);
         } // zeroed
         {
             CProfScope _f("formPQ/form");
@@ -947,6 +950,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
     const long need = mpi ? ctotal + max_slab + piped_slab_budget() : total;
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
     {
+        arrival_settle();
         CProfScope _v("formPQ/vote");
         qops_allreduce_min(res_vote);
     } // the bond's first blocking rendezvous
@@ -1167,6 +1171,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
     const long need = mpi ? ctotal + max_slab + piped_slab_budget() : total;
     int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
     {
+        arrival_settle();
         CProfScope _v("formPQ/vote");
         qops_allreduce_min(res_vote);
     } // the bond's first blocking rendezvous

@@ -160,37 +160,52 @@ CompH build_comp(const RenormBlock& Lb,
     const int nranks = qops_mpi().size;
     int rrobin = 0;
     auto rr_owner = [&] { return rrobin++ % nranks; };
+    // Quad::key of a pair-keyed (i·2+s, j·2+t) and of an S-keyed (i, s) term.
+    auto pkey = [](int mi, int mj, int cls) { return static_cast<int>(qops_pair_index(mi, mj)) * 8 + cls; };
+    auto skey = [](int i, int s, int cls) { return static_cast<int>(qops_pair_index(i * 2 + s, i * 2 + s)) * 8 + cls; };
 
     const DenseMatrix oPmu = make_site_operators().parity.to_dense(); // the oddL dot·oP fold
 
     // sys⊗env factor product → Quad. contract + optional h.c. Fac::ptr() is borrow-transparent:
     // a borrow-fac contributes the STORED operator pointer — the plan's add_op dedups by
     // host pointer, so every fac sharing a stored block uploads it once.
-    auto emit =
-        [&](const std::vector<Fac>& sf, const std::vector<Fac>& ef, double sign, bool odd, bool with_hc, int owner) {
-            for (const Fac& s : sf)
-                for (const Fac& e : ef) {
-                    const double c = sign * s.coeff * e.coeff;
-                    // oddL borrow: (src·PX) ⊗ dot ≡ odd flag + dot·oP (the c1-coupling identity).
-                    // The oP-folded dot lives in mu_dots (deque — stable addresses) so the fac's own
-                    // dot stays pure for the factor projection.
-                    const bool q_odd = odd != s.oddL;
-                    const DenseMatrix* sd = &s.dot;
-                    if (s.oddL) {
-                        h.mu_dots.push_back(matmul(s.dot, oPmu));
-                        sd = &h.mu_dots.back();
-                    }
-                    h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, false, q_odd, owner});
-                    if (with_hc)
-                        h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, true, q_odd, owner});
+    auto emit = [&](const std::vector<Fac>& sf,
+                    const std::vector<Fac>& ef,
+                    double sign,
+                    bool odd,
+                    bool with_hc,
+                    int owner,
+                    int key) {
+        for (const Fac& s : sf)
+            for (const Fac& e : ef) {
+                const double c = sign * s.coeff * e.coeff;
+                // oddL borrow: (src·PX) ⊗ dot ≡ odd flag + dot·oP (the c1-coupling identity).
+                // The oP-folded dot lives in mu_dots (deque — stable addresses) so the fac's own
+                // dot stays pure for the factor projection.
+                const bool q_odd = odd != s.oddL;
+                const DenseMatrix* sd = &s.dot;
+                if (s.oddL) {
+                    h.mu_dots.push_back(matmul(s.dot, oPmu));
+                    sd = &h.mu_dots.back();
                 }
-        };
+                h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, false, q_odd, owner});
+                h.mu.back().key = key;
+                if (with_hc) {
+                    h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, true, q_odd, owner});
+                    h.mu.back().key = key;
+                }
+            }
+    };
 
     // H^S ⊗ 1  and  1 ⊗ H^E (one side identity → null operators)
-    for (const Fac& s : h.sys.H.facs)
+    for (const Fac& s : h.sys.H.facs) {
         h.mu.push_back({s.ptr(), &s.dot, nullptr, nullptr, s.coeff, false, false, rr_owner()});
-    for (const Fac& e : h.env.H.facs)
+        h.mu.back().key = (rrobin - 1) * 8 + 4;
+    }
+    for (const Fac& e : h.env.H.facs) {
         h.mu.push_back({nullptr, nullptr, &e.dot, e.ptr(), e.coeff, false, false, rr_owner()});
+        h.mu.back().key = (rrobin - 1) * 8 + 4;
+    }
 
     // Lb↔c1 internal coupling (1-index a†·S and S·a†, 2-index A·comp_P and B·comp_Q),
     // relocated out of the folded H (gated off the matvec build in build_sys_dotblocks). Every O^L
@@ -227,6 +242,7 @@ CompH build_comp(const RenormBlock& Lb,
                 auto quad = [&](const BlockSparseOp* O, const DenseMatrix* D, double c, bool hc) {
                     h.mu.push_back(sys ? Quad{O, D, nullptr, nullptr, c, hc, false, ow}
                                        : Quad{nullptr, nullptr, D, O, c, hc, false, ow});
+                    h.mu.back().key = pkey(mi, mj, 2);
                 };
                 if (mi < mj) { // A·P: ×2 + h.c.
                     h.mu_dots.push_back(matmul(dp.cre[0][s], dp.cre[0][t]));
@@ -254,7 +270,9 @@ CompH build_comp(const RenormBlock& Lb,
                 const DenseMatrix* d = &h.mu_dots.back();
                 const int ow = qops_s_term_owner(Lb.e.orbs[a], s); // keyed: reads stored cre(a,s)
                 h.mu.push_back({cre, d, nullptr, nullptr, 1.0, false, true, ow});
+                h.mu.back().key = skey(Lb.e.orbs[a], s, 3);
                 h.mu.push_back({cre, d, nullptr, nullptr, 1.0, true, true, ow});
+                h.mu.back().key = skey(Lb.e.orbs[a], s, 3);
             }
         // S^Lb · a†^c1  (the S_p term, coeff −1): OL = raw Lb.S[c1], OC1 = a†_c1·oP, odd=true.
         // KEYED owner (not round-robin): the term reads the stored S(c1,s) VALUES, so it must sit
@@ -265,7 +283,9 @@ CompH build_comp(const RenormBlock& Lb,
             const DenseMatrix* d = &h.mu_dots.back();
             const int ow = qops_s_term_owner(c1, s);
             h.mu.push_back({S, d, nullptr, nullptr, -1.0, false, true, ow});
+            h.mu.back().key = skey(c1, s, 3);
             h.mu.push_back({S, d, nullptr, nullptr, -1.0, true, true, ow});
+            h.mu.back().key = skey(c1, s, 3);
         }
         if (sys_dot_comp)
             emit_dot_comp(Lb, c1, dpc1, /*sys=*/true);
@@ -288,14 +308,19 @@ CompH build_comp(const RenormBlock& Lb,
                             h.mu_dots.push_back(comp_P(dpc1, ints, gi, gj, s, t));
                             const DenseMatrix* Pd = &h.mu_dots.back();
                             h.mu.push_back({A, Pd, nullptr, nullptr, 2.0, false, false, ow});
+                            h.mu.back().key = pkey(mi, mj, 2);
                             h.mu.push_back({A, Pd, nullptr, nullptr, 2.0, true, false, ow});
+                            h.mu.back().key = pkey(mi, mj, 2);
                         }
                         const BlockSparseOp* B = &Lb.B.m.at(k);
                         h.mu_dots.push_back(comp_Q(dpc1, ints, gi, gj, s, t));
                         const DenseMatrix* Qd = &h.mu_dots.back();
                         h.mu.push_back({B, Qd, nullptr, nullptr, 1.0, false, false, ow});
-                        if (mi < mj)
+                        h.mu.back().key = pkey(mi, mj, 2);
+                        if (mi < mj) {
                             h.mu.push_back({B, Qd, nullptr, nullptr, 1.0, true, false, ow});
+                            h.mu.back().key = pkey(mi, mj, 2);
+                        }
                     }
     }
     // env mirror: c2↔Rb internal coupling. O^R reuses Rb's STORED cre/S/A/B (disk-streamable); env is
@@ -311,7 +336,9 @@ CompH build_comp(const RenormBlock& Lb,
                 const DenseMatrix* d = &h.mu_dots.back();
                 const int ow = qops_s_term_owner(Rb.e.orbs[a], s); // keyed: reads stored cre(a,s)
                 h.mu.push_back({nullptr, nullptr, d, cre, 1.0, false, false, ow});
+                h.mu.back().key = skey(Rb.e.orbs[a], s, 3);
                 h.mu.push_back({nullptr, nullptr, d, cre, 1.0, true, false, ow});
+                h.mu.back().key = skey(Rb.e.orbs[a], s, 3);
             }
         for (int s = 0; s < 2; ++s) { // keyed owner — see the sys S(c1) coupling above
             const BlockSparseOp* S = &Rb.S.m.at({c2, s});
@@ -319,7 +346,9 @@ CompH build_comp(const RenormBlock& Lb,
             const DenseMatrix* d = &h.mu_dots.back();
             const int ow = qops_s_term_owner(c2, s);
             h.mu.push_back({nullptr, nullptr, d, S, 1.0, false, false, ow});
+            h.mu.back().key = skey(c2, s, 3);
             h.mu.push_back({nullptr, nullptr, d, S, 1.0, true, false, ow});
+            h.mu.back().key = skey(c2, s, 3);
         }
         if (env_dot_comp)
             emit_dot_comp(Rb, c2, dpc2, /*sys=*/false);
@@ -338,14 +367,19 @@ CompH build_comp(const RenormBlock& Lb,
                             h.mu_dots.push_back(comp_P(dpc2, ints, gi, gj, s, t));
                             const DenseMatrix* Pd = &h.mu_dots.back();
                             h.mu.push_back({nullptr, nullptr, Pd, A, 2.0, false, false, ow});
+                            h.mu.back().key = pkey(mi, mj, 2);
                             h.mu.push_back({nullptr, nullptr, Pd, A, 2.0, true, false, ow});
+                            h.mu.back().key = pkey(mi, mj, 2);
                         }
                         const BlockSparseOp* B = &Rb.B.m.at(k);
                         h.mu_dots.push_back(comp_Q(dpc2, ints, gi, gj, s, t));
                         const DenseMatrix* Qd = &h.mu_dots.back();
                         h.mu.push_back({nullptr, nullptr, Qd, B, 1.0, false, false, ow});
-                        if (mi < mj)
+                        h.mu.back().key = pkey(mi, mj, 2);
+                        if (mi < mj) {
                             h.mu.push_back({nullptr, nullptr, Qd, B, 1.0, true, false, ow});
+                            h.mu.back().key = pkey(mi, mj, 2);
+                        }
                     }
     }
     // a†_i^S · S_i^E + h.c.   (i ∈ sys). KEYED owner (qops_s_term_owner, not round-robin): the
@@ -356,11 +390,23 @@ CompH build_comp(const RenormBlock& Lb,
     // would have cut — collectives never key on the µ list (σ/diag are element-wise allreduces).
     for (int i : h.sys.orbs)
         for (int s = 0; s < 2; ++s)
-            emit(h.sys.cre.at({i, s}).facs, h.env.S.at({i, s}).facs, +1.0, true, true, qops_s_term_owner(i, s));
+            emit(h.sys.cre.at({i, s}).facs,
+                 h.env.S.at({i, s}).facs,
+                 +1.0,
+                 true,
+                 true,
+                 qops_s_term_owner(i, s),
+                 skey(i, s, 1));
     // −(S_i^S · a†_i^E + h.c.)   (i ∈ env) — same keyed owner (see above).
     for (int i : h.env.orbs)
         for (int s = 0; s < 2; ++s)
-            emit(h.sys.S.at({i, s}).facs, h.env.cre.at({i, s}).facs, -1.0, true, true, qops_s_term_owner(i, s));
+            emit(h.sys.S.at({i, s}).facs,
+                 h.env.cre.at({i, s}).facs,
+                 -1.0,
+                 true,
+                 true,
+                 qops_s_term_owner(i, s),
+                 skey(i, s, 1));
     // 2-index family (dynamic NC/CN). NC: normal A,B on sys, complementary P,Q on env,
     // indexed by sys orbitals (k_sys² terms). CN: flip — complementary P,Q on sys, normal
     // A,B on env, indexed by env orbitals (k_env² terms). Pick the shorter block.
@@ -384,9 +430,9 @@ CompH build_comp(const RenormBlock& Lb,
                             const std::array<int, 4> k{i, j, s, t};
                             const int ow = qops_pair_owner(mi, mj);
                             if (mi < mj) // A⊗P: A_pp=P_pp=0 → strict off-diagonal only, ×2 + h.c.
-                                emit(Asf.at(k).facs, Aef.at(k).facs, +2.0, false, true, ow);
+                                emit(Asf.at(k).facs, Aef.at(k).facs, +2.0, false, true, ow, pkey(mi, mj, 0));
                             // B⊗Q: off-diagonal with h.c. (covers (q,p)); diagonal once without h.c.
-                            emit(Bsf.at(k).facs, Bef.at(k).facs, +1.0, false, mi < mj, ow);
+                            emit(Bsf.at(k).facs, Bef.at(k).facs, +1.0, false, mi < mj, ow, pkey(mi, mj, 0));
                         }
         };
     if (sys_normal) // normal A,B on sys; complementary P,Q on env

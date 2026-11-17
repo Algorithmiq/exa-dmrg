@@ -89,6 +89,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     gpu_res_prof_seconds(s.rg);
     gpu_res_prof_hpsplit(s.hp);
     s.mvf = gpu_comp_gemm_flops();
+    gpu_comp_gemm_flops_by_family(s.mvff);
     s.gwf = gpu_res_gemm_flops();
     for (int i = 0; i < 5; ++i)
         s.fpq[i] = t.fpq_rg[i];
@@ -116,14 +117,18 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.csg_f[4] = cprof_get("compSg/form/zero");
     s.csg_f[5] = cprof_get("compSg/form/residual");
     comps_form_counts(s.csg_c);
+    comps_form_work(s.csw);
     s.b_asm = cprof_get("build/assembly");
     s.b_fpq = cprof_get("build/formPQ");
     s.b_fp1 = cprof_get("formPQ/pass1");
     s.fq_prep = cprof_get("formPQ/prep");
     s.fq_cmp = cprof_get("formPQ/complete");
+    s.ab_load = cprof_get("ooc/ab-load");
+    s.ab_up = cprof_get("ooc/ab-upload");
     s.fq_wait = cprof_get("formPQ/ooc-wait");
     s.fq_desc = cprof_get("formPQ/wdesc");
     s.fq_zero = cprof_get("formPQ/slab-zero");
+    s.fq_zalloc = cprof_get("formPQ/slab-zero/alloc");
     s.fq_form = cprof_get("formPQ/form");
     s.fq_copy = cprof_get("formPQ/own-copy");
     s.fq_vote = cprof_get("formPQ/vote");
@@ -157,6 +162,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.g_hyd = cprof_get("grow/hydrate_cd");
     s.g_reh = cprof_get("grow/cd-rehydrate");
     s.b_hyd = cprof_get("bond/hydrate_cd");
+    s.cd_stream = cprof_get("cd/stream");
     s.cd_lay = cprof_get("cd/layout (host)");
     s.cd_alloc = cprof_get("cd/alloc (zero)");
     s.cd_fill = cprof_get("cd/fill (owner H2D)");
@@ -165,6 +171,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.cd_wait = cprof_get("bond/hydrate_cd-wait");
     s.csg_skew = cprof_get("compSg/skew-issue");
     s.csg_fimb = cprof_get("compSg/form-imbalance");
+    s.csg_floss = cprof_get("compSg/form-loss");
     s.formed_pk = static_cast<double>(gpu_bs_formed_peak_bytes());
     s.sh_pk = cprof_get("bsmerge/pack");
     s.sh_xf = cprof_get("bsmerge/xfer");
@@ -244,11 +251,14 @@ void prof_emit_summary(const char *label,
     // Per-rank phase imbalance: the spread of each phase's wall time across ranks. The phase whose
     // spread is largest is the one that makes the ranks arrive at the next bond apart — the skew
     // the bond's first blocking collective then absorbs. A collective: every rank reaches it.
-    constexpr int kImb = 9;
+    // The matvec's GEMM time (device, no waiting in it) shows how evenly the terms are spread; the
+    // phase walls above it end in collectives and come out level.
+    constexpr int kImb = 10;
     double imb_v[kImb] = {dl(a.build, b.build),
                           dl(a.b_fpq, b.b_fpq),
                           dl(a.b_csfg, b.b_csfg),
                           dl(a.mv, b.mv),
+                          dl(a.bs[2], b.bs[2]),
                           dl(a.dec, b.dec),
                           dl(a.grow, b.grow),
                           dl(a.pred, b.pred),
@@ -264,12 +274,79 @@ void prof_emit_summary(const char *label,
         qops_allreduce_min_doubles(imb_min, kImb);
     }
     if (rank == 0 && np > 1) {
-        const char *nm[kImb] =
-            {"build", "formPQ", "compS", "matvec", "decimate", "grow", "predict", "ooc-save-wait", "ooc-load"};
+        const char *nm[kImb] = {"build",
+                                "formPQ",
+                                "compS",
+                                "matvec",
+                                "matvec-gemm",
+                                "decimate",
+                                "grow",
+                                "predict",
+                                "ooc-save-wait",
+                                "ooc-load"};
         std::fprintf(stderr, "  [imbalance] per-rank phase wall min/here/max (s):");
         for (int i = 0; i < kImb; ++i)
             std::fprintf(stderr, " %s %.0f/%.0f/%.0f ·", nm[i], imb_min[i], imb_v[i], imb_max[i]);
         std::fprintf(stderr, "\n");
+    }
+    // Matvec work per rank: the GEMM flops this rank's term share executed, min/mean/max over the
+    // ranks — the work behind the arrival skew the σ reduce waits for. Split by the operand family
+    // of each GEMM when the plan carries tags (profiling >= 3). Collective: every rank reaches it.
+    if (np > 1) {
+        double w[9], wmin[9], wmax[9], wsum[9];
+        w[0] = dl(a.mvf, b.mvf);
+        for (int i = 0; i < 8; ++i)
+            w[i + 1] = dl(a.mvff[i], b.mvff[i]);
+        for (int i = 0; i < 9; ++i)
+            wmin[i] = wmax[i] = wsum[i] = w[i];
+        qops_allreduce_min_doubles(wmin, 9);
+        qops_allreduce_max_doubles(wmax, 9);
+        qops_allreduce_sum(wsum, 9);
+        if (rank == 0) {
+            std::fprintf(stderr,
+                         "  [mvload] matvec GEMM work per rank min/mean/max (Tflop): %.0f/%.0f/%.0f",
+                         wmin[0] / 1e12,
+                         wsum[0] / np / 1e12,
+                         wmax[0] / 1e12);
+            const char *fname[8] = {"a", "A", "B", "S", "P", "Q", "H", "?"};
+            for (int i = 0; i < 8; ++i)
+                if (wsum[i + 1] > 0.0)
+                    std::fprintf(stderr,
+                                 " · %s %.0f/%.0f/%.0f",
+                                 fname[i],
+                                 wmin[i + 1] / 1e12,
+                                 wsum[i + 1] / np / 1e12,
+                                 wmax[i + 1] / 1e12);
+            std::fprintf(stderr, "\n");
+        }
+    }
+    // comp-S forming work per rank by source class (A/B, cre/des, S, replicated), min/mean/max over
+    // the ranks — what the slab collectives' forming spread comes from. Collective.
+    if (np > 1) {
+        double w[5], wmin[5], wmax[5], wsum[5];
+        w[0] = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            w[i + 1] = dl(a.csw[i], b.csw[i]);
+            w[0] += w[i + 1];
+        }
+        for (int i = 0; i < 5; ++i)
+            wmin[i] = wmax[i] = wsum[i] = w[i];
+        qops_allreduce_min_doubles(wmin, 5);
+        qops_allreduce_max_doubles(wmax, 5);
+        qops_allreduce_sum(wsum, 5);
+        if (rank == 0) {
+            const char *cname[5] = {"total", "A/B", "cre/des", "S", "replicated"};
+            std::fprintf(stderr, "  [csload] comp-S forming work per rank min/mean/max (G elem)");
+            for (int i = 0; i < 5; ++i)
+                std::fprintf(stderr,
+                             "%s %s %.3g/%.3g/%.3g",
+                             i ? " ·" : ":",
+                             cname[i],
+                             wmin[i] / 1e9,
+                             wsum[i] / np / 1e9,
+                             wmax[i] / 1e9);
+            std::fprintf(stderr, "\n");
+        }
     }
     // Aggregate device-GEMM throughput: sum each rank's flop-rate → TOTAL across all GPUs; /np →
     // per-GPU average (read efficiency vs the ~19.5 TFLOPS A100 FP64 peak directly). Three figures:
@@ -454,6 +531,11 @@ void prof_emit_summary(const char *label,
         const double bw = dl(a.cd_wait, b.cd_wait);
         if (bw > 0.05)
             row(0, "hydrate_cd wait (pre-build)", "[IO]", bw, "");
+        // A streamed region is filled slice by slice while the matvec setup reads it (part of the
+        // matvec row below).
+        const double bs = dl(a.cd_stream, b.cd_stream);
+        if (bs > 0.05)
+            row(0, "cre/des stream (in matvec)", "[IO]", bs, "");
     }
     row(0, "build", "[CPU]", d_build, "");
     // formPQ (on-demand block-P/Q forming): the wastack executor's device
@@ -493,6 +575,7 @@ void prof_emit_summary(const char *label,
     kid(4, "vote (arrival rendezvous)", "[skew]", dl(a.fq_vote, b.fq_vote));
     kid(4, "form (per-slab call)", "[GPU·CPU]", dl(a.fq_form, b.fq_form));
     kid(4, "slab-zero (memset)", "[GPU]", dl(a.fq_zero, b.fq_zero));
+    kid(6, "scratch re-alloc (device sync)", "[GPU]", dl(a.fq_zalloc, b.fq_zalloc));
     kid(4, "own-copy (D2D)", "[GPU]", dl(a.fq_copy, b.fq_copy));
     kid(4,
         "(other)",
@@ -636,6 +719,7 @@ void prof_emit_summary(const char *label,
         // Not wall-time shares of the parent: the rank-to-rank spread each slab collective absorbs.
         kid(4, "issue skew Σ(max−min)", "[skew]", dl(a.csg_skew, b.csg_skew));
         kid(4, "form imbalance Σmax−Σmin", "[skew]", dl(a.csg_fimb, b.csg_fimb));
+        kid(4, "form loss Σ(max−mean)", "[skew]", dl(a.csg_floss, b.csg_floss));
         kid(4,
             "(other)",
             "[CPU]",
@@ -803,10 +887,13 @@ void prof_emit_summary(const char *label,
     row(0, "predict", "[CPU]", dl(a.pred, b.pred), "");
     // ooc [IO] — disk save + load (async residual: the wait NOT hidden behind
     // compute)
-    const double d_os = dl(a.os, b.os), d_ol = dl(a.ol, b.ol);
-    row(0, "ooc", "[IO]", d_os + d_ol, "");
+    // The A/B spill of the block a bond does not grow is read back before its solve, synchronously.
+    const double d_os = dl(a.os, b.os), d_ol = dl(a.ol, b.ol), d_ab = dl(a.ab_load, b.ab_load);
+    row(0, "ooc", "[IO]", d_os + d_ol + d_ab, "");
     kid(2, "save", "[IO]", d_os);
     kid(2, "load", "[IO]", d_ol);
+    kid(2, "A/B spill read (before the solve)", "[IO]", d_ab);
+    kid(4, "upload (H2D)", "[IO]", dl(a.ab_up, b.ab_up));
     if (deep) { // profiling=3: grow host-prep breakdown + glibc arena
                 // fragmentation
         std::fprintf(stderr,
@@ -829,6 +916,7 @@ void prof_emit_summary(const char *label,
                          mi.retained_mb);
     }
     sweep_vram2_report_and_reset();
+    arrival_report_and_reset();
     // Per-collective ledger last: the rows above say how long a phase took, this says how much of
     // that was wire time, how much was waiting for the slowest rank, and what the link delivered.
     comm_ledger_report();
@@ -846,6 +934,66 @@ void sweep_vram2_note(const double mb[9]) {
     g_v2free = g_v2free < 0 ? mb[8] : std::min(g_v2free, mb[8]);
     g_v2any = true;
 }
+namespace {
+double g_arr_last = -1.0;                // time of the last mark (< 0: no open interval)
+double g_arr_step[kArrSteps] = {};       // this bond's step times on this rank
+double g_arr_excess[kArrSteps + 1] = {}; // Σ over the bonds of (max − mean), last entry the total
+int g_arr_bonds = 0;
+} // namespace
+
+void arrival_reset() {
+    if (!cprof_on() || qops_mpi().size <= 1)
+        return;
+    g_arr_last = cprof_now();
+    for (double &v : g_arr_step)
+        v = 0.0;
+}
+void arrival_mark(int step) {
+    if (g_arr_last < 0.0)
+        return;
+    const double t = cprof_now();
+    g_arr_step[step] += t - g_arr_last;
+    g_arr_last = t;
+}
+void arrival_settle() {
+    if (!cprof_on() || qops_mpi().size <= 1)
+        return;
+    const bool open = g_arr_last >= 0.0;
+    if (open)
+        arrival_mark(kArrBuild);
+    double v[kArrSteps + 1], mx[kArrSteps + 1], sm[kArrSteps + 1];
+    v[kArrSteps] = 0.0;
+    for (int i = 0; i < kArrSteps; ++i) {
+        v[i] = open ? g_arr_step[i] : 0.0;
+        v[kArrSteps] += v[i];
+    }
+    for (int i = 0; i <= kArrSteps; ++i)
+        mx[i] = sm[i] = v[i];
+    qops_allreduce_max_doubles(mx, kArrSteps + 1);
+    qops_allreduce_sum(sm, kArrSteps + 1);
+    for (int i = 0; i <= kArrSteps; ++i)
+        g_arr_excess[i] += mx[i] - sm[i] / qops_mpi().size;
+    g_arr_bonds += mx[kArrSteps] > 0.0 ? 1 : 0;
+    g_arr_last = -1.0;
+}
+void arrival_report_and_reset() {
+    if (g_arr_bonds > 0 && qops_mpi().rank == 0)
+        std::fprintf(stderr,
+                     "    [arrival] latest rank's excess over the mean, sum over %d bonds (s): saves %.1f · "
+                     "malloc_trim %.1f · pre-solve (warm start, A/B load) %.1f · bond start (cre/des issue, block "
+                     "loads) %.1f · build to vote %.1f · all steps %.1f\n",
+                     g_arr_bonds,
+                     g_arr_excess[kArrSave],
+                     g_arr_excess[kArrTrim],
+                     g_arr_excess[kArrPre],
+                     g_arr_excess[kArrStart],
+                     g_arr_excess[kArrBuild],
+                     g_arr_excess[kArrSteps]);
+    for (double &v : g_arr_excess)
+        v = 0.0;
+    g_arr_bonds = 0;
+}
+
 void sweep_vram2_report_and_reset() {
     if (g_v2any && qops_mpi().rank == 0)
         std::fprintf(stderr,

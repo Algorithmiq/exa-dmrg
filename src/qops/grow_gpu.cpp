@@ -529,8 +529,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // Make slab j's buffer live (zeroed); the slot it takes belonged to slab j-2, which must be
     // complete by then (the two-slab chunk cut guarantees it is). A rank whose recipe never
     // touched slab j-2 still owes the collective its zero contribution, so that slab is given a
-    // buffer, begun and drained here before its slot is reused. Begins stay in slab order on every
-    // rank (the completion loop below also begins in slab order), so the collectives match.
+    // buffer, begun and drained here before its slot is reused. The collectives match only if
+    // every rank begins them in slab order, so every slab before j-2 that has not begun yet (a
+    // rank whose first chunk already reaches far into the S keys) begins first, in order.
     std::function<void(int)> sh_ensure = [&](int j) {
         ShSlab& sl = shs[static_cast<std::size_t>(j)];
         if (sl.buf)
@@ -538,11 +539,13 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         if (j >= 2) {
             ShSlab& prev = shs[static_cast<std::size_t>(j) - 2];
             if (!prev.drained) {
-                if (!prev.buf)
-                    sh_ensure(j - 2);
-                if (!prev.begun) {
-                    prev.ticket = gpu_allreduce_region_begin(prev.buf, static_cast<std::size_t>(prev.len));
-                    prev.begun = true;
+                for (int t = 0; t <= j - 2; ++t) {
+                    ShSlab& st = shs[static_cast<std::size_t>(t)];
+                    if (st.begun)
+                        continue;
+                    sh_ensure(t);
+                    st.ticket = gpu_allreduce_region_begin(st.buf, static_cast<std::size_t>(st.len));
+                    st.begun = true;
                 }
                 sh_drain(j - 2);
             }
@@ -578,9 +581,14 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 cs.push_back(static_cast<int>(m.data().size()));
             }
         };
-        for (const SContrib& c : recipe)
+        // A stub source (another rank's cre/des or A/B) holds no values here: it resolves through
+        // the chain (stash, regions) at execution or is never executed, never by an upload.
+        for (const SContrib& c : recipe) {
+            if (c.src->shell())
+                continue;
             for (int x = 0; x < c.src->nblocks(); ++x)
                 add(c.src->blk[x]);
+        }
         for (int b = 0; b < n_dot_states(); ++b)
             for (int j = 0; j < C.slice[b].nblocks(); ++j)
                 add(C.slice[b].blk[j]);
@@ -1497,6 +1505,7 @@ namespace {
 // Counters of the comp-S stack former for the profile's forming rows (contract in
 // dotblocks.hpp): the phase times only mean something next to the volume they moved.
 double g_csf_cnt[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+double g_csf_work[4] = {0, 0, 0, 0}; // this rank's comp-S forming work by source class (comps_form_work)
 // Repack the PROJECTED map (from form_and_project_facs_gpu, keyed {family, i,s,0,0}) into the {i,s}
 // renormalized-S map (family 3 = S), with an empty block for any (external i, spin s) absent.
 std::map<std::array<int, 2>, BlockSparseOp> comp_S_repack_proj(std::map<std::array<int, 5>, BlockSparseOp>& raw,
@@ -1585,6 +1594,10 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
 void comps_form_counts(double out[8]) {
     for (int i = 0; i < 8; ++i)
         out[i] = g_csf_cnt[i];
+}
+void comps_form_work(double out[4]) {
+    for (int i = 0; i < 4; ++i)
+        out[i] = g_csf_work[i];
 }
 
 std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
@@ -1754,7 +1767,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // sweep) under otherwise identical conditions — the two profile rows then compare directly.
     static long s_call = 0;
     const int s_mode = qops_cfg().s_complete;
-    const bool s_directed = (s_mode == 1 || (s_mode == 2 && (s_call++ & 1) != 0)) && qops_nccl_node_available();
+    const bool s_directed = (s_mode == 1 || (s_mode == 2 && (s_call++ & 1) != 0)) && qops_node_directed_ok();
     // Directed completion (see config s_complete): only ONE rank ever reads a key's values
     // (qops_s_term_owner — the same map build_comp keys the µ S-coupling terms by), so grouping
     // the keys by their owner's HOST makes every slab the property of a single host. Its
@@ -1794,6 +1807,33 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     for (std::size_t si = 0; si < slabs.size(); ++si)
         for (const RKey& rk : slabs[si].keys)
             keySlab[*rk.key] = static_cast<int>(si);
+    // This rank's share of the forming by source class (A/B, cre/des, S, replicated), each
+    // contribution counted with the elements of the region slot it is formed into.
+    {
+        std::map<std::pair<std::array<int, 2>, int>, double> slot_el;
+        for (const auto& kv : layout)
+            for (const Slot& sl : kv.second)
+                slot_el[{kv.first, sl.did}] += static_cast<double>(sl.rows) * sl.cols;
+        std::unordered_map<const BlockSparseOp*, int> cls;
+        for (const auto& kv : X.A.m)
+            cls.emplace(&kv.second, 0);
+        for (const auto& kv : X.B.m)
+            cls.emplace(&kv.second, 0);
+        for (std::size_t a = 0; a < X.e.orbs.size(); ++a)
+            for (int s = 0; s < 2; ++s) {
+                if (a < X.cre.size())
+                    cls.emplace(&X.cre[a][s], 1);
+                if (a < X.des.size())
+                    cls.emplace(&X.des[a][s], 1);
+            }
+        for (const auto& kv : X.S.m)
+            cls.emplace(&kv.second, 2);
+        for (const SContrib& c : recipe) {
+            const auto it = cls.find(c.src);
+            const auto sz = slot_el.find({{c.key[0], c.key[1]}, c.did});
+            g_csf_work[it == cls.end() ? 3 : it->second] += sz == slot_el.end() ? 0.0 : sz->second;
+        }
+    }
     std::vector<std::vector<SContrib>> bySlab(slabs.size());
     for (const SContrib& c : recipe) {
         const auto it = keySlab.find({c.key[0], c.key[1]});
@@ -1873,7 +1913,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     for (const auto& kv : X.B.m)
         src_AB.insert(&kv.second);
     auto finish_slab = [&](const RSlab& sb, double* base) {
-        if (directed && base)
+        if (directed && base && sb.host == qops_node_leader(qops_mpi().rank))
             gpu_bcast_region_node(base, static_cast<std::size_t>(sb.len));
     };
     // Queue one completed slab's OWNED keys to the download lane. Only qops_s_term_owner(i,s)'s
@@ -2456,12 +2496,13 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     if (qops_mpi().size > 1 && cprof_on() && !slabs.empty()) {
         // Two small vector reductions per call: the per-slab issue-time spread and the forming
         // spread across ranks, reported as sums over the call's slabs.
-        std::vector<double> imax(t_issue), imin(t_issue), fmax(t_form), fmin(t_form);
+        std::vector<double> imax(t_issue), imin(t_issue), fmax(t_form), fmin(t_form), fsum(t_form);
         qops_allreduce_max_doubles(imax.data(), imax.size());
         qops_allreduce_min_doubles(imin.data(), imin.size());
         qops_allreduce_max_doubles(fmax.data(), fmax.size());
         qops_allreduce_min_doubles(fmin.data(), fmin.size());
-        double skew = 0.0, worst = 0.0, f_here = 0.0, f_max = 0.0, f_min = 0.0;
+        qops_allreduce_sum(fsum.data(), fsum.size());
+        double skew = 0.0, worst = 0.0, f_here = 0.0, f_max = 0.0, f_min = 0.0, f_mean = 0.0;
         for (std::size_t i = 0; i < slabs.size(); ++i) {
             const double d = imax[i] - imin[i];
             skew += d;
@@ -2469,6 +2510,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
             f_here += t_form[i];
             f_max += fmax[i];
             f_min += fmin[i];
+            f_mean += fsum[i] / qops_mpi().size;
         }
         double ur[4] = {static_cast<double>(call_unres),
                         -static_cast<double>(call_unres),
@@ -2481,6 +2523,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         qops_allreduce_max_doubles(uf, 4); // the worst rank's split by source identity
         cprof_add("compSg/skew-issue", skew);
         cprof_add("compSg/form-imbalance", f_max - f_min);
+        cprof_add("compSg/form-loss", f_max - f_mean); // what the slab collectives wait on average
         if (prof_level() >= 3 && qops_mpi().rank == 0)
             std::fprintf(stderr,
                          "    [compS-skew] %zu slabs · issue spread Σ(max−min) %.2f s · worst %.0f ms"

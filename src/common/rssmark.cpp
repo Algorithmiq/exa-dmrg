@@ -135,6 +135,40 @@ void heap_split(char *buf, std::size_t n) {
     malloc_summary(buf, n);
 }
 
+// The largest resident mapping kinds of this process (anonymous, [heap], a file or device by its
+// base name — the NVIDIA driver's included) from /proc/self/smaps: where the RSS sits when the
+// heap split does not account for it.
+void smaps_top(char *buf, std::size_t n) {
+    buf[0] = '\0';
+    std::FILE *f = std::fopen("/proc/self/smaps", "r");
+    if (!f)
+        return;
+    std::map<std::string, double> kb;
+    std::string cur = "anon";
+    char line[1024];
+    while (std::fgets(line, sizeof line, f)) {
+        const char *sp = std::strchr(line, ' ');
+        const char *dash = std::strchr(line, '-');
+        const char *colon = std::strchr(line, ':');
+        if (sp && dash && dash < sp && (!colon || colon > sp)) { // mapping header
+            char path[1024] = "";
+            std::sscanf(line, "%*s %*s %*s %*s %*s %1023[^\n]", path);
+            const char *base = std::strrchr(path, '/');
+            cur = path[0] == '\0' ? "anon" : (base ? base + 1 : path);
+        }
+        else if (std::strncmp(line, "Rss:", 4) == 0)
+            kb[cur] += std::atof(line + 4);
+    }
+    std::fclose(f);
+    std::size_t len = 0;
+    for (const auto &e : sorted(kb)) {
+        if (len + 48 >= n || e.second < 65536.0)
+            break;
+        len += static_cast<std::size_t>(
+            std::snprintf(buf + len, n - len, "%s%s %.1f GB", len ? " · " : "", e.first.c_str(), e.second / 1048576.0));
+    }
+}
+
 void sampler_loop() {
     SamplerState &S = st();
     std::unique_lock<std::mutex> lk(S.mu);
@@ -171,15 +205,17 @@ void sampler_loop() {
             std::_Exit(3);
         }
         if (S.alarm_next > 0 && rss >= static_cast<double>(S.alarm_next)) {
-            char hs[96];
+            char hs[96], mt[320];
             heap_split(hs, sizeof hs);
+            smaps_top(mt, sizeof mt);
             std::fprintf(stderr,
-                         "[rss-alarm] %s b=%d phase=%s rss=%.0fMB %s\n",
+                         "[rss-alarm] %s b=%d phase=%s rss=%.0fMB %s · smaps %s\n",
                          S.tag.c_str(),
                          b,
                          path.c_str(),
                          rss,
-                         hs);
+                         hs,
+                         mt);
             std::fflush(stderr);
             while (static_cast<double>(S.alarm_next) <= rss)
                 S.alarm_next += 20000;

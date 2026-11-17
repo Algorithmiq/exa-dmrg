@@ -1,0 +1,79 @@
+"""Checkpoint continuation (`set_checkpoint` -> `trial_isometries`), N2/STO-3G at M = 24.
+
+A run split after a forward half continues from the system chain with a backward half, one split
+after a backward half from the environment chain with a forward half. Both must end on the
+uninterrupted run's energy: the blocks are rebuilt from the same isometries, and the only change
+is the Davidson start of the first resumed bond.
+"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import requires_engine
+
+FCIDUMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "n2_sto3g.fcidump")
+M = 24
+
+
+@requires_engine
+class CheckpointResume(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from pyscf import ao2mo
+        from pyscf.tools import fcidump
+
+        d = fcidump.read(FCIDUMP)
+        norb = int(d["NORB"])
+        cls.args = (
+            np.ascontiguousarray(d["H1"]),
+            np.ascontiguousarray(ao2mo.restore(1, d["H2"], norb)),
+            float(d["ECORE"]),
+            int(d["NELEC"]),
+            int(d["MS2"]),
+        )
+        cls.tmp = tempfile.TemporaryDirectory()
+        s = cls.session("ref")
+        cls.e_ref, _ = s.compute(M, 4)
+        s.cleanup()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    @classmethod
+    def session(cls, tag):
+        import _dmrg_qops
+
+        return _dmrg_qops.Dmrg(*cls.args, gpu=True, ooc=True, scratch_dir=os.path.join(cls.tmp.name, "scr_" + tag))
+
+    def split(self, first, side):
+        """`first` sweeps with checkpoints, then the remaining 4 - first from the saved chain."""
+        chain = os.path.join(self.tmp.name, "chain_" + side)
+        a = self.session("a_" + side)
+        a.set_checkpoint(chain)
+        a.compute(M, first)
+        a.cleanup()
+        with open(os.path.join(chain, "chain.txt")) as f:
+            self.assertEqual(f.read().split()[3], side)
+        b = self.session("b_" + side)
+        e, _ = b.trial_isometries(chain, M, 4 - first)
+        self.assertEqual(b.sweeps_done(), 4 - first)
+        b.cleanup()
+        return e
+
+    def test_system_chain(self):
+        # After the forward sweep 3: the system chain, continued by the backward sweep 4.
+        self.assertAlmostEqual(self.split(3, "sys"), self.e_ref, delta=1e-9)
+
+    def test_environment_chain(self):
+        # After the backward sweep 2: the environment chain, continued by sweeps 3 and 4.
+        self.assertAlmostEqual(self.split(2, "env"), self.e_ref, delta=1e-9)
+
+
+if __name__ == "__main__":
+    unittest.main()

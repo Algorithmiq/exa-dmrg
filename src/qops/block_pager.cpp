@@ -1,13 +1,16 @@
 #include "qops/block_pager.hpp"
+#include "common/cprof.hpp"   // CProfScope -- the A/B read-back uploads
 #include "common/rssmark.hpp" // RssPhase
 
 #include <fcntl.h>  // open
 #include <unistd.h> // getpid, gethostname, read, write, close
 
+#include <algorithm>
 #include <cerrno>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <istream>
 #include <memory>
@@ -18,6 +21,8 @@
 #include <streambuf>
 #include <thread>
 
+#include "qops/cuda_gemm.hpp" // the staged upload lane of the A/B read-back
+#include "qops/mpi.hpp"       // share_root_entries: rank 0's directory, the visibility vote
 #include "qops/serialize.hpp"
 
 namespace dmrg {
@@ -71,7 +76,8 @@ std::string BlockPager::path(char side, int idx) const {
 }
 
 std::string BlockPager::path(const std::string& tag, int idx) const {
-    return (fs::path(dir_) / (tag + "_" + std::to_string(idx) + ".bin")).string();
+    const std::string& d = !root_dir_.empty() && shared_tag(tag) ? root_dir_ : dir_;
+    return (fs::path(d) / (tag + "_" + std::to_string(idx) + ".bin")).string();
 }
 
 bool BlockPager::has(const std::string& tag, int idx) const {
@@ -132,6 +138,36 @@ protected:
     }
 
     int sync() override { return !out_ || drain() ? 0 : -1; }
+
+    // A large request is read straight into the destination once the buffered bytes are used up:
+    // the operator payloads are most of every file, and the detour through the buffer copies each
+    // of them once more.
+    std::streamsize xsgetn(char* s, std::streamsize n) override {
+        std::streamsize got = 0;
+        while (got < n) {
+            const std::streamsize avail = egptr() - gptr();
+            if (avail > 0) {
+                const std::streamsize k = std::min(avail, n - got);
+                std::memcpy(s + got, gptr(), static_cast<std::size_t>(k));
+                gbump(static_cast<int>(k));
+                got += k;
+                continue;
+            }
+            if (n - got >= static_cast<std::streamsize>(kPagerBuf / 4)) {
+                ssize_t r;
+                do
+                    r = ::read(fd_, s + got, static_cast<std::size_t>(n - got));
+                while (r < 0 && errno == EINTR);
+                if (r <= 0)
+                    break;
+                got += r;
+                continue;
+            }
+            if (traits_type::eq_int_type(underflow(), traits_type::eof()))
+                break;
+        }
+        return got;
+    }
 
     int_type underflow() override {
         if (gptr() < egptr())
@@ -198,7 +234,36 @@ RenormBlock BlockPager::load(char side, int idx) const {
     return load_file(path(side, idx), "BlockPager::load", [](std::istream& is) { return read_renorm_block(is); });
 }
 
+void BlockPager::share_root_entries() {
+    if (qops_mpi().size <= 1)
+        return;
+    std::string root = dir_;
+    long long n = static_cast<long long>(root.size());
+    qops_bcast_bytes(&n, sizeof n);
+    root.resize(static_cast<std::size_t>(n));
+    qops_bcast_bytes(root.data(), root.size());
+    const std::string probe = (fs::path(root) / "share_probe").string();
+    if (qops_mpi().rank == 0) {
+        PagerFile f(probe, /*out=*/true);
+        if (!f.is_open() || !f.finish())
+            throw std::runtime_error("BlockPager: cannot write " + probe);
+    }
+    qops_barrier();
+    std::error_code ec;
+    int seen = fs::exists(probe, ec) ? 1 : 0;
+    qops_allreduce_min(seen);
+    qops_barrier(); // every rank has looked before the probe goes
+    if (qops_mpi().rank == 0)
+        fs::remove(probe, ec);
+    if (!seen)
+        return;
+    root_dir_ = root;
+    root_writer_ = qops_mpi().rank == 0;
+}
+
 void BlockPager::save_blockc(const std::string& tag, int idx, const BlockC& c) const {
+    if (!root_dir_.empty() && shared_tag(tag) && !root_writer_)
+        return; // rank 0 writes the shared copy
     save_file(path(tag, idx), "BlockPager::save_blockc", [&](std::ostream& os) { write_blockc(os, c); });
 }
 BlockC BlockPager::load_blockc(const std::string& tag, int idx) const {
@@ -288,37 +353,76 @@ std::size_t BlockPager::load_ab_device(char side,
     if (!fb.is_open())
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
     std::istream is(&fb);
+    // The values are read straight into two pinned buffers that take turns going to the device:
+    // no host operator is built, and the copies overlap the reads. A block larger than a buffer
+    // goes up on its own.
+    const std::size_t cap = gpu_upload_stage_doubles();
+    gpu_upload_stage_begin();
+    int sb = 0;
+    double* stage = gpu_upload_stage(sb);
+    std::size_t sfill = 0, sdev = cursor; // doubles in the current buffer / their device offset
+    auto flush = [&] {
+        CProfScope _u("ooc/ab-upload");
+        gpu_upload_stage_issue(sb, dev + sdev, sfill);
+        sb ^= 1;
+        stage = gpu_upload_stage(sb);
+        sfill = 0;
+        sdev = cursor;
+    };
     const auto n = rd_raw<std::int64_t>(is);
     for (std::int64_t i = 0; i < n; ++i) {
         const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
         std::array<int, 4> k;
         for (int e = 0; e < 4; ++e)
             k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
-        BlockSparseOp op = read_bsop(is); // full values -- ONE operator lives at a time
         const auto& store = fam == 1 ? b.A : b.B;
         const auto it = store.m.find(k);
         if (it == store.m.end())
             throw std::runtime_error("BlockPager: A/B spill key not in the block");
         const BlockSparseOp& stub = it->second;
-        if (stub.nblocks() != op.nblocks())
-            throw std::runtime_error("BlockPager: A/B spill block count differs from the stub");
-        for (int x = 0; x < op.nblocks(); ++x) {
-            const std::size_t nel = op.blk[x].data().size();
-            const std::size_t vel = static_cast<std::size_t>(stub.brows(x)) * static_cast<std::size_t>(stub.bcols(x));
-            if (nel != vel)
+        const std::int64_t nb = stream_bsop_values(is, [&](std::int64_t x, int rows, int cols, std::istream& in) {
+            if (x >= stub.nblocks() || rows != stub.brows(static_cast<int>(x))
+                || cols != stub.bcols(static_cast<int>(x)))
                 throw std::runtime_error("BlockPager: A/B spill block shape differs from the stub");
+            const std::size_t nel = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
             if (nel == 0)
-                continue; // an empty payload has no stable pointer to register
-            gpu_region_upload(dev + cursor, op.blk[x].data().data(), nel);
-            reg.register_resident(stub.blk[x].data().data(), cursor);
+                return; // an empty payload has no stable pointer to register
+            if (nel > cap) {
+                flush();
+                std::unique_ptr<double[]> tmp(new double[nel]);
+                in.read(reinterpret_cast<char*>(tmp.get()), static_cast<std::streamsize>(nel * sizeof(double)));
+                CProfScope _u("ooc/ab-upload");
+                gpu_region_upload(dev + cursor, tmp.get(), nel);
+                sdev = cursor + nel;
+            }
+            else {
+                if (sfill + nel > cap)
+                    flush();
+                in.read(reinterpret_cast<char*>(stage + sfill), static_cast<std::streamsize>(nel * sizeof(double)));
+                sfill += nel;
+            }
+            reg.register_resident(stub.blk[static_cast<std::size_t>(x)].data().data(), cursor);
             cursor += nel;
-        }
+        });
+        if (nb != stub.nblocks())
+            throw std::runtime_error("BlockPager: A/B spill block count differs from the stub");
     }
+    if (!is)
+        throw std::runtime_error("BlockPager: short read " + p);
+    flush();
+    CProfScope _u("ooc/ab-upload");
+    gpu_upload_stage_drain();
     return cursor;
 }
 
 bool BlockPager::has_ab(char side, int idx) const {
     return fs::exists(path(ab_tag(side), idx));
+}
+
+void BlockPager::remove(char side, int idx) const {
+    std::error_code ec;
+    fs::remove(path(side, idx), ec);
+    fs::remove(path(ab_tag(side), idx), ec);
 }
 
 // ---- AbWriter ---------------------------------------------------------------------------------

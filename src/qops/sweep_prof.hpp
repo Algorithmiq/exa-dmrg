@@ -62,6 +62,16 @@ std::size_t dbv_doubles(const DotBlockVec& v);
 void sweep_vram2_note(const double mb[9]);
 void sweep_vram2_report_and_reset();
 
+// Arrival probe (profiling, several ranks): every rank times the steps between the prediction's
+// share, the last collective all ranks leave together, and the next bond's P/Q forming vote, the
+// first one they meet again. At the vote the steps are compared across the ranks: the sum over the
+// bonds of (max − mean) per step is what the latest rank brings to the vote and the others wait for.
+enum ArrivalStep { kArrSave = 0, kArrTrim, kArrPre, kArrStart, kArrBuild, kArrSteps };
+void arrival_reset();
+void arrival_mark(int step); // closes `step`: the time since the previous mark
+void arrival_settle();       // collective: every rank calls it at the vote
+void arrival_report_and_reset();
+
 struct SweepTimers {
     double build = 0, mv = 0, decimate = 0, grow = 0, predict = 0;
     // Measurement-hook wall (the frozen sweep's per-bond RDM/observable evaluation) and its
@@ -89,16 +99,19 @@ struct ProfSnap {
     double meas = 0, msh = 0; // measurement hook total / its hydration share
     double bs[11] = {0}, rg[5] = {0}, hp[7] = {0};
     double mvf = 0, gwf = 0;       // cumulative FP64 GEMM flops: matvec (GpuCompBs) / grow (resident executor)
+    double mvff[8] = {0};          // matvec flops by operand family (profiling >= 3)
     double fpq[5] = {0}, fpqf = 0; // formPQ's executor share of rg[] / gwf (grow de-pollution)
     double fpq_sd = 0;             // mode-B would-be-stored P/Q doubles (this rank; [pqform] line)
     double csf[5] = {0}, csff = 0; // comp-S forming's executor share (build_comp capture)
     double b_sys = 0, b_env = 0, b_cS = 0, b_cPQ = 0, b_asm = 0, b_fpq = 0, b_fp1 = 0;
     double b_csm = 0;                // build/compS-merge (MPI: complete the partial matvec-S facs across ranks)
     double fq_prep = 0, fq_cmp = 0;  // formPQ host internals (sources+outs+W+layout / MPI completion)
+    double ab_load = 0, ab_up = 0;   // A/B spill read back per bond (spill → device) / its uploads
     double fq_wait = 0, fq_desc = 0; // formPQ: async-OOC save wait / wastack host descriptors+Wsub
     double g_hyd = 0;                // grow: distributed cre/des hydration windows (collective)
     double g_reh = 0;                // grow: cre/des region rebuilt after the solve released it
     double b_hyd = 0;                // per-bond solve-window cre/des hydration (device region)
+    double cd_stream = 0;            // the streamed cre/des region's slices (inside the matvec setup)
     // Hydration sub-phases. The completion's wall time is only interpretable once the layout walk,
     // the region zeroing, the owner uploads, the arrival skew and the transfer are separated.
     double cd_lay = 0, cd_alloc = 0, cd_fill = 0, cd_red = 0, cd_tr = 0;
@@ -109,7 +122,9 @@ struct ProfSnap {
                         // completion, waited for ahead of the build
     // comp-S arrival skew: per-slab issue-time spread across ranks (wall clock) and the spread of
     // the forming seconds — what each slab collective waits for beyond its wire time.
-    double csg_skew = 0, csg_fimb = 0;
+    double csg_skew = 0, csg_fimb = 0, csg_floss = 0;
+    double csw[4] = {0, 0, 0, 0}; // comp-S forming work by source class (comps_form_work)
+    double fq_zalloc = 0;         // formPQ slab-zero: the scratch (re)allocation share
     double formed_pk = 0;         // largest per-bond formed operator set (bytes) — streaming numerator
     double ks[4] = {0, 0, 0, 0};  // exec-kern split [zero|gather|reduce|accumulate]
     double mks[4] = {0, 0, 0, 0}; // matvec kern split [form|memsetU|memsetV|zeta]

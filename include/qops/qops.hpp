@@ -413,6 +413,19 @@ void qops_purge_block_keys(const RenormBlock& X);
 // host stores stay stubs permanently — the cre/des share leaves the host peak entirely.
 bool qops_cd_device_mode();
 void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd);
+// The solve window's cre/des region (collective): the whole union of L and R on the device, or --
+// when it is large and the config allows (cd_stream) -- only its layout, which the bond's matvec
+// streams (qops_cd_stream_run) and from which the grow of grow_src by grow_site keeps its need set.
+// True when the layout is kept for streaming.
+bool qops_cd_prepare(const RenormBlock* L,
+                     const RenormBlock* R,
+                     const RenormBlock* grow_src,
+                     int grow_site,
+                     GpuBondCtx& cd);
+// The kept layout as the whole region after all (a rolling forming reads its sources every apply);
+// the stream ends. Collective.
+void qops_cd_stream_full(GpuBondCtx& cd);
+void qops_cd_stream_end(); // drops the kept layout and the served mark
 // Complete a hydration that qops_hydrate_cd_device issued asynchronously. Must run before the
 // region's VALUES are read (the comp-S forming, the matvec plan); a no-op when nothing is pending.
 void qops_hydrate_cd_wait();
