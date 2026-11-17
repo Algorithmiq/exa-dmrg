@@ -1,9 +1,11 @@
 // Gate: the host grow from the forming recipes (grow_renorm_bs / grow_renorm_left_bs) equals the
-// dot-block grow (grow_renorm_bs_dotblocks / grow_renorm_left_bs_dotblocks) operator for operator,
-// cre/des, A, B, S and H, on both sides: once per bond from a common block, and along a whole chain
-// that each grow builds from its own blocks. P/Q formed from the grown A/B are compared with the
-// recursion's P/Q of the dot-block grow. With a device the GPU grow is compared as well. Deviation:
-// max |Δ| / max(1, max |ref|) per operator, the worst per family is printed and gated at 1e-12.
+// dense grow (grow_renorm / grow_renorm_left with the same truncation as a dense C: the dot-block
+// operators of build_sys/env_dotblocks, P/Q by their recursion, projected by dense GEMMs) operator
+// for operator, cre/des, A, B, S and H, on both sides: once per bond from a common block, and along
+// a whole chain that each grow builds from its own blocks. P/Q formed from the grown A/B are
+// compared with the recursion's P/Q of the dense grow. With a device the GPU grow is compared with
+// the recipe grow as well. Deviation: max |Δ| / max(1, max |ref|) per operator, the worst per family
+// is printed and gated at 1e-12.
 //
 // Usage: test_compop_grow_recipe <fcidump>
 
@@ -155,7 +157,7 @@ int main(int argc, char** argv) {
     const DenseMatrix none;
     const int Mmax = 24;
     const bool gpu = gpu_available();
-    Worst recipe_vs_dot, recipe_vs_gpu, chain;
+    Worst recipe_vs_dense, recipe_vs_gpu, chain;
 
     // One grow per bond and side from a common block (dense grow, capped as the sweep caps it).
     for (int b = 1; b <= K - 3; ++b) {
@@ -168,18 +170,18 @@ int main(int argc, char** argv) {
         unsigned long seed = 9001u + static_cast<unsigned long>(b);
 
         const std::vector<SZ> qs = coupled_labels(couple(L.qn, /*sysSide=*/true));
-        const BlockC bcs = blockc_from_dense(sector_pure_C(qs, 3, seed), qs, L.dim(), /*sysSide=*/true);
+        const DenseMatrix Cs = sector_pure_C(qs, 3, seed);
+        const BlockC bcs = blockc_from_dense(Cs, qs, L.dim(), /*sysSide=*/true);
         const std::vector<int> extS = complement(K, 0, b);
         const RenormBlock Ys = grow_renorm_bs(L, b, ints, extS, bcs);
-        const RenormBlock Ysd = grow_renorm_bs_dotblocks(L, b, ints, extS, bcs);
-        cmp_block(Ys, Ysd, /*pq=*/true, recipe_vs_dot);
+        cmp_block(Ys, grow_renorm(L, b, ints, extS, Cs), /*pq=*/true, recipe_vs_dense);
 
         const std::vector<SZ> qe = coupled_labels(couple(Rb.qn, /*sysSide=*/false));
-        const BlockC bce = blockc_from_dense(sector_pure_C(qe, 3, seed), qe, Rb.dim(), /*sysSide=*/false);
+        const DenseMatrix Ce = sector_pure_C(qe, 3, seed);
+        const BlockC bce = blockc_from_dense(Ce, qe, Rb.dim(), /*sysSide=*/false);
         const std::vector<int> extE = complement(K, b + 1, K - 1);
         const RenormBlock Ye = grow_renorm_left_bs(Rb, b + 1, ints, extE, bce);
-        const RenormBlock Yed = grow_renorm_left_bs_dotblocks(Rb, b + 1, ints, extE, bce);
-        cmp_block(Ye, Yed, /*pq=*/true, recipe_vs_dot);
+        cmp_block(Ye, grow_renorm_left(Rb, b + 1, ints, extE, Ce), /*pq=*/true, recipe_vs_dense);
 
         if (gpu) {
             cmp_block(grow_renorm_bs_gpu(L, b, ints, extS, bcs), Ys, /*pq=*/true, recipe_vs_gpu);
@@ -188,33 +190,35 @@ int main(int argc, char** argv) {
     }
 
     // Whole chains, each grow from its own blocks: the recipe grow without P/Q (as the sweep runs
-    // it), the dot-block grow with the recursion's P/Q.
+    // it), the dense grow with the recursion's P/Q.
     {
         unsigned long seed = 4242u;
         RenormBlock Xr = init_renorm_block(0, ints, complement(K, 0, 0));
         RenormBlock Xd = Xr;
         for (int p = 1; p <= K - 2; ++p) {
             const std::vector<SZ> q = coupled_labels(couple(Xd.qn, /*sysSide=*/true));
-            const BlockC C = blockc_from_dense(sector_pure_C(q, 3, seed), q, Xd.dim(), /*sysSide=*/true);
+            const DenseMatrix Cd = sector_pure_C(q, 3, seed);
+            const BlockC C = blockc_from_dense(Cd, q, Xd.dim(), /*sysSide=*/true);
             const std::vector<int> ext = complement(K, 0, p);
             Xr = grow_renorm_bs(Xr, p, ints, ext, C, /*form_pq=*/false);
-            Xd = grow_renorm_bs_dotblocks(Xd, p, ints, ext, C);
+            Xd = grow_renorm(Xd, p, ints, ext, Cd);
             cmp_block(Xr, Xd, /*pq=*/false, chain);
         }
         Xr = init_renorm_block(K - 1, ints, complement(K, K - 1, K - 1));
         Xd = Xr;
         for (int p = K - 2; p >= 1; --p) {
             const std::vector<SZ> q = coupled_labels(couple(Xd.qn, /*sysSide=*/false));
-            const BlockC C = blockc_from_dense(sector_pure_C(q, 3, seed), q, Xd.dim(), /*sysSide=*/false);
+            const DenseMatrix Cd = sector_pure_C(q, 3, seed);
+            const BlockC C = blockc_from_dense(Cd, q, Xd.dim(), /*sysSide=*/false);
             const std::vector<int> ext = complement(K, p, K - 1);
             Xr = grow_renorm_left_bs(Xr, p, ints, ext, C, /*form_pq=*/false);
-            Xd = grow_renorm_left_bs_dotblocks(Xd, p, ints, ext, C);
+            Xd = grow_renorm_left(Xd, p, ints, ext, Cd);
             cmp_block(Xr, Xd, /*pq=*/false, chain);
         }
     }
 
-    int bad = report("recipe vs dot-block:", recipe_vs_dot);
-    bad += report("recipe vs dot-block chain:", chain);
+    int bad = report("recipe vs dense:", recipe_vs_dense);
+    bad += report("recipe vs dense chain:", chain);
     if (gpu)
         bad += report("GPU vs recipe:", recipe_vs_gpu);
     else

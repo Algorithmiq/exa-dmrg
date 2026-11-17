@@ -1,8 +1,8 @@
 // Host dot-block construction: the shared factor-insert primitives (addf_ref/addf_shell,
 // dot_eq, bs_block), the dense reassembly gates (materialize/materialize_env), and the two
-// host builders build_sys_dotblocks / build_env_dotblocks (block, factor, fused-grow and
-// shell modes). Consumers: the matvec build (comp_build.cpp), the CPU grow (renorm_block.cpp) and
-// the warm-up (driver.cpp).
+// host builders build_sys_dotblocks / build_env_dotblocks (block, factor and shell modes).
+// Consumers: the matvec build (comp_build.cpp), the dense grow (renorm_block.cpp) and the
+// warm-up's block Hamiltonian (driver.cpp).
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
 
@@ -16,7 +16,6 @@
 #include "compop/algebra/dotblocks_internal.hpp"
 #include "compop/comm/mpi.hpp" // compop_pair_owner — the multi-rank S/H partial weights
 #include "compop/core/site.hpp"
-#include "compop/decimate/renorm_bs.hpp" // BlockC (fused-grow projection target)
 #include "compop/util/cprof.hpp"
 
 namespace compop {
@@ -229,24 +228,19 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                               bool sys_normal,
                               bool both,
                               bool only_h,
-                              const BlockC* projC,
-                              RenormBlock* projOut,
                               bool keep_h_fold,
                               bool skip_pq,
                               bool comp_shell,
                               bool skip_s) {
     const BSBlock bx = bs_block(X);
-    const bool fuse = projC != nullptr;        // project+free each operator on build (no full 4M-dim set)
-    const bool borrow = with_factors && !fuse; // factor (matvec) build → borrow-facs
-    // Owner gates, MATVEC BUILD ONLY (the fused grow path projects these operators — it is their
-    // producer, not a consumer). The matvec's term list is owner-sliced (CompBatched::build keeps
-    // exactly the terms whose pair this rank owns), so a foreign pair's dot-extended P/Q can never
-    // enter this rank's µ slice: building it is O(K·k) shell reductions per pair per bond of
+    const bool borrow = with_factors; // factor (matvec) build → borrow-facs
+    // Owner gates at more than one rank. The matvec's term list is owner-sliced (CompBatched::build
+    // keeps exactly the terms whose pair this rank owns), so a foreign pair's dot-extended P/Q can
+    // never enter this rank's µ slice: building it is O(K·k) shell reductions per pair per bond of
     // provably dead work, on every rank. The pre-created empty entries keep the downstream .at()
     // resolvable — an empty operand simply emits no Quads. Same reasoning for skip_s (see the
     // header): at np>1 the host comp-S facs are replaced wholesale by the device-formed ones.
-    const bool own_pq = !fuse && compop_mpi().size > 1;
-    const bool drop_s = skip_s && !fuse;
+    const bool own_pq = compop_mpi().size > 1;
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
         addf_impl(O, std::forward<decltype(B)>(B), D, c, with_factors, bx.secs, bx.M);
     };
@@ -280,42 +274,6 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
             B = bs_diag_mul_right(B, bx.PX);
         addf_impl(O, std::move(B), D, c, with_factors, bx.secs, bx.M);
     };
-    // Finalize a freshly built keyed dot-operator: fused → project Cᵀ·O·C into the pre-created
-    // *projOut slot (block-sparse, M-dim) and let the local 4M-dim O die; else move it into the
-    // build's own EnvDotOps map. Both write a DISTINCT, pre-created slot → safe from the parallel
-    // construction loop. pre4 pre-creates the matching slot (serial, before the loop).
-    auto put4 = [&](std::map<std::array<int, 4>, DotOp>& raw,
-                    OpStore<std::array<int, 4>>* proj,
-                    const std::array<int, 4>& k,
-                    DotOp&& O) {
-        if (fuse)
-            proj->m.at(k) = trunc_dot_bs(O, *projC);
-        else
-            raw.at(k) = std::move(O);
-    };
-    auto pre4 =
-        [&](std::map<std::array<int, 4>, DotOp>& raw, OpStore<std::array<int, 4>>* proj, const std::array<int, 4>& k) {
-            if (fuse)
-                proj->m[k];
-            else
-                raw[k];
-        };
-    auto put2 = [&](std::map<std::array<int, 2>, DotOp>& raw,
-                    OpStore<std::array<int, 2>>* proj,
-                    const std::array<int, 2>& k,
-                    DotOp&& O) {
-        if (fuse)
-            proj->m.at(k) = trunc_dot_bs(O, *projC);
-        else
-            raw.at(k) = std::move(O);
-    };
-    auto pre2 =
-        [&](std::map<std::array<int, 2>, DotOp>& raw, OpStore<std::array<int, 2>>* proj, const std::array<int, 2>& k) {
-            if (fuse)
-                proj->m[k];
-            else
-                raw[k];
-        };
     const SiteOperators so = make_site_operators();
     const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
     const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
@@ -375,16 +333,11 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     if (!only_h && (!sys_normal || both)) {
         CProfScope _r("dot/normalAB");
         const int no = static_cast<int>(Y.orbs.size());
-        OpStore<std::array<int, 4>>*pA = fuse ? &projOut->A : nullptr, *pB = fuse ? &projOut->B : nullptr;
-        // Base-only storage (KY09 §III.A) in the matvec/factor build (with_factors && !fuse): store
-        // only the canonical half (μ=2·orb+spin). A is antisymmetric (A_ji^ts=−A_ij^st, A_ii=0) → keep
-        // μ_i<μ_j; B is hermitian-paired (B_ji^ts=B_ij^st†) → keep μ_i≤μ_j (diagonal = number op). The
-        // partners are regenerated in build_comp (A_qp⊗P_qp ≡ A_pq⊗P_pq ⇒ ×2; B_qp⊗Q_qp ≡ (B_pq⊗Q_pq)†
-        // ⇒ h.c.). NOT in the fused/materialized grow path — the RenormBlock recursion + H-assembly
-        // still read non-canonical A/B from the full block.
-        // Base-only storage is GLOBAL — every consumer regenerates the
-        // partner (fetch_A/fetch_B sign/transpose, the coupling's ×2/h.c. emission, the H
-        // folds' swapped-pair iteration), so the grow/fused paths store canonical-only too.
+        // Base-only storage (KY09 §III.A): store only the canonical half (μ=2·orb+spin). A is
+        // antisymmetric (A_ji^ts=−A_ij^st, A_ii=0) → keep μ_i<μ_j; B is hermitian-paired
+        // (B_ji^ts=B_ij^st†) → keep μ_i≤μ_j (diagonal = number op). Every consumer regenerates the
+        // partner (build_comp: A_qp⊗P_qp ≡ A_pq⊗P_pq ⇒ ×2, B_qp⊗Q_qp ≡ (B_pq⊗Q_pq)† ⇒ h.c.;
+        // fetch_A/fetch_B sign/transpose; the H folds' swapped-pair iteration).
         const bool dedup = true;
         auto lt = [&](int gi, int gj, int s, int t) { return (gi * 2 + s) < (gj * 2 + t); };
         auto le = [&](int gi, int gj, int s, int t) { return (gi * 2 + s) <= (gj * 2 + t); };
@@ -393,9 +346,9 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
                         if (!dedup || lt(gi, gj, s, t))
-                            pre4(Y.A, pA, {gi, gj, s, t});
+                            Y.A[{gi, gj, s, t}];
                         if (!dedup || le(gi, gj, s, t))
-                            pre4(Y.B, pB, {gi, gj, s, t});
+                            Y.B[{gi, gj, s, t}];
                     }
 #pragma omp parallel for collapse(2) schedule(dynamic, 1)
         for (int gii = 0; gii < no; ++gii)
@@ -406,7 +359,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                         const bool ip = (gi == p), jp = (gj == p);
                         const bool wantA = !dedup || lt(gi, gj, s, t);
                         const bool wantB = !dedup || le(gi, gj, s, t);
-                        DotOp A, B;       // local — projected+freed (fuse) or moved into the map below
+                        DotOp A, B;       // local, moved into the pre-created entry below
                         if (!ip && !jp) { // env order: parity in the DOT → all pure borrows
                             if (wantA)
                                 addr(A, X.A.m.at({gi, gj, s, t}), oI, 1.0);
@@ -432,9 +385,9 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                                 addr(B, rIX, matmul(oc[s], oa[t]), 1.0);
                         }
                         if (wantA)
-                            put4(Y.A, pA, {gi, gj, s, t}, std::move(A));
+                            Y.A.at({gi, gj, s, t}) = std::move(A);
                         if (wantB)
-                            put4(Y.B, pB, {gi, gj, s, t}, std::move(B));
+                            Y.B.at({gi, gj, s, t}) = std::move(B);
                     }
             }
     }
@@ -444,12 +397,9 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     if (!only_h && (sys_normal || both) && !skip_pq) {
         CProfScope _r("dot/complementaryPQ");
         const int ne = static_cast<int>(externals.size());
-        OpStore<std::array<int, 4>>*pP = fuse ? &projOut->P : nullptr, *pQ = fuse ? &projOut->Q : nullptr;
-        // Base-only storage (KY09 §III.A), matvec/factor build only: P is antisymmetric like A
-        // (P_ji^τσ=−P_ij^στ, P_ii=0) → μ_i<μ_j; Q is hermitian-paired like B (Q_ji^τσ=Q_ij^στ†) → μ_i≤μ_j.
-        // Base-only storage is GLOBAL — every consumer regenerates the
-        // partner (fetch_A/fetch_B sign/transpose, the coupling's ×2/h.c. emission, the H
-        // folds' swapped-pair iteration), so the grow/fused paths store canonical-only too.
+        // Base-only storage (KY09 §III.A): P is antisymmetric like A (P_ji^τσ=−P_ij^στ, P_ii=0) →
+        // μ_i<μ_j; Q is hermitian-paired like B (Q_ji^τσ=Q_ij^στ†) → μ_i≤μ_j. Every consumer
+        // regenerates the partner (see the A/B family above).
         const bool dedup = true;
         auto lt = [&](int i, int j, int s, int t) { return (i * 2 + s) < (j * 2 + t); };
         auto le = [&](int i, int j, int s, int t) { return (i * 2 + s) <= (j * 2 + t); };
@@ -458,9 +408,9 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) { // pre-create
                         if (!dedup || lt(i, j, s, t))
-                            pre4(Y.P, pP, {i, j, s, t});
+                            Y.P[{i, j, s, t}];
                         if (!dedup || le(i, j, s, t))
-                            pre4(Y.Q, pQ, {i, j, s, t});
+                            Y.Q[{i, j, s, t}];
                     }
 #pragma omp parallel for collapse(2) schedule(dynamic, 1)
         for (int ii = 0; ii < ne; ++ii)
@@ -474,7 +424,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                             continue;
                         if (own_pq && compop_pair_owner(i * 2 + s, j * 2 + t) != compop_mpi().rank)
                             continue; // foreign pair: sliced out of this rank's terms (see own_pq)
-                        DotOp P;      // local — projected+freed (fuse) or moved into the map below
+                        DotOp P;      // local, moved into the pre-created entry below
                         if (wantP) {
                             addr(P, X.P.m.at({i, j, s, t}), oI, 1.0); // trivial (borrowed, uploaded)
                             P.shell_mode = comp_shell; // the reductions below are GPU-formed → shell them
@@ -493,7 +443,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                                 addf(P, bx.IX, matmul(oa[t], oa[s]), 0.5 * v);
                         }
 
-                        DotOp Q; // local — projected+freed (fuse) or moved into the map below
+                        DotOp Q; // local, moved into the pre-created entry below
                         if (wantQ) {
                             addr(Q, X.Q.m.at({i, j, s, t}), oI, 1.0); // trivial (borrowed, uploaded)
                             Q.shell_mode = comp_shell; // the reductions below are GPU-formed → shell them
@@ -528,9 +478,9 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                                 addf(Q, bx.IX, matmul(oc[t], oa[s]), -v2);
                         }
                         if (wantP)
-                            put4(Y.P, pP, {i, j, s, t}, std::move(P));
+                            Y.P.at({i, j, s, t}) = std::move(P);
                         if (wantQ)
-                            put4(Y.Q, pQ, {i, j, s, t}, std::move(Q));
+                            Y.Q.at({i, j, s, t}) = std::move(Q);
                     }
             }
     }
@@ -539,17 +489,16 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     if (!only_h) {
         CProfScope _r("dot/complementaryS");
         const int ne = static_cast<int>(externals.size());
-        OpStore<std::array<int, 2>>* pS = fuse ? &projOut->S : nullptr;
         for (int i : externals)
             for (int s = 0; s < 2; ++s)
-                pre2(Y.S, pS, {i, s}); // pre-create; parallel loop uses .at()
+                Y.S[{i, s}]; // pre-create; parallel loop uses .at()
 #pragma omp parallel for collapse(2) schedule(dynamic, 1)
         for (int ii = 0; ii < ne; ++ii)
             for (int s = 0; s < 2; ++s) {
-                if (drop_s)
-                    continue; // the facs would be replaced wholesale (see drop_s)
+                if (skip_s)
+                    continue; // the facs would be replaced wholesale (see own_pq)
                 const int i = externals[ii];
-                DotOp O; // local — projected+freed (fuse) or moved into the map below
+                DotOp O; // local, moved into the pre-created entry below
                 // ALL comp-S facs are GPU-formed (comp_S_recipe_env mirrors this loop) → shell them.
                 // (The odd-h.c. output parity rides as the per-GEMM sign — see CompBatched::build —
                 // so a zero shell never needs a column-scaled host copy.)
@@ -620,7 +569,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                     if (vppp != 0.0)
                         addf(O, bx.IX, matmul(matmul(oc[t], oa[t]), oa[s]), vppp * shw0);
                 }
-                put2(Y.S, pS, {i, s}, std::move(O));
+                Y.S.at({i, s}) = std::move(O);
             }
     }
 
@@ -629,15 +578,16 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
         const ExplicitBlock dp = build_explicit_block({p});
         // The two H head facs ARE the matvec's whole H operator (the coupling is unfolded into
         // Quads there) and its terms have no completion merge — keep them FULL in the matvec
-        // build; only the grow paths (merged by allreduce_grow_sh) take the partial weight.
-        const double hw = (with_factors && !fuse) ? 1.0 : shw0;
+        // build; only the dense grow and the warm-up H (both completed across ranks) take the
+        // partial weight.
+        const double hw = with_factors ? 1.0 : shw0;
         addr(Y.H, rIX, block_hamiltonian(dp, ints), hw); // h_c2 (centre-site Hamiltonian)
         addr(Y.H, borrow ? X.H : bx.H(), oI, hw);        // H^Rb (single renormalized matrix)
         // c2<->Rb internal coupling (cre.S, S_p, A.comp_P, B.comp_Q) — env mirror of the sys relocation.
-        // In the MATVEC build (with_factors && !fuse) it is NOT folded into Y.H; build_comp emits it as
-        // explicit Quads reusing Rb's STORED cre/S/A/B as O^R (disk-streamable). Fused-grow / dense
-        // materialize keep folding it here.
-        if (!(with_factors && !fuse) || keep_h_fold) { // keep_h_fold: full folded H as facs (GPU grow)
+        // In the MATVEC build (with_factors) it is NOT folded into Y.H; build_comp emits it as
+        // explicit Quads reusing Rb's STORED cre/S/A/B as O^R (disk-streamable). The dense
+        // materialize keeps folding it here.
+        if (!with_factors || keep_h_fold) { // keep_h_fold: full folded H as facs (GPU grow)
             for (int gi : Sorb)
                 for (int s = 0; s < 2; ++s) {
                     const DenseMatrix dotS = matmul(oP, comp_S(dp, ints, gi, s));
@@ -676,23 +626,6 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     }
     // (Factor lists are merged by dot on insert — see addf_impl — so .facs never exceeds
     // O(distinct dots) = O(K²) and no O(K³) pre-consolidation list is ever materialized.)
-
-    // Fused grow: project the small remaining families (cre/des — built into the local Y above —
-    // and the single block Hamiltonian H) into *projOut, mirroring project_env_dotblocks. A/B/P/Q/S
-    // were already projected per operator. Y (the EnvDotOps) holds only cre + H here; it dies on return.
-    if (fuse) {
-        const int nloc = static_cast<int>(Y.orbs.size());
-        projOut->cre.resize(nloc);
-        projOut->des.resize(nloc);
-        for (int a = 0; a < nloc; ++a) {
-            const int g = Y.orbs[a];
-            for (int s = 0; s < 2; ++s) {
-                projOut->cre[a][s] = trunc_dot_bs(Y.cre.at({g, s}), *projC);
-                projOut->des[a][s] = bs_transpose(projOut->cre[a][s]);
-            }
-        }
-        projOut->H = trunc_dot_bs(Y.H, *projC);
-    }
     return Y;
 }
 
@@ -703,24 +636,14 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                               bool with_factors,
                               bool sys_normal,
                               bool both,
-                              const BlockC* projC,
-                              RenormBlock* projOut,
                               bool keep_h_fold,
                               bool skip_pq,
                               bool comp_shell,
                               bool skip_s) {
     const BSBlock bx = bs_block(X);
-    const bool fuse = projC != nullptr;        // project+free each operator on build (see build_env_dotblocks)
-    const bool borrow = with_factors && !fuse; // factor (matvec) build → borrow-facs
-    // Owner gates, MATVEC BUILD ONLY (the fused grow path projects these operators — it is their
-    // producer, not a consumer). The matvec's term list is owner-sliced (CompBatched::build keeps
-    // exactly the terms whose pair this rank owns), so a foreign pair's dot-extended P/Q can never
-    // enter this rank's µ slice: building it is O(K·k) shell reductions per pair per bond of
-    // provably dead work, on every rank. The pre-created empty entries keep the downstream .at()
-    // resolvable — an empty operand simply emits no Quads. Same reasoning for skip_s (see the
-    // header): at np>1 the host comp-S facs are replaced wholesale by the device-formed ones.
-    const bool own_pq = !fuse && compop_mpi().size > 1;
-    const bool drop_s = skip_s && !fuse;
+    const bool borrow = with_factors; // factor (matvec) build → borrow-facs
+    // Owner gates at more than one rank (see build_env_dotblocks).
+    const bool own_pq = compop_mpi().size > 1;
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
         addf_impl(O, std::forward<decltype(B)>(B), D, c, with_factors, bx.secs, bx.M);
     };
@@ -754,38 +677,6 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
             B = bs_diag_mul_right(B, bx.PX);
         addf_impl(O, std::move(B), D, c, with_factors, bx.secs, bx.M);
     };
-    auto put4 = [&](std::map<std::array<int, 4>, DotOp>& raw,
-                    OpStore<std::array<int, 4>>* proj,
-                    const std::array<int, 4>& k,
-                    DotOp&& O) {
-        if (fuse)
-            proj->m.at(k) = trunc_dot_bs(O, *projC);
-        else
-            raw.at(k) = std::move(O);
-    };
-    auto pre4 =
-        [&](std::map<std::array<int, 4>, DotOp>& raw, OpStore<std::array<int, 4>>* proj, const std::array<int, 4>& k) {
-            if (fuse)
-                proj->m[k];
-            else
-                raw[k];
-        };
-    auto put2 = [&](std::map<std::array<int, 2>, DotOp>& raw,
-                    OpStore<std::array<int, 2>>* proj,
-                    const std::array<int, 2>& k,
-                    DotOp&& O) {
-        if (fuse)
-            proj->m.at(k) = trunc_dot_bs(O, *projC);
-        else
-            raw.at(k) = std::move(O);
-    };
-    auto pre2 =
-        [&](std::map<std::array<int, 2>, DotOp>& raw, OpStore<std::array<int, 2>>* proj, const std::array<int, 2>& k) {
-            if (fuse)
-                proj->m[k];
-            else
-                raw[k];
-        };
     const SiteOperators so = make_site_operators();
     const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
     const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
@@ -840,12 +731,8 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
     if (sys_normal || both) {
         CProfScope _r("dot/normalAB");
         const int no = static_cast<int>(Y.orbs.size());
-        OpStore<std::array<int, 4>>*pA = fuse ? &projOut->A : nullptr, *pB = fuse ? &projOut->B : nullptr;
-        // Base-only storage (KY09 §III.A): see build_env_dotblocks. A antisymmetric → μ_i<μ_j; B
-        // hermitian-paired → μ_i≤μ_j. Matvec/factor build only; build_comp regenerates the partners.
-        // Base-only storage is GLOBAL — every consumer regenerates the
-        // partner (fetch_A/fetch_B sign/transpose, the coupling's ×2/h.c. emission, the H
-        // folds' swapped-pair iteration), so the grow/fused paths store canonical-only too.
+        // Base-only storage (KY09 §III.A): A antisymmetric → μ_i<μ_j; B hermitian-paired → μ_i≤μ_j.
+        // Every consumer regenerates the partner (see build_env_dotblocks).
         const bool dedup = true;
         auto lt = [&](int gi, int gj, int s, int t) { return (gi * 2 + s) < (gj * 2 + t); };
         auto le = [&](int gi, int gj, int s, int t) { return (gi * 2 + s) <= (gj * 2 + t); };
@@ -854,9 +741,9 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) {
                         if (!dedup || lt(gi, gj, s, t))
-                            pre4(Y.A, pA, {gi, gj, s, t});
+                            Y.A[{gi, gj, s, t}];
                         if (!dedup || le(gi, gj, s, t))
-                            pre4(Y.B, pB, {gi, gj, s, t});
+                            Y.B[{gi, gj, s, t}];
                     }
 #pragma omp parallel for collapse(2) schedule(dynamic, 1)
         for (int gii = 0; gii < no; ++gii)
@@ -867,7 +754,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                         const bool ip = (gi == p), jp = (gj == p);
                         const bool wantA = !dedup || lt(gi, gj, s, t);
                         const bool wantB = !dedup || le(gi, gj, s, t);
-                        DotOp A, B;       // local — projected+freed (fuse) or moved into the map below
+                        DotOp A, B;       // local, moved into the pre-created entry below
                         if (!ip && !jp) { // pure stored-op extensions → borrows
                             if (wantA)
                                 addr(A, X.A.m.at({gi, gj, s, t}), Idot, 1.0);
@@ -915,9 +802,9 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                                 addr(B, rIX, matmul(oc[s], oa[t]), 1.0);
                         }
                         if (wantA)
-                            put4(Y.A, pA, {gi, gj, s, t}, std::move(A));
+                            Y.A.at({gi, gj, s, t}) = std::move(A);
                         if (wantB)
-                            put4(Y.B, pB, {gi, gj, s, t}, std::move(B));
+                            Y.B.at({gi, gj, s, t}) = std::move(B);
                     }
             }
     }
@@ -928,12 +815,8 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
     if ((!sys_normal || both) && !skip_pq) {
         CProfScope _r("dot/complementaryPQ");
         const int ne = static_cast<int>(externals.size());
-        OpStore<std::array<int, 4>>*pP = fuse ? &projOut->P : nullptr, *pQ = fuse ? &projOut->Q : nullptr;
-        // Base-only storage (KY09 §III.A), matvec/factor build only: P antisymmetric → μ_i<μ_j, Q
-        // hermitian-paired → μ_i≤μ_j (see build_env_dotblocks for the algebra).
-        // Base-only storage is GLOBAL — every consumer regenerates the
-        // partner (fetch_A/fetch_B sign/transpose, the coupling's ×2/h.c. emission, the H
-        // folds' swapped-pair iteration), so the grow/fused paths store canonical-only too.
+        // Base-only storage (KY09 §III.A): P antisymmetric → μ_i<μ_j, Q hermitian-paired → μ_i≤μ_j
+        // (see build_env_dotblocks for the algebra).
         const bool dedup = true;
         auto lt = [&](int i, int j, int s, int t) { return (i * 2 + s) < (j * 2 + t); };
         auto le = [&](int i, int j, int s, int t) { return (i * 2 + s) <= (j * 2 + t); };
@@ -942,9 +825,9 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                 for (int s = 0; s < 2; ++s)
                     for (int t = 0; t < 2; ++t) { // pre-create
                         if (!dedup || lt(i, j, s, t))
-                            pre4(Y.P, pP, {i, j, s, t});
+                            Y.P[{i, j, s, t}];
                         if (!dedup || le(i, j, s, t))
-                            pre4(Y.Q, pQ, {i, j, s, t});
+                            Y.Q[{i, j, s, t}];
                     }
 #pragma omp parallel for collapse(2) schedule(dynamic, 1)
         for (int ii = 0; ii < ne; ++ii)
@@ -958,7 +841,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                             continue;
                         if (own_pq && compop_pair_owner(i * 2 + s, j * 2 + t) != compop_mpi().rank)
                             continue; // foreign pair: sliced out of this rank's terms (see own_pq)
-                        DotOp P;      // local — projected+freed (fuse) or moved into the map below
+                        DotOp P;      // local, moved into the pre-created entry below
                         if (wantP) {
                             addr(P, X.P.m.at({i, j, s, t}), Idot, 1.0); // trivial (borrowed, uploaded)
                             P.shell_mode = comp_shell; // the reductions below are GPU-formed → shell them
@@ -977,7 +860,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                                 addf(P, bx.IX, matmul(oa[t], oa[s]), 0.5 * v);
                         }
 
-                        DotOp Q; // local — projected+freed (fuse) or moved into the map below
+                        DotOp Q; // local, moved into the pre-created entry below
                         if (wantQ) {
                             addr(Q, X.Q.m.at({i, j, s, t}), Idot, 1.0); // trivial (borrowed, uploaded)
                             Q.shell_mode = comp_shell; // the reductions below are GPU-formed → shell them
@@ -1012,9 +895,9 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                                 addf(Q, bx.IX, matmul(oc[t], oa[s]), -v2);
                         }
                         if (wantP)
-                            put4(Y.P, pP, {i, j, s, t}, std::move(P));
+                            Y.P.at({i, j, s, t}) = std::move(P);
                         if (wantQ)
-                            put4(Y.Q, pQ, {i, j, s, t}, std::move(Q));
+                            Y.Q.at({i, j, s, t}) = std::move(Q);
                     }
             }
     }
@@ -1023,17 +906,16 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
     {
         CProfScope _r("dot/complementaryS");
         const int ne = static_cast<int>(externals.size());
-        OpStore<std::array<int, 2>>* pS = fuse ? &projOut->S : nullptr;
         for (int i : externals)
             for (int s = 0; s < 2; ++s)
-                pre2(Y.S, pS, {i, s}); // pre-create; parallel loop uses .at()
+                Y.S[{i, s}]; // pre-create; parallel loop uses .at()
 #pragma omp parallel for collapse(2) schedule(dynamic, 1)
         for (int ii = 0; ii < ne; ++ii)
             for (int s = 0; s < 2; ++s) {
-                if (drop_s)
-                    continue; // the facs would be replaced wholesale (see drop_s)
+                if (skip_s)
+                    continue; // the facs would be replaced wholesale (see own_pq)
                 const int i = externals[ii];
-                DotOp O; // local — projected+freed (fuse) or moved into the map below
+                DotOp O; // local, moved into the pre-created entry below
                 // At np>1 discarded + replaced by the device-formed S (build_comp_S_facs_sys_gpu,
                 // owner-filtered + rank-merged) — see the env comp-S loop / build_comp's S merge.
                 O.shell_mode = comp_shell;
@@ -1090,23 +972,23 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                     if (vppp != 0.0)
                         addf(O, bx.PX, matmul(matmul(oc[t], oa[t]), oa[s]), vppp * shw0);
                 }
-                put2(Y.S, pS, {i, s}, std::move(O));
+                Y.S.at({i, s}) = std::move(O);
             }
     }
 
     // --- block Hamiltonian, mirroring grow_renorm's rH. ---
     {
         const ExplicitBlock dp = build_explicit_block({p});
-        const double hw = (with_factors && !fuse) ? 1.0 : shw0; // see the env H heads
-        addr(Y.H, borrow ? X.H : bx.H(), Idot, hw);             // H^Lb (single renormalized matrix)
-        addr(Y.H, rIX, block_hamiltonian(dp, ints), hw);        // h_c1 (centre-site Hamiltonian)
+        const double hw = with_factors ? 1.0 : shw0;     // see the env H heads
+        addr(Y.H, borrow ? X.H : bx.H(), Idot, hw);      // H^Lb (single renormalized matrix)
+        addr(Y.H, rIX, block_hamiltonian(dp, ints), hw); // h_c1 (centre-site Hamiltonian)
         // Lb<->c1 internal coupling (cre.S, S_p, A.comp_P, B.comp_Q). Relocation: in the
-        // MATVEC build (with_factors && !fuse) it is NOT folded into Y.H — build_comp emits it as explicit
+        // MATVEC build (with_factors) it is NOT folded into Y.H — build_comp emits it as explicit
         // Quads that REUSE Lb's STORED cre/S/A/B as O^L (disk-streamable; no copy/transpose/parity-scale)
         // with the c1 comp dots + parity carried by the odd flag / dot. So the matvec Y.H is just the two
-        // facs above (single-matrix H + site H). Fused-grow (fuse) and dense-materialize (with_factors==false)
-        // keep folding it here — they renormalize Y.H into the next block / compare to the dense Hd().
-        if (!(with_factors && !fuse) || keep_h_fold) { // keep_h_fold: full folded H as facs (GPU grow)
+        // facs above (single-matrix H + site H). The dense materialize (with_factors==false) keeps
+        // folding it here — it renormalizes Y.H into the next block / compares to the dense Hd().
+        if (!with_factors || keep_h_fold) { // keep_h_fold: full folded H as facs (GPU grow)
             for (int gi : Sorb)
                 for (int s = 0; s < 2; ++s) {
                     // Owner-gated BEFORE the product: bs_diag_mul materializes from the operand,
@@ -1160,23 +1042,6 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
 
     // (Factor lists are merged by dot on insert — see addf_impl — so .facs never exceeds
     // O(distinct dots) = O(K²) and no O(K³) pre-consolidation list is ever materialized.)
-
-    // Fused grow: project the small remaining families (cre/des built into Y above, and H) into
-    // *projOut; A/B/P/Q/S were already projected per operator. Y holds only cre + H here. (sys: the
-    // dot p is the LAST orbital — Y.orbs = X.orbs ∪ {p} — matching projOut->cre's index order.)
-    if (fuse) {
-        const int nloc = static_cast<int>(Y.orbs.size());
-        projOut->cre.resize(nloc);
-        projOut->des.resize(nloc);
-        for (int a = 0; a < nloc; ++a) {
-            const int g = Y.orbs[a];
-            for (int s = 0; s < 2; ++s) {
-                projOut->cre[a][s] = trunc_dot_bs(Y.cre.at({g, s}), *projC);
-                projOut->des[a][s] = bs_transpose(projOut->cre[a][s]);
-            }
-        }
-        projOut->H = trunc_dot_bs(Y.H, *projC);
-    }
     return Y;
 }
 

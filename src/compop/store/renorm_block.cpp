@@ -1161,27 +1161,6 @@ RenormBlock grow_renorm_left(const RenormBlock& X,
 }
 
 namespace {
-// (The block-sparse per-operator projection trunc_dot_bs is declared in dotblocks.hpp and
-// defined in dotblocks.cpp, next to the fused-grow build path that calls it per operator.)
-
-// Project ALL entries of a SysDotOps/EnvDotOps operator map (key -> DotOp) through C in parallel,
-// then insert the block-sparse results serially (std::map insertion is not thread-safe). The
-// per-operator trunc_dot_bs projections are independent and BLAS is pinned to one thread, so this
-// OpenMP loop is where grow's parallelism comes from. schedule(dynamic) balances uneven operators.
-template <class SrcMap, class DstStore>
-void project_map_bs(const SrcMap& src, DstStore& dst, const BlockC& C) {
-    using Entry = typename SrcMap::value_type; // std::pair<const Key, DotOp>
-    std::vector<const Entry*> ents;
-    ents.reserve(src.size());
-    for (const Entry& e : src)
-        ents.push_back(&e);
-    std::vector<BlockSparseOp> out(ents.size());
-#pragma omp parallel for schedule(dynamic, 1)
-    for (long i = 0; i < static_cast<long>(ents.size()); ++i)
-        out[i] = trunc_dot_bs(ents[i]->second, C);
-    for (std::size_t i = 0; i < ents.size(); ++i)
-        dst.set(ents[i]->first, std::move(out[i]));
-}
 // Expand kept-basis sector ranges to a per-state QN vector (sector_ranges(qn) == keptSecs again,
 // since sector_vecs leaves the kept columns sector-contiguous).
 std::vector<SZ> qn_from_secs(const std::vector<SecRange>& secs, int dim) {
@@ -1336,68 +1315,6 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X,
                                 const BlockC& C,
                                 bool form_pq) {
     return grow_renorm_host(X, p, ints, externals, C, form_pq, /*sysSide=*/false);
-}
-
-RenormBlock grow_renorm_bs_dotblocks(const RenormBlock& X,
-                                     int p,
-                                     const Integrals& ints,
-                                     const std::vector<int>& externals,
-                                     const BlockC& C) {
-    if (C.empty()) // lossless (warm-up, block dim ≤ max_bond): dense grow_renorm, ops stored bs
-        return grow_renorm(X, p, ints, externals, DenseMatrix());
-    // FUSED build+project (the full 4·M dot-extended operator set is never materialized — it is
-    // the dominant per-bond host transient at large M): set up Y's kept basis, then
-    // build_sys_dotblocks projects each operator into Y the moment it is built. Y.orbs =
-    // X.orbs ∪ {p} (sys dot p last), matching build_sys_dotblocks's internal orb order so the
-    // cre/des index alignment is correct.
-    RenormBlock Y = grown_basis(X, p, C, /*sysSide=*/true);
-    {
-        CProfScope _c("grow/construct"); // build + per-operator project, fused
-        build_sys_dotblocks(X,
-                            p,
-                            ints,
-                            externals,
-                            /*with_factors=*/false,
-                            /*sys_normal=*/true,
-                            /*both=*/true,
-                            &C,
-                            &Y);
-    }
-    {
-        CProfScope _t("grow/mpi_reduceSH");
-        allreduce_grow_sh(Y);
-    } // MPI S/H completion (no-op serially)
-    return Y;
-}
-
-RenormBlock grow_renorm_left_bs_dotblocks(const RenormBlock& X,
-                                          int p,
-                                          const Integrals& ints,
-                                          const std::vector<int>& externals,
-                                          const BlockC& C) {
-    if (C.empty())
-        return grow_renorm_left(X, p, ints, externals, DenseMatrix());
-    // FUSED build+project (see grow_renorm_bs_dotblocks): Y.orbs = {p} ∪ X.orbs (env dot p first),
-    // matching build_env_dotblocks's internal orb order for cre/des index alignment.
-    RenormBlock Y = grown_basis(X, p, C, /*sysSide=*/false);
-    {
-        CProfScope _c("grow/construct"); // build + per-operator project, fused
-        build_env_dotblocks(X,
-                            p,
-                            ints,
-                            externals,
-                            /*with_factors=*/false,
-                            /*sys_normal=*/true,
-                            /*both=*/true,
-                            /*only_h=*/false,
-                            &C,
-                            &Y);
-    }
-    {
-        CProfScope _t("grow/mpi_reduceSH");
-        allreduce_grow_sh(Y);
-    } // MPI S/H completion (no-op serially)
-    return Y;
 }
 
 namespace {
@@ -1621,41 +1538,6 @@ RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
                            form_pq,
                            /*sysSide=*/false,
                            ab_spill);
-}
-
-// Project a pre-built EnvDotOps through C → the renormalized (truncated) block. Shared by the sweep
-// (grow_renorm_left_bs) and the block-sparse warm-up (which builds S once, derives C from S.H, then
-// reuses this). All operators stay block-sparse (Cᵀ·O·C via trunc_dot_bs) — no dense intermediate.
-RenormBlock project_env_dotblocks(const EnvDotOps& S, const BlockC& C) {
-    const int Mnew = C.keptDim;
-    RenormBlock Y;
-    Y.e.orbs = S.orbs;
-    Y.e.dim = Mnew;
-    Y.qn = qn_from_secs(C.keptSecs, Mnew);
-    Y.setbasis();
-
-    const int nloc = static_cast<int>(S.orbs.size());
-    Y.cre.resize(nloc); // store the block-sparse projection DIRECTLY (no dense intermediate)
-    Y.des.resize(nloc);
-#pragma omp parallel for schedule(dynamic, 1) // distinct Y.cre[a]/Y.des[a]; S.cre.at = const read
-    for (int a = 0; a < nloc; ++a) {
-        const int g = S.orbs[a];
-        for (int s = 0; s < 2; ++s) {
-            Y.cre[a][s] = trunc_dot_bs(S.cre.at({g, s}), C);
-            Y.des[a][s] = bs_transpose(Y.cre[a][s]);
-        }
-    }
-    project_map_bs(S.A, Y.A, C); // each Cᵀ·O·C projection runs in parallel (see project_map_bs)
-    project_map_bs(S.B, Y.B, C);
-    project_map_bs(S.P, Y.P, C);
-    project_map_bs(S.Q, Y.Q, C);
-    project_map_bs(S.S, Y.S, C);
-    Y.H = trunc_dot_bs(S.H, C);
-    {
-        CProfScope _t("grow/mpi_reduceSH");
-        allreduce_grow_sh(Y);
-    } // MPI S/H completion (no-op serially)
-    return Y;
 }
 
 RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {

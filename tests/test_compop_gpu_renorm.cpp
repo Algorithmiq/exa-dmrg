@@ -206,8 +206,6 @@ int main(int argc, char** argv) {
                                                  /*sys_normal=*/true,
                                                  /*both=*/true,
                                                  /*only_h=*/false,
-                                                 /*projC=*/nullptr,
-                                                 /*projOut=*/nullptr,
                                                  /*keep_h_fold=*/true,
                                                  /*skip_pq=*/true);
         const std::map<std::array<int, 2>, DotOp> Sg = build_comp_S_facs_env_gpu(Rb, b + 1, ints, extE);
@@ -283,8 +281,6 @@ int main(int argc, char** argv) {
                                                   /*with_factors=*/true,
                                                   /*sys_normal=*/true,
                                                   /*both=*/true,
-                                                  /*projC=*/nullptr,
-                                                  /*projOut=*/nullptr,
                                                   /*keep_h_fold=*/true);
         const double dHs = cmp_facs(Sfh.H, build_comp_H_facs_sys_gpu(L, b, ints));
 

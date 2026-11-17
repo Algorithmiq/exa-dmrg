@@ -346,7 +346,7 @@ target_link_libraries(test_compop_grow_bs PRIVATE compop)
 add_test(NAME compop_grow_bs COMMAND test_compop_grow_bs
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 
-# The host grow from the forming recipes == the dot-block grow, per operator family and along whole
+# The host grow from the forming recipes == the dense grow, per operator family and along whole
 # chains, and == the GPU grow when a device is present.
 add_executable(test_compop_grow_recipe test_compop_grow_recipe.cpp)
 target_link_libraries(test_compop_grow_recipe PRIVATE compop)

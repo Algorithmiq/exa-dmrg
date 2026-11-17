@@ -102,9 +102,8 @@ struct SysDotOps {
 struct BlockC; // renorm_bs.hpp — block-sparse truncation matrix (forward decl; pointer/ref only here)
 
 // Block-sparse truncation of a grown dot-operator: R = Σ_{a,b} C_aᵀ · O_{ab} · C_b, entirely via
-// bs_matmul (no dense intermediate). Exposed so the fused grow path (build_*_dotblocks with a
-// projC) can project each operator the moment it is built, instead of materializing the whole
-// 4M-dim operator set first. Result indexes the kept-basis sectors (== C.keptSecs).
+// bs_matmul (no dense intermediate). The host executor of the grow recipes projects each formed
+// operator with it. Result indexes the kept-basis sectors (== C.keptSecs).
 BlockSparseOp trunc_dot_bs(const DotOp& O, const BlockC& C);
 
 // Complementary-operator FORMING (P,Q are linear in A,B — Eqs. 22-23): the complementary P,Q are LINEAR in the stored
@@ -229,18 +228,12 @@ DotOp build_comp_H_facs_sys_gpu(const RenormBlock& X, int p, const Integrals& in
 // sys_normal selects which 2-index set to build (dynamic NC/CN): true builds the normal
 // A,B (sys is the shorter/normal block), false builds the complementary P,Q (sys is the
 // longer/complementary block). The unused set is skipped to save build time + memory.
-//
-// FUSED GROW (projC != nullptr): instead of returning the full dot-extended operator set on the
-// 4·M product basis (the dominant per-bond host transient at large M), each operator is PROJECTED
-// through *projC the moment it is built (Cᵀ·O·C → block-sparse renormalized op) and stored into
-// *projOut; the 4M-dim operator is freed immediately. The peak transient drops from "all families ×
-// 4M" to "one operator per thread × 4M" + the (M-dim) result. *projOut must be pre-set by the caller
-// (e.orbs, qn, setbasis) to the kept basis; the returned struct is then empty/unused. projC == nullptr
-// keeps the original behaviour (build the full set, return it) — used by the matvec (factor mode).
+// The full dot-extended operator set on the 4·M product basis is returned: the factor lists of the
+// matvec (with_factors) or the dot-transfer blocks of the dense grow and its tests.
 // skip_s: do NOT build the complementary S facs. For the MATVEC build at np>1 with comp_shell they
 // are materialized and then thrown away wholesale — build_comp replaces them with the device-formed,
 // owner-partial + rank-completed S — so their O(K·k²) shell reductions per bond are dead work on
-// every rank. Ignored on the fused (grow) path, where the S projection is the output.
+// every rank.
 // skip_pq (test gate): do NOT build the complementary P,Q families (they are formed from the
 // renormalized A,B on the fly — form_comp_P/Q — so the grow need not build/recurse them). The H
 // assembly and S use only A,B,S, so skipping P,Q is safe; the caller forms P,Q afterward.
@@ -251,8 +244,6 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                               bool with_factors = false,
                               bool sys_normal = true,
                               bool both = false,
-                              const BlockC* projC = nullptr,
-                              RenormBlock* projOut = nullptr,
                               bool keep_h_fold = false,
                               bool skip_pq = false,
                               bool comp_shell = false,
@@ -282,10 +273,8 @@ struct EnvDotOps {
 // sys_normal as in build_sys_dotblocks, from the SYSTEM's perspective: true builds the
 // env complementary P,Q (env is the longer block), false builds the env normal A,B (env
 // is the shorter block). The unused set is skipped.
-// FUSED GROW: same projC/projOut contract as build_sys_dotblocks (see there). only_h builds ONLY
-// the block Hamiltonian H (+ qn), skipping cre/A/B/P/Q/S — used by the block-sparse warm-up to get
-// H cheaply for the truncation C, then it calls grow_renorm_left_bs (the FUSED path) so the full
-// dot-extended operator set is never materialized (no warm-up RAM spike).
+// only_h builds ONLY the block Hamiltonian H (+ qn), skipping cre/A/B/P/Q/S — used by the warm-up
+// to get H cheaply for the truncation C before it grows the block with grow_renorm_left_bs.
 EnvDotOps build_env_dotblocks(const RenormBlock& X,
                               int p,
                               const Integrals& ints,
@@ -294,8 +283,6 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                               bool sys_normal = true,
                               bool both = false,
                               bool only_h = false,
-                              const BlockC* projC = nullptr,
-                              RenormBlock* projOut = nullptr,
                               bool keep_h_fold = false,
                               bool skip_pq = false,
                               bool comp_shell = false,
@@ -377,12 +364,6 @@ void comps_form_work(double out[4]);
 // (environment, dot⊗X).
 DenseMatrix materialize(const DotOp& O);
 DenseMatrix materialize_env(const DotOp& O);
-
-// Project a freshly built EnvDotOps through a BlockC into the renormalized (truncated) block, as
-// grow_renorm_left_bs_dotblocks does operator by operator. Exposed so a caller that already built
-// the dot-ops can derive its own C from the block Hamiltonian and reuse them (instead of rebuilding
-// the dot-ops). C must be non-empty (truncating).
-RenormBlock project_env_dotblocks(const EnvDotOps& S, const BlockC& C);
 
 // The centre site's reduced matrices over its three multiplets, in dot_qn() order.
 struct SU2Dots {

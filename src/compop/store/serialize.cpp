@@ -191,7 +191,7 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb) {
         for (int s = 0; s < 2; ++s)
             write_bsop(os, rb.cre[static_cast<std::size_t>(a)][s]);
     // des is NOT written: des = adjoint(cre) is a construction invariant of every block producer
-    // (grow_renorm_*, project_env_dotblocks, truncate_block, grow_su2), so the reader regenerates
+    // (grow_renorm_*, truncate_block, grow_su2), so the reader regenerates
     // it bit-identically instead of paying scratch space and load traffic for it.
     write_bsop(os, rb.H);
     wr<std::uint8_t>(os, rb.ab_stub ? 1 : 0); // A/B host-offload marker (stubs in A/B stores)

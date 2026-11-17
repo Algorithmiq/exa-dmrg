@@ -111,8 +111,12 @@ executor `gpu_resident_batched_gemm`
 the same deterministic grouped-reduction kernel as chapter 7. The drivers are
 `grow_renorm_bs_gpu` / `grow_renorm_left_bs_gpu`
 ([`src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/store/renorm_block.cpp)),
-with `grow_renorm_bs` / `grow_renorm_left_bs` the fused CPU equivalents and `grow_renorm` /
-`grow_renorm_left` the dense reference path. The `on_sources_done` callback implements the
+with `grow_renorm_bs` / `grow_renorm_left_bs` the host equivalents and `grow_renorm` /
+`grow_renorm_left` the dense reference path. The host grow runs the same recipes through the host
+executor `form_project_all_host`
+([`src/compop/renorm/grow_host.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_host.cpp)),
+which reduces each output's contributions per dot and sector pair in recipe order and projects
+the result with `trunc_dot_bs`. The `on_sources_done` callback implements the
 mid-grow free.
 :::
 
@@ -212,8 +216,9 @@ is filled *round-robin over the particle numbers* by the score $\lambda - \mu N$
 global cut would collapse the seed into a single $N$ sector at small seed dimensions,
 whereas the round-robin fill guarantees every relevant sector is represented from the first
 sweep. The seed dimension is capped by `warmup_bond`
-(chapter 3), and the subsequent lossless-basis growth still runs the fused build so the
-full operator set exists for the first sweep.
+(chapter 3). The growth into the seed basis then runs the recipe grow on the host, on the GPU
+path as well. The grown blocks carry every operator family except $P/Q$, which the first sweep
+forms on demand like every later one.
 
 ::: {.callout-note title="In the code"}
 The warm-up loop in
@@ -231,9 +236,9 @@ superblocks. Single-orbital blocks start from `init_renorm_block`. A resumed ses
 |---|---|---|---|
 | recipe contribution | @eq-recipe | `SContrib`, `DotIndex`, `BSBlock` | `src/compop/algebra/dotblocks_internal.hpp`, `src/compop/algebra/recipes_u1.cpp` |
 | family recipes | @eq-recipe | `comp_normal/S/H/PQ_recipe_{sys,env}` | `src/compop/algebra/recipes_u1.cpp`, `src/compop/algebra/recipes_su2.cpp` |
-| fused build+projection | @eq-fused | `form_project_all_{sys,env}_gpu`, `form_and_project_facs_gpu` | `src/compop/renorm/grow_gpu.cpp` |
+| fused build+projection | @eq-fused | `form_project_all_{sys,env}_gpu`, `form_and_project_facs_gpu` (host: `form_project_all_host`, `form_and_project_facs_host`) | `src/compop/renorm/grow_gpu.cpp`, `src/compop/renorm/grow_host.cpp` |
 | device executor | — | `gpu_resident_batched_gemm`, `ResidentGemm`, `ResidentRed`, `GpuBondCtx` | `src/compop/backend/gpu/resident_exec.cu`, `include/compop/store/residency.hpp` |
-| grow drivers | — | `grow_renorm_bs_gpu` / `_left_bs_gpu` (+ CPU and dense references) | `src/compop/store/renorm_block.cpp` |
+| grow drivers | — | `grow_renorm_bs_gpu` / `_left_bs_gpu` (+ host grow and dense reference) | `src/compop/store/renorm_block.cpp` |
 | P/Q forming | @eq-wastack | `form_comp_P/Q_gpu`, `wastack_gpu` | `src/compop/algebra/comp_pq_forming.cpp` |
 | decimation | chapter 3 | `decimate_sys_bs` / `decimate_env_bs`, `decimate_core`, `blockc_from_dense` | `src/compop/decimate/renorm_bs.cpp` |
 | prediction | chapter 3 | `predict_forward_bs` / `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |

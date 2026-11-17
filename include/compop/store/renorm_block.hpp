@@ -368,20 +368,6 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X,
                                 const BlockC& C,
                                 bool form_pq = true);
 
-// The dot-block form of the same grow (build_sys/env_dotblocks with a projection target): every
-// dot-extended operator, P/Q by their recursion included, built by its own code and projected the
-// moment it is built. The reference the recipe grow is compared against.
-RenormBlock grow_renorm_bs_dotblocks(const RenormBlock& X,
-                                     int p,
-                                     const Integrals& ints,
-                                     const std::vector<int>& externals,
-                                     const BlockC& C);
-RenormBlock grow_renorm_left_bs_dotblocks(const RenormBlock& X,
-                                          int p,
-                                          const Integrals& ints,
-                                          const std::vector<int>& externals,
-                                          const BlockC& C);
-
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 
 // GPU renormalization: same result as grow_renorm_bs / grow_renorm_left_bs, but ALL operator

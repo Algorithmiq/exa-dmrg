@@ -24,7 +24,7 @@
 
 #include <omp.h>
 
-#include "compop/algebra/dotblocks.hpp" // build_env_dotblocks / materialize_env / project_env_dotblocks (warm-up)
+#include "compop/algebra/dotblocks.hpp" // build_env_dotblocks / materialize_env (warm-up)
 #include "compop/api/session.hpp"       // SessionState — the keep-hook of the compute-then-measure flow
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp" // gpu_available
@@ -2083,12 +2083,12 @@ double run_dmrg(const FCIDUMP &fd,
             // Build ONLY the block Hamiltonian (only_h — one operator, not the full
             // O(K²) compop set, Eq. 19), densify it for the per-sector eigh (decimation
             // is on CPU per the paper, §3 "the decimation step is simply done on
-            // CPU"), derive the chemical-potential basis C, then grow via the fused
-            // grow_renorm_left_bs (build + per-operator Cᵀ·O·C projection, Eqs.
-            // 15-18, so the full 4M-dim operator set is never materialized). Covers
-            // both truncating (4·dim > cap) and lossless (4·dim ≤ cap) steps: a
-            // lossless C keeps all 4·dim states but is non-empty, so the fused build
-            // still runs.
+            // CPU"), derive the chemical-potential basis C, then grow by the recipes
+            // (grow_renorm_left_bs: each operator formed from Xr's stored operators and
+            // projected Cᵀ·O·C on its own, Eqs. 15-18, so the full 4M-dim operator set
+            // is never materialized). Covers both truncating (4·dim > cap) and
+            // lossless (4·dim ≤ cap) steps: a lossless C keeps all 4·dim states but is
+            // non-empty, so the recipe grow still runs.
             double tp = prof ? now() : 0; // attribute the warm-up to the same phase
                                           // timers as the sweep, so
             if (trial_start) {            // its summary tree reads
@@ -2187,11 +2187,9 @@ double run_dmrg(const FCIDUMP &fd,
                 if (ab_off && !spill.empty())
                     abw->submit('R', k, std::move(spill));
             }
-            else if (use_gpu) {
-                // A GPU run's cold warm-up grows with the dot-block grow (P/Q by the recursion).
-                Rblk[k] = grow_renorm_left_bs_dotblocks(Xr, k, ints, complement(k, K - 1), CenvBc[k]);
-            }
             else {
+                // A cold warm-up grows on the host on both paths. The blocks carry no P/Q: the
+                // consuming bond forms them from A/B (ensure_block_pq), on the device on the GPU path.
                 Rblk[k] = grow_renorm_left_bs(Xr, k, ints, complement(k, K - 1), CenvBc[k], /*form_pq=*/false);
             }
             if (prof)
