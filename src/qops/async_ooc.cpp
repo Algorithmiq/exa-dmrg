@@ -7,16 +7,12 @@
 
 namespace dmrg {
 
-AsyncOoc::AsyncOoc(BlockPager& pager, bool async) : pager_(pager), async_(async) {
-    if (async_) {
-        w_save_ = std::thread([this] { worker_loop(true); });
-        w_load_ = std::thread([this] { worker_loop(false); });
-    }
+AsyncOoc::AsyncOoc(BlockPager& pager) : pager_(pager) {
+    w_save_ = std::thread([this] { worker_loop(true); });
+    w_load_ = std::thread([this] { worker_loop(false); });
 }
 
 AsyncOoc::~AsyncOoc() {
-    if (!async_)
-        return;
     {
         std::lock_guard<std::mutex> lk(m_);
         stop_ = true;
@@ -100,10 +96,6 @@ void AsyncOoc::worker_loop(bool saves) {
 }
 
 void AsyncOoc::save(char side, int idx, const RenormBlock& b) {
-    if (!async_) {
-        pager_.save(side, idx, b);
-        return;
-    } // synchronous fallback
     {
         std::lock_guard<std::mutex> lk(m_);
         // A save writes a NEW version → drop any completed prefetch of this key (defensive: in the sweep a
@@ -117,8 +109,6 @@ void AsyncOoc::save(char side, int idx, const RenormBlock& b) {
 }
 
 void AsyncOoc::wait_saved(char side, int idx) {
-    if (!async_)
-        return; // synchronous fallback: save() already wrote it inline
     const auto t0 = std::chrono::steady_clock::now();
     std::unique_lock<std::mutex> lk(m_);
     bump_save(key(side, idx));
@@ -150,8 +140,6 @@ void AsyncOoc::bump_save(const Key& k) {
 }
 
 void AsyncOoc::prefetch(char side, int idx) {
-    if (!async_)
-        return; // synchronous fallback: ensure() will sync-load on demand
     std::lock_guard<std::mutex> lk(m_);
     const Key k = key(side, idx);
     if (loading_.count(k) || ready_.count(k))
@@ -162,8 +150,6 @@ void AsyncOoc::prefetch(char side, int idx) {
 }
 
 RenormBlock AsyncOoc::ensure(char side, int idx) {
-    if (!async_)
-        return pager_.load(side, idx); // synchronous fallback
     const Key k = key(side, idx);
     std::unique_lock<std::mutex> lk(m_);
     if (loading_.count(k) || ready_.count(k)) { // prefetch was issued → wait for it (residual only)
@@ -185,15 +171,11 @@ RenormBlock AsyncOoc::ensure(char side, int idx) {
 }
 
 std::size_t AsyncOoc::ready_count() {
-    if (!async_)
-        return 0;
     std::lock_guard<std::mutex> lk(m_);
     return ready_.size();
 }
 
 std::size_t AsyncOoc::pending_saves() {
-    if (!async_)
-        return 0;
     std::lock_guard<std::mutex> lk(m_);
     return saving_.size();
 }

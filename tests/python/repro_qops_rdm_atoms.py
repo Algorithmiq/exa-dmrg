@@ -3,7 +3,7 @@
 
 FIXED 2026-08-05. This script was the reproducer for a retained-STATE defect (below); it now
 exits 0 on every section and is kept as a standalone regression check, wider than the ctest
-gates because it also covers both measure_sweep modes, the truncation floor, a max_bond scan
+gates because it also covers the truncation floor, a max_bond scan
 and within-process determinism.
 
 Uses ONLY `_dmrg_qops` directly — no DMRGCI/DMRGSCF, no PySCF interface. PySCF appears
@@ -48,10 +48,6 @@ What the script establishes, in order
                   fine, it is faithfully reporting a bad RDM. Note Li has the CORRECT
                   <S^2> while its RDMs are wrong -- <S^2> is not a reliable canary, only
                   the energy-reconstruction invariant catches every case.
-  5. MEASURE      `measure_sweep=1` (default) and `measure_sweep=0` (legacy post-hoc walk)
-                  are BOTH wrong, with different wrong values, and mode 0 additionally
-                  breaks particle-number conservation: whatever is wrong sits upstream of
-                  both measurement strategies.
   6. BOND SCAN    not truncation, and not a threshold: erratic and NON-MONOTONIC in
                   max_bond, with dw == 0 and the energy exact to ~1e-13 throughout. Which
                   bonds are clean changes between processes.
@@ -429,21 +425,6 @@ print(
 )
 print("\n  NOTE section 1: Li has the CORRECT <S^2> (0.75) while its RDMs are off by ~1.0.")
 print("  <S^2> is not a reliable canary -- only the E_rec invariant catches every case.")
-
-# ========================================================= 5. both measurement modes
-banner("[5] MEASUREMENT MODE on N — measure_sweep 1 (default) vs 0 (legacy walk)")
-for ms in (1, 0):
-    r = run_restricted(h1e, g2e, ecore, nelecas, 500, tuning={"measure_sweep": ms})
-    report(
-        "N measure_sweep=%d" % ms,
-        r,
-        e_fciN,
-        5,
-        2,
-        3.75,
-        expect_clean=False,
-        note="mode 0 also breaks particle number" if ms == 0 else "",
-    )
 
 # ==================================================================== 6. the bond scan
 banner("[6] BOND SCAN on N — non-monotonic; dw == 0 and E exact where it still fails")

@@ -271,15 +271,9 @@ run and still give the right energy. Two notes from building it:
 are worth calling out, because `test_contract.py` only proves the gate kwargs are *accepted*
 — a signature check passes just as well if `_engine_kwargs()` drops one on the floor. That
 file sets each gate, runs a real solve, and holds it to what the gate promises: `ooc`,
-`ab_offload`, `form_resident`, `no_compshell`, `gemm_streams`, `async_ooc` and a 1-rank
-`comm` must be **bit-identical** to the default (`==` on the energy, exact 0 on the RDMs);
-`measure_sweep` and `dav_rtol` must move the result by the documented amount. Two results
-there are worth knowing:
-
-* `pq_stored=1` (mode A) is the one same-math gate that is **not** bit-identical. It reaches
-  the same P/Q by different arithmetic, so on a truncated state it can move the energy by
-  ~1e-14 and the RDMs by ~1e-12. It is gated at a tolerance for that reason.
-* Chunk budgets (`gpu_chunk_doubles`, `plan_batch`) are deliberately gated only on
+`ab_offload`, `form_resident`, `no_compshell` and a 1-rank `comm` must be **bit-identical**
+to the default (`==` on the energy, exact 0 on the RDMs); `dav_rtol` must move the result by
+the documented amount. Chunk budgets (`gpu_chunk_doubles`, `plan_batch`) are deliberately gated only on
   correctness, never bit-identity — different chunk boundaries are allowed to change FP
   summation order.
 
@@ -1286,7 +1280,7 @@ mc.fcisolver.undo_fix_spin()`.
 that is not a `bool`. `tuning={'no_compshell': 1}` raises; `tuning={'no_compshell': True}`
 works. The message names neither the key nor the expected type, so check the type column of
 the gate table in [docs/api.md](../docs/api.md). Tristate gates (`ab_offload`,
-`form_resident`, `gemm_streams`, `measure_sweep`) *do* take ints — −1/0/1.
+`form_resident`) *do* take ints — −1/0/1.
 
 **Where do the temporary files go, and what do I clean up after a killed job?** Two places.
 

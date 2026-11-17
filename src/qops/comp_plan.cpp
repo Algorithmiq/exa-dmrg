@@ -530,14 +530,6 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
                      budget * 8 / 1e9,
                      budget_clamped ? " (offset-clamped)" : "",
                      static_cast<std::size_t>(p.total_psi) * 8 / 1e9);
-    // Ping-pong budgets (mv_overlap): the apply runs TWO buffer sets so chunk k's zeta
-    // reduction — and in rolling mode chunk k+1's window FORMING — overlap the other chunk's
-    // GEMMs; half the budget each keeps every pair at the single-buffer footprint. The floors stop tiny
-    // budgets from halving into launch-bound chunks.
-    if (qops_cfg().mv_overlap != 0 && budget > (32L << 20))
-        budget /= 2;
-    if (qops_cfg().mv_overlap != 0 && !form_res && fb > (32L << 20))
-        fb /= 2;
     return {budget, form_res, fb, up_doubles, dav_reserve};
 }
 
@@ -764,7 +756,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             auto ff = op_family.find(ptr);
             if (ff != op_family.end())
                 p.op_fam[ff->second] += size;
-            if (qops_cfg().poison_foreign || qops_cfg().nan_check || std::getenv("CD_REG"))
+            if (qops_cfg().poison_foreign || qops_cfg().nan_check)
                 if (ff != op_family.end())
                     p.op_fam_dbg[ptr] = ff->second;
             opidx.emplace(ptr, id);
@@ -786,7 +778,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         auto ff = op_family.find(ptr); // attribute this distinct block to its family
         if (ff != op_family.end())
             p.op_fam[ff->second] += size;
-        if (qops_cfg().poison_foreign || qops_cfg().nan_check || std::getenv("CD_REG"))
+        if (qops_cfg().poison_foreign || qops_cfg().nan_check)
             if (ff != op_family.end())
                 p.op_fam_dbg[ptr] = ff->second;
         opidx.emplace(ptr, id);
@@ -940,18 +932,6 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                 if (it != lop.end())
                     return it->second;
                 const int id = static_cast<int>(tp.ops.size());
-                if (std::getenv("CD_REG") && O.shell() && !h.comp_forms.count(ptr)
-                    && static_cast<std::size_t>(O.brows(o)) * O.bcols(o) > O.blk[o].data().size())
-                    std::fprintf(stderr,
-                                 "[cd-dev] rank %d plan refs SHELL block %dx%d (host %zu doubles) "
-                                 "t=%d owner=%d OL=%d\n",
-                                 qops_mpi().rank,
-                                 O.brows(o),
-                                 O.bcols(o),
-                                 O.blk[o].data().size(),
-                                 t,
-                                 tm.owner,
-                                 tm.OL == &O);
                 tp.ops.push_back(ptr);
                 tp.opsz.push_back(O.brows(o) * O.bcols(o));
                 tp.ophost.push_back(static_cast<int>(O.blk[o].data().size()));
@@ -1028,28 +1008,6 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                 for (int o = 0; o < O.nblocks(); ++o) {
                     if (!tm.hc && O.ket[o] == li) {
                         const int lpr = O.bra[o], Lb = Ls[lpr].len, v = getV(lpr, rj2, Lb, Rc);
-                        if (std::getenv("CD_REG") && O.bcols(o) != Ls[li].len)
-                            std::fprintf(stderr,
-                                         "[cd-dev] STRUCT MISMATCH: blk %d (bra=%d ket=%d) phys "
-                                         "%dx%d virt %dx%d vs Ls[bra].len=%d Ls[ket].len=%d "
-                                         "shell=%d nv=%zu | term owner=%d hc=%d odd=%d w=%.3g "
-                                         "OR=%d\n",
-                                         o,
-                                         O.bra[o],
-                                         O.ket[o],
-                                         O.blk[o].rows(),
-                                         O.blk[o].cols(),
-                                         O.brows(o),
-                                         O.bcols(o),
-                                         Ls[lpr].len,
-                                         Ls[li].len,
-                                         O.shell(),
-                                         O.vcols.size(),
-                                         tm.owner,
-                                         tm.hc,
-                                         tm.odd,
-                                         tm.w,
-                                         tm.OR != nullptr);
                         tp.g2.push_back({colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, boff, v, us, upsi});
                     }
                     else if (tm.hc && O.bra[o] == li) {
@@ -1149,9 +1107,6 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                     }
                 }
                 const int gid = add_op(tp.ops[i], tp.opsz[i], i < tp.ophost.size() ? tp.ophost[i] : -1);
-                if (std::getenv("CD_REG") && static_cast<std::size_t>(gid) < p.op_data.size() && i < tp.ophost.size()
-                    && tp.ophost[i] < tp.opsz[i])
-                    p.op_hostsz[p.op_data[gid]] = tp.ophost[i]; // remember: this ptr's host bytes are SHORT
                 gflat.push_back(gid);
                 // Register formed blocks in the chunk window (first use in this chunk assigns the offset).
                 if (track_window && h.comp_forms.count(tp.ops[i]) && cseen.insert(tp.ops[i]).second) {

@@ -151,7 +151,7 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 | `n_sweeps` | 20 | sweep **cap**, not a target |
 | `warmup_bond` | 0 | warm-up seed dimension; 0 = seed at `max_bond`. See the trap below |
 | `approx_n_sweeps` / `approx_e_conv` | 8 / 1e-5 | the cheaper `approx_kernel` schedule used inside CASSCF |
-| `ooc`, `n_threads`, `gpu_device`, `profiling`, `pq_stored`, `tuning` | engine defaults | forwarded to `_dmrg_qops.Dmrg` — the full gate table is in [Python API](api.md) |
+| `ooc`, `n_threads`, `gpu_device`, `profiling`, `tuning` | engine defaults | forwarded to `_dmrg_qops.Dmrg` — the full gate table is in [Python API](api.md) |
 | `scratch_dir` | `pyscf.lib.param.TMPDIR/dmrg` | OOC scratch root. Deliberately **not** the engine's own chain, which ends at the working directory |
 | `want_s2` | `True` | measure $\langle \hat S^2\rangle$ alongside the energy (an extra pass per call) |
 | `comm` | `None` | mpi4py communicator; `None` = `MPI_COMM_WORLD` |

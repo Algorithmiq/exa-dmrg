@@ -31,8 +31,8 @@ It balances every left block, whose pairs are a prefix of the numbering. A right
 the tail of every row of the triangle, and the rounding errors of these tails add up: at
 64 ranks a right block of 25 orbitals gives its busiest rank 25 % more pairs than the mean.
 
-The engine therefore uses the cyclic numbering only as the fallback (`owner_map=0`). By
-default it builds a **balanced owner table** once per run. Rank 0 places the pairs one by
+The engine therefore uses the cyclic numbering only where no table exists (a single rank,
+or library calls outside a run). A run builds a **balanced owner table** once. Rank 0 places the pairs one by
 one, the pairs of the smallest blocks first, each on the rank whose fullest block stays
 lowest relative to its even share, and broadcasts the table. A pair $(m_i, m_j)$ lies in the
 left blocks $[0, a)$ with $a > m_j$ and in the right blocks $[b, 2K)$ with $b \le m_i$, and

@@ -20,7 +20,7 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 # MPI: the engine is MPI-parallel (mpi4py comm= kwarg; one rank = serial). The image carries Ubuntu
 # OpenMPI 4.1 + mpi4py. Single-node launch: run the container's own mpirun (no host MPI needed):
 #     singularity exec --nv dmrg_qops_h100.sif mpirun -np <ranks> --bind-to none python -u your_driver.py
-# Map one GPU per rank via gpu_device=<local rank>. Mode switch: pq_stored=1 (stored P/Q).
+# Map one GPU per rank via gpu_device=<local rank>.
 
 %files
     CMakeLists.txt /opt/gpu-dmrg/CMakeLists.txt

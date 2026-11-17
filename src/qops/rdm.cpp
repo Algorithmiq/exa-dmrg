@@ -18,7 +18,7 @@
 #include "common/linalg.hpp" // blas_set_threads, eigh
 #include "common/site.hpp"
 #include "qops/blockvec.hpp"
-#include "qops/config.hpp"    // rdm_device — the factorized pass on the GPU
+#include "qops/config.hpp"    // rdm_batch_mb — the device batch budget
 #include "qops/cuda_gemm.hpp" // batched products + block dots for the factorized pass
 #include "qops/mpi.hpp"       // qops_pair_owner / allreduce — the per-element MPI distribution
 
@@ -844,7 +844,7 @@ bool rdm_groups_device(bool device,
                        const std::vector<SandGroup>& groups,
                        const std::vector<SandDemand>& dem,
                        std::vector<double>& dval) {
-    if (!device || qops_cfg().rdm_device == 0 || groups.empty())
+    if (!device || groups.empty())
         return false;
     if (gpu_total_vram_bytes() == 0)
         return false; // no CUDA device in this build or on this host

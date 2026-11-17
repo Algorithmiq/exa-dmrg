@@ -7,12 +7,12 @@ set, a real solve runs, and the result is checked against what the gate PROMISES
 
 Two promises, and they are not the same strength:
 
-  * SAME MATH, different storage or schedule (`ooc`, `pq_stored`, `ab_offload`,
-    `form_resident`, `no_compshell`, `gemm_streams`, `async_ooc`, a 1-rank `comm`). The
+  * SAME MATH, different storage or schedule (`ooc`, `ab_offload`, `form_resident`,
+    `no_compshell`, a 1-rank `comm`). The
     repo's invariant is that these are BIT-IDENTICAL, not merely close, so that is what is
     asserted — `==` on the energy, exact 0 on the RDMs. A tolerance here would let a real
     reordering through.
-  * CHANGES THE NUMBERS (`measure_sweep`, `dav_rtol`). Asserting bit-identity would be
+  * CHANGES THE NUMBERS (`dav_rtol`). Asserting bit-identity would be
     wrong; instead the change is gated against the size it is documented to have.
 
 Chunk-budget gates (`gpu_chunk_doubles`, `plan_batch`) are deliberately NOT in the
@@ -139,7 +139,7 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
         self.assert_bit_identical(self.case(ooc=True), "ooc=True")
 
     def test_ab_offload_kill_switch(self):
-        # auto-ON under gpu+ooc+mode B, so this pair is the offload's real A/B
+        # auto-ON under gpu+ooc, so this pair is the offload's real A/B
         self.assert_bit_identical(self.case(ooc=True, tuning={"ab_offload": 0}), "ooc + ab_offload=0")
 
     def test_rolling_forming_matches_resident(self):
@@ -147,31 +147,6 @@ class TestSameMathGatesAreBitIdentical(unittest.TestCase):
 
     def test_host_materialized_comp_ops_match_device_forming(self):
         self.assert_bit_identical(self.case(tuning={"no_compshell": True}), "no_compshell")
-
-    def test_sequential_streams_match_concurrent(self):
-        self.assert_bit_identical(self.case(tuning={"gemm_streams": 0}), "gemm_streams=0")
-
-    def test_async_ooc_matches_synchronous(self):
-        self.assert_bit_identical(self.case(ooc=True, tuning={"async_ooc": True}), "ooc + async_ooc")
-
-    def test_mode_a_matches_mode_b(self):
-        """`pq_stored=1` is the one same-math gate that is NOT bit-identical — deliberately
-        gated at a tolerance, and that weaker promise is the finding, not an oversight.
-
-        Mode A renormalizes P/Q recursively; mode B forms them on demand at the consuming
-        bond. Both are exact, but they reach the same operator by different arithmetic, so
-        rounding differs in the last bits. On a TRUNCATED state that can steer a decimation
-        to a marginally different basis and move the energy too: measured up to ~3e-14 here,
-        and whether it lands on exactly 0 flips with the integral realization (`get_h1eff`
-        is not byte-reproducible), so `==` would be a flaky assertion, not a strict one.
-        At lossless bond dimension the difference collapses to ~1e-30.
-        """
-        self.assert_bit_identical(self.case(pq_stored=1), "pq_stored=1", energy_atol=1e-11, rdm_atol=1e-10)
-
-    def test_mode_a_and_ooc_compose(self):
-        self.assert_bit_identical(
-            self.case(ooc=True, pq_stored=1), "ooc + pq_stored=1", energy_atol=1e-11, rdm_atol=1e-10
-        )
 
 
 @requires_engine
@@ -182,17 +157,6 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
     def setUpClass(cls):
         cls.mol, cls.h1e, cls.eri, cls.ecore = _integrals()
         cls.base = GateCase(cls.mol, cls.h1e, cls.eri, cls.ecore)
-
-    def test_legacy_measurement_walk_differs_at_the_discarded_weight(self):
-        """`measure_sweep=0` is documented as "one chain is a half-sweep stale → ~DW-level
-        residuals". So its RDMs must differ — a zero difference would mean the gate never
-        reached the engine — but by O(dw), not more."""
-        case = GateCase(self.mol, self.h1e, self.eri, self.ecore, tuning={"measure_sweep": 0})
-        d1 = float(numpy.abs(case.dm1 - self.base.dm1).max())
-        self.assertGreater(d1, 1e-12, "measure_sweep=0 changed nothing — gate not applied?")
-        self.assertLess(d1, 10.0 * self.base.dw, "legacy walk residual %.3e exceeds 10x dw = %.3e" % (d1, self.base.dw))
-        # The energy is the sweep's own, not a measured quantity, so it must NOT move.
-        self.assertEqual(case.energy, self.base.energy)
 
     def test_tighter_davidson_keeps_the_energy_and_refines_the_rdms(self):
         """`dav_rtol` caps RDM accuracy (VALIDATION §6): tightening it refines the RDMs
@@ -273,7 +237,7 @@ class TestGatePlumbing(unittest.TestCase):
 
     def test_every_set_gate_reaches_the_payload(self):
         # "/tmp/x" is a marker, never opened: the gate is that the string reaches the payload.
-        sol = self.solver(ooc=True, pq_stored=1, n_threads=2, scratch_dir="/tmp/x", tuning={"dav_rtol": 1e-9})  # noqa: S108
+        sol = self.solver(ooc=True, n_threads=2, scratch_dir="/tmp/x", tuning={"dav_rtol": 1e-9})  # noqa: S108
         self.assertEqual(
             sol._engine_kwargs(),
             {
@@ -282,7 +246,6 @@ class TestGatePlumbing(unittest.TestCase):
                 "profiling": 0,
                 "gpu_device": sol.resolved_gpu_device(),
                 "ooc": True,
-                "pq_stored": 1,
                 "n_threads": 2,
                 "scratch_dir": "/tmp/x",  # noqa: S108
                 "tuning": {"dav_rtol": 1e-9},

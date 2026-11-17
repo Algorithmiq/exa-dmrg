@@ -68,13 +68,6 @@ void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs) 
     std::vector<int> iwork(liwork > 0 ? liwork : 1);
     dsyevd_(&jobz, &uplo, &n, a.data(), &n, evals.data(), work.data(), &lwork, iwork.data(), &liwork, &info);
     if (info != 0) {
-        if (std::getenv("CD_REG")) { // audit: name the failure mode, not just the symptom
-            std::size_t nan = 0;
-            for (double v : a)
-                if (v != v)
-                    ++nan;
-            std::fprintf(stderr, "[cd-dev] dsyevd info=%d n=%d nan_in_matrix=%zu\n", static_cast<int>(info), n, nan);
-        }
         throw std::runtime_error("dsyevd failed");
     }
 

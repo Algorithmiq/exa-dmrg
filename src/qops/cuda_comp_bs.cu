@@ -224,33 +224,6 @@ struct GemmStreams {
 };
 GemmStreams g_gs;
 
-// The zeta reduction's own lane (mv_overlap): chunk k's reduction runs here while stream 0 and
-// the GEMM streams process chunk k+1's stages on the other U/V half. All reductions stay on this
-// ONE stream in chunk order, so every sigma element accumulates in the serial order (bit-identical).
-struct ZetaStream {
-    cudaStream_t z = nullptr;                       // the reduction lane
-    cudaStream_t f = nullptr;                       // the rolling-forming lane (window ping-pong)
-    cudaEvent_t stage_done[2] = {nullptr, nullptr}; // per buffer half: stages finished (stream 0)
-    cudaEvent_t zeta_done[2] = {nullptr, nullptr};  // per buffer half: reduction finished (z)
-    cudaEvent_t form_done[2] = {nullptr, nullptr};  // per window half: forming finished (f)
-    bool ok = false, tried = false;
-    bool ensure() {
-        if (tried)
-            return ok;
-        tried = true;
-        ok = cudaStreamCreateWithFlags(&z, cudaStreamNonBlocking) == cudaSuccess
-             && cudaStreamCreateWithFlags(&f, cudaStreamNonBlocking) == cudaSuccess;
-        for (int i = 0; i < 2 && ok; ++i)
-            ok = cudaEventCreateWithFlags(&stage_done[i], cudaEventDisableTiming) == cudaSuccess
-                 && cudaEventCreateWithFlags(&zeta_done[i], cudaEventDisableTiming) == cudaSuccess
-                 && cudaEventCreateWithFlags(&form_done[i], cudaEventDisableTiming) == cudaSuccess;
-        if (!ok)
-            cudaGetLastError();
-        return ok;
-    }
-};
-ZetaStream g_zeta;
-
 // Grow-only device-buffer pool. In the sweep exactly one GpuCompBs is alive at a time, so it can
 // reuse a process-global set of buffers across bonds — killing the per-bond cudaMalloc/cudaFree
 // churn (a dominant build cost). Each slot grows monotonically to the largest size requested;
@@ -554,9 +527,6 @@ void gpu_mv_kern_split(double out[4], long cnt[4]) {
 
 struct GpuCompBs::Impl {
     int total_psi = 0, total_U = 0, total_V = 0, total_sig = 0;
-    bool uv_pp = false;  // U/V ping-pong halves (mv_overlap): chunk parity picks the buffer set
-    bool win_pp = false; // rolling mode: the forming window ping-pongs too (its own lane)
-    long win_half = 0;   // doubles between the two window halves (== the plan's window size)
     // Pinned-host copy of the rolling window (config form_cache_bytes). The formed comp-op set is
     // a function of the BOND only — it does not depend on Ψ — so re-forming it inside every apply
     // is repeated work. The first apply keeps each chunk's window in host memory and the later
@@ -580,11 +550,7 @@ struct GpuCompBs::Impl {
     int* d_rg_soff = nullptr;
     int* d_rg_len = nullptr;
     int* d_rg_cpre = nullptr;              // per-group chunk prefix (the reduction kernel's work map)
-    std::vector<GpuCompBsPlan::G2> dbg_g2; // CD_REG audit: V-NaN back-mapping
-    std::vector<char> dbg_ctx;             // CD_REG audit: per-op ctx-resolved flag
-    std::vector<const double*> dbg_ptr;    // CD_REG audit: per-op host pointer
-    std::vector<signed char> dbg_fam;      // CD_REG audit: per-op family tag
-    std::vector<signed char> dbg_formed;   // CD_REG audit: per-op formed classification
+    std::vector<GpuCompBsPlan::G2> dbg_g2; // nan_check audit: V-NaN back-mapping
     std::vector<int> h_rg_cpre;            // host copy — the launch needs the chunk count of its range
     // nan_check audit: every operand's device address and size, its class and family, the stage
     // descriptors (to name the GEMM behind a non-finite U/V value) and the chunk entry ranges.
@@ -837,16 +803,6 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             op_ctxptr[i] = c;
             continue;
         }
-        if (std::getenv("CD_REG")) {
-            auto hit = plan.op_hostsz.find(plan.op_data[i]);
-            if (hit != plan.op_hostsz.end())
-                std::fprintf(stderr,
-                             "[cd-dev] rank %d UNRESOLVED STUB UPLOAD: op %zu size %d host %d\n",
-                             qops_mpi().rank,
-                             i,
-                             plan.op_size[i],
-                             hit->second);
-        }
         opoff[i] = op_tot;
         op_tot += static_cast<std::size_t>(plan.op_size[i]);
     }
@@ -1003,7 +959,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 continue;
             } // ctx-ref, formed, D2D-copied below or read from the streamed region
             const std::size_t sz = plan.op_size[i];
-            if (qops_cfg().poison_foreign || std::getenv("CD_REG")) { // audit: NaN uploads
+            if (qops_cfg().poison_foreign) { // audit: NaN uploads
                 bool bad = false;
                 for (std::size_t e = 0; e < sz && !bad; ++e)
                     bad = std::isnan(plan.op_data[i][e]);
@@ -1073,22 +1029,6 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         im.dbg_g2 = plan.g2;
         im.aud_chunks = plan.chunks;
     }
-    if (std::getenv("CD_REG")) {
-        im.dbg_g2 = plan.g2;
-        im.dbg_ctx.assign(op_ctxptr.size(), 0);
-        for (std::size_t i = 0; i < op_ctxptr.size(); ++i)
-            im.dbg_ctx[i] = op_ctxptr[i] != nullptr;
-        im.dbg_ptr = plan.op_data;
-        im.dbg_formed.assign(plan.op_data.size(), 0);
-        for (std::size_t i = 0; i < plan.op_formed.size() && i < im.dbg_formed.size(); ++i)
-            im.dbg_formed[i] = plan.op_formed[i];
-        im.dbg_fam.assign(plan.op_data.size(), -1);
-        for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
-            auto it = plan.op_fam_dbg.find(plan.op_data[i]);
-            if (it != plan.op_fam_dbg.end())
-                im.dbg_fam[i] = it->second;
-        }
-    }
 
     // Device forming — two modes (plan.form_resident, decided in the plan build):
     //   RESIDENT: formed blocks own d_op slots; ONE zero_kernel + ONE grouped forming launch here
@@ -1100,19 +1040,9 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     double form_time = 0.0; // CtorForm: isolated from CtorAlloc (subtracted below) for the profiler
     const double t_form0 = prof ? bsprof_now() : 0.0;
     im.form_resident = plan.form_resident;
-    // Ping-pong halves (mv_overlap; the plan halved the corresponding budgets, so each pair
-    // keeps the single serial buffer's footprint). A single-chunk plan has nothing to overlap.
-    // Decided HERE, before anything derived from it exists: the window allocation below, the
-    // forming-destination bake and the wmap bake must all see the same answer — a late decision
-    // left the window single-sized while the odd chunks were baked into a second half.
-    im.uv_pp = qops_cfg().mv_overlap != 0 && plan.chunks.size() > 1;
-    im.win_pp = im.uv_pp && !plan.form_resident && plan.window_doubles > 0;
-    im.win_half = im.win_pp ? plan.window_doubles : 0;
-    im.d_win =
-        (!plan.form_resident && plan.window_doubles)
-            ? static_cast<double*>(
-                  pool_get(22, (im.win_pp ? 2u : 1u) * static_cast<std::size_t>(plan.window_doubles) * sizeof(double)))
-            : nullptr;
+    im.d_win = (!plan.form_resident && plan.window_doubles)
+                   ? static_cast<double*>(pool_get(22, static_cast<std::size_t>(plan.window_doubles) * sizeof(double)))
+                   : nullptr;
     {
         // Contribution + output-group descriptors. CTOR-FORMED groups come first (dst = a d_op
         // slot; formed ONCE below): every formed block in resident mode, or the promoted
@@ -1165,7 +1095,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 for (int j = plan.chunks[c].f_lo; j < plan.chunks[c].f_hi; ++j) {
                     const auto& f = plan.cform[j];
                     if (j == plan.chunks[c].f_lo || plan.cform[j - 1].out_off != f.out_off)
-                        open_group(im.d_win + ((im.win_pp && (c & 1)) ? im.win_half : 0) + f.out_off, f.rows, f.cols);
+                        open_group(im.d_win + f.out_off, f.rows, f.cols);
                     // The storage orientation composes with the forming entry's own transpose.
                     add_entry(op_dev[f.src_op], f.w, f.transpose != (op_tr_[static_cast<std::size_t>(f.src_op)] != 0));
                     ghi.back() = static_cast<int>(hs.size());
@@ -1377,9 +1307,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // U/V use the EXACT-FIT allocator (shrink as well as grow): the reserve-aware budget reserves the
     // grow-only d_op slot, so as d_op grows over the sweeps the U/V budget shrinks and these buffers
     // must shrink too, else a retained U/V peak + the grown d_op overruns VRAM (the M=3000 sweep-2 OOM).
-    const std::size_t uv_f = im.uv_pp ? 2 : 1;
-    im.d_U = static_cast<double*>(pool_get_shrink(2, uv_f * static_cast<std::size_t>(im.total_U) * sizeof(double)));
-    im.d_V = static_cast<double*>(pool_get_shrink(3, uv_f * static_cast<std::size_t>(im.total_V) * sizeof(double)));
+    im.d_U = static_cast<double*>(pool_get_shrink(2, static_cast<std::size_t>(im.total_U) * sizeof(double)));
+    im.d_V = static_cast<double*>(pool_get_shrink(3, static_cast<std::size_t>(im.total_V) * sizeof(double)));
     im.d_sig = pd(4, im.total_sig);
 
     im.chunks.resize(plan.chunks.size());
@@ -1582,18 +1511,15 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             std::unordered_map<int, const double*> wmap;
             if (!plan.form_resident)
                 for (int w = plan.chunks[c].w_lo; w < plan.chunks[c].w_hi; ++w)
-                    wmap.emplace(plan.cwin_op[w],
-                                 im.d_win + ((im.win_pp && (c & 1)) ? im.win_half : 0) + plan.cwin_off[w]);
+                    wmap.emplace(plan.cwin_op[w], im.d_win + plan.cwin_off[w]);
             auto opres = [&](int id) -> const double* {
                 if (!plan.form_resident && static_cast<std::size_t>(id) < plan.op_formed.size()
                     && plan.op_formed[static_cast<std::size_t>(id)] == 1)
                     return wmap.at(id); // rolling-window block → this chunk's window offset
                 return op_dev[id];      // uploaded, ctx-resident or ctor-formed (d_op slot)
             };
-            // Ping-pong bases: every descriptor of this chunk is used by this chunk alone, so the
-            // buffer half bakes in here -- the apply pays nothing for the alternation.
-            double* const ub = im.d_U + ((im.uv_pp && (c & 1)) ? im.total_U : 0);
-            double* const vb = im.d_V + ((im.uv_pp && (c & 1)) ? im.total_V : 0);
+            double* const ub = im.d_U;
+            double* const vb = im.d_V;
             // Sort-based grouping (ascending Key order, entries within a key in original i order
             // via stable_sort — the same order a std::map would give, without the per-entry node
             // allocations that dominate the host time at millions of g1/g2 entries).
@@ -1612,7 +1538,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     // The odd-h.c. column parity groups by sign into the batch alpha (as g1).
                     // b_psi is NOT in the key: a Ψ-backed B has the same shape/ld (the packed Ψ
                     // block ld == cols == n, like a U slot), so it batches with U-backed GEMMs.
-                    if (qops_cfg().poison_foreign || std::getenv("CD_REG"))
+                    if (qops_cfg().poison_foreign)
                         if ((!e.transA && e.a_ld < e.k) || (e.transA && e.a_ld < e.rows)) {
                             const auto fit = plan.op_fam_dbg.find(static_cast<std::size_t>(e.a_op) < plan.op_data.size()
                                                                       ? plan.op_data[static_cast<std::size_t>(e.a_op)]
@@ -1881,8 +1807,8 @@ void GpuCompBs::pipeline_() {
     // write disjoint C slots → round-robin; a color boundary joins first (cross-color GEMMs
     // accumulate into the SAME slots — the sort keeps colors ascending and contiguous). The
     // stream assignment never changes any C slot's accumulation order → bit-identical to the
-    // sequential issue. Kill switch DMRG_COMP_GEMM_STREAMS=0 (or failed setup) → default stream.
-    const bool multi = qops_cfg().gemm_streams != 0 && g_gs.ensure();
+    // sequential issue. A failed stream setup falls back to the default stream.
+    const bool multi = g_gs.ensure();
     auto run_stage =
         [&](const std::vector<Group>& gs, int lo, int hi, const double** dA, const double** dB, double** dC) {
             if (lo >= hi)
@@ -1983,39 +1909,19 @@ void GpuCompBs::pipeline_() {
     // σ accumulates across chunks → zero it once, up front.
     check_cuda(cudaMemset(im.d_sig, 0, im.total_sig * sizeof(double)), "memset sig");
 
-    // Overlap mode (mv_overlap, U/V ping-pong baked in the ctor): chunk k's zeta reduction runs
-    // on its own stream while stream 0 + the GEMM streams process chunk k+1 on the other buffer
-    // half. Every reduction stays on that ONE stream in chunk order → σ accumulates in the serial
-    // order, bit-identical. The per-phase profiling marks stay serial-mode only (each one is a
-    // device sync — running them here would serialize exactly what the overlap hides); the
-    // overlapped GPU time books as one gemm-bucket sync at the end.
-    const bool overlap = im.uv_pp && g_zeta.ensure();
-    const bool pser = prof && !overlap;
-
     // Process terms chunk-by-chunk, REUSING the bounded U/V buffers (the VRAM fix): per chunk, zero
     // U/V, run the chunk's identity copies + colored GEMMs (stage 1 → U, stage 2 → V), then
     // accumulate ζ·V into σ. Equivalent to the old all-terms pass, but VRAM ~ one chunk, not nterm.
     for (std::size_t kc = 0; kc < im.chunks.size(); ++kc) {
         const Impl::CExec& c = im.chunks[kc];
-        const int pb = static_cast<int>(kc & 1);
-        double* const ub = im.d_U + ((im.uv_pp && pb) ? im.total_U : 0);
-        double* const vb = im.d_V + ((im.uv_pp && pb) ? im.total_V : 0);
-        // This buffer half frees when ITS previous reduction (chunk kc-2) completes. A never-
-        // recorded event satisfies the wait immediately (the first two chunks).
-        if (overlap)
-            check_cuda(cudaStreamWaitEvent(0, g_zeta.zeta_done[pb], 0), "wait uv half");
+        double* const ub = im.d_U;
+        double* const vb = im.d_V;
         // Rolling forming (resident mode: win_doubles == 0 and fg ranges empty → no-ops):
         // zero the chunk's window prefix (covers zero-contribution outputs), then re-form this
         // chunk's comp-op blocks (grouped kernel, register accumulation). Runs inside EVERY
-        // apply. With the window ping-pong it runs on the FORMING LANE into this parity's half,
-        // concurrent with the OTHER half's stages/reduction; its half was last read by chunk
-        // kc-2's stages, so the lane waits that half's stage event first. Serial mode keeps the
-        // old stream-0 order (the bases still alternate — they are baked into the descriptors).
-        const bool fl = overlap && im.win_pp; // forming on its own lane this chunk
-        double* const wb = im.d_win + ((im.win_pp && pb) ? im.win_half : 0);
+        // apply.
+        double* const wb = im.d_win;
         const int nfo = c.fg_hi - c.fg_lo;
-        if (fl && (c.win_doubles || nfo))
-            check_cuda(cudaStreamWaitEvent(g_zeta.f, g_zeta.stage_done[pb], 0), "form wait readers");
         // Cached window (see Impl::h_cache): once this chunk's window has been formed, later
         // applies copy it back instead of re-forming it. The copy rides the same lane and the same
         // events as the forming it replaces, so the stage ordering below is unchanged.
@@ -2026,47 +1932,39 @@ void GpuCompBs::pipeline_() {
                                        im.h_cache + coff,
                                        static_cast<std::size_t>(c.win_doubles) * sizeof(double),
                                        cudaMemcpyHostToDevice,
-                                       fl ? g_zeta.f : cudaStream_t{0}),
+                                       cudaStream_t{0}),
                        "H2D cached window");
         }
         else {
             if (c.win_doubles)
-                check_cuda(cudaMemsetAsync(wb,
-                                           0,
-                                           static_cast<std::size_t>(c.win_doubles) * sizeof(double),
-                                           fl ? g_zeta.f : cudaStream_t{0}),
-                           "memset win");
+                check_cuda(
+                    cudaMemsetAsync(wb, 0, static_cast<std::size_t>(c.win_doubles) * sizeof(double), cudaStream_t{0}),
+                    "memset win");
             if (nfo) {
-                form_grouped_kernel<<<dim3(nfo, std::min(im.fg_max_rows, 128)),
-                                      128,
-                                      0,
-                                      fl ? g_zeta.f : cudaStream_t{0}>>>(im.d_fg_dst + c.fg_lo,
-                                                                         im.d_fg_elems + c.fg_lo,
-                                                                         im.d_fg_rows + c.fg_lo,
-                                                                         im.d_fg_cols + c.fg_lo,
-                                                                         im.d_fg_clo + c.fg_lo,
-                                                                         im.d_fg_chi + c.fg_lo,
-                                                                         im.d_cf_src,
-                                                                         im.d_cf_w,
-                                                                         im.d_cf_tr,
-                                                                         nfo,
-                                                                         /*accumulate=*/0);
+                form_grouped_kernel<<<dim3(nfo, std::min(im.fg_max_rows, 128)), 128, 0, cudaStream_t{0}>>>(
+                    im.d_fg_dst + c.fg_lo,
+                    im.d_fg_elems + c.fg_lo,
+                    im.d_fg_rows + c.fg_lo,
+                    im.d_fg_cols + c.fg_lo,
+                    im.d_fg_clo + c.fg_lo,
+                    im.d_fg_chi + c.fg_lo,
+                    im.d_cf_src,
+                    im.d_cf_w,
+                    im.d_cf_tr,
+                    nfo,
+                    /*accumulate=*/0);
             }
             if (coff >= 0 && c.win_doubles > 0) // first pass: keep it for the applies to come
                 check_cuda(cudaMemcpyAsync(im.h_cache + coff,
                                            wb,
                                            static_cast<std::size_t>(c.win_doubles) * sizeof(double),
                                            cudaMemcpyDeviceToHost,
-                                           fl ? g_zeta.f : cudaStream_t{0}),
+                                           cudaStream_t{0}),
                            "D2H window cache");
         }
-        if (fl && (c.win_doubles || nfo)) { // the stages of THIS chunk read the fresh window half
-            check_cuda(cudaEventRecord(g_zeta.form_done[pb], g_zeta.f), "form done");
-            check_cuda(cudaStreamWaitEvent(0, g_zeta.form_done[pb], 0), "stages wait forming");
-        }
         {
-            double t = pser ? mark("prof sync (forming)") : 0.0;
-            if (pser) {
+            double t = prof ? mark("prof sync (forming)") : 0.0;
+            if (prof) {
                 bsprof_add(BsPhase::Kern, t - tp);
                 g_mv_kern[0] += t - tp;
                 tp = t;
@@ -2077,8 +1975,8 @@ void GpuCompBs::pipeline_() {
         if (c.u_used)
             check_cuda(cudaMemsetAsync(ub, 0, c.u_used * sizeof(double), 0), "memset U");
         {
-            double t = pser ? mark("prof sync (memset U)") : 0.0;
-            if (pser) {
+            double t = prof ? mark("prof sync (memset U)") : 0.0;
+            if (prof) {
                 bsprof_add(BsPhase::Kern, t - tp);
                 g_mv_kern[1] += t - tp;
                 tp = t;
@@ -2086,8 +1984,8 @@ void GpuCompBs::pipeline_() {
         }
         run_stage(im.g1, c.g1g_lo, c.g1g_hi, im.d_A1, im.d_B1, im.d_C1);
         {
-            double t = pser ? mark("prof sync (stage-1 gemm)") : 0.0;
-            if (pser) {
+            double t = prof ? mark("prof sync (stage-1 gemm)") : 0.0;
+            if (prof) {
                 bsprof_add(BsPhase::Gemm, t - tp);
                 tp = t;
             }
@@ -2098,8 +1996,8 @@ void GpuCompBs::pipeline_() {
         if (c.v_used)
             check_cuda(cudaMemsetAsync(vb, 0, c.v_used * sizeof(double), 0), "memset V");
         {
-            double t = pser ? mark("prof sync (memset V)") : 0.0;
-            if (pser) {
+            double t = prof ? mark("prof sync (memset V)") : 0.0;
+            if (prof) {
                 bsprof_add(BsPhase::Kern, t - tp);
                 g_mv_kern[2] += t - tp;
                 tp = t;
@@ -2107,8 +2005,8 @@ void GpuCompBs::pipeline_() {
         }
         run_stage(im.g2, c.g2g_lo, c.g2g_hi, im.d_A2, im.d_B2, im.d_C2);
         {
-            double t = pser ? mark("prof sync (stage-2 gemm)") : 0.0;
-            if (pser) {
+            double t = prof ? mark("prof sync (stage-2 gemm)") : 0.0;
+            if (prof) {
                 bsprof_add(BsPhase::Gemm, t - tp);
                 tp = t;
             }
@@ -2116,12 +2014,7 @@ void GpuCompBs::pipeline_() {
 
         // ζ-reduction: σ += Σ ζ·(V | U), one gather group per σ block (deterministic — see the
         // kernel). The entry ranges (e_lo/e_hi) index the permuted arrays absolutely; only the
-        // group descriptors are chunk-sliced. In overlap mode it runs on the zeta lane, ordered
-        // after this chunk's stages by event.
-        if (overlap) {
-            check_cuda(cudaEventRecord(g_zeta.stage_done[pb], 0), "stage done");
-            check_cuda(cudaStreamWaitEvent(g_zeta.z, g_zeta.stage_done[pb], 0), "zeta wait stages");
-        }
+        // group descriptors are chunk-sliced.
         const int nrg = c.rg_hi - c.rg_lo;
         if (nrg) {
             // Adaptive element tiles: parallelism is nrg×tiles×128 threads — few-σ-block bonds
@@ -2129,24 +2022,22 @@ void GpuCompBs::pipeline_() {
             // (each element is still owned by exactly one thread).
             const long nchunk = im.h_rg_cpre[c.rg_hi] - im.h_rg_cpre[c.rg_lo];
             const int blocks = static_cast<int>(std::min<long>(nchunk > 0 ? nchunk : 1, 131072));
-            red_gather_kernel<<<blocks, 128, 0, overlap ? g_zeta.z : cudaStream_t{0}>>>(vb,
-                                                                                        ub,
-                                                                                        im.d_sig,
-                                                                                        im.d_rg_soff + c.rg_lo,
-                                                                                        im.d_rg_len + c.rg_lo,
-                                                                                        im.d_rg_elo + c.rg_lo,
-                                                                                        im.d_rg_ehi + c.rg_lo,
-                                                                                        im.d_rg_cpre + c.rg_lo,
-                                                                                        im.d_red_voff,
-                                                                                        im.d_red_zeta,
-                                                                                        nrg,
-                                                                                        nchunk);
+            red_gather_kernel<<<blocks, 128, 0, cudaStream_t{0}>>>(vb,
+                                                                   ub,
+                                                                   im.d_sig,
+                                                                   im.d_rg_soff + c.rg_lo,
+                                                                   im.d_rg_len + c.rg_lo,
+                                                                   im.d_rg_elo + c.rg_lo,
+                                                                   im.d_rg_ehi + c.rg_lo,
+                                                                   im.d_rg_cpre + c.rg_lo,
+                                                                   im.d_red_voff,
+                                                                   im.d_red_zeta,
+                                                                   nrg,
+                                                                   nchunk);
         }
-        if (overlap)
-            check_cuda(cudaEventRecord(g_zeta.zeta_done[pb], g_zeta.z), "zeta done");
         {
-            double t = pser ? mark("prof sync (zeta reduction)") : 0.0;
-            if (pser) {
+            double t = prof ? mark("prof sync (zeta reduction)") : 0.0;
+            if (prof) {
                 bsprof_add(BsPhase::Kern, t - tp);
                 g_mv_kern[3] += t - tp;
                 tp = t;
@@ -2160,19 +2051,10 @@ void GpuCompBs::pipeline_() {
                 ++g_mv_cnt[3];
         }
     }
-    if (overlap) // σ complete only when the zeta lane drained; the caller's D2H rides stream 0
-        for (int pb = 0; pb < 2; ++pb)
-            check_cuda(cudaStreamWaitEvent(0, g_zeta.zeta_done[pb], 0), "drain zeta lane");
-    if (prof && overlap) { // the overlapped GPU time, booked coarsely (per-class needs serial mode)
-        double t = mark("prof sync (overlapped pipeline)");
-        bsprof_add(BsPhase::Gemm, t - tp);
-        tp = t;
-    }
     if (prof)
         ++g_mv_cnt[0];
-    // The window copies are queued on the forming lane; the next apply's H2D reads them from the
-    // same lane, so the ordering holds without an extra fence. From here on the cached chunks are
-    // served from host memory.
+    // The window copies are queued on stream 0 ahead of the next apply's reads, so the ordering
+    // holds without an extra fence. From here on the cached chunks are served from host memory.
     if (!im.cache_off.empty())
         im.cache_filled = true;
     check_cuda(cudaGetLastError(), "bs kernel launch");
@@ -2193,69 +2075,6 @@ void GpuCompBs::apply(const double* psi, double* sig) {
     pipeline_();
     if (qops_cfg().nan_check)
         audit_apply_();
-    if (std::getenv("CD_REG")) { // stage-level NaN localization (audit only, one scan per apply)
-        static int shots = 0;
-        if (shots < 6) {
-            auto scan = [](const double* d, int n, const char* tag) {
-                if (!d || n <= 0)
-                    return;
-                std::vector<double> h(static_cast<std::size_t>(n));
-                cudaMemcpy(h.data(), d, static_cast<std::size_t>(n) * sizeof(double), cudaMemcpyDeviceToHost);
-                std::size_t nan = 0;
-                for (double v : h)
-                    if (v != v)
-                        ++nan;
-                if (nan)
-                    std::fprintf(stderr, "[cd-dev] rank %d apply %s: nan=%zu/%d\n", qops_mpi().rank, tag, nan, n);
-            };
-            scan(im.d_U, im.total_U, "U(stage1)");
-            scan(im.d_V, im.total_V, "V(stage2)");
-            scan(im.d_sig, im.total_sig, "sigma");
-            if (im.total_V > 0) { // map the first V NaN back to its writing G2 entry
-                std::vector<double> hv(static_cast<std::size_t>(im.total_V));
-                cudaMemcpy(hv.data(), im.d_V, hv.size() * sizeof(double), cudaMemcpyDeviceToHost);
-                long pos = -1;
-                for (std::size_t e = 0; e < hv.size(); ++e)
-                    if (hv[e] != hv[e]) {
-                        pos = static_cast<long>(e);
-                        break;
-                    }
-                if (pos >= 0) {
-                    int hits = 0;
-                    for (const auto& e : im.dbg_g2) {
-                        const long lo2 = e.v_off, hi2 = e.v_off + static_cast<long>(e.rows) * e.cols;
-                        if (pos >= lo2 && pos < hi2 && hits < 3) {
-                            std::fprintf(stderr,
-                                         "[cd-dev] rank %d V-NaN@%ld <- G2 rows=%d cols=%d k=%d "
-                                         "a_op=%d a_ld=%d psi=%d ctx=%d fam=%d formed=%d ptr=%p\n",
-                                         qops_mpi().rank,
-                                         pos,
-                                         e.rows,
-                                         e.cols,
-                                         e.k,
-                                         e.a_op,
-                                         e.a_ld,
-                                         e.b_psi,
-                                         static_cast<std::size_t>(e.a_op) < im.dbg_ctx.size()
-                                             ? im.dbg_ctx[static_cast<std::size_t>(e.a_op)]
-                                             : -1,
-                                         static_cast<std::size_t>(e.a_op) < im.dbg_fam.size()
-                                             ? im.dbg_fam[static_cast<std::size_t>(e.a_op)]
-                                             : -1,
-                                         static_cast<std::size_t>(e.a_op) < im.dbg_formed.size()
-                                             ? im.dbg_formed[static_cast<std::size_t>(e.a_op)]
-                                             : -1,
-                                         static_cast<std::size_t>(e.a_op) < im.dbg_ptr.size()
-                                             ? static_cast<const void*>(im.dbg_ptr[static_cast<std::size_t>(e.a_op)])
-                                             : nullptr);
-                            ++hits;
-                        }
-                    }
-                }
-            }
-            ++shots;
-        }
-    }
     tp = prof ? bsprof_now() : 0.0;
     check_cuda(cudaMemcpy(sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToHost), "D2H sig");
     check_cuda(cudaStreamSynchronize(0), "apply drain");

@@ -33,9 +33,7 @@ namespace dmrg {
 // keep-until-wait_saved contract and the take-on-ensure hand-off (no block is read while being written).
 class AsyncOoc {
 public:
-    // async=false → fully SYNCHRONOUS fallback (no worker thread; save/ensure call the pager inline,
-    // prefetch/wait_saved are no-ops). The sweep selects the mode via DMRG_QOPS_ASYNC_OOC.
-    explicit AsyncOoc(BlockPager& pager, bool async = true);
+    explicit AsyncOoc(BlockPager& pager);
     ~AsyncOoc();
     AsyncOoc(const AsyncOoc&) = delete;
     AsyncOoc& operator=(const AsyncOoc&) = delete;
@@ -80,7 +78,6 @@ private:
     std::map<Key, RenormBlock> ready_; // completed prefetch loads awaiting ensure()
     std::exception_ptr error_;         // the first failed save or load; rethrown to every later waiter
     bool stop_ = false;
-    bool async_ = true; // false ⇒ synchronous fallback (no worker; pager calls inline)
     double save_wait_s_ = 0.0, load_wait_s_ = 0.0;
 };
 

@@ -48,8 +48,7 @@ which halves the serialized bytes — the avoided volume is reported by the `[pq
 owns the scratch directory and the file formats (`blk_L_<i>.bin`, `Cs_<b>.bin`,
 `Gf_<b>.bin`, `ab_L_<i>.bin`, …). `AsyncOoc`
 ([`src/qops/async_ooc.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/async_ooc.cpp))
-adds the save/load worker threads (`async_ooc`, `DMRG_QOPS_ASYNC_OOC` — off by default, then
-fully synchronous). The sweep driver wires them through small closures (`saveL`, `ensureR`,
+adds the save/load worker threads. The sweep driver wires them through small closures (`saveL`, `ensureR`,
 `freeL`, `saveFreeCs`, …) at the paging hooks visible in the sweep loops of chapter 3.
 :::
 

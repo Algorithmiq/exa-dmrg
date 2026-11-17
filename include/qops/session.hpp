@@ -257,18 +257,12 @@ private:
                         double e_conv,
                         std::vector<double> noise);
     void ensure_measured(); // the post-run forward measurement pass (see session.cpp)
-    // Transport the retained Ψ across every bond, in whichever direction matches the retained
-    // chain end, calling visit(psi, b) once per bond. The legacy walk behind the measurement
-    // passes (cfg.measure_sweep = 0); the default is the measurement sweep below.
-    void walk_bonds(const std::function<void(const DotBlockVec&, int)>& visit);
-    // The measurement sweep (default, cfg.measure_sweep != 0): one extra warm-started resume sweep
-    // ending forward, measuring each bond's freshly solved Ψ against the live blocks. All cached
-    // results refresh in the same sweep so they describe one state; the retained MPS advances by
-    // that sweep. Collective under MPI.
+    // The measurement sweep: one extra frozen resume sweep ending forward (no bond is solved),
+    // measuring each bond's Ψ against the live blocks. All cached results refresh in the same
+    // sweep so they describe one state; the retained MPS is the one the sweep leaves behind.
+    // Collective under MPI.
     void measurement_sweep(bool want_rdm, bool want_mi);
     void ensure_rdm();
-    const RenormBlock& load_L(int b); // L block of bond b (vacuum at b = 0); OOC-transparent
-    const RenormBlock& load_R(int b); // R block of bond b (vacuum at b = K-2)
 
     FCIDUMP fd_;
     QopsOptions opts_;
@@ -283,7 +277,6 @@ private:
     RdmResults rdm_;
     bool mi_done_ = false;      // spatial two-orbital entropies cached (sweep mode)
     std::vector<double> mi_s2_; // pairwise S2[p·K+q] from the last measurement sweep
-    RenormBlock scratch_blk_;   // transient holder for OOC-loaded blocks in load_L/load_R
 };
 
 } // namespace dmrg

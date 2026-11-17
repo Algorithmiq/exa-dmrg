@@ -71,13 +71,6 @@ $$ {#eq-walk-norm}
 
 which is a roundoff-level guard in sweep mode.
 
-A legacy mode remains available as a diagnostic (`measure_sweep = 0`): the **post-hoc
-walk**, which transports $\Psi$ through the *stored* isometry chains without touching the
-blocks. It is read-only and cheaper still, but one stored chain is a half-sweep older than
-the other, so each transport step loses $O(\text{DW})$ weight into the basis mismatch —
-measured elements then carry an extra residual of roughly $1.5 \cdot \text{DW}$ (slightly
-non-integer traces, a $\text{DW}$-scaled $E_{\text{rec}}$ gap).
-
 ::: {.callout-note title="In the code"}
 The frozen transport lives in the sweep driver
 ([`src/qops/dmrg_qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)):
@@ -90,9 +83,7 @@ host first (`meas_ab_device`, `DMRG_QOPS_MEAS_AB_DEVICE`). `QopsSession::measure
 ([`src/qops/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/session.cpp))
 sizes the run — one half from a backward-retained state, two halves from a forward-retained
 one — and refreshes *all* cached observables in the same sweep, so every cached result
-always describes one state. The retained MPS is re-retained in its canonicalized form. The
-legacy walk is `QopsSession::walk_bonds`, gated by `measure_sweep`
-(`DMRG_QOPS_MEASURE_SWEEP`).
+always describes one state. The retained MPS is re-retained in its canonicalized form.
 :::
 
 ## Sweep measurements: $\langle \hat S^2 \rangle$ and orbital entropies
@@ -277,7 +268,7 @@ $(E, \varepsilon)$ pair.
 | object | equation | function / type | file |
 |---|---|---|---|
 | retained state | — | `SessionState`, keep-hook in `run_dmrg_qops` | `include/qops/session.hpp`, `src/qops/dmrg_qops.cpp` |
-| measurement sweep (+ legacy walk) | @eq-walk-norm | `measurement_sweep`, `frozen_qn` hook, `walk_bonds` | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
+| measurement sweep | @eq-walk-norm | `measurement_sweep`, `frozen_qn` hook | `src/qops/session.cpp`, `src/qops/dmrg_qops.cpp` |
 | $\langle \hat S^2\rangle$ (same basis) + entropies | @eq-s2, @eq-spin-from-b | `MeasureSweep`, `Measurements` | `src/qops/measure.cpp` |
 | RDMs | @eq-rdm-def, @eq-rdm-bond | `RdmPass`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/qops/rdm.cpp` |
 | physical $\langle \hat S^2\rangle$ (UHF) | — | `measure_s2_ovlp` | `src/qops/session.cpp` |

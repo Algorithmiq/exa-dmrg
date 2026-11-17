@@ -25,7 +25,6 @@ From: nvidia/cuda:12.6.2-devel-ubuntu24.04
 #     srun --mpi=pmix -n <ranks> singularity exec --nv gpu_dmrg.sif python -u your_driver.py
 # The host MPI must speak a PMIx the container's OpenMPI 4.1/libpmix understands (OpenMPI 4.x
 # host modules do). Map one GPU per rank via gpu_device=<local rank> (or CUDA_VISIBLE_DEVICES).
-# Mode switch: pq_stored=1 (stored P/Q — no forming communication, the many-node mode).
 
 %files
     CMakeLists.txt /opt/gpu-dmrg/CMakeLists.txt

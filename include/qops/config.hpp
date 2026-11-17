@@ -21,15 +21,6 @@ struct QopsConfig {
     // --- Diagnostics ---------------------------------------------------------------------
     bool debug = false;      // DMRG_QOPS_DEBUG: warm-up sector-coverage lines + per-bond [PLAN]
                              // host-memory breakdown dumps
-    bool gemm_prof = false;  // DMRG_GEMM_PROF: per-call prep/gemm/D2H split of gpu_batched_gemm
-    int dist_stores = -1;    // DMRG_QOPS_DIST_STORES: distributed single-orbital/S stores — after a
-                             // truncating GPU grow, a rank keeps full VALUES only for the
-                             // (orbital, spin) entries it owns (qops_s_term_owner); foreign entries
-                             // become structural stubs (keys, dims, diagonal — bs_to_stub). Every
-                             // consumer is owner-aligned (gated by the poison audit), so nothing
-                             // reads the dropped values; transient hydration covers the grow's
-                             // cross-term window. Bit mask: 1 = cre/des, 2 = S; -1 = auto (all),
-                             // 0 = kill switch (full replication as before).
     int cd_device = -1;      // DMRG_QOPS_CD_DEVICE: distributed cre/des hydrate to the DEVICE region
                              // only (stub block pointers resolve through the GpuBondCtx chains; no
                              // foreign values ever enter host RAM — removes the cre/des share of the
@@ -45,10 +36,6 @@ struct QopsConfig {
     long rdm_batch_mb = 0;   // DMRG_QOPS_RDM_BATCH_MB: device residual budget per batch of the
                              // grouped RDM sandwich (0 = auto: a quarter of the free memory, capped
                              // at 1 GB). Lower it to bound the footprint, raise it for fewer calls.
-    int rdm_device = -1;     // DMRG_QOPS_RDM_DEVICE: run the grouped RDM sandwich on the GPU (the
-                             // wavefunction resident per bond, the operators referenced in their
-                             // device regions, the small traces as one reduction). -1 = auto (on with
-                             // CUDA), 0 = kill switch (the host evaluator, which is the reference).
     int nan_check = 0;       // DMRG_QOPS_NAN_CHECK: after every device matvec, test σ for non-finite
                              // values and, on the first hit, scan Ψ, every operand (uploaded, formed,
                              // referenced in a resident region) and the U/V stages, report what holds
@@ -105,47 +92,18 @@ struct QopsConfig {
                                     // kwarg (set_chunk_budget) takes precedence over this.
     int plan_batch = 0;             // DMRG_COMP_PLAN_BATCH: tps build batch size; <=0 = default
                                     // (32768). QopsOptions.plan_batch takes precedence.
-    int gemm_streams = -1;          // DMRG_COMP_GEMM_STREAMS: matvec batched-GEMM stages issue
-                                    // their groups over concurrent CUDA streams (paper §2.3 —
-                                    // one stream underfills the device at small batchCounts).
-                                    // -1/1 = on (kill switch 0 = sequential default stream)
-
     // --- Device memory / chunk budgets -----------------------------------------------------
-    int gpu_managed = -1;            // DMRG_QOPS_GPU_MANAGED: -1 = adaptive last-resort,
-                                     // 0 = force plain, 1 = force managed (unified) d_op
-    long gemm_chunk_doubles = 0;     // DMRG_GEMM_CHUNK: per-operand buffer cap of
-                                     // gpu_batched_gemm (doubles); <=0 = default (32 Mi)
-    long resident_chunk_doubles = 0; // DMRG_RESIDENT_CHUNK: stage-1 P1 doubles budget of the
-                                     // resident renorm batch; <=0 = default (8 Mi)
-    int formpq_resident = -1;        // DMRG_FORMPQ_RESIDENT: on-demand P/Q forming output —
-                                     // -1 = adaptive VRAM fit, 0 = force host, 1 = force resident
-    // DMRG_QOPS_OWNER_MAP: the spin-orbital pair map that distributes the terms, the P/Q forming and
-    // the A/B stores (qops_owner_map_setup). 1 = balanced on every left and right block, 0 = round
-    // robin over the pair index.
-    int owner_map = 1;
+    int gpu_managed = -1;     // DMRG_QOPS_GPU_MANAGED: -1 = adaptive last-resort,
+                              // 0 = force plain, 1 = force managed (unified) d_op
+    int formpq_resident = -1; // DMRG_FORMPQ_RESIDENT: on-demand P/Q forming output —
+                              // -1 = adaptive VRAM fit, 0 = force host, 1 = force resident
     // DMRG_QOPS_OWNER_S_WEIGHT: matvec cost of one S key in opposite-spin pair terms, which the
     // balanced map offsets against the pairs of the blocks up to the middle (0 = S keys not counted).
     double owner_s_weight = 1.5;
-    // DMRG_QOPS_NODE_COMM_SPLIT: derive the per-host device communicator from the global one
-    // (default) instead of creating it from its own unique id. Off restores the independent
-    // communicator, which costs the global collectives some of their channels and buffers.
-    int node_comm_split = 1;
     // DMRG_QOPS_S_INFLIGHT: slab completions the comp-S pipeline keeps in flight while forming the
     // next slab (2 = ping-pong). Deeper amortises rank-to-rank jitter in the forming at the cost of
     // one slab buffer per extra step. Bounded by gpu_region_max_inflight().
     int s_inflight = 2;
-    // DMRG_QOPS_S_SERIALIZE: end each comp-S slab completion right after issuing it, so it never
-    // overlaps the forming. A diagnostic: if the collective is faster this way, the overlap was
-    // starving it rather than hiding it.
-    int s_serialize = 0;
-    // DMRG_QOPS_CD_ASYNC: issue the cre/des hydration collective at the top of the bond and wait
-    // for it only where the region is first read (the comp-S forming), so it runs beside the P/Q
-    // forming instead of holding the bond.
-    int cd_async = 1;
-    // DMRG_QOPS_RED_PRIORITY: create the region collectives' lane at the device's greatest stream
-    // priority (1, default) or at the default priority (0). Priority protects a collective that
-    // overlaps bandwidth-saturating forming; it can also starve the stream-0 work it overlaps.
-    int red_priority = 1;
     long comps_slab_doubles = 0;     // DMRG_COMPS_SLAB: slab size (doubles) of the matvec comp-S
                                      // region — the unit of its completion collective. Separate
                                      // from the forming budget because it trades collective
@@ -169,24 +127,12 @@ struct QopsConfig {
     // 0 = force OFF (kill switch); 1 = force ON. The grown side's A/B live as stubs + device
     // stash + pager spill and never re-enter host RAM; the other half hydrates per bond.
     int ab_offload = -1;
-    int cd_des_transposed = -1;             // DMRG_QOPS_CD_DES_T: the hydrated cre/des device region stores
-                                            // only cre and resolves each des block as its TRANSPOSE (des =
-                                            // creᵀ exactly), halving the per-bond ~4·K·M² region — the
-                                            // largest device allocation that does not shrink with the rank
-                                            // count, and the one that decides whether a K/M combination fits
-                                            // at all. -1 = auto (on), 0 = materialize des as before.
     long form_cache_bytes = -1;             // DMRG_QOPS_FORM_CACHE: pinned-host cache for the comp-op set
                                             // formed inside every apply (rolling residency). The set is a
                                             // pure function of the bond, so the first apply keeps a copy and
                                             // the later ones copy it back instead of re-forming. -1 auto
                                             // (a bounded default), 0 = off, N = byte budget. Chunks past the
                                             // budget re-form as before.
-    int s_complete = 1;                     // DMRG_QOPS_S_COMPLETE: how the comp-S region is completed across
-                                            // ranks. 0 = one all-reduce per slab (every rank ends up with the
-                                            // whole slab); 1 = slabs grouped by the OWNER'S HOST and completed
-                                            // with a directed reduce to that host's leader plus a node-local
-                                            // broadcast — half the wire volume, and the second hop stays on the
-                                            // host's own links; 2 = alternate per bond, so one run measures both.
     int prof_level_env = 0;                 // DMRG_QOPS_PROF: raise the profiling verbosity of a run that was
                                             // launched without the driver argument (0 = leave it to the caller).
     long stack_budget_doubles = 128L << 20; // DMRG_QOPS_STACK_BUDGET: gather piece of the comp-S
@@ -202,113 +148,61 @@ struct QopsConfig {
     int ab_release = 1;                     // DMRG_QOPS_AB_RELEASE: free the A/B region before the Davidson when
                                             // no operand of the bond's matvec lives there (the complementary
                                             // block's A/B once its P/Q are formed); 0 = keep it.
-    int dot_comp = 1;                       // DMRG_QOPS_DOT_COMP: couple the complementary block to its dot
-                                            // through the block's P/Q of the dot's pairs (no normal pair
-                                            // operator of that block in the matvec); 0 = through every
-                                            // pair's A/B of the block.
     long compS_residual_budget = 0;         // DMRG_QOPS_COMPS_RESIDUAL_BUDGET: doubles of sources without a
                                             // device copy that the comp-S forming makes resident per call, and
                                             // that one per-entry executor piece may upload; 0 = 2 GB resident
                                             // and a quarter of the free device memory per piece (small values:
                                             // the test lever for the piecewise path).
-    int su2_form_stack = 1;                 // DMRG_QOPS_SU2_FORM_STACK: the spin-adapted device forming of the
-                                            // complementary factors as stacked GEMMs (one per factor class and
-                                            // sector pair) where the stack is large enough, per-entry reductions
-                                            // below; 2 = every stack as a GEMM (test mode); 0 = the per-entry
-                                            // forming of the recipe, one reduction per (shell block, source
-                                            // block) — the reference path.
+    int su2_form_stack = 1;                 // the spin-adapted device forming of the complementary factors
+                                            // runs as stacked GEMMs (one per factor class and sector pair)
+                                            // where the stack is large enough, per-entry reductions below;
+                                            // 2 = every stack as a GEMM (a test lever, set programmatically).
     int gpu_dense = -1;                     // DMRG_QOPS_GPU_DENSE: run the decimation's ρ build and the White
                                             // prediction as device GEMM batches. -1 auto = when a call carries at
                                             // least kGpuDenseMinFlop of GEMM work (below that the host is faster and
                                             // the small gates stay on the bit-stable host path); 1 = always (test
                                             // mode); 2 = always + host self-check with a [gpudense] report; 0 = host
                                             // only.
-    int sh_device = -1;                     // DMRG_QOPS_SH_DEVICE: complete the grow's projected S/H on the device
-                                            // (rank-uniform slab regions + device allreduce; only this rank's owned S
-                                            // keys and the replicated H come to the host, foreign S keys become
-                                            // structural stubs) instead of downloading every partial and merging on
-                                            // the host. -1/1 = on (multi-rank), 0 = host merge as before.
-    int s_stackgemm = -1;                   // DMRG_QOPS_S_STACKGEMM: execute the fat comp-S contributions as
-                                            // stack-GEMMs over the resident-region operator stacks instead of
-    // per-contribution gather-reduce kernels. -1/1 = on, 0 = per-contribution kernels,
-    // 2 = self-check (form both per slab, compare, keep the GEMM result).
-    int dav_reserve_dim = -1;          // DMRG_QOPS_DAV_RESERVE_DIM: how many Krylov vectors the PLAN
-                                       // reserves VRAM for (the residency and U/V budgets). -1 auto =
-                                       // the runtime's own hard minimum (kDavMinSubspace): reserving the
-                                       // full dav_maxdim (40) at plan time forced the rolling window at
-                                       // exactly the expensive bonds — the per-apply re-forming — while
-                                       // the runtime clamps its subspace into the REAL leftover VRAM
-                                       // anyway (and releases the cre/des region first when even the
-                                       // minimum does not fit), so the working subspace self-scales with
-                                       // the system instead of a tuned constant. N > 0 = reserve N;
-                                       // 0 = reserve the full dav_maxdim as before.
-    int mv_overlap = 0;                // DMRG_QOPS_MV_OVERLAP: overlap the matvec's per-chunk zeta reduction
-                                       // and memsets with the NEXT chunk's GEMMs (U/V ping-pong halves, the
-                                       // reduction on its own stream, chunk order preserved -- bit-identical).
-                                       // The plan halves the U/V chunk budget so the pair keeps the
-                                       // single-buffer footprint. DEFAULT OFF: on a saturated device the
-                                       // hidden kernels re-appear as GEMM slowdown (the work is conserved)
-                                       // plus collective arrival skew; it wins only where the GEMMs leave
-                                       // the device idle. 1 = on, 0/-1 = off.
-    int gpu_eigh = -1;                 // DMRG_QOPS_GPU_EIGH: decimation eigensolves on the device. -1 auto =
-                                       // sectors of dimension >= 1024 (the regime where cusolver clearly beats
-                                       // the threaded host dsyevd, and no local gate reaches it -- the two
-                                       // backends rotate degenerate subspaces differently, so flipping one
-                                       // moves energies in the last digits); 1 = force from dimension 64 up
-                                       // (the A/B + test mode); 0 = host only.
-    int cd_release = -1;               // DMRG_QOPS_CD_RELEASE: hand the solve window's cre/des region to the
-                                       // Davidson -- the matvec ctor copies its few region-resolved stored
-                                       // operands into d_op (D2D) and frees the region, so this bond's U/V,
-                                       // rolling window and promotions allocate against the real card; the
-                                       // grow re-hydrates its own side on entry (half the solve volume).
-                                       // -1 auto: engage when the region is >= 1/8 of the card (exactly when
-                                       // it decides whether the Davidson fits); 1 always, 0 never.
-    int cd_stream = -1;                // DMRG_QOPS_CD_STREAM: never hold the solve window's cre/des region as a
-                                       // whole -- with a resident forming the matvec reads it once, slice by
-                                       // slice, and the grow keeps only the cre its own pairs need. -1 auto:
-                                       // when the region is >= 1/8 of the card; 1 always (several ranks), 0
-                                       // never. A rolling forming falls back to the whole region.
-    long cd_stream_slice = 256L << 20; // DMRG_QOPS_CD_STREAM_SLICE: doubles per streamed slice
-    int ab_device = -1;                // DMRG_QOPS_AB_DEVICE: hydrate the frozen solve block's owned A/B
-                                       // disk->device instead of disk->host (A/B host-offload + cd device
-                                       // mode). The host store keeps its stubs: the hydration transient
-                                       // leaves the host peak, and the per-call forming/matvec source
-                                       // uploads collapse into one pinned stream per bond. -1 = auto (on),
-                                       // 0 = host windows as before.
-    int meas_ab_device = -1;           // DMRG_QOPS_MEAS_AB_DEVICE: the measurement sweep reads the A/B pairs
-                                       // from the device window and B_ii from the grow stash, and hydrates
-                                       // neither block on the host. -1 = auto (on), 0 = off.
-    int pq_stored = 0;                 // DMRG_QOPS_PQ_STORED: 1 = mode A — the GPU grow also renormalizes the
-                                       // complementary P/Q RECURSIVELY (pair-local; stored/serialized like
-                                       // A/B; no per-bond forming and no forming communication — the many-node
-                                       // mode). 0 = mode B (default) — base-only storage, P/Q formed on demand
-                                       // at the consumer (smallest stores/disk). The CPU reference grow always
-                                       // carries P/Q (it is the recursion oracle). Broadcast with the config.
-
-    // --- MPI ------------------------------------------------------------------------------
-    int device_mpi = -1;          // DMRG_QOPS_DEVICE_MPI: pass CUDA device pointers straight into the
-                                  // MPI collectives (needs a CUDA-aware MPI). -1 = auto-detect
-                                  // (MPIX_Query_cuda_support), 0 = force host staging, 1 = force device
-    bool s_device_reduce = false; // DMRG_QOPS_S_DEVICE_REDUCE: force the matvec-S device-region
-                                  // reduce without a device transport (host-staged allreduce —
-                                  // test/CI knob). Normally auto: on when NCCL or CUDA-aware MPI
-                                  // is up. Broadcast with the config — the flag selects between
-                                  // two DIFFERENT collective sequences, so ranks must agree.
-
-    // --- Out-of-core ----------------------------------------------------------------------
-    bool async_ooc = false; // DMRG_QOPS_ASYNC_OOC: async write-back + prefetch worker threads
-                            // (default synchronous paging)
-
-    // --- Measurements -----------------------------------------------------------------------
-    int measure_sweep = -1; // DMRG_QOPS_MEASURE_SWEEP: how the session evaluates observables on
-                            // the retained MPS. -1/1 = MEASUREMENT SWEEP (default): one extra
-                            // warm-started sweep re-solves each bond and measures the fresh
-                            // two-site state against the current blocks — bases exactly
-                            // consistent per bond (integer 1-RDM traces; the E_rec residual
-                            // drops to the canonical-MPS level). 0 = legacy post-hoc WALK:
-                            // transport Ψ through the STORED isometries (no re-optimization,
-                            // cheaper, but one isometry chain is a half-sweep stale — the
-                            // residual scales with ~1.5·DW). A/B diagnostic knob.
+    int dav_reserve_dim = -1;               // DMRG_QOPS_DAV_RESERVE_DIM: how many Krylov vectors the PLAN
+                                            // reserves VRAM for (the residency and U/V budgets). -1 auto =
+                                            // the runtime's own hard minimum (kDavMinSubspace): reserving the
+                                            // full dav_maxdim (40) at plan time forced the rolling window at
+                                            // exactly the expensive bonds — the per-apply re-forming — while
+                                            // the runtime clamps its subspace into the REAL leftover VRAM
+                                            // anyway (and releases the cre/des region first when even the
+                                            // minimum does not fit), so the working subspace self-scales with
+                                            // the system instead of a tuned constant. N > 0 = reserve N;
+                                            // 0 = reserve the full dav_maxdim as before.
+    int gpu_eigh = -1;                      // DMRG_QOPS_GPU_EIGH: decimation eigensolves on the device. -1 auto =
+                                            // sectors of dimension >= 1024 (the regime where cusolver clearly beats
+                                            // the threaded host dsyevd, and no local gate reaches it -- the two
+                                            // backends rotate degenerate subspaces differently, so flipping one
+                                            // moves energies in the last digits); 1 = force from dimension 64 up
+                                            // (the A/B + test mode); 0 = host only.
+    int cd_release = -1;                    // DMRG_QOPS_CD_RELEASE: hand the solve window's cre/des region to the
+                                            // Davidson -- the matvec ctor copies its few region-resolved stored
+                                            // operands into d_op (D2D) and frees the region, so this bond's U/V,
+                                            // rolling window and promotions allocate against the real card; the
+                                            // grow re-hydrates its own side on entry (half the solve volume).
+                                            // -1 auto: engage when the region is >= 1/8 of the card (exactly when
+                                            // it decides whether the Davidson fits); 1 always, 0 never.
+    int cd_stream = -1;                     // DMRG_QOPS_CD_STREAM: never hold the solve window's cre/des region as a
+                                            // whole -- with a resident forming the matvec reads it once, slice by
+                                            // slice, and the grow keeps only the cre its own pairs need. -1 auto:
+                                            // when the region is >= 1/8 of the card; 1 always (several ranks), 0
+                                            // never. A rolling forming falls back to the whole region.
+    long cd_stream_slice = 256L << 20;      // DMRG_QOPS_CD_STREAM_SLICE: doubles per streamed slice
+    int meas_ab_device = -1;                // DMRG_QOPS_MEAS_AB_DEVICE: the measurement sweep reads the A/B pairs
+                                            // from the device window and B_ii from the grow stash, and hydrates
+                                            // neither block on the host. -1 = auto (on), 0 = off.
+    int device_mpi = -1;                    // DMRG_QOPS_DEVICE_MPI: pass CUDA device pointers straight into the
+                                            // MPI collectives (needs a CUDA-aware MPI). -1 = auto-detect
+                                            // (MPIX_Query_cuda_support), 0 = force host staging, 1 = force device
+    bool s_device_reduce = false;           // DMRG_QOPS_S_DEVICE_REDUCE: force the matvec-S device-region
+                                            // reduce without a device transport (host-staged allreduce —
+                                            // test/CI knob). Normally auto: on when NCCL or CUDA-aware MPI
+                                            // is up. Broadcast with the config — the flag selects between
+                                            // two DIFFERENT collective sequences, so ranks must agree.
 
     // Read every knob from its environment variable (unset → the defaults above). This is the
     // single place environment variables are consulted; the engine itself only reads qops_cfg().
@@ -327,13 +221,6 @@ void qops_cfg_set(const QopsConfig& c);
 // with the external-pair count × M², so at production bond dimension none of them may be
 // materialized whole — they are formed, cross-rank completed and consumed one budget-sized slab at
 // a time. One output block is the irreducible floor. DMRG_WASTACK_CHUNK overrides.
-// Resolved: does the hydrated cre/des region store cre only (des resolved as its transpose)?
-inline bool qops_cd_des_transposed() {
-    return qops_cfg().cd_des_transposed != 0;
-}
-inline bool qops_ab_device_mode() {
-    return qops_cfg().ab_device != 0;
-}
 inline bool qops_meas_ab_device_mode() {
     return qops_cfg().meas_ab_device != 0;
 }

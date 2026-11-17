@@ -59,7 +59,6 @@ PMI flavour (default `pmix_v3`).
 | `mpi2` | CAS(10,10) M=1024 at np=8 | **PASS** |
 | `distrib` | CAS(10,10) M=400 | **PASS** |
 | `pq_25` | CAS(8,8) M=256, default P/Q | **PASS** (deadlocked before #25's fix) |
-| `pq_25_modeA` | the same cell, `pq_stored=1` | **PASS** |
 
 `run.sh` exits 0 only when every rung passes or skips.
 

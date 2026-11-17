@@ -42,12 +42,11 @@ SideOps reduce_side(SU2Heff& h,
     comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
     if (!sysSide)
         comp_PQ_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
-    const bool stacked = device_forming && qops_cfg().su2_form_stack != 0;
     auto ops = reduce_recipe_su2(recipe,
                                  dots,
                                  bx,
-                                 device_forming && !stacked ? &h.forms : nullptr,
-                                 stacked ? &h.stacks : nullptr,
+                                 /*forms=*/nullptr,
+                                 device_forming ? &h.stacks : nullptr,
                                  device_forming ? &live : nullptr);
     SideOps out;
     for (auto& [fk, O] : ops) {

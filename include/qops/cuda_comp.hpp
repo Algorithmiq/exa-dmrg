@@ -32,7 +32,6 @@ struct GpuCompBsPlan {
     // Profiling ≥ 3, parallel to op_data: (origin, family, owned) of each operand (OpTag in
     // comp.hpp; origin −1 = untagged) — the executor's [vram-ledger] attribution.
     std::vector<std::array<signed char, 3>> op_tag;
-    std::unordered_map<const double*, int> op_hostsz; // audit only: SHORT host buffers (stubs)
     // DMRG_QOPS_COST_DUMP: (Quad::key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
     std::vector<std::pair<int, double>> key_flops;
 

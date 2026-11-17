@@ -31,7 +31,7 @@
 #include "dotblocks_internal.hpp"
 #include "qops/config.hpp" // qops_cfg — grow_res_chunk_doubles / ab_stash_doubles
 #include "qops/mpi.hpp"    // qops_pair_owner — the distributed grow's A/B output split
-// (qops/config.hpp arrives via dotblocks_internal/config includes below — pq_stored gate)
+// (qops/config.hpp arrives via dotblocks_internal/config includes below)
 #include "qops/cuda_comp.hpp" // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
 #include "qops/cuda_gemm.hpp"
 #include "qops/renorm_bs.hpp" // BlockC
@@ -338,7 +338,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // structure. Only the execution is dropped (see the flattening below). des follows cre — it is
     // the transpose of it, and the transpose of a stub is a stub.
     std::vector<char> structOnly(nop, 0);
-    if (distribute && qops_mpi().size > 1 && (qops_dist_stores_mask() & 1))
+    if (distribute && qops_mpi().size > 1)
         for (int i = 0; i < nop; ++i)
             if (keyList[i][0] == 0 && qops_s_term_owner(keyList[i][1], keyList[i][2]) != qops_mpi().rank)
                 structOnly[i] = 1;
@@ -366,7 +366,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // rank issues the collectives in the same slab order), and it drains — owned keys down, the
     // rest as stubs — before its scratch slot is needed again. No chunk may span more than two
     // slabs (the ping-pong pair); the chunk cut below enforces that.
-    const bool sh_dev = shd && qops_mpi().size > 1 && qops_cfg().sh_device != 0;
+    const bool sh_dev = shd && qops_mpi().size > 1;
     struct ShKey {
         std::array<int, 5> key;                  // the family-3/4 output key
         std::map<std::array<int, 2>, long> slot; // (bra,ket) → offset inside the key
@@ -1031,10 +1031,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             // Stash A,B (families 1,2): they are the P,Q forming inputs and the bulk of the
             // staging traffic; the residual staging is C.slice (the per-grow truncation matrix,
             // not resident-able), so stashing cre/S/H would gain nothing and enlarge the stash.
-            // Mode A additionally stashes the recursively-grown P,Q (families 5,6) — they are
-            // the next bond's comp-side matvec operands and would otherwise upload per bond.
             const int fam = keyList[plans[p].keyidx][0];
-            if (fam != 1 && fam != 2 && !(qops_cfg().pq_stored && (fam == 5 || fam == 6)))
+            if (fam != 1 && fam != 2)
                 continue;
             for (std::size_t li = 0; li < plans[p].out_bk.size(); ++li) {
                 const std::array<int, 3> k{plans[p].keyidx, plans[p].out_bk[li][0], plans[p].out_bk[li][1]};
@@ -1187,8 +1185,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         if (ab_stashed)
             for (const Unp& u : unp) {
                 const int fam = keyList[u.keyidx][0];
-                if (fam == 1 || fam == 2
-                    || (qops_cfg().pq_stored && (fam == 5 || fam == 6))) // stash set: see ab_off loop
+                if (fam == 1 || fam == 2) // stash set: see ab_off loop
                     keep.push_back({u.outidx, static_cast<long>(ab_off.at({u.keyidx, u.bra, u.ket})), 1, 0, 0});
             }
 
@@ -1763,12 +1760,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // keys at a constant stride, and keys of one spin all carry the same slot pattern, hence the
     // same length. Serially the owner is always this rank, so the map order is kept and the
     // partition (and with it the forming's summation order) is exactly the serial one.
-    // Mode 2 alternates per call, which puts both completions in the same run (and the same
-    // sweep) under otherwise identical conditions — the two profile rows then compare directly.
-    static long s_call = 0;
-    const int s_mode = qops_cfg().s_complete;
-    const bool s_directed = (s_mode == 1 || (s_mode == 2 && (s_call++ & 1) != 0)) && qops_node_directed_ok();
-    // Directed completion (see config s_complete): only ONE rank ever reads a key's values
+    const bool s_directed = qops_node_directed_ok();
+    // Directed completion: only ONE rank ever reads a key's values
     // (qops_s_term_owner — the same map build_comp keys the µ S-coupling terms by), so grouping
     // the keys by their owner's HOST makes every slab the property of a single host. Its
     // completion is then a reduce to that host's leader plus a node-local broadcast, which moves
@@ -2011,7 +2004,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     };
     const auto sg_t0 = [sg_prof]() { return sg_prof ? cprof_now() : 0.0; };
 
-    // ---------------- Stack-GEMM S forming (DMRG_QOPS_S_STACKGEMM) ----------------------------
+    // ---------------- Stack-GEMM S forming ------------------------------------------------------
     // The fat S contributions are, per (dot, spin, transpose class, parity class), a weighted sum
     // of operators of ONE family:  S(i,s)[x] += Σ_c V[c,(i,s)] · op(src_c[x]).
     // The gather-reduce executor realizes that as one scaled read of every source block PER
@@ -2025,10 +2018,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // stride). Sources are read once; the per-output factor becomes arithmetic. Entries whose
     // source has no resident device copy, and buckets too thin for a GEMM, stay with the
     // executor; the split is per entry and the residual keeps the recipe order, so the two paths
-    // together sum exactly the recipe (GEMM part first — a fixed, but different, summation order
-    // than the pure executor, hence the self-check mode). DMRG_QOPS_S_STACKGEMM: 0 = off, 2 =
-    // form both per slab and report the difference.
-    const int sg_mode = qops_cfg().s_stackgemm; // 0 = off, 2 = form both + compare
+    // together sum exactly the recipe (GEMM part first, a fixed summation order).
     const auto sec_par = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
     struct SgOp {         // one distinct source operator inside a bucket
         const double* p0; // device address of its first block
@@ -2377,7 +2367,6 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // slab forms. Deeper than the ping-pong amortises rank-to-rank jitter in the forming — one
     // slow slab on one rank does not hold every rank at the very next collective.
     const int depth = std::max(2, std::min(qops_cfg().s_inflight, gpu_region_max_inflight()));
-    const bool serialize = qops_cfg().s_serialize != 0;
     std::deque<std::pair<long, int>> inflight; // (slab, ticket), oldest first
     int cur = 0;
     std::vector<double*> sbase(slabs.size(), nullptr);
@@ -2425,51 +2414,12 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
             const double tz = sg_t0();
             base = gpu_region_scratch_slot(static_cast<std::size_t>(std::max(sb.len, 1L)), cur);
             sg_mark("compSg/form/zero", tz);
-            std::vector<double> ref_vals; // self-check: the pure-executor slab
-            if (sg_mode == 2) {
-                reduce_facs_gpu(bySlab[si],
-                                dots,
-                                secs,
-                                M,
-                                /*pad_facs=*/false,
-                                /*keep_dev=*/base,
-                                &off_slab,
-                                /*keep_only=*/true,
-                                ctx);
-                ref_vals.resize(static_cast<std::size_t>(sb.len));
-                gpu_region_download(ref_vals.data(), base, ref_vals.size());
-                base = gpu_region_scratch_slot(static_cast<std::size_t>(std::max(sb.len, 1L)), cur);
-            }
-            if (sg_mode != 0) {
-                std::vector<SContrib> rest = form_slab_stack(bySlab[si], sb, base);
-                if (!rest.empty()) {
-                    const double tr = sg_t0();
-                    reduce_pieces(rest, base, off_slab);
-                    sg_mark("compSg/form/residual", tr);
-                    g_csf_cnt[4] += 1.0;
-                }
-            }
-            else {
+            std::vector<SContrib> rest = form_slab_stack(bySlab[si], sb, base);
+            if (!rest.empty()) {
                 const double tr = sg_t0();
-                reduce_pieces(bySlab[si], base, off_slab);
+                reduce_pieces(rest, base, off_slab);
                 sg_mark("compSg/form/residual", tr);
                 g_csf_cnt[4] += 1.0;
-            }
-            if (sg_mode == 2) {
-                std::vector<double> got(static_cast<std::size_t>(sb.len));
-                gpu_region_download(got.data(), base, got.size());
-                double md = 0.0, mn = 0.0;
-                for (std::size_t e = 0; e < got.size(); ++e) {
-                    md = std::max(md, std::fabs(got[e] - ref_vals[e]));
-                    mn = std::max(mn, std::fabs(ref_vals[e]));
-                }
-                std::fprintf(stderr,
-                             "    [compS] stack-GEMM self-check rank %d slab %zu: max|Δ| %.3e "
-                             "(scale %.3e)\n",
-                             qops_mpi().rank,
-                             si,
-                             md,
-                             mn);
             }
         }
         t_form[si] = cprof_now() - tf0;
@@ -2483,8 +2433,6 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                                     : gpu_allreduce_region_begin(base, static_cast<std::size_t>(sb.len));
             inflight.push_back({static_cast<long>(si), tk});
         }
-        if (serialize)
-            retire_front(); // diagnostic: the completion never overlaps a forming
         cur = static_cast<int>((si + 1) % static_cast<std::size_t>(depth));
     }
     while (!inflight.empty())
@@ -2727,30 +2675,6 @@ DotOp build_comp_H_facs_sys_gpu(const RenormBlock& X, int p, const Integrals& in
     return take_H(raw, bx.secs, bx.M);
 }
 
-// FUSED form+project of the folded H (Eqs. 15-18, one device-resident pass — no host round-trip):
-// form H's facs from the stored qops AND project Cᵀ·H·C in a single executor call. Same result as
-// trunc_dot_facs(build_comp_H_facs_*_gpu(...).facs, C) but the formed H never leaves the GPU.
-BlockSparseOp form_project_H_env_gpu(const RenormBlock& X, int p, const Integrals& ints, const BlockC& C) {
-    const BSBlock bx = bs_block(X);
-    const SiteOperators so = make_site_operators();
-    std::vector<SContrib> recipe;
-    std::vector<DenseMatrix> dots;
-    comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);
-    std::map<std::array<int, 5>, BlockSparseOp> r = form_and_project_facs_gpu(recipe, dots, bx.secs, C);
-    auto it = r.find({4, 0, 0, 0, 0});
-    return it != r.end() ? std::move(it->second) : BlockSparseOp();
-}
-BlockSparseOp form_project_H_sys_gpu(const RenormBlock& X, int p, const Integrals& ints, const BlockC& C) {
-    const BSBlock bx = bs_block(X);
-    const SiteOperators so = make_site_operators();
-    std::vector<SContrib> recipe;
-    std::vector<DenseMatrix> dots;
-    comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots);
-    std::map<std::array<int, 5>, BlockSparseOp> r = form_and_project_facs_gpu(recipe, dots, bx.secs, C);
-    auto it = r.find({4, 0, 0, 0, 0});
-    return it != r.end() ? std::move(it->second) : BlockSparseOp();
-}
-
 namespace {
 // The NORMAL families (cre, A=a†a†, B=a†a) forming recipe — appended DIRECTLY from the stored qops of X
 // (no host bs_axpy / build_*_dotblocks materialization; complementary-operator references the stored operators). Each
@@ -2875,166 +2799,6 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 }
 } // namespace
 
-namespace {
-// Mode-A (stored P/Q) grow recipes: the complementary P/Q renormalize RECURSIVELY — own
-// P/Q^X_ij ⊗ I plus site-cross terms over the REPLICATED cre/des only (pair-local, so the
-// owned-share store split needs no communication; the form-from-A/B shortcut would need the
-// FULL A/B). Mirrors the P/Q dot-extension loops of build_{env,sys}_dotblocks term-for-term
-// (env order: parity in the dot; sys order: parBra/parKet — all sys cross terms are tr=false,
-// so the adds flags map 1:1). Families: P=5, Q=6.
-void comp_PQ_recipe_env(const RenormBlock& X,
-                        int p,
-                        const Integrals& ints,
-                        const std::vector<int>& externals,
-                        const BSBlock& bx,
-                        const SiteOperators& so,
-                        std::vector<SContrib>& recipe,
-                        std::vector<DenseMatrix>& dots) {
-    const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
-    const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
-    const DenseMatrix oP = so.parity.to_dense();
-    const DenseMatrix oI = so.identity.to_dense();
-    const std::vector<int>& Sorb = X.e.orbs;
-    DotIndex didx(dots);
-    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
-    auto rec = [&](int fam, std::array<int, 4> key, const BlockSparseOp& src, const DenseMatrix& D, double w) {
-        recipe.push_back({key, dotid(D), &src, w, false, false, false, fam});
-    };
-    for (int i : externals)
-        for (int j : externals)
-            for (int s = 0; s < 2; ++s)
-                for (int t = 0; t < 2; ++t) {
-                    const std::array<int, 4> k{i, j, s, t};
-                    if (i * 2 + s < j * 2 + t) { // canonical P
-                        rec(5, k, X.P.m.at(k), oI, 1.0);
-                        for (int l : Sorb) { // k=p
-                            const double v = ints.v(i, p, j, l, s, t);
-                            if (v != 0.0)
-                                rec(5, k, bx.des(loc(X, l), t), matmul(oP, oa[s]), 0.5 * v);
-                        }
-                        for (int kk : Sorb) { // l=p
-                            const double v = ints.v(i, kk, j, p, s, t);
-                            if (v != 0.0)
-                                rec(5, k, bx.des(loc(X, kk), s), matmul(oa[t], oP), 0.5 * v);
-                        }
-                        const double v = ints.v(i, p, j, p, s, t);
-                        if (v != 0.0)
-                            rec(5, k, bx.IX, matmul(oa[t], oa[s]), 0.5 * v);
-                    }
-                    if (i * 2 + s <= j * 2 + t) { // canonical Q
-                        rec(6, k, X.Q.m.at(k), oI, 1.0);
-                        if (s == t)
-                            for (int lam = 0; lam < 2; ++lam) {
-                                for (int l : Sorb) { // k=p
-                                    const double v = ints.v(i, j, p, l, s, lam);
-                                    if (v != 0.0)
-                                        rec(6, k, bx.des(loc(X, l), lam), matmul(oc[lam], oP), v);
-                                }
-                                for (int kk : Sorb) { // l=p
-                                    const double v = ints.v(i, j, kk, p, s, lam);
-                                    if (v != 0.0)
-                                        rec(6, k, bx.cre(loc(X, kk), lam), matmul(oP, oa[lam]), v);
-                                }
-                                const double vpp = ints.v(i, j, p, p, s, lam);
-                                if (vpp != 0.0)
-                                    rec(6, k, bx.IX, matmul(oc[lam], oa[lam]), vpp);
-                            }
-                        for (int l : Sorb) { // exchange k=p
-                            const double v = ints.v(i, l, p, j, s, t);
-                            if (v != 0.0)
-                                rec(6, k, bx.des(loc(X, l), s), matmul(oc[t], oP), -v);
-                        }
-                        for (int kk : Sorb) { // exchange l=p
-                            const double v = ints.v(i, p, kk, j, s, t);
-                            if (v != 0.0)
-                                rec(6, k, bx.cre(loc(X, kk), t), matmul(oP, oa[s]), -v);
-                        }
-                        const double v2 = ints.v(i, p, p, j, s, t);
-                        if (v2 != 0.0)
-                            rec(6, k, bx.IX, matmul(oc[t], oa[s]), -v2);
-                    }
-                }
-}
-
-void comp_PQ_recipe_sys(const RenormBlock& X,
-                        int p,
-                        const Integrals& ints,
-                        const std::vector<int>& externals,
-                        const BSBlock& bx,
-                        const SiteOperators& so,
-                        std::vector<SContrib>& recipe,
-                        std::vector<DenseMatrix>& dots) {
-    const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
-    const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
-    const DenseMatrix Idot = so.identity.to_dense();
-    const std::vector<int>& Sorb = X.e.orbs;
-    DotIndex didx(dots);
-    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
-    auto rec = [&](int fam,
-                   std::array<int, 4> key,
-                   const BlockSparseOp& src,
-                   const DenseMatrix& D,
-                   double w,
-                   bool parBra,
-                   bool parKet) { recipe.push_back({key, dotid(D), &src, w, false, parBra, parKet, fam}); };
-    for (int i : externals)
-        for (int j : externals)
-            for (int s = 0; s < 2; ++s)
-                for (int t = 0; t < 2; ++t) {
-                    const std::array<int, 4> k{i, j, s, t};
-                    if (i * 2 + s < j * 2 + t) { // canonical P
-                        rec(5, k, X.P.m.at(k), Idot, 1.0, false, false);
-                        for (int gk : Sorb) { // l=p
-                            const double v = ints.v(i, gk, j, p, s, t);
-                            if (v != 0.0)
-                                rec(5, k, bx.des(loc(X, gk), s), oa[t], 0.5 * v, true, false);
-                        }
-                        for (int gl : Sorb) { // k=p
-                            const double v = ints.v(i, p, j, gl, s, t);
-                            if (v != 0.0)
-                                rec(5, k, bx.des(loc(X, gl), t), oa[s], 0.5 * v, false, true);
-                        }
-                        const double v = ints.v(i, p, j, p, s, t);
-                        if (v != 0.0)
-                            rec(5, k, bx.IX, matmul(oa[t], oa[s]), 0.5 * v, false, false);
-                    }
-                    if (i * 2 + s <= j * 2 + t) { // canonical Q
-                        rec(6, k, X.Q.m.at(k), Idot, 1.0, false, false);
-                        if (s == t)
-                            for (int lam = 0; lam < 2; ++lam) {
-                                for (int gl : Sorb) { // k=p
-                                    const double v = ints.v(i, j, p, gl, s, lam);
-                                    if (v != 0.0)
-                                        rec(6, k, bx.des(loc(X, gl), lam), oc[lam], v, true, false);
-                                }
-                                for (int gk : Sorb) { // l=p
-                                    const double v = ints.v(i, j, gk, p, s, lam);
-                                    if (v != 0.0)
-                                        rec(6, k, bx.cre(loc(X, gk), lam), oa[lam], v, false, true);
-                                }
-                                const double vpp = ints.v(i, j, p, p, s, lam);
-                                if (vpp != 0.0)
-                                    rec(6, k, bx.IX, matmul(oc[lam], oa[lam]), vpp, false, false);
-                            }
-                        for (int gl : Sorb) { // exchange k=p
-                            const double v = ints.v(i, gl, p, j, s, t);
-                            if (v != 0.0)
-                                rec(6, k, bx.des(loc(X, gl), s), oc[t], -v, true, false);
-                        }
-                        for (int gk : Sorb) { // exchange l=p
-                            const double v = ints.v(i, p, gk, j, s, t);
-                            if (v != 0.0)
-                                rec(6, k, bx.cre(loc(X, gk), t), oa[s], -v, false, true);
-                        }
-                        const double v2 = ints.v(i, p, p, j, s, t);
-                        if (v2 != 0.0)
-                            rec(6, k, bx.IX, matmul(oc[t], oa[s]), -v2, false, false);
-                    }
-                }
-}
-
-} // namespace
-
 // filter_sh_recipe (declared in dotblocks_internal.hpp — SHARED by the grow AND the matvec-S GPU
 // forming): drop the S/H (family 3/4) contributions this rank does not own — an A/B (2-index)-sourced
 // contribution belongs to its pair's OWNER rank, one from a replicated source (cre/des/S/H/IX/PX/site
@@ -3108,8 +2872,6 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
         comp_normal_recipe_sys(X, p, bx, so, recipe, dots);             // cre/A/B (families 0/1/2)
         comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S (family 3)
         comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots);            // H (family 4)
-        if (qops_cfg().pq_stored) // mode A: recursive P/Q renormalization (families 5/6)
-            comp_PQ_recipe_sys(X, p, ints, externals, bx, so, recipe, dots);
         filter_sh_recipe(recipe, X);
     } // multi-rank: partial S/H (owned contributions only)
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
@@ -3135,8 +2897,6 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
         comp_normal_recipe_env(X, p, bx, so, recipe, dots);             // cre/A/B (families 0/1/2)
         comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots); // S (family 3)
         comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);            // H (family 4)
-        if (qops_cfg().pq_stored) // mode A: recursive P/Q renormalization (families 5/6)
-            comp_PQ_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
         filter_sh_recipe(recipe, X);
     } // multi-rank: partial S/H (owned contributions only)
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM

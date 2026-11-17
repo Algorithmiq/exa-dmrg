@@ -878,7 +878,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                             // ket scale (oddL) with the oP column scale folded into the dot; the
                             // grow/materialize paths keep the explicit product (their consumers
                             // read block values directly and their sources are always full).
-                            if (borrow && (qops_cd_device_mode() || std::getenv("CD_ODDL"))) {
+                            if (borrow && qops_cd_device_mode()) {
                                 if (wantA)
                                     addf_ref_oddL(A, bx.cre(loc(X, gi), s), oc[t], 1.0, bx.secs, bx.M);
                                 if (wantB)
@@ -894,7 +894,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
                         else if (ip && !jp) {
                             // PX·cre = −cre·PX and PX·des = −des·PX (odd ΔN): the commutation
                             // sign rides in coeff, the rest is the same borrow identity.
-                            if (borrow && (qops_cd_device_mode() || std::getenv("CD_ODDL"))) {
+                            if (borrow && qops_cd_device_mode()) {
                                 if (wantA)
                                     addf_ref_oddL(A, bx.cre(loc(X, gj), t), oc[s], -1.0, bx.secs, bx.M);
                                 if (wantB)

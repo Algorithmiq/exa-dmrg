@@ -319,7 +319,7 @@ class DMRGCI(lib.StreamObject):
 
     Engine gates
         ``gpu`` (always True), ``ooc``, ``profiling`` (0-3), ``n_threads``,
-        ``gpu_device``, ``pq_stored``, ``scratch_dir``, and ``tuning`` — a dict
+        ``gpu_device``, ``scratch_dir``, and ``tuning`` — a dict
         passed straight to the engine. See ``docs/api.md`` for the full gate table;
         the defaults need no touching for a correct, fast run. ``scratch_dir``
         defaults to ``pyscf.lib.param.TMPDIR/dmrg`` rather than to the engine's
@@ -422,7 +422,6 @@ class DMRGCI(lib.StreamObject):
         self.profiling = profiling
         self.n_threads = n_threads
         self.gpu_device = gpu_device  # None = local rank if under mpirun, else -1
-        self.pq_stored = None
         self.scratch_dir = scratch_dir
         self.tuning = {} if tuning is None else dict(tuning)
         # Taken at construction as well as by assignment, because `_install` decides the rank
@@ -515,9 +514,7 @@ class DMRGCI(lib.StreamObject):
         # never runs.
         scratch = self.resolved_scratch_dir()
         log.info(
-            "pq_stored = %s  scratch_dir = %s%s  (pages land in "
-            "<scratch_dir>/qops_ooc_<host>_<pid>_<rand>/ when ooc is on)",
-            self.pq_stored,
+            "scratch_dir = %s%s  (pages land in <scratch_dir>/qops_ooc_<host>_<pid>_<rand>/ when ooc is on)",
             scratch,
             ""
             if self.scratch_dir
@@ -1034,7 +1031,6 @@ class DMRGCI(lib.StreamObject):
             "profiling": self.profiling,
             "n_threads": self.n_threads,
             "gpu_device": device,
-            "pq_stored": self.pq_stored,
             "scratch_dir": self.resolved_scratch_dir(),
             "tuning": dict(self.tuning) or None,
             "comm": self.comm,

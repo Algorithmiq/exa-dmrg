@@ -39,7 +39,6 @@ QopsOptions make_options(const std::optional<std::string>& sym,
                          const std::optional<int>& plan_batch,
                          const std::optional<int>& n_threads,
                          const std::optional<int>& gpu_device,
-                         const std::optional<int>& pq_stored,
                          const std::optional<std::string>& scratch_dir) {
     QopsOptions o = QopsOptions::from_env();
     // The run's symmetry: "u1" (default) or "su2" (spin-adapted — then two_sz is 2*S and the
@@ -61,10 +60,6 @@ QopsOptions make_options(const std::optional<std::string>& sym,
         o.n_threads = *n_threads;
     if (gpu_device)
         o.gpu_device = *gpu_device;
-    // P/Q storage mode (QopsConfig::pq_stored): 0 = formed on demand (mode B, default),
-    // 1 = stored/recursively renormalized (mode A — no forming communication under MPI).
-    if (pq_stored)
-        o.cfg.pq_stored = *pq_stored;
     if (scratch_dir)
         o.scratch_dir = *scratch_dir;
     return o;
@@ -266,7 +261,7 @@ FCIDUMP fd_from_arrays_uhf(const Arr2& h1e_a,
 // the DMRG_* environment variables set; see docs/api.md for the full table). Every key
 // must name a known gate — a typo fails loud instead of silently running untuned. Tristate
 // gates (-1 = adaptive/auto) accept ints; applied AFTER the explicit kwargs, so a tuning entry
-// wins over both the environment and e.g. the pq_stored kwarg. Runs WITH the GIL.
+// wins over both the environment and the explicit kwargs. Runs WITH the GIL.
 void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
     for (const auto& kv : tuning) {
         const std::string key = nb::cast<std::string>(kv.first);
@@ -274,8 +269,6 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
         // --- diagnostics ---
         if (key == "debug")
             c.debug = nb::cast<bool>(v);
-        else if (key == "gemm_prof")
-            c.gemm_prof = nb::cast<bool>(v);
         // --- Davidson ---
         else if (key == "dav_maxdim")
             c.dav_maxdim = nb::cast<int>(v);
@@ -303,15 +296,9 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
             c.gpu_chunk_doubles = nb::cast<long>(v);
         else if (key == "plan_batch")
             c.plan_batch = nb::cast<int>(v);
-        else if (key == "gemm_streams")
-            c.gemm_streams = nb::cast<int>(v);
         // --- device memory / chunk budgets ---
         else if (key == "gpu_managed")
             c.gpu_managed = nb::cast<int>(v);
-        else if (key == "gemm_chunk_doubles")
-            c.gemm_chunk_doubles = nb::cast<long>(v);
-        else if (key == "resident_chunk_doubles")
-            c.resident_chunk_doubles = nb::cast<long>(v);
         else if (key == "formpq_resident")
             c.formpq_resident = nb::cast<int>(v);
         else if (key == "wastack_chunk_doubles")
@@ -321,8 +308,6 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
         else if (key == "ab_stash_doubles")
             c.ab_stash_doubles = nb::cast<long>(v);
         // --- P/Q storage mode ---
-        else if (key == "pq_stored")
-            c.pq_stored = nb::cast<int>(v);
         // --- A/B host-offload ---
         else if (key == "ab_offload")
             c.ab_offload = nb::cast<int>(v);
@@ -331,18 +316,10 @@ void apply_tuning(QopsConfig& c, const nb::dict& tuning) {
             c.device_mpi = nb::cast<int>(v);
         else if (key == "s_device_reduce")
             c.s_device_reduce = nb::cast<bool>(v);
-        else if (key == "owner_map")
-            c.owner_map = nb::cast<int>(v);
         else if (key == "owner_s_weight")
             c.owner_s_weight = nb::cast<double>(v);
-        else if (key == "s_complete")
-            c.s_complete = nb::cast<int>(v);
         // --- out-of-core ---
-        else if (key == "async_ooc")
-            c.async_ooc = nb::cast<bool>(v);
         // --- measurements ---
-        else if (key == "measure_sweep")
-            c.measure_sweep = nb::cast<int>(v);
         else if (key == "meas_ab_device")
             c.meas_ab_device = nb::cast<int>(v);
         else
@@ -382,19 +359,10 @@ NB_MODULE(_dmrg_qops, m) {
                            std::optional<int> plan_batch,
                            std::optional<int> n_threads,
                            std::optional<int> gpu_device,
-                           std::optional<int> pq_stored,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::object> comm) {
-        QopsOptions o = make_options(sym,
-                                     gpu,
-                                     ooc,
-                                     profiling,
-                                     gpu_chunk_doubles,
-                                     plan_batch,
-                                     n_threads,
-                                     gpu_device,
-                                     pq_stored,
-                                     scratch_dir);
+        QopsOptions o =
+            make_options(sym, gpu, ooc, profiling, gpu_chunk_doubles, plan_batch, n_threads, gpu_device, scratch_dir);
         o.comm_f = comm_handle(comm);
         return o;
     };
@@ -419,7 +387,6 @@ NB_MODULE(_dmrg_qops, m) {
                            std::optional<int> plan_batch,
                            std::optional<int> n_threads,
                            std::optional<int> gpu_device,
-                           std::optional<int> pq_stored,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
                            std::optional<nb::object> comm) {
@@ -431,7 +398,6 @@ NB_MODULE(_dmrg_qops, m) {
                                              plan_batch,
                                              n_threads,
                                              gpu_device,
-                                             pq_stored,
                                              scratch_dir,
                                              comm);
                 if (tuning)
@@ -451,7 +417,6 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("plan_batch") = std::optional<int>(),
             nb::arg("n_threads") = std::optional<int>(),
             nb::arg("gpu_device") = std::optional<int>(),
-            nb::arg("pq_stored") = std::optional<int>(),
             nb::arg("scratch_dir") = std::optional<std::string>(),
             nb::arg("tuning") = std::optional<nb::dict>(),
             nb::arg("comm") = std::optional<nb::object>())
@@ -474,7 +439,6 @@ NB_MODULE(_dmrg_qops, m) {
                            std::optional<int> plan_batch,
                            std::optional<int> n_threads,
                            std::optional<int> gpu_device,
-                           std::optional<int> pq_stored,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
                            std::optional<nb::object> comm) {
@@ -486,7 +450,6 @@ NB_MODULE(_dmrg_qops, m) {
                                              plan_batch,
                                              n_threads,
                                              gpu_device,
-                                             pq_stored,
                                              scratch_dir,
                                              comm);
                 if (tuning)
@@ -512,7 +475,6 @@ NB_MODULE(_dmrg_qops, m) {
             nb::arg("plan_batch") = std::optional<int>(),
             nb::arg("n_threads") = std::optional<int>(),
             nb::arg("gpu_device") = std::optional<int>(),
-            nb::arg("pq_stored") = std::optional<int>(),
             nb::arg("scratch_dir") = std::optional<std::string>(),
             nb::arg("tuning") = std::optional<nb::dict>(),
             nb::arg("comm") = std::optional<nb::object>())

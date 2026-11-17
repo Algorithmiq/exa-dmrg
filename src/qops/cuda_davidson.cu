@@ -189,7 +189,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
         throw GpuDavidsonFallback("gpu_davidson: VRAM too tight for the subspace");
     if (maxdim > fitI)
         maxdim = fitI;
-    if (qops_cfg().poison_foreign || std::getenv("CD_REG")) { // audit: name the NaN input
+    if (qops_cfg().poison_foreign) { // audit: name the NaN input
         bool dnan = false, pnan = false;
         for (int i = 0; i < n && !dnan; ++i)
             dnan = std::isnan(h_diag[i]);

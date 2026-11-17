@@ -401,17 +401,12 @@ target_link_libraries(test_qops_gpu PRIVATE dmrg_qops)
 add_test(NAME qops_gpu COMMAND test_qops_gpu
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 
-# complementary-operator 1:1 Stage 1a: GPU renormalization projection (trunc_dot_bs_gpu) == CPU trunc_dot_bs.
+# The GPU grow (fused form + project) against the CPU grow, and the device S/H formers against the
+# host factor builds.
 add_executable(test_qops_gpu_renorm test_qops_gpu_renorm.cpp)
 target_link_libraries(test_qops_gpu_renorm PRIVATE dmrg_qops)
 add_test(NAME qops_gpu_renorm COMMAND test_qops_gpu_renorm
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
-# Same gate with the oddL borrows FORCED (CD_ODDL): at one rank the distributed-store device mode
-# never activates, so without the force the dot-pair parity-borrow path (and the projection's
-# ket-parity stage-A weights) would only run multi-rank — this keeps it under the serial oracle.
-add_test(NAME qops_gpu_renorm_oddl COMMAND test_qops_gpu_renorm
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
-set_tests_properties(qops_gpu_renorm_oddl PROPERTIES ENVIRONMENT "CD_ODDL=1")
 
 # complementary-operator 1:1 Stage 1a (intermediates): complementary-operator forming form_comp_P/Q (P,Q as a linear
 # combination of the stored A,B — complementary-operator Eqs 22-24) == the recursion-grown X.P/X.Q, sys + env. CPU.
@@ -432,12 +427,6 @@ add_executable(test_qops_blocksparse test_qops_blocksparse.cpp)
 target_link_libraries(test_qops_blocksparse PRIVATE dmrg_qops)
 add_test(NAME qops_blocksparse COMMAND test_qops_blocksparse
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
-
-# GPU batched-GEMM (cublasDgemmBatched) vs CPU cblas_dgemm_batch. Skips when no
-# CUDA device is present, so it is harmless in CPU-only builds.
-add_executable(test_cuda_gemm test_cuda_gemm.cpp)
-target_link_libraries(test_cuda_gemm PRIVATE dmrg_qops)  # gpu_batched_gemm now lives in the qops engine
-add_test(NAME cuda_gemm COMMAND test_cuda_gemm)
 
 # complementary-operator 1:1 device-resident rebuild, S1: gpu_resident_batched_gemm (distinct blocks uploaded once,
 # pointer-referenced, no packing — VRAM-minimal). Skips when no CUDA device is present.
@@ -865,25 +854,11 @@ set_tests_properties(twogpu_multinode PROPERTIES
 # (the SKIP_REGULAR_EXPRESSION for every self-skipping gate is at the end of this file, where all
 # of them exist)
 
-# Mode A (stored P/Q, DMRG_QOPS_PQ_STORED=1): the GPU grow renormalizes P/Q recursively instead
-# of forming them on demand. Gate the mode serially and distributed (H4 = FCI either way).
-add_test(NAME qops_sweep_gpu_modeA COMMAND test_qops_sweep
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
-set_tests_properties(qops_sweep_gpu_modeA PROPERTIES
-    ENVIRONMENT "DMRG_QOPS_PQ_STORED=1;DMRG_QOPS_GPU=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
-add_test(NAME qops_sweep_gpu_modeA_mpi2
-         COMMAND ${QOPS_MPI_GATE} --np 2 --timeout 300 --
-                 $<TARGET_FILE:test_qops_sweep>
-                 ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
-set_tests_properties(qops_sweep_gpu_modeA_mpi2 PROPERTIES
-    ENVIRONMENT "DMRG_QOPS_PQ_STORED=1;DMRG_QOPS_GPU=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
-
-# Mode-A OOC round-trip: the recursively-grown P/Q are serialized/paged with the block —
-# in-memory and OOC energies must stay bit-identical (CPU, deterministic).
-add_test(NAME qops_ooc_modeA COMMAND test_qops_ooc
+# Out-of-core round trip on N2: in-memory and out-of-core energies stay bit-identical (CPU,
+# deterministic).
+add_test(NAME qops_ooc_n2 COMMAND test_qops_ooc
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
-set_tests_properties(qops_ooc_modeA PROPERTIES
-    ENVIRONMENT "DMRG_QOPS_PQ_STORED=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+set_tests_properties(qops_ooc_n2 PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 
 # Pin BLAS to one thread for the qops tests that run the complementary-operator matvec / a sweep. The matvec
 # accumulates with beta=1 into shared C, which is only correct with single-thread BLAS
@@ -904,8 +879,7 @@ set_tests_properties(
 # thing:
 #
 #   - the two Python launcher gates, which need >= 2 CUDA devices (already had the marker);
-#   - the GPU-only C++ tests, whose markers read "SKIP (no CUDA device)" and, in test_cuda_gemm,
-#     carried no marker at all;
+#   - the GPU-only C++ tests, whose markers read "SKIP (no CUDA device)";
 #   - the six DMRG_QOPS_GPU=1 sweep variants, which did not skip AT ALL. They took the engine's CPU
 #     fallback, matched the reference energy and passed, so the gates that exist to prove the device
 #     path went green on machines that never ran it. test_qops_sweep now checks for a device when
@@ -923,8 +897,8 @@ set_tests_properties(
   pyscf_dmrgci_mpi2 pyscf_dmrgci_mpi2_large twogpu_2rank nccl_masked_2rank
   pyscf_dmrgci_multinode pyscf_dmrgci_multinode_small twogpu_multinode
   qops_sweep_mpi2 qops_ooc_mpi2
-  qops_gpu qops_gpu_renorm qops_gpu_renorm_oddl cuda_gemm cuda_resident qops_rdm_gpu
+  qops_gpu qops_gpu_renorm cuda_resident qops_rdm_gpu
   qops_sweep_gpu qops_sweep_gpu_rolling qops_sweep_gpu_mpi2 qops_sweep_gpu_devred_mpi2
   qops_sweep_gpu_slabmix_mpi2 qops_sweep_gpu_handback_mpi2 qops_sweep_gpu_davdist_mpi2
-  qops_sweep_gpu_modeA qops_sweep_gpu_modeA_mpi2 qops_sweep_gpu_np6 parentless_grow_2rank
+  qops_sweep_gpu_np6 parentless_grow_2rank
   PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")

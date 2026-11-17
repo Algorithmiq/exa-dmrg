@@ -166,19 +166,17 @@ int main(int argc, char** argv) {
             // Device forming: the same bond with its complementary factors as shells the device
             // forms from the stored operators. The preconditioner diagonal must equal the
             // materialized one, and the device σ must equal the host application of the
-            // materialized Hamiltonian, in every target sector — with one reduction per (shell
-            // block, source block), with the stacks split between GEMMs and reductions by size,
-            // and with every stack as a GEMM (all in one pass; in passes that break between stacks
-            // under a small budget; in pieces of one source and one output under a budget smaller
-            // than any block).
+            // materialized Hamiltonian, in every target sector — with the stacks split between
+            // GEMMs and reductions by size, and with every stack as a GEMM (all in one pass; in passes that break
+            // between stacks under a small budget; in pieces of one source and one output under a budget smaller than
+            // any block).
             const QopsConfig cfg0 = qops_cfg();
             struct Mode {
                 const char* name;
                 int stack;
                 long budget;
             };
-            for (const Mode& mode : {Mode{"per entry", 0, cfg0.stack_budget_doubles},
-                                     Mode{"stacked, auto", 1, cfg0.stack_budget_doubles},
+            for (const Mode& mode : {Mode{"stacked, auto", 1, cfg0.stack_budget_doubles},
                                      Mode{"stacked, all GEMM", 2, cfg0.stack_budget_doubles},
                                      Mode{"stacked, small passes", 2, 64},
                                      Mode{"stacked, one-block pieces", 2, 1}}) {
@@ -197,8 +195,8 @@ int main(int argc, char** argv) {
                         DotBlockVec psi = canonical_psi_su2(hm);
                         if (psi.empty())
                             continue;
-                        CHECK(hf.shells && (mode.stack ? !hf.stacks.empty() : !hf.forms.empty()));
-                        CHECK(mode.stack ? hf.forms.empty() : hf.stacks.empty());
+                        CHECK(hf.shells && !hf.stacks.empty());
+                        CHECK(hf.forms.empty());
                         worst_diag = std::fmax(worst_diag, maxdiff(diagonal_su2(hm), diagonal_su2(hf)));
                         randomize(psi, seed);
                         const DotBlockVec ref = apply_su2(hm, psi);

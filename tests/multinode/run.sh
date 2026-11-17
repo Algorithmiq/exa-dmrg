@@ -108,11 +108,9 @@ rung mpi2_small 900 DMRG_TEST_CELL=4,4,200   -- "$TESTS/mpi2_driver.py"
 rung distrib 900 -- "$TESTS/twogpu_2rank.py"
 
 # ------------------------------------------------------------------------------------- #25
-# CAS(8,8) at np=8 leaves two ranks without an edge-bond P/Q output. Before the fix the default
-# mode deadlocked there; pq_stored=1 is the control. Both run the whole file, including a CAS(8,8)
-# CASSCF of ~100 solves, hence the cap.
-rung pq_25       1500 DMRG_TEST_CELL=8,8,256                          -- "$TESTS/mpi2_driver.py"
-rung pq_25_modeA 1500 DMRG_TEST_CELL=8,8,256 DMRG_QOPS_PQ_STORED=1   -- "$TESTS/mpi2_driver.py"
+# CAS(8,8) at np=8 leaves two ranks without an edge-bond P/Q output; before the fix this
+# deadlocked. It runs the whole file, including a CAS(8,8) CASSCF of ~100 solves, hence the cap.
+rung pq_25 1500 DMRG_TEST_CELL=8,8,256 -- "$TESTS/mpi2_driver.py"
 
 echo
 echo "############ summary ############"

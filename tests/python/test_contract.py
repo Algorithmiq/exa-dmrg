@@ -143,7 +143,7 @@ class RequiredSurface(unittest.TestCase):
         we never want that. See `ScratchDirResolution`.
         """
         kw = DMRGCI()._engine_kwargs()
-        for name in ("ooc", "n_threads", "pq_stored", "tuning", "comm"):
+        for name in ("ooc", "n_threads", "tuning", "comm"):
             self.assertNotIn(name, kw)
 
 

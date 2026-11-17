@@ -158,10 +158,6 @@ void gpu_upload_stage_issue(int, double*, std::size_t) {}
 void gpu_upload_stage_drain() {}
 void qops_nccl_finalize() {}
 
-void gpu_batched_gemm(const std::vector<BatchGemm>&) {
-    throw std::runtime_error("gpu_batched_gemm: built without CUDA support (configure with USE_CUDA)");
-}
-
 void gpu_resident_batched_gemm(const std::vector<const double*>&,
                                const std::vector<int>&,
                                const std::vector<int>&,
@@ -362,7 +358,6 @@ const double* GpuBondCtx::cd_lookup(const double*, bool* tr) {
         *tr = false;
     return nullptr;
 }
-void gpu_region_transpose(double*, const std::vector<std::array<long, 4>>&) {}
 void gpu_region_h2d(double*, std::size_t, const double*, std::size_t) {}
 void gpu_comp_gemm_flops_by_family(double out[8]) {
     for (int i = 0; i < 8; ++i)

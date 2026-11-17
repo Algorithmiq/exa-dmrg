@@ -60,12 +60,12 @@ inline int qops_pair_owner(int mi, int mj) {
     return static_cast<int>(p % qops_mpi().size);
 }
 
-// Install the owner table of a run over n_orb orbitals on the active communicator (mode 0 = round
-// robin, 1 = balanced: every left block, spin-orbitals [0, a), and every right block, [b, 2·n_orb),
-// holds its pairs spread over the ranks as evenly as their count allows). s_weight > 0 also counts
-// the matvec S terms in the blocks up to the middle, s_weight pair terms per S key of a rank, so
-// the ranks holding more S keys take fewer pairs there. Rank 0 computes the table and broadcasts it.
-void qops_owner_map_setup(int n_orb, int mode, double s_weight);
+// Install the balanced owner table of a run over n_orb orbitals on the active communicator: every
+// left block, spin-orbitals [0, a), and every right block, [b, 2·n_orb), holds its pairs spread over
+// the ranks as evenly as their count allows. s_weight > 0 also counts the matvec S terms in the
+// blocks up to the middle, s_weight pair terms per S key of a rank, so the ranks holding more S
+// keys take fewer pairs there. Rank 0 computes the table and broadcasts it. Collective.
+void qops_owner_map_setup(int n_orb, double s_weight);
 
 // Deterministic owner of a matvec comp-S coupling term (the a†_i·S_i / S_i·a†_i µ-terms and the
 // S(i,s) operator values they read): the spin-orbital round robin with an owner table (the S keys

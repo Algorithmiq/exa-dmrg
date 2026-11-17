@@ -20,7 +20,7 @@
 
 #include "common/cprof.hpp"
 #include "common/site.hpp"
-#include "qops/config.hpp"    // qops_cfg — pq_stored (mode-A recursive P/Q)
+#include "qops/config.hpp"
 #include "qops/cuda_gemm.hpp" // GpuBondCtx (per-bond device-resident A,B for the P,Q forming)
 #include "qops/dotblocks.hpp"
 #include "qops/mpi.hpp"       // qops_pair_owner / allgather — distributed-grow A/B replication
@@ -380,14 +380,6 @@ RenormBlock init_vacuum_block(const std::vector<int>& externals) {
     return B;
 }
 
-// Contract in qops.hpp: the resolved store-distribution mask.
-int qops_dist_stores_mask() {
-    const int d = qops_cfg().dist_stores;
-    if (qops_mpi().size <= 1)
-        return 0;
-    return d < 0 ? 3 : d; // auto: everything the audit has cleared (S + cre/des)
-}
-
 namespace {
 
 // Multi-rank completion of the grow's PARTIAL S/H: the grow paths assemble S/H from owned
@@ -398,11 +390,8 @@ namespace {
 // Completed in BUDGET-SIZED GROUPS of keys rather than in one call: the set is ~K·M² doubles and the
 // flat merge packs a second copy of whatever it is handed, so a single call held the whole set TWICE
 // — tens of GB per bond at production scale, and neither copy shrinks with the rank count.
-// `stub_foreign` says the caller drops the foreign values right afterwards anyway (the
-// distributed-store grow): then each group's foreign keys become stubs the moment that group is
-// complete, so the resident set SHRINKS as the merge walks it instead of peaking at its full size.
 // H is replicated — every rank keeps it — and rides in the final group.
-void allreduce_grow_sh(RenormBlock& Y, bool stub_foreign = false) {
+void allreduce_grow_sh(RenormBlock& Y) {
     if (qops_mpi().size <= 1)
         return;
     const std::size_t budget = qops_forming_budget_doubles();
@@ -421,29 +410,21 @@ void allreduce_grow_sh(RenormBlock& Y, bool stub_foreign = false) {
         return n;
     };
     std::vector<BlockSparseOp*> ops;
-    std::vector<std::array<int, 2>> keys; // parallel to ops; {-1,-1} marks H
     std::size_t acc = 0;
     auto flush = [&]() {
         if (ops.empty())
             return;
         qops_allreduce_bsops(ops);
-        if (stub_foreign)
-            for (std::size_t i = 0; i < ops.size(); ++i)
-                if (keys[i][0] >= 0 && qops_s_term_owner(keys[i][0], keys[i][1]) != qops_mpi().rank)
-                    bs_to_stub(*ops[i]);
         ops.clear();
-        keys.clear();
         acc = 0;
     };
     for (auto& kv : Y.S.m) {
         ops.push_back(&kv.second);
-        keys.push_back(kv.first);
         acc += uniform_elems(kv.first);
         if (acc >= budget)
-            flush(); // group full: complete it and release what this rank drops
+            flush(); // group full: complete it
     }
     ops.push_back(&Y.H);
-    keys.push_back({-1, -1});
     flush();
 }
 
@@ -454,31 +435,26 @@ void allreduce_grow_sh(RenormBlock& Y, bool stub_foreign = false) {
 // distributed store must eliminate or transport. Structure (keys, dims, Δq) is untouched: it
 // stays replicated under distribution, and the rank-uniform recipe/region enumeration and the
 // zero-weight completion slots depend on it. A/B are already owned-share; H stays replicated.
-// Resolved distribution mask (config.hpp dist_stores): auto = distribute everything the audit
-// has cleared. Applies only to the truncating GPU grow — lossless/warm-up blocks are small and
-// stay replicated.
-
 // Distributed store split: foreign-owned entries drop their VALUES and keep a structural stub
 // (keys, dims, diagonal) — the rank-uniform recipe/region enumeration reads only structure, and
 // every value consumer is owner-aligned (proven by the DMRG_QOPS_POISON_FOREIGN audit). The
-// owner keeps the full operator; the union of owners reconstructs everything.
+// owner keeps the full operator; the union of owners reconstructs everything. Applies only to the
+// truncating GPU grow at more than one rank — lossless and warm-up blocks are small and stay
+// replicated.
 void distribute_stores(RenormBlock& Y) {
-    const int mask = qops_dist_stores_mask();
-    if (!mask)
+    if (qops_mpi().size <= 1)
         return;
-    if (mask & 1)
-        for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
-            for (int s = 0; s < 2; ++s)
-                if (qops_s_term_owner(Y.e.orbs[a], s) != qops_mpi().rank) {
-                    if (a < Y.cre.size())
-                        bs_to_stub(Y.cre[a][s]);
-                    if (a < Y.des.size())
-                        bs_to_stub(Y.des[a][s]);
-                }
-    if (mask & 2)
-        for (auto& kv : Y.S.m)
-            if (qops_s_term_owner(kv.first[0], kv.first[1]) != qops_mpi().rank)
-                bs_to_stub(kv.second);
+    for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
+        for (int s = 0; s < 2; ++s)
+            if (qops_s_term_owner(Y.e.orbs[a], s) != qops_mpi().rank) {
+                if (a < Y.cre.size())
+                    bs_to_stub(Y.cre[a][s]);
+                if (a < Y.des.size())
+                    bs_to_stub(Y.des[a][s]);
+            }
+    for (auto& kv : Y.S.m)
+        if (qops_s_term_owner(kv.first[0], kv.first[1]) != qops_mpi().rank)
+            bs_to_stub(kv.second);
 }
 
 void poison_foreign_ops(RenormBlock& Y) {
@@ -523,11 +499,9 @@ void poison_foreign_ops(RenormBlock& Y) {
 // VALUES (the grow's new-site cross terms; the measurement/RDM passes): each entry's owner
 // broadcasts its full operator, receivers restore the values in place; des is rebuilt as the
 // transpose (the grow's own invariant), halving the wire volume. The pager copy was saved in the
-// localized state, so nothing hydrated ever reaches disk. Collective when active — the mask and
-// the audit flag decide identically on every rank.
+// localized state, so nothing hydrated ever reaches disk. Collective at more than one rank.
 void qops_hydrate_cd(RenormBlock& X, bool force_host) {
-    const bool audit = (qops_cfg().poison_foreign & 1) != 0;
-    if (qops_mpi().size <= 1 || X.dim() == 0 || !((qops_dist_stores_mask() & 1) || audit))
+    if (qops_mpi().size <= 1 || X.dim() == 0)
         return;
     // Device mode: the per-bond device region covers every executor read — no host window. The
     // measurement hook forces the host path (its passes read host values element-wise).
@@ -614,11 +588,11 @@ void qops_hydrate_cd(RenormBlock& X, bool force_host) {
 }
 
 // Resolved cd-device mode: hydrate the distributed cre/des into a DEVICE region instead of the
-// host stores. Auto = on whenever the cre/des distribution is active (the whole point of the
-// distribution is removing the foreign values from host RAM); 0 = host windows as before.
+// host stores. Auto = on at more than one rank, where the cre/des are distributed (the whole point
+// of the distribution is removing the foreign values from host RAM); 0 = host windows.
 bool qops_cd_device_mode() {
     const int d = qops_cfg().cd_device;
-    if (!(qops_dist_stores_mask() & 1))
+    if (qops_mpi().size <= 1)
         return false;
     return d < 0 ? true : d != 0; // auto = ON (validated end to end; 0 = host windows)
 }
@@ -708,24 +682,18 @@ struct CdFill {
 };
 struct CdLayout {
     std::vector<CdSlot> reg;
-    std::vector<std::array<long, 4>> tsegs; // des slots filled by transposing their cre slot
-    std::vector<CdFill> fills;              // this rank's owned cre slots
-    std::size_t cre_tot = 0, tot = 0;
-    bool des_t = true;
+    std::vector<CdFill> fills; // this rank's owned cre slots
+    std::size_t cre_tot = 0;   // the region holds cre only
 };
+// The region holds cre only, and each des key is registered on its cre slot as the transpose: des =
+// creᵀ is the grow's own invariant, and both executors XOR their per-operand transpose flag for a
+// slot registered this way, so no consumer changes.
 CdLayout cd_layout(const RenormBlock* A, const RenormBlock* B) {
     const RenormBlock* bl[2] = {A, B};
     CdLayout lay;
     std::vector<CdSlot>& reg = lay.reg;
-    std::vector<std::array<long, 4>>& tsegs = lay.tsegs;
     std::vector<CdFill>& fills = lay.fills;
-    std::size_t& tot = lay.tot;
-    // des resolved as the TRANSPOSE of its cre slot (config cd_des_transposed): the region then
-    // holds cre only — half the bytes, half the memset, and nothing to transpose afterwards. des =
-    // creᵀ is exact (the grow's own invariant), and both executors XOR their per-operand transpose
-    // flag for a slot registered this way, so no consumer changes.
-    const bool des_t = qops_cd_des_transposed();
-    lay.des_t = des_t;
+    std::size_t tot = 0;
     auto walk = [&](bool des_pass) {
         for (const RenormBlock* Xp : bl) {
             if (!Xp || Xp->dim() == 0)
@@ -746,46 +714,29 @@ CdLayout cd_layout(const RenormBlock* A, const RenormBlock* B) {
                                 fills.push_back({cre.blk[x].data().data(), tot, n});
                             tot += n;
                         }
-                        else if (des && x < des->nblocks()) {
-                            // Transposed mode: the des key rides on the cre slot (no bytes of its
-                            // own, no transpose kernel). Otherwise it gets a slot that
-                            // gpu_region_transpose fills from the cre one.
-                            reg.push_back({des->blk[x].data().data(), des_t ? 0 : tot, n, true});
-                            if (!des_t) {
-                                tsegs.push_back({0, static_cast<long>(tot), cre.brows(x), cre.bcols(x)});
-                                tot += n;
-                            }
-                        }
+                        else if (des && x < des->nblocks())
+                            reg.push_back({des->blk[x].data().data(), 0, n, true});
                     }
                 }
         }
     };
     walk(/*des_pass=*/false);
-    lay.cre_tot = tot; // the collective covers exactly this prefix
+    lay.cre_tot = tot;
     walk(/*des_pass=*/true);
     // Pair each des entry with its cre slot: both passes emitted one entry per non-empty block in
-    // the same order, so the k-th des entry belongs to the k-th cre slot. In transposed mode that
-    // pairing IS the registration offset; otherwise it is the transpose kernel's source.
-    {
-        std::vector<std::size_t> cre_off;
-        cre_off.reserve(reg.size());
-        for (const CdSlot& sl : reg)
-            if (!sl.is_des)
-                cre_off.push_back(sl.off);
-        std::size_t k = 0;
-        for (CdSlot& sl : reg) {
-            if (!sl.is_des)
-                continue;
-            if (k >= cre_off.size())
-                throw std::runtime_error("qops_hydrate_cd_device: cre/des slot walks disagree");
-            if (des_t)
-                sl.off = cre_off[k];
-            else
-                tsegs[k][0] = static_cast<long>(cre_off[k]);
-            ++k;
-        }
-        if (!des_t && k != tsegs.size())
+    // the same order, so the k-th des entry belongs to the k-th cre slot.
+    std::vector<std::size_t> cre_off;
+    cre_off.reserve(reg.size());
+    for (const CdSlot& sl : reg)
+        if (!sl.is_des)
+            cre_off.push_back(sl.off);
+    std::size_t k = 0;
+    for (CdSlot& sl : reg) {
+        if (!sl.is_des)
+            continue;
+        if (k >= cre_off.size())
             throw std::runtime_error("qops_hydrate_cd_device: cre/des slot walks disagree");
+        sl.off = cre_off[k++];
     }
     return lay;
 }
@@ -793,9 +744,6 @@ CdLayout cd_layout(const RenormBlock* A, const RenormBlock* B) {
 
 void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd) {
     qops_cd_stream_end();
-    if (const char* cr = std::getenv("CD_REG"))
-        if (std::strcmp(cr, "skip") == 0)
-            return; // debug: no region at all (pure stub solve)
     // Phase marks. A collective's wall time mixes wire time with the wait for the latest rank, and
     // the fills, the region zeroing and the layout walk all land in the same scope otherwise —
     // splitting them is the only way to tell a bandwidth problem from a load-imbalance one.
@@ -809,19 +757,12 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
     const double t_layout = cd_prof ? cprof_now() : 0.0;
     const CdLayout lay = cd_layout(A, B);
     const std::vector<CdSlot>& reg = lay.reg;
-    const std::vector<std::array<long, 4>>& tsegs = lay.tsegs;
     const std::vector<CdFill>& fills = lay.fills;
-    const std::size_t tot = lay.tot, cre_tot = lay.cre_tot;
-    const bool des_t = lay.des_t;
+    const std::size_t tot = lay.cre_tot;
     if (cd_prof)
         cprof_add("cd/layout (host)", cprof_now() - t_layout);
     if (prof_level() >= 3 && qops_mpi().rank == 0)
-        std::fprintf(stderr,
-                     "    [cd] region %.2f MB (cre %.2f + des %.2f) · %s\n",
-                     tot * 8 / 1048576.0,
-                     cre_tot * 8 / 1048576.0,
-                     (tot - cre_tot) * 8 / 1048576.0,
-                     des_t ? "des = creᵀ on read" : "des materialized");
+        std::fprintf(stderr, "    [cd] region %.2f MB (cre; des = creᵀ on read)\n", tot * 8 / 1048576.0);
     {
         const double t0 = cd_prof ? cprof_now() : 0.0;
         cd.alloc_resident(tot); // zeroes + clears the registry (fresh bond)
@@ -845,96 +786,16 @@ void qops_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondC
     // network, which a sequence of small per-owner broadcasts cannot.
     // Its own scope, so the completion is charged to "cd/reduce" in the collective ledger (volume,
     // exposed time, arrival skew, achieved rate) rather than to the whole hydration. Issued
-    // asynchronously when nothing here needs the values yet: the transpose pass and the content
-    // check read them, so those keep the blocking form. The values are then first read by the
-    // comp-S forming, and qops_hydrate_cd_wait() is called ahead of it — the P/Q forming in between
-    // is what the transfer hides behind.
-    const bool async_ok = qops_cfg().cd_async != 0 && des_t && !std::getenv("CD_VERIFY");
-    g_cd_pending = false;
+    // asynchronously: the values are first read by the comp-S forming, and qops_hydrate_cd_wait()
+    // is called ahead of it, so the P/Q forming in between is what the transfer hides behind.
     {
         CProfScope _r("cd/reduce");
-        if (async_ok)
-            g_cd_pending = gpu_cd_allreduce_begin(base, cre_tot);
-        else
-            gpu_allreduce_region(base, cre_tot);
+        g_cd_pending = gpu_cd_allreduce_begin(base, tot);
     }
     if (cd_prof && qops_mpi().rank == 0)
         std::fprintf(stderr, "    [cd] fill %zu slots / %.2f MB\n", fills.size(), fill_n * 8 / 1048576.0);
-    if (!des_t) {
-        const double t0 = cd_prof ? cprof_now() : 0.0;
-        gpu_region_transpose(base, tsegs); // transposed mode derives des on read instead
-        cd_mark("cd/transpose", t0);
-    }
-    // Debug bisection (CD_REG=cre|des): register only one family's pointers — the other falls
-    // back to the host-upload path, isolating which family's consumption breaks.
-    const char* creg = std::getenv("CD_REG");
-    for (std::size_t i = 0; i < reg.size(); ++i) {
-        if (creg) {
-            if (std::strcmp(creg, "off") == 0)
-                continue; // region built, nothing resolved
-            if (std::strcmp(creg, "cre") == 0 && reg[i].is_des)
-                continue;
-            if (std::strcmp(creg, "des") == 0 && !reg[i].is_des)
-                continue;
-        }
-        cd.register_resident(reg[i].host, reg[i].off, /*transposed=*/des_t && reg[i].is_des);
-    }
-    if (std::getenv("CD_VERIFY")) {
-        // Region content check (collective): rebuild the expected region on the HOST — owners
-        // memcpy their full cre values into their slots, one host allreduce completes the union,
-        // des slots are transposed locally — then compare against the device region download.
-        // The stub stores are never touched, so the checked bond still runs off the region.
-        std::vector<double> exp(tot, 0.0);
-        for (const CdFill& f : fills)
-            std::memcpy(exp.data() + f.off, f.host, f.n * sizeof(double));
-        qops_allreduce_sum(exp.data(), cre_tot); // mirrors the device collective's extent
-        for (const auto& t : tsegs) {            // des slot = transpose of the cre slot (row-major r x c)
-            // (no tsegs in transposed mode — the loop is then empty and only cre is compared)
-            const long r = t[2], c = t[3];
-            for (long i = 0; i < r; ++i)
-                for (long j = 0; j < c; ++j)
-                    exp[static_cast<std::size_t>(t[1]) + static_cast<std::size_t>(j * r + i)] =
-                        exp[static_cast<std::size_t>(t[0]) + static_cast<std::size_t>(i * c + j)];
-        }
-        std::vector<double> back(tot);
-        gpu_region_download(back.data(), cd.resident_base(), tot);
-        int bad = 0;
-        for (std::size_t i = 0; i < reg.size(); ++i) {
-            double md = 0;
-            for (std::size_t e = 0; e < reg[i].n; ++e)
-                md = std::max(md, std::abs(back[reg[i].off + e] - exp[reg[i].off + e]));
-            if (md > 1e-12 && bad < 12) {
-                ++bad;
-                std::fprintf(stderr,
-                             "[cd-verify] rank %d slot %zu (%s) off=%zu n=%zu maxdiff=%.3e\n",
-                             qops_mpi().rank,
-                             i,
-                             (i & 1) ? "des" : "cre",
-                             reg[i].off,
-                             reg[i].n,
-                             md);
-            }
-        }
-        if (bad)
-            std::fprintf(stderr, "[cd-verify] rank %d: %d mismatched slots of %zu\n", qops_mpi().rank, bad, reg.size());
-    }
-    if (std::getenv("CD_REG")) { // full-region NaN scan (post allreduce + transpose)
-        std::vector<double> back(tot);
-        gpu_region_download(back.data(), cd.resident_base(), tot);
-        std::size_t nan = 0, zero = 0;
-        for (double v : back) {
-            if (std::isnan(v))
-                ++nan;
-            if (v == 0.0)
-                ++zero;
-        }
-        std::fprintf(stderr,
-                     "[cd-dev] rank %d region scan: %zu doubles, nan=%zu zero=%zu\n",
-                     qops_mpi().rank,
-                     tot,
-                     nan,
-                     zero);
-    }
+    for (const CdSlot& sl : reg)
+        cd.register_resident(sl.host, sl.off, /*transposed=*/sl.is_des);
     if (qops_cfg().debug) { // region self-check: owner slots must round-trip exactly
         int bad = 0, checked = 0;
         std::vector<double> back;
@@ -991,7 +852,7 @@ bool qops_cd_prepare(const RenormBlock* L,
                      GpuBondCtx& cd) {
     qops_cd_stream_end();
     const int mode = qops_cfg().cd_stream;
-    const bool may_stream = mode != 0 && qops_mpi().size > 1 && qops_cd_des_transposed();
+    const bool may_stream = mode != 0 && qops_mpi().size > 1;
     if (may_stream) {
         CdLayout lay = cd_layout(L, R);
         const bool big = lay.cre_tot * sizeof(double) * 8 >= gpu_total_vram_bytes();
@@ -1127,7 +988,7 @@ void qops_cd_stream_full(GpuBondCtx& cd) {
         return;
     // Same layout, the whole union at once (a rolling forming reads its sources every apply).
     const CdLayout& lay = g_cds.lay;
-    cd.alloc_resident(lay.tot);
+    cd.alloc_resident(lay.cre_tot);
     double* base = cd.resident_base();
     for (const CdFill& f : lay.fills)
         gpu_region_h2d(base, f.off, f.host, f.n);
@@ -1135,10 +996,8 @@ void qops_cd_stream_full(GpuBondCtx& cd) {
         CProfScope _r("cd/reduce");
         gpu_allreduce_region(base, lay.cre_tot);
     }
-    if (!lay.des_t)
-        gpu_region_transpose(base, lay.tsegs);
     for (const CdSlot& sl : lay.reg)
-        cd.register_resident(sl.host, sl.off, /*transposed=*/lay.des_t && sl.is_des);
+        cd.register_resident(sl.host, sl.off, /*transposed=*/sl.is_des);
     qops_cd_stream_end();
 }
 
@@ -1421,10 +1280,6 @@ void register_ops_resident(const RenormBlock& Y,
     };
     reg(1, Y.A);
     reg(2, Y.B);
-    if (qops_cfg().pq_stored) { // mode A: the recursive P/Q are stashed too (matvec operands)
-        reg(5, Y.P);
-        reg(6, Y.Q);
-    }
 }
 
 // Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in qops.hpp):
@@ -1528,7 +1383,7 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     ShDevice shd;
     shd.externals = externals;
     shd.out_secs = Y.secs;
-    const bool sh_dev = qops_mpi().size > 1 && qops_cfg().sh_device != 0;
+    const bool sh_dev = qops_mpi().size > 1;
     {
         CProfScope _t("grow/gpu_proj");
         // ab_spill ⇒ the offload is active: lift the stash's perf budget (the stash gates the spill).
@@ -1588,16 +1443,6 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
                 Y.S.set({i, s}, take({3, i, s, 0, 0}));
         Y.H = take({4, 0, 0, 0, 0});
     }
-    if (qops_cfg().pq_stored) // mode A: the recursive P/Q outputs (families 5/6), owned share
-        for (int gi : externals)
-            for (int gj : externals)
-                for (int s = 0; s < 2; ++s)
-                    for (int t = 0; t < 2; ++t) {
-                        if (gi * 2 + s < gj * 2 + t)
-                            Y.P.set({gi, gj, s, t}, take({5, gi, gj, s, t}));
-                        if (gi * 2 + s <= gj * 2 + t)
-                            Y.Q.set({gi, gj, s, t}, take({6, gi, gj, s, t}));
-                    }
     // Renormalize the stored complementary qops P,Q (Eq. 19). P,Q are LINEAR in A,B (Eqs. 22-23),
     // so renormalizing them (Eqs. 15-18) equals forming them from the already-renormalized A,B —
     // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies
@@ -1622,13 +1467,6 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
             CProfScope _t("grow/gpu_formQ");
             Y.Q = form_comp_Q_gpu(Y, ints, externals, &abctx);
         }
-    }
-    // Multi-rank: complete the partial S/H (contribution-distributed). The A/B stores stay
-    // OWNED-SHARE — every consumer is ownership-aligned (terms, forming sources, the next
-    // grow's same-pair inputs); foreign pairs keep their empty entries.
-    if (!shd.used) { // the device completion already delivered complete S/H (foreign S as stubs)
-        CProfScope _t("grow/mpi_reduceSH");
-        allreduce_grow_sh(Y, /*stub_foreign=*/(qops_dist_stores_mask() & 2) != 0);
     }
     poison_foreign_ops(Y);
     distribute_stores(Y);

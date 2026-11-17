@@ -107,43 +107,6 @@ struct BlockC; // renorm_bs.hpp — block-sparse truncation matrix (forward decl
 // 4M-dim operator set first. Result indexes the kept-basis sectors (== C.keptSecs).
 BlockSparseOp trunc_dot_bs(const DotOp& O, const BlockC& C);
 
-// GPU counterpart of trunc_dot_bs (Eqs. 15-18): the dense
-// per-sector-block GEMMs of the C^T O C projection run on the GPU via gpu_batched_gemm. Result is
-// bit-faithful to trunc_dot_bs up to GPU-vs-CPU dgemm FP rounding. Requires a CUDA device (the
-// no-CUDA stub throws); the qops_gpu_renorm test gates it bit-exact against trunc_dot_bs.
-BlockSparseOp trunc_dot_bs_gpu(const DotOp& O, const BlockC& C);
-
-// Batched GPU renormalization : project a whole bond's operator list through C in two
-// batched_gemm passes total (instead of O(K²) per-operator GPU round-trips) — the actual speedup.
-// Returns one renormalized BlockSparseOp per input op, in order. Bit-faithful to trunc_dot_bs per op.
-std::vector<BlockSparseOp> trunc_dot_bs_gpu_batch(const std::vector<const DotOp*>& ops, const BlockC& C);
-
-// GPU renormalization straight from the FACTOR form (the paper's "form on the fly, never materialize"):
-// project Σ_f (f.block ⊗ f.dot) through C as R = Σ_a C_a^T·[Σ_{f,b} f.coeff·f.dot(a,b)·f.block·C.slice[b]]
-// on the GPU, WITHOUT building the 16 dense dot-transfer blocks (the per-bond host-RAM spike of the
-// fused CPU grow). Bit-faithful to trunc_dot_bs(materialized O, C). Inputs reference the stored block
-// operators → stored-operator / disk->GPU-streaming model preserved. No chunking.
-// block_secs (the BLOCK basis' sector ranges, DotOp::secs) is required whenever a fac carries
-// oddL — its open (-1)^{N_L} ket scale folds into the stage-A GEMM weights per source block.
-BlockSparseOp trunc_dot_facs_gpu(const std::vector<Fac>& facs,
-                                 const BlockC& C,
-                                 const std::vector<SecRange>* block_secs = nullptr);
-
-// Batched fac projection across a whole bond's operators (the GPU-grow speedup): project the list
-// `ops` (each = one operator's facs) through C in two batched_gemm passes total. One BlockSparseOp
-// per input op, in order. Same math as trunc_dot_facs_gpu per op.
-std::vector<BlockSparseOp> trunc_dot_facs_gpu_batch(const std::vector<const std::vector<Fac>*>& ops,
-                                                    const std::vector<SecRange>* block_secs,
-                                                    const BlockC& C);
-
-// DEVICE-RESIDENT projection: same result as trunc_dot_facs_gpu_batch
-// but operand blocks are uploaded ONCE (single copy, pointer-referenced via gpu_resident_batched_gemm)
-// and the per-(f,a,b) weights go into a reduction — VRAM = Σ distinct op blocks + the P1/M result pool
-// (no packing/duplication). Bit-faithful; processed in byte-bounded chunks (DMRG_RESIDENT_CHUNK).
-std::vector<BlockSparseOp> trunc_dot_facs_resident_batch(const std::vector<const std::vector<Fac>*>& ops,
-                                                         const std::vector<SecRange>* block_secs,
-                                                         const BlockC& C);
-
 // Complementary-operator FORMING (P,Q are linear in A,B — Eqs. 22-23): the complementary P,Q are LINEAR in the stored
 // normal A,B (Eqs. 22-24), so the engine forms them on the fly instead of storing/recursing them:
 //   P_ij^{st} = ½ Σ_{kl∈X.orbs} (ik|jl)·A_kl^{st,T}
@@ -159,7 +122,7 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& i
 // they form as ONE batched matrix-matrix product per output sector pair (compute-bound, batchable)
 // rather than N_out bandwidth-bound GEMVs. Integral weights baked into W on the host (no integrals on
 // the GPU); block-parts are the stored A,B (streaming model preserved). Bit-faithful to form_comp_P/Q
-// up to GPU-vs-CPU dgemm roundoff. Require a CUDA device (the no-CUDA gpu_batched_gemm stub throws).
+// up to GPU-vs-CPU dgemm roundoff. Require a CUDA device.
 // ctx (optional): a per-bond device-resident context holding the block's A,B qop blocks (uploaded once).
 // When given, the W·Astack executor REFERENCES the resident A,B blocks instead of re-uploading them on
 // each of the 8 (P/Q × s,t) calls — the paper Fig. 1c "operators resident, form intermediates on GPU"
@@ -258,12 +221,6 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const Reno
 // keep_h_fold=true. Single DotOp; requires a CUDA device.
 DotOp build_comp_H_facs_env_gpu(const RenormBlock& X, int p, const Integrals& ints);
 DotOp build_comp_H_facs_sys_gpu(const RenormBlock& X, int p, const Integrals& ints);
-
-// FUSED form+project of the folded H (Eqs. 15-18 in ONE device-resident pass): form H's factor
-// blocks from the stored qops AND project Cᵀ·H·C in a single executor call — the formed H never leaves
-// the GPU (no form→download→reupload round-trip). == trunc_dot_facs(build_comp_H_facs_*_gpu(...).facs, C).
-BlockSparseOp form_project_H_env_gpu(const RenormBlock& X, int p, const Integrals& ints, const BlockC& C);
-BlockSparseOp form_project_H_sys_gpu(const RenormBlock& X, int p, const Integrals& ints, const BlockC& C);
 
 // sys_normal selects which 2-index set to build (dynamic NC/CN): true builds the normal
 // A,B (sys is the shorter/normal block), false builds the complementary P,Q (sys is the

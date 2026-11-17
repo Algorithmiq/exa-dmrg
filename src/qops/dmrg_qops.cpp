@@ -627,7 +627,7 @@ struct SweepCtx {
     // Cross-bond resident A,B stash: the previous grow's output slot (see stash_advance).
     GpuBondCtx *&g1prev;
     GpuBondCtx &cd_ctx; // per-bond distributed cre/des device region (cd_device mode)
-    GpuBondCtx &ab_ctx; // per-bond frozen-side owned A/B device region (ab_device mode)
+    GpuBondCtx &ab_ctx; // per-bond frozen-side owned A/B device region
     int &g1prevBond;
     SweepTimers &tim; // cumulative per-phase wall seconds (profiling)
     // This sweep's Davidson residual threshold (the driver resolves cfg.dav_rtol /
@@ -790,39 +790,6 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     }
     const RenormBlock &Lb = (b == 0) ? c.vac : c.ensureL(b - 1);       // OOC: load from disk if paged
     const RenormBlock &Rb = (b == c.K - 2) ? c.vac : c.ensureR(b + 2); // (load timed into T_ooc_load)
-    if (std::getenv("CD_REG")) {                                       // store sanity at solve entry: stubs must carry
-                                                                       // virtual dims
-        auto scan = [&](const RenormBlock &X, const char *tag) {
-            int full = 0, stub = 0, bad = 0;
-            for (std::size_t a2 = 0; a2 < X.cre.size(); ++a2)
-                for (int sp = 0; sp < 2; ++sp)
-                    for (const BlockSparseOp *op : {&X.cre[a2][sp], &X.des[a2][sp]}) {
-                        if (op->nblocks() == 0)
-                            continue;
-                        if (!op->vrows.empty()) {
-                            ++stub;
-                            continue;
-                        }
-                        bool shrunk = false; // nv==0 op with a suspicious d x 1 block shape
-                        for (int x = 0; x < op->nblocks(); ++x)
-                            if (op->blk[x].cols() == 1 && op->blk[x].rows() >= 1)
-                                shrunk = true;
-                        (shrunk ? bad : full)++;
-                    }
-            std::fprintf(stderr,
-                         "[cd-dev] rank %d %s b=%d: full=%d stub=%d SUSPECT(nv0,dx1)=%d\n",
-                         qops_mpi().rank,
-                         tag,
-                         b,
-                         full,
-                         stub,
-                         bad);
-        };
-        if (b != 0)
-            scan(Lb, "Lb");
-        if (b != c.K - 2)
-            scan(Rb, "Rb");
-    }
     arrival_mark(kArrStart);
     const double tb0 = c.prof ? steady_now() : 0; // start build timing AFTER the OOC loads
     // Free the PREVIOUS bond's matvec device pool (d_op + U/V — idle since its
@@ -1296,7 +1263,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // Publish the tuning configuration process-wide BEFORE anything consults it.
     // From here on the engine reads qops_cfg(), never the environment.
     qops_cfg_set(opts.cfg);
-    qops_owner_map_setup(K, opts.cfg.owner_map, opts.cfg.owner_s_weight);
+    qops_owner_map_setup(K, opts.cfg.owner_s_weight);
     // The symmetry mode for this run, from the broadcast config and the integrals: spin-adapted
     // labels need a spin-independent Hamiltonian, so unrestricted integrals and "su2" exclude each
     // other. Held for the run, restored on every exit path (the mode is process-global).
@@ -1556,10 +1523,9 @@ double run_dmrg_qops(const FCIDUMP &fd,
         else {
             pager = std::make_unique<BlockPager>(opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir);
             pager->share_root_entries();
-            // async ON only with cfg.async_ooc (default OFF → synchronous fallback).
             // Declared AFTER Lblk/Rblk+pager → destroyed first, so ~AsyncOoc drains
             // its queue while the borrowed blocks are still alive.
-            ooc = std::make_unique<AsyncOoc>(*pager, opts.cfg.async_ooc);
+            ooc = std::make_unique<AsyncOoc>(*pager);
         }
     }
     if (resume) {           // adopt the retained chains (stale entries are overwritten
@@ -1592,22 +1558,21 @@ double run_dmrg_qops(const FCIDUMP &fd,
     // diagonal stubs on the host backed by the device stash; the grown side's
     // stubs are consumed device-resident through solve + next grow (never
     // hydrated), the other half hydrates per bond. Exact and bit-identical.
-    // Requires the pager (ooc) and the GPU grow; mode A stores P/Q alongside A/B
-    // and is not covered.
-    const bool ab_off = use_ooc && opts.gpu && opts.cfg.ab_offload != 0 && opts.cfg.pq_stored == 0;
+    // Requires the pager (ooc) and the GPU grow.
+    const bool ab_off = use_ooc && opts.gpu && opts.cfg.ab_offload != 0;
     std::unique_ptr<AbWriter> abw;
     if (ab_off) {
         abw = std::make_unique<AbWriter>(*pager);
         if (root)
             std::fprintf(stderr, "[qops] A/B host-offload: ON (stubs + pager spill)\n");
     }
-    // Frozen-side A/B device window (DMRG_QOPS_AB_DEVICE, default on): hydrate the solve bond's
+    // Frozen-side A/B device window: hydrate the solve bond's
     // non-stash side disk->device instead of disk->host. The host store keeps its stubs, so the
     // hydration transient leaves the host peak, and every consumer (P/Q forming, comp-S forming,
     // the matvec plan) references ONE resident copy through the process-wide fallback instead of
     // re-staging the share per call. Falls back to the host window per bond when the region would
     // crowd the matvec pool (free-VRAM check in hydrate_ab_bond).
-    const bool ab_device = ab_off && qops_cd_device_mode() && qops_ab_device_mode();
+    const bool ab_device = ab_off && qops_cd_device_mode();
     GpuBondCtx ab_ctx;
     qops_ab_ctx_set(&ab_ctx);
     struct AbCtxClear {
@@ -1643,7 +1608,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         return d;
     };
     // One bond's A/B window, both sides at once. Device mode streams the spill files straight
-    // into the region (host stays stubs); the fallback (kill switch, VRAM pressure, CPU path)
+    // into the region (host stays stubs); the fallback (VRAM pressure, CPU path, one rank)
     // hydrates in place as before. The previous bond's window is released here either way.
     int ab_win_r = -100; // the R block whose owned A/B share is in the window, else -100
     auto hydrate_ab_bond = [&](RenormBlock *L, int li, bool covL, RenormBlock *R, int ri, bool covR) {

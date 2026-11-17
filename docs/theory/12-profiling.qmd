@@ -18,7 +18,7 @@ After every sweep the engine prints one block containing:
 - **Memory, per rank:** the host-RAM sweep peak and the process high-water mark (`VmHWM`,
   read from `/proc/self/status`), and the VRAM operator-pool and total peaks of chapter 9.
 - **The block-store capacity line:** the peak-bond operator-store footprint, split into the
-  *distributed* part — the $A/B$ (and mode A $P/Q$) pair stores, which scale as
+  *distributed* part — the $A/B$ pair stores, which scale as
 
   $$
   \text{distributed} \;\sim\; \frac{K^2 M^2}{n_p}
@@ -63,8 +63,7 @@ Level 3 adds the growth's host-preparation breakdown, glibc allocator-arena stat
 (fragmentation), out-of-core queue probes, and the plan-stability hashes that report
 whether consecutive sweeps could reuse a matvec plan. Independent gates exist for
 special-purpose output: `debug` (`DMRG_QOPS_DEBUG`) prints the warm-up sector coverage and
-per-bond plan memory dumps, and `gemm_prof` (`DMRG_GEMM_PROF`) prints the
-preparation/GEMM/download split of every host-pointer GEMM batch.
+per-bond plan memory dumps.
 
 Under MPI, two further surfaces show *how* the run communicates: the one-time **transport
 banner** at run start (rank count, GPU mode, and which device-collective transport of
@@ -87,9 +86,7 @@ The two store scalings of the summary are the practical planning tool for larger
 The distributed term @eq-capacity-dist shrinks with the rank count, the replicated floor
 @eq-capacity-repl does not — so given one measured sweep at $(K, M, n_p)$, the per-rank
 footprint of a target configuration follows by scaling the two terms separately, and the
-replicated floor marks the point beyond which adding ranks stops helping memory-wise. The
-same numbers decide when mode A's stored $P/Q$ (which double the distributed term but
-remove the forming communication) are affordable.
+replicated floor marks the point beyond which adding ranks stops helping memory-wise.
 
 ## Code map
 

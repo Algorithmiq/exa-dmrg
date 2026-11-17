@@ -42,11 +42,7 @@ on. The sources per family:
   one-orbital Hamiltonian, and the site↔block coupling terms, whose integral sums are baked
   into dense 4×4 dot matrices (the site-side complementary operators evaluated exactly on
   one orbital).
-- **$P$, $Q$ (only in the stored-$P/Q$ mode A of chapter 5):** The stored $P/Q$ extended
-  plus the new orbital's coupling terms over the replicated `cre`/`des` — pair-local, which
-  is why this mode needs no forming communication under MPI (chapters 5 and 11). In the
-  default mode B this recipe never runs, because $P/Q$ are formed on demand at the
-  consuming bond instead (below).
+- **$P$, $Q$** are not grown: they are formed on demand at the consuming bond (below).
 
 Jordan–Wigner parity enters in the two ways fixed by the dot order. When the new site is
 the *most significant* factor (environment growth), the string sits entirely inside the 4×4
@@ -61,8 +57,8 @@ A contribution is an `SContrib`
 pool (deduplicated by `DotIndex`). The recipes are emitted by the `comp_*_recipe_{sys,env}`
 builders in
 [`src/qops/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/grow_gpu.cpp)
-— `comp_normal_recipe_*` (cre/$A$/$B$), `comp_S_recipe_*`, `comp_H_recipe_*`,
-`comp_PQ_recipe_*` (mode A). The block-side sources come from `BSBlock`
+— `comp_normal_recipe_*` (cre/$A$/$B$), `comp_S_recipe_*`, `comp_H_recipe_*`. The block-side
+sources come from `BSBlock`
 (sector list, identity, parity diagonal, $H$, `cre`/`des`), the exact small-block matrices
 (site Hamiltonians, one-orbital complementary operators) from the dense explicit-block layer
 in [`src/qops/qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/qops.cpp)

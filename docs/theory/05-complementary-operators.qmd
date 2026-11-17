@@ -300,19 +300,15 @@ same economy applies to the elementary operators: the invariant `des = creᵀ` h
 throughout (real bases), so only `cre` is ever serialized and `des` is regenerated on load.
 :::
 
-For $P/Q$ the engine has two modes (the `pq_stored` gate):
-
-- **Mode B (default): never stored.** Because $P, Q$ are *linear* in the stored $A, B$
-  (@eq-p, @eq-q), they can be formed at the consuming bond from the renormalized $A, B$ —
-  renormalizing them is equivalent to forming them from the renormalized inputs. The forming
-  is one weight-matrix-times-stacked-blocks GEMM per output sector pair
-  ([`form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp_pq_forming.cpp),
-  `src/qops/comp_pq_forming.cpp`), triggered per bond by `ensure_block_pq()`
-  ([`src/qops/dmrg_qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)).
-  This halves the stored/serialized block bytes. The per-sweep forming cost is printed as
-  `[pqform]`.
-- **Mode A (`pq_stored=1`): recursive.** $P/Q$ are renormalized and stored like $A/B$ — no
-  per-bond forming (and no forming communication under MPI), at the cost of larger stores.
+$P/Q$ are never stored. Because $P, Q$ are *linear* in the stored $A, B$ (@eq-p, @eq-q), they
+can be formed at the consuming bond from the renormalized $A, B$ — renormalizing them is
+equivalent to forming them from the renormalized inputs. The forming is one
+weight-matrix-times-stacked-blocks GEMM per output sector pair
+([`form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/comp_pq_forming.cpp),
+`src/qops/comp_pq_forming.cpp`), triggered per bond by `ensure_block_pq()`
+([`src/qops/dmrg_qops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/qops/dmrg_qops.cpp)).
+This halves the stored/serialized block bytes. The per-sweep forming cost is printed as
+`[pqform]`.
 
 ## Code map
 
@@ -320,7 +316,7 @@ For $P/Q$ the engine has two modes (the `pq_stored` gate):
 |---|---|---|---|
 | integrals $h$, $(pq\vert rs)$ | @eq-hamiltonian | `Integrals::h`, `Integrals::v` | `include/qops/qops.hpp` |
 | $A, B$ | @eq-ab | `RenormBlock::A`, `::B` (canonical half) | `include/qops/qops.hpp` |
-| $P, Q$ | @eq-p, @eq-q | `RenormBlock::P`, `::Q` (mode A) / formed on demand (mode B) | `src/qops/comp_pq_forming.cpp` |
+| $P, Q$ | @eq-p, @eq-q | formed on demand | `src/qops/comp_pq_forming.cpp` |
 | $S$ | @eq-s | `RenormBlock::S` | `include/qops/qops.hpp` |
 | block Hamiltonians $\hat H_L$, $\hat H_R$ | @eq-decomposition | `RenormBlock::H` | `include/qops/qops.hpp` |
 | partner reconstruction | — | `fetch_A`, `fetch_B` | `include/qops/qops.hpp` |

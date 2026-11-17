@@ -192,10 +192,10 @@ const std::vector<int>& qops_pair_owner_table() {
     return g_pair_owner;
 }
 
-void qops_owner_map_setup(int n_orb, int mode, double s_weight) {
+void qops_owner_map_setup(int n_orb, double s_weight) {
     g_pair_owner.clear();
     const int n = qops_mpi().size;
-    if (mode == 0 || n <= 1)
+    if (n <= 1)
         return;
     std::vector<int> t;
     if (qops_mpi().rank == 0) {
@@ -461,11 +461,10 @@ void qops_nccl_bootstrap() {
                          qops_mpi_cuda_aware() ? "CUDA-aware MPI" : "host-staged MPI");
         return;
     }
-    // Node-scoped device communicator on top, ONLY where a directed completion will use it: a
-    // second communicator over the same devices shares channels and buffers with the first, and
-    // the largest collectives are the ones that suffer for it — so it is not created unless the
-    // configuration actually asks for the directed path. Each host's leader draws its own id.
-    if (qops_cfg().s_complete != 0) {
+    // Node-scoped device communicator on top, for the directed comp-S completion (a reduce to the
+    // owner's host plus a broadcast on that host). It is split from the global communicator so the
+    // two share channels and buffers; only an NCCL too old for the split gives it its own id.
+    {
         MPI_Comm local = MPI_COMM_NULL;
         MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, g_ctx.rank, MPI_INFO_NULL, &local);
         int lr = 0, ls = 1;
@@ -476,8 +475,7 @@ void qops_nccl_bootstrap() {
         // is the colour. Only an NCCL too old for the split needs the per-host id broadcast.
         int colour = g_ctx.rank;
         MPI_Allreduce(MPI_IN_PLACE, &colour, 1, MPI_INT, MPI_MIN, local);
-        const bool want_split = qops_cfg().node_comm_split != 0;
-        const bool split_ok = want_split && qops_nccl_node_comm_split(ls > 1 ? colour : -1, lr);
+        const bool split_ok = qops_nccl_node_comm_split(ls > 1 ? colour : -1, lr);
         if (!split_ok && ls > 1) {
             char nid[kQopsNcclIdBytes];
             if (lr == 0)

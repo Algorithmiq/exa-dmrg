@@ -225,7 +225,7 @@ CompH build_comp(const RenormBlock& Lb,
     // one per pair of X. The test is on the canonical keys, present on every rank (foreign ones
     // empty), so the choice is rank-uniform.
     auto has_dot_pq = [](const RenormBlock& X, int d) {
-        if (qops_cfg().dot_comp == 0 || X.e.orbs.empty() || !X.P.m.count({d, d, 0, 1}))
+        if (X.e.orbs.empty() || !X.P.m.count({d, d, 0, 1}))
             return false;
         for (int s = 0; s < 2; ++s)
             for (int t = s; t < 2; ++t)

@@ -14,11 +14,11 @@
 #include "common/rssmark.hpp"
 #include "qops/bsprof.hpp"
 #include "qops/commledger.hpp" // comm_ledger_report — the per-collective communication table
-#include "qops/config.hpp"     // qops_cfg().pq_stored — the [pqform] price line is mode B only
-#include "qops/cuda_comp.hpp"  // gpu_bs_*_peak_bytes, gpu_comp_gemm_flops
-#include "qops/cuda_gemm.hpp"  // gpu_res_prof_seconds/hpsplit, gpu_res_gemm_flops
-#include "qops/dotblocks.hpp"  // comps_form_counts — the comp-S forming volume counters
-#include "qops/mpi.hpp"        // qops_mpi / qops_gather_double / qops_allreduce_sum (per-rank summary)
+#include "qops/config.hpp"
+#include "qops/cuda_comp.hpp" // gpu_bs_*_peak_bytes, gpu_comp_gemm_flops
+#include "qops/cuda_gemm.hpp" // gpu_res_prof_seconds/hpsplit, gpu_res_gemm_flops
+#include "qops/dotblocks.hpp" // comps_form_counts — the comp-S forming volume counters
+#include "qops/mpi.hpp"       // qops_mpi / qops_gather_double / qops_allreduce_sum (per-rank summary)
 
 namespace dmrg {
 
@@ -614,13 +614,11 @@ void prof_emit_summary(const char *label,
                          ap,
                          ap > 0 ? ch / ap : 0.0);
     }
-    // Mode-B price tag (profiling>=2): the whole formPQ bracket above IS what P/Q-never-stored
-    // costs this sweep at the consumer (incl. its ooc-wait). The GB figure is the P/Q data the
-    // mode kept OUT of every block store — what a stored-P/Q run would write/read per sweep
-    // through the serializer, the OOC scratch and the save/load queues instead. Mode A stores
-    // P/Q, so there is nothing avoided and nothing formed: the line would be nonsense there
-    // (its bracket holds only the block-save wait).
-    if (prof_level() >= 2 && b_fpq > 0.05 && qops_cfg().pq_stored == 0)
+    // Price tag (profiling>=2): the whole formPQ bracket above IS what forming P/Q on demand
+    // costs this sweep at the consumer (incl. its ooc-wait). The GB figure is the P/Q data kept
+    // OUT of every block store — what storing P/Q would write/read per sweep through the
+    // serializer, the OOC scratch and the save/load queues instead.
+    if (prof_level() >= 2 && b_fpq > 0.05)
         std::fprintf(stderr,
                      "      [pqform] P/Q-never-stored price this sweep: %.1f s forming "
                      "· avoided ~%.1f GB of stored P/Q (disk + OOC traffic)\n",

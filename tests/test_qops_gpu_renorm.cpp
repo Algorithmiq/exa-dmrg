@@ -1,8 +1,7 @@
-// Gate (complementary-operator 1:1, Stage 1a): the GPU renormalization projection trunc_dot_bs_gpu (the dense
-// per-sector GEMMs of C^T O C routed through gpu_batched_gemm, complementary-operator Eqs 15-18) reproduces the CPU
-// trunc_dot_bs for every operator family (cre, A, B, P, Q, S, H) and every bond, up to GPU-vs-CPU
-// dgemm roundoff. This is the correctness gate for moving the renormalization onto the GPU. Skips
-// itself on a CPU-only build (no CUDA device).
+// Gate: the GPU grow (fused form + project, every family including the folded H) reproduces the CPU
+// grow on both sides, and the device formers of the complementary S and the folded H reproduce the
+// host factor builds, up to GPU-vs-CPU dgemm roundoff. Skips itself on a CPU-only build (no CUDA
+// device).
 //
 // Usage: test_qops_gpu_renorm <fcidump>
 
@@ -176,44 +175,7 @@ int main(int argc, char** argv) {
         const DenseMatrix Cs = sector_pure_C(fh.sys.qn, 3, seed);
         const BlockC bcs = blockc_from_dense(Cs, fh.sys.qn, fh.ML, /*sysSide=*/true);
 
-        // Non-fused SysDotOps (raw DotOps with blk[16] in block mode) — the inputs trunc_dot_bs projects.
-        const SysDotOps S = build_sys_dotblocks(L,
-                                                b,
-                                                ints,
-                                                complement(K, 0, b),
-                                                /*with_factors=*/false,
-                                                /*sys_normal=*/true,
-                                                /*both=*/true);
-        auto dense_of = [&](const BlockSparseOp& R) {
-            return R.to_dense(bcs.keptSecs, bcs.keptDim, bcs.keptSecs, bcs.keptDim);
-        };
-        // Collect the bond's operators (cre,A,B,P,Q,S,H) and project them all in ONE batched GPU pass.
-        std::vector<const DotOp*> ops;
-        for (const auto& kv : S.cre)
-            ops.push_back(&kv.second);
-        for (const auto& kv : S.A)
-            ops.push_back(&kv.second);
-        for (const auto& kv : S.B)
-            ops.push_back(&kv.second);
-        for (const auto& kv : S.P)
-            ops.push_back(&kv.second);
-        for (const auto& kv : S.Q)
-            ops.push_back(&kv.second);
-        for (const auto& kv : S.S)
-            ops.push_back(&kv.second);
-        ops.push_back(&S.H);
-        const std::vector<BlockSparseOp> Rg = trunc_dot_bs_gpu_batch(ops, bcs);
-
-        double d = 0.0;
-        for (std::size_t i = 0; i < ops.size(); ++i)
-            d = std::max(d, maxdiff(dense_of(trunc_dot_bs(*ops[i], bcs)), dense_of(Rg[i])));
-        // Light coverage of the per-operator trunc_dot_bs_gpu (Stage 1a) too.
-        const double d1 = maxdiff(dense_of(trunc_dot_bs(S.H, bcs)), dense_of(trunc_dot_bs_gpu(S.H, bcs)));
-
-        // Stage 1c/2: project straight from the FACTOR form on the GPU (no blk[16] materialization).
-        // Build the same operators with_factors=true and compare to the CPU trunc_dot_bs (block form).
-        // H is excluded: the comp-4region-H restructure de-folds H in the factor build, so its facs are
-        // not the full grow operator (resolved separately in the grow integration).
+        // The host factor build of the sys side (the reference of the device comp-S former below).
         const SysDotOps Sf = build_sys_dotblocks(L,
                                                  b,
                                                  ints,
@@ -221,46 +183,6 @@ int main(int argc, char** argv) {
                                                  /*with_factors=*/true,
                                                  /*sys_normal=*/true,
                                                  /*both=*/true);
-        double df = 0.0;
-        auto chkf = [&](const auto& blkmap, const auto& facmap) {
-            for (const auto& kv : facmap) {
-                auto it = blkmap.find(kv.first);
-                if (it == blkmap.end())
-                    continue;
-                df = std::max(df,
-                              maxdiff(dense_of(trunc_dot_facs_gpu(kv.second.facs, bcs, &kv.second.secs)),
-                                      dense_of(trunc_dot_bs(it->second, bcs))));
-            }
-        };
-        chkf(S.cre, Sf.cre);
-        chkf(S.A, Sf.A);
-        chkf(S.B, Sf.B);
-        chkf(S.P, Sf.P);
-        chkf(S.Q, Sf.Q);
-        chkf(S.S, Sf.S);
-
-        // S2: device-RESIDENT projection (trunc_dot_facs_resident_batch, VRAM-minimal) == the proven
-        // packing trunc_dot_facs_gpu_batch over the SAME factor-op list (cre/A/B/P/Q/S; H excluded as
-        // its facs are de-folded in the matvec build, see above).
-        std::vector<const std::vector<Fac>*> fops;
-        const std::vector<SecRange>* fsecs = Sf.cre.empty() ? nullptr : &Sf.cre.begin()->second.secs;
-        for (const auto& kv : Sf.cre)
-            fops.push_back(&kv.second.facs);
-        for (const auto& kv : Sf.A)
-            fops.push_back(&kv.second.facs);
-        for (const auto& kv : Sf.B)
-            fops.push_back(&kv.second.facs);
-        for (const auto& kv : Sf.P)
-            fops.push_back(&kv.second.facs);
-        for (const auto& kv : Sf.Q)
-            fops.push_back(&kv.second.facs);
-        for (const auto& kv : Sf.S)
-            fops.push_back(&kv.second.facs);
-        const std::vector<BlockSparseOp> Rpack = trunc_dot_facs_gpu_batch(fops, fsecs, bcs);
-        const std::vector<BlockSparseOp> Rres = trunc_dot_facs_resident_batch(fops, fsecs, bcs);
-        double dres = (Rpack.size() == Rres.size()) ? 0.0 : 1e9;
-        for (std::size_t i = 0; i < Rpack.size() && dres < 1e8; ++i)
-            dres = std::max(dres, maxdiff(dense_of(Rpack[i]), dense_of(Rres[i])));
 
         // Full GPU renormalization grow_renorm_bs_gpu == CPU grow_renorm_bs (every family, incl. the
         // full folded H — the coverage the bare fac-projection could not reach). Both sys and env.
@@ -367,41 +289,19 @@ int main(int argc, char** argv) {
                                                   /*keep_h_fold=*/true);
         const double dHs = cmp_facs(Sfh.H, build_comp_H_facs_sys_gpu(L, b, ints));
 
-        // Fusion: form+project H in ONE device-resident pass (form_project_H) == form (build_comp_H) THEN
-        // project (trunc_dot_facs) — bit-identical, validating the fused form_and_project_facs_gpu core.
-        DotOp He = build_comp_H_facs_env_gpu(Rb, b + 1, ints);
-        std::vector<const std::vector<Fac>*> hope = {&He.facs};
-        const BlockSparseOp RnfE = trunc_dot_facs_resident_batch(hope, &He.secs, bce)[0];
-        const BlockSparseOp RfE = form_project_H_env_gpu(Rb, b + 1, ints, bce);
-        const double dFHe = maxdiff(RnfE.to_dense(bce.keptSecs, bce.keptDim, bce.keptSecs, bce.keptDim),
-                                    RfE.to_dense(bce.keptSecs, bce.keptDim, bce.keptSecs, bce.keptDim));
-        DotOp Hs = build_comp_H_facs_sys_gpu(L, b, ints);
-        std::vector<const std::vector<Fac>*> hops = {&Hs.facs};
-        const BlockSparseOp RnfS = trunc_dot_facs_resident_batch(hops, &Hs.secs, bcs)[0];
-        const BlockSparseOp RfS = form_project_H_sys_gpu(L, b, ints, bcs);
-        const double dFHs = maxdiff(dense_of(RnfS), dense_of(RfS));
-
-        std::printf("bond %d: d1=%.1e | batched=%.1e | facs(no-H)=%.1e | resident=%.1e | grow_sys=%.1e | "
-                    "grow_env=%.1e | formS(env=%.0e sys=%.0e) formH(env=%.0e sys=%.0e) "
-                    "fuseH(env=%.0e sys=%.0e) formS-recipe=%.0e\n",
+        std::printf("bond %d: grow_sys=%.1e | grow_env=%.1e | formS(env=%.0e sys=%.0e) formH(env=%.0e sys=%.0e) "
+                    "formS-recipe=%.0e\n",
                     b,
-                    d1,
-                    d,
-                    df,
-                    dres,
                     dgrow,
                     dgrowE,
                     dS,
                     dSs,
                     dHe,
                     dHs,
-                    dFHe,
-                    dFHs,
                     dSform);
-        if (!(d < 1e-10) || !(d1 < 1e-10) || !(df < 1e-10) || !(dres < 1e-10) || !(dgrow >= 0.0 && dgrow < 1e-10)
-            || !(dgrowE >= 0.0 && dgrowE < 1e-10) || !(dS >= 0.0 && dS < 1e-10) || !(dSs >= 0.0 && dSs < 1e-10)
-            || !(dSform < 1e-10) || !(dHe >= 0.0 && dHe < 1e-10) || !(dHs >= 0.0 && dHs < 1e-10) || !(dFHe < 1e-10)
-            || !(dFHs < 1e-10))
+        if (!(dgrow >= 0.0 && dgrow < 1e-10) || !(dgrowE >= 0.0 && dgrowE < 1e-10) || !(dS >= 0.0 && dS < 1e-10)
+            || !(dSs >= 0.0 && dSs < 1e-10) || !(dSform < 1e-10) || !(dHe >= 0.0 && dHe < 1e-10)
+            || !(dHs >= 0.0 && dHs < 1e-10))
             ++failures;
     }
 

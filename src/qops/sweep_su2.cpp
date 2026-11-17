@@ -527,9 +527,8 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
     const int cap = o.warmup_cap > 0 ? o.warmup_cap : max_bond;
     const SZ target{n_elec, two_s};
     const bool verbose = o.verbose || std::getenv("DMRG_SU2_VERBOSE");
-    // P'/Q' storage follows the engine's setting: stored and recursively renormalized (mode A), or
-    // never stored and formed by the consumers from A^k/B^k on demand (mode B, the default).
-    const bool pq_rec = qops_cfg().pq_stored != 0;
+    // P'/Q' are never stored; the consumers form them from A^k/B^k on demand.
+    const bool pq_rec = false;
     auto grow_to = [&](const RenormBlock& X,
                        int p,
                        const std::vector<int>& orbs_after,

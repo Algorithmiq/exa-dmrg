@@ -96,8 +96,6 @@ int find_block(const BlockSparseOp& dst, int bra, int ket) {
 } // namespace
 
 void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
-    if (src.shell() && std::getenv("CD_REG"))
-        std::fprintf(stderr, "[cd-dev] bs_axpy on SHELL source (scale=%.3g nblocks=%d)\n", scale, src.nblocks());
     for (int s = 0; s < src.nblocks(); ++s) {
         const int found = find_block(dst, src.bra[s], src.ket[s]);
         if (found < 0) {

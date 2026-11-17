@@ -178,8 +178,8 @@ class GpuBondCtx; // declared below
 // Distributed cre/des device region: the per-bond LAST-RESORT resolution context — every
 // GpuBondCtx chain falls through to it, so the region needs no per-call-site wiring. Set once by
 // the sweep driver (nullptr clears). The region itself is an ordinary GpuBondCtx filled via
-// alloc_resident + gpu_region_h2d + gpu_allreduce_region + gpu_region_transpose and keyed by the
-// STUB block pointers (register_resident).
+// alloc_resident + gpu_region_h2d + a region all-reduce and keyed by the STUB block pointers
+// (register_resident); a des key resolves as the transpose of its cre slot.
 void qops_cd_ctx_set(GpuBondCtx* ctx); // implemented as GpuBondCtx::set_cd (friend access)
 // Direct lookup in the process-wide cd region (nullptr on miss / when unset) — the fallback for
 // resolution sites that run WITHOUT a per-bond ctx object.
@@ -228,9 +228,6 @@ bool qops_park_fits(std::size_t bytes);
 // block frees, stubbing, hydration value swaps — must purge, or a recycled heap address can
 // false-hit a stale entry and silently resolve to another operator's values.
 void qops_gpu_purge_host_keys(const std::vector<const double*>& keys);
-// Transpose many blocks inside one device region ({src_off, dst_off, rows, cols} per segment):
-// dst = srcᵀ — derives every des block from its cre block device-side during the hydration.
-void gpu_region_transpose(double* base, const std::vector<std::array<long, 4>>& segs);
 // Stack-GEMM support (the S former in grow_gpu): a grow-only scratch for the gathered stack and
 // the weight matrices, a batched block gather into it (segs = {dst_off, rows, cols, transpose};
 // a null source zero-fills its block), and one column-major accumulating DGEMM
@@ -350,16 +347,6 @@ void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size
 // COLLECTIVE; resets the broadcast counters so the probe's own traffic stays out of the sweep.
 void qops_net_probe();
 void gpu_res_prof_hpsplit(double out[7]); // host-prep breakdown (op_dptr..out-split), profiling=3 detail
-
-// GPU batched GEMM with the same contract as batched_gemm: a list of row-major BatchGemm specs whose
-// A/B/C are HOST pointers. Operands are uploaded, the GEMMs run grouped by shape via cublasDgemmBatched
-// (the GPU analogue of MKL's cblas_dgemm_batch), and the C results are downloaded.
-//
-// NOTE: unlike the CPU batched_gemm, this does NOT support several GEMMs accumulating (beta=1) into one
-// shared C pointer within a single batch -- each task gets an independent device buffer. The matvec plan
-// does not rely on that (stage GEMMs use beta=0 into per-task scratch; the sum is a separate reduce).
-// Throws std::runtime_error if built without CUDA or no device is available.
-void gpu_batched_gemm(const std::vector<BatchGemm>& batch);
 
 // One GEMM of a DEVICE-RESIDENT batch: C = op(A)·op(B) (+= if beta=1),
 // alpha=1. Operands live in TWO resident pools — pool 0 = `op` (the uploaded-once distinct operator

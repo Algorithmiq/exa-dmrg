@@ -84,7 +84,6 @@ call it in the same order (`compute`, the measurements and `cleanup` contain col
 | `gpu_chunk_doubles` | long (0 = adaptive) | explicit U/V stage-buffer budget per buffer (doubles); overrides the adaptive VRAM split |
 | `plan_batch` | int (0 = 32768) | matvec plan build batch (host-RAM bound of the per-term transient) |
 | `sym` | str (`"u1"`) | Symmetry of the renormalized bases (`DMRG_QOPS_SYM`): `"u1"` = the Abelian (N, 2Sz) labels — unrestricted integrals select their UHF variant by themselves; `"su2"` = spin-adapted (N, S) multiplets, restricted integrals only. In `"su2"` mode `two_sz` is **2·S** (the total spin of the target multiplet, not a projection) and `max_bond` counts **multiplets**. It runs on the device, out of core and on several ranks like the Abelian solve; the paths that are not spin-adapted yet (noise, orbital reordering, trial chains, two-orbital information) refuse the mode rather than silently running the Abelian solve. |
-| `pq_stored` | int (0) | P/Q storage mode, see the gate of the same name below |
 | `scratch_dir` | str (env `DMRG_QOPS_SCRATCH` → `TMPDIR` → `.`) | OOC scratch root; a unique `host_pid_token` subdirectory is created inside |
 | `tuning` | dict (None) | engine gates by name — the full table below. Applied last (wins over the environment and the explicit kwargs) |
 | `comm` | mpi4py comm / int (None) | MPI communicator (or Fortran handle); None = `MPI_COMM_WORLD`; a 1-rank communicator is the serial case |
@@ -257,8 +256,8 @@ are in **doubles** (× 8 = bytes). Under MPI the configuration is broadcast from
 all ranks always compute with identical gates.
 
 Defaults are chosen so that **no gate needs touching for a correct, fast run** — they are
-kill switches for A/B isolation, VRAM/host-RAM budgets for machines where the adaptive
-choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
+kill switches for A/B isolation and VRAM/host-RAM budgets for machines where the adaptive
+choices misjudge.
 
 ### Davidson eigensolver
 
@@ -282,7 +281,6 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 |---|---|---|---|
 | `gpu_chunk_doubles` | `DMRG_COMP_GPU_CHUNK` | long (0 = adaptive) | U/V stage-buffer budget per buffer. Adaptive = free VRAM minus d_op/Ψ/σ/Davidson reserve, split in two. Set explicitly for deterministic multi-process budgeting. |
 | `plan_batch` | `DMRG_COMP_PLAN_BATCH` | int (0 = 32768) | terms per plan-build batch — bounds the host transient of the per-term descriptor build |
-| `gemm_streams` | `DMRG_COMP_GEMM_STREAMS` | tristate (−1 = on) | issue the matvec batched-GEMM stages over 4 concurrent CUDA streams (fills the device at small batchCounts). 0 = sequential default stream (kill switch / A-B). |
 | `form_resident` | `DMRG_COMP_FORM_RESIDENT` | tristate (−1) | formed comp-ops (S/P/Q values built in d_op): −1 keeps them RESIDENT when they fit VRAM, else ROLLS through a window re-formed per chunk per apply. 1/0 forces the mode. |
 | `form_chunk_doubles` | `DMRG_COMP_FORM_CHUNK` | long (0 = 128 Mi) | rolling forming-window budget |
 | `form_persist_doubles` | `DMRG_COMP_FORM_PERSIST` | long (−1 = adaptive) | partial formed-residency budget in rolling mode (the most frequently accessed window blocks are formed once per bond instead of per chunk). 0 disables. |
@@ -293,8 +291,6 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
 | `gpu_managed` | `DMRG_QOPS_GPU_MANAGED` | tristate (−1) | d_op in CUDA managed (unified) memory as a LAST RESORT when the operators cannot fit VRAM as plain allocations. 1/0 forces. Managed paging is slow — treat a forced 1 as an experiment. |
-| `gemm_chunk_doubles` | `DMRG_GEMM_CHUNK` | long (0 = 32 Mi) | per-operand buffer cap of the generic batched-GEMM helper (warm-up/CPU-grow path) |
-| `resident_chunk_doubles` | `DMRG_RESIDENT_CHUNK` | long (0 = 8 Mi) | stage-1 intermediate budget of the resident renorm batch (legacy path) |
 | `grow_res_chunk_doubles` | `DMRG_GROW_RES_CHUNK` | long (0 = 256 Mi) | grow-projection result-pool cap (formed facs + intermediates per executor chunk). Raise on big cards for fewer/larger chunks. |
 | `wastack_chunk_doubles` | `DMRG_WASTACK_CHUNK` | long (0 = 256 Mi) | per-group result-pool budget of the W·Astack P/Q forming |
 | `formpq_resident` | `DMRG_FORMPQ_RESIDENT` | tristate (−1) | on-demand-formed P/Q outputs stay device-resident (referenced by the matvec) when they fit; 0 forces the host path |
@@ -304,9 +300,8 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `ab_offload` | `DMRG_QOPS_AB_OFFLOAD` | tristate (−1 = auto-ON) | A/B host-offload: the grow spills the renormalized A/B per-op to the OOC scratch; the grown side lives as diagonal stubs backed by the device stash and never re-enters host RAM (the dominant per-rank RAM saving at high bond dimension), the other half hydrates per bond. Exact and bit-identical; degrades gracefully (no spill) when the stash does not fit VRAM. Auto = ON whenever `gpu` + `ooc` + mode B; 0 = kill switch |
+| `ab_offload` | `DMRG_QOPS_AB_OFFLOAD` | tristate (−1 = auto-ON) | A/B host-offload: the grow spills the renormalized A/B per-op to the OOC scratch; the grown side lives as diagonal stubs backed by the device stash and never re-enters host RAM (the dominant per-rank RAM saving at high bond dimension), the other half hydrates per bond. Exact and bit-identical; degrades gracefully (no spill) when the stash does not fit VRAM. Auto = ON whenever `gpu` + `ooc`; 0 = kill switch |
 | `meas_ab_device` | `DMRG_QOPS_MEAS_AB_DEVICE` | tristate (−1 = on) | under the A/B offload, the measurement sweep reads the environment block's pairs from the A/B device window and the system block's B_ii from the grow stash, as the solve sweep does, instead of hydrating both blocks on the host per bond. A block that neither holds is hydrated on the host as before. Same values, so the RDMs and ⟨S²⟩ do not change. 0 = host hydration |
-| `pq_stored` | `DMRG_QOPS_PQ_STORED` | int (0) | 0 = **mode B**: P/Q are never stored — formed on demand at the consuming bond (smallest blocks/disk; the per-sweep price is printed as `[pqform]` at profiling ≥ 2). 1 = **mode A**: P/Q renormalized recursively and stored/serialized like A/B (no forming, larger stores — the many-node mode). |
 
 ### MPI transport
 
@@ -314,23 +309,18 @@ choices misjudge, and mode switches with genuine trade-offs (`pq_stored`).
 |---|---|---|---|
 | `device_mpi` | `DMRG_QOPS_DEVICE_MPI` | tristate (−1 = auto) | pass device pointers into the MPI collectives / bootstrap NCCL. 0 = kill switch: host-staged transport everywhere (also skips NCCL). |
 | `s_device_reduce` | `DMRG_QOPS_S_DEVICE_REDUCE` | bool (false) | force the matvec-S device-region reduce without a device transport (host-staged allreduce) — test/CI knob; normally auto when NCCL or CUDA-aware MPI is up |
-| `owner_map` | `DMRG_QOPS_OWNER_MAP` | int (1) | the spin-orbital pair → rank map behind the term, P/Q-forming and A/B-store distribution. 1 = balanced: every left and every right block holds its pairs of each spin class, and their matvec cost, spread as evenly over the ranks as the counts allow (computed once per run on rank 0). 0 = the pair index round-robin, which leaves the right blocks unbalanced at many ranks. |
 | `owner_s_weight` | `DMRG_QOPS_OWNER_S_WEIGHT` | float (1.5) | matvec cost of one S key in units of an opposite-spin pair term; the balanced map gives the ranks that hold more S keys fewer pairs in the blocks up to the middle of the chain. 0 = S keys not counted. |
-| `s_complete` | `DMRG_QOPS_S_COMPLETE` | int (1) | how the comp-S slabs are completed across ranks. 1 = slabs grouped by the owner's host, a reduce to that host's leader plus a broadcast on the host (half the wire volume of an all-reduce); 0 = one all-reduce per slab; 2 = alternate per bond (A/B within one run). The host-local communicator is set up at the NCCL start-up only when this is non-zero there. |
 
 ### Out-of-core
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `async_ooc` | `DMRG_QOPS_ASYNC_OOC` | bool (false) | asynchronous write-back + prefetch worker threads for the block paging (hides most disk waits behind compute; the residual is reported in the `ooc` summary row) |
-| `measure_sweep` | `DMRG_QOPS_MEASURE_SWEEP` | tristate (−1 = on) | how the session measures the retained MPS. −1/1 = **measurement sweep** (default): one frozen canonicalization sweep (no Davidson) re-expresses Ψ bond by bond through its own fresh isometries and measures against the re-grown blocks — exact for the retained state (integer 1-RDM traces, canonical-level `E_rec`). 0 = legacy post-hoc walk through the stored isometries (read-only, but one side is a half-sweep stale → ~DW-level residuals). A/B diagnostic knob |
 
 ### Diagnostics
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
 | `debug` | `DMRG_QOPS_DEBUG` | bool (false) | warm-up sector-coverage lines + per-bond `[PLAN]` host-memory dumps |
-| `gemm_prof` | `DMRG_GEMM_PROF` | bool (false) | per-call prep/gemm/D2H split of the generic batched-GEMM helper |
 
 ### Environment-only knobs (no tuning key)
 
