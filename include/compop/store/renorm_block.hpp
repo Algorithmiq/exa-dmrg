@@ -347,23 +347,40 @@ RenormBlock grow_renorm_left(const RenormBlock& X,
                              const std::vector<int>& externals,
                              const DenseMatrix& C);
 
-// Block-sparse counterparts of grow_renorm / grow_renorm_left: the truncation is a BlockC
-// (the 4 dot-slices of C, block-sparse) and the renormalized A/B/P/Q/S operators are formed by
-// Cᵀ O C entirely via bs_matmul over the (block-sector, kept-sector) blocks — NO dense Ca
-// slices, NO dense O(a,b) blocks, NO dense M×M projection intermediate. The build and the
-// projection are FUSED: each dot-extended operator is projected into the result the moment it
-// is built, so the full 4·M operator set never coexists in RAM. An empty C (lossless) delegates
-// to the dense grow_renorm (warm-up only, block dim ≤ max_bond). Bit-exact to the dense grow.
+// Block-sparse counterparts of grow_renorm / grow_renorm_left on the host: the truncation is a
+// BlockC (the 4 dot-slices of C, block-sparse), and the grown block's cre/A/B/S/H are formed from
+// X's stored operators by the same recipes as the GPU grow and projected Cᵀ O C operator by operator
+// (form_project_all_host), so neither a dense M×M intermediate nor the full 4·M operator set is ever
+// formed. At more than one rank every rank keeps every operator; S and H are completed across ranks.
+// form_pq forms P/Q from the grown A/B (form_comp_P/Q); without it the block carries no P/Q and the
+// consumer forms them, as with the GPU grow. An empty C (lossless) delegates to the dense
+// grow_renorm (warm-up only, block dim ≤ max_bond). Equal to the dense grow up to roundoff.
 RenormBlock grow_renorm_bs(const RenormBlock& X,
                            int p,
                            const Integrals& ints,
                            const std::vector<int>& externals,
-                           const BlockC& C);
+                           const BlockC& C,
+                           bool form_pq = true);
 RenormBlock grow_renorm_left_bs(const RenormBlock& X,
                                 int p,
                                 const Integrals& ints,
                                 const std::vector<int>& externals,
-                                const BlockC& C);
+                                const BlockC& C,
+                                bool form_pq = true);
+
+// The dot-block form of the same grow (build_sys/env_dotblocks with a projection target): every
+// dot-extended operator, P/Q by their recursion included, built by its own code and projected the
+// moment it is built. The reference the recipe grow is compared against.
+RenormBlock grow_renorm_bs_dotblocks(const RenormBlock& X,
+                                     int p,
+                                     const Integrals& ints,
+                                     const std::vector<int>& externals,
+                                     const BlockC& C);
+RenormBlock grow_renorm_left_bs_dotblocks(const RenormBlock& X,
+                                          int p,
+                                          const Integrals& ints,
+                                          const std::vector<int>& externals,
+                                          const BlockC& C);
 
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 

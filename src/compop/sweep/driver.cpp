@@ -2040,7 +2040,7 @@ double run_dmrg(const FCIDUMP &fd,
                     abw->submit('L', k, std::move(spill));
             }
             else {
-                Lblk[k] = grow_renorm_bs(X, k, ints, complement(0, k), CsysBc[k]);
+                Lblk[k] = grow_renorm_bs(X, k, ints, complement(0, k), CsysBc[k], /*form_pq=*/false);
             }
             if (prof)
                 tim.grow += now() - tp;
@@ -2187,8 +2187,12 @@ double run_dmrg(const FCIDUMP &fd,
                 if (ab_off && !spill.empty())
                     abw->submit('R', k, std::move(spill));
             }
+            else if (use_gpu) {
+                // A GPU run's cold warm-up grows with the dot-block grow (P/Q by the recursion).
+                Rblk[k] = grow_renorm_left_bs_dotblocks(Xr, k, ints, complement(k, K - 1), CenvBc[k]);
+            }
             else {
-                Rblk[k] = grow_renorm_left_bs(Xr, k, ints, complement(k, K - 1), CenvBc[k]);
+                Rblk[k] = grow_renorm_left_bs(Xr, k, ints, complement(k, K - 1), CenvBc[k], /*form_pq=*/false);
             }
             if (prof)
                 tim.grow += now() - tp;
@@ -2833,7 +2837,12 @@ double run_dmrg(const FCIDUMP &fd,
                             abw->submit('L', b, std::move(spill));
                     }
                     else {
-                        Lblk[b] = grow_renorm_bs(ensureL(b - 1), b, ints, complement(0, b), CsysBc[b]);
+                        Lblk[b] = grow_renorm_bs(ensureL(b - 1),
+                                                 b,
+                                                 ints,
+                                                 complement(0, b),
+                                                 CsysBc[b],
+                                                 /*form_pq=*/false); // P,Q formed on demand
                     }
                     if (prof) {
                         tim.grow += now() - t0;
@@ -3073,8 +3082,12 @@ double run_dmrg(const FCIDUMP &fd,
                             abw->submit('R', b + 1, std::move(spill));
                     }
                     else {
-                        Rblk[b + 1] =
-                            grow_renorm_left_bs(ensureR(b + 2), b + 1, ints, complement(b + 1, K - 1), CenvBc[b + 1]);
+                        Rblk[b + 1] = grow_renorm_left_bs(ensureR(b + 2),
+                                                          b + 1,
+                                                          ints,
+                                                          complement(b + 1, K - 1),
+                                                          CenvBc[b + 1],
+                                                          /*form_pq=*/false); // P,Q formed on demand
                     }
                     if (prof) {
                         tim.grow += now() - t0;

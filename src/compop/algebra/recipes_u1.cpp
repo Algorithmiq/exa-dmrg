@@ -482,4 +482,26 @@ void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool 
     recipe.swap(kept);
 }
 
+void comp_grow_recipe(const RenormBlock& X,
+                      int p,
+                      const Integrals& ints,
+                      const std::vector<int>& externals,
+                      const BSBlock& bx,
+                      bool sysSide,
+                      std::vector<SContrib>& recipe,
+                      std::vector<DenseMatrix>& dots) {
+    const SiteOperators so = make_site_operators();
+    if (sysSide) {
+        comp_normal_recipe_sys(X, p, bx, so, recipe, dots);             // cre/A/B (families 0/1/2)
+        comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S (family 3)
+        comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots);            // H (family 4)
+    }
+    else {
+        comp_normal_recipe_env(X, p, bx, so, recipe, dots);
+        comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
+        comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);
+    }
+    filter_sh_recipe(recipe, X); // multi-rank: partial S/H (owned contributions only)
+}
+
 } // namespace compop

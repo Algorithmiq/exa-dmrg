@@ -229,8 +229,8 @@ struct OpPool {
     }
 };
 
-// --- forming recipes (defined in recipes_u1.cpp; consumed by the GPU grow, the comp-S/H forming and
-// comp_forming_match.cpp) ---
+// --- forming recipes (defined in recipes_u1.cpp; consumed by the GPU and host grows, the comp-S/H
+// forming and comp_forming_match.cpp) ---
 
 // One recorded factor contribution for a family operator (cre/A/B/S/H): reduce `src` (transposed
 // for an A^T term) into the output operator `key` — the family key: {i,s,0,0} for cre/S,
@@ -395,6 +395,18 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 //     owner-partial (mirrors the host materialization's shw0/shwp + addf_struct).
 void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight = false);
 
+// The U(1) growth recipe of the block X grown by the site p (sysSide: p last, else p first): the normal
+// cre/A/B, the complementary S for every external orbital and the folded H, the S/H contributions
+// owner-filtered across ranks (filter_sh_recipe, dropping). `bx` must outlive the recipe.
+void comp_grow_recipe(const RenormBlock& X,
+                      int p,
+                      const Integrals& ints,
+                      const std::vector<int>& externals,
+                      const BSBlock& bx,
+                      bool sysSide,
+                      std::vector<SContrib>& recipe,
+                      std::vector<DenseMatrix>& dots);
+
 // The fused device forming + projection of a recipe (grow_gpu.cpp) for a caller that builds its own
 // recipe — the spin-adapted grow: every family formed from the stored operators and projected with
 // C in one chunked device-resident pass, the recoupling scalar of each chain on its reduction.
@@ -408,5 +420,14 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vec
                                                                   const BlockC& C,
                                                                   const std::function<void()>& on_sources_planned = {},
                                                                   const GpuBondCtx* src_ctx = nullptr);
+
+// The host executor of a U(1) recipe (grow_host.cpp): every output operator formed from the stored
+// operators, Σ w · op(src) per (dot, sector pair) in recipe order with the parity flags applied per
+// source block, and projected with C. Returns the projected operators keyed {family, k0..3}, one per
+// distinct key of the recipe, on every rank. Same result as the device executor up to roundoff.
+std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_host(const std::vector<SContrib>& recipe,
+                                                                       const std::vector<DenseMatrix>& dots,
+                                                                       const std::vector<SecRange>& secs,
+                                                                       const BlockC& C);
 
 } // namespace compop

@@ -352,6 +352,17 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     bool ab_offload = false,
     ShDevice* shd = nullptr);
 
+// Host counterpart of form_project_all_sys_gpu / form_project_all_env_gpu (sysSide selects the dot
+// order): the same recipe, formed and projected by the host executor. Returns the projected cre/A/B/S/H
+// keyed {family, k0..3} as the device version does, but every output on every rank; at more than one
+// rank S and H are partial (owned contributions only) and the caller completes them.
+std::map<std::array<int, 5>, BlockSparseOp> form_project_all_host(const RenormBlock& X,
+                                                                  int p,
+                                                                  const Integrals& ints,
+                                                                  const std::vector<int>& externals,
+                                                                  const BlockC& C,
+                                                                  bool sysSide);
+
 // Per-sweep counters of the comp-S stack former, for the profile's forming rows: 0 = gather
 // pieces, 1 = gather segments, 2 = doubles gathered, 3 = entries left to the executor (thin +
 // unresolved), 4 = executor residual calls. Accumulated in comp_S_region_reduce; the per-sweep
@@ -367,10 +378,10 @@ void comps_form_work(double out[4]);
 DenseMatrix materialize(const DotOp& O);
 DenseMatrix materialize_env(const DotOp& O);
 
-// Project a freshly built EnvDotOps through a BlockC into the renormalized (truncated) block —
-// the body of grow_renorm_left_bs after build_env_dotblocks. Exposed so the block-sparse warm-up
-// can build the dot-ops once, derive its own C from the block Hamiltonian, and reuse this projection
-// (instead of rebuilding the dot-ops). C must be non-empty (truncating); see grow_renorm_left_bs.
+// Project a freshly built EnvDotOps through a BlockC into the renormalized (truncated) block, as
+// grow_renorm_left_bs_dotblocks does operator by operator. Exposed so a caller that already built
+// the dot-ops can derive its own C from the block Hamiltonian and reuse them (instead of rebuilding
+// the dot-ops). C must be non-empty (truncating).
 RenormBlock project_env_dotblocks(const EnvDotOps& S, const BlockC& C);
 
 // The centre site's reduced matrices over its three multiplets, in dot_qn() order.

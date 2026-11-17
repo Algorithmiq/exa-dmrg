@@ -1191,13 +1191,158 @@ std::vector<SZ> qn_from_secs(const std::vector<SecRange>& secs, int dim) {
             qn[s.start + i] = s.q;
     return qn;
 }
+
+// The kept basis of the block grown from X by the site p: X.orbs ∪ {p} on the system side (p last),
+// {p} ∪ X.orbs on the environment side (p first), with the sectors of C's kept basis. The orbital
+// order is the recipes' order, which the cre/des index alignment relies on.
+RenormBlock grown_basis(const RenormBlock& X, int p, const BlockC& C, bool sysSide) {
+    RenormBlock Y;
+    Y.e.orbs = X.e.orbs;
+    if (sysSide)
+        Y.e.orbs.push_back(p);
+    else
+        Y.e.orbs.insert(Y.e.orbs.begin(), p);
+    Y.e.dim = C.keptDim;
+    Y.qn = qn_from_secs(C.keptSecs, C.keptDim); // sector_ranges(Y.qn) == C.keptSecs
+    Y.setbasis();
+    return Y;
+}
+
+// A partial S(i, spin) (is_s) or H of the host grow on the rank-uniform layout of the device S/H
+// completion: every Δq-allowed block of S (one electron of `spin` annihilated), the diagonal blocks
+// of H, in (bra, ket) order, zero where this rank formed none. Blocks outside the layout (none
+// expected) follow in their own order.
+void to_sh_layout(BlockSparseOp& op, const std::vector<SecRange>& secs, bool is_s, int spin) {
+    std::map<std::array<int, 2>, int> have;
+    for (int b = 0; b < op.nblocks(); ++b)
+        have[{op.bra[b], op.ket[b]}] = b;
+    std::vector<char> used(op.blk.size(), 0);
+    const SZ dq(-1, spin == 0 ? -1 : +1);
+    const int ns = static_cast<int>(secs.size());
+    BlockSparseOp out;
+    for (int ob = 0; ob < ns; ++ob)
+        for (int ok = 0; ok < ns; ++ok) {
+            if (is_s ? !(secs[ob].q == secs[ok].q + dq) : ob != ok)
+                continue;
+            out.bra.push_back(ob);
+            out.ket.push_back(ok);
+            const auto it = have.find({ob, ok});
+            if (it == have.end()) {
+                out.blk.emplace_back(secs[ob].len, secs[ok].len, 0.0);
+                continue;
+            }
+            out.blk.push_back(std::move(op.blk[it->second]));
+            used[it->second] = 1;
+        }
+    for (int b = 0; b < op.nblocks(); ++b)
+        if (!used[b]) {
+            out.bra.push_back(op.bra[b]);
+            out.ket.push_back(op.ket[b]);
+            out.blk.push_back(std::move(op.blk[b]));
+        }
+    op = std::move(out);
+}
+
+// Move the projected recipe result R (keyed {family, k0..3}: cre 0, A 1, B 2, S 3, H 4) into the
+// grown block Y: cre (des = creᵀ) for every orbital, the canonical A/B pairs, S for every external
+// orbital and H. A key missing from R (another rank's A/B pair) leaves an empty operator. `shd` is the
+// device S/H completion of the GPU grow; when it ran, S and H come from it. The host grow passes
+// none: S and H come from R and are completed across ranks here, on the device completion's layout
+// so that every rank hands the merge the same structure.
+void take_projected(RenormBlock& Y,
+                    std::map<std::array<int, 5>, BlockSparseOp>& R,
+                    const std::vector<int>& externals,
+                    ShDevice* shd) {
+    const int nloc = static_cast<int>(Y.e.orbs.size());
+    Y.cre.resize(nloc);
+    Y.des.resize(nloc);
+    auto take = [&](std::array<int, 5> k) {
+        auto it = R.find(k);
+        return it != R.end() ? std::move(it->second) : BlockSparseOp();
+    };
+    for (int a = 0; a < nloc; ++a)
+        for (int s = 0; s < 2; ++s) {
+            Y.cre[a][s] = take({0, Y.e.orbs[a], s, 0, 0});
+            Y.des[a][s] = bs_transpose(Y.cre[a][s]);
+        }
+    for (int gi : Y.e.orbs)
+        for (int gj : Y.e.orbs)
+            for (int s = 0; s < 2; ++s)
+                for (int t = 0; t < 2; ++t) {
+                    // Base-only store (KY09 §III.A): the recipes emit only the canonical half.
+                    if (gi * 2 + s < gj * 2 + t)
+                        Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
+                    if (gi * 2 + s <= gj * 2 + t)
+                        Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
+                }
+    if (shd && shd->used) {
+        for (int i : externals)
+            for (int s = 0; s < 2; ++s)
+                Y.S.set({i, s}, std::move(shd->S.at({i, s})));
+        Y.H = std::move(shd->H);
+        return;
+    }
+    for (int i : externals)
+        for (int s = 0; s < 2; ++s)
+            Y.S.set({i, s}, take({3, i, s, 0, 0}));
+    Y.H = take({4, 0, 0, 0, 0});
+    if (!shd) {
+        CProfScope _t("grow/mpi_reduceSH");
+        if (compop_mpi().size > 1) {
+            for (auto& kv : Y.S.m)
+                to_sh_layout(kv.second, Y.secs, /*is_s=*/true, kv.first[1]);
+            to_sh_layout(Y.H, Y.secs, /*is_s=*/false, 0);
+        }
+        allreduce_grow_sh(Y); // MPI S/H completion (no-op serially)
+    }
+}
+
+// The host grow: the recipe of the GPU grow (form_project_all_host), then the shared take-out.
+RenormBlock grow_renorm_host(const RenormBlock& X,
+                             int p,
+                             const Integrals& ints,
+                             const std::vector<int>& externals,
+                             const BlockC& C,
+                             bool form_pq,
+                             bool sysSide) {
+    if (C.empty()) // lossless (warm-up, block dim ≤ max_bond): dense grow, ops stored block-sparse
+        return sysSide ? grow_renorm(X, p, ints, externals, DenseMatrix())
+                       : grow_renorm_left(X, p, ints, externals, DenseMatrix());
+    RenormBlock Y = grown_basis(X, p, C, sysSide);
+    std::map<std::array<int, 5>, BlockSparseOp> R = form_project_all_host(X, p, ints, externals, C, sysSide);
+    take_projected(Y, R, externals, nullptr);
+    if (form_pq) {
+        CProfScope _t("grow/formPQ");
+        Y.P = form_comp_P(Y, ints, externals);
+        Y.Q = form_comp_Q(Y, ints, externals);
+    }
+    return Y;
+}
 } // namespace
 
 RenormBlock grow_renorm_bs(const RenormBlock& X,
                            int p,
                            const Integrals& ints,
                            const std::vector<int>& externals,
-                           const BlockC& C) {
+                           const BlockC& C,
+                           bool form_pq) {
+    return grow_renorm_host(X, p, ints, externals, C, form_pq, /*sysSide=*/true);
+}
+
+RenormBlock grow_renorm_left_bs(const RenormBlock& X,
+                                int p,
+                                const Integrals& ints,
+                                const std::vector<int>& externals,
+                                const BlockC& C,
+                                bool form_pq) {
+    return grow_renorm_host(X, p, ints, externals, C, form_pq, /*sysSide=*/false);
+}
+
+RenormBlock grow_renorm_bs_dotblocks(const RenormBlock& X,
+                                     int p,
+                                     const Integrals& ints,
+                                     const std::vector<int>& externals,
+                                     const BlockC& C) {
     if (C.empty()) // lossless (warm-up, block dim ≤ max_bond): dense grow_renorm, ops stored bs
         return grow_renorm(X, p, ints, externals, DenseMatrix());
     // FUSED build+project (the full 4·M dot-extended operator set is never materialized — it is
@@ -1205,12 +1350,7 @@ RenormBlock grow_renorm_bs(const RenormBlock& X,
     // build_sys_dotblocks projects each operator into Y the moment it is built. Y.orbs =
     // X.orbs ∪ {p} (sys dot p last), matching build_sys_dotblocks's internal orb order so the
     // cre/des index alignment is correct.
-    RenormBlock Y;
-    Y.e.orbs = X.e.orbs;
-    Y.e.orbs.push_back(p);
-    Y.e.dim = C.keptDim;
-    Y.qn = qn_from_secs(C.keptSecs, C.keptDim); // sector_ranges(Y.qn) == C.keptSecs
-    Y.setbasis();
+    RenormBlock Y = grown_basis(X, p, C, /*sysSide=*/true);
     {
         CProfScope _c("grow/construct"); // build + per-operator project, fused
         build_sys_dotblocks(X,
@@ -1230,21 +1370,16 @@ RenormBlock grow_renorm_bs(const RenormBlock& X,
     return Y;
 }
 
-RenormBlock grow_renorm_left_bs(const RenormBlock& X,
-                                int p,
-                                const Integrals& ints,
-                                const std::vector<int>& externals,
-                                const BlockC& C) {
+RenormBlock grow_renorm_left_bs_dotblocks(const RenormBlock& X,
+                                          int p,
+                                          const Integrals& ints,
+                                          const std::vector<int>& externals,
+                                          const BlockC& C) {
     if (C.empty())
         return grow_renorm_left(X, p, ints, externals, DenseMatrix());
-    // FUSED build+project (see grow_renorm_bs): Y.orbs = {p} ∪ X.orbs (env dot p first), matching
-    // build_env_dotblocks's internal orb order for cre/des index alignment.
-    RenormBlock Y;
-    Y.e.orbs = X.e.orbs;
-    Y.e.orbs.insert(Y.e.orbs.begin(), p);
-    Y.e.dim = C.keptDim;
-    Y.qn = qn_from_secs(C.keptSecs, C.keptDim);
-    Y.setbasis();
+    // FUSED build+project (see grow_renorm_bs_dotblocks): Y.orbs = {p} ∪ X.orbs (env dot p first),
+    // matching build_env_dotblocks's internal orb order for cre/des index alignment.
+    RenormBlock Y = grown_basis(X, p, C, /*sysSide=*/false);
     {
         CProfScope _c("grow/construct"); // build + per-operator project, fused
         build_env_dotblocks(X,
@@ -1349,18 +1484,7 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     if (C.empty())        // lossless (warm-up): no truncation → dense grow (CPU, ops stored bs)
         return sysSide ? grow_renorm(X, p, ints, externals, DenseMatrix())
                        : grow_renorm_left(X, p, ints, externals, DenseMatrix());
-    RenormBlock Y;
-    Y.e.orbs = X.e.orbs;
-    if (sysSide)
-        Y.e.orbs.push_back(p); // sys dot p last: X.orbs ∪ {p}
-    else
-        Y.e.orbs.insert(Y.e.orbs.begin(), p); // env dot p first: {p} ∪ X.orbs
-    Y.e.dim = C.keptDim;
-    Y.qn = qn_from_secs(C.keptSecs, C.keptDim);
-    Y.setbasis();
-    const int nloc = static_cast<int>(Y.e.orbs.size());
-    Y.cre.resize(nloc);
-    Y.des.resize(nloc);
+    RenormBlock Y = grown_basis(X, p, C, sysSide);
     // The projection leaves the just-formed A,B DEVICE-resident in abctx (for the P,Q forming
     // and the next grow); it READS in_ctx (the predecessor block's resident A,B) instead of
     // re-uploading them. abctx is the caller's out_ctx (persists to the next grow) when given,
@@ -1420,37 +1544,7 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     // let the caller free the old block NOW instead of holding it next to the fully-built Y.
     if (on_sources_done)
         on_sources_done();
-    auto take = [&](std::array<int, 5> k) {
-        auto it = R.find(k);
-        return it != R.end() ? std::move(it->second) : BlockSparseOp();
-    };
-    for (int a = 0; a < nloc; ++a)
-        for (int s = 0; s < 2; ++s) {
-            Y.cre[a][s] = take({0, Y.e.orbs[a], s, 0, 0});
-            Y.des[a][s] = bs_transpose(Y.cre[a][s]);
-        }
-    for (int gi : Y.e.orbs)
-        for (int gj : Y.e.orbs)
-            for (int s = 0; s < 2; ++s)
-                for (int t = 0; t < 2; ++t) {
-                    // Base-only store (KY09 §III.A): the recipes emit only the canonical half.
-                    if (gi * 2 + s < gj * 2 + t)
-                        Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
-                    if (gi * 2 + s <= gj * 2 + t)
-                        Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
-                }
-    if (shd.used) {
-        for (int i : externals)
-            for (int s = 0; s < 2; ++s)
-                Y.S.set({i, s}, std::move(shd.S.at({i, s})));
-        Y.H = std::move(shd.H);
-    }
-    else {
-        for (int i : externals)
-            for (int s = 0; s < 2; ++s)
-                Y.S.set({i, s}, take({3, i, s, 0, 0}));
-        Y.H = take({4, 0, 0, 0, 0});
-    }
+    take_projected(Y, R, externals, &shd);
     // Renormalize the stored complementary compop P,Q (Eq. 19). P,Q are LINEAR in A,B (Eqs. 22-23),
     // so renormalizing them (Eqs. 15-18) equals forming them from the already-renormalized A,B —
     // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies

@@ -78,6 +78,7 @@ add_library(compop STATIC
   src/compop/memory/forecast.cpp
   src/compop/measure/rdm.cpp
   src/compop/renorm/grow_gpu.cpp
+  src/compop/renorm/grow_host.cpp
   src/compop/renorm/grow_su2.cpp
   src/compop/state/overlap.cpp
   src/compop/state/uncouple_su2.cpp

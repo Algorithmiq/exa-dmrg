@@ -18,17 +18,17 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks_internal.hpp"
-#include "compop/comm/mpi.hpp" // compop_pair_owner — the distributed grow's A/B output split
-#include "compop/core/site.hpp"
-#include "compop/util/config.hpp" // compop_cfg — grow_res_chunk_doubles / ab_stash_doubles
-#include "compop/util/cprof.hpp"
 #include "compop/algebra/resident_exec.hpp"
 #include "compop/backend/device.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp" // compop_pair_owner — the distributed grow's A/B output split
+#include "compop/core/site.hpp"
 #include "compop/decimate/renorm_bs.hpp" // BlockC
 #include "compop/matvec/gpu_comp.hpp"    // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
 #include "compop/store/residency.hpp"
+#include "compop/util/config.hpp" // compop_cfg — grow_res_chunk_doubles / ab_stash_doubles
+#include "compop/util/cprof.hpp"
 
 namespace compop {
 
@@ -1102,16 +1102,12 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     bool ab_offload,
     ShDevice* shd) {
     const BSBlock bx = bs_block(X);
-    const SiteOperators so = make_site_operators();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots; // shared across families (each comp_*_recipe dedups dots into it)
     {
         CProfScope _r("grow/recipe");
-        comp_normal_recipe_sys(X, p, bx, so, recipe, dots);             // cre/A/B (families 0/1/2)
-        comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S (family 3)
-        comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots);            // H (family 4)
-        filter_sh_recipe(recipe, X);
-    } // multi-rank: partial S/H (owned contributions only)
+        comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots);
+    }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
     return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, ab_offload, shd);
 }
@@ -1127,16 +1123,12 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     bool ab_offload,
     ShDevice* shd) {
     const BSBlock bx = bs_block(X);
-    const SiteOperators so = make_site_operators();
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     {
         CProfScope _r("grow/recipe");
-        comp_normal_recipe_env(X, p, bx, so, recipe, dots);             // cre/A/B (families 0/1/2)
-        comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots); // S (family 3)
-        comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);            // H (family 4)
-        filter_sh_recipe(recipe, X);
-    } // multi-rank: partial S/H (owned contributions only)
+        comp_grow_recipe(X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots);
+    }
     gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
     return form_and_project_facs_gpu(recipe, dots, bx.secs, C, ab_ctx, ab_layout, src_ctx, ab_offload, shd);
 }

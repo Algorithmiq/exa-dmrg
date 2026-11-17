@@ -346,6 +346,14 @@ target_link_libraries(test_compop_grow_bs PRIVATE compop)
 add_test(NAME compop_grow_bs COMMAND test_compop_grow_bs
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 
+# The host grow from the forming recipes == the dot-block grow, per operator family and along whole
+# chains, and == the GPU grow when a device is present.
+add_executable(test_compop_grow_recipe test_compop_grow_recipe.cpp)
+target_link_libraries(test_compop_grow_recipe PRIVATE compop)
+add_test(NAME compop_grow_recipe COMMAND test_compop_grow_recipe
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(compop_grow_recipe PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
 # Block-sparse decimation decimate_sys_bs / decimate_env_bs (per-sector ρ + per-sector eigh →
 # BlockC, no dense ρ, no dense C) == blockc_from_dense(sector_vecs(density_*)) bit-for-bit.
 add_executable(test_compop_decimate_bs test_compop_decimate_bs.cpp)
