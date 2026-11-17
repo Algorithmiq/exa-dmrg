@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import requires_engine
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
-import gpu_dmrg_scf
+from gpu_dmrg.pyscf import fcisolver
 from gpu_dmrg_scf import DMRGCI
 
 NORB, NELEC = 4, (2, 2)
@@ -78,7 +78,7 @@ class RestartEligibility(unittest.TestCase):
 
     def setUp(self):
         StubDmrg.calls = []
-        patcher = mock.patch.object(gpu_dmrg_scf, "_import_compop", return_value=StubModule)
+        patcher = mock.patch.object(fcisolver, "_import_compop", return_value=StubModule)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.h1e = numpy.zeros((NORB, NORB))

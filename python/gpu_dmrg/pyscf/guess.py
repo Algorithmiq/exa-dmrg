@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """The CI starting guess: a CI wavefunction -> the `Mps` the solver starts a run from.
 
-The pyscf-facing layer above `ci_to_mps`: runs (U)CISD on the active-space Hamiltonian and
+The pyscf-facing layer above `gpu_dmrg.state.ci`: runs (U)CISD on the active-space Hamiltonian and
 recognizes the forms a caller may pass as ``DMRGCI.ci_guess`` / PySCF's ``ci0``.
 
 Everything except an already-built MPS is funnelled through the determinant list, so an
@@ -17,9 +17,9 @@ import numpy as np
 import numpy.typing as npt
 from pyscf import ao2mo
 
-from .ci_to_mps import DetList, Dets, ci_to_dets, cisd_dets
-from .mps_state import Mps
-from .utils import ERI, H1e
+from ..launch import ERI, H1e
+from ..state.ci import DetList, Dets, ci_to_dets, cisd_dets
+from ..state.mps import Mps
 
 if TYPE_CHECKING:
     from mpi4py.MPI import Comm
@@ -45,7 +45,7 @@ def _looks_like_isometries(x: object) -> bool:
 
 
 def _looks_like_dets(x: object) -> bool:
-    """A determinant list in either encoding `ci_to_mps.as_dets` takes.
+    """A determinant list in either encoding `state.ci.as_dets` takes.
 
     The ``(occ, coeff)`` test comes first because an occupation pair is also a length-2
     sequence.

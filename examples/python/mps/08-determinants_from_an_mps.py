@@ -14,8 +14,8 @@ to ask for the leading determinants instead of the vector.
 from __future__ import annotations
 
 import numpy as np
-from gpu_dmrg.ci_to_mps import cisd_dets
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import Mps
+from gpu_dmrg.state.ci import cisd_dets
 from pyscf import ao2mo, ci, gto, scf
 from pyscf.fci import cistring, direct_spin1
 

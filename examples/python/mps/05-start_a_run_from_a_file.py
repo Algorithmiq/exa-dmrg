@@ -19,9 +19,10 @@ import sys
 import tempfile
 
 import numpy
-from gpu_dmrg.ci_to_mps import cisd_dets
-from gpu_dmrg.mps_state import Mps
-from gpu_dmrg.utils import _import_compop, cuda_device_count
+from gpu_dmrg._engine import _import_compop
+from gpu_dmrg.launch import cuda_device_count
+from gpu_dmrg.state import Mps
+from gpu_dmrg.state.ci import cisd_dets
 from pyscf import ao2mo, ci, gto, lib, scf
 
 M = 32

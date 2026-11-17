@@ -6,7 +6,7 @@ the charge-allowed blocks plus the bond quantum-number tables, a small fraction 
 elements.
 
 Site tensors are ``T[l, n, r]`` -- left bond, physical, right bond -- which is what
-`ci_to_mps.dets_to_mps` returns. The engine's environment isometries (`Dmrg.export_isometries`) are the
+`state.ci.dets_to_mps` returns. The engine's environment isometries (`Dmrg.export_isometries`) are the
 same data transposed, ``C[n*Dr + r, l] = T[l, n, r]``; `isometries_to_tensors` and `tensors_to_isometries`
 convert both ways.
 
@@ -15,7 +15,7 @@ untruncated `init_renorm_block` edge), so its file is partial: a trial start, no
 measure. `Mps.from_engine` adds the centre and the edges, and its file is the complete state. A
 file records which sites it holds.
 
-    from gpu_dmrg.mps_io import save_mps, load_mps
+    from gpu_dmrg.state.io import save_mps, load_mps
     save_mps('n2.mps.npz', tensors, bond_qs, n_elec=14, two_sz=0)
     tensors, bond_qs, meta = load_mps('n2.mps.npz')
 
@@ -31,7 +31,7 @@ from typing import Any
 
 import numpy as np
 
-from .ci_to_mps import QLOC, QN, Isometries, mps_env_isometries
+from .ci import QLOC, QN, Isometries, mps_env_isometries
 
 # The two shapes this module passes around, named so the signatures match the docstring above.
 Tensors = list[np.ndarray | None]  # one per site, None where nothing is held
@@ -105,7 +105,7 @@ def sparsity(tensors: Tensors, bond_qs: BondQs) -> tuple[int, int]:
 def isometries_to_tensors(iso: Isometries, norb: int) -> tuple[Tensors, BondQs]:
     """`Dmrg.export_isometries()`'s triples -> site tensors + bond tables.
 
-    The inverse transpose of `ci_to_mps.mps_env_isometries`. Returns ``(tensors, bond_qs)`` with
+    The inverse transpose of `state.ci.mps_env_isometries`. Returns ``(tensors, bond_qs)`` with
     ``None`` where they carry nothing -- sites 0 and K-1, bonds 0 and K.
     """
     tensors = [None] * norb

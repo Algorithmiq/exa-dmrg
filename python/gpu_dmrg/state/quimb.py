@@ -1,14 +1,14 @@
 #!/usr/bin/env python
 """MPS <-> quimb, through symmray's block-sparse fermionic arrays.
 
-    from gpu_dmrg.mps_state import Mps
+    from gpu_dmrg.state import Mps
 
     tn = Mps.load('n2.mps.npz').to_quimb()
     print(tn.H @ tn)
 
 Charges go out as ``(na, nb)``: symmray's `U1U1` parity is ``(c0 + c1) % 2``, which is ``N`` there
 and always even under ``(N, 2Sz)``. Duals ``(False, True, True)`` state our
-``q_left = q_phys + q_right`` (`mps_io`) as symmray's block condition. The dimension-1 edge bonds
+``q_left = q_phys + q_right`` (`state.io`) as symmray's block condition. The dimension-1 edge bonds
 are dropped for quimb's ``lpr`` layout, so site 0 carries ``-qtot``. No sign fixup -- an MPS
 contracted left to right crosses no modes and our amplitudes are already in that order; block2's
 conversion [1] applies one because its tensors are in its own convention.
@@ -26,8 +26,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .ci_to_mps import QLOC, QN
-from .mps_io import BondQs, Tensors
+from .ci import QLOC, QN
+from .io import BondQs, Tensors
 
 if TYPE_CHECKING:  # pragma: no cover
     from quimb.tensor import MatrixProductState

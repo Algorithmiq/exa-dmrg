@@ -142,7 +142,7 @@ def main():
     # Against nlocal, not SIZE. One GPU per rank is a per-node property and `ndev` counts only
     # this node's cards, so on 2 nodes x 2 GPUs `ndev >= SIZE` reads 2 >= 4 and the gate would
     # self-skip on the layout it is most worth running on. nlocal is what the engine itself
-    # compares (utils.py:140).
+    # compares (`gpu_dmrg.launch._check_one_gpu_per_rank`).
     ndev = cuda_device_count()
     nlocal = node_rank_count(COMM)
     ready = 1 if (ndev >= nlocal and compop_importable()) else 0

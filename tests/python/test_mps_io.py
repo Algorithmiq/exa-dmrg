@@ -23,9 +23,10 @@ import json
 
 import numpy as np
 import pytest
-from gpu_dmrg import ci_to_mps, mps_io
-from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, mps_env_isometries
-from gpu_dmrg.mps_io import (
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state import io as mps_io
+from gpu_dmrg.state.ci import QLOC, dets_to_mps, mps_env_isometries
+from gpu_dmrg.state.io import (
     blocks_of,
     isometries_to_tensors,
     load_isometries,
@@ -280,7 +281,7 @@ def test_weight_outside_the_charge_rule_is_refused(tmp_path):
 def test_the_file_describes_itself(tmp_path):
     """The structure keys are computed on every save: a caller's values, or a loaded file's carried
     into a new save, never reach the header."""
-    from gpu_dmrg.mps_state import Mps
+    from gpu_dmrg.state.mps import Mps
 
     tensors, bond_qs, _ = mps_of(4, 2, 2)
     p = tmp_path / "c.npz"

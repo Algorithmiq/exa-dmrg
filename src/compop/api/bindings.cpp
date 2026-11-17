@@ -70,7 +70,7 @@ using Arr4 = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
 
 // ---- MPS exchange form (Session::MpsSite) <-> Python -----------------------------------
 // The isometries are a list of (C, block_qn, kept_qn) triples, ascending in site, the site index
-// carried by the position — verbatim what python/ci_to_mps.py dets_to_isometries()
+// carried by the position — verbatim what gpu_dmrg/state/ci.py dets_to_isometries()
 // returns for a CI wavefunction, so a converted one goes straight into trial_mps() with no adapter. QNs are
 // [(N, 2Sz), ...] lists on the Python side, matching that module's bond_qs.
 using QnList = std::vector<std::pair<int, int>>;
@@ -675,7 +675,7 @@ NB_MODULE(_compop, m) {
             "sites 1..bond-1 with rows l*4+c1 and QNs labelled by the left charge (orbitals "
             "0..site-1 / 0..site), sys_fresh=False gives sites bond+2..norb-2 in export_isometries()'s "
             "env form. The two edge isometries are 4x4 identities and are not sent. "
-            "python/mps_state.py's Mps.from_engine() assembles all of this into the "
+            "gpu_dmrg.state.mps.Mps.from_engine() assembles all of this into the "
             "right-canonical form and is what you should normally call. Throws without a retained "
             "MPS, and on a centre that is not at a chain end.")
         .def(

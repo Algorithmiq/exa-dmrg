@@ -62,7 +62,7 @@ struct SessionState {
 
 // One site of the right-canonical environment isometries in exchange form: the dense truncation
 // matrix plus the quantum numbers of the two bases it connects. A BlockC without the engine's
-// internal block structure, so one can be built or checked outside the engine — python/ci_to_mps.py
+// internal block structure, so one can be built or checked outside the engine — gpu_dmrg/state/ci.py
 // emits exactly this, and trial_mps() rebuilds the block structure from the QNs.
 //
 // `c` is (4·blockDim) × keptDim in the engine's env row order, row = a·blockDim + r (dot index
@@ -91,8 +91,8 @@ struct MpsSite {
 // transporting Ψ through predict_*_bs — that is a projected guess, not a re-gauge.
 //
 // The two chain-edge isometries are 4×4 identities (the init blocks are never decimated, so no
-// BlockC is stored for them) and are not sent. python/mps_state.py rebuilds them, assembles the
-// site tensors and puts them in the right-canonical form python/ci_to_mps.py defines.
+// BlockC is stored for them) and are not sent. gpu_dmrg/state/mps.py rebuilds them, assembles the
+// site tensors and puts them in the right-canonical form gpu_dmrg/state/ci.py defines.
 struct MpsState {
     int norb = 0;
     int center_bond = 0;             // 0 after a backward half, norb-2 after a forward one

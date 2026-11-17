@@ -4,9 +4,9 @@ A pure-Python DMRGCI/DMRGSCF interface letting stock `mcscf.CASCI` / `CASSCF` / 
 `UCASSCF` drive the `compop` GPU DMRG engine, as [pyscf/dmrgscf](https://github.com/pyscf/dmrgscf)
 does for Block/StackBlock.
 
-- `python/gpu_dmrg/scf.py` — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
-- `python/gpu_dmrg/{utils,ci_to_mps,ci_guess,analysis}.py` — everything that is not the
-  fcisolver contract (see `python/README.md` §2 for the split)
+- `python/gpu_dmrg/pyscf/` — `DMRGCI` solver class + `DMRGSCF` / `DMRGCASCI` shortcuts
+- the rest of `python/gpu_dmrg/` (`launch`, `reorder`, `state`, `analysis`, ...) — everything
+  that is not the fcisolver contract (see `python/README.md` §2 for the split)
 - `python/gpu_dmrg_scf.py` — shim for the pre-package import name
 - `examples/python/dmrgscf_h8.py` (108 lines) — upstream dmrgscf self-test, adapted
 
@@ -236,7 +236,7 @@ mkdir -p /tmp/dmrgscf-h8 && cd /tmp/dmrgscf-h8
 OMP_NUM_THREADS=4 COMPOP_MODULEPATH=<repo>/build python -u <repo>/examples/python/dmrgscf_h8.py
 
 # the module's own built-in demo (H6 CAS(6,6) vs pyscf CASCI + CASSCF)
-OMP_NUM_THREADS=4 COMPOP_MODULEPATH=$PWD/build PYTHONPATH=$PWD/python python -u -m gpu_dmrg.scf
+OMP_NUM_THREADS=4 COMPOP_MODULEPATH=$PWD/build PYTHONPATH=$PWD/python python -u -m gpu_dmrg.pyscf.shortcuts
 ```
 
 ## 8. Scope — deliberately not in this change

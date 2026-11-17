@@ -91,7 +91,7 @@ space itself.
 
 A CI wavefunction is a sum over determinants; an MPS is a chain of site tensors. The
 conversion is a sequence of reshapes and singular value decompositions, and the engine's
-pipeline (`python/gpu_dmrg/ci_to_mps.py`, gated by `tests/python/test_ci_to_mps.py`) implements it
+pipeline (`python/gpu_dmrg/state/ci.py`, gated by `tests/python/test_ci_to_mps.py`) implements it
 vectorized over determinants rather than looping. Truncating the CI expansion before
 converting is what makes it cheap, and the convention followed is Li [-@li2021]'s.
 

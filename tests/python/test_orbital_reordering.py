@@ -32,7 +32,7 @@ from _common import requires_engine
 
 # The primitives are imported from where they live, not through gpu_dmrg_scf's re-export, so
 # this file breaks if the split ever silently un-splits.
-from gpu_dmrg.utils import (
+from gpu_dmrg.reorder import (
     exchange_interaction_matrix,
     fiedler_order,
     invert_order,

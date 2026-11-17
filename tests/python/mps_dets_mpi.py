@@ -26,9 +26,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
 
-from gpu_dmrg import mps_dets
-from gpu_dmrg.mps_dets import dets_from_mps
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import dets as mps_dets
+from gpu_dmrg.state.dets import dets_from_mps
+from gpu_dmrg.state.mps import Mps
 from mpi4py import MPI
 from test_ci_to_mps import CASES
 from test_mps_dets import _splitting_budget, mps_of, permuted_mps

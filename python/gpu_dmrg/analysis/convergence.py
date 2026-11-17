@@ -1,9 +1,8 @@
 #!/usr/bin/env python
-"""Post-run diagnostics for a DMRG-CASSCF/CASCI object: total ⟨S²⟩, and did it converge?
+"""``analyze_convergence``: did a DMRG-CASSCF/CASCI run converge, or did it stop somewhere?
 
-PySCF never calls any of this, which is why it is not in ``gpu_dmrg.scf`` (which re-exports the
-three public names). Throughout, the subject is issue #5: a sweep can settle on a non-global
-fixed point and report every sign of health.
+A sweep can settle on a non-global fixed point and report every sign of health, so a clean
+report is evidence; only a lower energy from another seed is proof.
 """
 
 from __future__ import annotations
@@ -14,129 +13,20 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from pyscf.lib import logger
 
-from .utils import CASObject, _c, reorder_integrals
+from ..pyscf.fcisolver import DMRGCI, CASObject, _normalize_integrals
+from ..pyscf.spin import spin_square
+from ..reorder import reorder_integrals
+from .residual import rdm_energy_residual
 
 if TYPE_CHECKING:
     from pyscf.lib.logger import Logger
-
-    from .scf import DMRGCI
 
 # One row of the convergence table: (name, status, value, note), all preformatted.
 CheckEntry = tuple[str, str, str, str]
 # `True` for the measured four-seed spread, `N` for N of them, or the seeds themselves.
 Reseed = bool | int | Sequence[int]
 
-__all__ = ["analyze_convergence", "rdm_energy_residual", "spin_square"]
-
-
-def spin_square(
-    mc: CASObject,
-    mo_coeff: np.ndarray | tuple[np.ndarray, np.ndarray] | None = None,
-    ci: object = None,
-    ovlp: np.ndarray | None = None,
-) -> tuple[float, float]:
-    """``(⟨S²⟩, 2S+1)`` of a whole CAS wavefunction, core included — for ``mcscf.spin_square``.
-
-    PySCF's own cannot be used with an MPS solver: it treats ``mc.ci`` as a dense CI vector and
-    ours is an opaque token. With UHF orbitals it also leaves out the terms that couple the core
-    and the active space. This is the sum of all three: active space (measured with the alpha/beta
-    MO overlap), core, and core-active terms. For a restricted run the last two are zero and this
-    is the solver's own value (O2 triplet cc-pVDZ UCASCI: solver alone 2.00, PySCF 3.94, this 2.04).
-    """
-    if ci is None:
-        ci = mc.ci
-    if mo_coeff is None:
-        mo_coeff = mc.mo_coeff
-
-    # Restricted: C_alpha = C_beta (the same-basis convention is already physical) and a
-    # doubly-occupied core carries no spin.
-    if not _is_unrestricted(mc):
-        return mc.fcisolver.spin_square(ci, mc.ncas, mc.nelecas)
-
-    ss = sum(_spin_square_parts(mc, mo_coeff, ci, ovlp))
-    s = np.sqrt(ss + 0.25) - 0.5
-    return ss, s * 2 + 1
-
-
-def _spin_square_parts(
-    mc: CASObject,
-    mo_coeff: tuple[np.ndarray, np.ndarray],
-    ci: object,
-    ovlp: np.ndarray | None,
-) -> tuple[float, float, float]:
-    """``(active, core, core-active)`` ⟨S²⟩ of an unrestricted CAS object. They add up to the total.
-
-    PySCF adds only the first two (pyscf/mcscf/addons.py:828-839). The third is
-    ``-tr(A^T A dm1b) - tr(B B^T dm1a) + 2 Sz_core Sz_cas``, with ``A = <core alpha|act beta>``
-    and ``B = <act alpha|core beta>``. The last term is nonzero only when the two cores differ in
-    size.
-    """
-    ncore, ncas, nelecas = mc.ncore, mc.ncas, mc.nelecas
-    sol = mc.fcisolver
-    if ovlp is None:
-        ovlp = mc._scf.get_ovlp()
-    ca = mo_coeff[0][:, ncore[0] : ncore[0] + ncas]
-    cb = mo_coeff[1][:, ncore[1] : ncore[1] + ncas]
-    saved = sol.ab_ovlp
-    try:
-        sol.ab_ovlp = _c(ca.T @ ovlp @ cb)
-        ss_cas = sol.spin_square(ci, ncas, nelecas)[0]
-    finally:
-        sol.ab_ovlp = saved
-    mocore = (mo_coeff[0][:, : ncore[0]], mo_coeff[1][:, : ncore[1]])
-    ss_core = mc._scf.spin_square(mocore, ovlp)[0]
-    a = mocore[0].T @ ovlp @ cb
-    b = ca.T @ ovlp @ mocore[1]
-    dm1a, dm1b = sol.make_rdm1s(ci, ncas, nelecas)
-    sz_core, sz_cas = 0.5 * (ncore[0] - ncore[1]), 0.5 * (nelecas[0] - nelecas[1])
-    ss_cross = -np.einsum("iq,is,qs->", a, a, dm1b) - np.einsum("pj,rj,pr->", b, b, dm1a) + 2 * sz_core * sz_cas
-    return float(ss_cas), float(ss_core), float(ss_cross)
-
-
-def _is_unrestricted(mc: CASObject) -> bool:
-    """How PySCF itself decides: ``ncore`` is an int for CASCI/CASSCF, a pair for U*."""
-    return not isinstance(mc.ncore, (int, np.integer))
-
-
-def rdm_energy_residual(mc: CASObject) -> float:
-    """``|E_reconstructed - E|`` from the measured RDMs — the oracle-free self-consistency check.
-
-    ``Sum h.gamma + 1/2 Sum g.Gamma + ecore == E`` is a documented engine invariant, and needs no reference
-    wavefunction — which is what makes it usable where no oracle exists. The unrestricted path
-    never spin-traces (``UCASSCF`` uses ``make_rdm12s`` exclusively), so both conventions are
-    here; in the spin-resolved expression the ab block carries coefficient 1, not ½, because
-    Γ_ba is its transpose.
-
-    It caught the retained-state defect fixed on 2026-08-05, where the
-    reported energy was exact to 1e-14 while the retained MPS was a different eigenstate. It
-    does NOT detect the trapping of issue #5: a trapped state is perfectly self-consistent, so
-    the residual stays at O(dw). Worth stating, since this is the recommended oracle-free check
-    everywhere else. (tests/python/_common.py carries a parallel implementation, kept separate
-    so the test infrastructure stays standalone.)
-    """
-    from pyscf import ao2mo as _ao2mo
-
-    sol, norb = mc.fcisolver, mc.ncas
-    h1e, ecore = mc.get_h1eff()
-    g2e = mc.get_h2eff()
-    if _is_unrestricted(mc):
-        (d1a, d1b), (d2aa, d2ab, d2bb) = sol.make_rdm12s(mc.ci, norb, mc.nelecas)
-        e_rec = (
-            np.einsum("pq,pq->", h1e[0], d1a)
-            + np.einsum("pq,pq->", h1e[1], d1b)
-            + 0.5 * np.einsum("pqrs,pqrs->", g2e[0], d2aa)
-            + 0.5 * np.einsum("pqrs,pqrs->", g2e[2], d2bb)
-            + np.einsum("pqrs,pqrs->", g2e[1], d2ab)
-            + float(ecore)
-        )
-    else:
-        dm1, dm2 = sol.make_rdm12(mc.ci, norb, mc.nelecas)
-        e_rec = (
-            np.einsum("pq,pq->", h1e, dm1)
-            + 0.5 * np.einsum("pqrs,pqrs->", _ao2mo.restore(1, g2e, norb), dm2)
-            + float(ecore)
-        )
-    return abs(e_rec - mc.e_tot)
+__all__ = ["analyze_convergence"]
 
 
 def analyze_convergence(mc: CASObject, reseed: Reseed = False, verbose: bool = True) -> dict[str, Any]:
@@ -339,9 +229,6 @@ def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
     ``ci_guess`` is deliberately NOT inherited: a CI trial REPLACES the warm-up, so every probe
     would build the same chain and the spread would be vacuous.
     """
-    # deferred: scf imports this module
-    from .scf import DMRGCI, _normalize_integrals
-
     sol = mc.fcisolver
     try:
         probe = DMRGCI(getattr(mc, "mol", None), max_bond=sol.max_bond, e_conv=sol.e_conv, n_sweeps=sol.n_sweeps)

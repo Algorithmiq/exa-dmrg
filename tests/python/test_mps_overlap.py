@@ -22,8 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
-from gpu_dmrg import ci_to_mps
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state.mps import Mps
 
 pytestmark = pytest.mark.skipif(
     not (HAVE_CUDA and HAVE_COMPOP), reason="needs a CUDA device and an importable _compop (GPU-only engine)"

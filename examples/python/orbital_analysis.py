@@ -44,14 +44,14 @@ from __future__ import annotations
 import argparse
 
 import numpy
-from gpu_dmrg.utils import (
+from gpu_dmrg.reorder import (
     exchange_interaction_matrix,
     fiedler_order,
 )
-from gpu_dmrg.utils import (
+from gpu_dmrg.reorder import (
     ordering_cost as cost,
 )
-from gpu_dmrg.utils import (
+from gpu_dmrg.reorder import (
     reorder_integrals as reorder,
 )
 from gpu_dmrg_scf import DMRGCI
@@ -99,7 +99,7 @@ def energy_residual(sol, token, h1e, eri, ecore, energy, nelecas):
 
 # ------------------------------------------------------------------------ Fiedler ordering
 #
-# The ordering algebra is not redefined here. It ships in `python/gpu_dmrg/utils.py` and is what
+# The ordering algebra is not redefined here. It ships in `python/gpu_dmrg/reorder.py` and is what
 # `DMRGCI.reorder` uses, gated against Block2 by `examples/compop/reorder_vs_block2.py` and by
 # `tests/python/test_orbital_reordering.py`. An example that carried its own copy would be
 # demonstrating something other than what the solver does.

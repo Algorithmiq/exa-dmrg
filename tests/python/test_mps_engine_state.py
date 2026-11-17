@@ -34,11 +34,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import HAVE_COMPOP, HAVE_CUDA
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
-from gpu_dmrg import (
-    ci_to_mps,
-    mps_io,
-)
-from gpu_dmrg.mps_state import CI, ENGINE, ENGINE_ENV, Mps
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state import io as mps_io
+from gpu_dmrg.state.mps import CI, ENGINE, ENGINE_ENV, Mps
 
 # `_common.requires_engine` is a unittest decorator and this file is plain pytest, so the same
 # condition is spelled as a mark rather than reused.

@@ -2,9 +2,9 @@
 
 `gpu_dmrg_scf` lets stock `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF` use the `compop`
 GPU DMRG engine as their FCI solver, the way [pyscf/dmrgscf][dmrgscf] swaps in
-Block/StackBlock. It is pure Python — [gpu_dmrg_scf.py](gpu_dmrg_scf.py) is the interface, with
-five sibling modules beside it (listed in [§2](#2-install-the-interface)); the compute lives in
-the `_compop` C++/CUDA extension built by CMake.
+Block/StackBlock. It is pure Python — [gpu_dmrg/pyscf/](gpu_dmrg/pyscf) is the interface, with
+the rest of the `gpu_dmrg` package beside it (listed in [§2](#2-install-the-interface)); the
+compute lives in the `_compop` C++/CUDA extension built by CMake.
 
 So installation is two separate things:
 
@@ -78,30 +78,40 @@ VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 keeps `__file__` pointing at `python/gpu_dmrg/`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
 
-**One package, eight modules.** The split rule is that code stays in `gpu_dmrg.scf` only if it
-touches a PySCF API *and* is part of the fcisolver surface; everything else has its own file,
-so the interface module is the interface and nothing else.
+**One package, one module per concern.** The split rule is that code goes in `gpu_dmrg.pyscf`
+only if it touches a PySCF API *and* is part of the fcisolver surface; everything else has its
+own module, so the interface package is the interface and nothing else.
 
 | module | holds | imports pyscf? |
 |---|---|---|
-| `gpu_dmrg.scf` | `DMRGCI`, `DMRGSCF`/`DMRGCASCI`, `sync_orbitals` | yes |
-| `gpu_dmrg.utils` | finding the built extension, the launcher/device layout, MPI array broadcasts, the orbital-reordering algebra | no |
-| `gpu_dmrg.ci_to_mps` | CI wavefunction → right-canonical isometries | no |
-| `gpu_dmrg.ci_guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
-| `gpu_dmrg.analysis` | `spin_square`, `analyze_convergence`, `rdm_energy_residual` | yes |
-| `gpu_dmrg.unrestricted_fcidump` | writing an active space out for an external SCI solver | no |
-| `gpu_dmrg.mps_io` | the block-sparse MPS file — save/load | no |
-| `gpu_dmrg.mps_state` | the `Mps` object over the tensors and the QN tables | no |
+| `gpu_dmrg.pyscf.fcisolver` | `DMRGCI`, the integral normalizers, the default scratch root | yes |
+| `gpu_dmrg.pyscf.shortcuts` | `DMRGSCF`/`DMRGCASCI` | yes |
+| `gpu_dmrg.pyscf.sync` | `sync_orbitals` and the CAS-object hooks that keep every rank on rank 0's orbitals | yes |
+| `gpu_dmrg.pyscf.spin` | `spin_square` of the whole CAS wavefunction | yes |
+| `gpu_dmrg.pyscf.guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
+| `gpu_dmrg.analysis` | `analyze_convergence`, `rdm_energy_residual` | yes |
+| `gpu_dmrg.fcidump` | writing an active space out for an external SCI solver | yes |
+| `gpu_dmrg.launch` | the launcher/device layout, MPI array broadcasts | no |
+| `gpu_dmrg.reorder` | the orbital-reordering algebra | no |
+| `gpu_dmrg._engine` | finding and importing the built extension | no |
+| `gpu_dmrg.state.ci` | CI wavefunction → right-canonical isometries | no |
+| `gpu_dmrg.state.io` | the block-sparse MPS file — save/load | no |
+| `gpu_dmrg.state.mps` | the `Mps` object over the tensors and the QN tables | no |
+| `gpu_dmrg.state.dets` | a converged MPS read back out as its leading determinants | no |
+| `gpu_dmrg.state.quimb` | the MPS as a quimb network of symmray arrays, and back | no |
 
 `gpu_dmrg` re-exports the fcisolver surface, so `from gpu_dmrg import DMRGCI, spin_square`
-resolves. `gpu_dmrg.scf` re-exports the public names of `utils` and `analysis`, so
-`from gpu_dmrg.scf import local_rank, spin_square, analyze_convergence` does too.
-`utils`, `ci_to_mps`, `mps_io` and `mps_state` import neither `pyscf` nor `_compop` at module
-scope and can be used and tested on a machine with neither.
+resolves, and `gpu_dmrg.pyscf`, `gpu_dmrg.analysis` and `gpu_dmrg.state` (`Mps`) re-export their
+public names. `gpu_dmrg.scf` is an alias that re-exports `gpu_dmrg.pyscf` with the helpers it
+uses, public and private, so `from gpu_dmrg.scf import local_rank, spin_square,
+analyze_convergence` resolves too. `launch`, `reorder`, `_engine` and the `state` modules import
+neither `pyscf` nor `_compop` at module scope.
 
 `gpu_dmrg_scf` stays as a top-level shim: it rebinds `sys.modules` to `gpu_dmrg.scf`, so
-`import gpu_dmrg_scf` hands back that same module object and every existing import, attribute
-and `mock.patch.object` keeps working. It is the only top-level name installed — before the
+`import gpu_dmrg_scf` hands back that same module object and every existing import and
+attribute keeps working. `mock.patch.object` replaces a name only where it is looked up: to
+swap the extension the solver loads, patch `gpu_dmrg.pyscf.fcisolver._import_compop`, not the
+alias. It is the only top-level name installed — before the
 package, all six went in flat and claimed `utils`, `ci_guess`, `ci_to_mps` and `dmrg_analysis`
 in whatever environment they landed in.
 
@@ -109,7 +119,7 @@ A module with a `__main__` demo runs with `-m`, since the imports inside the pac
 relative:
 
 ```bash
-PYTHONPATH=$PWD/python python -m gpu_dmrg.ci_to_mps
+PYTHONPATH=$PWD/python python -m gpu_dmrg.state.ci
 ```
 
 `unrestricted_FCIDUMP` is the outbound half of the starting-guess path: it writes an active
@@ -119,7 +129,7 @@ and `(eri_aa, eri_ab, eri_bb)` that `UCASCI.get_h1eff()`/`get_h2eff()` return, n
 between.
 
 ```python
-from unrestricted_fcidump import unrestricted_FCIDUMP
+from gpu_dmrg.fcidump import unrestricted_FCIDUMP
 
 mc = mcscf.UCASCI(mf, ncas, nelecas)
 h1, ecore = mc.get_h1eff()
@@ -143,7 +153,7 @@ this order:
 1. an ordinary `import _compop` — i.e. already on `PYTHONPATH`;
 2. the `DMRGCI.module_path` attribute;
 3. the `COMPOP_MODULEPATH` environment variable;
-4. **`<repo>/build`**, resolved relative to `gpu_dmrg_scf.py`.
+4. **`<repo>/build`**, resolved relative to `python/gpu_dmrg/_engine.py`.
 
 Step 4 is why a plain checkout needs no environment variables at all. Use `COMPOP_MODULEPATH`
 when the build tree lives somewhere else (a container image, a shared scratch build).
@@ -642,7 +652,7 @@ in: `'cisd'` computed internally, and a determinant list written to a file and p
 
 ### CI wavefunction → MPS
 
-`ci_to_mps` is the whole path from a CI wavefunction to a starting guess the engine accepts. The
+`gpu_dmrg.state.ci` is the whole path from a CI wavefunction to a starting guess the engine accepts. The
 decomposition follows Li 2021 ([Electron. Struct. **3** 014001](https://doi.org/10.1088/2516-1075/abe192))
 §2.2: bipartition at each bond, SVD the coefficient matrix per `(N, 2Sz)` sector, and keep the
 *right* renormalized states — the paper's right-canonical form, eq. 11.
@@ -652,7 +662,7 @@ computed CISD, a Dice/Arrow output and a hand-built guess share every line of co
 point — and therefore every test.
 
 ```python
-from gpu_dmrg.ci_to_mps import as_dets, cisd_dets, ci_to_dets, dets_to_isometries
+from gpu_dmrg.state.ci import as_dets, cisd_dets, ci_to_dets, dets_to_isometries
 
 dets = cisd_dets(myci)                         # (U)CISD amplitudes, no dense FCI vector
 dets = ci_to_dets(civec, norb, nelec)          # ... or a dense CI/CASCI vector, or an SCIvector
@@ -772,7 +782,7 @@ join.
 
 ### Storing an MPS
 
-`mps_io` is the file and `mps_state.Mps` is the object over it. Both are pure numpy, so an MPS
+`gpu_dmrg.state.io` is the file and `gpu_dmrg.state.Mps` is the object over it. Both are pure numpy, so an MPS
 can be written, read and inspected on a machine with neither pyscf nor the extension.
 
 **Block-sparse, because the symmetry already says most of the array is zero.**
@@ -784,7 +794,7 @@ and the compressor's own overhead are most of the file, so the fill is the numbe
 the format and the KiB is not.
 
 ```python
-from gpu_dmrg.mps_io import save_mps, load_mps, save_isometries, load_isometries
+from gpu_dmrg.state.io import save_mps, load_mps, save_isometries, load_isometries
 
 save_mps(path, tensors, bond_qs, n_elec=14, two_sz=0)     # dets_to_mps's output
 tensors, bond_qs, meta = load_mps(path)
@@ -805,7 +815,7 @@ rather than trusting the block records, and refuses a physical basis that is not
 **The object.**
 
 ```python
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import Mps
 
 mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or .load(path)
 Mps.from_isometries(export_isometries(), norb)     # a basis — see below; it will not measure
@@ -833,7 +843,7 @@ mps = mc.export_state()          # DMRGSCF/DMRGCASCI, straight through to the fc
 That is the whole public surface: what comes out is a wavefunction. The isometries are reachable
 as `mps.isometries()`, which is what `Dmrg.trial_mps` takes.
 
-It reimplements nothing — `mps_io` owns the file, `ci_to_mps` owns the conversion — so there is
+It reimplements nothing — `state.io` owns the file, `state.ci` owns the conversion — so there is
 one code path under the gates.
 
 **One class covers both, because they are all MPS.** A wavefunction and an environment basis have
@@ -883,7 +893,7 @@ needed. [`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasonin
 comes back at the engine's env widths and a forward-ending one at the Schmidt ranks — on
 H2O/STO-3G at `max_bond = 64` that is `[1, 4, 64, 64, 64, 16, 4, 1]` against
 `[1, 4, 16, 29, 19, 16, 4, 1]` for the same state. Both are right-canonical, the energies agree to
-1e-14 and the Schmidt spectra agree bond for bond; `ci_to_mps.mps_schmidt_weights(tensors)` shows
+1e-14 and the Schmidt spectra agree bond for bond; `state.ci.mps_schmidt_weights(tensors)` shows
 the padding as zeros at the tail of a bond.
 
 **Overlaps run in the engine, not here.** `drv.overlap(a, b)` takes two runs, two stored states or

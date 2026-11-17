@@ -19,8 +19,9 @@ from __future__ import annotations
 import sys
 
 import numpy
-from gpu_dmrg.mps_state import Mps
-from gpu_dmrg.utils import _import_compop, cuda_device_count
+from gpu_dmrg._engine import _import_compop
+from gpu_dmrg.launch import cuda_device_count
+from gpu_dmrg.state import Mps
 from pyscf import ao2mo, fci, gto, lib, scf
 from pyscf.fci import direct_spin1
 

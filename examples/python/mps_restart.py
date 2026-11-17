@@ -51,7 +51,7 @@ import numpy
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
 
 import gpu_dmrg_scf
-from gpu_dmrg.utils import _import_compop
+from gpu_dmrg._engine import _import_compop
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
 # Defaults sized to run in ~2 minutes while still showing the effect. The cell is stretched on

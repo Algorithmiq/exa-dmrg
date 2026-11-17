@@ -31,7 +31,7 @@ triples.
 ## They are all MPS. Only one thing separates them
 
 Same tensors `T[l, n, r]`, same $(N, 2S_z)$ table per bond, same right-canonical form, same file
-on disk. One class, `mps_state.Mps`, covers all of it, and everything structural — `isometries()`,
+on disk. One class, `gpu_dmrg.state.Mps`, covers all of it, and everything structural — `isometries()`,
 `save()`, `sparsity()`, `canonical_error()`, `bond_dims` — works on any of them.
 
 What differs is whether the collection is a wavefunction or a frame of isometries, and **that is
@@ -79,7 +79,7 @@ plus one $(N, 2S_z)$ table per bond, as an `.npz` with a JSON header — numpy o
 dependency. On CISD states that is 13–20% of the dense elements, and the round trip is bit-exact.
 
 ```python
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.state import Mps
 
 mps = Mps.from_ci(dets, norb, Dmax=64)
 mps.save('h2o.mps.npz', source='CISD')     # extra keywords go into the header verbatim
@@ -110,7 +110,7 @@ form. What makes the export exact either way is that a retained centre always si
 
 Bond widths do differ by parity while the state does not — re-gauging an already right-canonical
 set trims nothing, since such a tensor's singular values are all 1 and the weight that never
-reaches a padded direction is in the tensors to its *left*. `ci_to_mps.mps_schmidt_weights` is
+reaches a padded direction is in the tensors to its *left*. `gpu_dmrg.state.ci.mps_schmidt_weights` is
 what shows that.
 
 ## Reading it back out as determinants

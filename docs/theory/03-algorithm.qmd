@@ -84,7 +84,7 @@ the *system* side — has the same shapes at every site and would be accepted by
 check, then renormalize the operators against a non-orthonormal basis. The failure is a wrong
 energy, not an exception. This is the same convention Li [-@li2021] adopts when decomposing a CI
 wavefunction into an MPS (their eq. 11), which is why that decomposition drops onto this trial
-point without a re-canonicalization step; `ci_to_mps.dets_to_mps` implements it.
+point without a re-canonicalization step; `gpu_dmrg.state.ci.dets_to_mps` implements it.
 
 One consequence worth stating explicitly, because it is easy to read the trial as a mere
 initialization: the trial-start branch **adopts** each supplied isometry rather than deriving one, so
@@ -282,7 +282,7 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 | sweep driver, `e_conv` | — | `run_dmrg` | `src/compop/sweep/driver.cpp` |
 | extrapolation ladder | @eq-extrapolation | `Session::project` | `src/compop/api/session.cpp` |
 | MPS trial / restart on a new $H$ | — | `Session::restart`, the trial-start branch of the warm-up | `src/compop/api/session.cpp`, `src/compop/sweep/driver.cpp` |
-| Taking an externally built chain | Li [-@li2021] eqs. 5–13 | `Session::export_isometries` / `trial_mps`, `ci_to_mps.dets_to_mps` | `src/compop/api/session.cpp`, `python/gpu_dmrg/ci_to_mps.py` |
+| Taking an externally built chain | Li [-@li2021] eqs. 5–13 | `Session::export_isometries` / `trial_mps`, `gpu_dmrg.state.ci.dets_to_mps` | `src/compop/api/session.cpp`, `python/gpu_dmrg/state/ci.py` |
 
 ## References {.unnumbered}
 

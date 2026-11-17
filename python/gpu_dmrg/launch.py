@@ -1,19 +1,14 @@
 #!/usr/bin/env python
-"""Helpers for ``gpu_dmrg.scf`` that are not about PySCF.
+"""The launcher and device layout, and the MPI broadcast of the active-space integrals.
 
-A function lives here unless it touches a PySCF API or is part of the fcisolver interface.
-Nothing here imports ``pyscf``, and nothing imports ``_compop`` at module scope, so these
-work on a machine with neither; ``mpi4py`` and ``ctypes``/``libcuda`` are imported inside the
-functions that need them. ``gpu_dmrg.scf`` re-exports everything below.
+Nothing here imports ``pyscf`` or ``_compop``; ``mpi4py`` and ``ctypes``/``libcuda`` are
+imported inside the functions that need them.
 """
 
 from __future__ import annotations
 
 import os
-import sys
-from pathlib import Path
-from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
@@ -21,15 +16,8 @@ import numpy.typing as npt
 if TYPE_CHECKING:  # not imported at run time -- see the module docstring
     from mpi4py.MPI import Comm
 
-# PySCF assembles its CAS classes at run time -- `mcscf.CASSCF(mf, ...)` is NOT an instance of
-# `pyscf.mcscf.casci.CASCI`, and `UCASCI` shares no base with either -- so there is no class to
-# name here. This alias says which objects those are and that nothing narrower exists, rather
-# than spelling `Any` at each of the ~40 places one is passed. Where a real base class does
-# exist it is used instead: `pyscf.scf.hf.SCF`, `pyscf.ci.cisd.CISD`, `pyscf.lib.logger.Logger`.
-CASObject = Any  # a CASCI / CASSCF / UCASCI / UCASSCF instance
-
-# The integral shapes every function below takes in both flavours: one array when the
-# calculation is restricted, a tuple of spin blocks when it is not.
+# The integral shapes in both flavours: one array when the calculation is restricted, a tuple
+# of spin blocks when it is not.
 H1e = np.ndarray | tuple[np.ndarray, np.ndarray]  # h, or (h_a, h_b)
 ERI = np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]  # g, or (g_aa, g_ab, g_bb)
 Peer = tuple[int, int, int, str]  # one rank's claim: (rank, gpu_device, ndev visible, PCI bus id)
@@ -37,61 +25,9 @@ Peer = tuple[int, int, int, str]  # one rank's claim: (rank, gpu_device, ndev vi
 __all__ = [
     "cuda_device_count",
     "device_pci_bus_id",
-    "exchange_interaction_matrix",
-    "fiedler_order",
-    "invert_order",
     "launcher_size",
     "local_rank",
-    "ordering_cost",
-    "reorder_integrals",
-    "spin_orbital_index",
 ]
-
-
-# ---------------------------------------------------------------- engine import
-
-
-def _sibling_build_dir() -> str:
-    """``<repo>/build``, inferred from this file's location (``<repo>/python/gpu_dmrg/``).
-
-    The extension is a CMake build artifact, so it is never installed alongside this
-    module. Resolving it relatively is what lets a plain checkout — or an editable
-    ``pip install -e python/``, which keeps ``__file__`` in the source tree — run with no
-    environment variables at all.
-
-    Two levels up, not one: this module sits in the package, the package sits in ``python/``.
-    """
-    return str(Path(__file__).resolve().parents[2] / "build")
-
-
-def _import_compop(module_path: str = "") -> ModuleType:
-    """Import ``_compop``, searching progressively wider for the built extension.
-
-    Order: an ordinary import (already on ``PYTHONPATH``) → ``DMRGCI.module_path`` →
-    ``$COMPOP_MODULEPATH`` → ``<repo>/build``.
-    """
-    try:
-        import _compop
-    except ImportError:
-        pass
-    else:
-        return _compop
-    cands = [p for p in (module_path or os.environ.get("COMPOP_MODULEPATH", "")).split(os.pathsep) if p]
-    cands.append(_sibling_build_dir())
-    for p in reversed(cands):
-        if Path(p).is_dir() and p not in sys.path:
-            sys.path.insert(0, p)
-    try:
-        import _compop
-    except ImportError:
-        raise ImportError(
-            "_compop is not importable. Build it with\n"
-            "    cmake --build build --target _compop -j8\n"
-            "then either put the build directory on PYTHONPATH, set COMPOP_MODULEPATH / "
-            "DMRGCI.module_path to it, or keep it at %s.\nSearched: %s" % (_sibling_build_dir(), ", ".join(cands))
-        )
-    else:
-        return _compop
 
 
 # ------------------------------------------------------- launcher and device layout
@@ -314,113 +250,3 @@ def _bcast_integrals(comm: Comm, h: H1e, g: ERI, ecore: float) -> tuple[H1e, ERI
 
     nh = len(h) if isinstance(h, (tuple, list)) else 1
     return (rebuild(h, arrays[:nh]), rebuild(g, arrays[nh:]), comm.bcast(float(ecore), root=0))
-
-
-# ------------------------------------------------------------------ orbital reordering
-#
-# DMRG is a 1D chain, so the bond dimension at a cut is set by the entanglement across it and
-# distant strongly-entangled orbitals are expensive. Order is not physics, so any gain at fixed
-# `max_bond` is free.
-#
-# The engine has no ordering concept — the chain order IS the integral index order — so a
-# permutation is applied to `h1e`/`eri` before the session is built and undone on everything it
-# hands back (`DMRGCI._reorder_integrals` / `._pull_back`).
-#
-# Two sources for the interaction matrix, a genuine trade rather than a fallback:
-# `exchange_interaction_matrix` is free, a converged/probe MI costs one extra DMRG. Measured on
-# stretched N2/6-31g CAS(10,8), the surrogate recovers about a fifth of what the MI does; see
-# `examples/compop/reorder_vs_block2.py`, which also gates both against Block2.
-
-
-def fiedler_order(interaction_matrix: npt.ArrayLike) -> np.ndarray:
-    """Orbital order from the second eigenvector of the interaction graph's Laplacian.
-
-    `L = D - I` with `D = diag(sum_q I_pq)` is positive semi-definite with a constant null
-    vector, so the SECOND-smallest eigenvector (the Fiedler vector) is the one that varies
-    smoothly across the graph; sorting orbitals by it places strongly connected pairs
-    adjacently, approximately minimizing `sum_pq I_pq |p - q|`.
-
-    Agrees with Block2's independent C++ `OrbitalOrdering.fiedler` — exactly on a generic
-    matrix, and to 5e-09 in cost on N2/6-31g, where the residual is the degenerate pi pairs
-    being tied differently by the two eigensolvers. A reversed order is the same chain.
-    """
-    mi = np.asarray(interaction_matrix, dtype=float)
-    if mi.ndim != 2 or mi.shape[0] != mi.shape[1]:
-        raise ValueError("interaction matrix must be square; got %s" % (mi.shape,))
-    laplacian = np.diag(mi.sum(axis=1)) - mi
-    _, vecs = np.linalg.eigh(laplacian)
-    return np.argsort(vecs[:, 1])
-
-
-def ordering_cost(interaction_matrix: npt.ArrayLike, order: npt.ArrayLike | None = None) -> float:
-    """`sum_pq I_pq |p - q|` evaluated in `order` — what the Fiedler order minimizes.
-
-    The number to watch when comparing orderings: lower means less entanglement has to cross
-    any given cut, which is what sets the bond dimension a chain needs.
-    """
-    mi = np.asarray(interaction_matrix, dtype=float)
-    if order is not None:
-        order = np.asarray(order, dtype=int)
-        mi = mi[np.ix_(order, order)]
-    dist = np.abs(np.subtract.outer(np.arange(len(mi)), np.arange(len(mi))))
-    return float((mi * dist).sum())
-
-
-def exchange_interaction_matrix(h1e: H1e, eri: ERI) -> np.ndarray:
-    """The DMRG-free stand-in for the mutual information: `K_pq = |(pq|qp)|`.
-
-    Exchange is large for exactly the orbital pairs that are mutually entangled, so it tracks
-    the MI without needing a state. `|h1e| * 1e-7` is a tie-break for pairs whose exchange is
-    numerically zero, not physics.
-
-    Takes restricted `(h1e, eri)` or unrestricted `((h_a, h_b), (g_aa, g_ab, g_bb))`. The
-    unrestricted reduction is Block2's: spin-sum the one-body part and take
-    `g_aa + 2 g_ab + g_bb` (the ab block twice, since `g_ba` is its transpose). Matches
-    Block2's `FCIDUMP.abs_exchange_matrix()` exactly on the restricted path.
-    """
-    if isinstance(h1e, (tuple, list)):
-        h = np.asarray(h1e[0]) + np.asarray(h1e[1])
-        g = np.asarray(eri[0]) + 2.0 * np.asarray(eri[1]) + np.asarray(eri[2])
-    else:
-        h, g = np.asarray(h1e), np.asarray(eri)
-    if g.ndim != 4:
-        raise ValueError(
-            "exchange_interaction_matrix needs a dense norb**4 ERI; got %s. "
-            "Restricted integrals straight from get_h2eff() are 4-fold packed — "
-            "pass them through _normalize_integrals first." % (g.shape,)
-        )
-    return np.abs(h) * 1e-7 + np.abs(np.einsum("ijji->ij", g, optimize=True))
-
-
-def reorder_integrals(h1e: H1e, eri: ERI, order: npt.ArrayLike) -> tuple[H1e, ERI]:
-    """Permute the active orbitals of restricted or unrestricted integrals.
-
-    A relabelling: the exact CI energy is invariant, and only the MPS approximation at finite
-    `max_bond` sees any difference. Every unrestricted block takes the SAME permutation on all
-    of its axes, including the mixed `g_ab` — its two index pairs run over the same spatial
-    orbitals, just with different spins.
-
-    Bit-identical to Block2's `FCIDUMP.reorder` on the restricted path.
-    """
-    order = np.asarray(order, dtype=int)
-    ix2, ix4 = np.ix_(order, order), np.ix_(order, order, order, order)
-    if isinstance(h1e, (tuple, list)):
-        return (tuple(_c(np.asarray(x)[ix2]) for x in h1e), tuple(_c(np.asarray(x)[ix4]) for x in eri))
-    return _c(np.asarray(h1e)[ix2]), _c(np.asarray(eri)[ix4])
-
-
-def invert_order(order: npt.ArrayLike) -> np.ndarray:
-    """The permutation that pulls engine-order results back to the caller's orbital order.
-
-    With `order[i]` = the original orbital sitting at chain site `i`, a spatial quantity comes
-    back as `X_eng[i,j] = X[order[i], order[j]]`, so `X = X_eng[np.ix_(inv, inv)]` with
-    `inv = argsort(order)`. Spin-orbital quantities are indexed `p*2+s` (s = 0 is alpha), so
-    the same permutation lifts as `2*inv[p]+s` — see `spin_orbital_index`.
-    """
-    return np.argsort(np.asarray(order, dtype=int))
-
-
-def spin_orbital_index(inv: npt.ArrayLike) -> np.ndarray:
-    """`inv` lifted to spin-orbital indexing `p*2+s`, for use as a fancy index."""
-    inv = np.asarray(inv, dtype=int)
-    return (2 * inv[:, None] + np.arange(2)[None, :]).ravel()

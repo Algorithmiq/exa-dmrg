@@ -31,11 +31,10 @@ from _common import requires_engine
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
 import gpu_dmrg_scf
-from gpu_dmrg import (
-    ci_guess,
-    ci_to_mps,
-)
-from gpu_dmrg.mps_state import Mps
+from gpu_dmrg.pyscf import fcisolver
+from gpu_dmrg.pyscf import guess as ci_guess
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state.mps import Mps
 from gpu_dmrg_scf import DMRGCI
 
 MAX_BOND = 16
@@ -131,7 +130,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def setUp(self):
         StubDmrg.calls = []
-        p = mock.patch.object(gpu_dmrg_scf, "_import_compop", return_value=StubModule)
+        p = mock.patch.object(fcisolver, "_import_compop", return_value=StubModule)
         p.start()
         self.addCleanup(p.stop)
 

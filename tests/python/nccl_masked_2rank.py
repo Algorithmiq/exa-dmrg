@@ -42,14 +42,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
 
 # The same resolution order the engine uses, not a hardcoded variable: local_rank() walks
 # OMPI_COMM_WORLD_LOCAL_RANK, SLURM_LOCALID, MV2_COMM_WORLD_LOCAL_RANK, MPI_LOCALRANKID
-# (utils.py:83). Reading only the first made this gate mpirun-only, so under `srun --mpi=pmix_v3`
+# (`gpu_dmrg.launch.local_rank`). Reading only the first made this gate mpirun-only, so under `srun --mpi=pmix_v3`
 # every rank fell back to '0', masked onto the same card, and the gate self-skipped: green,
 # having tested nothing, on the one launcher a Slurm site uses.
 #
-# Importing utils here touches neither libcuda nor mpi4py nor _compop at module scope
-# (utils.py:12-16 states that as a rule), so it does not break the invariant below. -1 means no
+# Importing gpu_dmrg.launch here touches neither libcuda nor mpi4py nor _compop at module scope
+# (its module docstring states that as a rule), so it does not break the invariant below. -1 means no
 # launcher variable at all, and the np gate below skips anyway.
-from gpu_dmrg.utils import local_rank
+from gpu_dmrg.launch import local_rank
 
 # Before any CUDA context exists: the driver latches the visible set at cuInit, so the gate
 # cannot count the box's cards first and mask afterwards. It counts what it sees after masking
@@ -90,7 +90,7 @@ def main():
         print("SKIP: this gate is specifically about 2 ranks masked to 2 cards; got np=%d" % SIZE, flush=True)
         return 0
 
-    from gpu_dmrg.utils import device_pci_bus_id
+    from gpu_dmrg.launch import device_pci_bus_id
 
     # Unanimous skip, from what the masked ranks actually hold: one visible card each and two
     # different cards is the configuration under test. Anything else is not this gate's business.

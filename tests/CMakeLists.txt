@@ -278,7 +278,7 @@ set_tests_properties(compop_restart PROPERTIES
                      ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 # Trial MPS (session export_isometries/trial_mps): a right-canonical MPS built outside the engine
 # becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
-# section 4's ci_to_mps.py produces. Oracle: restart(). Both routes trial start the driver with the
+# gpu_dmrg.state.ci produces. Oracle: restart(). Both routes trial start the driver with the
 # same isometries, one passing the BlockC through and one round-tripping it via dense + QNs, and
 # compop_blockc already proves that round trip bit-identical — so the gate is EQUALITY, no
 # tolerance. A tolerance would hide precisely the failures that matter here (a permuted sector
@@ -447,7 +447,7 @@ if(NOT "$ENV{PYTHONPATH}" STREQUAL "")
   set(TEST_PYTHONPATH_TAIL ":$ENV{PYTHONPATH}")
 endif()
 
-# gpu_dmrg_scf: the PySCF fcisolver interface (python/gpu_dmrg/scf.py) driving the compop GPU
+# gpu_dmrg_scf: the PySCF fcisolver interface (python/gpu_dmrg/pyscf/) driving the compop GPU
 # engine through stock mcscf.CASCI/CASSCF/UCASCI/UCASSCF. Two gates, split by what they need.
 #
 # pyscf_contract — the duck-typed fcisolver contract, mechanically. PySCF has no ABC for a
@@ -469,7 +469,7 @@ add_test(
           ${CMAKE_CURRENT_SOURCE_DIR}/python/test_contract.py)
 set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 
-# ci_to_mps — ci_to_mps.dets_to_mps, the CI wavefunction -> right-canonical MPS decomposition
+# ci_to_mps — gpu_dmrg.state.ci.dets_to_mps, the CI wavefunction -> right-canonical MPS decomposition
 # (Li 2021, Electron. Struct. 3 014001 §2.2) that feeds the trial-start path its isometries.
 # Registered separately for the same reason as pyscf_contract: pure numpy, no CUDA device and no
 # built extension, so a build failure cannot mask it. ~1 s.
@@ -489,7 +489,7 @@ set_tests_properties(pyscf_contract PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
 # energy by 1.18e-02 Ha, which test_the_energy_gate_detects_a_sign_error asserts as a negative
 # control so that weakening the energy check fails the suite. The pyscf cases skip without pyscf.
 # No PYTHONPATH is passed, deliberately: tests/python/conftest.py puts <root>/python on sys.path,
-# which is what makes `import ci_to_mps` resolve here and under a bare `pytest tests/python`. An
+# which is what makes `import gpu_dmrg` resolve here and under a bare `pytest tests/python`. An
 # editable install of python/ is not required; where one exists it points at the same files.
 add_test(
   NAME ci_to_mps
@@ -801,21 +801,19 @@ add_test(NAME twogpu_2rank
 set_tests_properties(twogpu_2rank PROPERTIES
     ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=4;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
-# nccl_masked_2rank — the OTHER way to bind one card per rank must reach the same transport
-# (issue #9). twogpu_2rank above binds by ordinal, the whole node visible; this one masks with
+# nccl_masked_2rank — the OTHER way to bind one card per rank must reach the same transport.
+# twogpu_2rank above binds by ordinal, the whole node visible; this one masks with
 # CUDA_VISIBLE_DEVICES=$LOCAL_RANK, which is what most launchers and container runtimes do and
-# which leaves every rank's card at ordinal 0. Comparing ordinals could not tell that correct
-# 1:1 binding from two ranks on one card, so the engine called it a collision and silently
-# dropped NCCL: measured here as 20.8 GB/s of device collectives becoming 0.8, with a correct
-# answer and no failure of any kind. Identity is now the PCI bus id, on both the C++ NCCL check
-# and the Python one-GPU-per-rank preflight, and this is the only launch that distinguishes the
-# two keys. Armed here and not in the section that adds python/gpu_dmrg/utils.py: the preflight
-# gpu_dmrg_scf.py actually calls compares ordinals until this section, so the gate is red one
-# section earlier. Calibrated: with the ordinal key restored the gate fails on exactly the check
-# named below, and exits 1. Asserts "not read as a shared card" rather than "NCCL is up" — NCCL
-# can fail to init for host reasons (no CUDA IPC, a 64 MB /dev/shm) that are not a regression,
-# and nccl_skip_reason() separates those, so an unwilling host skips instead of going red. Skips
-# itself unless the two ranks mask to two DISTINCT cards.
+# which leaves every rank's card at ordinal 0. Ordinals cannot tell that correct 1:1 binding
+# from two ranks on one card; a check on them would take it for a shared card and drop NCCL
+# silently, with a correct answer and a far slower device transport. Identity is the PCI bus
+# id, on both the C++ NCCL check and the Python one-GPU-per-rank preflight
+# (gpu_dmrg/launch.py), and this is the only launch that distinguishes the two keys: with the
+# ordinal key the gate fails on the check named below and exits 1. Asserts "not read as a
+# shared card" rather than "NCCL is up" — NCCL can fail to init for host reasons (no CUDA IPC, a
+# 64 MB /dev/shm) that are not a regression, and nccl_skip_reason() separates those, so an
+# unwilling host skips instead of going red. Skips itself unless the two ranks mask to two
+# DISTINCT cards.
 add_test(NAME nccl_masked_2rank
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/nccl_masked_2rank.py)

@@ -20,9 +20,10 @@ import sys
 
 import numpy as np
 import pytest
-from gpu_dmrg import ci_to_mps, mps_dets
-from gpu_dmrg.ci_to_mps import QLOC, dets_to_mps, interleave_sign, mps_amplitude
-from gpu_dmrg.mps_dets import dets_from_mps
+from gpu_dmrg.state import ci as ci_to_mps
+from gpu_dmrg.state import dets as mps_dets
+from gpu_dmrg.state.ci import QLOC, dets_to_mps, interleave_sign, mps_amplitude
+from gpu_dmrg.state.dets import dets_from_mps
 from test_ci_to_mps import CASES, _rayleigh, sector_dets
 
 CASES = [*CASES, (6, 2, 4), (5, 1, 2)]  # and two with more beta than alpha electrons

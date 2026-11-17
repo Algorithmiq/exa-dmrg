@@ -25,9 +25,9 @@ import numpy
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
 
-from gpu_dmrg import ci_to_mps
-from gpu_dmrg.mps_state import Mps
-from gpu_dmrg.utils import _import_compop
+from gpu_dmrg._engine import _import_compop
+from gpu_dmrg.state import Mps
+from gpu_dmrg.state import ci as ci_to_mps
 from gpu_dmrg_scf import DMRGCI
 from pyscf import ao2mo, ci, fci, gto, lib, scf
 from pyscf.fci import direct_spin1

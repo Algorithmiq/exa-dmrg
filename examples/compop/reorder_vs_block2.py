@@ -1,6 +1,6 @@
 """Validating the orbital-reordering pieces against Block2, one layer at a time.
 
-This is the harness behind `DMRGCI.reorder` (`python/gpu_dmrg/utils.py`, documented in `docs/pyscf.qmd`).
+This is the harness behind `DMRGCI.reorder` (`python/gpu_dmrg/reorder.py`, documented in `docs/pyscf.qmd`).
 Three things have to be right before an ordering is worth trusting, and they are checked in this
 order because each one is only meaningful if the previous one held:
 
@@ -50,14 +50,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.p
 # The functions under test, imported from where the solver uses them rather than copied here —
 # a harness that validates a copy proves nothing about what ships. `python/` is added to the
 # path above so no PYTHONPATH juggling is needed beyond the one for `_compop`.
-from gpu_dmrg.utils import (
+from gpu_dmrg.reorder import (
     exchange_interaction_matrix,
     fiedler_order,
 )
-from gpu_dmrg.utils import (
+from gpu_dmrg.reorder import (
     ordering_cost as cost,
 )
-from gpu_dmrg.utils import (
+from gpu_dmrg.reorder import (
     reorder_integrals as reorder,
 )
 

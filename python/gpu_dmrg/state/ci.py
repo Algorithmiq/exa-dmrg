@@ -72,7 +72,7 @@ __all__ = [
 ]
 
 # The shapes this module passes around, named once so the signatures here and the ones in
-# `ci_guess` and `scf` say the same thing. `Dets` is either encoding `as_dets` accepts, which
+# `pyscf.guess` and `pyscf.fcisolver` say the same thing. `Dets` is either encoding `as_dets` accepts, which
 # is the whole point of that function -- see the module docstring.
 QN = tuple[int, int]  # (N, 2Sz)
 DetList = list[tuple[tuple[int, int], float]]  # [((alpha_str, beta_str), coeff), ...]
@@ -193,7 +193,7 @@ def interleave_sign(occ: np.ndarray, xp: ModuleType = np) -> np.ndarray:
 
     Takes ``occ``, an (ndet, ncas) array of 0/1/2/3, and returns an (ndet,) array of +-1. Its own
     inverse, so the same call converts either way -- `ci_encoding` applies it going in and
-    `mps_to_fcivec` and `mps_dets` apply it coming out. `xp` is numpy, or cupy for device arrays.
+    `mps_to_fcivec` and `state.dets` apply it coming out. `xp` is numpy, or cupy for device arrays.
     """
     occ = xp.asarray(occ, dtype=np.uint8)
     a, b = occ & 1, occ >> 1
@@ -212,7 +212,7 @@ def relabel_sign(occ_site: np.ndarray, order: Sequence[int] | np.ndarray, xp: Mo
         occ_site  (ndet, norb) occupations in site order, site 0 first
         order     site k holds original orbital ``order[k]``, the fcisolver's ``_order``
 
-    The same sign converts either way: `reorder_dets` applies it going in, `mps_dets` coming out.
+    The same sign converts either way: `reorder_dets` applies it going in, `state.dets` coming out.
 
     Counted per spin channel separately, because the coefficients are in PySCF's convention,
     where the determinant is every alpha creation operator and then every beta one. Sorting each
@@ -1009,7 +1009,7 @@ if __name__ == "__main__":
     # And the reordering sign, which is the other convention that fails silently: permuting the
     # determinants and permuting them back has to return the input exactly.
     order = np.array([2, 0, 5, 1, 4, 3])
-    from .utils import invert_order as _inv
+    from ..reorder import invert_order as _inv
 
     back = reorder_dets(reorder_dets(dets, order), _inv(order))
     print("reorder round trip exact:", sorted(back) == sorted(dets))  # noqa: T201

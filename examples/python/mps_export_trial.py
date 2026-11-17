@@ -5,7 +5,7 @@ session from that file — first on the same Hamiltonian, then on a rotated one,
 CASSCF macroiteration case. Only the isometries travel: the renormalized operator blocks were
 built against the old integrals and are always rebuilt.
 
-The file is `mps_io`'s block-sparse format, through `Mps`: charge-allowed blocks plus the bond
+The file is `gpu_dmrg.state.io`'s block-sparse format, through `Mps`: charge-allowed blocks plus the bond
 quantum-number tables, ~10% of the dense elements. What travels is the environment basis, so the
 loaded `Mps` reports `origin='engine-env'` and refuses to be measured — see
 `mps/02-state_or_isometries.py`.
@@ -32,8 +32,8 @@ import numpy
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
 
-from gpu_dmrg.mps_state import Mps
-from gpu_dmrg.utils import _import_compop
+from gpu_dmrg._engine import _import_compop
+from gpu_dmrg.state import Mps
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
 NCAS, NELECAS, DIST = 8, 8, 1.6

@@ -1,11 +1,11 @@
 """`Mps` -- a matrix product state with (N, 2Sz) bond labels, and the conversions on it.
 
-One object instead of a `(tensors, bond_qs)` pair and a handful of free functions. `mps_io` owns
-the file, `ci_to_mps` owns the CI conversion, and this is the interface over them.
+One object instead of a `(tensors, bond_qs)` pair and a handful of free functions. `state.io`
+owns the file, `state.ci` owns the CI conversion, and this is the interface over them.
 
-    from gpu_dmrg.mps_state import Mps
+    from gpu_dmrg.state import Mps
 
-    Mps.from_ci(dets, norb)              a determinant list (`ci_to_mps.cisd_dets`, an SCI code)
+    Mps.from_ci(dets, norb)              a determinant list (`state.ci.cisd_dets`, an SCI code)
     Mps.from_engine(drv)                 the engine's retained state, centre included
     Mps.from_isometries(iso, norb)       `Dmrg.export_isometries()`'s triples: a basis, not a state
     Mps.load(path)                       a file
@@ -37,16 +37,18 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from . import ci_to_mps, mps_dets, mps_io
-from .ci_to_mps import QN, Dets, Isometries
-from .mps_io import BondQs, Tensors
+from . import ci as ci_to_mps
+from . import dets as mps_dets
+from . import io as mps_io
+from .ci import QN, Dets, Isometries
+from .io import BondQs, Tensors
 
 if TYPE_CHECKING:  # pragma: no cover
     from mpi4py.MPI import Comm
     from quimb.tensor import MatrixProductState
 
 # The engine handle: a nanobind class out of the CMake-built `_compop`, a build artifact and
-# so not importable at type-check time either. Same reasoning as `Session` in scf.py.
+# so not importable at type-check time either. Same reasoning as `Session` in pyscf/fcisolver.py.
 Session = Any
 
 __all__ = ["CI", "ENGINE", "ENGINE_ENV", "Mps"]
@@ -464,13 +466,13 @@ class Mps:
         ``other`` is an `Mps`, a `Dmrg`, or an ``export_state()`` dict. On the current device
         when there is one, ``gpu=False`` for the host. Signed and not normalized.
         """
-        from .utils import _import_compop
+        from .._engine import _import_compop
 
         return float(_import_compop().overlap(self, other, gpu=gpu))
 
     def to_quimb(self) -> MatrixProductState:
         """A `quimb.tensor.MatrixProductState` of symmray fermionic arrays (`mps_quimb`)."""
-        from . import mps_quimb
+        from . import quimb as mps_quimb
 
         self._require_complete("to_quimb")
         return mps_quimb.to_quimb(self.tensors, self.bond_qs)
@@ -478,7 +480,7 @@ class Mps:
     @classmethod
     def from_quimb(cls, mps: MatrixProductState, **meta: Any) -> Mps:
         """Back from `to_quimb`, bonds in symmray's charge order."""
-        from . import mps_quimb
+        from . import quimb as mps_quimb
 
         tensors, bond_qs = mps_quimb.from_quimb(mps)
         meta.setdefault("n_elec", bond_qs[0][0][0])

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-"""A converged MPS -> its leading determinants. The return leg of `ci_to_mps`'s pipeline.
+"""A converged MPS -> its leading determinants. The return leg of `state.ci`'s pipeline.
 
-    from gpu_dmrg.mps_state import Mps
+    from gpu_dmrg.state import Mps
     occ, coeff = Mps.load('n2.mps.npz').dets(coeff_cutoff=1e-3)
 
 `occ` is an (ndet, norb) uint8 array of 0/1/2/3, `coeff` the coefficients in PySCF's convention,
@@ -20,7 +20,7 @@ determinant of any size comes back exactly.
 A prefix leaves a vector `v` on the open bond. On a right-canonical MPS everything below is
 orthonormal, so the weight of all completions of that prefix is exactly ``||v||^2`` and ``||v||``
 bounds each one's ``|coeff|``. Pruning at ``||v|| <= coeff_cutoff`` therefore drops nothing above
-it. `Mps` keeps it right-canonical; `ci_to_mps.mps_canonical_error` checks one that was
+it. `Mps` keeps it right-canonical; `state.ci.mps_canonical_error` checks one that was
 built by hand.
 
 Keeping the procedure named sampling after block2, though nothing is drawn at random. block2's
@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
 
-from .ci_to_mps import QLOC, QN, _occ_from_strings, _strings_from_occ, interleave_sign, relabel_sign
+from .ci import QLOC, QN, _occ_from_strings, _strings_from_occ, interleave_sign, relabel_sign
 
 if TYPE_CHECKING:
     from mpi4py.MPI import Comm
@@ -766,7 +766,7 @@ def _decode_array(arr: np.ndarray, norb: int) -> np.ndarray:
 
 
 def _from_bits(alpha: Sequence[int], beta: Sequence[int], norb: int) -> np.ndarray:
-    """Alpha and beta bit strings -> 0/1/2/3 occupations, through `ci_to_mps`' own unpacker."""
+    """Alpha and beta bit strings -> 0/1/2/3 occupations, through `state.ci`'s own unpacker."""
     return _occ_from_strings(alpha, norb, "alpha") | (_occ_from_strings(beta, norb, "beta") << 1)
 
 
@@ -1543,7 +1543,7 @@ def _to_orbital_order(occ: np.ndarray, coeff: np.ndarray, order: Order) -> tuple
 def _bitstrings(occ: np.ndarray) -> list[int]:
     """(ndet, norb) of 0/1/2/3 -> one int per determinant, alpha bits then beta bits.
 
-    Packs through `ci_to_mps`' own packer, so the two cannot disagree about bit order at width.
+    Packs through `state.ci`'s own packer, so the two cannot disagree about bit order at width.
     """
     norb = occ.shape[1]
     alpha = _strings_from_occ(occ & 1)

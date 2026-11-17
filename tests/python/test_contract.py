@@ -35,6 +35,7 @@ from unittest import mock
 
 import gpu_dmrg_scf
 import numpy
+from gpu_dmrg.pyscf import fcisolver, sync
 from gpu_dmrg_scf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
@@ -444,7 +445,7 @@ class DeviceResolution(unittest.TestCase):
         """The whole node is visible, so the local rank is the card to take."""
         with (
             mock.patch.dict(os.environ, {"OMPI_COMM_WORLD_LOCAL_RANK": "3"}),
-            mock.patch.object(gpu_dmrg_scf, "cuda_device_count", return_value=4),
+            mock.patch.object(fcisolver, "cuda_device_count", return_value=4),
         ):
             self.assertEqual(DMRGCI().resolved_gpu_device(), 3)
 
@@ -453,7 +454,7 @@ class DeviceResolution(unittest.TestCase):
         local rank is an ordinal that does not exist."""
         with (
             mock.patch.dict(os.environ, {"OMPI_COMM_WORLD_LOCAL_RANK": "3"}),
-            mock.patch.object(gpu_dmrg_scf, "cuda_device_count", return_value=1),
+            mock.patch.object(fcisolver, "cuda_device_count", return_value=1),
         ):
             self.assertEqual(DMRGCI().resolved_gpu_device(), 0)
 
@@ -462,7 +463,7 @@ class DeviceResolution(unittest.TestCase):
         decision, and one visible card must not rewrite it to 0."""
         with (
             mock.patch.dict(os.environ, {"OMPI_COMM_WORLD_LOCAL_RANK": "3"}),
-            mock.patch.object(gpu_dmrg_scf, "cuda_device_count", return_value=1),
+            mock.patch.object(fcisolver, "cuda_device_count", return_value=1),
         ):
             self.assertEqual(DMRGCI(gpu_device=1).resolved_gpu_device(), 1)
             self.assertEqual(DMRGCI(gpu_device=1)._engine_kwargs()["gpu_device"], 1)
@@ -704,7 +705,7 @@ class SyncHooksFollowACopy(unittest.TestCase):
         scan.verbose = 0
         scan.e_tot = scan.e_cas = 0.0  # set by a solve; the original's stay None
         synced = []
-        with mock.patch.object(gpu_dmrg_scf, "sync_orbitals", side_effect=synced.append):
+        with mock.patch.object(sync, "sync_orbitals", side_effect=synced.append):
             scan._finalize()
         self.assertEqual(len(synced), 1)
         self.assertIs(synced[0], scan)
