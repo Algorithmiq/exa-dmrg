@@ -44,6 +44,10 @@ const char* comm_label_top(); // innermost active label, nullptr when none
 // exposed/hidden split exists to measure.
 bool comm_skew_probe();
 
+// Collective trace for comparing two runs: with DMRG_QOPS_COLL_TRACE=<dir>, every collective call
+// appends "<function> <bytes>" to <dir>/coll.<rank>.txt in call order.
+void comm_trace(const char* what, std::size_t bytes);
+
 int comm_ledger_size();
 void comm_ledger_row(int i,
                      const char** name,

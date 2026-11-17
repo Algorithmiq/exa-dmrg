@@ -75,6 +75,18 @@ const char* comm_label_top() {
     return g_stack.empty() ? rss_phase_top() : g_stack.back();
 }
 
+void comm_trace(const char* what, std::size_t bytes) {
+    static std::FILE* f = []() -> std::FILE* {
+        const char* dir = std::getenv("DMRG_QOPS_COLL_TRACE");
+        if (!dir || !*dir)
+            return nullptr;
+        const std::string path = std::string(dir) + "/coll." + std::to_string(qops_mpi().rank) + ".txt";
+        return std::fopen(path.c_str(), "w");
+    }();
+    if (f)
+        std::fprintf(f, "%s %zu\n", what, bytes);
+}
+
 int comm_ledger_size() {
     return static_cast<int>(g_led.size());
 }

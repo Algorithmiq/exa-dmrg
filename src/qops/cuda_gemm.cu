@@ -213,6 +213,7 @@ bool qops_nccl_node_available() {
 void gpu_bcast_region_node(double* d_region, std::size_t n) {
     if (!g_nccl_node || n == 0)
         return;
+    comm_trace(__func__, n * sizeof(double));
     // The second half of a directed completion: the owner's node leader hands the result to its
     // local peers. Charged separately so the directed path's node-local cost is visible next to the
     // inter-node reduce it replaces.
@@ -294,7 +295,8 @@ void region_host_staged(double* d_region, std::size_t n, Op&& op) {
 struct CommTime {
     std::size_t bytes;
     double skew = 0.0, t0 = 0.0;
-    explicit CommTime(std::size_t b) : bytes(b) {
+    explicit CommTime(const char* what, std::size_t b) : bytes(b) {
+        comm_trace(what, b);
         if (comm_skew_probe()) {
             const double s0 = gemm_now();
             qops_barrier();
@@ -316,7 +318,7 @@ struct CommTime {
 void gpu_allreduce_region(double* d_region, std::size_t n) {
     if (qops_mpi().size <= 1 || n == 0)
         return;
-    CommTime _ct(n * sizeof(double));
+    CommTime _ct(__func__, n * sizeof(double));
 #ifdef QOPS_USE_NCCL
     if (qops_nccl_available()) {
         // NCCL counts are size_t; a single all-reduce (well under any practical limit). Default
@@ -349,7 +351,7 @@ void gpu_reduce_scatter_region(const double* d_send, double* d_recv, std::size_t
                        "D2D reduce-scatter singleton");
         return;
     }
-    CommTime _ct(n_loc * sizeof(double));
+    CommTime _ct(__func__, n_loc * sizeof(double));
 #ifdef QOPS_USE_NCCL
     if (qops_nccl_available()) {
         check_nccl(ncclReduceScatter(d_send, d_recv, n_loc, ncclDouble, ncclSum, g_nccl, 0), "ReduceScatter");
@@ -384,7 +386,7 @@ void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_lo
                        "D2D allgather singleton");
         return;
     }
-    CommTime _ct(n_loc * sizeof(double));
+    CommTime _ct(__func__, n_loc * sizeof(double));
 #ifdef QOPS_USE_NCCL
     if (qops_nccl_available()) {
         check_nccl(ncclAllGather(d_send, d_recv, n_loc, ncclDouble, g_nccl, 0), "AllGather");
@@ -452,6 +454,7 @@ const char* g_red_lbl[kMaxInflight] = {};
 int gpu_reduce_region_begin(double* d_region, std::size_t n, int root) {
     if (qops_mpi().size <= 1 || n == 0)
         return -1;
+    comm_trace(__func__, n * sizeof(double));
 #ifdef QOPS_USE_NCCL
     if (qops_nccl_available()) {
         ensure_red_stream();
@@ -485,6 +488,7 @@ int gpu_reduce_region_begin(double* d_region, std::size_t n, int root) {
 int gpu_allreduce_region_begin(double* d_region, std::size_t n) {
     if (qops_mpi().size <= 1 || n == 0)
         return -1;
+    comm_trace(__func__, n * sizeof(double));
 #ifdef QOPS_USE_NCCL
     if (qops_nccl_available()) {
         ensure_red_stream();
@@ -795,7 +799,7 @@ void gpu_bcast_region(double* d_region, std::size_t n, int root) {
         return;
     g_bcast_bytes += static_cast<double>(n) * sizeof(double);
     ++g_bcast_calls;
-    CommTime _ct(n * sizeof(double));
+    CommTime _ct(__func__, n * sizeof(double));
 #ifdef QOPS_USE_NCCL
     if (qops_nccl_available()) {
         check_nccl(ncclBroadcast(d_region, d_region, n, ncclDouble, root, g_nccl, 0), "Broadcast");
@@ -990,6 +994,7 @@ bool g_cd_pending = false;
 bool gpu_cd_allreduce_begin(double* d_region, std::size_t n) {
     if (qops_mpi().size <= 1 || n == 0)
         return false;
+    comm_trace(__func__, n * sizeof(double));
 #ifdef QOPS_USE_NCCL
     if (qops_nccl_available()) {
         ensure_red_stream();

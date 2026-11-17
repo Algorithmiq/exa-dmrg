@@ -29,7 +29,8 @@ namespace {
 struct MpiCommTime {
     std::size_t bytes;
     double skew = 0.0, t0 = 0.0;
-    explicit MpiCommTime(std::size_t b, MPI_Comm comm) : bytes(b) {
+    explicit MpiCommTime(const char* what, std::size_t b, MPI_Comm comm) : bytes(b) {
+        comm_trace(what, b);
         if (comm_skew_probe()) {
             const double s0 = cprof_now();
             MPI_Barrier(comm);
@@ -216,7 +217,7 @@ void qops_owner_map_setup(int n_orb, int mode, double s_weight) {
 void qops_allreduce_sum(double* data, std::size_t n) {
     if (qops_mpi().size <= 1)
         return;
-    MpiCommTime _ct(n * sizeof(double), g_comm);
+    MpiCommTime _ct(__func__, n * sizeof(double), g_comm);
     const std::size_t CH = 1u << 30; // MPI counts are int — chunk far below INT_MAX
     for (std::size_t off = 0; off < n; off += CH) {
         const int cnt = static_cast<int>(std::min(CH, n - off));
@@ -263,7 +264,7 @@ int qops_node_local_size() {
 void qops_reduce_doubles(double* data, std::size_t n, int root) {
     if (qops_mpi().size <= 1)
         return;
-    MpiCommTime _ct(n * sizeof(double), g_comm);
+    MpiCommTime _ct(__func__, n * sizeof(double), g_comm);
     const std::size_t CH = 1u << 30; // MPI counts are int — chunk far below INT_MAX
     for (std::size_t off = 0; off < n; off += CH) {
         const int cnt = static_cast<int>(std::min(CH, n - off));
@@ -282,7 +283,7 @@ void qops_reduce_scatter_doubles(const double* send, double* recv, std::size_t n
     }
     if (n_loc > static_cast<std::size_t>(INT_MAX))
         throw std::runtime_error("qops_reduce_scatter_doubles: block exceeds the MPI int count");
-    MpiCommTime _ct(n_loc * sizeof(double), g_comm);
+    MpiCommTime _ct(__func__, n_loc * sizeof(double), g_comm);
     MPI_Reduce_scatter_block(send, recv, static_cast<int>(n_loc), MPI_DOUBLE, MPI_SUM, g_comm);
 }
 
@@ -294,7 +295,7 @@ void qops_allgather_doubles(const double* send, double* recv, std::size_t n_loc)
     }
     if (n_loc > static_cast<std::size_t>(INT_MAX))
         throw std::runtime_error("qops_allgather_doubles: block exceeds the MPI int count");
-    MpiCommTime _ct(n_loc * sizeof(double), g_comm);
+    MpiCommTime _ct(__func__, n_loc * sizeof(double), g_comm);
     MPI_Allgather(send, static_cast<int>(n_loc), MPI_DOUBLE, recv, static_cast<int>(n_loc), MPI_DOUBLE, g_comm);
 }
 
@@ -304,50 +305,55 @@ void qops_gather_double(const double* send, int n, double* recv, int root) {
             recv[i] = send[i];
         return;
     }
+    comm_trace(__func__, static_cast<std::size_t>(n) * sizeof(double));
     MPI_Gather(send, n, MPI_DOUBLE, recv, n, MPI_DOUBLE, root, g_comm);
 }
 
 void qops_allreduce_min(int& v) {
     if (qops_mpi().size <= 1)
         return;
-    MpiCommTime _ct(sizeof v, g_comm); // a decision vote: its cost is the wait, not the bytes
+    MpiCommTime _ct(__func__, sizeof v, g_comm); // a decision vote: its cost is the wait, not the bytes
     MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MIN, g_comm);
 }
 
 void qops_allreduce_min(double& v) {
     if (qops_mpi().size <= 1)
         return;
-    MpiCommTime _ct(sizeof v, g_comm);
+    MpiCommTime _ct(__func__, sizeof v, g_comm);
     MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_DOUBLE, MPI_MIN, g_comm);
 }
 
 void qops_barrier() {
-    if (qops_mpi().size > 1)
-        MPI_Barrier(g_comm);
+    if (qops_mpi().size <= 1)
+        return;
+    comm_trace(__func__, 0);
+    MPI_Barrier(g_comm);
 }
 
 void qops_allreduce_max_doubles(double* data, std::size_t n) {
     if (qops_mpi().size <= 1 || n == 0)
         return;
+    comm_trace(__func__, n * sizeof(double));
     MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MAX, g_comm);
 }
 void qops_allreduce_min_doubles(double* data, std::size_t n) {
     if (qops_mpi().size <= 1 || n == 0)
         return;
+    comm_trace(__func__, n * sizeof(double));
     MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MIN, g_comm);
 }
 
 void qops_allreduce_max(int& v) {
     if (qops_mpi().size <= 1)
         return;
-    MpiCommTime _ct(sizeof v, g_comm);
+    MpiCommTime _ct(__func__, sizeof v, g_comm);
     MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MAX, g_comm);
 }
 
 bool qops_all_agree_u64(unsigned long long v) {
     if (qops_mpi().size <= 1)
         return true;
-    MpiCommTime _ct(sizeof v, g_comm); // structure agreement ahead of a flat reduction
+    MpiCommTime _ct(__func__, sizeof v, g_comm); // structure agreement ahead of a flat reduction
     unsigned long long mn = v, mx = v;
     MPI_Allreduce(MPI_IN_PLACE, &mn, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN, g_comm);
     MPI_Allreduce(MPI_IN_PLACE, &mx, 1, MPI_UNSIGNED_LONG_LONG, MPI_MAX, g_comm);
@@ -357,7 +363,7 @@ bool qops_all_agree_u64(unsigned long long v) {
 void qops_bcast_bytes(void* data, std::size_t bytes, int root) {
     if (qops_mpi().size <= 1)
         return;
-    MpiCommTime _ct(bytes, g_comm);
+    MpiCommTime _ct(__func__, bytes, g_comm);
     char* p = static_cast<char*>(data);
     const std::size_t CH = 1u << 30;
     for (std::size_t off = 0; off < bytes; off += CH) {
@@ -367,8 +373,10 @@ void qops_bcast_bytes(void* data, std::size_t bytes, int root) {
 }
 
 void qops_bcast_double(double& v, int root) {
-    if (qops_mpi().size > 1)
-        MPI_Bcast(&v, 1, MPI_DOUBLE, root, g_comm);
+    if (qops_mpi().size <= 1)
+        return;
+    comm_trace(__func__, sizeof v);
+    MPI_Bcast(&v, 1, MPI_DOUBLE, root, g_comm);
 }
 
 void qops_nccl_bootstrap() {
