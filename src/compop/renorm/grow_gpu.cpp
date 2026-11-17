@@ -1,7 +1,7 @@
 // Device-resident GPU grow: the forming recipes (comp-S / folded-H / normal cre-A-B as
 // SContrib reductions over the stored compop), the reduce-only builders (test gates), and the
 // fused form+project executor (form_and_project_facs_gpu) behind the unified entry points
-// form_project_all_sys/env_gpu that the GPU grow (compop.cpp) calls.
+// form_project_all_sys/env_gpu that the GPU grow (renorm_block.cpp) calls.
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/core/symmetry.hpp"
@@ -32,9 +32,14 @@
 #include "compop/util/config.hpp" // compop_cfg — grow_res_chunk_doubles / ab_stash_doubles
 #include "compop/util/cprof.hpp"
 // (compop/config.hpp arrives via dotblocks_internal/config includes below)
-#include "compop/backend/cuda_gemm.hpp"
+#include "compop/algebra/resident_exec.hpp"
+#include "compop/backend/device.hpp"
+#include "compop/backend/kernels.hpp"
+#include "compop/backend/transfer.hpp"
+#include "compop/comm/device_coll.hpp"
 #include "compop/decimate/renorm_bs.hpp" // BlockC
 #include "compop/matvec/cuda_comp.hpp"   // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
+#include "compop/store/residency.hpp"
 
 namespace compop {
 

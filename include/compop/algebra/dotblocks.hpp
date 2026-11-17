@@ -20,7 +20,7 @@
 
 namespace compop {
 
-class GpuBondCtx; // per-bond device-resident operator context (defined in compop/cuda_gemm.hpp)
+class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 
 // A single (block ⊗ dot) factor of an operator: O += coeff · kron(block, dot) (for
 // the system, dot is the least-significant factor; for the environment, most-
@@ -126,7 +126,7 @@ OpStore<std::array<int, 4>> form_comp_Q(const RenormBlock& X, const Integrals& i
 // ctx (optional): a per-bond device-resident context holding the block's A,B qop blocks (uploaded once).
 // When given, the W·Astack executor REFERENCES the resident A,B blocks instead of re-uploading them on
 // each of the 8 (P/Q × s,t) calls — the paper Fig. 1c "operators resident, form intermediates on GPU"
-// upload amortization. Bit-identical to ctx=nullptr (reference-only). See GpuBondCtx in cuda_gemm.hpp.
+// upload amortization. Bit-identical to ctx=nullptr (reference-only). See GpuBondCtx in store/residency.hpp.
 OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                                             const Integrals& ints,
                                             const std::vector<int>& externals,

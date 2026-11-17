@@ -10,8 +10,8 @@
 #include <unordered_map>
 
 #include <cstdio>
-#include "compop/backend/cuda_gemm.hpp"
 #include "compop/backend/cuda_runtime.hpp"
+#include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"

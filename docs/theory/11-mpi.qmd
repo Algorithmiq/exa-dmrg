@@ -140,7 +140,7 @@ pointers).
 [`src/compop/comm/mpi.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/comm/mpi.cpp)
 implements the host collectives (`compop_allreduce_sum` and relatives, all chunked below the
 MPI 32-bit count limit) and the NCCL bootstrap (`compop_nccl_bootstrap`);
-[`src/compop/backend/cuda_gemm.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/cuda_gemm.cu)
+[`src/compop/comm/device_coll.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/comm/device_coll.cu)
 implements the device paths (`gpu_allreduce_region`, `gpu_bcast_region`,
 `gpu_allreduce_host_region`). MPI is initialized lazily and only finalized if the engine
 initialized it — under mpi4py the host application owns both.
@@ -169,6 +169,6 @@ collective on it.
 | grow distribution | — | `filter_sh_recipe`, `allreduce_grow_sh`, owned-pair output filter | `src/compop/renorm/grow_gpu.cpp`, `src/compop/store/renorm_block.cpp` |
 | Δq-region reduce | — | `comp_S_region_reduce`, region paths in `form_comp_P/Q_gpu` | `src/compop/renorm/grow_gpu.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
 | distributed decimation | — | sector owners + share in `decimate_core` | `src/compop/decimate/renorm_bs.cpp` |
-| NCCL bootstrap + transports | — | `compop_nccl_bootstrap`, `gpu_allreduce_region` / `_host_region` | `src/compop/comm/mpi.cpp`, `src/compop/backend/cuda_gemm.cu` |
+| NCCL bootstrap + transports | — | `compop_nccl_bootstrap`, `gpu_allreduce_region` / `_host_region` | `src/compop/comm/mpi.cpp`, `src/compop/comm/device_coll.cu` |
 | config broadcast | — | payload broadcast in `run_dmrg` | `src/compop/sweep/driver.cpp` |
 | Python surface | — | `comm=` / `gpu_device=` kwargs | `src/compop/api/bindings.cpp` |

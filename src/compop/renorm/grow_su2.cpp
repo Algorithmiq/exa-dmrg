@@ -10,10 +10,10 @@
 #include <unordered_map>
 
 #include "compop/algebra/dotblocks_internal.hpp"
-#include "compop/backend/cuda_gemm.hpp" // GpuBondCtx — X's operators resident across the grow's batches
 #include "compop/core/explicit_su2.hpp"
 #include "compop/core/site_su2.hpp"
 #include "compop/core/symmetry.hpp"
+#include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 
 namespace compop {

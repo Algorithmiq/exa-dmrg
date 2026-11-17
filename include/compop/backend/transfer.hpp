@@ -1,0 +1,79 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <vector>
+
+// Host-device and device-device transfers of regions: copies, the pinned download and upload
+// lanes, and the cached slab scratch.
+
+namespace compop {
+
+// Depth bound of the region pipelines (slab scratch slots and collective tickets alike).
+int gpu_region_max_inflight();
+
+// Owned-key download lane (see transfer.cu): pinned staging (grow-only), an asynchronous D2H
+// from a slab slot tagged with that slot, a stream-0 fence before the slot is written again, and
+// a drain before the host reads the staging.
+double* gpu_pinned_stage(std::size_t doubles);
+std::size_t gpu_pinned_stage_bytes();
+void gpu_region_download_async(double* host_pinned, const double* dev, std::size_t n, int slot);
+void gpu_region_slot_reuse_fence(int slot);
+
+// Staged upload lane: two pinned buffers of gpu_upload_stage_doubles() each. begin() orders the
+// lane after stream 0; stage(i) waits until buffer i's previous copy has left it and returns it;
+// issue(i, dev, n) copies its first n doubles to `dev`; drain() waits for every copy.
+std::size_t gpu_upload_stage_doubles();
+void gpu_upload_stage_begin();
+double* gpu_upload_stage(int i);
+void gpu_upload_stage_issue(int i, double* dev, std::size_t n);
+void gpu_upload_stage_drain();
+void gpu_region_download_drain();
+
+// Device-to-device gather: for each {dst_off, src_off, len} copy len doubles src+src_off →
+// dst+dst_off. Compacts this rank's OWNED P/Q output blocks out of the full reduced forming
+// region into a smaller resident region (F2: owned-only residency → VRAM/np in the matvec).
+void gpu_region_copy(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs);
+
+// Plain D2H copy of a device region (n doubles) into a host buffer — the matvec-S device-region
+// reduce downloads the reduced full S back to host DotOps (§4.1-2). No-op / caller-zeroed without CUDA.
+void gpu_region_download(double* host, const double* dev, std::size_t n);
+
+// The H2D mirror of gpu_region_download: host -> cached pinned bounce (parallel copy-in) -> one
+// DMA per chunk into a resident region; pageable direct when pinning is unavailable.
+void gpu_region_upload(double* dev, const double* host, std::size_t n);
+
+// Cached, ZEROED device scratch region of n doubles (process lifetime, grow-only — like the
+// executor pools). The matvec-S region reduce needs a fresh zeroed region EVERY bond; a per-call
+// cudaMalloc/cudaFree pair costs tens of ms each (Free device-syncs) — the cached buffer reduces
+// that to one cudaMemset. Contents are invalidated by the next call. Throws without CUDA.
+double* gpu_region_scratch(std::size_t n);
+
+// Same cache, two independent slots (the compS slab pipeline's ping-pong: slab k+1 forms into
+// one while slab k reduces out of the other). Slot 0 IS gpu_region_scratch's buffer.
+double* gpu_region_scratch_slot(std::size_t n, int slot);
+
+// Host seconds spent (re)allocating the region scratch slots so far (cudaFree + cudaMalloc, which
+// wait for the device to drain).
+double gpu_region_scratch_alloc_seconds();
+
+// Release the cached region scratch when it grew past keep_bytes (0 = always release). The cache
+// avoids per-bond cudaMalloc churn for the ~GB comp-S regions — but the P/Q forming regions at a
+// CN bond reach tens of GB, and RETAINING that through the rest of the sweep starves the
+// matvec/Davidson of VRAM (the BD=3000 OOM). Callers trim right after the monster use; a later
+// small region simply re-allocates.
+void gpu_region_scratch_trim(std::size_t keep_bytes);
+
+// VRAM accounting (0 without CUDA): the process-lifetime forming scratch (gpu_region_scratch) and
+// the host-collective staging buffer. Both live OUTSIDE the executor pool, so the [vram] pool-peak
+// misses them — the per-bond [vram2] breakdown reports them to attribute the non-pool footprint.
+std::size_t gpu_region_scratch_bytes();
+std::size_t gpu_hr_staging_bytes();
+
+// Strided D2H of a square device block's diagonal (len doubles) — the Q diag for the shells.
+void gpu_download_diag(const double* dev_block, int len, int cols, double* host_diag);
+
+// Plain H2D into a device region at an offset (doubles) — the hydration's owner-slot fill.
+void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size_t n);
+
+} // namespace compop

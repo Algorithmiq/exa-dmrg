@@ -14,8 +14,10 @@
 // and Krylov broadcast they replace, and the all-gather also guarantees the lockstep the
 // broadcast would provide: every rank contributes its own slice and receives the identical
 // concatenation.
-#include "compop/backend/cuda_gemm.hpp" // gpu_reduce_scatter_region / gpu_allgather_region — device collectives
+#include "compop/backend/transfer.hpp"
+#include "compop/comm/device_coll.hpp"
 #include "compop/matvec/cuda_comp.hpp"
+#include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp" // CProfScope — attribute the two per-iteration device collectives
 

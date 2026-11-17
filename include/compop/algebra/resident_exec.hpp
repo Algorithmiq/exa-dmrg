@@ -1,0 +1,92 @@
+#pragma once
+
+#include <array>
+#include <utility>
+#include <vector>
+
+// The device-resident executor: batched GEMMs on uploaded or resident operators with weighted
+// reductions, keep and route sinks (the grow's forming and projection, the RDM sandwiches).
+
+namespace compop {
+
+class GpuBondCtx;
+
+// One GEMM of a DEVICE-RESIDENT batch: C = op(A)·op(B) (+= if beta=1),
+// alpha=1. Operands live in TWO resident pools — pool 0 = `op` (the uploaded-once distinct operator
+// blocks, ONE copy each; read-only) and pool 1 = `res` (the result blocks, re-readable as inputs for
+// chained stages). A/B name their block by (pool, index); C writes res[c_idx]. NO per-GEMM operand
+// copy/packing: many GEMMs may point at the SAME resident block → VRAM = Σ distinct op blocks + Σ res
+// blocks, nothing else (per-term coefficients belong in the caller's reduction, not scaled operands).
+// Each resident block is stored row-major as its natural rows×cols (ld = its column count: A's ld =
+// transA?m:k, B's ld = transB?k:n, C's ld = n). GEMMs of the same `color` have pairwise-disjoint C and
+// run as ONE cublasDgemmBatched (pointer arrays); colors run in ascending order so cross-color beta=1
+// accumulation is ordered/safe (≥2 GEMMs into one res block must use distinct colors with beta=1).
+struct ResidentGemm {
+    bool transA = false, transB = false;
+    int m = 0, n = 0, k = 0;
+    int a_pool = 0, a_idx = 0; // pool: 0 = op (read-only), 1 = res
+    int b_pool = 0, b_idx = 0;
+    int c_idx = 0;     // into res (output pool)
+    double beta = 0.0; // 0 overwrite, 1 accumulate
+    int color = 0;
+};
+
+// One weighted reduction: out[dst] += weight · res[src] (element-wise; src/dst blocks same length).
+// Several reds may target the same `out` block (atomicAdd) — the ζ-reduction (the per-term
+// coefficients live HERE, so the GEMMs run alpha=1 on the shared resident operands). C†OC's
+// f.coeff·f.dot(a,b) weights, or the matvec ζ.
+struct ResidentRed {
+    int res_src = 0; // index into the SOURCE pool (src_pool: 0=op, 1=res)
+    int out_idx = 0; // index into the out pool (the final accumulated block)
+    double weight = 1.0;
+    int src_pool = 1;       // 0 = op pool (read a stored operator directly), 1 = res pool (a GEMM result)
+    bool transpose = false; // out[r,c] += w·src[c,r] (for the complementary P = Σ w·A^T forming)
+    int rows = 0, cols = 0; // out block dims — required when transpose (else element-wise over the len)
+    // Element offset applied to the RESOLVED source pointer (op pool only). A stub source (A/B
+    // host-offload) has no host bytes to sub-point into — the pool entry carries the block's BASE
+    // ptr (ctx-resident) and the row-slice offset rides here instead.
+    long src_off = 0;
+};
+
+// Upload op_data (distinct blocks, op_size[i] doubles each) ONCE to the resident op pool; allocate the
+// res pool (res_size[j] doubles, zeroed); run `gemms` (pointer arrays into op/res, shape+color grouped
+// → cublasDgemmBatched). Then EITHER (reds empty) download res into `out`; OR run the weighted
+// reductions into an out pool (out_size[j] doubles, zeroed; out[r.out_idx] += r.weight·res[r.res_src])
+// and download THAT into `out`. res_src/out_idx blocks must share length. Throws without CUDA.
+// ctx (optional): for an op_data[i] whose host ptr is in the ctx, reference the ctx's resident device
+// block instead of uploading it (the shared per-bond compop). Blocks not in the ctx upload to
+// the op pool as usual. Bit-identical to ctx=nullptr.
+// pre_reds (optional, the FORM-on-GPU fusion): weighted reductions run BEFORE the GEMMs that write into
+// the RES pool (res[pre.out_idx] += pre.weight·op_or_res[pre.res_src]) — i.e. they FORM intermediate res
+// blocks (e.g. the complementary operators Σ_k coeff_k·src_k) that the GEMMs then consume as inputs
+// (a_pool/b_pool=1), so a formed operator is projected without a host round-trip. Run after the res
+// memset, synced before the GEMMs. The caller must place formed blocks in res indices disjoint from the
+// GEMM outputs. Empty ⇒ unchanged behaviour.
+// keep_dev / keep (optional): after the final reduction, ACCUMULATE (atomicAdd) selected output
+// blocks into a caller-owned persistent device buffer — keep[i] = {out_idx, offset_doubles}. Lets the grow
+// stash the just-formed A,B outputs device-resident (for the complementary P,Q forming) without a host
+// round-trip; the accumulate is correct even if an output block spans chunks. No-op if keep_dev is null.
+void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
+                               const std::vector<int>& op_size,
+                               const std::vector<int>& res_size,
+                               const std::vector<ResidentGemm>& gemms,
+                               std::vector<std::vector<double>>& out,
+                               const std::vector<int>& out_size = {},
+                               const std::vector<ResidentRed>& reds = {},
+                               const GpuBondCtx* ctx = nullptr,
+                               const std::vector<ResidentRed>& pre_reds = {},
+                               double* keep_dev = nullptr,
+                               // keep entries: {out_idx, dst_off, height, src_pitch, dst_pitch}
+                               // (height=1 ⇒ contiguous copy of the whole out block; height>1 ⇒
+                               // STRIDED placement: row r of width out_size/height goes to
+                               // dst_off + r·dst_pitch — the resident wastack's oi-interleaving)
+                               const std::vector<std::array<long, 5>>& keep = {},
+                               bool keep_only = false, // true ⇒ resident outputs only (no D2H)
+                               // route (optional): {out_idx, device dst} — those output blocks are
+                               // ACCUMULATED device-side into dst (a pre-zeroed region; a key that
+                               // spans chunks sums up across calls) and EXCLUDED from the host
+                               // download, so a distributed completion can run on the device
+                               // (the grow's S/H) instead of the K·M² round-trip per bond.
+                               const std::vector<std::pair<int, double*>>* route = nullptr);
+
+} // namespace compop

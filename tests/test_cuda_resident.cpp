@@ -12,9 +12,10 @@
 #include <cstdio>
 #include <vector>
 
-#include "compop/backend/cuda_gemm.hpp"
+#include "compop/algebra/resident_exec.hpp"
 #include "compop/backend/cuda_runtime.hpp" // cuda_available
 #include "compop/core/matrix.hpp"
+#include "compop/store/residency.hpp"
 
 using namespace compop;
 

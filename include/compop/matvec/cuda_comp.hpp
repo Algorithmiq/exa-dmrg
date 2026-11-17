@@ -9,7 +9,7 @@
 
 namespace compop {
 
-class GpuBondCtx; // per-bond device-resident operator context (compop/cuda_gemm.hpp)
+class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 
 // Block-sparse matvec plan for the device executor: Ψ/σ and the stage intermediates U/V are
 // BLOCK-SPARSE (packed per (sector,sector) block) instead of dense per-term M_L×M_R — VRAM is

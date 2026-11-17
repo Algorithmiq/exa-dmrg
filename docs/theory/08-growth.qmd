@@ -106,7 +106,7 @@ assemble the unified recipe for all families, release the matvec's device pool
 `form_and_project_facs_gpu`: phase 1 builds each operator's sub-plans in parallel, phase 2
 packs them into budget-bounded chunks and executes them through the generic device-resident
 executor `gpu_resident_batched_gemm`
-([`src/compop/backend/cuda_gemm.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/cuda_gemm.cu))
+([`src/compop/algebra/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/resident_exec.cu))
 — `pre_reds` (forming) → colored GEMMs (projection) → `reds` (dot-weighted reduction), with
 the same deterministic grouped-reduction kernel as chapter 7. The drivers are
 `grow_renorm_bs_gpu` / `grow_renorm_left_bs_gpu`
@@ -232,7 +232,7 @@ superblocks. Single-orbital blocks start from `init_renorm_block`. A resumed ses
 | recipe contribution | @eq-recipe | `SContrib`, `DotIndex`, `BSBlock` | `src/compop/algebra/dotblocks_internal.hpp`, `src/compop/renorm/grow_gpu.cpp` |
 | family recipes | @eq-recipe | `comp_normal/S/H/PQ_recipe_{sys,env}` | `src/compop/renorm/grow_gpu.cpp` |
 | fused build+projection | @eq-fused | `form_project_all_{sys,env}_gpu`, `form_and_project_facs_gpu` | `src/compop/renorm/grow_gpu.cpp` |
-| device executor | — | `gpu_resident_batched_gemm`, `ResidentGemm`, `ResidentRed`, `GpuBondCtx` | `src/compop/backend/cuda_gemm.cu`, `include/compop/backend/cuda_gemm.hpp` |
+| device executor | — | `gpu_resident_batched_gemm`, `ResidentGemm`, `ResidentRed`, `GpuBondCtx` | `src/compop/algebra/resident_exec.cu`, `include/compop/store/residency.hpp` |
 | grow drivers | — | `grow_renorm_bs_gpu` / `_left_bs_gpu` (+ CPU and dense references) | `src/compop/store/renorm_block.cpp` |
 | P/Q forming | @eq-wastack | `form_comp_P/Q_gpu`, `wastack_gpu` | `src/compop/algebra/comp_pq_forming.cpp` |
 | decimation | chapter 3 | `decimate_sys_bs` / `decimate_env_bs`, `decimate_core`, `blockc_from_dense` | `src/compop/decimate/renorm_bs.cpp` |

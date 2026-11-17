@@ -365,7 +365,7 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X,
                                 const std::vector<int>& externals,
                                 const BlockC& C);
 
-class GpuBondCtx; // per-bond device-resident operator context (compop/cuda_gemm.hpp)
+class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 
 // GPU renormalization: same result as grow_renorm_bs / grow_renorm_left_bs, but ALL operator
 // families (cre/A/B + S + H) are formed directly from X's stored compop and projected in one

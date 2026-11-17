@@ -4,8 +4,9 @@
 #include <mpi-ext.h> // MPIX_Query_cuda_support (CUDA-aware detection)
 #endif
 
-#include "compop/backend/cuda_gemm.hpp" // compop_nccl_* — the NCCL comm bootstrapped over this communicator
-#include "compop/util/config.hpp"       // compop_cfg — device_mpi override
+#include "compop/backend/device.hpp"
+#include "compop/comm/device_coll.hpp"
+#include "compop/util/config.hpp" // compop_cfg — device_mpi override
 
 #include "compop/comm/mpi.hpp"
 
@@ -23,7 +24,7 @@
 
 namespace compop {
 namespace {
-// Ledger bracket for the host-side collectives. Mirrors the device-side one in cuda_gemm.cu: an
+// Ledger bracket for the host-side collectives. Mirrors the device-side one in device_coll.cu: an
 // optional rendezvous separates the wait for the latest rank from the transfer, and the whole call
 // is charged to the caller's label.
 struct MpiCommTime {

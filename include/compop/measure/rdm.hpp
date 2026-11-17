@@ -10,7 +10,7 @@
 //     beyond the state's own,
 //   · anything on the dots                  → exact site-matrix products.
 // Fermionic bookkeeping: the stored block operators carry their Jordan-Wigner strings INSIDE
-// the block (compop.hpp); the CROSS-factor strings are tracked explicitly — every elementary
+// the block (renorm_block.hpp); the CROSS-factor strings are tracked explicitly — every elementary
 // operator inserts a parity marker P on each factor left of its own, and normal-ordering the
 // per-factor sequences (P moved left past odd locals) yields the exact sign and a residual
 // P^k per factor, applied as a bra-sector parity at contraction time.

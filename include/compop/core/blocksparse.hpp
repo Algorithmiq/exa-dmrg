@@ -78,7 +78,7 @@ struct BlockSparseOp {
 // (sym_allows, common/symmetry.hpp); every such block is kept in full, all others are
 // structural zeros and dropped. An operator may carry several symmetries (e.g. the U(1) Q, whose
 // Coulomb and exchange parts shift S_z differently). braS/ketS are the sector ranges of O's
-// row/column basis. See op_sym() in compop.hpp for an operator family's symmetry.
+// row/column basis. See op_sym() in renorm_block.hpp for an operator family's symmetry.
 BlockSparseOp to_blocksparse(const DenseMatrix& O,
                              const std::vector<SecRange>& braS,
                              const std::vector<SecRange>& ketS,
@@ -131,7 +131,7 @@ BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<Se
 // (min(rows,cols) × 1 — the only host data any consumer reads from a shell: diagonal_bs), the
 // true dims move to vrows/vcols. The stub blocks keep UNIQUE allocations, so the device-resident
 // registry (GpuBondCtx::register_resident, keyed by host pointers) works on stubs. No-op for
-// shells and empty ops. The A/B host-offload (compop.hpp RenormBlock::ab_stub) is the writer.
+// shells and empty ops. The A/B host-offload (renorm_block.hpp RenormBlock::ab_stub) is the writer.
 void bs_to_stub(BlockSparseOp& op);
 // Structural stub of `op` (block keys, true dims, block diagonals — no full payload) WITHOUT
 // consuming `op`: for a caller that hands the payload ON instead of dropping it (the A/B spill

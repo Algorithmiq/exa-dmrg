@@ -2,7 +2,7 @@
 // (form_comp_P/Q — the oracle and no-CUDA fallback), the W·Astack batched-GEMM executor
 // (wastack_gpu) and its GPU entry points (form_comp_P/Q_gpu, incl. the device-resident
 // output mode). Consumers: the sweep driver (on-demand P/Q at the consuming bond) and the
-// GPU grow (compop.cpp, form_pq=true).
+// GPU grow (renorm_block.cpp, form_pq=true).
 #include "compop/algebra/dotblocks.hpp"
 
 #include <cstdint> // INT32_MAX — the executor descriptor guard
@@ -18,10 +18,14 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks_internal.hpp"
-#include "compop/backend/cuda_gemm.hpp"
+#include "compop/algebra/resident_exec.hpp"
+#include "compop/backend/device.hpp"
+#include "compop/backend/transfer.hpp"
+#include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"         // compop_pair_owner — the per-rank source split
 #include "compop/comm/mpi_ops.hpp"     // compop_allreduce_bsops — rank merge of the host partials
 #include "compop/matvec/cuda_comp.hpp" // gpu_bs_clean_free_bytes -- the piped slab-budget cap
+#include "compop/store/residency.hpp"
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // compop_cfg — formpq_resident / wastack_chunk_doubles
 #include "compop/util/cprof.hpp"

@@ -23,12 +23,14 @@
 
 #include <omp.h>
 
-#include "compop/algebra/dotblocks.hpp" // build_env_dotblocks / materialize_env / project_env_dotblocks (warm-up)
-#include "compop/api/session.hpp"       // SessionState — the keep-hook of the compute-then-measure flow
-#include "compop/backend/cuda_gemm.hpp"
+#include "compop/algebra/dotblocks.hpp"    // build_env_dotblocks / materialize_env / project_env_dotblocks (warm-up)
+#include "compop/api/session.hpp"          // SessionState — the keep-hook of the compute-then-measure flow
 #include "compop/backend/cuda_runtime.hpp" // cuda_available
-#include "compop/comm/mpi.hpp"             // communicator activation, σ-Allreduce, Ψ/options broadcast
-#include "compop/core/coupled.hpp"         // couple/coupled_labels — the dot-extended basis of a block
+#include "compop/backend/device.hpp"
+#include "compop/backend/transfer.hpp"
+#include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp"     // communicator activation, σ-Allreduce, Ψ/options broadcast
+#include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
 #include "compop/core/linalg.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/symmetry.hpp" // SymModeScope — the run's symmetry mode   // host RSS peak attribution (shared with comp apply_bs)
@@ -39,6 +41,7 @@
 #include "compop/store/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
 #include "compop/store/renorm_block.hpp"
+#include "compop/store/residency.hpp"
 #include "compop/store/serialize.hpp" // write/read_dotblockvec — the warm starts rank 0 hands to the others
 #include "compop/sweep/sweep_prof.hpp"
 #include "compop/sweep/sweep_su2.hpp" // the spin-adapted sweep driver
@@ -1302,7 +1305,7 @@ double run_dmrg(const FCIDUMP &fd,
     const SymModeScope sym_scope(opts.sym == SymMode::SU2 ? SymMode::SU2 : (fd.uhf ? SymMode::UHF_U1 : SymMode::U1));
     // Explicit CUDA device selection. Must precede the first CUDA call of the
     // process — the cuBLAS handle and the device pools pin the then-current
-    // device (see cuda_gemm.hpp).
+    // device (see backend/device.hpp).
     const bool mpi_gpu = opts.gpu && compop_mpi().size > 1;
     int no_device = 0;
     char msg[384] = "";

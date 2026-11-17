@@ -107,7 +107,13 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
   target_sources(compop PRIVATE src/compop/backend/cuda_runtime.cpp
-                                src/compop/backend/cuda_gemm.cu
+                                src/compop/backend/device.cu
+                                src/compop/backend/kernels.cu
+                                src/compop/backend/pool.cu
+                                src/compop/backend/transfer.cu
+                                src/compop/comm/device_coll.cu
+                                src/compop/store/residency.cu
+                                src/compop/algebra/resident_exec.cu
                                 src/compop/matvec/cuda_comp_bs.cu
                                 src/compop/solver/cuda_davidson.cu
                                 src/compop/state/cuda_overlap.cu)
@@ -128,7 +134,7 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   else()
     message(STATUS "NCCL: OFF (device collectives via CUDA-aware MPI / host staging)")
   endif()
-  # The grow's host-side marshalling in cuda_gemm.cu (staging-concat before the bulk H2D, output-split
+  # The grow's host-side marshalling in the executor (staging-concat before the bulk H2D, output-split
   # after the D2H) is embarrassingly parallel per operator block and dominates the grow host-prep at
   # scale. Forward -fopenmp to nvcc's HOST compiler so those `#pragma omp` loops thread: the
   # OpenMP::OpenMP_CXX interface flag is gated on COMPILE_LANGUAGE:CXX, so the .cu host pass misses it

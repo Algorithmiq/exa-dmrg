@@ -9,13 +9,15 @@
 #include <map>
 #include <utility>
 
-#include "compop/backend/cuda_gemm.hpp" // compop_nccl_available / gpu_allreduce_host_region — (ws,Vs) share
-#include "compop/comm/mpi.hpp"          // MPI: distribute the per-sector density build + eigh (F3)
-#include "compop/core/coupled.hpp"      // DotLayout — the flat index of a (block state, dot state) pair
-#include "compop/core/linalg.hpp"       // eigh (per-sector density-matrix diagonalization)
-#include "compop/sweep/sweep_prof.hpp"  // arrival probe
-#include "compop/util/config.hpp"       // compop_cfg().debug — [DEC] sector-coverage diagnostic
-#include "compop/util/cprof.hpp"        // dec/rho|eigh|share|assemble — the decimate sub-splits
+#include "compop/backend/device.hpp"
+#include "compop/backend/kernels.hpp"
+#include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp"         // MPI: distribute the per-sector density build + eigh (F3)
+#include "compop/core/coupled.hpp"     // DotLayout — the flat index of a (block state, dot state) pair
+#include "compop/core/linalg.hpp"      // eigh (per-sector density-matrix diagonalization)
+#include "compop/sweep/sweep_prof.hpp" // arrival probe
+#include "compop/util/config.hpp"      // compop_cfg().debug — [DEC] sector-coverage diagnostic
+#include "compop/util/cprof.hpp"       // dec/rho|eigh|share|assemble — the decimate sub-splits
 
 namespace compop {
 

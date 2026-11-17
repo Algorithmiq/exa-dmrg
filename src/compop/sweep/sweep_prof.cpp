@@ -11,10 +11,11 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks.hpp" // comps_form_counts — the comp-S forming volume counters
-#include "compop/backend/cuda_gemm.hpp" // gpu_res_prof_seconds/hpsplit, gpu_res_gemm_flops
-#include "compop/comm/commledger.hpp"   // comm_ledger_report — the per-collective communication table
-#include "compop/comm/mpi.hpp"          // compop_mpi / compop_gather_double / compop_allreduce_sum (per-rank summary)
-#include "compop/matvec/cuda_comp.hpp"  // gpu_bs_*_peak_bytes, gpu_comp_gemm_flops
+#include "compop/backend/device.hpp"
+#include "compop/comm/commledger.hpp" // comm_ledger_report — the per-collective communication table
+#include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp"         // compop_mpi / compop_gather_double / compop_allreduce_sum (per-rank summary)
+#include "compop/matvec/cuda_comp.hpp" // gpu_bs_*_peak_bytes, gpu_comp_gemm_flops
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"

@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "compop/backend/cuda_gemm.hpp" // compop_gpu_purge_host_keys — bs_to_stub retires full data vectors
+#include "compop/store/residency.hpp"
 
 #include <algorithm>
 

@@ -23,7 +23,7 @@
 #include <string>
 #include <utility>
 
-#include "compop/backend/cuda_gemm.hpp" // gpu_set_device
+#include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/blocksparse.hpp" // kSiteQN — the trivial edge-isometry quantum numbers
 #include "compop/store/serialize.hpp"  // write_blockc/read_blockc — the block-sparse isometry save

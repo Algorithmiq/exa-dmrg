@@ -1,7 +1,7 @@
 #pragma once
 
-// Internal CUDA helpers shared by the engine .cu files (compop: cuda_gemm/cuda_comp_bs/
-// cuda_davidson; mpo: cuda_matvec): error checks and the process-wide cuBLAS handle.
+// Internal CUDA helpers shared by the engine .cu files (backend, comm, store, algebra, matvec,
+// solver and state): error checks and the process-wide cuBLAS handle.
 // Header-only with inline definitions so all translation units share ONE cuBLAS handle
 // (the inline function's local static is merged across TUs). Not a public API.
 

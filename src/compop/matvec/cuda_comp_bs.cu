@@ -1,9 +1,12 @@
 #include "compop/matvec/cuda_comp.hpp"
 
-#include "compop/backend/cuda_gemm.hpp"    // GpuBondCtx (device-resident operator reference)
 #include "compop/backend/cuda_runtime.hpp" // cuda_available()
 #include "compop/backend/cuda_util.cuh"
+#include "compop/backend/device.hpp"
+#include "compop/backend/kernels.hpp"
+#include "compop/backend/transfer.hpp"
 #include "compop/comm/mpi.hpp" // compop_mpi / compop_node_local_size — rank id and ranks per host
+#include "compop/store/residency.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"  // compop_cfg — gpu_managed override
 #include "compop/util/cprof.hpp"   // prof_level() — gate the per-bond [BSMEM] VRAM line at profiling>=2

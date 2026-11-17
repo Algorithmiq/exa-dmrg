@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks.hpp"
-#include "compop/backend/cuda_gemm.hpp"
 #include "compop/backend/cuda_runtime.hpp" // cuda_available
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"

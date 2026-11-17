@@ -15,9 +15,9 @@
 #include <utility>
 #include <vector>
 
-#include "compop/api/session.hpp"       // Session — the Dmrg compute-then-measure driver
-#include "compop/backend/cuda_gemm.hpp" // compop_nccl_available — the device-collective transport readout
-#include "compop/comm/mpi.hpp"          // compop_mpi_cuda_aware / compop_nccl_skip_reason
+#include "compop/api/session.hpp" // Session — the Dmrg compute-then-measure driver
+#include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp" // compop_mpi_cuda_aware / compop_nccl_skip_reason
 #include "compop/core/fcidump.hpp"
 #include "compop/matvec/cuda_comp.hpp" // gpu_bs_{vram,pool}_peak_bytes()
 #include "compop/measure/measure.hpp"  // compop_measurements — run-end observables

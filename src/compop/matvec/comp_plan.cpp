@@ -25,9 +25,10 @@
 #include "compop/util/cprof.hpp"   // prof_level (deep-debug prints)
 #include "compop/util/rssmark.hpp" // RSS peak marks (memory attribution of the fh+plan transient)
 
-#include "compop/backend/cuda_gemm.hpp" // gpu_res_release_buffers (free the grow pool before the matvec build)
-#include "compop/comm/mpi.hpp"          // collective device-path vote (davidson_bs_gpu)
-#include "compop/util/config.hpp"       // compop_cfg — plan/chunking tuning knobs
+#include "compop/backend/device.hpp"
+#include "compop/comm/mpi.hpp" // collective device-path vote (davidson_bs_gpu)
+#include "compop/store/residency.hpp"
+#include "compop/util/config.hpp" // compop_cfg — plan/chunking tuning knobs
 
 namespace compop {
 

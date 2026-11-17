@@ -2,10 +2,10 @@
 
 #include <string>
 
-#include "compop/backend/cuda_gemm.hpp"
 #include "compop/core/blockvec.hpp"
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/store/residency.hpp"
 
 namespace compop {
 

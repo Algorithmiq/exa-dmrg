@@ -1,7 +1,7 @@
 // Host dot-block construction: the shared factor-insert primitives (addf_ref/addf_shell,
 // dot_eq, bs_block), the dense reassembly gates (materialize/materialize_env), and the two
 // host builders build_sys_dotblocks / build_env_dotblocks (block, factor, fused-grow and
-// shell modes). Consumers: the matvec build (comp_build.cpp), the CPU grow (compop.cpp) and
+// shell modes). Consumers: the matvec build (comp_build.cpp), the CPU grow (renorm_block.cpp) and
 // the warm-up (driver.cpp).
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block

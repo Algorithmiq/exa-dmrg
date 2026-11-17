@@ -1,16 +1,21 @@
-#include "compop/backend/cuda_gemm.hpp"
+#include "compop/algebra/resident_exec.hpp"
+#include "compop/backend/device.hpp"
+#include "compop/backend/kernels.hpp"
+#include "compop/backend/transfer.hpp"
+#include "compop/comm/device_coll.hpp"
 #include "compop/matvec/cuda_comp.hpp"
 #include "compop/state/cuda_overlap.hpp"
+#include "compop/store/residency.hpp"
 
 #include <array>
 #include <cstddef>
 #include <stdexcept>
 #include <vector>
 
-// Compiled instead of the compop CUDA backend (cuda_gemm.cu + cuda_comp_bs.cu) when the project is
-// configured without CUDA. Keeps the compop GPU symbols defined so a CPU-only build links; the
-// throwing entry points are never reached because cuda_available() is false (the engine takes the CPU
-// block-sparse path). Metrics return 0.
+// Compiled instead of the compop CUDA sources (backend, device collectives, residency, executor,
+// matvec, Davidson, overlap) when the project is configured without CUDA. Keeps the compop GPU
+// symbols defined so a CPU-only build links; the throwing entry points are never reached because
+// cuda_available() is false (the engine takes the CPU block-sparse path). Metrics return 0.
 
 namespace compop {
 

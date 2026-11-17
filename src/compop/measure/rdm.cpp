@@ -14,11 +14,14 @@
 #include <stdexcept>
 #include <unordered_map>
 
-#include "compop/backend/cuda_gemm.hpp" // batched products + block dots for the factorized pass
-#include "compop/comm/mpi.hpp"          // compop_pair_owner / allreduce — the per-element MPI distribution
+#include "compop/algebra/resident_exec.hpp"
+#include "compop/backend/device.hpp"
+#include "compop/backend/kernels.hpp"
+#include "compop/comm/mpi.hpp" // compop_pair_owner / allreduce — the per-element MPI distribution
 #include "compop/core/blockvec.hpp"
 #include "compop/core/linalg.hpp" // blas_set_threads, eigh
 #include "compop/core/site.hpp"
+#include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // rdm_batch_mb — the device batch budget
 #include "compop/util/cprof.hpp"  // prof_level
 

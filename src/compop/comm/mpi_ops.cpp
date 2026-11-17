@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "compop/backend/cuda_gemm.hpp" // compop_nccl_available / gpu_allreduce_host_region — NVLink flat merge
+#include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/store/serialize.hpp"
 #include "compop/util/cprof.hpp" // bsmerge/pack|xfer|unpack — the flat-merge split (reduceSH row)

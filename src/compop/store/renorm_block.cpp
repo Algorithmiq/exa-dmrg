@@ -19,10 +19,13 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks.hpp"
-#include "compop/backend/cuda_gemm.hpp" // GpuBondCtx (per-bond device-resident A,B for the P,Q forming)
-#include "compop/comm/mpi.hpp"          // compop_pair_owner / allgather — distributed-grow A/B replication
-#include "compop/comm/mpi_ops.hpp"      // compop_allreduce_bsops — S/H partial completion
+#include "compop/backend/device.hpp"
+#include "compop/backend/transfer.hpp"
+#include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp"     // compop_pair_owner / allgather — distributed-grow A/B replication
+#include "compop/comm/mpi_ops.hpp" // compop_allreduce_bsops — S/H partial completion
 #include "compop/core/site.hpp"
+#include "compop/store/residency.hpp"
 #include "compop/store/serialize.hpp" // write_bsop/read_bsop — the A/B allgather wire format
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
@@ -597,7 +600,7 @@ bool compop_cd_device_mode() {
     return d < 0 ? true : d != 0; // auto = ON (validated end to end; 0 = host windows)
 }
 
-// Device-side hydration of BOTH solve blocks into one per-bond region (cuda_gemm.hpp
+// Device-side hydration of BOTH solve blocks into one per-bond region (residency.hpp
 // compop_cd_ctx_set): rank-uniform slot layout from the stub structure — ALL cre slots first, then
 // all des slots — owners H2D their full cre blocks, ONE region sum over the CRE HALF completes the
 // union, a device transpose derives every des block from its cre block, and the STUB block pointers
@@ -1007,7 +1010,7 @@ void compop_cd_stream_end() {
 }
 
 // Scrub every stored block-data pointer of a dying RenormBlock from the live GPU registries
-// (cuda_gemm.hpp compop_gpu_purge_host_keys). The OOC driver frees whole blocks mid-run, so their
+// (residency.hpp compop_gpu_purge_host_keys). The OOC driver frees whole blocks mid-run, so their
 // heap addresses recycle into later blocks; a stale registry entry would then resolve the new
 // block's data to another operator's device values — silently.
 void compop_purge_block_keys(const RenormBlock& X) {
@@ -1053,7 +1056,7 @@ void compop_localize_stores(RenormBlock& X) {
 
 namespace {
 
-// Shared body of the dense grow_renorm / grow_renorm_left (see compop.hpp for the algebra).
+// Shared body of the dense grow_renorm / grow_renorm_left (see renorm_block.hpp for the algebra).
 // S is the dot-extended operator set (SysDotOps / EnvDotOps — identical member layout);
 // sysSide selects the C dot-slice row formula (sys: x*4+a, dot least significant; env:
 // a*Dx+x, dot most significant) and the lossless materialization.
@@ -1283,7 +1286,7 @@ void register_ops_resident(const RenormBlock& Y,
     reg(2, Y.B);
 }
 
-// Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in compop.hpp):
+// Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in renorm_block.hpp):
 // device projection of ALL families directly from X's stored compop, take-out into the
 // RenormBlock, A,B residency registration, optional on-device P,Q forming.
 // The A/B host-offload step of the GPU grow: move the real operators into *spill (the caller's

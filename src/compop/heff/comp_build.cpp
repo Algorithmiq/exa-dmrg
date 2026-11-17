@@ -10,11 +10,12 @@
 #include <array>
 #include <vector>
 
-#include "compop/backend/cuda_gemm.hpp" // compop_nccl_available — device-region-reduce transport gate
-#include "compop/comm/mpi.hpp"          // compop_pair_owner / compop_mpi — µ-term ownership
-#include "compop/comm/mpi_ops.hpp"      // compop_allreduce_bsops — the matvec-S fac completion
-#include "compop/core/site.hpp"         // make_site_operators (centre-site parity dot for the relocated coupling)
-#include "compop/util/config.hpp"       // compop_cfg().s_device_reduce — broadcast force flag (rank-uniform)
+#include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp"     // compop_pair_owner / compop_mpi — µ-term ownership
+#include "compop/comm/mpi_ops.hpp" // compop_allreduce_bsops — the matvec-S fac completion
+#include "compop/core/site.hpp"    // make_site_operators (centre-site parity dot for the relocated coupling)
+#include "compop/store/residency.hpp"
+#include "compop/util/config.hpp" // compop_cfg().s_device_reduce — broadcast force flag (rank-uniform)
 #include "compop/util/cprof.hpp"
 
 namespace compop {

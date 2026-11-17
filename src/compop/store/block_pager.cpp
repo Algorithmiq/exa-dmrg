@@ -22,8 +22,9 @@
 #include <streambuf>
 #include <thread>
 
-#include "compop/backend/cuda_gemm.hpp" // the staged upload lane of the A/B read-back
-#include "compop/comm/mpi.hpp"          // share_root_entries: rank 0's directory, the visibility vote
+#include "compop/backend/transfer.hpp"
+#include "compop/comm/mpi.hpp" // share_root_entries: rank 0's directory, the visibility vote
+#include "compop/store/residency.hpp"
 #include "compop/store/serialize.hpp"
 
 namespace compop {

@@ -11,13 +11,13 @@
 #include <cstdlib>
 #include <vector>
 
-#include "compop/backend/cuda_gemm.hpp"    // GpuBondCtx (Stage 3 device-resident-operator reference test)
 #include "compop/backend/cuda_runtime.hpp" // cuda_available()
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/cuda_comp.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/store/residency.hpp"
 
 using namespace compop;
 
