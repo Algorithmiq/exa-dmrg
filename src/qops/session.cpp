@@ -531,10 +531,13 @@ double QopsSession::trial_isometries(const std::string& dir,
         int k_saved = -1, n_saved = -1, s_saved = 0;
         if (!(h >> k_saved >> n_saved >> s_saved))
             throw std::runtime_error("QopsSession: trial_isometries finds no complete save in " + dir);
-        std::string side; // absent in a save from before the side was recorded: the environment
+        std::string side, sym; // absent in earlier saves: the environment side, U(1)
         if (h >> side && side != "env" && side != "sys")
             throw std::runtime_error("QopsSession: trial_isometries: unknown chain side '" + side + "' in " + dir);
         sys = side == "sys";
+        if (h >> sym && sym != "u1")
+            throw std::runtime_error("QopsSession: trial_isometries: the save in " + dir + " is a " + sym
+                                     + " chain, this session is U(1)");
         if (k_saved != K || n_saved != n_elec_ || s_saved != two_sz_)
             throw std::runtime_error("QopsSession: trial_isometries: the save in " + dir + " is for "
                                      + std::to_string(k_saved) + " orbitals, N = " + std::to_string(n_saved)
@@ -543,7 +546,7 @@ double QopsSession::trial_isometries(const std::string& dir,
         for (int k = 1; k <= K - 2; ++k) {
             std::ifstream f(fs::path(dir) / ((sys ? "Cs_" : "Ce_") + std::to_string(k) + ".bin"), std::ios::binary);
             BlockC& c = chain[static_cast<std::size_t>(k)];
-            c = read_blockc(f);
+            c = read_isometry_file(f);
             if (!f || c.empty() || c.sysSide != sys)
                 throw std::runtime_error("QopsSession: trial_isometries cannot read site " + std::to_string(k)
                                          + " from " + dir);

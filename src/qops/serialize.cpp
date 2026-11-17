@@ -20,6 +20,11 @@ namespace {
 // the Abelian mode.
 constexpr std::uint32_t kMagic = 0x51425333;
 
+// "CIS1": the header of a saved isometry file (save_isometries, checkpoints): magic, format version,
+// symmetry mode. Files without it are the earlier headerless U(1) saves and are still read.
+constexpr std::uint32_t kIsometryMagic = 0x31534943;
+constexpr std::uint8_t kIsometryVersion = 1;
+
 template <class T>
 void wr(std::ostream& os, const T& v) {
     static_assert(std::is_trivially_copyable_v<T>);
@@ -251,6 +256,28 @@ BlockC read_blockc(std::istream& is) {
     return c;
 }
 
+void write_isometry_file(std::ostream& os, const BlockC& c) {
+    wr<std::uint32_t>(os, kIsometryMagic);
+    wr<std::uint8_t>(os, kIsometryVersion);
+    wr<std::uint8_t>(os, static_cast<std::uint8_t>(sym_mode()));
+    write_blockc(os, c);
+}
+BlockC read_isometry_file(std::istream& is) {
+    const std::streampos start = is.tellg();
+    if (rd<std::uint32_t>(is) != kIsometryMagic) {
+        is.clear();
+        is.seekg(start);
+        if (sym_mode() != SymMode::U1)
+            throw std::runtime_error("read_isometry_file: a headerless isometry file is a U(1) save");
+        return read_blockc(is);
+    }
+    if (rd<std::uint8_t>(is) != kIsometryVersion)
+        throw std::runtime_error("read_isometry_file: unknown format version");
+    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != sym_mode())
+        throw std::runtime_error("read_isometry_file: the file was written in a different symmetry mode");
+    return read_blockc(is);
+}
+
 void write_dotblockvec(std::ostream& os, const DotBlockVec& v) {
     for (int cc = 0; cc < 16; ++cc) {
         wr<std::int64_t>(os, static_cast<std::int64_t>(v.blk[cc].blocks.size()));
@@ -292,14 +319,15 @@ void write_isometry_dir(const std::string& dir,
             throw std::runtime_error(std::string("write_isometry_dir: no ") + (sys ? "system" : "environment")
                                      + " isometry at site " + std::to_string(k));
         std::ofstream f(tmp / ((sys ? "Cs_" : "Ce_") + std::to_string(k) + ".bin"), std::ios::binary);
-        write_blockc(f, bc);
+        write_isometry_file(f, bc);
         if (!f)
             throw std::runtime_error("write_isometry_dir: cannot write site " + std::to_string(k) + " under " + dir);
     }
     {
         // Written last: a directory without it is an interrupted save.
         std::ofstream h(tmp / "chain.txt");
-        h << K << ' ' << n_elec << ' ' << two_sz << ' ' << (sys ? "sys" : "env") << '\n';
+        h << K << ' ' << n_elec << ' ' << two_sz << ' ' << (sys ? "sys" : "env") << ' '
+          << (sym_mode() == SymMode::SU2 ? "su2" : "u1") << '\n';
         if (!h)
             throw std::runtime_error("write_isometry_dir: cannot write " + (tmp / "chain.txt").string());
     }

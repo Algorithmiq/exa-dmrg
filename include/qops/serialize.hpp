@@ -38,9 +38,14 @@ std::int64_t stream_bsop_values(std::istream& is,
 // in RAM (alongside the renormalized blocks).
 void write_blockc(std::ostream& os, const BlockC& c);
 BlockC read_blockc(std::istream& is);
-// The isometries of sites 1..K-2 of one side as one block-sparse file per site under `dir`
-// (Ce_k.bin for the environment, Cs_k.bin for the system side), with a chain.txt (K, N, 2Sz, side)
-// written last; the directory is replaced as a whole. at(k) gives site k.
+// One saved isometry: a header (magic, format version, symmetry mode) and the BlockC. The reader also
+// takes the earlier headerless files, which are U(1) saves.
+void write_isometry_file(std::ostream& os, const BlockC& c);
+BlockC read_isometry_file(std::istream& is);
+// The isometries of sites 1..K-2 of one side as one isometry file per site under `dir`
+// (Ce_k.bin for the environment, Cs_k.bin for the system side), with a chain.txt
+// (K, N, 2Sz or 2S, side, symmetry) written last; the directory is replaced as a whole. at(k)
+// gives site k.
 void write_isometry_dir(const std::string& dir,
                         int K,
                         int n_elec,

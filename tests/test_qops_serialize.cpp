@@ -134,6 +134,31 @@ int main(int argc, char** argv) {
             ++failures;
     }
 
+    // Saved isometry files: the header round-trips, and a headerless file of an earlier save reads.
+    {
+        RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
+        for (int p = 1; p <= std::min(2, K - 2); ++p)
+            L = cap_block(grow_renorm(L, p, ints, complement(K, 0, p), none), Mmax);
+        const int m = std::min(6, 4 * L.dim());
+        DenseMatrix C(4 * L.dim(), m, 0.0);
+        for (int j = 0; j < m; ++j)
+            C(j, j) = 1.0;
+        const BlockC bc = blockc_from_dense(C, L.qn, L.dim(), /*sysSide=*/true);
+        for (const bool header : {true, false}) {
+            std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+            if (header)
+                write_isometry_file(ss, bc);
+            else
+                write_blockc(ss, bc);
+            const BlockC bc2 = read_isometry_file(ss);
+            const bool same = bc2.blockDim == bc.blockDim && bc2.keptDim == bc.keptDim && bc2.sysSide == bc.sysSide
+                              && maxdiff(bc.to_dense(), bc2.to_dense()) == 0.0;
+            std::printf("[isometry file] %s  %s\n", header ? "with header" : "headerless ", same ? "OK" : "FAIL");
+            if (!same)
+                ++failures;
+        }
+    }
+
     std::printf(failures ? "FAIL (%d)\n" : "PASS\n", failures);
     return failures ? 1 : 0;
 }
