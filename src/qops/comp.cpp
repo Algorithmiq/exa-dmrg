@@ -145,7 +145,7 @@ void CompBatched::build(CompH&& src) {
 }
 
 DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
-    if (use_gpu_) { // block-sparse device executor (plan + GpuCompBs built once per bond)
+    if (use_gpu_ && !host_matvec_) { // block-sparse device executor (plan + GpuCompBs built once per bond)
         const bool prof = bsprof_on();
         ensure_gpu_bs();
         const double t0 = prof ? bsprof_now() : 0.0;

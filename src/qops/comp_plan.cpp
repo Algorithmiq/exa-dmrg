@@ -147,6 +147,7 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
                 qops_cd_stream_end();
         }
     }
+    bool build_failed = false;
     if (ok) {
         // A rank whose executor does not fit the device builds it once more with the tight plan:
         // rolling forming and U/V sized from the VRAM actually free. Plan and executor
@@ -176,11 +177,21 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
                 }
                 std::fprintf(stderr, "[davidson-gpu] rank %d host fallback: %s\n", qops_mpi().rank, ex.what());
                 ok = 0;
+                build_failed = true;
                 break;
             }
         }
     }
-    qops_allreduce_min(ok);
+    // One vote carries both outcomes: 2 = device path on this rank, 1 = host path with a usable
+    // executor, 0 = the executor could not be built here.
+    int vote = ok ? 2 : (build_failed ? 0 : 1);
+    qops_allreduce_min(vote);
+    ok = vote == 2 ? 1 : 0;
+    // A rank without an executor runs the host matvec, which needs host cre/des values; device-
+    // hydrated cre/des have none, so every rank stops here together.
+    if (vote == 0 && qops_cd_device_mode())
+        throw std::runtime_error("the matvec executor does not fit the device on some rank and the cre/des live on "
+                                 "the device only, so the host matvec cannot run");
     // The executors read the streamed region now, slice by slice (collective: every rank runs the
     // slices, with or without an executor).
     if (qops_cd_stream_active())
@@ -189,8 +200,17 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
                                if (gpu_bs_)
                                    gpu_bs_->stream_slice(dev, lo, hi);
                            });
-    if (!ok)
+    if (!ok) {
+        // The host loop follows on every rank. A rank whose executor could not be built still holds
+        // its host operators (they are released only after a successful build), so it runs the host
+        // matvec instead of retrying the build inside the loop.
+        if (build_failed) {
+            host_matvec_ = true;
+            gpu_bs_.reset();
+            bsplan_.reset();
+        }
         return std::numeric_limits<double>::quiet_NaN();
+    }
     try {
         const int n = bsplan_->total_psi;
         std::vector<double> pdiag = pack_psi(*bsplan_, diag);

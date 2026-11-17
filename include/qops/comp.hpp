@@ -213,6 +213,8 @@ private:
     void ensure_gpu_bs() const;
 
     bool use_gpu_ = false;
+
+    mutable bool host_matvec_ = false;   // this rank's executor did not fit: the host matvec serves the bond
     const GpuBondCtx* op_ctx_ = nullptr; // borrowed; owned by the sweep, valid for this bond's Davidson
     long chunk_budget_ = 0;              // U/V chunk budget override; <=0 → env (DMRG_COMP_GPU_CHUNK) / adaptive
     int plan_batch_ = 0;                 // tps build-batch override;   <=0 → env (DMRG_COMP_PLAN_BATCH) / 32768
