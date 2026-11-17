@@ -1,8 +1,8 @@
 # gpu-dmrg agent guide
 
-A DMRG solver for quantum-chemistry ground states. `qops` is the block-sparse C++20/CUDA engine,
-`mpo` is a CPU engine kept as a verification oracle, and `python/gpu_dmrg` is the Python package
-with the PySCF interface. `README.md` covers the build and the features.
+A DMRG solver for quantum-chemistry ground states. `qops` is the block-sparse C++20/CUDA engine and
+`python/gpu_dmrg` is the Python package with the PySCF interface. `mpo/` holds an earlier MPO-based
+CPU engine as a separate subproject. `README.md` covers the build and the features.
 
 ## Writing on GitHub
 
@@ -38,8 +38,9 @@ with the PySCF interface. `README.md` covers the build and the features.
 
 ## Layout
 
-- `src/` and `include/` hold the shared block-sparse core (`common`) and the two engines (`qops`,
-  `mpo`).
+- `src/` and `include/` hold the shared core (`common`) and the engine (`qops`).
+- `mpo/` is the MPO/MPS engine with its own copy of the numerics it needs, built only with
+  `-DGPU_DMRG_BUILD_MPO=ON` (ctest label `mpo`).
 - `python/gpu_dmrg` is the Python package.
 - `tests/*.cpp` are the C++ tests and `tests/python` the pytest files; ctest runs both.
 - `docs/` is the Quarto site, `examples/` the PySCF-driven runs.

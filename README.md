@@ -6,8 +6,8 @@ ground states, written in C++20 with a CUDA (cuBLAS) backend and a Python (nanob
 The core engine (`qops`) is a fully **block-sparse, GPU-device-resident** implementation of the
 σ = HΨ matvec and the block renormalization. It uses **complementary operators** to keep the
 operator count at O(K²) and forms the effective Hamiltonian on the fly (batched cuBLAS GEMMs over
-quantum-number sector blocks). A second, MPO / Block2-style engine (`mpo`) is kept as a bit-exact
-CPU verification oracle. `paper.pdf` is the method reference (arXiv:2311.02854).
+quantum-number sector blocks). An earlier MPO / Block2-style CPU engine lives in [`mpo/`](mpo), built
+only with `-DGPU_DMRG_BUILD_MPO=ON`. `paper.pdf` is the method reference (arXiv:2311.02854).
 
 ## Documentation
 
@@ -78,7 +78,7 @@ OpenBLAS, and (optionally) a CUDA toolkit.
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DUSE_CUDA=ON -DDMRG_CUDA_ARCH=native      # USE_CUDA=OFF for a CPU-only build
 cmake --build build -j
-ctest --test-dir build                            # energy vs Full-CI / the MPO oracle, GPU==CPU checks
+ctest --test-dir build                            # energy vs Full-CI, GPU==CPU checks
 ```
 
 A [`.devcontainer/`](.devcontainer) is provided for VS Code / Docker.
@@ -97,8 +97,9 @@ by CI on every push to `main`; [`docs/api.md`](docs/api.md) is the API reference
 
 | path | contents |
 |------|----------|
-| `src/`, `include/` | the two engines (`qops` = complementary-operator, `mpo` = oracle) + shared block-sparse core |
-| `tests/` | CTest suite (energy vs Full-CI / the MPO oracle, GPU-vs-CPU bit-exactness, RDM/measurement gates, …) |
+| `src/`, `include/` | the complementary-operator engine (`qops`) and the shared core |
+| `mpo/` | the MPO/MPS CPU engine, a separate subproject (`-DGPU_DMRG_BUILD_MPO=ON`) |
+| `tests/` | CTest suite (energy vs Full-CI, GPU-vs-CPU bit-exactness, RDM/measurement gates, …) |
 | `examples/` | PySCF-driven example runs |
 | `docs/` | user documentation |
 | `dmrg_qops.def`, `dmrg_qops_h100.def` | Singularity/Apptainer container recipes |

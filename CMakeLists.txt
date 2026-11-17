@@ -37,17 +37,10 @@ if(NOT OPENBLAS_LIB)
 endif()
 message(STATUS "Using OpenBLAS: ${OPENBLAS_LIB}")
 
-# --- Engines: two independent DMRG engines over one shared low-level core ----
-# Both engines are validated against the same FCI oracle and may be built and
-# worked on independently. The two engines are independent over one shared core.
-#
-#   dmrg_common : engine-agnostic numerics, FCIDUMP, single-site/block-sparse ops,
-#                 the full-CI oracle, and the generic (cuBLAS) batched-GEMM layer.
-#   dmrg_mpo    : the "old", Block2-like MPO/MPS engine (bipartite MPO build,
-#                 task-parallel sweeps). CPU; the reference for energies.
-#   dmrg_qops   : the "new", complementary-operator-like complementary-operator engine (normal +
-#                 complementary operators, on-the-fly H_eff). CPU now, designed
-#                 for GPU/batched scaling to large bond dimension.
+# --- Libraries ----------------------------------------------------------------
+#   dmrg_common : numerics, FCIDUMP, single-site operators, symmetry, the full-CI oracle.
+#   dmrg_qops   : the complementary-operator engine (block-sparse, CPU and GPU, MPI).
+# The MPO/MPS engine in mpo/ is a separate subproject (GPU_DMRG_BUILD_MPO).
 
 # Shared low-level core.
 add_library(dmrg_common STATIC
@@ -66,17 +59,6 @@ target_include_directories(dmrg_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/includ
 target_compile_features(dmrg_common PUBLIC cxx_std_20)
 target_link_libraries(dmrg_common PUBLIC ${OPENBLAS_LIB} OpenMP::OpenMP_CXX)
 set_target_properties(dmrg_common PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-# Old engine: MPO / MPS (Block2-like, CPU).
-add_library(dmrg_mpo STATIC
-  src/mpo/bipartite.cpp
-  src/mpo/mpo.cpp
-  src/mpo/mps.cpp
-  src/mpo/dmrg.cpp
-  src/mpo/dmrg_bs.cpp
-)
-target_link_libraries(dmrg_mpo PUBLIC dmrg_common)
-set_target_properties(dmrg_mpo PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # New engine: complementary operators (block-sparse, GPU-oriented).
 add_library(dmrg_qops STATIC
@@ -119,11 +101,10 @@ target_link_libraries(dmrg_qops PUBLIC dmrg_common MPI::MPI_CXX)
 set_target_properties(dmrg_qops PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # --- GPU (cuBLAS) backend, optional ------------------------------------------
-# Each engine owns its CUDA code: dmrg_qops has the complementary-operator batched-GEMM + device-resident executor +
-# GpuCompBs matvec (src/qops/cuda_gemm.cu, cuda_comp_bs.cu); dmrg_mpo has its GpuMatvec
-# (src/mpo/cuda_matvec.cu); dmrg_common holds only the shared cuda_available() device probe (plain
-# host C++, cudart only). Built when a CUDA toolkit is present; otherwise per-engine stubs keep the
-# symbols defined so CPU-only builds still link. cuda_util.cuh (cuBLAS handle + RAII) is shared.
+# dmrg_qops has the batched-GEMM device executor and the GpuCompBs matvec (src/qops/cuda_gemm.cu,
+# cuda_comp_bs.cu); dmrg_common holds only the cuda_available() device probe (plain host C++, cudart
+# only). Built when a CUDA toolkit is present; otherwise stubs keep the symbols defined so CPU-only
+# builds still link.
 option(USE_CUDA "Build the cuBLAS GPU backend" ON)
 include(CheckLanguage)
 check_language(CUDA)
@@ -163,20 +144,14 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   # OpenMP::OpenMP_CXX interface flag is gated on COMPILE_LANGUAGE:CXX, so the .cu host pass misses it
   # (the runtime, libgomp, is already linked transitively via dmrg_common).
   target_compile_options(dmrg_qops PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
-  # MPO GpuMatvec.
-  target_sources(dmrg_mpo PRIVATE src/mpo/cuda_matvec.cu)
-  target_link_libraries(dmrg_mpo PUBLIC CUDA::cublas CUDA::cudart)
-  target_compile_definitions(dmrg_mpo PUBLIC DMRG_USE_CUDA)
-  set_target_properties(dmrg_mpo PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
   message(STATUS "CUDA backend: ON (${CMAKE_CUDA_COMPILER}), arch=${DMRG_CUDA_ARCH}")
 else()
   target_sources(dmrg_common PRIVATE src/common/cuda_runtime_stub.cpp)
   target_sources(dmrg_qops PRIVATE src/qops/cuda_stub.cpp)
-  target_sources(dmrg_mpo PRIVATE src/mpo/cuda_matvec_stub.cpp)
   message(STATUS "CUDA backend: OFF (CPU-only stubs)")
 endif()
 
-# --- Python bindings (nanobind): one module per engine -----------------------
+# --- Python bindings (nanobind) ----------------------------------------------
 find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
 
 # Locate nanobind's CMake config shipped with the installed pip package.
@@ -186,12 +161,15 @@ execute_process(
   OUTPUT_VARIABLE nanobind_ROOT)
 find_package(nanobind CONFIG REQUIRED)
 
-nanobind_add_module(_dmrg_mpo src/mpo/bindings_mpo.cpp)
-target_link_libraries(_dmrg_mpo PRIVATE dmrg_mpo)
-
 nanobind_add_module(_dmrg_qops src/qops/bindings_qops.cpp)
 target_link_libraries(_dmrg_qops PRIVATE dmrg_qops)
 
 # --- Tests -------------------------------------------------------------------
 enable_testing()
 add_subdirectory(tests)
+
+# --- The MPO/MPS engine (optional, CPU) -----------------------------------------
+option(GPU_DMRG_BUILD_MPO "Build the MPO/MPS engine in mpo/ and its tests" OFF)
+if(GPU_DMRG_BUILD_MPO)
+  add_subdirectory(mpo)
+endif()

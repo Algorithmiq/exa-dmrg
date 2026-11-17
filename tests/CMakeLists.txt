@@ -142,11 +142,6 @@ add_executable(test_site test_site.cpp)
 target_link_libraries(test_site PRIVATE dmrg_common)
 add_test(NAME site COMMAND test_site)
 
-# MPS data structure: product states, quantum-number flow, overlap/norm.
-add_executable(test_mps test_mps.cpp)
-target_link_libraries(test_mps PRIVATE dmrg_mpo)
-add_test(NAME mps COMMAND test_mps)
-
 # Dense symmetric eigensolver (LAPACK wrapper).
 add_executable(test_linalg test_linalg.cpp)
 target_link_libraries(test_linalg PRIVATE dmrg_common)
@@ -438,59 +433,6 @@ target_link_libraries(test_qops_blocksparse PRIVATE dmrg_qops)
 add_test(NAME qops_blocksparse COMMAND test_qops_blocksparse
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
 
-# QC Hamiltonian MPO: algebra primitives + contraction equals the full H.
-add_executable(test_mpo test_mpo.cpp)
-target_link_libraries(test_mpo PRIVATE dmrg_mpo)
-add_test(NAME mpo COMMAND test_mpo
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
-
-# Analytic one-electron fork MPO vs full one-electron Hamiltonian.
-add_executable(test_h1_mpo test_h1_mpo.cpp)
-target_link_libraries(test_h1_mpo PRIVATE dmrg_mpo)
-add_test(NAME h1_mpo COMMAND test_h1_mpo
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
-
-# Bipartite max-matching / minimum vertex cover (core of optimal MPO build).
-add_executable(test_bipartite test_bipartite.cpp)
-target_link_libraries(test_bipartite PRIVATE dmrg_mpo)
-add_test(NAME bipartite COMMAND test_bipartite)
-
-# Folded complementary-operator MPO: contraction equals the full H (compact bond).
-add_executable(test_comp_mpo test_comp_mpo.cpp)
-target_link_libraries(test_comp_mpo PRIVATE dmrg_mpo)
-add_test(NAME comp_mpo COMMAND test_comp_mpo
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
-
-# QC-MPO carries consistent quantum numbers on its bonds (M3a foundation).
-add_executable(test_mpo_qn test_mpo_qn.cpp)
-target_link_libraries(test_mpo_qn PRIVATE dmrg_mpo)
-add_test(NAME mpo_qn COMMAND test_mpo_qn
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
-
-# MPO compression: lossless and bond-dimension reducing.
-add_executable(test_mpo_compress test_mpo_compress.cpp)
-target_link_libraries(test_mpo_compress PRIVATE dmrg_mpo)
-add_test(NAME mpo_compress COMMAND test_mpo_compress
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
-
-# Block-sparse engine (M3a): <det|H|det> vs dense full Hamiltonian.
-add_executable(test_dmrg_bs test_dmrg_bs.cpp)
-target_link_libraries(test_dmrg_bs PRIVATE dmrg_mpo)
-add_test(NAME dmrg_bs COMMAND test_dmrg_bs
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
-
-# Two-site DMRG ground-state energy vs PySCF FCI (L0).
-add_executable(test_dmrg test_dmrg.cpp)
-target_link_libraries(test_dmrg PRIVATE dmrg_mpo)
-add_test(NAME dmrg COMMAND test_dmrg
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h2_sto3g.fcidump -1.137283834489
-         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump -2.166387448635)
-
 # GPU batched-GEMM (cublasDgemmBatched) vs CPU cblas_dgemm_batch. Skips when no
 # CUDA device is present, so it is harmless in CPU-only builds.
 add_executable(test_cuda_gemm test_cuda_gemm.cpp)
@@ -510,21 +452,6 @@ set(TEST_PYTHONPATH_TAIL "")
 if(NOT "$ENV{PYTHONPATH}" STREQUAL "")
   set(TEST_PYTHONPATH_TAIL ":$ENV{PYTHONPATH}")
 endif()
-
-# Python import test: the freshly built _dmrg extension must load and work.
-add_test(
-  NAME python_import
-  COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_import.py)
-set_tests_properties(python_import PROPERTIES
-  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>${TEST_PYTHONPATH_TAIL}")
-
-# End-to-end Python driver test (FCIDUMP and PySCF -> DMRG -> energy).
-add_test(
-  NAME driver
-  COMMAND ${Python_EXECUTABLE} -m pytest -q
-          ${CMAKE_CURRENT_SOURCE_DIR}/test_driver.py)
-set_tests_properties(driver PROPERTIES
-  ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_dmrg_mpo>${TEST_PYTHONPATH_TAIL}")
 
 # gpu_dmrg_scf: the PySCF fcisolver interface (python/gpu_dmrg/scf.py) driving the qops GPU
 # engine through stock mcscf.CASCI/CASSCF/UCASCI/UCASSCF. Two gates, split by what they need.
