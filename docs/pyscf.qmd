@@ -591,20 +591,46 @@ sol.mutual_information()                    # norb x norb, I_pq = ½(S1_p + S1_q
 `mcscf.spin_square(mc)` **cannot** be used with an MPS solver, and this affects dmrgscf equally:
 it calls `fci.spin_op.spin_square(...)` *without* passing `fcisolver` (`mcscf/addons.py:833`), so
 PySCF tries to build RDMs from `mc.ci` as a dense CI vector. Use `gpu_dmrg_scf.spin_square(mc)`
-instead — same signature, and it assembles the physical total as *active space* (measured on the
-MPS with the α/β MO overlap $W = C_\alpha^\dagger S_{\text{AO}} C_\beta$) **plus** *core*.
+instead, with the same signature. It adds three parts:
 
-With a UHF reference both corrections are large. On O₂ CAS(4,(4,2))/cc-pVDZ:
+- the *active space*, measured on the MPS with the α/β MO overlap
+  $W = C_\alpha^\dagger S_{\text{AO}} C_\beta$;
+- the *core*, the UHF value of the core orbitals;
+- the *core-active* terms, which PySCF's `mcscf.spin_square` leaves out, even on its own objects:
+
+$$
+-\sum_{i \in \text{core}_\alpha} \sum_{q,s \in \text{act}}
+  \langle i^\alpha | q^\beta \rangle \langle i^\alpha | s^\beta \rangle \gamma^\beta_{qs}
+-\sum_{j \in \text{core}_\beta} \sum_{p,r \in \text{act}}
+  \langle p^\alpha | j^\beta \rangle \langle r^\alpha | j^\beta \rangle \gamma^\alpha_{pr}
++ 2 S_z^{\text{core}} S_z^{\text{act}}
+$$
+
+Here $\gamma^\sigma$ are the active 1-RDMs. The last term is zero unless the two spins have cores
+of different sizes.
+
+With a UHF reference all three are large. On O₂ CAS(4,(4,2))/cc-pVDZ, UCASCI:
 
 | | $\langle \hat S^2\rangle$ |
 |---|---|
 | the solver's bare value (`ab_ovlp=None`) | 2.000000 — a textbook-clean triplet, and misleading |
-| with `ab_ovlp` — physical, active space | 2.903709 |
-| $+$ core contribution (UHF core orbitals are spin-broken too) | 1.006814 |
-| $=$ total, against PySCF's 3.910533 | **3.910522** |
+| with `ab_ovlp`, active space | 2.927145 |
+| $+$ core (UHF core orbitals are spin-broken too) | 1.007969 |
+| $+$ core-active terms | −1.893011 |
+| $=$ total | **2.042103** |
+| PySCF's CI vector over core + active | 2.042103 |
+| PySCF's `mcscf.spin_square`: active space + core only | 3.935114 |
 
 For a restricted reference it falls through to the plain measurement, since $C_\alpha = C_\beta$
 and a doubly-occupied core carries no spin — so it is safe to call on either path.
+
+`DMRGCASCI` and `DMRGSCF` on a UHF reference also log the three parts and their sum at the end
+of the run, at the same verbosity, on the line after PySCF's own `S^2`. PySCF's value there is
+core + cas, without the core-active terms:
+
+```
+S^2 of core = ...  S^2 of cas = ...  core-cas = ...  S^2 = ...
+```
 
 ## What stock PySCF gives you
 
@@ -756,14 +782,21 @@ projection.
 
 `to_fcivec()` walks every site once per $(\alpha, \beta)$ string pair — 4,900 pairs in 0.13 s,
 63,504 in 13 s — so it is capped at 100,000 pairs; `max_dim=` overrides, `fci_dim()` is the number.
-Past that the answer is sampling, which is the one piece still missing: it needs amplitudes, and
-amplitudes needed every site.
+Past that, `mps.dets()` searches the MPS rather than enumerating the sector: its cost follows
+the number of determinants above the cutoff, not the FCI dimension. `coeff_cutoff` defaults to
+`1e-3`, and the cut is exact rather than sampled. Drawing determinants at random with
+probability |c|^2 is the piece still missing.
+
+With `reorder` on, pass the solver's map — `mc.fcisolver._order` — as `dets(order=...)`, or the
+occupations come back labelled by site rather than by orbital. The conversion carries a
+per-determinant sign, so permuting the columns by hand is not equivalent; see
+[MPS: determinants, isometries and states](examples/mps.qmd).
 
 [MPS: determinants, isometries and states](examples/mps.qmd) is this section as prose, with what
-each of the three things is and which one measures; `examples/python/mps/` runs it, eight short
-examples on one cell. `python/README.md` has the free functions, the header contents and what
+each of the three things is and which one measures; `examples/python/mps/` runs it, ten short
+examples. `python/README.md` has the free functions, the header contents and what
 truncation costs at each bond dimension. Gates:
-`ctest -R 'mps_io|mps_state|mps_engine_state'`.
+`ctest -R 'mps_io|mps_state|mps_dets|mps_engine_state'`.
 
 ## Checking a run before you trust it
 

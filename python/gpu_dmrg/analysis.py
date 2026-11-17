@@ -35,27 +35,44 @@ def spin_square(
     ci: object = None,
     ovlp: np.ndarray | None = None,
 ) -> tuple[float, float]:
-    """``(⟨S²⟩, 2S+1)`` of a whole CAS wavefunction — a drop-in for ``mcscf.spin_square``.
+    """``(⟨S²⟩, 2S+1)`` of a whole CAS wavefunction, core included — for ``mcscf.spin_square``.
 
     PySCF's own cannot be used with an MPS solver: it treats ``mc.ci`` as a dense CI vector and
-    ours is an opaque token. Over ``DMRGCI.spin_square()`` this adds the active-space and core
-    corrections needed for the physical total, both large with a UHF reference and both zero
-    for a restricted one (O2 triplet cc-pVDZ: bare 2.00 vs physical 3.91).
+    ours is an opaque token. With UHF orbitals it also leaves out the terms that couple the core
+    and the active space. This is the sum of all three: active space (measured with the alpha/beta
+    MO overlap), core, and core-active terms. For a restricted run the last two are zero and this
+    is the solver's own value (O2 triplet cc-pVDZ UCASCI: solver alone 2.00, PySCF 3.94, this 2.04).
     """
-    ncore, ncas = mc.ncore, mc.ncas
     if ci is None:
         ci = mc.ci
     if mo_coeff is None:
         mo_coeff = mc.mo_coeff
-    sol = mc.fcisolver
 
     # Restricted: C_alpha = C_beta (the same-basis convention is already physical) and a
     # doubly-occupied core carries no spin.
-    if isinstance(ncore, (int, np.integer)):
-        return sol.spin_square(ci, ncas, mc.nelecas)
+    if not _is_unrestricted(mc):
+        return mc.fcisolver.spin_square(ci, mc.ncas, mc.nelecas)
 
-    # Unrestricted: mirror pyscf/mcscf/addons.py:828-839 — active + core — but take the active
-    # part from the engine instead of from a dense CI vector.
+    ss = sum(_spin_square_parts(mc, mo_coeff, ci, ovlp))
+    s = np.sqrt(ss + 0.25) - 0.5
+    return ss, s * 2 + 1
+
+
+def _spin_square_parts(
+    mc: CASObject,
+    mo_coeff: tuple[np.ndarray, np.ndarray],
+    ci: object,
+    ovlp: np.ndarray | None,
+) -> tuple[float, float, float]:
+    """``(active, core, core-active)`` ⟨S²⟩ of an unrestricted CAS object. They add up to the total.
+
+    PySCF adds only the first two (pyscf/mcscf/addons.py:828-839). The third is
+    ``-tr(A^T A dm1b) - tr(B B^T dm1a) + 2 Sz_core Sz_cas``, with ``A = <core alpha|act beta>``
+    and ``B = <act alpha|core beta>``. The last term is nonzero only when the two cores differ in
+    size.
+    """
+    ncore, ncas, nelecas = mc.ncore, mc.ncas, mc.nelecas
+    sol = mc.fcisolver
     if ovlp is None:
         ovlp = mc._scf.get_ovlp()
     ca = mo_coeff[0][:, ncore[0] : ncore[0] + ncas]
@@ -63,14 +80,17 @@ def spin_square(
     saved = sol.ab_ovlp
     try:
         sol.ab_ovlp = _c(ca.T @ ovlp @ cb)
-        ss_cas = sol.spin_square(ci, ncas, mc.nelecas)[0]
+        ss_cas = sol.spin_square(ci, ncas, nelecas)[0]
     finally:
         sol.ab_ovlp = saved
     mocore = (mo_coeff[0][:, : ncore[0]], mo_coeff[1][:, : ncore[1]])
     ss_core = mc._scf.spin_square(mocore, ovlp)[0]
-    ss = ss_cas + ss_core
-    s = np.sqrt(ss + 0.25) - 0.5
-    return ss, s * 2 + 1
+    a = mocore[0].T @ ovlp @ cb
+    b = ca.T @ ovlp @ mocore[1]
+    dm1a, dm1b = sol.make_rdm1s(ci, ncas, nelecas)
+    sz_core, sz_cas = 0.5 * (ncore[0] - ncore[1]), 0.5 * (nelecas[0] - nelecas[1])
+    ss_cross = -np.einsum("iq,is,qs->", a, a, dm1b) - np.einsum("pj,rj,pr->", b, b, dm1a) + 2 * sz_core * sz_cas
+    return float(ss_cas), float(ss_core), float(ss_cross)
 
 
 def _is_unrestricted(mc: CASObject) -> bool:

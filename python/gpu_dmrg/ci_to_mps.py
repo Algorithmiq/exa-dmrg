@@ -45,11 +45,10 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 import numpy as np
-
-from .utils import invert_order
 
 if TYPE_CHECKING:  # pyscf stays out of this module's runtime imports -- see the docstring
     from pyscf.ci.cisd import CISD
@@ -62,6 +61,7 @@ __all__ = [
     "cisd_dets",
     "dets_to_isometries",
     "dets_to_mps",
+    "interleave_sign",
     "mps_amplitude",
     "mps_canonical_error",
     "mps_env_isometries",
@@ -188,6 +188,57 @@ def as_dets(dets: Dets, ncas: int, max_dets: int | None = None, min_coeff: float
     return occ, coeff
 
 
+def interleave_sign(occ: np.ndarray, xp: ModuleType = np) -> np.ndarray:
+    """The +-1 that carries PySCF's spin-grouped operator order into site order, per determinant.
+
+    Takes ``occ``, an (ndet, ncas) array of 0/1/2/3, and returns an (ndet,) array of +-1. Its own
+    inverse, so the same call converts either way -- `ci_encoding` applies it going in and
+    `mps_to_fcivec` and `mps_dets` apply it coming out. `xp` is numpy, or cupy for device arrays.
+    """
+    occ = xp.asarray(occ, dtype=np.uint8)
+    a, b = occ & 1, occ >> 1
+    # Only the parity is used, and uint8 keeps it: a count that wraps at 256 keeps its low bit.
+    suffix = xp.cumsum(a[:, ::-1], axis=1, dtype=np.uint8)[:, ::-1] - a  # strictly p > q
+    nperm = (b & suffix).sum(1, dtype=np.uint8)  # b is 0/1, so b & suffix has the parity of b * suffix
+    return 1.0 - 2.0 * (nperm & 1)
+
+
+_RELABEL_ROWS = 1 << 14  # determinants per `relabel_sign` GEMM; 2^12 to 2^16 time the same
+
+
+def relabel_sign(occ_site: np.ndarray, order: Sequence[int] | np.ndarray, xp: ModuleType = np) -> np.ndarray:
+    """The sign that carries PySCF-convention coefficients between site and orbital order.
+
+        occ_site  (ndet, norb) occupations in site order, site 0 first
+        order     site k holds original orbital ``order[k]``, the fcisolver's ``_order``
+
+    The same sign converts either way: `reorder_dets` applies it going in, `mps_dets` coming out.
+
+    Counted per spin channel separately, because the coefficients are in PySCF's convention,
+    where the determinant is every alpha creation operator and then every beta one. Sorting each
+    half back into orbital order costs the parity of its inversions, and the two multiply.
+
+    A closed-shell determinant is therefore always ``+1``: alpha and beta occupy the same
+    orbitals, so the two counts are equal and their sum is even. Only open shells can flip, which
+    is why a plain column permutation looks almost right. `xp` is numpy, or cupy for device arrays.
+    """
+    site_to_orb = np.asarray(order, dtype=np.int64)
+    # M[i, j] marks the site pairs i < j whose orbitals the permutation swaps the order of.
+    M = xp.asarray(np.triu(site_to_orb[:, None] > site_to_orb[None, :], k=1).astype(np.float32))
+    occ_site = xp.asarray(occ_site, dtype=np.uint8)
+    sign = xp.empty(len(occ_site))
+    # One GEMM per spin and block of rows, then a row dot. float32 is exact: every count is an
+    # integer below norb**2 / 2, far under 2**24.
+    for lo in range(0, len(occ_site), _RELABEL_ROWS):
+        o = occ_site[lo : lo + _RELABEL_ROWS]
+        inv = xp.zeros(len(o))
+        for x in (o & 1, o >> 1):
+            x = x.astype(np.float32)
+            inv += xp.einsum("di,di->d", x @ M, x)
+        sign[lo : lo + len(o)] = 1.0 - 2.0 * (inv % 2)
+    return sign
+
+
 def ci_encoding(dets: Dets, ncas: int, verbose: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Determinant list -> ``(occ, dvals)``, applying the paper's Eq. (13) phase.
 
@@ -197,25 +248,23 @@ def ci_encoding(dets: Dets, ncas: int, verbose: bool = False) -> tuple[np.ndarra
         nperm = sum over occupied BETA orbitals q of #{occupied ALPHA orbitals p > q}
 
     which is one contraction of the beta occupations against the exclusive suffix sum of the
-    alpha occupations. That is the whole conversion, and it is why passing raw amplitudes
-    straight to `dets_to_mps` is wrong: `dets_to_mps` lives BELOW this phase.
+    alpha occupations — `interleave_sign`. That is the whole conversion, and it is why passing
+    raw amplitudes straight to `dets_to_mps` is wrong: `dets_to_mps` lives BELOW this phase.
 
     `verbose` prints the per-determinant table (alpha bits, beta bits, occupation string,
     incoming coefficient) — a debugging aid on a handful of determinants, not a run mode.
     """
     occ, coeff = as_dets(dets, ncas)
-    a = (occ & 1).astype(np.int64)
-    b = (occ >> 1).astype(np.int64)
-    suffix = np.cumsum(a[:, ::-1], axis=1)[:, ::-1] - a  # strictly p > q
-    nperm = np.einsum("dq,dq->d", b, suffix)
     if verbose:
+        a = (occ & 1).astype(np.int64)
+        b = (occ >> 1).astype(np.int64)
         print("Alpha\tBeta\tDET\tCoeff")  # noqa: T201
         for k in range(len(coeff)):
             s = "".join("0ab2"[x] for x in occ[k])
             print(  # noqa: T201
                 f"{''.join(str(x) for x in a[k][::-1])}\t{''.join(str(x) for x in b[k][::-1])}\t{s[::-1]}\t{coeff[k]}"
             )
-    return occ, coeff * (1.0 - 2.0 * (nperm & 1))
+    return occ, coeff * interleave_sign(occ)
 
 
 # Sector order within a bond. Ascending (N, -2Sz), which on a single orbital reproduces QLOC —
@@ -603,7 +652,7 @@ def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) 
     stays the right shape, reproduces every |amplitude| -- and has a different <Psi|H|Psi>. Round
     tripping to an FCI vector lets pyscf's own contraction supply that number.
 
-    The phase is +-1 and therefore its own inverse, so undoing it is the same expression
+    The phase is +-1 and therefore its own inverse, so undoing it is the same `interleave_sign`
     ``ci_encoding`` applies. pyscf is imported here rather than at module scope for the reason in
     the module docstring.
     """
@@ -618,8 +667,8 @@ def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) 
         for ib in range(len(strsb)):
             sb = int(strsb[ib])
             occ = [(1 if sa >> i & 1 else 0) + (2 if sb >> i & 1 else 0) for i in range(norb)]
-            nperm = sum(bin(sa >> (q + 1)).count("1") for q in range(norb) if sb & (1 << q))
-            vec[ia, ib] = mps_amplitude(tensors, occ) * (-1.0) ** nperm
+            sign = interleave_sign(np.array([occ], dtype=np.uint8))[0]
+            vec[ia, ib] = mps_amplitude(tensors, occ) * sign
     return vec
 
 
@@ -867,8 +916,7 @@ def reorder_dets(dets: Dets, order: Sequence[int] | np.ndarray) -> Dets:
     permutation, per spin. Dropping it leaves every |coefficient|, the norm and the sector
     populations unchanged — a different state of exactly the same shape.
 
-    Computed as an inversion count, as the quadratic form ``occ . W . occ``: one GEMM for the
-    whole list rather than a Python loop per determinant.
+    The sign is `relabel_sign`'s, the same one the read-out undoes.
     """
     order = np.asarray(order, dtype=int)
     ncas = len(order)
@@ -880,16 +928,8 @@ def reorder_dets(dets: Dets, order: Sequence[int] | np.ndarray) -> Dets:
     occ, coeff = as_dets(dets, ncas)
     if not len(coeff):
         return (occ, coeff)
-    inv = invert_order(order)  # inv[orbital] = site
-    # W[i, j] = 1 iff i < j and the permutation inverts the pair -- the only thing that
-    # depends on `order`, so it is built once and shared by every determinant.
-    W = ((np.arange(ncas)[:, None] < np.arange(ncas)[None, :]) & (inv[:, None] > inv[None, :])).astype(float)
-
-    sign = np.ones(len(coeff))
-    for shift in (0, 1):  # alpha, then beta -- the two never cross
-        x = ((occ >> shift) & 1).astype(float)
-        sign *= 1.0 - 2.0 * (np.einsum("di,ij,dj->d", x, W, x) % 2.0)
     newocc = np.ascontiguousarray(occ[:, order])
+    sign = relabel_sign(newocc, order)
     if not string_form:
         return newocc, coeff * sign
     a = _strings_from_occ(newocc & 1)

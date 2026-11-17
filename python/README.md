@@ -72,6 +72,8 @@ If the venv has no `pip` — one created by `uv venv` does not — use `uv` inst
 VIRTUAL_ENV=$PWD/.venv uv pip install -e python/
 ```
 
+`python/[gpu]` instead adds cupy, which `Mps.dets(device="gpu")` needs; the engine does not.
+
 **Editable (`-e`) on purpose.** The package is developed in-tree, so an editable install
 keeps `__file__` pointing at `python/gpu_dmrg/`: edits take effect with no
 reinstall, *and* the relative lookup in step 3 keeps working.
@@ -815,8 +817,10 @@ mps = Mps.from_ci(dets, norb, Dmax=64)     # a state; also .from_engine(...) or 
 Mps.from_isometries(export_isometries(), norb)     # a basis — see below; it will not measure
 mps.isometries()      mps.save(path)         # what trial_mps takes; the file
 mps.to_fcivec()     mps.amplitude(occ)     # a PySCF FCI-shaped array; one coefficient
+mps.dets()          mps.print_dets()       # the leading determinants; the same as a table
 mps.to_quimb()      Mps.from_quimb(tn)     # a quimb MPS of symmray arrays
 mps.overlap(other)  drv.overlap(a, b)      # <a|b> in the engine; runs, stored states, or mixed
+mps.order           mps.reorder            # site k holds orbital order[k]; how it was ordered
 mps.n_elec  mps.two_sz  mps.nelec  mps.max_bond  mps.bond_dims  mps.origin  mps.is_measurable
 mps.order           # site k holds original orbital order[k], or None for orbital order
 mps.sparsity()      mps.canonical_error()  mps.fci_dim()
@@ -906,9 +910,11 @@ that differ; an unrecorded order cannot be checked.
 
 **`to_fcivec` has a size guard**, because it walks every site once per (α, β) string pair — 4,900
 pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` overrides it, and
-`fci_dim()` is the number it checks. Sampling, which is what replaces the enumeration once the FCI
-space is too large to walk, is not here yet. The file's `center` slot stays reserved and unused: a
-canonicalized state carries its weight in site 0, so an engine state is an ordinary complete MPS
+`fci_dim()` is the number it checks. **`dets()` is what to use past that** — it searches the
+isometries instead of enumerating the sector, so its cost follows the number of determinants above
+the cutoff rather than the size of the FCI space. The file's `center` slot stays reserved and
+unused: a canonicalized state carries its weight in site 0, so an engine state is an ordinary
+complete MPS
 on disk and the format needs no version bump.
 
 **What truncation actually costs.** H2O/STO-3G, all 7 orbitals active so pyscf's own CISD is the
@@ -928,15 +934,156 @@ decided by (N, 2Sz) conservation, not by the bond dimension, so truncation makes
 smaller rather than fewer. The last two rows are the same file because this state's widest
 Schmidt rank is 13 — above that `Dmax` stops binding.
 
-Runnable: [`examples/python/mps/`](../examples/python/mps/) — eight short ones, all on
-H2O/STO-3G, from `00-save_and_load.py` through `07-hand_it_to_quimb.py`. Read
+**Reading a state back out as determinants.** `mps.dets()` returns `(occ, coeff)` — an
+`(ndet, norb)` uint8 array of 0/1/2/3 and the coefficients in PySCF's convention, largest first —
+and `mps.print_dets()` is the same as a table with the weights and the running total.
+`pyscf_encoding=True` returns spin-orbital bitstrings rather than occupations.
+
+`coeff_cutoff` defaults to `1e-3` and `print_dets` shows `show_limit=100` rows. block2's
+`get_csf_coefficients` defaults to a coarser `cutoff=0.1`.
+
+`coeff_cutoff=0.0` keeps everything, which is an exponential walk. The search raises with the
+orbital it gave up at when its frontier passes `frontier_bytes`, so a cutoff set too low reports
+rather than being killed. By default that is 90% of the memory free at the call (the Slurm job's
+limit, or `MemAvailable`), and `max_frontier` adds a cap on live prefixes if you want one. Each
+live prefix costs a row the width of its bond sector, so the frontier and not the output is what
+sets the memory.
+
+**A list you already have.** `reference_set=` returns the coefficients of the determinants you
+pass, instead of searching for any — block2's `given_dets`. Same sweep with the branching removed:
+it follows the one digit each determinant names, and rows sharing a prefix share its work.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-4)     # search
+occ, coeff = mps.dets(reference_set=occ)     # exactly these, on another state
+```
+
+No cutoff applies, so a determinant the search would have pruned comes back exact. Rows come back
+in the order given rather than sorted, so they stay aligned with the list, and `max_dets` is
+refused because the set is already the budget. `'0ab2'` strings, `0/1/2/3` occupations, packed
+ints and PySCF `(alpha, beta)` pairs are all accepted, in the same orbital order the return uses.
+A determinant outside the state's `(N, 2Sz)` raises rather than returning the exact zero its
+amplitude is.
+
+**On a GPU, and over MPI ranks.** Three arguments are for searches the host path is too slow
+for or cannot hold. None of them changes which determinants come back.
+
+```python
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu")      # on the current CUDA device
+rows, coeff = mps.dets(coeff_cutoff=1e-6, packed=True)      # (alpha, beta) strings, uint64
+occ, coeff = mps.dets(coeff_cutoff=1e-6, device="gpu", comm=comm)                # list on rank 0
+rows, coeff = mps.dets(coeff_cutoff=1e-7, device="gpu", comm=comm, gather=False) # a share a rank
+```
+
+- `device="gpu"` runs the search through cupy, an optional dependency:
+  `pip install -e 'python/[gpu]'` adds `cupy-cuda12x`; for another CUDA, install its cupy. The
+  frontier is held in device memory. Past `frontier_bytes`, by default 90% of the device's free
+  memory, the search goes on in parts, with the rest of a level waiting on the host, so it does
+  not raise. Coefficients agree with the host's to ~1e-16, and rows of equal |coeff| may come in
+  another order. `reference_set` is read on the device too.
+- `packed=True` returns `(strings, coeff)` with `strings` an `(ndet, 2)` uint64 array: PySCF's
+  `(alpha_str, beta_str)`, orbital k at bit k. That is 24 bytes a determinant against
+  `norb + 8`. Up to 64 orbitals, not with `pyscf_encoding`, and `reference_set` reads it back.
+- `comm`, an mpi4py communicator, shares the search over its ranks. Every rank makes the same call
+  on the same MPS. Rank 0 walks the heaviest prefixes of each level and deals the rest out by
+  weight, and each rank walks its share, on its own GPU with `device="gpu"`; two ranks on one GPU
+  are refused. `gather=True`, the default, merges the shares on rank 0, and the other ranks
+  return `None`. `gather=False` leaves each rank its own share, sorted, with `max_dets` counted
+  over all ranks: for lists one host cannot hold. Not with `reference_set`.
+
+A 50-site hydrogen chain from saved states, `packed=True`, one A100 64 GB per GPU on Leonardo:
+
+| state, cutoff | dets | 1 GPU | 4 GPUs, gathered | 32 GPUs, shares |
+|---|---|---|---|---|
+| D2000, 1e-6 | 856M | 33.8 s | 19.8 s | |
+| D5000, 1e-6 | 1.32G | 112.0 s | 44.6 s | |
+| D5000, 1e-7 | 12.57G | | | 39.8 s |
+
+At D5000 and 1e-6 one GPU peaks at 59.7 GiB of host memory, packed. At 1e-7 the 12.57G
+determinants are ~300 GB packed, so they stay on the ranks: at most 24.6 GiB a rank.
+
+**Both encodings return the same coefficient.** The Eq. (13) phase is applied before the encoding
+branch, so `coeff` is in PySCF's convention either way — the MPS's occupation-order amplitude
+never leaves the function. What `pyscf_encoding` switches is the determinant: `False` gives one
+digit per *spatial* orbital (`0/1/2/3`), `True` gives packed *spin-orbital* bits, alpha at
+`0..norb-1` and beta at `norb..2*norb-1`. The `0/1/2/3` digit packs a spatial orbital's alpha and
+beta bits together, which looks interleaved, but the sign on it is the blocked one. Representation
+and phase convention are separate choices.
+
+**Orbital order.** A reordered run's MPS is in site order: site k holds original orbital
+`order[k]`, so a determinant printed off it is in a labelling only that run knows.
+
+```python
+mps.dets()                       # as held -- site order
+mps.dets(order=solver._order)    # original orbital order, sign included
+mps.order    mps.reorder         # the map, and how it was produced, when the MPS kept them
+```
+
+`Mps.order` is used automatically when recorded, so a stored MPS reads back in orbital order with
+nothing passed. Without a map the occupations stay in site order; when the MPS says it was
+reordered but kept none, `dets` warns rather than guessing.
+
+This is not a column permutation. Relabelling fermion operators carries the parity of the
+inversions of the occupied orbitals, counted per spin channel because the coefficients are in
+PySCF's convention. A closed-shell determinant is always `+1` — alpha and beta occupy the same
+orbitals, so the two counts cancel — so an unsigned permutation is right on closed shells and
+wrong on open ones. LiH/STO-3G solved twice, once on integrals permuted by `[5, 2, 0, 4, 1, 3]`,
+both runs at FCI to 1e-14, over the 60 determinants above 1e-4
+(`mps/08-orbital_order.py`):
+
+| read-out | determinants shared | coefficients agreeing |
+|---|---|---|
+| as the MPS holds it | 35 / 60 | 0 |
+| columns permuted, no sign | 60 / 60 | 38 |
+| `order=`, sign included | 60 / 60 | **60** |
+
+The middle row is why the sign is gated: the determinant set is completely right and most of the
+coefficients are, so nothing about it looks broken.
+
+`max_dets=M` takes the top M instead, finding a cutoff if none is given. Asking for more than the
+state has returns a shorter list, not an error. It is a diagnostic rather than a production knob,
+and block2 offers no equivalent.
+
+The cut is exact rather than sampled, and the walk is a sweep whose cost tracks the number of
+surviving determinants rather than the FCI dimension.
+[`docs/examples/mps.qmd`](../docs/examples/mps.qmd) carries the reasoning behind both. The
+procedure keeps block2's name, sampling, although nothing here is drawn at random — block2's
+author says the same of theirs in
+[block2-preview#22](https://github.com/block-hczhai/block2-preview/issues/22#issuecomment-1292325697):
+*"We are not doing any sampling here. This is an exhaustive searching algorithm."* That comment is
+also why the argument is `coeff_cutoff` and not `cutoff`, and why the table carries a weight
+column of its own: the printed value is the coefficient, and the weight is its square.
+[arXiv:2102.12703](https://arxiv.org/abs/2102.12703) takes determinant amplitudes out of a DMRG
+wavefunction to feed coupled cluster; [arXiv:2310.03920](https://arxiv.org/abs/2310.03920) is
+block2's own account of the determinant and CSF coefficients.
+
+H2O/STO-3G CISD, all 7 orbitals active (`mps/08-determinants_from_an_mps.py`):
+
+| cutoff | dets | weight | dE (frozen) | dE (subspace) |
+|---|---|---|---|---|
+| 1e-1 | 1 | 0.97449036 | +4.89e-02 | +4.89e-02 |
+| 1e-2 | 25 | 0.99995085 | +1.58e-04 | +1.57e-04 |
+| 1e-3 | 29 | 0.99999691 | +7.79e-05 | +7.79e-05 |
+| 1e-4 | 47 | 1.00000000 | +3.46e-08 | +3.45e-08 |
+| 1e-5 | 49 | 1.00000000 | −2.84e-14 | −1.07e-11 |
+
+Both energies are against E(CISD). `dE (frozen)` keeps the MPS coefficients and drops the rest;
+`dE (subspace)` rediagonalizes H in the span of the selected determinants. Only the second is
+monotone in the cutoff.
+
+Runnable: [`examples/python/mps/`](../examples/python/mps/) — ten short ones, from
+`00-save_and_load.py` through `09-orbital_order.py`, all on H2O/STO-3G except `09` (LiH). Read
 `02-state_or_isometries.py` first if you only read one. `docs/examples/mps.qmd` is the same
 material as prose.
 
-Gates: `ctest -R mps_io`, `ctest -R mps_state` and `ctest -R mps_quimb`. The first two are pure
-numpy and take ~1.5 s; the third skips without quimb and symmray. All three are registered on
-their own rather than through the pytest directory loop for the same reason `ci_to_mps` is: a
-build failure must not be able to mask them.
+Gates: `ctest -R mps_io`, `ctest -R mps_state`, `ctest -R mps_dets` and `ctest -R mps_quimb`.
+The first three are pure numpy; the fourth skips without quimb and symmray. All are registered
+on their own rather than through the pytest directory loop for the same reason `ci_to_mps` is:
+a build failure must not be able to mask them. `ctest -R mps_dets_block2` checks
+the read-out against block2's `get_csf_coefficients`; it skips unless block2 is installed, and is
+registered so an absent block2 reports Skipped rather than green. The `device="gpu"` cases in
+these files run with cupy and a GPU and skip otherwise; the T4 job in CI installs the `[gpu]`
+extra. `ctest -R mps_dets_mpi` runs `comm=` at 2 and 3 ranks against the serial call.
 
 ### Bond-dimension ladders: drive the session, not the solver
 
@@ -1010,15 +1157,17 @@ tuning gates. Deliberate limitations: single root, point-group symmetry ignored,
 ## 7. Stock pyscf helpers — what already works
 
 `DMRGCASCI` / `DMRGSCF` return **stock pyscf objects** with only `fcisolver` swapped: not
-subclasses, not wrappers. So `mc` is a real `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF`
+subclasses, not wrappers (above one rank, a subclass that only adds the two sync hooks below;
+on a UHF reference, one that adds the ⟨S²⟩ line below).
+So `mc` is a real `mcscf.CASCI` / `CASSCF` / `UCASCI` / `UCASSCF`
 (or the `SymAdapted*` variant when `mol.symmetry` is set) and every helper pyscf gives those
 classes is already there — nothing needs adding on this side. That property is gated by
 `StockPyscfHelpers` in [tests/python/test_contract.py](../tests/python/test_contract.py),
 which fails if anything here ever shadows a pyscf method.
 
 **Two hooks above one rank, on pyscf's own extension points.** Under `mpirun`/`srun` with more
-than one rank, `_sync_macro_` sets two instance attributes on the returned object: `mc.callback`
-(chained onto any existing one) and `mc._finalize`. Both re-broadcast rank 0's orbitals — the
+than one rank, `_sync_macro_` sets `mc.callback` (chained onto any existing one) and overrides
+`_finalize` in a subclass of the object's own class. Both re-broadcast rank 0's orbitals — the
 first per macroiteration, the second after canonicalization. They exist because every rank runs
 its own SCF and its own orbital optimization, and a degenerate active space (the normal case for
 DMRG) leaves the orbital *basis* undetermined, so ranks silently diverge by **order unity** in
@@ -1028,8 +1177,21 @@ Neither is a stock method: `callback` is pyscf's documented per-macroiteration h
 `_finalize` is `CASBase._finalize`, the end-of-run hook pyscf's own subclasses override — it is
 the last statement of both `CASCI.kernel` and `CASSCF.kernel`, after canonicalization and after
 `self.mo_coeff` is assigned. So `kernel`, `casci` and everything else on the stock list stay
-pyscf's own functions at both the class *and* the instance level, and the property above holds
-without an asterisk. **Nothing at all is installed in a serial run.**
+pyscf's own functions, and the property above holds without an asterisk. **Nothing at all is
+installed in a serial run**, except the ⟨S²⟩ line below.
+
+`_finalize` and `_sync_micro_`'s `rotate_orb_cc` are on the class, so the copies `as_scanner()`
+and `density_fit()` make run them on themselves (#43).
+
+**One hook on a UHF reference, at any rank count.** A `UCASCI` / `UCASSCF` object also gets
+`_SpinSquareLogged`, another `_finalize` override. pyscf's own end-of-run line prints core plus
+active space as ⟨S²⟩, without the terms that couple them. This logs the three parts and their
+sum on the next line, at NOTE, the same level:
+
+    S^2 of core = ...  S^2 of cas = ...  core-cas = ...  S^2 = ...
+
+The sum is what `gpu_dmrg_scf.spin_square(mc)` returns (§8). Skipped below NOTE and under
+`want_s2 = False`.
 
 (Hooking `casci` instead would have been a bug: on `CASCI` it delegates to `kernel`, but on
 `CASSCF` it is a different method entirely — the inner per-macroiteration CASCI step.)
@@ -1206,13 +1368,15 @@ everything converges in 2 sweeps — and every physics gate in the suite sits at
 **`mcscf.spin_square(mc)` raises `AssertionError`** — pyscf's helper calls
 `fci.spin_op.spin_square(...)` *without* passing `fcisolver` (`mcscf/addons.py:833`), so it
 tries to build RDMs from `mc.ci` as a dense CI vector. `mc.ci` is an opaque token for any
-external solver. Use `gpu_dmrg_scf.spin_square(mc)` instead: same signature, and it assembles
-the physical total as *active space* (measured on the MPS with the α/β MO overlap) *plus*
-*core*. Both corrections matter with a UHF reference — on O2 CAS(4,(4,2))/cc-pVDZ the
-solver's bare value reads `2.000000` (a clean triplet!), the physical active part is
-`2.903709`, and the core adds `1.006814` for a total of `3.910522` against pyscf's
-`3.910533`. For a restricted reference it falls through to the plain measurement, since Cα =
-Cβ and a doubly-occupied core carries no spin. See
+external solver. Use `gpu_dmrg_scf.spin_square(mc)` instead: same signature, and it adds three
+parts: the *active space* (measured on the MPS with the α/β MO overlap), the *core*, and the
+*core-active* terms that couple them. pyscf's helper leaves out the last, even on its own
+objects. All three matter with a UHF reference — on O2 CAS(4,(4,2))/cc-pVDZ (UCASCI) the
+solver's bare value reads `2.000000` (a clean triplet!), the physical active part is `2.927145`,
+the core adds `1.007969` and the core-active terms `-1.893011`, for a total of `2.042103`. pyscf's
+CI vector over core + active gives `2.042103`, and pyscf's helper `3.935114`. The formula is in
+the ⟨S²⟩ section of `docs/pyscf.qmd`. For a restricted reference it falls through to the plain
+measurement, since Cα = Cβ and a doubly-occupied core carries no spin. See
 [examples/python/uhf_based_ucasscf.py](../examples/python/uhf_based_ucasscf.py).
 
 **DMRG-CASSCF converged to a different energy than pyscf's CASSCF** — check whether it is

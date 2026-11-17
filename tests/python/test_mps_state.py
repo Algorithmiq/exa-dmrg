@@ -21,7 +21,7 @@ import itertools
 
 import numpy as np
 import pytest
-from gpu_dmrg import ci_to_mps, mps_state
+from gpu_dmrg import ci_to_mps, mps_dets, mps_state
 from gpu_dmrg.mps_state import Mps
 
 CASES = [(4, 2, 2), (6, 3, 3), (6, 4, 2), (8, 4, 4)]
@@ -244,6 +244,48 @@ def test_the_size_guard_fires_before_the_work():
     with pytest.raises(ValueError, match="above max_dim"):
         m.to_fcivec(max_dim=100)
     assert m.to_fcivec(max_dim=None).shape == (70, 70)
+
+
+def test_dets_forwards_the_device():
+    """`device` reaches `dets_from_mps`: refused by name here, and on a device the same set."""
+    m, _, _ = mps_of(6, 3, 3, seed=1)
+    with pytest.raises(ValueError, match="'cpu' or 'gpu'"):
+        m.dets(device="cuda")
+    cupy = pytest.importorskip("cupy")
+    try:
+        if not cupy.cuda.runtime.getDeviceCount():
+            pytest.skip("no CUDA device")
+    except cupy.cuda.runtime.CUDARuntimeError:
+        pytest.skip("no CUDA device")
+    occ, coeff = m.dets(coeff_cutoff=1e-4)
+    got_occ, got_coeff = m.dets(coeff_cutoff=1e-4, device="gpu")
+    want = {bytes(r): c for r, c in zip(occ, coeff)}
+    got = {bytes(r): c for r, c in zip(got_occ, got_coeff)}
+    assert set(got) == set(want) and all(abs(got[k] - want[k]) < 1e-14 for k in want)
+
+
+def test_dets_forwards_packed():
+    m, _, _ = mps_of(6, 3, 3, seed=1)
+    occ, coeff = m.dets(coeff_cutoff=1e-4)
+    words, vals = m.dets(coeff_cutoff=1e-4, packed=True)
+    assert words.dtype == np.uint64 and words.shape == (len(occ), 2)
+    assert np.array_equal(words, mps_dets._pack(occ)) and np.array_equal(vals, coeff)
+
+
+def test_dets_forwards_both_frontier_guards():
+    """Either guard fires through `dets` and `print_dets`, not only through `dets_from_mps`."""
+    m, _, _ = mps_of(6, 3, 3, seed=1)
+    with pytest.raises(MemoryError, match="live prefixes"):
+        m.dets(coeff_cutoff=1e-14, max_frontier=4)
+    with pytest.raises(MemoryError, match=r"and 0\.00 GiB"):
+        m.dets(coeff_cutoff=1e-14, frontier_bytes=64)
+    with pytest.raises(MemoryError, match="live prefixes"):
+        m.print_dets(coeff_cutoff=1e-14, max_frontier=4)
+
+    # a reference set blocks on the byte budget instead of refusing, and values the same rows
+    occ, coeff = m.dets(coeff_cutoff=1e-3)
+    _, small = m.dets(reference_set=occ, frontier_bytes=64)
+    np.testing.assert_allclose(small, coeff, rtol=0, atol=1e-12)
 
 
 @pytest.mark.parametrize("ncas,na,nb", [(4, 2, 2), (6, 3, 3), (6, 4, 2)])

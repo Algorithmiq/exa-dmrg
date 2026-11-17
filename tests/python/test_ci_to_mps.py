@@ -570,6 +570,24 @@ def test_the_reordering_sign_is_load_bearing():
     )
 
 
+@pytest.mark.parametrize("norb", [6, 600])
+def test_the_interleave_sign_is_the_pair_count(norb):
+    """`interleave_sign` against its count in Python ints, one determinant at a time.
+
+    At 600 orbitals the alpha counts pass 255, where the uint8 sums wrap.
+    """
+    occ = np.random.default_rng(norb).integers(0, 4, size=(200, norb), dtype=np.uint8)
+    want = []
+    for row in occ:
+        above = nperm = 0  # alpha orbitals p > q; beta q times that, summed
+        for q in range(norb - 1, -1, -1):
+            nperm += above if row[q] >> 1 else 0
+            above += int(row[q] & 1)
+        want.append(-1.0 if nperm % 2 else 1.0)
+    assert norb < 255 or (occ & 1).sum(1).max() > 255
+    assert np.array_equal(ci_to_mps.interleave_sign(occ), want)
+
+
 @pytest.mark.parametrize("atom,basis,spin", _CISD_CELLS)
 def test_reorder_dets_is_a_group_action(atom, basis, spin):
     """p then p^-1 is the identity, and p then q is their composite. Size independent.
