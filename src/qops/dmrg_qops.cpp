@@ -237,7 +237,7 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> 
     scal(v, 1.0 / nr);
 
     std::vector<DotBlockVec> V, W;
-    const int maxdim = 40;
+    const int maxdim = std::max(qops_cfg().dav_maxdim, kDavMinSubspace);
     double lam = 0.0;
     DotBlockVec x, Hx;
     const bool prof = bsprof_on();
@@ -2575,7 +2575,7 @@ double run_dmrg_qops(const FCIDUMP &fd,
         // Sweep-entry VRAM ledger (profiling>=2): what is HELD as the sweep begins — the figure
         // that decides whether the coming mid-chain bonds keep their formed sets resident. A
         // climb across sweeps here is a retention bug's first symptom.
-        if (prof >= 2 && use_gpu && root) {
+        if (profiling >= 2 && use_gpu && root) {
             std::fprintf(stderr,
                          "  [vram3] sweep %d entry: free %.0f of %.0f MB · mv-pool %.0f · "
                          "scratch %.0f · staging %.0f · cd %.0f · ab %.0f · stash %.0f MB"
