@@ -747,7 +747,7 @@ add_test(NAME parentless_grow_2rank
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 600 --
                  ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/parentless_grow_2rank.py)
 set_tests_properties(parentless_grow_2rank PROPERTIES
-    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
+    ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL};OMP_NUM_THREADS=1;MKL_NUM_THREADS=1;MKL_THREADING_LAYER=GNU;OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1")
 
 # pyscf_dmrgci_mpi2 — the PySCF interface at 2 ranks. Everything above it is C++; nothing in
 # the suite drove gpu_dmrg_scf.py above one rank, which is where its distinctive failure lives:
