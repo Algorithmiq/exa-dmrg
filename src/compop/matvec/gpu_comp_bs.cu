@@ -1,7 +1,7 @@
-#include "compop/matvec/cuda_comp.hpp"
+#include "compop/matvec/gpu_comp.hpp"
 
-#include "compop/backend/cuda_runtime.hpp" // cuda_available()
-#include "compop/backend/cuda_util.cuh"
+#include "compop/backend/gpu_runtime.hpp" // gpu_available()
+#include "compop/backend/gpu_util.hpp"
 #include "compop/backend/device.hpp"
 #include "compop/backend/kernels.hpp"
 #include "compop/backend/transfer.hpp"
@@ -12,8 +12,7 @@
 #include "compop/util/cprof.hpp"   // prof_level() — gate the per-bond [BSMEM] VRAM line at profiling>=2
 #include "compop/util/rssmark.hpp" // rss_mem_total_mb — the host-memory share the form cache may take
 
-#include <cublas_v2.h>
-#include <cuda_runtime.h>
+#include "compop/backend/gpu_port.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -115,15 +114,15 @@ std::vector<int> nonfinite_slots(const std::vector<const double*>& ptr, const st
     const double** dp = nullptr;
     long* dl = nullptr;
     int* df = nullptr;
-    check_cuda(cudaMalloc(reinterpret_cast<void**>(&dp), n * sizeof(double*)), "nan audit ptrs");
-    check_cuda(cudaMalloc(reinterpret_cast<void**>(&dl), n * sizeof(long)), "nan audit lens");
-    check_cuda(cudaMalloc(reinterpret_cast<void**>(&df), n * sizeof(int)), "nan audit flags");
-    check_cuda(cudaMemcpy(dp, ptr.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "nan audit H2D");
-    check_cuda(cudaMemcpy(dl, len.data(), n * sizeof(long), cudaMemcpyHostToDevice), "nan audit H2D");
-    check_cuda(cudaMemset(df, 0, n * sizeof(int)), "nan audit zero");
+    check_gpu(cudaMalloc(reinterpret_cast<void**>(&dp), n * sizeof(double*)), "nan audit ptrs");
+    check_gpu(cudaMalloc(reinterpret_cast<void**>(&dl), n * sizeof(long)), "nan audit lens");
+    check_gpu(cudaMalloc(reinterpret_cast<void**>(&df), n * sizeof(int)), "nan audit flags");
+    check_gpu(cudaMemcpy(dp, ptr.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "nan audit H2D");
+    check_gpu(cudaMemcpy(dl, len.data(), n * sizeof(long), cudaMemcpyHostToDevice), "nan audit H2D");
+    check_gpu(cudaMemset(df, 0, n * sizeof(int)), "nan audit zero");
     nonfinite_kernel<<<dim3(static_cast<unsigned>(n), 8), 256>>>(dp, dl, n, df);
-    check_cuda(cudaGetLastError(), "nan audit kernel");
-    check_cuda(cudaMemcpy(flags.data(), df, n * sizeof(int), cudaMemcpyDeviceToHost), "nan audit D2H");
+    check_gpu(cudaGetLastError(), "nan audit kernel");
+    check_gpu(cudaMemcpy(flags.data(), df, n * sizeof(int), cudaMemcpyDeviceToHost), "nan audit D2H");
     cudaFree(dp);
     cudaFree(dl);
     cudaFree(df);
@@ -301,7 +300,7 @@ void* pool_get(int slot, std::size_t bytes) { // GROW-ONLY: d_op (slot 0), Ψ/σ
         g_dop_reserve = bytes; // running max d_op (survives release)
     if (bytes > s.cap) {
         cudaFree(s.p); // cudaFree(nullptr) is a no-op
-        check_cuda(cudaMalloc(&s.p, bytes), "pool cudaMalloc");
+        check_gpu(cudaMalloc(&s.p, bytes), "pool cudaMalloc");
         s.cap = bytes;
         pool_track_peak();
     }
@@ -319,7 +318,7 @@ void* pool_get_shrink(int slot, std::size_t bytes) {
         s.p = nullptr;
         s.cap = 0;
         if (bytes) {
-            check_cuda(cudaMalloc(&s.p, bytes), "pool cudaMalloc");
+            check_gpu(cudaMalloc(&s.p, bytes), "pool cudaMalloc");
             s.cap = bytes;
             pool_track_peak();
         }
@@ -364,7 +363,7 @@ std::size_t g_managed_op_cap = 0;
 void* pool_get_managed_op(std::size_t bytes) {
     if (bytes > g_managed_op_cap) {
         cudaFree(g_managed_op);
-        check_cuda(cudaMallocManaged(&g_managed_op, bytes), "cudaMallocManaged d_op");
+        check_gpu(cudaMallocManaged(&g_managed_op, bytes), "cudaMallocManaged d_op");
         g_managed_op_cap = bytes;
         int dev = 0;
         cudaGetDevice(&dev);
@@ -514,7 +513,7 @@ std::size_t gpu_adaptive_uv_budget_doubles(std::size_t reserve_doubles) {
     return (freeB - reserve_b) / 2 / sizeof(double);
 }
 
-// Matvec kernel split (see cuda_comp.hpp): what the apply's "kern" bucket is made of, plus how
+// Matvec kernel split (see gpu_comp.hpp): what the apply's "kern" bucket is made of, plus how
 // often each kernel class launches -- the chunk count per apply is the lever the VRAM budget
 // pulls, and this split says which class actually pays for it.
 namespace {
@@ -640,7 +639,7 @@ struct GpuCompBs::Impl {
 };
 
 GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl_(new Impl) {
-    if (!cuda_available())
+    if (!gpu_available())
         throw std::runtime_error("GpuCompBs: no CUDA device");
     const bool prof = bsprof_on();
     const double t_ctor0 = prof ? bsprof_now() : 0.0;
@@ -669,11 +668,11 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
 
     auto up_i = [](int* d, const std::vector<int>& v) {
         if (!v.empty())
-            check_cuda(cudaMemcpy(d, v.data(), v.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D int");
+            check_gpu(cudaMemcpy(d, v.data(), v.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D int");
     };
     auto up_d = [](double* d, const std::vector<double>& v) {
         if (!v.empty())
-            check_cuda(cudaMemcpy(d, v.data(), v.size() * sizeof(double), cudaMemcpyHostToDevice), "H2D double");
+            check_gpu(cudaMemcpy(d, v.data(), v.size() * sizeof(double), cudaMemcpyHostToDevice), "H2D double");
     };
     auto pd = [](int slot, std::size_t n) { return static_cast<double*>(pool_get(slot, n * sizeof(double))); };
     auto pii = [](int slot, std::size_t n) { return static_cast<int*>(pool_get(slot, n * sizeof(int))); };
@@ -941,16 +940,16 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             if (!filled)
                 return;
             if (pinned) {
-                check_cuda(
+                check_gpu(
                     cudaMemcpyAsync(im.d_op + opoff[span_blk], stage, filled * sizeof(double), cudaMemcpyHostToDevice),
                     "H2D op (async)");
-                check_cuda(cudaEventRecord(g_pin.ev[cur]), "H2D op event");
+                check_gpu(cudaEventRecord(g_pin.ev[cur]), "H2D op event");
                 cur ^= 1; // switch buffers; wait until ITS previous copy drained before refilling
-                check_cuda(cudaEventSynchronize(g_pin.ev[cur]), "H2D op drain");
+                check_gpu(cudaEventSynchronize(g_pin.ev[cur]), "H2D op drain");
                 stage = g_pin.p[cur];
             }
             else {
-                check_cuda(
+                check_gpu(
                     cudaMemcpy(im.d_op + opoff[span_blk], stage, filled * sizeof(double), cudaMemcpyHostToDevice),
                     "H2D op");
             }
@@ -982,7 +981,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         }
         flush();
         if (pinned)
-            check_cuda(cudaDeviceSynchronize(), "H2D op final drain");
+            check_gpu(cudaDeviceSynchronize(), "H2D op final drain");
         // Managed only: stage the operators device-side up front (avoids a page-fault storm on the
         // first apply's GEMMs). A migration HINT — if op_tot exceeds free VRAM the driver brings what
         // fits and pages the rest on demand, so a failure here is non-fatal; clear it and demand-page.
@@ -997,7 +996,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // cre/des-region operands land in their d_op slots by device copy (see the resolution loop);
     // afterwards only forming sources point into the region, until the forming below is done.
     for (const auto& cc : cd_copies)
-        check_cuda(cudaMemcpy(im.d_op + opoff[cc.first],
+        check_gpu(cudaMemcpy(im.d_op + opoff[cc.first],
                               cc.second,
                               static_cast<std::size_t>(plan.op_size[cc.first]) * sizeof(double),
                               cudaMemcpyDeviceToDevice),
@@ -1006,7 +1005,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // and take no implicit order from it. Without this drain an apply can read a d_op slot before
     // its copy has landed — the host upload above ends in the same drain for the same reason.
     if (!cd_copies.empty())
-        check_cuda(cudaDeviceSynchronize(), "cd operand D2D landed");
+        check_gpu(cudaDeviceSynchronize(), "cd operand D2D landed");
     // Device pointer of each operator block: the resident ctx address or its d_op slot.
     // The GEMM pointer arrays below index this instead of (im.d_op + opoff[...]) so ctx and d_op blocks mix.
     std::vector<const double*> op_dev(plan.op_data.size());
@@ -1118,10 +1117,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             im.d_fg_cols = gi + 2ul * ng;
             im.d_fg_clo = gi + 3ul * ng;
             im.d_fg_chi = gi + 4ul * ng;
-            check_cuda(cudaMemcpy(im.d_cf_src, hs.data(), nf * sizeof(double*), cudaMemcpyHostToDevice), "H2D fs");
-            check_cuda(cudaMemcpy(im.d_cf_w, hw.data(), nf * sizeof(double), cudaMemcpyHostToDevice), "H2D fw");
-            check_cuda(cudaMemcpy(im.d_cf_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D ft");
-            check_cuda(cudaMemcpy(im.d_fg_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D gd");
+            check_gpu(cudaMemcpy(im.d_cf_src, hs.data(), nf * sizeof(double*), cudaMemcpyHostToDevice), "H2D fs");
+            check_gpu(cudaMemcpy(im.d_cf_w, hw.data(), nf * sizeof(double), cudaMemcpyHostToDevice), "H2D fw");
+            check_gpu(cudaMemcpy(im.d_cf_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D ft");
+            check_gpu(cudaMemcpy(im.d_fg_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D gd");
             // The tallest group decides how much row parallelism the launch needs: sizing grid.y
             // by the group COUNT (as before) gave a 7000-row output the same threads as a 10-row
             // one. Short groups only leave block slots idle, which is cheap.
@@ -1147,8 +1146,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 double** dzo =
                     static_cast<double**>(pool_get(28, zo.size() * sizeof(double*) + zo.size() * sizeof(int)));
                 int* dzn = reinterpret_cast<int*>(dzo + zo.size());
-                check_cuda(cudaMemcpy(dzo, zo.data(), zo.size() * sizeof(double*), cudaMemcpyHostToDevice), "H2D zo");
-                check_cuda(cudaMemcpy(dzn, zn.data(), zo.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D zn");
+                check_gpu(cudaMemcpy(dzo, zo.data(), zo.size() * sizeof(double*), cudaMemcpyHostToDevice), "H2D zo");
+                check_gpu(cudaMemcpy(dzn, zn.data(), zo.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D zn");
                 int zmax = 1;
                 for (int v : zn)
                     zmax = std::max(zmax, v);
@@ -1156,7 +1155,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     dzo,
                     dzn,
                     static_cast<int>(zo.size()));
-                check_cuda(cudaGetLastError(), "zero_kernel");
+                check_gpu(cudaGetLastError(), "zero_kernel");
             }
             if (ng_ctor) {
                 const int fy = std::min(im.fg_max_rows, 128);
@@ -1171,12 +1170,12 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                                                                 im.d_cf_tr,
                                                                 ng_ctor,
                                                                 /*accumulate=*/0);
-                check_cuda(cudaGetLastError(), "form_grouped ctor");
+                check_gpu(cudaGetLastError(), "form_grouped ctor");
                 // Keep the constructor's forming INSIDE this phase. Dropping this sync does not
                 // save the work — it lets it run past the phase boundary, where the next
                 // collective (which synchronises the stream) waits for it and reports the time as
                 // its own. Measured: removing it moved ~60 s per sweep into the comp-S allreduce.
-                check_cuda(cudaDeviceSynchronize(), "sync form");
+                check_gpu(cudaDeviceSynchronize(), "sync form");
             }
             if (!plan.sform.empty()) {
                 // The stacked forming: per class and sector pair one gather + GEMM + scatter. The
@@ -1230,7 +1229,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     std::min<std::size_t>(static_cast<std::size_t>(std::max(1L, compop_cfg().stack_budget_doubles)),
                                           gpu_free_vram_bytes() / sizeof(double) / 4);
                 gpu_stack_form(sf, budget);
-                check_cuda(cudaDeviceSynchronize(), "sync stack form");
+                check_gpu(cudaDeviceSynchronize(), "sync stack form");
                 gpu_stack_scratch_release();
             }
         }
@@ -1240,7 +1239,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         bsprof_add(BsPhase::CtorForm, form_time);
     }
     if (compop_cfg().nan_check) { // every operand of this bond, after the forming (rolling windows excepted)
-        check_cuda(cudaDeviceSynchronize(), "nan audit drain");
+        check_gpu(cudaDeviceSynchronize(), "nan audit drain");
         std::vector<const double*> p = im.aud_dev;
         for (std::size_t i = 0; i < p.size(); ++i)
             if (im.aud_cls[i] == 'f' && !plan.form_resident && plan.op_formed[i] != 2)
@@ -1642,9 +1641,9 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             *dA = static_cast<const double**>(pool_get(slotBase, n * sizeof(double*)));
             *dB = static_cast<const double**>(pool_get(slotBase + 1, n * sizeof(double*)));
             *dC = static_cast<double**>(pool_get(slotBase + 2, n * sizeof(double*)));
-            check_cuda(cudaMemcpy(*dA, hA.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "H2D dA");
-            check_cuda(cudaMemcpy(*dB, hB.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "H2D dB");
-            check_cuda(cudaMemcpy(*dC, hC.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "H2D dC");
+            check_gpu(cudaMemcpy(*dA, hA.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "H2D dA");
+            check_gpu(cudaMemcpy(*dB, hB.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "H2D dB");
+            check_gpu(cudaMemcpy(*dC, hC.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "H2D dC");
         }
     };
     const double t_grp0 = prof ? bsprof_now() : 0.0;
@@ -1694,7 +1693,7 @@ void GpuCompBs::stream_slice(const double* dev, std::size_t lo, std::size_t hi) 
         const std::size_t bytes =
             nf * (sizeof(double*) + sizeof(double) + sizeof(int)) + ng * sizeof(double*) + 5ul * ng * sizeof(int) + 64;
         char* buf = nullptr;
-        check_cuda(cudaMalloc(&buf, bytes), "stream forming descriptors");
+        check_gpu(cudaMalloc(&buf, bytes), "stream forming descriptors");
         char* p = buf;
         auto take = [&p](std::size_t n) {
             char* q = p;
@@ -1706,15 +1705,15 @@ void GpuCompBs::stream_slice(const double* dev, std::size_t lo, std::size_t hi) 
         auto* d_tr = reinterpret_cast<int*>(take(nf * sizeof(int)));
         auto* d_dst = reinterpret_cast<double**>(take(ng * sizeof(double*)));
         auto* d_gi = reinterpret_cast<int*>(take(5ul * ng * sizeof(int)));
-        check_cuda(cudaMemcpy(d_src, hs.data(), nf * sizeof(double*), cudaMemcpyHostToDevice), "H2D stream src");
-        check_cuda(cudaMemcpy(d_w, hw.data(), nf * sizeof(double), cudaMemcpyHostToDevice), "H2D stream w");
-        check_cuda(cudaMemcpy(d_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D stream tr");
-        check_cuda(cudaMemcpy(d_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D stream dst");
+        check_gpu(cudaMemcpy(d_src, hs.data(), nf * sizeof(double*), cudaMemcpyHostToDevice), "H2D stream src");
+        check_gpu(cudaMemcpy(d_w, hw.data(), nf * sizeof(double), cudaMemcpyHostToDevice), "H2D stream w");
+        check_gpu(cudaMemcpy(d_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D stream tr");
+        check_gpu(cudaMemcpy(d_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D stream dst");
         std::vector<int> gi;
         gi.reserve(5ul * ng);
         for (const std::vector<int>* v : {&ge, &gr, &gc, &glo, &ghi})
             gi.insert(gi.end(), v->begin(), v->end());
-        check_cuda(cudaMemcpy(d_gi, gi.data(), gi.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D stream groups");
+        check_gpu(cudaMemcpy(d_gi, gi.data(), gi.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D stream groups");
         form_grouped_kernel<<<dim3(ng, std::min(max_rows, 128)), 128>>>(d_dst,
                                                                         d_gi,
                                                                         d_gi + ng,
@@ -1726,8 +1725,8 @@ void GpuCompBs::stream_slice(const double* dev, std::size_t lo, std::size_t hi) 
                                                                         d_tr,
                                                                         ng,
                                                                         /*accumulate=*/1);
-        check_cuda(cudaGetLastError(), "form_grouped stream");
-        check_cuda(cudaDeviceSynchronize(), "sync stream form");
+        check_gpu(cudaGetLastError(), "form_grouped stream");
+        check_gpu(cudaDeviceSynchronize(), "sync stream form");
         cudaFree(buf);
     }
     // Stacked formings: the region columns that live in this slice.
@@ -1763,10 +1762,10 @@ void GpuCompBs::stream_slice(const double* dev, std::size_t lo, std::size_t hi) 
             std::min<std::size_t>(static_cast<std::size_t>(std::max(1L, compop_cfg().stack_budget_doubles)),
                                   gpu_free_vram_bytes() / sizeof(double) / 4);
         gpu_stack_form(sf, budget);
-        check_cuda(cudaDeviceSynchronize(), "sync stream stack form");
+        check_gpu(cudaDeviceSynchronize(), "sync stream stack form");
         gpu_stack_scratch_release();
     }
-    check_cuda(cudaDeviceSynchronize(), "stream slice done");
+    check_gpu(cudaDeviceSynchronize(), "stream slice done");
 }
 
 GpuCompBs::~GpuCompBs() {
@@ -1819,7 +1818,7 @@ void GpuCompBs::pipeline_() {
             if (!multi || hi - lo == 1) {
                 for (int gi = lo; gi < hi; ++gi) {
                     const Group& g = gs[gi];
-                    check_cublas(cublasDgemmBatched(cublas_handle(),
+                    check_blas(cublasDgemmBatched(blas_handle(),
                                                     g.opB,
                                                     g.opA,
                                                     g.n,
@@ -1839,14 +1838,14 @@ void GpuCompBs::pipeline_() {
                 return;
             }
             auto fork = [&] {
-                check_cuda(cudaEventRecord(g_gs.fork_ev, 0), "gemm fork");
+                check_gpu(cudaEventRecord(g_gs.fork_ev, 0), "gemm fork");
                 for (int s = 0; s < GemmStreams::N; ++s)
-                    check_cuda(cudaStreamWaitEvent(g_gs.str[s], g_gs.fork_ev, 0), "gemm fork wait");
+                    check_gpu(cudaStreamWaitEvent(g_gs.str[s], g_gs.fork_ev, 0), "gemm fork wait");
             };
             auto join = [&] {
                 for (int s = 0; s < GemmStreams::N; ++s) {
-                    check_cuda(cudaEventRecord(g_gs.ev[s], g_gs.str[s]), "gemm join ev");
-                    check_cuda(cudaStreamWaitEvent(0, g_gs.ev[s], 0), "gemm join wait");
+                    check_gpu(cudaEventRecord(g_gs.ev[s], g_gs.str[s]), "gemm join ev");
+                    check_gpu(cudaStreamWaitEvent(0, g_gs.ev[s], 0), "gemm join wait");
                 }
             };
             fork();
@@ -1888,7 +1887,7 @@ void GpuCompBs::pipeline_() {
                                      int(g.opA),
                                      int(g.opB),
                                      g.alpha);
-                        check_cublas(st, "bs stage (stream)");
+                        check_blas(st, "bs stage (stream)");
                     }
                 }
                 s = (s + 1) % GemmStreams::N;
@@ -1904,13 +1903,13 @@ void GpuCompBs::pipeline_() {
     // then identifies the faulting kernel (async errors are reported at the next sync point).
     auto mark = [&](const char* phase) -> double {
         if (prof)
-            check_cuda(cudaStreamSynchronize(0), phase);
+            check_gpu(cudaStreamSynchronize(0), phase);
         return prof ? bsprof_now() : 0.0;
     };
     double tp = prof ? bsprof_now() : 0.0;
 
     // σ accumulates across chunks → zero it once, up front.
-    check_cuda(cudaMemset(im.d_sig, 0, im.total_sig * sizeof(double)), "memset sig");
+    check_gpu(cudaMemset(im.d_sig, 0, im.total_sig * sizeof(double)), "memset sig");
 
     // Process terms chunk-by-chunk, REUSING the bounded U/V buffers (the VRAM fix): per chunk, zero
     // U/V, run the chunk's identity copies + colored GEMMs (stage 1 → U, stage 2 → V), then
@@ -1931,7 +1930,7 @@ void GpuCompBs::pipeline_() {
         const long coff = (im.cache_off.size() > kc) ? im.cache_off[kc] : -1;
         const bool from_cache = im.cache_filled && coff >= 0 && c.win_doubles > 0;
         if (from_cache) {
-            check_cuda(cudaMemcpyAsync(wb,
+            check_gpu(cudaMemcpyAsync(wb,
                                        im.h_cache + coff,
                                        static_cast<std::size_t>(c.win_doubles) * sizeof(double),
                                        cudaMemcpyHostToDevice,
@@ -1940,7 +1939,7 @@ void GpuCompBs::pipeline_() {
         }
         else {
             if (c.win_doubles)
-                check_cuda(
+                check_gpu(
                     cudaMemsetAsync(wb, 0, static_cast<std::size_t>(c.win_doubles) * sizeof(double), cudaStream_t{0}),
                     "memset win");
             if (nfo) {
@@ -1958,7 +1957,7 @@ void GpuCompBs::pipeline_() {
                     /*accumulate=*/0);
             }
             if (coff >= 0 && c.win_doubles > 0) // first pass: keep it for the applies to come
-                check_cuda(cudaMemcpyAsync(im.h_cache + coff,
+                check_gpu(cudaMemcpyAsync(im.h_cache + coff,
                                            wb,
                                            static_cast<std::size_t>(c.win_doubles) * sizeof(double),
                                            cudaMemcpyDeviceToHost,
@@ -1976,7 +1975,7 @@ void GpuCompBs::pipeline_() {
         // Stage 1: U = sgn · Ψ_block · op(O^R). (Identity-O^R terms have no stage-1 entries —
         // their stage-2 GEMMs read the packed Ψ directly.) Zero only THIS chunk's U extent.
         if (c.u_used)
-            check_cuda(cudaMemsetAsync(ub, 0, c.u_used * sizeof(double), 0), "memset U");
+            check_gpu(cudaMemsetAsync(ub, 0, c.u_used * sizeof(double), 0), "memset U");
         {
             double t = prof ? mark("prof sync (memset U)") : 0.0;
             if (prof) {
@@ -1997,7 +1996,7 @@ void GpuCompBs::pipeline_() {
         // Stage 2: V = op(O^L) · (U | packed Ψ). (Identity-O^L terms have no stage-2 entries —
         // the reduction reads their U slots directly.) Zero only THIS chunk's V extent.
         if (c.v_used)
-            check_cuda(cudaMemsetAsync(vb, 0, c.v_used * sizeof(double), 0), "memset V");
+            check_gpu(cudaMemsetAsync(vb, 0, c.v_used * sizeof(double), 0), "memset V");
         {
             double t = prof ? mark("prof sync (memset V)") : 0.0;
             if (prof) {
@@ -2060,7 +2059,7 @@ void GpuCompBs::pipeline_() {
     // holds without an extra fence. From here on the cached chunks are served from host memory.
     if (!im.cache_off.empty())
         im.cache_filled = true;
-    check_cuda(cudaGetLastError(), "bs kernel launch");
+    check_gpu(cudaGetLastError(), "bs kernel launch");
 }
 
 void GpuCompBs::apply(const double* psi, double* sig) {
@@ -2069,9 +2068,9 @@ void GpuCompBs::apply(const double* psi, double* sig) {
         return;
     const bool prof = bsprof_on();
     double tp = prof ? bsprof_now() : 0.0;
-    check_cuda(cudaMemcpy(im.d_psi, psi, im.total_psi * sizeof(double), cudaMemcpyHostToDevice), "H2D psi");
+    check_gpu(cudaMemcpy(im.d_psi, psi, im.total_psi * sizeof(double), cudaMemcpyHostToDevice), "H2D psi");
     if (prof) {
-        check_cuda(cudaStreamSynchronize(0), "prof sync");
+        check_gpu(cudaStreamSynchronize(0), "prof sync");
         const double t = bsprof_now();
         bsprof_add(BsPhase::H2D, t - tp);
     }
@@ -2079,8 +2078,8 @@ void GpuCompBs::apply(const double* psi, double* sig) {
     if (compop_cfg().nan_check)
         audit_apply_();
     tp = prof ? bsprof_now() : 0.0;
-    check_cuda(cudaMemcpy(sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToHost), "D2H sig");
-    check_cuda(cudaStreamSynchronize(0), "apply drain");
+    check_gpu(cudaMemcpy(sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToHost), "D2H sig");
+    check_gpu(cudaStreamSynchronize(0), "apply drain");
     if (prof)
         bsprof_add(BsPhase::D2H, bsprof_now() - tp);
 }
@@ -2089,11 +2088,11 @@ void GpuCompBs::apply_dev(const double* d_psi, double* d_sig) {
     Impl& im = *impl_;
     if (im.total_sig == 0)
         return;
-    check_cuda(cudaMemcpy(im.d_psi, d_psi, im.total_psi * sizeof(double), cudaMemcpyDeviceToDevice), "D2D psi");
+    check_gpu(cudaMemcpy(im.d_psi, d_psi, im.total_psi * sizeof(double), cudaMemcpyDeviceToDevice), "D2D psi");
     pipeline_();
     if (compop_cfg().nan_check)
         audit_apply_();
-    check_cuda(cudaMemcpy(d_sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToDevice), "D2D sig");
+    check_gpu(cudaMemcpy(d_sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToDevice), "D2D sig");
 }
 
 // Name the operands holding non-finite values (nan_check) and stop: a non-finite operand makes every
@@ -2153,7 +2152,7 @@ void GpuCompBs::report_nonfinite_ops_(const std::vector<int>& bad, const char* w
 void GpuCompBs::audit_apply_() {
     Impl& im = *impl_;
     ++im.aud_bond_applies;
-    check_cuda(cudaDeviceSynchronize(), "nan audit drain");
+    check_gpu(cudaDeviceSynchronize(), "nan audit drain");
     if (!nonfinite_slots({im.d_sig}, {im.total_sig})[0])
         return;
     const bool psi_bad = nonfinite_slots({im.d_psi}, {im.total_psi})[0] != 0;

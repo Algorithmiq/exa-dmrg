@@ -1,11 +1,10 @@
 #include "compop/backend/device.hpp"
 
-#include "compop/backend/cuda_runtime.hpp"
-#include "compop/backend/cuda_util.cuh"
+#include "compop/backend/gpu_runtime.hpp"
+#include "compop/backend/gpu_util.hpp"
 #include "compop/backend/gpu_internal.cuh"
 
-#include <cuda_runtime.h>
-#include <cusolverDn.h>
+#include "compop/backend/gpu_port.hpp"
 
 #include <cstddef>
 #include <cstring>
@@ -17,15 +16,15 @@ using namespace detail;
 // Contract in device.hpp: must precede the first CUDA call (the cuBLAS handle static and the
 // device pools pin the then-current device).
 bool gpu_set_device(int device) {
-    return cuda_available() && cudaSetDevice(device) == cudaSuccess;
+    return gpu_available() && cudaSetDevice(device) == cudaSuccess;
 }
 
 // Diagnostic sibling of gpu_set_device: nullptr on success, else the CUDA error string — so a
 // failing node can be IDENTIFIED (a broken driver/cgroup on one node of a large allocation
 // looks like a plain "failed" on 4 anonymous ranks otherwise).
 const char* gpu_set_device_error(int device) {
-    if (!cuda_available())
-        return "no CUDA runtime/device visible (cuda_available() = false)";
+    if (!gpu_available())
+        return "no CUDA runtime/device visible (gpu_available() = false)";
     const cudaError_t e = cudaSetDevice(device);
     return e == cudaSuccess ? nullptr : cudaGetErrorString(e);
 }
@@ -39,7 +38,7 @@ int gpu_device_count() {
 
 int gpu_current_device() {
     int d = -1;
-    if (cuda_available() && cudaGetDevice(&d) != cudaSuccess)
+    if (gpu_available() && cudaGetDevice(&d) != cudaSuccess)
         d = -1;
     return d;
 }
@@ -55,7 +54,7 @@ bool gpu_device_pci_bus_id(char* out, int len) {
 // Current FREE device memory (bytes), 0 if no CUDA — the resident-forming backoff gate.
 std::size_t gpu_free_vram_bytes() {
     std::size_t fr = 0, tt = 0;
-    if (!cuda_available() || cudaMemGetInfo(&fr, &tt) != cudaSuccess)
+    if (!gpu_available() || cudaMemGetInfo(&fr, &tt) != cudaSuccess)
         return 0;
     return fr;
 }
@@ -65,7 +64,7 @@ std::size_t gpu_free_vram_bytes() {
 
 std::size_t gpu_total_vram_bytes() {
     std::size_t fr = 0, tt = 0;
-    if (!cuda_available() || cudaMemGetInfo(&fr, &tt) != cudaSuccess)
+    if (!gpu_available() || cudaMemGetInfo(&fr, &tt) != cudaSuccess)
         return 0;
     return tt;
 }
@@ -75,7 +74,7 @@ double gpu_pinned_h2d_gbs() {
     if (rate >= 0.0)
         return rate;
     rate = 0.0;
-    if (!cuda_available())
+    if (!gpu_available())
         return rate;
     constexpr std::size_t kProbe = std::size_t{64} << 20; // bytes
     void* h = nullptr;
@@ -107,8 +106,8 @@ double gpu_pinned_h2d_gbs() {
 }
 
 void gpu_sync_for_profile() {
-    if (cuda_available())
-        check_cuda(cudaStreamSynchronize(0), "profile sync");
+    if (gpu_available())
+        check_gpu(cudaStreamSynchronize(0), "profile sync");
 }
 
 // Contract in device.hpp. One lazily created handle + grow-only device buffers (the
@@ -139,19 +138,19 @@ bool gpu_eigh(int n, const double* a, double* w, double* v) {
     const std::size_t nn = static_cast<std::size_t>(n) * n;
     if (nn > g_eig_cap) {
         if (g_eig_a)
-            check_cuda(cudaFree(g_eig_a), "free eig a");
+            check_gpu(cudaFree(g_eig_a), "free eig a");
         if (g_eig_w)
-            check_cuda(cudaFree(g_eig_w), "free eig w");
+            check_gpu(cudaFree(g_eig_w), "free eig w");
         if (g_eig_info)
-            check_cuda(cudaFree(g_eig_info), "free eig info");
+            check_gpu(cudaFree(g_eig_info), "free eig info");
         g_eig_a = nullptr;
         g_eig_cap = 0;
-        check_cuda(cudaMalloc(&g_eig_a, nn * sizeof(double)), "alloc eig a");
-        check_cuda(cudaMalloc(&g_eig_w, static_cast<std::size_t>(n) * sizeof(double)), "alloc eig w");
-        check_cuda(cudaMalloc(&g_eig_info, sizeof(int)), "alloc eig info");
+        check_gpu(cudaMalloc(&g_eig_a, nn * sizeof(double)), "alloc eig a");
+        check_gpu(cudaMalloc(&g_eig_w, static_cast<std::size_t>(n) * sizeof(double)), "alloc eig w");
+        check_gpu(cudaMalloc(&g_eig_info, sizeof(int)), "alloc eig info");
         g_eig_cap = nn;
     }
-    check_cuda(cudaMemcpy(g_eig_a, a, nn * sizeof(double), cudaMemcpyHostToDevice), "eig upload");
+    check_gpu(cudaMemcpy(g_eig_a, a, nn * sizeof(double), cudaMemcpyHostToDevice), "eig upload");
     int lwork = 0;
     if (cusolverDnDsyevd_bufferSize(g_eig_handle,
                                     CUSOLVER_EIG_MODE_VECTOR,
@@ -165,10 +164,10 @@ bool gpu_eigh(int n, const double* a, double* w, double* v) {
         return false;
     if (static_cast<std::size_t>(lwork) > g_eig_wcap) {
         if (g_eig_work)
-            check_cuda(cudaFree(g_eig_work), "free eig work");
+            check_gpu(cudaFree(g_eig_work), "free eig work");
         g_eig_work = nullptr;
         g_eig_wcap = 0;
-        check_cuda(cudaMalloc(&g_eig_work, static_cast<std::size_t>(lwork) * sizeof(double)), "alloc eig work");
+        check_gpu(cudaMalloc(&g_eig_work, static_cast<std::size_t>(lwork) * sizeof(double)), "alloc eig work");
         g_eig_wcap = static_cast<std::size_t>(lwork);
     }
     if (cusolverDnDsyevd(g_eig_handle,
@@ -184,12 +183,12 @@ bool gpu_eigh(int n, const double* a, double* w, double* v) {
         != CUSOLVER_STATUS_SUCCESS)
         return false;
     int info = -1;
-    check_cuda(cudaMemcpy(&info, g_eig_info, sizeof(int), cudaMemcpyDeviceToHost), "eig info");
+    check_gpu(cudaMemcpy(&info, g_eig_info, sizeof(int), cudaMemcpyDeviceToHost), "eig info");
     if (info != 0)
         return false; // host eigh fallback decides the failure handling
-    check_cuda(cudaMemcpy(w, g_eig_w, static_cast<std::size_t>(n) * sizeof(double), cudaMemcpyDeviceToHost),
+    check_gpu(cudaMemcpy(w, g_eig_w, static_cast<std::size_t>(n) * sizeof(double), cudaMemcpyDeviceToHost),
                "eig w download");
-    check_cuda(cudaMemcpy(v, g_eig_a, nn * sizeof(double), cudaMemcpyDeviceToHost), "eig v download");
+    check_gpu(cudaMemcpy(v, g_eig_a, nn * sizeof(double), cudaMemcpyDeviceToHost), "eig v download");
     return true;
 }
 

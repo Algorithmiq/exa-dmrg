@@ -1,11 +1,11 @@
 #include "compop/store/residency.hpp"
 
-#include "compop/backend/cuda_util.cuh"
+#include "compop/backend/gpu_util.hpp"
 #include "compop/backend/gpu_internal.cuh"
 #include "compop/comm/mpi.hpp"
 #include "compop/util/rssmark.hpp"
 
-#include <cuda_runtime.h>
+#include "compop/backend/gpu_port.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -132,9 +132,9 @@ struct GpuBondCtx::Impl {
         // on a realloc instead of being re-copied from the host.
         if (total > cap) {
             double* nd = nullptr;
-            check_cuda(cudaMalloc(&nd, (total ? total : 1) * sizeof(double)), "ctx cudaMalloc");
+            check_gpu(cudaMalloc(&nd, (total ? total : 1) * sizeof(double)), "ctx cudaMalloc");
             if (up_total)
-                check_cuda(cudaMemcpy(nd, d, up_total * sizeof(double), cudaMemcpyDeviceToDevice), "ctx D2D grow");
+                check_gpu(cudaMemcpy(nd, d, up_total * sizeof(double), cudaMemcpyDeviceToDevice), "ctx D2D grow");
             cudaFree(d);
             d = nd;
             cap = total;
@@ -157,7 +157,7 @@ struct GpuBondCtx::Impl {
                 if (!filled)
                     return;
                 const double _th = g_res_prof ? gemm_now() : 0.0;
-                check_cuda(cudaMemcpy(d + span_off, stage.data(), filled * sizeof(double), cudaMemcpyHostToDevice),
+                check_gpu(cudaMemcpy(d + span_off, stage.data(), filled * sizeof(double), cudaMemcpyHostToDevice),
                            "ctx H2D");
                 if (g_res_prof)
                     th += gemm_now() - _th;
@@ -193,11 +193,11 @@ struct GpuBondCtx::Impl {
         }
         if (doubles > cap) {
             cudaFree(d);
-            check_cuda(cudaMalloc(&d, (doubles ? doubles : 1) * sizeof(double)), "ctx alloc_resident");
+            check_gpu(cudaMalloc(&d, (doubles ? doubles : 1) * sizeof(double)), "ctx alloc_resident");
             cap = doubles;
         }
         if (doubles)
-            check_cuda(cudaMemset(d, 0, doubles * sizeof(double)), "ctx zero stash");
+            check_gpu(cudaMemset(d, 0, doubles * sizeof(double)), "ctx zero stash");
         total = doubles;
         off.clear();
         hp.clear();
@@ -389,8 +389,8 @@ void GpuBondCtx::park() {
     if (m.parked || !m.d || m.cap == 0)
         return;
     m.hpark.resize(m.cap);
-    check_cuda(cudaMemcpy(m.hpark.data(), m.d, m.cap * sizeof(double), cudaMemcpyDeviceToHost), "park D2H");
-    check_cuda(cudaFree(m.d), "park free");
+    check_gpu(cudaMemcpy(m.hpark.data(), m.d, m.cap * sizeof(double), cudaMemcpyDeviceToHost), "park D2H");
+    check_gpu(cudaFree(m.d), "park free");
     m.d = nullptr;
     m.parked = true;
 }
@@ -398,8 +398,8 @@ void GpuBondCtx::unpark() {
     Impl& m = *impl_;
     if (!m.parked)
         return;
-    check_cuda(cudaMalloc(&m.d, m.cap * sizeof(double)), "unpark alloc");
-    check_cuda(cudaMemcpy(m.d, m.hpark.data(), m.cap * sizeof(double), cudaMemcpyHostToDevice), "unpark H2D");
+    check_gpu(cudaMalloc(&m.d, m.cap * sizeof(double)), "unpark alloc");
+    check_gpu(cudaMemcpy(m.d, m.hpark.data(), m.cap * sizeof(double), cudaMemcpyHostToDevice), "unpark H2D");
     std::vector<double>().swap(m.hpark);
     m.parked = false;
 }

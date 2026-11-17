@@ -26,13 +26,13 @@ blocks are executed in cuBLAS's column-major convention by the standard operand 
 ($C = A B \Leftrightarrow C^{\mathsf T} = B^{\mathsf T} A^{\mathsf T}$).
 
 ::: {.callout-note title="In the code"}
-`GpuCompBs` ([`src/compop/matvec/cuda_comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/cuda_comp_bs.cu))
+`GpuCompBs` ([`src/compop/matvec/gpu_comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/gpu_comp_bs.cu))
 and `gpu_resident_batched_gemm`
 ([`src/compop/algebra/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/resident_exec.cu))
 with the descriptor structs `ResidentGemm` / `ResidentRed`
 ([`include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/algebra/resident_exec.hpp)).
 Builds without
-CUDA link `src/compop/backend/cuda_stub.cpp`, where every GPU entry point is a no-op — the engine then
+CUDA link `src/compop/backend/gpu_stub.cpp`, where every GPU entry point is a no-op — the engine then
 runs CPU-only.
 :::
 
@@ -94,7 +94,7 @@ resort (`gpu_managed`, `COMPOP_GPU_MANAGED`, adaptive by default).
 ::: {.callout-note title="In the code"}
 The matvec pool (`pool_get` / `pool_get_shrink`, peak counters
 `gpu_bs_pool_peak_bytes` / `gpu_bs_vram_peak_bytes`) lives in
-[`src/compop/matvec/cuda_comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/cuda_comp_bs.cu),
+[`src/compop/matvec/gpu_comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/gpu_comp_bs.cu),
 the resident pool (`res_get`) in
 [`src/compop/backend/pool.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/pool.cu).
 The mutual releases are `gpu_bs_release_matvec_buffers()` (called at growth start *and* at
@@ -150,10 +150,10 @@ not reproducibility breaks.
 
 | concept | function / type | file |
 |---|---|---|
-| matvec executor + pool | `GpuCompBs`, `pool_get`, `gpu_bs_release_matvec_buffers` | `src/compop/matvec/cuda_comp_bs.cu` |
+| matvec executor + pool | `GpuCompBs`, `pool_get`, `gpu_bs_release_matvec_buffers` | `src/compop/matvec/gpu_comp_bs.cu` |
 | resident executor + pools | `gpu_resident_batched_gemm`, `res_get`, `gpu_res_release_buffers` | `src/compop/algebra/resident_exec.cu`, `src/compop/backend/pool.cu` |
 | bond context / stash | `GpuBondCtx`, `stash_advance` / `g1_reset`, `register_ops_resident` | `include/compop/store/residency.hpp`, `src/compop/sweep/driver.cpp`, `src/compop/store/renorm_block.cpp` |
-| deterministic reductions | `red_gather_kernel`, `resident_red_gather_kernel`, `keep_strided_gather_kernel` | `src/compop/matvec/cuda_comp_bs.cu`, `src/compop/algebra/resident_exec.cu` |
+| deterministic reductions | `red_gather_kernel`, `resident_red_gather_kernel`, `keep_strided_gather_kernel` | `src/compop/matvec/gpu_comp_bs.cu`, `src/compop/algebra/resident_exec.cu` |
 | region scratch + collectives | `gpu_region_scratch` / `_trim`, `gpu_allreduce_region` / `gpu_bcast_region` | `src/compop/backend/transfer.cu`, `src/compop/comm/device_coll.cu` |
-| VRAM accounting | `gpu_bs_*_peak_bytes`, `gpu_free_vram_bytes` | `src/compop/matvec/cuda_comp_bs.cu`, `src/compop/backend/device.cu` |
-| CPU-only builds | GPU no-op stubs | `src/compop/backend/cuda_stub.cpp` |
+| VRAM accounting | `gpu_bs_*_peak_bytes`, `gpu_free_vram_bytes` | `src/compop/matvec/gpu_comp_bs.cu`, `src/compop/backend/device.cu` |
+| CPU-only builds | GPU no-op stubs | `src/compop/backend/gpu_stub.cpp` |

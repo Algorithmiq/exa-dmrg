@@ -1,7 +1,7 @@
 #define OMPI_SKIP_MPICXX 1 // C API only — no deprecated C++ bindings
 #include <mpi.h>
 #if defined(OPEN_MPI)
-#include <mpi-ext.h> // MPIX_Query_cuda_support (CUDA-aware detection)
+#include <mpi-ext.h> // MPIX_Query_cuda_support / MPIX_Query_rocm_support (GPU-aware detection)
 #endif
 
 #include "compop/backend/device.hpp"
@@ -77,8 +77,12 @@ void ensure_init() {
     }
 }
 
+void topo_reset();
+
 void activate(MPI_Comm c) {
     ensure_init();
+    if (g_active && c != g_comm)
+        topo_reset(); // the node topology belongs to the communicator
     g_comm = c;
     MPI_Comm_rank(g_comm, &g_ctx.rank);
     MPI_Comm_size(g_comm, &g_ctx.size);
@@ -93,9 +97,16 @@ const MpiCtx& compop_mpi() {
     return g_ctx;
 }
 
+namespace {
+void topo_init();
+} // namespace
+
 void compop_mpi_set(long comm_f) {
     ensure_init();
     activate(comm_f < 0 ? MPI_COMM_WORLD : MPI_Comm_f2c(static_cast<MPI_Fint>(comm_f)));
+    // The topology query is collective: every rank sets the communicator here, so it runs here
+    // and never later under a rank-dependent condition.
+    topo_init();
 }
 
 namespace {
@@ -230,6 +241,12 @@ namespace {
 std::vector<int> g_leader_of; // rank → the lowest rank on its host
 int g_local_rank = 0, g_local_size = 1;
 bool g_topo = false;
+void topo_reset() {
+    g_topo = false;
+    g_leader_of.clear();
+    g_local_rank = 0;
+    g_local_size = 1;
+}
 void topo_init() {
     if (g_topo)
         return;
@@ -438,7 +455,7 @@ void compop_nccl_bootstrap() {
             std::fprintf(stderr,
                          "[compop] NCCL skipped: %s — device collectives fall back to %s\n",
                          g_nccl_skip.c_str(),
-                         compop_mpi_cuda_aware() ? "CUDA-aware MPI" : "host-staged MPI");
+                         compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI");
         return;
     }
     char id[kCompopNcclIdBytes];
@@ -459,7 +476,7 @@ void compop_nccl_bootstrap() {
             std::fprintf(stderr,
                          "[compop] NCCL CommInitRank failed — falling back to %s (NCCL_DEBUG=INFO "
                          "to diagnose; COMPOP_DEVICE_MPI=0 skips NCCL up front)\n",
-                         compop_mpi_cuda_aware() ? "CUDA-aware MPI" : "host-staged MPI");
+                         compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI");
         return;
     }
     // Node-scoped device communicator on top, for the directed comp-S completion (a reduce to the
@@ -505,12 +522,14 @@ const char* compop_nccl_skip_reason() {
     return g_nccl_skip.c_str();
 }
 
-bool compop_mpi_cuda_aware() {
+bool compop_mpi_gpu_aware() {
     const int ov = compop_cfg().device_mpi;
     if (ov >= 0)
         return ov != 0;
     static const bool aware = [] {
-#if defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
+#if defined(COMPOP_HIP) && defined(MPIX_ROCM_AWARE_SUPPORT) && MPIX_ROCM_AWARE_SUPPORT
+        return MPIX_Query_rocm_support() == 1;
+#elif !defined(COMPOP_HIP) && defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
         return MPIX_Query_cuda_support() == 1;
 #else
         return false;

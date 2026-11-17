@@ -16,18 +16,17 @@
 // concatenation.
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/matvec/cuda_comp.hpp"
+#include "compop/matvec/gpu_comp.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp" // CProfScope — attribute the two per-iteration device collectives
 
-#include "compop/backend/cuda_runtime.hpp" // cuda_available()
-#include "compop/backend/cuda_util.cuh"
+#include "compop/backend/gpu_runtime.hpp" // gpu_available()
+#include "compop/backend/gpu_util.hpp"
 #include "compop/comm/mpi.hpp"    // slice-reduction completions + rank-synchronized stop/restart decisions
 #include "compop/core/linalg.hpp" // eigh (the k×k Rayleigh problem stays on the host)
 
-#include <cublas_v2.h>
-#include <cuda_runtime.h>
+#include "compop/backend/gpu_port.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -130,12 +129,12 @@ double gpu_davidson_ground(GpuCompBs& hx,
                            int maxdim,
                            double rtol,
                            bool diag_partial) {
-    if (!cuda_available() || n <= 0)
+    if (!gpu_available() || n <= 0)
         throw std::runtime_error("gpu_davidson: no device / empty");
     const int nranks = compop_mpi().size;
-    cublasHandle_t h = cublas_handle();
+    cublasHandle_t h = blas_handle();
     // The subspace is distributed by rows across the ranks (see dav_slice_len / dav_working_bytes
-    // in cuda_comp.hpp): this rank owns nl entries of every vector, and above one rank two full
+    // in gpu_comp.hpp): this rank owns nl entries of every vector, and above one rank two full
     // vectors carry the matvec's input and partial output. Clamp the dimension to what the free
     // VRAM holds — the matvec's U/V and pools are already allocated by the ctor and V/W growth is
     // capped at maxdim, so nothing else claims VRAM during the solve, and the plan reserved the
@@ -264,23 +263,23 @@ double gpu_davidson_ground(GpuCompBs& hx,
     // Slice upload with a zeroed pad tail: the padding entries stay zero in V, W and diag for the
     // whole solve, so they contribute nothing to any dot product, norm or preconditioned step.
     const auto upload_slice = [&](double* dst, const double* host) {
-        check_cuda(cudaMemset(dst, 0, nlb), "zero slice");
+        check_gpu(cudaMemset(dst, 0, nlb), "zero slice");
         if (own)
-            check_cuda(cudaMemcpy(dst, host + lo, own * sizeof(double), cudaMemcpyHostToDevice), "H2D slice");
+            check_gpu(cudaMemcpy(dst, host + lo, own * sizeof(double), cudaMemcpyHostToDevice), "H2D slice");
     };
     upload_slice(dV.p, h_psi);
     if (nranks > 1) { // the matvec writes only the first n entries; the pad tail must read zero
-        check_cuda(cudaMemset(d_out, 0, nfull * sizeof(double)), "zero sigma pad");
-        check_cuda(cudaMemset(d_in, 0, nfull * sizeof(double)), "zero input pad");
-        check_cuda(cudaMemcpy(d_in, h_psi, nb, cudaMemcpyHostToDevice), "H2D guess (full)");
+        check_gpu(cudaMemset(d_out, 0, nfull * sizeof(double)), "zero sigma pad");
+        check_gpu(cudaMemset(d_in, 0, nfull * sizeof(double)), "zero input pad");
+        check_gpu(cudaMemcpy(d_in, h_psi, nb, cudaMemcpyHostToDevice), "H2D guess (full)");
     }
     if (diag_partial && nranks > 1) {
         // Term-shared diagonal: upload the whole partial and let the completion land exactly in
         // the slice this rank preconditions with. The full-length staging buffer is already there.
         CProfScope _dg("mv/diag-reduce");
-        check_cuda(cudaMemcpy(d_out, h_diag, nb, cudaMemcpyHostToDevice), "H2D diag (partial)");
+        check_gpu(cudaMemcpy(d_out, h_diag, nb, cudaMemcpyHostToDevice), "H2D diag (partial)");
         gpu_reduce_scatter_region(d_out, dDiag.p, nl);
-        check_cuda(cudaMemset(d_out, 0, nfull * sizeof(double)), "re-zero sigma pad");
+        check_gpu(cudaMemset(d_out, 0, nfull * sizeof(double)), "re-zero sigma pad");
     }
     else {
         upload_slice(dDiag.p, h_diag);
@@ -295,7 +294,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
     // lockstep; the broadcast guards against last-digit cross-rank drift desynchronizing the loop).
     auto nrm2 = [&](const double* v) {
         double r = 0.0;
-        check_cublas(cublasDnrm2(h, nli, v, 1, &r), "dnrm2");
+        check_blas(cublasDnrm2(h, nli, v, 1, &r), "dnrm2");
         if (nranks > 1) {
             double sq = r * r;
             compop_allreduce_sum(&sq, 1);
@@ -349,16 +348,16 @@ double gpu_davidson_ground(GpuCompBs& hx,
         tmp[static_cast<std::size_t>(mi)] += 1.0;
         upload_slice(dV.p, tmp.data());
         if (nranks > 1)
-            check_cuda(cudaMemcpy(d_in, tmp.data(), nb, cudaMemcpyHostToDevice), "H2D rand (full)");
+            check_gpu(cudaMemcpy(d_in, tmp.data(), nb, cudaMemcpyHostToDevice), "H2D rand (full)");
         nr = nrm2(dV.p);
     }
     if (nr < 1e-300)
         return 1e18; // empty in-sector (no blocks) — mirror the host path
     {
         const double s = 1.0 / nr;
-        check_cublas(cublasDscal(h, nli, &s, dV.p, 1), "dscal v0");
+        check_blas(cublasDscal(h, nli, &s, dV.p, 1), "dscal v0");
         if (nranks > 1)
-            check_cublas(cublasDscal(h, static_cast<int>(nfull), &s, d_in, 1), "dscal in0");
+            check_blas(cublasDscal(h, static_cast<int>(nfull), &s, d_in, 1), "dscal in0");
     }
 
     double lam = 0.0;
@@ -383,10 +382,10 @@ double gpu_davidson_ground(GpuCompBs& hx,
         // Hss = Vᵀ·W (k×k, column-major) — one GEMM over the local rows; only k² doubles cross
         // PCIe, and one k² all-reduce completes the projection. Same matrix the host loop builds
         // from k² block-sparse dots (dot(V_i, W_j)).
-        check_cublas(cublasDgemm(h, CUBLAS_OP_T, CUBLAS_OP_N, k, k, nli, &one, dV.p, nli, dW.p, nli, &zero, dHss.p, k),
+        check_blas(cublasDgemm(h, CUBLAS_OP_T, CUBLAS_OP_N, k, k, nli, &one, dV.p, nli, dW.p, nli, &zero, dHss.p, k),
                      "hss gemm");
         std::vector<double> hss(static_cast<std::size_t>(k) * k);
-        check_cuda(cudaMemcpy(hss.data(), dHss.p, hss.size() * sizeof(double), cudaMemcpyDeviceToHost), "D2H hss");
+        check_gpu(cudaMemcpy(hss.data(), dHss.p, hss.size() * sizeof(double), cudaMemcpyDeviceToHost), "D2H hss");
         if (nranks > 1) { // every rank must run the Rayleigh problem on the SAME matrix
             compop_allreduce_sum(hss.data(), hss.size());
             compop_bcast_bytes(hss.data(), hss.size() * sizeof(double));
@@ -410,15 +409,15 @@ double gpu_davidson_ground(GpuCompBs& hx,
         std::vector<double> s0(k);
         for (int i = 0; i < k; ++i)
             s0[i] = S(i, 0);
-        check_cuda(cudaMemcpy(dC.p, s0.data(), k * sizeof(double), cudaMemcpyHostToDevice), "H2D s0");
+        check_gpu(cudaMemcpy(dC.p, s0.data(), k * sizeof(double), cudaMemcpyHostToDevice), "H2D s0");
         // x = V·s0 ; Hx = W·s0 ; r = Hx − λ·x
-        check_cublas(cublasDgemv(h, CUBLAS_OP_N, nli, k, &one, dV.p, nli, dC.p, 1, &zero, dX.p, 1), "x=Vs");
-        check_cublas(cublasDgemv(h, CUBLAS_OP_N, nli, k, &one, dW.p, nli, dC.p, 1, &zero, dHx.p, 1), "Hx=Ws");
+        check_blas(cublasDgemv(h, CUBLAS_OP_N, nli, k, &one, dV.p, nli, dC.p, 1, &zero, dX.p, 1), "x=Vs");
+        check_blas(cublasDgemv(h, CUBLAS_OP_N, nli, k, &one, dW.p, nli, dC.p, 1, &zero, dHx.p, 1), "Hx=Ws");
         have_x = true;
-        check_cublas(cublasDcopy(h, nli, dHx.p, 1, dR.p, 1), "r=Hx");
+        check_blas(cublasDcopy(h, nli, dHx.p, 1, dR.p, 1), "r=Hx");
         {
             const double ml = -lam;
-            check_cublas(cublasDaxpy(h, nli, &ml, dX.p, 1, dR.p, 1), "r-=lx");
+            check_blas(cublasDaxpy(h, nli, &ml, dX.p, 1, dR.p, 1), "r-=lx");
         }
         double rn = nrm2(dR.p); // slice norms are completed inside nrm2
         // Converge on the true residual only (see davidson_ground_bs — |Δλ| early-stop
@@ -430,7 +429,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
         // Diagonal preconditioner t = r / (diag − λ), in place on dR. The pad tail has r = 0, so
         // it stays zero whatever its diagonal reads.
         precond_kernel<<<(nli + 255) / 256, 256>>>(dR.p, dR.p, dDiag.p, lam, nli);
-        check_cuda(cudaGetLastError(), "precond");
+        check_gpu(cudaGetLastError(), "precond");
         // Restart when the subspace hits maxdim OR the lazy basis cannot grow (VRAM exhausted
         // mid-solve — degrade to a restart, never die): V = {x}, W = {Hx}. VOTED across ranks:
         // one rank's exhausted grow restarts everyone, keeping k identical on all ranks.
@@ -438,22 +437,22 @@ double gpu_davidson_ground(GpuCompBs& hx,
         int restart = (k >= maxdim || !dV.ensure(knext, k) || !dW.ensure(knext, k)) ? 1 : 0;
         compop_allreduce_max(restart);
         if (restart) {
-            check_cublas(cublasDcopy(h, nli, dX.p, 1, dV.p, 1), "restart V");
-            check_cublas(cublasDcopy(h, nli, dHx.p, 1, dW.p, 1), "restart W");
+            check_blas(cublasDcopy(h, nli, dX.p, 1, dV.p, 1), "restart V");
+            check_blas(cublasDcopy(h, nli, dHx.p, 1, dW.p, 1), "restart W");
             k = 1;
         }
         // Orthogonalize t against V: classical Gram-Schmidt, twice (CGS2) — two GEMVs per pass,
         // with the k projection coefficients completed across the slices.
         for (int pass = 0; pass < 2; ++pass) {
-            check_cublas(cublasDgemv(h, CUBLAS_OP_T, nli, k, &one, dV.p, nli, dR.p, 1, &zero, dC.p, 1), "gs c=V't");
+            check_blas(cublasDgemv(h, CUBLAS_OP_T, nli, k, &one, dV.p, nli, dR.p, 1, &zero, dC.p, 1), "gs c=V't");
             if (nranks > 1) {
                 std::vector<double> c(static_cast<std::size_t>(k));
-                check_cuda(cudaMemcpy(c.data(), dC.p, c.size() * sizeof(double), cudaMemcpyDeviceToHost), "D2H gs c");
+                check_gpu(cudaMemcpy(c.data(), dC.p, c.size() * sizeof(double), cudaMemcpyDeviceToHost), "D2H gs c");
                 compop_allreduce_sum(c.data(), c.size());
                 compop_bcast_bytes(c.data(), c.size() * sizeof(double));
-                check_cuda(cudaMemcpy(dC.p, c.data(), c.size() * sizeof(double), cudaMemcpyHostToDevice), "H2D gs c");
+                check_gpu(cudaMemcpy(dC.p, c.data(), c.size() * sizeof(double), cudaMemcpyHostToDevice), "H2D gs c");
             }
-            check_cublas(cublasDgemv(h, CUBLAS_OP_N, nli, k, &mone, dV.p, nli, dC.p, 1, &one, dR.p, 1), "gs t-=Vc");
+            check_blas(cublasDgemv(h, CUBLAS_OP_N, nli, k, &mone, dV.p, nli, dC.p, 1, &one, dR.p, 1), "gs t-=Vc");
         }
         double tn = nrm2(dR.p);
         compop_bcast_double(tn); // rank-synchronized breakdown decision (see rn above)
@@ -461,7 +460,7 @@ double gpu_davidson_ground(GpuCompBs& hx,
             break;
         {
             const double s = 1.0 / tn;
-            check_cublas(cublasDscal(h, nli, &s, dR.p, 1), "dscal t");
+            check_blas(cublasDscal(h, nli, &s, dR.p, 1), "dscal t");
         }
         // Multi-rank: assemble the new Krylov vector for the next matvec. The all-gather IS the
         // lockstep — every rank contributes its own slice and receives the identical
@@ -472,16 +471,16 @@ double gpu_davidson_ground(GpuCompBs& hx,
             CProfScope _kb("mv/krylov-gather");
             gpu_allgather_region(dR.p, d_in, nl);
         }
-        check_cublas(cublasDcopy(h, nli, dR.p, 1, dV.p + static_cast<std::size_t>(k) * nl, 1), "append v");
+        check_blas(cublasDcopy(h, nli, dR.p, 1, dV.p + static_cast<std::size_t>(k) * nl, 1), "append v");
     }
     if (!have_x)
         throw std::runtime_error("gpu_davidson: no iteration completed");
     if (nranks > 1) { // the answer is a slice; the caller's guess buffer is the whole vector
         gpu_allgather_region(dX.p, d_out, nl);
-        check_cuda(cudaMemcpy(h_psi, d_out, nb, cudaMemcpyDeviceToHost), "D2H x");
+        check_gpu(cudaMemcpy(h_psi, d_out, nb, cudaMemcpyDeviceToHost), "D2H x");
     }
     else {
-        check_cuda(cudaMemcpy(h_psi, dX.p, nb, cudaMemcpyDeviceToHost), "D2H x");
+        check_gpu(cudaMemcpy(h_psi, dX.p, nb, cudaMemcpyDeviceToHost), "D2H x");
     }
     return lam;
 }

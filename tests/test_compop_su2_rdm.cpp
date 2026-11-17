@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "compop/api/session.hpp"
-#include "compop/backend/cuda_runtime.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/core/explicit_su2.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/symmetry.hpp"
@@ -200,7 +200,7 @@ void rdms_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
 
     // The same RDMs with the bond solve, the grow and the grouped sandwich on the device (a device
     // run's measurement pass) — skipped without one.
-    if (cuda_available()) {
+    if (gpu_available()) {
         SU2SweepOptions sg = so;
         sg.gpu = true;
         const SU2SweepResult rg = run_dmrg_su2(fd, fd.nelec, two_s, sg);

@@ -1,6 +1,6 @@
 #include "compop/renorm/grow_su2.hpp"
 
-#include "compop/backend/cuda_runtime.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/util/cprof.hpp"
 
 #include <algorithm>
@@ -925,7 +925,7 @@ RenormBlock grow_su2(const RenormBlock& X,
                      bool h_only,
                      const std::function<void()>& release_source) {
     const BSBlock bx = bs_block(X);
-    const bool device = gpu && cuda_available();
+    const bool device = gpu && gpu_available();
     // On the device the complementary S goes in batches of externals: its recipe and the plan built
     // from it scale as externals × pairs of X, the grow's dominant host transient on a long chain.
     const long s_batch = compop_cfg().su2_grow_batch;

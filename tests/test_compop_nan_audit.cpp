@@ -12,10 +12,10 @@
 #include <string>
 #include <vector>
 
-#include "compop/backend/cuda_runtime.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/heff/comp.hpp"
-#include "compop/matvec/cuda_comp.hpp"
+#include "compop/matvec/gpu_comp.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/util/config.hpp"
 #include "test_util.hpp"
@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
         std::printf("usage: %s <fcidump>\n", argv[0]);
         return 2;
     }
-    if (!cuda_available()) {
+    if (!gpu_available()) {
         std::printf("  (no device: skipped)\n");
         return dmrg_test::summary();
     }

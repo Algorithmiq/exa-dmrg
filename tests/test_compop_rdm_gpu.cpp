@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "compop/api/session.hpp"
-#include "compop/backend/cuda_runtime.hpp" // cuda_available
+#include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/core/fcidump.hpp"
 
 using namespace compop;
@@ -32,7 +32,7 @@ int main(int argc, char** argv) {
         std::printf("usage: %s <h4 fcidump>\n", argv[0]);
         return 2;
     }
-    if (!cuda_available()) {
+    if (!gpu_available()) {
         std::printf("SKIP: test_compop_rdm_gpu (no CUDA device)\n");
         return 0;
     }

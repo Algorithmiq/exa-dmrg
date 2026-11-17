@@ -9,12 +9,12 @@
 #include <stdexcept>
 
 #include "compop/api/session.hpp" // SessionState — the retained state the session hands in
-#include "compop/backend/cuda_runtime.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/heff/matvec_su2.hpp"
-#include "compop/matvec/cuda_comp.hpp" // gpu_bs_*_peak_bytes — the device peaks of the summary
+#include "compop/matvec/gpu_comp.hpp" // gpu_bs_*_peak_bytes — the device peaks of the summary
 #include "compop/matvec/plan_su2.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/state/uncouple_su2.hpp"
@@ -690,7 +690,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
                      n_elec,
                      two_s,
                      max_bond,
-                     o.gpu && cuda_available() ? "device" : "host");
+                     o.gpu && gpu_available() ? "device" : "host");
     DotBlockVec guess;      // the transported guess for the next bond (empty = cold start)
     DotBlockVec last_state; // the last solved two-site state and where it sat
     int last_bond_solved = 0;
@@ -698,7 +698,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
     const int nb = K - 1;
     // A device run builds each bond's complementary factors as shells the device forms (no host
     // materialization); such a Hamiltonian has no host fallback.
-    const bool device_forming = o.gpu && cuda_available() && !o.dense_solve;
+    const bool device_forming = o.gpu && gpu_available() && !o.dense_solve;
     auto heff = [&](const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) {
         CProfScope _t("su2/build_heff");
         return build_heff_su2(Lb, c1, Rb, c2, ints, target, device_forming);
@@ -934,7 +934,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
         std::unique_ptr<RdmPass> rdm;
         if (o.measure_rdm) // the grouped sandwich on the device in a device run (the uncoupled blocks are plain host
                            // blocks)
-            rdm = std::make_unique<RdmPass>(K, o.gpu && cuda_available());
+            rdm = std::make_unique<RdmPass>(K, o.gpu && gpu_available());
         MeasureSweep meas(o.measure_observables, K, /*uhf=*/false);
         DotBlockVec g;
         if (last_bond_solved == 0 && !last_forward)

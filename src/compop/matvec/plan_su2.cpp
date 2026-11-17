@@ -10,7 +10,7 @@
 #include <unordered_map>
 
 #include <cstdio>
-#include "compop/backend/cuda_runtime.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/util/config.hpp"
@@ -421,7 +421,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget) {
 double davidson_su2_gpu(const SU2Heff& h, const DotBlockVec& diag, DotBlockVec& psi, int max_it, double rtol) {
     // Collective decision: the device loop holds per-iteration collectives above one rank, so
     // every rank takes the same branch — one without a usable device vetoes it for all.
-    int ok = (cuda_available() && !compop_cfg().host_davidson) ? 1 : 0;
+    int ok = (gpu_available() && !compop_cfg().host_davidson) ? 1 : 0;
     compop_allreduce_min(ok);
     if (!ok)
         return std::numeric_limits<double>::quiet_NaN();

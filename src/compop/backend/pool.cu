@@ -1,9 +1,9 @@
 #include "compop/backend/device.hpp"
 
-#include "compop/backend/cuda_util.cuh"
+#include "compop/backend/gpu_util.hpp"
 #include "compop/backend/gpu_internal.cuh"
 
-#include <cuda_runtime.h>
+#include "compop/backend/gpu_port.hpp"
 
 #include <cstddef>
 #include <cstdio>
@@ -66,7 +66,7 @@ void* res_get(int slot, std::size_t bytes) {
                           bytes / 1073741824.0,
                           fr / 1073741824.0,
                           tt / 1073741824.0);
-            check_cuda(e, msg);
+            check_gpu(e, msg);
         }
         s.cap = bytes;
     }

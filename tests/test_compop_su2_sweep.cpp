@@ -9,7 +9,7 @@
 #include <cstdio>
 #include <string>
 
-#include "compop/backend/cuda_runtime.hpp" // cuda_available
+#include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/core/fcidump.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/sweep/driver.hpp"
@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
     // The device bond solve (the spin-adapted plan run by the Abelian executor) through the whole
     // production sweep: same energies as the host solve, truncated as well as lossless. Skipped
     // without a device.
-    if (cuda_available()) {
+    if (gpu_available()) {
         RunOptions su2 = o;
         su2.sym = SymMode::SU2;
         for (const int M : {8, 64}) {

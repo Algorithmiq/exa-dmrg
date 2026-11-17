@@ -25,7 +25,7 @@
 
 #include "compop/algebra/dotblocks.hpp"    // build_env_dotblocks / materialize_env / project_env_dotblocks (warm-up)
 #include "compop/api/session.hpp"          // SessionState — the keep-hook of the compute-then-measure flow
-#include "compop/backend/cuda_runtime.hpp" // cuda_available
+#include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/backend/device.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
@@ -36,7 +36,7 @@
 #include "compop/core/symmetry.hpp" // SymModeScope — the run's symmetry mode   // host RSS peak attribution (shared with comp apply_bs)
 #include "compop/decimate/renorm_bs.hpp" // BlockC, blockc_from_dense, predict_*_bs (block-sparse renorm)
 #include "compop/heff/comp.hpp"
-#include "compop/matvec/cuda_comp.hpp"  // gpu_bs_vram_peak_bytes()
+#include "compop/matvec/gpu_comp.hpp"  // gpu_bs_vram_peak_bytes()
 #include "compop/measure/measure.hpp"   // compop_measurements_reset — observables publish via the session pass
 #include "compop/store/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
@@ -1319,7 +1319,7 @@ double run_dmrg(const FCIDUMP &fd,
             const char *pid = std::getenv("SLURM_PROCID");
             std::snprintf(msg,
                           sizeof msg,
-                          "[compop] cudaSetDevice(%d) failed on host %s (SLURM_PROCID=%s): %s "
+                          "[compop] selecting GPU %d failed on host %s (SLURM_PROCID=%s): %s "
                           "(visible devices: %d)",
                           opts.gpu_device,
                           host,
@@ -1413,7 +1413,7 @@ double run_dmrg(const FCIDUMP &fd,
     // renormalization). Falls back to the CPU block-sparse executor automatically
     // when no GPU is present, so the flag is safe to leave set (the CPU executor
     // is also the bit-exact verification oracle for the GPU path).
-    bool use_gpu = opts.gpu && cuda_available();
+    bool use_gpu = opts.gpu && gpu_available();
     // Collective: the distributed grow (allgather inside the GPU grow) and the
     // Davidson protocol assume every rank takes the SAME CPU/GPU branch — a rank
     // without a usable device demotes all ranks to the CPU path instead of
@@ -1433,7 +1433,7 @@ double run_dmrg(const FCIDUMP &fd,
         compop_nccl_bootstrap();
     if (root && compop_mpi().size > 1) {
         const char *transport = compop_nccl_available()   ? "NCCL (NVLink/GPUDirect)"
-                                : compop_mpi_cuda_aware() ? "CUDA-aware MPI (device-direct)"
+                                : compop_mpi_gpu_aware() ? "CUDA-aware MPI (device-direct)"
                                                           : "host-staged MPI";
         std::fprintf(stderr,
                      "[compop] MPI np=%d · GPU=%s · device collectives: %s\n",

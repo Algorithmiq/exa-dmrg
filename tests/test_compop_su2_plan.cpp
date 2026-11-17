@@ -12,7 +12,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "compop/backend/cuda_runtime.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/core/symmetry.hpp"
@@ -91,7 +91,7 @@ void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBloc
             const HostPlanExec hx(d.plan);
             worst = std::fmax(worst, maxdiff(ref, d.unpack(hx.apply(d.pack(psi)))));
             chains += d.plan.red.size();
-            if (cuda_available()) {
+            if (gpu_available()) {
                 GpuCompBs exec(d.plan, nullptr);
                 std::vector<double> P = d.pack(psi), S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
                 exec.apply(P.data(), S.data());
@@ -100,7 +100,7 @@ void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBloc
             ++nsec;
         }
     std::printf("  %s: %d sectors, %zu reductions, worst replay deviation %.3e", name, nsec, chains, worst);
-    if (cuda_available())
+    if (gpu_available())
         std::printf(", worst device deviation %.3e", worst_dev);
     std::printf("\n");
     CHECK(nsec >= 5);
@@ -162,7 +162,7 @@ int main(int argc, char** argv) {
             CHECK(nsec >= 5);
             CHECK(worst < 1e-12);
         }
-        if (cuda_available()) {
+        if (gpu_available()) {
             // Device forming: the same bond with its complementary factors as shells the device
             // forms from the stored operators. The preconditioner diagonal must equal the
             // materialized one, and the device σ must equal the host application of the

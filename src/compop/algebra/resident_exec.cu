@@ -1,12 +1,11 @@
 #include "compop/algebra/resident_exec.hpp"
 
-#include "compop/backend/cuda_runtime.hpp"
-#include "compop/backend/cuda_util.cuh"
+#include "compop/backend/gpu_runtime.hpp"
+#include "compop/backend/gpu_util.hpp"
 #include "compop/backend/gpu_internal.cuh"
 #include "compop/store/residency.hpp"
 
-#include <cublas_v2.h>
-#include <cuda_runtime.h>
+#include "compop/backend/gpu_port.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -62,7 +61,7 @@ void download_blocks(std::vector<std::vector<double>>& out,
 #pragma omp critical
                 err = e;
         }
-        check_cuda(err, "D2H block (download_blocks)");
+        check_gpu(err, "D2H block (download_blocks)");
         return;
     }
     long j = 0;
@@ -73,7 +72,7 @@ void download_blocks(std::vector<std::vector<double>>& out,
         }
         if (static_cast<std::size_t>(sizes[j]) > g_hr_cap) { // oversized single block: direct
             out[j].resize(sizes[j]);
-            check_cuda(cudaMemcpy(out[j].data(),
+            check_gpu(cudaMemcpy(out[j].data(),
                                   d_src + offs[j],
                                   static_cast<std::size_t>(sizes[j]) * sizeof(double),
                                   cudaMemcpyDeviceToHost),
@@ -88,7 +87,7 @@ void download_blocks(std::vector<std::vector<double>>& out,
             end = offs[j] + static_cast<std::size_t>(sizes[j]);
             ++j;
         }
-        check_cuda(cudaMemcpy(g_hr_pin, d_src + base, (end - base) * sizeof(double), cudaMemcpyDeviceToHost),
+        check_gpu(cudaMemcpy(g_hr_pin, d_src + base, (end - base) * sizeof(double), cudaMemcpyDeviceToHost),
                    "D2H block chunk");
 #pragma omp parallel for schedule(dynamic, 64) if (j - j0 > 128)
         for (long k = j0; k < j; ++k) {
@@ -274,7 +273,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                const std::vector<std::array<long, 5>>& keep,
                                bool keep_only,
                                const std::vector<std::pair<int, double*>>* route) {
-    if (!cuda_available())
+    if (!gpu_available())
         throw std::runtime_error("gpu_resident_batched_gemm: no CUDA device available");
     ++g_res_calls;
     for (const ResidentGemm& g : gemms)
@@ -364,7 +363,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         if (g_res_prof)
             g_hp[1] += gemm_now() - _hp_st;
         const double th = g_res_prof ? gemm_now() : 0.0;
-        check_cuda(cudaMemcpy(d_op, hop.data(), uptot * sizeof(double), cudaMemcpyHostToDevice), "H2D op");
+        check_gpu(cudaMemcpy(d_op, hop.data(), uptot * sizeof(double), cudaMemcpyHostToDevice), "H2D op");
         if (g_res_prof)
             g_res_t[0] += gemm_now() - th; // h2d
     }
@@ -373,7 +372,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             op_dptr[i] = d_op + upoff[i];
     if (restot) {
         const double tk = g_res_prof ? gemm_now() : 0.0;
-        check_cuda(cudaMemset(d_res, 0, restot * sizeof(double)), "memset res");
+        check_gpu(cudaMemset(d_res, 0, restot * sizeof(double)), "memset res");
         if (g_res_prof) {
             const double dt = gemm_now() - tk;
             g_res_t[2] += dt; // kern (memset)
@@ -469,7 +468,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         // reused slot serializes behind this kernel too.
         const double _tu = g_res_prof ? gemm_now() : 0.0;
         char* dbuf = static_cast<char*>(res_get(6, stot));
-        check_cuda(cudaMemcpy(dbuf, stage.data(), stot, cudaMemcpyHostToDevice), "H2D red-desc");
+        check_gpu(cudaMemcpy(dbuf, stage.data(), stot, cudaMemcpyHostToDevice), "H2D red-desc");
         const double** dsptr = reinterpret_cast<const double**>(dbuf + o_sptr);
         long* dgdst = reinterpret_cast<long*>(dbuf + o_gdst);
         double* dw = reinterpret_cast<double*>(dbuf + o_w);
@@ -513,7 +512,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             // The generic kernel reads gehi from the device buffer — refresh that slice (the
             // consumed groups now have an empty entry range).
             std::memcpy(hgi + 2ul * ng, gehi.data(), ng * sizeof(int));
-            check_cuda(
+            check_gpu(
                 cudaMemcpy(dbuf + o_gi + 2ul * ng * sizeof(int), gehi.data(), ng * sizeof(int), cudaMemcpyHostToDevice),
                 "H2D rgehi2");
             const int tng = static_cast<int>(tdst.size());
@@ -522,7 +521,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             std::size_t o = 0;
             auto up = [&](const void* src, std::size_t bytes) {
                 char* p2 = tbuf + o;
-                check_cuda(cudaMemcpy(p2, src, bytes, cudaMemcpyHostToDevice), "H2D tdesc");
+                check_gpu(cudaMemcpy(p2, src, bytes, cudaMemcpyHostToDevice), "H2D tdesc");
                 o += (bytes + 7) & ~7ul;
                 return p2;
             };
@@ -534,7 +533,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             int* dt0 = reinterpret_cast<int*>(up(ttile0.data(), tng * sizeof(int)));
             const int blocks = static_cast<int>(std::min<long>(ntile, 65535));
             red_transpose_tiled_kernel<<<blocks, dim3(32, 8)>>>(dts, base, dtd, dtR, dtC, dtw, dt0, tng, ntile);
-            check_cuda(cudaGetLastError(), "red_transpose_tiled_kernel");
+            check_gpu(cudaGetLastError(), "red_transpose_tiled_kernel");
         }
         // Chunk prefix of the groups the generic kernel still owns (a consumed group contributes
         // no chunks), uploaded with the descriptors.
@@ -545,7 +544,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                 nchunk += (glen[g] + kRedChunk - 1) / kRedChunk;
         }
         hcpre[ng] = static_cast<int>(nchunk);
-        check_cuda(cudaMemcpy(dbuf + o_cpre, hcpre, (ng + 1) * sizeof(int), cudaMemcpyHostToDevice), "H2D rcpre");
+        check_gpu(cudaMemcpy(dbuf + o_cpre, hcpre, (ng + 1) * sizeof(int), cudaMemcpyHostToDevice), "H2D rcpre");
         if (nchunk) {
             const int blocks = static_cast<int>(std::min<long>(nchunk, 131072));
             resident_red_gather_kernel<<<blocks, 128>>>(dsptr,
@@ -561,10 +560,10 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                                         dtri + 2ul * nr,
                                                         ng,
                                                         nchunk);
-            check_cuda(cudaGetLastError(), "resident_red_gather_kernel");
+            check_gpu(cudaGetLastError(), "resident_red_gather_kernel");
         }
         if (g_res_prof) {
-            check_cuda(cudaStreamSynchronize(0), "sync red");
+            check_gpu(cudaStreamSynchronize(0), "sync red");
             const double dt = gemm_now() - _tk2;
             g_res_t[2] += dt; // kern (the gather kernels alone)
             g_kern_split[hp_bucket == 4 ? 1 : 2] += dt;
@@ -614,9 +613,9 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
     double** dCp = static_cast<double**>(res_get(4, N * sizeof(double*)));
     if (N) {
         const double tp = g_res_prof ? gemm_now() : 0.0;
-        check_cuda(cudaMemcpy(dAp, hAp.data(), N * sizeof(double*), cudaMemcpyHostToDevice), "H2D Aptr");
-        check_cuda(cudaMemcpy(dBp, hBp.data(), N * sizeof(double*), cudaMemcpyHostToDevice), "H2D Bptr");
-        check_cuda(cudaMemcpy(dCp, hCp.data(), N * sizeof(double*), cudaMemcpyHostToDevice), "H2D Cptr");
+        check_gpu(cudaMemcpy(dAp, hAp.data(), N * sizeof(double*), cudaMemcpyHostToDevice), "H2D Aptr");
+        check_gpu(cudaMemcpy(dBp, hBp.data(), N * sizeof(double*), cudaMemcpyHostToDevice), "H2D Bptr");
+        check_gpu(cudaMemcpy(dCp, hCp.data(), N * sizeof(double*), cudaMemcpyHostToDevice), "H2D Cptr");
         if (g_res_prof)
             g_res_t[0] += gemm_now() - tp; // h2d (pointer arrays)
     }
@@ -634,7 +633,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         const cublasOperation_t opA = g.transA ? CUBLAS_OP_T : CUBLAS_OP_N;
         const cublasOperation_t opB = g.transB ? CUBLAS_OP_T : CUBLAS_OP_N;
         const double beta = g.beta;
-        check_cublas(cublasDgemmBatched(cublas_handle(),
+        check_blas(cublasDgemmBatched(blas_handle(),
                                         opB,
                                         opA,
                                         g.n,
@@ -656,7 +655,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
     // staging copies) runs on the default stream, while the region collectives run on their own
     // non-blocking stream. A device-wide sync here would drain an in-flight collective and book its
     // wire time as executor time — the overlap would still happen, but it would be unmeasurable.
-    check_cuda(cudaStreamSynchronize(0), "executor gemm drain");
+    check_gpu(cudaStreamSynchronize(0), "executor gemm drain");
     if (g_res_prof)
         g_res_t[1] += gemm_now() - tg; // gemm (cuBLAS batched)
 
@@ -703,7 +702,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
     }
     double* d_out = static_cast<double*>(res_get(5, outtot * sizeof(double)));
     if (outtot)
-        check_cuda(cudaMemset(d_out, 0, outtot * sizeof(double)), "memset out");
+        check_gpu(cudaMemset(d_out, 0, outtot * sizeof(double)), "memset out");
     run_reduction(d_out, outoff, reds, /*hp_bucket=*/5, static_cast<int>(out_size.size()));
 
     // Stash keep: ACCUMULATE selected output blocks (device) into the caller's persistent stash — no host
@@ -751,10 +750,10 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         long* dkm = static_cast<long*>(res_get(7, gmeta.size() * sizeof(long)));
         int* dkw = static_cast<int*>(res_get(8, gw.size() * sizeof(int)));
         int* dkc = static_cast<int*>(res_get(13, kcpre.size() * sizeof(int)));
-        check_cuda(cudaMemcpy(dks, ks.data(), nk * sizeof(double*), cudaMemcpyHostToDevice), "H2D keep sptr");
-        check_cuda(cudaMemcpy(dkm, gmeta.data(), gmeta.size() * sizeof(long), cudaMemcpyHostToDevice), "H2D keep meta");
-        check_cuda(cudaMemcpy(dkw, gw.data(), gw.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D keep w");
-        check_cuda(cudaMemcpy(dkc, kcpre.data(), kcpre.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D keep cpre");
+        check_gpu(cudaMemcpy(dks, ks.data(), nk * sizeof(double*), cudaMemcpyHostToDevice), "H2D keep sptr");
+        check_gpu(cudaMemcpy(dkm, gmeta.data(), gmeta.size() * sizeof(long), cudaMemcpyHostToDevice), "H2D keep meta");
+        check_gpu(cudaMemcpy(dkw, gw.data(), gw.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D keep w");
+        check_gpu(cudaMemcpy(dkc, kcpre.data(), kcpre.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D keep cpre");
         if (nchunk) {
             const int blocks = static_cast<int>(std::min<long>(nchunk, 131072));
             keep_strided_gather_kernel<<<blocks, 128>>>(dks,
@@ -766,11 +765,11 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
                                                         dkc,
                                                         ng,
                                                         nchunk);
-            check_cuda(cudaGetLastError(), "keep_strided_gather_kernel");
+            check_gpu(cudaGetLastError(), "keep_strided_gather_kernel");
         }
         // Ordering against the following work is the stream's job; sync only to time the bracket.
         if (g_res_prof) {
-            check_cuda(cudaStreamSynchronize(0), "sync keep");
+            check_gpu(cudaStreamSynchronize(0), "sync keep");
             const double dt = gemm_now() - _tk;
             g_res_t[2] += dt; // kern (device-resident stash accumulate)
             g_kern_split[3] += dt;
@@ -789,7 +788,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             const std::size_t i = static_cast<std::size_t>(r.first);
             if (!out_size[i])
                 continue;
-            check_cublas(cublasDaxpy(cublas_handle(), out_size[i], &one, d_out + outoff[i], 1, r.second, 1),
+            check_blas(cublasDaxpy(blas_handle(), out_size[i], &one, d_out + outoff[i], 1, r.second, 1),
                          "route axpy");
             skip[i] = 1;
         }

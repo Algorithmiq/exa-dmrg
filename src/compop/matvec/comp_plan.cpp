@@ -384,10 +384,6 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
     // The grow source the executor parks for the solve when nothing of this plan lives in it and the
     // host can hold it leaves the ledger the same way; the decision is recorded for the executor.
     compop_park_plan(false);
-    // The host-room test reads the node topology, whose first query is collective: query it here,
-    // on every rank, before any rank-dependent condition decides who asks.
-    if (compop_cfg().stash_park != 0)
-        (void)compop_node_local_size();
     if (GpuBondCtx* st = compop_park_stash_get();
         st && compop_cfg().stash_park != 0 && st->resident_bytes() > 0 && compop_park_fits(st->resident_bytes())) {
         bool used = false;

@@ -38,7 +38,7 @@
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/decimate/renorm_bs.hpp" // BlockC
-#include "compop/matvec/cuda_comp.hpp"   // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
+#include "compop/matvec/gpu_comp.hpp"   // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
 #include "compop/store/residency.hpp"
 
 namespace compop {

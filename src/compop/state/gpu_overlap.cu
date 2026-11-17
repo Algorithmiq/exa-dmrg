@@ -1,11 +1,11 @@
-// GpuOverlap — see compop/cuda_overlap.hpp. Plain cuBLAS on the handle's own stream, one GEMM pair
+// GpuOverlap — see compop/gpu_overlap.hpp. Plain cuBLAS on the handle's own stream, one GEMM pair
 // per task, in order: tasks that add into the same F block run one after the other on one stream.
-#include "compop/state/cuda_overlap.hpp"
+#include "compop/state/gpu_overlap.hpp"
 
 #include <algorithm>
 #include <utility>
 
-#include "compop/backend/cuda_util.cuh"
+#include "compop/backend/gpu_util.hpp"
 
 namespace compop {
 
@@ -20,7 +20,7 @@ struct DevBuf {
             cudaFree(p);
         p = nullptr;
         n = 0;
-        check_cuda(cudaMalloc(&p, std::max<std::size_t>(want, 1) * sizeof(double)), "cudaMalloc (overlap)");
+        check_gpu(cudaMalloc(&p, std::max<std::size_t>(want, 1) * sizeof(double)), "cudaMalloc (overlap)");
         n = want;
     }
     DevBuf() = default;
@@ -48,7 +48,7 @@ void gemm_rm(cublasHandle_t h,
              double* C,
              int ldc) {
     const double one = 1.0;
-    check_cublas(cublasDgemm(h,
+    check_blas(cublasDgemm(h,
                              tb ? CUBLAS_OP_T : CUBLAS_OP_N,
                              ta ? CUBLAS_OP_T : CUBLAS_OP_N,
                              n,
@@ -74,12 +74,12 @@ struct GpuOverlap::Impl {
 
 GpuOverlap::GpuOverlap(const std::vector<double>& e0) : impl_(new Impl) {
     Impl& I = *impl_;
-    check_cublas(cublasGetStream(cublas_handle(), &I.s), "cublasGetStream (overlap)");
+    check_blas(cublasGetStream(blas_handle(), &I.s), "cublasGetStream (overlap)");
     I.env.ensure(e0.size());
-    check_cuda(cudaMemcpyAsync(I.env.p, e0.data(), e0.size() * sizeof(double), cudaMemcpyHostToDevice, I.s),
+    check_gpu(cudaMemcpyAsync(I.env.p, e0.data(), e0.size() * sizeof(double), cudaMemcpyHostToDevice, I.s),
                "upload (overlap)");
     I.env_n = e0.size();
-    check_cuda(cudaStreamSynchronize(I.s), "sync (overlap)");
+    check_gpu(cudaStreamSynchronize(I.s), "sync (overlap)");
 }
 
 GpuOverlap::~GpuOverlap() {
@@ -91,16 +91,16 @@ void GpuOverlap::site(const std::vector<double>& blocks,
                       std::size_t scratch,
                       const std::vector<OverlapTask>& tasks) {
     Impl& I = *impl_;
-    const cublasHandle_t h = cublas_handle();
+    const cublasHandle_t h = blas_handle();
     I.blocks.ensure(blocks.size());
     I.next.ensure(next);
     I.x.ensure(scratch);
     if (!blocks.empty())
-        check_cuda(
+        check_gpu(
             cudaMemcpyAsync(I.blocks.p, blocks.data(), blocks.size() * sizeof(double), cudaMemcpyHostToDevice, I.s),
             "upload (overlap)");
     if (next > 0)
-        check_cuda(cudaMemsetAsync(I.next.p, 0, next * sizeof(double), I.s), "memset (overlap)");
+        check_gpu(cudaMemsetAsync(I.next.p, 0, next * sizeof(double), I.s), "memset (overlap)");
     for (const OverlapTask& t : tasks) {
         const double* A = I.blocks.p + t.a;
         const double* B = I.blocks.p + t.b;
@@ -123,16 +123,16 @@ void GpuOverlap::site(const std::vector<double>& blocks,
     std::swap(I.env.n, I.next.n);
     I.env_n = next;
     // The host reuses `blocks` for the next site.
-    check_cuda(cudaStreamSynchronize(I.s), "sync (overlap)");
+    check_gpu(cudaStreamSynchronize(I.s), "sync (overlap)");
 }
 
 std::vector<double> GpuOverlap::env() const {
     const Impl& I = *impl_;
     std::vector<double> out(I.env_n);
     if (!out.empty())
-        check_cuda(cudaMemcpyAsync(out.data(), I.env.p, out.size() * sizeof(double), cudaMemcpyDeviceToHost, I.s),
+        check_gpu(cudaMemcpyAsync(out.data(), I.env.p, out.size() * sizeof(double), cudaMemcpyDeviceToHost, I.s),
                    "download (overlap)");
-    check_cuda(cudaStreamSynchronize(I.s), "sync (overlap)");
+    check_gpu(cudaStreamSynchronize(I.s), "sync (overlap)");
     return out;
 }
 

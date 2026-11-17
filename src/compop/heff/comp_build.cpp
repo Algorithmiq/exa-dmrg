@@ -95,7 +95,7 @@ CompH build_comp(const RenormBlock& Lb,
     //     but no regression when the MPI is not CUDA-aware).
     // CPU np>1 (comp_shell=false) keeps the real host-materialized facs above → both skipped.
     const bool s_dev_reduce = compop_mpi().size > 1 && comp_shell
-                              && (compop_nccl_available() || compop_mpi_cuda_aware() || compop_cfg().s_device_reduce);
+                              && (compop_nccl_available() || compop_mpi_gpu_aware() || compop_cfg().s_device_reduce);
     if (compop_mpi().size > 1 && comp_shell) {
         CProfScope _sf("build/compS-form-gpu");
         if (s_dev_reduce) {

@@ -11,11 +11,11 @@
 #include <cstdlib>
 #include <vector>
 
-#include "compop/backend/cuda_runtime.hpp" // cuda_available()
+#include "compop/backend/gpu_runtime.hpp" // gpu_available()
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/heff/comp.hpp"
-#include "compop/matvec/cuda_comp.hpp"
+#include "compop/matvec/gpu_comp.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
 
@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
         std::printf("usage: %s <fcidump>\n", argv[0]);
         return 2;
     }
-    if (!cuda_available()) {
+    if (!gpu_available()) {
         std::printf("SKIP: test_compop_gpu (no CUDA device)\n");
         return 0;
     }

@@ -430,9 +430,9 @@ add_test(NAME compop_blocksparse COMMAND test_compop_blocksparse
 
 # complementary-operator 1:1 device-resident rebuild, S1: gpu_resident_batched_gemm (distinct blocks uploaded once,
 # pointer-referenced, no packing — VRAM-minimal). Skips when no CUDA device is present.
-add_executable(test_cuda_resident test_cuda_resident.cpp)
-target_link_libraries(test_cuda_resident PRIVATE compop)  # gpu_resident_batched_gemm now in the compop engine
-add_test(NAME cuda_resident COMMAND test_cuda_resident)
+add_executable(test_gpu_resident test_gpu_resident.cpp)
+target_link_libraries(test_gpu_resident PRIVATE compop)  # gpu_resident_batched_gemm now in the compop engine
+add_test(NAME gpu_resident COMMAND test_gpu_resident)
 
 # A test's PYTHONPATH extends the one CMake was configured under instead of replacing it:
 # module-based installations (Lmod/EasyBuild) provide numpy, scipy and mpi4py only through
@@ -660,7 +660,7 @@ add_test(NAME compop_sweep_gpu_mpi2
 set_tests_properties(compop_sweep_gpu_mpi2 PROPERTIES ENVIRONMENT "COMPOP_GPU=1;${COMPOP_MPI_ENV}")
 # Same, but forcing the §4.1-2 comp-S DEVICE-REGION reduce (build_comp_S_facs_*_gpu_reduced +
 # gpu_allreduce_region) on top of a non-CUDA-aware MPI (host-staged) — exercises the device-region
-# forming/layout/reduce path in CI. In production the path is gated on compop_mpi_cuda_aware().
+# forming/layout/reduce path in CI. In production the path is gated on compop_mpi_gpu_aware().
 add_test(NAME compop_sweep_gpu_devred_mpi2
          COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
                  $<TARGET_FILE:test_compop_sweep>
@@ -897,7 +897,7 @@ set_tests_properties(
   pyscf_dmrgci_mpi2 pyscf_dmrgci_mpi2_large twogpu_2rank nccl_masked_2rank
   pyscf_dmrgci_multinode pyscf_dmrgci_multinode_small twogpu_multinode
   compop_sweep_mpi2 compop_ooc_mpi2
-  compop_gpu compop_gpu_renorm cuda_resident compop_rdm_gpu
+  compop_gpu compop_gpu_renorm gpu_resident compop_rdm_gpu
   compop_sweep_gpu compop_sweep_gpu_rolling compop_sweep_gpu_mpi2 compop_sweep_gpu_devred_mpi2
   compop_sweep_gpu_slabmix_mpi2 compop_sweep_gpu_handback_mpi2 compop_sweep_gpu_davdist_mpi2
   compop_sweep_gpu_np6 parentless_grow_2rank

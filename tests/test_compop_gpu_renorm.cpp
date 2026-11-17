@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks.hpp"
-#include "compop/backend/cuda_runtime.hpp" // cuda_available
+#include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/decimate/renorm_bs.hpp"
@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
         std::printf("usage: %s <fcidump>\n", argv[0]);
         return 2;
     }
-    if (!cuda_available()) {
+    if (!gpu_available()) {
         std::printf("SKIP: test_compop_gpu_renorm (no CUDA device)\n");
         return 0;
     }

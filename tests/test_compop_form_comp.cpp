@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks.hpp"
-#include "compop/backend/cuda_runtime.hpp" // cuda_available()
+#include "compop/backend/gpu_runtime.hpp" // gpu_available()
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
@@ -85,7 +85,7 @@ int main(int argc, char** argv) {
         const double dQ = cmp_store(form_comp_Q(L, ints, extL), L.Q);
         // GPU W·Astack forming == the recursion-grown X.P/X.Q (covers CPU form too). Skip w/o CUDA.
         double dPg = 0.0, dQg = 0.0;
-        if (cuda_available()) {
+        if (gpu_available()) {
             dPg = cmp_store(form_comp_P_gpu(L, ints, extL), L.P);
             dQg = cmp_store(form_comp_Q_gpu(L, ints, extL), L.Q);
         }
@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
         const double dPe = cmp_store(form_comp_P(R, ints, extR), R.P);
         const double dQe = cmp_store(form_comp_Q(R, ints, extR), R.Q);
         double dPeg = 0.0, dQeg = 0.0;
-        if (cuda_available()) {
+        if (gpu_available()) {
             dPeg = cmp_store(form_comp_P_gpu(R, ints, extR), R.P);
             dQeg = cmp_store(form_comp_Q_gpu(R, ints, extR), R.Q);
         }

@@ -11,8 +11,8 @@
 #include <utility>
 
 #include "compop/api/session.hpp" // MpsState
-#include "compop/backend/cuda_runtime.hpp"
-#include "compop/state/cuda_overlap.hpp"
+#include "compop/backend/gpu_runtime.hpp"
+#include "compop/state/gpu_overlap.hpp"
 
 namespace compop {
 
@@ -243,7 +243,7 @@ double mps_overlap(const MpsChain& a, const MpsChain& b, bool gpu) {
         bad("the states have " + std::to_string(K) + " and " + std::to_string(b.norb()) + " orbitals");
     if (a.target() != b.target())
         return 0.0; // different (N, 2Sz): orthogonal
-    const bool dev = gpu && cuda_available();
+    const bool dev = gpu && gpu_available();
 
     // The environment: one (rows of a) × (rows of b) block per charge, at an offset in one buffer.
     struct Env {

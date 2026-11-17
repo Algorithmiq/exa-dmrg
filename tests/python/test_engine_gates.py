@@ -397,7 +397,7 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
     """Does the shipped configuration reach the GPU, or is it quietly on the CPU executor?
 
     Worth a gate because the demotion is SILENT by construction. `driver.cpp:827` reads
-    `use_gpu = opts.gpu && cuda_available()`, so a build without CUDA, a broken driver or a
+    `use_gpu = opts.gpu && gpu_available()`, so a build without CUDA, a broken driver or a
     hidden `CUDA_VISIBLE_DEVICES=` gives correct energies on the CPU block-sparse executor
     with no warning — and that executor is the deliberate fallback *and* the correctness
     oracle, so nothing downstream looks wrong. Only the wall clock changes, which no

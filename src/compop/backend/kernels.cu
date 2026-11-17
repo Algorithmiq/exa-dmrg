@@ -1,13 +1,12 @@
 #include "compop/backend/kernels.hpp"
 
-#include "compop/backend/cuda_runtime.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/transfer.hpp"
 
-#include "compop/backend/cuda_util.cuh"
+#include "compop/backend/gpu_util.hpp"
 #include "compop/backend/gpu_internal.cuh"
 
-#include <cublas_v2.h>
-#include <cuda_runtime.h>
+#include "compop/backend/gpu_port.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -148,7 +147,7 @@ void gpu_block_dots(const double* d_region,
     const std::size_t nd = spec.size();
     auto up = [](int slot, const void* src, std::size_t bytes) {
         void* d = res_get(slot, bytes);
-        check_cuda(cudaMemcpy(d, src, bytes, cudaMemcpyHostToDevice), "H2D block-dot descriptors");
+        check_gpu(cudaMemcpy(d, src, bytes, cudaMemcpyHostToDevice), "H2D block-dot descriptors");
         return d;
     };
     const double** d_ops = static_cast<const double**>(up(13, ops.data(), nd * sizeof(const double*)));
@@ -158,8 +157,8 @@ void gpu_block_dots(const double* d_region,
     const int* d_beg = static_cast<const int*>(up(17, beg.data(), beg.size() * sizeof(int)));
     double* d_out = static_cast<double*>(res_get(18, static_cast<std::size_t>(nslot) * sizeof(double)));
     block_dots_kernel<<<nslot, 256>>>(d_region, d_ops, d_spec, d_w, d_tr, d_beg, d_out);
-    check_cuda(cudaGetLastError(), "block-dot kernel launch");
-    check_cuda(cudaMemcpy(out.data(), d_out, static_cast<std::size_t>(nslot) * sizeof(double), cudaMemcpyDeviceToHost),
+    check_gpu(cudaGetLastError(), "block-dot kernel launch");
+    check_gpu(cudaMemcpy(out.data(), d_out, static_cast<std::size_t>(nslot) * sizeof(double), cudaMemcpyDeviceToHost),
                "D2H block dots");
 }
 
@@ -167,17 +166,17 @@ void gpu_block_dots(const double* d_region,
 
 void gpu_stack_scratch_release() {
     if (g_stack_scratch)
-        check_cuda(cudaFree(g_stack_scratch), "free stack scratch");
+        check_gpu(cudaFree(g_stack_scratch), "free stack scratch");
     g_stack_scratch = nullptr;
     g_stack_cap = 0;
 }
 double* gpu_stack_scratch(std::size_t n) {
     if (n > g_stack_cap) {
         if (g_stack_scratch)
-            check_cuda(cudaFree(g_stack_scratch), "free stack scratch");
+            check_gpu(cudaFree(g_stack_scratch), "free stack scratch");
         g_stack_scratch = nullptr;
         g_stack_cap = 0;
-        check_cuda(cudaMalloc(&g_stack_scratch, (n ? n : 1) * sizeof(double)), "alloc stack scratch");
+        check_gpu(cudaMalloc(&g_stack_scratch, (n ? n : 1) * sizeof(double)), "alloc stack scratch");
         g_stack_cap = n;
     }
     return g_stack_scratch;
@@ -206,14 +205,14 @@ void stack_add(const std::vector<double*>& out,
     double** d_out = static_cast<double**>(res_get(15, n * sizeof(double*)));
     long* d_toff = static_cast<long*>(res_get(16, n * sizeof(long)));
     int* d_len = static_cast<int*>(res_get(17, n * sizeof(int)));
-    check_cuda(cudaMemcpy(d_out, out.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "stack add out h2d");
-    check_cuda(cudaMemcpy(d_toff, toff.data(), n * sizeof(long), cudaMemcpyHostToDevice), "stack add off h2d");
-    check_cuda(cudaMemcpy(d_len, len.data(), n * sizeof(int), cudaMemcpyHostToDevice), "stack add len h2d");
+    check_gpu(cudaMemcpy(d_out, out.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "stack add out h2d");
+    check_gpu(cudaMemcpy(d_toff, toff.data(), n * sizeof(long), cudaMemcpyHostToDevice), "stack add off h2d");
+    check_gpu(cudaMemcpy(d_len, len.data(), n * sizeof(int), cudaMemcpyHostToDevice), "stack add len h2d");
     const int lmax = *std::max_element(len.begin(), len.end());
     const dim3 grid(static_cast<unsigned>(std::min((lmax + 255) / 256, 64)),
                     static_cast<unsigned>(std::min<std::size_t>(n, 65535)));
     stack_add_kernel<<<grid, 256>>>(d_out, d_toff, d_len, T, static_cast<int>(n));
-    check_cuda(cudaGetLastError(), "stack add");
+    check_gpu(cudaGetLastError(), "stack add");
 }
 
 // The source segment of op(src) in a stack column: its memory is rows × cols, or cols × rows when
@@ -230,7 +229,7 @@ std::array<long, 4> stack_seg(const GpuStackForm& f, int c, long dst) {
 // run as one pass (one gather, one weight upload, one GEMM per form, one add); a form larger than
 // the budget alone runs in pieces of sources and outputs.
 void gpu_stack_form(const std::vector<GpuStackForm>& forms, std::size_t budget_doubles) {
-    if (forms.empty() || !cuda_available())
+    if (forms.empty() || !gpu_available())
         return;
     const std::size_t budget = std::max<std::size_t>(budget_doubles, 1);
     auto need = [](const GpuStackForm& f) {
@@ -276,7 +275,7 @@ void gpu_stack_form(const std::vector<GpuStackForm>& forms, std::size_t budget_d
                         for (int c = s0; c < s1; ++c)
                             wh[static_cast<std::size_t>(g - g0) * (s1 - s0) + (c - s0)] =
                                 f.W[static_cast<std::size_t>(g) * ns + c];
-                    check_cuda(cudaMemcpy(w, wh.data(), wh.size() * sizeof(double), cudaMemcpyHostToDevice),
+                    check_gpu(cudaMemcpy(w, wh.data(), wh.size() * sizeof(double), cudaMemcpyHostToDevice),
                                "stack form weights h2d");
                     gpu_stack_gemm(static_cast<int>(L), g1 - g0, s1 - s0, 1.0, stack, L, w, T, L, s0 == 0 ? 0.0 : 1.0);
                 }
@@ -334,7 +333,7 @@ void gpu_stack_form(const std::vector<GpuStackForm>& forms, std::size_t budget_d
             to += static_cast<std::size_t>(L) * f.out.size();
         }
         gpu_stack_gather(sp, stack, segs);
-        check_cuda(cudaMemcpy(w, wh.data(), wh.size() * sizeof(double), cudaMemcpyHostToDevice),
+        check_gpu(cudaMemcpy(w, wh.data(), wh.size() * sizeof(double), cudaMemcpyHostToDevice),
                    "stack form weights h2d");
         so = to = 0;
         std::size_t wo = 0;
@@ -358,7 +357,7 @@ void gpu_stack_form(const std::vector<GpuStackForm>& forms, std::size_t budget_d
 void gpu_stack_gather(const std::vector<const double*>& src,
                       double* dst,
                       const std::vector<std::array<long, 4>>& segs) {
-    if (segs.empty() || !cuda_available())
+    if (segs.empty() || !gpu_available())
         return;
     const int n = static_cast<int>(segs.size());
     std::vector<long> doff(n);
@@ -376,13 +375,13 @@ void gpu_stack_gather(const std::vector<const double*>& src,
     long* d_off = static_cast<long*>(res_get(11, doff.size() * sizeof(long)));
     int* d_geo = static_cast<int*>(res_get(12, geo.size() * sizeof(int)));
     int* d_t0 = static_cast<int*>(res_get(14, t0.size() * sizeof(int)));
-    check_cuda(cudaMemcpy(d_src, src.data(), src.size() * sizeof(double*), cudaMemcpyHostToDevice), "gather src h2d");
-    check_cuda(cudaMemcpy(d_off, doff.data(), doff.size() * sizeof(long), cudaMemcpyHostToDevice), "gather off h2d");
-    check_cuda(cudaMemcpy(d_geo, geo.data(), geo.size() * sizeof(int), cudaMemcpyHostToDevice), "gather geo h2d");
-    check_cuda(cudaMemcpy(d_t0, t0.data(), t0.size() * sizeof(int), cudaMemcpyHostToDevice), "gather t0 h2d");
+    check_gpu(cudaMemcpy(d_src, src.data(), src.size() * sizeof(double*), cudaMemcpyHostToDevice), "gather src h2d");
+    check_gpu(cudaMemcpy(d_off, doff.data(), doff.size() * sizeof(long), cudaMemcpyHostToDevice), "gather off h2d");
+    check_gpu(cudaMemcpy(d_geo, geo.data(), geo.size() * sizeof(int), cudaMemcpyHostToDevice), "gather geo h2d");
+    check_gpu(cudaMemcpy(d_t0, t0.data(), t0.size() * sizeof(int), cudaMemcpyHostToDevice), "gather t0 h2d");
     const int blocks = static_cast<int>(std::min<long>(ntile, 65535));
     stack_gather_kernel<<<blocks, dim3(32, 8)>>>(d_src, dst, d_off, d_geo, d_geo + n, d_geo + 2 * n, n, d_t0, ntile);
-    check_cuda(cudaGetLastError(), "stack gather");
+    check_gpu(cudaGetLastError(), "stack gather");
 }
 
 // Piece scatter (see kernels.hpp): element (i, k) of block b — located by binary search over
@@ -426,7 +425,7 @@ void gpu_stack_scatter(const std::vector<long>& rowoff,
                        double* out,
                        long col_stride) {
     const int n = static_cast<int>(rowoff.size());
-    if (n == 0 || nkeys == 0 || !cuda_available())
+    if (n == 0 || nkeys == 0 || !gpu_available())
         return;
     const long total = rowoff.back() + elems.back();
     if (total == 0)
@@ -435,14 +434,14 @@ void gpu_stack_scatter(const std::vector<long>& rowoff,
     int* d_el = static_cast<int*>(res_get(16, elems.size() * sizeof(int)));
     long* d_do = static_cast<long*>(res_get(17, dstoff.size() * sizeof(long)));
     double* d_al = static_cast<double*>(res_get(18, alpha.size() * sizeof(double)));
-    check_cuda(cudaMemcpy(d_ro, rowoff.data(), rowoff.size() * sizeof(long), cudaMemcpyHostToDevice), "scatter ro h2d");
-    check_cuda(cudaMemcpy(d_el, elems.data(), elems.size() * sizeof(int), cudaMemcpyHostToDevice), "scatter el h2d");
-    check_cuda(cudaMemcpy(d_do, dstoff.data(), dstoff.size() * sizeof(long), cudaMemcpyHostToDevice), "scatter do h2d");
-    check_cuda(cudaMemcpy(d_al, alpha.data(), alpha.size() * sizeof(double), cudaMemcpyHostToDevice), "scatter al h2d");
+    check_gpu(cudaMemcpy(d_ro, rowoff.data(), rowoff.size() * sizeof(long), cudaMemcpyHostToDevice), "scatter ro h2d");
+    check_gpu(cudaMemcpy(d_el, elems.data(), elems.size() * sizeof(int), cudaMemcpyHostToDevice), "scatter el h2d");
+    check_gpu(cudaMemcpy(d_do, dstoff.data(), dstoff.size() * sizeof(long), cudaMemcpyHostToDevice), "scatter do h2d");
+    check_gpu(cudaMemcpy(d_al, alpha.data(), alpha.size() * sizeof(double), cudaMemcpyHostToDevice), "scatter al h2d");
     const long work = total * nkeys;
     const int blocks = static_cast<int>(std::min<long>((work + 255) / 256, 65535));
     stack_scatter_kernel<<<blocks, 256>>>(d_ro, d_el, d_do, d_al, n, t, ld_t, nkeys, total, out, col_stride);
-    check_cuda(cudaGetLastError(), "stack scatter");
+    check_gpu(cudaGetLastError(), "stack scatter");
 }
 
 // ---- GpuDenseBatch (contract in kernels.hpp) ----
@@ -481,7 +480,7 @@ void GpuDenseBatch::gemm(int A,
     flops_ += 2.0 * m * n * k;
 }
 void GpuDenseBatch::run() {
-    if (!cuda_available())
+    if (!gpu_available())
         throw std::runtime_error("GpuDenseBatch: no CUDA device available");
     total_ = 0;
     for (Op& o : ops_) {
@@ -489,16 +488,16 @@ void GpuDenseBatch::run() {
         total_ += o.n;
     }
     if (dev_)
-        check_cuda(cudaFree(dev_), "free dense batch");
+        check_gpu(cudaFree(dev_), "free dense batch");
     dev_ = nullptr;
-    check_cuda(cudaMalloc(&dev_, (total_ ? total_ : 1) * sizeof(double)), "alloc dense batch");
+    check_gpu(cudaMalloc(&dev_, (total_ ? total_ : 1) * sizeof(double)), "alloc dense batch");
     for (const Op& o : ops_) {
         if (!o.n)
             continue;
         if (o.host)
             gpu_region_upload(dev_ + o.off, o.host, o.n);
         else
-            check_cuda(cudaMemset(dev_ + o.off, 0, o.n * sizeof(double)), "zero dense out");
+            check_gpu(cudaMemset(dev_ + o.off, 0, o.n * sizeof(double)), "zero dense out");
     }
     // Row-major C = op(A)·op(B) is column-major Cᵀ = op(B)ᵀ·op(A)ᵀ. The memory of a row-major
     // block IS its column-major transpose, so op(B)ᵀ is the stored B itself when B enters plain
@@ -506,7 +505,7 @@ void GpuDenseBatch::run() {
     // order swapped and each leading dimension the stored row length (the executor's mapping).
     const double one = 1.0;
     for (const Task& t : tasks_) {
-        check_cublas(cublasDgemm(cublas_handle(),
+        check_blas(cublasDgemm(blas_handle(),
                                  t.tB ? CUBLAS_OP_T : CUBLAS_OP_N,
                                  t.tA ? CUBLAS_OP_T : CUBLAS_OP_N,
                                  t.n,
@@ -522,7 +521,7 @@ void GpuDenseBatch::run() {
                                  t.ldc),
                      "dense batch gemm");
     }
-    check_cuda(cudaStreamSynchronize(0), "dense batch sync");
+    check_gpu(cudaStreamSynchronize(0), "dense batch sync");
 }
 void GpuDenseBatch::download(int id, double* dst, std::size_t n) const {
     if (!n)
@@ -543,7 +542,7 @@ void gpu_stack_gemm(int elems,
                     double* out,
                     long ld_out,
                     double beta) {
-    check_cublas(cublasDgemm(cublas_handle(),
+    check_blas(cublasDgemm(blas_handle(),
                              CUBLAS_OP_N,
                              CUBLAS_OP_N,
                              elems,

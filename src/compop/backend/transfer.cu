@@ -1,9 +1,9 @@
 #include "compop/backend/transfer.hpp"
 
-#include "compop/backend/cuda_util.cuh"
+#include "compop/backend/gpu_util.hpp"
 #include "compop/backend/gpu_internal.cuh"
 
-#include <cuda_runtime.h>
+#include "compop/backend/gpu_port.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -30,12 +30,12 @@ void hr_ensure(std::size_t doubles) {
     if (want <= g_hr_cap)
         return;
     if (g_hr_dev)
-        check_cuda(cudaFree(g_hr_dev), "free host-region dev staging");
+        check_gpu(cudaFree(g_hr_dev), "free host-region dev staging");
     if (g_hr_pin) {
         cudaFreeHost(g_hr_pin);
         g_hr_pin = nullptr;
     }
-    check_cuda(cudaMalloc(&g_hr_dev, want * sizeof(double)), "alloc host-region dev staging");
+    check_gpu(cudaMalloc(&g_hr_dev, want * sizeof(double)), "alloc host-region dev staging");
     if (cudaMallocHost(&g_hr_pin, want * sizeof(double)) != cudaSuccess) {
         cudaGetLastError(); // pinned unavailable → copy straight from the caller's pageable buffer
         g_hr_pin = nullptr;
@@ -62,7 +62,7 @@ using namespace detail;
 void gpu_region_copy(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs) {
     for (const std::array<long, 3>& s : segs)
         if (s[2] > 0)
-            check_cuda(cudaMemcpy(dst + s[0],
+            check_gpu(cudaMemcpy(dst + s[0],
                                   src + s[1],
                                   static_cast<std::size_t>(s[2]) * sizeof(double),
                                   cudaMemcpyDeviceToDevice),
@@ -77,13 +77,13 @@ void gpu_region_upload(double* dev, const double* host, std::size_t n) {
         return;
     hr_ensure(n);
     if (!g_hr_pin) {
-        check_cuda(cudaMemcpy(dev, host, n * sizeof(double), cudaMemcpyHostToDevice), "region upload (pageable)");
+        check_gpu(cudaMemcpy(dev, host, n * sizeof(double), cudaMemcpyHostToDevice), "region upload (pageable)");
         return;
     }
     for (std::size_t o = 0; o < n; o += kHrChunk) {
         const std::size_t c = std::min(kHrChunk, n - o);
         hr_copy(g_hr_pin, host + o, c);
-        check_cuda(cudaMemcpy(dev + o, g_hr_pin, c * sizeof(double), cudaMemcpyHostToDevice),
+        check_gpu(cudaMemcpy(dev + o, g_hr_pin, c * sizeof(double), cudaMemcpyHostToDevice),
                    "region upload (pinned chunk)");
     }
 }
@@ -92,7 +92,7 @@ void gpu_region_upload(double* dev, const double* host, std::size_t n) {
 void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size_t n) {
     if (!n)
         return;
-    check_cuda(cudaMemcpy(base + off, host, n * sizeof(double), cudaMemcpyHostToDevice), "H2D cd slot");
+    check_gpu(cudaMemcpy(base + off, host, n * sizeof(double), cudaMemcpyHostToDevice), "H2D cd slot");
 }
 
 // Contract in transfer.hpp: cached zeroed device scratch (the per-bond matvec-S region — a fresh
@@ -122,20 +122,20 @@ std::size_t g_stage_cap = 0;      // doubles
 void ensure_dl_stream() {
     if (g_dl_stream)
         return;
-    check_cuda(cudaStreamCreateWithFlags(&g_dl_stream, cudaStreamNonBlocking), "create download lane");
+    check_gpu(cudaStreamCreateWithFlags(&g_dl_stream, cudaStreamNonBlocking), "create download lane");
     for (auto& e : g_dl_done)
-        check_cuda(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "create download event");
-    check_cuda(cudaEventCreateWithFlags(&g_dl_order, cudaEventDisableTiming), "create download order event");
+        check_gpu(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "create download event");
+    check_gpu(cudaEventCreateWithFlags(&g_dl_order, cudaEventDisableTiming), "create download order event");
 }
 } // namespace
 double* gpu_pinned_stage(std::size_t doubles) {
     if (doubles <= g_stage_cap)
         return g_stage;
     if (g_stage)
-        check_cuda(cudaFreeHost(g_stage), "free pinned stage");
+        check_gpu(cudaFreeHost(g_stage), "free pinned stage");
     g_stage = nullptr;
     g_stage_cap = 0;
-    check_cuda(cudaMallocHost(&g_stage, (doubles ? doubles : 1) * sizeof(double)), "alloc pinned stage");
+    check_gpu(cudaMallocHost(&g_stage, (doubles ? doubles : 1) * sizeof(double)), "alloc pinned stage");
     g_stage_cap = doubles;
     return g_stage;
 }
@@ -150,22 +150,22 @@ void gpu_region_download_async(double* host_pinned, const double* dev, std::size
     // slab completed by the blocking transports arrives through a pageable host-to-device copy on
     // that stream, which returns to the host BEFORE its DMA has landed. Fence the download behind
     // whatever stream 0 still holds, or it reads the slab mid-transfer.
-    check_cuda(cudaEventRecord(g_dl_order, 0), "record stream-0 order");
-    check_cuda(cudaStreamWaitEvent(g_dl_stream, g_dl_order, 0), "order download after stream 0");
-    check_cuda(cudaMemcpyAsync(host_pinned, dev, n * sizeof(double), cudaMemcpyDeviceToHost, g_dl_stream),
+    check_gpu(cudaEventRecord(g_dl_order, 0), "record stream-0 order");
+    check_gpu(cudaStreamWaitEvent(g_dl_stream, g_dl_order, 0), "order download after stream 0");
+    check_gpu(cudaMemcpyAsync(host_pinned, dev, n * sizeof(double), cudaMemcpyDeviceToHost, g_dl_stream),
                "async D2H owned keys");
-    check_cuda(cudaEventRecord(g_dl_done[slot], g_dl_stream), "record download done");
+    check_gpu(cudaEventRecord(g_dl_done[slot], g_dl_stream), "record download done");
 }
 void gpu_region_slot_reuse_fence(int slot) {
     if (!g_dl_stream)
         return; // nothing was ever queued from this slot
     // Stream 0 (the slab zeroing and the next forming) waits for the download that still reads
     // the slot; a fence on an event that was never recorded is a no-op.
-    check_cuda(cudaStreamWaitEvent(0, g_dl_done[slot], 0), "fence slot reuse on download");
+    check_gpu(cudaStreamWaitEvent(0, g_dl_done[slot], 0), "fence slot reuse on download");
 }
 void gpu_region_download_drain() {
     if (g_dl_stream)
-        check_cuda(cudaStreamSynchronize(g_dl_stream), "drain download lane");
+        check_gpu(cudaStreamSynchronize(g_dl_stream), "drain download lane");
 }
 
 // ---- Staged upload lane ------------------------------------------------------------------------
@@ -181,13 +181,13 @@ cudaEvent_t g_up_order = nullptr;
 void ensure_up() {
     if (g_up_stream)
         return;
-    check_cuda(cudaStreamCreateWithFlags(&g_up_stream, cudaStreamNonBlocking), "create upload lane");
+    check_gpu(cudaStreamCreateWithFlags(&g_up_stream, cudaStreamNonBlocking), "create upload lane");
     for (int i = 0; i < 2; ++i) {
-        check_cuda(cudaMallocHost(&g_up_buf[i], kUpStage * sizeof(double)), "alloc upload stage");
-        check_cuda(cudaEventCreateWithFlags(&g_up_done[i], cudaEventDisableTiming), "create upload event");
-        check_cuda(cudaEventRecord(g_up_done[i], g_up_stream), "arm upload event");
+        check_gpu(cudaMallocHost(&g_up_buf[i], kUpStage * sizeof(double)), "alloc upload stage");
+        check_gpu(cudaEventCreateWithFlags(&g_up_done[i], cudaEventDisableTiming), "create upload event");
+        check_gpu(cudaEventRecord(g_up_done[i], g_up_stream), "arm upload event");
     }
-    check_cuda(cudaEventCreateWithFlags(&g_up_order, cudaEventDisableTiming), "create upload order event");
+    check_gpu(cudaEventCreateWithFlags(&g_up_order, cudaEventDisableTiming), "create upload order event");
 }
 } // namespace
 std::size_t gpu_upload_stage_doubles() {
@@ -196,24 +196,24 @@ std::size_t gpu_upload_stage_doubles() {
 void gpu_upload_stage_begin() {
     ensure_up();
     // The destination region is set up on stream 0 (allocation, zeroing): the lane runs after it.
-    check_cuda(cudaEventRecord(g_up_order, 0), "record upload order");
-    check_cuda(cudaStreamWaitEvent(g_up_stream, g_up_order, 0), "order uploads after stream 0");
+    check_gpu(cudaEventRecord(g_up_order, 0), "record upload order");
+    check_gpu(cudaStreamWaitEvent(g_up_stream, g_up_order, 0), "order uploads after stream 0");
 }
 double* gpu_upload_stage(int i) {
     ensure_up();
-    check_cuda(cudaEventSynchronize(g_up_done[i]), "wait upload stage");
+    check_gpu(cudaEventSynchronize(g_up_done[i]), "wait upload stage");
     return g_up_buf[i];
 }
 void gpu_upload_stage_issue(int i, double* dev, std::size_t n) {
     if (n == 0)
         return;
-    check_cuda(cudaMemcpyAsync(dev, g_up_buf[i], n * sizeof(double), cudaMemcpyHostToDevice, g_up_stream),
+    check_gpu(cudaMemcpyAsync(dev, g_up_buf[i], n * sizeof(double), cudaMemcpyHostToDevice, g_up_stream),
                "staged upload");
-    check_cuda(cudaEventRecord(g_up_done[i], g_up_stream), "record staged upload");
+    check_gpu(cudaEventRecord(g_up_done[i], g_up_stream), "record staged upload");
 }
 void gpu_upload_stage_drain() {
     if (g_up_stream)
-        check_cuda(cudaStreamSynchronize(g_up_stream), "drain upload lane");
+        check_gpu(cudaStreamSynchronize(g_up_stream), "drain upload lane");
 }
 
 namespace {
@@ -229,7 +229,7 @@ double* gpu_region_scratch_slot(std::size_t n, int slot) {
     if (n > cap) {
         const auto t0 = std::chrono::steady_clock::now();
         if (buf)
-            check_cuda(cudaFree(buf), "free region scratch");
+            check_gpu(cudaFree(buf), "free region scratch");
         buf = nullptr; // the cache is gone — keep the state consistent if the alloc throws
         cap = 0;
         // A new slot takes the largest slab this process has needed so far at once: cudaFree and
@@ -249,13 +249,13 @@ double* gpu_region_scratch_slot(std::size_t n, int slot) {
                           bytes / 1073741824.0,
                           fr / 1073741824.0,
                           tt / 1073741824.0);
-            check_cuda(e, msg);
+            check_gpu(e, msg);
         }
         cap = alloc_n;
         g_region_scratch_alloc_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     }
     if (n)
-        check_cuda(cudaMemset(buf, 0, n * sizeof(double)), "zero region scratch");
+        check_gpu(cudaMemset(buf, 0, n * sizeof(double)), "zero region scratch");
     return buf;
 }
 double* gpu_region_scratch(std::size_t n) {
@@ -273,7 +273,7 @@ void gpu_region_scratch_trim(std::size_t keep_bytes) {
     for (int sl = 0; sl < kMaxInflight; ++sl) {
         if (!g_region_scratch[sl] || g_region_scratch_cap[sl] * sizeof(double) <= keep_bytes)
             continue;
-        check_cuda(cudaFree(g_region_scratch[sl]), "free region scratch (trim)");
+        check_gpu(cudaFree(g_region_scratch[sl]), "free region scratch (trim)");
         g_region_scratch[sl] = nullptr;
         g_region_scratch_cap[sl] = 0;
     }
@@ -292,12 +292,12 @@ void gpu_region_download(double* host, const double* dev, std::size_t n) {
         return;
     hr_ensure(n);
     if (!g_hr_pin) {
-        check_cuda(cudaMemcpy(host, dev, n * sizeof(double), cudaMemcpyDeviceToHost), "D2H region download");
+        check_gpu(cudaMemcpy(host, dev, n * sizeof(double), cudaMemcpyDeviceToHost), "D2H region download");
         return;
     }
     for (std::size_t off = 0; off < n; off += g_hr_cap) {
         const std::size_t m = std::min(g_hr_cap, n - off);
-        check_cuda(cudaMemcpy(g_hr_pin, dev + off, m * sizeof(double), cudaMemcpyDeviceToHost), "D2H region download");
+        check_gpu(cudaMemcpy(g_hr_pin, dev + off, m * sizeof(double), cudaMemcpyDeviceToHost), "D2H region download");
         hr_copy(host + off, g_hr_pin, m);
     }
 }
@@ -306,7 +306,7 @@ void gpu_region_download(double* host, const double* dev, std::size_t n) {
 void gpu_download_diag(const double* dev_block, int len, int cols, double* host_diag) {
     if (len <= 0)
         return;
-    check_cuda(cudaMemcpy2D(host_diag,
+    check_gpu(cudaMemcpy2D(host_diag,
                             sizeof(double),
                             dev_block,
                             (static_cast<std::size_t>(cols) + 1) * sizeof(double),

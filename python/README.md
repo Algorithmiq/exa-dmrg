@@ -405,7 +405,7 @@ bond-dimension ladder, get the verdict and the dw-extrapolation, and diff two ru
 **Is the GPU actually being used?** `TheGpuPathIsActuallyTaken` in
 [test_engine_gates.py](../tests/python/test_engine_gates.py) is the only gate that answers
 this, and it exists because the demotion is silent by construction: the engine computes
-`use_gpu = opts.gpu && cuda_available()`, so a build without CUDA, a broken driver or a
+`use_gpu = opts.gpu && gpu_available()`, so a build without CUDA, a broken driver or a
 stray `CUDA_VISIBLE_DEVICES=` gives *correct* energies on the CPU block-sparse executor with
 no warning — that executor is both the deliberate fallback and the correctness oracle, so
 nothing downstream looks wrong. Only the wall clock changes. Note that `requires_engine`

@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "compop/api/session.hpp"
-#include "compop/backend/cuda_runtime.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/renorm/grow_su2.hpp"
@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
         std::printf("usage: %s li_cas53.fcidump\n", argv[0]);
         return 1;
     }
-    if (!cuda_available()) {
+    if (!gpu_available()) {
         std::printf("  (no device: the device growth step is not exercised)\n");
         return dmrg_test::summary();
     }

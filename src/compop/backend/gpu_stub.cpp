@@ -2,28 +2,42 @@
 #include "compop/backend/device.hpp"
 #include "compop/backend/kernels.hpp"
 #include "compop/backend/transfer.hpp"
+#include "compop/comm/mpi.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/matvec/cuda_comp.hpp"
-#include "compop/state/cuda_overlap.hpp"
+#include "compop/matvec/gpu_comp.hpp"
+#include "compop/state/gpu_overlap.hpp"
 #include "compop/store/residency.hpp"
 
 #include <array>
 #include <cstddef>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
-// Compiled instead of the compop CUDA sources (backend, device collectives, residency, executor,
-// matvec, Davidson, overlap) when the project is configured without CUDA. Keeps the compop GPU
-// symbols defined so a CPU-only build links; the throwing entry points are never reached because
-// cuda_available() is false (the engine takes the CPU block-sparse path). Metrics return 0.
+// Compiled instead of the GPU sources (backend, device collectives, residency, executor, matvec,
+// Davidson, overlap) when the project is configured without a GPU toolkit. Keeps the GPU symbols
+// defined so a CPU-only build links; the throwing entry points are never reached because
+// gpu_available() is false (the engine takes the CPU block-sparse path). Metrics return 0.
 
 namespace compop {
+
+namespace {
+// A data-moving entry point reached with work to do in a build without the GPU backend: its
+// result would silently be missing, so it fails instead.
+[[noreturn]] void no_gpu(const char* what) {
+    throw std::runtime_error(std::string(what) + ": built without the GPU backend");
+}
+} // namespace
+
+bool gpu_available() {
+    return false;
+}
 
 bool gpu_set_device(int) {
     return false;
 }
 const char* gpu_set_device_error(int) {
-    return "built without CUDA";
+    return "built without the GPU backend";
 }
 int gpu_device_count() {
     return 0;
@@ -37,22 +51,37 @@ bool gpu_device_pci_bus_id(char* out, int len) {
     return false;
 }
 
-void gpu_allreduce_region(double*, std::size_t) {} // GPU regions never exist without CUDA
+void gpu_allreduce_region(double*, std::size_t n) {
+    if (compop_mpi().size > 1 && n)
+        no_gpu(__func__);
+}
 void gpu_allreduce_host_region(double*, std::size_t) {
     // Unreachable by contract (callers gate on compop_nccl_available() == false here).
-    throw std::runtime_error("gpu_allreduce_host_region: built without CUDA support");
+    throw std::runtime_error("gpu_allreduce_host_region: built without the GPU backend");
 }
-void gpu_bcast_region(double*, std::size_t, int) {}
-void gpu_region_copy(double*, const double*, const std::vector<std::array<long, 3>>&) {}
-void gpu_region_download(double*, const double*, std::size_t) {}
-int gpu_reduce_region_begin(double*, std::size_t, int) {
+void gpu_bcast_region(double*, std::size_t n, int) {
+    if (compop_mpi().size > 1 && n)
+        no_gpu(__func__);
+}
+void gpu_region_copy(double*, const double*, const std::vector<std::array<long, 3>>& segs) {
+    for (const std::array<long, 3>& sg : segs)
+        if (sg[2] > 0)
+            no_gpu(__func__);
+}
+void gpu_region_download(double*, const double*, std::size_t n) {
+    if (n)
+        no_gpu(__func__);
+}
+int gpu_reduce_region_begin(double*, std::size_t n, int) {
+    if (compop_mpi().size > 1 && n)
+        no_gpu(__func__);
     return -1;
 }
 void gpu_reduce_scatter_region(const double*, double*, std::size_t) {
-    throw std::runtime_error("gpu_reduce_scatter_region: built without CUDA support");
+    throw std::runtime_error("gpu_reduce_scatter_region: built without the GPU backend");
 }
 void gpu_allgather_region(const double*, double*, std::size_t) {
-    throw std::runtime_error("gpu_allgather_region: built without CUDA support");
+    throw std::runtime_error("gpu_allgather_region: built without the GPU backend");
 }
 double gpu_pinned_h2d_gbs() {
     return 0.0;
@@ -60,9 +89,12 @@ double gpu_pinned_h2d_gbs() {
 void gpu_sync_for_profile() {}
 void gpu_stack_scratch_release() {}
 double* gpu_stack_scratch(std::size_t) {
-    throw std::runtime_error("gpu_stack_scratch: built without CUDA support");
+    throw std::runtime_error("gpu_stack_scratch: built without the GPU backend");
 }
-void gpu_stack_gather(const std::vector<const double*>&, double*, const std::vector<std::array<long, 4>>&) {}
+void gpu_stack_gather(const std::vector<const double*>&, double*, const std::vector<std::array<long, 4>>& segs) {
+    if (!segs.empty())
+        no_gpu(__func__);
+}
 GpuDenseBatch::~GpuDenseBatch() {}
 int GpuDenseBatch::host(const double* p, std::size_t n) {
     ops_.push_back({p, n, -1});
@@ -89,14 +121,14 @@ void GpuDenseBatch::gemm(int A,
     flops_ += 2.0 * m * n * k;
 }
 void GpuDenseBatch::run() {
-    throw std::runtime_error("GpuDenseBatch: built without CUDA support");
+    throw std::runtime_error("GpuDenseBatch: built without the GPU backend");
 }
 void GpuDenseBatch::download(int, double*, std::size_t) const {}
 void gpu_stack_form(const std::vector<GpuStackForm>&, std::size_t) {
-    throw std::runtime_error("gpu_stack_form: built without CUDA support");
+    throw std::runtime_error("gpu_stack_form: built without the GPU backend");
 }
 void gpu_stack_gemm(int, int, int, double, const double*, long, const double*, double*, long, double) {
-    throw std::runtime_error("gpu_stack_gemm: built without CUDA support");
+    throw std::runtime_error("gpu_stack_gemm: built without the GPU backend");
 }
 void gpu_stack_scatter(const std::vector<long>&,
                        const std::vector<int>&,
@@ -107,10 +139,10 @@ void gpu_stack_scatter(const std::vector<long>&,
                        int,
                        double*,
                        long) {
-    throw std::runtime_error("gpu_stack_scatter: built without CUDA support");
+    throw std::runtime_error("gpu_stack_scatter: built without the GPU backend");
 }
 void gpu_region_upload(double*, const double*, std::size_t) {
-    throw std::runtime_error("gpu_region_upload: built without CUDA support");
+    throw std::runtime_error("gpu_region_upload: built without the GPU backend");
 }
 std::size_t gpu_region_scratch_bytes() {
     return 0;
@@ -131,10 +163,10 @@ std::size_t gpu_hr_staging_bytes() {
     return 0;
 }
 double* gpu_region_scratch(std::size_t) {
-    throw std::runtime_error("gpu_region_scratch: built without CUDA support");
+    throw std::runtime_error("gpu_region_scratch: built without the GPU backend");
 }
 double* gpu_region_scratch_slot(std::size_t, int) {
-    throw std::runtime_error("gpu_region_scratch_slot: built without CUDA support");
+    throw std::runtime_error("gpu_region_scratch_slot: built without the GPU backend");
 }
 void compop_nccl_gen_unique_id(char* out) {
     for (int i = 0; i < kCompopNcclIdBytes; ++i)
@@ -157,9 +189,12 @@ std::size_t gpu_upload_stage_doubles() {
 }
 void gpu_upload_stage_begin() {}
 double* gpu_upload_stage(int) {
-    throw std::runtime_error("gpu_upload_stage: built without CUDA support");
+    throw std::runtime_error("gpu_upload_stage: built without the GPU backend");
 }
-void gpu_upload_stage_issue(int, double*, std::size_t) {}
+void gpu_upload_stage_issue(int, double*, std::size_t n) {
+    if (n)
+        no_gpu(__func__);
+}
 void gpu_upload_stage_drain() {}
 void compop_nccl_finalize() {}
 
@@ -176,7 +211,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>&,
                                const std::vector<std::array<long, 5>>&,
                                bool,
                                const std::vector<std::pair<int, double*>>*) {
-    throw std::runtime_error("gpu_resident_batched_gemm: built without CUDA support");
+    throw std::runtime_error("gpu_resident_batched_gemm: built without the GPU backend");
 }
 
 struct GpuBondCtx::Impl {};
@@ -224,14 +259,14 @@ std::size_t GpuBondCtx::resident_bytes() const {
 
 struct GpuCompBs::Impl {};
 GpuCompBs::GpuCompBs(const GpuCompBsPlan&, const GpuBondCtx*) : impl_(nullptr) {
-    throw std::runtime_error("GpuCompBs: built without CUDA support (configure with USE_CUDA)");
+    throw std::runtime_error("GpuCompBs: built without the GPU backend");
 }
 GpuCompBs::~GpuCompBs() = default;
 void GpuCompBs::apply(const double*, double*) {
-    throw std::runtime_error("GpuCompBs: built without CUDA support");
+    throw std::runtime_error("GpuCompBs: built without the GPU backend");
 }
 void GpuCompBs::apply_dev(const double*, double*) {
-    throw std::runtime_error("GpuCompBs: built without CUDA support");
+    throw std::runtime_error("GpuCompBs: built without the GPU backend");
 }
 void GpuCompBs::stream_slice(const double*, std::size_t, std::size_t) {}
 void GpuCompBs::pipeline_() {}
@@ -241,7 +276,7 @@ std::size_t gpu_bs_formed_peak_bytes() {
     return 0;
 }
 double gpu_davidson_ground(GpuCompBs&, int, const double*, double*, int, int, double, bool) {
-    throw std::runtime_error("gpu_davidson_ground: built without CUDA support");
+    throw std::runtime_error("gpu_davidson_ground: built without the GPU backend");
 }
 
 void gpu_res_release_buffers() {}
@@ -310,7 +345,10 @@ double* gpu_pinned_stage(std::size_t) {
 std::size_t gpu_pinned_stage_bytes() {
     return 0;
 }
-void gpu_region_download_async(double*, const double*, std::size_t, int) {}
+void gpu_region_download_async(double*, const double*, std::size_t n, int) {
+    if (n)
+        no_gpu(__func__);
+}
 void gpu_region_slot_reuse_fence(int) {}
 void gpu_region_download_drain() {}
 bool gpu_cd_allreduce_begin(double* d, std::size_t n) {
@@ -330,8 +368,9 @@ void gpu_block_dots(const double*,
                     const std::vector<double>&,
                     const std::vector<char>&,
                     const std::vector<int>& beg,
-                    std::vector<double>& out) {
-    out.assign(beg.size() > 1 ? beg.size() - 1 : 0, 0.0); // no device: the host evaluator runs
+                    std::vector<double>&) {
+    if (beg.size() > 1)
+        no_gpu(__func__);
 }
 void gpu_bs_cd_release_arm() {}
 bool gpu_bs_cd_release_armed() {
@@ -363,7 +402,10 @@ const double* GpuBondCtx::cd_lookup(const double*, bool* tr) {
         *tr = false;
     return nullptr;
 }
-void gpu_region_h2d(double*, std::size_t, const double*, std::size_t) {}
+void gpu_region_h2d(double*, std::size_t, const double*, std::size_t n) {
+    if (n)
+        no_gpu(__func__);
+}
 void gpu_comp_gemm_flops_by_family(double out[8]) {
     for (int i = 0; i < 8; ++i)
         out[i] = 0.0;
@@ -402,10 +444,10 @@ std::size_t gpu_bs_external_resident_bytes() {
     return 0;
 }
 
-// mps_overlap takes the host path whenever cuda_available() is false, so these are unreachable.
+// mps_overlap takes the host path whenever gpu_available() is false, so these are unreachable.
 struct GpuOverlap::Impl {};
 GpuOverlap::GpuOverlap(const std::vector<double>&) : impl_(nullptr) {
-    throw std::runtime_error("GpuOverlap: built without CUDA support");
+    throw std::runtime_error("GpuOverlap: built without the GPU backend");
 }
 GpuOverlap::~GpuOverlap() = default;
 void GpuOverlap::site(const std::vector<double>&, std::size_t, std::size_t, const std::vector<OverlapTask>&) {}

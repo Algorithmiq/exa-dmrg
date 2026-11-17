@@ -86,14 +86,14 @@ carries signs, $\pm 1$.)
 
 ::: {.callout-note title="In the code"}
 The GPU plan `GpuCompBsPlan`
-([`include/compop/matvec/cuda_comp.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/cuda_comp.hpp))
+([`include/compop/matvec/gpu_comp.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/matvec/gpu_comp.hpp))
 holds the three stages as flat descriptor arrays: `G1` (stage-1 GEMMs into the packed $U$
 buffer), `G2` (stage-2 GEMMs into $V$), `Red` (the weighted reduction
 $\sigma[\text{dst}] \mathrel{+}= \zeta \cdot V[\text{src}]$, with `from_u` marking
 identity-$O^L$ terms). It is built once per bond by `CompBatched::make_gpu_comp_plan_bs`
 ([`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp))
 and executed by `GpuCompBs`
-([`src/compop/matvec/cuda_comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/cuda_comp_bs.cu)).
+([`src/compop/matvec/gpu_comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/gpu_comp_bs.cu)).
 The CPU reference `CompBatched::apply_bs` performs the identical contraction on the host and
 is the bit-exact oracle. `apply_bs_via_plan` replays the *plan* on the CPU, chunk by chunk,
 to validate that plan and reference agree before the device ever runs it.
@@ -207,7 +207,7 @@ the number-conserving, dot-diagonal terms only — a small subset of the term li
 ::: {.callout-note title="In the code"}
 [`davidson_ground_bs`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)
 (host) and
-[`gpu_davidson_ground`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/cuda_davidson.cu)
+[`gpu_davidson_ground`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/gpu_davidson.cu)
 (device) — the device path is entered through `CompBatched::davidson_bs_gpu` and falls back
 to the host loop if the device cannot host the subspace (a collective decision under MPI).
 The preconditioner is `CompBatched::diagonal_bs`. Warm-start guesses are canonicalized onto
@@ -237,10 +237,10 @@ solver's peak.
 | term expansion | @eq-term | `CompBatched::build`, `Term`, `dot_transitions` | `src/compop/heff/comp.cpp` |
 | CPU reference matvec | @eq-twostage | `CompBatched::apply_bs` | `src/compop/heff/comp.cpp` |
 | GPU plan | @eq-twostage | `make_gpu_comp_plan_bs`, `GpuCompBsPlan` | `src/compop/matvec/comp_plan.cpp` |
-| GPU executor | @eq-twostage | `GpuCompBs` (`pipeline_`, `red_gather_kernel`, `form_grouped_kernel`) | `src/compop/matvec/cuda_comp_bs.cu` |
+| GPU executor | @eq-twostage | `GpuCompBs` (`pipeline_`, `red_gather_kernel`, `form_grouped_kernel`) | `src/compop/matvec/gpu_comp_bs.cu` |
 | plan replay oracle | — | `apply_bs_via_plan`, `pack_psi` / `unpack_sig` | `src/compop/heff/comp.cpp` |
 | canonical block order | — | `for_each_canonical_block` | `src/compop/matvec/comp_internal.hpp` |
 | shells / device forming | — | `wire_device_forming`, `CompFormRed`, `ensure_block_pq` | `src/compop/matvec/comp_plan.cpp`, `src/compop/sweep/driver.cpp` |
-| Davidson (host / device) | — | `davidson_ground_bs`, `gpu_davidson_ground` | `src/compop/sweep/driver.cpp`, `src/compop/solver/cuda_davidson.cu` |
+| Davidson (host / device) | — | `davidson_ground_bs`, `gpu_davidson_ground` | `src/compop/sweep/driver.cpp`, `src/compop/solver/gpu_davidson.cu` |
 | preconditioner | — | `CompBatched::diagonal_bs` | `src/compop/heff/comp.cpp` |
 | wavefunction algebra | — | `DotBlockVec` `dot`/`axpy`/`norm`, `match_structure` | `include/compop/core/blockvec.hpp` |

@@ -32,7 +32,7 @@ const MpiCtx& compop_mpi();
 // Select the communicator for this process's runs. comm_f is the Fortran handle
 // (mpi4py comm.py2f()); < 0 selects MPI_COMM_WORLD. Initializes MPI (MPI_THREAD_FUNNELED) if
 // the process has not done so (mpi4py usually has); MPI_Finalize is registered atexit only when
-// the init was ours.
+// the init was ours. COLLECTIVE: also computes the communicator's node topology.
 void compop_mpi_set(long comm_f);
 
 // Deterministic owner of a canonical spin-orbital pair (m = 2·orbital + spin, unordered): the
@@ -92,7 +92,8 @@ void compop_reduce_doubles(double* data, std::size_t n, int root);
 // Node topology of the active communicator: which ranks share a host. A collective whose result
 // only one rank consumes costs half an all-reduce on the wire, but only if it can still aggregate
 // inside the node first — so a directed completion targets the OWNER'S NODE LEADER and the node
-// hands the result on over its local links.
+// hands the result on over its local links. Computed by compop_mpi_set; outside a run the first
+// query computes it, collectively.
 int compop_node_leader(int rank); // the lowest rank sharing `rank`'s host (itself when alone)
 // True on every rank when each host with more than one rank has its node-local device communicator:
 // a directed completion (reduce to a host leader plus a node-local broadcast) is then available.
@@ -131,7 +132,7 @@ void compop_gather_double(const double* send, int n, double* recv, int root = 0)
 // OpenMPI's MPIX_Query_cuda_support), so the device Davidson passes its σ / Krylov buffers
 // straight into the collectives instead of staging through the host. Config::device_mpi
 // overrides (-1 auto, 0 force staging, 1 force device pointers).
-bool compop_mpi_cuda_aware();
+bool compop_mpi_gpu_aware();
 
 // Bootstrap the NCCL device-collective comm over the compop communicator (MPI.md §4.1 Stufe 1):
 // rank 0 generates the ncclUniqueId, it is broadcast, every rank ncclCommInitRank's on its

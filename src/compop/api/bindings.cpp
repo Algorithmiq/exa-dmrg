@@ -17,9 +17,9 @@
 
 #include "compop/api/session.hpp" // Session — the Dmrg compute-then-measure driver
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp" // compop_mpi_cuda_aware / compop_nccl_skip_reason
+#include "compop/comm/mpi.hpp" // compop_mpi_gpu_aware / compop_nccl_skip_reason
 #include "compop/core/fcidump.hpp"
-#include "compop/matvec/cuda_comp.hpp" // gpu_bs_{vram,pool}_peak_bytes()
+#include "compop/matvec/gpu_comp.hpp" // gpu_bs_{vram,pool}_peak_bytes()
 #include "compop/measure/measure.hpp"  // compop_measurements — run-end observables
 #include "compop/sweep/driver.hpp"
 #include "compop/util/version.hpp"
@@ -908,7 +908,7 @@ NB_MODULE(_compop, m) {
     // tests/python/nccl_masked_2rank.py is the gate that reads both (issue #9).
     m.def("device_collective_transport", [] {
         return std::string(compop_nccl_available()   ? "nccl"
-                           : compop_mpi_cuda_aware() ? "cuda-aware-mpi"
+                           : compop_mpi_gpu_aware() ? "cuda-aware-mpi"
                                                      : "host-staged");
     });
     m.def("nccl_skip_reason", [] { return std::string(compop_nccl_skip_reason()); });

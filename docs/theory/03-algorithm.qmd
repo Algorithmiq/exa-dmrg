@@ -145,7 +145,7 @@ typically require only a few iterations.
 [`solve_bond`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)
 builds the bond's operator/term structure (`build_comp`), then runs the device-resident
 Davidson (`davidson_bs_gpu` →
-[`gpu_davidson_ground`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/cuda_davidson.cu))
+[`gpu_davidson_ground`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/gpu_davidson.cu))
 with the block-sparse diagonal preconditioner (`CompBatched::diagonal_bs`). The host loop
 `davidson_ground_bs` is the CPU fallback and the bit-exact reference. Chapter 7 analyzes the
 matvec in detail — the engine's most performance-critical path.

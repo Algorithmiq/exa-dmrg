@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "compop/algebra/resident_exec.hpp"
-#include "compop/backend/cuda_runtime.hpp" // cuda_available
+#include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/core/matrix.hpp"
 #include "compop/store/residency.hpp"
 
@@ -41,7 +41,7 @@ double maxdiff(const std::vector<double>& a, const DenseMatrix& b) {
 } // namespace
 
 int main() {
-    if (!cuda_available()) {
+    if (!gpu_available()) {
         std::printf("SKIP: test_cuda_resident (no CUDA device)\n");
         return 0;
     }

@@ -9,7 +9,7 @@
 #include "compop/core/blockvec.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
-#include "compop/matvec/cuda_comp.hpp"
+#include "compop/matvec/gpu_comp.hpp"
 #include "compop/store/renorm_block.hpp"
 
 // Four-operator effective Hamiltonian of the complementary-operator algorithm
