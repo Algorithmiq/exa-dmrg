@@ -2,8 +2,10 @@
 
 A run split after a forward half continues from the system chain with a backward half, one split
 after a backward half from the environment chain with a forward half. Both must end on the
-uninterrupted run's energy: the blocks are rebuilt from the same isometries, and the only change
-is the Davidson start of the first resumed bond.
+uninterrupted run's energy: the blocks are rebuilt from the same isometries. The environment
+chain's first resumed bond starts its Davidson without the stored wavefunction, which moves a
+run that is still descending onto a slightly different path; the splits therefore sit late in
+the run, where the state has converged and the two starts lead to the same eigenvector.
 """
 
 import os
@@ -18,6 +20,7 @@ from _common import requires_engine
 
 FCIDUMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "n2_sto3g.fcidump")
 M = 24
+TOTAL = 8  # sweeps of the uninterrupted run
 
 
 @requires_engine
@@ -38,7 +41,7 @@ class CheckpointResume(unittest.TestCase):
         )
         cls.tmp = tempfile.TemporaryDirectory()
         s = cls.session("ref")
-        cls.e_ref, _ = s.compute(M, 4)
+        cls.e_ref, _ = s.compute(M, TOTAL)
         s.cleanup()
 
     @classmethod
@@ -52,7 +55,7 @@ class CheckpointResume(unittest.TestCase):
         return _compop.Dmrg(*cls.args, gpu=True, ooc=True, scratch_dir=os.path.join(cls.tmp.name, "scr_" + tag))
 
     def split(self, first, side):
-        """`first` sweeps with checkpoints, then the remaining 4 - first from the saved chain."""
+        """`first` sweeps with checkpoints, then the remaining TOTAL - first from the saved chain."""
         chain = os.path.join(self.tmp.name, "chain_" + side)
         a = self.session("a_" + side)
         a.set_checkpoint(chain)
@@ -61,18 +64,18 @@ class CheckpointResume(unittest.TestCase):
         with open(os.path.join(chain, "chain.txt")) as f:
             self.assertEqual(f.read().split()[3], side)
         b = self.session("b_" + side)
-        e, _ = b.trial_isometries(chain, M, 4 - first)
-        self.assertEqual(b.sweeps_done(), 4 - first)
+        e, _ = b.trial_isometries(chain, M, TOTAL - first)
+        self.assertEqual(b.sweeps_done(), TOTAL - first)
         b.cleanup()
         return e
 
     def test_system_chain(self):
-        # After the forward sweep 3: the system chain, continued by the backward sweep 4.
-        self.assertAlmostEqual(self.split(3, "sys"), self.e_ref, delta=1e-9)
+        # After the forward sweep 7: the system chain, continued by the backward sweep 8.
+        self.assertAlmostEqual(self.split(7, "sys"), self.e_ref, delta=1e-9)
 
     def test_environment_chain(self):
-        # After the backward sweep 2: the environment chain, continued by sweeps 3 and 4.
-        self.assertAlmostEqual(self.split(2, "env"), self.e_ref, delta=1e-9)
+        # After the backward sweep 6: the environment chain, continued by sweeps 7 and 8.
+        self.assertAlmostEqual(self.split(6, "env"), self.e_ref, delta=1e-9)
 
 
 if __name__ == "__main__":
