@@ -18,11 +18,11 @@ hold the same vector. Three things decide the cell list and the tolerances:
     the leading determinant, so the signs of the rest decide the state.
   * a non-degenerate ground state. OH is the natural sto-3g doublet and is ruled out by this: its
     X2Pi ground state is orbitally degenerate, the two solvers pick different members of the pair,
-    and the leading determinant comes back 2222a0 against pyscf's 222a20. BeH (X2Sigma+) replaces
-    it, and the FCI gap is asserted so a degenerate cell says so.
+    and the leading determinant comes back 2222a0 against pyscf's 222a20. BeH (X2Sigma+) is the
+    doublet instead, and the FCI gap is asserted so a degenerate cell says so.
   * coefficients compared at 1e-6, not 1e-10. The energy is variational and so second order in the
     state error where a coefficient is first order -- the relation `test_orbital_reordering.py`
-    records for RDM elements. Measured: energies to <1e-8, coefficients to ~1e-7 on the stretched
+    records for RDM elements. Energies agree to <1e-8 and coefficients to ~1e-7 on the stretched
     chain, whose gap is the smallest.
 
 Without FCI, every state, exact or truncated, is also read against itself: the whole sector
@@ -68,8 +68,8 @@ pytestmark = pytest.mark.skipif(
 # (id, geometry, spin, bond dimension). The bond is above the middle-bond Schmidt rank of the
 # sector in every case, so the MPS holds the FCI ground state exactly and nothing here is
 # measuring truncation. O2 is the suite's own triplet; BeH stands in for the doublet, since OH is
-# degenerate — see the module docstring. H2S replaced N2, whose noiseless solve lands on its first
-# excited root about half the time. A negative spin is the M_S = -S component: the same orbitals,
+# degenerate — see the module docstring. H2S rather than N2, whose noiseless solve can land on its
+# first excited root. A negative spin is the M_S = -S component: the same orbitals,
 # alpha and beta counts swapped. H8 stretched to 2.0 A does not reach FCI noiselessly, so H6.
 CELLS = [
     ("lih-singlet", "Li 0 0 0; H 0 0 1.6", 0, 256),
@@ -127,7 +127,7 @@ def build(atom, spin, uhf=False):
         mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
     nelec = mol.nelec if spin >= 0 else mol.nelec[::-1]
     hcore = mf.get_hcore()
-    # issue #6: threaded integral transforms are not bit-reproducible, and both sides below are
+    # Threaded integral transforms are not bit-reproducible, and both sides below are
     # built from these same arrays.
     with lib.with_omp_threads(1):
         if uhf:

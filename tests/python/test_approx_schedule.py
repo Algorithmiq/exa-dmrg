@@ -189,7 +189,7 @@ class ScheduleCostsLessOnRealSolves(unittest.TestCase):
 
     N2/cc-pVDZ CAS(8,8) at `max_bond = 24` — well below the 4**4 = 256 ceiling, because at or
     above it every solve converges in two sweeps and no schedule is observable at all. That
-    null is exactly how `approx_n_sweeps = 4` survived as a default until 2026-08-06.
+    null would let a wrong default `approx_n_sweeps` pass unseen.
     """
 
     MAX_BOND = 24

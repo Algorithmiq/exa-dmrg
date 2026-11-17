@@ -9,14 +9,15 @@ Every multi-rank gate in tests/CMakeLists.txt goes through this. It does three t
 1. Skips instead of failing when the launcher does not work. `mpirun` present is not `mpirun`
    working: inside a Slurm allocation OpenMPI selects its Slurm RAS/PLM and then, from inside a
    container, cannot read the allocation, dying in ras_base_allocate.c before any test code
-   runs. Eight gates went red for that. They now skip.
+   runs. That is a broken launcher, not a failing gate, so it skips.
 
 2. Bounds the run, so a deadlock fails in minutes instead of sitting on ctest's 1500 s default.
-   Issue #25 deadlocks rather than crashing, so a timeout is always a failure, never a skip.
+   A rank that skips a collective the others run (one that owns none of the P/Q outputs, say)
+   deadlocks rather than crashing, so a timeout is always a failure, never a skip.
 
-3. Lets a gate ask for more than one node (--nodes), and say why it cannot have one. Every
-   multi-rank gate here ran on one node, because `mpirun -n 2` cannot span a boundary, and that
-   is how a cross-node deadlock and a cross-node wrong energy both went unnoticed (issue #25).
+3. Lets a gate ask for more than one node (--nodes), and say why it cannot have one.
+   `mpirun -n 2` cannot span a node boundary, so a single-node gate cannot see a deadlock or a
+   wrong energy that appears only across nodes.
 
 Multi-node is not tied to one batch system. Two mechanisms cover the field: a resource-manager
 launcher that knows the allocation on its own (srun), and a hostfile handed to mpirun or mpiexec,
@@ -43,8 +44,8 @@ import signal
 import subprocess
 import sys
 
-# Skips print this so ctest's SKIP_REGULAR_EXPRESSION picks them up (issue #13: a self-skipping
-# gate must not be counted as a pass).
+# Skips print this so ctest's SKIP_REGULAR_EXPRESSION reports them as Skipped: a self-skipping
+# gate must not be counted as a pass.
 SKIP = "SKIP:"
 
 
@@ -103,11 +104,10 @@ def node_count():
 def in_slurm_step():
     """Whether this process is already inside an srun step, which srun must not be nested in.
 
-    Keyed off srun's own comm endpoint rather than SLURM_STEP_ID. Measured on Slurm 25.05: the
-    batch step sets SLURM_PROCID/LOCALID/NODEID/TASK_PID and no SLURM_STEP_* at all, while srun
-    adds SLURM_STEP_ID plus the endpoint. slurmd launches the batch step, so the endpoint cannot
-    appear there, whereas a site that exports SLURM_STEP_ID in the batch step would make the gate
-    skip from the place it is meant to be run.
+    Keyed off srun's own comm endpoint rather than SLURM_STEP_ID. srun sets SLURM_STEP_ID plus
+    the endpoint. slurmd launches the batch step, so the endpoint cannot appear there, whereas
+    SLURM_STEP_ID may: a site that exports it in the batch step would make the gate skip from
+    the place it is meant to be run.
     """
     return bool(os.environ.get("SLURM_STEP_LAUNCHER_PORT") or os.environ.get("SLURM_SRUN_COMM_HOST"))
 

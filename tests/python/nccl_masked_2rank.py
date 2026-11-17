@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""The gate for one card per rank via CUDA_VISIBLE_DEVICES (issue #9).
+"""The gate for one card per rank via CUDA_VISIBLE_DEVICES.
 
     mpirun -n 2 --bind-to none python tests/python/nccl_masked_2rank.py
     srun --mpi=pmix_v3 -n 2 python tests/python/nccl_masked_2rank.py
@@ -42,9 +42,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
 
 # The same resolution order the engine uses, not a hardcoded variable: local_rank() walks
 # OMPI_COMM_WORLD_LOCAL_RANK, SLURM_LOCALID, MV2_COMM_WORLD_LOCAL_RANK, MPI_LOCALRANKID
-# (`gpu_dmrg.launch.local_rank`). Reading only the first made this gate mpirun-only, so under `srun --mpi=pmix_v3`
-# every rank fell back to '0', masked onto the same card, and the gate self-skipped: green,
-# having tested nothing, on the one launcher a Slurm site uses.
+# (`gpu_dmrg.launch.local_rank`). Reading only the first would make this gate mpirun-only: under
+# `srun --mpi=pmix_v3` every rank would fall back to '0', mask onto the same card, and self-skip,
+# green with nothing tested on the one launcher a Slurm site uses.
 #
 # Importing gpu_dmrg.launch here touches neither libcuda nor mpi4py nor _compop at module scope
 # (its module docstring states that as a rule), so it does not break the invariant below. -1 means no

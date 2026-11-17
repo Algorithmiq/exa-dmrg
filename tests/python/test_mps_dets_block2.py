@@ -17,7 +17,7 @@ block2's own solve, and on one state, our MPS handed to block2 (`to_block2`, fro
 gate), where only the two read-outs can differ.
 
 Skips without block2, and the gate is registered so an all-skipped run reports Skipped rather
-than green (issue #13).
+than green.
 """
 
 import os
@@ -78,7 +78,7 @@ def cell(atom, spin):
     mol = gto.M(atom=atom, basis="sto-3g", spin=spin, verbose=0)
     mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
     norb = mf.mo_coeff.shape[1]
-    with lib.with_omp_threads(1):  # issue #6
+    with lib.with_omp_threads(1):  # threaded integral transforms are not byte-reproducible
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
         eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
     ecore = float(mol.energy_nuc())

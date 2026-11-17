@@ -127,10 +127,10 @@ def _check_one_gpu_per_rank(comm: Comm, device: int) -> None:
     Three ways the layout breaks: an ordinal outside the visible set, a valid ordinal on a card
     another rank already holds, and a rank that cannot name its card at all. The second is
     invisible to an ordinal comparison, since under ``CUDA_VISIBLE_DEVICES`` every rank's card
-    is ordinal 0, so the identity compared here is the PCI bus id (issue #9). An explicit
-    ``gpu_device`` is left alone.
+    is ordinal 0, so the identity compared here is the PCI bus id. An explicit ``gpu_device`` is
+    left alone.
 
-    Issue #42: this is one preflight on one path, reached only when the integrals are broadcast.
+    This is one preflight on one path, reached only when the integrals are broadcast.
     The rank layout needs enforcing across the interface and the engine, not just here -- a
     launch whose rank count is wrong for the active space fails the same way, quietly or by
     hanging, and nothing else checks it.
@@ -218,7 +218,7 @@ def _bcast_integrals(comm: Comm, h: H1e, g: ERI, ecore: float) -> tuple[H1e, ERI
     Every rank runs the whole driver and derives its own integrals, which disagree at the
     milli-Hartree level when the active space is degenerate. ``sync_orbitals`` fixes the cause;
     this is the backstop that makes the Hamiltonian bit-identical, since each rank still runs
-    its own threaded ao2mo and that is not byte-reproducible (issue #6).
+    its own threaded ao2mo and that is not byte-reproducible.
 
     Called before ``_normalize_integrals``, while the restricted ERI is still 4-fold packed —
     ~4x less to move for the same result. Shapes are checked first: a mismatch means the ranks

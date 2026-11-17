@@ -24,25 +24,22 @@ WHY THE ENERGIES AND THE MEASUREMENTS ARE GATED DIFFERENTLY
 Energies: all nine, strictly — but **only at the exact ceiling**, and that qualifier is
 load-bearing. At `max_bond = 4**(ncas//2) = 64` all nine reproduce pyscf to <= 3e-14 with
 `dw == 0`, reliably over repeated runs. At *intermediate* bond dimensions the unrestricted
-path is not reliable: N2 with a UHF reference at `max_bond = 32`, `dw == 0`, has been observed
-converging **0.291 Ha above** the ground state, flipped by a ~1e-8 perturbation of the
-integrals (2 of 5 perturbations; each compared against its own exact FCI). So this file pins
-`MAX_BOND` to the ceiling deliberately, and a future ramped-schedule gate must not assume
-intermediate bonds are safe.
+path is not reliable: N2 with a UHF reference at `max_bond = 32`, `dw == 0`, can converge
+**0.291 Ha above** the ground state, and a ~1e-8 perturbation of the integrals decides whether
+it does. So this file pins `MAX_BOND` to the ceiling deliberately, and a ramped-schedule gate
+must not assume intermediate bonds are safe.
 
-Measured observables (RDMs, ⟨S²⟩, entropies): **all nine as well.** These were O2-only while
-the retained-state defect was open — a fully lossless warm-up produced no White transport in
-the first sweep, so every bond cold-started, and the cold start could converge onto an excited
-eigenstate that later sweeps reproduced self-consistently. In that regime a grid of
-`max_bond` in {24…64} showed N2 and OH failing the energy-reconstruction invariant at
-scattered bond dimensions with no reliably safe choice, while O2 was clean at all six. Since
-the engine fix the same grid is clean everywhere `dw == 0`, so the restriction is gone and all
-nine cells now gate the RDMs, ⟨S²⟩, and the entropy/RDM tie.
+Measured observables (RDMs, ⟨S²⟩, entropies): **all nine as well** — the RDMs, ⟨S²⟩, and the
+entropy/RDM tie on every cell. They check the retained state rather than the sweep energy:
+if a fully lossless warm-up produced no White transport in the first sweep, every bond would
+cold-start, and a cold start can converge onto an excited eigenstate that later sweeps
+reproduce self-consistently. On N2 and OH that breaks the energy-reconstruction invariant at
+scattered bond dimensions, with no reliably safe choice.
 
-One caveat kept from that investigation: at *intermediate* bond dimensions OH has still been
-seen a few mHa above pyscf with `dw == 0` (3e-03, intermittently — and the RHF and ROHF rows
-are literally the same calculation, so a difference between them is the tell). At the exact
-ceiling, which is what this file uses, all nine cells are clean.
+One caveat: at *intermediate* bond dimensions OH can land a few mHa above pyscf with
+`dw == 0` (the RHF and ROHF rows are literally the same calculation, so a difference between
+them is the tell). At the exact ceiling, which is what this file uses, all nine cells are
+clean.
 """
 
 import unittest
@@ -192,9 +189,9 @@ class Energies(unittest.TestCase):
 
 @requires_engine
 class MeasuredObservables(unittest.TestCase):
-    """RDM-derived quantities, on the systems where they are currently trustworthy.
+    """RDM-derived quantities, on all nine cells.
 
-    See the module docstring for why this is O2 only and what has to change to widen it.
+    See the module docstring for the failure they guard against.
     """
 
     SYSTEMS = tuple(SYSTEMS)  # all three; see the module docstring

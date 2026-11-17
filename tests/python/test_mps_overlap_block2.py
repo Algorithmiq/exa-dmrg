@@ -55,7 +55,7 @@ def integrals(atom, spin):
     mol = gto.M(atom=atom, basis="sto-3g", spin=spin, verbose=0)
     mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
     norb = mf.mo_coeff.shape[1]
-    with lib.with_omp_threads(1):  # issue #6
+    with lib.with_omp_threads(1):  # threaded integral transforms are not byte-reproducible
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
         eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
     return {

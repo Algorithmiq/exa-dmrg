@@ -16,10 +16,10 @@ $D$ that does, the per-rank peak is $R + D/n_p$, so the bound asks for half the 
 
     worst < (0.5 + 0.5/np) * solo
 
-That is 0.75 at two ranks, which is what this gate required when it was two-rank only, and
-0.5625 at eight. A clean $1/n_p$ would fail on $R$ alone; a fixed 0.75 would pass an eight-rank
-run that distributed no more than two ranks already did. $R$ and $D$ are solved from the two
-arms and reported, never asserted: two points are a fit, not a measurement.
+That is 0.75 at two ranks and 0.5625 at eight. A clean $1/n_p$ would fail on $R$ alone; a fixed
+0.75 would pass an eight-rank run that distributed no more than two ranks already did. $R$ and
+$D$ are solved from the two arms and reported, never asserted: two points are a fit, not a
+measurement.
 
 Catches ranks that all touched a device and then did nothing on it, two ranks sharing a card,
 and a working set that stops distributing as ranks are added. Device distinctness is checked per
@@ -31,7 +31,7 @@ can be slower, and gating a speedup would encode a property of the machine. Warm
 (warmup_bond), never cold: a cold start lands on a different fixed point.
 
 Not pytest and no `test_` prefix: the `pyscf_dmrgci` gate globs this directory and must not
-collect a file that needs a launcher. The filename says 2 for history.
+collect a file that needs a launcher. The filename names the two-rank launch; any np >= 2 runs.
 """
 
 from __future__ import annotations

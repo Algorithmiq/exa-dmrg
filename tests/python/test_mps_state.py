@@ -167,8 +167,8 @@ def test_origin_survives_the_file(tmp_path):
 
 
 def test_engine_origin_is_the_escape_hatch():
-    """Reserved for one whose centre travels with it. Nothing produces one yet, so this is
-    what the day it does will look like."""
+    """`ENGINE` marks a complete state whose centre travels with it, as `from_engine` builds; a
+    chain completed by hand and labelled so is measurable too."""
     m, dets, vals = mps_of(6, 3, 3)
     completed = Mps(m.tensors, m.bond_qs, origin=mps_state.ENGINE)
     assert completed.is_measurable

@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 # One row of the convergence table: (name, status, value, note), all preformatted.
 CheckEntry = tuple[str, str, str, str]
-# `True` for the measured four-seed spread, `N` for N of them, or the seeds themselves.
+# `True` for the default four-seed spread, `N` for N of them, or the seeds themselves.
 Reseed = bool | int | Sequence[int]
 
 __all__ = ["analyze_convergence"]
@@ -33,20 +33,20 @@ def analyze_convergence(mc: CASObject, reseed: Reseed = False, verbose: bool = T
     """Did this CASSCF/CASCI actually converge, or did it stop somewhere? Returns a dict.
 
     A trapped run reports every sign of health — converged flags, dw == 0, correct ⟨S²⟩, RDMs
-    that reconstruct the energy — because they describe the state it actually found (issue #5).
+    that reconstruct the energy — because they describe the state it actually found.
     So a clean report here is evidence, never proof. The only proof is disagreement, which is
     what ``reseed`` buys: a lower energy from another seed means this run was trapped.
 
     ``macro`` / ``solver``  the convergence flags; ``solver`` is vacuous when ``e_conv == 0``.
     ``orb_grad``  ``‖mc.get_grad()‖``, dw-aware threshold. Absent for UCASSCF and CASCI.
-    ``s2``  the best oracle-free trap detector: many #5 traps are a different spin state.
+    ``s2``  the best oracle-free trap detector: many traps are a different spin state.
             Compared by multiplicity step, since a UHF reference is legitimately contaminated.
     ``rdm``  the energy-reconstruction invariant. Catches retained-state bugs, not trapping.
     ``dw``  context only: 0 is the signature of an exact answer AND of a trapped one.
     ``reseed``  opt-in and conclusive. One full DMRG run per seed.
 
-    Known blind spot: on OH/6-31G CAS(6,7) at M = 32 every check passes and #5's clean seeds
-    are above the bond dimension, so ``reseed`` cannot conclude either.
+    Known blind spot: on OH/6-31G CAS(6,7) at M = 32 every check passes and the seeds that
+    reach the global state are above the bond dimension, so ``reseed`` cannot conclude either.
 
     Collective above one rank.
     """
@@ -188,18 +188,19 @@ def _report(log: Logger, mc: CASObject, checks: list[CheckEntry], verdict: str, 
 def _reseed_seeds(sol: DMRGCI, reseed: Reseed) -> list[int]:
     """Which warm-up seeds to probe. ``True`` → a default spread, ``N`` → N of them, list → as is.
 
-    The seed is the dominant variable in issue #5 — up to 79 mHa at fixed bond dimension, same
-    code, same integrals — and its effect is neither monotone nor ordered, so the useful probe
-    is a spread across the range. The clean sets measured for two molecules were disjoint
-    ({8, 16} against {56, 64, max}), which is why nothing smaller is worth running. Seeds above
-    ``max_bond`` are dropped: the warm-up cannot exceed the target.
+    The seed mostly decides which fixed point a sweep settles into — up to 79 mHa apart at fixed
+    bond dimension, same code, same integrals — and its effect is neither monotone nor ordered,
+    so the useful probe is a spread across the range. The seeds that reach the global state can
+    be disjoint between two molecules ({8, 16} on one, {56, 64, max} on the other), which is why
+    nothing smaller is worth running. Seeds above ``max_bond`` are dropped: the warm-up cannot
+    exceed the target.
     """
     M = int(sol.max_bond)
     if isinstance(reseed, (list, tuple)):
         want = [int(s) for s in reseed]
     else:
-        # True keeps the four-seed spread that was measured; an integer asks for that many
-        # seeds, not one more.
+        # True keeps the default four-seed spread; an integer asks for that many seeds, not one
+        # more.
         spread = [8, M // 4, M // 2, M, M // 8, 16]
         want = spread[:4] if reseed is True else spread[: max(1, int(reseed))]
     cur = int(getattr(sol, "warmup_bond", 0) or 0)
@@ -220,8 +221,8 @@ def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
     The seed must be the ONLY thing that differs. The chain order is therefore frozen to the
     permutation the run itself used (``sol._order``) and fed to a probe with ``reorder = 'off'``
     — a probe that re-derived its own order, or ran in the caller's, would be answering a
-    different question. Measured on stretched N2/STO-3G CAS(6,6) at M = 12, ``reorder =
-    'fiedler'``: the run traps 13.6 mHa above what its own order reaches at seed 4, while the
+    different question. On stretched N2/STO-3G CAS(6,6) at M = 12 with ``reorder =
+    'fiedler'``, the run traps 13.6 mHa above what its own order reaches at seed 4, while the
     caller-order probes are ~24 mHa worse than the run across every seed and so can never
     undercut it — the check reports "no lower state" and the trap goes unseen. Both directions
     are wrong, this one silently.

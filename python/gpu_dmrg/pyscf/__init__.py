@@ -54,14 +54,15 @@ MPS restart across macroiterations               ``mps_restart = True`` (off by
                                                  energy on a trapping cell)
 S²-adapted (SU(2)) solve                         ``sym='su2'``, ``spin`` = 2S; no
                                                  reordering, noise, CI guess or
-                                                 MPS export yet
+                                                 MPS export
 running without a GPU                            unsupported
 ===============================================  ==================================
 
-Three knobs for issue #5, all off by default:
+Three knobs against trapping, a two-site sweep converging to a non-global fixed point, all off
+by default:
 
-- ``mps_restart`` reuses the previous macroiteration's MPS as the warm-up seed. 2-3x, but it
-  can land above a cold run and a noise schedule does not remove that.
+- ``mps_restart`` reuses the previous macroiteration's MPS as the warm-up seed. Cheaper than a
+  cold warm-up, but it can land above a cold run and a noise schedule does not remove that.
 - ``ci_guess = 'cisd'`` starts from a CI wavefunction instead. ``docs/pyscf.qmd`` @sec-ciguess.
 - ``noise`` is a per-sweep perturbative schedule. The other two choose which basin a run
   starts in; this is the one that can leave a basin. Not universally safe —

@@ -8,7 +8,7 @@ Covers `gpu_dmrg_scf` above one rank: the integral broadcast, the device mapping
 both RDM families, out-of-core, orbital synchronization, and a CASSCF through the
 micro-iteration path. Every check is written over the rank count with an allreduce or an
 allgather, so any np works. The cell comes from GPU_DMRG_TEST_CELL, set by the gate, and the run
-skips above ncas ranks, where small cells stop being reliable (#42).
+skips above ncas ranks, where small cells stop being reliable.
 
 Expects, at every rank count: the DMRG-CASCI energy equal to pyscf's own CASCI for the same
 cell, the same energy and RDMs on every rank bit for bit, the out-of-core energy equal to the
@@ -17,8 +17,8 @@ in-memory one, and a converged CASSCF equal to pyscf's own CASSCF for the same c
 Catches:
 
   1. Ranks solving different Hamiltonians. Under the documented launch every rank calls
-     `get_h1eff()` for itself, and that is not byte-reproducible under threaded BLAS (issue #6),
-     so the non-root ranks are handed integrals corrupted by 1e-3 Ha and must still return rank
+     `get_h1eff()` for itself, and that is not byte-reproducible under threaded BLAS, so the
+     non-root ranks are handed integrals corrupted by 1e-3 Ha and must still return rank
      0's energy. Without `_sync_integrals` they build mu-terms from different integrals.
   2. A silent demotion to the CPU executor. `use_gpu` is an `compop_allreduce_min`
      (sweep/driver.cpp), so one rank without a visible device demotes every rank, with
@@ -125,9 +125,8 @@ def main():
         print("SKIP: needs at least 2 ranks; launch with mpirun -n 2", flush=True)
         return 0
 
-    # Small cells stop working as ranks are added (#42): CAS(4,4) M=200 is correct to np=7 and
-    # 5.7e-4 Ha below exact at 8. ncas is the guard. Every rank reads the same CELL and SIZE, so
-    # the skip is unanimous.
+    # Small cells stop being reliable above ncas ranks: CAS(4,4) M=200 lands below exact at
+    # np=8. ncas is the guard. Every rank reads the same CELL and SIZE, so the skip is unanimous.
     if CELL[0] < SIZE:
         print(
             "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks (#42)"
@@ -341,10 +340,10 @@ def main():
     mcscf_run = DMRGSCF(m, ncas, nelecas)
     mcscf_run.fcisolver.max_bond, mcscf_run.fcisolver.n_sweeps = max_bond, 8
     mcscf_run.fcisolver.warmup_bond = max_bond // 2
-    # #27: the micro-iteration count must come from rank 0, or each rank decides it from its own
-    # drifting floats. _sync_micro_ wraps rotate_orb_cc to do that and returns quietly if pyscf
-    # renames it, so check the wrapper is really on. Waiting for the ranks to drift apart takes
-    # ~14 macroiterations and is a race.
+    # The micro-iteration count must come from rank 0, or each rank decides it from its own
+    # drifting floats and the ranks deadlock. _sync_micro_ wraps rotate_orb_cc to do that and
+    # returns quietly if pyscf renames it, so check the wrapper is really on. Waiting for the
+    # ranks to drift apart takes many macroiterations and is a race.
     check(
         isinstance(mcscf_run, gpu_dmrg_scf._RotateSynced),
         "the micro-iteration count is rank-0 authoritative (#27): _sync_micro_ wrapped rotate_orb_cc",
@@ -355,9 +354,9 @@ def main():
         mcscf_run.max_cycle_macro = macro_cap
         say("       max_cycle_macro = %d, lockstep only, convergence not asserted" % macro_cap)
     e_scf = mcscf_run.kernel()[0]
-    # pyscf's own CASSCF on the same mean field, measured once and pinned. Pinned and not
-    # computed here: calling mcscf.CASSCF would gate on which basin its optimizer finds (#4).
-    # An unlisted cell keeps the variational bound instead.
+    # pyscf's own CASSCF on the same mean field, pinned and not computed here: calling
+    # mcscf.CASSCF would gate on which basin its optimizer finds. An unlisted cell keeps the
+    # variational bound instead.
     E_SCF_REF = {
         (4, 4): -108.913786407955,  # dmrgscf's published reference for this system
         (10, 10): -109.014807335891,  # pyscf CASSCF, N2/cc-pVDZ at 1.4 A
@@ -369,7 +368,7 @@ def main():
         say("       E = %.12f (not a converged value; capped run)" % e_scf)
     elif ref is not None:
         check(bool(mcscf_run.converged), "DMRGSCF converged")
-        # 1e-7 and no tighter: two rank counts of the same cell differ from each other by 2e-08.
+        # 1e-7 and no tighter: two rank counts of the same cell differ at the 1e-8 level.
         check(
             abs(e_scf - ref) < 1e-7,
             "DMRGSCF reaches the pyscf CASSCF reference",

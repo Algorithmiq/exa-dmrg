@@ -6,9 +6,8 @@ the risk, and neither one crashes when it breaks:
 
   * RIGHT-canonicality. `CenvBc[k]` is a truncation matrix; if its columns are not orthonormal the
     trial warm-up renormalizes the operators against a non-orthonormal basis and returns a wrong
-    energy, quietly. A left-canonical chain -- which is what a left-to-right SVD sweep produces,
-    and what this function used to return -- has exactly this failure mode, and its tensors have
-    plausible shapes throughout.
+    energy, quietly. A left-canonical chain -- which is what a left-to-right SVD sweep produces --
+    has exactly this failure mode, and its tensors have plausible shapes throughout.
   * The LAYOUT. The env row index is `c*blockDim + r`. Getting the two indices the wrong way round
     is a permutation of a square-ish matrix: still an isometry, still the right shape, still
     silently wrong.
@@ -81,8 +80,8 @@ def test_reconstructs_the_ci_vector(ncas, na, nb):
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_is_right_canonical_not_left(ncas, na, nb):
     """The property the engine actually consumes, plus the negative control: a chain that is
-    right-canonical is NOT simultaneously left-canonical, so a regression that silently restores
-    the old sweep direction fails here rather than passing both ways."""
+    right-canonical is NOT simultaneously left-canonical, so a chain built by a left-to-right
+    sweep fails here rather than passing both ways."""
     dets, vals = sector_dets(ncas, na, nb, seed=1)
     tensors, _, _ = dets_to_mps(dets, vals, ncas)
 
@@ -158,8 +157,8 @@ def test_a_short_final_bond_is_padded_onto_the_init_block():
 
     Checked against the unpadded matrix rather than by shape: the padding has to put each
     surviving block state at ITS OWN index in QLOC, within its dot-index run. Getting that
-    wrong leaves a matrix of the right size whose rows name the wrong occupations, which is the
-    silent renormalization the old refusal existed to avoid.
+    wrong leaves a matrix of the right size whose rows name the wrong occupations, and the
+    engine renormalizes against them without a word.
     """
     dets, vals = sector_dets(4, 2, 0, seed=5)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 4)
@@ -401,8 +400,8 @@ def test_truncated_cisd_energy_tracks_the_discarded_weight():
 #
 # Every cell here is compared against that dense oracle, so every cell has to be one a laptop
 # and a CI runner can hold. N2/6-31g is exactly the case that is not: its 7.7 GB intermediate
-# is the number quoted above, and it was dropped for that. H2O/6-31g keeps a double-zeta basis
-# in the comparison at 13 MB.
+# is the number quoted above, so it is not among them. H2O/6-31g keeps a double-zeta basis in
+# the comparison at 13 MB.
 
 _CISD_CELLS = [
     ("H 0 0 0; H 0 0 0.74", "sto-3g", 0),
@@ -420,7 +419,7 @@ def _cisd_cell(atom, basis, spin):
     from pyscf import ci, gto, lib, scf
 
     mol = gto.M(atom=atom, basis=basis, spin=spin, verbose=0)
-    # Threaded BLAS makes the integral transform non-reproducible (issue #6). It does not
+    # Threaded BLAS makes the integral transform non-reproducible. It does not
     # matter for a bit-comparison of two routes through ONE set of amplitudes, but pinning it
     # keeps a failure here about the conversion rather than about the Hamiltonian.
     with lib.with_omp_threads(1):
@@ -719,10 +718,9 @@ def test_dmax_is_a_hard_cap_even_with_degenerate_singular_values():
         _, bond_qs, _ = dets_to_mps(dets, vals, 8, Dmax=Dmax)
         assert max(len(b) for b in bond_qs) <= Dmax, f"Dmax={Dmax} overshot"
 
-    # The case that actually caught it: LiH/STO-3G CISD at Dmax = 8 came out at 9, and which of
-    # the two tied states won depended on 1e-16 differences between the internal active-space
-    # CISD and the molecular one -- so two sources of the same wavefunction produced chains of
-    # DIFFERENT SHAPE.
+    # A molecular case with the tie: in LiH/STO-3G CISD at Dmax = 8, which of two tied states
+    # wins depends on 1e-16 differences between the internal active-space CISD and the molecular
+    # one, so an overshoot gives two sources of the same wavefunction chains of DIFFERENT SHAPE.
     _, _, myci, norb = _cisd_cell("Li 0 0 0; H 0 0 1.6", "sto-3g", 0)
     occ, val = ci_to_mps.ci_encoding(ci_to_mps.cisd_dets(myci, tol=1e-12), norb)
     for Dmax in (4, 6, 8, 10):
@@ -818,7 +816,7 @@ def test_regauging_from_a_site_leaves_the_bonds_above_it_alone():
 
 def test_regauging_copies_nothing_it_does_not_rewrite():
     """Sites above `from_site` come back as the caller's own arrays, and no input is written. A
-    copy of the whole chain is what held `Mps.from_engine`'s export twice at D=5000."""
+    copy of the whole chain would hold `Mps.from_engine`'s export in memory twice."""
     dets, vals = sector_dets(6, 3, 3, seed=4)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
     scrambled = gauge_scramble(tensors, bond_qs, seed=9)
@@ -847,8 +845,8 @@ def test_regauging_in_place_gives_the_same_chain_in_the_callers_list():
 
 
 def test_canonical_error_and_schmidt_weights_match_their_einsum_definitions():
-    """Both run as GEMMs. The einsums they replaced are the definitions, checked here on a chain
-    that is out of gauge, so the canonical error is far from zero."""
+    """Both run as GEMMs. The einsums below are the definitions, checked on a chain that is out
+    of gauge, so the canonical error is far from zero."""
     dets, vals = sector_dets(6, 3, 3, seed=4)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 6)
     scrambled = gauge_scramble(tensors, bond_qs, seed=9)

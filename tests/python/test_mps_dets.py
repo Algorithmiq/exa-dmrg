@@ -1269,11 +1269,11 @@ def test_the_free_memory_of_this_process():
     assert got is not None and 0 < got < total * 1024
 
 
-# `_evaluate` against its full-width form, kept here as the reference.
+# `_evaluate` against its full-width form, written out here as the reference.
 
 
 def _full_width_evaluate(tensors, occ):
-    """The read-out before the sector split: one full-width GEMM per digit, one block."""
+    """The read-out without the sector split: one full-width GEMM per digit, one block."""
     order = np.lexsort(occ.T[::-1])
     srt = occ[order]
     v, row = np.ones((1, 1)), np.zeros(len(srt), dtype=np.int64)

@@ -16,10 +16,10 @@ Two promises, and they are not the same strength:
     wrong; instead the change is gated against the size it is documented to have.
 
 Chunk-budget gates (`gpu_chunk_doubles`, `plan_batch`) are deliberately NOT in the
-bit-identical set even though they come out exact on this case: CLAUDE.md is explicit that
-"different chunk boundaries change FP summation order into bit-divergence", so bit-identity
-here is an artifact of a case small enough that the chunk never binds. They are gated on
-running correctly instead — anything stronger would be a promise the engine does not make.
+bit-identical set even though they come out exact on this case: different chunk boundaries
+change the FP summation order, so bit-identity here is an artifact of a case small enough that
+the chunk never binds. They are gated on running correctly instead — anything stronger would be
+a promise the engine does not make.
 
 WHY THE INTEGRALS ARE COMPUTED ONCE. `mc.get_h1eff()` is NOT byte-reproducible for a fixed
 `mf` — two consecutive calls return different bytes (multithreaded reduction order in the
@@ -48,9 +48,9 @@ NCAS, NELECAS = 6, 6
 # band. Bond dimensions 8-12 on this case are sensitive at the mHa level to things that
 # should not matter (tightening `dav_rtol` from 1e-7 to 1e-9 makes the bd=8 energy 5.4 mHa
 # WORSE, and whether bd=12 reproduces at all flips with the integral realization). That is
-# the known open intermediate-bond-dimension effect, not something these gates should be
-# asserting around: a storage-mode comparison run inside that band tests the instability
-# rather than the gate. At 16 the energy is CASCI-exact and every gate below is stable.
+# an intermediate-bond-dimension effect of the truncated optimization, not something these
+# gates should be asserting around: a storage-mode comparison run inside that band tests the
+# instability rather than the gate. At 16 the energy is CASCI-exact and every gate below is stable.
 MAX_BOND = 16
 LOSSLESS_BOND = 64  # 4**(ncas//2): the MPS is exact, dw == 0
 # A MAXIMUM; e_conv stops earlier. Enough that no comparison is between two runs
@@ -165,8 +165,8 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
         Run at the LOSSLESS bond dimension deliberately. Tightening the Davidson threshold
         is only a pure refinement once the MPS can represent the state exactly; inside the
         truncated band the tighter solve can steer decimation onto a different basis and
-        land several mHa away (measured: bd=8 on this case gets 5.4 mHa WORSE at
-        dav_rtol=1e-9). Gating that behaviour here would be gating a known open defect.
+        land several mHa away (bd=8 on this case gets 5.4 mHa WORSE at dav_rtol=1e-9).
+        Gating that behaviour here would gate the truncated optimization, not the refinement.
         """
         base = GateCase(self.mol, self.h1e, self.eri, self.ecore, max_bond=LOSSLESS_BOND)
         self.assertLess(base.dw, 1e-12, "bond %d was expected to be lossless, got dw = %.3e" % (LOSSLESS_BOND, base.dw))
@@ -181,8 +181,8 @@ class TestGatesThatChangeTheNumbers(unittest.TestCase):
 class TestChunkBudgetsRun(unittest.TestCase):
     """Chunk budgets are valid configurations, but bit-identity is NOT promised for them.
 
-    CLAUDE.md: "different chunk boundaries change FP summation order into bit-divergence".
-    So these are gated on producing a correct energy, not an identical one.
+    Different chunk boundaries change the FP summation order, so these are gated on producing
+    a correct energy, not an identical one.
     """
 
     @classmethod
@@ -313,8 +313,8 @@ class TestGatePlumbing(unittest.TestCase):
 class TestMpiCommunicator(unittest.TestCase):
     """A 1-rank communicator must be bit-identical to no communicator at all.
 
-    That is the engine's stated MPI invariant ("a 1-rank communicator makes every collective
-    a no-op and is bit-identical to serial"). Gating it here is what makes `comm` safe to
+    That is the engine's MPI invariant: a 1-rank communicator makes every collective a no-op
+    and is bit-identical to serial. Gating it here is what makes `comm` safe to
     pass in a serial script: the same code path runs whether or not the caller is under a
     launcher. Multi-rank behaviour is gated by the C++ `*_mpi2` tests, not from Python.
     """
@@ -396,7 +396,7 @@ print('RESULT %%.17g %%.6f %%.6f' %% (e, q.gpu_vram_peak_mib(), q.gpu_pool_peak_
 class TheGpuPathIsActuallyTaken(unittest.TestCase):
     """Does the shipped configuration reach the GPU, or is it quietly on the CPU executor?
 
-    Worth a gate because the demotion is SILENT by construction. `driver.cpp:827` reads
+    Worth a gate because the demotion is SILENT by construction. `sweep/driver.cpp` reads
     `use_gpu = opts.gpu && gpu_available()`, so a build without CUDA, a broken driver or a
     hidden `CUDA_VISIBLE_DEVICES=` gives correct energies on the CPU block-sparse executor
     with no warning — and that executor is the deliberate fallback *and* the correctness
@@ -407,9 +407,8 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
     engine used it. This class closes that gap, and it is the one place in the suite that
     does.
 
-    Measured here: 15.1 s on GPU against 56.8 s forced to CPU on N2/cc-pVDZ CAS(10,10) at
-    `max_bond = 200` — a 3.8x difference that would otherwise pass unnoticed as "the box is
-    busy today".
+    On a cell like N2/cc-pVDZ CAS(10,10) at `max_bond = 200` the CPU executor is several times
+    slower, a difference that would otherwise pass unnoticed as "the box is busy today".
     """
 
     @classmethod
@@ -462,9 +461,9 @@ class TheGpuPathIsActuallyTaken(unittest.TestCase):
         self.assertEqual(self.pool_cpu, 0.0)
 
     def test_both_paths_agree_on_the_energy(self):
-        """The layered-oracle discipline (CLAUDE.md): the CPU block-sparse path is the
-        correctness oracle for the GPU one, gated at `< 1e-10` rather than bit-identity
-        because the two do the same math in a different order."""
+        """The layered-oracle discipline: the CPU block-sparse path is the correctness oracle
+        for the GPU one, gated at `< 1e-10` rather than bit-identity because the two do the same
+        math in a different order."""
         self.assertAlmostEqual(
             self.e_gpu,
             self.e_cpu,

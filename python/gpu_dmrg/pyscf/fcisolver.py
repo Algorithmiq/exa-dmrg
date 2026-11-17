@@ -150,12 +150,13 @@ class DMRGCI(lib.StreamObject):
 
     Perturbative noise
         ``noise`` = per-sweep amplitudes (``None`` = off), sweep *s* at ``noise[s]``
-        and later sweeps clean — the escape from the two-site fixed points of issue
-        #5. Applies to every path a solve can take (cold, ``mps_restart``,
-        ``ci_guess``, and the ``'fiedler-mi'`` probe). Must be shorter than the sweep
-        budget or ``_noise_schedule`` raises: a noisy final sweep leaves an MPS that
-        is not the variational optimum of its own basis, and the RDMs and the CASSCF
-        gradient are measured on that state. Typical: ``[1e-4]*4 + [1e-5]*2``.
+        and later sweeps clean — the escape from a two-site fixed point that is not
+        the global one. Applies to every path a solve can take (cold,
+        ``mps_restart``, ``ci_guess``, and the ``'fiedler-mi'`` probe). Must be
+        shorter than the sweep budget or ``_noise_schedule`` raises: a noisy final
+        sweep leaves an MPS that is not the variational optimum of its own basis, and
+        the RDMs and the CASSCF gradient are measured on that state. Typical:
+        ``[1e-4]*4 + [1e-5]*2``.
 
     Orbital reordering
         ``reorder`` = ``'off'`` (default), ``'fiedler'`` (order from the exchange
@@ -221,8 +222,7 @@ class DMRGCI(lib.StreamObject):
         self.max_bond = max_bond
         self.e_conv = e_conv
         # Both sweep counts are caps set high enough that `e_conv` binds first. A binding cap
-        # turns a controlled approximation into an arbitrary one: the old approx cap of 4
-        # stopped at +5.1e-04 where converging reaches +1.05e-04.
+        # turns a controlled approximation into an arbitrary one.
         self.n_sweeps = n_sweeps  # a maximum; e_conv can stop earlier
         self.warmup_bond = warmup_bond  # 0 = max_bond
         self.approx_n_sweeps = 8  # approx_kernel: fewer sweeps ...
@@ -235,14 +235,15 @@ class DMRGCI(lib.StreamObject):
         self.reorder_bond = None  # 'fiedler-mi' probe M; None = max(16, max_bond//8)
 
         # --- the two starting guesses, both off by default ---
-        # A trial decides which basin a noiseless sweep settles into (issue #5), so either one
-        # changes where a run converges, not only how fast. That is why both are opt-in; the
-        # measured payoff is in python/README.md and docs/pyscf.qmd @sec-ciguess.
+        # A trial decides which basin a noiseless sweep settles into, so either one changes
+        # where a run converges, not only how fast. That is why both are opt-in; the payoff is
+        # in python/README.md and docs/pyscf.qmd @sec-ciguess.
         #
         # `mps_restart` reuses the retained isometries as the next solve's warm-up seed (the blocks
-        # are rebuilt from the new integrals — they must be). Worth 2-3x after a small orbital
-        # rotation, but restart_trap_sweep.py finds 3 of 10 cells converging ~2e-04 higher, same
-        # sign every time, with no escapes. That is a poor trade against a CASSCF gradient.
+        # are rebuilt from the new integrals — they must be). Cheaper after a small orbital
+        # rotation, but examples/compop/restart_trap_sweep.py has cells where the restarted run
+        # converges higher than a cold one, and none where it converges lower. That is a poor
+        # trade against a CASSCF gradient.
         self.mps_restart = False
 
         # `ci_guess` starts from a CI wavefunction instead, on the branch that would otherwise
@@ -259,9 +260,9 @@ class DMRGCI(lib.StreamObject):
         self.ci_guess_tol = 1e-8
         self.ci_guess_max_dets = None  # budget: keep at most this many, largest |c| first
 
-        # `noise` is the third answer to #5, and the only one that lets a sweep leave a basin
-        # rather than choose where it starts. Per-sweep amplitudes, sweep s at noise[s], later
-        # sweeps clean. Applies to every path, so a run cannot end up partly noisy. Off by
+        # `noise` is the third answer to trapping, and the only one that lets a sweep leave a
+        # basin rather than choose where it starts. Per-sweep amplitudes, sweep s at noise[s],
+        # later sweeps clean. Applies to every path, so a run cannot end up partly noisy. Off by
         # default: it moves every non-converged sweep and the schedule is per-cell.
         self.noise = None  # None/[] = off | per-sweep amplitudes
 
@@ -683,10 +684,10 @@ class DMRGCI(lib.StreamObject):
         longer than the micro-iteration one, and raising there fails mid-CASSCF after the first
         `kernel()` succeeded. The `'fiedler-mi'` probe cuts the same way.
 
-        A loose `e_conv` used to be able to stop the run inside the noisy phase, which no length
-        check here can prevent. The engine now refuses to converge on a sweep whose `dE` has a
-        perturbed endpoint, so the two knobs no longer interact: the schedule always runs to the
-        end, and `e_conv` binds on the clean sweeps after it.
+        A loose `e_conv` cannot stop the run inside the noisy phase, which no length check here
+        could prevent: the engine refuses to converge on a sweep whose `dE` has a perturbed
+        endpoint, so the schedule always runs to the end, and `e_conv` binds on the clean sweeps
+        after it.
         """
         noise = self.noise
         if noise is None:
@@ -1063,12 +1064,11 @@ class DMRGCI(lib.StreamObject):
     # engine's, per docs/api.md.
     #
     # shared caveat: all three describe whatever state the sweep retained and have no
-    # self-check of their own. While the retained-state defect fixed on 2026-08-05
-    # was open, BeH2 CAS(4,4) gave a 52x inflated entanglement picture with every
-    # structural invariant (non-negativity, zero MI diagonal, MI symmetry, S1 <= ln 4)
-    # satisfied. Run `analysis.rdm_energy_residual` before an ordering or
-    # active-space decision; a value of exactly ln 2 = 0.693147 — an occupation pinned at
-    # ½ — is the fingerprint of a scrambled state.
+    # self-check of their own. A wrong retained state can inflate the entanglement
+    # picture many times over while every structural invariant (non-negativity, zero
+    # MI diagonal, MI symmetry, S1 <= ln 4) holds. Run `analysis.rdm_energy_residual`
+    # before an ordering or active-space decision; a value of exactly ln 2 = 0.693147
+    # — an occupation pinned at ½ — is the fingerprint of a scrambled state.
 
     def orbital_entropy(self) -> np.ndarray:
         """Single-orbital von-Neumann entropies per SPATIAL orbital (nats), `norb` values.
@@ -1087,8 +1087,8 @@ class DMRGCI(lib.StreamObject):
         For any number-conserving state the one-spin-orbital reduced density matrix is
         `diag(1-n, n)`, so each value must equal the binary entropy of the matching
         `make_rdm1s` diagonal — which makes this the one place the entropy pass and the
-        RDM pass can be checked against each other (verified to 1e-16 either side of the
-        bracket above, which is how we know the entropy code itself is faithful).
+        RDM pass can be checked against each other, and so the check that the entropy code
+        itself is faithful.
         """
         s1s = np.asarray(self._session().spin_orbital_entropy(), dtype=float)
         return s1s if self._order_inv is None else s1s[spin_orbital_index(self._order_inv)]

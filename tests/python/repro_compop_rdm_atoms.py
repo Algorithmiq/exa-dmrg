@@ -1,84 +1,69 @@
 #!/usr/bin/env python
-"""Regression diagnostic: compop RDMs must describe the state the reported energy belongs to.
+"""Diagnostic: compop RDMs must describe the state the reported energy belongs to.
 
-FIXED 2026-08-05. This script was the reproducer for a retained-STATE defect (below); it now
-exits 0 on every section and is kept as a standalone regression check, wider than the ctest
-gates because it also covers the truncation floor, a max_bond scan
-and within-process determinism.
+A standalone check, wider than the ctest gates: besides the atom cases it covers the
+truncation floor, a max_bond scan and within-process determinism.
 
 Uses ONLY `_compop` directly — no DMRGCI/DMRGSCF, no PySCF interface. PySCF appears
-only as an integral source and an exact FCI oracle. This is a DIAGNOSTIC, not a ctest gate:
-it exits 0 now that the engine is fixed (2026-08-05) and stays a regression diagnostic.
+only as an integral source and an exact FCI oracle. This is a DIAGNOSTIC, not a ctest gate.
 
-The defect that was fixed
--------------------------
-The sweep energy was exact and `dw == 0`, the 1-RDM traces were exactly the electron counts,
-and yet the RDMs did not reconstruct the energy. The engine's own documented invariant
-(docs/api.md: "energy reconstruction Sum h.gamma + 1/2 Sum g.Gamma = E is a suite gate")
+The invariant and what it guards against
+----------------------------------------
+The engine's own documented invariant (docs/api.md: "energy reconstruction Sum h.gamma +
+1/2 Sum g.Gamma = E is a suite gate")
 
     E_rec = Sum_pq h[p,q] gamma[p,q] + 1/2 Sum_pqrs g[p,q,r,s] Gamma[p,q,r,s] + ecore  ==  E
 
-was violated by up to ~15 Ha on Li / Be / N -- which turned out to be the EXCITATION ENERGY
-to the state the sweep had actually retained. The measurements were faithful all along.
+ties the RDMs to the state the sweep retained. The failure mode it catches is a retained state
+that is not the ground state while everything else looks right. A fully lossless warm-up
+(the retained basis reaches the full dimension of the space) gives the first sweep no White
+transport, so every bond solves from a COLD START, and a cold-start Davidson can CONVERGE
+(residual < rtol) onto an excited eigenstate that every later sweep then reproduces
+self-consistently. The reported energy is still exact and `dw == 0`, the 1-RDM traces are
+exactly the electron counts, and yet E_rec is off by the EXCITATION ENERGY to the retained
+state, up to ~15 Ha on Li / Be / N. The measurements are faithful; the state they measure is
+the wrong one.
 
-What the script establishes, in order
--------------------------------------
-  1. AFFECTED     four atoms at the dmrgscf test_rdm1s.py active spaces. Which ones fail
-                  VARIES BETWEEN PROCESSES -- Be and N fail consistently, Li has been seen
-                  both broken (2.1 Ha) and clean (6e-15) on the same input. That
-                  instability is itself part of the evidence; see section 7.
+What each section checks
+------------------------
+  1. AFFECTED     four atoms at the dmrgscf test_rdm1s.py active spaces, against exact FCI.
+                  Which eigenstate a cold start lands on here follows the ~1e-8
+                  process-to-process variation of PySCF's ROHF orbitals, so a violation on
+                  these cells can come and go between processes on the same input.
  1b. BRACKET      BeH2/6-31G CAS(4,4) -- a MOLECULE, and DETERMINISTIC. Scanned over
-                  max_bond on ONE set of integrals it is clean at bd <= 12 and broken at
-                  bd >= 16, the exact ceiling 4**(ncas/2). That isolates the trigger to
-                  "the retained basis reaches the full dimension of the space", i.e. rho
-                  acquires zero (degenerate) eigenvalues whose eigenvector basis is
-                  arbitrary. This is the case to debug against: it needs no atom, no
-                  degenerate p shell, and it does not move between runs.
+                  max_bond on ONE set of integrals: bd <= 12 stays below the exact ceiling
+                  4**(ncas/2) = 16, bd >= 16 sits at it, where the retained basis spans the
+                  full space and rho acquires zero (degenerate) eigenvalues whose eigenvector
+                  basis is arbitrary -- the lossless case. This is the case to debug against:
+                  it needs no atom, no degenerate p shell, and it does not move between runs.
   2. CONTROLS     every configuration the shipped code actually uses -- restricted AND the
-                  5-block unrestricted path -- is clean. So this is not "the RDM path is
-                  broken", and the committed tests/example/validation are not affected.
+                  5-block unrestricted path -- must be clean. The committed
+                  tests/example/validation rely on these configurations.
   3. TRUNCATION   a truncated MPS legitimately shows a dw-LEVEL residual: on H6 the
                   residual tracks dw over five orders of magnitude (ratio 2-4x) and
-                  collapses to 1e-14 the moment dw hits 0. That is NOT this defect, and it
-                  is why the invariant must be tested dw-aware rather than against a flat
-                  tolerance. The defect's signature is dw == 0 with a Ha-SCALE error --
+                  collapses to 1e-14 the moment dw hits 0. That is NOT the failure above, and
+                  it is why the invariant must be tested dw-aware rather than against a flat
+                  tolerance. The failure's signature is dw == 0 with a Ha-SCALE error --
                   13+ orders of magnitude above the truncation floor.
   4. S2 ROUTES    the sweep-pass value, `measure_s2(ab_ovlp=I)` and PySCF's own
-                  `spin_square_general` fed OUR RDMs agree to ~1e-15: the <S^2> code is
-                  fine, it is faithfully reporting a bad RDM. Note Li has the CORRECT
-                  <S^2> while its RDMs are wrong -- <S^2> is not a reliable canary, only
-                  the energy-reconstruction invariant catches every case.
-  6. BOND SCAN    not truncation, and not a threshold: erratic and NON-MONOTONIC in
-                  max_bond, with dw == 0 and the energy exact to ~1e-13 throughout. Which
-                  bonds are clean changes between processes.
-  7. DETERMINISM  repeated runs on identical integrals in one process are bit-identical, so
-                  bit-determinism is intact and the wrongness is systematic per input, not
-                  noise. (Across processes the answer moves, tracking the ~1e-8 variation
-                  in PySCF's ROHF mo_coeff.)
-
-ROOT CAUSE (fixed in 2c81126, with the edge-bond fix in e968017). Not the measurement path
-and not the decimation: a RETAINED-STATE defect in the sweep.
-
-  1. A fully lossless warm-up returned the empty "lossless marker" BlockC, which makes
-     predict_forward/backward bail out -- so a fully lossless run had NO White transport in
-     its first sweep and every bond solved from a COLD START. Lossless steps now build the
-     real sector-pure block-H eigenbasis isometry.
-  2. The cold start seeded Davidson with a fixed-pattern xorshift vector, which on Li
-     CAS(5,3) CONVERGED (residual < rtol) onto an excited eigenstate -- FCI root 4 -- that
-     every later sweep then reproduced self-consistently. Cold starts now seed the
-     lowest-DIAGONAL basis state plus a small random admixture.
-
-Everything the sections below measured follows from that: the affected cases were exactly the
-ones whose warm-up was fully lossless (hence degenerate/lossless-ceiling correlates such as
-the section 1b bracket), the reported best-bond energy still belonged to the ground state, and
-a 1e-8 perturbation of the orbitals flipped which eigenstate the cold start converged onto.
+                  `spin_square_general` fed OUR RDMs are three independent routes to one
+                  number; agreement shows the <S^2> code faithfully reports the RDMs, right or
+                  wrong. A wrong state can carry the CORRECT <S^2> (Li) -- <S^2> is not a
+                  reliable canary, only the energy-reconstruction invariant catches every case.
+  6. BOND SCAN    N over max_bond 128..500, with dw == 0 and the energy exact throughout. A
+                  violation here is not truncation and not a threshold: which eigenstate the
+                  cold start lands on is NON-MONOTONIC in max_bond.
+  7. DETERMINISM  repeated runs on identical integrals in one process must be bit-identical,
+                  so any wrongness is systematic per input, not noise. (Across processes the
+                  answer can move, tracking the ~1e-8 variation in PySCF's ROHF mo_coeff.)
 
 Run
 ---
     OMP_NUM_THREADS=4 PYTHONPATH=<repo>/build python -u tests/python/repro_compop_rdm_atoms.py
 
-Exit 0 = every case satisfies the invariant (expected today). Exit 1 = the defect has
-REGRESSED. Exit 2 = a control regressed, which would be new and worse.
+Exit 0 = every case satisfies the invariant. Exit 1 = the failure mode above, in a case exposed
+to it (sections 1 and 6, and 1b at or above the ceiling). Exit 2 = a control is violated
+(section 2, the truncation scan, 1b below the ceiling) or the determinism check failed.
 """
 
 from __future__ import annotations
@@ -99,7 +84,7 @@ from pyscf import ao2mo, fci, gto, mcscf, scf
 from pyscf.fci import spin_op
 
 # The invariant holds at ~1e-14 for an untruncated state, but a truncated MPS is only
-# self-consistent to O(dw) (measured on H6: residual = 2-4x dw over five decades). So the
+# self-consistent to O(dw) (on H6 the residual is 2-4x dw over five decades of dw). So the
 # test has to be dw-aware, or any run with real truncation would look like a defect.
 ATOL, DW_FACTOR = 1e-9, 50.0
 affected, regressions = [], []
@@ -288,18 +273,16 @@ for atom, spin, ncas, nelec, ss_exact in ATOMS:
 banner("[1b] BRACKET — BeH2/6-31G CAS(4,4): the trigger, isolated to one bond dimension")
 
 # The most informative case in this script, and the one to debug against: a MOLECULE, and
-# DETERMINISTIC (six raw runs on these same integrals give the same sha1(dm1a)). Integrals are
-# built ONCE and reused, so the only thing varying below is max_bond. The exact ceiling is
-# 4**(4//2) = 16, and that is precisely where the defect switches on:
+# DETERMINISTIC on fixed integrals. Integrals are built ONCE and reused, so the only thing
+# varying below is max_bond. The exact ceiling is 4**(4//2) = 16:
 #
-#   bd <= 12  ->  no more states kept than rho has support for  ->  CLEAN
-#   bd >= 16  ->  the null space is retained too                 ->  BROKEN
+#   bd <= 12  ->  no more states kept than rho has support for   ->  must be CLEAN
+#   bd >= 16  ->  the null space is retained too (lossless case) ->  the exposed case
 #
-# so the trigger is retaining rho eigenvectors with zero (hence degenerate) eigenvalues, whose
-# basis within that block is arbitrary. The energy is invariant under a rotation there; the
-# measurement is not. (bd=12 being clean at dw == 0 puts this state's Schmidt rank at 12-15:
-# just enough that 12 kept states are all supported and 16 are not.) A fix must make the two
-# halves of this table agree.
+# Retaining rho eigenvectors with zero (hence degenerate) eigenvalues leaves the basis within
+# that block arbitrary. The energy is invariant under a rotation there; the measurement is
+# not. (This state's Schmidt rank is 12-15: 12 kept states are all supported and 16 are not.)
+# Both halves of this table must satisfy the invariant.
 beh2 = gto.M(atom="Be 0 0 0; H 0 0 1.3; H 0 0 -1.3", basis="6-31G", verbose=0)
 beh2_ints = restricted_cas(beh2, 4, 4)
 e_fci_beh2, fa_b, fb_b, ss_beh2 = fci_reference(*beh2_ints[:2], 4, beh2_ints[3], beh2_ints[2])

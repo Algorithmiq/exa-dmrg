@@ -32,8 +32,8 @@ __all__ = [
 # hands back (`DMRGCI._reorder_integrals` / `._pull_back`).
 #
 # Two sources for the interaction matrix, a genuine trade rather than a fallback:
-# `exchange_interaction_matrix` is free, a converged/probe MI costs one extra DMRG. Measured on
-# stretched N2/6-31g CAS(10,8), the surrogate recovers about a fifth of what the MI does; see
+# `exchange_interaction_matrix` is free, a converged/probe MI costs one extra DMRG. On stretched
+# N2/6-31g CAS(10,8) the surrogate recovers about a fifth of what the MI does; see
 # `examples/compop/reorder_vs_block2.py`, which also gates both against Block2.
 
 

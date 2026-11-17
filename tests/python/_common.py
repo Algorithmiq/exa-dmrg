@@ -112,7 +112,7 @@ def rdm_energy_residual(mc):
     `Sum h.gamma + 1/2 Sum g.Gamma + ecore == E` is a documented engine invariant
     (docs/api.md). It needs no reference wavefunction, which is what makes it usable at
     active-space sizes where no oracle exists, and it is the only check that catches every
-    case of the retained-state defect fixed on 2026-08-05 — <S^2> and the entropies do not.
+    retained state that is not the one the energy belongs to — <S^2> and the entropies do not.
 
     Both conventions, because the unrestricted path never spin-traces: UCASSCF uses
     `make_rdm12s` exclusively (umc1step.py:262). The spin-resolved expression is
@@ -149,7 +149,7 @@ def rdm_energy_residual(mc):
 
 def rdm_tolerance(mc, floor=1e-9, dw_factor=50.0):
     """The invariant must be dw-AWARE: a truncated MPS is only self-consistent to O(dw)
-    (measured: residual 2-4x dw over five decades), so a flat tolerance would flag ordinary
+    (the residual is 2-4x dw over five decades of dw), so a flat tolerance would flag ordinary
     truncation as a defect. The defect's signature is dw == 0 with a Ha-scale residual."""
     return max(floor, dw_factor * (mc.fcisolver.discarded_weight() or 0.0))
 
@@ -193,8 +193,8 @@ def assert_entanglement_consistent(case, mc, atol=1e-10):
     one-spin-orbital reduced density matrix is `diag(1-n, n)`, so each spin-orbital entropy
     must equal the binary entropy of the matching `make_rdm1s` diagonal. That ties the
     entropy pass to the RDM pass, and it is the only assertion here with teeth: every
-    structural bound below also holds on a run where the RDMs are wrong (verified either
-    side of the BeH2 bracket of the retained-state defect), so they cannot detect it.
+    structural bound below also holds on a run where the RDMs are wrong, so they cannot
+    detect it.
     """
     import numpy
 

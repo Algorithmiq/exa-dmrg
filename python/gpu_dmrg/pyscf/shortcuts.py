@@ -34,7 +34,7 @@ def _install(mc: CASObject, mol: Mole, max_bond: int, e_conv: float, **kwargs: A
     sync_orbitals(mc._scf, mc.fcisolver.comm)
     sync_orbitals(mc, mc.fcisolver.comm)
     _sync_macro_(mc)  # ... and keep them synchronized: macroiterations, canonicalization
-    _sync_micro_(mc)  # ... and the micro-iteration count, which is issue #27
+    _sync_micro_(mc)  # ... and the micro-iteration count, decided on rank 0 for every rank
     if _is_unrestricted(mc):  # after _sync_macro_, so it logs the synchronized orbitals
         mc.__class__ = _mixed(type(mc), _SpinSquareLogged)
     # CASSCF inherits the SCF's chkfile (a NamedTemporaryFile that is deleted with

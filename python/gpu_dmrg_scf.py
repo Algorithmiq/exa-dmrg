@@ -1,4 +1,4 @@
-"""Compatibility shim: `gpu_dmrg_scf` is now `gpu_dmrg.scf`.
+"""Compatibility shim: `gpu_dmrg_scf` is an alias of `gpu_dmrg.scf`.
 
     import gpu_dmrg_scf                       # this module
     from gpu_dmrg import DMRGCI               # where it lives

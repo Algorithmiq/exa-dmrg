@@ -52,7 +52,7 @@ def _lih():
     from pyscf import ci, gto, lib, scf
 
     mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
-    with lib.with_omp_threads(1):  # issue #6: threaded get_h1eff is not reproducible
+    with lib.with_omp_threads(1):  # threaded get_h1eff is not reproducible
         mf = scf.RHF(mol).run()
         myci = ci.CISD(mf).run()
     return mol, mf, myci, mf.mo_coeff.shape[1]
@@ -151,9 +151,8 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_no_guess_still_calls_compute(self):
         """The default must be bit-identical to having none of this code: `compute`, with the
-        warm-up bond dimension intact. A trial changes which basin a noiseless sweep settles in
-        (issue #5), so switching it on by accident would silently change results, not just
-        timings."""
+        warm-up bond dimension intact. A trial changes which basin a noiseless sweep settles in,
+        so switching it on by accident would silently change results, not just timings."""
         call = self.solve()
         self.assertEqual(call["kind"], "compute")
         self.assertEqual(call["warmup_bond"], WARMUP_BOND)
@@ -241,8 +240,8 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
         That is the surprising half, so it is the half under test. `warmup_bond` exists to bound
         the dense per-site eigensolve, which a trial start does not perform, so carrying it over
-        would cap the trial to save a cost that is not incurred; measured, H2O/6-31g CAS(8,8)
-        pays +1.8e-04 and six extra sweeps for it.
+        would cap the trial to save a cost that is not incurred; on H2O/6-31g CAS(8,8) the cap
+        costs +1.8e-04 and six extra sweeps.
         """
         call = self.solve(ci_guess="cisd")
         self.assertEqual(call["kind"], "trial_mps")
@@ -336,7 +335,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
 
     def test_and_not_warned_about_when_the_two_orders_agree(self):
         """What `mps.order` buys. A guess built under the run's own permutation is not suspect,
-        and before the order travelled with the object it was warned about anyway."""
+        so it is not warned about."""
         self._mps_under_reorder("fiedler")
         order = self.last_solver._order
         self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
@@ -523,12 +522,12 @@ class _Comm:
 
 
 class BuildTrialUnderMpi(unittest.TestCase):
-    """The two ways `build_trial` used to be wrong without crashing."""
+    """A CISD failure on rank 0 must reach every rank: a raise on rank 0 alone is a hang."""
 
     ARGS: ClassVar[dict] = {"h": np.zeros((2, 2)), "g": np.zeros((2, 2, 2, 2)), "norb": 2, "nelec": (1, 1), "Dmax": 4}
 
     def test_a_cisd_failure_on_rank_0_raises_there(self):
-        """It used to raise on rank 0 only, leaving every other rank in the bcast forever."""
+        """Rank 0 raises its own failure; the next test covers the ranks waiting in the bcast."""
         with (
             mock.patch.object(ci_guess, "_cas_cisd_dets", side_effect=RuntimeError("boom")),
             self.assertRaises(RuntimeError) as cm,
@@ -571,14 +570,14 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
 
     LiH/STO-3G CAS(4,6) at M=8 is chosen because it is a documented-style trap, not because it
     is easy: a noiseless two-site sweep has no mechanism to leave a basin, so where a run ends
-    up is decided by where it starts (issue #5). The cold run settles ~1.7e-01 above the exact
-    answer and stays there; the CISD trial starts in the right basin and lands ~1e-05 out. That
-    is a change of result, which is exactly why `ci_guess` is off by default.
+    up is decided by where it starts. The cold run settles ~1.7e-01 above the exact answer and
+    stays there; the CISD trial starts in the right basin and lands ~1e-05 out. That is a
+    change of result, which is exactly why `ci_guess` is off by default.
 
     The trap premise is checked rather than described, so the test cannot quietly go vacuous —
-    but it skips instead of failing, because the cell traps on Leonardo and on CI's three CPU
-    legs and not on its T4. Asserting it would fail on the hardware, not on the code. Which
-    cells trap where is issue #15.
+    but it skips instead of failing, because whether the cell traps depends on the platform:
+    which truncated fixed point a run reaches follows the integral bytes. Asserting it would
+    fail on the hardware, not on the code.
     """
 
     def _run(self, guess):

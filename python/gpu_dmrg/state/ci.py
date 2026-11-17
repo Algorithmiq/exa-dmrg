@@ -26,7 +26,7 @@ Two encodings of that list, one meaning (`as_dets` accepts either):
     (occ, coeff)                             `occ` an (ndet, ncas) uint8 array of 0/1/2/3 ==
                                              empty/alpha/beta/doubly, `coeff` (ndet,) float.
                                              No width limit; this is what an SCI code emits and
-                                             what everything below `ci_encoding` already used.
+                                             what everything below `ci_encoding` already uses.
 
 Coefficients are read in PySCF's spin-grouped convention (all a+ then all b+) and `ci_encoding`
 applies the Eq. (13) phase to either encoding identically. `dets_to_mps` sits BELOW that phase:
@@ -146,8 +146,8 @@ def as_dets(dets: Dets, ncas: int, max_dets: int | None = None, min_coeff: float
     stable argsort and the survivors keep their incoming relative order, so the result does not
     depend on how ties happen to be laid out.
 
-    Dropping determinants is not free and not hidden by the later SVD truncation: measured, the
-    fidelity loss against the untruncated chain is exactly HALF the coefficient weight dropped,
+    Dropping determinants is not free and not hidden by the later SVD truncation: the fidelity
+    loss against the untruncated chain is exactly HALF the coefficient weight dropped,
     independent of ``Dmax``. It is still usually the right trade for a trial — on C2H4/cc-pVDZ
     CISD the top 5000 of 20543 determinants carry 99.69 % of the weight, costing 1.5e-3 in
     fidelity where the chain's own Dmax = 50 truncation already costs 2.1e-2.
@@ -332,9 +332,8 @@ def dets_to_mps(
     qtot = _QN[dets[0]].sum(axis=0)
 
     # ONE lexsort up front. After it every prefix group is a CONTIGUOUS RUN at every bond, so
-    # the dict-of-prefix-tuples this used to carry -- rebuilt at each of the K bonds, and the
-    # reason the conversion cost 0.5 ms per determinant -- becomes an integer array and a
-    # cumsum. Same sub-matrices, same order, same LAPACK calls: bit-identical, ~20x faster.
+    # grouping the prefixes at each of the K bonds takes an integer array and a cumsum rather
+    # than a dict of prefix tuples rebuilt per bond.
     perm = np.lexsort(dets.T[::-1])  # lexicographic on rows == sorted(tuple) order
     ds = np.ascontiguousarray(dets[perm])
     prev = dvals[perm].reshape(ndet, 1)
@@ -446,9 +445,8 @@ def dets_to_mps(
 
         # Keep V^dagger as the site tensor (Eq. 11) and push U*sigma back into the prefix. The
         # mirror image of a left-canonical sweep, which keeps U and pushes sigma*V^dagger right.
-        # Both buffers are PREALLOCATED and filled by column slice: the hstack-in-a-loop this
-        # replaces was quadratic in the sector count and, at 50+ orbitals, the single largest
-        # line in the profile.
+        # Both buffers are PREALLOCATED and filled by column slice: an hstack in a loop would be
+        # quadratic in the sector count, which dominates the conversion at 50+ orbitals.
         # LAPACK returns each sector's singular values descending, and `mask` keeps the globally
         # largest, so a sector's kept set is always a PREFIX of it — which is what makes
         # `Vh[:r]` / `U[:, :r]` below the right slice.
@@ -746,9 +744,9 @@ def ci_to_dets(
     if hasattr(civec, "_strs"):  # SCIvector
         strsa, strsb = civec._strs
     else:  # dense FCI / CASCI vector
-        # Deferred like mpi4py and ctypes above, for the reason in the module docstring: this file
-        # must stay importable, and testable, on a machine without pyscf. An SCIvector carries its
-        # own strings, so that branch never needs it.
+        # Deferred for the reason in the module docstring: this file must stay importable, and
+        # testable, on a machine without pyscf. An SCIvector carries its own strings, so that
+        # branch never needs it.
         from pyscf.fci import cistring
 
         na, nb = nelec
@@ -814,11 +812,11 @@ def cisd_dets(
     are interchangeable from here on.
 
     Exists because ``ci_to_dets(to_fcivec(...))`` inflates the amplitude vector to the full FCI
-    dimension just to pull the nonzeros back out: 7.7 GB and 5 s on N2/6-31g, 10 TB on
-    N2/cc-pVDZ. ``to_fcivec`` writes into five known address patterns (reference, singles,
-    opposite- and same-spin doubles), none overlapping, so ``cistring.addrs2str`` can produce
-    each bit string directly. Signs come from PySCF's ``tn_addrs_signs`` rather than being
-    re-derived, and the output is gated bit-for-bit against the dense path.
+    dimension just to pull the nonzeros back out: 7.7 GB on N2/6-31g, 10 TB on N2/cc-pVDZ.
+    ``to_fcivec`` writes into five known address patterns (reference, singles, opposite- and
+    same-spin doubles), none overlapping, so ``cistring.addrs2str`` can produce each bit string
+    directly. Signs come from PySCF's ``tn_addrs_signs`` rather than being re-derived, and the
+    output is gated bit-for-bit against the dense path.
 
     Returns bit strings because ``addrs2str`` does, which caps it at 63 orbitals; the occupation
     encoding `as_dets` also accepts is for external sources, not this one.
@@ -978,7 +976,7 @@ if __name__ == "__main__":
     from pyscf import ci, gto, lib, scf
 
     mol = gto.M(atom="Li 0 0 0; H 0 0 1.6", basis="sto-3g", verbose=0)
-    with lib.with_omp_threads(1):  # issue #6: threaded integrals are not reproducible
+    with lib.with_omp_threads(1):  # threaded integrals are not byte-reproducible
         mf = scf.RHF(mol).run()
         myci = ci.CISD(mf).run()
     norb, nelec = mf.mo_coeff.shape[1], mol.nelec

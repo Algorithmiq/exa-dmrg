@@ -132,7 +132,7 @@ def test_the_energy_of_the_converted_state_is_the_fci_energy(atom, spin):
     mol = gto.M(atom=atom, basis="sto-3g", spin=spin, verbose=0)
     mf = (scf.RHF(mol) if spin == 0 else scf.ROHF(mol)).run()
     norb = mf.mo_coeff.shape[1]
-    with lib.with_omp_threads(1):  # issue #6
+    with lib.with_omp_threads(1):  # threaded integral transforms are not byte-reproducible
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
         eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
     e_fci, civec = direct_spin1.kernel(h1e, eri, norb, mol.nelec, ecore=float(mol.energy_nuc()))

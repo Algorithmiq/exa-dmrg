@@ -1359,9 +1359,9 @@ _STAGE_BYTES = 1 << 27  # bytes per pinned buffer of a host transfer
 def _to_host(a: np.ndarray, xp: ModuleType, out: np.ndarray | None = None) -> np.ndarray:
     """A device array copied to the host, into `out` if given, through two pinned buffers.
 
-    One buffer is filled from the device while threads copy the other into the host array. A
-    pageable copy into new host memory runs at ~2 GB/s here. With numpy as `xp` there is nothing
-    to move: `a`, or a copy into `out`.
+    One buffer is filled from the device while threads copy the other into the host array,
+    rather than one pageable copy into new host memory, which is slow. With numpy as `xp` there
+    is nothing to move: `a`, or a copy into `out`.
     """
     if xp is np:
         return _host_copy(a, out)

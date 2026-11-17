@@ -61,14 +61,14 @@ def cell():
     """H2O/STO-3G, all 7 orbitals active: FCI is 441 determinants, so it is the exact reference
     and `LOSSLESS` holds the ground state exactly -- which is what lets the energy assertions be
     equalities. A closed-shell equilibrium geometry on purpose: nothing here should be testing
-    the engine's basin behaviour (issue #5) at the same time as its export."""
+    the engine's basin behaviour at the same time as its export."""
     from pyscf import ao2mo, fci, gto, lib, scf
     from pyscf.fci import direct_spin1
 
     mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
-    # issue #6: threaded integral transforms are not bit-reproducible, and everything here is
+    # Threaded integral transforms are not bit-reproducible, and everything here is
     # compared against numbers built from these same arrays.
     with lib.with_omp_threads(1):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
@@ -318,9 +318,9 @@ def test_the_two_parities_give_the_same_state_at_different_widths(cell):
 
 
 def test_an_env_basis_is_still_refused(cell):
-    """The negative control for the whole file: `export_isometries()` has not changed meaning. What
-    it gives is a basis, so it is still ENGINE_ENV and still refuses to be measured -- what got added is a
-    second route, not a relaxation of this one."""
+    """The negative control for the whole file: `export_isometries()` gives a basis, so it is
+    ENGINE_ENV and refuses to be measured. `export_state()` is a second route, not a relaxation of
+    this one."""
     import _compop
 
     s = _compop.Dmrg(cell["h1e"], cell["eri"], cell["ecore"], sum(cell["nelec"]), 0, gpu=True)

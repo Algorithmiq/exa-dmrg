@@ -47,7 +47,7 @@ def cell():
     mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
-    # issue #6: a threaded integral transform is not bit-reproducible, and the energy below is
+    # A threaded integral transform is not bit-reproducible, and the energy below is
     # built from these same arrays.
     with lib.with_omp_threads(1):
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)

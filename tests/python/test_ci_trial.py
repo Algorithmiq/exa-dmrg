@@ -14,12 +14,10 @@ and ask whether the state it starts from is the state they describe. The criteri
 that matters -- the energy has to be right ON THE FIRST SWEEP. A trial run converging to the right
 answer proves nothing, because a cold run gets there too.
 
-The measured payoff, LiH/STO-3G at 1.6 A, one sweep each, against the FAIREST cold reference
-(warmup_bond = 0, i.e. the engine's best cold start rather than a deliberately cheap one):
-
-    guess    M    E_trial - E_FCI    E_cold - E_FCI
-    FCI      16   0.0               -5e-15   (M=16 is lossless here; see the FCI test)
-    CISD     11   5.4e-06            2.5e-03   -> 467x closer after one sweep
+The cell is LiH/STO-3G at 1.6 A, one sweep each, against the FAIREST cold reference
+(warmup_bond = 0, i.e. the engine's best cold start rather than a deliberately cheap one). An FCI
+guess at M = 16, which is lossless here, starts at E_FCI; a CISD guess at M = 11 lands orders of
+magnitude closer to E_FCI after one sweep than the cold run does.
 """
 
 import os
@@ -49,7 +47,7 @@ class CiTrial(unittest.TestCase):
         mf = scf.RHF(mol).run()
         cls.norb = mf.mo_coeff.shape[1]
         cls.nelec = mol.nelec
-        # issue #6: threaded integral transforms are not bit-reproducible. Everything here is
+        # Threaded integral transforms are not bit-reproducible. Everything here is
         # compared against a numpy energy built from the SAME arrays, so a wobble would show up
         # as a spurious disagreement rather than as noise.
         with lib.with_omp_threads(1):
@@ -108,7 +106,7 @@ class CiTrial(unittest.TestCase):
         a correctly trial engine has nothing left to optimize and must report E_FCI immediately.
         Any corruption of the handoff -- a transposed row index, a mislabelled sector, a dropped
         state -- puts the engine in a different space, and a different space cannot contain the
-        exact ground state, so the energy would come out ABOVE. It does not: the gap is 1.8e-15.
+        exact ground state, so the energy would come out ABOVE.
         """
         iso, M, e_mps = self.mps_of(self.fcivec)
         self.assertAlmostEqual(
@@ -139,8 +137,8 @@ class CiTrial(unittest.TestCase):
 
     def test_the_cisd_trial_beats_the_best_cold_start(self):
         """The reason the feature exists. One trial sweep must land far closer to FCI than one
-        cold sweep at the same bond dimension. Measured 467x; asserted at 10x so this gates a
-        regression rather than the exact cell.
+        cold sweep at the same bond dimension. Asserted at 10x, far below the gain on this cell,
+        so the gate does not hinge on the exact figure.
         """
         iso, M, _ = self.mps_of(self.cisdvec)
         err_trial = self.trial(iso, M) - self.e_fci

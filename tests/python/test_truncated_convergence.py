@@ -6,22 +6,23 @@ the FCI energy to machine precision, and two sweeps converge it. That is a regim
 DMRG is an expensive exact diagonalization, so those gates cannot see anything that only
 goes wrong when the wavefunction is actually approximated — which is every real run.
 
-The blind spot was not hypothetical. Three defects lived in it simultaneously:
+Three things live in that blind spot:
 
-  * issue #5 — a converged two-site fixed point that is not the ground state. Invisible at
-    the ceiling, because there the fixed point IS the ground state.
-  * the sweep-cap defaults (`n_sweeps` 8, `approx_n_sweeps` 4, raised 2026-08-06). A
-    CAS(8,8) DMRG-CASSCF at `max_bond = 256` returns identical energies to 12 digits across
-    every (n_sweeps, approx_n_sweeps) combination — a perfect null, because at the ceiling
-    everything converges in 2 sweeps whatever the cap.
+  * a converged two-site fixed point that is not the ground state. Invisible at the
+    ceiling, because there the fixed point IS the ground state.
+  * the sweep caps (`n_sweeps`, `approx_n_sweeps`). A CAS(8,8) DMRG-CASSCF at
+    `max_bond = 256` returns identical energies to 12 digits across every
+    (n_sweeps, approx_n_sweeps) combination — a perfect null, because at the ceiling
+    everything converges in 2 sweeps whatever the cap. A cap too small for a truncated run
+    cannot show there.
   * the dw-aware tolerance in `_common.rdm_tolerance` (`max(1e-9, 50*dw)`), written for
-    this regime and, until this file, never once exercised with `dw > 0`.
+    this regime and exercised with `dw > 0` only here.
 
 So: `test_premise` below is not a formality. If a change to the system or the ladder makes
 `dw` vanish, every other assertion here silently reverts to re-testing exact CI, and the
 file goes green while covering nothing.
 
-SYSTEM CHOICE. H2O/6-31G CAS(8e,6o), ceiling 64. Weak enough to be free of the issue #5
+SYSTEM CHOICE. H2O/6-31G CAS(8e,6o), ceiling 64. Weak enough to be free of the two-site
 trap — a trapped ladder cannot gate monotone convergence, since the trap breaks it — while
 still discarding real weight from M = 4 to 16. The trapped case is gated separately, and
 deliberately, in `KnownTrap`.
@@ -65,12 +66,10 @@ def _hamiltonian(atom, basis, ncas, nelecas, spin=0):
     Hamiltonian, i.e. put noise into exactly the differences these tests read.
 
     Single-threaded for the same reason one rung further out. Computing it once fixes the
-    Hamiltonian *within* a run, but not *between* runs, and issue #6 measured that: 19/20
-    repeat calls differ at `OMP_NUM_THREADS=4`, 0/20 at 1. That last-bit variation is enough
-    to flip which basin a near-degenerate cell falls into — which is precisely what `KnownTrap`
-    is built out of, so left threaded this file is a coin flip rather than a gate.
-    `test_a_different_warmup_seed_escapes_on_this_cell` was observed failing once in a full
-    suite run and passing 3/3 in isolation, which is that effect and nothing else.
+    Hamiltonian *within* a run, but not *between* runs: under threaded BLAS repeat calls
+    differ in the last bits. That last-bit variation is enough to flip which basin a
+    near-degenerate cell falls into — which is precisely what `KnownTrap` is built out of, so
+    left threaded this file is a coin flip rather than a gate.
 
     The systems here are small (STO-3G / 6-31G, one CASCI transformation each), so pinning
     the transformation to one thread costs no measurable time. The DMRG runs are unaffected.
@@ -142,7 +141,7 @@ class Rung:
 
 @requires_engine
 class BondDimensionLadder(unittest.TestCase):
-    """E(M) along a ladder that genuinely truncates. The gate item 1 of the plan asked for."""
+    """E(M) along a ladder that genuinely truncates."""
 
     @classmethod
     def setUpClass(cls):
@@ -161,7 +160,7 @@ class BondDimensionLadder(unittest.TestCase):
 
         Deliberately first and deliberately blunt. If a future edit to the system or the
         ladder pushes every rung to dw = 0, all the assertions below still pass — while
-        covering nothing at all, which is precisely the hole this file was written to close.
+        covering nothing at all, which is precisely the hole this file closes.
         """
         for rung in self.rungs:
             self.assertGreater(
@@ -183,7 +182,7 @@ class BondDimensionLadder(unittest.TestCase):
         The variational argument is that the M-dimensional manifold is contained in the
         M'-dimensional one for M' > M, so the attainable minimum can only fall. DMRG only
         inherits that if the sweep actually reaches its manifold's minimum — which is
-        exactly what issue #5 breaks. A rise here therefore does not mean "truncation
+        exactly what a two-site trap breaks. A rise here therefore does not mean "truncation
         error"; it means the larger-M run converged to a WORSE stationary point, and this
         assertion is the cheapest detector of that failure the suite has.
         """
@@ -228,7 +227,7 @@ class BondDimensionLadder(unittest.TestCase):
         """Otherwise the ladder compares runs stopped at different points, not at different M.
 
         This is the assertion that makes a too-small `n_sweeps` visible as a test failure
-        rather than as a quietly wrong energy — the shape of the defect fixed on 2026-08-06.
+        rather than as a quietly wrong energy.
         """
         for rung in self.rungs:
             self.assertTrue(
@@ -258,7 +257,7 @@ class BondDimensionLadder(unittest.TestCase):
 
 @requires_engine
 class TruncatedMeasurements(unittest.TestCase):
-    """The measurement layer with `dw > 0` — the first time any of it runs truncated.
+    """The measurement layer with `dw > 0`; the rest of the suite runs it only untruncated.
 
     Shares the ladder's Hamiltonian but re-solves, because these assertions are about a
     state that is genuinely approximate and the class is meaningful read on its own.
@@ -302,8 +301,8 @@ class TruncatedMeasurements(unittest.TestCase):
     def test_the_residual_is_the_size_of_dw_not_orders_off(self):
         """Pins the `50` in `rdm_tolerance` to something measured rather than guessed.
 
-        Observed ratio is 2-3 on this cell and 1.5-6 across the systems probed, so 50 is
-        roughly a decade of headroom. If a change makes the ratio approach 50 the tolerance
+        The ratio is 2-3 on this cell and 1.5-6 on other systems, so 50 is roughly a decade
+        of headroom. If a change makes the ratio approach 50 the tolerance
         stops discriminating, and the tolerance is what detects the retained-state class of
         defect — there the residual is Ha-scale at dw ~ 0.
         """
@@ -345,8 +344,8 @@ class TruncatedMeasurements(unittest.TestCase):
                 )
 
     def test_entanglement_family_consistent_under_truncation(self):
-        """`assert_entanglement_consistent` with dw > 0 — until now it only ever ran on
-        states where the MPS was exact. Its teeth are the spin-orbital entropy against the
+        """`assert_entanglement_consistent` with dw > 0 — elsewhere it runs only on states
+        where the MPS is exact. Its teeth are the spin-orbital entropy against the
         binary entropy of the 1-RDM diagonal, which ties the entropy pass to the RDM pass;
         that identity holds for any number-conserving state, truncated or not."""
         for rung in self.rungs:
@@ -384,9 +383,8 @@ class SweepScheduleUnderTruncation(unittest.TestCase):
     """The sweep count matters here and nowhere else in the suite.
 
     At the ceiling every solve converges in two sweeps, so `n_sweeps` and `e_conv` are
-    unobservable — which is how `n_sweeps = 8` / `approx_n_sweeps = 4` survived as defaults
-    until 2026-08-06 despite being the binding constraint on real runs. These gates make the
-    schedule observable, at a bond dimension where convergence actually takes work.
+    unobservable there, even where the cap is the binding constraint on real runs. These gates
+    make the schedule observable, at a bond dimension where convergence actually takes work.
     """
 
     MAX_BOND = 8
@@ -417,9 +415,9 @@ class SweepScheduleUnderTruncation(unittest.TestCase):
 
     def test_sweeping_to_convergence_lowers_the_energy(self):
         """A cut-off run is not merely "less precise" — it is a different, higher-energy
-        state, and that energy is what a CASSCF macroiteration would differentiate. Measured
-        on N2/cc-pVDZ CAS(10,10) at M=128 the old 4-sweep cap gave +5.1e-04 against
-        +1.05e-04 converged; the assertion here is the same effect, made cheap."""
+        state, and that energy is what a CASSCF macroiteration would differentiate. On
+        N2/cc-pVDZ CAS(10,10) at M=128 a 4-sweep cap gives +5.1e-04 against +1.05e-04
+        converged; the assertion here is the same effect, made cheap."""
         self.assertLess(
             self.full.e_tot,
             self.short.e_tot - 1e-9,
@@ -446,7 +444,7 @@ class SweepScheduleUnderTruncation(unittest.TestCase):
 
 @requires_engine
 class KnownTrap(unittest.TestCase):
-    """Stretched N2/STO-3G CAS(6,6) — issue #5, pinned as a test rather than a war story.
+    """Stretched N2/STO-3G CAS(6,6) — a converged two-site fixed point that is not the ground state.
 
     At r = 2.0 A this cell converges, at M = 24 and above, to a state 5.4e-02 Ha above the
     exact CI energy with <S^2> = 12 (S = 3, a septet) instead of 0. Every in-run diagnostic
@@ -470,21 +468,21 @@ class KnownTrap(unittest.TestCase):
         seed = 56, 64, max_bond         0.00e+00
 
     The clean sets are disjoint: {8, 16} for this cell against {56, 64, max} for OH. And
-    stretched N2/cc-pVDZ CAS(10,10) at M=64 traps at every seed tried (best 48 at +3.31e-03,
+    stretched N2/cc-pVDZ CAS(10,10) at M=64 traps at every seed (best 48 at +3.31e-03,
     worst max_bond at +7.73e-02). So there is no seed rule that is safe in general, the
-    default was left at 0, and a reduced seed is a diagnostic to try rather than a fix.
+    default is 0, and a reduced seed is a diagnostic to try rather than a fix.
 
-    The remedy is the `noise` schedule, and `test_a_noise_schedule_escapes_it` measures it on
+    The remedy is the `noise` schedule, and `test_a_noise_schedule_escapes_it` checks it on
     this cell: `[1e-3]*4 + [1e-4]*2 + [1e-5]*2` reaches the exact energy with <S^2> = 0 at
     M = 24, 32, 48 and 64 — the whole trapped range, from the default seed. Everything above
-    stays true and stays pinned, because the default is still noiseless: what the seed
-    experiments show is what happens without a schedule, which is what someone who has not set
-    one will get.
+    stays true and stays pinned, because the default is noiseless: what the seed experiments
+    show is what happens without a schedule, which is what someone who has not set one will
+    get.
 
       * `test_the_ladder_is_monotone` is an expected failure scoped to `warmup_bond = 0`,
-        the default. It encodes the behaviour we want, so it stays quiet today and turns into
-        an "unexpected success" — a suite failure — the moment a real escape lands. A skip
-        would be silent forever.
+        the default. It encodes the behaviour we want, so it stays quiet while the default
+        traps and turns into an "unexpected success" — a suite failure — as soon as the
+        default escapes. A skip would be silent forever.
       * `test_a_different_warmup_seed_escapes_on_this_cell` passes and pins the effect's
         magnitude, so that "the seed decides the answer" stays a measured claim.
       * the rest characterize the trap so a change in its shape is visible. <S^2> is the
@@ -562,8 +560,8 @@ class KnownTrap(unittest.TestCase):
         )
 
     def test_a_noise_schedule_escapes_it(self):
-        """The remedy, on the cell that motivated wanting one — and from the default seed, so
-        it is a fix rather than another way to move the trap around.
+        """The remedy, on the trap cell — and from the default seed, so it is a fix rather than
+        another way to move the trap around.
 
         Both trapped bond dimensions of the ladder are checked. The seed escape above works at
         M=64 and is cell-specific; this must work wherever the trap is, or it is the same kind

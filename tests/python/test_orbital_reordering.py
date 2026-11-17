@@ -17,12 +17,12 @@ where both are exact: same energy, same RDMs, same entropies, same mutual inform
 
     One precondition on the cells used for that: both orders must reach the same state. At
     `max_bond = 4**(ncas//2)` the MPS can represent the full CI space, but representable is not
-    reached: run without a `noise` schedule, a sweep can sit on a non-global fixed
-    point (issue #5). N2/STO-3G CAS(6,6) stretched to 1.6 A does exactly that — canonical
-    traps 48 mHa above FCI at the exact ceiling while the Fiedler order converges. A cell like
-    that would make this file fail for a reason that has nothing to do with the pull-back, so
-    every cell here is checked against its own CASCI energy first, and that check is part of
-    the test rather than an assumption about the cell.
+    reached: run without a `noise` schedule, a sweep can sit on a non-global fixed point.
+    N2/STO-3G CAS(6,6) stretched to 1.6 A does exactly that — canonical traps 48 mHa above
+    FCI at the exact ceiling while the Fiedler order converges. A cell like that would make
+    this file fail for a reason that has nothing to do with the pull-back, so every cell here
+    is checked against its own CASCI energy first, and that check is part of the test rather
+    than an assumption about the cell.
 """
 
 import unittest
@@ -59,13 +59,13 @@ requires_block2 = unittest.skipUnless(
 # It is not the energy tolerance, and it must not be tightened to match one. The energy is
 # variational — second order in the state error — while an RDM element or an entropy is first
 # order, so an energy converged to 1e-11 still leaves a state error of order 1e-6 and RDM
-# elements that disagree at ~1e-7. Measured on the O2 cell below: the diagonals of dm1b agree
-# to 1e-15 while two off-diagonals between symmetry-degenerate orbitals sit at +1.1e-07 in one
-# run and -7.0e-08 in the other. Those elements are zero by symmetry and what differs is the
-# convergence residual, not the ordering.
+# elements that disagree at ~1e-7. On the O2 cell below the diagonals of dm1b agree to 1e-15
+# while two off-diagonals between symmetry-degenerate orbitals sit at ~1e-7, with opposite signs
+# in the two runs. Those elements are zero by symmetry and what differs is the convergence
+# residual, not the ordering.
 #
-# The same argument, independently confirmed: compop and Block2 at the exact ceiling agree to
-# 3.8e-13 in energy and 2.1e-07 in S1 (examples/compop/reorder_vs_block2.py).
+# The same argument holds against an independent code: compop and Block2 at the exact ceiling
+# agree to ~1e-13 in energy and ~1e-7 in S1 (examples/compop/reorder_vs_block2.py).
 #
 # A pull-back bug does not hide under this. Getting the permutation wrong moves O(1) weight to
 # the wrong orbital — the failures look like 0.96 where 0.037 belongs, not like 1e-7.
@@ -167,14 +167,13 @@ class OrderingPrimitives(unittest.TestCase):
         the non-degenerate cell below, where it is actually true.
 
         Two things worth recording, because the failure mode looks alarming and is not.
-        `fiedler_order` is deterministic: 6/6 identical across separate processes at
-        OMP_NUM_THREADS=4 on a frozen matrix, so nothing downstream of a fixed set of integrals
-        moves, and `DMRGCI` — which is handed integrals — is unaffected. What does move run to
-        run is `mf.mo_coeff`: RHF may return any rotation within a degenerate subspace and a
-        threaded diagonalization picks a different one each time. That cancels out of this
-        comparison (both matrices come from the same `mf`) but it is why the tie is sometimes
-        an exact one between two rotated pi orbitals and sometimes between the two sigma
-        orbitals at ~1e-15.
+        `fiedler_order` is deterministic on a frozen matrix, across processes and with threads,
+        so nothing downstream of a fixed set of integrals moves, and `DMRGCI` — which is handed
+        integrals — is unaffected. What does move run to run is `mf.mo_coeff`: RHF may return
+        any rotation within a degenerate subspace and a threaded diagonalization picks a
+        different one each time. That cancels out of this comparison (both matrices come from
+        the same `mf`) but it is why the tie is sometimes an exact one between two rotated pi
+        orbitals and sometimes between the two sigma orbitals at ~1e-15.
         """
         mol = gto.M(atom="N 0 0 0; N 0 0 1.3", basis="sto-3g", verbose=0)
         mf = scf.RHF(mol).run()
@@ -208,8 +207,8 @@ class OrderingPrimitives(unittest.TestCase):
         coverage of exactly the molecules this feature is aimed at.
 
         The no-ties premise is asserted rather than assumed — if this cell ever develops a near
-        degeneracy the test says so instead of failing intermittently, which is the trap the
-        N2 case fell into.
+        degeneracy the test says so instead of failing intermittently, as a strict assertion
+        does on the N2 case.
         """
         # C2v has only one-dimensional irreps, so no two valence orbitals are degenerate.
         # CAS(6,5), not (6,6): STO-3G gives water 7 MOs and ncore is 2.

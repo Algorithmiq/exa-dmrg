@@ -242,7 +242,7 @@ class RestartAgreesWithCold(unittest.TestCase):
         mol = gto.M(atom="N 0 0 0; N 0 0 1.1", basis="6-31g", verbose=0)
         mf = scf.RHF(mol).run()
         mc = mcscf.CASCI(mf, 6, 6)
-        with lib.with_omp_threads(1):  # issue #6: get_h1eff is not reproducible threaded
+        with lib.with_omp_threads(1):  # get_h1eff is not reproducible threaded
             h1, ecore = mc.get_h1eff()
             g2 = ao2mo.restore(1, mc.get_h2eff(), 6)
         cls.h1 = numpy.ascontiguousarray(h1)

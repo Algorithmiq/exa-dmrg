@@ -16,7 +16,7 @@ The subpackages and modules stay importable by name for the code that works at t
 ``launch``, ``reorder`` and the ``state`` modules import neither ``pyscf`` nor ``_compop`` at
 module scope.
 
-`gpu_dmrg_scf` remains as a top-level shim for ``gpu_dmrg.scf``.
+`gpu_dmrg_scf` is a top-level shim for ``gpu_dmrg.scf``.
 """
 
 from __future__ import annotations

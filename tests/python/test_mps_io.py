@@ -90,7 +90,7 @@ def test_round_trip_is_exact(ncas, na, nb, tmp_path):
 
 
 def test_the_file_is_stored_uncompressed(tmp_path):
-    """The blocks are nonzero doubles: deflate took ~3 % off them at ~30 MB/s on one core."""
+    """The blocks are nonzero doubles, which deflate barely shrinks at a high cost in time."""
     import zipfile
 
     tensors, bond_qs, _ = mps_of(6, 3, 3)

@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""A grow with no parent context gives the same energy as one with a parent (#25).
+"""A grow with no parent context gives the same energy as one with a parent.
 
     mpirun -n 2 --bind-to none python tests/python/parentless_grow_2rank.py
 
-With the A/B stash off, no GPU grow has a parent context. At np > 1 such a grow used to read
-the host's stub cre/des blocks instead of the device region, and H8 came out 2.8e-2 Ha high.
+With the A/B stash off, no GPU grow has a parent context. At np > 1 such a grow must still read
+the device region, not the host's stub cre/des blocks; reading the stubs puts H8 2.8e-2 Ha high.
 The ranks may share a card.
 
 Not pytest: the `pyscf_dmrgci` gate globs this directory and must not collect a file that needs

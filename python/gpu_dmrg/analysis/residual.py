@@ -20,12 +20,12 @@ def rdm_energy_residual(mc: CASObject) -> float:
     here; in the spin-resolved expression the ab block carries coefficient 1, not ½, because
     Γ_ba is its transpose.
 
-    It caught the retained-state defect fixed on 2026-08-05, where the
-    reported energy was exact to 1e-14 while the retained MPS was a different eigenstate. It
-    does NOT detect the trapping of issue #5: a trapped state is perfectly self-consistent, so
-    the residual stays at O(dw). Worth stating, since this is the recommended oracle-free check
-    everywhere else. (tests/python/_common.py carries a parallel implementation, kept separate
-    so the test infrastructure stays standalone.)
+    It detects a retained MPS that is a different eigenstate from the one whose energy was
+    reported, which the energy alone cannot show. It does NOT detect a trap, a sweep converged
+    to a non-global fixed point: a trapped state is perfectly self-consistent, so the residual
+    stays at O(dw). Worth stating, since this is the recommended oracle-free check everywhere
+    else. (tests/python/_common.py carries a parallel implementation, kept separate so the test
+    infrastructure stays standalone.)
     """
     from pyscf import ao2mo as _ao2mo
 

@@ -5,23 +5,20 @@ Same four atoms (Li, Be, N, F), same active spaces, same assertions: the spin-re
 1-RDM from DMRG-CASCI must match the CASCI one, carry the right electron counts, and be
 symmetric.
 
-Two adaptations forced by scope, plus a note on what these four cases now gate:
+Two adaptations forced by scope, plus a note on what these four cases gate:
 
 - **`nroots > 1` is unsupported** — the engine is single-root. Upstream selects root 0 of 2
   for Li and root 3 of 4 for F. Here every case is the *ground* state of its `(N, 2Sz)`
   sector at `nroots = 1`, and `test_nroots_guard` asserts the excited-state request raises
   `NotImplementedError` rather than quietly returning the ground state. The F system is kept
   as its sector's ground state, so all four atoms still contribute.
-- **All four atoms pass.** Li/Be/N were `expectedFailure` against a known engine defect
-  (exact sweep energy and `dw == 0`, yet RDMs inconsistent with the retained MPS) until that
-  was fixed on the engine side: the root cause was a *retained-state* defect, not a
-  measurement one — a fully lossless warm-up produced no White transport in the first sweep,
-  so every bond cold-started, and the cold start's fixed-pattern seed could converge onto an
-  excited eigenstate that later sweeps then reproduced self-consistently. These four cases
-  are now the regression gate for that fix, which is why the energy-reconstruction invariant
-  is asserted alongside the RDM comparison rather than instead of it: it is what caught the
-  defect in the first place, and Li had a *correct* ⟨S²⟩ while its RDMs were wrong, so ⟨S²⟩
-  alone was never a sufficient canary.
+- **All four atoms gate a *retained-state* failure, not a measurement one.** A fully lossless
+  warm-up gives the first sweep no White transport, so every bond cold-starts, and a cold
+  start can converge onto an excited eigenstate that later sweeps reproduce
+  self-consistently: exact sweep energy and `dw == 0`, yet RDMs of a different state. That is
+  why the energy-reconstruction invariant is asserted alongside the RDM comparison rather
+  than instead of it: it catches every case of that failure, and a wrong state can carry a
+  *correct* ⟨S²⟩, as on Li, so ⟨S²⟩ alone is not a sufficient canary.
 - **No `fix_spin(shift=10.0)` on the reference.** A spin penalty has no counterpart in an SZ
   engine, so applying it to the oracle but not the solver would compare different
   Hamiltonians. Instead each case *asserts* ⟨S²⟩ against the expected `S(S+1)` — for these
@@ -57,10 +54,10 @@ def dmrgci_rdm1s(mf, norb, nelec):
     return numpy.array(rdm1s), mc
 
 
-# `rdm_energy_residual` / `rdm_tolerance` moved to _common.py: the unrestricted gate needs the
+# `rdm_energy_residual` / `rdm_tolerance` live in _common.py: the unrestricted gate needs the
 # same invariant through the 5-block spin-resolved energy expression, and one definition of it
-# beats two. It was the ONLY check that caught every case of the retained-state defect — Li
-# had a correct ⟨S²⟩ while its RDMs were wrong — so it stays asserted here as the regression.
+# beats two. It is the ONLY check that catches every case of the retained-state failure — a
+# wrong state can carry a correct ⟨S²⟩ — so it is asserted here alongside the RDM comparison.
 
 
 @requires_engine
@@ -89,7 +86,7 @@ class KnownValues(unittest.TestCase):
         self.assertTrue(numpy.allclose(dm1, rdm1s_dmrgci[0] + rdm1s_dmrgci[1], atol=1e-12, rtol=0.0))
 
         # The RDMs must reconstruct the energy they were measured from. dw-aware: a
-        # truncated MPS is only self-consistent to O(dw) (~2-4x dw, measured), so a flat
+        # truncated MPS is only self-consistent to O(dw) (~2-4x dw), so a flat
         # tolerance would flag legitimate truncation. These fixtures run at dw == 0.
         self.assertLess(rdm_energy_residual(mc), rdm_tolerance(mc))
 

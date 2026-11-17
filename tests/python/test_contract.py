@@ -431,8 +431,8 @@ class DeviceResolution(unittest.TestCase):
     every rank would land on card 0.
 
     Resolution reads the visible device count, so these tests mock it. Left to the host, the
-    local-rank case asserts a different contract on every machine: it passed on a 4-GPU node
-    and on the CPU legs, and failed on CI's single-GPU T4 with 0 != 3.
+    local-rank case asserts a different contract on every machine: a rank that sees the whole
+    node takes its local rank, a rank that sees one card takes 0.
     """
 
     def test_none_resolves_to_minus_one_without_a_launcher(self):
@@ -589,7 +589,7 @@ class Shortcuts(unittest.TestCase):
 
     def test_the_spin_line_goes_on_unrestricted_objects_only(self):
         """`_SpinSquareLogged` is on a U-CAS object and not a restricted one, and a scanner
-        copy keeps it (#43)."""
+        copy keeps it."""
         for factory in (DMRGCASCI, DMRGSCF):
             with self.subTest(factory=factory.__name__):
                 u, r = factory(self.uhf, NORB, (2, 2)), factory(self.rhf, NORB, 4)
@@ -600,8 +600,8 @@ class Shortcuts(unittest.TestCase):
                 self.assertIsInstance(u.as_scanner(), gpu_dmrg_scf._SpinSquareLogged)
 
     def test_casci_without_a_chkfile_attribute_does_not_raise(self):
-        """Regression: `_install` used `mc.chkfile` unguarded and CASCI/UCASCI have no
-        such attribute, so every DMRGCASCI construction died with AttributeError."""
+        """CASCI/UCASCI have no `chkfile` attribute, so `_install` must not read it
+        unguarded, or every DMRGCASCI construction dies with AttributeError."""
         for mf, nelec in ((self.rhf, 4), (self.uhf, (2, 2))):
             mc = DMRGCASCI(mf, NORB, nelec)
             self._drop_chkfile(mc)
@@ -632,7 +632,8 @@ class SyncHookInstall(unittest.TestCase):
     environment. An explicit ``solver_kwargs={'comm': ...}`` is a supported way to be
     multi-rank, and `launcher_size()` reads an unrecognized launcher as serial on purpose --
     either would skip the hooks on a run that is really parallel, and the ranks would then
-    diverge in exactly the two places #27 and the orbital sync exist to hold together.
+    diverge in exactly the two places the hooks hold together: the CASSCF micro-iteration
+    count, which must come from rank 0, and the orbitals.
 
     What runs here is the install decision alone; the hooks themselves need 2 ranks and are
     measured by `mpi2_driver.py`.
@@ -690,7 +691,7 @@ class SyncHookInstall(unittest.TestCase):
 
 
 class SyncHooksFollowACopy(unittest.TestCase):
-    """#43: the sync hooks run on the copy ``as_scanner()`` or ``density_fit()`` makes."""
+    """The sync hooks run on the copy ``as_scanner()`` or ``density_fit()`` makes."""
 
     Comm = SyncHookInstall.Comm
     mc = SyncHookInstall.mc
@@ -778,8 +779,8 @@ class SyncMicroUnderMpi(unittest.TestCase):
         self.assertIn("boom", str(cm.exception))
 
     def test_a_failure_on_rank_0_raises_on_the_other_ranks_too(self):
-        """The half that used to hang: a rank that never ran the generator still has to fail,
-        not carry on with the None it would otherwise have received."""
+        """The other half: a rank that never ran the generator still has to fail, not carry
+        on with the None it would otherwise have received."""
 
         def rota(*a, **k):
             raise AssertionError("a non-root rank must not run the orbital rotation")

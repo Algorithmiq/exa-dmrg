@@ -30,9 +30,9 @@ def sync_orbitals(obj: CASObject, comm: Comm | None = None) -> CASObject:
 
     The root cause that ``_bcast_integrals`` backstops. Every rank solves its own SCF and
     converges to the same physics in a different basis: degenerate eigenvectors are not fixed
-    by the eigenproblem, so issue #6's 1e-13 drift becomes an arbitrary rotation of the active
-    orbitals. Measured at two ranks on N2/cc-pVDZ, ``mo_coeff`` differed by 1.25 and the DMRG
-    energy by 4.8e-03 Ha.
+    by the eigenproblem, so the 1e-13 drift of threaded BLAS, which is not byte-reproducible,
+    becomes an arbitrary rotation of the active orbitals. On N2/cc-pVDZ two ranks then differ by
+    order one in ``mo_coeff`` and by milli-Hartrees in the DMRG energy.
 
     Orbitals and not only integrals: broadcasting integrals makes the solver agree while each
     rank still takes its orbital gradient from rank 0's RDMs against its own ``mo_coeff``, so
@@ -96,7 +96,7 @@ def _mixed(cls: type, mixin: type) -> type:
     """``cls`` with ``mixin`` in front, built once per pair, keeping ``cls``'s name.
 
     The sync hooks go on the class so the copies ``as_scanner()`` and ``density_fit()`` make run
-    them on themselves (#43).
+    them on themselves.
     """
     if issubclass(cls, mixin):
         return cls
@@ -194,8 +194,8 @@ def _sync_macro_(mc: CASObject) -> CASObject:
        loop — rebinding the name would not, ``locals()`` being a snapshot dict.
     2. **Canonicalization**, which is the one that bites. Both classes finish by diagonalizing
        the generalized Fock matrix, another per-rank degenerate eigenproblem, after the last
-       callback has fired. Measured: with only the callback, ``mc.mo_coeff`` still disagreed
-       across ranks at the end of a CASSCF.
+       callback has fired. With only the callback, ``mc.mo_coeff`` still disagrees across
+       ranks at the end of a CASSCF.
 
     The hook for (2) is ``_finalize``, pyscf's own end-of-run hook (``CASBase._finalize``,
     overridden by its own subclasses), called last by both ``CASCI.kernel`` and
@@ -206,7 +206,7 @@ def _sync_macro_(mc: CASObject) -> CASObject:
 
     The callback chains onto any existing one rather than replacing it, since ``mc.callback``
     is user-facing, and syncs ``envs['casscf']``, the object that runs. ``_finalize`` goes on
-    the class (`_mixed`, #43). Nothing is installed at all in a serial run. Neither hook is on
+    the class (`_mixed`). Nothing is installed at all in a serial run. Neither hook is on
     the `StockPyscfHelpers` list; python/README.md §7 records them anyway.
 
     The install gate asks the solver's own communicator, not the launcher: an explicit
@@ -241,9 +241,9 @@ def _sync_macro_(mc: CASObject) -> CASObject:
 def _sync_micro_(mc: CASObject) -> CASObject:
     """Rank 0 decides how many CASSCF micro-iterations there are. Collective; no-op at 1 rank.
 
-    Issue #27, which breaks an ordinary run at two ranks on one node. ``_sync_macro_`` above
-    syncs the orbitals once per macroiteration, but the solves happen in the micro loop
-    (``mc1step.py:388-424``):
+    Decided per rank, the counts differ and the ranks deadlock, even in an ordinary run at two
+    ranks on one node. ``_sync_macro_`` above syncs the orbitals once per macroiteration, but
+    the solves happen in the micro loop (``mc1step.py:388-424``):
 
         rota = casscf.rotate_orb_cc(mo, lambda:fcivec, ..., eris, r0, ...)
         for u, g_orb, njk, r0 in rota:
@@ -252,19 +252,18 @@ def _sync_micro_(mc: CASObject) -> CASObject:
 
     How many times ``rota`` yields is how many DMRG solves this rank performs, and
     ``rotate_orb_cc`` decides that from per-rank float comparisons on ``norm_gorb`` and friends.
-    Those are not byte-reproducible under threaded BLAS (#6), so two ranks take different
-    numbers of micro-iterations and issue different numbers of collectives. Measured at 8
-    threads: 110 solves on one rank against 76 on the other.
+    Those are not byte-reproducible under threaded BLAS, so two ranks take different numbers of
+    micro-iterations and issue different numbers of collectives.
 
     So rank 0 runs the generator and broadcasts each step. That is the interface's rule — only
-    the solve is parallel, every decision is rank 0's — applied to the last place that broke it.
+    the solve is parallel, every decision is rank 0's — applied to the micro loop.
 
     Limits: ``mc2step`` and the state-average solvers have their own loops and are not covered,
-    which is what ``hasattr`` keeps this to. ``_bcast_integrals``' shape guard stays as the
-    backstop for a future PySCF that decides something from a quantity nobody broadcasts.
+    which is what ``hasattr`` keeps this to. ``_bcast_integrals``' shape guard is the backstop
+    for a future PySCF that decides something from a quantity nobody broadcasts.
 
     Costs one ``bcast`` of ``(u, g_orb, njk, r0)`` per micro-iteration against the orbital
-    rotation every non-root rank now skips — a saving, not an overhead.
+    rotation every non-root rank skips — a saving, not an overhead.
 
     Installed on the class (`_RotateSynced`, see `_mixed`).
     """

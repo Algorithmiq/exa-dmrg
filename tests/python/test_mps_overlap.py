@@ -50,7 +50,7 @@ def cell():
     mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
     mf = scf.RHF(mol).run()
     norb = mf.mo_coeff.shape[1]
-    with lib.with_omp_threads(1):  # issue #6
+    with lib.with_omp_threads(1):  # threaded integral transforms are not byte-reproducible
         h1e = np.ascontiguousarray(mf.mo_coeff.T @ mf.get_hcore() @ mf.mo_coeff)
         eri = np.ascontiguousarray(ao2mo.restore(1, ao2mo.kernel(mol, mf.mo_coeff), norb))
     return {"h1e": h1e, "eri": eri, "ecore": float(mol.energy_nuc()), "norb": norb, "nelec": mol.nelec, "mf": mf}

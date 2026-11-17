@@ -2,9 +2,9 @@
 """Launcher plumbing: `local_rank()` and `launcher_size()` — the rank→GPU decision.
 
 WHY THIS FILE EXISTS. Everything else that exercises more than one rank
-(`pyscf_dmrgci_mpi2`, `twogpu_2rank`) runs 2 ranks on ONE node, because this box has one
-node. But the single decision that differs between one node and many is made here, and it
-is made from environment variables that a one-node run never sets to interesting values.
+(`pyscf_dmrgci_mpi2`, `twogpu_2rank`) usually runs on ONE node. But the single decision that
+differs between one node and many is made here, and it is made from environment variables
+that a one-node run never sets to interesting values.
 
 The distinction, concretely, for a 2-node x 2-GPU job:
 
@@ -18,14 +18,14 @@ The distinction, concretely, for a 2-node x 2-GPU job:
 `resolved_gpu_device()` returns `local_rank()`, so reading a GLOBAL rank variable here puts
 every rank of every node after the first onto a device index that does not exist. The engine
 does not fail on that — it warns and falls back to the default device, piling ranks onto card
-0, which `_check_one_gpu_per_rank` documents as measured to HANG rather than run slowly. On a
-cluster that is a wasted allocation with no diagnosis.
+0, which `_check_one_gpu_per_rank` documents as a HANG rather than a slow run. On a cluster
+that is a wasted allocation with no diagnosis.
 
 So these tests assert the variable NAMES and the local-vs-global distinction directly. That
 is not a substitute for running on two nodes — see the module docstring of
 `twogpu_2rank.py` for what is actually measured — but it is the part that can be gated here,
-and it covers `SLURM_LOCALID`, which is what `srun --mpi=pmix` sets and which no test on
-this machine has ever executed.
+and it covers `SLURM_LOCALID`, which is what `srun --mpi=pmix` sets and which an mpirun
+launch never exercises.
 
 Needs no GPU, no MPI and no `_compop`.
 """
@@ -108,8 +108,8 @@ class LauncherSize(unittest.TestCase):
             self.assertEqual(launcher_size(), 1)
 
     def test_it_under_reports_rather_than_over_reports(self):
-        """An unrecognised launcher must read as 1, restoring exactly the pre-broadcast
-        behaviour, rather than assuming parallel and importing mpi4py under a launcher that
+        """An unrecognised launcher must read as 1, the serial behaviour with no sync and no
+        broadcast, rather than assuming parallel and importing mpi4py under a launcher that
         never initialised MPI."""
         with _env(SOME_FUTURE_LAUNCHER_SIZE="4"):
             self.assertEqual(launcher_size(), 1)
@@ -172,14 +172,14 @@ class LayoutFaults(unittest.TestCase):
 
     def test_two_ranks_on_one_card(self):
         """Ordinals differ, the card does not. Under CUDA_VISIBLE_DEVICES the ordinals are
-        both 0 and only the bus id tells the two apart (issue #9)."""
+        both 0 and only the bus id tells the two apart."""
         peers = [(0, 0, 2, "0000:1a:00.0"), (1, 0, 2, "0000:1a:00.0")]
         _, dup, _ = _layout_faults(peers, 2)
         self.assertEqual(dup, ["0000:1a:00.0"])
 
     def test_unresolved_devices_are_a_fault_not_a_clean_node(self):
         """device = -1 on every rank: no launcher variable to derive an ordinal from. The bus
-        ids come back empty, so this used to fall through every filter and report a clean
+        ids come back empty, so a check on the bus id alone lets this through as a clean
         layout, after which the engine puts all of them on card 0."""
         peers = [(0, -1, 2, ""), (1, -1, 2, "")]
         over, dup, blind = _layout_faults(peers, 2)

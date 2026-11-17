@@ -11,7 +11,7 @@ N2/STO-3G CAS(6,6), whose exact energies are independent numbers from PySCF's ow
   ``make_rdm12``, so it also gates that the spin-adapted RDMs are the ones CASSCF consumes.
 
 Most gates run on the CPU, so they need the extension but no device; the device and out-of-core
-gates compare against the CPU run. The features the mode does not have yet (orbital reordering,
+gates compare against the CPU run. The features the mode does not have (orbital reordering,
 perturbative noise, CI trial chains) must refuse rather than silently run the Abelian solve.
 """
 
