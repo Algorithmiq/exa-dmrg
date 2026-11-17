@@ -1,5 +1,7 @@
 #pragma once
 
+#include "compop/backend/memory.hpp"
+
 #include <cstddef>
 #include <functional>
 #include <vector>
@@ -69,6 +71,8 @@ public:
     void unpark();
     bool parked() const;
     bool has_own(const double* host) const; // resident in THIS context (no parent chain)
+    // The memory-ledger tag of the device buffer (BondCtx unless set); set before it is allocated.
+    void set_mem_tag(MemTag tag);
 
 private:
     struct Impl;

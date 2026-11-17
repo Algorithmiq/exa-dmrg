@@ -26,6 +26,7 @@ using namespace detail;
 // a new bond (buffer kept). device() returns the resident device ptr of a cached block, else nullptr.
 struct GpuBondCtx::Impl {
     double* d = nullptr;
+    MemTag tag = MemTag::BondCtx; // what the ledger books the device buffer under
     std::size_t cap = 0, total = 0;
     std::unordered_map<const double*, std::size_t> off; // block host-ptr → offset in d (O(1) device())
     // Slots whose device copy holds the TRANSPOSE of the host block the key names. The hydrated
@@ -65,7 +66,7 @@ struct GpuBondCtx::Impl {
             std::lock_guard<std::mutex> lk(reg_mtx);
             live.erase(this);
         }
-        cudaFree(d);
+        gpu_free(d);
     }
     void reset() {
         off.clear();
@@ -132,10 +133,10 @@ struct GpuBondCtx::Impl {
         // on a realloc instead of being re-copied from the host.
         if (total > cap) {
             double* nd = nullptr;
-            check_gpu(cudaMalloc(&nd, (total ? total : 1) * sizeof(double)), "ctx cudaMalloc");
+            check_gpu(gpu_malloc(&nd, (total ? total : 1) * sizeof(double), tag), "ctx cudaMalloc");
             if (up_total)
                 check_gpu(cudaMemcpy(nd, d, up_total * sizeof(double), cudaMemcpyDeviceToDevice), "ctx D2D grow");
-            cudaFree(d);
+            gpu_free(d);
             d = nd;
             cap = total;
         }
@@ -192,8 +193,8 @@ struct GpuBondCtx::Impl {
             cap = 0;
         }
         if (doubles > cap) {
-            cudaFree(d);
-            check_gpu(cudaMalloc(&d, (doubles ? doubles : 1) * sizeof(double)), "ctx alloc_resident");
+            gpu_free(d);
+            check_gpu(gpu_malloc(&d, (doubles ? doubles : 1) * sizeof(double), tag), "ctx alloc_resident");
             cap = doubles;
         }
         if (doubles)
@@ -208,7 +209,7 @@ struct GpuBondCtx::Impl {
     void register_resident(const double* host, std::size_t o) { off[host] = o; }
     void release_buffer() {
         reset();
-        cudaFree(d);
+        gpu_free(d);
         d = nullptr;
         cap = 0;
     } // free the device stash entirely
@@ -390,7 +391,7 @@ void GpuBondCtx::park() {
         return;
     m.hpark.resize(m.cap);
     check_gpu(cudaMemcpy(m.hpark.data(), m.d, m.cap * sizeof(double), cudaMemcpyDeviceToHost), "park D2H");
-    check_gpu(cudaFree(m.d), "park free");
+    check_gpu(gpu_free(m.d), "park free");
     m.d = nullptr;
     m.parked = true;
 }
@@ -398,7 +399,7 @@ void GpuBondCtx::unpark() {
     Impl& m = *impl_;
     if (!m.parked)
         return;
-    check_gpu(cudaMalloc(&m.d, m.cap * sizeof(double)), "unpark alloc");
+    check_gpu(gpu_malloc(&m.d, m.cap * sizeof(double), m.tag), "unpark alloc");
     check_gpu(cudaMemcpy(m.d, m.hpark.data(), m.cap * sizeof(double), cudaMemcpyHostToDevice), "unpark H2D");
     std::vector<double>().swap(m.hpark);
     m.parked = false;
@@ -413,6 +414,9 @@ bool compop_park_fits(std::size_t bytes) {
     const double avail_mb = rss_mem_available_mb();
     const int local = std::max(1, compop_node_local_size());
     return avail_mb > 0.0 && static_cast<double>(bytes) / 1048576.0 <= 0.5 * avail_mb / local;
+}
+void GpuBondCtx::set_mem_tag(MemTag tag) {
+    impl_->tag = tag;
 }
 bool GpuBondCtx::parked() const {
     return impl_->parked;

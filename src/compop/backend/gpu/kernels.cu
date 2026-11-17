@@ -166,17 +166,18 @@ void gpu_block_dots(const double* d_region,
 
 void gpu_stack_scratch_release() {
     if (g_stack_scratch)
-        check_gpu(cudaFree(g_stack_scratch), "free stack scratch");
+        check_gpu(gpu_free(g_stack_scratch), "free stack scratch");
     g_stack_scratch = nullptr;
     g_stack_cap = 0;
 }
 double* gpu_stack_scratch(std::size_t n) {
     if (n > g_stack_cap) {
         if (g_stack_scratch)
-            check_gpu(cudaFree(g_stack_scratch), "free stack scratch");
+            check_gpu(gpu_free(g_stack_scratch), "free stack scratch");
         g_stack_scratch = nullptr;
         g_stack_cap = 0;
-        check_gpu(cudaMalloc(&g_stack_scratch, (n ? n : 1) * sizeof(double)), "alloc stack scratch");
+        check_gpu(gpu_malloc(&g_stack_scratch, (n ? n : 1) * sizeof(double), MemTag::StackScratch),
+                  "alloc stack scratch");
         g_stack_cap = n;
     }
     return g_stack_scratch;
@@ -447,7 +448,7 @@ void gpu_stack_scatter(const std::vector<long>& rowoff,
 // ---- GpuDenseBatch (contract in kernels.hpp) ----
 GpuDenseBatch::~GpuDenseBatch() {
     if (dev_)
-        cudaFree(dev_);
+        gpu_free(dev_);
 }
 
 int GpuDenseBatch::host(const double* p, std::size_t n) {
@@ -488,9 +489,9 @@ void GpuDenseBatch::run() {
         total_ += o.n;
     }
     if (dev_)
-        check_gpu(cudaFree(dev_), "free dense batch");
+        check_gpu(gpu_free(dev_), "free dense batch");
     dev_ = nullptr;
-    check_gpu(cudaMalloc(&dev_, (total_ ? total_ : 1) * sizeof(double)), "alloc dense batch");
+    check_gpu(gpu_malloc(&dev_, (total_ ? total_ : 1) * sizeof(double), MemTag::Dense), "alloc dense batch");
     for (const Op& o : ops_) {
         if (!o.n)
             continue;

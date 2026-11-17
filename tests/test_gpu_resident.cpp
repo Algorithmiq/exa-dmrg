@@ -6,7 +6,7 @@
 // beta=1 ACCUMULATION across colors, and the transA path. Compared to a plain-CPU matmul reference.
 // Skips itself on a CPU-only build (no CUDA device).
 //
-// Usage: test_cuda_resident   (no args)
+// Usage: test_gpu_resident   (no args)
 
 #include <cmath>
 #include <cstdio>

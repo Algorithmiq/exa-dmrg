@@ -114,18 +114,18 @@ std::vector<int> nonfinite_slots(const std::vector<const double*>& ptr, const st
     const double** dp = nullptr;
     long* dl = nullptr;
     int* df = nullptr;
-    check_gpu(cudaMalloc(reinterpret_cast<void**>(&dp), n * sizeof(double*)), "nan audit ptrs");
-    check_gpu(cudaMalloc(reinterpret_cast<void**>(&dl), n * sizeof(long)), "nan audit lens");
-    check_gpu(cudaMalloc(reinterpret_cast<void**>(&df), n * sizeof(int)), "nan audit flags");
+    check_gpu(gpu_malloc(&dp, n * sizeof(double*), MemTag::Probe), "nan audit ptrs");
+    check_gpu(gpu_malloc(&dl, n * sizeof(long), MemTag::Probe), "nan audit lens");
+    check_gpu(gpu_malloc(&df, n * sizeof(int), MemTag::Probe), "nan audit flags");
     check_gpu(cudaMemcpy(dp, ptr.data(), n * sizeof(double*), cudaMemcpyHostToDevice), "nan audit H2D");
     check_gpu(cudaMemcpy(dl, len.data(), n * sizeof(long), cudaMemcpyHostToDevice), "nan audit H2D");
     check_gpu(cudaMemset(df, 0, n * sizeof(int)), "nan audit zero");
     nonfinite_kernel<<<dim3(static_cast<unsigned>(n), 8), 256>>>(dp, dl, n, df);
     check_gpu(cudaGetLastError(), "nan audit kernel");
     check_gpu(cudaMemcpy(flags.data(), df, n * sizeof(int), cudaMemcpyDeviceToHost), "nan audit D2H");
-    cudaFree(dp);
-    cudaFree(dl);
-    cudaFree(df);
+    gpu_free(dp);
+    gpu_free(dl);
+    gpu_free(df);
     return flags;
 }
 
@@ -251,7 +251,7 @@ struct PinnedPair {
             return p[0] != nullptr;
         for (int b = 0; b < 2; ++b) {
             if (p[b])
-                cudaFreeHost(p[b]);
+                gpu_free_host(p[b]);
             p[b] = nullptr;
             if (!ev[b]) {
                 if (cudaEventCreateWithFlags(&ev[b], cudaEventDisableTiming) != cudaSuccess) {
@@ -263,10 +263,10 @@ struct PinnedPair {
         }
         cap = 0;
         for (int b = 0; b < 2; ++b)
-            if (cudaMallocHost(&p[b], doubles * sizeof(double)) != cudaSuccess) {
+            if (gpu_malloc_host(&p[b], doubles * sizeof(double), MemTag::Staging) != cudaSuccess) {
                 cudaGetLastError();
                 if (b == 1) {
-                    cudaFreeHost(p[0]);
+                    gpu_free_host(p[0]);
                     p[0] = nullptr;
                 }
                 return false;
@@ -294,13 +294,18 @@ void pool_track_peak() {
     if (cudaMemGetInfo(&freeB, &totB) == cudaSuccess && totB - freeB > g_vram_peak)
         g_vram_peak = totB - freeB;
 }
+// The ledger tag of a pool slot: the operator pool (slot 0), the rolling window (slot 22) or the
+// matvec work buffers.
+MemTag pool_tag(int slot) {
+    return slot == 0 ? MemTag::OpPool : (slot == 22 ? MemTag::FormWindow : MemTag::MatvecWork);
+}
 void* pool_get(int slot, std::size_t bytes) { // GROW-ONLY: d_op (slot 0), Ψ/σ, descriptors
     PoolSlot& s = g_pool[slot];
     if (slot == 0 && bytes > g_dop_reserve)
         g_dop_reserve = bytes; // running max d_op (survives release)
     if (bytes > s.cap) {
-        cudaFree(s.p); // cudaFree(nullptr) is a no-op
-        check_gpu(cudaMalloc(&s.p, bytes), "pool cudaMalloc");
+        gpu_free(s.p); // a null pointer is a no-op
+        check_gpu(gpu_malloc(&s.p, bytes, pool_tag(slot)), "pool cudaMalloc");
         s.cap = bytes;
         pool_track_peak();
     }
@@ -314,11 +319,11 @@ void* pool_get(int slot, std::size_t bytes) { // GROW-ONLY: d_op (slot 0), Ψ/σ
 void* pool_get_shrink(int slot, std::size_t bytes) {
     PoolSlot& s = g_pool[slot];
     if (bytes != s.cap) {
-        cudaFree(s.p);
+        gpu_free(s.p);
         s.p = nullptr;
         s.cap = 0;
         if (bytes) {
-            check_gpu(cudaMalloc(&s.p, bytes), "pool cudaMalloc");
+            check_gpu(gpu_malloc(&s.p, bytes, pool_tag(slot)), "pool cudaMalloc");
             s.cap = bytes;
             pool_track_peak();
         }
@@ -362,8 +367,8 @@ void* g_managed_op = nullptr;
 std::size_t g_managed_op_cap = 0;
 void* pool_get_managed_op(std::size_t bytes) {
     if (bytes > g_managed_op_cap) {
-        cudaFree(g_managed_op);
-        check_gpu(cudaMallocManaged(&g_managed_op, bytes), "cudaMallocManaged d_op");
+        gpu_free(g_managed_op);
+        check_gpu(gpu_malloc_managed(&g_managed_op, bytes, MemTag::OpPool), "cudaMallocManaged d_op");
         g_managed_op_cap = bytes;
         int dev = 0;
         cudaGetDevice(&dev);
@@ -375,7 +380,7 @@ void* pool_get_managed_op(std::size_t bytes) {
 }
 void managed_op_release() { // drop the managed buffer when a bond reverts to plain d_op (no double-hold)
     if (g_managed_op) {
-        cudaFree(g_managed_op);
+        gpu_free(g_managed_op);
         g_managed_op = nullptr;
         g_managed_op_cap = 0;
     }
@@ -383,7 +388,7 @@ void managed_op_release() { // drop the managed buffer when a bond reverts to pl
 void pool_release(int slot) { // drop a plain pool slot when a bond switches to managed d_op
     PoolSlot& s = g_pool[slot];
     if (s.p) {
-        cudaFree(s.p);
+        gpu_free(s.p);
         s.p = nullptr;
         s.cap = 0;
     }
@@ -470,7 +475,7 @@ std::size_t gpu_bs_dop_slot_doubles() {
 void gpu_bs_release_matvec_buffers() {
     for (PoolSlot& s : g_pool) {
         if (s.p)
-            cudaFree(s.p);
+            gpu_free(s.p);
         s.p = nullptr;
         s.cap = 0;
     }
@@ -633,7 +638,7 @@ struct GpuCompBs::Impl {
     // executor's own.
     ~Impl() {
         if (h_cache)
-            cudaFreeHost(h_cache);
+            gpu_free_host(h_cache);
         g_cd_referenced = false;
     }
 };
@@ -1352,10 +1357,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         }
         if (need > im.cache_cap) { // grow-only, pinned so the copies are real DMA
             if (im.h_cache)
-                cudaFreeHost(im.h_cache);
+                gpu_free_host(im.h_cache);
             im.h_cache = nullptr;
             im.cache_cap = 0;
-            if (cudaMallocHost(&im.h_cache, need * sizeof(double)) != cudaSuccess) {
+            if (gpu_malloc_host(&im.h_cache, need * sizeof(double), MemTag::FormCache) != cudaSuccess) {
                 cudaGetLastError();
                 im.h_cache = nullptr;
                 im.cache_off.assign(im.chunks.size(), -1); // no cache: re-form as before
@@ -1692,7 +1697,7 @@ void GpuCompBs::stream_slice(const double* dev, std::size_t lo, std::size_t hi) 
         const std::size_t bytes =
             nf * (sizeof(double*) + sizeof(double) + sizeof(int)) + ng * sizeof(double*) + 5ul * ng * sizeof(int) + 64;
         char* buf = nullptr;
-        check_gpu(cudaMalloc(&buf, bytes), "stream forming descriptors");
+        check_gpu(gpu_malloc(&buf, bytes, MemTag::MatvecWork), "stream forming descriptors");
         char* p = buf;
         auto take = [&p](std::size_t n) {
             char* q = p;
@@ -1726,7 +1731,7 @@ void GpuCompBs::stream_slice(const double* dev, std::size_t lo, std::size_t hi) 
                                                                         /*accumulate=*/1);
         check_gpu(cudaGetLastError(), "form_grouped stream");
         check_gpu(cudaDeviceSynchronize(), "sync stream form");
-        cudaFree(buf);
+        gpu_free(buf);
     }
     // Stacked formings: the region columns that live in this slice.
     std::vector<GpuStackForm> sf;

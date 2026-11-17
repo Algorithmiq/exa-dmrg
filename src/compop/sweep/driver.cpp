@@ -1016,6 +1016,21 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
                      v2[6],
                      v2[7],
                      v2[8]);
+        // [ledger]: the booked allocations by tag (now/peak GiB since the previous line) against
+        // the device memory in use; the difference is what the ledger does not book (the CUDA
+        // context, library handles and their workspaces).
+        const double gib = 1073741824.0;
+        const MemLedgerCell dev = mem_ledger_total(MemKind::Device);
+        std::fprintf(stderr,
+                     "  [ledger] device %.2f GiB booked (peak %.2f) of %.2f in use · %s · pinned %.2f · managed "
+                     "%.2f\n",
+                     dev.now / gib,
+                     dev.peak / gib,
+                     (gpu_total_vram_bytes() - gpu_free_vram_bytes()) / gib,
+                     mem_ledger_summary(MemKind::Device).c_str(),
+                     mem_ledger_total(MemKind::Pinned).now / gib,
+                     mem_ledger_total(MemKind::Managed).now / gib);
+        mem_ledger_reset_peaks();
     }
     if (c.prof)
         c.tim.build += steady_now() - tb0;
@@ -1603,6 +1618,7 @@ double run_dmrg(const FCIDUMP &fd,
     // crowd the matvec pool (free-VRAM check in hydrate_ab_bond).
     const bool ab_device = ab_off && compop_cd_device_mode();
     GpuBondCtx ab_ctx;
+    ab_ctx.set_mem_tag(MemTag::AbRegion);
     compop_ab_ctx_set(&ab_ctx);
     struct AbCtxClear {
         ~AbCtxClear() { compop_ab_ctx_set(nullptr); }
@@ -1902,6 +1918,7 @@ double run_dmrg(const FCIDUMP &fd,
     // cd_window_open, resolved by EVERY GpuBondCtx chain as its last resort (compop_cd_ctx_set
     // below). Cleared on exit so no dangling process-wide pointer survives this run.
     GpuBondCtx cd_ctx;
+    cd_ctx.set_mem_tag(MemTag::CdRegion);
     compop_cd_ctx_set(&cd_ctx);
     struct CdCtxClear {
         ~CdCtxClear() { compop_cd_ctx_set(nullptr); }
@@ -2221,6 +2238,8 @@ double run_dmrg(const FCIDUMP &fd,
     // resident through the intervening Davidson (the adaptive U/V budget sees the
     // reduced free VRAM and sizes down automatically).
     GpuBondCtx g1slot[2];
+    for (GpuBondCtx &g : g1slot)
+        g.set_mem_tag(MemTag::Stash);
     // The on-demand block-P/Q forming uploads the comp side's A/B sources and
     // forms P/Q on the device anyway — keep that upload as a PERSISTENT per-bond
     // ctx and register the freshly formed P/Q blocks in it too, so the matvec
@@ -2233,6 +2252,9 @@ double run_dmrg(const FCIDUMP &fd,
     // Released after each solve; the stale shells are CLEARED then (device data
     // gone — a later consumer must re-form).
     GpuBondCtx formpq_pout, formpq_qout;
+    formpq_ctx.set_mem_tag(MemTag::FormedPQ);
+    formpq_pout.set_mem_tag(MemTag::FormedPQ);
+    formpq_qout.set_mem_tag(MemTag::FormedPQ);
     RenormBlock *formpq_blk = nullptr;
     GpuBondCtx *g1prev = nullptr;
     int g1prevBond = -100, g1fill = 0;

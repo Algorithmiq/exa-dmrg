@@ -497,7 +497,7 @@ void compop_net_probe() {
     const std::size_t sizes[] = {128ul << 10, 2ul << 20, 32ul << 20}; // 1 MB, 16 MB, 256 MB
     for (std::size_t n : sizes) {
         double* buf = nullptr;
-        if (cudaMalloc(&buf, n * sizeof(double)) != cudaSuccess) {
+        if (gpu_malloc(&buf, n * sizeof(double), MemTag::Probe) != cudaSuccess) {
             cudaGetLastError();
             continue;
         }
@@ -524,7 +524,7 @@ void compop_net_probe() {
                          gb * 1e3,
                          gb / t_ar,
                          gb / t_bc);
-        cudaFree(buf);
+        gpu_free(buf);
     }
     g_bcast_bytes = 0.0; // the probe's traffic must not pollute the sweep accounting
     g_bcast_calls = 0;

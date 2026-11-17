@@ -434,6 +434,11 @@ add_executable(test_gpu_resident test_gpu_resident.cpp)
 target_link_libraries(test_gpu_resident PRIVATE compop)  # gpu_resident_batched_gemm now in the compop engine
 add_test(NAME gpu_resident COMMAND test_gpu_resident)
 
+# Memory ledger: tag bookkeeping, and on a GPU the backend's bookings against the device.
+add_executable(test_mem_ledger test_mem_ledger.cpp)
+target_link_libraries(test_mem_ledger PRIVATE compop)
+add_test(NAME mem_ledger COMMAND test_mem_ledger)
+
 # A test's PYTHONPATH extends the one CMake was configured under instead of replacing it:
 # module-based installations (Lmod/EasyBuild) provide numpy, scipy and mpi4py only through
 # PYTHONPATH.

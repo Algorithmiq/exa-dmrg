@@ -47,6 +47,7 @@ add_library(compop STATIC
   src/compop/algebra/dotblocks_build.cpp
   src/compop/algebra/dotblocks_project.cpp
   src/compop/api/session.cpp
+  src/compop/backend/memory.cpp
   src/compop/comm/commledger.cpp
   src/compop/comm/mpi.cpp
   src/compop/comm/mpi_ops.cpp
@@ -109,6 +110,7 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
   target_sources(compop PRIVATE src/compop/backend/gpu/runtime.cpp
+                                src/compop/backend/gpu/alloc.cpp
                                 src/compop/backend/gpu/device.cu
                                 src/compop/backend/gpu/kernels.cu
                                 src/compop/backend/gpu/pool.cu

@@ -30,13 +30,13 @@ void hr_ensure(std::size_t doubles) {
     if (want <= g_hr_cap)
         return;
     if (g_hr_dev)
-        check_gpu(cudaFree(g_hr_dev), "free host-region dev staging");
+        check_gpu(gpu_free(g_hr_dev), "free host-region dev staging");
     if (g_hr_pin) {
-        cudaFreeHost(g_hr_pin);
+        gpu_free_host(g_hr_pin);
         g_hr_pin = nullptr;
     }
-    check_gpu(cudaMalloc(&g_hr_dev, want * sizeof(double)), "alloc host-region dev staging");
-    if (cudaMallocHost(&g_hr_pin, want * sizeof(double)) != cudaSuccess) {
+    check_gpu(gpu_malloc(&g_hr_dev, want * sizeof(double), MemTag::Staging), "alloc host-region dev staging");
+    if (gpu_malloc_host(&g_hr_pin, want * sizeof(double), MemTag::Staging) != cudaSuccess) {
         cudaGetLastError(); // pinned unavailable → copy straight from the caller's pageable buffer
         g_hr_pin = nullptr;
     }
@@ -132,10 +132,11 @@ double* gpu_pinned_stage(std::size_t doubles) {
     if (doubles <= g_stage_cap)
         return g_stage;
     if (g_stage)
-        check_gpu(cudaFreeHost(g_stage), "free pinned stage");
+        check_gpu(gpu_free_host(g_stage), "free pinned stage");
     g_stage = nullptr;
     g_stage_cap = 0;
-    check_gpu(cudaMallocHost(&g_stage, (doubles ? doubles : 1) * sizeof(double)), "alloc pinned stage");
+    check_gpu(gpu_malloc_host(&g_stage, (doubles ? doubles : 1) * sizeof(double), MemTag::Staging),
+              "alloc pinned stage");
     g_stage_cap = doubles;
     return g_stage;
 }
@@ -183,7 +184,7 @@ void ensure_up() {
         return;
     check_gpu(cudaStreamCreateWithFlags(&g_up_stream, cudaStreamNonBlocking), "create upload lane");
     for (int i = 0; i < 2; ++i) {
-        check_gpu(cudaMallocHost(&g_up_buf[i], kUpStage * sizeof(double)), "alloc upload stage");
+        check_gpu(gpu_malloc_host(&g_up_buf[i], kUpStage * sizeof(double), MemTag::Staging), "alloc upload stage");
         check_gpu(cudaEventCreateWithFlags(&g_up_done[i], cudaEventDisableTiming), "create upload event");
         check_gpu(cudaEventRecord(g_up_done[i], g_up_stream), "arm upload event");
     }
@@ -229,7 +230,7 @@ double* gpu_region_scratch_slot(std::size_t n, int slot) {
     if (n > cap) {
         const auto t0 = std::chrono::steady_clock::now();
         if (buf)
-            check_gpu(cudaFree(buf), "free region scratch");
+            check_gpu(gpu_free(buf), "free region scratch");
         buf = nullptr; // the cache is gone — keep the state consistent if the alloc throws
         cap = 0;
         // A new slot takes the largest slab this process has needed so far at once: cudaFree and
@@ -238,7 +239,7 @@ double* gpu_region_scratch_slot(std::size_t n, int slot) {
         g_region_scratch_hwm = std::max(g_region_scratch_hwm, n);
         const std::size_t alloc_n = g_region_scratch_hwm;
         const std::size_t bytes = (alloc_n ? alloc_n : 1) * sizeof(double);
-        const cudaError_t e = cudaMalloc(&buf, bytes);
+        const cudaError_t e = gpu_malloc(&buf, bytes, MemTag::RegionScratch);
         if (e != cudaSuccess) { // report the request against what the device had (as the res pool does)
             std::size_t fr = 0, tt = 0;
             cudaMemGetInfo(&fr, &tt);
@@ -273,7 +274,7 @@ void gpu_region_scratch_trim(std::size_t keep_bytes) {
     for (int sl = 0; sl < kMaxInflight; ++sl) {
         if (!g_region_scratch[sl] || g_region_scratch_cap[sl] * sizeof(double) <= keep_bytes)
             continue;
-        check_gpu(cudaFree(g_region_scratch[sl]), "free region scratch (trim)");
+        check_gpu(gpu_free(g_region_scratch[sl]), "free region scratch (trim)");
         g_region_scratch[sl] = nullptr;
         g_region_scratch_cap[sl] = 0;
     }

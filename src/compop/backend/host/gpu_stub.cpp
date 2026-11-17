@@ -233,6 +233,7 @@ bool GpuBondCtx::empty() const {
 void GpuBondCtx::release_buffer() {}
 void GpuBondCtx::park() {}
 void GpuBondCtx::unpark() {}
+void GpuBondCtx::set_mem_tag(MemTag) {}
 bool GpuBondCtx::parked() const {
     return false;
 }

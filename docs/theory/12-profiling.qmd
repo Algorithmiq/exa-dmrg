@@ -52,6 +52,11 @@ After every sweep the engine prints one block containing:
   pool peak and the free-VRAM trajectory.
 - **`[vram2]`** — the device residents *outside* the matvec pool: the formed $P/Q$ buffers,
   the A/B stash, the region scratch and the pinned host staging (chapters 8–11).
+- **`[ledger]`** — every device allocation the engine makes, booked by purpose (operator
+  pool, forming window, matvec buffers, executor pool, scratch, stash, cre/des and A/B regions,
+  formed $P/Q$, Davidson, dense batches, staging and more), as held now and as the peak since
+  the previous line, against the device memory in use. The difference is what the engine does
+  not allocate itself: the CUDA context and the library handles with their workspaces.
 - **`[pqform]`** — the price of mode B: the forming time spent this sweep and the volume of
   stored $P/Q$ it avoided (chapter 5).
 - **`[bondT]`** — per-bond phase timings, printed as the sweep proceeds (so a run killed by

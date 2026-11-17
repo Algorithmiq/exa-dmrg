@@ -53,14 +53,14 @@ __global__ void precond_kernel(double* t, const double* r, const double* diag, d
 struct DevBufD {
     double* p = nullptr;
     explicit DevBufD(std::size_t n) {
-        if (cudaMalloc(&p, n * sizeof(double)) != cudaSuccess) {
+        if (gpu_malloc(&p, n * sizeof(double), MemTag::Davidson) != cudaSuccess) {
             cudaGetLastError();
             throw std::runtime_error("gpu_davidson: cudaMalloc failed (VRAM)");
         }
     }
     ~DevBufD() {
         if (p)
-            cudaFree(p);
+            gpu_free(p);
     }
     DevBufD(const DevBufD&) = delete;
     DevBufD& operator=(const DevBufD&) = delete;
@@ -74,7 +74,7 @@ struct DevGrowBufD {
     std::size_t rows = 0, cap = 0;                      // capacity in columns
     std::size_t maxcols = static_cast<std::size_t>(-1); // growth never allocates beyond this
     DevGrowBufD(std::size_t n, std::size_t cols0) : rows(n) {
-        if (cudaMalloc(&p, rows * cols0 * sizeof(double)) != cudaSuccess) {
+        if (gpu_malloc(&p, rows * cols0 * sizeof(double), MemTag::Davidson) != cudaSuccess) {
             cudaGetLastError();
             throw std::runtime_error("gpu_davidson: cudaMalloc failed (VRAM)");
         }
@@ -82,7 +82,7 @@ struct DevGrowBufD {
     }
     ~DevGrowBufD() {
         if (p)
-            cudaFree(p);
+            gpu_free(p);
     }
     DevGrowBufD(const DevGrowBufD&) = delete;
     DevGrowBufD& operator=(const DevGrowBufD&) = delete;
@@ -95,7 +95,7 @@ struct DevGrowBufD {
         if (want > maxcols)
             want = cols > maxcols ? cols : maxcols;
         double* np = nullptr;
-        while (cudaMalloc(&np, rows * want * sizeof(double)) != cudaSuccess) {
+        while (gpu_malloc(&np, rows * want * sizeof(double), MemTag::Davidson) != cudaSuccess) {
             cudaGetLastError();
             if (want == cols)
                 return false;
@@ -103,10 +103,10 @@ struct DevGrowBufD {
         }
         if (live && cudaMemcpy(np, p, rows * live * sizeof(double), cudaMemcpyDeviceToDevice) != cudaSuccess) {
             cudaGetLastError();
-            cudaFree(np);
+            gpu_free(np);
             return false;
         }
-        cudaFree(p);
+        gpu_free(p);
         p = np;
         cap = want;
         return true;

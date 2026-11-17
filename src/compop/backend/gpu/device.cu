@@ -79,13 +79,13 @@ double gpu_pinned_h2d_gbs() {
     constexpr std::size_t kProbe = std::size_t{64} << 20; // bytes
     void* h = nullptr;
     double* d = nullptr;
-    if (cudaMallocHost(&h, kProbe) != cudaSuccess) {
+    if (gpu_malloc_host(&h, kProbe, MemTag::Probe) != cudaSuccess) {
         cudaGetLastError();
         return rate;
     }
-    if (cudaMalloc(&d, kProbe) != cudaSuccess) {
+    if (gpu_malloc(&d, kProbe, MemTag::Probe) != cudaSuccess) {
         cudaGetLastError();
-        cudaFreeHost(h);
+        gpu_free_host(h);
         return rate;
     }
     std::memset(h, 0, kProbe);
@@ -98,8 +98,8 @@ double gpu_pinned_h2d_gbs() {
     cudaStreamSynchronize(0);
     const double dt = gemm_now() - t0;
     cudaGetLastError();
-    cudaFree(d);
-    cudaFreeHost(h);
+    gpu_free(d);
+    gpu_free_host(h);
     if (dt > 0)
         rate = kReps * static_cast<double>(kProbe) / dt / 1e9;
     return rate;
@@ -138,16 +138,16 @@ bool gpu_eigh(int n, const double* a, double* w, double* v) {
     const std::size_t nn = static_cast<std::size_t>(n) * n;
     if (nn > g_eig_cap) {
         if (g_eig_a)
-            check_gpu(cudaFree(g_eig_a), "free eig a");
+            check_gpu(gpu_free(g_eig_a), "free eig a");
         if (g_eig_w)
-            check_gpu(cudaFree(g_eig_w), "free eig w");
+            check_gpu(gpu_free(g_eig_w), "free eig w");
         if (g_eig_info)
-            check_gpu(cudaFree(g_eig_info), "free eig info");
+            check_gpu(gpu_free(g_eig_info), "free eig info");
         g_eig_a = nullptr;
         g_eig_cap = 0;
-        check_gpu(cudaMalloc(&g_eig_a, nn * sizeof(double)), "alloc eig a");
-        check_gpu(cudaMalloc(&g_eig_w, static_cast<std::size_t>(n) * sizeof(double)), "alloc eig w");
-        check_gpu(cudaMalloc(&g_eig_info, sizeof(int)), "alloc eig info");
+        check_gpu(gpu_malloc(&g_eig_a, nn * sizeof(double), MemTag::Dense), "alloc eig a");
+        check_gpu(gpu_malloc(&g_eig_w, static_cast<std::size_t>(n) * sizeof(double), MemTag::Dense), "alloc eig w");
+        check_gpu(gpu_malloc(&g_eig_info, sizeof(int), MemTag::Dense), "alloc eig info");
         g_eig_cap = nn;
     }
     check_gpu(cudaMemcpy(g_eig_a, a, nn * sizeof(double), cudaMemcpyHostToDevice), "eig upload");
@@ -164,10 +164,11 @@ bool gpu_eigh(int n, const double* a, double* w, double* v) {
         return false;
     if (static_cast<std::size_t>(lwork) > g_eig_wcap) {
         if (g_eig_work)
-            check_gpu(cudaFree(g_eig_work), "free eig work");
+            check_gpu(gpu_free(g_eig_work), "free eig work");
         g_eig_work = nullptr;
         g_eig_wcap = 0;
-        check_gpu(cudaMalloc(&g_eig_work, static_cast<std::size_t>(lwork) * sizeof(double)), "alloc eig work");
+        check_gpu(gpu_malloc(&g_eig_work, static_cast<std::size_t>(lwork) * sizeof(double), MemTag::Dense),
+                  "alloc eig work");
         g_eig_wcap = static_cast<std::size_t>(lwork);
     }
     if (cusolverDnDsyevd(g_eig_handle,

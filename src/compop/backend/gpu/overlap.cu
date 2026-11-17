@@ -17,10 +17,11 @@ struct DevBuf {
         if (want <= n)
             return;
         if (p)
-            cudaFree(p);
+            gpu_free(p);
         p = nullptr;
         n = 0;
-        check_gpu(cudaMalloc(&p, std::max<std::size_t>(want, 1) * sizeof(double)), "cudaMalloc (overlap)");
+        check_gpu(gpu_malloc(&p, std::max<std::size_t>(want, 1) * sizeof(double), MemTag::Overlap),
+                  "cudaMalloc (overlap)");
         n = want;
     }
     DevBuf() = default;
@@ -28,7 +29,7 @@ struct DevBuf {
     DevBuf& operator=(const DevBuf&) = delete;
     ~DevBuf() {
         if (p)
-            cudaFree(p);
+            gpu_free(p);
     }
 };
 

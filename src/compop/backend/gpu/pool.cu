@@ -40,21 +40,21 @@ struct BgSlot {
     void* p = nullptr;
     std::size_t cap = 0;
 };
-// Resident-batch pool (gpu_resident_batched_gemm): 0=d_op (uploaded-once distinct operator blocks),
-// 1=d_res (GEMM result blocks), 2/3/4 = A/B/C device-pointer arrays, 5=d_out (weighted-reduction
-// output pool), 6=red src ptrs, 7=red group dsts, 8=red group meta, 9=red weight,
-// 10=red transpose, 11=red rows, 12=red cols. Grow-only, reused across calls.
-// 13-18 = the block-dot descriptors (operator pointers, specs, weights, transpose flags,
-// slot starts, outputs).
+// Resident-executor pool, grow-only and reused across calls: 0 = d_op (uploaded-once distinct
+// operator blocks), 1 = d_res (GEMM results), 2/3/4 = A/B/C pointer arrays, 5 = d_out (reduction
+// outputs), 6 = reduction descriptors / keep source pointers, 7-8 = keep metadata, 9 unused,
+// 10-12 = stack-gather descriptors, 13-18 = descriptors shared by the transposed reduction, the
+// keep prefix, block dots, stack_add and the stack scatter. The shared slots are safe because every
+// user uploads synchronously on the default stream.
 BgSlot g_res[19];
 
 void* res_get(int slot, std::size_t bytes) {
     BgSlot& s = g_res[slot];
     if (bytes > s.cap) {
-        cudaFree(s.p);
+        gpu_free(s.p);
         // Report slot + requested size: slot 1 = d_res (facs+P1+M), 5 = d_out (renorm output),
         // 2/3/4 = device-pointer arrays — so an OOM says WHICH pool overflowed and HOW big.
-        const cudaError_t e = cudaMalloc(&s.p, bytes ? bytes : 1);
+        const cudaError_t e = gpu_malloc(&s.p, bytes ? bytes : 1, MemTag::ExecPool);
         if (e != cudaSuccess) {
             std::size_t fr = 0, tt = 0;
             cudaMemGetInfo(&fr, &tt);
@@ -85,7 +85,7 @@ using namespace detail;
 void gpu_res_release_buffers() {
     for (BgSlot& s : g_res) {
         if (s.p)
-            cudaFree(s.p);
+            gpu_free(s.p);
         s.p = nullptr;
         s.cap = 0;
     }
