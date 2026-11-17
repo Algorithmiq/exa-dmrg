@@ -53,7 +53,9 @@ point-group symmetry (``orbsym`` / ``wfnsym``)   ignored, warned once per run
 MPS restart across macroiterations               ``mps_restart = True`` (off by
                                                  default — it can move a converged
                                                  energy on a trapping cell)
-S²-adapted (SU(2)) solve                         never: SZ only, ⟨S²⟩ is *measured*
+S²-adapted (SU(2)) solve                         ``sym='su2'``, ``spin`` = 2S; no
+                                                 reordering, noise, CI guess or
+                                                 MPS export yet
 running without a GPU                            unsupported
 ===============================================  ==================================
 
@@ -473,7 +475,7 @@ class DMRGCI(lib.StreamObject):
         log.info("******** %s ********", self.__class__)
         log.info(
             "backend = in-process _dmrg_qops (%s, %s, two-site)",
-            "CPU" if self.spin_adapted else "GPU",
+            "GPU" if self.gpu else "CPU",
             "SU(2)" if self.spin_adapted else "SZ",
         )
         log.info(

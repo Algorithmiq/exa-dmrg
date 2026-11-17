@@ -767,9 +767,10 @@ NB_MODULE(_dmrg_qops, m) {
             "set_checkpoint",
             [](QopsSession& s, const std::string& dir) { s.set_checkpoint(dir); },
             nb::arg("dir"),
-            "Checkpoints for the runs that follow: after every backward half of a solving sweep, "
-            "rank 0 saves the isometries to `dir` as save_isometries() does (trial_isometries() "
-            "continues from them). An empty string turns them off.")
+            "Checkpoints for the runs that follow: after every half of a solving sweep, rank 0 saves "
+            "the isometries that half produced to `dir` (the system isometries after a forward half, "
+            "the environment isometries after a backward one; trial_isometries() continues from "
+            "either). An empty string turns them off.")
         .def(
             "trial_isometries",
             [](QopsSession& s,

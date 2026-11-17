@@ -23,8 +23,7 @@ void write_renorm_block(std::ostream& os, const RenormBlock& rb);
 RenormBlock read_renorm_block(std::istream& is);
 
 // Lower-level block-sparse operator I/O (the building block; also used for BlockC slices).
-// Compact-shell operators (vrows/vcols set) are NOT serializable and are rejected with a throw —
-// shells exist only in per-bond transients, never in paged blocks.
+// A compact-shell operator (vrows/vcols set) is written with its row and column extents.
 void write_bsop(std::ostream& os, const BlockSparseOp& op);
 BlockSparseOp read_bsop(std::istream& is);
 // Streams one operator written by write_bsop without building it: for each block x,

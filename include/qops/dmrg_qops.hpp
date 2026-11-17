@@ -76,8 +76,9 @@ struct QopsOptions {
                              // σ-Allreduce); a 1-rank communicator reproduces the serial
                              // behaviour bit-identically. PER-RANK field.
     std::string scratch_dir; // OOC scratch root; empty = default (DMRG_QOPS_SCRATCH / TMPDIR / cwd)
-    // After every backward half rank 0 saves the environment isometries here (write_isometry_dir,
-    // the format trial_isometries() reads); empty = no checkpoints. PER-RANK field.
+    // After every half of a solving sweep rank 0 saves the isometries that half produced here (the
+    // system isometries after a forward half, the environment isometries after a backward one;
+    // write_isometry_dir, the format trial_isometries() reads); empty = no checkpoints. PER-RANK.
     std::string checkpoint_dir;
     // All remaining tuning knobs (forming/chunk budgets, Davidson cap, debug switches …), one
     // trivially-copyable struct. Defaults to the environment-variable values (see config.hpp) so

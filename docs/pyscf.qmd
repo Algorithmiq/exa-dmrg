@@ -79,10 +79,11 @@ A stray or missing `restore(1)` changes the Hamiltonian rather than raising, so 
 *one* closed-shell system through both drivers and requires the same energy (agreement 2.0e-14).
 Packed blocks arriving on the UHF path, and wrong block counts, are rejected explicitly.
 
-Because the engine is **SZ**, a *restricted* CASSCF here is not spin-adapted either: it targets
-$(N, 2S_z)$ and can in principle land on a spin-contaminated solution an SU(2) code could not.
-That is why `spin_square` is wired to a real measurement rather than to dmrgscf's exact
-$S(S+1)$ — $\langle \hat S^2\rangle$ is a **result to check**, not a known constant.
+With the default `sym='u1'` the engine is **SZ**, so a *restricted* CASSCF is not spin-adapted
+either: it targets $(N, 2S_z)$ and can in principle land on a spin-contaminated solution an SU(2)
+code could not. That is why `spin_square` is wired to a real measurement rather than to dmrgscf's
+exact $S(S+1)$ — $\langle \hat S^2\rangle$ is a **result to check**, not a known constant.
+`sym='su2'` runs the spin-adapted solve, with `spin` as $2S$.
 
 ## The `fcisolver` contract
 
@@ -883,7 +884,7 @@ Deliberately out, all by design:
 | dmrgscf's `fullrestart` | not implemented | that restarts from block2's MPS **files**; `export_isometries()` hands them to Python, but there is no portable on-disk format in C++ |
 | `noise` | supported | per-sweep schedule, @sec-noise — deterministic (no RNG), so bit-reproducibility survives |
 | `twodot_to_onedot` | n/a | two-site only |
-| S²-adapted (SU(2)) solve | never | SZ only — $\langle \hat S^2\rangle$ is *measured*, not imposed |
+| S²-adapted (SU(2)) solve | supported, `sym='su2'` | `spin` is $2S$; orbital reordering, noise, CI guesses and MPS export are U(1) only |
 | running without a GPU | unsupported | GPU-only by design |
 
 ## Validation

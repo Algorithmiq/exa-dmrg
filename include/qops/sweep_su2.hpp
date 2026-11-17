@@ -42,7 +42,8 @@ struct MeasureHook;
 struct SU2SweepOptions {
     int max_bond = 0; // multiplets kept per decimation
     int n_sweeps = 1;
-    double e_conv = 0.0;       // stop when two consecutive sweep minima agree to this (0 = off)
+    double e_conv = 0.0;       // stop when both directions' sweep minima agree with the previous sweep
+                               // of the same direction to this (0 = off)
     int e_conv_min_sweeps = 0; // sweeps to run before e_conv may fire (see QopsOptions)
     int warmup_cap = 0;        // multiplets kept by the warm-up's block-Hamiltonian truncation (0 = max_bond)
     double dav_rtol = 1e-7;    // Davidson residual threshold
