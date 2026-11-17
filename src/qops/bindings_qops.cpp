@@ -6,6 +6,7 @@
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -876,8 +877,8 @@ NB_MODULE(_dmrg_qops, m) {
                     nb::gil_scoped_release rel;
                     I = s.mutual_information(spin_orbital);
                 }
-                const std::size_t n =
-                    spin_orbital ? 2 * static_cast<std::size_t>(s.rdms().K) : static_cast<std::size_t>(s.rdms().K);
+                // I is n x n; its size gives n without another measurement pass
+                const auto n = static_cast<std::size_t>(std::llround(std::sqrt(static_cast<double>(I.size()))));
                 double* buf = new double[I.size()];
                 std::copy(I.begin(), I.end(), buf);
                 nb::capsule owner(buf, [](void* p) noexcept { delete[] (double*)p; });
