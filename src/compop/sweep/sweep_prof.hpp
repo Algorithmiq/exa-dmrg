@@ -61,6 +61,9 @@ std::size_t dbv_doubles(const DotBlockVec& v);
 // components) and the minimum free VRAM seen — the figures a projection to a larger system scales.
 void sweep_vram2_note(const double mb[9]);
 void sweep_vram2_report_and_reset();
+// The memory ledger's device peaks per bond phase over the sweep (rank 0 prints), then a fresh
+// start.
+void sweep_ledger_phase_report();
 
 // Arrival probe (profiling, several ranks): every rank times the steps between the prediction's
 // share, the last collective all ranks leave together, and the next bond's P/Q forming vote, the

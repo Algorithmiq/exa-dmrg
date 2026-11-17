@@ -1,4 +1,5 @@
 #include "compop/sweep/sweep_su2.hpp"
+#include "compop/backend/memory.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -762,12 +763,14 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
     // decimate the sys side of bond b and grow L[b]; return the isometry
     auto grow_sys = [&](int b, const DotBlockVec& psi, const SU2Heff& h, double* dw) {
         CProfScope _t("su2/decimate+grow");
+        mem_ledger_phase(MemPhase::Decimate);
         const BlockC C = decimate_su2(psi, h.cbL, Lof(b).secs, true, max_bond, dw);
         std::vector<int> orbs;
         for (int q = 0; q <= b; ++q)
             orbs.push_back(q);
         // out of core the source block L[b-1] is on the pager: it leaves host memory as soon as the
         // device holds its operators, so it and the grown block do not coexist on the host
+        mem_ledger_phase(MemPhase::Grow);
         L[static_cast<std::size_t>(b)] = grow_to(Lof(b), b, orbs, true, &C, [&] { freeL(b - 1); });
         CL[static_cast<std::size_t>(b)] = C;
         saveL(b);
@@ -775,10 +778,12 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
     };
     auto grow_env = [&](int b, const DotBlockVec& psi, const SU2Heff& h, double* dw) {
         CProfScope _t("su2/decimate+grow");
+        mem_ledger_phase(MemPhase::Decimate);
         const BlockC C = decimate_su2(psi, h.cbR, Rof(b).secs, false, max_bond, dw);
         std::vector<int> orbs;
         for (int q = b + 1; q < K; ++q)
             orbs.push_back(q);
+        mem_ledger_phase(MemPhase::Grow);
         R[static_cast<std::size_t>(b + 1)] = grow_to(Rof(b), b + 1, orbs, false, &C, [&] { freeR(b + 2); });
         CR[static_cast<std::size_t>(b + 1)] = C;
         saveR(b + 1);
@@ -802,6 +807,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
                 meter.bond(Lb, Rb);
             // the bond's block sizes, taken now: out of core the grow below releases its source block
             const int l_mult = Lb.dim(), l_states = states_of(Lb), r_mult = Rb.dim(), r_states = states_of(Rb);
+            mem_ledger_phase(MemPhase::Matvec);
             const std::unique_ptr<SU2Heff> hptr = take_heff(Lb, b, Rb);
             const SU2Heff& h = *hptr;
             DotBlockVec psi;
@@ -823,6 +829,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
                     const BlockC& Ce = CR[static_cast<std::size_t>(b + 2)]; // R[b+2] = (b+2) ⊗ R[b+3]
                     if (!Ce.empty() && b + 2 < K - 1) {
                         next_h.reset(new SU2Heff(heff(ensureL(b), b + 1, Rof(b + 1), b + 2)));
+                        mem_ledger_phase(MemPhase::Predict);
                         CProfScope _t("su2/predict");
                         guess = predict_forward_su2(psi, h, C, Ce, *next_h);
                     }
@@ -834,6 +841,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
                     const BlockC& Cs = CL[static_cast<std::size_t>(b - 1)]; // L[b-1] = L[b-2] ⊗ (b-1)
                     if (!Cs.empty() && b - 1 > 0) {
                         next_h.reset(new SU2Heff(heff(Lof(b - 1), b - 1, ensureR(b + 1), b)));
+                        mem_ledger_phase(MemPhase::Predict);
                         CProfScope _t("su2/predict");
                         guess = predict_backward_su2(psi, h, C, Cs, *next_h);
                     }
@@ -895,6 +903,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
                           o.n_sweeps,
                           forward ? "forward" : "backward");
             meter.summary(label);
+            sweep_ledger_phase_report();
         }
         // Each direction against its own predecessor, and BOTH must have settled —
         // consecutive halves end at opposite chain ends, whose bond-energy floors differ, and
@@ -948,6 +957,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, const SU2S
             const RenormBlock& Rb = Rof(b);
             if (o.summary)
                 meter.bond(Lb, Rb);
+            mem_ledger_phase(MemPhase::Matvec);
             const std::unique_ptr<SU2Heff> hptr = take_heff(Lb, b, Rb);
             const SU2Heff& h = *hptr;
             DotBlockVec psi;

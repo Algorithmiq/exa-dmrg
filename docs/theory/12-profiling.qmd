@@ -57,6 +57,9 @@ After every sweep the engine prints one block containing:
   formed $P/Q$, Davidson, dense batches, staging and more), as held now and as the peak since
   the previous line, against the device memory in use. The difference is what the engine does
   not allocate itself: the CUDA context and the library handles with their workspaces.
+- **`[ledger-phase]`** — at the end of a sweep, the largest device total of each bond phase
+  (hydrate, P/Q forming, complementary S, matvec setup, Davidson, decimation, measurement,
+  growth, prediction, warm-up) over the sweep, with the largest amount each tag held in it.
 - **`[pqform]`** — the price of mode B: the forming time spent this sweep and the volume of
   stored $P/Q$ it avoided (chapter 5).
 - **`[bondT]`** — per-bond phase timings, printed as the sweep proceeds (so a run killed by

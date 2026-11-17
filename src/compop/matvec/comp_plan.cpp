@@ -2,6 +2,7 @@
 // block-sparse GEMM plan with operator dedup, U/V chunking and device-forming wiring),
 // the lazy per-bond executor build (ensure_gpu_bs) and the device-Davidson entry.
 // The CPU executor family (the bit-exact reference) lives in comp.cpp.
+#include "compop/backend/memory.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/heff/comp.hpp"
 
@@ -216,6 +217,7 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
         const int n = bsplan_->total_psi;
         std::vector<double> pdiag = pack_psi(*bsplan_, diag);
         std::vector<double> ppsi = pack_psi(*bsplan_, psi);
+        mem_ledger_phase(MemPhase::Davidson);
         const double e =
             gpu_davidson_ground(*gpu_bs_, n, pdiag.data(), ppsi.data(), max_it, dav_maxdim_cfg(), rtol, diag_partial);
         psi = unpack_sig(*bsplan_, ppsi);

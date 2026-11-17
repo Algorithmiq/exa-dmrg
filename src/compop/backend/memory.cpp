@@ -32,10 +32,34 @@ const char* const kTagNames[kTags] = {
     "probe",
 };
 const char* const kKindNames[kKinds] = {"device", "pinned", "managed"};
+constexpr int kPhases = static_cast<int>(MemPhase::Count);
+const char* const kPhaseNames[kPhases] = {
+    "hydrate",
+    "formpq",
+    "comps",
+    "matvec",
+    "davidson",
+    "decimate",
+    "measure",
+    "grow",
+    "predict",
+    "warmup",
+};
 
 std::mutex g_mtx;
 MemLedgerCell g_cell[kKinds][kTags];
 MemLedgerCell g_total[kKinds];
+int g_phase = static_cast<int>(MemPhase::Hydrate);
+std::size_t g_phase_peak[kPhases][kKinds];
+std::size_t g_phase_tag_peak[kPhases][kKinds][kTags];
+
+// Raise the current phase's peaks to what is held now (caller holds the lock).
+void note_phase(int kind, int tag) {
+    std::size_t& p = g_phase_peak[g_phase][kind];
+    p = std::max(p, g_total[kind].now);
+    std::size_t& q = g_phase_tag_peak[g_phase][kind][tag];
+    q = std::max(q, g_cell[kind][tag].now);
+}
 
 } // namespace
 
@@ -47,6 +71,10 @@ const char* mem_kind_name(MemKind kind) {
     return kKindNames[static_cast<int>(kind)];
 }
 
+const char* mem_phase_name(MemPhase phase) {
+    return kPhaseNames[static_cast<int>(phase)];
+}
+
 void mem_ledger_add(MemTag tag, MemKind kind, std::size_t bytes) {
     const std::lock_guard<std::mutex> lock(g_mtx);
     MemLedgerCell& c = g_cell[static_cast<int>(kind)][static_cast<int>(tag)];
@@ -55,6 +83,7 @@ void mem_ledger_add(MemTag tag, MemKind kind, std::size_t bytes) {
     c.peak = std::max(c.peak, c.now);
     t.now += bytes;
     t.peak = std::max(t.peak, t.now);
+    note_phase(static_cast<int>(kind), static_cast<int>(tag));
 }
 
 void mem_ledger_sub(MemTag tag, MemKind kind, std::size_t bytes) {
@@ -100,6 +129,57 @@ std::string mem_ledger_summary(MemKind kind) {
                       c.now / 1073741824.0,
                       c.peak / 1073741824.0);
         s += buf;
+    }
+    return s;
+}
+
+void mem_ledger_phase(MemPhase phase) {
+    const std::lock_guard<std::mutex> lock(g_mtx);
+    g_phase = static_cast<int>(phase);
+    for (int k = 0; k < kKinds; ++k)
+        for (int t = 0; t < kTags; ++t)
+            note_phase(k, t);
+}
+
+std::size_t mem_ledger_phase_peak(MemPhase phase, MemKind kind) {
+    const std::lock_guard<std::mutex> lock(g_mtx);
+    return g_phase_peak[static_cast<int>(phase)][static_cast<int>(kind)];
+}
+
+std::size_t mem_ledger_phase_tag_peak(MemPhase phase, MemTag tag, MemKind kind) {
+    const std::lock_guard<std::mutex> lock(g_mtx);
+    return g_phase_tag_peak[static_cast<int>(phase)][static_cast<int>(kind)][static_cast<int>(tag)];
+}
+
+void mem_ledger_reset_phase_peaks() {
+    const std::lock_guard<std::mutex> lock(g_mtx);
+    for (int ph = 0; ph < kPhases; ++ph)
+        for (int k = 0; k < kKinds; ++k) {
+            g_phase_peak[ph][k] = 0;
+            for (int t = 0; t < kTags; ++t)
+                g_phase_tag_peak[ph][k][t] = 0;
+        }
+    for (int k = 0; k < kKinds; ++k)
+        for (int t = 0; t < kTags; ++t)
+            note_phase(k, t);
+}
+
+std::string mem_ledger_phase_table(MemKind kind) {
+    const std::lock_guard<std::mutex> lock(g_mtx);
+    const int k = static_cast<int>(kind);
+    std::string s;
+    char buf[64];
+    for (int ph = 0; ph < kPhases; ++ph) {
+        if (g_phase_peak[ph][k] == 0)
+            continue;
+        std::snprintf(buf, sizeof buf, "%-9s %6.2f |", kPhaseNames[ph], g_phase_peak[ph][k] / 1073741824.0);
+        s += buf;
+        for (int t = 0; t < kTags; ++t)
+            if (g_phase_tag_peak[ph][k][t]) {
+                std::snprintf(buf, sizeof buf, " %s %.2f", kTagNames[t], g_phase_tag_peak[ph][k][t] / 1073741824.0);
+                s += buf;
+            }
+        s += "\n";
     }
     return s;
 }

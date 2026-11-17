@@ -1,4 +1,5 @@
 #include "compop/sweep/driver.hpp"
+#include "compop/backend/memory.hpp"
 
 #include "compop/sweep/solver_internal.hpp"
 #include "compop/util/malloc_compat.hpp"
@@ -817,6 +818,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // row (build/formPQ).
     {
         CProfScope _fpq("build/formPQ");
+        mem_ledger_phase(MemPhase::FormPQ);
         double _fpq0[5] = {0, 0, 0, 0, 0}, _fpqf0 = 0;
         if (c.prof) {
             gpu_res_prof_seconds(_fpq0);
@@ -877,6 +879,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // sources against it): a hydration issued asynchronously at the top of the bond is completed
     // now, after the P/Q forming it ran beside.
     compop_hydrate_cd_wait();
+    mem_ledger_phase(MemPhase::CompS);
     CompH fh = build_comp(Lb, b, Rb, b + 1, c.ints, c.n_elec, c.two_sz, sys_normal, c.comp_shell, g1ok);
     if (c.prof) {
         double _cs1[5];
@@ -935,6 +938,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         std::fprintf(stderr, "  fh ops   %6.0f MB   [sys %.0f · env %.0f MB]\n", MB(fs + fe), MB(fs), MB(fe));
     }
     CompBatched plan; // built once per bond, reused across Davidson iterations
+    mem_ledger_phase(MemPhase::Matvec);
     plan.build(std::move(fh));
     if (c.prof)
         rss_mark();
@@ -1959,6 +1963,7 @@ double run_dmrg(const FCIDUMP &fd,
     if (prof)
         take_snap(snap_run0);
 
+    mem_ledger_phase(MemPhase::Warmup);
     // Warm-up: build all right blocks by growing leftward from {K-1}, capping
     // each freshly grown (4*M) block back to M via the block-Hamiltonian
     // low-energy basis. This keeps the warm-up O(M) instead of the intractable
@@ -2498,6 +2503,7 @@ double run_dmrg(const FCIDUMP &fd,
             tim.meas_hyd += now() - m0;
         {
             RssPhase _mb("measure/bond");
+            mem_ledger_phase(MemPhase::Measure);
             measure->bond(psiBv, Lb, Rb, b, cs);
         } // named for the crash report
         if (b <= K - 3)
@@ -2648,6 +2654,7 @@ double run_dmrg(const FCIDUMP &fd,
                 bond_dw = std::numeric_limits<double>::quiet_NaN(); // set by this
                                                                     // bond's decimation
                 rss_set_bond(b);
+                mem_ledger_phase(MemPhase::Hydrate);
                 bond_e = std::numeric_limits<double>::quiet_NaN(); // set by this bond's
                                                                    // solve
                 const BondSnap bsnap = bond_snap();
@@ -2722,6 +2729,7 @@ double run_dmrg(const FCIDUMP &fd,
                     // complete values (foreign stubs are skipped defensively); the mix
                     // allreduces across ranks.
                     rss_phase_push("decimate");
+                    mem_ledger_phase(MemPhase::Decimate);
                     NoiseSource ns;
                     if (noise_lam > 0.0)
                         noise_ops(ensureL(b - 1), ns, noise_lam);
@@ -2740,6 +2748,7 @@ double run_dmrg(const FCIDUMP &fd,
                     // project Cᵀ·O·C per operator (no dense 4M materialization). On the
                     // GPU when use_gpu, else CPU — bit-faithful.
                     rss_phase_push("grow");
+                    mem_ledger_phase(MemPhase::Grow);
                     compop_purge_block_keys(Lblk[b]); // the prior sweep's block dies on assignment below
                     if (use_gpu) {
                         // Reference Lblk[b-1]'s resident A,B (if the previous grow stashed
@@ -2833,6 +2842,7 @@ double run_dmrg(const FCIDUMP &fd,
                 }
                 const double tp0 = prof ? now() : 0;
                 rss_phase_push("predict");
+                mem_ledger_phase(MemPhase::Predict);
                 // White wavefunction transformation: project the converged Ψ into the
                 // next bond's basis as a near-exact Davidson guess (block-sparse;
                 // harmless if wrong — Davidson reconverges). The untruncated chain
@@ -2922,6 +2932,7 @@ double run_dmrg(const FCIDUMP &fd,
             for (int b = K - 2; b >= 0; --b) {
                 bond_dw = std::numeric_limits<double>::quiet_NaN();
                 rss_set_bond(b);
+                mem_ledger_phase(MemPhase::Hydrate);
                 bond_e = std::numeric_limits<double>::quiet_NaN();
                 const BondSnap bsnap = bond_snap();
                 if (predBv.empty() && (!frozen || b == K - 2))
@@ -2971,6 +2982,7 @@ double run_dmrg(const FCIDUMP &fd,
                     // Perturbative noise, env mirror: the CONSUMED right block's owned
                     // channels (see the forward loop).
                     rss_phase_push("decimate");
+                    mem_ledger_phase(MemPhase::Decimate);
                     NoiseSource ns;
                     if (noise_lam > 0.0)
                         noise_ops(ensureR(b + 2), ns, noise_lam);
@@ -2986,6 +2998,7 @@ double run_dmrg(const FCIDUMP &fd,
                     // b+1, project Cᵀ·O·C per operator. On the GPU when use_gpu, else CPU
                     // — bit-faithful to grow_renorm_left_bs.
                     rss_phase_push("grow");
+                    mem_ledger_phase(MemPhase::Grow);
                     compop_purge_block_keys(Rblk[b + 1]); // the prior sweep's block dies on assignment below
                     if (use_gpu) {
                         // X = Rblk[b+2] (the previous backward grow's output). Reference
@@ -3052,6 +3065,7 @@ double run_dmrg(const FCIDUMP &fd,
                 }
                 const double tp0 = prof ? now() : 0;
                 rss_phase_push("predict");
+                mem_ledger_phase(MemPhase::Predict);
                 // White wavefunction transformation (backward): block-sparse near-exact
                 // Davidson guess. Mirror of the forward case — identity isometries at
                 // the untruncated chain edges, for the optimizer too (see the forward

@@ -31,8 +31,24 @@ enum class MemTag : int {
 
 enum class MemKind : int { Device, Pinned, Managed, Count };
 
+// The phases of a bond, in sweep order; the ledger keeps the peaks of each.
+enum class MemPhase : int {
+    Hydrate,  // A/B window, cre/des region, block loads
+    FormPQ,   // complementary P/Q forming
+    CompS,    // complementary S completion
+    Matvec,   // host plan and the matvec executor's construction
+    Davidson, // the Krylov solve
+    Decimate, // density matrix, noise, eigensolve
+    Measure,  // per-bond measurements
+    Grow,     // renormalization of the grown block
+    Predict,  // White prediction and saves
+    Warmup,   // the warm-up sweep
+    Count
+};
+
 const char* mem_tag_name(MemTag tag);
 const char* mem_kind_name(MemKind kind);
+const char* mem_phase_name(MemPhase phase);
 
 void mem_ledger_add(MemTag tag, MemKind kind, std::size_t bytes);
 void mem_ledger_sub(MemTag tag, MemKind kind, std::size_t bytes);
@@ -47,5 +63,16 @@ MemLedgerCell mem_ledger_total(MemKind kind);
 void mem_ledger_reset_peaks();
 // "tag now/peak ..." for every tag of `kind` that holds or held bytes, in GiB.
 std::string mem_ledger_summary(MemKind kind);
+
+// Enter a phase: the bytes held now and everything booked until the next phase count toward its
+// peaks.
+void mem_ledger_phase(MemPhase phase);
+// The largest simultaneous total of `kind` while `phase` was current, and the largest amount of
+// one tag, since the last phase reset.
+std::size_t mem_ledger_phase_peak(MemPhase phase, MemKind kind);
+std::size_t mem_ledger_phase_tag_peak(MemPhase phase, MemTag tag, MemKind kind);
+void mem_ledger_reset_phase_peaks();
+// One line per phase that held device bytes: "phase total | tag peak ...", in GiB.
+std::string mem_ledger_phase_table(MemKind kind);
 
 } // namespace compop

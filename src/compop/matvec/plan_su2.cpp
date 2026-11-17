@@ -1,4 +1,5 @@
 #include "compop/matvec/plan_su2.hpp"
+#include "compop/backend/memory.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -478,6 +479,7 @@ double davidson_su2_gpu(const SU2Heff& h, const DotBlockVec& diag, DotBlockVec& 
         std::vector<double> ppsi = d->pack(psi);
         const int maxdim = std::max(compop_cfg().dav_maxdim, kDavMinSubspace);
         CProfScope _t("su2/solve/davidson");
+        mem_ledger_phase(MemPhase::Davidson);
         const double e = gpu_davidson_ground(*exec, d->plan.total_psi, pdiag.data(), ppsi.data(), max_it, maxdim, rtol);
         psi = d->unpack(ppsi);
         return e;
