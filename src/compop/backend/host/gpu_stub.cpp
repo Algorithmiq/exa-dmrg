@@ -50,6 +50,11 @@ bool gpu_device_pci_bus_id(char* out, int len) {
         out[0] = '\0';
     return false;
 }
+bool gpu_device_pci_bus_id(int, char* out, int len) {
+    if (len > 0)
+        out[0] = '\0';
+    return false;
+}
 
 void gpu_allreduce_region(double*, std::size_t n) {
     if (compop_mpi().size > 1 && n)

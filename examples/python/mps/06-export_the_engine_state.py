@@ -20,20 +20,16 @@ import sys
 
 import numpy
 from gpu_dmrg._engine import _import_compop
-from gpu_dmrg.launch import cuda_device_count
 from gpu_dmrg.state import Mps
 from pyscf import ao2mo, fci, gto, lib, scf
 from pyscf.fci import direct_spin1
 
 M = 64
 
-if not cuda_device_count():
-    print(
-        "SKIP: no CUDA device. The engine is GPU-only and a CUDA build without a card falls "
-        "back to CPU stubs (issue #19)."
-    )
-    sys.exit(0)
 q = _import_compop()
+if not q.gpu_device_count():
+    print("SKIP: no GPU. The engine is GPU-only and a GPU build without a card falls back to CPU stubs (issue #19).")
+    sys.exit(0)
 
 mol = gto.M(atom="O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587", basis="sto-3g", verbose=0)
 mf = scf.RHF(mol).run()

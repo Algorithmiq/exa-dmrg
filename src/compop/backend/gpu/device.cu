@@ -51,6 +51,19 @@ bool gpu_device_pci_bus_id(char* out, int len) {
     return d >= 0 && cudaDeviceGetPCIBusId(out, len, d) == cudaSuccess;
 }
 
+bool gpu_device_pci_bus_id(int ordinal, char* out, int len) {
+    if (len <= 0)
+        return false;
+    out[0] = '\0';
+    if (ordinal < 0)
+        return false;
+    if (cudaDeviceGetPCIBusId(out, len, ordinal) == cudaSuccess)
+        return true;
+    cudaGetLastError(); // an ordinal past the visible set is an answer, not a sticky error
+    out[0] = '\0';
+    return false;
+}
+
 // Current FREE device memory (bytes), 0 if no CUDA — the resident-forming backoff gate.
 std::size_t gpu_free_vram_bytes() {
     std::size_t fr = 0, tt = 0;

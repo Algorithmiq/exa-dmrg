@@ -6,6 +6,7 @@
 
 #include "compop/backend/device.hpp"
 #include "compop/comm/device_coll.hpp"
+#include "compop/comm/gpu_layout.hpp"
 #include "compop/util/config.hpp" // compop_cfg — device_mpi override
 
 #include "compop/comm/mpi.hpp"
@@ -241,11 +242,13 @@ namespace {
 std::vector<int> g_leader_of; // rank → the lowest rank on its host
 int g_local_rank = 0, g_local_size = 1;
 bool g_topo = false;
+bool g_layout_ok = false; // compop_check_one_gpu_per_rank passed on this communicator
 void topo_reset() {
     g_topo = false;
     g_leader_of.clear();
     g_local_rank = 0;
     g_local_size = 1;
+    g_layout_ok = false;
 }
 void topo_init() {
     if (g_topo)
@@ -277,6 +280,45 @@ int compop_node_local_rank() {
 int compop_node_local_size() {
     topo_init();
     return g_local_size;
+}
+
+int compop_local_gpu_device() {
+    if (compop_mpi().size <= 1)
+        return -1;
+    return local_gpu_device(compop_mpi().size, compop_node_local_rank(), std::max(0, gpu_device_count()));
+}
+
+void compop_check_one_gpu_per_rank(int device, bool chosen_by_engine) {
+    if (compop_mpi().size <= 1 || g_layout_ok)
+        return;
+    int all = chosen_by_engine ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &all, 1, MPI_INT, MPI_MIN, g_comm);
+    if (!all)
+        return;
+    struct Claim {
+        int rank, device, ndev;
+        char bus[kGpuPciBusIdBytes];
+    } mine{g_ctx.rank, device, std::max(0, gpu_device_count()), {}};
+    if (!(mine.ndev > 0 && device >= mine.ndev))
+        gpu_device_pci_bus_id(device, mine.bus, kGpuPciBusIdBytes);
+    MPI_Comm local = MPI_COMM_NULL;
+    MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, g_ctx.rank, MPI_INFO_NULL, &local);
+    int nlocal = 1;
+    MPI_Comm_size(local, &nlocal);
+    std::vector<Claim> got(static_cast<std::size_t>(nlocal));
+    MPI_Allgather(&mine, sizeof(Claim), MPI_BYTE, got.data(), sizeof(Claim), MPI_BYTE, local);
+    MPI_Comm_free(&local);
+    std::vector<GpuClaim> node;
+    for (const Claim& c : got)
+        node.push_back({c.rank, c.device, c.ndev, std::string(c.bus, strnlen(c.bus, kGpuPciBusIdBytes))});
+    const std::string fault = gpu_layout_fault(node);
+    int bad = fault.empty() ? 0 : 1;
+    MPI_Allreduce(MPI_IN_PLACE, &bad, 1, MPI_INT, MPI_MAX, g_comm);
+    if (!bad) {
+        g_layout_ok = true;
+        return;
+    }
+    throw std::runtime_error(gpu_layout_message(fault, nlocal));
 }
 
 void compop_reduce_doubles(double* data, std::size_t n, int root) {

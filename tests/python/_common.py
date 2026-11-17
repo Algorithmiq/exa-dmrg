@@ -51,8 +51,8 @@ def compop_importable():
 # on its own node, so comparing it against the global rank count is right only on one node: at
 # 2 nodes x 2 GPUs `ndev >= SIZE` reads 2 >= 4 and the gate self-skips, and a global allgather
 # of the resolved devices returns [0, 1, 0, 1] and calls a correct layout a duplicate.
-# `_check_one_gpu_per_rank` (gpu_dmrg/launch.py) already splits on COMM_TYPE_SHARED; these two bring
-# the gates in line with it.
+# The engine's one-GPU-per-rank check (comm/gpu_layout.hpp) already splits on COMM_TYPE_SHARED; these
+# two bring the gates in line with it.
 #
 # Both are collective on `comm` and free the node communicator, so callers cannot leak one.
 

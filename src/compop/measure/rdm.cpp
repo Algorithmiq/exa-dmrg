@@ -1400,6 +1400,22 @@ RdmResults RdmPass::finish() {
     return res;
 }
 
+void rdm1_spin_traced(const RdmResults& r, double* out) {
+    const std::size_t k2 = static_cast<std::size_t>(r.K) * r.K;
+    for (std::size_t i = 0; i < k2; ++i)
+        out[i] = r.dm1a[i] + r.dm1b[i];
+}
+
+void rdm2_spin_traced(const RdmResults& r, double* out) {
+    const std::size_t K = static_cast<std::size_t>(r.K), k2 = K * K;
+#pragma omp parallel for schedule(static)
+    for (long long pq = 0; pq < static_cast<long long>(k2); ++pq)
+        for (std::size_t rs = 0; rs < k2; ++rs) {
+            const std::size_t o = static_cast<std::size_t>(pq) * k2 + rs, t = rs * k2 + static_cast<std::size_t>(pq);
+            out[o] = r.dm2aa[o] + r.dm2bb[o] + r.dm2ab[o] + r.dm2ab[t];
+        }
+}
+
 // ---- SpatialMiPass — see rdm.hpp ------------------------------------------------------------
 
 namespace {

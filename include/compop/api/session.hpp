@@ -2,8 +2,8 @@
 // computational parameters; compute() runs the DMRG and retains the converged MPS, which the
 // measurements read on demand. The session holds at most one MPS.
 //
-// compute(), the measurements and cleanup() are collective: every rank of the run's communicator
-// must call them in the same order.
+// The constructor, compute(), restart(), the measurements and cleanup() are collective: every rank
+// of the run's communicator must call them in the same order.
 #pragma once
 
 #include <functional>
@@ -108,7 +108,9 @@ struct MpsState {
 
 class Session {
 public:
-    // System and computational parameters; the per-run ones belong to compute().
+    // System and computational parameters; the per-run ones belong to compute(). Activates the run's
+    // communicator; above one rank, rank 0's integrals (and ecore) become every rank's, after the
+    // ranks are checked to agree on the active space and the target (throws on every rank if not).
     Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts);
     ~Session() = default; // SessionState teardown removes the scratch (pager last)
     Session(const Session&) = delete;
@@ -140,7 +142,8 @@ public:
     // — so only the MPS shape carries over. This is the CASSCF macroiteration path.
     //
     // `fd` must describe the same active space (norb / n_elec / 2Sz) and the same
-    // restricted/unrestricted flavour; either differing is an error, not a reinterpretation.
+    // restricted/unrestricted flavour; either differing is an error, not a reinterpretation. Rank
+    // 0's `fd` becomes every rank's, as in the constructor.
     // Otherwise behaves like compute(), `noise` included. Throws without a retained state.
     double restart(FCIDUMP fd,
                    int max_bond,

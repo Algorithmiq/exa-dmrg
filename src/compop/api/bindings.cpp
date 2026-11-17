@@ -3,6 +3,7 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
@@ -13,11 +14,14 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
-#include "compop/api/session.hpp" // Session — the Dmrg compute-then-measure driver
+#include "compop/api/session.hpp"    // Session — the Dmrg compute-then-measure driver
+#include "compop/backend/device.hpp" // gpu_device_count / gpu_device_pci_bus_id
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp" // compop_mpi_gpu_aware / compop_nccl_skip_reason
+#include "compop/comm/gpu_layout.hpp" // kGpuDeviceAuto / compop_local_gpu_device
+#include "compop/comm/mpi.hpp"        // compop_mpi_gpu_aware / compop_nccl_skip_reason
 #include "compop/core/fcidump.hpp"
 #include "compop/matvec/gpu_comp.hpp" // gpu_bs_{vram,pool}_peak_bytes()
 #include "compop/measure/measure.hpp" // compop_measurements — run-end observables
@@ -28,6 +32,17 @@ namespace nb = nanobind;
 using namespace compop;
 
 namespace {
+// The gpu_device kwarg: a device index, or "auto" for the engine's choice (kGpuDeviceAuto).
+using DeviceArg = std::variant<int, std::string>;
+int device_index(const DeviceArg& d) {
+    if (const int* i = std::get_if<int>(&d))
+        return *i;
+    if (std::get<std::string>(d) == "auto")
+        return kGpuDeviceAuto;
+    throw std::invalid_argument("gpu_device must be a device index or \"auto\", got \"" + std::get<std::string>(d)
+                                + "\"");
+}
+
 // Engine options for the Dmrg session constructor: environment baseline (RunOptions::from_env,
 // so env-driven scripts keep working) overridden by any explicitly-passed kwarg. Per-run
 // parameters (max_bond, n_sweeps, warmup_bond, e_conv) belong to compute(), not here.
@@ -38,7 +53,7 @@ RunOptions make_options(const std::optional<std::string>& sym,
                         const std::optional<long>& gpu_chunk_doubles,
                         const std::optional<int>& plan_batch,
                         const std::optional<int>& n_threads,
-                        const std::optional<int>& gpu_device,
+                        const std::optional<DeviceArg>& gpu_device,
                         const std::optional<std::string>& scratch_dir) {
     RunOptions o = RunOptions::from_env();
     // The run's symmetry: "u1" (default) or "su2" (spin-adapted — then two_sz is 2*S and the
@@ -59,7 +74,7 @@ RunOptions make_options(const std::optional<std::string>& sym,
     if (n_threads)
         o.n_threads = *n_threads;
     if (gpu_device)
-        o.gpu_device = *gpu_device;
+        o.gpu_device = device_index(*gpu_device);
     if (scratch_dir)
         o.scratch_dir = *scratch_dir;
     return o;
@@ -348,7 +363,8 @@ NB_MODULE(_compop, m) {
     // RETAINS the converged MPS — on disk with ooc=True (the pager scratch), in RAM otherwise —
     // so observables run on demand afterwards. The session holds at most ONE MPS (a new
     // compute() drops the previous one); cleanup() (or garbage collection) deletes it. At np>1
-    // every method is collective across the run's communicator.
+    // the constructor and every method are collective across the run's communicator: the
+    // constructor (and restart()) make rank 0's integrals every rank's.
     auto session_opts = [](std::optional<std::string> sym,
                            std::optional<bool> gpu,
                            std::optional<bool> ooc,
@@ -356,7 +372,7 @@ NB_MODULE(_compop, m) {
                            std::optional<long> gpu_chunk_doubles,
                            std::optional<int> plan_batch,
                            std::optional<int> n_threads,
-                           std::optional<int> gpu_device,
+                           std::optional<DeviceArg> gpu_device,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::object> comm) {
         RunOptions o =
@@ -368,7 +384,10 @@ NB_MODULE(_compop, m) {
                         "Dmrg",
                         "DMRG session: compute(max_bond, n_sweeps[, warmup_bond, e_conv]) retains "
                         "the converged MPS; measure_s2()/orbital_entropy() run on demand; "
-                        "cleanup() drops the MPS (also on destruction).")
+                        "cleanup() drops the MPS (also on destruction). Above one rank the "
+                        "constructor is collective and takes rank 0's integrals on every rank. "
+                        "gpu_device: a device index, -1 for the runtime default, or \"auto\" for one "
+                        "card per rank on each node (local_gpu_device), checked at the start of a run.")
         .def(
             "__init__",
             [session_opts](Session* self,
@@ -384,7 +403,7 @@ NB_MODULE(_compop, m) {
                            std::optional<long> gpu_chunk_doubles,
                            std::optional<int> plan_batch,
                            std::optional<int> n_threads,
-                           std::optional<int> gpu_device,
+                           std::optional<DeviceArg> gpu_device,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
                            std::optional<nb::object> comm) {
@@ -414,7 +433,7 @@ NB_MODULE(_compop, m) {
             nb::arg("gpu_chunk_doubles") = std::optional<long>(),
             nb::arg("plan_batch") = std::optional<int>(),
             nb::arg("n_threads") = std::optional<int>(),
-            nb::arg("gpu_device") = std::optional<int>(),
+            nb::arg("gpu_device") = std::optional<DeviceArg>(),
             nb::arg("scratch_dir") = std::optional<std::string>(),
             nb::arg("tuning") = std::optional<nb::dict>(),
             nb::arg("comm") = std::optional<nb::object>())
@@ -436,7 +455,7 @@ NB_MODULE(_compop, m) {
                            std::optional<long> gpu_chunk_doubles,
                            std::optional<int> plan_batch,
                            std::optional<int> n_threads,
-                           std::optional<int> gpu_device,
+                           std::optional<DeviceArg> gpu_device,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
                            std::optional<nb::object> comm) {
@@ -472,7 +491,7 @@ NB_MODULE(_compop, m) {
             nb::arg("gpu_chunk_doubles") = std::optional<long>(),
             nb::arg("plan_batch") = std::optional<int>(),
             nb::arg("n_threads") = std::optional<int>(),
-            nb::arg("gpu_device") = std::optional<int>(),
+            nb::arg("gpu_device") = std::optional<DeviceArg>(),
             nb::arg("scratch_dir") = std::optional<std::string>(),
             nb::arg("tuning") = std::optional<nb::dict>(),
             nb::arg("comm") = std::optional<nb::object>())
@@ -511,8 +530,9 @@ NB_MODULE(_compop, m) {
             "e_conv_min_sweeps: run at least this many sweeps before e_conv may fire — a floor "
             "for runs that must get a minimum amount of optimization whatever the criterion says. "
             "noise: per-sweep perturbative-noise amplitudes (sweep s uses noise[s], later sweeps "
-            "0) — deterministic escape from non-global two-site fixed points; must decay to 0 "
-            "before the final sweeps. Typical: [1e-4]*4 + [1e-5]*2. Empty = off.")
+            "0) — deterministic escape from non-global two-site fixed points. The final sweep "
+            "always runs without noise: a schedule of n_sweeps entries or more is cut to its first "
+            "n_sweeps - 1 (fit_noise_schedule). Typical: [1e-4]*4 + [1e-5]*2. Empty = off.")
         .def(
             "project",
             [](Session& s,
@@ -772,47 +792,63 @@ NB_MODULE(_compop, m) {
             "checked first, and an entry outside its sector above tol raises. Not collective.")
         .def(
             "make_rdm1",
-            [](Session& s) {
-                const RdmResults* r;
-                {
-                    nb::gil_scoped_release rel;
-                    r = &s.rdms();
-                }
-                const int K = r->K;
-                auto out = [&](const std::vector<double>& v) {
-                    double* buf = new double[v.size()];
-                    std::copy(v.begin(), v.end(), buf);
-                    nb::capsule owner(buf, [](void* p) noexcept { delete[] (double*)p; });
-                    return nb::ndarray<nb::numpy, double>(buf,
-                                                          {static_cast<std::size_t>(K), static_cast<std::size_t>(K)},
-                                                          owner);
-                };
-                return nb::make_tuple(out(r->dm1a), out(r->dm1b));
-            },
-            "Spin-resolved 1-RDMs (dm1a, dm1b) of the retained MPS, pyscf make_rdm1s "
-            "convention: dm1[p,q] = <a^+_q a_p>. Lazy + cached. COLLECTIVE under MPI "
-            "(every rank must call; each returns the full RDMs).")
-        .def(
-            "make_rdm2",
-            [](Session& s) {
+            [](Session& s, bool spin_traced) -> nb::object {
                 const RdmResults* r;
                 {
                     nb::gil_scoped_release rel;
                     r = &s.rdms();
                 }
                 const std::size_t K = static_cast<std::size_t>(r->K);
-                auto out = [&](const std::vector<double>& v) {
-                    double* buf = new double[v.size()];
-                    std::copy(v.begin(), v.end(), buf);
+                auto out = [&](auto&& fill) {
+                    double* buf = new double[K * K];
+                    fill(buf);
                     nb::capsule owner(buf, [](void* p) noexcept { delete[] (double*)p; });
-                    return nb::ndarray<nb::numpy, double>(buf, {K, K, K, K}, owner);
+                    return nb::cast(nb::ndarray<nb::numpy, double>(buf, {K, K}, owner));
                 };
-                return nb::make_tuple(out(r->dm2aa), out(r->dm2ab), out(r->dm2bb));
+                if (spin_traced)
+                    return out([&](double* b) { rdm1_spin_traced(*r, b); });
+                const auto copy = [](const std::vector<double>& v) {
+                    return [&v](double* b) { std::copy(v.begin(), v.end(), b); };
+                };
+                return nb::make_tuple(out(copy(r->dm1a)), out(copy(r->dm1b)));
             },
+            nb::arg("spin_traced") = false,
+            "Spin-resolved 1-RDMs (dm1a, dm1b) of the retained MPS, pyscf make_rdm1s "
+            "convention: dm1[p,q] = <a^+_q a_p>. spin_traced=True: their sum dm1a + dm1b, one "
+            "array (pyscf make_rdm1). Lazy + cached. COLLECTIVE under MPI (every rank must call; "
+            "each returns the full RDMs).")
+        .def(
+            "make_rdm2",
+            [](Session& s, bool spin_traced) -> nb::object {
+                const RdmResults* r;
+                {
+                    nb::gil_scoped_release rel;
+                    r = &s.rdms();
+                }
+                const std::size_t K = static_cast<std::size_t>(r->K);
+                auto out = [&](auto&& fill) {
+                    double* buf = new double[K * K * K * K];
+                    {
+                        nb::gil_scoped_release rel;
+                        fill(buf);
+                    }
+                    nb::capsule owner(buf, [](void* p) noexcept { delete[] (double*)p; });
+                    return nb::cast(nb::ndarray<nb::numpy, double>(buf, {K, K, K, K}, owner));
+                };
+                if (spin_traced)
+                    return out([&](double* b) { rdm2_spin_traced(*r, b); });
+                const auto copy = [](const std::vector<double>& v) {
+                    return [&v](double* b) { std::copy(v.begin(), v.end(), b); };
+                };
+                return nb::make_tuple(out(copy(r->dm2aa)), out(copy(r->dm2ab)), out(copy(r->dm2bb)));
+            },
+            nb::arg("spin_traced") = false,
             "Spin-resolved 2-RDMs (dm2aa, dm2ab, dm2bb) of the retained MPS, pyscf "
             "make_rdm12s convention: dm2ab[p,q,r,s] = <a^+_pa a^+_rb a_sb a_qa>. Feed "
-            "pyscf.fci.spin_op.spin_square_general directly. Lazy + cached. COLLECTIVE "
-            "under MPI (every rank must call; each returns the full RDMs).")
+            "pyscf.fci.spin_op.spin_square_general directly. spin_traced=True: the spin-traced "
+            "2-RDM dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1), one array (pyscf "
+            "make_rdm12). Lazy + cached. COLLECTIVE under MPI (every rank must call; each returns "
+            "the full RDMs).")
         .def(
             "measure_s2",
             [](Session& s, std::optional<Arr2> ab_ovlp) {
@@ -912,4 +948,42 @@ NB_MODULE(_compop, m) {
                                                     : "host-staged");
     });
     m.def("nccl_skip_reason", [] { return std::string(compop_nccl_skip_reason()); });
+
+    // Device layout and the rules every entry point applies, for the callers that report them.
+    m.def(
+        "gpu_device_count",
+        [] { return std::max(0, gpu_device_count()); },
+        "Devices this process can see (0 without one, and in a build without the GPU backend).");
+    m.def(
+        "gpu_pci_bus_id",
+        [](int ordinal) {
+            char bus[kGpuPciBusIdBytes] = {};
+            gpu_device_pci_bus_id(ordinal, bus, kGpuPciBusIdBytes);
+            return std::string(bus);
+        },
+        nb::arg("ordinal"),
+        "PCI bus id of visible device `ordinal` ('0000:65:00.0'), '' when there is no such device. "
+        "Selects no device. The identity of a card across processes: a launcher that masks each "
+        "rank to its own card numbers every rank's card 0.");
+    m.def(
+        "local_gpu_device",
+        [](std::optional<nb::object> comm) {
+            const long f = comm_handle(comm);
+            nb::gil_scoped_release rel;
+            compop_mpi_set(f);
+            return compop_local_gpu_device();
+        },
+        nb::arg("comm") = std::optional<nb::object>(),
+        "The device gpu_device=\"auto\" takes on this rank: -1 (the runtime default) when the "
+        "communicator has one rank, else the rank's index on its node, or 0 when it sees exactly one "
+        "device. COLLECTIVE the first time for a communicator (the engine splits it by node).");
+    m.def(
+        "fit_noise_schedule",
+        [](std::vector<double> noise, int n_sweeps, bool cut) { return fit_noise_schedule(noise, n_sweeps, cut); },
+        nb::arg("noise"),
+        nb::arg("n_sweeps"),
+        nb::arg("cut") = true,
+        "The noise schedule a run of n_sweeps sweeps uses: amplitudes finite and >= 0, and the final "
+        "sweep without noise. A schedule of n_sweeps entries or more is cut to its first n_sweeps - 1 "
+        "(cut=True, what every run does) or refused with ValueError (cut=False).");
 }

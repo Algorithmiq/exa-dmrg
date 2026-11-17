@@ -59,17 +59,18 @@ struct RunOptions {
                                 // amount of optimization whatever the criterion says.
     // Per-sweep perturbative-noise schedule: sweep s mixes the per-operator noise
     // density into every decimation with amplitude noise[s] (relative to tr ρ); sweeps beyond
-    // the array run noise-free. Deterministic — built from the block operators, no RNG. Must
-    // decay to zero before the last sweeps or the final state is not variational; e_conv will
-    // not cut a schedule short, but n_sweeps still can. Empty = off, byte-identical to a build
-    // without the feature. Typical: a few sweeps at 1e-4…1e-5, then zeros. Broadcast with the
-    // rank-0 options (rank-uniform λ per sweep).
+    // the array run noise-free. Deterministic — built from the block operators, no RNG. The
+    // final sweep always runs noise-free: run_dmrg cuts a schedule of n_sweeps entries or more
+    // to its first n_sweeps - 1 (fit_noise_schedule); e_conv will not cut a schedule short.
+    // Empty = off, byte-identical to a build without the feature. Typical: a few sweeps at
+    // 1e-4…1e-5, then zeros. Broadcast with the rank-0 options (rank-uniform λ per sweep).
     std::vector<double> noise;
-    int gpu_device = -1;     // COMPOP_GPU_DEVICE — CUDA device index for this process; -1 =
-                             // runtime default (device 0 / CUDA_VISIBLE_DEVICES). Applied
-                             // before the first CUDA call. PER-PROCESS: map local rank →
-                             // device here; this field (like scratch_dir/comm_f) is not part
-                             // of the rank-0 broadcast payload.
+    int gpu_device = -1;     // COMPOP_GPU_DEVICE — device index for this process; -1 = runtime
+                             // default (device 0 of the visible set); kGpuDeviceAuto
+                             // (COMPOP_GPU_DEVICE=auto) = the engine chooses one card per rank
+                             // on each node and checks it (comm/gpu_layout.hpp). Applied before
+                             // the first device call. PER-PROCESS: this field (like
+                             // scratch_dir/comm_f) is not part of the rank-0 broadcast payload.
     long comm_f = -1;        // MPI communicator as the FORTRAN handle (mpi4py comm.py2f() /
                              // MPI_Comm_c2f); < 0 = MPI_COMM_WORLD. The run executes on all
                              // ranks of this communicator (µ-term-distributed matvec with
@@ -88,6 +89,11 @@ struct RunOptions {
 
     static RunOptions from_env(); // build from the COMPOP_* environment variables
 };
+
+// The noise schedule a run of n_sweeps sweeps uses: every amplitude finite and >= 0 (else
+// std::invalid_argument), and the final sweep without noise. A schedule of n_sweeps entries or more
+// is cut to its first n_sweeps - 1 when `cut`, and refused (std::invalid_argument) otherwise.
+std::vector<double> fit_noise_schedule(const std::vector<double>& noise, int n_sweeps, bool cut);
 
 // Sector-resolved decimation eigenvectors: diagonalize the (block-diagonal) matrix A separately in
 // EACH (N,2Sz) sector of basis qn and keep the M extreme eigenvectors across all sectors (largest

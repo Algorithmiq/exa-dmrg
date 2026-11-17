@@ -50,6 +50,7 @@ add_library(compop STATIC
   src/compop/api/session.cpp
   src/compop/backend/memory.cpp
   src/compop/comm/commledger.cpp
+  src/compop/comm/gpu_layout.cpp
   src/compop/comm/mpi.cpp
   src/compop/comm/mpi_ops.cpp
   src/compop/core/block_matrix.cpp

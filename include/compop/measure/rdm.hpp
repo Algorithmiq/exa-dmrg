@@ -48,6 +48,13 @@ struct RdmResults {
     bool valid() const { return K > 0; }
 };
 
+// Spin-traced RDMs in pyscf's make_rdm12 convention, written to `out` (K·K and K⁴ doubles):
+//   dm1[p,q]       = dm1a[p,q] + dm1b[p,q]
+//   dm2[p,q,r,s]   = dm2aa[p,q,r,s] + dm2bb[p,q,r,s] + dm2ab[p,q,r,s] + dm2ab[r,s,p,q]
+// (the βα block is the αβ one with the two electrons swapped), summed in this order.
+void rdm1_spin_traced(const RdmResults& r, double* out);
+void rdm2_spin_traced(const RdmResults& r, double* out);
+
 // Exact ⟨Ψ_b| ops[0]·ops[1]·… |Ψ_b⟩ at bond b (Ψ_b = the bond's two-site state; Lb/Rb the
 // stored L/R blocks, vacuum blocks at the chain edges). The operator list must satisfy the
 // factorization limits above (≤1 elementary op on L, ≤2 normal-ordered on R); dot operators

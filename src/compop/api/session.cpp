@@ -15,6 +15,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +25,7 @@
 #include <utility>
 
 #include "compop/backend/device.hpp"
+#include "compop/comm/gpu_layout.hpp" // kGpuDeviceAuto — the device the engine chooses
 #include "compop/comm/mpi.hpp"
 #include "compop/core/blocksparse.hpp" // kSiteQN — the trivial edge-isometry quantum numbers
 #include "compop/store/serialize.hpp"  // write_blockc/read_blockc — the block-sparse isometry save
@@ -48,6 +50,47 @@ void agree_on(Checks&& checks) {
     if (bad)
         throw std::runtime_error("Session: the call was rejected on another rank, see its error");
 }
+
+// Make rank 0's integrals every rank's. Each rank derives its own, and those differ in the last
+// bits under threaded integral transforms, or by more when ranks disagree about the orbitals. The
+// active space and the target are checked to agree first. Collective; nothing at one rank.
+void share_integrals(FCIDUMP& fd, int n_elec, int two_sz) {
+    if (compop_mpi().size <= 1)
+        return;
+    struct Shape {
+        long long norb, uhf, n_elec, two_sz, h1a, h1b, h2aa, h2ab, h2bb;
+    };
+    const Shape mine{fd.norb,
+                     fd.uhf ? 1 : 0,
+                     n_elec,
+                     two_sz,
+                     static_cast<long long>(fd.h1e.size()),
+                     static_cast<long long>(fd.h1b.size()),
+                     static_cast<long long>(fd.h2e.size()),
+                     static_cast<long long>(fd.h2ab.size()),
+                     static_cast<long long>(fd.h2bb.size())};
+    Shape root = mine;
+    compop_bcast_bytes(&root, sizeof root);
+    agree_on([&] {
+        if (std::memcmp(&mine, &root, sizeof mine) == 0)
+            return;
+        const auto show = [](const Shape& x) {
+            return "norb " + std::to_string(x.norb) + (x.uhf ? " unrestricted" : " restricted") + ", n_elec "
+                   + std::to_string(x.n_elec) + ", two_sz " + std::to_string(x.two_sz) + ", integral sizes "
+                   + std::to_string(x.h1a) + "/" + std::to_string(x.h1b) + "/" + std::to_string(x.h2aa) + "/"
+                   + std::to_string(x.h2ab) + "/" + std::to_string(x.h2bb);
+        };
+        throw std::invalid_argument("MPI rank " + std::to_string(compop_mpi().rank)
+                                    + " disagrees with rank 0 about the active space (" + show(mine) + " here, "
+                                    + show(root)
+                                    + " on rank 0). The ranks are not solving the same active space, which the "
+                                      "integral broadcast cannot fix — check that every rank builds the same CAS.");
+    });
+    for (std::vector<double>* v : {&fd.h1e, &fd.h1b, &fd.h2e, &fd.h2ab, &fd.h2bb})
+        if (!v->empty())
+            compop_bcast_bytes(v->data(), v->size() * sizeof(double));
+    compop_bcast_double(fd.ecore);
+}
 } // namespace
 
 Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts)
@@ -55,7 +98,10 @@ Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts)
       opts_(std::move(opts)),
       n_elec_(n_elec),
       two_sz_(two_sz),
-      dw_(std::numeric_limits<double>::quiet_NaN()) {}
+      dw_(std::numeric_limits<double>::quiet_NaN()) {
+    compop_mpi_set(opts_.comm_f);
+    share_integrals(fd_, n_elec_, two_sz_);
+}
 
 double Session::compute(int max_bond,
                         int n_sweeps,
@@ -123,6 +169,7 @@ double Session::restart(FCIDUMP fd,
         if (fd.uhf != fd_.uhf)
             throw std::runtime_error("Session: restart cannot switch between restricted and unrestricted integrals");
     });
+    share_integrals(fd, n_elec_, two_sz_);
     // The retained observables describe the OLD Hamiltonian's state — drop them before the state
     // they belong to disappears, exactly as project() does.
     measured_ = false;
@@ -277,8 +324,9 @@ MpsChain Session::chain() const {
 double Session::overlap(const MpsChain& a, const MpsChain& b, int gpu) const {
     const bool use_gpu = gpu < 0 ? opts_.gpu : gpu != 0;
     // The device the run would pick, for a session that has not run yet (see run_dmrg).
-    if (use_gpu && opts_.gpu_device >= 0)
-        gpu_set_device(opts_.gpu_device);
+    const int device = opts_.gpu_device == kGpuDeviceAuto ? compop_local_gpu_device() : opts_.gpu_device;
+    if (use_gpu && device >= 0)
+        gpu_set_device(device);
     return mps_overlap(a, b, use_gpu);
 }
 

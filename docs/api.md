@@ -35,6 +35,8 @@ s1s = drv.spin_orbital_entropy()   # same pass (spin orbitals, 2·norb values)
 # RDMs + everything built on them (lazy dedicated pass, cached; MPI-collective):
 dm1a, dm1b = drv.make_rdm1()                 # pyscf make_rdm1s convention
 dm2aa, dm2ab, dm2bb = drv.make_rdm2()        # pyscf make_rdm12s convention
+dm1 = drv.make_rdm1(spin_traced=True)        # pyscf make_rdm12 convention, summed in the engine
+dm2 = drv.make_rdm2(spin_traced=True)
 s2_phys = drv.measure_s2(ab_ovlp=W)          # PHYSICAL active-space <S^2> for UHF orbitals (W = Ca.T@S@Cb)
 mi  = drv.mutual_information()               # spatial orbital-pair MI (norb x norb, nats)
 mis = drv.mutual_information(spin_orbital=True)   # spin-orbital MI (2*norb x 2*norb)
@@ -69,8 +71,14 @@ two-electron blocks, chemist notation (`g2e_ab`: electron 1 = α, electron 2 = �
 drv = q.Dmrg(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore, n_elec, two_sz, gpu=True, ...)
 ```
 
-Multi-rank: **every** session method is collective — all ranks of the run's communicator
-call it in the same order (`compute`, the measurements and `cleanup` contain collectives).
+Multi-rank: the constructor and **every** session method are collective — all ranks of the
+run's communicator call them in the same order (`compute`, the measurements and `cleanup`
+contain collectives). The constructor and `restart()` make **rank 0's integrals every rank's**:
+each rank passes the integrals it derived (they may differ in the last bits, or by more), the
+engine checks that the ranks agree on the active space (orbital count, restricted or
+unrestricted, `n_elec`, `two_sz`, array sizes) and raises on every rank if not, then broadcasts
+rank 0's one- and two-electron blocks (all three ERI blocks for UHF) and `ecore` into its own
+copy. The caller's arrays are never written.
 
 ### Constructor parameters (computational)
 
@@ -80,7 +88,7 @@ call it in the same order (`compute`, the measurements and `cleanup` contain col
 | `ooc` | bool (env `COMPOP_OOC`) | page renormalized blocks to disk (out-of-core operator streaming); also where the retained MPS lives |
 | `profiling` | int 0–3 (0) | 0 silent · 1 per-sweep summary tree · 2 + per-bond blocks (`##### Bond`, `[bondT]`, `[vram]`, `[pqform]`) · 3 + deep debug (plan signatures, arena stats) |
 | `n_threads` | int (OMP_NUM_THREADS) | OpenMP threads per rank |
-| `gpu_device` | int (−1) | CUDA device index for this process (map local rank → device); −1 = runtime default |
+| `gpu_device` | int or `"auto"` (env `COMPOP_GPU_DEVICE`, else −1) | device index for this process; −1 = the runtime default (device 0 of the visible set); `"auto"` = one card per rank on each node, chosen by the engine (`local_gpu_device()`): −1 with one rank, else the rank's index among the ranks on its node, or 0 when it sees exactly one device (a launcher that masks each rank to its own card). With `"auto"` and `gpu=True` above one rank, the start of a run checks that every rank holds its own card, comparing PCI bus ids, and raises on every rank when an ordinal is past the visible set, two ranks hold the same card, or (beside other ranks) a rank cannot name its card. An explicit index is a placement decision and is not checked |
 | `gpu_chunk_doubles` | long (0 = adaptive) | explicit U/V stage-buffer budget per buffer (doubles); overrides the adaptive VRAM split |
 | `plan_batch` | int (0 = 32768) | matvec plan build batch (host-RAM bound of the per-term transient) |
 | `sym` | str (`"u1"`) | Symmetry of the renormalized bases (`COMPOP_SYM`): `"u1"` = the Abelian (N, 2Sz) labels — unrestricted integrals select their UHF variant by themselves; `"su2"` = spin-adapted (N, S) multiplets, restricted integrals only. In `"su2"` mode `two_sz` is **2·S** (the total spin of the target multiplet, not a projection) and `max_bond` counts **multiplets**. It runs on the device, out of core and on several ranks like the Abelian solve; the paths that are not spin-adapted yet (noise, orbital reordering, trial chains, two-orbital information) refuse the mode rather than silently running the Abelian solve. |
@@ -103,8 +111,8 @@ call it in the same order (`compute`, the measurements and `cleanup` contain col
 | `trial_mps(iso, max_bond, n_sweeps, e_conv=0.0, tol=1e-10, noise=[])` | (float, float) | take isometries built **outside** the engine (`export_isometries()`'s format) — the CI/CISD starting guess. Same trial start as `restart()` (the blocks are built by the warm-up against this session's integrals; only the isometries are taken), but nothing needs to be retained first, so this works on a fresh session. The warm-up **adopts** each isometry rather than deriving one, so their bond dimensions are the warm-up's environment block dimensions — `warmup_bond` does not apply on this path, and the incoming bond dimension is what the run starts at. The sweeps still run at `max_bond`. They are validated before anything is touched — shape, adjacent sites naming the same basis, sector-ordering, sector purity of every kept state, and CᵀC = 1 to `tol` — and a bad set raises instead of renormalizing against a mislabelled basis. Drops a previously retained MPS like `compute()`. Under MPI every rank must pass the same triples (checked). Measured on LiH/STO-3G: a CISD start lands within 5.4e-06 of FCI after one sweep, where the best cold start at the same bond dimension is 2.5e-03. `noise` is `compute()`'s schedule: a trial MPS chooses the starting basin, it does not give the sweeps a way to leave one, so the two compose rather than substitute |
 | `overlap(a, b, gpu=None, tol=1e-10)` | float | ⟨a\|b⟩ of two MPS, computed in the engine on its block-sparse form (the isometries and the centre, never densified). Each of `a` and `b` is a `Dmrg` (its retained state, read in place, OOC included), an `export_state()` dict, or an object with `export_state()` such as a stored `Mps` — so two runs, two stored states, or one of each. On this session's device when it has `gpu=True` and one is present, else host BLAS; `gpu=` overrides. Signed, not normalized. Different `(N, 2Sz)` gives 0; different orbital counts, or two recorded orbital orders that differ, raise. A stored state is checked first (shapes, bases, sector order, and any entry outside its sector above `tol`). Not collective |
 | `measure_s2(ab_ovlp=None)` | float | ⟨Ŝ²⟩ of the retained MPS (spin-contamination check; log also prints S from S(S+1)=⟨S²⟩). **Without `ab_ovlp`**: the inexpensive sweep-pass value in the same-spatial-basis convention Ŝ₊ = Σᵢ a†ᵢαaᵢβ (identical to Block2's native spin-square MPO — verified); NOT physical for **UHF orbitals** (Cα ≠ Cβ). **With `ab_ovlp` = the α/β active-MO overlap W = CαᵀS_AO Cβ** (norb×norb): the PHYSICAL ⟨Ŝ²⟩ of the active space via the RDM contraction (pyscf `spin_square_general` port; gated exactly against UHF-FCI). With a core, `gpu_dmrg.spin_square(mc)` adds the core and the core-active terms |
-| `make_rdm1()` | (ndarray, ndarray) | spin-resolved 1-RDMs `(dm1a, dm1b)`, norb×norb, pyscf `make_rdm1s` convention `dm1[p,q] = ⟨a†_q a_p⟩`. Lazy dedicated exact pass over the retained MPS, cached until the next `compute()`/`project()`/`cleanup()` |
-| `make_rdm2()` | (ndarray, ndarray, ndarray) | spin-resolved 2-RDMs `(dm2aa, dm2ab, dm2bb)`, norb⁴, pyscf `make_rdm12s` convention `dm2ab[p,q,r,s] = ⟨a†_pα a†_rβ a_sβ a_qα⟩` — feed `pyscf.fci.spin_op.spin_square_general` directly. Same pass/cache. Element-wise gated against pyscf FCI (RHF + UHF); energy reconstruction Σh·γ + ½Σg·Γ = E is a suite gate |
+| `make_rdm1(spin_traced=False)` | (ndarray, ndarray) | spin-resolved 1-RDMs `(dm1a, dm1b)`, norb×norb, pyscf `make_rdm1s` convention `dm1[p,q] = ⟨a†_q a_p⟩`. Lazy dedicated exact pass over the retained MPS, cached until the next `compute()`/`project()`/`cleanup()`. `spin_traced=True` returns one array, `dm1a + dm1b` (pyscf `make_rdm1`) |
+| `make_rdm2(spin_traced=False)` | (ndarray, ndarray, ndarray) | spin-resolved 2-RDMs `(dm2aa, dm2ab, dm2bb)`, norb⁴, pyscf `make_rdm12s` convention `dm2ab[p,q,r,s] = ⟨a†_pα a†_rβ a_sβ a_qα⟩` — feed `pyscf.fci.spin_op.spin_square_general` directly. Same pass/cache. Element-wise gated against pyscf FCI (RHF + UHF); energy reconstruction Σh·γ + ½Σg·Γ = E is a suite gate. `spin_traced=True` returns one array, the spin-traced 2-RDM `dm2aa + dm2bb + dm2ab + dm2ab.transpose(2, 3, 0, 1)` (pyscf `make_rdm12`), summed in the engine in that order; every mode (U(1), UHF, SU(2)) |
 | `mutual_information(spin_orbital=False)` | ndarray | orbital-pair mutual information I_pq = ½(S1_p + S1_q − S2_pq), nats, diagonal 0 (the Block2/QCMaquis convention — gated exactly against the mode-reordering partial trace == Block2 `get_orbital_entropies`). `spin_orbital=True`: 2·norb × 2·norb over spin orbitals (index p·2+s, s: 0 = α), assembled exactly from the RDMs. Spatial needs an extra exact pass (renormalized transition operators) |
 | `orbital_entropy()` | list[float] | single-orbital von-Neumann entropies per SPATIAL orbital (nats) |
 | `spin_orbital_entropy()` | list[float] | single-orbital entropies per SPIN orbital (2·norb values, index `i*2+s`, s: 0 = α, 1 = β) |
@@ -136,7 +144,11 @@ e, dw = drv.compute(max_bond=2000, n_sweeps=20, e_conv=1e-9,
 ```
 
 Sweep *s* runs with amplitude `noise[s]` (relative to tr ρ); sweeps beyond the list run
-noise-free. A noisy sweep perturbs the optimization in two places, both scaled by the
+noise-free. The **final sweep always runs noise-free**: every run (`compute`, `project`,
+`restart`, `trial_mps`, `trial_isometries`) cuts a schedule of `n_sweeps` entries or more to its
+first `n_sweeps − 1` and says so once per process on stderr; amplitudes must be finite and ≥ 0
+(`ValueError` otherwise). `fit_noise_schedule()` (module helpers) applies the same rule, or refuses
+a schedule that does not fit. A noisy sweep perturbs the optimization in two places, both scaled by the
 amplitude — the traps come in two mechanisms:
 
 - **Density enrichment.** Every decimation mixes the per-operator channel densities
@@ -209,6 +221,10 @@ answer matters, run it both ways and compare ⟨S²⟩ as well as the energy.
 | `gpu_vram_peak_mib()` / `gpu_pool_peak_mib()` | peak device memory observed so far this process (readable mid-run, e.g. from a SIGTERM handler) |
 | `device_collective_transport()` | which transport the device collectives chose — `"nccl"`, `"cuda-aware-mpi"` or `"host-staged"`. Meaningful after a solve has run, at >1 rank |
 | `nccl_skip_reason()` | why it is not NCCL — a shared card (naming the PCI bus id) vs `ncclCommInitRank failed`; `""` when NCCL is in use or was never attempted |
+| `gpu_device_count()` | devices this process can see; 0 without one and in a build without the GPU backend |
+| `gpu_pci_bus_id(ordinal)` | PCI bus id of visible device `ordinal` (`"0000:65:00.0"`), `""` when there is none. Selects no device. The identity of a card across processes: a launcher that masks each rank to its own card numbers every rank's card 0 |
+| `local_gpu_device(comm=None)` | the device `gpu_device="auto"` takes on this rank (see the constructor table). Collective the first time for a communicator: the engine splits it by node |
+| `fit_noise_schedule(noise, n_sweeps, cut=True)` | the noise schedule a run of `n_sweeps` sweeps uses: amplitudes finite and ≥ 0, final sweep noise-free; a schedule of `n_sweeps` entries or more is cut to its first `n_sweeps − 1` (`cut=True`, what every run does) or refused with `ValueError` (`cut=False`, what `DMRGCI.kernel()` asks for) |
 
 ---
 
@@ -356,7 +372,7 @@ compare, and diagnostics.
 |---|---|
 | `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` | thread counts; the engine pins BLAS to 1 thread during sweeps (its own OpenMP parallelism) unless `OPENBLAS_NUM_THREADS` is set explicitly |
 | `COMPOP_SCRATCH` | OOC scratch root (the `scratch_dir` kwarg supersedes it) |
-| `COMPOP_SYM` / `COMPOP_GPU` / `COMPOP_OOC` / `COMPOP_GPU_DEVICE` / `COMPOP_WARMUP_BOND` / `COMPOP_E_CONV` | env defaults of the `sym` / `gpu` / `ooc` / `gpu_device` / `warmup_bond` / `e_conv` kwargs |
+| `COMPOP_SYM` / `COMPOP_GPU` / `COMPOP_OOC` / `COMPOP_GPU_DEVICE` / `COMPOP_WARMUP_BOND` / `COMPOP_E_CONV` | env defaults of the `sym` / `gpu` / `ooc` / `gpu_device` / `warmup_bond` / `e_conv` kwargs (`COMPOP_GPU_DEVICE=auto` for the engine's choice) |
 | `COMPOP_RSS_TRACE` / `COMPOP_RSS_ALARM_MB` / `COMPOP_RSS_LIMIT_MB` / `COMPOP_RSS_SAMPLE_MS` | the host-memory sampler: trace lines, an alarm threshold, a hard limit that stops the run, the sampling period |
 | `COMPOP_MALLOC_MMAP_KB` / `COMPOP_MALLOC_ARENAS` | glibc allocator settings applied at run entry |
 | `COMPOP_SU2_VERBOSE` | per-bond lines of the spin-adapted sweep |

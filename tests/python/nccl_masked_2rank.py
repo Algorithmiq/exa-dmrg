@@ -23,8 +23,8 @@ unrelated to device identity: no CUDA IPC or P2P in the container, a small /dev/
 through it), a topology it will not accept. `nccl_skip_reason()` separates them, so a shared card
 fails and an unwilling host skips.
 
-Both launchers matter: the mask comes from `local_rank()`, which consults SLURM_LOCALID as well
-as OMPI_COMM_WORLD_LOCAL_RANK, so the gate arms itself under srun instead of collapsing both
+Both launchers matter: the mask comes from `launcher_local_rank()`, which consults SLURM_LOCALID as
+well as OMPI_COMM_WORLD_LOCAL_RANK, so the gate arms itself under srun instead of collapsing both
 ranks onto card 0 and skipping.
 
 Not a pytest file, and named so pytest does not collect it: the `pyscf_dmrgci` gate globs this
@@ -40,24 +40,32 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python"))
 
-# The same resolution order the engine uses, not a hardcoded variable: local_rank() walks
-# OMPI_COMM_WORLD_LOCAL_RANK, SLURM_LOCALID, MV2_COMM_WORLD_LOCAL_RANK, MPI_LOCALRANKID
-# (`gpu_dmrg.launch.local_rank`). Reading only the first would make this gate mpirun-only: under
-# `srun --mpi=pmix_v3` every rank would fall back to '0', mask onto the same card, and self-skip,
-# green with nothing tested on the one launcher a Slurm site uses.
-#
-# Importing gpu_dmrg.launch here touches neither libcuda nor mpi4py nor _compop at module scope
-# (its module docstring states that as a rule), so it does not break the invariant below. -1 means no
-# launcher variable at all, and the np gate below skips anyway.
-from gpu_dmrg.launch import local_rank
+
+def launcher_local_rank():
+    """This rank's index on its node, from the launcher's environment; -1 when not under one.
+
+    The mask has to be set before MPI or the GPU runtime start, so the engine's own answer (the
+    MPI shared-memory split) is not available yet. Every launcher variable, not a hardcoded one:
+    reading only OMPI_COMM_WORLD_LOCAL_RANK would make this gate mpirun-only — under
+    `srun --mpi=pmix_v3` every rank would fall back to '0', mask onto the same card, and self-skip,
+    green with nothing tested on the one launcher a Slurm site uses.
+    """
+    for var in ("OMPI_COMM_WORLD_LOCAL_RANK", "SLURM_LOCALID", "MV2_COMM_WORLD_LOCAL_RANK", "MPI_LOCALRANKID"):
+        try:
+            return int(os.environ[var])
+        except (KeyError, ValueError):
+            pass
+    return -1
+
 
 # Before any CUDA context exists: the driver latches the visible set at cuInit, so the gate
 # cannot count the box's cards first and mask afterwards. It counts what it sees after masking
-# and infers the box from the bus ids, and two ranks reporting distinct cards is the claim.
-os.environ["CUDA_VISIBLE_DEVICES"] = str(max(local_rank(), 0))
+# and infers the box from the bus ids, and two ranks reporting distinct cards is the claim. -1
+# means no launcher variable at all, and the np gate below skips anyway.
+os.environ["CUDA_VISIBLE_DEVICES"] = str(max(launcher_local_rank(), 0))
 
-from _common import compop_importable, cuda_device_count
-from mpi4py import MPI
+from _common import compop_importable, cuda_device_count  # noqa: E402 -- after the mask, by design
+from mpi4py import MPI  # noqa: E402
 
 COMM = MPI.COMM_WORLD
 RANK = COMM.Get_rank()
@@ -90,11 +98,13 @@ def main():
         print("SKIP: this gate is specifically about 2 ranks masked to 2 cards; got np=%d" % SIZE, flush=True)
         return 0
 
-    from gpu_dmrg.launch import device_pci_bus_id
-
     # Unanimous skip, from what the masked ranks actually hold: one visible card each and two
     # different cards is the configuration under test. Anything else is not this gate's business.
-    bus = device_pci_bus_id(0) if cuda_device_count() >= 1 else ""
+    bus = ""
+    if cuda_device_count() >= 1 and compop_importable():
+        import _compop
+
+        bus = _compop.gpu_pci_bus_id(0)
     buses = COMM.allgather(bus)
     ready = 1 if (bus and len(set(buses)) == SIZE and compop_importable()) else 0
     if COMM.allreduce(ready, op=MPI.MIN) == 0:

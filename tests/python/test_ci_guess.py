@@ -113,6 +113,10 @@ class StubDmrg:
 class StubModule:
     Dmrg = StubDmrg
 
+    @staticmethod
+    def fit_noise_schedule(noise, n_sweeps, cut=True):  # noqa: ARG004 -- the engine's rule is gated in C++
+        return list(noise)[: max(0, n_sweeps - 1)]
+
 
 class CiGuessReachesTheEngine(unittest.TestCase):
     """Which engine call each form of guess produces. No GPU, no extension."""

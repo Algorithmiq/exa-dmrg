@@ -74,7 +74,7 @@ imported.
 | `_unpack_nelec` for tuple, int, and int with `2Sz < 0` (β-rich) | OK |
 | `gpu` is `True` by default **and** reaches the binding explicitly (never left to the environment) | OK |
 | `_engine_kwargs()` drops unset gates rather than passing `None` over the engine's defaults | OK |
-| `gpu_device = None` resolves to −1 with no launcher, to the MPI local rank under one; explicit wins | OK |
+| `gpu_device = None` resolves to −1 with one rank and to the engine's choice (`"auto"`, one card per rank on each node) above one; explicit wins | OK |
 | `DMRGSCF`/`DMRGCASCI` dispatch RHF → `CASSCF`/`CASCI` and UHF → `UCASSCF`/`UCASCI`, install the solver, forward `solver_kwargs` | OK |
 | `DMRGCASCI` on a class with no `chkfile` attribute does not raise; `DMRGSCF` moves off the SCF's temp chkfile | OK |
 | `gpu_dmrg_scf.spin_square` matches `mcscf.spin_square`'s keyword signature and restores `ab_ovlp` even when the measurement raises | OK |

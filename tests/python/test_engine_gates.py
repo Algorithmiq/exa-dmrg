@@ -213,15 +213,13 @@ class TestGatePlumbing(unittest.TestCase):
         to win, not a Python-side guess at what it is.
 
         Three gates are exceptions. `sym` is always named, because the engine would otherwise
-        read the symmetry from the environment. The other two are RESOLVED rather than
-        guessed, so each is compared against its resolver rather than a literal:
+        read the symmetry from the environment. The other two are always forwarded on purpose:
 
-        * `gpu_device` — the resolution is rank-dependent (the MPI local rank under a
-          launcher), so pinning -1 would fail under `mpirun` for the wrong reason.
-        * `scratch_dir` — always forwarded on purpose. The engine's own chain ends at `.`,
-          the working directory, which is where an interrupted OOC run would leave GB of
-          pages; this interface resolves to `pyscf.lib.param.TMPDIR/dmrg` instead. See
-          `test_contract.ScratchDirResolution`.
+        * `gpu_device` — `"auto"`, the engine's own choice of one card per rank on each node,
+          so that a `COMPOP_GPU_DEVICE` in the environment does not decide it.
+        * `scratch_dir` — the engine's own chain ends at `.`, the working directory, which is
+          where an interrupted OOC run would leave GB of pages; this interface resolves to
+          `pyscf.lib.param.TMPDIR/dmrg` instead. See `test_contract.ScratchDirResolution`.
         """
         sol = self.solver()
         self.assertEqual(
@@ -230,7 +228,7 @@ class TestGatePlumbing(unittest.TestCase):
                 "sym": "u1",
                 "gpu": True,
                 "profiling": 0,
-                "gpu_device": sol.resolved_gpu_device(),
+                "gpu_device": "auto",
                 "scratch_dir": sol.resolved_scratch_dir(),
             },
         )
@@ -244,7 +242,7 @@ class TestGatePlumbing(unittest.TestCase):
                 "sym": "u1",
                 "gpu": True,
                 "profiling": 0,
-                "gpu_device": sol.resolved_gpu_device(),
+                "gpu_device": "auto",
                 "ooc": True,
                 "n_threads": 2,
                 "scratch_dir": "/tmp/x",  # noqa: S108

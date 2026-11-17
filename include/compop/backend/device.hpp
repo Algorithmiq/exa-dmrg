@@ -24,6 +24,9 @@ int gpu_current_device(); // cudaGetDevice (-1 without CUDA)
 // rank's card to ordinal 0, so ordinals cannot tell a correct 1:1 binding from a shared card.
 constexpr int kGpuPciBusIdBytes = 16; // CUDA's format is 12 chars + NUL
 bool gpu_device_pci_bus_id(char* out, int len);
+// The same for visible device `ordinal`. Selects no device, so it may run before gpu_set_device;
+// false (and "") for an ordinal outside the visible set or without a device.
+bool gpu_device_pci_bus_id(int ordinal, char* out, int len);
 
 // Current free device memory in bytes (0 without CUDA) — resident-forming backoff gate.
 std::size_t gpu_free_vram_bytes();

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,8 +32,9 @@
 #include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp"     // communicator activation, σ-Allreduce, Ψ/options broadcast
-#include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
+#include "compop/comm/gpu_layout.hpp" // the device a rank takes when the caller chose none
+#include "compop/comm/mpi.hpp"        // communicator activation, σ-Allreduce, Ψ/options broadcast
+#include "compop/core/coupled.hpp"    // couple/coupled_labels — the dot-extended basis of a block
 #include "compop/core/linalg.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/symmetry.hpp" // SymModeScope — the run's symmetry mode   // host RSS peak attribution (shared with comp apply_bs)
@@ -1229,6 +1232,28 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
 
 } // namespace
 
+std::vector<double> fit_noise_schedule(const std::vector<double> &noise, int n_sweeps, bool cut) {
+    for (const double x : noise)
+        if (!std::isfinite(x) || x < 0.0) {
+            std::string got;
+            for (const double y : noise) {
+                char buf[32];
+                std::snprintf(buf, sizeof buf, "%g", y);
+                got += (got.empty() ? "" : ", ") + std::string(buf);
+            }
+            throw std::invalid_argument("noise amplitudes must be finite and >= 0; got [" + got + "]");
+        }
+    const std::size_t room = static_cast<std::size_t>(std::max(0, n_sweeps - 1));
+    if (noise.size() <= room)
+        return noise;
+    if (!cut)
+        throw std::invalid_argument(
+            "noise schedule has " + std::to_string(noise.size()) + " entries but only " + std::to_string(n_sweeps)
+            + " sweeps will run, so the final sweep would be noisy and its retained MPS is not the variational "
+              "optimum of its own basis. Shorten the schedule or raise n_sweeps.");
+    return std::vector<double>(noise.begin(), noise.begin() + static_cast<std::ptrdiff_t>(room));
+}
+
 double compop_last_dw() {
     return g_last_dw;
 }
@@ -1330,6 +1355,23 @@ double run_dmrg(const FCIDUMP &fd,
         if (nn)
             compop_bcast_bytes(opts.noise.data(), static_cast<std::size_t>(nn) * sizeof(double));
     }
+    // The final sweep runs without noise: a longer schedule is cut to fit (rank-uniform, the
+    // schedule is broadcast above).
+    const bool noise_given = !opts.noise.empty();
+    {
+        const std::size_t given = opts.noise.size();
+        opts.noise = fit_noise_schedule(opts.noise, n_sweeps, /*cut=*/true);
+        static bool noted = false;
+        if (root && !noted && opts.noise.size() < given) {
+            noted = true;
+            std::fprintf(stderr,
+                         "[compop] noise: %zu entries do not fit %d sweeps, using the first %zu (the final sweep "
+                         "runs without noise)\n",
+                         given,
+                         n_sweeps,
+                         opts.noise.size());
+        }
+    }
     // Publish the tuning configuration process-wide BEFORE anything consults it.
     // From here on the engine reads compop_cfg(), never the environment.
     compop_cfg_set(opts.cfg);
@@ -1348,6 +1390,12 @@ double run_dmrg(const FCIDUMP &fd,
     // process — the cuBLAS handle and the device pools pin the then-current
     // device (see backend/device.hpp).
     const bool mpi_gpu = opts.gpu && compop_mpi().size > 1;
+    // A device left to the engine: one card per rank on each node, checked before it is selected.
+    const bool device_chosen_here = opts.gpu_device == kGpuDeviceAuto;
+    if (device_chosen_here)
+        opts.gpu_device = compop_local_gpu_device();
+    if (mpi_gpu)
+        compop_check_one_gpu_per_rank(opts.gpu_device, device_chosen_here);
     int no_device = 0;
     char msg[384] = "";
     if (opts.gpu_device >= 0) {
@@ -1488,7 +1536,7 @@ double run_dmrg(const FCIDUMP &fd,
         // and the grow run on the device when asked (the Abelian executor and fused projection on
         // the spin-adapted plan and recipe); above one rank the terms are distributed over
         // replicated blocks; out-of-core paging holds the bond's working set only.
-        if (!opts.noise.empty())
+        if (noise_given)
             throw std::runtime_error("run_dmrg: the perturbative-noise schedule is not available in "
                                      "SU(2) mode yet");
         cprof_set_enabled(prof); // the phase buckets the spin-adapted sweep reports
@@ -3374,7 +3422,7 @@ RunOptions RunOptions::from_env() {
     if (const char *e = std::getenv("COMPOP_E_CONV"))
         o.e_conv = std::atof(e);
     if (const char *e = std::getenv("COMPOP_GPU_DEVICE"))
-        o.gpu_device = std::atoi(e);
+        o.gpu_device = std::strcmp(e, "auto") == 0 ? kGpuDeviceAuto : std::atoi(e);
     // gpu_chunk_doubles / plan_batch / n_threads / scratch_dir stay at defaults
     // (0/0/0/""): the U/V and batch env overrides live in cfg
     // (COMPOP_GPU_CHUNK_DOUBLES / COMPOP_PLAN_BATCH), the thread count inherits

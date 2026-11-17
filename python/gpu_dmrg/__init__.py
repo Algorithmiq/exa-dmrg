@@ -8,7 +8,7 @@ The subpackages and modules stay importable by name for the code that works at t
                the CI starting guess
     analysis   post-run diagnostics: ``analyze_convergence``, ``rdm_energy_residual``
     state      the ``Mps`` object, its file, and the CI <-> MPS conversions
-    launch     the launcher and device layout, the MPI broadcast of the integrals
+    launch     the launcher and the communicator a run uses
     reorder    the orbital-reordering algebra
     fcidump    an active space written out for an external SCI solver
     scf        an alias re-exporting ``gpu_dmrg.pyscf`` and the helpers above

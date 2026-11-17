@@ -1,0 +1,49 @@
+// One GPU per rank on each node: the device a rank takes when the caller chose none, and the check
+// that every rank of a run holds a card of its own. Several ranks on one card hang rather than run
+// slowly, so a launch that does not give each rank its own card is an error at the start of the run.
+//
+// Cards are compared by PCI bus id, not by ordinal: a launcher that masks each rank down to its own
+// card (CUDA_VISIBLE_DEVICES and its equivalents) numbers every rank's card 0.
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace compop {
+
+// gpu_device value that asks the engine to choose: compop_local_gpu_device(), checked by
+// compop_check_one_gpu_per_rank. -1 keeps its meaning, the runtime's default device.
+constexpr int kGpuDeviceAuto = -2;
+
+// One rank's claim on a card.
+struct GpuClaim {
+    int rank = 0;    // rank in the run's communicator
+    int device = -1; // the ordinal it resolved (-1: none)
+    int ndev = 0;    // devices it can see
+    std::string bus; // PCI bus id of that device, "" when the rank cannot name it
+};
+
+// The device a rank takes when the caller chose none: -1 (the runtime default) when the communicator
+// has one rank, else its index among the ranks on its node, or 0 when it sees exactly one device.
+int local_gpu_device(int comm_size, int node_rank, int ndev);
+
+// What breaks one card per rank among the claims of one node, as the error text names it, or ""
+// when the node is clean. Three faults, reported in this order: an ordinal past the visible set,
+// a card held by more than one rank, and (with more than one rank on the node) a rank that cannot
+// name its card.
+std::string gpu_layout_fault(const std::vector<GpuClaim>& node);
+
+// The error a broken layout raises on every rank. `fault` is this node's gpu_layout_fault(), ""
+// for a clean node in a launch broken elsewhere.
+std::string gpu_layout_message(const std::string& fault, int nlocal);
+
+// compop_local_gpu_device() for this rank of the active communicator. Collective the first time for
+// a communicator (the node split).
+int compop_local_gpu_device();
+
+// Throws on every rank unless every rank holds its own card. Runs when every rank's device was
+// chosen by the engine (`chosen_by_engine`); a device the caller chose is a placement decision and
+// is left alone. Collective, rank-uniform, and done once per communicator once it passed.
+void compop_check_one_gpu_per_rank(int device, bool chosen_by_engine);
+
+} // namespace compop

@@ -909,3 +909,23 @@ set_tests_properties(
   compop_sweep_gpu_slabmix_mpi2 compop_sweep_gpu_handback_mpi2 compop_sweep_gpu_davdist_mpi2
   compop_sweep_gpu_np6 parentless_grow_2rank
   PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+
+# One GPU per rank: the device a rank takes when the caller chose none, and the layout faults the
+# engine raises on (comm/gpu_layout.hpp). Needs no device and no second rank.
+add_executable(test_compop_gpu_layout test_compop_gpu_layout.cpp)
+target_link_libraries(test_compop_gpu_layout PRIVATE compop)
+add_test(NAME compop_gpu_layout COMMAND test_compop_gpu_layout)
+
+# What the session does with its inputs: the noise schedule leaves the final sweep clean, the
+# spin-traced RDMs are the sums of the spin blocks, and above one rank every rank takes rank 0's
+# integrals (restricted and unrestricted) and a disagreement about the active space raises on all.
+add_executable(test_compop_session_inputs test_compop_session_inputs.cpp)
+target_link_libraries(test_compop_session_inputs PRIVATE compop)
+add_test(NAME compop_session_inputs COMMAND test_compop_session_inputs
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+set_tests_properties(compop_session_inputs PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+add_test(NAME compop_session_inputs_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
+                 $<TARGET_FILE:test_compop_session_inputs> ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+set_tests_properties(compop_session_inputs_mpi2 PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}"
+                     SKIP_REGULAR_EXPRESSION "SKIP:")

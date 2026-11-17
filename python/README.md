@@ -91,7 +91,7 @@ own module, so the interface package is the interface and nothing else.
 | `gpu_dmrg.pyscf.guess` | the internal (U)CISD and the `ci_guess` form adapter | yes |
 | `gpu_dmrg.analysis` | `analyze_convergence`, `rdm_energy_residual` | yes |
 | `gpu_dmrg.fcidump` | writing an active space out for an external SCI solver | yes |
-| `gpu_dmrg.launch` | the launcher/device layout, MPI array broadcasts | no |
+| `gpu_dmrg.launch` | the launcher and the communicator a run uses | no |
 | `gpu_dmrg.reorder` | the orbital-reordering algebra | no |
 | `gpu_dmrg._engine` | finding and importing the built extension | no |
 | `gpu_dmrg.state.ci` | CI wavefunction → right-canonical isometries | no |
@@ -103,7 +103,7 @@ own module, so the interface package is the interface and nothing else.
 `gpu_dmrg` re-exports the fcisolver surface, so `from gpu_dmrg import DMRGCI, spin_square`
 resolves, and `gpu_dmrg.pyscf`, `gpu_dmrg.analysis` and `gpu_dmrg.state` (`Mps`) re-export their
 public names. `gpu_dmrg.scf` is an alias that re-exports `gpu_dmrg.pyscf` with the helpers it
-uses, public and private, so `from gpu_dmrg.scf import local_rank, spin_square,
+uses, public and private, so `from gpu_dmrg.scf import launcher_size, spin_square,
 analyze_convergence` resolves too. `launch`, `reorder`, `_engine` and the `state` modules import
 neither `pyscf` nor `_compop` at module scope.
 
@@ -342,9 +342,10 @@ mc.fcisolver.noise = [1e-3]*4 + [1e-4]*2 + [1e-5]*2    # sweep s at noise[s]; th
 It fixes the OH/6-31G CAS(6,7) band that nothing else here could: +2.64e-03 at M = 16/32/40
 without it, CASCI to 1.4e-14 with that schedule at every rung — and the already-clean rungs
 (24, 48) stay clean. It applies to every path a solve can take — cold,
-`mps_restart`, `ci_guess`, and the `'fiedler-mi'` probe — and must be SHORTER than the sweep
-budget, or the retained MPS comes off a noisy sweep and is not the optimum of its own basis
-(refused, not warned). Detection did not improve: `analyze_convergence` still cannot see the trap
+`mps_restart`, `ci_guess`, and the `'fiedler-mi'` probe — and its final sweep is always clean,
+or the retained MPS would come off a noisy sweep and not be the optimum of its own basis: the
+engine cuts a longer schedule to `n_sweeps - 1` entries, and `kernel()` refuses one that is not
+SHORTER than `n_sweeps` (refused, not warned). Detection did not improve: `analyze_convergence` still cannot see the trap
 that the schedule removes.
 
 **How it combines with the two starting guesses was measured, and the two answers differ.** With `ci_guess`
@@ -1446,6 +1447,8 @@ here are septets reached from a 2Sz = 0 request, and a second run at a different
 runs both as a ladder.
 
 **Which GPU is it using?** `mc.fcisolver.dump_flags()` prints the *resolved* device.
-`gpu_device=None` (the default) means the MPI local rank under a launcher, else `-1` =
-the runtime default = device 0 — so on a multi-GPU box everything lands on card 0 unless
-you set `gpu_device` explicitly.
+`gpu_device=None` (the default) leaves the choice to the engine (`gpu_device="auto"`): above
+one rank each rank takes its index on its node, or 0 when the launcher masked it down to one
+card, and the run checks that no two ranks share a card; with one rank it is `-1`, the runtime
+default = device 0 — so a serial run on a multi-GPU box lands on card 0 unless you set
+`gpu_device` explicitly.

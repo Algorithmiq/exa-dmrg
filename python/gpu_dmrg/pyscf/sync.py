@@ -28,7 +28,8 @@ __all__ = ["sync_orbitals"]
 def sync_orbitals(obj: CASObject, comm: Comm | None = None) -> CASObject:
     """Make rank 0's orbitals everyone's. Collective; a no-op at one rank. Returns ``obj``.
 
-    The root cause that ``_bcast_integrals`` backstops. Every rank solves its own SCF and
+    The root cause that the engine's integral broadcast backstops (the ``Dmrg`` constructor makes
+    rank 0's integrals every rank's). Every rank solves its own SCF and
     converges to the same physics in a different basis: degenerate eigenvectors are not fixed
     by the eigenproblem, so the 1e-13 drift of threaded BLAS, which is not byte-reproducible,
     becomes an arbitrary rotation of the active orbitals. On N2/cc-pVDZ two ranks then differ by
@@ -259,8 +260,9 @@ def _sync_micro_(mc: CASObject) -> CASObject:
     the solve is parallel, every decision is rank 0's — applied to the micro loop.
 
     Limits: ``mc2step`` and the state-average solvers have their own loops and are not covered,
-    which is what ``hasattr`` keeps this to. ``_bcast_integrals``' shape guard is the backstop
-    for a future PySCF that decides something from a quantity nobody broadcasts.
+    which is what ``hasattr`` keeps this to. The engine's agreement check on the active space,
+    run when it broadcasts the integrals, is the backstop for a future PySCF that decides
+    something from a quantity nobody broadcasts.
 
     Costs one ``bcast`` of ``(u, g_orb, njk, r0)`` per micro-iteration against the orbital
     rotation every non-root rank skips — a saving, not an overhead.

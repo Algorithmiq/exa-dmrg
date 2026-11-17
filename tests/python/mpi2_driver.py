@@ -19,7 +19,8 @@ Catches:
   1. Ranks solving different Hamiltonians. Under the documented launch every rank calls
      `get_h1eff()` for itself, and that is not byte-reproducible under threaded BLAS, so the
      non-root ranks are handed integrals corrupted by 1e-3 Ha and must still return rank
-     0's energy. Without `_sync_integrals` they build mu-terms from different integrals.
+     0's energy. Without the engine's integral broadcast they build mu-terms from different
+     integrals.
   2. A silent demotion to the CPU executor. `use_gpu` is an `compop_allreduce_min`
      (sweep/driver.cpp), so one rank without a visible device demotes every rank, with
      correct energies at a fraction of the speed.
@@ -140,7 +141,7 @@ def main():
     # Against nlocal, not SIZE. One GPU per rank is a per-node property and `ndev` counts only
     # this node's cards, so on 2 nodes x 2 GPUs `ndev >= SIZE` reads 2 >= 4 and the gate would
     # self-skip on the layout it is most worth running on. nlocal is what the engine itself
-    # compares (`gpu_dmrg.launch._check_one_gpu_per_rank`).
+    # compares (its one-GPU-per-rank check, comm/gpu_layout.hpp).
     ndev = cuda_device_count()
     nlocal = node_rank_count(COMM)
     ready = 1 if (ndev >= nlocal and compop_importable()) else 0
@@ -153,7 +154,7 @@ def main():
         return 0
 
     import gpu_dmrg_scf
-    from gpu_dmrg_scf import DMRGCI, DMRGSCF, local_rank
+    from gpu_dmrg_scf import DMRGCI, DMRGSCF
     from pyscf import gto, mcscf, scf
 
     # ---------------------------------------------------------------- the system
@@ -180,7 +181,7 @@ def main():
     check(
         len(set(devs_node)) == len(devs_node),
         "each rank resolves a distinct gpu_device on its own node",
-        "this node: %s   all ranks: %s (local_rank()=%d)" % (devs_node, devs, local_rank()),
+        "this node: %s   all ranks: %s" % (devs_node, devs),
     )
     check(
         all(d >= 0 for d in devs), "no rank fell through to -1 (which puts every rank on card 0)", "devs=%s" % (devs,)
@@ -211,7 +212,7 @@ def main():
         "that energy is the correct one, not a consistent wrong one",
         "dE = %+.3e vs pyscf CASCI" % (e_bcast - e_pyscf),
     )
-    # The caller's arrays must survive: _bcast_integrals receives into copies on non-root.
+    # The caller's arrays must survive: the engine broadcasts into its own copy.
     untouched = numpy.array_equal(h1e_in, corrupt(h1e)) if RANK != 0 else numpy.array_equal(h1e_in, h1e)
     check(untouched, "the broadcast did not overwrite the caller's integral arrays")
 

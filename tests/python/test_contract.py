@@ -317,15 +317,32 @@ class Guards(unittest.TestCase):
                 sol.dump_flags()
                 self.assertIn("noise", sol.stdout.getvalue())
 
+    class _Rule:
+        """Stands in for `_compop.fit_noise_schedule`, whose rule test_compop_session_inputs gates;
+        here only what the solver asks of it and what it logs are under test."""
+
+        def __init__(self):
+            self.calls = []
+
+        def fit_noise_schedule(self, noise, n_sweeps, cut=True):
+            self.calls.append((list(noise), n_sweeps, cut))
+            if len(noise) < n_sweeps:
+                return list(noise)
+            if not cut:
+                raise ValueError("refused")
+            return list(noise)[: n_sweeps - 1]
+
     def _schedule(self, noise, n_sweeps, **kw):
         sol = DMRGCI()
         sol.noise = noise
         sol.stdout = io.StringIO()
         sol.verbose = lib.logger.INFO
-        got = sol._noise_schedule(n_sweeps, 0.0, lib.logger.new_logger(sol), **kw)
-        return got, sol.stdout.getvalue()
+        rule = self._Rule()
+        got = sol._noise_schedule(rule, n_sweeps, 0.0, lib.logger.new_logger(sol), **kw)
+        return got, sol.stdout.getvalue(), rule.calls
 
     def test_a_schedule_too_long_for_the_sweeps_is_refused(self):
+        """`kernel()` asks the engine to refuse rather than cut."""
         with self.assertRaises(ValueError):
             self._schedule([1e-4] * 8, 8)
 
@@ -333,16 +350,24 @@ class Guards(unittest.TestCase):
         """`approx_kernel` runs `approx_n_sweeps`, which is shorter than `n_sweeps`. Raising
         there would fail a CASSCF mid-run, after the first `kernel()` already succeeded — the
         schedule is sized for the full budget and the micro-iterations get less of it."""
-        got, out = self._schedule([1e-4] * 8, 8, truncate=True)
-        self.assertEqual(len(got), 7, "the cut must still leave the final sweep clean")
-        self.assertIn("do not fit", out, "the truncation has to be visible in the log")
+        got, out, calls = self._schedule([1e-4] * 8, 8, truncate=True)
+        self.assertEqual(calls, [([1e-4] * 8, 8, True)], "the engine is asked to cut")
+        self.assertEqual(got, [1e-4] * 8, "the caller's list goes to the engine, which cuts it")
+        self.assertIn("do not fit 8 sweeps, using the first 7", out, "the truncation has to be visible in the log")
 
     def test_a_schedule_that_already_fits_is_untouched_either_way(self):
         """The negative control: `truncate` must not shorten a schedule that fits."""
         for kw in ({}, {"truncate": True}):
             with self.subTest(**kw):
-                got, _ = self._schedule([1e-3, 1e-4], 8, **kw)
+                got, out, _ = self._schedule([1e-3, 1e-4], 8, **kw)
                 self.assertEqual(got, [1e-3, 1e-4])
+                self.assertNotIn("do not fit", out)
+
+    def test_an_unset_schedule_never_reaches_the_engine(self):
+        for noise in (None, []):
+            with self.subTest(noise=noise):
+                got, _, calls = self._schedule(noise, 8)
+                self.assertEqual((got, calls), ([], []))
 
 
 class Normalizers(unittest.TestCase):
@@ -426,45 +451,43 @@ class Normalizers(unittest.TestCase):
 
 
 class DeviceResolution(unittest.TestCase):
-    """`gpu_device = None` means "decide at run time", which is the multi-GPU footgun in
-    python/README.md: without a launcher it resolves to -1, the runtime default, so
-    every rank would land on card 0.
-
-    Resolution reads the visible device count, so these tests mock it. Left to the host, the
-    local-rank case asserts a different contract on every machine: a rank that sees the whole
-    node takes its local rank, a rank that sees one card takes 0.
+    """`gpu_device = None` leaves the device to the engine (`gpu_device="auto"`), which takes one
+    card per rank on each node and checks it. The rule itself is gated in C++
+    (test_compop_gpu_layout); here, what the solver asks of the engine and passes on.
     """
 
+    class _Engine:
+        def __init__(self, device):
+            self.device, self.comms = device, []
+
+        def local_gpu_device(self, comm=None):
+            self.comms.append(comm)
+            return self.device
+
     def test_none_resolves_to_minus_one_without_a_launcher(self):
-        launcher_vars = ("OMPI_COMM_WORLD_LOCAL_RANK", "SLURM_LOCALID", "MV2_COMM_WORLD_LOCAL_RANK", "MPI_LOCALRANKID")
-        env = {k: v for k, v in os.environ.items() if k not in launcher_vars}
-        with mock.patch.dict(os.environ, env, clear=True):
+        """One rank: the runtime default, decided without the engine (or MPI) at all."""
+        with (
+            mock.patch.object(fcisolver, "_import_compop", side_effect=AssertionError("engine consulted")),
+            mock.patch.object(fcisolver, "_resolve_comm", return_value=None),
+        ):
             self.assertEqual(DMRGCI().resolved_gpu_device(), -1)
 
-    def test_none_resolves_to_the_mpi_local_rank(self):
-        """The whole node is visible, so the local rank is the card to take."""
+    def test_none_above_one_rank_asks_the_engine_on_the_solver_communicator(self):
+        comm, engine = object(), self._Engine(3)
         with (
-            mock.patch.dict(os.environ, {"OMPI_COMM_WORLD_LOCAL_RANK": "3"}),
-            mock.patch.object(fcisolver, "cuda_device_count", return_value=4),
+            mock.patch.object(fcisolver, "_resolve_comm", return_value=comm),
+            mock.patch.object(fcisolver, "_import_compop", return_value=engine),
         ):
             self.assertEqual(DMRGCI().resolved_gpu_device(), 3)
+        self.assertEqual(engine.comms, [comm])
 
-    def test_one_visible_card_resolves_to_zero(self):
-        """Under `CUDA_VISIBLE_DEVICES=$LOCAL_RANK` a rank sees one card, numbered 0, so the
-        local rank is an ordinal that does not exist."""
-        with (
-            mock.patch.dict(os.environ, {"OMPI_COMM_WORLD_LOCAL_RANK": "3"}),
-            mock.patch.object(fcisolver, "cuda_device_count", return_value=1),
-        ):
-            self.assertEqual(DMRGCI().resolved_gpu_device(), 0)
+    def test_none_reaches_the_engine_as_auto(self):
+        """The engine resolves and checks the device itself, at the start of the run."""
+        self.assertEqual(DMRGCI()._engine_kwargs()["gpu_device"], "auto")
 
-    def test_an_explicit_device_wins_over_the_launcher(self):
-        """The device count is not consulted at all — an explicit index is a placement
-        decision, and one visible card must not rewrite it to 0."""
-        with (
-            mock.patch.dict(os.environ, {"OMPI_COMM_WORLD_LOCAL_RANK": "3"}),
-            mock.patch.object(fcisolver, "cuda_device_count", return_value=1),
-        ):
+    def test_an_explicit_device_wins(self):
+        """The engine is not consulted at all — an explicit index is a placement decision."""
+        with mock.patch.object(fcisolver, "_import_compop", side_effect=AssertionError("engine consulted")):
             self.assertEqual(DMRGCI(gpu_device=1).resolved_gpu_device(), 1)
             self.assertEqual(DMRGCI(gpu_device=1)._engine_kwargs()["gpu_device"], 1)
 
