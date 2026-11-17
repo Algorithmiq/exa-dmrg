@@ -163,7 +163,7 @@ def _check_one_gpu_per_rank(comm: Comm, device: int) -> None:
     raise RuntimeError(
         "one GPU per rank is required, and this launch does not provide it: %s, with %d rank(s) "
         "on this node.\n"
-        "Several ranks on one card — measured to HANG rather than merely run slowly.\n"
+        "Several ranks on one card hang rather than merely run slowly.\n"
         "Launch one rank per GPU (-n <number of GPUs>), or set gpu_device explicitly if you "
         "really intend to share a card." % (what, nlocal)
     )

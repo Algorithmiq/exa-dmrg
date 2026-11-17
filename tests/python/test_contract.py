@@ -20,7 +20,7 @@ Two properties make this the cheapest gate in the suite and the one worth runnin
    computes an energy, it just reroutes CASSCF into dense CI algebra that no MPS can
    support. `ForbiddenSurface` is the only thing standing in front of that.
 
-The claims are the ones tabulated in python/VALIDATION.md §"fcisolver contract", plus the
+The claims are the ones tabulated in python/VALIDATION.md (§1, §2), plus the
 integral-convention asymmetry that `_normalize_integrals` exists for. `UpstreamContract`
 turns the load-bearing assumptions about *PySCF itself* into assertions, so a pyscf upgrade
 that changes them fails here with an explanation instead of somewhere downstream.
@@ -210,7 +210,7 @@ class SignatureBinding(unittest.TestCase):
 
     def test_solver_signature_is_not_the_active_space_shape(self):
         """`DMRGCI(mol, 6, 8)` reads as "6 orbitals, 8 electrons" and silently means
-        max_bond=6, e_conv=8. Documented in python/README.md §8; pinned here so the
+        max_bond=6, e_conv=8. Documented in python/README.md; pinned here so the
         positional order is never rearranged into something that looks right."""
         params = list(inspect.signature(DMRGCI).parameters)
         self.assertEqual(params[:3], ["mol", "max_bond", "e_conv"])
@@ -427,7 +427,7 @@ class Normalizers(unittest.TestCase):
 
 class DeviceResolution(unittest.TestCase):
     """`gpu_device = None` means "decide at run time", which is the multi-GPU footgun in
-    python/README.md §8: without a launcher it resolves to -1, the runtime default, so
+    python/README.md: without a launcher it resolves to -1, the runtime default, so
     every rank would land on card 0.
 
     Resolution reads the visible device count, so these tests mock it. Left to the host, the
@@ -674,7 +674,7 @@ class SyncHookInstall(unittest.TestCase):
 
     def test_an_explicit_communicator_installs_them_with_no_launcher(self):
         mc = self.mc(self.Comm(2))
-        self.assertIsInstance(mc, gpu_dmrg_scf._RotateSynced, "_sync_micro_ did not install (#27)")
+        self.assertIsInstance(mc, gpu_dmrg_scf._RotateSynced, "_sync_micro_ did not install")
         self.assertIsInstance(mc, gpu_dmrg_scf._FinalizeSynced, "_sync_macro_ did not install")
         self.assertIn("callback", vars(mc), "_sync_macro_ did not install")
 
@@ -813,7 +813,7 @@ class StockPyscfHelpers(unittest.TestCase):
     wrapper class with `__getattr__`, or a subclass that shadowed one of these, would keep
     every other test in this file passing while silently breaking all of them.
 
-    Measured behaviour of the ones with a caveat (python/README.md §8 tabulates it):
+    Measured behaviour of the ones with a caveat (python/README.md lists it):
     `cas_natorb()` costs one EXTRA DMRG run because `transform_ci_for_orbital_rotation` is
     deliberately absent, and `mcscf.spin_square` cannot be used at all.
     """

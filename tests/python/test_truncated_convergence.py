@@ -603,7 +603,7 @@ class KnownTrap(unittest.TestCase):
             "M=%d is now within %.3e of exact CI (%.12f vs %.12f) — the trap moved or was "
             "fixed. If an escaping method landed, retire this class; if the cell merely "
             "drifted, find a case that still traps, because losing this coverage would "
-            "hide issue #5 again." % (CEILING, self.trapped.e_tot - self.exact, self.trapped.e_tot, self.exact),
+            "hide the trap." % (CEILING, self.trapped.e_tot - self.exact, self.trapped.e_tot, self.exact),
         )
 
     def test_spin_contamination_is_a_usable_trap_detector(self):

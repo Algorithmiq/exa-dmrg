@@ -211,7 +211,7 @@ def run(argv, timeout):
     except subprocess.TimeoutExpired:
         print(
             "[mpi_gate] FAILED: no exit after %d s, killing the rank tree. A hang here is a "
-            "deadlock, not slowness; see issue #25." % timeout,
+            "deadlock, not slowness." % timeout,
             flush=True,
         )
         for sig in (signal.SIGTERM, signal.SIGKILL):

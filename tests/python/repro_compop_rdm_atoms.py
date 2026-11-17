@@ -335,7 +335,7 @@ report(
     2,
     0.0,
     expect_clean=True,
-    note="tests/python/test_dmrgci_n2.py (dmrgscf reference -108.913786407955)",
+    note="dmrgscf reference -108.913786407955",
 )
 
 h8 = gto.M(verbose=0, atom=[["H", (0, 0, i - 3.5)] for i in range(8)], basis="sto-3g", symmetry=True)
@@ -446,7 +446,7 @@ if regressions:
     )
     sys.exit(2)
 if affected:
-    print("DEFECT REPRODUCED — invariant violated in %d case(s):" % len(affected))
+    print("Invariant violated in %d case(s):" % len(affected))
     for f in affected:
         print("    %s" % f)
     print(
@@ -454,5 +454,5 @@ if affected:
         "measurement/renormalization path, not the sweep."
     )
     sys.exit(1)
-print("All cases satisfy Sum h.gamma + 1/2 Sum g.Gamma + ecore == E — the defect is FIXED.")
+print("All cases satisfy Sum h.gamma + 1/2 Sum g.Gamma + ecore == E.")
 sys.exit(0)

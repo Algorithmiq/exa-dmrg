@@ -607,7 +607,7 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
         if err_cold <= 1e-2:
             self.skipTest(
                 f"the cold run landed {err_cold:.3e} from exact, so this cell does not trap "
-                "here and the comparison below would prove nothing — see issue #15"
+                "here and the comparison below would prove nothing"
             )
         self.assertLess(
             err_trial,

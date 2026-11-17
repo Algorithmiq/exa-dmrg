@@ -100,10 +100,7 @@ class SeptetTrapIsCaught(unittest.TestCase):
         """
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-3:
-            self.skipTest(
-                "cell did not trap in this process (dE = %+.2e); threaded BLAS "
-                "moves this fixed point — see issues #5 and #6" % dE
-            )
+            self.skipTest("cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point" % dE)
         return dE
 
     def test_spin_detector_fires(self):
@@ -156,16 +153,12 @@ class TheDocumentedBlindSpot(unittest.TestCase):
         not the premise."""
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-4:
-            self.skipTest(
-                "cell did not trap in this process (dE = %+.2e); threaded BLAS "
-                "moves this fixed point — see issues #5 and #6" % dE
-            )
+            self.skipTest("cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point" % dE)
         rep = analyze_convergence(self.mc, verbose=False)
         self.assertEqual(
             rep["failed"],
             [],
-            "the blind spot closed — update analyze_convergence.__doc__, "
-            "docs/pyscf.qmd and issue #5; got %s" % rep["verdict"],
+            "the blind spot closed — update analyze_convergence.__doc__ and docs/pyscf.qmd; got %s" % rep["verdict"],
         )
 
     def test_but_a_noise_schedule_removes_the_trap(self):
@@ -221,10 +214,7 @@ class ReseedProbesTheRunsOwnOrder(unittest.TestCase):
             )
         dE = self.mc.e_tot - self.e_ref
         if dE < 1e-3:
-            self.skipTest(
-                "cell did not trap in this process (dE = %+.2e); threaded BLAS "
-                "moves this fixed point — see issues #5 and #6" % dE
-            )
+            self.skipTest("cell did not trap in this process (dE = %+.2e); threaded BLAS moves this fixed point" % dE)
         rep = analyze_convergence(self.mc, reseed=True, verbose=False)
         self.assertIn(
             "reseed",

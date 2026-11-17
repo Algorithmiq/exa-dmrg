@@ -182,7 +182,7 @@ def _report(log: Logger, mc: CASObject, checks: list[CheckEntry], verdict: str, 
     log.note("  -> %s", verdict)
     if not failed:
         log.note("  A clean report is EVIDENCE, not proof: a trapped run reports every")
-        log.note("  sign of health (issue #5). Only reseed=True can conclude.")
+        log.note("  sign of health. Only reseed=True can conclude.")
 
 
 def _reseed_seeds(sol: DMRGCI, reseed: Reseed) -> list[int]:

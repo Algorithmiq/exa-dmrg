@@ -129,8 +129,7 @@ def main():
     # np=8. ncas is the guard. Every rank reads the same CELL and SIZE, so the skip is unanimous.
     if CELL[0] < SIZE:
         print(
-            "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks (#42)"
-            % (CELL[0], CELL[1], SIZE),
+            "SKIP: CAS(%d,%d) over %d ranks: small cells lose accuracy above ncas ranks" % (CELL[0], CELL[1], SIZE),
             flush=True,
         )
         return 0
@@ -346,7 +345,7 @@ def main():
     # ranks to drift apart takes many macroiterations and is a race.
     check(
         isinstance(mcscf_run, gpu_dmrg_scf._RotateSynced),
-        "the micro-iteration count is rank-0 authoritative (#27): _sync_micro_ wrapped rotate_orb_cc",
+        "the micro-iteration count is rank-0 authoritative: _sync_micro_ wrapped rotate_orb_cc",
     )
     # Manual reproducer, not used by any gate: cap the macroiterations to keep a run short.
     macro_cap = int(os.environ.get("GPU_DMRG_TEST_MACRO", "0"))
