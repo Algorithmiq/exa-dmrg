@@ -251,8 +251,8 @@ double g_csf_work[4] = {0, 0, 0, 0}; // this rank's comp-S forming work by sourc
 // are the stored compop X.S, X.B, X.A^T and the site-extended bx.cre/des/IX — all M×M block-sparse on
 // X's basis; in the env dot order the Jordan-Wigner parity lives entirely in the 4×4 DOT, so S is a
 // PURE reduction (one transpose flag for X.A^T) — no parity-scaled blocks (unlike the sys order), no
-// matrix product, no host-materialized fac blocks. Mirrors the S loop of build_env_dotblocks (rec=true)
-// term-for-term; bit-faithful up to GPU-reduction FP roundoff. The block-parts referenced are the
+// matrix product, no host-materialized fac blocks. Same factors as the host reduction of the recipe
+// (comp_S_facs), bit-faithful up to GPU-reduction FP roundoff. The block-parts referenced are the
 // stored operators (streaming model preserved). Requires a CUDA device (the reduction throws without).
 // The recipe is comp_S_recipe_{env,sys}; this reduce-only path serves the gate and the non-fused build.
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RenormBlock& X,

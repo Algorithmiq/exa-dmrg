@@ -26,6 +26,8 @@
 
 namespace compop {
 
+struct BSBlock; // the identity / parity operators of a block the recipes reference (dotblocks_internal.hpp)
+
 // Where an operand block comes from, for the device-memory attribution: a stored operator of the
 // left or right block, or a dot-extended factor of the sys (L⊗c1) or env (c2⊗R) side. owned: this
 // rank owns the block's key (pair / S-term owner), 0 = a foreign key, −1 = no owner (H).
@@ -89,19 +91,19 @@ struct CompH {
     // Device-resident comp-ops: per host comp-op OUTPUT block (keyed by its data ptr) the
     // forming reductions Σ w·op(src) that reproduce it from the stored ops. make_gpu_comp_plan_bs marks
     // those op_data blocks FORMED and emits plan.form so GpuCompBs builds them IN d_op (no upload). Empty
-    // ⇒ every operator uploaded. comp_src OWNS the derived (bx.*) forming-source blocks the recipe points
-    // into (stored X.A/B/S sources are referenced directly). Freed with the fh transient after the upload.
+    // ⇒ every operator uploaded. `keep` holds the identity/parity operands of the two blocks the
+    // reductions read besides the stored ops. Both are freed with the fh transient after the upload.
     std::map<const double*, std::vector<CompFormRed>> comp_forms;
-    std::vector<DenseMatrix> comp_src;
+    std::vector<std::shared_ptr<BSBlock>> keep;
 };
 
 // Build the four-operator term list for the bond with left block Lb (renormalized,
 // {0..b-1}), centre sites c1=b and c2=b+1, right block Rb ({b+2..K-1}). sys_normal
 // selects the 2-index decomposition: true = normal A,B on sys (k_sys² terms),
 // false = normal A,B on env (k_env² terms). Same H either way.
-// comp_shell (GPU matvec only): build the complementary-op facs as zero-filled shells (the GPU forms
-// their values in d_op) instead of the host bs_axpy consolidation — skips the bulk of build_comp.
-// Invalid for the CPU apply_bs path (the comp-op data is left zero on the host).
+// comp_shell (GPU matvec only): build the complementary-op facs as compact shells (structure and
+// block diagonals; the GPU forms their values in d_op) instead of the host sums — skips the bulk of
+// build_comp. Invalid for the CPU apply_bs path (the comp-op values are not on the host).
 // Default false = full materialization.
 // ab_ctx (optional, np>1 GPU): the predecessor grow's A/B device stash — the comp-S device
 // forming resolves its stored sources against it instead of re-uploading them every bond.

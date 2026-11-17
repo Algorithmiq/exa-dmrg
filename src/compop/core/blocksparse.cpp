@@ -134,38 +134,6 @@ void bs_axpy_structure(BlockSparseOp& dst, const BlockSparseOp& src, bool tr) {
     }
 }
 
-void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale) {
-    // COMPACT shells: each shell block stores only its diagonal (min(r,c) × 1); the true dims
-    // live in dst.vrows/vcols — no full-size zero fill. dst is shell-only by construction
-    // (a shell fac's block is written exclusively through this function).
-    for (int s = 0; s < src.nblocks(); ++s) {
-        const int r = src.brows(s), c = src.bcols(s);
-        int found = find_block(dst, src.bra[s], src.ket[s]);
-        if (found < 0) {
-            dst.bra.push_back(src.bra[s]);
-            dst.ket.push_back(src.ket[s]);
-            dst.blk.emplace_back(std::min(r, c), 1, 0.0); // diagonal-only storage
-            dst.vrows.push_back(r);                       // true (virtual) dims
-            dst.vcols.push_back(c);
-            found = dst.nblocks() - 1;
-        }
-        // Zero-scale contributions keep the shell structure but must not read source values
-        // (foreign-owned stores under MPI hold none).
-        if (src.bra[s] == src.ket[s] && scale != 0.0) { // diagonal sector → the M-diagonal (preconditioner)
-            DenseMatrix& d = dst.blk[found];
-            const DenseMatrix& m = src.blk[s];
-            const int n = std::min(d.rows(), std::min(r, c));
-            // A shell/stub source (A/B host-offload) already stores its diagonal as a column.
-            if (src.shell())
-                for (int i = 0; i < n; ++i)
-                    d(i, 0) += scale * m(i, 0);
-            else
-                for (int i = 0; i < n; ++i)
-                    d(i, 0) += scale * m(i, i);
-        }
-    }
-}
-
 BlockSparseOp bs_matmul(const BlockSparseOp& A, const BlockSparseOp& B) {
     std::map<std::pair<int, int>, DenseMatrix> acc; // (bra,ket) → block
     for (int a = 0; a < A.nblocks(); ++a)

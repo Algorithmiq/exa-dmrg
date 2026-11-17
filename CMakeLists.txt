@@ -42,7 +42,6 @@ message(STATUS "Using OpenBLAS: ${OPENBLAS_LIB}")
 # per component under include/compop and src/compop. The MPO/MPS engine in mpo/ is a separate
 # subproject (GPU_DMRG_BUILD_MPO).
 add_library(compop STATIC
-  src/compop/algebra/comp_forming_match.cpp
   src/compop/algebra/comp_pq_forming.cpp
   src/compop/algebra/dotblocks_build.cpp
   src/compop/algebra/dotblocks_project.cpp

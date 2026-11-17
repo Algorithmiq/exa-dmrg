@@ -2114,10 +2114,8 @@ double run_dmrg(const FCIDUMP &fd,
                 const EnvDotOps Hs = build_env_dotblocks(Xr,
                                                          k,
                                                          ints,
-                                                         complement(k, K - 1),
                                                          /*with_factors=*/false,
-                                                         /*sys_normal=*/true,
-                                                         /*both=*/true,
+                                                         /*with_pairs=*/false,
                                                          /*only_h=*/true);
                 if (prof) {
                     tim.build += now() - tp;

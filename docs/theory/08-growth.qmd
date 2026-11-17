@@ -57,7 +57,8 @@ A contribution is an `SContrib`
 pool (deduplicated by `DotIndex`). The recipes are emitted by the `comp_*_recipe_{sys,env}`
 builders in
 [`src/compop/algebra/recipes_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipes_u1.cpp)
-— `comp_normal_recipe_*` (cre/$A$/$B$), `comp_S_recipe_*`, `comp_H_recipe_*`. The block-side
+— `comp_normal_recipe_*` (cre/$A$/$B$), `comp_S_recipe_*`, `comp_H_recipe_*`, and for the
+matvec's complementary side `comp_PQ_recipe_*` ($P/Q$ extended by the site, chapter 7). The block-side
 sources come from `BSBlock`
 (sector list, identity, parity diagonal, $H$, `cre`/`des`), the exact small-block matrices
 (site Hamiltonians, one-orbital complementary operators) from the dense explicit-block layer

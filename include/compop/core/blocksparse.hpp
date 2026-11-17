@@ -44,8 +44,8 @@ struct BlockSparseOp {
     // full-size zero fill; vrows/vcols carry the block's TRUE dims. Non-empty vrows ⇒ every blk[i]
     // is compact. Consumers read dims via brows/bcols (== blk dims for normal ops); the GPU plan
     // sizes the formed d_op slot from the virtual dims and never uploads/reads the host data as a
-    // matrix (formed blocks skip the upload; the diagonal is read by diagonal_bs only). Written
-    // exclusively by bs_axpy_shell.
+    // matrix (formed blocks skip the upload; the diagonal is read by diagonal_bs only). Written by
+    // the matvec's recipe reducers and by bs_to_stub / bs_stub_of.
     std::vector<int> vrows, vcols;
 
     int nblocks() const { return static_cast<int>(blk.size()); }
@@ -94,16 +94,9 @@ void bs_axpy(BlockSparseOp& dst, const BlockSparseOp& src, double scale);
 
 // Create the block STRUCTURE (absent (bra,ket) appended zero-filled, in src order; tr swaps
 // bra/ket like bs_transpose) that a bs_axpy of (tr?srcᵀ:src) would leave, WITHOUT any element
-// arithmetic. Used by the MPI S build to keep the block set rank-uniform for the flat merge
-// while skipping the O(M²) work of a zero-weight (non-owned) contribution.
+// arithmetic. Used by the multi-rank factor builds to keep the block set rank-uniform for the flat
+// merge while skipping the O(M²) work of a zero-weight (non-owned) contribution.
 void bs_axpy_structure(BlockSparseOp& dst, const BlockSparseOp& src, bool tr);
-
-// SHELL: build the block STRUCTURE that repeated bs_axpy(dst, src_k, ·) would, but only accumulate the
-// M-DIAGONAL (dst(i,i) += scale·src(i,i) on the bra==ket sector blocks); the off-diagonal is left zero.
-// The caller fills the off-diagonal another way (the GPU forming reconstructs the full Σ coeff·src
-// in d_op), so the O(K³·M²) host reduction drops to O(K³·M) — while the host copy still carries the correct
-// diagonal for the block-sparse Davidson preconditioner (diagonal_bs reads only the operator diagonals).
-void bs_axpy_shell(BlockSparseOp& dst, const BlockSparseOp& src, double scale);
 
 // C = A · B   (C(i,j) = Σ_k A(i,k) · B(k,j)).
 BlockSparseOp bs_matmul(const BlockSparseOp& A, const BlockSparseOp& B);

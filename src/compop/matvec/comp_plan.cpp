@@ -95,9 +95,8 @@ void CompBatched::ensure_gpu_bs() const {
     h.mu = {};
     terms = {};
     terms.shrink_to_fit();
-    h.comp_forms = {}; // comp-op forming recipe + derived sources: consumed by the ctor (formed
-    h.comp_src = {};
-    h.comp_src.shrink_to_fit(); // into d_op) → dead weight now, free with fh
+    h.comp_forms = {}; // comp-op forming recipe + its operands: consumed by the ctor (formed
+    h.keep = {};       // into d_op) → dead weight now, free with fh
     if (prof)
         rss_mark(); // fh + plan descriptors freed → steady-state RSS
 }

@@ -143,14 +143,10 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     }
     s.bc_bytes = gpu_bcast_bytes_total();
     s.bc_calls = static_cast<double>(gpu_bcast_call_count());
-    s.cs_bs = cprof_get("compS/bsblock");
     s.cs_rec = cprof_get("compS/recipe");
-    s.cs_mat = cprof_get("compS/match");
-    s.cq_bs = cprof_get("compPQ/bsblock");
-    s.cq_mat = cprof_get("compPQ/match");
-    s.cq_fold = cprof_get("compPQ/fold");
-    s.cq_pump = cprof_get("compPQ/pump");
-    s.cq_emit = cprof_get("compPQ/emit");
+    s.cs_red = cprof_get("compS/reduce");
+    s.cq_rec = cprof_get("compPQ/recipe");
+    s.cq_red = cprof_get("compPQ/reduce");
     s.g_proj = cprof_get("grow/gpu_proj");
     s.g_fq = cprof_get("grow/gpu_formQ");
     s.g_fp = cprof_get("grow/gpu_formP");
@@ -629,24 +625,11 @@ void prof_emit_summary(const char *label,
     kid(2, "sys", "[CPU]", b_sys);
     kid(2, "env", "[CPU]", b_env);
     kid(2, "compS-form", "[CPU]", b_cS);
-    kid(4, "bsblock", "[CPU]", dl(a.cs_bs, b.cs_bs));
     kid(4, "recipe", "[CPU]", dl(a.cs_rec, b.cs_rec));
-    kid(4, "match", "[CPU]", dl(a.cs_mat, b.cs_mat));
+    kid(4, "reduce", "[CPU]", dl(a.cs_red, b.cs_red));
     kid(2, "compPQ-form", "[CPU]", b_cPQ);
-    kid(4, "bsblock", "[CPU]", dl(a.cq_bs, b.cq_bs));
-    kid(4, "match", "[CPU]", dl(a.cq_mat, b.cq_mat));
-    { // match internals: fold = PX-scaled source caches (sys side, parallel),
-        // pump = the
-        // sequential src_ptr pre-translation, emit = owner task list + parallel
-        // emit + merge.
-        const double q_f = dl(a.cq_fold, b.cq_fold), q_p = dl(a.cq_pump, b.cq_pump), q_e = dl(a.cq_emit, b.cq_emit);
-        if (q_f + q_p + q_e > 0.05) {
-            kid(6, "fold (PX caches)", "[CPU]", q_f);
-            kid(6, "pump (src dedup)", "[CPU]", q_p);
-            kid(6, "emit (owned)", "[CPU]", q_e);
-            kid(6, "(other)", "[CPU]", dl(a.cq_mat, b.cq_mat) - q_f - q_p - q_e);
-        }
-    }
+    kid(4, "recipe", "[CPU]", dl(a.cq_rec, b.cq_rec));
+    kid(4, "reduce", "[CPU]", dl(a.cq_red, b.cq_red));
     kid(2, "assembly", "[CPU]", b_asm);
     const double b_csm = dl(a.b_csm, b.b_csm); // MPI: matvec-S rank-completion (0 serially)
     if (b_csm > 0.05)

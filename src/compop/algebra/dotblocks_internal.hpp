@@ -4,9 +4,11 @@
 
 #include <array>
 #include <functional>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "compop/algebra/dotblocks.hpp"
@@ -45,6 +47,10 @@ int loc(const RenormBlock& X, int g);
 // — exact equality is the correct, robust merge key (no tolerance needed).
 bool dot_eq(const DenseMatrix& a, const DenseMatrix& b);
 
+// Fill the 16 dot-transfer blocks from the factor list, blk[a,b] += coeff · dot(a,b) · block per
+// factor, and drop the factors (the dense grow's form of an operator).
+void expand_dot_blocks(DotOp& O);
+
 // Borrow-fac insert (factor mode only): the fac REFERENCES the stored operator instead of
 // copying it. B must outlive the CompH/plan (stored RenormBlock ops, or the build's Y.IX/Y.PX).
 void addf_ref(DotOp& O,
@@ -54,26 +60,10 @@ void addf_ref(DotOp& O,
               const std::vector<SecRange>& secs,
               int M);
 
-// Shell contribution WITHOUT materializing the operand: structure = src's (bra,ket) (swapped
-// when transposed); diagonal += coeff · sign(sector) · diag(src). See dotblocks_build.cpp.
-void addf_shell(DotOp& O,
-                const BlockSparseOp& src,
-                const DenseMatrix& D,
-                double coeff,
-                bool transpose,
-                bool netpar,
-                const std::vector<SecRange>& secs,
-                int M);
-
-// O += coeff · kron(block, dot) in dot-transfer-block form: O_{ab} += coeff·dot(a,b)·block,
-// accumulated BLOCK-SPARSE (no dense M×M ever formed). Optionally (rec) records the (block,dot)
-// factor for the four-operator term list instead of filling blk[16] — see the body.
-// Structure-only factor insert (MPI zero-weight fast path, factor/rec mode): find-or-create the
-// fac for dot D and add src's (tr-mapped) block STRUCTURE as zeros — the blocks a zero-weight
-// bs_axpy would create, but without the O(M²) transpose/parity/axpy. Byte-for-byte the fac
-// layout addf_impl(coeff=0) / adds(coeff=0) would leave, so the fac stays rank-uniform for the
-// flat cross-rank merge while a non-owned S contribution costs ~nothing. Non-shell only (the
-// distributed S is materialized at np>1; shell ops keep the shell path).
+// Structure-only factor insert (zero-weight contribution above one rank, factor mode): find or
+// create the fac for dot D and add src's (tr-mapped) block STRUCTURE as zeros — the blocks a
+// zero-weight bs_axpy would create, without the O(M²) work, so the fac stays rank-uniform for
+// the order-aligned rank merge.
 inline void addf_struct(DotOp& O,
                         const BlockSparseOp& src,
                         const DenseMatrix& D,
@@ -108,6 +98,9 @@ inline void addf_struct(DotOp& O,
     O.facs.push_back(std::move(nf));
 }
 
+// O += coeff · kron(block, dot) in dot-transfer-block form: O_{ab} += coeff·dot(a,b)·block,
+// accumulated BLOCK-SPARSE (no dense M×M ever formed). Optionally (rec) records the (block,dot)
+// factor for the four-operator term list instead of filling blk[16] — see the body.
 template <class BlockT>
 void addf_impl(DotOp& O,
                BlockT&& B,
@@ -123,8 +116,8 @@ void addf_impl(DotOp& O,
     if (rec) {
         // MPI zero-weight fast path: a non-owned contribution (weight folded to 0 by shwp/shw0)
         // only needs to preserve structure — create the blocks, skip the axpy. Equivalent to
-        // bs_axpy(f.block, B, 0.0) but O(nblocks) not O(M²). Shell ops keep their own path.
-        if (coeff == 0.0 && !O.shell_mode) {
+        // bs_axpy(f.block, B, 0.0) but O(nblocks) not O(M²).
+        if (coeff == 0.0) {
             addf_struct(O, B, D, /*tr=*/false, secs, M);
             return;
         }
@@ -135,14 +128,10 @@ void addf_impl(DotOp& O,
         // block mode (rec=false: grow_renorm/project + the warm-up materialize path).
         //
         // CONSOLIDATE ON INSERT: merge into the existing factor that shares this dot —
-        // O_{·} = (Σ_k c_k·B_k) ⊗ D — instead of appending a fresh factor per term. The
-        // complementary P/Q accumulate ~k factors and S accumulates ~k² that differ ONLY in the
-        // block while sharing the dot; collapsing on insert keeps .facs at O(distinct dots)=O(K²)
-        // throughout, so an inflated O(K³) pre-consolidation factor list is never materialized
-        // (freed-but-allocator-retained transients of that size would dominate the per-bond host
-        // RAM). Bit-exactness: factors arrive in a fixed order (each operator is filled by a
-        // single thread), so the first-seen-dot ordering and per-dot accumulation are stable.
-        // coeff is folded into the block (stored coeff stays 1.0).
+        // O_{·} = (Σ_k c_k·B_k) ⊗ D — instead of appending a fresh factor per term, so .facs
+        // stays at O(distinct dots). Bit-exactness: factors arrive in a fixed order (each
+        // operator is filled by a single thread), so the first-seen-dot ordering and per-dot
+        // accumulation are stable. coeff is folded into the block (stored coeff stays 1.0).
         // (No CProfScope here — addf runs inside the OpenMP-parallel construction loops, so a
         // cprof map write would race; the single-threaded region scopes attribute this cost.)
         for (Fac& f : O.facs)
@@ -150,25 +139,18 @@ void addf_impl(DotOp& O,
                 if (f.src) {
                     // Dot collision with a borrow-fac (addf_ref): never hit by construction — the
                     // trivial dots (Idot/oP) are disjoint from every reduction dot. Defensive:
-                    // materialize the borrow (full data, NOT shell — a materialized fac is an
-                    // upload, no forming recipe targets it), then accumulate as usual.
+                    // materialize the borrow, then accumulate as usual.
                     bs_axpy(f.block, *f.src, f.coeff);
                     f.src = nullptr;
                     f.coeff = 1.0;
                 }
-                if (O.shell_mode)
-                    bs_axpy_shell(f.block, B, coeff); // shape + diagonal; GPU forms the rest
-                else
-                    bs_axpy(f.block, B, coeff);
+                bs_axpy(f.block, B, coeff);
                 return;
             }
         Fac nf;
         nf.dot = D;
         nf.coeff = 1.0;
-        if (O.shell_mode)
-            bs_axpy_shell(nf.block, B, coeff);
-        else
-            bs_axpy(nf.block, B, coeff); // nf.block = coeff·B (accumulates into the empty block)
+        bs_axpy(nf.block, B, coeff); // nf.block = coeff·B (accumulates into the empty block)
         O.facs.push_back(std::move(nf));
         return;
     }
@@ -229,12 +211,12 @@ struct OpPool {
     }
 };
 
-// --- forming recipes (defined in recipes_u1.cpp; consumed by the GPU and host grows, the comp-S/H
-// forming and comp_forming_match.cpp) ---
+// --- forming recipes (defined in recipes_u1.cpp; consumed by the GPU and host grows, the matvec's
+// complementary factor lists and the comp-S/H device forming) ---
 
-// One recorded factor contribution for a family operator (cre/A/B/S/H): reduce `src` (transposed
+// One recorded factor contribution for a family operator (cre/A/B/S/H/P/Q): reduce `src` (transposed
 // for an A^T term) into the output operator `key` — the family key: {i,s,0,0} for cre/S,
-// {i,j,s,t} for A/B, {0,0,0,0} for the single H — at dot-id `did`, with weight w. parBra/parKet
+// {i,j,s,t} for A/B/P/Q, {0,0,0,0} for the single H — at dot-id `did`, with weight w. parBra/parKet
 // fold the SYS-order block parity (bx.PX = diag((-1)^N), sector-constant) into the weight per
 // sector block: bs_diag_mul_left(PX,·) scales rows by parity(src.bra), _right(·,PX) scales cols
 // by parity(src.ket); with a transpose the post-transpose bra is src.ket. ENV order needs neither
@@ -245,7 +227,7 @@ struct SContrib {
     const BlockSparseOp* src;
     double w;
     bool tr, parBra, parKet;
-    int family = 0; // operator family (cre=0, A=1, B=2, S=3, H=4) — disambiguates keys in the
+    int family = 0; // operator family (cre=0, A=1, B=2, S=3, H=4, P=5, Q=6) — disambiguates keys in the
                     // UNIFIED fused call (S {i,s,0,0} would collide with A {i,0,0,0}); ignored by
                     // reduce_facs_gpu (single-family).
     // Spin ranks (doubled) of the source block operator, the dot operator and their coupled
@@ -257,6 +239,9 @@ struct SContrib {
     // plainly transposed, and the recoupling scalar evaluated with the bra/ket roles of the
     // untransposed term.
     bool hc_pair = false;
+    // The contribution is a stored operator on its own (X's P/Q on the identity dot): the factor-list
+    // reducer borrows it instead of forming it. The grow executors treat it as any contribution.
+    bool borrow = false;
 };
 
 // --- SU(2) growth recipes (recipes_su2.cpp): the same SContrib, ranks set, spatial coupling order ---
@@ -330,8 +315,7 @@ std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_su2(
 // The complementary-S forming recipe (Eq. 24), env/sys dot order. Env order: the JW parity lives
 // in the 4×4 dot → pure reduction (one transpose flag for X.A^T). Sys order: the dot folds the JW
 // block parity via bs_diag_mul(PX,·) — sector-constant ±1 folded into the weight (parBra/parKet).
-// Both mirror the S loop of the corresponding build_*_dotblocks term-for-term. `bx` must outlive
-// the recipe (it holds the srcs).
+// `bx` must outlive the recipe (it holds the srcs).
 void comp_S_recipe_env(const RenormBlock& X,
                        int p,
                        const Integrals& ints,
@@ -348,6 +332,27 @@ void comp_S_recipe_sys(const RenormBlock& X,
                        const SiteOperators& so,
                        std::vector<SContrib>& recipe,
                        std::vector<DenseMatrix>& dots);
+
+// The complementary P/Q forming recipe, env/sys dot order: for every external pair (base-only, P for
+// μ_i < μ_j, Q for μ_i ≤ μ_j with μ = 2·orb + spin; above one rank this rank's pairs) X's own P/Q on
+// the identity dot (a borrow) and the cross terms with one or two summed indices on the site p.
+// Families P = 5, Q = 6; keys {i, j, s, t}. `bx` must outlive the recipe.
+void comp_PQ_recipe_env(const RenormBlock& X,
+                        int p,
+                        const Integrals& ints,
+                        const std::vector<int>& externals,
+                        const BSBlock& bx,
+                        const SiteOperators& so,
+                        std::vector<SContrib>& recipe,
+                        std::vector<DenseMatrix>& dots);
+void comp_PQ_recipe_sys(const RenormBlock& X,
+                        int p,
+                        const Integrals& ints,
+                        const std::vector<int>& externals,
+                        const BSBlock& bx,
+                        const SiteOperators& so,
+                        std::vector<SContrib>& recipe,
+                        std::vector<DenseMatrix>& dots);
 
 // The folded block Hamiltonian H forming recipe (keep_h_fold=true), env/sys dot order: the centre-site h,
 // the renormalized block H and the block-site coupling. Family 4, key {0,0,0,0}.
@@ -392,7 +397,7 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 //   zero_weight=true (matvec): KEEP every contribution but ZERO the non-owned weights. The raw
 //     (unprojected) comp-S needs a rank-uniform block structure for the FLAT merge — the replicated
 //     X.S base term (kept, w=0 off rank 0) lays down the full structure on every rank, values stay
-//     owner-partial (mirrors the host materialization's shw0/shwp + addf_struct).
+//     owner-partial.
 void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight = false);
 
 // The U(1) growth recipe of the block X grown by the site p (sysSide: p last, else p first): the normal
@@ -406,6 +411,48 @@ void comp_grow_recipe(const RenormBlock& X,
                       bool sysSide,
                       std::vector<SContrib>& recipe,
                       std::vector<DenseMatrix>& dots);
+
+// The factor lists of a U(1) recipe, keyed (family, key). Per output operator the factors follow the
+// first appearance of their dot: a borrow contribution becomes a factor that references its stored
+// operator, the other contributions with the same dot sum into one formed factor. A formed factor is
+// materialized on the host, Σ w · op(src) in recipe order with the sector parities applied, or with
+// `shells` a compact shell (block structure and block diagonals). `forms` receives, per formed block
+// (its data pointer), the reductions that produce it on the device; shells require it. A zero-weight
+// contribution adds its blocks to the structure and never reads its source.
+std::map<std::pair<int, std::array<int, 4>>, DotOp> reduce_recipe_u1(
+    const std::vector<SContrib>& recipe,
+    const std::vector<DenseMatrix>& dots,
+    const BSBlock& bx,
+    bool shells,
+    std::map<const double*, std::vector<CompFormRed>>* forms = nullptr);
+
+// The complementary S of the block X grown by the site p (sysSide: p last) as factor lists, keyed
+// {i, s} for every external orbital: comp_S_recipe_* reduced by reduce_recipe_u1. Above one rank the
+// contributions this rank does not own keep their structure at zero weight (filter_sh_recipe), so a
+// rank merge completes S. `bx` must outlive the factors while `forms` is in use.
+std::map<std::array<int, 2>, DotOp> comp_S_facs(const RenormBlock& X,
+                                                int p,
+                                                const Integrals& ints,
+                                                const std::vector<int>& externals,
+                                                const BSBlock& bx,
+                                                bool sysSide,
+                                                bool shells,
+                                                std::map<const double*, std::vector<CompFormRed>>* forms);
+
+// The complementary P/Q of the block X grown by the site p as factor lists: comp_PQ_recipe_* reduced
+// by reduce_recipe_u1. Every canonical external pair has an entry; above one rank another rank's
+// pairs stay empty.
+struct CompPQFacs {
+    std::map<std::array<int, 4>, DotOp> P, Q;
+};
+CompPQFacs comp_PQ_facs(const RenormBlock& X,
+                        int p,
+                        const Integrals& ints,
+                        const std::vector<int>& externals,
+                        const BSBlock& bx,
+                        bool sysSide,
+                        bool shells,
+                        std::map<const double*, std::vector<CompFormRed>>* forms);
 
 // The fused device forming + projection of a recipe (grow_gpu.cpp) for a caller that builds its own
 // recipe — the spin-adapted grow: every family formed from the stored operators and projected with

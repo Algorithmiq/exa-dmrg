@@ -1,20 +1,19 @@
-// Host dot-block construction: the shared factor-insert primitives (addf_ref/addf_shell,
-// dot_eq, bs_block), the dense reassembly gates (materialize/materialize_env), and the two
-// host builders build_sys_dotblocks / build_env_dotblocks (block, factor and shell modes).
-// Consumers: the matvec build (comp_build.cpp), the dense grow (renorm_block.cpp) and the
+// Host dot-block construction: the shared factor-insert primitives (addf_ref, dot_eq, bs_block),
+// the dense reassembly gates (materialize/materialize_env, expand_dot_blocks), and the two host
+// builders build_sys_dotblocks / build_env_dotblocks of the normal families and H (block and factor
+// modes). Consumers: the matvec build (comp_build.cpp), the dense grow (renorm_block.cpp) and the
 // warm-up's block Hamiltonian (driver.cpp).
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
 
-#include <algorithm>
 #include <array>
-#include <map>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include "compop/algebra/dotblocks_internal.hpp"
-#include "compop/comm/mpi.hpp" // compop_pair_owner — the multi-rank S/H partial weights
+#include "compop/comm/mpi.hpp" // compop_pair_owner — the multi-rank H partial weights
 #include "compop/core/site.hpp"
 #include "compop/util/cprof.hpp"
 
@@ -66,80 +65,6 @@ void addf_ref_oddL(DotOp& O,
     O.facs.push_back(std::move(nf));
 }
 
-// Shell contribution WITHOUT materializing the operand. In shell mode a fac keeps only
-// the block STRUCTURE + the diagonal, so materializing full bs_diag_mul_* /
-// bs_transpose products as the addf operand — O(K³) block copies whose data the shell throws
-// away — would be pure waste. This inserts the contribution
-// straight from the STORED source block: structure = src's (bra,ket), swapped when transposed;
-// diagonal += coeff · sign(sector) · diag(src). The JW parity PX is ±1 per sector, so on a
-// diagonal (bra==ket) block a left/right parity product contributes one constant sign — and a
-// left+right pair squares to +1 (netpar = parL XOR parR). diag(srcᵀ) == diag(src). Values and
-// accumulation order are identical to bs_axpy_shell(materialized product) → bit-identical.
-void addf_shell(DotOp& O,
-                const BlockSparseOp& src,
-                const DenseMatrix& D,
-                double coeff,
-                bool transpose,
-                bool netpar,
-                const std::vector<SecRange>& secs,
-                int M) {
-    if (O.secs.empty()) {
-        O.secs = secs;
-        O.M = M;
-    }
-    Fac* tgt = nullptr;
-    for (Fac& f : O.facs)
-        if (!f.src && dot_eq(f.dot, D)) {
-            tgt = &f;
-            break;
-        }
-    if (!tgt) {
-        Fac nf;
-        nf.dot = D;
-        nf.coeff = 1.0;
-        O.facs.push_back(std::move(nf));
-        tgt = &O.facs.back();
-    }
-    BlockSparseOp& dst = tgt->block;
-    for (int s = 0; s < src.nblocks(); ++s) {
-        const int bra = transpose ? src.ket[s] : src.bra[s];
-        const int ket = transpose ? src.bra[s] : src.ket[s];
-        const int r = transpose ? src.bcols(s) : src.brows(s);
-        const int c = transpose ? src.brows(s) : src.bcols(s);
-        int found = -1;
-        for (int d = 0; d < dst.nblocks(); ++d)
-            if (dst.bra[d] == bra && dst.ket[d] == ket) {
-                found = d;
-                break;
-            }
-        if (found < 0) {
-            dst.bra.push_back(bra);
-            dst.ket.push_back(ket);
-            dst.blk.emplace_back(std::min(r, c), 1, 0.0); // compact shell (diagonal-only)
-            dst.vrows.push_back(r);
-            dst.vcols.push_back(c);
-            found = dst.nblocks() - 1;
-        }
-        // Zero-weight contributions (non-owned under MPI) create the shell STRUCTURE above but
-        // must not touch the source values: the read would add exactly zero, and a distributed
-        // store does not hold foreign values at all.
-        if (bra == ket && coeff != 0.0) { // diagonal sector → the signed diagonal (preconditioner)
-            const double sign = netpar ? ((secs[bra].q.n & 1) ? -1.0 : 1.0) : 1.0;
-            DenseMatrix& d = dst.blk[found];
-            const DenseMatrix& m = src.blk[s];
-            const int n = std::min(d.rows(), std::min(r, c));
-            // Shell SOURCE (ctx-resident block-P/Q): the host block IS the diagonal (len×1) —
-            // read m(i,0); the diagonal is transpose-invariant, so `transpose` needs no swap.
-            if (src.shell())
-                for (int i = 0; i < n; ++i)
-                    d(i, 0) += coeff * sign * m(i, 0);
-            else
-                for (int i = 0; i < n; ++i)
-                    d(i, 0) += coeff * sign * m(i, i);
-        }
-    }
-}
-
 int loc(const RenormBlock& X, int g) {
     for (int a = 0; a < X.e.nloc(); ++a)
         if (X.e.orbs[a] == g)
@@ -160,10 +85,6 @@ bool dot_eq(const DenseMatrix& a, const DenseMatrix& b) {
             return false;
     return true;
 }
-
-// Factor lists are merged by dot ON INSERT (see addf_impl) — Σ_k c_k·B_k ⊗ D = (Σ_k c_k·B_k) ⊗ D,
-// collapsing the ~k (P/Q) and ~k² (S) factors that share a dot to one factor per distinct dot, which
-// keeps the matvec term count (build_comp's emit iterates .facs) at O(K²).
 
 // (BSBlock is declared in dotblocks_internal.hpp.)
 BSBlock bs_block(const RenormBlock& X) {
@@ -220,27 +141,29 @@ DenseMatrix materialize_env(const DotOp& O) { // env: dot most significant (inde
     return F;
 }
 
+void expand_dot_blocks(DotOp& O) {
+    for (const Fac& f : O.facs) {
+        if (f.oddL)
+            throw std::runtime_error("expand_dot_blocks: a factor with an open block parity");
+        for (int a = 0; a < n_dot_states(); ++a)
+            for (int b = 0; b < n_dot_states(); ++b) {
+                const double d = f.dot(a, b);
+                if (d != 0.0)
+                    bs_axpy(O.blk[dot_pair(a, b)], f.ref(), f.coeff * d);
+            }
+    }
+    O.facs.clear();
+}
+
 EnvDotOps build_env_dotblocks(const RenormBlock& X,
                               int p,
                               const Integrals& ints,
-                              const std::vector<int>& externals,
                               bool with_factors,
-                              bool sys_normal,
-                              bool both,
+                              bool with_pairs,
                               bool only_h,
-                              bool keep_h_fold,
-                              bool skip_pq,
-                              bool comp_shell,
-                              bool skip_s) {
+                              bool keep_h_fold) {
     const BSBlock bx = bs_block(X);
     const bool borrow = with_factors; // factor (matvec) build → borrow-facs
-    // Owner gates at more than one rank. The matvec's term list is owner-sliced (CompBatched::build
-    // keeps exactly the terms whose pair this rank owns), so a foreign pair's dot-extended P/Q can
-    // never enter this rank's µ slice: building it is O(K·k) shell reductions per pair per bond of
-    // provably dead work, on every rank. The pre-created empty entries keep the downstream .at()
-    // resolvable — an empty operand simply emits no Quads. Same reasoning for skip_s (see the
-    // header): at np>1 the host comp-S facs are replaced wholesale by the device-formed ones.
-    const bool own_pq = compop_mpi().size > 1;
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
         addf_impl(O, std::forward<decltype(B)>(B), D, c, with_factors, bx.secs, bx.M);
     };
@@ -253,27 +176,6 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
         else
             addf_impl(O, B, D, c, with_factors, bx.secs, bx.M);
     };
-    // Product contribution (see build_sys_dotblocks): shell mode skips the product
-    // materialization entirely (env order needs only the transpose case — parity sits in the dot).
-    auto adds = [&](DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double c, bool tr, bool parL, bool parR) {
-        if (O.shell_mode) {
-            addf_shell(O, src, D, c, tr, parL != parR, bx.secs, bx.M);
-            return;
-        }
-        // MPI zero-weight fast path (non-owned S contribution): keep the block structure, skip
-        // the transpose + parity + axpy. Equivalent to the c==0 path below (×0 zeroes the
-        // parity anyway), O(nblocks) not O(M²). Never taken at np=1 (shwp≡1).
-        if (c == 0.0) {
-            addf_struct(O, src, D, tr, bx.secs, bx.M);
-            return;
-        }
-        BlockSparseOp B = tr ? bs_transpose(src) : src;
-        if (parL)
-            B = bs_diag_mul_left(bx.PX, B);
-        if (parR)
-            B = bs_diag_mul_right(B, bx.PX);
-        addf_impl(O, std::move(B), D, c, with_factors, bx.secs, bx.M);
-    };
     const SiteOperators so = make_site_operators();
     const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
     const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
@@ -281,11 +183,11 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     const DenseMatrix oI = so.identity.to_dense();
     const int M = bx.M;
     const std::vector<int>& Sorb = X.e.orbs;
-    // Multi-rank S/H partial assembly: 2-index-sourced contributions keep their weight only on
+    // Multi-rank H partial assembly: 2-index-sourced contributions keep their weight only on
     // the pair's OWNER rank, replicated-sourced ones only on rank 0 — as ZERO-WEIGHT calls, so
-    // the fac/block structure stays identical on every rank and the order-based rank merges
-    // (build_comp's S merge, allreduce_grow_sh, the warm-up's dense-H Allreduce) can complete
-    // the values. Exactly 1.0 at one rank — the serial path is bit-identical (×1.0).
+    // the fac/block structure stays identical on every rank and the rank merges
+    // (allreduce_grow_sh, the warm-up's dense-H Allreduce) can complete the values. Exactly 1.0
+    // at one rank — the serial path is bit-identical (×1.0).
     const double shw0 = (compop_mpi().size == 1 || compop_mpi().rank == 0) ? 1.0 : 0.0;
     auto shwp = [](int m1, int m2) {
         return (compop_mpi().size == 1 || compop_pair_owner(m1, m2) == compop_mpi().rank) ? 1.0 : 0.0;
@@ -317,7 +219,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     auto rdes = [&](int a, int s) -> const BlockSparseOp& { return borrow ? X.des[a][s] : bx.des(a, s); };
 
     // only_h builds just the block Hamiltonian below (for the warm-up's truncation C) — skip the
-    // cre/A/B/P/Q/S families entirely. (H uses bx.cre and X's operators, not Y's families, so this
+    // cre/A/B families entirely. (H uses bx.cre and X's operators, not Y's families, so this
     // is safe.) cre is still built for the full path because H's projection does not need it.
     // --- normal a† (cre): a†_p = I_X ⊗ a†_p ; a†_i = o_P ⊗ a†_i^X (p-parity left) ---
     if (!only_h) {
@@ -328,9 +230,9 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                 addr(Y.cre[{i, s}], rcre(loc(X, i), s), oP, 1.0);
     }
 
-    // --- normal A=a†a†, B=a†a (i,j ∈ {p}∪X). Only when env is the SHORTER (normal) block. ---
+    // --- normal A=a†a†, B=a†a (i,j ∈ {p}∪X). ---
     // Pre-create entries (serial), then fill in parallel via .at() (no map mutation, distinct DotOps).
-    if (!only_h && (!sys_normal || both)) {
+    if (!only_h && with_pairs) {
         CProfScope _r("dot/normalAB");
         const int no = static_cast<int>(Y.orbs.size());
         // Base-only storage (KY09 §III.A): store only the canonical half (μ=2·orb+spin). A is
@@ -392,187 +294,6 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
             }
     }
 
-    // --- complementary P, Q (external i,j) — only when env is the complementary block.
-    // skip_pq ⇒ formed from A,B by the caller (P,Q are linear in A,B — Eqs. 22-23). ---
-    if (!only_h && (sys_normal || both) && !skip_pq) {
-        CProfScope _r("dot/complementaryPQ");
-        const int ne = static_cast<int>(externals.size());
-        // Base-only storage (KY09 §III.A): P is antisymmetric like A (P_ji^τσ=−P_ij^στ, P_ii=0) →
-        // μ_i<μ_j; Q is hermitian-paired like B (Q_ji^τσ=Q_ij^στ†) → μ_i≤μ_j. Every consumer
-        // regenerates the partner (see the A/B family above).
-        const bool dedup = true;
-        auto lt = [&](int i, int j, int s, int t) { return (i * 2 + s) < (j * 2 + t); };
-        auto le = [&](int i, int j, int s, int t) { return (i * 2 + s) <= (j * 2 + t); };
-        for (int i : externals)
-            for (int j : externals)
-                for (int s = 0; s < 2; ++s)
-                    for (int t = 0; t < 2; ++t) { // pre-create
-                        if (!dedup || lt(i, j, s, t))
-                            Y.P[{i, j, s, t}];
-                        if (!dedup || le(i, j, s, t))
-                            Y.Q[{i, j, s, t}];
-                    }
-#pragma omp parallel for collapse(2) schedule(dynamic, 1)
-        for (int ii = 0; ii < ne; ++ii)
-            for (int jj = 0; jj < ne; ++jj) {
-                const int i = externals[ii], j = externals[jj];
-                for (int s = 0; s < 2; ++s)
-                    for (int t = 0; t < 2; ++t) {
-                        const bool wantP = !dedup || lt(i, j, s, t);
-                        const bool wantQ = !dedup || le(i, j, s, t);
-                        if (!wantP && !wantQ)
-                            continue;
-                        if (own_pq && compop_pair_owner(i * 2 + s, j * 2 + t) != compop_mpi().rank)
-                            continue; // foreign pair: sliced out of this rank's terms (see own_pq)
-                        DotOp P;      // local, moved into the pre-created entry below
-                        if (wantP) {
-                            addr(P, X.P.m.at({i, j, s, t}), oI, 1.0); // trivial (borrowed, uploaded)
-                            P.shell_mode = comp_shell; // the reductions below are GPU-formed → shell them
-                            for (int l : Sorb) {       // k=p
-                                const double v = ints.v(i, p, j, l, s, t);
-                                if (v != 0.0)
-                                    addf(P, bx.des(loc(X, l), t), matmul(oP, oa[s]), 0.5 * v);
-                            }
-                            for (int k : Sorb) { // l=p
-                                const double v = ints.v(i, k, j, p, s, t);
-                                if (v != 0.0)
-                                    addf(P, bx.des(loc(X, k), s), matmul(oa[t], oP), 0.5 * v);
-                            }
-                            const double v = ints.v(i, p, j, p, s, t);
-                            if (v != 0.0)
-                                addf(P, bx.IX, matmul(oa[t], oa[s]), 0.5 * v);
-                        }
-
-                        DotOp Q; // local, moved into the pre-created entry below
-                        if (wantQ) {
-                            addr(Q, X.Q.m.at({i, j, s, t}), oI, 1.0); // trivial (borrowed, uploaded)
-                            Q.shell_mode = comp_shell; // the reductions below are GPU-formed → shell them
-                            if (s == t)
-                                for (int lam = 0; lam < 2; ++lam) {
-                                    for (int l : Sorb) { // k=p
-                                        const double v = ints.v(i, j, p, l, s, lam);
-                                        if (v != 0.0)
-                                            addf(Q, bx.des(loc(X, l), lam), matmul(oc[lam], oP), v);
-                                    }
-                                    for (int k : Sorb) { // l=p
-                                        const double v = ints.v(i, j, k, p, s, lam);
-                                        if (v != 0.0)
-                                            addf(Q, bx.cre(loc(X, k), lam), matmul(oP, oa[lam]), v);
-                                    }
-                                    const double vpp = ints.v(i, j, p, p, s, lam);
-                                    if (vpp != 0.0)
-                                        addf(Q, bx.IX, matmul(oc[lam], oa[lam]), vpp);
-                                }
-                            for (int l : Sorb) { // exchange k=p
-                                const double v = ints.v(i, l, p, j, s, t);
-                                if (v != 0.0)
-                                    addf(Q, bx.des(loc(X, l), s), matmul(oc[t], oP), -v);
-                            }
-                            for (int k : Sorb) { // exchange l=p
-                                const double v = ints.v(i, p, k, j, s, t);
-                                if (v != 0.0)
-                                    addf(Q, bx.cre(loc(X, k), t), matmul(oP, oa[s]), -v);
-                            }
-                            const double v2 = ints.v(i, p, p, j, s, t);
-                            if (v2 != 0.0)
-                                addf(Q, bx.IX, matmul(oc[t], oa[s]), -v2);
-                        }
-                        if (wantP)
-                            Y.P.at({i, j, s, t}) = std::move(P);
-                        if (wantQ)
-                            Y.Q.at({i, j, s, t}) = std::move(Q);
-                    }
-            }
-    }
-
-    // --- complementary S (external i): S is ODD → all-in-X part carries o_P. ---
-    if (!only_h) {
-        CProfScope _r("dot/complementaryS");
-        const int ne = static_cast<int>(externals.size());
-        for (int i : externals)
-            for (int s = 0; s < 2; ++s)
-                Y.S[{i, s}]; // pre-create; parallel loop uses .at()
-#pragma omp parallel for collapse(2) schedule(dynamic, 1)
-        for (int ii = 0; ii < ne; ++ii)
-            for (int s = 0; s < 2; ++s) {
-                if (skip_s)
-                    continue; // the facs would be replaced wholesale (see own_pq)
-                const int i = externals[ii];
-                DotOp O; // local, moved into the pre-created entry below
-                // ALL comp-S facs are GPU-formed (comp_S_recipe_env mirrors this loop) → shell them.
-                // (The odd-h.c. output parity rides as the per-GEMM sign — see CompBatched::build —
-                // so a zero shell never needs a column-scaled host copy.)
-                // At np>1 these shell facs are DISCARDED + replaced by the device-formed S
-                // (build_comp → build_comp_S_facs_env_gpu, owner-filtered + rank-merged), so the
-                // ~O(K³) host bs_axpy materialization is skipped on EVERY rank (not just serially).
-                O.shell_mode = comp_shell;
-                addf(O, X.S.m.at({i, s}), oP, shws(i, s));
-                const double hip = ints.h(i, p, s);
-                if (hip != 0.0)
-                    addf(O, bx.IX, oa[s], 0.5 * hip * shw0);
-                for (int t = 0; t < 2; ++t) {
-                    // Base-only store (KY09 §III.A): canonical hits keep the plain addf path (byte-identical);
-                    // transpose partners ride adds' tr path (operand-anchored: parity AFTER transpose).
-                    for (int gk : Sorb)
-                        for (int gl : Sorb) { // j=p
-                            const double v = ints.v(i, p, gk, gl, s, t);
-                            if (v == 0.0)
-                                continue;
-                            const Fetched2 f = fetch_B(X, {gk, gl, t, t});
-                            if (!f.op)
-                                continue;
-                            const double w = v * shwp(gk * 2 + t, gl * 2 + t);
-                            if (f.tr)
-                                adds(O, *f.op, oa[s], w, true, false, false);
-                            else
-                                addf(O, *f.op, oa[s], w);
-                        }
-                    for (int gj : Sorb)
-                        for (int gl : Sorb) { // k=p
-                            const double v = ints.v(i, gj, p, gl, s, t);
-                            if (v == 0.0)
-                                continue;
-                            const Fetched2 f = fetch_A(X, {gj, gl, s, t});
-                            if (f.op)
-                                adds(O, *f.op, oc[t], v * f.sign * shwp(gj * 2 + s, gl * 2 + t), true, false, false);
-                        }
-                    for (int gj : Sorb)
-                        for (int gk : Sorb) { // l=p
-                            const double v = ints.v(i, gj, gk, p, s, t);
-                            if (v == 0.0)
-                                continue;
-                            const Fetched2 f = fetch_B(X, {gk, gj, t, s});
-                            if (!f.op)
-                                continue;
-                            const double w = -v * shwp(gk * 2 + t, gj * 2 + s);
-                            if (f.tr)
-                                adds(O, *f.op, oa[t], w, true, false, false);
-                            else
-                                addf(O, *f.op, oa[t], w);
-                        }
-                    for (int gj : Sorb) { // {k,l}=p
-                        const double v = ints.v(i, gj, p, p, s, t);
-                        if (v != 0.0)
-                            addf(O, bx.des(loc(X, gj), s), matmul(matmul(oc[t], oa[t]), oP), v * shws(gj, s));
-                    }
-                    for (int gl : Sorb) { // {j,k}=p
-                        const double v = ints.v(i, p, p, gl, s, t);
-                        if (v != 0.0)
-                            addf(O, bx.des(loc(X, gl), t), matmul(matmul(oc[t], oP), oa[s]), v * shws(gl, t));
-                    }
-                    for (int gk : Sorb) { // {j,l}=p
-                        const double v = ints.v(i, p, gk, p, s, t);
-                        if (v != 0.0)
-                            addf(O, bx.cre(loc(X, gk), t), matmul(matmul(oP, oa[t]), oa[s]), v * shws(gk, t));
-                    }
-                    const double vppp = ints.v(i, p, p, p, s, t);
-                    if (vppp != 0.0)
-                        addf(O, bx.IX, matmul(matmul(oc[t], oa[t]), oa[s]), vppp * shw0);
-                }
-                Y.S.at({i, s}) = std::move(O);
-            }
-    }
-
     // --- block Hamiltonian (mirror grow_renorm_left rH). ---
     {
         const ExplicitBlock dp = build_explicit_block({p});
@@ -624,26 +345,17 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
                         }
         }
     }
-    // (Factor lists are merged by dot on insert — see addf_impl — so .facs never exceeds
-    // O(distinct dots) = O(K²) and no O(K³) pre-consolidation list is ever materialized.)
     return Y;
 }
 
 SysDotOps build_sys_dotblocks(const RenormBlock& X,
                               int p,
                               const Integrals& ints,
-                              const std::vector<int>& externals,
                               bool with_factors,
-                              bool sys_normal,
-                              bool both,
-                              bool keep_h_fold,
-                              bool skip_pq,
-                              bool comp_shell,
-                              bool skip_s) {
+                              bool with_pairs,
+                              bool keep_h_fold) {
     const BSBlock bx = bs_block(X);
     const bool borrow = with_factors; // factor (matvec) build → borrow-facs
-    // Owner gates at more than one rank (see build_env_dotblocks).
-    const bool own_pq = compop_mpi().size > 1;
     auto addf = [&](DotOp& O, auto&& B, const DenseMatrix& D, double c) {
         addf_impl(O, std::forward<decltype(B)>(B), D, c, with_factors, bx.secs, bx.M);
     };
@@ -654,29 +366,6 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
         else
             addf_impl(O, B, D, c, with_factors, bx.secs, bx.M);
     };
-    // Product contribution: src transformed by transpose/left-parity/right-parity. In shell
-    // mode the product is NEVER materialized (addf_shell reads structure + signed diagonal straight
-    // from src — the O(K³) product copies would dominate build.sys); otherwise (CPU oracle,
-    // grow) build the product explicitly, in a fixed operation order.
-    auto adds = [&](DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double c, bool tr, bool parL, bool parR) {
-        if (O.shell_mode) {
-            addf_shell(O, src, D, c, tr, parL != parR, bx.secs, bx.M);
-            return;
-        }
-        // MPI zero-weight fast path (non-owned S contribution): keep the block structure, skip
-        // the transpose + parity + axpy. Equivalent to the c==0 path below (×0 zeroes the
-        // parity anyway), O(nblocks) not O(M²). Never taken at np=1 (shwp≡1).
-        if (c == 0.0) {
-            addf_struct(O, src, D, tr, bx.secs, bx.M);
-            return;
-        }
-        BlockSparseOp B = tr ? bs_transpose(src) : src;
-        if (parL)
-            B = bs_diag_mul_left(bx.PX, B);
-        if (parR)
-            B = bs_diag_mul_right(B, bx.PX);
-        addf_impl(O, std::move(B), D, c, with_factors, bx.secs, bx.M);
-    };
     const SiteOperators so = make_site_operators();
     const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
     const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
@@ -684,11 +373,11 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
     const DenseMatrix oP = so.parity.to_dense(); // c1 JW parity dot (the oddL borrow identity)
     const int M = bx.M;
     const std::vector<int>& Sorb = X.e.orbs;
-    // Multi-rank S/H partial assembly: 2-index-sourced contributions keep their weight only on
+    // Multi-rank H partial assembly: 2-index-sourced contributions keep their weight only on
     // the pair's OWNER rank, replicated-sourced ones only on rank 0 — as ZERO-WEIGHT calls, so
-    // the fac/block structure stays identical on every rank and the order-based rank merges
-    // (build_comp's S merge, allreduce_grow_sh, the warm-up's dense-H Allreduce) can complete
-    // the values. Exactly 1.0 at one rank — the serial path is bit-identical (×1.0).
+    // the fac/block structure stays identical on every rank and the rank merges
+    // (allreduce_grow_sh, the warm-up's dense-H Allreduce) can complete the values. Exactly 1.0
+    // at one rank — the serial path is bit-identical (×1.0).
     const double shw0 = (compop_mpi().size == 1 || compop_mpi().rank == 0) ? 1.0 : 0.0;
     auto shwp = [](int m1, int m2) {
         return (compop_mpi().size == 1 || compop_pair_owner(m1, m2) == compop_mpi().rank) ? 1.0 : 0.0;
@@ -724,11 +413,11 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
     for (int s = 0; s < 2; ++s)
         addr(Y.cre[{p, s}], rPX, oc[s], 1.0);
 
-    // --- normal A=a†a†, B=a†a (i,j ∈ X ∪ {p}) — only when sys is the normal block ---
+    // --- normal A=a†a†, B=a†a (i,j ∈ X ∪ {p}) ---
     // Pre-create the map entries (serial), then fill them in parallel: each (gi,gj,s,t) writes its
     // OWN DotOp, and .at() does not modify the map, so concurrent .at()+write is data-race-free.
     // collapse(2) over the orbital pair gives ~no^2 work units; BLAS is pinned to one thread.
-    if (sys_normal || both) {
+    if (with_pairs) {
         CProfScope _r("dot/normalAB");
         const int no = static_cast<int>(Y.orbs.size());
         // Base-only storage (KY09 §III.A): A antisymmetric → μ_i<μ_j; B hermitian-paired → μ_i≤μ_j.
@@ -809,173 +498,6 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
             }
     }
 
-    // --- complementary P, Q (external i,j). Only when the sys is the LONGER (complementary)
-    // block (paired with the env normal A,B). skip_pq ⇒ formed from A,B by the caller (P,Q are linear in A,B — Eqs.
-    // 22-23). ---
-    if ((!sys_normal || both) && !skip_pq) {
-        CProfScope _r("dot/complementaryPQ");
-        const int ne = static_cast<int>(externals.size());
-        // Base-only storage (KY09 §III.A): P antisymmetric → μ_i<μ_j, Q hermitian-paired → μ_i≤μ_j
-        // (see build_env_dotblocks for the algebra).
-        const bool dedup = true;
-        auto lt = [&](int i, int j, int s, int t) { return (i * 2 + s) < (j * 2 + t); };
-        auto le = [&](int i, int j, int s, int t) { return (i * 2 + s) <= (j * 2 + t); };
-        for (int i : externals)
-            for (int j : externals)
-                for (int s = 0; s < 2; ++s)
-                    for (int t = 0; t < 2; ++t) { // pre-create
-                        if (!dedup || lt(i, j, s, t))
-                            Y.P[{i, j, s, t}];
-                        if (!dedup || le(i, j, s, t))
-                            Y.Q[{i, j, s, t}];
-                    }
-#pragma omp parallel for collapse(2) schedule(dynamic, 1)
-        for (int ii = 0; ii < ne; ++ii)
-            for (int jj = 0; jj < ne; ++jj) {
-                const int i = externals[ii], j = externals[jj];
-                for (int s = 0; s < 2; ++s)
-                    for (int t = 0; t < 2; ++t) {
-                        const bool wantP = !dedup || lt(i, j, s, t);
-                        const bool wantQ = !dedup || le(i, j, s, t);
-                        if (!wantP && !wantQ)
-                            continue;
-                        if (own_pq && compop_pair_owner(i * 2 + s, j * 2 + t) != compop_mpi().rank)
-                            continue; // foreign pair: sliced out of this rank's terms (see own_pq)
-                        DotOp P;      // local, moved into the pre-created entry below
-                        if (wantP) {
-                            addr(P, X.P.m.at({i, j, s, t}), Idot, 1.0); // trivial (borrowed, uploaded)
-                            P.shell_mode = comp_shell; // the reductions below are GPU-formed → shell them
-                            for (int gk : Sorb) {      // l=p
-                                const double v = ints.v(i, gk, j, p, s, t);
-                                if (v != 0.0)
-                                    adds(P, bx.des(loc(X, gk), s), oa[t], 0.5 * v, false, true, false);
-                            }
-                            for (int gl : Sorb) { // k=p
-                                const double v = ints.v(i, p, j, gl, s, t);
-                                if (v != 0.0)
-                                    adds(P, bx.des(loc(X, gl), t), oa[s], 0.5 * v, false, false, true);
-                            }
-                            const double v = ints.v(i, p, j, p, s, t);
-                            if (v != 0.0)
-                                addf(P, bx.IX, matmul(oa[t], oa[s]), 0.5 * v);
-                        }
-
-                        DotOp Q; // local, moved into the pre-created entry below
-                        if (wantQ) {
-                            addr(Q, X.Q.m.at({i, j, s, t}), Idot, 1.0); // trivial (borrowed, uploaded)
-                            Q.shell_mode = comp_shell; // the reductions below are GPU-formed → shell them
-                            if (s == t)
-                                for (int lam = 0; lam < 2; ++lam) {
-                                    for (int gl : Sorb) { // k=p
-                                        const double v = ints.v(i, j, p, gl, s, lam);
-                                        if (v != 0.0)
-                                            adds(Q, bx.des(loc(X, gl), lam), oc[lam], v, false, true, false);
-                                    }
-                                    for (int gk : Sorb) { // l=p
-                                        const double v = ints.v(i, j, gk, p, s, lam);
-                                        if (v != 0.0)
-                                            adds(Q, bx.cre(loc(X, gk), lam), oa[lam], v, false, false, true);
-                                    }
-                                    const double vpp = ints.v(i, j, p, p, s, lam);
-                                    if (vpp != 0.0)
-                                        addf(Q, bx.IX, matmul(oc[lam], oa[lam]), vpp);
-                                }
-                            for (int gl : Sorb) { // exchange k=p
-                                const double v = ints.v(i, gl, p, j, s, t);
-                                if (v != 0.0)
-                                    adds(Q, bx.des(loc(X, gl), s), oc[t], -v, false, true, false);
-                            }
-                            for (int gk : Sorb) { // exchange l=p
-                                const double v = ints.v(i, p, gk, j, s, t);
-                                if (v != 0.0)
-                                    adds(Q, bx.cre(loc(X, gk), t), oa[s], -v, false, false, true);
-                            }
-                            const double v2 = ints.v(i, p, p, j, s, t);
-                            if (v2 != 0.0)
-                                addf(Q, bx.IX, matmul(oc[t], oa[s]), -v2);
-                        }
-                        if (wantP)
-                            Y.P.at({i, j, s, t}) = std::move(P);
-                        if (wantQ)
-                            Y.Q.at({i, j, s, t}) = std::move(Q);
-                    }
-            }
-    }
-
-    // --- complementary S (external i), mirroring grow_renorm's rS recursion. ---
-    {
-        CProfScope _r("dot/complementaryS");
-        const int ne = static_cast<int>(externals.size());
-        for (int i : externals)
-            for (int s = 0; s < 2; ++s)
-                Y.S[{i, s}]; // pre-create; parallel loop uses .at()
-#pragma omp parallel for collapse(2) schedule(dynamic, 1)
-        for (int ii = 0; ii < ne; ++ii)
-            for (int s = 0; s < 2; ++s) {
-                if (skip_s)
-                    continue; // the facs would be replaced wholesale (see own_pq)
-                const int i = externals[ii];
-                DotOp O; // local, moved into the pre-created entry below
-                // At np>1 discarded + replaced by the device-formed S (build_comp_S_facs_sys_gpu,
-                // owner-filtered + rank-merged) — see the env comp-S loop / build_comp's S merge.
-                O.shell_mode = comp_shell;
-                addf(O, X.S.m.at({i, s}), Idot, shws(i, s));
-                const double hip = ints.h(i, p, s);
-                if (hip != 0.0)
-                    addf(O, bx.PX, oa[s], 0.5 * hip * shw0);
-                for (int t = 0; t < 2; ++t) {
-                    // Base-only store (KY09 §III.A): adds is operand-anchored (transpose FIRST, then parity)
-                    // → a fetched B-transpose just XORs tr; parL/parR stay; A partner = sign.
-                    for (int gk : Sorb)
-                        for (int gl : Sorb) {
-                            const double v = ints.v(i, p, gk, gl, s, t);
-                            if (v == 0.0)
-                                continue;
-                            const Fetched2 f = fetch_B(X, {gk, gl, t, t});
-                            if (f.op)
-                                adds(O, *f.op, oa[s], v * shwp(gk * 2 + t, gl * 2 + t), f.tr, false, true);
-                        }
-                    for (int gj : Sorb)
-                        for (int gl : Sorb) {
-                            const double v = ints.v(i, gj, p, gl, s, t);
-                            if (v == 0.0)
-                                continue;
-                            const Fetched2 f = fetch_A(X, {gj, gl, s, t});
-                            if (f.op)
-                                adds(O, *f.op, oc[t], v * f.sign * shwp(gj * 2 + s, gl * 2 + t), true, true, false);
-                        }
-                    for (int gj : Sorb)
-                        for (int gk : Sorb) {
-                            const double v = ints.v(i, gj, gk, p, s, t);
-                            if (v == 0.0)
-                                continue;
-                            const Fetched2 f = fetch_B(X, {gk, gj, t, s});
-                            if (f.op)
-                                adds(O, *f.op, oa[t], -v * shwp(gk * 2 + t, gj * 2 + s), f.tr, true, false);
-                        }
-                    for (int gj : Sorb) {
-                        const double v = ints.v(i, gj, p, p, s, t);
-                        if (v != 0.0)
-                            addf(O, bx.des(loc(X, gj), s), matmul(oc[t], oa[t]), v * shws(gj, s));
-                    }
-                    for (int gl : Sorb) {
-                        const double v = ints.v(i, p, p, gl, s, t);
-                        if (v != 0.0)
-                            adds(O, bx.des(loc(X, gl), t), matmul(oc[t], oa[s]), v * shws(gl, t), false, true, true);
-                    }
-                    for (int gk : Sorb) {
-                        const double v = ints.v(i, p, gk, p, s, t);
-                        if (v != 0.0)
-                            addf(O, bx.cre(loc(X, gk), t), matmul(oa[t], oa[s]), v * shws(gk, t));
-                    }
-                    const double vppp = ints.v(i, p, p, p, s, t);
-                    if (vppp != 0.0)
-                        addf(O, bx.PX, matmul(matmul(oc[t], oa[t]), oa[s]), vppp * shw0);
-                }
-                Y.S.at({i, s}) = std::move(O);
-            }
-    }
-
     // --- block Hamiltonian, mirroring grow_renorm's rH. ---
     {
         const ExplicitBlock dp = build_explicit_block({p});
@@ -1040,8 +562,6 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
         }
     }
 
-    // (Factor lists are merged by dot on insert — see addf_impl — so .facs never exceeds
-    // O(distinct dots) = O(K²) and no O(K³) pre-consolidation list is ever materialized.)
     return Y;
 }
 

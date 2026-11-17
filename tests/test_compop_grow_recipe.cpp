@@ -1,11 +1,12 @@
 // Gate: the host grow from the forming recipes (grow_renorm_bs / grow_renorm_left_bs) equals the
-// dense grow (grow_renorm / grow_renorm_left with the same truncation as a dense C: the dot-block
-// operators of build_sys/env_dotblocks, P/Q by their recursion, projected by dense GEMMs) operator
-// for operator, cre/des, A, B, S and H, on both sides: once per bond from a common block, and along
-// a whole chain that each grow builds from its own blocks. P/Q formed from the grown A/B are
-// compared with the recursion's P/Q of the dense grow. With a device the GPU grow is compared with
-// the recipe grow as well. Deviation: max |Δ| / max(1, max |ref|) per operator, the worst per family
-// is printed and gated at 1e-12.
+// dense grow (grow_renorm / grow_renorm_left with the same truncation as a dense C: the dot-transfer
+// blocks of build_sys/env_dotblocks and of the complementary factor lists, P/Q by their recursion,
+// projected by dense GEMMs) operator for operator, cre/des, A, B, S and H, on both sides: once per
+// bond from a common block, and along a whole chain that each grow builds from its own blocks. P/Q
+// formed from the grown A/B are compared with the recursion's P/Q of the dense grow. With a device
+// the GPU grow is compared with the recipe grow as well. Deviation: max |Δ| / max(1, max |ref|) per
+// operator, the worst per family is printed and gated at 1e-12. The dense grow itself is gated
+// against the explicit operators in test_compop_dotblocks.
 //
 // Usage: test_compop_grow_recipe <fcidump>
 

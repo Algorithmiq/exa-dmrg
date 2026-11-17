@@ -63,12 +63,6 @@ struct DotOp {
     std::vector<SecRange> secs;        // block (M-dim) sector ranges (bra == ket basis)
     std::array<BlockSparseOp, 16> blk; // blk[dot_pair(a, b)] = O_{ab} (block-sparse, M×M)
     std::vector<Fac> facs;             // (block,dot) factors (only if with_factors)
-    // Device-resident matvec forming: when set, addf builds each factor's block as a ZERO-filled shell
-    // (bs_axpy_shell — structure, no host reduction) instead of materializing Σ coeff·B. Used for the
-    // complementary comp-op facs that the GPU forms IN d_op (build_comp_{S,PQ}_forming): the ~O(K³) host
-    // bs_axpy is skipped, only the shape is kept for the plan. The trivial identity-extension fac (= a
-    // single stored op, uploaded not formed) is built BEFORE this is set, so it stays materialized.
-    bool shell_mode = false;
     bool has(int a, int b) const { return blk[dot_pair(a, b)].nblocks() > 0; }
     DenseMatrix dense(int a, int b) const { // reconstruct the (a,b) M×M block, dense
         return blk[dot_pair(a, b)].to_dense(secs, M, secs, M);
@@ -84,6 +78,8 @@ struct DotOp {
 //   P,Q[{i,j,s,t}]  complementary  for i,j ∈ externals (for dynamic NC/CN — let the
 //                   env carry the normal A,B and the sys the complementary P,Q)
 //   H               block Hamiltonian
+// build_sys_dotblocks fills cre, A, B and H; S, P and Q come from the complementary recipes
+// (comp_S_facs / comp_PQ_facs), filled by the matvec build and the dense grow.
 struct SysDotOps {
     std::vector<int> orbs; // X.orbs ∪ {p}
     std::vector<SZ> qn;    // quantum number of each (X ⊗ dot) state
@@ -143,46 +139,20 @@ std::size_t comp_pq_resident_doubles(const RenormBlock& X, const std::vector<int
 
 // Device-resident matvec forming: one forming reduction for a complementary-operator OUTPUT block —
 // out += w · op(src) (transpose ⇒ out[r,c] += w·src[c,r]). GpuCompBs forms the comp-op IN d_op from the
-// stored operators via these, instead of the host bs_diag_mul/bs_axpy materialization + the upload.
+// stored operators via these instead of uploading host values. The matvec build emits them with the
+// complementary factor lists (CompH::comp_forms).
 struct CompFormRed {
     const double* src; // host ptr of a forming-input sector block (uploaded to d_op)
     double w;          // recipe weight × sector parity (parBra/parKet folded to a scalar)
     int transpose;
     int rows, cols; // OUTPUT block dims
 };
-// Build the comp-S device-forming recipe: for each host comp-S factor block (in `hostS`, keyed by its
-// data ptr) the reductions Σ w·op(src) that reproduce it from the stored ops (matched from comp_S_recipe).
-// `sys` selects the dot order. Derived (non-stored) forming-source sector blocks are COPIED into
-// `derived_store` (the caller keeps it alive; stored-op sources are referenced directly, so X's A/B/S are
-// not duplicated). Bit-faithful to the host comp-S build → validated by reconstructing Σ w·op(src).
-std::map<const double*, std::vector<CompFormRed>> build_comp_S_forming(const RenormBlock& X,
-                                                                       int p,
-                                                                       const Integrals& ints,
-                                                                       const std::vector<int>& externals,
-                                                                       bool sys,
-                                                                       const std::map<std::array<int, 2>, DotOp>& hostS,
-                                                                       std::vector<DenseMatrix>& derived_store);
-
-// Build the comp-P/Q device-forming recipe: for each host comp-P/Q factor block (in `hostP`/`hostQ`, keyed
-// by its data ptr) the reductions Σ w·src that reproduce it from the stored ops. Mirrors the P/Q dot-block
-// build (build_{sys,env}_dotblocks, with_factors=true): each per-dot consolidated factor is Σ coeff·B, so
-// the forming is a pure sector-matched reduction (no transpose — bs_axpy adds block (bra,ket) 1:1). `sys`
-// selects the dot order + the P/Q build loop. Derived (bx.des/cre/IX) sources are COPIED into
-// `derived_store`; stored X.P/Q sources are referenced directly. Validated by reconstructing Σ w·src.
-std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
-    const RenormBlock& X,
-    int p,
-    const Integrals& ints,
-    const std::vector<int>& externals,
-    bool sys,
-    const std::map<std::array<int, 4>, DotOp>& hostP,
-    const std::map<std::array<int, 4>, DotOp>& hostQ,
-    std::vector<DenseMatrix>& derived_store);
 
 // GPU forming of the complementary S factor list (ENV dot order) — "form intermediates on the
-// fly" (Eq. 24). Same result as the S family of build_env_dotblocks (with_factors=true) — the per-dot
-// consolidated (block,dot) factors — but the Σ_k coeff_k·src_k consolidation is a device-resident
-// weighted reduction over the stored compop (X.S, X.B, X.A^T, bx.cre/des/IX) instead of the host bs_axpy.
+// fly" (Eq. 24). Same result as the host S factor lists of the matvec build (comp_S_recipe_env
+// reduced on the host) — the per-dot consolidated (block,dot) factors — but the Σ_k coeff_k·src_k
+// consolidation is a device-resident weighted reduction over the stored compop (X.S, X.B, X.A^T,
+// bx.cre/des/IX) instead of the host sum.
 // In the env order the JW parity lives in the dot, so S is a PURE reduction (no parity-scaled blocks).
 // Keyed {i,s} (i ∈ externals). Bit-faithful up to GPU-reduction roundoff; requires a CUDA device.
 // `ctx` (optional): the A/B device stash — source blocks found in it are REFERENCED instead of
@@ -193,7 +163,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu(const RenormBlock&
                                                               const std::vector<int>& externals,
                                                               const GpuBondCtx* ctx = nullptr);
 // SYS dot order counterpart: the dot folds JW parity into the block (bs_diag_mul), which is sector-
-// constant ((-1)^N) → a per-block ±1 in the reduction weight. Mirrors the S loop of build_sys_dotblocks.
+// constant ((-1)^N) → a per-block ±1 in the reduction weight (comp_S_recipe_sys).
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock& X,
                                                               int p,
                                                               const Integrals& ints,
@@ -225,34 +195,22 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const Reno
 DotOp build_comp_H_facs_env_gpu(const RenormBlock& X, int p, const Integrals& ints);
 DotOp build_comp_H_facs_sys_gpu(const RenormBlock& X, int p, const Integrals& ints);
 
-// sys_normal selects which 2-index set to build (dynamic NC/CN): true builds the normal
-// A,B (sys is the shorter/normal block), false builds the complementary P,Q (sys is the
-// longer/complementary block). The unused set is skipped to save build time + memory.
-// The full dot-extended operator set on the 4·M product basis is returned: the factor lists of the
-// matvec (with_factors) or the dot-transfer blocks of the dense grow and its tests.
-// skip_s: do NOT build the complementary S facs. For the MATVEC build at np>1 with comp_shell they
-// are materialized and then thrown away wholesale — build_comp replaces them with the device-formed,
-// owner-partial + rank-completed S — so their O(K·k²) shell reductions per bond are dead work on
-// every rank.
-// skip_pq (test gate): do NOT build the complementary P,Q families (they are formed from the
-// renormalized A,B on the fly — form_comp_P/Q — so the grow need not build/recurse them). The H
-// assembly and S use only A,B,S, so skipping P,Q is safe; the caller forms P,Q afterward.
+// The normal families (cre, and with with_pairs the base-only A, B) and the block Hamiltonian H of
+// X ⊗ {p} on the 4·M product basis: the factor lists of the matvec (with_factors) or the
+// dot-transfer blocks of the dense grow. keep_h_fold: the factor build also folds the block-site
+// coupling into H (the reference of the device H forming).
 SysDotOps build_sys_dotblocks(const RenormBlock& X,
                               int p,
                               const Integrals& ints,
-                              const std::vector<int>& externals,
                               bool with_factors = false,
-                              bool sys_normal = true,
-                              bool both = false,
-                              bool keep_h_fold = false,
-                              bool skip_pq = false,
-                              bool comp_shell = false,
-                              bool skip_s = false);
+                              bool with_pairs = true,
+                              bool keep_h_fold = false);
 
 // Environment block E = {p} ⊗ X (p the dot, to the LEFT of X — the leftward-grown
 // environment c2+R). Mirror of SysDotOps; the dot is now the MOST significant tensor
 // factor, so operators decompose as O = Σ_{c,d} kron(|c⟩⟨d|, O_{cd}) and reassemble
-// with materialize_env. Carries the NC complementary set on the environment:
+// with materialize_env (build_env_dotblocks fills cre, A, B and H). Carries the NC
+// complementary set on the environment:
 //   cre[{i,s}]      a†_{iσ}        for i ∈ {p} ∪ X.orbs       (normal)
 //   A,B[{i,j,s,t}]  a†a†, a†a       for i,j ∈ {p} ∪ X.orbs    (normal — for CN)
 //   S[{i,s}]        complementary S_{iσ}  for i ∈ externals
@@ -270,23 +228,16 @@ struct EnvDotOps {
     std::shared_ptr<const BlockSparseOp> IX, PX;
 };
 
-// sys_normal as in build_sys_dotblocks, from the SYSTEM's perspective: true builds the
-// env complementary P,Q (env is the longer block), false builds the env normal A,B (env
-// is the shorter block). The unused set is skipped.
-// only_h builds ONLY the block Hamiltonian H (+ qn), skipping cre/A/B/P/Q/S — used by the warm-up
-// to get H cheaply for the truncation C before it grows the block with grow_renorm_left_bs.
+// The environment counterpart of build_sys_dotblocks. only_h builds ONLY the block Hamiltonian H
+// (+ qn), skipping cre/A/B — used by the warm-up to get H cheaply for the truncation C before it
+// grows the block with grow_renorm_left_bs.
 EnvDotOps build_env_dotblocks(const RenormBlock& X,
                               int p,
                               const Integrals& ints,
-                              const std::vector<int>& externals,
                               bool with_factors = false,
-                              bool sys_normal = true,
-                              bool both = false,
+                              bool with_pairs = true,
                               bool only_h = false,
-                              bool keep_h_fold = false,
-                              bool skip_pq = false,
-                              bool comp_shell = false,
-                              bool skip_s = false);
+                              bool keep_h_fold = false);
 
 // FULL UNIFIED fused form+project (Eqs. 15-18): ALL families (normal cre/A/B + complementary S + the
 // folded H) formed DIRECTLY from X's stored compop (no host build_*_dotblocks / bs_axpy materialization) and

@@ -80,10 +80,10 @@ The block-sparse *algebra* lives in
 `bs_axpy` (accumulate), `bs_matmul` (sector-matched product), `bs_transpose`,
 `bs_diag_mul_left` / `_right` (sector-diagonal scaling, the parity folding below),
 `to_blocksparse` / `to_dense` (structural conversion — blocks are selected by quantum
-numbers, never by magnitude), `bs_diag`, and the shell/stub variants `bs_axpy_shell`,
-`bs_axpy_structure`, `bs_to_stub` used by the GPU forming, the MPI merges and the
-host-offload (chapters 7, 10, 11). Every operator manipulation in the engine is a
-composition of these primitives.
+numbers, never by magnitude), `bs_diag`, and the structure/stub variants
+`bs_axpy_structure`, `bs_to_stub` used by the MPI merges and the host-offload (chapters 10,
+11). The comp-operator shells of the device forming are built by the recipe reducers
+(chapter 7). Every operator manipulation in the engine is a composition of these primitives.
 :::
 
 ## The wavefunction

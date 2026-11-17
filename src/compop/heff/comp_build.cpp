@@ -1,14 +1,18 @@
 // build_comp: assemble the per-bond four-operator µ-term list (CompH) for the two-site
-// superblock L | c1 | c2 | R — the dot-extended sys/env factors, the internal-coupling
-// terms that reuse the STORED block operators, the cross sys⊗env families, and the
-// device-forming recipes for the complementary operators. Pure host term assembly; the
+// superblock L | c1 | c2 | R — the dot-extended sys/env factors (the complementary ones reduced
+// from their recipes, with the device-forming reductions), the internal-coupling terms that reuse
+// the STORED block operators and the cross sys⊗env families. Pure host term assembly; the
 // executor/plan side lives in comp.cpp / comp_plan.cpp.
 #include "compop/heff/comp.hpp"
 
 #include <cmath>
 
 #include <array>
+#include <memory>
+#include <utility>
 #include <vector>
+
+#include "compop/algebra/dotblocks_internal.hpp" // the complementary recipes and their reducer
 
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"     // compop_pair_owner / compop_mpi — µ-term ownership
@@ -38,58 +42,34 @@ CompH build_comp(const RenormBlock& Lb,
         sysExt.push_back(o);
     std::vector<int> envExt = Lb.e.orbs;
     envExt.push_back(c1);
-    // comp_shell (GPU path only): build the complementary-op facs as zero-filled SHELLS — the GPU forms
-    // their values IN d_op from the recipe below, so the ~O(K³) host bs_axpy consolidation (the bulk of
-    // build_comp) is skipped. The comp-op DATA is then never read on the host (apply_bs would see zeros),
-    // so this is valid ONLY when the matvec runs on the device (GpuCompBs). The trivial identity-extension
-    // facs (single stored op) stay materialized + uploaded (see build_{sys,env}_dotblocks). Structure
-    // (dims/sectors/(bra,ket)) is unchanged, so the plan + the forming recipe are identical to the
-    // materialized build. comp_shell=false ⇒ full host materialization (the CPU-path / oracle build).
-    // The comp-S facs below are replaced wholesale by the device-formed S whenever that path runs
-    // (np>1 with comp_shell — see the block after these two builds), so do not materialize them.
-    const bool s_replaced = compop_mpi().size > 1 && comp_shell;
+    // The normal families and H of both dot-extended blocks (sys_normal: the normal A,B on sys).
     {
         CProfScope _s("build/sys");
-        h.sys = build_sys_dotblocks(Lb,
-                                    c1,
-                                    ints,
-                                    sysExt,
-                                    /*with_factors=*/true,
-                                    sys_normal,
-                                    /*both=*/false,
-                                    /*keep_h_fold=*/false,
-                                    /*skip_pq=*/false,
-                                    comp_shell,
-                                    /*skip_s=*/s_replaced);
+        h.sys = build_sys_dotblocks(Lb, c1, ints, /*with_factors=*/true, /*with_pairs=*/sys_normal);
     }
     {
         CProfScope _e("build/env");
-        h.env = build_env_dotblocks(Rb,
-                                    c2,
-                                    ints,
-                                    envExt,
-                                    /*with_factors=*/true,
-                                    sys_normal,
-                                    /*both=*/false,
-                                    /*only_h=*/false,
-                                    /*keep_h_fold=*/false,
-                                    /*skip_pq=*/false,
-                                    comp_shell,
-                                    /*skip_s=*/s_replaced);
+        h.env = build_env_dotblocks(Rb, c2, ints, /*with_factors=*/true, /*with_pairs=*/!sys_normal);
     }
-    // Multi-rank GPU (comp_shell): the comp-S facs built above are cheap SHELLS (no host bs_axpy).
-    // Replace them with the DEVICE-FORMED S — the ~O(K³) host materialization (build/sys+env, the
-    // dominant np>1 build cost) becomes a GPU reduction over the stored ops.
-    // Two completion paths (both eliminate the host materialization):
+    // The complementary factor lists come from the recipes over the stored operators. comp_shell (GPU
+    // path only): the formed factors are compact SHELLS (structure + block diagonals) whose values the
+    // GPU forms in d_op from comp_forms, which skips the host sums; else they are materialized on the
+    // host. The forming reductions are emitted in both modes (the device forms the values either way).
+    // The identity/parity operands they read live in h.keep.
+    h.keep.push_back(std::make_shared<BSBlock>(bs_block(Lb)));
+    h.keep.push_back(std::make_shared<BSBlock>(bs_block(Rb)));
+    const BSBlock& bxL = *h.keep[0];
+    const BSBlock& bxR = *h.keep[1];
+    // Multi-rank comp-S. With comp_shell it is formed on the device (owner-partial):
     //   • s_dev_reduce (CUDA-aware transport or the COMPOP_S_DEVICE_REDUCE force flag):
     //     build_comp_S_facs_*_gpu_reduced forms owner-partial into a rank-uniform Δq DEVICE region
     //     and completes it with ONE gpu_allreduce_region (device-direct over NVLink under CUDA-aware
-    //     MPI — the transfer win) → the returned S is already full; NO host merge. The owner-partial
-    //     S never materializes owner-partial on the host (lower VmHWM).
+    //     MPI) → the returned S is already full; NO host merge.
     //   • else: build_comp_S_facs_*_gpu forms owner-partial (rank-uniform via zero-weight + pad_facs)
-    //     and the host compop_allreduce_bsops merge below completes it (no transfer win, but no
-    //     loss either when the MPI is not CUDA-aware).
-    // CPU np>1 (comp_shell=false) keeps the real host-materialized facs above → both skipped.
+    //     and the host compop_allreduce_bsops merge below completes it.
+    // Without comp_shell (CPU) the host factor lists are owner-partial (zero weights for the
+    // contributions another rank owns, same structure everywhere) and the host merge completes them.
+    // The device forming of comp-S from comp_forms runs at one rank only.
     const bool s_dev_reduce = compop_mpi().size > 1 && comp_shell
                               && (compop_nccl_available() || compop_mpi_gpu_aware() || compop_cfg().s_device_reduce);
     if (compop_mpi().size > 1 && comp_shell) {
@@ -102,6 +82,12 @@ CompH build_comp(const RenormBlock& Lb,
             h.sys.S = build_comp_S_facs_sys_gpu(Lb, c1, ints, sysExt, ab_ctx);
             h.env.S = build_comp_S_facs_env_gpu(Rb, c2, ints, envExt, ab_ctx);
         }
+    }
+    else {
+        CProfScope _csf("build/compS-form");
+        auto* forms = compop_mpi().size == 1 ? &h.comp_forms : nullptr;
+        h.sys.S = comp_S_facs(Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, comp_shell, forms);
+        h.env.S = comp_S_facs(Rb, c2, ints, envExt, bxR, /*sysSide=*/false, comp_shell, forms);
     }
     // Host merge — completes the comp-S ONLY when it is owner-partial on the host (owner-filtered
     // device forming at np>1 GPU without device-reduce, or the zero-weighted host materialization
@@ -118,24 +104,21 @@ CompH build_comp(const RenormBlock& Lb,
         collect(h.env.S);
         compop_allreduce_bsops(ops);
     }
-    // Device-forming recipe for comp-S (per comp-S output block: Σ w·op(src) from the stored ops).
-    // The host comp-S (h.sys/env.S) stays as the plan STRUCTURE + the CPU apply_bs reference;
-    // make_gpu_comp_plan_bs uses comp_forms to FORM those blocks on the device instead of uploading them.
-    if (compop_mpi().size == 1) {
-        CProfScope _csf("build/compS-form");
-        const auto fs = build_comp_S_forming(Lb, c1, ints, sysExt, /*sys=*/true, h.sys.S, h.comp_src);
-        h.comp_forms.insert(fs.begin(), fs.end());
-        const auto fe = build_comp_S_forming(Rb, c2, ints, envExt, /*sys=*/false, h.env.S, h.comp_src);
-        h.comp_forms.insert(fe.begin(), fe.end());
-    }
     {
         CProfScope _cpqf("build/compPQ-form");
-        // comp-P/Q live on ONE side only (build_{sys,env}_dotblocks builds them on the complementary
-        // block): sys_normal ⇒ env carries P/Q, else sys does. Form whichever side was built.
-        const auto fpq = sys_normal
-                             ? build_comp_PQ_forming(Rb, c2, ints, envExt, /*sys=*/false, h.env.P, h.env.Q, h.comp_src)
-                             : build_comp_PQ_forming(Lb, c1, ints, sysExt, /*sys=*/true, h.sys.P, h.sys.Q, h.comp_src);
-        h.comp_forms.insert(fpq.begin(), fpq.end());
+        // comp-P/Q live on the complementary side only: sys_normal ⇒ env carries P/Q, else sys does.
+        // Above one rank only this rank's pairs (the 2-index µ-terms that read them are owner-sliced
+        // by the same compop_pair_owner).
+        if (sys_normal) {
+            CompPQFacs pq = comp_PQ_facs(Rb, c2, ints, envExt, bxR, /*sysSide=*/false, comp_shell, &h.comp_forms);
+            h.env.P = std::move(pq.P);
+            h.env.Q = std::move(pq.Q);
+        }
+        else {
+            CompPQFacs pq = comp_PQ_facs(Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, comp_shell, &h.comp_forms);
+            h.sys.P = std::move(pq.P);
+            h.sys.Q = std::move(pq.Q);
+        }
     }
     CProfScope _asm("build/assembly"); // secs setup + the sys⊗env μ-term emission (to fn return)
     h.ML = h.sys.M;

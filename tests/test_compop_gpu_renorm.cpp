@@ -1,7 +1,7 @@
 // Gate: the GPU grow (fused form + project, every family including the folded H) reproduces the CPU
-// grow on both sides, and the device formers of the complementary S and the folded H reproduce the
-// host factor builds, up to GPU-vs-CPU dgemm roundoff. Skips itself on a CPU-only build (no CUDA
-// device).
+// grow on both sides, the device formers of the complementary S and the folded H reproduce the host
+// factor builds, up to GPU-vs-CPU dgemm roundoff, and the forming reductions of the shell build
+// rebuild the materialized complementary factors. Skips itself on a CPU-only build (no CUDA device).
 //
 // Usage: test_compop_gpu_renorm <fcidump>
 
@@ -174,15 +174,6 @@ int main(int argc, char** argv) {
         const DenseMatrix Cs = sector_pure_C(fh.sys.qn, 3, seed);
         const BlockC bcs = blockc_from_dense(Cs, fh.sys.qn, fh.ML, /*sysSide=*/true);
 
-        // The host factor build of the sys side (the reference of the device comp-S former below).
-        const SysDotOps Sf = build_sys_dotblocks(L,
-                                                 b,
-                                                 ints,
-                                                 complement(K, 0, b),
-                                                 /*with_factors=*/true,
-                                                 /*sys_normal=*/true,
-                                                 /*both=*/true);
-
         // Full GPU renormalization grow_renorm_bs_gpu == CPU grow_renorm_bs (every family, incl. the
         // full folded H — the coverage the bare fac-projection could not reach). Both sys and env.
         const RenormBlock Yc = grow_renorm_bs(L, b, ints, complement(K, 0, b), bcs);
@@ -196,21 +187,12 @@ int main(int argc, char** argv) {
         const double dgrowE = cmp_block(Yce, Yge);
 
         // The complementary S formed on the GPU (Eq 24, env dot order — a pure device-resident
-        // reduction over the stored compop) == the CPU env S factor list, fac-for-fac (dot-matched).
+        // reduction over the stored compop) == the host S factor lists of the matvec build (fh,
+        // materialized), fac-for-fac (dot-matched).
         const std::vector<int> extE = complement(K, b + 1, K - 1);
-        const EnvDotOps Ef = build_env_dotblocks(Rb,
-                                                 b + 1,
-                                                 ints,
-                                                 extE,
-                                                 /*with_factors=*/true,
-                                                 /*sys_normal=*/true,
-                                                 /*both=*/true,
-                                                 /*only_h=*/false,
-                                                 /*keep_h_fold=*/true,
-                                                 /*skip_pq=*/true);
         const std::map<std::array<int, 2>, DotOp> Sg = build_comp_S_facs_env_gpu(Rb, b + 1, ints, extE);
-        double dS = (Ef.S.size() == Sg.size()) ? 0.0 : -1.0;
-        for (const auto& kv : Ef.S) {
+        double dS = (fh.env.S.size() == Sg.size()) ? 0.0 : -1.0;
+        for (const auto& kv : fh.env.S) {
             auto it = Sg.find(kv.first);
             if (it == Sg.end()) {
                 dS = -1.0;
@@ -223,11 +205,11 @@ int main(int argc, char** argv) {
             }
             dS = std::max(dS, x);
         }
-        // The same on the SYS side (Sf is the CPU sys S factor build, with_factors=true) — the
-        // sector-constant block parity is folded into the reduction weight (parBra/parKet).
+        // The same on the SYS side — the sector-constant block parity is folded into the reduction
+        // weight (parBra/parKet).
         const std::map<std::array<int, 2>, DotOp> Sgs = build_comp_S_facs_sys_gpu(L, b, ints, complement(K, 0, b));
-        double dSs = (Sf.S.size() == Sgs.size()) ? 0.0 : -1.0;
-        for (const auto& kv : Sf.S) {
+        double dSs = (fh.sys.S.size() == Sgs.size()) ? 0.0 : -1.0;
+        for (const auto& kv : fh.sys.S) {
             auto it = Sgs.find(kv.first);
             if (it == Sgs.end()) {
                 dSs = -1.0;
@@ -241,51 +223,86 @@ int main(int argc, char** argv) {
             dSs = std::max(dSs, x);
         }
 
-        // Device forming: the comp-S FORMING recipe reproduces the host comp-S blocks —
-        // reconstruct each output block = Σ w·op(src) from build_comp_S_forming and compare to the host
-        // block (the recipe is what GpuCompBs's form_kernel replays on the device).
+        // Device forming: the shell build's forming reductions (comp_forms) reproduce the materialized
+        // complementary factors — every shell block rebuilt as Σ w·op(src) (what GpuCompBs's form
+        // kernel replays on the device) against the host block, S on both sides and P/Q on the
+        // complementary side for both NC and CN, and every shell diagonal against its rebuilt block.
         double dSform = 0.0;
-        auto check_forming = [&](const std::map<std::array<int, 2>, DotOp>& hostS,
-                                 const RenormBlock& blk,
-                                 int c,
-                                 const std::vector<int>& ext,
-                                 bool sys) {
-            std::vector<DenseMatrix> dstore;
-            const auto forms = build_comp_S_forming(blk, c, ints, ext, sys, hostS, dstore);
-            for (const auto& kv : hostS)
-                for (const Fac& f : kv.second.facs)
-                    for (int x = 0; x < f.ref().nblocks(); ++x) {
-                        const DenseMatrix& B = f.ref().blk[x];
-                        const int rows = B.rows(), cols = B.cols();
-                        DenseMatrix R(rows, cols, 0.0);
-                        auto it = forms.find(B.data().data());
-                        if (it != forms.end())
-                            for (const CompFormRed& r : it->second)
-                                for (int rr = 0; rr < rows; ++rr)
-                                    for (int cc = 0; cc < cols; ++cc)
-                                        R(rr, cc) +=
-                                            r.transpose ? r.w * r.src[cc * rows + rr] : r.w * r.src[rr * cols + cc];
-                        dSform = std::max(dSform, maxdiff(R, B));
+        auto check_forming = [&](const DotOp& shell, const DotOp& host, const CompH& hs) {
+            if (shell.facs.size() != host.facs.size()) {
+                dSform = 1e9;
+                return;
+            }
+            for (std::size_t f = 0; f < shell.facs.size(); ++f) {
+                const Fac& fs = shell.facs[f];
+                const Fac& fm = host.facs[f];
+                if (fs.src || fm.src) { // a borrow references the same stored operator in both builds
+                    if (fs.src != fm.src || fs.coeff != fm.coeff)
+                        dSform = 1e9;
+                    continue;
+                }
+                if (fs.block.nblocks() != fm.block.nblocks()) {
+                    dSform = 1e9;
+                    return;
+                }
+                for (int x = 0; x < fs.block.nblocks(); ++x) {
+                    const DenseMatrix& B = fm.block.blk[x];
+                    const int rows = B.rows(), cols = B.cols();
+                    if (fs.block.brows(x) != rows || fs.block.bcols(x) != cols) {
+                        dSform = 1e9;
+                        return;
                     }
+                    DenseMatrix R(rows, cols, 0.0);
+                    auto it = hs.comp_forms.find(fs.block.blk[x].data().data());
+                    if (it != hs.comp_forms.end())
+                        for (const CompFormRed& r : it->second)
+                            for (int rr = 0; rr < rows; ++rr)
+                                for (int cc = 0; cc < cols; ++cc)
+                                    R(rr, cc) +=
+                                        r.transpose ? r.w * r.src[cc * rows + rr] : r.w * r.src[rr * cols + cc];
+                    dSform = std::max(dSform, maxdiff(R, B));
+                    if (fs.block.bra[x] == fs.block.ket[x])
+                        for (int i = 0; i < std::min(rows, cols); ++i)
+                            dSform = std::max(dSform, std::fabs(fs.block.blk[x](i, 0) - R(i, i)));
+                }
+            }
         };
-        check_forming(Sgs, L, b, complement(K, 0, b), /*sys=*/true);
-        check_forming(Ef.S, Rb, b + 1, extE, /*sys=*/false); // env side
+        for (const bool nc : {true, false}) {
+            const CompH hs = build_comp(L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, nc, /*comp_shell=*/true);
+            const CompH hm = nc ? CompH{} : build_comp(L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, nc, false);
+            const CompH& ref = nc ? fh : hm;
+            for (const auto& kv : hs.sys.S)
+                check_forming(kv.second, ref.sys.S.at(kv.first), hs);
+            for (const auto& kv : hs.env.S)
+                check_forming(kv.second, ref.env.S.at(kv.first), hs);
+            const auto& P = nc ? hs.env.P : hs.sys.P;
+            const auto& Q = nc ? hs.env.Q : hs.sys.Q;
+            for (const auto& kv : P)
+                check_forming(kv.second, (nc ? ref.env.P : ref.sys.P).at(kv.first), hs);
+            for (const auto& kv : Q)
+                check_forming(kv.second, (nc ? ref.env.Q : ref.sys.Q).at(kv.first), hs);
+        }
 
         // The FOLDED block Hamiltonian H formed on the GPU == the CPU folded H (keep_h_fold=true),
-        // fac-for-fac. Ef (env) is already keep_h_fold=true; build a keep_h_fold=true sys reference too.
-        const double dHe = cmp_facs(Ef.H, build_comp_H_facs_env_gpu(Rb, b + 1, ints));
+        // fac-for-fac.
+        const EnvDotOps Efh = build_env_dotblocks(Rb,
+                                                  b + 1,
+                                                  ints,
+                                                  /*with_factors=*/true,
+                                                  /*with_pairs=*/true,
+                                                  /*only_h=*/false,
+                                                  /*keep_h_fold=*/true);
+        const double dHe = cmp_facs(Efh.H, build_comp_H_facs_env_gpu(Rb, b + 1, ints));
         const SysDotOps Sfh = build_sys_dotblocks(L,
                                                   b,
                                                   ints,
-                                                  complement(K, 0, b),
                                                   /*with_factors=*/true,
-                                                  /*sys_normal=*/true,
-                                                  /*both=*/true,
+                                                  /*with_pairs=*/true,
                                                   /*keep_h_fold=*/true);
         const double dHs = cmp_facs(Sfh.H, build_comp_H_facs_sys_gpu(L, b, ints));
 
         std::printf("bond %d: grow_sys=%.1e | grow_env=%.1e | formS(env=%.0e sys=%.0e) formH(env=%.0e sys=%.0e) "
-                    "formS-recipe=%.0e\n",
+                    "forms=%.0e\n",
                     b,
                     dgrow,
                     dgrowE,

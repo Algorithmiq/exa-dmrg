@@ -1039,8 +1039,8 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                                 make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/false, C.base));
         }
     // Multi-rank: EMPTY entries for the non-owned pairs — only owned outputs stay resident,
-    // so foreign pairs are absent; the downstream .at() (build_*_dotblocks) reads every canonical
-    // key. The data lives on the owners; foreign terms are sliced out of this rank's matvec.
+    // so foreign pairs are absent; the matvec build looks the operators up by canonical key. The
+    // data lives on the owners; foreign terms are sliced out of this rank's matvec.
     if (compop_mpi().size > 1)
         for (int s = 0; s < 2; ++s)
             for (int t = 0; t < 2; ++t)

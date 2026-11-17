@@ -144,13 +144,12 @@ struct ProfSnap {
     // then pieces, gather segments, doubles gathered, entries left to the executor, residual calls.
     double csg_f[6] = {0, 0, 0, 0, 0, 0};
     double csg_c[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    double cs_bs = 0, cs_rec = 0, cs_mat = 0, cq_bs = 0, cq_mat = 0; // forming sub-splits
-    double cq_fold = 0, cq_pump = 0, cq_emit = 0;                    // compPQ/match internals (fold caches/pump/emit)
-    double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0, g_sh = 0;      // g_sh: grow S/H rank-merge (MPI)
-    double sh_pk = 0, sh_xf = 0, sh_un = 0;   // flat-merge split (pack/transport/unpack — reduceSH)
-    double sh_sy = 0, sh_uni = 0, sh_pad = 0; // merge rendezvous / union-fallback / key-union pad
-    double mv_sig = 0, mv_kb = 0;             // the distributed Davidson's per-iteration device collectives
-    double mv_dg = 0, mv_pb = 0;              // per-bond Ψ-sized collectives (diagonal completion, Ψ hand-off)
+    double cs_rec = 0, cs_red = 0, cq_rec = 0, cq_red = 0;      // forming sub-splits (recipe / reduce)
+    double g_proj = 0, g_fq = 0, g_fp = 0, g_con = 0, g_sh = 0; // g_sh: grow S/H rank-merge (MPI)
+    double sh_pk = 0, sh_xf = 0, sh_un = 0;                     // flat-merge split (pack/transport/unpack — reduceSH)
+    double sh_sy = 0, sh_uni = 0, sh_pad = 0;                   // merge rendezvous / union-fallback / key-union pad
+    double mv_sig = 0, mv_kb = 0; // the distributed Davidson's per-iteration device collectives
+    double mv_dg = 0, mv_pb = 0;  // per-bond Ψ-sized collectives (diagonal completion, Ψ hand-off)
 
     double d_rho = 0, d_eig = 0, d_shr = 0, d_asm = 0; // decimate sub-splits (ρ/eigh/F3-share/assemble)
     double d_noi = 0; // decimate/noise — the perturbative-noise density mix (noisy sweeps only)

@@ -16,9 +16,11 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "compop/algebra/dotblocks.hpp"
+#include "compop/algebra/dotblocks_internal.hpp" // the complementary recipes of the dense grow
 #include "compop/backend/device.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
@@ -359,10 +361,10 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<
 
 // Empty (vacuum) block: dimension 1, the |0> state, no orbitals. Used as the boundary
 // "L block" of bond 0 (sys = vacuum ⊗ dot c1) and "R block" of bond K-2 (env = dot c2 ⊗
-// vacuum), so the edge bonds become regular build_sys/env_dotblocks calls and the matvec
-// covers every bond uniformly. All block operators vanish (empty orbital sums): H=0,
-// and the complementary S/P/Q are 1×1 zeros for every external orbital (no a,A,B — the block
-// has no orbitals). build_sys/env_dotblocks then add only the dot-site contributions.
+// vacuum), so the edge bonds become regular dot-extended builds and the matvec covers every
+// bond uniformly. All block operators vanish (empty orbital sums): H=0, and the complementary
+// S/P/Q are 1×1 zeros for every external orbital (no a,A,B — the block has no orbitals). The
+// dot extension then adds only the dot-site contributions.
 RenormBlock init_vacuum_block(const std::vector<int>& externals) {
     RenormBlock B;
     B.e.orbs = {}; // no orbitals
@@ -1130,18 +1132,36 @@ RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, 
 
 } // namespace
 
+namespace {
+// The complementary S/P/Q of the dense grow: the recipe factor lists, materialized on the host and
+// expanded to dot-transfer blocks.
+template <class DotOpsT>
+void add_comp_dot_blocks(DotOpsT& S,
+                         const RenormBlock& X,
+                         int p,
+                         const Integrals& ints,
+                         const std::vector<int>& externals,
+                         bool sysSide) {
+    const BSBlock bx = bs_block(X);
+    S.S = comp_S_facs(X, p, ints, externals, bx, sysSide, /*shells=*/false, nullptr);
+    CompPQFacs pq = comp_PQ_facs(X, p, ints, externals, bx, sysSide, /*shells=*/false, nullptr);
+    S.P = std::move(pq.P);
+    S.Q = std::move(pq.Q);
+    for (auto* ops : {&S.P, &S.Q})
+        for (auto& kv : *ops)
+            expand_dot_blocks(kv.second);
+    for (auto& kv : S.S)
+        expand_dot_blocks(kv.second);
+}
+} // namespace
+
 RenormBlock grow_renorm(const RenormBlock& X,
                         int p,
                         const Integrals& ints,
                         const std::vector<int>& externals,
                         const DenseMatrix& C) {
-    const SysDotOps S = build_sys_dotblocks(X,
-                                            p,
-                                            ints,
-                                            externals,
-                                            /*with_factors=*/false,
-                                            /*sys_normal=*/true,
-                                            /*both=*/true);
+    SysDotOps S = build_sys_dotblocks(X, p, ints);
+    add_comp_dot_blocks(S, X, p, ints, externals, /*sysSide=*/true);
     return grow_renorm_project(S, X.dim(), C, /*sysSide=*/true);
 }
 
@@ -1150,13 +1170,8 @@ RenormBlock grow_renorm_left(const RenormBlock& X,
                              const Integrals& ints,
                              const std::vector<int>& externals,
                              const DenseMatrix& C) {
-    const EnvDotOps S = build_env_dotblocks(X,
-                                            p,
-                                            ints,
-                                            externals,
-                                            /*with_factors=*/false,
-                                            /*sys_normal=*/true,
-                                            /*both=*/true);
+    EnvDotOps S = build_env_dotblocks(X, p, ints);
+    add_comp_dot_blocks(S, X, p, ints, externals, /*sysSide=*/false);
     return grow_renorm_project(S, X.dim(), C, /*sysSide=*/false);
 }
 
