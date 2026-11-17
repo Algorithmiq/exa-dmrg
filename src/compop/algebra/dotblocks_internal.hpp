@@ -1,5 +1,5 @@
-// Internals shared by the dot-block translation units (dotblocks_build / dotblocks_project /
-// comp_pq_forming / grow_gpu / comp_forming_match). Not installed — private to src/compop.
+// Internals shared by the dot-block, recipe and device-forming translation units (algebra, the grows, the
+// matvec's comp-S/H forming and SU(2) term list). Not installed — private to src/compop.
 #pragma once
 
 #include <array>
@@ -10,9 +10,8 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks.hpp"
-#include "compop/core/coupled.hpp"    // dot_pair / n_dot_states — the centre-site index space
-#include "compop/core/site.hpp"       // SiteOperators (recipe signatures)
-#include "compop/heff/matvec_su2.hpp" // SU2FormEntry, SU2StackForm
+#include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
+#include "compop/core/site.hpp"    // SiteOperators (recipe signatures)
 
 namespace compop {
 
@@ -230,7 +229,8 @@ struct OpPool {
     }
 };
 
-// --- forming recipes (defined in grow_gpu.cpp; consumed there + by comp_forming_match.cpp) ----
+// --- forming recipes (defined in recipes_u1.cpp; consumed by the GPU grow, the comp-S/H forming and
+// comp_forming_match.cpp) ---
 
 // One recorded factor contribution for a family operator (cre/A/B/S/H): reduce `src` (transposed
 // for an A^T term) into the output operator `key` — the family key: {i,s,0,0} for cre/S,
@@ -259,7 +259,7 @@ struct SContrib {
     bool hc_pair = false;
 };
 
-// --- SU(2) growth recipes (grow_su2.cpp): the same SContrib, ranks set, spatial coupling order ---
+// --- SU(2) growth recipes (recipes_su2.cpp): the same SContrib, ranks set, spatial coupling order ---
 // The normal operators of the grown block: cre for every orbital, A^k/B^k for every canonical pair
 // (i <= j), keys (i, j, 2k, 0) / (i, 0). Families: cre = 0, A = 1, B = 2 (SContrib::family).
 // with_pairs = false emits cre only (a consumer that reads no A^k/B^k of this side).
@@ -348,6 +348,38 @@ void comp_S_recipe_sys(const RenormBlock& X,
                        const SiteOperators& so,
                        std::vector<SContrib>& recipe,
                        std::vector<DenseMatrix>& dots);
+
+// The folded block Hamiltonian H forming recipe (keep_h_fold=true), env/sys dot order: the centre-site h,
+// the renormalized block H and the block-site coupling. Family 4, key {0,0,0,0}.
+void comp_H_recipe_env(const RenormBlock& X,
+                       int p,
+                       const Integrals& ints,
+                       const BSBlock& bx,
+                       const SiteOperators& so,
+                       std::vector<SContrib>& recipe,
+                       std::vector<DenseMatrix>& dots);
+void comp_H_recipe_sys(const RenormBlock& X,
+                       int p,
+                       const Integrals& ints,
+                       const BSBlock& bx,
+                       const SiteOperators& so,
+                       std::vector<SContrib>& recipe,
+                       std::vector<DenseMatrix>& dots);
+
+// The normal families' forming recipe (cre = 0, A = 1, B = 2), env/sys dot order: the dot-extension of
+// X's stored operators by the site p, one contribution per key, base-only A/B.
+void comp_normal_recipe_env(const RenormBlock& X,
+                            int p,
+                            const BSBlock& bx,
+                            const SiteOperators& so,
+                            std::vector<SContrib>& recipe,
+                            std::vector<DenseMatrix>& dots);
+void comp_normal_recipe_sys(const RenormBlock& X,
+                            int p,
+                            const BSBlock& bx,
+                            const SiteOperators& so,
+                            std::vector<SContrib>& recipe,
+                            std::vector<DenseMatrix>& dots);
 
 // Multi-rank owner filter for the S/H (family 3/4) recipe: a 2-index (A/B)-sourced contribution
 // belongs to its pair's OWNER rank, a replicated-sourced one to rank 0 — so every contribution is

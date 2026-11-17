@@ -46,6 +46,8 @@ add_library(compop STATIC
   src/compop/algebra/comp_pq_forming.cpp
   src/compop/algebra/dotblocks_build.cpp
   src/compop/algebra/dotblocks_project.cpp
+  src/compop/algebra/recipes_su2.cpp
+  src/compop/algebra/recipes_u1.cpp
   src/compop/api/session.cpp
   src/compop/backend/memory.cpp
   src/compop/comm/commledger.cpp
@@ -67,6 +69,8 @@ add_library(compop STATIC
   src/compop/decimate/renorm_bs.cpp
   src/compop/heff/comp.cpp
   src/compop/heff/comp_build.cpp
+  src/compop/heff/comp_h.cpp
+  src/compop/heff/comp_s.cpp
   src/compop/heff/matvec_su2.cpp
   src/compop/matvec/comp_plan.cpp
   src/compop/matvec/plan_su2.cpp

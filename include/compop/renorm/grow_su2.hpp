@@ -26,16 +26,6 @@ namespace compop {
 // B^k_ji = (-1)^k [~a_i ⊗ a†_j]^k); the Jordan-Wigner parity of the first factor multiplies odd
 // operators of the second, as in the U(1) recipes; ~a = adj(a†) block by block (bs_adjoint).
 
-// The centre site's reduced matrices over its three multiplets, in dot_qn() order.
-struct SU2Dots {
-    DenseMatrix I, P;     // identity, (-1)^N
-    DenseMatrix cre, des; // a†, ~a          (rank 1/2)
-    DenseMatrix a0;       // [a† ⊗ a†]^0      (rank 0; the rank-1 pair vanishes on one orbital)
-    DenseMatrix aa0;      // [~a ⊗ ~a]^0      (= −adj(a0), the pinned annihilator-pair relation)
-    DenseMatrix b0, b2;   // [a† ⊗ ~a]^0, ^1  (rank 0, 1)
-};
-const SU2Dots& su2_dots();
-
 // The projection Cᵀ O C of a factor list onto the kept coupled basis, with f1 per
 // (source block, dot transition, kept sector pair) as the weight: R(S', S) += f1 · coeff · D(a,b) ·
 // C_a(bsec' → S')ᵀ · B(bsec', bsec) · C_b(bsec → S). CPU, small blocks; the executable

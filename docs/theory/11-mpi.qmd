@@ -66,7 +66,8 @@ how far a given system can be scaled out.
 with `compop_s_term_owner(i, s)` its diagonal specialization for the one-index $S$ couplings.
 The growth's output filter sits in `form_and_project_facs_gpu`
 ([`src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/renorm/grow_gpu.cpp)),
-the S/H owner filter is `filter_sh_recipe` (contributions dropped or zero-weighted so the
+the S/H owner filter is `filter_sh_recipe`
+([`src/compop/algebra/recipes_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/recipes_u1.cpp)) (contributions dropped or zero-weighted so the
 block *structure* stays rank-uniform), and the S/H completion is `allreduce_grow_sh` →
 `compop_allreduce_bsops`
 ([`src/compop/comm/mpi_ops.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/comm/mpi_ops.cpp)).
@@ -166,8 +167,8 @@ collective on it.
 | block-sparse merge | — | `compop_allreduce_bsops` (flat / pad-to-union / broadcast fallback) | `src/compop/comm/mpi_ops.cpp` |
 | matvec term slice + σ reduce | — | owner tags in `build_comp`, `allreduce_dbv`, `gpu_allreduce_region` | `src/compop/heff/comp_build.cpp`, `src/compop/sweep/driver.cpp` |
 | Krylov lockstep | — | `bcast_dbv`, `gpu_bcast_region`, voted restarts | `src/compop/sweep/driver.cpp`, `src/compop/backend/gpu/davidson.cu` |
-| grow distribution | — | `filter_sh_recipe`, `allreduce_grow_sh`, owned-pair output filter | `src/compop/renorm/grow_gpu.cpp`, `src/compop/store/renorm_block.cpp` |
-| Δq-region reduce | — | `comp_S_region_reduce`, region paths in `form_comp_P/Q_gpu` | `src/compop/renorm/grow_gpu.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
+| grow distribution | — | `filter_sh_recipe`, `allreduce_grow_sh`, owned-pair output filter | `src/compop/algebra/recipes_u1.cpp`, `src/compop/renorm/grow_gpu.cpp`, `src/compop/store/renorm_block.cpp` |
+| Δq-region reduce | — | `comp_S_region_reduce`, region paths in `form_comp_P/Q_gpu` | `src/compop/heff/comp_s.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
 | distributed decimation | — | sector owners + share in `decimate_core` | `src/compop/decimate/renorm_bs.cpp` |
 | NCCL bootstrap + transports | — | `compop_nccl_bootstrap`, `gpu_allreduce_region` / `_host_region` | `src/compop/comm/mpi.cpp`, `src/compop/backend/gpu/device_coll.cu` |
 | config broadcast | — | payload broadcast in `run_dmrg` | `src/compop/sweep/driver.cpp` |

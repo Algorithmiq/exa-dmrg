@@ -60,30 +60,6 @@ struct SU2Term {
     int owner = 0;
 };
 
-// One weighted reduction of the device forming: out += w · op(src) over a stored source block of
-// src_rows × src_cols (transpose ⇒ out[r, c] += w · src[c, r]); rows × cols are the formed block's.
-struct SU2FormEntry {
-    const double* src;
-    double w;
-    bool transpose;
-    int rows, cols;
-    int src_rows, src_cols;
-};
-
-// The stacked form of the device forming. Every shell block of one factor CLASS (the factors of
-// one family, dot and rank pattern — e.g. the complementary P'^k of all external pairs) and one
-// sector pair is a weighted sum over the same set of stored source blocks, so the class forms as
-// one GEMM, out_g += Σ_s W[g, s] · op(src_s), instead of one block reduction per (g, s) pair.
-// op(src) is the source block brought into the output's rows × cols layout (its transpose when
-// `tr`); every weight already carries the sector parities and the adjoint's per-block scale.
-struct SU2StackForm {
-    int rows = 0, cols = 0;
-    std::vector<const double*> out; // shell blocks, by their data pointer (as SU2Heff::forms)
-    std::vector<const double*> src; // stored source blocks
-    std::vector<char> tr;           // per source: op(src) = srcᵀ
-    std::vector<double> W;          // out.size() × src.size(), row-major
-};
-
 struct SU2Heff {
     SZ target;
     CoupledBasis cbL, cbR;              // the dot-extended coupled bases of sys and env

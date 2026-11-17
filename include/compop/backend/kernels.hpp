@@ -10,7 +10,7 @@
 
 namespace compop {
 
-// Stack-GEMM support (the S former in grow_gpu): a grow-only scratch for the gathered stack and
+// Stack-GEMM support (the comp-S former in heff/comp_s): a grow-only scratch for the gathered stack and
 // the weight matrices, a batched block gather into it (segs = {dst_off, rows, cols, transpose};
 // a null source zero-fills its block), and one column-major accumulating DGEMM
 // C[elems x nkeys] += alpha * Stack[elems x nc](ld_stack) * V[nc x nkeys].
