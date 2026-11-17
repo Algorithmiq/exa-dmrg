@@ -29,7 +29,7 @@ double g_bcast_bytes = 0.0;
 long g_bcast_calls = 0;
 } // namespace
 
-// ---- NCCL device-collective transport (MPI.md §4.1 Stufe 1) --------------------------------------
+// ---- NCCL device-collective transport -----------------------------------------------------------
 #ifdef COMPOP_USE_NCCL
 static_assert(NCCL_UNIQUE_ID_BYTES == kCompopNcclIdBytes, "ncclUniqueId size drift");
 namespace {

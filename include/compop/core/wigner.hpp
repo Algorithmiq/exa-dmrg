@@ -9,7 +9,7 @@ namespace compop {
 //
 // The Racah closed forms are evaluated through a table of log-factorials, so each term of the
 // alternating sum carries full relative accuracy and the only error left is the cancellation
-// between terms. The reference values of local/su2/oracle (exact rational arithmetic,
+// between terms. The reference values in tests/data/su2_ref (exact rational arithmetic,
 // cross-checked against sympy) are the gate. What that cancellation costs, measured:
 //   * 6j: machine precision at every label size.
 //   * 9j: machine precision as long as some entries are small, which is the only shape the

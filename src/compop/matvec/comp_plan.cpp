@@ -667,8 +667,8 @@ void wire_device_forming(GpuCompBsPlan& p,
     // Per-chunk forming entries (ROLLING mode only) — each chunk's remaining window blocks
     // resolved to their window offsets. A block used by k chunks is re-formed k times (per apply); term
     // construction clusters a comp-op's terms, so cross-chunk repetition stays bounded.
-    // Two-pass parallel build (this per-chunk×window×reduction materialization was the dominant
-    // serial cost in forming(recipe) at large K — see local/plan-host-planbuild.md): pass 1 counts
+    // Two-pass parallel build (serially, this per-chunk×window×reduction materialization would be
+    // the dominant cost in forming(recipe) at large K): pass 1 counts
     // each chunk's cform entries → prefix-sum f_lo/f_hi + total (serial, cheap); pass 2 fills each
     // chunk's DISJOINT [f_lo,f_hi) range in parallel. frange is read-only here (concurrent reads
     // safe). Bit-identical: same chunk order, same within-chunk order as the serial append.
@@ -1206,7 +1206,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         }
         // The forming-source ctx resolution is only NEEDED (and only exercised) under the A/B
         // host-offload, where stub sources must resolve to their resident device copies. Keep it
-        // off otherwise so the non-offload plan stays byte-identical to the historic build.
+        // off otherwise: the non-offload plan resolves its sources without it.
         wire_device_forming(p, h, opidx, ophash, persist, compop_cfg().ab_offload != 0 ? op_ctx_ : nullptr);
     }
 

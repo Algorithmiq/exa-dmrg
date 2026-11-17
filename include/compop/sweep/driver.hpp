@@ -12,7 +12,7 @@
 namespace compop {
 
 // Run-time options for run_dmrg, settable directly (no environment variables needed — the
-// from_env() factory reproduces the legacy env-driven behaviour for the tests). The engine is
+// from_env() factory builds them from the environment, for the tests). The engine is
 // block-sparse throughout (the only path); set gpu for the device-resident matvec/renormalization
 // (it falls back to the CPU block-sparse executor when no GPU is present).
 //
@@ -57,7 +57,7 @@ struct RunOptions {
                                 // the same direction, which is what makes it meaningful (see
                                 // run_dmrg). Raise it when a run must be given a minimum
                                 // amount of optimization whatever the criterion says.
-    // Per-sweep perturbative-noise schedule (issue #5): sweep s mixes the per-operator noise
+    // Per-sweep perturbative-noise schedule: sweep s mixes the per-operator noise
     // density into every decimation with amplitude noise[s] (relative to tr ρ); sweeps beyond
     // the array run noise-free. Deterministic — built from the block operators, no RNG. Must
     // decay to zero before the last sweeps or the final state is not variational; e_conv will
@@ -82,7 +82,7 @@ struct RunOptions {
     std::string checkpoint_dir;
     // All remaining tuning knobs (forming/chunk budgets, Davidson cap, debug switches …), one
     // trivially-copyable struct. Defaults to the environment-variable values (see config.hpp) so
-    // every construction path keeps the legacy env behaviour; run_dmrg publishes it
+    // every construction path honours the environment; run_dmrg publishes it
     // process-wide (compop_cfg_set) at entry.
     Config cfg = Config::from_env();
 
@@ -147,7 +147,7 @@ double run_dmrg(const FCIDUMP& fd,
                 SessionState* keep = nullptr,
                 MeasureHook* measure = nullptr);
 
-// Legacy overload: options taken from the environment (RunOptions::from_env()).
+// Overload with the options taken from the environment (RunOptions::from_env()).
 double run_dmrg(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond, int n_sweeps);
 
 // Max discarded weight of the most recent run's LAST sweep (the truncation error that pairs

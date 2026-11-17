@@ -70,7 +70,7 @@ using Arr4 = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
 
 // ---- MPS exchange form (Session::MpsSite) <-> Python -----------------------------------
 // The isometries are a list of (C, block_qn, kept_qn) triples, ascending in site, the site index
-// carried by the position — verbatim what section 4's python/ci_to_mps.py dets_to_isometries()
+// carried by the position — verbatim what python/ci_to_mps.py dets_to_isometries()
 // returns for a CI wavefunction, so a converted one goes straight into trial_mps() with no adapter. QNs are
 // [(N, 2Sz), ...] lists on the Python side, matching that module's bond_qs.
 using QnList = std::vector<std::pair<int, int>>;
@@ -905,7 +905,7 @@ NB_MODULE(_compop, m) {
     // only after a solve has run (the bootstrap happens there) and only at >1 rank. Observation
     // only — the toggle is COMPOP_DEVICE_MPI. The reason distinguishes "this launch shares a
     // card" from "this host cannot init NCCL", which no banner line lets a caller tell apart.
-    // tests/python/nccl_masked_2rank.py is the gate that reads both (issue #9).
+    // tests/python/nccl_masked_2rank.py is the gate that reads both.
     m.def("device_collective_transport", [] {
         return std::string(compop_nccl_available()  ? "nccl"
                            : compop_mpi_gpu_aware() ? "cuda-aware-mpi"

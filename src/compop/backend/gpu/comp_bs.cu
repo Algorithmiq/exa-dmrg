@@ -402,7 +402,7 @@ void pool_release(int slot) { // drop a plain pool slot when a bond switches to 
 // own pool holds) collapses the U/V and window budgets once the pool holds most of the card — the reserves are
 // worst-case overestimates that the downstream mechanisms absorb (the Davidson clamps its
 // subspace, the U/V pool shrink-fits, managed is the last resort), so subtracting the live
-// regions on top double-punishes and drove the rolling window to ~1000 chunks per apply. The one
+// regions on top double-punishes and drives the rolling window to ~1000 chunks per apply. The one
 // true overcommit hole — the Davidson subspace abort — is healed AT that check instead (it
 // releases the cre/des region and re-measures before giving up).
 std::size_t clean_free_bytes() {
@@ -869,7 +869,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // the prior bond's d_op first — no double-hold). Managed (Unified Memory) is a LAST RESORT, taken
     // only when d_op + Ψ/σ + the floor U/V cannot fit the card even plain: it allocates a SEPARATE
     // buffer (the stale plain slot 0 must be released, see below) and, on systems without managed
-    // over-subscription (e.g. Leonardo), still OOMs — so it buys nothing once d_op alone exceeds VRAM.
+    // over-subscription, still OOMs — so it buys nothing once d_op alone exceeds VRAM.
     // The clean free VRAM is the baseline: the grow-only reused pool means the peak per-bond footprint
     // (d_op + U/V + Ψ/σ + descriptors) is what must fit. COMPOP_GPU_MANAGED forces 1/0 (test/bench).
     const std::size_t op_bytes = op_tot * sizeof(double);
@@ -1126,7 +1126,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             check_gpu(cudaMemcpy(im.d_cf_tr, htr.data(), nf * sizeof(int), cudaMemcpyHostToDevice), "H2D ft");
             check_gpu(cudaMemcpy(im.d_fg_dst, gd.data(), ng * sizeof(double*), cudaMemcpyHostToDevice), "H2D gd");
             // The tallest group decides how much row parallelism the launch needs: sizing grid.y
-            // by the group COUNT (as before) gave a 7000-row output the same threads as a 10-row
+            // by the group COUNT would give a 7000-row output the same threads as a 10-row
             // one. Short groups only leave block slots idle, which is cheap.
             im.fg_max_rows = 1;
             for (int v : gr)
@@ -1178,7 +1178,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 // Keep the constructor's forming INSIDE this phase. Dropping this sync does not
                 // save the work — it lets it run past the phase boundary, where the next
                 // collective (which synchronises the stream) waits for it and reports the time as
-                // its own. Measured: removing it moved ~60 s per sweep into the comp-S allreduce.
+                // its own (the comp-S allreduce would absorb it).
                 check_gpu(cudaDeviceSynchronize(), "sync form");
             }
             if (!plan.sform.empty()) {
@@ -1312,7 +1312,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     im.d_psi = pd(1, im.total_psi);
     // U/V use the EXACT-FIT allocator (shrink as well as grow): the reserve-aware budget reserves the
     // grow-only d_op slot, so as d_op grows over the sweeps the U/V budget shrinks and these buffers
-    // must shrink too, else a retained U/V peak + the grown d_op overruns VRAM (the M=3000 sweep-2 OOM).
+    // must shrink too, else a retained U/V peak + the grown d_op overruns VRAM.
     im.d_U = static_cast<double*>(pool_get_shrink(2, static_cast<std::size_t>(im.total_U) * sizeof(double)));
     im.d_V = static_cast<double*>(pool_get_shrink(3, static_cast<std::size_t>(im.total_V) * sizeof(double)));
     im.d_sig = pd(4, im.total_sig);
@@ -1363,7 +1363,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             if (gpu_malloc_host(&im.h_cache, need * sizeof(double), MemTag::FormCache) != cudaSuccess) {
                 cudaGetLastError();
                 im.h_cache = nullptr;
-                im.cache_off.assign(im.chunks.size(), -1); // no cache: re-form as before
+                im.cache_off.assign(im.chunks.size(), -1); // no cache: re-form every apply
             }
             else {
                 im.cache_cap = need;
@@ -1489,14 +1489,14 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         std::vector<const double*> hA, hB;
         std::vector<double*> hC;
         // One entry per non-identity GEMM — reserve upfront (the incremental growth of these
-        // multi-million-entry vectors was a visible ctorGroup cost at small-M bonds).
+        // multi-million-entry vectors is a visible ctorGroup cost at small-M bonds).
         const std::size_t nres = stage2 ? plan.g2.size() : plan.g1.size();
         hA.reserve(nres);
         hB.reserve(nres);
         hC.reserve(nres);
         // Per-chunk grouping is INDEPENDENT (chunks reuse the same U/V offsets → never grouped
         // across chunks), so build each chunk's groups + pointer fragments in PARALLEL into local
-        // buffers, then concat in chunk order. The per-chunk stable_sort of the g1/g2 entries was
+        // buffers, then concat in chunk order. The per-chunk stable_sort of the g1/g2 entries is
         // the ctorGroup host cost at large K; parallel over chunks cuts it in the rolling/multi-
         // chunk regime. Bit-identical: same chunk order, same stable_sort within a chunk, same
         // within-group pointer order — only the sort/fill moves off the serial path.
@@ -1778,7 +1778,7 @@ GpuCompBs::~GpuCompBs() {
 
 // Cumulative FP64 GEMM work executed by GpuCompBs::apply: Σ 2·m·n·k over the plan's real
 // GEMMs (identity copies excluded), accumulated per apply. The sweep summary divides the delta by
-// the gemm seconds → achieved TFLOPS (the paper reaches 13-15 on an A100 via FP64 tensor cores).
+// the gemm seconds → achieved TFLOPS (the paper runs close to the FP64 tensor-core peak).
 namespace {
 double g_comp_flops = 0.0;
 double g_comp_fam_flops[8] = {};
@@ -1915,9 +1915,9 @@ void GpuCompBs::pipeline_() {
     // σ accumulates across chunks → zero it once, up front.
     check_gpu(cudaMemset(im.d_sig, 0, im.total_sig * sizeof(double)), "memset sig");
 
-    // Process terms chunk-by-chunk, REUSING the bounded U/V buffers (the VRAM fix): per chunk, zero
+    // Process terms chunk-by-chunk, REUSING the bounded U/V buffers: per chunk, zero
     // U/V, run the chunk's identity copies + colored GEMMs (stage 1 → U, stage 2 → V), then
-    // accumulate ζ·V into σ. Equivalent to the old all-terms pass, but VRAM ~ one chunk, not nterm.
+    // accumulate ζ·V into σ. Equivalent to an all-terms pass, but VRAM ~ one chunk, not nterm.
     for (std::size_t kc = 0; kc < im.chunks.size(); ++kc) {
         const Impl::CExec& c = im.chunks[kc];
         double* const ub = im.d_U;

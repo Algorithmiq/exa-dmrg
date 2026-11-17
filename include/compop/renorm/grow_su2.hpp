@@ -20,9 +20,9 @@ namespace compop {
 // f1 of its (block sector pair, dot transition, coupled sector pair) as the GEMM weight of the
 // projection stage that knows all of those labels.
 //
-// Conventions (local/su2/oracle/CONVENTIONS.md, verified there): coupled products in SPATIAL
-// order — block ⊗ dot on the system side, dot ⊗ block on the environment side; an operator pair
-// whose operator order is the reverse of the spatial order picks up (-1)^k (A^k_ji = (-1)^k A^k_ij,
+// Conventions: coupled products in SPATIAL order — block ⊗ dot on the system side, dot ⊗ block
+// on the environment side; an operator pair whose operator order is the reverse of the spatial
+// order picks up (-1)^k (A^k_ji = (-1)^k A^k_ij,
 // B^k_ji = (-1)^k [~a_i ⊗ a†_j]^k); the Jordan-Wigner parity of the first factor multiplies odd
 // operators of the second, as in the U(1) recipes; ~a = adj(a†) block by block (bs_adjoint).
 

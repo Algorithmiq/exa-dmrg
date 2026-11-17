@@ -93,8 +93,8 @@ int dot_dim(int a) {
 }
 
 // The recoupling scalars. In U1/UHF mode a coupled product IS a plain product and every scalar
-// is exactly one; the SU(2) forms are the ones local/su2/oracle verified against the explicit
-// Fock-space construction (CONVENTIONS.md), transcribed unchanged.
+// is exactly one; the SU(2) forms agree with the explicit Fock-space construction (reference
+// tables in tests/data/su2_ref).
 
 double f1(int two_sl_bra,
           int two_sl_ket,

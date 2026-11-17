@@ -519,8 +519,8 @@ void compop_hydrate_cd(RenormBlock& X, bool force_host) {
     // Owners memcpy their blocks into the layout, a single region sum (device collective over
     // NVLink when NCCL is up; disjoint slots + zeros = an exact broadcast) completes it, and the
     // receivers memcpy back — rebuilding des as the transpose (the grow's own invariant, halving
-    // the wire). The earlier write_bsop/stringstream round-trip copied every window several times
-    // through host memory and dominated the hydration cost at scale.
+    // the wire). A write_bsop/stringstream round-trip would copy every window several times
+    // through host memory and dominate the hydration cost at scale.
     const std::size_t ne = X.e.orbs.size() * 2;
     std::vector<std::size_t> off(ne + 1, 0);
     for (std::size_t i = 0; i < ne; ++i) {

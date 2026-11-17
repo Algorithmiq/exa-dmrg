@@ -15,12 +15,11 @@ namespace compop {
 namespace detail {
 
 // Persistent staging for gpu_allreduce_host_region (process lifetime, like the executor pools):
-// one device chunk buffer + one PINNED host bounce. Measured on Leonardo (BD=3000 np=4): the naive
-// per-call cudaMalloc/cudaFree + pageable cudaMemcpy REGRESSED the reduceSH merge vs the host
-// MPI_Allreduce (21.2 → 27.5 s) — cudaFree device-syncs on every merge and pageable copies run
-// ~6 GB/s. Cached buffers + pinned DMA (~20+ GB/s) + OpenMP-parallel host<->pin copies fix both.
-// 64 Mi doubles (512 MiB) per side: large enough to amortize latency, small enough to hold for
-// the process lifetime without denting the U/V VRAM budget.
+// one device chunk buffer + one PINNED host bounce. A per-call cudaMalloc/cudaFree synchronizes
+// the device on every merge and a pageable cudaMemcpy is several times slower than pinned DMA;
+// cached buffers + pinned DMA + OpenMP-parallel host<->pin copies avoid both. 64 Mi doubles
+// (512 MiB) per side: large enough to amortize latency, small enough to hold for the process
+// lifetime without denting the U/V VRAM budget.
 constexpr std::size_t kHrChunk = std::size_t{64} << 20; // doubles
 double* g_hr_dev = nullptr;                             // device chunk
 double* g_hr_pin = nullptr;                             // pinned host bounce (nullptr → pageable fallback)
@@ -96,7 +95,7 @@ void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size
 }
 
 // Contract in transfer.hpp: cached zeroed device scratch (the per-bond matvec-S region — a fresh
-// cudaMalloc/cudaFree pair per bond cost tens of ms each; now one cudaMemset).
+// cudaMalloc/cudaFree pair per bond costs tens of ms each; the cache needs one cudaMemset).
 // Slab scratch slots for the region pipelines, one per slab that may be alive at once.
 namespace {
 double* g_region_scratch[kMaxInflight] = {};
@@ -284,8 +283,8 @@ std::size_t gpu_hr_staging_bytes() {
 }
 
 // Contract in transfer.hpp: D2H of a device region (matvec-S device-region reduce download).
-// Bounced through the cached pinned buffer when available: a pageable cudaMemcpy runs ~6 GB/s
-// (internally staged), pinned DMA + threaded copy-out roughly doubles that — this download is the
+// Bounced through the cached pinned buffer when available: a pageable cudaMemcpy is internally
+// staged and slower than pinned DMA + threaded copy-out — this download is the
 
 // bulk of the region path's unpack bracket.
 void gpu_region_download(double* host, const double* dev, std::size_t n) {

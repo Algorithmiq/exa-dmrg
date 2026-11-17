@@ -76,10 +76,10 @@ double ground(const SU2Heff& h, DotBlockVec& psi) {
     return w[static_cast<std::size_t>(best)];
 }
 
-// The reduced density matrix of one side over the coupled entries, per coupled sector (its rows
-// are multiplets: ρ^red = Σ c cᵀ, no multiplicity weights — CONVENTIONS.md), diagonalized per
-// sector; the M largest eigenvalues over all sectors are kept. Returns the isometry as a BlockC
-// over the dot-extended coupled basis (sector-pure columns, the lossless identity's shape).
+// The reduced density matrix of one side over the coupled entries, per coupled sector (its rows are
+// multiplets: ρ^red = Σ c cᵀ, no multiplicity weights), diagonalized per sector; the M largest
+// eigenvalues over all sectors are kept. Returns the isometry as a BlockC over the dot-extended
+// coupled basis (sector-pure columns, the lossless identity's shape).
 BlockC decimate_su2(const DotBlockVec& psi,
                     const CoupledBasis& cb,
                     const std::vector<SecRange>& blockSecs,

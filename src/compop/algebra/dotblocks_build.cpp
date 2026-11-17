@@ -25,10 +25,11 @@ namespace compop {
 // kept in the header so the builders below instantiate it for owned and moved operands.)
 
 // Borrow-fac insert (factor mode only): the fac REFERENCES the stored operator instead of
-// bs_axpy-copying it — the trivial single-term facs (identity/dot-extensions of stored compop) were
-// the bulk of the per-bond fh bytes AND the build/sys+env host time. The consumers read through
-// Fac::ref()/ptr() and multiply by Fac::coeff, so a borrow is value-identical to an owned copy.
-// B must outlive the CompH/plan (stored RenormBlock ops, or the build's Y.IX/Y.PX).
+// bs_axpy-copying it — the trivial single-term facs (identity/dot-extensions of stored compop)
+// would otherwise be the bulk of the per-bond fh bytes AND the build/sys+env host time. The
+// consumers read through Fac::ref()/ptr() and multiply by Fac::coeff, so a borrow is
+// value-identical to an owned copy. B must outlive the CompH/plan (stored RenormBlock ops, or the
+// build's Y.IX/Y.PX).
 void addf_ref(DotOp& O,
               const BlockSparseOp& B,
               const DenseMatrix& D,
@@ -122,7 +123,7 @@ void addf_shell(DotOp& O,
         }
         // Zero-weight contributions (non-owned under MPI) create the shell STRUCTURE above but
         // must not touch the source values: the read would add exactly zero, and a distributed
-        // store no longer holds foreign values at all.
+        // store does not hold foreign values at all.
         if (bra == ket && coeff != 0.0) { // diagonal sector → the signed diagonal (preconditioner)
             const double sign = netpar ? ((secs[bra].q.n & 1) ? -1.0 : 1.0) : 1.0;
             DenseMatrix& d = dst.blk[found];
@@ -732,7 +733,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
     };
     // Product contribution: src transformed by transpose/left-parity/right-parity. In shell
     // mode the product is NEVER materialized (addf_shell reads structure + signed diagonal straight
-    // from src — the O(K³) product copies were the surviving build.sys cost); otherwise (CPU oracle,
+    // from src — the O(K³) product copies would dominate build.sys); otherwise (CPU oracle,
     // grow) build the product explicitly, in a fixed operation order.
     auto adds = [&](DotOp& O, const BlockSparseOp& src, const DenseMatrix& D, double c, bool tr, bool parL, bool parR) {
         if (O.shell_mode) {

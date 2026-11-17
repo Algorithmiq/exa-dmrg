@@ -13,8 +13,8 @@ namespace compop {
 enum class SymMode { U1, UHF_U1, SU2 };
 
 // Abelian SZ quantum number: particle number N and twice the spin projection
-// (2*S_z, integer so half-integer S_z stays exact). This is the only symmetry
-// used in M1. Fusion of quantum numbers is additive (an Abelian group).
+// (2*S_z, integer so half-integer S_z stays exact). Fusion of quantum numbers
+// is additive (an Abelian group).
 struct SZ {
     int n = 0;      // particle number
     int two_sz = 0; // 2 * S_z

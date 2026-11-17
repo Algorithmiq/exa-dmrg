@@ -32,11 +32,11 @@ void gpu_region_download_drain();
 
 // Device-to-device gather: for each {dst_off, src_off, len} copy len doubles src+src_off →
 // dst+dst_off. Compacts this rank's OWNED P/Q output blocks out of the full reduced forming
-// region into a smaller resident region (F2: owned-only residency → VRAM/np in the matvec).
+// region into a smaller resident region (owned-only residency → VRAM/np in the matvec).
 void gpu_region_copy(double* dst, const double* src, const std::vector<std::array<long, 3>>& segs);
 
 // Plain D2H copy of a device region (n doubles) into a host buffer — the matvec-S device-region
-// reduce downloads the reduced full S back to host DotOps (§4.1-2). No-op / caller-zeroed without CUDA.
+// reduce downloads the reduced full S back to host DotOps. No-op / caller-zeroed without CUDA.
 void gpu_region_download(double* host, const double* dev, std::size_t n);
 
 // The H2D mirror of gpu_region_download: host -> cached pinned bounce (parallel copy-in) -> one
@@ -60,7 +60,7 @@ double gpu_region_scratch_alloc_seconds();
 // Release the cached region scratch when it grew past keep_bytes (0 = always release). The cache
 // avoids per-bond cudaMalloc churn for the ~GB comp-S regions — but the P/Q forming regions at a
 // CN bond reach tens of GB, and RETAINING that through the rest of the sweep starves the
-// matvec/Davidson of VRAM (the BD=3000 OOM). Callers trim right after the monster use; a later
+// matvec/Davidson of VRAM. Callers trim right after the monster use; a later
 // small region simply re-allocates.
 void gpu_region_scratch_trim(std::size_t keep_bytes);
 

@@ -134,7 +134,7 @@ void compop_gather_double(const double* send, int n, double* recv, int root = 0)
 // overrides (-1 auto, 0 force staging, 1 force device pointers).
 bool compop_mpi_gpu_aware();
 
-// Bootstrap the NCCL device-collective comm over the compop communicator (MPI.md §4.1 Stufe 1):
+// Bootstrap the NCCL device-collective comm over the compop communicator:
 // rank 0 generates the ncclUniqueId, it is broadcast, every rank ncclCommInitRank's on its
 // already-set GPU. Collective — call on every rank, after gpu_set_device, only on the GPU path
 // with >1 rank. No-op when built without NCCL (→ gpu_allreduce_region stays on the MPI path).

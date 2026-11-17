@@ -13,8 +13,8 @@ namespace compop {
 
 // The spin-adapted view of an EXPLICIT (dense Fock-space) block: the unitary onto the coupled
 // (N, S, M) basis, and the extraction of reduced matrix elements from a dense operator. This is
-// the exact reference the SU(2) paths are gated against — the same construction the Python oracle
-// performs (local/su2/oracle/couple.py, reduce.py), so their tables compare element by element.
+// the exact reference the SU(2) paths are gated against — the same construction that wrote the
+// tables in tests/data/su2_ref, so the two compare element by element.
 // It is a small-block tool (dimension 4^m): the engine never runs it on a renormalized basis.
 
 // A spin-tensor operator in reduced form: its rank, its particle-number shift, and one dense

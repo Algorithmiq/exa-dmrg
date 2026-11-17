@@ -83,8 +83,8 @@ SZ dot_qn(int a);
 int dot_dim(int a);
 
 // Recoupling scalars of the spin adaptation — all exactly 1.0 in U1/UHF mode, where a coupled
-// product of operators is a plain product. Angular momenta are doubled. The formulas and the
-// tests that pin them are in local/su2/oracle/CONVENTIONS.md.
+// product of operators is a plain product. Angular momenta are doubled. The reference values
+// that pin them are in tests/data/su2_ref.
 //
 // f1: a rank-k1 operator on a block and a rank-k2 operator on the next site, coupled to total
 //     rank k, between the coupled states (S_L s) S -> (S_L' s') S'.

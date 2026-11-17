@@ -103,8 +103,8 @@ void download_blocks(std::vector<std::vector<double>>& out,
 // Strided keep (resident wastack outputs), GROUPED per destination: entries sharing dst_off
 // (partial pieces of one wastack pair; a repeated A/B-stash block) accumulate SEQUENTIALLY per
 // element in their keep-list order — deterministic, one destination read-modify-write per group
-// (was a per-entry atomicAdd with scheduler-dependent add order). Groups sharing a dst share the
-// meta by construction (same pair ⇒ same geometry); distinct groups cover element-disjoint
+// (a per-entry atomicAdd would make the add order scheduler-dependent). Groups sharing a dst
+// share the meta by construction (same pair ⇒ same geometry); distinct groups cover element-disjoint
 // strided regions (row/column-chunk splits never overlap). height==1 == the contiguous
 // whole-block accumulate. gmeta layout (segments of one array, ng each):
 // [dst_off | height | src_pitch | dst_pitch]; per group the entry range [g_elo, g_ehi).
@@ -154,10 +154,10 @@ __global__ void keep_strided_gather_kernel(const double* const* src,
 namespace {
 // Weighted reduction, GROUPED per output block: out[g_dst[g]] gathers all its entries' w·src
 // (element-wise, OR transposed for the complementary P = Σ w·A^T forming) SEQUENTIALLY in their
-// list order — deterministic, one output read-modify-write per element (was a per-entry
-// atomicAdd whose scheduler-dependent add order was the grow/forming run-to-run nondeterminism
-// source). s_ptr[j] is the source block's DEVICE pointer (op pool — possibly a per-bond ctx
-// block — or a GEMM result in res); per-term coefficients live in w so the GEMMs stay alpha=1.
+// list order — deterministic, one output read-modify-write per element (a per-entry atomicAdd
+// would make the add order, and with it the grow/forming result, scheduler-dependent). s_ptr[j]
+// is the source block's DEVICE pointer (op pool — possibly a per-bond ctx block — or a GEMM
+// result in res); per-term coefficients live in w so the GEMMs stay alpha=1.
 // All entries of a group share the output dims: len = the block's elements; tr[j] ⇒ the source
 // holds the transpose (cols×rows) of the rows×cols output.
 // Both reduction kernels below map BLOCKS TO WORK, not to output groups: the groups' lengths
@@ -354,7 +354,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         // Parallel per-block concat: the hop[upoff[i]..] ranges are disjoint, so this is embarrassingly
         // parallel. This is the grow's dominant host-prep at scale (serial RAM→RAM before the bulk H2D);
         // threading turns it from single-memcpy-bound into aggregate-bandwidth-bound. Skip the fork for
-        // small block counts (N2/tests) where the OpenMP overhead would dominate the tiny copy.
+        // small block counts (small systems, tests) where the OpenMP overhead would dominate the tiny copy.
         const long nop = static_cast<long>(op_data.size());
 #pragma omp parallel for schedule(dynamic, 64) if (nop > 128)
         for (long i = 0; i < nop; ++i)
@@ -671,8 +671,8 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
     // copy of a distinct out block to a distinct region offset, run the reduction straight at
     // the region offsets (the region is pre-zeroed by the caller) and skip the d_out staging
     // pool entirely — the staging would DUPLICATE the whole region in VRAM (the comp-S ML²
-    // region at a high-bond-dimension CN bond is tens of GB; region + staging was the n16
-    // BD=6000 sweep-2 OOM). Bit-identical: 1:1 blocks, the same read-modify-write on zeroes.
+    // region at a high-bond-dimension CN bond is tens of GB, and region + staging together can
+    // overrun VRAM). Bit-identical: 1:1 blocks, the same read-modify-write on zeroes.
     // Pitched/multi-piece keeps (the wastack's strided partial sums) keep the staging path.
     if (keep_dev && keep_only && !keep.empty() && keep.size() == out_size.size()) {
         bool direct = true;

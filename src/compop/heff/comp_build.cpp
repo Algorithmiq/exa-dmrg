@@ -83,16 +83,16 @@ CompH build_comp(const RenormBlock& Lb,
     }
     // Multi-rank GPU (comp_shell): the comp-S facs built above are cheap SHELLS (no host bs_axpy).
     // Replace them with the DEVICE-FORMED S — the ~O(K³) host materialization (build/sys+env, the
-    // dominant np>1 build regression at ~360 s) becomes a GPU reduction over the stored ops.
+    // dominant np>1 build cost) becomes a GPU reduction over the stored ops.
     // Two completion paths (both eliminate the host materialization):
-    //   • s_dev_reduce (§4.1-2, CUDA-aware transport or the COMPOP_S_DEVICE_REDUCE force flag):
+    //   • s_dev_reduce (CUDA-aware transport or the COMPOP_S_DEVICE_REDUCE force flag):
     //     build_comp_S_facs_*_gpu_reduced forms owner-partial into a rank-uniform Δq DEVICE region
     //     and completes it with ONE gpu_allreduce_region (device-direct over NVLink under CUDA-aware
     //     MPI — the transfer win) → the returned S is already full; NO host merge. The owner-partial
     //     S never materializes owner-partial on the host (lower VmHWM).
     //   • else: build_comp_S_facs_*_gpu forms owner-partial (rank-uniform via zero-weight + pad_facs)
-    //     and the host compop_allreduce_bsops merge below completes it (Component 1 — no transfer win
-    //     but no regression when the MPI is not CUDA-aware).
+    //     and the host compop_allreduce_bsops merge below completes it (no transfer win, but no
+    //     loss either when the MPI is not CUDA-aware).
     // CPU np>1 (comp_shell=false) keeps the real host-materialized facs above → both skipped.
     const bool s_dev_reduce = compop_mpi().size > 1 && comp_shell
                               && (compop_nccl_available() || compop_mpi_gpu_aware() || compop_cfg().s_device_reduce);

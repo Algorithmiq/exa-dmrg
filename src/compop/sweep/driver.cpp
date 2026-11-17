@@ -209,8 +209,7 @@ double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> 
         // Cold start (no transported guess): the lowest-DIAGONAL basis state plus a
         // small random admixture. A plain fixed-pattern random start can carry
         // near-zero overlap with the low eigenstates and CONVERGE Davidson onto an
-        // excited root (Li CAS(5,3): the sweep-0 bond-0 solve landed on FCI root 4,
-        // residual < rtol, and every later sweep reproduced that state
+        // excited root (residual < rtol, and every later sweep reproduces that state
         // self-consistently — the retained MPS the measurements see then disagrees
         // with the reported best-bond energy). The lowest diagonal entry is the
         // target state's dominant determinant, so the spike guarantees O(1)
@@ -441,13 +440,12 @@ DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> 
     const int n = H.rows();
     // Lossless steps (n ≤ M) run through the SAME path with keep = n: the result
     // is the full sector-pure block-H eigenbasis — a real isometry, NOT the empty
-    // "lossless marker" BlockC. The marker made predict_forward/backward bail out
-    // ("caller falls back"), so a run whose warm-up was entirely lossless had NO
-    // White transport in its first sweep: every bond solved from a random start,
-    // and the Davidson can lock onto an EXCITED state that the following sweeps
-    // then reproduce self-consistently — the retained MPS (what the measurements
-    // see) then disagrees with the reported best-bond energy (e.g. Li CAS(5,3):
-    // 2P kept, 2S reported).
+    // "lossless marker" BlockC. The marker would make predict_forward/backward bail
+    // out ("caller falls back"), so a run whose warm-up is entirely lossless would
+    // have NO White transport in its first sweep: every bond would solve from a
+    // random start, and the Davidson can lock onto an EXCITED state that the
+    // following sweeps then reproduce self-consistently — the retained MPS (what
+    // the measurements see) then disagrees with the reported best-bond energy.
 
     std::vector<SZ> sq;
     std::vector<std::vector<int>> idx;
@@ -501,14 +499,13 @@ DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> 
             mu = (en[hi].second - en[lo].second) / double(en[hi].first - en[lo].first);
     }
     // Coverage-first selection. A plain global (E − μN) cut COLLAPSES the kept
-    // particle-number range to a single N sector at low M (measured: benzene
-    // CAS(8,8) M=12 keeps env N[7,7] where the lossless block spans N[5,9]) → the
-    // wavefunction cannot represent the ground state's block entanglement →
-    // local-minimum trap. Instead fill the basis ROUND-ROBIN over particle
-    // numbers N (ordered by |N − n_target|), taking each N's lowest-(E − μN)
-    // state in turn, so the kept basis spans the full N-range from the first
-    // round. Within an N, states are taken in (E − μN) order (favouring the
-    // relevant 2Sz). Sector-complete seed (NOT noise): legitimate block-H
+    // particle-number range to a single N sector at low M (even where the lossless
+    // block spans several) → the wavefunction cannot represent the ground state's
+    // block entanglement → local-minimum trap. Instead fill the basis ROUND-ROBIN
+    // over particle numbers N (ordered by |N − n_target|), taking each N's
+    // lowest-(E − μN) state in turn, so the kept basis spans the full N-range from
+    // the first round. Within an N, states are taken in (E − μN) order (favouring
+    // the relevant 2Sz). Sector-complete seed (NOT noise): legitimate block-H
     // eigenvectors, only SELECTED to preserve the particle-number spread.
     // The round-robin bucket is the particle number; within an N the states compete on energy (the
     // 2Sz sectors of an N in the Abelian labels — the relevant projection wins). In SU(2) mode a
@@ -608,9 +605,8 @@ double steady_now() {
 // Shared per-run state the bond solve reads/mutates — the EXPLICIT context that
 // makes solve_bond a free function instead of a driver closure. This is the MPI
 // seam: solve_bond (build → plan → Davidson at one bond) is the unit a rank
-// executes; the planned parallel axis distributes its term list across ranks
-// with an ordered σ-reduction per Davidson iteration (see
-// local/MPI-READINESS.md).
+// executes; its term list is distributed across ranks with an ordered
+// σ-reduction per Davidson iteration.
 struct SweepCtx {
     // Problem/topology and run modes (immutable through the run).
     int K, n_elec, two_sz;
@@ -636,7 +632,7 @@ struct SweepCtx {
     int &g1prevBond;
     SweepTimers &tim; // cumulative per-phase wall seconds (profiling)
     // This sweep's Davidson residual threshold (the driver resolves cfg.dav_rtol /
-    // dav_rtol_warm per sweep; default = the historic 1e-7).
+    // dav_rtol_warm per sweep; default 1e-7).
     double dav_rtol = 1e-7;
     // This sweep's perturbative-noise amplitude (opts.noise[sweep], rank-uniform)
     // and a seed folded into the deterministic guess jitter so successive sweeps
@@ -727,12 +723,12 @@ void ensure_block_pq(SweepCtx &c, RenormBlock &X, const std::vector<int> &ext, c
         // The forming's per-group transient scratch can reach tens of GB at a CN
         // bond (the comp side is the BIG block there). Keep the cache only at
         // comp-S-region size — retaining a monster region through the sweep starves
-        // the matvec/Davidson of VRAM (BD=3000 OOM).
+        // the matvec/Davidson of VRAM.
         gpu_region_scratch_trim(std::size_t(4) << 30);
     if (c.prof) { // mode-B accounting: the P/Q bytes a stored-P/Q run would carry
                   // instead
         // Count OWNED pairs only, so the cross-rank sum in the [pqform] line counts
-        // each pair ONCE: the resident F2 path holds only owned pairs anyway, but
+        // each pair ONCE: the resident owned-only path holds only owned pairs, but
         // the CPU path and the non-resident GPU fallback replicate the completed
         // P/Q on every rank.
         const int rank = compop_mpi().rank;
@@ -767,7 +763,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // grow opens its own window on its source block. The boundary vac needs none.
     // Distributed cre/des window for this bond. Device mode (default): both blocks hydrate into
     // ONE device region, the host stores stay stubs for good — the cre/des share leaves the host
-    // peak entirely. Host mode (cd_device=0 kill switch): in-place windows as before. Audit
+    // peak entirely. Host mode (cd_device=0 kill switch): in-place windows as above. Audit
     // bit 16 skips the solve window to map host-side readers.
     // The bond's device housekeeping first: the previous grow's executor pool (uploaded operands,
     // res/out scratch) is dead weight from here on, and a region the preceding grow/compS left
@@ -802,7 +798,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // Free the PREVIOUS bond's matvec device pool (d_op + U/V — idle since its
     // Davidson ended) BEFORE this bond's build: the P/Q forming and the comp-S
     // region reduce are the per-bond VRAM peaks and must not compete with a stale
-    // pool (the n16 BD=6000 sweep-2 OOM). The pool re-allocates lazily at THIS
+    // pool. The pool re-allocates lazily at THIS
     // bond's matvec ctor; the d_op budget reserve survives the release.
     if (c.use_gpu)
         gpu_bs_release_matvec_buffers();
@@ -1126,12 +1122,12 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         scal(psiBv, 0.0);
     if (c.opts.cfg.debug && compop_mpi().rank == 0 && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
         std::fprintf(stderr, "  [SEED-DROP] b=%d guess norm %.3e -> %.3e (stale layout)\n", b, seed_n0, seed_n1);
-    // Perturbative guess jitter (issue #5, the Davidson half of the trap): a
+    // Perturbative guess jitter (the Davidson half of the trap): a
     // transported guess that is an (almost) exact EXCITED eigenvector of this
     // bond's H_eff has residual ≈ 0 — the Davidson accepts it without ever
-    // expanding toward the lower root (measured: at a LOSSLESS bond, whose
-    // two-site space is the full CI space, the sweep still sat 2.6 mHa above the
-    // exact ground state; no ρ-side noise can fix a solve that never moves). A
+    // expanding toward the lower root (even at a LOSSLESS bond, whose two-site
+    // space is the full CI space, the sweep can stay above the exact ground
+    // state; no ρ-side noise can fix a solve that never moves). A
     // deterministic, sector-conserving jitter of the guess breaks that: every
     // element of the existing canonical blocks gets a hash-indexed offset
     // (splitmix64 — reproducible, no RNG state, identical on every rank), scaled
@@ -1395,16 +1391,15 @@ double run_dmrg(const FCIDUMP &fd,
     // GBs at high M) are built and freed EVERY bond, but freed arena chunks get
     // pinned by interleaved younger live allocations, so neither the per-bond
     // malloc_trim nor glibc's own heuristics return them — RSS then RATCHETS by
-    // ~the transient size per bond (measured: live `use` flat while
-    // freed-but-retained climbed 300-400 MB/bond, OOM-fatal at production scale).
-    // Two policies: The policy: a FIXED M_MMAP_THRESHOLD (disables glibc's
-    // dynamic ratchet) low enough to catch the byte-dominant sector-block
-    // payloads — everything above it is mmap'd and munmap'd straight back to the
-    // OS on free. 128 KB covers the mid-M ramp blocks that 1 MB left in the
-    // arenas; measured on the ramp trace it turns the monotone per-bond retention
-    // climb into a bounded plateau at a few-percent page-fault cost. An
-    // M_ARENA_MAX cap was measured too and REJECTED as the default: it buys
-    // little extra RSS over the threshold alone but serializes the allocator
+    // ~the transient size per bond (live `use` stays flat while the
+    // freed-but-retained part climbs every bond, fatal at production scale).
+    // The policy: a FIXED M_MMAP_THRESHOLD (disables glibc's dynamic ratchet)
+    // low enough to catch the byte-dominant sector-block payloads — everything
+    // above it is mmap'd and munmap'd straight back to the OS on free. 128 KB
+    // covers the mid-M ramp blocks that 1 MB would leave in the arenas; it turns
+    // the monotone per-bond retention climb into a bounded plateau at a
+    // few-percent page-fault cost. An M_ARENA_MAX cap is not the default: it
+    // buys little extra RSS over the threshold alone but serializes the allocator
     // under the OMP sections (the cost grows with threads/rank). Both knobs stay
     // env-overridable for tuning: COMPOP_MALLOC_MMAP_KB (0 = glibc default incl.
     // its dynamic ratchet), COMPOP_MALLOC_ARENAS (0 = glibc default). glibc-only
@@ -1468,9 +1463,9 @@ double run_dmrg(const FCIDUMP &fd,
         compop_allreduce_min(g);
         use_gpu = g != 0;
     }
-    // NCCL device-collective transport (MPI.md §4.1 Stufe 1): bootstrap a comm
-    // over the compop communicator so the device-region reductions (comp-S §4.1-2 +
-    // the σ-Davidson σ) go over NVLink/GPUDirect instead of host-staged MPI.
+    // NCCL device-collective transport: bootstrap a comm over the compop
+    // communicator so the device-region reductions (comp-S + the σ-Davidson σ)
+    // go over NVLink/GPUDirect instead of host-staged MPI.
     // Collective (all ranks in lockstep). GPU path + >1 rank only;
     // COMPOP_DEVICE_MPI=0 forces host staging (skips NCCL too). No-op without
     // NCCL.
@@ -1579,10 +1574,9 @@ double run_dmrg(const FCIDUMP &fd,
     // arXiv:2311.02854 §3). Page the renormalized blocks to disk so only a
     // sliding window (~2-3 blocks: the carried system/environment block + one
     // transient load) is resident — peak RAM O(1 bond) instead of O(K). Opt-in
-    // via COMPOP_OOC; the dense path and the default in-memory behaviour are
-    // untouched (the helpers below are no-ops when off). The truncation matrices
-    // (CsysBc/CenvBc) and warm-start guesses stay in RAM for now (stream later if
-    // still bound). Invariant: a block is freed only AFTER it is saved, and
+    // via COMPOP_OOC (the helpers below are no-ops when off). The truncation
+    // matrices (CsysBc/CenvBc) and warm-start guesses stay in RAM.
+    // Invariant: a block is freed only AFTER it is saved, and
     // ensure*() reloads on demand — so over-eviction only costs a reload, never a
     // correctness bug.
     const bool use_ooc = opts.ooc;
@@ -1684,7 +1678,7 @@ double run_dmrg(const FCIDUMP &fd,
     };
     // One bond's A/B window, both sides at once. Device mode streams the spill files straight
     // into the region (host stays stubs); the fallback (VRAM pressure, CPU path, one rank)
-    // hydrates in place as before. The previous bond's window is released here either way.
+    // hydrates in place. The previous bond's window is released here either way.
     int ab_win_r = -100; // the R block whose owned A/B share is in the window, else -100
     auto hydrate_ab_bond = [&](RenormBlock *L, int li, bool covL, RenormBlock *R, int ri, bool covR) {
         CProfScope _ab("ooc/ab-load");
@@ -1993,7 +1987,7 @@ double run_dmrg(const FCIDUMP &fd,
     // Warm-up: build all right blocks by growing leftward from {K-1}, capping
     // each freshly grown (4*M) block back to M via the block-Hamiltonian
     // low-energy basis. This keeps the warm-up O(M) instead of the intractable
-    // lossless 4^(K-k). This is the dense path (not yet OpenMP-parallelized), so
+    // lossless 4^(K-k). This is the dense path (not OpenMP-parallelized), so
     // let BLAS use threads here; the sweep resets it to 1. A plain resume skips it
     // entirely — the retained state already carries the full block chain. A trial
     // start runs it, rebuilding the blocks, but takes the isometries.
@@ -2537,7 +2531,7 @@ double run_dmrg(const FCIDUMP &fd,
         if (prof)
             tim.measure += now() - m0;
     };
-    // Perturbative-noise channel collection (issue #5, see NoiseSource in
+    // Perturbative-noise channel collection (see NoiseSource in
     // renorm_bs.hpp): this rank's OWNED operators of the block being decimated —
     // the integral-weighted S and pair A/B carry H's structure; cre/des open the
     // ±1-particle sectors; H the within-sector rotations. Owner keys match the
@@ -2617,7 +2611,7 @@ double run_dmrg(const FCIDUMP &fd,
     for (int sweep = 0; sweep < n_sweeps; ++sweep) {
         // Per-sweep Davidson threshold: the leading dav_warm_sweeps sweeps run at
         // the looser dav_rtol_warm (opt-in; 0 = off), the rest at dav_rtol (default
-        // = the historic 1e-7).
+        // 1e-7).
         sctx.dav_rtol = (compop_cfg().dav_rtol_warm > 0 && sweep < compop_cfg().dav_warm_sweeps)
                             ? compop_cfg().dav_rtol_warm
                             : compop_cfg().dav_rtol;
@@ -2749,7 +2743,7 @@ double run_dmrg(const FCIDUMP &fd,
                     // C). On CPU, as in the paper (§3, "the decimation step is simply
                     // done on CPU").
                     const int ML = (int)qL.size() / n_dot_states(), MR = (int)qR.size() / n_dot_states();
-                    // Perturbative noise (issue #5): mix the per-channel densities of the
+                    // Perturbative noise: mix the per-channel densities of the
                     // CONSUMED left block's owned operators into ρ_sys — the
                     // integral-weighted S and pair A/B are what point the injected
                     // directions along H (see NoiseSource). Owner-partitioned like every
@@ -3201,8 +3195,7 @@ double run_dmrg(const FCIDUMP &fd,
             char label[64];
             // The noise amplitude is part of the label: a perturbed sweep's energy
             // and dw are not final-quality figures, and that must be visible in the
-            // output (issue #5's complaint was exactly that nothing flags a
-            // questionable number).
+            // output, so that a questionable number is flagged.
             // A jitter-gated sweep (cfg.noise_jitter = 0) perturbs only the density —
             // say so, so an A/B log states which half ran instead of relying on the
             // launcher environment.

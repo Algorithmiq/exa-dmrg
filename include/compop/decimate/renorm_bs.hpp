@@ -52,7 +52,7 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
 // Deterministic by construction (built from operators, not an RNG — bit-reproducibility
 // holds). Two designs that look equivalent are not: the summed σ = H|Ψ⟩ has a density ∝ ρ at
 // Davidson convergence and changes no eigenvector, and elementary cre/des ALONE inject
-// H-agnostic directions the next solve cannot use (measured: the traps survive λ = 0.1
+// H-agnostic directions the next solve cannot use (such fixed points survive even λ = 0.1
 // unchanged). The stored complementary S and pair A/B operators carry the integral weights —
 // they point the injected directions along directions H actually couples, which is the whole
 // content of "perturbative"; the op set is therefore {cre, des, S, A, B, H} of the block.

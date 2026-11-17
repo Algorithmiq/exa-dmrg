@@ -5,11 +5,10 @@
 #include "compop/util/rssmark.hpp" // the scope name doubles as the memory-sampler phase
 
 // Named-scope wall-clock profiler for the HOST-bound construction phases (build_comp / grow_renorm
-// — the parts that are NOT the GPU matvec, see [BSGPU] for that). The BD=1000 benzene run showed
-// build (~30%) + grow (~25%) dominate the wall time and are CPU-bound, but with NO sub-breakdown.
-// This profiler buckets them by name so we can see WHERE the host time goes (construction vs the
-// C·O·Cᵀ projection; normal A/B vs complementary P/Q/S vs H vs consolidate) before optimizing —
-// so we do not again optimize a part that is not the bottleneck.
+// — the parts that are NOT the GPU matvec, see [BSGPU] for that). Build and grow carry a large
+// share of the wall time and are CPU-bound; this profiler buckets them by name to show WHERE the
+// host time goes (construction vs the C·O·Cᵀ projection; normal A/B vs complementary P/Q/S vs H
+// vs consolidate).
 //
 // Buckets are accumulated only when enabled (driven by RunOptions.profile, like bsprof). Scopes
 // are entered/exited single-threaded (the OpenMP parallelism lives INSIDE each region), so the

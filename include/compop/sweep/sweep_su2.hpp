@@ -85,11 +85,11 @@ struct SU2Heff;
 struct BlockC;
 struct CoupledBasis;
 
-// White's prediction in the coupled basis: the ground state of bond b, with the sys side (env
-// side) decimated by C, carried to bond b+1 (b−1), where the old env dot (sys dot) becomes the
-// new sys dot (env dot). The re-coupling of that dot from one side to the other is the 6j scalar
-// F3 per block (CONVENTIONS.md); the isometries act inside their coupled sectors. Returns the
-// guess over the canonical structure of the new bond's Hamiltonian `next`.
+// White's prediction in the coupled basis: the ground state of bond b, with the sys side (env side)
+// decimated by C, carried to bond b+1 (b−1), where the old env dot (sys dot) becomes the new sys
+// dot (env dot). The re-coupling of that dot from one side to the other is the 6j scalar F3 per
+// block; the isometries act inside their coupled sectors. Returns the guess over the canonical
+// structure of the new bond's Hamiltonian `next`.
 DotBlockVec predict_forward_su2(const DotBlockVec& psi,
                                 const SU2Heff& cur,
                                 const BlockC& Csys,

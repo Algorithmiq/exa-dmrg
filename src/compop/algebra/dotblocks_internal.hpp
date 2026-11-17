@@ -252,10 +252,10 @@ struct SContrib {
     // product — the labels the SU(2) recoupling scalar of each (source block, dot transition) →
     // output block GEMM is computed from (block_dot_factor, coupled.hpp). All 0 in U1 mode.
     int two_k_src = 0, two_k_dot = 0, two_k_out = 0;
-    // The hermitian partner of a rank-0 cross term is the LITERAL transpose of the assembled
-    // term (CONVENTIONS.md): the effective block operator (adjoint if `tr`, parities applied) and
-    // the parity-included dot plainly transposed, and the recoupling scalar evaluated with the
-    // bra/ket roles of the untransposed term.
+    // The hermitian partner of a rank-0 cross term is the LITERAL transpose of the assembled term:
+    // the effective block operator (adjoint if `tr`, parities applied) and the parity-included dot
+    // plainly transposed, and the recoupling scalar evaluated with the bra/ket roles of the
+    // untransposed term.
     bool hc_pair = false;
 };
 
@@ -284,10 +284,10 @@ void comp_H_recipe_su2(const RenormBlock& X,
                        std::vector<SContrib>& recipe,
                        std::vector<DenseMatrix>& dots);
 
-// The complementary S of the grown block for every external orbital i: S'_i(X ⊗ p) as the
-// recursion over X's stored S'_i, the site's own S'_i(p), and the cross terms of Σ_jkl (ij|kl)
-// n_kl ~a_j with one to two indices on p — each in its spin-rank channels with the weights the
-// oracle fitted (ref/su2_recipe_coeffs.json; they differ by side on the rank-1 channels of the
+// The complementary S of the grown block for every external orbital i: S'_i(X ⊗ p) as the recursion
+// over X's stored S'_i, the site's own S'_i(p), and the cross terms of Σ_jkl (ij|kl) n_kl ~a_j with
+// one to two indices on p — each in its spin-rank channels with the weights the oracle fitted
+// (tests/data/su2_ref/su2_recipe_coeffs.json; they differ by side on the rank-1 channels of the
 // terms whose X-side product is coupled). Family 3, keys (i, 0, 0, 0).
 void comp_S_recipe_su2(const RenormBlock& X,
                        int p,

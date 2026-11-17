@@ -12,14 +12,14 @@ namespace compop {
 //   H = sum_{pq} h(p,q) E_{pq}
 //     + 1/2 sum_{pqrs} (pq|rs) [ E_{pq} E_{rs} - delta_{qr} E_{ps} ]   (+ ecore)
 // where (pq|rs) is the two-electron integral in chemist notation and h(p,q) the
-// one-electron integral. Only the restricted (RHF) case is handled in M1.
+// one-electron integral. An IUHF=1 file carries separate alpha and beta integrals.
 struct FCIDUMP {
     int norb = 0;            // number of spatial orbitals
     int nelec = 0;           // number of electrons
     int ms2 = 0;             // 2 * S_z
-    bool uhf = false;        // unrestricted flag (IUHF); not supported in M1
+    bool uhf = false;        // unrestricted flag (IUHF)
     double ecore = 0.0;      // constant energy (nuclear repulsion + frozen core)
-    std::vector<int> orbsym; // point-group irreps (parsed but ignored in M1)
+    std::vector<int> orbsym; // point-group irreps (parsed but ignored)
 
     // One-electron integrals h(p,q): dense norb*norb, symmetric. In the UHF (uhf=true) case h1e is the
     // ALPHA block and h1b holds BETA; in the restricted case h1e is the single block and h1b is empty.
@@ -53,8 +53,7 @@ private:
     }
 };
 
-// Parse an FCIDUMP file. Throws std::runtime_error on malformed input or on
-// features unsupported in M1 (e.g. IUHF=1).
+// Parse an FCIDUMP file. Throws std::runtime_error on malformed input.
 FCIDUMP read_fcidump(const std::string& path);
 
 } // namespace compop

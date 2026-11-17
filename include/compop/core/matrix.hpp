@@ -7,7 +7,7 @@
 namespace compop {
 
 // Minimal dense, row-major matrix of doubles. Naive arithmetic is fine for the
-// small systems in M1; performance-critical paths move to BLAS/GPU later.
+// small cases it serves; performance-critical paths use BLAS or the GPU.
 class DenseMatrix {
 public:
     DenseMatrix() = default;

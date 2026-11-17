@@ -48,7 +48,7 @@ void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs) 
     // LAPACK expects. dsyevd overwrites the buffer with eigenvectors (columns).
     // Divide & conquer (dsyevd), NOT QR (dsyev): for the large decimation sectors D&C is several
     // times faster with eigenvectors AND its GEMM-heavy merge phase threads (the tridiagonal QR
-    // iteration is inherently sequential — measured: a threaded dsyev barely beat 1 thread).
+    // iteration is inherently sequential, so a threaded dsyev gains little over 1 thread).
     // Costs the larger 1+6n+2n² workspace; deterministic for a fixed thread count.
     std::vector<double> a(A.data().begin(), A.data().end());
     const char jobz = evecs ? 'V' : 'N';

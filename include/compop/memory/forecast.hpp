@@ -8,7 +8,7 @@
 
 // Predicted device memory of one bond: the sets the bond will hold, each with its size and the
 // phases it lives through. Components contribute the sets they allocate; the forecast sums them
-// per phase, to be compared with the ledger's measured phase peaks and, later, with the capacity.
+// per phase, to be compared with the ledger's measured phase peaks.
 
 namespace compop {
 

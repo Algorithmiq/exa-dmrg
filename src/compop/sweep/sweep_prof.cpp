@@ -351,7 +351,7 @@ void prof_emit_summary(const char *label,
         }
     }
     // Aggregate device-GEMM throughput: sum each rank's flop-rate → TOTAL across all GPUs; /np →
-    // per-GPU average (read efficiency vs the ~19.5 TFLOPS A100 FP64 peak directly). Three figures:
+    // per-GPU average (read efficiency vs the device's FP64 peak directly). Three figures:
     // matvec / formPQ forming / grow. The grow rate de-pollutes the shared executor counters by
     // subtracting formPQ's + comp-S's captured shares (as the grow row does below).
     const double f_gs = dl(a.fpq[1], b.fpq[1]), cs_gs = dl(a.csf[1], b.csf[1]);
@@ -635,7 +635,7 @@ void prof_emit_summary(const char *label,
     kid(2, "compPQ-form", "[CPU]", b_cPQ);
     kid(4, "bsblock", "[CPU]", dl(a.cq_bs, b.cq_bs));
     kid(4, "match", "[CPU]", dl(a.cq_mat, b.cq_mat));
-    { // match internals: fold = PX-scaled source caches (sys side, now parallel),
+    { // match internals: fold = PX-scaled source caches (sys side, parallel),
         // pump = the
         // sequential src_ptr pre-translation, emit = owner task list + parallel
         // emit + merge.
@@ -734,7 +734,7 @@ void prof_emit_summary(const char *label,
     split(sbuf, sizeof(sbuf), mv_gemm + mv_kern, mv_xfer, d_mv);
     row(0, "matvec", "[GPU·CPU·IO]", d_mv, sbuf);
     // gemm row with the achieved FP64 throughput: delta flops / gemm seconds. The
-    // paper reaches 13-15 TFLOPS on an A100 (FP64 tensor cores) — far below that
+    // paper's batched GEMMs run close to the FP64 tensor-core peak — far below that
     // means math mode/batching issues.
     {
         char tf[48] = "";

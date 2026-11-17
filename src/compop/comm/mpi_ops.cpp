@@ -77,10 +77,10 @@ void union_merge(const std::vector<BlockSparseOp*>& ops) {
 // Structural key-union padding: exchange every rank's block KEY lists (bra,ket,rows,cols — a few
 // KB, NOT the values), pad each local op with ZERO blocks up to the union, and order every op's
 // blocks canonically by (bra,ket). Afterwards each rank holds the identical structure in the
-// identical order, so the FLAT reduction applies (a missing contribution sums as zero). Replaces
-// the serialize+bcast+bs_axpy union walk for divergent partials — measured 26.7 s/sweep hiding in
-// the grow-S/H merge at BD=3000 np=4: the owner-filtered grow forming DROPS foreign contributions
-// and the projection does not fully re-uniformize the block set.
+// identical order, so the FLAT reduction applies (a missing contribution sums as zero). Needed
+// for the grow-S/H merge: the owner-filtered grow forming drops foreign contributions and the
+// projection does not fully re-uniformize the block set, and a serialize+bcast+bs_axpy union walk
+// over such divergent partials is far slower than padding the keys.
 void pad_to_union(const std::vector<BlockSparseOp*>& ops) {
     const MpiCtx& mpi = compop_mpi();
     // This rank's key lists: per op a count, then (bra, ket, rows, cols) quads.
@@ -202,8 +202,8 @@ void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
                 std::copy(segs[i].p, segs[i].p + segs[i].n, buf.get() + segs[i].off);
         }
         // Transport: with an NCCL comm up, the flat sum goes H2D → NVLink allreduce → D2H
-        // (MPI.md §4.1 — the grow-S/H merge is pure transfer, and the containerized host MPI
-        // moves it through shared-memory copy-in/copy-out at a fraction of NVLink's rate).
+        // (the grow-S/H merge is pure transfer, and a containerized host MPI moves it through
+        // shared-memory copy-in/copy-out at a fraction of NVLink's rate).
         // compop_nccl_available() is rank-uniform (collectively voted at bootstrap), so every
         // rank takes the same branch.
         {

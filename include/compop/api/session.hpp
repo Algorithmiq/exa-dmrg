@@ -137,7 +137,7 @@ public:
 
     // Restart on a new Hamiltonian, reusing the retained MPS's isometries as the warm-up seed.
     // The operator blocks are rebuilt from `fd` — they were renormalized against the old integrals
-    // — so only the MPS shape carries over. This is the CASSCF macroiteration path (issue #10).
+    // — so only the MPS shape carries over. This is the CASSCF macroiteration path.
     //
     // `fd` must describe the same active space (norb / n_elec / 2Sz) and the same
     // restricted/unrestricted flavour; either differing is an error, not a reinterpretation.

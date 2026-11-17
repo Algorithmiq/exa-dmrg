@@ -85,7 +85,7 @@ FCIDUMP read_fcidump(const std::string& path) {
             fd.uhf = (std::stoi(val) != 0);
         else if (key == "ORBSYM")
             fd.orbsym.push_back(std::stoi(val));
-        // ISYM and any other keys are ignored in M1.
+        // ISYM and any other keys are ignored.
     }
 
     if (fd.norb <= 0)

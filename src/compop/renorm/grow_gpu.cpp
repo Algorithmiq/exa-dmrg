@@ -44,10 +44,10 @@
 namespace compop {
 
 namespace {
-// Hash index over the shared `dots` pool. The former dot_id was a LINEAR scan × dot_eq per
-// recipe entry — at large K that is millions of entries × hundreds of dots, the dominant
-// grow/recipe host cost. The index hashes the dot's content (zero-normalized: matmul products
-// carry -0.0 where sums carry +0.0, and dot_eq compares by VALUE) and verifies bucket hits with
+// Hash index over the shared `dots` pool. A LINEAR scan × dot_eq per recipe entry would be
+// millions of entries × hundreds of dots at large K, the dominant grow/recipe host cost. The
+// index hashes the dot's content (zero-normalized: matmul products carry -0.0 where sums carry
+// +0.0, and dot_eq compares by VALUE) and verifies bucket hits with
 // dot_eq — ids match the linear scan exactly (first equal wins; the pool never holds value
 // duplicates), so the recipes stay bit-identical. Each recipe builder constructs a local index
 // over the shared pool (re-indexing the prefix earlier builders appended — cheap, ~100s of dots).
@@ -87,7 +87,7 @@ struct DotIndex {
 // non-empty contribution are absent; the caller fills in any its family expects (so the key set matches
 // the CPU build). Integral weights live in the reduction (no integrals on the GPU).
 // keep_dev != nullptr: accumulate each output block into the caller's DEVICE region at
-// region_off[okey] (contiguous whole-block), for the matvec-S device-region reduce (§4.1-2). With
+// region_off[okey] (contiguous whole-block), for the matvec-S device-region reduce. With
 // keep_only, skip the per-block host download and return {} — the caller reduces + downloads the
 // region itself. region_off must cover every output block (the Δq layout is a superset).
 std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>& recipe,
@@ -103,9 +103,9 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
     OpPool op;
     std::vector<int> out_size, out_rows, out_cols;
     // O(1) lookup — the recipe loop hits this once per (contribution, source block), millions of
-    // times per bond; the ordered std::map's log-n array compares were a dominant compS host cost.
-    // Consumers below iterate a SORTED snapshot, so the emitted structures stay byte-identical to
-    // the former ordered-map walk.
+    // times per bond; an ordered std::map's log-n array compares would dominate the compS host cost.
+    // Consumers below iterate a SORTED snapshot, so the emitted structures come out in key order,
+    // as an ordered-map walk would emit them.
     std::unordered_map<std::array<int, 7>, int, ArrayHash> outmap;
     std::vector<ResidentRed> reds;
     for (const SContrib& c : recipe) {
@@ -138,7 +138,7 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
             // Zero-weight contributions exist only to make the output structure rank-uniform
             // (filter_sh_recipe keeps foreign-owned ones at w = 0): the slot above suffices — the
             // read would add exactly zero, would upload the source for nothing, and under a
-            // distributed store the foreign values it reads no longer exist.
+            // distributed store the foreign values it reads do not exist.
             if (c.w == 0.0)
                 continue;
             ResidentRed r;
@@ -154,8 +154,8 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
             reds.push_back(r);
         }
     }
-    // Sorted snapshot (== the former std::map iteration order) for every consumer below — the
-    // keep list and the host fac assembly emit in exactly the old deterministic order.
+    // Sorted snapshot (== std::map iteration order) for every consumer below — the keep list and
+    // the host fac assembly emit in one deterministic key order.
     std::vector<std::pair<std::array<int, 7>, int>> outs(outmap.begin(), outmap.end());
     std::sort(outs.begin(), outs.end());
     std::vector<std::vector<double>> out;
@@ -1047,9 +1047,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         }
         std::size_t STASH_BUDGET = 1u << 30; // doubles (8 GB) — the moderate-bond-dimension case
         // ACTIVE A/B host-offload: the stash GATES the spill (spill_ab is layout-gated), so the
-        // 8-GB perf default would cut the RAM saving off exactly where the A/B get big (the
-        // n16 BD=6000 OOM: stash → 0 from the bond where A/B crossed 8 GB, blocks stayed full,
-        // host RAM reverted to the un-offloaded profile). Under offload only the free-VRAM-aware
+        // 8-GB perf default would cut the RAM saving off exactly where the A/B get big (past
+        // 8 GB the stash drops to zero, the blocks stay full and host RAM falls back to the
+        // un-offloaded profile). Under offload only the free-VRAM-aware
         // cap below limits the stash; COMPOP_AB_STASH_DOUBLES still overrides.
         if (ab_offload)
             STASH_BUDGET = std::numeric_limits<std::size_t>::max();
@@ -1571,10 +1571,10 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
     return comp_S_repack(raw, bx.secs, bx.M, externals);
 }
 
-// §4.1-2 DEVICE-REGION REDUCE of the matvec comp-S: form the S owner-partial into a RANK-UNIFORM
+// DEVICE-REGION REDUCE of the matvec comp-S: form the S owner-partial into a RANK-UNIFORM
 // device region (Δq-enumerated layout — identical on every rank, NOT the owner-dependent
-// formed-block set), complete it with gpu_allreduce_region (NCCL/CUDA-aware — the point of §4.1-2,
-// replacing the host compop_allreduce_bsops), then download + unpack ONLY the (i,s) sub-regions this
+// formed-block set), complete it with gpu_allreduce_region (NCCL/CUDA-aware, in place of the
+// host compop_allreduce_bsops), then download + unpack ONLY the (i,s) sub-regions this
 // rank OWNS (compop_s_term_owner — the µ S-coupling terms are keyed by the same function, so no other
 // S values are ever read here). Foreign (i,s) are returned as EMPTY DotOps (structure-less): their
 // coupling terms simply don't exist on this rank's µ list. `recipe` is consumed (owner-filtered
@@ -1587,12 +1587,12 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
 //
 // The completion is an ALLREDUCE even though each rank keeps only the keys it owns. A reduce into
 // each key's owner moves half a ring allreduce's bytes, but it needs one collective per owner
-// instead of one per budget-sized slab: measured at np=64 across 16 nodes that turned ~20 calls of
-// 2 GB into ~64 of 0.6 GB and the effective rate fell from ~16 to ~5 GB/s — 3× SLOWER despite the
-// halved volume. Turning the volume win into a time win needs one collective for the whole slab
-// that still delivers each rank only its share (a reduce-scatter), and that in turn needs a layout
-// carrying one equal-sized piece per rank inside every slab — a layout redesign, not a swap of
-// collective. Until then the allreduce's bandwidth beats the reduce's latency.
+// instead of one per budget-sized slab: at many ranks the transfer splits into many more, smaller
+// calls, whose effective rate drops by more than the halved volume gains. Turning the volume win
+// into a time win needs one collective for the whole slab that still delivers each rank only its
+// share (a reduce-scatter), and that in turn needs a layout carrying one equal-sized piece per
+// rank inside every slab. With the current layout the allreduce's bandwidth beats the reduce's
+// latency.
 void comps_form_counts(double out[8]) {
     for (int i = 0; i < 8; ++i)
         out[i] = g_csf_cnt[i];
@@ -1609,14 +1609,14 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                                                          int M,
                                                          const std::vector<int>& externals,
                                                          const GpuBondCtx* ctx_in) {
-    // Sources the recipe references but no bond context can resolve — the block's own S(i,s)
-    // (the carry-over of the frozen side's complementary operators, host-resident on the owner),
-    // the parity operator of the one-body carry-over, an A/B block the device window did not
-    // keep — each took the executor's host-upload path, once per ENTRY, and unevenly across ranks
-    // (a rank owning many or large such keys formed far longer than one owning few: the arrival
-    // skew the slab collectives then waited for). They are uploaded here once per call, distinct
-    // sources only, within a budget; whatever exceeds it stays on the executor path. Zero-weight
-    // entries (foreign keys kept for the rank-uniform structure) carry no values and are skipped.
+    // Sources the recipe references but no bond context can resolve — the block's own S(i,s) (the
+    // carry-over of the frozen side's complementary operators, host-resident on the owner), the
+    // parity operator of the one-body carry-over, an A/B block the device window did not keep —
+    // would each take the executor's host-upload path, once per ENTRY, and unevenly across ranks (a
+    // rank owning many or large such keys forms far longer than one owning few: the arrival skew
+    // the slab collectives then wait for). They are uploaded here once per call, distinct sources
+    // only, within a budget; whatever exceeds it stays on the executor path. Zero-weight entries
+    // (foreign keys kept for the rank-uniform structure) carry no values and are skipped.
     GpuBondCtx s_ctx;
     s_ctx.set_parent(ctx_in); // cre/des, the A/B stash and window resolve through the chain
     {
@@ -1726,8 +1726,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         // The zero-weight (non-owned) contributions have served their purpose: the layout above is
         // enumerated from the FULL recipe, so the region is rank-uniform WITHOUT executing them. Drop
         // them from the execution — a w=0 axpy adds exactly nothing to the region values, but it
-        // uploads its source blocks and runs full-S-sized reductions on EVERY rank (measured: the
-        // form bracket did not shrink with np at all — each rank paid the whole structural S). What
+        // uploads its source blocks and runs full-S-sized reductions on EVERY rank (the form
+        // bracket would not shrink with np — each rank would pay the whole structural S). What
         // remains executes ~1/np of the work from ~1/np of the sources; untouched slots stay zero
         // and the cross-rank reduce completes them.
         recipe.erase(std::remove_if(recipe.begin(), recipe.end(), [](const SContrib& c) { return c.w == 0.0; }),
@@ -1766,13 +1766,13 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // same length. Serially the owner is always this rank, so the map order is kept and the
     // partition (and with it the forming's summation order) is exactly the serial one.
     const bool s_directed = compop_node_directed_ok();
-    // Directed completion: only ONE rank ever reads a key's values
-    // (compop_s_term_owner — the same map build_comp keys the µ S-coupling terms by), so grouping
-    // the keys by their owner's HOST makes every slab the property of a single host. Its
-    // completion is then a reduce to that host's leader plus a node-local broadcast, which moves
-    // half of what an all-reduce moves while still aggregating inside every host first. Grouping
-    // by host rather than by rank keeps the slabs as large as before — a per-rank grouping would
-    // cut them into a handful of keys each and multiply the collective count instead.
+    // Directed completion: only ONE rank ever reads a key's values (compop_s_term_owner — the same
+    // map build_comp keys the µ S-coupling terms by), so grouping the keys by their owner's HOST
+    // makes every slab the property of a single host. Its completion is then a reduce to that
+    // host's leader plus a node-local broadcast, which moves half of what an all-reduce moves while
+    // still aggregating inside every host first. Grouping by host rather than by rank keeps the
+    // slabs as large as an ungrouped partition's — a per-rank grouping would cut them into a
+    // handful of keys each and multiply the collective count instead.
     const bool directed = compop_mpi().size > 1 && s_directed;
     std::vector<const std::array<int, 2>*> korder;
     korder.reserve(layout.size());
@@ -2367,7 +2367,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // slowest rank's forming) runs on the collective's own stream WHILE slab k+1 forms — the
     // ping-pong scratch slots keep the in-flight buffer untouched. The visible "reduce" time
     // below is only what the forming could not hide. The non-NCCL fallbacks complete inside
-    // begin() (ticket -1), so the loop degrades to the old serial order, never to a wrong sum.
+    // begin() (ticket -1), so the loop degrades to a serial order, never to a wrong sum.
     // Pipeline depth: `depth` slab buffers, up to depth-1 completions in flight while the next
     // slab forms. Deeper than the ping-pong amortises rank-to-rank jitter in the forming — one
     // slow slab on one rank does not hold every rank at the very next collective.
@@ -2499,9 +2499,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                          uf[3]);
     }
     // Release the S/H region back to the pool: the scratch is a grow-only cache, and this region
-    // scales with M² of the freshly grown block (~33 GB at M=6000) — retained, it starves the
-    // NEXT bond's P/Q forming and the matvec's adaptive U/V budget (the n16 BD=6000 OOM at the
-    // first CN bond: 33 GB captive + 14 GB free < the ML=6000 forming ctx).
+    // scales with M² of the freshly grown block (tens of GB at large M) — retained, it starves the
+    // NEXT bond's P/Q forming and the matvec's adaptive U/V budget.
     gpu_region_scratch_trim(std::size_t(4) << 30);
     gpu_stack_scratch_release(); // per-bond transient: nothing lingers into the solve
     return Sout;
@@ -2530,7 +2529,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const Reno
                                                                       const std::vector<int>& externals,
                                                                       const GpuBondCtx* ctx) {
     // bs_block VIEWS the stored operators as block-sparse: at large bond dimension this walk over
-    // the whole store is real host work, and it used to sit outside every profiled scope.
+    // the whole store is real host work, so it gets its own profiled scope.
     std::unique_ptr<CProfScope> _b(new CProfScope("compSg/bsblock"));
     const BSBlock bx = bs_block(X);
     const SiteOperators so = make_site_operators();
@@ -2598,7 +2597,7 @@ void comp_H_recipe_env(const RenormBlock& X,
                 for (int t = 0; t < 2; ++t) {
                     // Base-only store (KY09 §III.A): the (gi,gj)↔(gj,gi) full-pair loop still runs — only
                     // the reads redirect (A partner = sign, B partner = transpose; the B h.c. is
-                    // covered by the swapped-pair iteration, as before).
+                    // covered by the swapped-pair iteration).
                     const Fetched2 fa = fetch_A(X, {gi, gj, s, t});
                     if (fa.op) {
                         const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);

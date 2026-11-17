@@ -1,5 +1,5 @@
-// Central engine tuning configuration. Every knob that used to be a scattered getenv() read
-// lives here, so one trivially-copyable struct fully determines the engine's plan/chunking
+// Central engine tuning configuration. Every knob lives here rather than in a scattered getenv()
+// read, so one trivially-copyable struct fully determines the engine's plan/chunking
 // decisions. This is a hard prerequisite for multi-process (MPI) runs: ranks whose environments
 // differ would otherwise silently build DIFFERENT plans, and different chunk boundaries change
 // the FP summation order — operators would become bit-divergent across ranks. An MPI driver
@@ -7,7 +7,7 @@
 // strings) and every rank computes identical plans.
 //
 // Semantics: each field stores the RAW override with a sentinel ("unset"); the consumer keeps
-// its own default/adaptive resolution. from_env() reproduces the legacy env-var behaviour.
+// its own default/adaptive resolution. from_env() fills the fields from the environment.
 // This header is intentionally light (no engine types) so CUDA (.cu) and host (.cpp)
 // translation units can both include it.
 #pragma once
@@ -27,7 +27,7 @@ struct Config {
                              // only (stub block pointers resolve through the GpuBondCtx chains; no
                              // foreign values ever enter host RAM — removes the cre/des share of the
                              // per-rank peak). -1 = auto (on whenever the cre/des distribution is
-                             // active), 0 = kill switch (host hydration windows as before), 1 = force.
+                             // active), 0 = kill switch (host hydration windows), 1 = force.
     bool rdm_verify = false; // COMPOP_RDM_VERIFY: evaluate every RDM element a second time
                              // through the per-element reference and report the largest
                              // deviation per bond (the grouped pass's correctness check; slow).
@@ -67,7 +67,7 @@ struct Config {
     bool host_davidson = false; // COMPOP_HOST_DAVIDSON: kill switch — force the host
                                 // Davidson loop (device matvec per iteration, subspace on CPU)
     double dav_rtol = 1e-7;     // COMPOP_DAV_RTOL: residual-norm convergence threshold
-                                // (host and device loops; the historic hard-coded 1e-7)
+                                // (host and device loops)
     double dav_rtol_warm = 0.0; // COMPOP_DAV_RTOL_WARM: LOOSER rtol for the first
                                 // dav_warm_sweeps sweeps (early sweeps refine the basis anyway —
                                 // tight per-bond convergence there buys nothing but matvecs).
@@ -134,7 +134,7 @@ struct Config {
                                             // pure function of the bond, so the first apply keeps a copy and
                                             // the later ones copy it back instead of re-forming. -1 auto
                                             // (a bounded default), 0 = off, N = byte budget. Chunks past the
-                                            // budget re-form as before.
+                                            // budget re-form every apply.
     int prof_level_env = 0;                 // COMPOP_PROFILING: raise the profiling verbosity of a run that was
                                             // launched without the driver argument (0 = leave it to the caller).
     long stack_budget_doubles = 128L << 20; // COMPOP_STACK_BUDGET_DOUBLES: gather piece of the comp-S
@@ -168,13 +168,13 @@ struct Config {
     int dav_reserve_dim = -1;               // COMPOP_DAV_RESERVE_DIM: how many Krylov vectors the PLAN
                                             // reserves VRAM for (the residency and U/V budgets). -1 auto =
                                             // the runtime's own hard minimum (kDavMinSubspace): reserving the
-                                            // full dav_maxdim (40) at plan time forced the rolling window at
+                                            // full dav_maxdim (40) at plan time would force the rolling window at
                                             // exactly the expensive bonds — the per-apply re-forming — while
                                             // the runtime clamps its subspace into the REAL leftover VRAM
                                             // anyway (and releases the cre/des region first when even the
                                             // minimum does not fit), so the working subspace self-scales with
                                             // the system instead of a tuned constant. N > 0 = reserve N;
-                                            // 0 = reserve the full dav_maxdim as before.
+                                            // 0 = reserve the full dav_maxdim.
     int gpu_eigh = -1;                      // COMPOP_GPU_EIGH: decimation eigensolves on the device. -1 auto =
                                             // sectors of dimension >= 1024 (the regime where cusolver clearly beats
                                             // the threaded host dsyevd, and no local gate reaches it -- the two
@@ -229,7 +229,7 @@ std::string config_env_name(const ConfigField& f);
 const char* const* config_other_env(std::size_t* count);
 
 // The COMPOP_* variables in the environment that name nothing the engine reads, and the DMRG_*
-// variables (which no longer configure it).
+// variables (which do not configure it).
 std::vector<std::string> config_unknown_env();
 std::vector<std::string> config_legacy_env();
 
@@ -256,8 +256,8 @@ inline std::size_t compop_forming_budget_doubles() {
 
 // Slab size of the matvec comp-S region (COMPOP_COMPS_SLAB_DOUBLES, doubles; falls back to the forming
 // budget). Its completion collective is the largest single cost of a distributed sweep and the
-// achievable rate depends strongly on the call size — measured at np=64 over 16 nodes, ~2 GB calls
-// ran ~16 GB/s while ~0.6 GB calls ran ~5 GB/s. This knob varies that granularity WITHOUT changing
+// achievable rate depends strongly on the call size: across many nodes, sub-GB calls reach only a
+// fraction of the rate of multi-GB ones. This knob varies that granularity WITHOUT changing
 // the P/Q output slab (device residency) or the S/H merge buffer (host).
 inline std::size_t compop_comps_slab_doubles() {
     return compop_cfg().comps_slab_doubles > 0 ? static_cast<std::size_t>(compop_cfg().comps_slab_doubles)

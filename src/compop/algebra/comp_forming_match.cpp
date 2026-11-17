@@ -192,8 +192,8 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
     const int nl = X.e.nloc();
     // SYS dot order needs PX-scaled sources; the parity is folded into the per-block emit weight
     // (pxmode) instead of materializing bs_diag_mul copies — the RAW stored cre/des stay the
-    // forming sources (region-resolvable under the distributed stores, and the copy pass that
-    // used to dominate the sys-side match is gone entirely).
+    // forming sources (region-resolvable under the distributed stores, and the sys-side match
+    // needs no copy pass).
 
     auto bkkey = [](int b, int k) { return (static_cast<long long>(b) << 20) | k; };
     // PARALLEL emit (the dominant part of the matching cost): each (i,j,s,t) iteration writes only
@@ -203,7 +203,7 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
     {
         CProfScope _p("compPQ/pump");
         // Two-phase pre-translation so the derived-block COPIES run threaded (they are GBs across
-        // a sweep — measured 12.9 s single-threaded, the dominant match cost once the folds build
+        // a sweep — single-threaded they are the dominant match cost once the folds build
         // in parallel): (1) serial pointer enumeration registers store slots (the dedup map stays
         // single-threaded), (2) parallel copy into the distinct slots.
         std::vector<const DenseMatrix*> blks;
@@ -242,8 +242,8 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
     // Multi-rank: emit forming reductions ONLY for this rank's pairs. The formed P/Q values in
     // d_op are read exclusively by the 2-index µ-terms, and those are owner-sliced by the SAME
     // compop_pair_owner(i·2+s, j·2+t) (build_comp's two_index emission) — a foreign pair's forming
-    // entry would target a block that never enters this rank's d_op. This was the last fully
-    // replicated build phase that scales with K² (compPQ/match).
+    // entry would target a block that never enters this rank's d_op. Without the filter this
+    // phase (compPQ/match) would run fully replicated and scale with K² on every rank.
     const int np = compop_mpi().size, rank = compop_mpi().rank;
     for (int i : externals)
         for (int j : externals)
@@ -412,7 +412,7 @@ std::map<const double*, std::vector<CompFormRed>> build_comp_PQ_forming(
         }
     }
     // Merge the per-task fragments (out-ptrs are disjoint across tasks — each output fac belongs
-    // to exactly one (i,j,s,t)); the std::map result orders by pointer, as before.
+    // to exactly one (i,j,s,t)); the std::map result orders by pointer.
     std::map<const double*, std::vector<CompFormRed>> out;
     for (auto& f : tforms)
         for (auto& kv : f)

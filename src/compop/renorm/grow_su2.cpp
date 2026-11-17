@@ -233,10 +233,10 @@ void comp_S_recipe_su2(const RenormBlock& X,
         dots.push_back(D);
         return static_cast<int>(dots.size()) - 1;
     };
-    // Parity rule (the oracle's pair_product): the FIRST spatial factor's (-1)^N multiplies an odd
-    // operator of the second. sys (X first): an odd dot operator → PX on X's KET, anchored to the
-    // stored matrix (a transposed source carries it on its bra); env (p first): an odd X operator
-    // → the dot matrix times the dot parity on its ket (D · P).
+    // Parity rule: the FIRST spatial factor's (-1)^N multiplies an odd operator of the second. sys
+    // (X first): an odd dot operator → PX on X's KET, anchored to the stored matrix (a transposed
+    // source carries it on its bra); env (p first): an odd X operator → the dot matrix times the
+    // dot parity on its ket (D · P).
     auto rec = [&](int i,
                    const BlockSparseOp& src,
                    int k_src,
@@ -454,9 +454,9 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
         dots.push_back(D);
         return static_cast<int>(dots.size()) - 1;
     };
-    // The parity rule of the S recipe (the oracle's pair_product): an odd dot operator on the sys
-    // side puts PX on X's ket (anchored to the stored matrix); an odd X operator on the env side
-    // multiplies the dot by its parity on the ket.
+    // The parity rule of the S recipe: an odd dot operator on the sys side puts PX on X's ket
+    // (anchored to the stored matrix); an odd X operator on the env side multiplies the dot by its
+    // parity on the ket.
     auto rec = [&](int fam,
                    std::array<int, 4> key,
                    const BlockSparseOp& src,

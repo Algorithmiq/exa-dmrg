@@ -44,12 +44,12 @@ struct Fac {
     // Factors are merged by dot on insert; in SU(2) mode the ranks are part of that merge key.
     int two_k_src = 0, two_k_dot = 0, two_k_out = 0;
     bool hc_pair = false; // the literal-transpose partner of a rank-0 cross term (SContrib::hc_pair)
-    // Borrowed operand carries an OPEN (-1)^{N_L} ket scale (the sys JW parity the fold used to
-    // bake into the block via ·PX): the fac means (src·PX) ⊗ dot with `dot` kept PURE. The µ
-    // emission realizes it as the Quad's odd flag plus a dot·oP copy (odd's (-1)^{N_L+N_c1}
-    // times oP's (-1)^{N_c1} = (-1)^{N_L} — the c1-coupling identity); the factor projection
-    // realizes it as a per-source-block ket-parity sign in its stage-A weights. Keeps dot-pair
-    // facs pure borrows, so a distributed store's values never materialize on a foreign rank.
+    // Borrowed operand carries an OPEN (-1)^{N_L} ket scale (the sys JW parity a fold would otherwise
+    // bake into the block via ·PX): the fac means (src·PX) ⊗ dot with `dot` kept PURE. The µ emission
+    // realizes it as the Quad's odd flag plus a dot·oP copy (odd's (-1)^{N_L+N_c1} times oP's
+    // (-1)^{N_c1} = (-1)^{N_L} — the c1-coupling identity); the factor projection realizes it as a
+    // per-source-block ket-parity sign in its stage-A weights. Keeps dot-pair facs pure borrows, so a
+    // distributed store's values never materialize on a foreign rank.
     bool oddL = false;
     const BlockSparseOp& ref() const { return src ? *src : block; } // borrow-transparent read
     const BlockSparseOp* ptr() const { return src ? src : &block; }
@@ -201,7 +201,7 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu(const RenormBlock&
                                                               const std::vector<int>& externals,
                                                               const GpuBondCtx* ctx = nullptr);
 
-// Multi-rank DEVICE-REGION-REDUCED comp-S (§4.1-2, MPI.md): forms the owner-partial S into a
+// Multi-rank DEVICE-REGION-REDUCED comp-S: forms the owner-partial S into a
 // rank-uniform Δq device region, completes it with a single gpu_allreduce_region (NCCL/CUDA-aware
 // — the transfer win), and returns the OWNED (i,s) sub-regions as host DotOps (foreign ones stay
 // empty — see compop_s_term_owner). Replaces the host compop_allreduce_bsops merge on the owner-
@@ -318,10 +318,10 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
 // Device-resident S/H completion of the grow (multi-rank): the projected S and H output blocks
 // are accumulated into rank-uniform device regions (slabs of whole keys, laid out from the
 // output basis by Δq), completed with a device allreduce, and only this rank's owned S keys
-// plus the replicated H come back to the host — the per-bond K·M² download of every partial
-// and the host union merge disappear. Foreign S keys return as structural stubs. The caller
+// plus the replicated H come back to the host — no per-bond K·M² download of every partial
+// and no host union merge. Foreign S keys return as structural stubs. The caller
 // fills `externals` and `out_secs` (the kept basis); `used` reports that the device path ran
-// (else the outputs are in the returned map and need the host merge as before).
+// (else the outputs are in the returned map and need the host merge).
 struct ShDevice {
     std::vector<int> externals;
     std::vector<SecRange> out_secs;

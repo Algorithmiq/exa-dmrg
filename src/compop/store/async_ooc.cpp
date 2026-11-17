@@ -68,7 +68,7 @@ void AsyncOoc::worker_loop(bool saves) {
         else { // kLoad
             {
                 // Cross-queue ordering: a pending save of the SAME key must reach disk before the
-                // load reads the file (the old single FIFO serialized this implicitly; two workers
+                // load reads the file (a single FIFO would serialize this implicitly; two workers
                 // would race a half-written file). Saves never wait on loads → no cycle. The bump
                 // keeps this wait from spanning unrelated queued writes (see wait_saved).
                 std::unique_lock<std::mutex> lk(m_);
@@ -119,10 +119,10 @@ void AsyncOoc::wait_saved(char side, int idx) {
 }
 
 // Priority bump (caller holds m_): a waiter blocks until THIS key's write reaches disk, but the
-// save queue is FIFO — so the wait would span every unrelated write queued ahead of it (measured
-// 30 s/sweep hiding in build/formPQ behind multi-GB write-backs, and the whole warm-up save tail
-// at the first bond). Moving the key's still-queued task to the front bounds any wait by the
-// currently-running write plus this block's own. Reordering INDEPENDENT keys' writes is free
+// save queue is FIFO — so the wait would span every unrelated write queued ahead of it (multi-GB
+// write-backs during build/formPQ, and the whole warm-up save tail at the first bond). Moving
+// the key's still-queued task to the front bounds any wait by the currently-running write plus
+// this block's own. Reordering INDEPENDENT keys' writes is free
 // (separate files); the FIRST match moves, so two pending writes of the same key (never happens
 // in the sweep, defensively handled) keep their relative order.
 void AsyncOoc::bump_save(const Key& k) {

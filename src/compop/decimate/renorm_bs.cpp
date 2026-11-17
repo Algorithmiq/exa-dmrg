@@ -12,7 +12,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/backend/kernels.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp"         // MPI: distribute the per-sector density build + eigh (F3)
+#include "compop/comm/mpi.hpp"         // MPI: distribute the per-sector density build + eigh
 #include "compop/core/coupled.hpp"     // DotLayout — the flat index of a (block state, dot state) pair
 #include "compop/core/linalg.hpp"      // eigh (per-sector density-matrix diagonalization)
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
@@ -208,7 +208,7 @@ QnGroups group_by_qn(const std::vector<SZ>& qn) {
     return g;
 }
 
-// Deterministic sector→rank assignment for the distributed decimation (F3): largest sectors
+// Deterministic sector→rank assignment for the distributed decimation: largest sectors
 // first (cost ∝ eigh's d³), each to the least-loaded rank, ties by sector index — identical on
 // every rank (the dims come from the replicated Ψ/qn). All-rank-0 at np=1.
 std::vector<int> decimate_owners(const QnGroups& g) {
@@ -260,14 +260,14 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
     // Per-sector eigh, parallel over sectors: sectors are independent, each eigh runs
     // single-threaded (BLAS is pinned to 1 thread during sweeps) — deterministic per sector, and
     // picks are assembled sequentially below in the original (s, k) order → bit-identical.
-    // MPI (F3): each rank eighs only its OWNED sectors (owner[]); the flat Allreduce below then
+    // MPI: each rank eighs only its OWNED sectors (owner[]); the flat Allreduce below then
     // shares every sector's (ws, Vs) so the selection + assembly stay replicated and identical
     // (each sector computed by exactly one rank → no cross-rank eigenbasis ambiguity).
     std::vector<std::vector<double>> ws(nsec);
     {
         CProfScope _e("dec/eigh");
-        // Two tiers (measured @BD=3000 np=4: dec/eigh 74 s ≈ ONE dominant sector — a d³ owner split
-        // cannot divide a single dsyev, and BLAS is pinned to 1 thread): the LARGE sectors run
+        // Two tiers (one dominant sector can carry most of dec/eigh — a d³ owner split cannot
+        // divide a single dsyev, and BLAS is pinned to 1 thread): the LARGE sectors run
         // sequentially with the process's full thread count inside LAPACK, the many small ones keep
         // the sector-parallel loop over 1-thread eighs. Deterministic for a fixed thread count; the
         // 512 threshold is where threaded dsyev clearly beats the parallel-loop slot it would occupy.
@@ -321,7 +321,7 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
         // Share (ws, Vs) via flat Allreduce: the per-sector dims are rank-uniform (replicated
         // Ψ/qn), so a rank fills its owned sectors' slots, zeros the rest, and one sum completes
         // both arrays on every rank. Sizes are the eigh square (d²), below the distributed cube.
-        // This bracket is also the F3 rendezvous: dec/share ≈ transfer + wait on the slowest
+        // This bracket is also the rendezvous: dec/share ≈ transfer + wait on the slowest
         // rank's ρ+eigh (the owner split balances d³, not the d²·M density share).
         CProfScope _s("dec/share");
         std::vector<std::size_t> woff(nsec + 1, 0), voff(nsec + 1, 0);
@@ -788,7 +788,7 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
     (void)MR;
     const DotLayout lay{n_dot_states(), ML, /*sysSide=*/true};
     const QnGroups g = group_by_qn(qn);                // over the dot-extended sys basis
-    const std::vector<int> owner = decimate_owners(g); // F3: sector→rank (all 0 at np=1)
+    const std::vector<int> owner = decimate_owners(g); // sector→rank (all 0 at np=1)
     const int rank = compop_mpi().rank;
     std::vector<DenseMatrix> rhoB(g.sq.size());
     for (int s = 0; s < (int)g.sq.size(); ++s)
@@ -881,7 +881,7 @@ BlockC decimate_sys_bs(const DotBlockVec& psi,
 #pragma omp parallel for schedule(dynamic, 1)
             for (int s = 0; s < (int)g.sq.size(); ++s) {
                 if (owner[s] != rank)
-                    continue; // F3: build only this rank's sectors' ρ (eigh'd here too)
+                    continue; // build only this rank's sectors' ρ (eigh'd here too)
                 for (const Task& t : bySec[s]) {
                     const DenseMatrix P = matmul(t.ba->m, transpose(t.bb->m)); // L_a × L_b
                     for (int a = 0; a < P.rows(); ++a)
@@ -913,7 +913,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
     (void)ML;
     const DotLayout lay{n_dot_states(), MR, /*sysSide=*/false};
     const QnGroups g = group_by_qn(qn);                // over the dot-extended env basis
-    const std::vector<int> owner = decimate_owners(g); // F3: sector→rank (all 0 at np=1)
+    const std::vector<int> owner = decimate_owners(g); // sector→rank (all 0 at np=1)
     const int rank = compop_mpi().rank;
     std::vector<DenseMatrix> rhoB(g.sq.size());
     for (int s = 0; s < (int)g.sq.size(); ++s)
@@ -998,7 +998,7 @@ BlockC decimate_env_bs(const DotBlockVec& psi,
 #pragma omp parallel for schedule(dynamic, 1)
             for (int s = 0; s < (int)g.sq.size(); ++s) {
                 if (owner[s] != rank)
-                    continue; // F3: build only this rank's sectors' ρ
+                    continue; // build only this rank's sectors' ρ
                 for (const Task& t : bySec[s]) {
                     const DenseMatrix P = matmul(transpose(t.ba->m), t.bb->m); // R_a × R_b
                     for (int a = 0; a < P.rows(); ++a)

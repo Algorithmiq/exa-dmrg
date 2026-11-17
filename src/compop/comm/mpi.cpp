@@ -414,8 +414,8 @@ void compop_nccl_bootstrap() {
     //
     // The identity compared is the PCI BUS ID, not the ordinal. Under CUDA_VISIBLE_DEVICES — the
     // standard 1:1 rank→card binding, and what several launchers and container runtimes do by
-    // default — every rank's own card is ordinal 0, so ordinals reported a collision for the one
-    // configuration that is actually correct and NCCL was silently skipped (issue #9).
+    // default — every rank's own card is ordinal 0, so ordinals would report a collision for the
+    // one configuration that is actually correct and skip NCCL silently.
     int unique = 1;
     std::string why;
     {

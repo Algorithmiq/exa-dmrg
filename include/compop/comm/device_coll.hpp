@@ -53,12 +53,12 @@ void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_lo
 // Sum a HOST buffer across MPI ranks THROUGH the device collective: stage a chunk H2D, NCCL-sum it
 // on the device (NVLink/GPUDirect), stage back — the flat rank-merges of host-assembled operators
 // (grow S/H, matvec-S fallback). Beats the host MPI_Allreduce when the MPI transport is the
-// containerized shared-memory copy-in/copy-out path while the GPUs share NVLink (MPI.md §4.1).
+// containerized shared-memory copy-in/copy-out path while the GPUs share NVLink.
 // Call ONLY when compop_nccl_available() — there is no gain routing through the GPU otherwise, and
 // the caller keeps the plain host allreduce as its general path.
 void gpu_allreduce_host_region(double* h_region, std::size_t n);
 
-// NCCL device-collective transport (MPI.md §4.1 Stufe 1). ncclUniqueId is 128 bytes (stable across
+// NCCL device-collective transport. ncclUniqueId is 128 bytes (stable across
 // NCCL 2.x; a static_assert in the .cu pins it). The comm is bootstrapped over MPI: rank 0 generates
 // the id, it is broadcast, every rank ncclCommInitRank's on its already-set GPU. No-ops (id zeroed,
 // available=false) when built without NCCL (COMPOP_USE_NCCL) → gpu_allreduce_region falls back.

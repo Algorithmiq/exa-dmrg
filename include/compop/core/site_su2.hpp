@@ -11,7 +11,7 @@ namespace compop {
 // |updn> (2,0), and the reduced matrix elements of every operator family the engine stores on a
 // single orbital. The table is built ONCE by Wigner-Eckart extraction from the site's own
 // second-quantized 4x4 matrices (build_explicit_block + su2_reduce), so the dot's conventions have
-// no second source of truth; local/su2/oracle/ref/dot_reduced.json is the gate.
+// no second source of truth; tests/data/su2_ref/dot_reduced.json is the gate.
 struct SiteSU2 {
     std::vector<SecRange> secs; // the three (N, 2S) sectors, one multiplet each, in dot_qn() order
     ReducedOp cre;              // a†_p        rank 1/2, dN = +1

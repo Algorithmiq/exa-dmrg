@@ -12,16 +12,16 @@
 // spatial orbitals — the convention of every orbital-basis-only code (Block2's native
 // spin-square MPO gives the identical value; verified). With UHF orbitals (Cα ≠ Cβ) this is NOT
 // the physical Ŝ²: the true operator needs the α/β MO overlap W = CαᵀS_AO Cβ (Ŝ₊(W) =
-// Σ_pq W_pq a†_pα a_qβ), whose ⟨Ŝ₋Ŝ₊⟩ is a W⊗W-contracted αβ two-particle correlator — the
-// planned 1-/2-RDM machinery. Until then: for physical ⟨Ŝ²⟩ with a UHF reference, run the DMRG
-// in a COMMON spatial basis (e.g. UHF natural orbitals) — there the two conventions coincide.
+// Σ_pq W_pq a†_pα a_qβ), whose ⟨Ŝ₋Ŝ₊⟩ is a W⊗W-contracted αβ two-particle correlator, i.e. a
+// contraction of the 1-/2-RDMs (rdm.hpp). For physical ⟨Ŝ²⟩ with a UHF reference from this pass,
+// run the DMRG in a COMMON spatial basis (e.g. UHF natural orbitals) — there the two conventions
+// coincide.
 //
-// Implemented:  ⟨Ŝ²⟩ (spin contamination check — essential for UHF references) and the
+// Computed here: ⟨Ŝ²⟩ (spin contamination check — essential for UHF references) and the
 //               single-orbital von-Neumann entropies (diagonal one-orbital RDM: the four dot
 //               states carry distinct (N, 2Sz), so off-diagonals vanish in a fixed sector).
-// To follow:    1-RDM (stored cre/B + cross terms — the first measurement with Jordan-Wigner
-//               parities), two-orbital entropies / mutual information, 2-RDM (needs additional
-//               3-index operator classes).
+// The 1-/2-RDMs and the two-orbital entropies / mutual information come from the RDM pass
+// (rdm.hpp).
 #pragma once
 
 #include <vector>

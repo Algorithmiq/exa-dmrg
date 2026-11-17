@@ -193,7 +193,7 @@ BlockSparseOp make_diag_shell(const std::vector<SecRange>& secs,
     return sh;
 }
 
-// F2 owned-output compaction plan for ONE (s,t) forming group. `outs` is already owner-ordered,
+// Owned-output compaction plan for ONE (s,t) forming group. `outs` is already owner-ordered,
 // so this rank's owned outputs are the contiguous range [lo,hi). Builds `coff` (compact region
 // offsets, same (ob·nsec+ok) indexing as the group layout `off`) and advances `ctotal` (running
 // compact size). The D2D copies that gather the owned blocks out of a reduced slab are built per
@@ -234,7 +234,7 @@ void compact_group_plan(const std::vector<std::array<int, 2>>& outs,
         }
 }
 
-// F2 slab partition of ONE (s,t) group's region: the layout's sector pairs (rank-uniform enumeration
+// Slab partition of ONE (s,t) group's region: the layout's sector pairs (rank-uniform enumeration
 // order) packed greedily to ≤ budget doubles per slab. A pair whose whole output set (nout blocks)
 // exceeds the budget is split along its OUTPUT RANGE — nout grows with the external-pair count, so
 // at a mid-chain bond of a large run one sector pair alone reaches many GB and would otherwise be
@@ -329,7 +329,7 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
     // Pipeline over the slabs (the compS twin): slab k's completion runs on the collective's own
     // stream WHILE slab k+1 forms into the other scratch slot; the drain (wait + owned-segment
     // copy) happens one slab later. The visible "complete" time is what the forming could not
-    // hide; the non-NCCL fallbacks finish inside begin(), degrading to the old serial order.
+    // hide; the non-NCCL fallbacks finish inside begin(), degrading to a serial order.
     long prev = -1;
     int prev_ticket = -1, cur = 0;
     std::vector<double*> sfb(slabs.size(), nullptr);
@@ -437,9 +437,9 @@ long piped_slab_budget() {
 // W·Astack batched GEMM — the complementary P,Q forming (Eqs 22-23) done as the CONTRACTION it actually
 // is: Q_ij = Σ_kl W_{(ij),(kl)}·B_kl is a matrix product (W = integrals). For each output sector pair
 // (ob,ok), stack the source blocks over the contracted index kl into Astack[nc × rows·cols] and GEMM the
-// weight matrix Wsub[nout × nc] against it → Out[nout × rows·cols] — ONE GEMM per (s,t, sector pair). This
-// replaces the weighted REDUCTION (which built O(externals²·orbs²·blocks) scalar reds on the host — the
-// grow-host bottleneck at large M — and reduced them via millions of atomicAdds): ~tens of GEMMs instead,
+// weight matrix Wsub[nout × nc] against it → Out[nout × rows·cols] — ONE GEMM per (s,t, sector pair).
+// A weighted REDUCTION would build O(externals²·orbs²·blocks) scalar reds on the host — the grow-host
+// bottleneck at large M — and reduce them via millions of atomicAdds; ~tens of GEMMs instead mean
 // far less host work and an efficient GPU contraction. transpose_src: P stacks A^T (source block at the
 // SWAPPED pair (ok,ob) transposes into (ob,ok)).
 // RESIDENT-OUTPUT mode (out_base != nullptr): outputs never touch the host — one strided
@@ -528,7 +528,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
     //   - transpose (P): chunk the sources (nc) — a transposed row slice is a strided source read (would need
     //     a kernel offset) — PLUS the outputs: the Out block is nout·rc with the FULL rc, and nout grows
     //     with the external-pair count, so past a large-K/large-M threshold it alone exceeds any budget
-    //     (and past 2^31 doubles its int size would silently wrap — measured as a ~2^64-byte cudaMalloc).
+    //     (and past 2^31 doubles its int size would silently wrap into a ~2^64-byte cudaMalloc).
     //     The output window [o0,o1) bounds it: same Astack per window, W row-sliced, partial Outs placed
     //     at the window offset. A multi-piece pair SUMS its source-chunks per window (associative, <1e-10).
     // A pair that fits in one piece is scattered directly — bit-identical to the un-split path (and a
@@ -641,7 +641,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
             const int rows = secs[pr.ob].len, cols = secs[pr.ok].len;
             const int rch = pc.r1 - pc.r0, ow = pc.o1 - pc.o0;
             // Sizes in 64-bit, loudly guarded: the executor's res/out descriptors are int, and a
-            // wrapped size reaches cudaMalloc as a ~2^64-byte request (measured at CAS(61,60)).
+            // wrapped size reaches cudaMalloc as a ~2^64-byte request.
             const long rcs_l = static_cast<long>(rch) * cols;
             if (rcs_l > INT32_MAX || static_cast<long>(ow) * rcs_l > INT32_MAX)
                 throw std::runtime_error("wastack_gpu: a piece exceeds the int32 descriptor range — lower "
@@ -848,7 +848,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
         std::vector<std::vector<double>> W;
         std::vector<BlockSparseOp> host; // classic-mode partial outputs
         std::vector<long> off;           // (ob·nsec+ok) → GROUP-LOCAL region offset (−1 = absent); resident
-        std::vector<long> coff;          // compact region offsets (F2 owned-only residency); mpi resident
+        std::vector<long> coff;          // compact region offsets (owned-only residency); mpi resident
         std::vector<Slab> slabs;         // the group's region in slabs (mpi resident: formed/reduced per slab)
         long base = 0, gtotal = 0;       // np=1 out_ctx offset of this group / the group's region doubles
         int lo = 0, hi = 0;              // this rank's owned output range in `outs` (owner-ordered)
@@ -879,7 +879,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                 for (int jj = 0; jj < ne; ++jj)
                     if (externals[ii] * 2 + s < externals[jj] * 2 + t)
                         C.outs.push_back({ii, jj});
-            // F2: owner-order the outputs so this rank's owned ones form a contiguous range per
+            // Owner-order the outputs so this rank's owned ones form a contiguous range per
             // slab (one D2D copy per slab in the owned-only compaction). Deterministic (owner +
             // stable) → identical order on every rank, so the region layout + reduction stay
             // aligned. Identity at np=1 (all owner 0).
@@ -905,7 +905,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                 // stay zero (harmless). Deterministic order; 1-rank results are unchanged
                 // (same values, only the packing order differs). Offsets are GROUP-LOCAL: the
                 // MPI path forms/reduces ONE group at a time in a bounded scratch (the CN-bond
-                // full-union transient was the BD=3000 OOM); np=1 shifts by C.base into out_ctx.
+                // full-union transient does not fit the device); np=1 shifts by C.base into out_ctx.
                 C.off.assign(static_cast<std::size_t>(nsec) * nsec, -1);
                 const SZ dqA(2, 2 - 2 * s - 2 * t); // A^{st} = a†_s a†_t
                 for (int kb = 0; kb < nsec; ++kb)
@@ -926,7 +926,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
         }
     _prep.reset();
     const bool mpi = compop_mpi().size > 1;
-    // F2 owned-only residency (mpi resident): form + reduce the (s,t) groups ONE SLAB at a time in
+    // Owned-only residency (mpi resident): form + reduce the (s,t) groups ONE SLAB at a time in
     // a bounded transient scratch (each rank contributes to every output from its owned sources,
     // so a cross-rank reduce is unavoidable — but only the slab being formed needs device space),
     // compacting this rank's OWNED outputs into out_ctx as each slab completes. The persistent
@@ -1029,7 +1029,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                 continue;
             }
             const OpSymSet dq = op_sym(OpKind::P, s, t);
-            if (mpi) // owned outputs only, into the compact region (F2)
+            if (mpi) // owned outputs only, into the compact region
                 for (int k = C.lo; k < C.hi; ++k)
                     P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
                                 make_diag_shell(X.secs, dq, C.coff, k - C.lo, out_ctx, /*download_diag=*/false));
@@ -1038,7 +1038,7 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                     P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
                                 make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/false, C.base));
         }
-    // Multi-rank: EMPTY entries for the non-owned pairs — F2 keeps only owned outputs resident,
+    // Multi-rank: EMPTY entries for the non-owned pairs — only owned outputs stay resident,
     // so foreign pairs are absent; the downstream .at() (build_*_dotblocks) reads every canonical
     // key. The data lives on the owners; foreign terms are sliced out of this rank's matvec.
     if (compop_mpi().size > 1)
@@ -1074,7 +1074,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
         std::vector<std::vector<double>> W[2];
         std::vector<BlockSparseOp> host; // classic-mode partial outputs
         std::vector<long> off;           // GROUP-LOCAL region offsets (see form_comp_P_gpu)
-        std::vector<long> coff;          // compact region offsets (F2 owned-only residency); mpi resident
+        std::vector<long> coff;          // compact region offsets (owned-only residency); mpi resident
         std::vector<Slab> slabs;         // the group's region in slabs (mpi resident: formed/reduced per slab)
         long base = 0, gtotal = 0;       // np=1 out_ctx offset / this group's region doubles
         int lo = 0, hi = 0;              // this rank's owned output range in `outs` (owner-ordered)
@@ -1109,7 +1109,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                 for (int jj = 0; jj < ne; ++jj)
                     if (externals[ii] * 2 + s <= externals[jj] * 2 + t)
                         C.outs.push_back({ii, jj});
-            // F2 owner-ordering (see form_comp_P_gpu): owned outputs contiguous per slab.
+            // Owner-ordering (see form_comp_P_gpu): owned outputs contiguous per slab.
             if (compop_mpi().size > 1)
                 std::stable_sort(C.outs.begin(),
                                  C.outs.end(),
@@ -1155,7 +1155,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
         }
     _prep.reset();
     const bool mpi = compop_mpi().size > 1;
-    // F2 owned-only residency with a BOUNDED per-slab transient (see form_comp_P_gpu): pre-plan
+    // Owned-only residency with a BOUNDED per-slab transient (see form_comp_P_gpu): pre-plan
     // the owned compaction, size out_ctx, then form+reduce+compact one slab at a time.
     long ctotal = 0;
     if (mpi && out_ctx)
@@ -1265,7 +1265,7 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                 continue;
             }
             const OpSymSet dq = op_sym(OpKind::Q, s, t);
-            if (mpi) // owned outputs only, compact region (F2)
+            if (mpi) // owned outputs only, compact region
                 for (int k = C.lo; k < C.hi; ++k)
                     Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
                                 make_diag_shell(X.secs, dq, C.coff, k - C.lo, out_ctx, /*download_diag=*/true));
