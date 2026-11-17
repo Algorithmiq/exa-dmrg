@@ -128,6 +128,12 @@ class RequiredSurface(unittest.TestCase):
         self.assertIs(sol.gpu, True)
         self.assertIs(sol._engine_kwargs()["gpu"], True)
 
+    def test_the_symmetry_is_passed_explicitly(self):
+        """The engine falls back to the environment for an unset symmetry, so a U(1) solver must
+        name it: otherwise a spin-adapted setting in the environment would turn it into SU(2)."""
+        self.assertEqual(DMRGCI()._engine_kwargs()["sym"], "u1")
+        self.assertEqual(DMRGCI(sym="su2")._engine_kwargs()["sym"], "su2")
+
     def test_engine_kwargs_drops_unset_gates(self):
         """None means "let the engine decide", so it must not reach the binding as a
         keyword — otherwise every default in docs/api.md is overridden with a null.

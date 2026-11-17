@@ -248,8 +248,9 @@ class TestGatePlumbing(unittest.TestCase):
         """A gate left at None must not be forwarded at all — the engine's own default has
         to win, not a Python-side guess at what it is.
 
-        Two gates are exceptions, and both are RESOLVED rather than guessed, so each is
-        compared against its resolver rather than a literal:
+        Three gates are exceptions. `sym` is always named, because the engine would otherwise
+        read the symmetry from the environment. The other two are RESOLVED rather than
+        guessed, so each is compared against its resolver rather than a literal:
 
         * `gpu_device` — the resolution is rank-dependent (the MPI local rank under a
           launcher), so pinning -1 would fail under `mpirun` for the wrong reason.
@@ -262,6 +263,7 @@ class TestGatePlumbing(unittest.TestCase):
         self.assertEqual(
             sol._engine_kwargs(),
             {
+                "sym": "u1",
                 "gpu": True,
                 "profiling": 0,
                 "gpu_device": sol.resolved_gpu_device(),
@@ -275,6 +277,7 @@ class TestGatePlumbing(unittest.TestCase):
         self.assertEqual(
             sol._engine_kwargs(),
             {
+                "sym": "u1",
                 "gpu": True,
                 "profiling": 0,
                 "gpu_device": sol.resolved_gpu_device(),

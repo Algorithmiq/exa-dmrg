@@ -1026,7 +1026,7 @@ class DMRGCI(lib.StreamObject):
     def _engine_kwargs(self) -> dict[str, Any]:
         device = self.resolved_gpu_device()
         kw = {
-            "sym": "su2" if self.spin_adapted else None,
+            "sym": "su2" if self.spin_adapted else "u1",
             "gpu": self.gpu,
             "ooc": self.ooc,
             "profiling": self.profiling,
