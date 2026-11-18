@@ -159,6 +159,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     }
     forecast_host(in.host_base, blocks, psi, f, k);
     // the modes, each adding its change to the previous ones
+    const std::size_t grown = f.named_bytes(MemPhase::Grow, MemSpace::Host, "grown block");
     const std::size_t window = static_cast<std::size_t>(plan_window_budget(knobs)) * kD;
     const std::size_t formed = op.formed * kD;
     for (int m = 0; m < static_cast<int>(BondMode::Count); ++m) {
@@ -173,10 +174,15 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
                 dev -= static_cast<long long>(f.phase_tag_bytes(ph, MemTag::CdRegion));
             if (m >= static_cast<int>(BondMode::Rolling) && f.alive(ph, MemTag::OpPool))
                 dev -= static_cast<long long>(formed) - static_cast<long long>(std::min(window, formed));
-            if (m >= static_cast<int>(BondMode::Park) && p >= static_cast<int>(MemPhase::Matvec)
-                && p <= static_cast<int>(MemPhase::Measure)) {
-                dev -= static_cast<long long>(bi.stash_in);
-                hh += static_cast<long long>(bi.stash_in);
+            // a parked stash leaves the device for the solve; its host copy lives until the grow
+            // brings it back, before the grown block arrives
+            if (m >= static_cast<int>(BondMode::Park) && p >= static_cast<int>(MemPhase::Matvec)) {
+                if (p <= static_cast<int>(MemPhase::Measure))
+                    dev -= static_cast<long long>(bi.stash_in);
+                if (p < static_cast<int>(MemPhase::Grow))
+                    hh += static_cast<long long>(bi.stash_in);
+                else if (p == static_cast<int>(MemPhase::Grow))
+                    hh += std::max(0LL, static_cast<long long>(bi.stash_in) - static_cast<long long>(grown));
             }
             if (m >= static_cast<int>(BondMode::AbHost)) {
                 dev -= static_cast<long long>(f.phase_tag_bytes(ph, MemTag::AbRegion));

@@ -148,8 +148,17 @@ void forecast_grow(const BlockShape& X,
                    MemForecast& f) {
     // The outgoing stash: the grown block's owned A/B, when they fit the stash budget.
     const std::size_t stash = estimate_stash_doubles(Y, in.rank, in.np);
-    if (stash <= in.stash_cap)
+    const bool stashed = stash <= in.stash_cap;
+    if (stashed)
         f.add(MemTag::Stash, stash * kD, MemPhase::Grow, MemPhase::Predict, MemFigure::Bound);
+    // The grown block in host memory next to the blocks the bond holds: its operators, the A/B
+    // too when they do not stay on the device. A parked stash's host copy leaves before they
+    // arrive, so the grow holds the larger of the two.
+    const BlockDoubles y = estimate_block_doubles(Y, ext_y, in.rank, in.np);
+    const std::size_t grown = (y.total() - (stashed ? y.A + y.B : 0)) * kD;
+    const std::size_t parked = f.named_bytes(MemPhase::Grow, MemSpace::Host, "parked stash");
+    f.add_named(MemSpace::Host, "grown block", grown > parked ? grown - parked : 0, MemPhase::Grow, MemPhase::Grow);
+    f.add_named(MemSpace::Host, "grown block", grown, MemPhase::Predict, MemPhase::Predict);
     // The grow's context: the source block's operands the stash does not hold and the isometry.
     const BlockDoubles x = estimate_block_doubles(X, ext_x, in.rank, in.np);
     std::size_t ident = 0; // the block's identity and parity per sector

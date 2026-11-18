@@ -241,10 +241,11 @@ PlanBudget host_plan_budget(long chunk_budget) {
 void prepare_matvec_residency(const PlanBudget& b) {
     gpu_bs_set_external_resident_bytes(b.external);
     compop_park_plan(b.park_stash);
-    // a parked grow source waits in host memory from the solve until the grow
+    // a parked grow source waits in host memory from the solve until the grow, which frees the host
+    // copy once the device holds it again
     if (const RunContext* run = current_run(); b.park_stash && run)
         if (MemForecast* f = run->mem.bond_forecast())
-            f->move_to_host(MemTag::Stash, MemPhase::Davidson, MemPhase::Measure, "parked stash");
+            f->move_to_host(MemTag::Stash, MemPhase::Davidson, MemPhase::Measure, "parked stash", MemPhase::Grow);
     if (b.arm_cd)
         gpu_bs_cd_release_arm();
     const PlanBudget::Report& rp = b.report;

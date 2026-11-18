@@ -32,6 +32,7 @@
 #include "compop/sweep/bond_memory.hpp"
 #include "compop/sweep/noise.hpp"
 #include "compop/sweep/solver_internal.hpp"
+#include "compop/sweep/sweep_forecast.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/malloc_compat.hpp"
@@ -896,6 +897,18 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             gi.scratch_hwm = gpu_region_scratch_hwm_bytes();
             const std::vector<int> ext_x = sys ? complement_orbs(K_, 0, src) : complement_orbs(K_, src, K_ - 1);
             forecast_grow(X, ext_x, Y, ext, gi, forecast_);
+            // a grow whose host memory passes the room runs regardless and says so
+            const std::size_t room = plan_host_room(ctx_.mem.capacity());
+            const std::size_t host = forecast_.phase_space_bytes(MemPhase::Grow, MemSpace::Host)
+                                     + forecast_.phase_bytes(MemPhase::Grow, MemKind::Pinned);
+            if (forecast_.host_complete() && room > 0 && host > room)
+                std::fprintf(stderr,
+                             "[mem-plan] warning: rank %d b=%d the grow holds %.1f GiB of host memory, %.1f GiB to "
+                             "plan with\n",
+                             dist_.rank(),
+                             b,
+                             host / 1073741824.0,
+                             room / 1073741824.0);
         }
         // The projection pass is the source's LAST host reader (it is on disk since its own save and
         // its sources are on the device) — free the host copy mid-grow instead of holding the old

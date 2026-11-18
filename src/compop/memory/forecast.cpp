@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace compop {
@@ -85,7 +86,9 @@ bool MemForecast::alive(MemPhase phase, MemTag tag, MemKind kind) const {
     return false;
 }
 
-void MemForecast::move_to_host(MemTag tag, MemPhase from, MemPhase to, const char* name) {
+void MemForecast::move_to_host(MemTag tag, MemPhase from, MemPhase to, const char* name, MemPhase host_last) {
+    if (host_last == MemPhase::Count)
+        host_last = to;
     std::vector<MemSet> keep;
     for (const MemSet& s : sets_) {
         if (s.tag != tag || s.kind != MemKind::Device || static_cast<int>(s.first) > static_cast<int>(from)
@@ -97,7 +100,7 @@ void MemForecast::move_to_host(MemTag tag, MemPhase from, MemPhase to, const cha
             keep.push_back({s.tag, s.bytes, s.first, static_cast<MemPhase>(static_cast<int>(from) - 1), s.fig, s.kind});
         if (s.last != to)
             keep.push_back({s.tag, s.bytes, static_cast<MemPhase>(static_cast<int>(to) + 1), s.last, s.fig, s.kind});
-        add_named(MemSpace::Host, name, s.bytes, from, to);
+        add_named(MemSpace::Host, name, s.bytes, from, host_last);
     }
     sets_.swap(keep);
 }
@@ -137,6 +140,14 @@ std::size_t MemForecast::phase_space_bytes(MemPhase phase, MemSpace space) const
     std::size_t b = 0;
     for (const MemNamedSet& s : named_)
         if (s.space == space && live_between(s.first, s.last, phase))
+            b += s.bytes;
+    return b;
+}
+
+std::size_t MemForecast::named_bytes(MemPhase phase, MemSpace space, const char* name) const {
+    std::size_t b = 0;
+    for (const MemNamedSet& s : named_)
+        if (s.space == space && live_between(s.first, s.last, phase) && std::strcmp(s.name, name) == 0)
             b += s.bytes;
     return b;
 }

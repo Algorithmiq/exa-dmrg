@@ -47,6 +47,12 @@ void forecast_spaces() {
     CHECK(f.alive(MemPhase::Grow, MemTag::Stash) && !f.alive(MemPhase::Decimate, MemTag::Stash));
     CHECK(f.phase_tag_figure(MemPhase::Grow, MemTag::Stash) == MemFigure::Exact);
     CHECK(f.phase_space_bytes(MemPhase::Decimate, MemSpace::Host) == 30 + 1000);
+    CHECK(f.phase_space_bytes(MemPhase::Grow, MemSpace::Host) == 1000);
+    // a host copy freed once the device holds it again lives into the phase that brings it back
+    f.add(MemTag::Stash, 50, MemPhase::Hydrate, MemPhase::Grow, MemFigure::Exact);
+    f.move_to_host(MemTag::Stash, MemPhase::Davidson, MemPhase::Measure, "parked", MemPhase::Grow);
+    CHECK(f.phase_tag_bytes(MemPhase::Grow, MemTag::Stash) == 80);
+    CHECK(f.phase_space_bytes(MemPhase::Grow, MemSpace::Host) == 50 + 1000);
     f.clear();
     CHECK(f.sets().empty() && f.named_sets().empty() && !f.host_complete());
 }

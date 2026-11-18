@@ -60,8 +60,9 @@ public:
     bool alive(MemPhase phase, MemTag tag, MemKind kind = MemKind::Device) const;
     // The device sets of `tag` alive through `from`..`to` move to host memory for those phases (a
     // buffer parked on the host): the device keeps them before and after, a host set `name` (a
-    // string literal) holds them in between.
-    void move_to_host(MemTag tag, MemPhase from, MemPhase to, const char* name);
+    // string literal) holds them in between, and through `host_last` when the host copy is freed
+    // only once the device holds it again (default: `to`).
+    void move_to_host(MemTag tag, MemPhase from, MemPhase to, const char* name, MemPhase host_last = MemPhase::Count);
     // Whether the host sets cover the bond's resident host memory (the process and its blocks).
     void set_host_complete(bool on) { host_complete_ = on; }
     bool host_complete() const { return host_complete_; }
@@ -83,8 +84,9 @@ public:
         add_named(MemSpace::Host, name, bytes, MemPhase::Measure, MemPhase::Measure);
     }
     const std::vector<MemNamedSet>& named_sets() const { return named_; }
-    // Σ of the named sets of `space` alive in `phase`.
+    // Σ of the named sets of `space` alive in `phase`, and of those named `name`.
     std::size_t phase_space_bytes(MemPhase phase, MemSpace space) const;
+    std::size_t named_bytes(MemPhase phase, MemSpace space, const char* name) const;
     void clear() {
         sets_.clear();
         named_.clear();
