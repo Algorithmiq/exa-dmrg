@@ -36,8 +36,8 @@ struct OperandLoc {
     std::size_t stream_off = 0, stream_n = 0;
 };
 
-// Classifies operands against the resident sets. A stub that resolves to Upload throws: its host
-// buffer is shorter than the block, so an upload would read past it.
+// Classifies operands against the resident sets. A stub of more than one element that resolves to
+// Upload throws: its host buffer is shorter than the block, so an upload would read past it.
 class OperandResolver {
 public:
     // ctx: the bond's context chain (nullptr: none). streamed: the caller reads keys of the

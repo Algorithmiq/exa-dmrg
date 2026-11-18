@@ -57,7 +57,7 @@ OperandLoc OperandResolver::resolve(const OperandHandle& h, bool formed, bool bi
         l.site = OperandSite::AbRegion;
         return l;
     }
-    if (h.stub && h.size > 0)
+    if (h.stub && h.size > 1) // a one-element stub holds the whole block
         stub_miss(h);
     l.transposed = false;
     return l;
