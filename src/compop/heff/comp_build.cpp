@@ -70,18 +70,18 @@ void tag_operands(CompH& h, const RenormBlock& Lb, const RenormBlock& Rb, const 
     };
     auto tag_sysenv = [&](const auto& X) {
         for (const auto& kv : X.cre)
-            tagdot(kv.second, 0);
+            tagdot(kv.second, fam_code(Fam::Cre));
         for (const auto& kv : X.A)
-            tagdot(kv.second, 1);
+            tagdot(kv.second, fam_code(Fam::A));
         for (const auto& kv : X.B)
-            tagdot(kv.second, 2);
+            tagdot(kv.second, fam_code(Fam::B));
         for (const auto& kv : X.S)
-            tagdot(kv.second, 3);
+            tagdot(kv.second, fam_code(Fam::S));
         for (const auto& kv : X.P)
-            tagdot(kv.second, 4);
+            tagdot(kv.second, fam_code(Fam::P));
         for (const auto& kv : X.Q)
-            tagdot(kv.second, 5);
-        tagdot(X.H, 6);
+            tagdot(kv.second, fam_code(Fam::Q));
+        tagdot(X.H, fam_code(Fam::H));
     };
     tag_sysenv(h.sys);
     tag_sysenv(h.env);
@@ -101,14 +101,14 @@ void tag_operands(CompH& h, const RenormBlock& Lb, const RenormBlock& Rb, const 
         };
         auto side_facs = [&](const auto& X, signed char og) {
             auto one = [&](const auto& k) { return dist.s_key_owner(k[0], k[1]); };
-            facs(X.cre, og, 0, one);
-            facs(X.A, og, 1, pair_own);
-            facs(X.B, og, 2, pair_own);
-            facs(X.S, og, 3, one);
-            facs(X.P, og, 4, pair_own);
-            facs(X.Q, og, 5, pair_own);
+            facs(X.cre, og, fam_code(Fam::Cre), one);
+            facs(X.A, og, fam_code(Fam::A), pair_own);
+            facs(X.B, og, fam_code(Fam::B), pair_own);
+            facs(X.S, og, fam_code(Fam::S), one);
+            facs(X.P, og, fam_code(Fam::P), pair_own);
+            facs(X.Q, og, fam_code(Fam::Q), pair_own);
             for (const Fac& f : X.H.facs)
-                put(f.ref(), og, 6, -1);
+                put(f.ref(), og, fam_code(Fam::H), -1);
         };
         side_facs(h.sys, OpTag::SysFac);
         side_facs(h.env, OpTag::EnvFac);
@@ -117,35 +117,35 @@ void tag_operands(CompH& h, const RenormBlock& Lb, const RenormBlock& Rb, const 
             const signed char og = side == 0 ? OpTag::StoredL : OpTag::StoredR;
             for (std::size_t a = 0; a < B.cre.size(); ++a)
                 for (int sp = 0; sp < static_cast<int>(B.cre[a].size()); ++sp)
-                    put(B.cre[a][static_cast<std::size_t>(sp)], og, 0, dist.s_key_owner(B.e.orbs[a], sp));
+                    put(B.cre[a][static_cast<std::size_t>(sp)], og, fam_code(Fam::Cre), dist.s_key_owner(B.e.orbs[a], sp));
             for (const auto& kv : B.A.m)
-                put(kv.second, og, 1, pair_own(kv.first));
+                put(kv.second, og, fam_code(Fam::A), pair_own(kv.first));
             for (const auto& kv : B.B.m)
-                put(kv.second, og, 2, pair_own(kv.first));
+                put(kv.second, og, fam_code(Fam::B), pair_own(kv.first));
             for (const auto& kv : B.S.m)
-                put(kv.second, og, 3, dist.s_key_owner(kv.first[0], kv.first[1]));
+                put(kv.second, og, fam_code(Fam::S), dist.s_key_owner(kv.first[0], kv.first[1]));
             for (const auto& kv : B.P.m)
-                put(kv.second, og, 4, pair_own(kv.first));
+                put(kv.second, og, fam_code(Fam::P), pair_own(kv.first));
             for (const auto& kv : B.Q.m)
-                put(kv.second, og, 5, pair_own(kv.first));
-            put(B.H, og, 6, -1);
+                put(kv.second, og, fam_code(Fam::Q), pair_own(kv.first));
+            put(B.H, og, fam_code(Fam::H), -1);
         }
     }
     auto tag_block = [&](const RenormBlock& B) {
         for (const auto& cc : B.cre)
             for (const BlockSparseOp& o : cc)
-                tagbs(o, 0);
+                tagbs(o, fam_code(Fam::Cre));
         for (const auto& kv : B.A.m)
-            tagbs(kv.second, 1);
+            tagbs(kv.second, fam_code(Fam::A));
         for (const auto& kv : B.B.m)
-            tagbs(kv.second, 2);
+            tagbs(kv.second, fam_code(Fam::B));
         for (const auto& kv : B.S.m)
-            tagbs(kv.second, 3);
+            tagbs(kv.second, fam_code(Fam::S));
         for (const auto& kv : B.P.m)
-            tagbs(kv.second, 4);
+            tagbs(kv.second, fam_code(Fam::P));
         for (const auto& kv : B.Q.m)
-            tagbs(kv.second, 5);
-        tagbs(B.H, 6);
+            tagbs(kv.second, fam_code(Fam::Q));
+        tagbs(B.H, fam_code(Fam::H));
     };
     tag_block(Lb);
     tag_block(Rb);

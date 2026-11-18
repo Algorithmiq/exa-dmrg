@@ -26,7 +26,7 @@ struct MatvecPlan {
 
     std::vector<OperandHandle> ops; // deduped operator blocks (host row-major)
     // d_op bytes (doubles) per operator family, for the [BSMEM] diagnostic / VRAM tuning (which
-    // family dominates d_op). 0=a(cre) 1=A 2=B 3=S 4=P 5=Q 6=H. Accumulated as each distinct
+    // family dominates d_op), indexed by fam_code (cre A B S P Q H). Accumulated as each distinct
     // block is added to d_op (post content-dedup), so it sums to the operand sizes.
     long op_fam[7] = {0, 0, 0, 0, 0, 0, 0};
     std::unordered_map<const double*, signed char> op_fam_dbg; // audit only: ptr → family

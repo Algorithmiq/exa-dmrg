@@ -1285,7 +1285,7 @@ void take_projected(RenormBlock& Y,
     };
     for (int a = 0; a < nloc; ++a)
         for (int s = 0; s < 2; ++s) {
-            Y.cre[a][s] = take({0, Y.e.orbs[a], s, 0, 0});
+            Y.cre[a][s] = take({recipe_code(Fam::Cre), Y.e.orbs[a], s, 0, 0});
             Y.des[a][s] = bs_transpose(Y.cre[a][s]);
         }
     for (int gi : Y.e.orbs)
@@ -1294,9 +1294,9 @@ void take_projected(RenormBlock& Y,
                 for (int t = 0; t < 2; ++t) {
                     // Base-only store (KY09 §III.A): the recipes emit only the canonical half.
                     if (gi * 2 + s < gj * 2 + t)
-                        Y.A.set({gi, gj, s, t}, take({1, gi, gj, s, t}));
+                        Y.A.set({gi, gj, s, t}, take({recipe_code(Fam::A), gi, gj, s, t}));
                     if (gi * 2 + s <= gj * 2 + t)
-                        Y.B.set({gi, gj, s, t}, take({2, gi, gj, s, t}));
+                        Y.B.set({gi, gj, s, t}, take({recipe_code(Fam::B), gi, gj, s, t}));
                 }
     if (shd && shd->used) {
         for (int i : externals)
@@ -1307,8 +1307,8 @@ void take_projected(RenormBlock& Y,
     }
     for (int i : externals)
         for (int s = 0; s < 2; ++s)
-            Y.S.set({i, s}, take({3, i, s, 0, 0}));
-    Y.H = take({4, 0, 0, 0, 0});
+            Y.S.set({i, s}, take({recipe_code(Fam::S), i, s, 0, 0}));
+    Y.H = take({recipe_code(Fam::H), 0, 0, 0, 0});
     if (!shd) {
         CProfScope _t("grow/mpi_reduceSH");
         if (compop_mpi().size > 1) {
@@ -1382,8 +1382,8 @@ void register_ops_resident(const RenormBlock& Y,
             }
         }
     };
-    reg(1, Y.A);
-    reg(2, Y.B);
+    reg(recipe_code(Fam::A), Y.A);
+    reg(recipe_code(Fam::B), Y.B);
 }
 
 // Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in renorm_block.hpp):
@@ -1423,8 +1423,8 @@ void spill_ab(RenormBlock& Y,
                                std::move(full));
         }
     };
-    one(1, Y.A);
-    one(2, Y.B);
+    one(recipe_code(Fam::A), Y.A);
+    one(recipe_code(Fam::B), Y.B);
     Y.ab_stub = true;
 }
 

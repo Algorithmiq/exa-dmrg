@@ -17,6 +17,29 @@ constexpr int fam_code(Fam f) {
     return static_cast<int>(f);
 }
 
+// The grow recipe's code of a family: its output keys sort cre, A, B, S, H, P, Q. -1 for the other
+// sources.
+constexpr int recipe_code(Fam f) {
+    switch (f) {
+        case Fam::Cre:
+            return 0;
+        case Fam::A:
+            return 1;
+        case Fam::B:
+            return 2;
+        case Fam::S:
+            return 3;
+        case Fam::H:
+            return 4;
+        case Fam::P:
+            return 5;
+        case Fam::Q:
+            return 6;
+        default:
+            return -1;
+    }
+}
+
 // Short family name ("cre", "A", ...).
 const char* fam_name(Fam f);
 

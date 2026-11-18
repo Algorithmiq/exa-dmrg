@@ -329,7 +329,7 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
         for (int e = 0; e < 4; ++e)
             k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
         BlockSparseOp op = read_bsop(is);
-        auto& store = fam == 1 ? b.A : b.B;
+        auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
         const auto it = store.m.find(k);
         if (it == store.m.end())
             throw std::runtime_error("BlockPager: A/B spill key not in the block");
@@ -377,7 +377,7 @@ std::size_t BlockPager::load_ab_device(char side,
         std::array<int, 4> k;
         for (int e = 0; e < 4; ++e)
             k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
-        const auto& store = fam == 1 ? b.A : b.B;
+        const auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
         const auto it = store.m.find(k);
         if (it == store.m.end())
             throw std::runtime_error("BlockPager: A/B spill key not in the block");

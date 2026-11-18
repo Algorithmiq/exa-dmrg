@@ -227,9 +227,9 @@ struct SContrib {
     const BlockSparseOp* src;
     double w;
     bool tr, parBra, parKet;
-    int family = 0; // operator family (cre=0, A=1, B=2, S=3, H=4, P=5, Q=6) — disambiguates keys in the
-                    // UNIFIED fused call (S {i,s,0,0} would collide with A {i,0,0,0}); ignored by
-                    // reduce_facs_gpu (single-family).
+    int family = 0; // recipe_code of the output family — disambiguates keys in the UNIFIED fused call
+                    // (S {i,s,0,0} would collide with A {i,0,0,0}); ignored by reduce_facs_gpu
+                    // (single-family).
     // Spin ranks (doubled) of the source block operator, the dot operator and their coupled
     // product — the labels the SU(2) recoupling scalar of each (source block, dot transition) →
     // output block GEMM is computed from (block_dot_factor, coupled.hpp). All 0 in U1 mode.
@@ -246,7 +246,7 @@ struct SContrib {
 
 // --- SU(2) growth recipes (recipes_su2.cpp): the same SContrib, ranks set, spatial coupling order ---
 // The normal operators of the grown block: cre for every orbital, A^k/B^k for every canonical pair
-// (i <= j), keys (i, j, 2k, 0) / (i, 0). Families: cre = 0, A = 1, B = 2 (SContrib::family).
+// (i <= j), keys (i, j, 2k, 0) / (i, 0). Families: cre, A, B (SContrib::family, recipe_code).
 // with_pairs = false emits cre only (a consumer that reads no A^k/B^k of this side).
 void comp_normal_recipe_su2(const RenormBlock& X,
                             int p,
@@ -370,7 +370,7 @@ void comp_normal_recipe_sys(const RenormBlock& X,
                             std::vector<SContrib>& recipe,
                             std::vector<DenseMatrix>& dots);
 
-// Multi-rank owner filter for the S/H (family 3/4) recipe: a 2-index (A/B)-sourced contribution
+// Multi-rank owner filter for the S/H recipe: a 2-index (A/B)-sourced contribution
 // belongs to its pair's OWNER rank, a replicated-sourced one to rank 0 — so every contribution is
 // summed exactly once across ranks and the device forming produces a per-rank PARTIAL S/H
 // (completed by a rank merge / device reduce). No-op at 1 rank. Sources matched by ADDRESS against

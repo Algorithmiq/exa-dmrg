@@ -77,7 +77,7 @@ void comp_S_recipe_env(const RenormBlock& X,
     DotIndex didx(dots);
     auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](int i, int s, const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr) {
-        recipe.push_back({{i, s, 0, 0}, dotid(D), &src, w, tr, false, false, /*family S*/ 3}); // env: parity in dot
+        recipe.push_back({{i, s, 0, 0}, dotid(D), &src, w, tr, false, false, recipe_code(Fam::S)}); // env: parity in dot
     };
     for (int ii = 0; ii < ne; ++ii)
         for (int s = 0; s < 2; ++s) {
@@ -156,7 +156,7 @@ void comp_S_recipe_sys(const RenormBlock& X,
     auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec =
         [&](int i, int s, const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr, bool parBra, bool parKet) {
-            recipe.push_back({{i, s, 0, 0}, dotid(D), &src, w, tr, parBra, parKet, /*family S*/ 3});
+            recipe.push_back({{i, s, 0, 0}, dotid(D), &src, w, tr, parBra, parKet, recipe_code(Fam::S)});
         };
     for (int ii = 0; ii < ne; ++ii)
         for (int s = 0; s < 2; ++s) {
@@ -246,19 +246,19 @@ void comp_PQ_terms(const RenormBlock& X,
                         continue;
                     const std::array<int, 4> k{i, j, s, t};
                     if (mi < mj) { // P
-                        borrow(5, k, X.P.m.at(k));
+                        borrow(recipe_code(Fam::P), k, X.P.m.at(k));
                         auto k_on_site = [&] {
                             for (int l : Sorb) {
                                 const double v = ints.v(i, p, j, l, s, t);
                                 if (v != 0.0)
-                                    rec(5, k, 0, l, t, s, 0.5 * v);
+                                    rec(recipe_code(Fam::P), k, 0, l, t, s, 0.5 * v);
                             }
                         };
                         auto l_on_site = [&] {
                             for (int kk : Sorb) {
                                 const double v = ints.v(i, kk, j, p, s, t);
                                 if (v != 0.0)
-                                    rec(5, k, 1, kk, s, t, 0.5 * v);
+                                    rec(recipe_code(Fam::P), k, 1, kk, s, t, 0.5 * v);
                             }
                         };
                         if (l_first) {
@@ -271,38 +271,38 @@ void comp_PQ_terms(const RenormBlock& X,
                         }
                         const double v = ints.v(i, p, j, p, s, t); // k = l = p
                         if (v != 0.0)
-                            rec(5, k, 2, -1, t, s, 0.5 * v);
+                            rec(recipe_code(Fam::P), k, 2, -1, t, s, 0.5 * v);
                     }
-                    borrow(6, k, X.Q.m.at(k)); // Q
+                    borrow(recipe_code(Fam::Q), k, X.Q.m.at(k)); // Q
                     if (s == t)
                         for (int lam = 0; lam < 2; ++lam) {
                             for (int l : Sorb) { // k = p
                                 const double v = ints.v(i, j, p, l, s, lam);
                                 if (v != 0.0)
-                                    rec(6, k, 3, l, lam, lam, v);
+                                    rec(recipe_code(Fam::Q), k, 3, l, lam, lam, v);
                             }
                             for (int kk : Sorb) { // l = p
                                 const double v = ints.v(i, j, kk, p, s, lam);
                                 if (v != 0.0)
-                                    rec(6, k, 4, kk, lam, lam, v);
+                                    rec(recipe_code(Fam::Q), k, 4, kk, lam, lam, v);
                             }
                             const double vpp = ints.v(i, j, p, p, s, lam); // k = l = p
                             if (vpp != 0.0)
-                                rec(6, k, 5, -1, lam, lam, vpp);
+                                rec(recipe_code(Fam::Q), k, 5, -1, lam, lam, vpp);
                         }
                     for (int l : Sorb) { // exchange, k = p
                         const double v = ints.v(i, l, p, j, s, t);
                         if (v != 0.0)
-                            rec(6, k, 3, l, s, t, -v);
+                            rec(recipe_code(Fam::Q), k, 3, l, s, t, -v);
                     }
                     for (int kk : Sorb) { // exchange, l = p
                         const double v = ints.v(i, p, kk, j, s, t);
                         if (v != 0.0)
-                            rec(6, k, 4, kk, t, s, -v);
+                            rec(recipe_code(Fam::Q), k, 4, kk, t, s, -v);
                     }
                     const double v2 = ints.v(i, p, p, j, s, t); // exchange, k = l = p
                     if (v2 != 0.0)
-                        rec(6, k, 5, -1, t, s, -v2);
+                        rec(recipe_code(Fam::Q), k, 5, -1, t, s, -v2);
                 }
 }
 } // namespace
@@ -448,7 +448,7 @@ void comp_H_recipe_env(const RenormBlock& X,
     DotIndex didx(dots);
     auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr) {
-        recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, false, /*family H*/ 4});
+        recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, false, recipe_code(Fam::H)});
     };
     rec(bx.IX, block_hamiltonian(dp, ints), 1.0, false); // h_c2 (centre-site Hamiltonian)
     rec(bx.H(), oI, 1.0, false);                         // H^Rb (renormalized matrix)
@@ -497,7 +497,7 @@ void comp_H_recipe_sys(const RenormBlock& X,
     DotIndex didx(dots);
     auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
     auto rec = [&](const BlockSparseOp& src, const DenseMatrix& D, double w, bool tr, bool parKet) {
-        recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, parKet, /*family H*/ 4});
+        recipe.push_back({{0, 0, 0, 0}, dotid(D), &src, w, tr, false, parKet, recipe_code(Fam::H)});
     };
     rec(bx.H(), Idot, 1.0, false, false);                       // H^Lb (renormalized matrix)
     rec(bx.IX, block_hamiltonian(dp, ints), 1.0, false, false); // h_c1 (centre-site Hamiltonian)
@@ -554,10 +554,10 @@ void comp_normal_recipe_env(const RenormBlock& X,
     };
     // --- normal a† (cre): a†_p = I_X ⊗ a†_p ; a†_i = o_P ⊗ a†_i^X ---
     for (int s = 0; s < 2; ++s)
-        rec(0, {p, s, 0, 0}, bx.IX, oc[s]);
+        rec(recipe_code(Fam::Cre), {p, s, 0, 0}, bx.IX, oc[s]);
     for (int i : Sorb)
         for (int s = 0; s < 2; ++s)
-            rec(0, {i, s, 0, 0}, bx.cre(loc(X, i), s), oP);
+            rec(recipe_code(Fam::Cre), {i, s, 0, 0}, bx.cre(loc(X, i), s), oP);
     // --- normal A=a†a†, B=a†a (i,j ∈ {p}∪X), base-only (KY09 §III.A): only the canonical half is
     // formed/projected/stored (source X.A/X.B at the SAME key is canonical too); consumers
     // regenerate partners via fetch_A/fetch_B. ---
@@ -571,23 +571,23 @@ void comp_normal_recipe_env(const RenormBlock& X,
                     const bool ip = (gi == p), jp = (gj == p);
                     if (!ip && !jp) {
                         if (wantA)
-                            rec(1, {gi, gj, s, t}, X.A.m.at({gi, gj, s, t}), oI);
-                        rec(2, {gi, gj, s, t}, X.B.m.at({gi, gj, s, t}), oI);
+                            rec(recipe_code(Fam::A), {gi, gj, s, t}, X.A.m.at({gi, gj, s, t}), oI);
+                        rec(recipe_code(Fam::B), {gi, gj, s, t}, X.B.m.at({gi, gj, s, t}), oI);
                     }
                     else if (ip && !jp) {
                         if (wantA)
-                            rec(1, {gi, gj, s, t}, bx.cre(loc(X, gj), t), matmul(oc[s], oP));
-                        rec(2, {gi, gj, s, t}, bx.des(loc(X, gj), t), matmul(oc[s], oP));
+                            rec(recipe_code(Fam::A), {gi, gj, s, t}, bx.cre(loc(X, gj), t), matmul(oc[s], oP));
+                        rec(recipe_code(Fam::B), {gi, gj, s, t}, bx.des(loc(X, gj), t), matmul(oc[s], oP));
                     }
                     else if (!ip && jp) {
                         if (wantA)
-                            rec(1, {gi, gj, s, t}, bx.cre(loc(X, gi), s), matmul(oP, oc[t]));
-                        rec(2, {gi, gj, s, t}, bx.cre(loc(X, gi), s), matmul(oP, oa[t]));
+                            rec(recipe_code(Fam::A), {gi, gj, s, t}, bx.cre(loc(X, gi), s), matmul(oP, oc[t]));
+                        rec(recipe_code(Fam::B), {gi, gj, s, t}, bx.cre(loc(X, gi), s), matmul(oP, oa[t]));
                     }
                     else {
                         if (wantA)
-                            rec(1, {gi, gj, s, t}, bx.IX, matmul(oc[s], oc[t]));
-                        rec(2, {gi, gj, s, t}, bx.IX, matmul(oc[s], oa[t]));
+                            rec(recipe_code(Fam::A), {gi, gj, s, t}, bx.IX, matmul(oc[s], oc[t]));
+                        rec(recipe_code(Fam::B), {gi, gj, s, t}, bx.IX, matmul(oc[s], oa[t]));
                     }
                 }
 }
@@ -615,9 +615,9 @@ void comp_normal_recipe_sys(const RenormBlock& X,
     // --- normal a† (cre): a†_i^X ⊗ I ; P^X ⊗ a†_p ---
     for (int i : Sorb)
         for (int s = 0; s < 2; ++s)
-            rec(0, {i, s, 0, 0}, bx.cre(loc(X, i), s), Idot, false, false);
+            rec(recipe_code(Fam::Cre), {i, s, 0, 0}, bx.cre(loc(X, i), s), Idot, false, false);
     for (int s = 0; s < 2; ++s)
-        rec(0, {p, s, 0, 0}, bx.PX, oc[s], false, false);
+        rec(recipe_code(Fam::Cre), {p, s, 0, 0}, bx.PX, oc[s], false, false);
     // --- normal A,B, base-only (KY09 §III.A, see the env emitter); bs_diag_mul_right(·,PX)→parKet,
     // bs_diag_mul_left(PX,·)→parBra ---
     for (int gi : orbs)
@@ -630,29 +630,29 @@ void comp_normal_recipe_sys(const RenormBlock& X,
                     const bool ip = (gi == p), jp = (gj == p);
                     if (!ip && !jp) {
                         if (wantA)
-                            rec(1, {gi, gj, s, t}, X.A.m.at({gi, gj, s, t}), Idot, false, false);
-                        rec(2, {gi, gj, s, t}, X.B.m.at({gi, gj, s, t}), Idot, false, false);
+                            rec(recipe_code(Fam::A), {gi, gj, s, t}, X.A.m.at({gi, gj, s, t}), Idot, false, false);
+                        rec(recipe_code(Fam::B), {gi, gj, s, t}, X.B.m.at({gi, gj, s, t}), Idot, false, false);
                     }
                     else if (!ip && jp) { // gj=p : diag_mul_right(cre, PX) → parKet
                         if (wantA)
-                            rec(1, {gi, gj, s, t}, bx.cre(loc(X, gi), s), oc[t], false, true);
-                        rec(2, {gi, gj, s, t}, bx.cre(loc(X, gi), s), oa[t], false, true);
+                            rec(recipe_code(Fam::A), {gi, gj, s, t}, bx.cre(loc(X, gi), s), oc[t], false, true);
+                        rec(recipe_code(Fam::B), {gi, gj, s, t}, bx.cre(loc(X, gi), s), oa[t], false, true);
                     }
                     else if (ip && !jp) { // gi=p : diag_mul_left(PX, cre/des) → parBra
                         if (wantA)
-                            rec(1, {gi, gj, s, t}, bx.cre(loc(X, gj), t), oc[s], true, false);
-                        rec(2, {gi, gj, s, t}, bx.des(loc(X, gj), t), oc[s], true, false);
+                            rec(recipe_code(Fam::A), {gi, gj, s, t}, bx.cre(loc(X, gj), t), oc[s], true, false);
+                        rec(recipe_code(Fam::B), {gi, gj, s, t}, bx.des(loc(X, gj), t), oc[s], true, false);
                     }
                     else { // both p
                         if (wantA)
-                            rec(1, {gi, gj, s, t}, bx.IX, matmul(oc[s], oc[t]), false, false);
-                        rec(2, {gi, gj, s, t}, bx.IX, matmul(oc[s], oa[t]), false, false);
+                            rec(recipe_code(Fam::A), {gi, gj, s, t}, bx.IX, matmul(oc[s], oc[t]), false, false);
+                        rec(recipe_code(Fam::B), {gi, gj, s, t}, bx.IX, matmul(oc[s], oa[t]), false, false);
                     }
                 }
 }
 
 // filter_sh_recipe (declared in dotblocks_internal.hpp — SHARED by the grow and the matvec's comp-S,
-// host and device): drop the S/H (family 3/4) contributions this rank does not own — an A/B (2-index)-sourced
+// host and device): drop the S/H contributions this rank does not own — an A/B (2-index)-sourced
 // contribution belongs to its pair's OWNER rank, one from a replicated source (cre/des/S/H/IX/PX/site
 // pieces) to rank 0 — so every contribution is counted exactly once across ranks. The projected/formed
 // S/H come out PARTIAL and are completed by a rank merge / device reduce (grow: allreduce_grow_sh —
@@ -684,7 +684,7 @@ void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool 
     std::vector<SContrib> kept;
     kept.reserve(recipe.size());
     for (SContrib c : recipe) {
-        if (c.family == 3 || c.family == 4) {
+        if (c.family == recipe_code(Fam::S) || c.family == recipe_code(Fam::H)) {
             const auto it = owner.find(c.src);
             const int ow = it != owner.end() ? it->second : dist.replicated_owner();
             if (ow != dist.rank()) {
@@ -709,8 +709,8 @@ void comp_grow_recipe(const RenormBlock& X,
     const SiteOperators so = make_site_operators();
     if (sysSide) {
         comp_normal_recipe_sys(X, p, bx, so, recipe, dots);             // cre/A/B (families 0/1/2)
-        comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S (family 3)
-        comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots);            // H (family 4)
+        comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S
+        comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots);            // H
     }
     else {
         comp_normal_recipe_env(X, p, bx, so, recipe, dots);

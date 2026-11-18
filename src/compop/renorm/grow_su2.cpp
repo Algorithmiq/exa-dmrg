@@ -170,28 +170,28 @@ RenormBlock grow_su2(const RenormBlock& X,
     Y.des.resize(Y.e.orbs.size());
     auto place = [&](int fam, const std::array<int, 4>& key, BlockSparseOp R) {
         switch (fam) {
-            case 0: {
+            case recipe_code(Fam::Cre): {
                 const int l = loc(Y, key[0]);
                 Y.cre[static_cast<std::size_t>(l)][0] = std::move(R);
                 Y.des[static_cast<std::size_t>(l)][0] = bs_adjoint(Y.cre[static_cast<std::size_t>(l)][0], 1, Y.secs);
                 break;
             }
-            case 1:
+            case recipe_code(Fam::A):
                 Y.A.set(key, std::move(R));
                 break;
-            case 2:
+            case recipe_code(Fam::B):
                 Y.B.set(key, std::move(R));
                 break;
-            case 3:
+            case recipe_code(Fam::S):
                 Y.S.set({key[0], 0}, std::move(R));
                 break;
-            case 4:
+            case recipe_code(Fam::H):
                 Y.H = std::move(R);
                 break;
-            case 5:
+            case recipe_code(Fam::P):
                 Y.P.set(key, std::move(R));
                 break;
-            case 6:
+            case recipe_code(Fam::Q):
                 Y.Q.set(key, std::move(R));
                 break;
             default:

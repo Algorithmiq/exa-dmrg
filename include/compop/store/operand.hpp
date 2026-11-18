@@ -29,7 +29,8 @@ OperandHandle operand_handle(const BlockSparseOp& op, int x);
 
 // Where an operand block comes from, for the device-memory attribution: a stored operator of the
 // left or right block, or a dot-extended factor of the sys (L⊗c1) or env (c2⊗R) side. owned: this
-// rank owns the block's key (pair / S-term owner), 0 = a foreign key, −1 = no owner (H).
+// rank owns the block's key (pair / S-term owner), 0 = a foreign key, −1 = no owner (H). fam is the
+// fam_code of the family.
 struct OpTag {
     enum Origin : signed char { StoredL = 0, StoredR = 1, SysFac = 2, EnvFac = 3 };
     signed char origin = 0, fam = 0, owned = -1;

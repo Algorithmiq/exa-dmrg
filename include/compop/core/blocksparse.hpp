@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "compop/core/matrix.hpp"
+#include "compop/core/operand_id.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/core/symmetry.hpp"
 

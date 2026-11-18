@@ -51,7 +51,7 @@ namespace {
 // loop (keep), and fill ab_layout: {family,k0..3,bra,ket} → offset (doubles) in the buffer — so the caller
 // can register the host A,B block ptrs and hand the ctx to the complementary P,Q forming without a
 // GPU→host→GPU round-trip. A,B ALSO still download to the returned host map (they are stored operators).
-// Cumulative projection GEMM FLOPs per output family (cre=0, A=1, B=2, S=3, H=4, P=5, Q=6) —
+// Cumulative projection GEMM FLOPs per output family (indexed by recipe_code) —
 // debug-only tally printed per grow; answers how much of fap_exec each family carries.
 double g_fap_family_flops[7] = {0, 0, 0, 0, 0, 0, 0};
 
@@ -73,12 +73,14 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // and the grouping is deterministic.
     std::unordered_map<std::array<int, 5>, std::vector<const SContrib*>, ArrayHash> bykey;
     for (const SContrib& c : recipe) {
-        // Multi-rank: drop the A/B (family 1/2) outputs owned by other ranks — this rank forms
+        // Multi-rank: drop the A/B (and P/Q) outputs owned by other ranks — this rank forms
         // and projects only ITS 2-index share (the K²·M³-dominant grow work). The missing keys
         // come back as empty take()s and the stores stay OWNED-SHARE (every downstream consumer
         // is ownership-aligned); cre/S/H stay replicated-compute (their inputs are all local).
         // A caller with REPLICATED stores (distribute = false) keeps every output on every rank.
-        if (distribute && (c.family == 1 || c.family == 2 || c.family == 5 || c.family == 6)
+        if (distribute
+            && (c.family == recipe_code(Fam::A) || c.family == recipe_code(Fam::B) || c.family == recipe_code(Fam::P)
+                || c.family == recipe_code(Fam::Q))
             && compop_pair_owner(c.key[0] * 2 + c.key[2], c.key[1] * 2 + c.key[3]) != compop_mpi().rank)
             continue;
         bykey[{c.family, c.key[0], c.key[1], c.key[2], c.key[3]}].push_back(&c);
@@ -89,7 +91,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     std::sort(keyList.begin(), keyList.end());
     const int nop = static_cast<int>(keyList.size());
 
-    // Foreign-owned cre (family 0) is STRUCTURE-ONLY under distributed stores: its values are never
+    // Foreign-owned cre is STRUCTURE-ONLY under distributed stores: its values are never
     // read on this rank — distribute_stores stubs them the moment the grow returns, and a consumer
     // that needs a foreign value hydrates it from the owner — so projecting them is pure waste
     // (K·M³ of GEMMs plus a K·M² download per bond, on EVERY rank, i.e. a cost that does not shrink
@@ -100,7 +102,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     std::vector<char> structOnly(nop, 0);
     if (distribute && compop_mpi().size > 1)
         for (int i = 0; i < nop; ++i)
-            if (keyList[i][0] == 0 && compop_s_term_owner(keyList[i][1], keyList[i][2]) != compop_mpi().rank)
+            if (keyList[i][0] == recipe_code(Fam::Cre) && compop_s_term_owner(keyList[i][1], keyList[i][2]) != compop_mpi().rank)
                 structOnly[i] = 1;
 
     // Res-pool cap (formed facs + P1 + M) — the actual d_res device allocation. Chunks close when
@@ -128,7 +130,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // slabs (the ping-pong pair); the chunk cut below enforces that.
     const bool sh_dev = shd && compop_mpi().size > 1;
     struct ShKey {
-        std::array<int, 5> key;                  // the family-3/4 output key
+        std::array<int, 5> key;                  // the S/H output key
         std::map<std::array<int, 2>, long> slot; // (bra,ket) → offset inside the key
         std::vector<std::array<int, 4>> blocks;  // bra, ket, rows, cols in slot order
         long off = 0, len = 0;                   // region offset / length (doubles)
@@ -153,7 +155,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             for (int ob = 0; ob < nos; ++ob)
                 for (int ok = 0; ok < nos; ++ok) {
                     bool allowed;
-                    if (key[0] == 3) {
+                    if (key[0] == recipe_code(Fam::S)) {
                         const SZ dq(-1, key[2] == 0 ? -1 : +1);
                         allowed = os[ob].q == os[ok].q + dq;
                     }
@@ -173,8 +175,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         std::sort(ext.begin(), ext.end());
         for (int i : ext)
             for (int sp = 0; sp < 2; ++sp)
-                add_key({3, i, sp, 0, 0});
-        add_key({4, 0, 0, 0, 0});
+                add_key({recipe_code(Fam::S), i, sp, 0, 0});
+        add_key({recipe_code(Fam::H), 0, 0, 0, 0});
         // Slab budget: the run's comp-S slab budget, the same on every rank (one collective per slab).
         long budget = static_cast<long>(compop_comps_slab_doubles());
         if (const RunContext* run = current_run())
@@ -183,8 +185,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
         long off = 0;
         for (std::size_t q = 0; q < shk.size(); ++q) {
-            const bool isH = shk[q].key[0] == 4;
-            if (shs.empty() || isH || shk[shs.back().k0].key[0] == 4 || shs.back().len + shk[q].len > budget) {
+            const bool isH = shk[q].key[0] == recipe_code(Fam::H);
+            if (shs.empty() || isH || shk[shs.back().k0].key[0] == recipe_code(Fam::H) || shs.back().len + shk[q].len > budget) {
                 ShSlab sl;
                 sl.k0 = static_cast<int>(q);
                 sl.off0 = off;
@@ -211,7 +213,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     long sh_stage_total = 0;
     for (std::size_t q = 0; q < shk.size(); ++q) {
         const ShKey& k = shk[q];
-        const bool owned = k.key[0] == 4 || compop_s_term_owner(k.key[1], k.key[2]) == compop_mpi().rank;
+        const bool owned = k.key[0] == recipe_code(Fam::H) || compop_s_term_owner(k.key[1], k.key[2]) == compop_mpi().rank;
         if (!owned || k.len == 0)
             continue;
         sh_stage_off[q] = sh_stage_total;
@@ -257,7 +259,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         for (std::size_t q = 0; q < shk.size(); ++q) {
             const ShKey& k = shk[q];
             const long o0 = sh_stage_off[q];
-            const bool owned = k.key[0] == 4 || compop_s_term_owner(k.key[1], k.key[2]) == compop_mpi().rank;
+            const bool owned = k.key[0] == recipe_code(Fam::H) || compop_s_term_owner(k.key[1], k.key[2]) == compop_mpi().rank;
             BlockSparseOp bs;
             if (owned) {
                 for (const auto& b : k.blocks) {
@@ -281,7 +283,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                     bs.blk.emplace_back(std::min(b[2], b[3]), 1, 0.0);
                 }
             }
-            if (k.key[0] == 4)
+            if (k.key[0] == recipe_code(Fam::H))
                 shd->H = std::move(bs);
             else
                 shd->S[{k.key[1], k.key[2]}] = std::move(bs);
@@ -771,7 +773,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // indices to the chunk-global pools, run the executor, unpack. A key's sub-plans may span chunks, so the
     // unpack ACCUMULATES into result[key] (add to an existing (bra,ket) block, else push) — accmap tracks
     // which result block each (keyidx, bra, ket) lives in across chunks.
-    // Device-resident A,B stash: pre-assign a device offset (doubles) for every A,B (family 1,2)
+    // Device-resident A,B stash: pre-assign a device offset (doubles) for every A,B
     // output block, so the chunk loop can D2D-accumulate them into ab_ctx's buffer instead of the wastack
     // re-uploading them from host. Offset is by cumulative out-block size; a block seen in >1 sub-plan
     // (cross-chunk accumulate) gets ONE offset (the keep gather sums the contributions, matching the
@@ -790,7 +792,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             // staging traffic; the residual staging is C.slice (the per-grow truncation matrix,
             // not resident-able), so stashing cre/S/H would gain nothing and enlarge the stash.
             const int fam = keyList[plans[p].keyidx][0];
-            if (fam != 1 && fam != 2)
+            if (fam != recipe_code(Fam::A) && fam != recipe_code(Fam::B))
                 continue;
             for (std::size_t li = 0; li < plans[p].out_bk.size(); ++li) {
                 const std::array<int, 3> k{plans[p].keyidx, plans[p].out_bk[li][0], plans[p].out_bk[li][1]};
@@ -929,7 +931,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         if (ab_stashed)
             for (const Unp& u : unp) {
                 const int fam = keyList[u.keyidx][0];
-                if (fam == 1 || fam == 2) // stash set: see ab_off loop
+                if (fam == recipe_code(Fam::A) || fam == recipe_code(Fam::B)) // stash set: see ab_off loop
                     keep.push_back({u.outidx, static_cast<long>(ab_off.at({u.keyidx, u.bra, u.ket})), 1, 0, 0});
             }
 
@@ -1075,7 +1077,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_facs_gpu(const std::vec
 // FULL UNIFIED fused form+project (Eqs. 15-18): ALL families (normal cre/A/B + complementary S + the
 // folded H) formed DIRECTLY from X's stored compop (no host build_*_dotblocks / bs_axpy materialization —
 // complementary-operator references the stored operators) and projected in ONE chunked device-resident pass that shares
-// the op pool. Returns the projected ops keyed {family, k0..3}: cre=0, A=1, B=2, S=3, H=4 — the caller
+// the op pool. Returns the projected ops keyed {recipe_code, k0..3} (cre, A, B, S, H) — the caller
 // demuxes into Y. == the per-family calls / the host grow, but with the host fac construction gone.
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const RenormBlock& X,
