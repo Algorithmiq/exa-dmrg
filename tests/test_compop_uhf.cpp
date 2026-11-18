@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
     unsetenv("COMPOP_OOC");
     const int M = 20, sweeps = 3;
 
-    const double e_r = run_dmrg(fd, fd.nelec, fd.ms2, M, sweeps);
+    const double e_r = run_dmrg(fd, fd.nelec, fd.ms2, M, sweeps).energy;
 
     // Degenerate UHF: alpha = beta = the restricted block, and the alpha-beta block = the same block.
     FCIDUMP fu = fd;
@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
     fu.h1b = fd.h1e;
     fu.h2bb = fd.h2e;
     fu.h2ab = fd.h2e;
-    const double e_u = run_dmrg(fu, fu.nelec, fu.ms2, M, sweeps);
+    const double e_u = run_dmrg(fu, fu.nelec, fu.ms2, M, sweeps).energy;
 
     const double d = std::fabs(e_r - e_u);
     const bool ok = (d == 0.0); // identical blocks + deterministic run → bit-exact

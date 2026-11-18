@@ -234,9 +234,7 @@ double Session::compute(int max_bond,
     o.e_conv = e_conv;
     o.e_conv_min_sweeps = e_conv_min_sweeps;
     o.noise = std::move(noise);
-    const double e = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
-    retained_();
-    return e;
+    return run(max_bond, n_sweeps, o);
 }
 
 double Session::project(int max_bond, int n_sweeps, double e_conv, std::vector<double> noise, int e_conv_min_sweeps) {
@@ -258,9 +256,7 @@ double Session::project(int max_bond, int n_sweeps, double e_conv, std::vector<d
     o.noise = std::move(noise);
     // st_ holds a valid state → run_dmrg RESUMES from it (skips the warm-up, starts in the
     // direction the retained state ended on, re-decimates to the new max_bond) and re-retains.
-    const double e = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
-    retained_();
-    return e;
+    return run(max_bond, n_sweeps, o);
 }
 
 double Session::restart(FCIDUMP fd,
@@ -304,9 +300,7 @@ double Session::restart(FCIDUMP fd,
     // for the new integrals) but takes each isometry from the retained state instead of deriving
     // it from this Hamiltonian's block-H eigenbasis. See the `trial start` flag in driver.cpp.
     st_.isometries_only = true;
-    const double e = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
-    retained_();
-    return e;
+    return run(max_bond, n_sweeps, o);
 }
 
 state::Mps Session::export_isometries() const {
@@ -460,9 +454,7 @@ double Session::trial_start_(std::vector<BlockC> chain,
     RunOptions o = opts_;
     o.e_conv = e_conv;
     o.noise = std::move(noise);
-    const double e = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
-    retained_();
-    return e;
+    return run(max_bond, n_sweeps, o);
 }
 
 void Session::save_isometries(const std::string& dir) const {
@@ -572,15 +564,9 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
         visit.add(*mi);
     RunOptions o = opts_;
     o.e_conv = 0.0; // the measuring run must execute exactly nswp sweeps (driver contract)
-    // The measurement must not alter compute()'s reported figures — the state advances by one
-    // (variationally never worse) sweep, but E/DW/sweeps/converged keep describing the compute.
-    const double dw_keep = dw_;
-    const int sweeps_keep = sweeps_done_;
-    const bool conv_keep = converged_;
+    // The measurement solves nothing: its result is not recorded, and E/DW/sweeps/converged keep
+    // describing the compute.
     run_dmrg(fd_, n_elec_, two_sz_, st_.max_bond, nswp, o, &st_, &visit);
-    dw_ = dw_keep;
-    sweeps_done_ = sweeps_keep;
-    converged_ = conv_keep;
     { // Named phases, so a fault in these completions is reported against them.
         RssPhase _m("measure/finish");
         meas.finish(); // completes the cross-rank partials, logs on rank 0
@@ -671,14 +657,16 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
     return I;
 }
 
-void Session::retained_() {
-    dw_ = compop_last_dw(); // the final sweep's max — pairs with the energy for extrapolation
-    sweeps_done_ = compop_last_sweeps();
-    converged_ = compop_last_converged();
+double Session::run(int max_bond, int n_sweeps, const RunOptions& o) {
+    const RunResult r = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
+    dw_ = r.discarded; // the final sweep's max — pairs with the energy for extrapolation
+    sweeps_done_ = r.sweeps;
+    converged_ = r.converged;
     if (st_.valid()) {
         st_.uhf = fd_.uhf;
         st_.order = order_;
     }
+    return r.energy;
 }
 
 namespace {

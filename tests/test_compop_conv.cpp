@@ -1,6 +1,6 @@
 // Energy-convergence criterion gate (RunOptions::e_conv): H4/STO-3G at lossless bond dimension
 // converges to machine precision within a few sweeps, so a run with e_conv set must stop early
-// (compop_last_sweeps() < n_sweeps, compop_last_converged()) at the reference energy; an unreachable
+// (RunResult::sweeps < n_sweeps, RunResult::converged) at the reference energy; an unreachable
 // criterion must exhaust n_sweeps un-converged (the warning path). The early stop interacts with
 // the session keep-hook (the retained state sits at whichever bond the actual last sweep ended
 // on) — gated via the session's post-run measurement. Each direction is compared against its own
@@ -26,29 +26,31 @@ int main(int argc, char** argv) {
 
     // Reference: fixed sweep count, criterion off.
     RunOptions o;
-    const double e_ref = run_dmrg(fd, fd.nelec, 0, 64, 6, o);
-    if (compop_last_converged() || compop_last_sweeps() != 6) {
+    const RunResult r_ref = run_dmrg(fd, fd.nelec, 0, 64, 6, o);
+    const double e_ref = r_ref.energy;
+    if (r_ref.converged || r_ref.sweeps != 6) {
         std::printf("  criterion-off run reports convergence state\n");
         ++failures;
     }
 
     // Early stop: lossless H4 reaches |dE| < 1e-9 long before 20 sweeps.
     o.e_conv = 1e-9;
-    const double e1 = run_dmrg(fd, fd.nelec, 0, 64, 20, o);
+    const RunResult r1 = run_dmrg(fd, fd.nelec, 0, 64, 20, o);
+    const double e1 = r1.energy;
     std::printf("e_conv=1e-9: E = %.10f  (ref %.10f)  sweeps = %d/20  converged = %d\n",
                 e1,
                 e_ref,
-                compop_last_sweeps(),
-                compop_last_converged() ? 1 : 0);
-    if (!compop_last_converged()) {
+                r1.sweeps,
+                r1.converged ? 1 : 0);
+    if (!r1.converged) {
         std::printf("  did not converge\n");
         ++failures;
     }
-    if (!(compop_last_sweeps() < 20)) {
+    if (!(r1.sweeps < 20)) {
         std::printf("  no early stop\n");
         ++failures;
     }
-    if (!(compop_last_sweeps() >= 4)) { // both directions, each against its own predecessor
+    if (!(r1.sweeps >= 4)) { // both directions, each against its own predecessor
         std::printf("  stopped before both directions had been compared\n");
         ++failures;
     }
@@ -60,21 +62,21 @@ int main(int argc, char** argv) {
     // Too few sweeps for a same-direction pair: no energy difference exists — must report
     // un-converged (the "not verifiable" warning branch).
     o.e_conv = 1e-9;
-    run_dmrg(fd, fd.nelec, 0, 64, 1, o);
-    if (compop_last_converged() || compop_last_sweeps() != 1) {
+    const RunResult r_one = run_dmrg(fd, fd.nelec, 0, 64, 1, o);
+    if (r_one.converged || r_one.sweeps != 1) {
         std::printf("  single-sweep run reported convergence\n");
         ++failures;
     }
     // Two sweeps are the two DIRECTIONS, not a pair: still no comparison to make.
-    run_dmrg(fd, fd.nelec, 0, 64, 2, o);
-    if (compop_last_converged() || compop_last_sweeps() != 2) {
+    const RunResult r_two = run_dmrg(fd, fd.nelec, 0, 64, 2, o);
+    if (r_two.converged || r_two.sweeps != 2) {
         std::printf("  two-sweep run reported convergence\n");
         ++failures;
     }
     // Three sweeps give ONE direction a predecessor; the other still has none, and half a
     // verdict is not a verdict.
-    run_dmrg(fd, fd.nelec, 0, 64, 3, o);
-    if (compop_last_converged() || compop_last_sweeps() != 3) {
+    const RunResult r_three = run_dmrg(fd, fd.nelec, 0, 64, 3, o);
+    if (r_three.converged || r_three.sweeps != 3) {
         std::printf("  three-sweep run converged on one direction alone\n");
         ++failures;
     }
@@ -86,8 +88,8 @@ int main(int argc, char** argv) {
     const FCIDUMP fd2 = read_fcidump(argv[2]);
     RunOptions o2;
     o2.e_conv = 1e-16;
-    run_dmrg(fd2, fd2.nelec, 0, 8, 2, o2);
-    if (compop_last_converged() || compop_last_sweeps() != 2) {
+    const RunResult r_far = run_dmrg(fd2, fd2.nelec, 0, 8, 2, o2);
+    if (r_far.converged || r_far.sweeps != 2) {
         std::printf("  unreachable criterion did not exhaust n_sweeps\n");
         ++failures;
     }
@@ -98,12 +100,13 @@ int main(int argc, char** argv) {
     RunOptions o3;
     o3.e_conv = 1e-9;
     o3.e_conv_min_sweeps = 8;
-    const double e_floor = run_dmrg(fd, fd.nelec, 0, 64, 20, o3);
+    const RunResult r_floor = run_dmrg(fd, fd.nelec, 0, 64, 20, o3);
+    const double e_floor = r_floor.energy;
     std::printf("floor=8: E = %.10f  sweeps = %d/20  converged = %d\n",
                 e_floor,
-                compop_last_sweeps(),
-                compop_last_converged() ? 1 : 0);
-    if (!compop_last_converged() || compop_last_sweeps() != 8) {
+                r_floor.sweeps,
+                r_floor.converged ? 1 : 0);
+    if (!r_floor.converged || r_floor.sweeps != 8) {
         std::printf("  sweep floor not honoured\n");
         ++failures;
     }
@@ -113,8 +116,8 @@ int main(int argc, char** argv) {
     }
     // A floor the run cannot reach suppresses the early stop entirely.
     o3.e_conv_min_sweeps = 12;
-    run_dmrg(fd, fd.nelec, 0, 64, 6, o3);
-    if (compop_last_converged() || compop_last_sweeps() != 6) {
+    const RunResult r_high = run_dmrg(fd, fd.nelec, 0, 64, 6, o3);
+    if (r_high.converged || r_high.sweeps != 6) {
         std::printf("  floor above n_sweeps still stopped early\n");
         ++failures;
     }

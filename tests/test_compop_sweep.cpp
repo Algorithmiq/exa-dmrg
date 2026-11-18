@@ -33,14 +33,14 @@ int main(int argc, char** argv) {
     const double fci = std::atof(argv[2]);
 
     // Lossless bond dim (≥ 16 for the 2-orbital blocks) → exact FCI.
-    const double e = run_dmrg(fd, fd.nelec, fd.ms2, 64, 2);
+    const double e = run_dmrg(fd, fd.nelec, fd.ms2, 64, 2).energy;
     std::printf("two-site sweep (lossless M) = %.10f  (FCI %.10f, dE = %.2e)\n", e, fci, e - fci);
     int failures = (std::fabs(e - fci) < 1e-9) ? 0 : 1;
 
     // Truncated: must stay variational (≥ FCI) and, over a few back-and-forth
     // sweeps, approach FCI — confirming real two-site truncation + convergence.
     for (int M : {4, 8, 12}) {
-        const double et = run_dmrg(fd, fd.nelec, fd.ms2, M, 4);
+        const double et = run_dmrg(fd, fd.nelec, fd.ms2, M, 4).energy;
         std::printf("two-site sweep (M=%2d, 4 sweeps) = %.10f  (dE = %+.2e)\n", M, et, et - fci);
         if (et < fci - 1e-9) {
             std::printf("  NON-VARIATIONAL!\n");

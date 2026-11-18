@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -110,6 +111,28 @@ std::vector<double> fit_noise_schedule(const std::vector<double>& noise, int n_s
 // decimation (decimate_sys_bs/decimate_env_bs); exposed for that bit-exactness test.
 DenseMatrix sector_vecs(const DenseMatrix& A, const std::vector<SZ>& qn, int M, bool lowest);
 
+// What a run produced. A frozen (measurement) run solves no bond, so its energies are NaN.
+struct RunResult {
+    // The lowest bond energy of the run (incl. ecore); a resumed run's first sweep, which solves in
+    // mixed bases, does not count unless it is the only one.
+    double energy = std::numeric_limits<double>::quiet_NaN();
+    // The largest discarded weight of the last sweep: it pairs with the energy for bond-dimension
+    // extrapolation.
+    double discarded = std::numeric_limits<double>::quiet_NaN();
+    int sweeps = 0;         // sweeps executed (< n_sweeps on early convergence)
+    bool converged = false; // the e_conv criterion was met (always false when e_conv is off)
+    // The last sweep's lowest bond energy against that of the previous sweep in the same direction
+    // (NaN without one).
+    double last_de = std::numeric_limits<double>::quiet_NaN();
+    std::vector<double> sweep_energies;     // per sweep, its lowest bond energy
+    std::vector<double> sweep_noise;        // per sweep, the noise amplitude it ran at
+    std::vector<double> last_bond_energies; // every bond energy of the last sweep, in sweep order
+    int states_kept = 0;                    // the largest number of states a decimation kept
+    // Where the final two-site state sits: bond K-2 after a forward half, bond 0 after a backward one.
+    int retained_bond = 0;
+    bool retained_fwd = false;
+};
+
 // Complementary-operator ("compop") DMRG (arXiv:2311.02854). Two-site finite sweeps; ONE sweep =
 // ONE direction (the Block2/Focus convention) — sweeps alternate forward/backward starting
 // forward, so a full round trip counts as 2 and a run may end on either chain end. Left/right
@@ -118,7 +141,7 @@ DenseMatrix sector_vecs(const DenseMatrix& A, const std::vector<SZ>& qn, int M, 
 // only target-sector blocks exist); Ψ is split by a per-sector density-matrix decimation to
 // max_bond, renormalizing the block on each side (Eqs. 15-18). A truncated warm-up (block-
 // Hamiltonian basis) seeds the right blocks. Everything is block-sparse; with opts.gpu the matvec
-// and renormalization run on the GPU. Returns the lowest sweep energy (incl. ecore).
+// and renormalization run on the GPU.
 // `keep` (optional): hand the end-of-run state (retained MPS + stored blocks/scratch) to a
 // Session instead of tearing it down — the compute-then-measure workflow (compop/session.hpp).
 struct SessionState;
@@ -134,25 +157,16 @@ struct SessionState;
 // canonical-MPS measurement. Under the A/B host-offload the environment block's spill is read back
 // per bond only when an observable needs its pairs (Needs::env_pairs).
 class BondVisitor;
-double run_dmrg(const FCIDUMP& fd,
-                int n_elec,
-                int two_sz,
-                int max_bond,
-                int n_sweeps,
-                const RunOptions& opts,
-                SessionState* keep = nullptr,
-                BondVisitor* measure = nullptr);
+RunResult run_dmrg(const FCIDUMP& fd,
+                   int n_elec,
+                   int two_sz,
+                   int max_bond,
+                   int n_sweeps,
+                   const RunOptions& opts,
+                   SessionState* keep = nullptr,
+                   BondVisitor* measure = nullptr);
 
 // Overload with the options taken from the environment (RunOptions::from_env()).
-double run_dmrg(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond, int n_sweeps);
-
-// Max discarded weight of the most recent run's LAST sweep (the truncation error that pairs
-// with the returned energy for bond-dimension extrapolation; NaN before any sweep ran).
-double compop_last_dw();
-
-// Sweeps the most recent run actually executed (< n_sweeps on early convergence) and whether
-// the e_conv criterion was met (always false when e_conv was off).
-int compop_last_sweeps();
-bool compop_last_converged();
+RunResult run_dmrg(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond, int n_sweeps);
 
 } // namespace compop

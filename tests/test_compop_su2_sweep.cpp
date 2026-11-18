@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
     // H4 triplet: SU(2) 2S=2 vs the U(1) engine with 2Sz=2, both lossless
     RunOptions o;
     o.n_threads = 1;
-    const double u1_t = run_dmrg(h4, 4, 2, 64, 2, o);
+    const double u1_t = run_dmrg(h4, 4, 2, 64, 2, o).energy;
     const SU2SweepResult s1 = run_dmrg_su2(h4, 4, 2, 64, 2);
     std::printf("  H4 S=1 lossless: SU(2) %.10f  U(1) %.10f\n", s1.energy, u1_t);
     CHECK_CLOSE(s1.energy, u1_t, 1e-9);
@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
     {
         RunOptions su2 = o;
         su2.sym = SymMode::SU2;
-        const double e = run_dmrg(h4, 4, 0, 64, 2, su2);
+        const double e = run_dmrg(h4, 4, 0, 64, 2, su2).energy;
         std::printf("  H4 S=0 production SU(2) sweep: %.10f\n", e);
         CHECK_CLOSE(e, efci, 1e-9);
         SU2SweepOptions po;
@@ -66,10 +66,10 @@ int main(int argc, char** argv) {
         RunOptions su2 = o;
         su2.sym = SymMode::SU2;
         for (const int M : {8, 64}) {
-            const double ecpu = run_dmrg(h4, 4, 0, M, 2, su2);
+            const double ecpu = run_dmrg(h4, 4, 0, M, 2, su2).energy;
             RunOptions gp = su2;
             gp.gpu = true;
-            const double egpu = run_dmrg(h4, 4, 0, M, 2, gp);
+            const double egpu = run_dmrg(h4, 4, 0, M, 2, gp).energy;
             std::printf("  H4 S=0 M=%2d: host %.10f  device %.10f\n", M, ecpu, egpu);
             CHECK_CLOSE(egpu, ecpu, 1e-9);
         }
@@ -81,7 +81,7 @@ int main(int argc, char** argv) {
         // SU(2) sweep equals the U(1) engine's; truncated sweeps are variational and monotone in
         // the multiplet count, and M = 10 (the two-orbital blocks' multiplet count) is lossless.
         const FCIDUMP li = read_fcidump(argv[3]);
-        const double u1 = run_dmrg(li, li.nelec, li.ms2, 256, 2, o);
+        const double u1 = run_dmrg(li, li.nelec, li.ms2, 256, 2, o).energy;
         const SU2SweepResult s = run_dmrg_su2(li, li.nelec, li.ms2, 256, 2);
         std::printf("  Li CAS(5,3) 2S=%d lossless: SU(2) %.10f  U(1) %.10f\n", li.ms2, s.energy, u1);
         CHECK_CLOSE(s.energy, u1, 1e-9);
@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
             RunOptions su2 = o;
             su2.sym = SymMode::SU2;
             su2.warmup_bond = M;
-            const double e = run_dmrg(li, li.nelec, li.ms2, M, 4, su2);
+            const double e = run_dmrg(li, li.nelec, li.ms2, M, 4, su2).energy;
             std::printf("  Li M=%2d production: %.10f (+%.2e)\n", M, e, e - u1);
             CHECK(e >= u1 - 1e-10);
             CHECK(e <= prev2 + 1e-10);
@@ -134,19 +134,16 @@ int main(int argc, char** argv) {
         // N2/STO-3G, truncated: the SU(2) production sweep at M multiplets against the U(1) engine
         // at a large state count. Variational, monotone in M, and converging to the U(1) energy.
         const FCIDUMP n2 = read_fcidump(argv[4]);
-        const double u1 = run_dmrg(n2, n2.nelec, n2.ms2, 200, 4, o);
+        const double u1 = run_dmrg(n2, n2.nelec, n2.ms2, 200, 4, o).energy;
         std::printf("  N2 U(1) M=200 states: %.10f\n", u1);
         double prev = 1e9;
         for (const int M : {10, 20, 40}) {
             RunOptions su2 = o;
             su2.sym = SymMode::SU2;
             su2.warmup_bond = M;
-            const double e = run_dmrg(n2, n2.nelec, n2.ms2, M, 4, su2);
-            std::printf("  N2 SU(2) M=%2d multiplets: %.10f (+%.2e vs U(1)/200)  dw %.1e\n",
-                        M,
-                        e,
-                        e - u1,
-                        compop_last_dw());
+            const RunResult r = run_dmrg(n2, n2.nelec, n2.ms2, M, 4, su2);
+            const double e = r.energy;
+            std::printf("  N2 SU(2) M=%2d multiplets: %.10f (+%.2e vs U(1)/200)  dw %.1e\n", M, e, e - u1, r.discarded);
             CHECK(e >= u1 - 1e-6);
             CHECK(e <= prev + 1e-10);
             prev = e;

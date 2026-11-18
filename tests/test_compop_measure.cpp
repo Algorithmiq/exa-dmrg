@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
     RunOptions o; // defaults: CPU path
 
     // Energy reference from the core C++ runner (the session must reproduce it exactly).
-    const double e0 = run_dmrg(fd, fd.nelec, 0, 64, 3, o);
+    const double e0 = run_dmrg(fd, fd.nelec, 0, 64, 3, o).energy;
 
     for (const bool ooc : {false, true}) { // in-RAM retention and the on-disk (pager) retention
         RunOptions so;

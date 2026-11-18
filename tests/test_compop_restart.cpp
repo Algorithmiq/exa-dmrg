@@ -143,8 +143,8 @@ int main(int argc, char** argv) {
     // M=64 is lossless for H4/STO-3G, so every run below is the exact ground state and the
     // rotation must not move it.
     const FCIDUMP h4r = rotate_fcidump(h4, givens_chain(h4.norb, 0.37));
-    const double e_fci = run_dmrg(h4, h4.nelec, 0, 64, 3, RunOptions{});
-    const double e_fci_rot = run_dmrg(h4r, h4r.nelec, 0, 64, 3, RunOptions{});
+    const double e_fci = run_dmrg(h4, h4.nelec, 0, 64, 3, RunOptions{}).energy;
+    const double e_fci_rot = run_dmrg(h4r, h4r.nelec, 0, 64, 3, RunOptions{}).energy;
     std::printf("H4 FCI: unrotated %.12f  rotated %.12f  (dE %+.2e)\n", e_fci, e_fci_rot, e_fci_rot - e_fci);
     if (std::fabs(e_fci_rot - e_fci) > 1e-9) {
         std::printf("  the rotation moved the EXACT energy — the oracle itself is broken\n");

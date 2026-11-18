@@ -94,12 +94,9 @@ inline void set_blas_threads(int n) {
 
 // Per-sweep footprint peaks fed into the profiling summary (helpers in
 // sweep_prof.hpp).
-double g_fh_peak_doubles = 0.0;                              // peak per-bond fh (dot-extended matvec
-                                                             // operators), reset/reported per sweep
-int g_bond_dav_iters = 0;                                    // last bond's Davidson iteration count (the [bondT] line)
-double g_last_dw = std::numeric_limits<double>::quiet_NaN(); // compop_last_dw()
-int g_last_sweeps = 0;         // compop_last_sweeps(): sweeps the most recent run executed
-bool g_last_converged = false; // compop_last_converged(): e_conv criterion met (false if off)
+double g_fh_peak_doubles = 0.0; // peak per-bond fh (dot-extended matvec
+                                // operators), reset/reported per sweep
+int g_bond_dav_iters = 0;       // last bond's Davidson iteration count (the [bondT] line)
 
 // COMPOP_COST_DUMP: append this bond's matvec GEMM work per term key (HTerm::cost_key) to
 // cost_r<rank>.tsv: sweep, direction, bond, key, flops. Keys -1 and -2 carry the rank's measured
@@ -1021,28 +1018,15 @@ std::vector<double> fit_noise_schedule(const std::vector<double> &noise, int n_s
     return std::vector<double>(noise.begin(), noise.begin() + static_cast<std::ptrdiff_t>(room));
 }
 
-double compop_last_dw() {
-    return g_last_dw;
-}
-int compop_last_sweeps() {
-    return g_last_sweeps;
-}
-bool compop_last_converged() {
-    return g_last_converged;
-}
-
-double run_dmrg(const FCIDUMP &fd,
-                int n_elec,
-                int two_sz,
-                int max_bond,
-                int n_sweeps,
-                const RunOptions &opts_in,
-                SessionState *keep,
-                BondVisitor *measure) {
+RunResult run_dmrg(const FCIDUMP &fd,
+                   int n_elec,
+                   int two_sz,
+                   int max_bond,
+                   int n_sweeps,
+                   const RunOptions &opts_in,
+                   SessionState *keep,
+                   BondVisitor *measure) {
     const int K = fd.norb;
-    g_last_dw = std::numeric_limits<double>::quiet_NaN();
-    g_last_sweeps = 0;
-    g_last_converged = false;
     const Integrals ints{&fd};
     // Activate the run's MPI communicator (mpi4py handle, or MPI_COMM_WORLD; a
     // 1-rank world is the serial case) and make rank 0's engine configuration
@@ -1324,12 +1308,23 @@ double run_dmrg(const FCIDUMP &fd,
         so.measure_observables = measure != nullptr; // a measuring run wants ⟨S²⟩/entropies too
         const SU2SweepResult r = run_dmrg_su2(fd, n_elec, two_sz, so, dist);
         rss_sampler_stop();
-        if (keep)
+        RunResult res;
+        res.energy = r.energy;
+        res.discarded = r.discarded;
+        res.sweeps = static_cast<int>(r.sweep_energies.size());
+        res.converged = r.converged;
+        if (res.sweeps >= 3)
+            res.last_de = r.sweep_energies.back() - r.sweep_energies[static_cast<std::size_t>(res.sweeps) - 3];
+        res.sweep_energies = r.sweep_energies;
+        res.sweep_noise.assign(r.sweep_energies.size(), 0.0);
+        res.last_bond_energies = r.bond_energies;
+        res.states_kept = r.states_kept;
+        if (keep) {
             keep->isometries_only = false;
-        g_last_dw = r.discarded;
-        g_last_sweeps = static_cast<int>(r.sweep_energies.size());
-        g_last_converged = r.converged;
-        return r.energy;
+            res.retained_bond = keep->psi_bond;
+            res.retained_fwd = keep->psi_fwd;
+        }
+        return res;
     }
     // RESUME mode: `keep` doubles as the INPUT when it already holds a retained
     // state — the run then starts from that MPS instead of the warm-up (the
@@ -2152,6 +2147,7 @@ double run_dmrg(const FCIDUMP &fd,
                   comp_shell,  use_ooc,     prof,       per_bond, Lblk,   Rblk,   ooc.get(),  formpq_ctx,
                   formpq_pout, formpq_qout, formpq_blk, g1prev,   cd_ctx, ab_ctx, g1prevBond, tim};
 
+    RunResult res;
     double best = 1e18;
     // Energy-convergence criterion (opts.e_conv > 0 = active): the run stops
     // early once the per-sweep energy (min over the sweep's bonds) moves less than
@@ -2453,9 +2449,9 @@ double run_dmrg(const FCIDUMP &fd,
         if (prof)
             take_snap(sw_a);
         sweep_dw = 0.0; // per-sweep max discarded weight (reported next to the energy)
-        // Frozen (measurement) halves solve nothing — carry the retained energy for
-        // the logs.
-        double sweep_e = frozen ? best : std::numeric_limits<double>::infinity();
+        // Frozen (measurement) halves solve nothing: no sweep energy.
+        double sweep_e = frozen ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity();
+        res.last_bond_energies.clear();
         g_fh_peak_doubles = 0.0;                     // reset the per-sweep fh peak
         g_store_dist_peak = g_store_repl_peak = 0.0; // + the block-store capacity figures
         g_store_repl_cd = g_store_repl_s = 0.0;
@@ -2537,6 +2533,7 @@ double run_dmrg(const FCIDUMP &fd,
                     sctx.grow_dir = b >= 1 ? 1 : 0;
                     const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
                     bond_e = eb;
+                    res.last_bond_energies.push_back(eb);
                     if (opts.cfg.debug && root)
                         std::fprintf(stderr, "  [E] F s=%d b=%d eb=%.10f\n", sweep, b, eb);
                     // The first resumed sweep solves in mixed bases, so its energies are not
@@ -2571,6 +2568,7 @@ double run_dmrg(const FCIDUMP &fd,
                         noise_ops(ensureL(b - 1), ns, noise_lam);
                     CsysBc[b] = decimate_sys_bs(psiBv, ML, MR, qL, max_bond, &bond_dw, ns.lambda > 0.0 ? &ns : nullptr);
                     sweep_dw = std::max(sweep_dw, bond_dw);
+                    res.states_kept = std::max(res.states_kept, CsysBc[b].keptDim);
                     rss_phase_pop();
                     if (prof) {
                         tim.decimate += now() - t0;
@@ -2813,6 +2811,7 @@ double run_dmrg(const FCIDUMP &fd,
                     sctx.grow_dir = b <= K - 3 ? -1 : 0;
                     const double eb = solve_bond(sctx, b, psiBv, qL, qR) + fd.ecore;
                     bond_e = eb;
+                    res.last_bond_energies.push_back(eb);
                     if (opts.cfg.debug && root)
                         std::fprintf(stderr, "  [E] B s=%d b=%d eb=%.10f\n", sweep, b, eb);
                     if (!(mixed_first && sweep == 0 && n_sweeps > 1)) // mixed-basis sweep — see forward
@@ -2838,6 +2837,7 @@ double run_dmrg(const FCIDUMP &fd,
                     CenvBc[b + 1] =
                         decimate_env_bs(psiBv, ML, MR, qR, max_bond, &bond_dw, ns.lambda > 0.0 ? &ns : nullptr);
                     sweep_dw = std::max(sweep_dw, bond_dw);
+                    res.states_kept = std::max(res.states_kept, CenvBc[b + 1].keptDim);
                     rss_phase_pop();
                     if (prof) {
                         tim.decimate += now() - t0;
@@ -3013,9 +3013,9 @@ double run_dmrg(const FCIDUMP &fd,
         int conv = (e_conv > 0 && sweep + 1 >= e_conv_min_sweeps && settled(sweep) && settled(sweep - 1)) ? 1 : 0;
         compop_allreduce_min(conv);
         converged = conv != 0;
-        g_last_dw = sweep_dw; // the LAST sweep's max pairs with the returned energy
-        if (prof) {           // per-half summary: ALL ranks (collectives inside); rank 0
-                              // prints the tree
+        res.discarded = sweep_dw; // the LAST sweep's max pairs with the returned energy
+        if (prof) {               // per-half summary: ALL ranks (collectives inside); rank 0
+                                  // prints the tree
             char label[64];
             // The noise amplitude is part of the label: a perturbed sweep's energy
             // and dw are not final-quality figures, and that must be visible in the
@@ -3048,7 +3048,7 @@ double run_dmrg(const FCIDUMP &fd,
             // variational energy, and nothing else in the log would explain it.
             const bool mixed_sweep = mixed_first && sweep == 0 && n_sweeps > 1;
             emit_summary(label,
-                         std::min(best, sweep_e),
+                         frozen ? std::numeric_limits<double>::quiet_NaN() : std::min(best, sweep_e),
                          sw_a,
                          sw_b,
                          sweep_dw,
@@ -3089,8 +3089,16 @@ double run_dmrg(const FCIDUMP &fd,
     }
     RssPhase _teardown("run/teardown"); // names a fault in the run's own wind-down for the crash report
     ab_ctx.release_buffer();            // the last bond's A/B window (idle through measurement otherwise)
-    g_last_sweeps = last_sweep + 1;
-    g_last_converged = converged;
+    res.energy = frozen ? std::numeric_limits<double>::quiet_NaN() : best;
+    res.sweeps = last_sweep + 1;
+    res.converged = converged;
+    res.last_de = last_de;
+    res.sweep_energies = sweep_e_hist;
+    res.sweep_noise = noise_lam_hist;
+    // The final state sits at the END of the last EXECUTED sweep (early convergence stops before
+    // n_sweeps - 1): bond K-2 after a forward half, bond 0 after a backward one.
+    res.retained_fwd = last_sweep >= 0 && ((last_sweep + dir0) % 2 == 0);
+    res.retained_bond = res.retained_fwd ? K - 2 : 0;
     if (e_conv > 0 && !converged && root) {
         if (std::isnan(last_de)) // no same-direction pair ran — no energy difference exists
             std::fprintf(stderr,
@@ -3118,7 +3126,7 @@ double run_dmrg(const FCIDUMP &fd,
                      "VmHWM %.0f MB\n",
                      last_sweep + 1,
                      T_total,
-                     best,
+                     res.energy,
                      rss_vmhwm_mb());
         if (use_ooc)
             std::fprintf(stderr,
@@ -3146,11 +3154,8 @@ double run_dmrg(const FCIDUMP &fd,
         keep->vac = vac;
         keep->isometries_only = false; // the run rebuilt the blocks — a complete state again
         keep->trial_sys = false;
-        // The final state sits at the END of the last EXECUTED sweep (early
-        // convergence stops before n_sweeps - 1): bond K-2 after a forward half,
-        // bond 0 after a backward one.
-        keep->psi_fwd = last_sweep >= 0 && ((last_sweep + dir0) % 2 == 0);
-        keep->psi_bond = keep->psi_fwd ? K - 2 : 0;
+        keep->psi_fwd = res.retained_fwd;
+        keep->psi_bond = res.retained_bond;
         const char *gtag = keep->psi_fwd ? "Gf" : "Gb";
         std::vector<DotBlockVec> &gvec = keep->psi_fwd ? guessFbv : guessBbv;
         const bool loaded = use_ooc && pager && loadGuess(gtag, keep->psi_bond, keep->psi0);
@@ -3168,7 +3173,7 @@ double run_dmrg(const FCIDUMP &fd,
         keep->ooc = std::move(ooc);
         keep->pager = std::move(pager);
     }
-    return best;
+    return res;
 }
 
 RunOptions RunOptions::from_env() {
@@ -3197,7 +3202,7 @@ RunOptions RunOptions::from_env() {
     return o;
 }
 
-double run_dmrg(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond, int n_sweeps) {
+RunResult run_dmrg(const FCIDUMP &fd, int n_elec, int two_sz, int max_bond, int n_sweeps) {
     return run_dmrg(fd, n_elec, two_sz, max_bond, n_sweeps, RunOptions::from_env());
 }
 

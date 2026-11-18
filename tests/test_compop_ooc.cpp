@@ -30,12 +30,12 @@ int main(int argc, char** argv) {
     const int M = 20, sweeps = 3;
 
     unsetenv("COMPOP_OOC");
-    const double e_mem = run_dmrg(fd, fd.nelec, fd.ms2, M, sweeps);
+    const double e_mem = run_dmrg(fd, fd.nelec, fd.ms2, M, sweeps).energy;
 
     const std::string scratch = std::filesystem::temp_directory_path().string();
     setenv("COMPOP_SCRATCH", scratch.c_str(), 1);
     setenv("COMPOP_OOC", "1", 1);
-    const double e_ooc = run_dmrg(fd, fd.nelec, fd.ms2, M, sweeps);
+    const double e_ooc = run_dmrg(fd, fd.nelec, fd.ms2, M, sweeps).energy;
 
     const double d = std::fabs(e_mem - e_ooc);
     const bool ok = (d == 0.0); // deterministic run + bit-identical block serialization → exact

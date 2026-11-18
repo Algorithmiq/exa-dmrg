@@ -258,8 +258,9 @@ private:
                         double e_conv,
                         std::vector<double> noise);
     void ensure_measured(); // the post-run forward measurement pass (see session.cpp)
-    // A run retained a state: record what it describes and the run's figures.
-    void retained_();
+    // A solving run on the retained state: records the run's figures and what the state describes,
+    // returns the energy.
+    double run(int max_bond, int n_sweeps, const RunOptions& o);
     // The measurement sweep: one extra frozen resume sweep ending forward (no bond is solved),
     // measuring each bond's Ψ against the live blocks. All cached results refresh in the same
     // sweep so they describe one state; the retained MPS is the one the sweep leaves behind.

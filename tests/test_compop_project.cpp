@@ -29,7 +29,7 @@ int main(int argc, char** argv) {
     int failures = 0;
 
     RunOptions o;
-    const double e_fci = run_dmrg(fd, fd.nelec, 0, 64, 3, o); // lossless reference
+    const double e_fci = run_dmrg(fd, fd.nelec, 0, 64, 3, o).energy; // lossless reference
     // Direct truncated reference for the down-projection to land near.
     Session ref(fd, fd.nelec, 0, RunOptions{});
     const double e_m4 = ref.compute(4, 4);

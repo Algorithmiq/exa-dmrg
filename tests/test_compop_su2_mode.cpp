@@ -63,9 +63,9 @@ int main(int argc, char** argv) {
         RunOptions g;
         g.sym = SymMode::SU2;
         g.n_threads = 1;
-        const double e_ram = run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, g);
+        const double e_ram = run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, g).energy;
         g.ooc = true;
-        const double e_ooc = run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, g);
+        const double e_ooc = run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, g).energy;
         std::printf("  su2 out of core: %.10f (in core %.10f)\n", e_ooc, e_ram);
         CHECK_CLOSE(e_ooc, e_ram, 1e-9);
         CHECK(sym_mode() == SymMode::U1);
