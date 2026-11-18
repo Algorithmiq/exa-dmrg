@@ -8,11 +8,12 @@
 #include <cmath>
 #include <cstdio>
 
-#include "compop/comm/mpi.hpp" // compop_pair_owner / allreduce — the per-element MPI distribution
+#include "compop/comm/mpi.hpp" // allreduce — the completion of the per-element MPI distribution
 #include "compop/core/blockvec.hpp"
 #include "compop/core/linalg.hpp" // blas_set_threads
-#include "compop/util/config.hpp" // rdm_verify
-#include "compop/util/cprof.hpp"  // prof_level
+#include "compop/dist/distribution.hpp"
+#include "compop/util/config.hpp" // rdm_verify, rdm_batch_mb
+#include "compop/util/profiler.hpp"
 #include "element_internal.hpp"
 
 namespace compop {
@@ -27,6 +28,10 @@ void Rdm12::enumerate(const BondContext& bond) {
     const RenormBlock& Rb = bond.R;
     const int b = bond.b;
     const int K = K_;
+    // What finish() needs of the run.
+    comm_ = bond.run.comm;
+    verify_ = bond.run.cfg.rdm_verify;
+    print_level_ = bond.run.prof.print_level();
     // MPI distribution WITHOUT completing any store: the bond assignment min(o[1], K-2) puts
     // at most ONE elementary op (replicated cre/des) on L and at most ONE stored pair op
     // (owned-share A/B) on R — so an element's only owned-share dependence is its R-side pair,
@@ -34,7 +39,8 @@ void Rdm12::enumerate(const BondContext& bond) {
     // clamp, which forces the remaining ops onto the dots — never together with an R pair.)
     // Elements touching only replicated data round-robin for load balance; finish() sums the
     // per-rank partial arrays. No cross-rank operator traffic, no completed-store RAM.
-    const int np = compop_mpi().size, rank = compop_mpi().rank;
+    const Distribution& dist = bond.run.dist;
+    const int np = dist.size(), rank = dist.rank();
     auto eval_owner = [&](std::initializer_list<std::pair<int, int>> os, long spread) {
         int mu[2];
         int nR = 0;
@@ -45,7 +51,7 @@ void Rdm12::enumerate(const BondContext& bond) {
                 ++nR;
             }
         if (nR == 2)
-            return compop_pair_owner(mu[0], mu[1]);
+            return dist.pair_owner(mu[0], mu[1]);
         return static_cast<int>(spread % np);
     };
     // Normalize per bond (as SpinEntropy and PairEntropy do): the walk-transported Ψ loses
@@ -117,7 +123,7 @@ void Rdm12::enumerate(const BondContext& bond) {
         std::array<ElemOp, 4> ops{}; // kept for the reference cross-check (no allocation)
         int nops = 0;
     };
-    const bool verify = compop_cfg().rdm_verify;
+    const bool verify = verify_;
     std::vector<ElemRec> elems;
     struct RawDemand {
         int elem, quad, lid, rid;
@@ -210,7 +216,7 @@ void Rdm12::enumerate(const BondContext& bond) {
 
     const BondView V = make_view(psi, Lb.secs, Rb.secs, rowShared);
     std::vector<double> dval(dem.size(), 0.0);
-    const bool on_device = rdm_groups_device(device_, V, scache, ccache, groups, dem, dval);
+    const bool on_device = rdm_groups_device(device_, bond.run.cfg.rdm_batch_mb, V, scache, ccache, groups, dem, dval);
     if (!on_device) {
         const int nt = omp_get_max_threads();
         // Host values are needed now: one region fetch per stubbed single-orbital operator, once
@@ -231,7 +237,7 @@ void Rdm12::enumerate(const BondContext& bond) {
         blas_set_threads(nt);
     }
 
-    if (prof_level() >= 3) // rank-0 quantity, and no collective here — see finish()
+    if (print_level_ >= 3) // rank-0 quantity, and no collective here — see finish()
         std::fprintf(stderr,
                      "    [rdm] b=%d: %zu groups · %zu demands · %s · shared side %s\n",
                      b,
@@ -267,7 +273,7 @@ void Rdm12::enumerate(const BondContext& bond) {
                      "    [rdm-verify] b=%d rank %d: max |grouped - reference| = %.3e over %zu "
                      "elements (max |reference| = %.3e)\n",
                      b,
-                     compop_mpi().rank,
+                     comm_.rank,
                      mx,
                      elems.size(),
                      ref_mx);
@@ -276,15 +282,15 @@ void Rdm12::enumerate(const BondContext& bond) {
 }
 
 void Rdm12::finish() {
-    sink_.finish();
+    sink_.finish(comm_);
     { // What the pass cost: groups are wavefunction traversals, demands are small traces, and
         // the fetches are the operators pulled out of the device region. The collective is
         // UNCONDITIONAL: the profiling level is a rank-0 quantity (prof_set_level), so gating a
         // collective on it hangs the run.
         double tot[4] = {group_n_, demand_n_, fetch_n_, fetch_doubles_};
-        if (compop_mpi().size > 1)
+        if (comm_.size > 1)
             compop_allreduce_sum(tot, 4);
-        if (prof_level() >= 3 && compop_mpi().rank == 0)
+        if (print_level_ >= 3 && comm_.root())
             std::fprintf(stderr,
                          "    [rdm] %.0f groups · %.0f demands (%.1f per group) · %.0f operators fetched "
                          "from the device region (%.2f GB) — all ranks\n",
@@ -294,9 +300,9 @@ void Rdm12::finish() {
                          tot[2],
                          tot[3] * 8 / 1073741824.0);
     }
-    if (compop_cfg().rdm_verify) { // config: rank-uniform, so the collective is safe to gate on it
+    if (verify_) { // config: rank-uniform, so the collective is safe to gate on it
         double v = verify_max_;
-        if (compop_mpi().size > 1)
+        if (comm_.size > 1)
             compop_allreduce_max_doubles(&v, 1);
         res_.verify_max_dev = v;
     }

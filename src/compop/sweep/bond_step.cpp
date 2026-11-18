@@ -370,7 +370,8 @@ void BondStep::bond(const Mirror& m, int b) {
     ops_.end_bond();
 }
 
-void run_sweeps(BondStep& step,
+void run_sweeps(const RunContext& ctx,
+                BondStep& step,
                 SymmetryOps& ops,
                 SweepRun& run,
                 const NoiseSchedule& noise,
@@ -382,9 +383,9 @@ void run_sweeps(BondStep& step,
     for (int sweep = 0; sweep < n_sweeps; ++sweep) {
         // Per-sweep Davidson threshold: the leading dav_warm_sweeps sweeps run at the looser
         // dav_rtol_warm (opt-in; 0 = off), the rest at dav_rtol.
-        const double dav_rtol = (compop_cfg().dav_rtol_warm > 0 && sweep < compop_cfg().dav_warm_sweeps)
-                                    ? compop_cfg().dav_rtol_warm
-                                    : compop_cfg().dav_rtol;
+        const Config& cfg = ctx.cfg;
+        const double dav_rtol =
+            (cfg.dav_rtol_warm > 0 && sweep < cfg.dav_warm_sweeps) ? cfg.dav_rtol_warm : cfg.dav_rtol;
         run.begin_sweep(sweep);
         // ONE HALF-SWEEP per iteration, alternating direction (even = forward for a fresh run; dir0
         // flips a resumed run) — the Block2/Focus sweep-counting convention. Each half visits every

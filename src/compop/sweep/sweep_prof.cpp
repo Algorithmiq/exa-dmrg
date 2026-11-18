@@ -16,7 +16,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/comm/commledger.hpp" // comm_ledger_report — the per-collective communication table
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp"        // compop_mpi / compop_gather_double / compop_allreduce_sum (per-rank summary)
+#include "compop/comm/mpi.hpp"        // compop_gather_double / compop_allreduce_sum (per-rank summary)
 #include "compop/matvec/executor.hpp" // gpu_bs_*_peak_bytes, gpu_comp_gemm_flops
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
@@ -615,7 +615,7 @@ void prof_emit_summary(const RunContext &ctx,
     // costs this sweep at the consumer (incl. its ooc-wait). The GB figure is the P/Q data kept
     // OUT of every block store — what storing P/Q would write/read per sweep through the
     // serializer, the OOC scratch and the save/load queues instead.
-    if (prof_level() >= 2 && b_fpq > 0.05)
+    if (ctx.prof.print_level() >= 2 && b_fpq > 0.05)
         std::fprintf(stderr,
                      "      [pqform] P/Q-never-stored price this sweep: %.1f s forming "
                      "· avoided ~%.1f GB of stored P/Q (disk + OOC traffic)\n",
@@ -914,7 +914,7 @@ void sweep_vram2_note(const RunContext &ctx, const double mb[9]) {
 }
 
 void arrival_reset(const RunContext &ctx) {
-    if (!cprof_on() || ctx.comm.size <= 1)
+    if (!ctx.prof.on() || ctx.comm.size <= 1)
         return;
     ArrivalProbe &a = ctx.prof.arrival;
     a.last = cprof_now();
@@ -930,7 +930,7 @@ void arrival_mark(const RunContext &ctx, int step) {
     a.last = t;
 }
 void arrival_settle(const RunContext &ctx) {
-    if (!cprof_on() || ctx.comm.size <= 1)
+    if (!ctx.prof.on() || ctx.comm.size <= 1)
         return;
     ArrivalProbe &a = ctx.prof.arrival;
     const bool open = a.last >= 0.0;

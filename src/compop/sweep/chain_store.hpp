@@ -118,6 +118,7 @@ public:
 private:
     std::size_t ab_owned_doubles(const RenormBlock& X) const;
 
+    const RunContext& ctx_;
     int K_;
     bool use_ooc_, ab_off_, ab_device_, prof_;
     SweepTimers& tim_;

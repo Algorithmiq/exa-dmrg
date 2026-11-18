@@ -431,7 +431,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     auto cd_grow_window_open = [&](RenormBlock &X, bool sysSide, int p) {
         if (use_gpu && compop_cd_device_mode()) {
             if (compop_cd_prepare(sysSide ? &X : nullptr, sysSide ? nullptr : &X, &X, p, cd_ctx))
-                compop_cd_stream_run(static_cast<std::size_t>(std::max(1L, compop_cfg().cd_stream_slice)),
+                compop_cd_stream_run(static_cast<std::size_t>(std::max(1L, ctx.cfg.cd_stream_slice)),
                                      [](const double *, std::size_t, std::size_t) {});
             else
                 compop_hydrate_cd_wait();
@@ -614,7 +614,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     step_cfg.max_bond = max_bond;
     step_cfg.n_sweeps = n_sweeps;
     BondStep step(ctx, step_cfg, BondRules(), ops, hooks, &store, &ckpt, &res, measure);
-    run_sweeps(step, ops, hooks, noise, K, n_sweeps, dir0, frozen, measure != nullptr);
+    run_sweeps(ctx, step, ops, hooks, noise, K, n_sweeps, dir0, frozen, measure != nullptr);
     RssPhase _teardown("run/teardown"); // names a fault in the run's own wind-down for the crash report
     store.ab_ctx().release_buffer();    // the last bond's A/B window (idle through measurement otherwise)
     conv.fill(res);

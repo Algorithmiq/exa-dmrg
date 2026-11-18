@@ -50,8 +50,8 @@ void agree_on(Checks&& checks) {
 // Make rank 0's integrals every rank's. Each rank derives its own, and those differ in the last
 // bits under threaded integral transforms, or by more when ranks disagree about the orbitals. The
 // active space and the target are checked to agree first. Collective; nothing at one rank.
-void share_integrals(FCIDUMP& fd, int n_elec, int two_sz) {
-    if (compop_mpi().size <= 1)
+void share_integrals(const Comm& comm, FCIDUMP& fd, int n_elec, int two_sz) {
+    if (comm.size <= 1)
         return;
     struct Shape {
         long long norb, uhf, n_elec, two_sz, h1a, h1b, h2aa, h2ab, h2bb;
@@ -76,7 +76,7 @@ void share_integrals(FCIDUMP& fd, int n_elec, int two_sz) {
                    + std::to_string(x.h1a) + "/" + std::to_string(x.h1b) + "/" + std::to_string(x.h2aa) + "/"
                    + std::to_string(x.h2ab) + "/" + std::to_string(x.h2bb);
         };
-        throw std::invalid_argument("MPI rank " + std::to_string(compop_mpi().rank)
+        throw std::invalid_argument("MPI rank " + std::to_string(comm.rank)
                                     + " disagrees with rank 0 about the active space (" + show(mine) + " here, "
                                     + show(root)
                                     + " on rank 0). The ranks are not solving the same active space, which the "
@@ -89,8 +89,8 @@ void share_integrals(FCIDUMP& fd, int n_elec, int two_sz) {
 }
 
 // Make rank 0's reordering options every rank's: they decide whether a probe solve runs.
-void share_reorder(ReorderOptions& r, SymMode& sym) {
-    if (compop_mpi().size <= 1)
+void share_reorder(const Comm& comm, ReorderOptions& r, SymMode& sym) {
+    if (comm.size <= 1)
         return;
     struct Pod {
         ReorderMode mode;
@@ -116,10 +116,10 @@ Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts)
       opts_(std::move(opts)),
       n_elec_(n_elec),
       two_sz_(two_sz),
+      comm_(compop_mpi_set(opts_.comm_f)),
       dw_(std::numeric_limits<double>::quiet_NaN()) {
-    compop_mpi_set(opts_.comm_f);
-    share_integrals(fd_, n_elec_, two_sz_);
-    share_reorder(opts_.reorder, opts_.sym);
+    share_integrals(comm_, fd_, n_elec_, two_sz_);
+    share_reorder(comm_, opts_.reorder, opts_.sym);
     init_order();
 }
 
@@ -128,8 +128,8 @@ Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared)
       opts_(std::move(opts)),
       n_elec_(n_elec),
       two_sz_(two_sz),
+      comm_(compop_mpi_set(opts_.comm_f)),
       dw_(std::numeric_limits<double>::quiet_NaN()) {
-    compop_mpi_set(opts_.comm_f);
     init_order();
 }
 
@@ -139,7 +139,7 @@ void Session::init_order() {
     order_fixed_ = true;
     // The options are rank 0's on every rank, so these throw on every rank alike.
     const ReorderOptions& r = opts_.reorder;
-    const bool root = compop_mpi().rank == 0;
+    const bool root = comm_.root();
     if (r.mode == ReorderMode::FiedlerMi && opts_.sym == SymMode::SU2)
         throw std::invalid_argument("Session: reorder='fiedler-mi' needs the two-orbital mutual information, "
                                     "which the SU(2) mode does not have; use 'fiedler' or an explicit order");
@@ -202,7 +202,7 @@ void Session::resolve_order(int max_bond, int warmup_bond, std::vector<double> n
     po.reorder = ReorderOptions();
     po.site_order.clear();
     po.checkpoint_dir.clear();
-    if (compop_mpi().rank == 0 && opts_.profiling >= 1)
+    if (comm_.root() && opts_.profiling >= 1)
         std::fprintf(stderr, "[compop] reorder: probe solve at max_bond = %d for the mutual information\n", bond);
     std::vector<double> mi;
     {
@@ -217,7 +217,7 @@ void Session::resolve_order(int max_bond, int warmup_bond, std::vector<double> n
         mi = probe.mutual_information(false);
         probe.cleanup();
     }
-    set_order(compop_mpi().rank == 0 ? fiedler_order(mi, fd_.norb) : std::vector<int>());
+    set_order(comm_.root() ? fiedler_order(mi, fd_.norb) : std::vector<int>());
 }
 
 double Session::compute(int max_bond,
@@ -279,7 +279,7 @@ double Session::restart(FCIDUMP fd,
         if (fd.uhf != fd_.uhf)
             throw std::runtime_error("Session: restart cannot switch between restricted and unrestricted integrals");
     });
-    share_integrals(fd, n_elec_, two_sz_);
+    share_integrals(comm_, fd, n_elec_, two_sz_);
     if (!order_.empty())
         permute_orbitals(fd, order_);
     // The retained observables describe the OLD Hamiltonian's state — drop them before the state
@@ -388,7 +388,7 @@ double Session::trial_mps(const state::Mps& chain,
     // disagree build different block structures and the per-Davidson-iteration Allreduce then
     // sums partial σ of different operators. Checksum and compare against rank 0 rather than
     // broadcast — this is a caller bug (each rank converted its own CI vector).
-    if (compop_mpi().size > 1) {
+    if (comm_.size > 1) {
         double sum = static_cast<double>(chain.gauge);
         for (int k = 0; k < K; ++k) { // fixed traversal: a deterministic summation order
             for (const state::SiteBlock& b : chain.sites[static_cast<std::size_t>(k)]) {
@@ -461,7 +461,7 @@ void Session::save_isometries(const std::string& dir) const {
         throw std::runtime_error("Session: save_isometries is not available in SU(2) mode yet");
     if (!st_.valid())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
-    Checkpointer::save_retained(dir, st_, order_);
+    Checkpointer::save_retained(dir, st_, order_, comm_);
 }
 
 double Session::trial_isometries(const std::string& dir,

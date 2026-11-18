@@ -24,10 +24,11 @@
 #include <stdexcept>
 #include <utility>
 
-#include "compop/comm/mpi.hpp"      // compop_mpi / compop_allreduce_sum — partial completion
+#include "compop/comm/mpi.hpp"      // compop_allreduce_sum — partial completion
 #include "compop/core/blockvec.hpp" // DotBlockVec — the two-site wavefunction
 #include "compop/core/site.hpp"
-#include "compop/util/cprof.hpp" // prof_level — the full per-orbital entropy list at profiling>=1
+#include "compop/dist/distribution.hpp"
+#include "compop/util/profiler.hpp" // the full per-orbital entropy list at profiling>=1
 
 namespace compop {
 
@@ -69,6 +70,8 @@ SpinEntropy::SpinEntropy(int K, bool uhf) : K_(K), uhf_(uhf) {
 }
 
 void SpinEntropy::enumerate(const BondContext& bond) {
+    comm_ = bond.run.comm; // what finish() needs of the run
+    print_level_ = bond.run.prof.print_level();
     const DotBlockVec& psi = bond.psi;
     const RenormBlock& Lb = bond.L;
     const int b = bond.b;
@@ -132,8 +135,8 @@ void SpinEntropy::enumerate(const BondContext& bond) {
     // no-op), but the INIT single-orbital blocks are replicated on every rank — without the
     // gate their B_ii would enter the allreduced sum once per rank (an np-fold over-count of
     // the pairs anchored on them). Mirrors Rdm12's eval_owner.
-    const int np_ = compop_mpi().size, rk_ = compop_mpi().rank;
-    auto owned = [&](int mi, int mj) { return np_ == 1 || compop_pair_owner(mi, mj) == rk_; };
+    const Distribution& dist = bond.run.dist;
+    auto owned = [&](int mi, int mj) { return !dist.distributed() || dist.pair_owner(mi, mj) == dist.rank(); };
     for (int i : Lb.e.orbs) {
         if (owned(2 * i, 2 * i)) // +½ n_↑  (spin 0 = α by the site-operator convention)
             addB(SzL, {i, i, 0, 0}, 0.5);
@@ -191,8 +194,8 @@ void SpinEntropy::enumerate(const BondContext& bond) {
             }
     };
 
-    // Centre-site-only contributions — counted once globally (rank 0).
-    if (compop_mpi().rank == 0) {
+    // Centre-site-only contributions — counted once globally.
+    if (dist.replicated_owner() == dist.rank()) {
         term(nullptr, d.id, d.s2, 1.0); // single-orbital S² of c2 = b+1
         if (b == 0)
             term(nullptr, d.s2, d.id, 1.0); // orbital 0 only ever sits at c1 of bond 0
@@ -239,7 +242,7 @@ void SpinEntropy::finish() {
         res_.spin_orbital_entropy[static_cast<std::size_t>(i) * 2 + 0] = binary_entropy(pa);
         res_.spin_orbital_entropy[static_cast<std::size_t>(i) * 2 + 1] = binary_entropy(pb);
     }
-    if (compop_mpi().rank != 0)
+    if (!comm_.root())
         return;
     const double S = 0.5 * (std::sqrt(std::max(0.0, 1.0 + 4.0 * s2_)) - 1.0);
     std::fprintf(stderr,
@@ -268,7 +271,7 @@ void SpinEntropy::finish() {
                  mx,
                  mxi,
                  stot);
-    if (prof_level() >= 1) { // the full per-site list (wrapped, 16 per line)
+    if (print_level_ >= 1) { // the full per-site list (wrapped, 16 per line)
         std::fprintf(stderr, "[compop] S1 by site =");
         for (int i = 0; i < K_; ++i)
             std::fprintf(stderr,

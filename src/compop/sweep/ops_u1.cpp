@@ -220,9 +220,9 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
         // Count OWNED pairs only, so the cross-rank sum in the [pqform] line counts each pair ONCE:
         // the resident owned-only path holds only owned pairs, but the CPU path and the
         // non-resident GPU fallback replicate the completed P/Q on every rank.
-        const int rank = compop_mpi().rank;
+        const int rank = dist_.rank();
         auto owned = [&](const std::array<int, 4>& k) {
-            return compop_pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]) == rank;
+            return dist_.pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]) == rank;
         };
         std::size_t d = 0; // VIRTUAL doubles — resident-mode diag shells count their full block
         for (const auto& kv : X.P.m)
@@ -278,7 +278,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         gpu_res_release_buffers();
         gpu_region_scratch_trim(std::size_t(4) << 30);
     }
-    if (use_gpu_ && !(compop_cfg().poison_foreign & 16)) {
+    if (use_gpu_ && !(ctx_.cfg.poison_foreign & 16)) {
         if (compop_cd_device_mode()) {
             const RenormBlock* Lp = (b == 0) ? nullptr : &ensure_l(b - 1);
             const RenormBlock* Rp = (b == K_ - 2) ? nullptr : &ensure_r(b + 2);
@@ -479,8 +479,8 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         // it SURVIVES the solve — under the release policy the matvec ctor frees it right after
         // copying its operands, and reserving it anyway would leave that VRAM idle for the bond.
         const std::size_t cd_b = cd_ctx_.resident_bytes();
-        const bool cd_freed = compop_mpi().size > 1 && compop_cfg().cd_release != 0 && cd_b
-                              && (compop_cfg().cd_release == 1 || cd_b * 8 >= gpu_total_vram_bytes());
+        const bool cd_freed = ctx_.comm.size > 1 && ctx_.cfg.cd_release != 0 && cd_b
+                              && (ctx_.cfg.cd_release == 1 || cd_b * 8 >= gpu_total_vram_bytes());
         gpu_bs_set_external_resident_bytes(formpq_qout_.resident_bytes() + formpq_pout_.resident_bytes()
                                            + formpq_ctx_.resident_bytes() + (cd_freed ? 0 : cd_b)
                                            + store_.ab_ctx().resident_bytes() + (g1ok ? g1ok->resident_bytes() : 0)
@@ -544,7 +544,7 @@ double U1Ops::solve(int b, DotBlockVec& psi) {
     {
         U1Matvec& plan = built_->plan;
         const double tm0 = prof_ ? steady_now() : 0;
-        const bool rss_trace = std::getenv("COMPOP_RSS_TRACE") && compop_mpi().rank == 0;
+        const bool rss_trace = std::getenv("COMPOP_RSS_TRACE") && ctx_.comm.root();
         auto rmb = [](const DotBlockVec& v) { return dbv_doubles(v) * 8.0 / 1048576.0; };
         // in-use = live malloc bytes, retained = freed but kept in the arenas; mmap'd big blocks
         // show in neither.
@@ -557,12 +557,11 @@ double U1Ops::solve(int b, DotBlockVec& psi) {
         rss_phase_push("davidson"); // diagonal + Krylov solve (the device plan build lands inside)
         DotBlockVec dvDiag = plan.diagonal();
         if (use_gpu_)
-            forecast_.add(MemTag::Davidson,
-                          dav_device_bytes(std::max(compop_cfg().dav_maxdim, 8),
-                                           static_cast<int>(dvDiag.stored()),
-                                           compop_mpi().size),
-                          MemPhase::Davidson,
-                          MemPhase::Davidson);
+            forecast_.add(
+                MemTag::Davidson,
+                dav_device_bytes(std::max(ctx_.cfg.dav_maxdim, 8), static_cast<int>(dvDiag.stored()), ctx_.comm.size),
+                MemPhase::Davidson,
+                MemPhase::Davidson);
         // Multi-rank: the diagonal is term-sliced like the matvec; the bond solve completes it. Its
         // block structure is rank-uniform already, so canonicalizing the guess needs no completion.
         if (rss_trace)
@@ -577,7 +576,7 @@ double U1Ops::solve(int b, DotBlockVec& psi) {
         const double seed_n1 = norm(psi);
         if (seed_n1 > 0.0 && seed_n1 < 1e-8)
             scal(psi, 0.0);
-        if (opts_.cfg.debug && compop_mpi().rank == 0 && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
+        if (opts_.cfg.debug && ctx_.comm.root() && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
             std::fprintf(stderr, "  [SEED-DROP] b=%d guess norm %.3e -> %.3e (stale layout)\n", b, seed_n0, seed_n1);
         // Perturbative guess jitter (noise.hpp); cfg.noise_jitter = 0 leaves the guess alone.
         noise_jitter(psi, opts_.cfg.noise_jitter != 0 ? noise_lam_ : 0.0, seed_n1, b, noise_seed_);
@@ -645,7 +644,7 @@ BlockC U1Ops::decimate(int b, bool sys, const DotBlockVec& psi, const BondShape&
     const int MR = (int)s.env_labels.size() / rules().n_dot_states;
     NoiseSource ns;
     if (lam > 0.0)
-        noise_channels(sys ? ensure_l(b - 1) : ensure_r(b + 2), ns, lam);
+        noise_channels(sys ? ensure_l(b - 1) : ensure_r(b + 2), dist_, ns, lam);
     return sys ? decimate_sys_bs(psi, ML, MR, s.sys_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr)
                : decimate_env_bs(psi, ML, MR, s.env_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr);
 }
@@ -779,7 +778,7 @@ void U1Ops::measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondV
     {
         RssPhase _mb("measure/bond");
         ctx_.mem.phase(MemPhase::Measure);
-        visit.bond(BondContext{psi, Lb, Rb, b, cs, l_dev ? g1prev_ : nullptr});
+        visit.bond(BondContext{ctx_, psi, Lb, Rb, b, cs, l_dev ? g1prev_ : nullptr});
     } // named for the crash report
     if (b <= K_ - 3)
         store_.free_r(b + 2); // deferred from the post-solve point

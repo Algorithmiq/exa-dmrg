@@ -10,6 +10,7 @@
 
 #include "compop/comm/mpi.hpp"
 #include "compop/core/coupled.hpp" // n_dot_pairs
+#include "compop/dist/distribution.hpp"
 #include "compop/sweep/driver.hpp" // fit_noise_schedule
 
 namespace compop {
@@ -79,27 +80,27 @@ std::string NoiseSchedule::label(int sweep, int n_sweeps, bool fwd, double lam, 
     return label;
 }
 
-void noise_channels(const RenormBlock& X, NoiseSource& ns, double lam) {
+void noise_channels(const RenormBlock& X, const Distribution& dist, NoiseSource& ns, double lam) {
     ns.secs = &X.secs;
     ns.lambda = lam;
-    const int rank = compop_mpi().rank;
+    const int rank = dist.rank();
     for (std::size_t a2 = 0; a2 < X.cre.size(); ++a2)
         for (int sp = 0; sp < 2; ++sp) {
-            if (compop_s_term_owner(X.e.orbs[a2], sp) != rank)
+            if (dist.s_key_owner(X.e.orbs[a2], sp) != rank)
                 continue;
             ns.ops.push_back(&X.cre[a2][sp]);
             ns.ops.push_back(&X.des[a2][sp]);
         }
     for (const auto& kv : X.S.m)
-        if (compop_s_term_owner(kv.first[0], kv.first[1]) == rank)
+        if (dist.s_key_owner(kv.first[0], kv.first[1]) == rank)
             ns.ops.push_back(&kv.second);
     for (const auto& kv : X.A.m)
-        if (compop_pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]) == rank)
+        if (dist.pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]) == rank)
             ns.ops.push_back(&kv.second);
     for (const auto& kv : X.B.m)
-        if (compop_pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]) == rank)
+        if (dist.pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]) == rank)
             ns.ops.push_back(&kv.second);
-    if (rank == 0)
+    if (dist.replicated_owner() == rank)
         ns.ops.push_back(&X.H);
 }
 

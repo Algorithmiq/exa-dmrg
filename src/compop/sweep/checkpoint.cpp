@@ -39,8 +39,11 @@ void Checkpointer::half_done(bool fwd, ChainStore& store) const {
                      steady_now() - t);
 }
 
-void Checkpointer::save_retained(const std::string& dir, const RetainedState& st, const std::vector<int>& order) {
-    if (compop_mpi().rank != 0)
+void Checkpointer::save_retained(const std::string& dir,
+                                 const RetainedState& st,
+                                 const std::vector<int>& order,
+                                 const Comm& comm) {
+    if (!comm.root())
         return;
     const ChainManifest m{SymMode::U1, st.K, SZ{st.n_elec, st.two_sz}, /*sys=*/false, order};
     write_isometry_dir(dir, m, [&st](int k) {

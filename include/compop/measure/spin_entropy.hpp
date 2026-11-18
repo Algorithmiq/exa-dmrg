@@ -27,6 +27,7 @@
 #include <array>
 #include <vector>
 
+#include "compop/comm/mpi.hpp"
 #include "compop/measure/observable.hpp"
 #include "compop/store/renorm_block.hpp" // RenormBlock
 
@@ -64,6 +65,8 @@ private:
     int K_;
     bool uhf_ = false;                     // UHF integrals → log the same-spatial-basis caveat next to ⟨S²⟩
     double s2_ = 0.0;                      // this rank's ⟨S²⟩ partial
+    Comm comm_;                            // the communicator of the run that visited the bonds
+    int print_level_ = 0;                  // the level this rank of that run prints at
     std::vector<std::array<double, 4>> p_; // per-orbital dot-state probabilities (replicated)
     Measurements res_;
 };

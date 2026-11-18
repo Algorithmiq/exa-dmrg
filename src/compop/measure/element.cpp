@@ -18,7 +18,6 @@
 #include "compop/core/linalg.hpp"
 #include "compop/core/site.hpp"
 #include "compop/store/residency.hpp"
-#include "compop/util/config.hpp" // rdm_batch_mb — the device batch budget
 #include "compop/util/cprof.hpp"
 #include "element_internal.hpp"
 
@@ -549,6 +548,7 @@ void run_device_batch(const DeviceBatch& bt, const GpuBondCtx& ctx, std::vector<
 } // namespace
 
 bool rdm_groups_device(bool device,
+                       long batch_mb,
                        const BondView& V,
                        const SideCache& scache,
                        const SideCache& ccache,
@@ -607,8 +607,8 @@ bool rdm_groups_device(bool device,
     for (const int n : upsz)
         need += static_cast<std::size_t>(n);
     const std::size_t free_b = gpu_free_vram_bytes();
-    const std::size_t budget = compop_cfg().rdm_batch_mb > 0
-                                   ? static_cast<std::size_t>(compop_cfg().rdm_batch_mb) << 20
+    const std::size_t budget = batch_mb > 0
+                                   ? static_cast<std::size_t>(batch_mb) << 20
                                    : std::max<std::size_t>(64u << 20, std::min<std::size_t>(1u << 30, free_b / 4));
     if ((need * sizeof(double) + 2 * budget) * 4 > free_b * 3)
         return false;

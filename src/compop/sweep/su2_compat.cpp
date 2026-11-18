@@ -73,8 +73,7 @@ struct SectionMeter {
             peak = b;
     }
     // Collective: every rank contributes its peaks, rank 0 prints.
-    void summary(const char* label) const {
-        const auto& mpi = compop_mpi();
+    void summary(const Comm& mpi, const char* label) const {
         const double mb = 1.0 / 1048576.0, d2mb = 8.0 * mb;
         const RbB& L = peak.L;
         const RbB& R = peak.R;
@@ -253,7 +252,7 @@ void Su2Compat::start() {
         }
     }
     if (summary_)
-        meter_->summary("Warm-up");
+        meter_->summary(ctx_.comm, "Warm-up");
 }
 
 RunResult Su2Compat::run() {
@@ -279,12 +278,12 @@ RunResult Su2Compat::run() {
         bt.prediction_error = &test_->prediction_error;
     }
     BondStep step(ctx_, cfg, rules(), *ops_, *this, nullptr, nullptr, nullptr, nullptr, bt);
-    run_sweeps(step, *ops_, *this, noise_, K_, n_sweeps_, /*dir0=*/0, /*frozen=*/false, /*measure=*/false);
+    run_sweeps(ctx_, step, *ops_, *this, noise_, K_, n_sweeps_, /*dir0=*/0, /*frozen=*/false, /*measure=*/false);
     if (measure_)
         measurement_pass();
     if (verbose_) {
         std::fprintf(stderr, "[compop] SU(2) run: host peak VmHWM %.0f MB\n", rss_vmhwm_mb());
-        if (cprof_on())
+        if (ctx_.prof.on())
             cprof_print(); // the phase buckets of this run, descending
     }
     if (keep_)
@@ -382,7 +381,7 @@ bool Su2Compat::end_sweep(int sweep, bool fwd, double /*lam*/, double dw) {
     if (summary_) {
         char label[64];
         std::snprintf(label, sizeof label, "Sweep %d/%d (%s)", sweep + 1, n_sweeps_, fwd ? "forward" : "backward");
-        meter_->summary(label);
+        meter_->summary(ctx_.comm, label);
         sweep_ledger_phase_report(ctx_);
     }
     // Each direction against its own predecessor, and BOTH must have settled — consecutive halves
@@ -452,7 +451,7 @@ void Su2Compat::measurement_pass() {
             psi = std::move(g);
         CProfScope _tu("su2/uncouple+measure");
         const AbelianBond ab = abelian_view(psi, h.cbL, h.cbR, Lb, Rb, target);
-        visit_abelian(visit, ab, b);
+        visit_abelian(ctx_, visit, ab, b);
         last_psi = psi;
         last_bond = b;
         g = DotBlockVec();
@@ -476,7 +475,7 @@ void Su2Compat::measurement_pass() {
         ops.end_bond();
     }
     if (summary_)
-        meter_->summary("Measurement pass");
+        meter_->summary(ctx_.comm, "Measurement pass");
     psi_last_ = std::move(last_psi);
     psi_bond_ = last_bond;
     finish_abelian({&meas}); // the caller's observables finish with the caller

@@ -9,6 +9,7 @@
 
 #include <vector>
 
+#include "compop/comm/mpi.hpp"
 #include "compop/measure/element.hpp"
 #include "compop/measure/observable.hpp"
 #include "compop/measure/sink.hpp"
@@ -60,6 +61,11 @@ private:
     double group_n_ = 0.0, demand_n_ = 0.0;
     double verify_max_ = 0.0; // cross-check: worst |grouped - reference| so far (this rank)
     bool device_ = false;
+    // Of the run that visited the bonds: its communicator, the cross-check switch (config
+    // rdm_verify) and the level this rank prints at.
+    Comm comm_;
+    bool verify_ = false;
+    int print_level_ = 0;
     // The elements in the natural convention; only those with (p,q,r,s) ≤ the hermitian mirror
     // (s,r,q,p) are evaluated, the sink fills the rest (real wavefunction).
     DenseSink sink_;

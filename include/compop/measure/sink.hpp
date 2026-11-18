@@ -6,6 +6,7 @@
 
 namespace compop {
 
+struct Comm;
 struct RdmResults;
 
 // Receives the elements in the natural convention
@@ -19,8 +20,8 @@ public:
     virtual void put2(int c, int p, int q, int r, int s, double v) = 0;
     // Host memory the sink holds on this rank.
     virtual std::size_t output_bytes() const = 0;
-    // Completes the elements across ranks. Collective.
-    virtual void finish() = 0;
+    // Completes the elements across the ranks of `comm`. Collective.
+    virtual void finish(const Comm& comm) = 0;
 };
 
 // The full K² and K⁴ arrays on every rank: finish() sums the per-rank partials and fills the
@@ -31,7 +32,7 @@ public:
     void put1(int spin, int p, int q, double v) override;
     void put2(int c, int p, int q, int r, int s, double v) override;
     std::size_t output_bytes() const override;
-    void finish() override;
+    void finish(const Comm& comm) override;
     // K and the dm arrays of `res`, after finish().
     void results(RdmResults& res) const;
 

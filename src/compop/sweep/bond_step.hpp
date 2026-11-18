@@ -124,7 +124,8 @@ private:
 // The sweeps of a run: half sweeps alternating from the direction of dir0 (0: forward first),
 // each through `step`, the sweep's Davidson threshold and noise amplitude handed to the ops, until
 // n_sweeps or until `run` stops it. The measurement visit runs on the last sweep, a forward half.
-void run_sweeps(BondStep& step,
+void run_sweeps(const RunContext& ctx,
+                BondStep& step,
                 SymmetryOps& ops,
                 SweepRun& run,
                 const NoiseSchedule& noise,

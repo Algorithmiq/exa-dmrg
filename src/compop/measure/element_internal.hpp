@@ -133,9 +133,11 @@ struct GroupScratch {
 // Device execution of the same groups. The wavefunction is uploaded once per bond and referenced,
 // the shared-side operators resolve in their own device regions, T and W are batched products in
 // the resident pool, and the small traces run as one reduction per batch — so nothing but the
-// per-demand scalars crosses the link. Returns false when the path is off or the device is absent,
+// per-demand scalars crosses the link. batch_mb: the device budget of a batch (config rdm_batch_mb;
+// ≤ 0: from the free device memory). Returns false when the path is off or the device is absent,
 // and the caller then runs the host evaluator (the reference for this path).
 bool rdm_groups_device(bool device,
+                       long batch_mb,
                        const BondView& V,
                        const SideCache& scache,
                        const SideCache& ccache,

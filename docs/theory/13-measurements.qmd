@@ -78,7 +78,8 @@ The frozen transport lives in the bond step
 a run with a `BondVisitor` skips the solve (`U1Ops::shape_of` supplies the superblock sector
 lists), crosses the untruncated chain edges with identity isometries, and hands every bond to
 the visitor once after the decimation, with both blocks live. The visitor passes a
-`BondContext` to each `Observable` (`needs()`, `enumerate()`, `finish()`;
+`BondContext`, which also carries the run's context (its communicator, distribution and
+configuration), to each `Observable` (`needs()`, `enumerate()`, `finish()`;
 [`include/compop/measure/observable.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/measure/observable.hpp)),
 and `Needs::env_pairs` decides whether the environment block's pairs are read back. Under the A/B offload a stubbed
 block is read where the solve reads it: the environment block's pairs in the A/B device

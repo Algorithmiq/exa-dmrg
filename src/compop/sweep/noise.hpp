@@ -8,6 +8,7 @@
 
 #include "compop/core/blockvec.hpp"
 #include "compop/decimate/renorm_bs.hpp"
+#include "compop/dist/distribution.hpp"
 #include "compop/store/renorm_block.hpp"
 
 namespace compop {
@@ -40,9 +41,9 @@ private:
 
 // The noise channels of the block a decimation consumes (see NoiseSource): this rank's owned
 // operators of X — the integral-weighted S and pair A/B carry H's structure, cre/des open the
-// ±1-particle sectors, H the rotations within a sector. The owner keys match the stores'
+// ±1-particle sectors, H the rotations within a sector. The owner keys are the stores'
 // distribution, so under distribution exactly the entries with complete local values are taken.
-void noise_channels(const RenormBlock& X, NoiseSource& ns, double lam);
+void noise_channels(const RenormBlock& X, const Distribution& dist, NoiseSource& ns, double lam);
 
 // The perturbative jitter of a Davidson guess of norm `norm` at bond `bond`. A transported guess
 // that is an (almost) exact excited eigenvector of the bond's H_eff has a residual near zero, and

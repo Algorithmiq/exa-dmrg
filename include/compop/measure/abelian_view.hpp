@@ -27,8 +27,8 @@ AbelianBond abelian_view(const DotBlockVec& psi,
                          const RenormBlock& Rb,
                          SZ target);
 
-// Hands bond b's view to the visitor in the U(1) mode.
-void visit_abelian(const BondVisitor& visit, const AbelianBond& bond, int b);
+// Hands bond b's view to the visitor of `run` in the U(1) mode.
+void visit_abelian(const RunContext& run, const BondVisitor& visit, const AbelianBond& bond, int b);
 
 // Completes observables that measured Abelian views, in order, in the U(1) mode. Collective.
 void finish_abelian(const std::vector<Observable*>& obs);

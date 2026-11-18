@@ -18,9 +18,9 @@ AbelianBond abelian_view(const DotBlockVec& psi,
     return v;
 }
 
-void visit_abelian(const BondVisitor& visit, const AbelianBond& bond, int b) {
+void visit_abelian(const RunContext& run, const BondVisitor& visit, const AbelianBond& bond, int b) {
     const SymModeScope u1(SymMode::U1);
-    visit.bond(BondContext{bond.psi, bond.L, bond.R, b});
+    visit.bond(BondContext{run, bond.psi, bond.L, bond.R, b});
 }
 
 void finish_abelian(const std::vector<Observable*>& obs) {

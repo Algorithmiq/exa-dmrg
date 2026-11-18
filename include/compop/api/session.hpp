@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "compop/comm/mpi.hpp"
 #include "compop/core/blockvec.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/reorder.hpp"
@@ -219,6 +220,7 @@ private:
     FCIDUMP fd_; // in chain order
     RunOptions opts_;
     int n_elec_, two_sz_;
+    const Comm& comm_;       // the communicator of opts_.comm_f
     std::vector<int> order_; // site k holds orbital order_[k]; empty = the orbital order
     bool order_fixed_ = true;
     RetainedState st_;

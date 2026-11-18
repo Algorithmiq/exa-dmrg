@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <vector>
 
+#include "compop/util/run_context.hpp"
+
 namespace compop {
 
 struct DotBlockVec;
@@ -16,6 +18,7 @@ class GpuBondCtx;
 
 // One bond of a measurement pass.
 struct BondContext {
+    const RunContext& run;  // the run that visits the bond
     const DotBlockVec& psi; // the bond's two-site state, the same on every rank
     const RenormBlock& L;   // the blocks {0..b-1} and {b+2..K-1}, vacuum blocks at the chain ends
     const RenormBlock& R;
@@ -34,7 +37,9 @@ struct Needs {
 };
 
 // One quantity measured over a pass: needs() before the pass, enumerate() once per bond, finish()
-// after the last bond. finish() is collective; the results are read from the concrete class.
+// after the last bond. finish() is collective and may run after the run that visited the bonds;
+// what it needs of the run (the communicator, the configuration) an observable takes from the
+// bonds. The results are read from the concrete class.
 class Observable {
 public:
     virtual ~Observable() = default;

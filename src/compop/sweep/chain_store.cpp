@@ -12,6 +12,7 @@
 
 #include "compop/backend/memory.hpp" // MemTag
 #include "compop/comm/mpi.hpp"
+#include "compop/dist/distribution.hpp"
 #include "compop/matvec/executor.hpp" // gpu_bs_clean_free_bytes, gpu_bs_dop_slot_doubles
 #include "compop/store/serialize.hpp" // write/read_dotblockvec — the warm starts rank 0 hands to the others
 #include "compop/util/cprof.hpp"
@@ -31,6 +32,7 @@ ChainStore::ChainStore(const RunContext& ctx, int K, const RunOptions& opts, Ret
       CenvBc(K),
       guessF(K),
       guessB(K),
+      ctx_(ctx),
       K_(K),
       use_ooc_(opts.ooc),
       ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0),
@@ -210,18 +212,18 @@ BlockC ChainStore::isometry(bool sys, int k) {
 }
 
 void ChainStore::save_guess(const char* tag, int b, const DotBlockVec& v) {
-    if (compop_mpi().rank == 0)
+    if (ctx_.comm.root())
         pager->save_dotvec(tag, b, v);
 }
 
 bool ChainStore::load_guess(const char* tag, int b, DotBlockVec& out) {
-    const bool root0 = compop_mpi().rank == 0;
+    const bool root0 = ctx_.comm.root();
     int have = root0 && pager->has(tag, b) ? 1 : 0;
-    if (compop_mpi().size > 1)
+    if (ctx_.comm.size > 1)
         compop_bcast_bytes(&have, sizeof have);
     if (!have)
         return false;
-    if (compop_mpi().size == 1) {
+    if (ctx_.comm.size == 1) {
         out = pager->load_dotvec(tag, b);
         return true;
     }
@@ -275,12 +277,12 @@ void ChainStore::hydrate_ab(RenormBlock& X, char side, int idx, bool stash_cover
 // The rank's owned A/B share of one block (VIRTUAL doubles) — exactly what spill_ab wrote to the
 // pager, so it sizes the device window the spill stream will fill.
 std::size_t ChainStore::ab_owned_doubles(const RenormBlock& X) const {
-    const int np = compop_mpi().size, rk = compop_mpi().rank;
+    const Distribution& dist = ctx_.dist;
     std::size_t d = 0;
     for (const auto* st : {&X.A, &X.B})
         for (const auto& kv : st->m) {
             const std::array<int, 4>& k = kv.first;
-            if (np > 1 && compop_pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]) != rk)
+            if (dist.distributed() && dist.pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]) != dist.rank())
                 continue;
             d += kv.second.velems();
         }
