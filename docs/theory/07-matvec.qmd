@@ -243,6 +243,27 @@ the subspace cap `dav_maxdim` (`COMPOP_DAV_MAXDIM`, default 40), and the switch 
 on a device run `host_davidson` (`COMPOP_HOST_DAVIDSON`).
 :::
 
+## Several columns per apply
+
+A run of several roots (chapter 15) needs $H t_j$ for several vectors per Davidson iteration. The
+executors take them in one pass over the plan: each wavefunction block is stored in the
+interleaved layout $(r, a, c)$ of $a$ columns, stage 1 of @eq-twostage becomes one GEMM with
+$M = r\,a$, stage 2 one GEMM with $N = a\,c'$, and the reduction runs over $a$ times the elements
+in the same order. Each operator block is read once for all $a$ columns, and the launch count is
+the one of a single column. The widened stages are the
+[equations of chapter 15](15-excited-states.qmd#eq-wide-stage1).
+
+::: {.callout-note title="In the code"}
+`LinearOperator::max_cols` is the widest pass an operator takes and `apply_block_host` /
+`apply_block_device` apply it to columns in a `BlockLayout`, the Davidson's own storage
+([`include/compop/solver/linear_operator.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/linear_operator.hpp)).
+`PsiLayout::wide_pos` defines the interleaved layout, and `gather_wide` / `scatter_wide` convert
+between the two
+([`src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/psi_layout.cpp)).
+`GpuExecutor` holds its $\Psi$, $\sigma$, $U$ and $V$ buffers for `kcap` columns and rebinds its
+stage pointer arrays per column count (`bind_cols`), `HostExecutor` takes any count.
+:::
+
 ## Memory choreography of one bond solve
 
 Two details keep the per-bond footprint bounded and recur in chapters 9 and 10. First, the
@@ -269,5 +290,7 @@ solver's peak.
 | shells / device forming | — | `reduce_recipe`, `FormEntry`, `StackForm`, `stack_runs_as_gemm`, `FormingSet`, `ensure_block_pq` | `src/compop/algebra/recipe_reduce.cpp`, `src/compop/matvec/compiler.cpp`, `src/compop/sweep/ops_u1.cpp` |
 | bond solve | — | `bond_solve`, `BondSolveOptions` | `src/compop/solver/bond_solve.cpp` |
 | Davidson | — | `davidson`, `LinearOperator`, `VectorSpace`, `make_host_space`, `make_device_space` | `src/compop/solver/davidson.cpp`, `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu` |
+| executor widening | [chapter 15](15-excited-states.qmd#sec-wide) | `GpuExecutor` (`kcap`, `bind_cols`, `apply_block_device`), `HostExecutor::apply_block_host`, `PsiLayout::wide_pos`, `gather_wide`, `scatter_wide` | `src/compop/backend/gpu/comp_bs.cu`, `src/compop/matvec/host_exec.cpp`, `src/compop/matvec/psi_layout.cpp` |
+| block apply layout | — | `BlockLayout`, `LinearOperator::max_cols`, `apply_block_host`, `apply_block_device` | `include/compop/solver/linear_operator.hpp` |
 | preconditioner | — | `U1Matvec::diagonal` → `U1ChainExpander::diagonal` | `src/compop/matvec/expand_u1.cpp` |
 | wavefunction structure | — | `DotBlockVec`, `match_structure`, `PsiLayout::pack` / `unpack` | `include/compop/core/blockvec.hpp`, `src/compop/matvec/psi_layout.cpp` |

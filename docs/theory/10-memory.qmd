@@ -92,6 +92,34 @@ stash-coverage checks (`covL`/`covR`). The `ab_stub` flag on `RenormBlock` marks
 block.
 :::
 
+## Several roots
+
+A run of $k$ roots (chapter 15) enlarges the per-bond working set in two places. The matvec
+executor holds its $\Psi$, $\sigma$, $U$ and $V$ buffers for $k_{\text{cap}} \le k$ columns, and
+the Davidson keeps a subspace of at least $d_{\min}(k) = \max(8, 3k)$ vectors plus the work
+vectors of every root. Its working set is the
+[byte count of chapter 15](15-excited-states.qmd#eq-dav-bytes), which for $k = 1$ and
+$k_{\text{cap}} = 1$ is the single-root reserve. The bond plan reserves it for the minimum
+subspace and chooses $k_{\text{cap}}$ by the
+[ladder of chapter 15](15-excited-states.qmd#eq-kcap): the widest apply for which the
+minimum subspace fits next to the executor, each column fewer freeing the executor's bytes of one
+column, then the same with the streamed `cre`/`des` region released, and one column with the host
+Davidson as the last resort. The across-bonds state grows by the warm starts of the extra roots:
+out of core each root has its own entries in the pager (`Gf_<b>.bin` for root 0, `Gfr<i>_<b>.bin`
+for root $i$), and a run with several roots keeps them at the first bond of each half only.
+
+::: {.callout-note title="In the code"}
+The working set is `dav_working_bytes`, its allocation and peak `dav_device_bytes` and
+`dav_peak_bytes`
+([`include/compop/solver/davidson.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/solver/davidson.hpp)).
+The ladder is `plan_solve` for $k > 1$ roots, which sets `SolvePlan::kcap`
+([`src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/memory/planner.cpp)),
+and `bond_solve` builds the executor with that column count. The warm starts of the roots are
+`ChainStore::save_guess` / `load_guess`, and `drop_guesses_from` removes the entries of roots a
+run no longer has
+([`src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.cpp)).
+:::
+
 ## Release points inside a bond
 
 Chapter 7 introduced the two in-bond releases worth restating as the memory model's third
@@ -114,3 +142,5 @@ retain it and resident memory would ratchet upward.
 | stub format | `bs_to_stub`, `vrows`/`vcols`, `velems` | `src/compop/core/blocksparse.cpp` |
 | spill + rehydration | `spill_ab`, `AbWriter`, `ChainStore::hydrate_ab` / `load_ab` | `src/compop/store/renorm_block.cpp`, `src/compop/store/block_pager.cpp`, `src/compop/sweep/chain_store.cpp` |
 | in-bond releases | fh release in `ensure_gpu_bs`, `on_sources_done`, `malloc_trim` | `src/compop/matvec/comp_plan.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/sweep/bond_step.cpp` |
+| several roots: Davidson working set, `kcap` ladder | `dav_working_bytes`, `dav_peak_bytes`, `plan_solve`, `SolvePlan::kcap` | `include/compop/solver/davidson.hpp`, `src/compop/memory/planner.cpp` |
+| warm starts per root | `ChainStore::save_guess` / `load_guess` / `drop_guesses_from` | `src/compop/sweep/chain_store.cpp` |

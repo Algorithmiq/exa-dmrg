@@ -262,6 +262,39 @@ on the measurement sweep's forward half — a forward-retained state crosses bac
 through the frozen backward half first.
 :::
 
+## Several roots {#sec-roots-measure}
+
+A run of $k$ roots (chapter 15) retains $k$ two-site centres $\Psi_0, \dots, \Psi_{k-1}$ over one
+chain of isometries. The measurement sweep transports all of them through the same bases, and
+the RDM pass evaluates every element of @eq-rdm-def once per root at its bond. The result is
+one set of spin-resolved RDMs per root, $\text{dm1}^{\sigma}[i]$ and
+$\text{dm2}^{\sigma\tau}[i]$, and the **state-averaged RDMs** of the run,
+
+$$
+\overline{\text{dm1}}^{\,\sigma} \;=\; \sum_{i} w_i \, \text{dm1}^{\sigma}[i] ,
+\qquad
+\overline{\text{dm2}}^{\,\sigma\tau} \;=\; \sum_{i} w_i \, \text{dm2}^{\sigma\tau}[i] ,
+$$ {#eq-sa-rdm}
+
+with the normalized weights of the run, formed in the engine from the per-root arrays. The
+$\langle \hat S^2 \rangle$ of root 0 is the sweep value of @eq-s2. The one of a root $i > 0$ is
+the RDM contraction for UHF orbitals above, with $W = 1$, on root $i$'s RDMs, which is the same
+convention. A U(1) run of several roots has no spin filter, so this value is how its roots are
+told apart. The orbital entropies and the mutual information describe root 0. Every element is
+stored in its sink under the root pair $(i, i)$, so the same sink takes the transition elements of
+a pair $(i, j)$.
+
+::: {.callout-note title="In the code"}
+`Rdm12` takes the root count and evaluates every root of a bond through `BondContext::root_view`
+([`src/compop/measure/rdm12.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/rdm12.cpp)),
+with one `DenseSink` entry per root pair. `Session::rdms(root)` returns one root's RDMs and
+`Session::sa_rdms` forms @eq-sa-rdm, `Session::measure_s2(root)` reads root 0 from the sweep pass
+and any other root from its RDMs through `measure_s2_ovlp`
+([`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp)).
+The Python entry points are `make_rdm1(root=, average=)`, `make_rdm2(root=, average=)` and
+`measure_s2(root=)`.
+:::
+
 ## Re-optimizing the retained state: `project()`
 
 Chapter 3 introduced `project()` as the extrapolation-ladder primitive. Its mechanics on the
@@ -284,6 +317,7 @@ $(E, \varepsilon)$ pair.
 | RDMs | @eq-rdm-def, @eq-rdm-bond | `Rdm12`, `DenseSink`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/compop/measure/rdm12.cpp`, `src/compop/measure/sink.cpp`, `src/compop/measure/element.cpp`, `src/compop/measure/operator_source.cpp` |
 | SU(2) measurements | — | `Su2Ops::measure`, `abelian_view`, `uncouple_block`, `uncouple_psi`, `uncouple` (isometries) | `src/compop/sweep/ops_su2.cpp`, `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
 | physical $\langle \hat S^2\rangle$ (UHF) | — | `measure_s2_ovlp` | `src/compop/api/session.cpp` |
+| several roots: per-root and averaged RDMs, $\langle \hat S^2\rangle$ per root | @eq-sa-rdm | `Rdm12` (root count), `BondContext::root_view`, `Session::rdms`, `Session::sa_rdms`, `Session::measure_s2` | `src/compop/measure/rdm12.cpp`, `include/compop/measure/observable.hpp`, `src/compop/api/session.cpp` |
 | mutual information | @eq-mi | `mutual_information`, `PairEntropy` | `src/compop/api/session.cpp`, `src/compop/measure/pair_entropy.cpp` |
 | extrapolation rung | — | `Session::project` | `src/compop/api/session.cpp` |
 | Python surface | — | `Dmrg` bindings | `src/compop/api/bindings.cpp` |
