@@ -15,7 +15,8 @@ namespace compop {
 OperandHandle operand_handle(const BlockSparseOp& op, int x) {
     return {op.blk[static_cast<std::size_t>(x)].data().data(),
             static_cast<long>(op.brows(x)) * op.bcols(x),
-            op.shell()};
+            op.shell(),
+            operand_id(op, x)};
 }
 
 namespace {

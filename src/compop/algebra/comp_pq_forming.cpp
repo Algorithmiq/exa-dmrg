@@ -162,7 +162,8 @@ bool resident_fits(long total_doubles) {
 // registered at its region offset so the plan references the device-resident data. download_diag:
 // copy the ob==ok diagonals back to the host — the Davidson preconditioner reads them (Q only;
 // P has no diagonal sectors, ΔN=−2).
-BlockSparseOp make_diag_shell(const std::vector<SecRange>& secs,
+BlockSparseOp make_diag_shell(const OpId& id,
+                              const std::vector<SecRange>& secs,
                               const OpSymSet& dq,
                               const std::vector<long>& off,
                               std::size_t k,
@@ -171,6 +172,7 @@ BlockSparseOp make_diag_shell(const std::vector<SecRange>& secs,
                               long base = 0) {
     const int nsec = static_cast<int>(secs.size());
     BlockSparseOp sh;
+    sh.id.set(id);
     sh.why = StubWhy::Formed;
     for (int ob = 0; ob < nsec; ++ob)
         for (int ok = 0; ok < nsec; ++ok) {
@@ -671,22 +673,29 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                         "wastack_gpu: stub A/B source without a device-resident copy (ab_offload)");
                 ResidentRed g;
                 if (!transpose_src) { // gather the contiguous source-row slice [r0,r1) (r0=0 ⇒ block's own ptr)
+                    const OperandId sid = operand_id(sop, pr.cb[pc.c0 + r][1]);
                     if (stub) {
-                        g.res_src =
-                            op.add_ptr(sblk.data().data(), static_cast<int>(static_cast<long>(rows) * cols), true);
+                        g.res_src = op.add_ptr(
+                            sblk.data().data(), static_cast<int>(static_cast<long>(rows) * cols), true, sid);
                         g.src_off = static_cast<long>(pc.r0) * cols;
                     }
                     else {
-                        g.res_src = op.add_ptr(sblk.data().data() + static_cast<std::size_t>(pc.r0) * cols, rcs);
+                        g.res_src = op.add_ptr(sblk.data().data() + static_cast<std::size_t>(pc.r0) * cols,
+                                               rcs,
+                                               false,
+                                               sid,
+                                               static_cast<long>(pc.r0) * cols);
                     }
                     g.transpose = false;
                     g.rows = rch;
                     g.cols = cols;
                 }
                 else { // full block, transposed (r0=0, r1=rows)
-                    g.res_src =
-                        stub ? op.add_ptr(sblk.data().data(), static_cast<int>(static_cast<long>(rows) * cols), true)
-                             : op.add(sblk);
+                    g.res_src = stub ? op.add_ptr(sblk.data().data(),
+                                                  static_cast<int>(static_cast<long>(rows) * cols),
+                                                  true,
+                                                  operand_id(sop, pr.cb[pc.c0 + r][1]))
+                                     : op.add(sop, pr.cb[pc.c0 + r][1]);
                     g.transpose = true;
                     g.rows = rows;
                     g.cols = cols;
@@ -1050,11 +1059,13 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
             if (mpi) // owned outputs only, into the compact region
                 for (int k = C.lo; k < C.hi; ++k)
                     P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
-                                make_diag_shell(X.secs, dq, C.coff, k - C.lo, out_ctx, /*download_diag=*/false));
+                                make_diag_shell(make_op_id(X.id, Fam::P, kViewPlain, externals[C.outs[k][0]], externals[C.outs[k][1]], s, t),
+                                                X.secs, dq, C.coff, k - C.lo, out_ctx, /*download_diag=*/false));
             else // np=1: all outputs, group-local offsets shifted by the group base
                 for (std::size_t k = 0; k < C.outs.size(); ++k)
                     P.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
-                                make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/false, C.base));
+                                make_diag_shell(make_op_id(X.id, Fam::P, kViewPlain, externals[C.outs[k][0]], externals[C.outs[k][1]], s, t),
+                                                X.secs, dq, C.off, k, out_ctx, /*download_diag=*/false, C.base));
         }
     // Multi-rank: EMPTY entries for the non-owned pairs — only owned outputs stay resident,
     // so foreign pairs are absent; the matvec build looks the operators up by canonical key. The
@@ -1296,11 +1307,13 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
             if (mpi) // owned outputs only, compact region
                 for (int k = C.lo; k < C.hi; ++k)
                     Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
-                                make_diag_shell(X.secs, dq, C.coff, k - C.lo, out_ctx, /*download_diag=*/true));
+                                make_diag_shell(make_op_id(X.id, Fam::Q, kViewPlain, externals[C.outs[k][0]], externals[C.outs[k][1]], s, t),
+                                                X.secs, dq, C.coff, k - C.lo, out_ctx, /*download_diag=*/true));
             else
                 for (std::size_t k = 0; k < C.outs.size(); ++k)
                     Q.m.emplace(std::array<int, 4>{externals[C.outs[k][0]], externals[C.outs[k][1]], s, t},
-                                make_diag_shell(X.secs, dq, C.off, k, out_ctx, /*download_diag=*/true, C.base));
+                                make_diag_shell(make_op_id(X.id, Fam::Q, kViewPlain, externals[C.outs[k][0]], externals[C.outs[k][1]], s, t),
+                                                X.secs, dq, C.off, k, out_ctx, /*download_diag=*/true, C.base));
         }
     // Multi-rank: EMPTY entries for the non-owned pairs (see form_comp_P_gpu).
     if (dist.distributed())

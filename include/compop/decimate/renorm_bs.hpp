@@ -17,6 +17,7 @@ namespace compop {
 // (l*4 + c1), the ENV layout as (c*M_block + r). Slice `a` is block-sparse over (block sector,
 // kept sector): C_sys slice c1 holds C_a(l,m)=C(l*4+c1, m); C_env slice c holds C_a(r,m)=C(c*Dx+r,m).
 struct BlockC {
+    BlockId id;                         // the truncation that produced it (anonymous when read back)
     std::array<BlockSparseOp, 4> slice; // slice[a] over (blockSecs, keptSecs)
     std::vector<SecRange> blockSecs;    // sectors of the old block basis (M_block)
     std::vector<SecRange> keptSecs;     // sectors of the kept basis (M_kept)

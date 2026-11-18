@@ -131,6 +131,15 @@ DenseMatrix dense_slice(const DenseMatrix& C, int a, const DotLayout& lay) {
 }
 } // namespace
 
+namespace {
+// A truncation is an instance of its own: its slices are the isometry operands of the grow.
+void stamp_iso(BlockC& bc) {
+    bc.id = issue_block_id(bc.sysSide ? 'L' : 'R', -1);
+    for (int a = 0; a < 4; ++a)
+        bc.slice[static_cast<std::size_t>(a)].id.set(make_op_id(bc.id, Fam::Iso, kViewPlain, a));
+}
+} // namespace
+
 BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int blockDim, bool sysSide) {
     const DotLayout lay{n_dot_states(), blockDim, sysSide};
     BlockC bc;
@@ -162,6 +171,7 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
     // Slice a couples block sector q to kept sector q + q_dot(a) → shift braS.q − ketS.q = −q_dot(a).
     for (int a = 0; a < n_dot_states(); ++a)
         bc.slice[a] = to_blocksparse(dense_slice(C, a, lay), bc.blockSecs, bc.keptSecs, {u1_sym(SZ{0, 0} - dot_qn(a))});
+    stamp_iso(bc);
     return bc;
 }
 
@@ -451,6 +461,7 @@ BlockC decimate_core(std::vector<DenseMatrix>& rhoB,
             }
         }
     }
+    stamp_iso(bc);
     return bc;
 }
 } // namespace

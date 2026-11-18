@@ -240,8 +240,15 @@ std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,
                                                  two_k)
                                  : 1.0;
         const bool tr = adjoint != t.hc;
-        out.push_back(
-            {tr ? sk : sb, tr ? sb : sk, &O->blk[static_cast<std::size_t>(b)], tr, c, rows, cols, O->shell()});
+        out.push_back({tr ? sk : sb,
+                       tr ? sb : sk,
+                       &O->blk[static_cast<std::size_t>(b)],
+                       tr,
+                       c,
+                       rows,
+                       cols,
+                       O->shell(),
+                       operand_id(*O, b)});
     }
     return out;
 }

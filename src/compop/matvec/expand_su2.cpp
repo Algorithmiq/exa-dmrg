@@ -90,7 +90,7 @@ void SU2ChainExpander::expand(long u, UnitChains& tp) const {
         if (it != lop.end())
             return it->second;
         const int id = static_cast<int>(tp.ops.size());
-        tp.ops.push_back({b.m->data().data(), static_cast<long>(b.rows) * b.cols, b.stub});
+        tp.ops.push_back({b.m->data().data(), static_cast<long>(b.rows) * b.cols, b.stub, b.id});
         lop.emplace(b.m, id);
         return id;
     };

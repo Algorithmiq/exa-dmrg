@@ -506,9 +506,6 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 pl.lop.push_back(oh);
                 return idx;
             };
-            auto add_op = [&](const DenseMatrix& m) {
-                return add_op_ptr({m.data().data(), static_cast<long>(m.data().size()), false});
-            };
             auto add_res = [&](int rows, int cols) {
                 const int idx = static_cast<int>(pl.res_size.size());
                 pl.res_size.push_back(rows * cols);
@@ -582,7 +579,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                             g.a_pool = 1;
                             g.a_idx = fres; // FORMED fac block (res pool, local)
                             g.b_pool = 0;
-                            g.b_idx = add_op(Cb.blk[j]); // C.slice block (op pool, local)
+                            g.b_idx = add_op_ptr(operand_handle(Cb, j)); // C.slice block (op pool, local)
                             g.c_idx = ridx;
                             g.beta = o == 0 ? 0.0 : 1.0;
                             g.color = o;
@@ -684,7 +681,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                 g.k = Ca.blk[ip].rows();
                                 g.n = Pcols;
                                 g.a_pool = 0;
-                                g.a_idx = add_op(Ca.blk[ip]); // C.slice block (op pool, local)
+                                g.a_idx = add_op_ptr(operand_handle(Ca, ip)); // C.slice block (op pool, local)
                                 g.b_pool = 1;
                                 g.b_idx = p1res; // P1 block (res pool, local)
                                 g.c_idx = mres;

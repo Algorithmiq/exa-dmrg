@@ -80,6 +80,7 @@ struct EffBlock {
     double scale = 1.0;
     int rows = 0, cols = 0; // the STORED block's dimensions (a shell stores only its diagonal)
     bool stub = false;      // the host block holds only the diagonal
+    OperandId id{};         // the stored block
 };
 // rules: the adjoint scale (c_adj).
 std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,

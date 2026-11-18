@@ -196,17 +196,23 @@ struct OpPool {
     std::unordered_map<const double*, int> idx;
     std::vector<OperandHandle> ops;
     int add(const DenseMatrix& m) { return add_ptr(m.data().data(), static_cast<int>(m.data().size())); }
+    // Block x of op.
+    int add(const BlockSparseOp& op, int x) {
+        const DenseMatrix& m = op.blk[static_cast<std::size_t>(x)];
+        return add_ptr(m.data().data(), static_cast<int>(m.data().size()), false, operand_id(op, x));
+    }
     // Register a raw (sub-)pointer + length — for gathering a contiguous ROW SLICE of a source block
     // (the wastack row-chunking) without materializing the slice. Deduped by pointer like add(); a
     // full-block slice (offset 0, full length) yields the block's own pointer, so it still matches a
     // ctx-resident copy. stub: the host buffer holds only the block's diagonal (sz is the full block).
-    int add_ptr(const double* p, int sz, bool stub = false) {
+    // id: the block the pointer is in, off: the slice's first element in it.
+    int add_ptr(const double* p, int sz, bool stub = false, const OperandId& id = {}, long off = 0) {
         auto it = idx.find(p);
         if (it != idx.end())
             return it->second;
         const int i = static_cast<int>(ops.size());
         idx.emplace(p, i);
-        ops.push_back({p, sz, stub});
+        ops.push_back({p, sz, stub, id, off});
         return i;
     }
 };

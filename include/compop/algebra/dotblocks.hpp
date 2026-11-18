@@ -167,6 +167,7 @@ struct FormEntry {
     int rows, cols;
     int src_rows, src_cols;
     bool src_stub = false;
+    OperandId src_id{}; // the source block
 };
 
 // The stacked form of the device forming. Every formed block of one factor class (the factors of
@@ -179,6 +180,7 @@ struct StackForm {
     int rows = 0, cols = 0;
     std::vector<const double*> out; // formed blocks, by their data pointer
     std::vector<const double*> src; // stored source blocks
+    std::vector<OperandId> src_id;  // per source: its id
     std::vector<char> tr;           // per source: op(src) = srcᵀ
     std::vector<char> src_stub;     // per source: the host buffer holds only the diagonal
     std::vector<double> W;          // out.size() × src.size(), row-major

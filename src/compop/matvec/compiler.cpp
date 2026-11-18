@@ -43,7 +43,10 @@ std::uint64_t content_hash(const double* d, int n) {
 // Source c of a stacked forming as an operand.
 OperandHandle stack_src(const StackForm& f, int c) {
     const std::size_t i = static_cast<std::size_t>(c);
-    return {f.src[i], static_cast<long>(f.rows) * f.cols, i < f.src_stub.size() && f.src_stub[i] != 0};
+    return {f.src[i],
+            static_cast<long>(f.rows) * f.cols,
+            i < f.src_stub.size() && f.src_stub[i] != 0,
+            i < f.src_id.size() ? f.src_id[i] : OperandId{}};
 }
 
 // The plan's operand table: one slot per distinct operand block.
@@ -363,7 +366,7 @@ void audit_operand(const ChainExpander& ex,
 } // namespace
 
 OperandHandle source_operand(const FormEntry& e) {
-    return {e.src, static_cast<long>(e.rows) * e.cols, e.src_stub};
+    return {e.src, static_cast<long>(e.rows) * e.cols, e.src_stub, e.src_id};
 }
 
 CompilePolicy compile_policy(const SymmetryRules& rules) {

@@ -96,6 +96,8 @@ BSBlock bs_block(const RenormBlock& X) {
         par[i] = (X.qn[i].n & 1) ? -1.0 : 1.0;
     b.IX = bs_diag(ones, b.secs);
     b.PX = bs_diag(par, b.secs);
+    b.IX.id.set(make_op_id(X.id, Fam::IX, kViewPlain));
+    b.PX.id.set(make_op_id(X.id, Fam::PX, kViewPlain));
     // H and the site cre/des are ALREADY block-sparse on RenormBlock (over X.secs == b.secs) — read
     // them directly, no dense round-trip (X.e.cre/des are empty for renormalized blocks).
     b.Hp = &X.H;

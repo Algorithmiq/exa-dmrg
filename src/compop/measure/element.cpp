@@ -279,12 +279,12 @@ bool build_device_batch(const BondView& V,
                         DeviceBatch& bt) {
     std::vector<OperandHandle> op; // op pool, resolved through the ctx chain
     std::unordered_map<const double*, int> opidx;
-    auto op_id = [&](const double* h, int n, bool stub = false) {
+    auto op_id = [&](const double* h, int n, bool stub = false, const OperandId& oid = {}) {
         const auto it = opidx.find(h);
         if (it != opidx.end())
             return it->second;
         const int id = static_cast<int>(op.size());
-        op.push_back({h, n, stub});
+        op.push_back({h, n, stub, oid});
         opidx.emplace(h, id);
         return id;
     };
@@ -357,7 +357,7 @@ bool build_device_batch(const BondView& V,
                 if (!dev_of(sb.data().data(), &str))
                     return false;             // operand not on the device
                 const bool stt = str != S.tr; // storage orientation XOR the element's view
-                const int sid = op_id(sb.data().data(), nsp * ns, S.src->shell());
+                const int sid = op_id(sb.data().data(), nsp * ns, S.src->shell(), operand_id(*S.src, o));
                 const int pid = op_id(k.m, ns * nc);
                 ResidentGemm gm;
                 gm.beta = first ? 0.0 : 1.0;

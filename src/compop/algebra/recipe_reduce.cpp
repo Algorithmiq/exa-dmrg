@@ -262,8 +262,16 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                         std::vector<FormEntry>& es = F.es[static_cast<std::size_t>(b)];
                         if (es.empty())
                             F.nz.push_back(b);
-                        es.push_back(
-                            {m.data().data(), wp, sc, tr, rows, cols, src.brows(x), src.bcols(x), src.shell()});
+                        es.push_back({m.data().data(),
+                                      wp,
+                                      sc,
+                                      tr,
+                                      rows,
+                                      cols,
+                                      src.brows(x),
+                                      src.bcols(x),
+                                      src.shell(),
+                                      operand_id(src, x)});
                     }
                 }
                 if (!shells)
@@ -303,6 +311,7 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
     struct Builder {
         int rows = 0, cols = 0;
         std::vector<const double*> out, src;
+        std::vector<OperandId> src_id;
         std::vector<char> tr, src_stub;
         std::vector<std::vector<std::pair<int, double>>> wrow; // per row: (column, weight)
     };
@@ -347,6 +356,7 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                 if (col < 0) {
                     col = static_cast<int>(B.src.size());
                     B.src.push_back(e.src);
+                    B.src_id.push_back(e.src_id);
                     B.tr.push_back(e.transpose ? 1 : 0);
                     B.src_stub.push_back(e.src_stub ? 1 : 0);
                 }
@@ -360,6 +370,7 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
         f.cols = B.cols;
         f.out = std::move(B.out);
         f.src = std::move(B.src);
+        f.src_id = std::move(B.src_id);
         f.tr = std::move(B.tr);
         f.src_stub = std::move(B.src_stub);
         f.W.assign(f.out.size() * f.src.size(), 0.0);

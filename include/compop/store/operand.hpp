@@ -2,6 +2,8 @@
 
 #include <cstddef>
 
+#include "compop/core/operand_id.hpp"
+
 // Operand resolution: where an operand block of a GEMM or a forming lives on the device, one rule
 // for the matvec plan, its budget, the matvec executor and the resident executor.
 
@@ -17,11 +19,14 @@ enum class OperandSite : signed char { Upload, Formed, CdRegion, CdStream, BondC
 
 // One operand block as the executors name it: the host buffer (the residency key), the elements
 // of the full block and whether the host buffer is a stub that holds only the diagonal (a stub of
-// a distributed or offloaded operator, or a comp shell whose values are formed on the device).
+// a distributed or offloaded operator, or a comp shell whose values are formed on the device). id
+// names the block (anonymous for a derived source); a row slice starts off elements into it.
 struct OperandHandle {
     const double* host = nullptr;
     long size = 0;
     bool stub = false;
+    OperandId id{};
+    long off = 0;
 };
 
 // The handle of block x of op.
