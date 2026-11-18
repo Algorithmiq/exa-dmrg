@@ -31,10 +31,22 @@ public:
     // by themselves).
     void set_bond_plan(const BondBudget* p) { plan_ = p; }
     const BondBudget* bond_plan() const { return plan_; }
+    // The device memory the decisions are made against (Config::plan_policy): V1 the run's
+    // capacity, V0 the baseline measured at the first call; and the bytes the bond keeps resident
+    // through the solve next to the matvec: V1 the forecast's sets alive in the Davidson (false
+    // without a forecast), V0 the ledger.
+    std::size_t baseline() const;
+    bool solve_reserve(std::size_t* bytes) const;
     // The P/Q forming and the comp-S and S/H completion slab budgets (doubles): the bond plan's,
     // else from the run's capacity — the same on every rank, as the slabs' collectives need.
     long pq_slab_budget() const;
     long comps_slab_budget() const;
+    // The bond in progress, which names the decisions checked against the plans.
+    void set_bond_label(int sweep, bool fwd, int b) {
+        at_sweep_ = sweep;
+        at_fwd_ = fwd;
+        at_bond_ = b;
+    }
     // A decision a component took against the plan's: a difference is reported and counted.
     void shadow(const char* what, double runtime, double planned) const;
     long shadow_checks() const { return checks_; }
@@ -50,6 +62,8 @@ private:
     std::size_t host_base_ = 0;
     const BondBudget* plan_ = nullptr;
     mutable long checks_ = 0, differs_ = 0;
+    int at_sweep_ = -1, at_bond_ = -1;
+    bool at_fwd_ = true;
 };
 
 } // namespace compop

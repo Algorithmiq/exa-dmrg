@@ -390,6 +390,7 @@ compare, and diagnostics.
 | `plan_forecast` | `COMPOP_PLAN_FORECAST` | int (1) | the memory forecast before the first sweep, from block shapes extrapolated to `max_bond`: 1 = conservative (every sector a block of its orbitals can reach the target from, at its full-space dimension and at most `max_bond`, every allowed sector pair), 2 = scaled (the warm-up's sectors scaled to `max_bond`, at most the conservative dimension), 0 = no forecast |
 | `plan_strict` | `COMPOP_PLAN_STRICT` | tristate (−1) | a bond that fits in no memory mode stops the run before the sweep that holds it: −1 = only when the forecast reads the sweeps' own shapes (after the first sweep), 1 = also for the extrapolated shapes before the first sweep, 0 = never (a warning) |
 | `plan_safety` | `COMPOP_PLAN_SAFETY` | float (1.0) | factor on every predicted figure of the forecasts |
+| `plan_policy` | `COMPOP_PLAN_POLICY` | int (1) | the device memory the decisions are made against: 1 = the run's capacity (the free device memory at the run's start, the smallest over the ranks) and the bond forecast's sets resident through the solve as the reserve next to the matvec; 0 = the free device memory each component measures at its first call and the ledger of resident buffers. Each bond's v0 decisions are checked against the v1 ones and a difference is printed as `[plan-shadow]` |
 
 ### MPI transport
 

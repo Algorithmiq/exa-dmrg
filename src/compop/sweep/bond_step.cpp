@@ -176,6 +176,7 @@ void BondStep::bond(const Mirror& m, int b) {
     run_.begin_bond(m, b);
     rss_set_bond(b);
     ctx_.mem.end_bond();
+    ctx_.mem.set_bond_label(sweep_, fwd, b);
     ops_.begin_bond();
     ops_.forecast_bond(b, m.grow_dir(b), fwd);
     ctx_.mem.phase(MemPhase::Hydrate);

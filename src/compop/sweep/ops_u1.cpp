@@ -177,7 +177,8 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
     // the baseline free device memory the budgets are capped by: measured at its first use, until
     // then the run's capacity (a forecast must not take the measurement)
     const std::size_t known = mem_device_baseline_known();
-    const std::size_t baseline = known ? known : ctx_.mem.capacity().device_free;
+    const std::size_t baseline =
+        cfg.plan_policy != 0 ? ctx_.mem.capacity().device_free : (known ? known : ctx_.mem.capacity().device_free);
     BondAgreement agree;
     agree.v[BondAgreement::NegBaseline] = -static_cast<double>(baseline);
     agree.v[BondAgreement::DopSlot] = static_cast<double>(gpu_bs_dop_slot_doubles());

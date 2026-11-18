@@ -15,7 +15,7 @@
 
 namespace compop {
 
-enum class PlannerPolicy { V0 };
+enum class PlannerPolicy { V0, V1 };
 
 // The configuration the decisions read.
 struct PlannerKnobs {

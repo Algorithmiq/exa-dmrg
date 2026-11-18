@@ -212,6 +212,9 @@ struct Config {
                               // shapes are the sweeps' own (after the first sweep), 1 = also before the
                               // first sweep, 0 = never (a warning)
     double plan_safety = 1.0; // COMPOP_PLAN_SAFETY: the forecasts' figures are multiplied by this
+    int plan_policy = 1;      // COMPOP_PLAN_POLICY: the device memory the decisions are made against: 1 = the
+                              // run's capacity, measured once, and the bond forecast's resident sets; 0 = the
+                              // baseline each component measures at its first call and the resident ledger
 
     // Every field from its environment variable COMPOP_<FIELD> (unset → the default above). The
     // engine itself only reads compop_cfg().

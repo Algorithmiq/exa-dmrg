@@ -14,6 +14,8 @@
 
 #include "compop/comm/mpi.hpp" // compop_mpi — the rank count of the plan request
 #include "compop/matvec/budget.hpp"
+#include "compop/util/run_context.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/matvec/compiler.hpp"
 #include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
@@ -125,7 +127,23 @@ PlanBudget U1Matvec::plan_budget_for(bool tight, long n) const {
     req.dav_maxdim = dav_maxdim_cfg();
     req.chunk_budget = chunk_budget_;
     req.ranks = compop_mpi().size;
-    return plan_budget(census, mem, n, n, req);
+    const RunContext* run = current_run();
+    if (!run || compop_cfg().plan_policy == 0)
+        return plan_budget(census, mem, n, n, req);
+    // Policy V1: the run's capacity and the bond forecast's resident sets; the V0 decisions are
+    // checked against them.
+    MatvecMemory v1 = mem;
+    v1.clean_free = run->mem.baseline();
+    std::size_t reserve = 0;
+    if (run->mem.solve_reserve(&reserve))
+        v1.external = reserve;
+    const PlanBudget b1 = plan_budget(census, v1, n, n, req);
+    const PlanBudget b0 = plan_budget(census, mem, n, n, req);
+    run->mem.shadow("v1 vs v0: formed set resident", b1.form_resident ? 1 : 0, b0.form_resident ? 1 : 0);
+    run->mem.shadow("v1 vs v0: cre/des region armed", b1.arm_cd ? 1 : 0, b0.arm_cd ? 1 : 0);
+    run->mem.shadow("v1 vs v0: stash parked", b1.park_stash ? 1 : 0, b0.park_stash ? 1 : 0);
+    run->mem.shadow("v1 vs v0: U/V budget (doubles)", static_cast<double>(b1.uv_budget), static_cast<double>(b0.uv_budget));
+    return b1;
 }
 
 MatvecPlan U1Matvec::make_device_plan(bool tight) const {

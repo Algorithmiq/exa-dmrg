@@ -72,6 +72,7 @@ const ConfigField kFields[] = {
     {"plan_forecast", ConfigType::Int, offsetof(Config, plan_forecast)},
     {"plan_strict", ConfigType::Tristate, offsetof(Config, plan_strict)},
     {"plan_safety", ConfigType::Double, offsetof(Config, plan_safety)},
+    {"plan_policy", ConfigType::Int, offsetof(Config, plan_policy)},
 };
 
 const char* const kOtherEnv[] = {
