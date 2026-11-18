@@ -24,7 +24,8 @@
 #include "compop/backend/device.hpp"
 #include "compop/comm/gpu_layout.hpp" // kGpuDeviceAuto — the device the engine chooses
 #include "compop/comm/mpi.hpp"
-#include "compop/store/serialize.hpp" // write_blockc/read_blockc — the block-sparse isometry save
+#include "compop/state/uncouple_su2.hpp" // the uncoupled view of a spin-adapted state
+#include "compop/store/serialize.hpp"    // the isometry saves
 
 namespace compop {
 
@@ -324,19 +325,19 @@ state::Mps Session::export_isometries() const {
 }
 
 state::Mps Session::export_state() const {
-    if (session_is_su2(st_))
-        throw std::runtime_error("Session: export_state is not available in SU(2) mode yet");
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
-    return state::from_retained(st_, order_, state::Part::State);
+    state::Mps m = state::from_retained(st_, order_, state::Part::State);
+    // A spin-adapted state goes out as its highest member, through the uncoupled view.
+    return session_is_su2(st_) ? state::uncouple(m, two_sz_) : m;
 }
 
 MpsChain Session::chain() const {
-    // The overlap reads the Abelian form (see export_isometries).
-    if (session_is_su2(st_))
-        throw std::runtime_error("Session: overlap is not available in SU(2) mode yet");
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
+    // The overlap reads U(1) labels: a spin-adapted state is read as its uncoupled highest member.
+    if (session_is_su2(st_))
+        return state::to_chain(std::make_shared<const state::Mps>(export_state()));
     const int K = st_.K;
     if (K < 4)
         throw std::runtime_error("Session: overlap needs at least 4 orbitals, got " + std::to_string(K));

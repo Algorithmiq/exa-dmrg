@@ -883,9 +883,10 @@ class DMRGCI(lib.StreamObject):
         mps = solver.export_state()
         mps.save('n2.mps.npz')
         tn = mps.to_quimb()
+
+        With ``sym="su2"`` the state comes out as its 2Sz = 2S member, the U(1) MPS the engine
+        uncouples it to.
         """
-        if self.spin_adapted:
-            raise NotImplementedError('sym="su2" has no MPS export yet')
         return self._stamp(Mps.from_engine(self._session()))
 
     def _export_isometries(self) -> Mps:
@@ -894,7 +895,7 @@ class DMRGCI(lib.StreamObject):
         Private: what `trial_mps` takes back, not a state.
         """
         if self.spin_adapted:
-            raise NotImplementedError('sym="su2" has no MPS export yet')
+            raise NotImplementedError('sym="su2" has no isometry-chain export yet')
         session = self._session()
         norb = int(self._mps_key[0])
         return self._stamp(Mps.from_isometries(session.export_isometries(), norb))

@@ -138,6 +138,7 @@ public:
     // The retained MPS as a state: the centre and the isometries of the side the last sweep half
     // left fresh (the right gauge after a backward half, the left gauge after a forward one).
     // Exact because a retained centre sits at a chain end, where the side not exported is empty.
+    // A spin-adapted state comes out as the U(1) MPS of its 2Sz = 2S member (state::uncouple).
     // Throws without a retained state and on a centre elsewhere.
     state::Mps export_state() const;
 
@@ -176,8 +177,8 @@ public:
                             std::vector<double> noise = {});
 
     // The retained MPS as mps_overlap reads it: in place, through the pager under OOC, nothing
-    // copied or densified. Valid until the session's state changes. Throws without one, and on a
-    // centre that is not at a chain end.
+    // copied or densified; a spin-adapted one as the copy export_state() makes. Valid until the
+    // session's state changes. Throws without one, and on a centre that is not at a chain end.
     MpsChain chain() const;
 
     // ⟨a|b⟩ in the engine (compop/state/overlap.hpp). Either side can be this session's chain(),

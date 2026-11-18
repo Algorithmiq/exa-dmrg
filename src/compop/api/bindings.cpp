@@ -900,8 +900,8 @@ NB_MODULE(_compop, m) {
             "2..norb-2, 'left' (ended forward) the system isometries 1..norb-3 and the centre over sites "
             "norb-2, norb-1. A bond is labelled by the orbitals it spans: those left of it on the "
             "centre's left, those right of it on its right. gpu_dmrg.state.Mps.from_engine() assembles "
-            "the right-canonical dense MPS. Throws without a retained MPS and on a centre that is not "
-            "at a chain end.")
+            "the right-canonical dense MPS. A spin-adapted session exports the U(1) MPS of the state's "
+            "2Sz = 2S member. Throws without a retained MPS and on a centre that is not at a chain end.")
         .def(
             "trial_mps",
             [](Session& s,

@@ -1,7 +1,9 @@
 // The session in SU(2) mode: compute() retains the spin-adapted chain, the on-demand observables
 // and RDMs come from it (through the uncoupled measurement passes), project() re-optimizes at a
-// different multiplet count, restart() reuses the chain on rotated integrals, and the paths whose
-// contract is Abelian (the MPS export, trial_mps, the two-orbital mutual information) refuse the mode
+// different multiplet count, restart() reuses the chain on rotated integrals. export_state() and the
+// overlap read the state through its uncoupled 2Sz = 2S member: it is the U(1) ground state
+// (|<su2|u1>| >= 1 - 1e-10, <a|a> = 1), in both gauges and out of core. The paths not available
+// in the mode (the isometry chain export, trial_mps, the two-orbital mutual information) refuse it
 // instead of returning something meaningless. The serializer's mode byte is gated too.
 
 #include <cmath>
@@ -14,6 +16,7 @@
 #include "compop/api/session.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/symmetry.hpp"
+#include "compop/state/mps.hpp"
 #include "compop/store/serialize.hpp"
 #include "test_util.hpp"
 
@@ -95,6 +98,33 @@ int main(int argc, char** argv) {
     CHECK_CLOSE(e, efci, 1e-9);
     CHECK(sess.has_mps());
 
+    // the state through its uncoupled member: the U(1) ground state, in the right gauge here
+    RunOptions uo;
+    uo.n_threads = 1;
+    Session u1(fd, fd.nelec, 0, uo);
+    CHECK_CLOSE(u1.compute(64, 2), efci, 1e-9);
+    const auto against_u1 = [&](Session& s, const char* when) {
+        const state::Mps x = s.export_state();
+        state::validate(x);
+        const double self = s.overlap(s.chain(), s.chain(), 0);
+        const double ov = s.overlap(s.chain(), u1.chain(), 0);
+        const double ox = s.overlap(state::to_chain(std::make_shared<const state::Mps>(x)), u1.chain(), 0);
+        std::printf("  %s: export %s gauge, U(1) labels %s, target (%d, %d)  <a|a> %.15f  |<su2|u1>| %.15f\n",
+                    when,
+                    state::gauge_name(x.gauge),
+                    x.sym == SymMode::U1 ? "yes" : "no",
+                    x.target.n,
+                    x.target.two_sz,
+                    self,
+                    std::fabs(ov));
+        CHECK(x.sym == SymMode::U1 && x.target == SZ(fd.nelec, 0));
+        CHECK_CLOSE(self, 1.0, 1e-10);
+        CHECK(std::fabs(ov) >= 1.0 - 1e-10);
+        CHECK_CLOSE(ox, ov, 1e-14);
+        return x.gauge;
+    };
+    const state::Gauge g_compute = against_u1(sess, "after compute");
+
     // observables and RDMs of the retained state, through the uncoupled passes
     const double s2 = sess.measure_s2();
     const RdmResults& r = sess.rdms();
@@ -119,6 +149,8 @@ int main(int argc, char** argv) {
     CHECK_CLOSE(tr, fd.nelec, 1e-8);
     CHECK_CLOSE(erec, e, 1e-7);
     CHECK(static_cast<int>(sess.orbital_entropy().size()) == K);
+    // the measurement pass ends forward: the other gauge
+    CHECK(against_u1(sess, "after the measurements") != g_compute);
 
     // project: re-optimize at a smaller multiplet count, then back up
     const double ep = sess.project(3, 3);
@@ -135,8 +167,6 @@ int main(int argc, char** argv) {
 
     // the Abelian-only contracts refuse the mode
     CHECK(refuses([&] { (void)sess.export_isometries(); }, "not available in SU(2) mode yet"));
-    CHECK(refuses([&] { (void)sess.export_state(); }, "not available in SU(2) mode yet"));
-    CHECK(refuses([&] { (void)sess.chain(); }, "not available in SU(2) mode yet"));
     CHECK(refuses([&] { (void)sess.mutual_information(); }, "not available in SU(2) mode yet"));
     CHECK(refuses([&] { (void)sess.trial_mps({}, 16, 1); }, "not available in SU(2) mode yet"));
     // Out of core: the same session contract with the chain paged to scratch — compute, the
@@ -156,6 +186,7 @@ int main(int argc, char** argv) {
         const double epo = oo.project(3, 3);
         CHECK_CLOSE(epo, ep, 1e-9);
         CHECK_CLOSE(oo.project(64, 3), efci, 1e-9);
+        (void)against_u1(oo, "out of core");
         std::printf("  out of core: compute %.10f  s2 dev %.1e  1-RDM dev %.1e  project(3) %.10f\n",
                     eo,
                     std::fabs(oo.measure_s2() - s2),
