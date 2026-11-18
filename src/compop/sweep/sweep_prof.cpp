@@ -1015,4 +1015,10 @@ void sweep_ledger_phase_report() {
     mem_ledger_reset_phase_peaks();
 }
 
+void trace_bond_mark(int sweep, bool fwd, int b) {
+    char text[64];
+    std::snprintf(text, sizeof text, "bond %d %s %d", sweep, fwd ? "fwd" : "bwd", b);
+    comm_trace_mark(text);
+}
+
 } // namespace compop

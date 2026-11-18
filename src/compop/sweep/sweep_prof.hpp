@@ -182,4 +182,8 @@ void prof_emit_summary(const char* label,
                        double de = std::numeric_limits<double>::quiet_NaN(),
                        const char* energy_note = nullptr);
 
+// "# bond <sweep> fwd|bwd <b>" in the collective trace (COMPOP_COLL_TRACE), so a trace difference
+// can be placed at its bond; sweep -1 marks a bond of a measurement pass.
+void trace_bond_mark(int sweep, bool fwd, int b);
+
 } // namespace compop

@@ -47,6 +47,8 @@ bool comm_skew_probe();
 // Collective trace for comparing two runs: with COMPOP_COLL_TRACE=<dir>, every collective call
 // appends "<function> <bytes>" to <dir>/coll.<rank>.txt in call order.
 void comm_trace(const char* what, std::size_t bytes);
+// A "# text" line in the same trace, e.g. the bond a run is at; not a collective.
+void comm_trace_mark(const char* text);
 
 int comm_ledger_size();
 void comm_ledger_row(int i,

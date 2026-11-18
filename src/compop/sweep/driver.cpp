@@ -2488,6 +2488,7 @@ double run_dmrg(const FCIDUMP &fd,
             for (int b = 0; b <= K - 2; ++b) {
                 bond_dw = std::numeric_limits<double>::quiet_NaN(); // set by this
                                                                     // bond's decimation
+                trace_bond_mark(sweep, /*fwd=*/true, b);
                 rss_set_bond(b);
                 mem_ledger_end_bond();
                 sctx.forecast.clear();
@@ -2778,6 +2779,7 @@ double run_dmrg(const FCIDUMP &fd,
             // (b ≤ K-3).
             for (int b = K - 2; b >= 0; --b) {
                 bond_dw = std::numeric_limits<double>::quiet_NaN();
+                trace_bond_mark(sweep, /*fwd=*/false, b);
                 rss_set_bond(b);
                 mem_ledger_end_bond();
                 sctx.forecast.clear();

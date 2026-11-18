@@ -807,6 +807,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
         res.bond_energies.clear();
         for (int step = 0; step < nb; ++step) {
             const int b = forward ? step : nb - 1 - step;
+            trace_bond_mark(sweep, forward, b);
             const double t_bond = cprof_now();
             const RenormBlock& Lb = Lof(b);
             const RenormBlock& Rb = Rof(b);
@@ -962,6 +963,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
         if (o.summary)
             meter.open();
         for (int b = 0; b < nb; ++b) {
+            trace_bond_mark(-1, /*fwd=*/true, b);
             const RenormBlock& Lb = Lof(b);
             const RenormBlock& Rb = Rof(b);
             if (o.summary)

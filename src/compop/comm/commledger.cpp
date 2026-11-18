@@ -75,7 +75,8 @@ const char* comm_label_top() {
     return g_stack.empty() ? rss_phase_top() : g_stack.back();
 }
 
-void comm_trace(const char* what, std::size_t bytes) {
+namespace {
+std::FILE* trace_file() {
     static std::FILE* f = []() -> std::FILE* {
         const char* dir = std::getenv("COMPOP_COLL_TRACE");
         if (!dir || !*dir)
@@ -83,8 +84,18 @@ void comm_trace(const char* what, std::size_t bytes) {
         const std::string path = std::string(dir) + "/coll." + std::to_string(compop_mpi().rank) + ".txt";
         return std::fopen(path.c_str(), "w");
     }();
-    if (f)
+    return f;
+}
+} // namespace
+
+void comm_trace(const char* what, std::size_t bytes) {
+    if (std::FILE* f = trace_file())
         std::fprintf(f, "%s %zu\n", what, bytes);
+}
+
+void comm_trace_mark(const char* text) {
+    if (std::FILE* f = trace_file())
+        std::fprintf(f, "# %s\n", text);
 }
 
 int comm_ledger_size() {
