@@ -408,8 +408,8 @@ struct Config;
 // ab_spill (optional, the A/B host-offload): when non-null, the freshly grown A/B operators are
 // MOVED into it (key {fam, gi, gj, s, t}; fam 1 = A, 2 = B) and the block keeps compact STUBS
 // (bs_to_stub) — the caller streams the spill to disk (AbWriter) while the device stash keeps
-// the working copy. The stash registration happens on the stub pointers, so the resident chain
-// keeps working; Y.ab_stub is set.
+// the working copy. The stubs keep the operators' ids, under which the stash registers them, so the
+// resident chain keeps working; Y.ab_stub is set.
 // Distributed-store window management (multi-rank GPU engine): the truncating grow keeps full
 // cre/des/S values only on their owner (compop_s_term_owner) — compop_hydrate_cd transiently restores
 // the foreign cre/des VALUES for a consumer that needs them (the grow's new-site cross terms, the

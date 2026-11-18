@@ -167,9 +167,9 @@ BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<Se
 
 // Shrink a FULL operator in place to a compact stub: each block becomes its diagonal column
 // (min(rows,cols) × 1 — the only host data any consumer reads from a shell: the matvec diagonal), the
-// true dims move to vrows/vcols. The stub blocks keep UNIQUE allocations, so the device-resident
-// registry (GpuBondCtx::register_resident, keyed by host pointers) works on stubs. No-op for
-// shells and empty ops. The stub keeps the operator's identity; why records the reason.
+// true dims move to vrows/vcols. No-op for shells and empty ops. The stub keeps the operator's
+// identity, so the device-resident registries (keyed by operand id) resolve it; why records the
+// reason.
 void bs_to_stub(BlockSparseOp& op, StubWhy why);
 // Structural stub of `op` (block keys, true dims, block diagonals — no full payload) WITHOUT
 // consuming `op`: for a caller that hands the payload ON instead of dropping it (the A/B spill

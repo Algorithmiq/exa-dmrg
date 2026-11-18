@@ -180,7 +180,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     };
     // Distributed cre/des device region (cd_device mode): re-filled per bond by the bond build or
     // cd_window_open, resolved by EVERY GpuBondCtx chain as its last resort (compop_cd_ctx_set
-    // below). Cleared on exit so no dangling process-wide pointer survives this run.
+    // below). Cleared on exit, before the context it names goes.
     GpuBondCtx cd_ctx;
     cd_ctx.set_mem_tag(MemTag::CdRegion);
     if (!su2)

@@ -101,8 +101,7 @@ def main():
         check(all(np.array_equal(g, gathered[0]) for g in gathered), tag + ": the ranks hold the same energies")
         st2 = s2.export_states() if sym == "u1" else None
         s2.cleanup()
-        # every rank alone, on its own communicator (the engine's communicator is process-wide, so
-        # all ranks switch together)
+        # every rank alone, on its own communicator
         s1 = session(cell, k, gpu, MPI.COMM_SELF, sym=sym)
         e1 = np.asarray(s1.energies())
         d = float(np.max(np.abs(e1 - e2)))

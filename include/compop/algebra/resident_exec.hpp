@@ -55,7 +55,7 @@ struct ResidentRed {
 // → cublasDgemmBatched). Then EITHER (reds empty) download res into `out`; OR run the weighted
 // reductions into an out pool (out_size[j] doubles, zeroed; out[r.out_idx] += r.weight·res[r.res_src])
 // and download THAT into `out`. res_src/out_idx blocks must share length. Throws without CUDA.
-// ctx (optional): an operand resident in the ctx chain or a process-wide region is referenced at its
+// ctx (optional): an operand resident in the ctx chain or a region of the run is referenced at its
 // device block instead of being uploaded (OperandResolver); the rest upload to the op pool. A stub
 // operand found nowhere throws. Bit-identical to ctx=nullptr for non-stub operands.
 // pre_reds (optional, the FORM-on-GPU fusion): weighted reductions run BEFORE the GEMMs that write into

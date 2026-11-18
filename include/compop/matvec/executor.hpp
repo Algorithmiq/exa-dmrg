@@ -70,7 +70,7 @@ private:
 // grouped by sign too).
 class GpuExecutor final : public LinearOperator {
 public:
-    // op_ctx (optional): operator blocks whose host ptr is in the ctx are REFERENCED at their
+    // op_ctx (optional): operator blocks whose id is in the ctx are REFERENCED at their
     // resident device address instead of being uploaded to d_op — comp-ops formed on the GPU are
     // never host-materialized. nullptr ⇒ upload everything. Bit-identical either way (same
     // device bytes).

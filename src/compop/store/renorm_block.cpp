@@ -622,8 +622,8 @@ bool compop_cd_device_mode() {
 // Device-side hydration of BOTH solve blocks into one per-bond region (residency.hpp
 // compop_cd_ctx_set): rank-uniform slot layout from the stub structure — ALL cre slots first, then
 // all des slots — owners H2D their full cre blocks, ONE region sum over the CRE HALF completes the
-// union, a device transpose derives every des block from its cre block, and the STUB block pointers
-// are registered — every GpuBondCtx chain resolves them as its last resort, so the matvec plan and
+// union, and the cre block ids are registered, each serving its des transposed — every GpuBondCtx
+// chain resolves them as its last resort, so the matvec plan and
 // the grow executor read the region while the host stores stay stubs for good. alloc_resident
 // re-zeroes the region and clears the registry, so one call per bond covers both blocks.
 void compop_hydrate_cd_wait() {
@@ -1429,8 +1429,8 @@ void register_ops_resident(const RenormBlock& Y,
 // device projection of ALL families directly from X's stored compop, take-out into the
 // RenormBlock, A,B residency registration, optional on-device P,Q forming.
 // The A/B host-offload step of the GPU grow: move the real operators into *spill (the caller's
-// AbWriter streams them to disk), keep compact diagonal stubs in the block (the resident-stash
-// registration happens on the stub pointers afterwards). Runs BEFORE register_ops_resident.
+// AbWriter streams them to disk), keep compact diagonal stubs in the block (the stubs keep the
+// operators' ids, under which the stash registers them). Runs BEFORE register_ops_resident.
 // GATED ON THE STASH: an op is stubbed ONLY when the device stash holds it (its blocks are in
 // `layout` — all-or-nothing per grow, see the STASH_BUDGET decision) — every consumer of a stub
 // (the matvec plan, the P/Q forming, the next grow's projection) reads the resident device copy,
@@ -1549,11 +1549,8 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies
     // (register_ops_resident) → no GPU→host→GPU round-trip. Bit-identical to the direct
     // Eqs.-15-18 projection; P,Q stay STORED compop.
-    // Offload: stub the stash-covered A/B first (spill_ab is layout-gated), THEN register — the
-    // registry keys must be the STUB pointers (they are what every later consumer looks up). The
-    // stub allocations outlive the registry: the driver releases the slot's registrations at the
-    // same points it frees the block (on_sources_done / the half-boundary stash_reset), so a
-    // recycled address can never false-hit a live registry.
+    // Offload: stub the stash-covered A/B first (spill_ab is layout-gated), THEN register them
+    // under their ids, which the stubs carry and every later consumer looks up.
     if (ab_spill) {
         CProfScope _t("grow/ab_spill");
         spill_ab(Y, *ab_spill, ab_layout);

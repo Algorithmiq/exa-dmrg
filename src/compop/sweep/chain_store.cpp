@@ -67,7 +67,7 @@ ChainStore::ChainStore(const RunContext& ctx,
     }
     // Frozen-side A/B device window: the solve bond's non-stash side is hydrated disk->device
     // instead of disk->host, so the host store keeps its stubs, and every consumer (P/Q forming,
-    // comp-S forming, the matvec plan) references one resident copy through the process-wide
+    // comp-S forming, the matvec plan) references one resident copy through the run's region
     // fallback instead of re-staging the share per call.
     ab_ctx_.set_mem_tag(MemTag::AbRegion);
     compop_ab_ctx_set(&ab_ctx_);

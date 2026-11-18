@@ -964,10 +964,9 @@ BlockC U1Ops::edge_isometry(bool sys) const {
 
 // Measure this bond's state against the live blocks, basis-consistent by construction. Under the
 // A/B offload a stubbed block is read where the solve sweep reads it (meas_ab_device): L's B_ii off
-// the grow stash, R's pairs in the A/B window. Otherwise it is hydrated on the host. Hydrating L
-// replaces the stub allocations, so the stash chain is reset first and the next grow uploads from
-// the host values. R is a transient (freed after the visit), hydrated only when an observable reads
-// its pairs (Needs::env_pairs); load_ab purges its replaced stub pointers from the device table.
+// the grow stash, R's pairs in the A/B window. Otherwise it is hydrated on the host: the stash
+// chain is reset first and the next grow uploads from the host values. R is a transient (freed after the visit),
+// hydrated only when an observable reads its pairs (Needs::env_pairs).
 void U1Ops::measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) {
     const double m0 = prof_ ? steady_now() : 0;
     const bool ab_off = store_.ab_off();
