@@ -10,13 +10,16 @@
 namespace compop {
 
 struct SweepCaps {
-    bool noise = true; // the perturbative-noise schedule
+    bool noise = true;          // the perturbative-noise schedule
+    bool warm_starts = true;    // per-bond warm starts across sweeps and the half hand-off
+    bool frozen_measure = true; // the measurement sweep transports the retained state without a solve
+    bool checkpoints = true;    // the isometries saved after every half
 };
 
 inline SweepCaps sweep_caps(SymMode sym) {
     SweepCaps c;
     if (sym == SymMode::SU2)
-        c.noise = false;
+        c = SweepCaps{false, false, false, false};
     return c;
 }
 

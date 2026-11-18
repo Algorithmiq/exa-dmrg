@@ -1,0 +1,643 @@
+#include "compop/sweep/ops_su2.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "compop/backend/gpu_runtime.hpp"
+#include "compop/core/linalg.hpp"
+#include "compop/core/symmetry.hpp"
+#include "compop/matvec/plan_su2.hpp"
+#include "compop/renorm/grow_su2.hpp"
+#include "compop/solver/bond_solve.hpp"
+#include "compop/solver/davidson.hpp"
+#include "compop/solver/davidson_host.hpp"
+#include "compop/sweep/solver_internal.hpp"
+#include "compop/util/cprof.hpp"
+
+namespace compop {
+namespace {
+
+std::vector<double> flat(const DotBlockVec& v) {
+    std::vector<double> out;
+    for (const BlockVec& bv : v.blk)
+        for (const BlockVec::Blk& b : bv.blocks)
+            out.insert(out.end(), b.m.data().begin(), b.m.data().end());
+    return out;
+}
+
+void unflat(DotBlockVec& v, const std::vector<double>& x) {
+    std::size_t k = 0;
+    for (BlockVec& bv : v.blk)
+        for (BlockVec::Blk& b : bv.blocks)
+            for (double& e : b.m.data())
+                e = x[k++];
+}
+
+// The lowest eigenpair of the bond Hamiltonian by dense assembly (σ of every unit vector).
+double ground(const SU2Heff& h, DotBlockVec& psi, const Distribution& dist) {
+    psi = canonical_psi_su2(h);
+    const int dim = static_cast<int>(flat(psi).size());
+    if (dim == 0)
+        throw std::runtime_error("run_dmrg: the SU(2) target sector is empty at this bond");
+    DenseMatrix H(dim, dim, 0.0);
+    std::vector<double> e(static_cast<std::size_t>(dim), 0.0);
+    for (int k = 0; k < dim; ++k) {
+        std::fill(e.begin(), e.end(), 0.0);
+        e[static_cast<std::size_t>(k)] = 1.0;
+        unflat(psi, e);
+        DotBlockVec sig = apply_su2(h, psi, dist);
+        allreduce_dbv(sig, dist);
+        const std::vector<double> col = flat(sig);
+        for (int r = 0; r < dim; ++r)
+            H(r, k) = col[static_cast<std::size_t>(r)];
+    }
+    std::vector<double> w(static_cast<std::size_t>(dim));
+    DenseMatrix V;
+    eigh(H, w, &V);
+    int best = 0;
+    for (int i = 1; i < dim; ++i)
+        if (w[static_cast<std::size_t>(i)] < w[static_cast<std::size_t>(best)])
+            best = i;
+    for (int r = 0; r < dim; ++r)
+        e[static_cast<std::size_t>(r)] = V(r, best);
+    unflat(psi, e);
+    return w[static_cast<std::size_t>(best)];
+}
+
+// The reduced density matrix of one side over the coupled entries, per coupled sector (its rows are
+// multiplets: ρ^red = Σ c cᵀ, no multiplicity weights), diagonalized per sector; the M largest
+// eigenvalues over all sectors are kept. Returns the isometry as a BlockC over the dot-extended
+// coupled basis (sector-pure columns, the lossless identity's shape).
+BlockC decimate_su2(const DotBlockVec& psi,
+                    const CoupledBasis& cb,
+                    const std::vector<SecRange>& blockSecs,
+                    bool sysSide,
+                    int M,
+                    double* discarded) {
+    // kept-side coupled sectors (label order) and the entry → (sector, offset) map
+    const BlockC I = blockc_identity_su2(cb, blockSecs);
+    std::map<int, std::pair<int, int>> where; // entry start → (kept sector, offset)
+    for (int s = 0; s < static_cast<int>(I.keptSecs.size()); ++s)
+        for (const CoupledEntry& en : cb.e)
+            if (en.q == I.keptSecs[static_cast<std::size_t>(s)].q)
+                where[en.start] = {s, en.start - I.keptSecs[static_cast<std::size_t>(s)].start};
+    std::vector<DenseMatrix> rho;
+    for (const SecRange& ks : I.keptSecs)
+        rho.emplace_back(ks.len, ks.len, 0.0);
+    // ρ_sys(e, e') = Σ_{env} Ψ(e, env) Ψ(e', env)ᵀ over blocks sharing the env entry (and the
+    // kept sector); ρ_env likewise over the sys entry.
+    std::vector<const BlockVec::Blk*> blocks;
+    for (const BlockVec& bv : psi.blk)
+        for (const BlockVec::Blk& b : bv.blocks)
+            blocks.push_back(&b);
+    for (const BlockVec::Blk* a : blocks)
+        for (const BlockVec::Blk* b : blocks) {
+            const int ka = sysSide ? a->r0 : a->c0, kb = sysSide ? b->r0 : b->c0; // kept-side entries
+            const int oa = sysSide ? a->c0 : a->r0, ob = sysSide ? b->c0 : b->r0; // contracted entries
+            if (oa != ob)
+                continue;
+            const auto [sa, offa] = where.at(ka);
+            const auto [sb, offb] = where.at(kb);
+            if (sa != sb)
+                continue;
+            const DenseMatrix P = sysSide ? matmul(a->m, transpose(b->m)) : matmul(transpose(a->m), b->m);
+            for (int r = 0; r < P.rows(); ++r)
+                for (int c = 0; c < P.cols(); ++c)
+                    rho[static_cast<std::size_t>(sa)](offa + r, offb + c) += P(r, c);
+        }
+    // eigendecomposition per sector, global selection of the M largest multiplet weights
+    struct Pick {
+        double lam;
+        int sec, col;
+    };
+    std::vector<Pick> picks;
+    std::vector<DenseMatrix> vecs(rho.size());
+    double total = 0.0;
+    for (int s = 0; s < static_cast<int>(rho.size()); ++s) {
+        std::vector<double> w(static_cast<std::size_t>(rho[static_cast<std::size_t>(s)].rows()));
+        eigh(rho[static_cast<std::size_t>(s)], w, &vecs[static_cast<std::size_t>(s)]);
+        for (int c = 0; c < static_cast<int>(w.size()); ++c) {
+            picks.push_back({w[static_cast<std::size_t>(c)], s, c});
+            total += w[static_cast<std::size_t>(c)];
+        }
+    }
+    std::stable_sort(picks.begin(), picks.end(), [](const Pick& x, const Pick& y) { return x.lam > y.lam; });
+    const int keep = std::min<int>(M, static_cast<int>(picks.size()));
+    double kept_w = 0.0;
+    std::vector<std::vector<int>> cols(rho.size());
+    for (int i = 0; i < keep; ++i) {
+        kept_w += picks[static_cast<std::size_t>(i)].lam;
+        cols[static_cast<std::size_t>(picks[static_cast<std::size_t>(i)].sec)].push_back(
+            picks[static_cast<std::size_t>(i)].col);
+    }
+    if (discarded)
+        *discarded = total > 0.0 ? std::max(0.0, 1.0 - kept_w / total) : 0.0;
+    // the isometry: per kept sector the selected eigenvectors; entries' rows of it per slice block
+    BlockC C = I;
+    C.keptSecs.clear();
+    int start = 0;
+    std::vector<int> newsec(rho.size(), -1);
+    for (int s = 0; s < static_cast<int>(rho.size()); ++s) {
+        if (cols[static_cast<std::size_t>(s)].empty())
+            continue;
+        std::sort(cols[static_cast<std::size_t>(s)].begin(), cols[static_cast<std::size_t>(s)].end());
+        newsec[static_cast<std::size_t>(s)] = static_cast<int>(C.keptSecs.size());
+        C.keptSecs.push_back(SecRange{I.keptSecs[static_cast<std::size_t>(s)].q,
+                                      start,
+                                      static_cast<int>(cols[static_cast<std::size_t>(s)].size())});
+        start += static_cast<int>(cols[static_cast<std::size_t>(s)].size());
+    }
+    C.keptDim = start;
+    for (int a = 0; a < n_dot_states(); ++a) {
+        BlockSparseOp& sl = C.slice[static_cast<std::size_t>(a)];
+        BlockSparseOp out;
+        for (int b = 0; b < sl.nblocks(); ++b) {
+            const int s = sl.ket[static_cast<std::size_t>(b)];
+            if (newsec[static_cast<std::size_t>(s)] < 0)
+                continue;
+            const DenseMatrix& e = sl.blk[static_cast<std::size_t>(b)]; // the identity's entry rows
+            int off = -1;
+            for (int c = 0; c < e.cols() && off < 0; ++c)
+                if (e(0, c) == 1.0)
+                    off = c;
+            const std::vector<int>& cs = cols[static_cast<std::size_t>(s)];
+            DenseMatrix m(e.rows(), static_cast<int>(cs.size()), 0.0);
+            for (int r = 0; r < e.rows(); ++r)
+                for (int c = 0; c < static_cast<int>(cs.size()); ++c)
+                    m(r, c) = vecs[static_cast<std::size_t>(s)](off + r, cs[static_cast<std::size_t>(c)]);
+            out.bra.push_back(sl.bra[static_cast<std::size_t>(b)]);
+            out.ket.push_back(newsec[static_cast<std::size_t>(s)]);
+            out.blk.push_back(std::move(m));
+        }
+        sl = std::move(out);
+    }
+    return C;
+}
+
+std::vector<int> externals_of(int K, const std::vector<int>& inside) {
+    std::vector<int> out;
+    for (int o = 0; o < K; ++o)
+        if (std::find(inside.begin(), inside.end(), o) == inside.end())
+            out.push_back(o);
+    return out;
+}
+
+// Entry lookup by flat start offset, and the kept-sector index of a label.
+struct Entries {
+    std::map<int, int> by_start;
+    explicit Entries(const CoupledBasis& cb) {
+        for (int i = 0; i < static_cast<int>(cb.e.size()); ++i)
+            by_start[cb.e[static_cast<std::size_t>(i)].start] = i;
+    }
+    const CoupledEntry& at(const CoupledBasis& cb, int start) const {
+        return cb.e[static_cast<std::size_t>(by_start.at(start))];
+    }
+};
+
+int sector_of(const std::vector<SecRange>& secs, const SZ& q) {
+    for (int s = 0; s < static_cast<int>(secs.size()); ++s)
+        if (secs[static_cast<std::size_t>(s)].q == q)
+            return s;
+    return -1;
+}
+
+// The kept-sector block of a BlockC for (block sector, dot) → kept sector, or nullptr.
+const DenseMatrix* cblock(const BlockC& C, int dot, int bsec, int ksec) {
+    const BlockSparseOp& sl = C.slice[static_cast<std::size_t>(dot)];
+    for (int b = 0; b < sl.nblocks(); ++b)
+        if (sl.bra[static_cast<std::size_t>(b)] == bsec && sl.ket[static_cast<std::size_t>(b)] == ksec)
+            return &sl.blk[static_cast<std::size_t>(b)];
+    return nullptr;
+}
+
+// A block Hamiltonian's dense matrix over the block's multiplets (block-diagonal in the sectors).
+DenseMatrix dense_h(const RenormBlock& Y) {
+    return Y.H.to_dense(Y.secs, Y.dim(), Y.secs, Y.dim());
+}
+
+// A sector-pure dense isometry over the lossless coupled basis (rows = the identity isometry's
+// multiplets, columns sector-contiguous) as a BlockC over the coupled entries.
+BlockC blockc_from_columns(const BlockC& I, const DenseMatrix& Cd, const std::vector<SZ>& qn) {
+    BlockC C = I;
+    C.keptSecs.clear();
+    // kept sectors from the columns' labels (the dominant row's label, columns are sector-pure)
+    std::vector<int> col_sec; // column → old kept sector index (I.keptSecs)
+    for (int c = 0; c < Cd.cols(); ++c) {
+        int best = 0;
+        for (int r = 1; r < Cd.rows(); ++r)
+            if (std::fabs(Cd(r, c)) > std::fabs(Cd(best, c)))
+                best = r;
+        col_sec.push_back(sector_of(I.keptSecs, qn[static_cast<std::size_t>(best)]));
+    }
+    std::vector<std::vector<int>> cols(I.keptSecs.size());
+    for (int c = 0; c < Cd.cols(); ++c)
+        cols[static_cast<std::size_t>(col_sec[static_cast<std::size_t>(c)])].push_back(c);
+    std::vector<int> newsec(I.keptSecs.size(), -1);
+    int start = 0;
+    for (int s = 0; s < static_cast<int>(I.keptSecs.size()); ++s) {
+        if (cols[static_cast<std::size_t>(s)].empty())
+            continue;
+        newsec[static_cast<std::size_t>(s)] = static_cast<int>(C.keptSecs.size());
+        C.keptSecs.push_back(SecRange{I.keptSecs[static_cast<std::size_t>(s)].q,
+                                      start,
+                                      static_cast<int>(cols[static_cast<std::size_t>(s)].size())});
+        start += static_cast<int>(cols[static_cast<std::size_t>(s)].size());
+    }
+    C.keptDim = start;
+    for (int a = 0; a < n_dot_states(); ++a) {
+        BlockSparseOp& sl = C.slice[static_cast<std::size_t>(a)];
+        BlockSparseOp out;
+        for (int b = 0; b < sl.nblocks(); ++b) {
+            const int s = sl.ket[static_cast<std::size_t>(b)];
+            if (newsec[static_cast<std::size_t>(s)] < 0)
+                continue;
+            const DenseMatrix& e = sl.blk[static_cast<std::size_t>(b)]; // the identity's entry rows
+            int off = -1;
+            for (int c = 0; c < e.cols() && off < 0; ++c)
+                if (e(0, c) == 1.0)
+                    off = c;
+            const int row0 = I.keptSecs[static_cast<std::size_t>(s)].start + off;
+            const std::vector<int>& cs = cols[static_cast<std::size_t>(s)];
+            DenseMatrix m(e.rows(), static_cast<int>(cs.size()), 0.0);
+            for (int r = 0; r < e.rows(); ++r)
+                for (int c = 0; c < static_cast<int>(cs.size()); ++c)
+                    m(r, c) = Cd(row0 + r, cs[static_cast<std::size_t>(c)]);
+            out.bra.push_back(sl.bra[static_cast<std::size_t>(b)]);
+            out.ket.push_back(newsec[static_cast<std::size_t>(s)]);
+            out.blk.push_back(std::move(m));
+        }
+        sl = std::move(out);
+    }
+    return C;
+}
+
+} // namespace
+
+int su2_state_count(const RenormBlock& X) {
+    int n = 0;
+    for (const SecRange& s : X.secs)
+        n += s.len * mult(s.q);
+    return n;
+}
+
+DotBlockVec predict_forward_su2(const DotBlockVec& psi,
+                                const SU2Heff& cur,
+                                const BlockC& Csys,
+                                const BlockC& Cenv_next,
+                                const SU2Heff& next) {
+    // Ψ(e1 = (l, c1, S_sys), e2 = (c2, r, S_env)) → the new bond's Ψ'(e1' = (l', c2, S_sys'),
+    // e2' = (c2', r', S_R)):  l' = the kept sector of e1 (C_sys inside S_sys), r = the old R
+    // block's sector, which the next env isometry expands into (c2', r') inside S_R = q_r, and the
+    // dot c2 changes sides:  F3(S_sys, s_c2, S_sys', S_R, S, S_env).
+    const Entries iL(cur.cbL), iR(cur.cbR);
+    DotBlockVec out = canonical_psi_su2(next);
+    std::map<std::pair<int, int>, DenseMatrix*> dst;
+    for (BlockVec& bv : out.blk)
+        for (BlockVec::Blk& b : bv.blocks)
+            dst[{b.r0, b.c0}] = &b.m;
+    for (const BlockVec& bv : psi.blk)
+        for (const BlockVec::Blk& pb : bv.blocks) {
+            const CoupledEntry& e1 = iL.at(cur.cbL, pb.r0);
+            const CoupledEntry& e2 = iR.at(cur.cbR, pb.c0);
+            const int ks = sector_of(Csys.keptSecs, e1.q); // the new L sector carries S_sys
+            const DenseMatrix* Cs = ks >= 0 ? cblock(Csys, e1.dot, e1.bsec, ks) : nullptr;
+            if (!Cs)
+                continue;
+            const DenseMatrix G = matmul(transpose(*Cs), pb.m);            // (l' × r)
+            const SZ& qR = cur.Rsecs[static_cast<std::size_t>(e2.bsec)].q; // S_R
+            // the old R sector, in the next env's coupled basis: entries (c2', r') with label q_R
+            for (const CoupledEntry& o2 : next.cbR.e) {
+                if (!(o2.q == qR))
+                    continue;
+                const int ksR = sector_of(Cenv_next.keptSecs, qR);
+                const DenseMatrix* Ce = ksR >= 0 ? cblock(Cenv_next, o2.dot, o2.bsec, ksR) : nullptr;
+                if (!Ce)
+                    continue;
+                // Ce: (old R sector r' rows? no — Cenv_next maps (r' block sector, c2') → kept sector S_R):
+                // its block is (len(r') × len(kept S_R)); the kept S_R multiplets are the old R sector r.
+                const DenseMatrix Hm = matmul(G, transpose(*Ce)); // (l' × r')
+                for (const CoupledEntry& o1 : next.cbL.e) {
+                    if (o1.bsec != ks || o1.dot != e2.dot)
+                        continue;
+                    const double f =
+                        f3(e1.q.two_sz, dot_qn(e2.dot).two_sz, o1.q.two_sz, qR.two_sz, cur.target.two_sz, e2.q.two_sz);
+                    if (f == 0.0)
+                        continue;
+                    auto it = dst.find({o1.start, o2.start});
+                    if (it == dst.end())
+                        continue;
+                    for (std::size_t k = 0; k < Hm.data().size(); ++k)
+                        it->second->data()[k] += f * Hm.data()[k];
+                }
+            }
+        }
+    return out;
+}
+
+DotBlockVec predict_backward_su2(const DotBlockVec& psi,
+                                 const SU2Heff& cur,
+                                 const BlockC& Cenv,
+                                 const BlockC& Csys_prev,
+                                 const SU2Heff& prev) {
+    // Mirror image: the env side is decimated, the sys dot c1 changes sides. The old L block's
+    // sector l is expanded by the previous sys isometry into (l'', c1'') inside S_L = q_l, the new
+    // env is (c1, r'') with S_env' from F3(S_L, s_c1, S_sys, S_env, S, S_env').
+    const Entries iL(cur.cbL), iR(cur.cbR);
+    DotBlockVec out = canonical_psi_su2(prev);
+    std::map<std::pair<int, int>, DenseMatrix*> dst;
+    for (BlockVec& bv : out.blk)
+        for (BlockVec::Blk& b : bv.blocks)
+            dst[{b.r0, b.c0}] = &b.m;
+    for (const BlockVec& bv : psi.blk)
+        for (const BlockVec::Blk& pb : bv.blocks) {
+            const CoupledEntry& e1 = iL.at(cur.cbL, pb.r0);
+            const CoupledEntry& e2 = iR.at(cur.cbR, pb.c0);
+            const int ke = sector_of(Cenv.keptSecs, e2.q);
+            const DenseMatrix* Ce = ke >= 0 ? cblock(Cenv, e2.dot, e2.bsec, ke) : nullptr;
+            if (!Ce)
+                continue;
+            const DenseMatrix G = matmul(pb.m, *Ce); // (l × r'')  r'' = the new R sector (label S_env)
+            const SZ& qL = cur.Lsecs[static_cast<std::size_t>(e1.bsec)].q; // S_L
+            for (const CoupledEntry& o1 : prev.cbL.e) {
+                if (!(o1.q == qL))
+                    continue;
+                const int ksL = sector_of(Csys_prev.keptSecs, qL);
+                const DenseMatrix* Cs = ksL >= 0 ? cblock(Csys_prev, o1.dot, o1.bsec, ksL) : nullptr;
+                if (!Cs)
+                    continue;
+                const DenseMatrix Hm = matmul(*Cs, G); // (l'' × r'')
+                for (const CoupledEntry& o2 : prev.cbR.e) {
+                    if (o2.bsec != ke || o2.dot != e1.dot)
+                        continue;
+                    // ⟨((S_L s_c1) S_sys, S_env) S | (S_L, (s_c1 S_env) S_env') S⟩ = F3 with the roles
+                    // (S_sys ↔ S_L, S_R ↔ S_env): the same 6j read from the other side.
+                    const double f =
+                        f3(qL.two_sz, dot_qn(e1.dot).two_sz, e1.q.two_sz, e2.q.two_sz, cur.target.two_sz, o2.q.two_sz);
+                    if (f == 0.0)
+                        continue;
+                    auto it = dst.find({o1.start, o2.start});
+                    if (it == dst.end())
+                        continue;
+                    for (std::size_t k = 0; k < Hm.data().size(); ++k)
+                        it->second->data()[k] += f * Hm.data()[k];
+                }
+            }
+        }
+    return out;
+}
+
+Su2Ops::Su2Ops(const Integrals& ints,
+               int K,
+               SZ target,
+               double ecore,
+               int warmup_cap,
+               bool gpu,
+               bool dense,
+               bool verbose,
+               const Distribution& dist,
+               std::unique_ptr<BlockPager> pager_in)
+    : SymmetryOps(symmetry_rules()),
+      L(K),
+      R(K),
+      CL(K),
+      CR(K),
+      pager(std::move(pager_in)),
+      ints_(ints),
+      K_(K),
+      target_(target),
+      ecore_(ecore),
+      cap_(warmup_cap),
+      gpu_(gpu),
+      dense_(dense),
+      verbose_(verbose),
+      // A device run builds each bond's complementary factors as shells the device forms (no host
+      // materialization); such a Hamiltonian has no host fallback.
+      device_forming_(gpu && gpu_available() && !dense),
+      dist_(dist) {
+    std::vector<int> all(K);
+    for (int q = 0; q < K; ++q)
+        all[static_cast<std::size_t>(q)] = q;
+    vac_ = init_vacuum_block(all);
+}
+
+SweepCaps Su2Ops::caps() const {
+    return sweep_caps(SymMode::SU2);
+}
+
+RenormBlock& Su2Ops::ensure_l(int k) {
+    RenormBlock& X = L[static_cast<std::size_t>(k)];
+    if (pager && X.dim() == 0)
+        X = pager->load('L', k);
+    return X;
+}
+
+RenormBlock& Su2Ops::ensure_r(int k) {
+    RenormBlock& X = R[static_cast<std::size_t>(k)];
+    if (pager && X.dim() == 0)
+        X = pager->load('R', k);
+    return X;
+}
+
+void Su2Ops::save_l(int k) {
+    if (pager)
+        pager->save('L', k, L[static_cast<std::size_t>(k)]);
+}
+
+void Su2Ops::save_r(int k) {
+    if (pager)
+        pager->save('R', k, R[static_cast<std::size_t>(k)]);
+}
+
+void Su2Ops::free_l(int k) {
+    if (pager && k >= 0 && k < K_)
+        L[static_cast<std::size_t>(k)] = RenormBlock();
+}
+
+void Su2Ops::free_r(int k) {
+    if (pager && k >= 0 && k < K_)
+        R[static_cast<std::size_t>(k)] = RenormBlock();
+}
+
+SU2Heff Su2Ops::build_heff(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) const {
+    CProfScope _t("su2/build_heff");
+    return build_heff_su2(Lb, c1, Rb, c2, ints_, target_, device_forming_, dist_);
+}
+
+RenormBlock Su2Ops::grow_to(const RenormBlock& X,
+                            int p,
+                            const std::vector<int>& orbs_after,
+                            bool sys,
+                            const BlockC* C,
+                            const std::function<void()>& release_source) const {
+    // P'/Q' are never stored; the consumers form them from A^k/B^k on demand.
+    const bool pq_rec = false;
+    const std::vector<int> ext = externals_of(K_, orbs_after);
+    if (C)
+        return grow_su2(X, p, ints_, ext, *C, sys, pq_rec, gpu_, /*form_pq=*/false, false, release_source);
+    const CoupledBasis cb = couple(X.secs, X.dim(), sys);
+    return grow_su2(X, p, ints_, ext, blockc_identity_su2(cb, X.secs), sys, pq_rec, gpu_, false);
+}
+
+void Su2Ops::init_ends() {
+    L[0] = init_renorm_block(0, ints_, externals_of(K_, {0}));
+    save_l(0);
+    R[static_cast<std::size_t>(K_ - 1)] = init_renorm_block(K_ - 1, ints_, externals_of(K_, {K_ - 1}));
+    save_r(K_ - 1);
+}
+
+// A step whose lossless block would exceed the cap is truncated to the block Hamiltonian's
+// low-energy multiplets, chosen round-robin over the particle numbers around the proportional
+// filling (the U(1) warm-up's rule). Only the lossless block's basis and Hamiltonian choose the kept
+// multiplets, so a step that truncates grows that block's H alone and the full store once, through
+// the chosen isometry.
+void Su2Ops::warm_env(int k, const BlockC* given) {
+    std::vector<int> orbs;
+    for (int q = k; q < K_; ++q)
+        orbs.push_back(q);
+    const RenormBlock& X = ensure_r(k + 1);
+    RenormBlock& Y = R[static_cast<std::size_t>(k)];
+    if (given) {
+        Y = grow_to(X, k, orbs, false, given);
+        CR[static_cast<std::size_t>(k)] = *given;
+        return;
+    }
+    const BlockC lossless = blockc_identity_su2(couple(X.secs, X.dim(), false), X.secs);
+    if (lossless.keptDim <= cap_) {
+        Y = grow_to(X, k, orbs, false, &lossless);
+        return;
+    }
+    const RenormBlock full =
+        grow_su2(X, k, ints_, externals_of(K_, orbs), lossless, false, false, gpu_, false, /*h_only=*/true);
+    const int n_target = static_cast<int>(std::lround(double(target_.n) * orbs.size() / K_));
+    // the rest of the chain (K − |block| orbitals) carries at most one unpaired electron per
+    // orbital, so a block spin beyond 2S_target + that count can never couple to the target
+    const int two_s_cap = target_.two_sz + (K_ - static_cast<int>(orbs.size()));
+    const DenseMatrix Cd = lowest_h_eigvecs(dense_h(full), cap_, full.qn, n_target, two_s_cap);
+    const CoupledBasis cb = couple(X.secs, X.dim(), false);
+    const BlockC C = blockc_from_columns(blockc_identity_su2(cb, X.secs), Cd, full.qn);
+    if (verbose_) { // the kept multiplets per (N, 2S) — the seed's sector coverage
+        std::string cov;
+        char buf[48];
+        for (const SecRange& s : C.keptSecs) {
+            std::snprintf(buf, sizeof buf, " (%d,%d):%d", s.q.n, s.q.two_sz, s.len);
+            cov += buf;
+        }
+        std::fprintf(stderr,
+                     "[su2] warm-up %s block of %zu orbitals: %d of %d multiplets kept, n_target %d, sectors%s\n",
+                     "env",
+                     orbs.size(),
+                     C.keptDim,
+                     full.dim(),
+                     n_target,
+                     cov.c_str());
+    }
+    Y = grow_to(X, k, orbs, false, &C);
+}
+
+void Su2Ops::shape_of(int b, const DotBlockVec& /*psi*/, BondBases& s) {
+    build(b, 0, s);
+}
+
+void Su2Ops::build(int b, int /*grow_dir*/, BondBases& s) {
+    // The next bond's Hamiltonian, built for the prediction of its guess, reads the same two blocks:
+    // it is taken over instead of built again.
+    cur_ = std::move(next_);
+    if (!cur_)
+        cur_.reset(new SU2Heff(build_heff(left_of(b), b, right_of(b), b + 1)));
+    s.cbL = &cur_->cbL;
+    s.cbR = &cur_->cbR;
+    s.Lsecs = &cur_->Lsecs;
+    s.Rsecs = &cur_->Rsecs;
+}
+
+double Su2Ops::solve(int /*b*/, DotBlockVec& psi) {
+    CProfScope _t("su2/solve");
+    const SU2Heff& h = *cur_;
+    const DotBlockVec transported = std::move(psi);
+    psi = DotBlockVec();
+    if (dense_)
+        return ground(h, psi, dist_) + ecore_;
+    SU2Matvec mv(h, dist_);
+    const DotBlockVec diag = mv.diagonal();
+    psi = transported.empty() ? canonical_psi_su2(h) : match_structure(transported, canonical_psi_su2(h));
+    if (psi.empty()) // the target sector is unreachable at this bond: the sentinel, no solve
+        return 1e18;
+    // Above one rank the terms are distributed: each rank's application is a partial σ that is
+    // summed (the device loop sums inside), and rank 0's converged state and energy are made
+    // authoritative so every rank decimates and grows bit-identical blocks.
+    mv.set_device(gpu_ && gpu_available());
+    BondSolveOptions so;
+    so.rtol = rtol_;
+    so.attempt_device = gpu_;
+    so.bcast_psi = true;
+    if (h.shells)
+        so.host_refusal = "run_dmrg: the SU(2) device bond solve is unavailable and the bond's operators are "
+                          "device-formed — rerun on the host (gpu=False)";
+    so.device_scope = "su2/solve/davidson";
+    so.host_scope = "su2/solve/davidson-host";
+    return bond_solve(mv, diag, psi, dist_, so).energy + ecore_;
+}
+
+BlockC
+Su2Ops::decimate(int /*b*/, bool sys, const DotBlockVec& psi, const BondBases& s, int M, double* dw, double /*lam*/) {
+    return decimate_su2(psi, sys ? *s.cbL : *s.cbR, sys ? *s.Lsecs : *s.Rsecs, sys, M, dw);
+}
+
+// Out of core the source block is on the pager: it leaves host memory as soon as the device holds
+// its operators, so it and the grown block do not coexist on the host.
+void Su2Ops::grow(int b, bool sys, const BlockC& C) {
+    std::vector<int> orbs;
+    if (sys) {
+        for (int q = 0; q <= b; ++q)
+            orbs.push_back(q);
+        RenormBlock Y = grow_to(left_of(b), b, orbs, true, &C, [&] { free_l(b - 1); });
+        L[static_cast<std::size_t>(b)] = std::move(Y);
+        if (&C != &CL[static_cast<std::size_t>(b)])
+            CL[static_cast<std::size_t>(b)] = C;
+        save_l(b);
+    }
+    else {
+        for (int q = b + 1; q < K_; ++q)
+            orbs.push_back(q);
+        RenormBlock Y = grow_to(right_of(b), b + 1, orbs, false, &C, [&] { free_r(b + 2); });
+        R[static_cast<std::size_t>(b + 1)] = std::move(Y);
+        if (&C != &CR[static_cast<std::size_t>(b + 1)])
+            CR[static_cast<std::size_t>(b + 1)] = C;
+        save_r(b + 1);
+    }
+}
+
+DotBlockVec Su2Ops::predict(int b, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) {
+    if (fwd) {
+        next_.reset(new SU2Heff(build_heff(ensure_l(b), b + 1, right_of(b + 1), b + 2)));
+        mem_ledger_phase(MemPhase::Predict);
+        CProfScope _t("su2/predict");
+        return predict_forward_su2(psi, *cur_, cs, ce, *next_);
+    }
+    next_.reset(new SU2Heff(build_heff(left_of(b - 1), b - 1, ensure_r(b + 1), b)));
+    mem_ledger_phase(MemPhase::Predict);
+    CProfScope _t("su2/predict");
+    return predict_backward_su2(psi, *cur_, ce, cs, *next_);
+}
+
+// The identity of the vacuum block extended by the centre site: the isometry of the untruncated
+// single-site block at a chain end.
+BlockC Su2Ops::edge_isometry(bool sys) const {
+    return blockc_identity_su2(couple(vac_.secs, vac_.dim(), sys), vac_.secs);
+}
+
+double Su2Ops::guess_energy(int b, bool fwd, const DotBlockVec& g) {
+    const SU2Heff hg = fwd ? build_heff_su2(ensure_l(b), b + 1, right_of(b + 1), b + 2, ints_, target_, false, dist_)
+                           : build_heff_su2(left_of(b - 1), b - 1, ensure_r(b + 1), b, ints_, target_, false, dist_);
+    const double nn = dot(g, g);
+    DotBlockVec hgg = apply_su2(hg, g, dist_);
+    allreduce_dbv(hgg, dist_);
+    return dot(g, hgg) / nn + ecore_;
+}
+
+} // namespace compop

@@ -3,7 +3,9 @@
 
 #include <vector>
 
+#include "compop/core/blocksparse.hpp"
 #include "compop/core/blockvec.hpp"
+#include "compop/core/coupled.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/decimate/renorm_bs.hpp"
@@ -12,9 +14,14 @@
 namespace compop {
 
 // The bases of a bond's two dot-extended halves (sys = L ⊗ dot, env = dot ⊗ R): what its
-// decimation and its prediction read. U(1): one label per basis state.
+// decimation and its prediction read. U(1): one label per basis state. SU(2): the coupled bases
+// and the blocks' sectors, held by the bond's Hamiltonian.
 struct BondBases {
     std::vector<SZ> qL, qR;
+    const CoupledBasis* cbL = nullptr;
+    const CoupledBasis* cbR = nullptr;
+    const std::vector<SecRange>* Lsecs = nullptr;
+    const std::vector<SecRange>* Rsecs = nullptr;
 };
 
 // The symmetry's part of a bond step, chosen once per run. Bond b has the centre sites b and b+1,
