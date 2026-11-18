@@ -97,6 +97,7 @@ add_library(compop STATIC
   src/compop/memory/capacity.cpp
   src/compop/memory/forecast.cpp
   src/compop/memory/report.cpp
+  src/compop/renorm/estimate.cpp
   src/compop/renorm/grow_gpu.cpp
   src/compop/renorm/grow_host.cpp
   src/compop/renorm/grow_su2.cpp
@@ -108,6 +109,7 @@ add_library(compop STATIC
   src/compop/state/uncouple_su2.cpp
   src/compop/store/async_ooc.cpp
   src/compop/store/block_pager.cpp
+  src/compop/store/estimate.cpp
   src/compop/store/operand.cpp
   src/compop/store/renorm_block.cpp
   src/compop/store/serialize.cpp

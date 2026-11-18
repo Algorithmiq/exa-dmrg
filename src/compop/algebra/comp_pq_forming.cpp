@@ -1293,39 +1293,84 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
     return Q;
 }
 
+namespace {
+// The output pairs of the (s,t) group (P: ext_i·2+s < ext_j·2+t, Q: ≤), all of them or, with
+// rank ≥ 0 above one rank, the rank's owned share.
+std::size_t pq_group_outputs(const std::vector<int>& externals, int s, int t, bool p, int rank, int np) {
+    std::size_t nout = 0;
+    for (int i : externals)
+        for (int j : externals) {
+            const int a = i * 2 + s, b = j * 2 + t;
+            if (p ? a < b : a <= b)
+                if (rank < 0 || np <= 1 || compop_pair_owner(a, b) == rank)
+                    ++nout;
+        }
+    return nout;
+}
+
+// The (s,t) group's sector-pair layout as the forming enumerates it: off[i·nsec + j] ≥ 0 for an
+// allowed pair (P: ket i, bra j with q_j = q_i + Δq(A^{st}); Q: (ob i, ok j) of the Q groups).
+std::vector<long> pq_group_pairs(const std::vector<SecRange>& secs, int s, int t, bool p) {
+    const int nsec = static_cast<int>(secs.size());
+    std::vector<long> off(static_cast<std::size_t>(nsec) * nsec, -1);
+    const SZ dqA(2, 2 - 2 * s - 2 * t), dq0(0, 0), dqp(0, 2 * (s - t)), dqm(0, 2 * (t - s));
+    long at = 0;
+    for (int i = 0; i < nsec; ++i)
+        for (int j = 0; j < nsec; ++j) {
+            const bool allowed = p ? secs[j].q == secs[i].q + dqA
+                                   : ((s == t && secs[i].q == secs[j].q + dq0) || secs[i].q == secs[j].q + dqp
+                                      || secs[i].q == secs[j].q + dqm);
+            if (allowed)
+                off[static_cast<std::size_t>(i) * nsec + j] = at++;
+        }
+    return off;
+}
+} // namespace
+
 // Contract in dotblocks.hpp. Mirrors the output enumeration and the union layout of
 // form_comp_P_gpu / form_comp_Q_gpu (outputs ext_i·2+s < ext_j·2+t for P, ≤ for Q; the Δq rule of
 // A^{st} or of the Q groups).
-std::size_t comp_pq_resident_doubles(const RenormBlock& X, const std::vector<int>& externals, bool p) {
-    const int ne = static_cast<int>(externals.size()), nsec = static_cast<int>(X.secs.size());
-    const bool mpi = compop_mpi().size > 1;
+std::size_t comp_pq_resident_doubles(const std::vector<SecRange>& secs,
+                                     const std::vector<int>& externals,
+                                     bool p,
+                                     int rank,
+                                     int np) {
+    const int nsec = static_cast<int>(secs.size());
     std::size_t total = 0;
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t < 2; ++t) {
-            std::size_t nout = 0;
-            for (int ii = 0; ii < ne; ++ii)
-                for (int jj = 0; jj < ne; ++jj) {
-                    const int a = externals[ii] * 2 + s, b = externals[jj] * 2 + t;
-                    if (p ? a < b : a <= b)
-                        if (!mpi || compop_pair_owner(a, b) == compop_mpi().rank)
-                            ++nout;
-                }
+            const std::size_t nout = pq_group_outputs(externals, s, t, p, rank, np);
             if (!nout)
                 continue;
+            const std::vector<long> off = pq_group_pairs(secs, s, t, p);
             std::size_t pairs = 0;
-            const SZ dqA(2, 2 - 2 * s - 2 * t), dq0(0, 0), dqp(0, 2 * (s - t)), dqm(0, 2 * (t - s));
             for (int i = 0; i < nsec; ++i)
-                for (int j = 0; j < nsec; ++j) {
-                    // P: (ket i, bra j) with q_j = q_i + Δq(A^{st}); Q: (ob i, ok j) of the Q groups
-                    const bool allowed = p ? X.secs[j].q == X.secs[i].q + dqA
-                                           : ((s == t && X.secs[i].q == X.secs[j].q + dq0)
-                                              || X.secs[i].q == X.secs[j].q + dqp || X.secs[i].q == X.secs[j].q + dqm);
-                    if (allowed)
-                        pairs += static_cast<std::size_t>(X.secs[i].len) * X.secs[j].len;
-                }
+                for (int j = 0; j < nsec; ++j)
+                    if (off[static_cast<std::size_t>(i) * nsec + j] >= 0)
+                        pairs += static_cast<std::size_t>(secs[i].len) * secs[j].len;
             total += nout * pairs;
         }
     return total;
+}
+
+std::size_t comp_pq_resident_doubles(const RenormBlock& X, const std::vector<int>& externals, bool p) {
+    return comp_pq_resident_doubles(X.secs, externals, p, compop_mpi().rank, compop_mpi().size);
+}
+
+std::size_t comp_pq_max_slab_doubles(const std::vector<SecRange>& secs,
+                                     const std::vector<int>& externals,
+                                     bool p,
+                                     long budget) {
+    long m = 0;
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            const std::size_t nout = pq_group_outputs(externals, s, t, p, -1, 1);
+            if (nout)
+                m = std::max(m,
+                             max_slab_doubles(
+                                 slab_partition(pq_group_pairs(secs, s, t, p), secs, static_cast<int>(nout), budget)));
+        }
+    return static_cast<std::size_t>(m);
 }
 
 } // namespace compop

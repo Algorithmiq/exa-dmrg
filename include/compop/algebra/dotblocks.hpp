@@ -136,10 +136,21 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                                             const GpuBondCtx* ctx = nullptr,
                                             GpuBondCtx* out_ctx = nullptr,
                                             const Distribution& dist = dist_1d());
-// Doubles the resident P (or Q) outputs of X occupy on this rank: every (s,t) group's output
-// pairs (this rank's owned share above one rank) times the group's allowed sector pairs, as the
-// two formings lay them out.
+// Doubles the resident P (or Q) outputs of a block with sectors `secs` occupy on `rank` of `np`:
+// every (s,t) group's output pairs (the rank's owned share above one rank) times the group's
+// allowed sector pairs, as the two formings lay them out. The block overload is this rank's.
+std::size_t comp_pq_resident_doubles(const std::vector<SecRange>& secs,
+                                     const std::vector<int>& externals,
+                                     bool p,
+                                     int rank,
+                                     int np);
 std::size_t comp_pq_resident_doubles(const RenormBlock& X, const std::vector<int>& externals, bool p);
+// The largest slab of the multi-rank resident P (or Q) forming under a slab budget of `budget`
+// doubles: every group's region cut as the forming cuts it.
+std::size_t comp_pq_max_slab_doubles(const std::vector<SecRange>& secs,
+                                     const std::vector<int>& externals,
+                                     bool p,
+                                     long budget);
 
 // One weighted reduction of the forming of a factor block: out += w · scale · op(src), op(src) the
 // stored source block (src_rows × src_cols) or its transpose (transpose ⇒ out[r, c] += w · scale ·
