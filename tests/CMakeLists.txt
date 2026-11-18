@@ -437,6 +437,13 @@ add_test(NAME compop_davidson_spaces COMMAND test_compop_davidson_spaces
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(compop_davidson_spaces PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
+# The interfaces for several roots of one target sector: the block apply equals the apply column by
+# column.
+add_executable(test_compop_roots test_compop_roots.cpp)
+target_link_libraries(test_compop_roots PRIVATE compop)
+add_test(NAME compop_roots COMMAND test_compop_roots)
+set_tests_properties(compop_roots PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+
 # The device-resident GpuComp executor == CPU U1Matvec to FP64 roundoff (<1e-10) on real bonds.
 # Skips itself when no CUDA device is present.
 add_executable(test_compop_gpu test_compop_gpu.cpp)
