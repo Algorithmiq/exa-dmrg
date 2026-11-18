@@ -286,6 +286,22 @@ int compop_node_local_size() {
     return g_local_size;
 }
 
+int compop_node_ranks_sharing(unsigned long long mask) {
+    if (compop_mpi().size <= 1)
+        return 1;
+    MPI_Comm local = MPI_COMM_NULL;
+    MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, compop_mpi().rank, MPI_INFO_NULL, &local);
+    int n = 1;
+    MPI_Comm_size(local, &n);
+    std::vector<unsigned long long> all(static_cast<std::size_t>(n));
+    MPI_Allgather(&mask, 1, MPI_UNSIGNED_LONG_LONG, all.data(), 1, MPI_UNSIGNED_LONG_LONG, local);
+    MPI_Comm_free(&local);
+    int count = 0;
+    for (unsigned long long m : all)
+        count += (m & mask) != 0 ? 1 : 0;
+    return std::max(1, count);
+}
+
 int compop_local_gpu_device() {
     if (compop_mpi().size <= 1)
         return -1;

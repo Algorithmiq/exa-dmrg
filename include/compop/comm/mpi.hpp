@@ -103,6 +103,9 @@ int compop_node_leader(int rank); // the lowest rank sharing `rank`'s host (itse
 bool compop_node_directed_ok();
 int compop_node_local_rank(); // this rank's index within its host
 int compop_node_local_size(); // ranks sharing this host
+// The ranks on this host whose `mask` shares a bit with this rank's (itself included), 1 at one
+// rank. Collective: every rank calls it.
+int compop_node_ranks_sharing(unsigned long long mask);
 void compop_reduce_scatter_doubles(const double* send, double* recv, std::size_t n_loc);
 // Assemble the concatenation of every rank's n_loc doubles: recv[r·n_loc … ) = rank r's send.
 // The inverse of the above — how the distributed Davidson rebuilds a full Krylov vector for the

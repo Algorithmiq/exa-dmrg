@@ -82,6 +82,14 @@ std::size_t gpu_total_vram_bytes() {
     return tt;
 }
 
+bool gpu_integrated() {
+    int dev = 0, v = 0;
+    if (!gpu_available() || cudaGetDevice(&dev) != cudaSuccess
+        || cudaDeviceGetAttribute(&v, cudaDevAttrIntegrated, dev) != cudaSuccess)
+        return false;
+    return v != 0;
+}
+
 double gpu_pinned_h2d_gbs() {
     static double rate = -1.0;
     if (rate >= 0.0)

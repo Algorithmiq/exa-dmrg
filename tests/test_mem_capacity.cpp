@@ -1,6 +1,7 @@
-// Memory capacities from a stand-in system tree: MemTotal, the cgroup v2 memory.max and v1
-// memory.limit_in_bytes along the process's cgroup path, the scratch free space through a stub,
-// the share per rank and the test knobs that shrink them.
+// Memory capacities from a stand-in system tree: MemTotal or the NUMA nodes with CPUs, the cgroup
+// v2 memory.max and v1 memory.limit_in_bytes along the process's cgroup path, the scratch free
+// space through a stub, the share per rank (by host, by NUMA binding, by a shared file system) and
+// the test knobs that shrink them.
 //
 // Usage: test_mem_capacity   (no args)
 
@@ -86,6 +87,7 @@ void local_and_knobs(const fs::path& base) {
     probe.root = r.string();
     probe.scratch = "/scratch/run";
     probe.sharing = 4;
+    probe.disk_shared = [](const std::string&) { return false; };
     std::string asked;
     probe.disk_free = [&asked](const std::string& path, std::size_t* v) {
         asked = path;
@@ -134,6 +136,69 @@ void local_and_knobs(const fs::path& base) {
     CHECK(disk_free_bytes((base / "no/such/dir").string(), real) > 0); // its nearest existing ancestor
 }
 
+// Two NUMA nodes with CPUs and one memory-only node (a coherent device's memory).
+void numa(const fs::path& base) {
+    const fs::path r = fresh(base, "numa");
+    put(r / "proc/meminfo", "MemTotal:       314572800 kB\nMemAvailable:   314572800 kB\n"); // 300 GiB
+    put(r / "proc/self/cgroup", "0::/job\n");
+    const fs::path n = r / "sys/devices/system/node";
+    put(n / "online", "0-2\n");
+    put(n / "node0/cpulist", "0-3\n");
+    put(n / "node0/meminfo",
+        "Node 0 MemTotal:       104857600 kB\nNode 0 MemFree:         20971520 kB\nNode 0 FilePages:       10485760 "
+        "kB\n");
+    put(n / "node1/cpulist", "4-7\n");
+    put(n / "node1/meminfo",
+        "Node 1 MemTotal:       104857600 kB\nNode 1 MemFree:        104857600 kB\nNode 1 FilePages:              0 "
+        "kB\n");
+    put(n / "node2/cpulist", "\n");
+    put(n / "node2/meminfo", "Node 2 MemTotal:       104857600 kB\nNode 2 MemFree:        104857600 kB\n");
+    CHECK(host_limit_bytes(r.string()) == 200 * GiB); // the memory-only node does not count
+    unsetenv("COMPOP_MEM_HOST_BYTES");
+    CapacityProbe probe;
+    probe.root = r.string();
+    probe.scratch = "/scratch/run";
+    probe.sharing = 4;
+    probe.ranks = 16;
+    probe.disk_free = [](const std::string&, std::size_t* v) {
+        *v = 1600 * GiB;
+        return true;
+    };
+    probe.disk_shared = [](const std::string&) { return true; };
+    unsigned long long seen = 0;
+    probe.numa_sharing = [&seen](unsigned long long mask) {
+        seen = mask;
+        return mask == 1ULL ? 2 : 4;
+    };
+    // unbound: both nodes, shared by the 4 ranks of the host
+    probe.cpus = {0, 1, 2, 3, 4, 5, 6, 7};
+    Capacity c = capacity_local(probe, 0, 0, 0);
+    CHECK(seen == 3ULL);
+    CHECK(c.host == 50 * GiB);
+    CHECK(c.host_available == (30 + 100) * GiB / 4);
+    CHECK(c.disk == 100 * GiB); // a shared file system: all 16 ranks
+    // bound to node 0, shared with one other rank
+    probe.cpus = {1, 2};
+    c = capacity_local(probe, 0, 0, 0);
+    CHECK(seen == 1ULL);
+    CHECK(c.host == 50 * GiB);
+    CHECK(c.host_available == 15 * GiB);
+    CHECK(!mem_capacity_warning(c).empty()); // 15 of 50 GiB free
+    // a cgroup limit for the host's ranks caps the share
+    put(r / "sys/fs/cgroup/job/memory.max", std::to_string(80 * GiB) + "\n");
+    c = capacity_local(probe, 0, 0, 0);
+    CHECK(c.host == 20 * GiB);
+    CHECK(c.host_available == 15 * GiB);
+    CHECK(mem_capacity_warning(c).empty());
+    // a local file system: the ranks of the host
+    probe.disk_shared = [](const std::string&) { return false; };
+    c = capacity_local(probe, 0, 0, 0);
+    CHECK(c.disk == 400 * GiB);
+    // the device reports shared memory
+    probe.unified = true;
+    CHECK(capacity_local(probe, 0, 0, 0).unified);
+}
+
 } // namespace
 
 int main() {
@@ -143,6 +208,7 @@ int main() {
     cgroup_v1(base);
     nothing_readable(base);
     local_and_knobs(base);
+    numa(base);
     fs::remove_all(base);
     return dmrg_test::summary();
 }

@@ -26,6 +26,7 @@
 #define cudaMemcpyDeviceToDevice          hipMemcpyDeviceToDevice
 #define cudaPointerAttributes             hipPointerAttribute_t
 #define cudaMemoryAdvise                  hipMemoryAdvise
+#define cudaDevAttrIntegrated             hipDeviceAttributeIntegrated
 #define cudaMemAdviseSetReadMostly        hipMemAdviseSetReadMostly
 #define cudaMemAdviseSetPreferredLocation hipMemAdviseSetPreferredLocation
 
@@ -34,6 +35,7 @@
 #define cudaGetDevice                    hipGetDevice
 #define cudaSetDevice                    hipSetDevice
 #define cudaDeviceGetPCIBusId            hipDeviceGetPCIBusId
+#define cudaDeviceGetAttribute           hipDeviceGetAttribute
 #define cudaDeviceGetStreamPriorityRange hipDeviceGetStreamPriorityRange
 #define cudaDeviceSynchronize            hipDeviceSynchronize
 #define cudaGetLastError                 hipGetLastError

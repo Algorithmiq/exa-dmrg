@@ -291,6 +291,9 @@ void gpu_download_diag(const double*, int, int, double*) {}
 std::size_t gpu_total_vram_bytes() {
     return 0;
 }
+bool gpu_integrated() {
+    return false;
+}
 void gpu_res_prof_set_enabled(bool) {}
 void gpu_res_prof_seconds(double out[5]) {
     for (int i = 0; i < 5; ++i)

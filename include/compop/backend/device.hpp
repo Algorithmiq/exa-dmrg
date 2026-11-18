@@ -37,6 +37,8 @@ bool gpu_device_pci_bus_id(int ordinal, char* out, int len);
 // Current free device memory in bytes (0 without CUDA) — resident-forming backoff gate.
 std::size_t gpu_free_vram_bytes();
 std::size_t gpu_total_vram_bytes(); // total device memory (bytes), 0 without CUDA (stash-gate bound)
+// The device shares its memory with the host (an integrated or unified-memory device).
+bool gpu_integrated();
 
 // Dense symmetric eigensolve on the device (cusolverDnDsyevd): ascending eigenvalues in w[n],
 // eigenvectors as COLUMNS of the column-major v[n*n] (the CPU eigh's LAPACK convention). `a` is

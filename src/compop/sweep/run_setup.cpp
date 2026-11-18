@@ -273,6 +273,9 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
         CapacityProbe probe;
         probe.scratch = opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir;
         probe.sharing = compop_node_local_size();
+        probe.ranks = comm.size;
+        probe.unified = use_gpu && gpu_integrated();
+        probe.numa_sharing = [](unsigned long long mask) { return compop_node_ranks_sharing(mask); };
         const Capacity cap = capacity_reduce(capacity_local(probe,
                                                             use_gpu ? gpu_total_vram_bytes() : 0,
                                                             use_gpu ? gpu_free_vram_bytes() : 0,
@@ -281,6 +284,9 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
         mem_report_capacity(cap);
         if (root && env->prof.on())
             std::fprintf(stderr, "[mem-capacity] %s\n", mem_capacity_line(cap).c_str());
+        if (root)
+            if (const std::string w = mem_capacity_warning(cap); !w.empty())
+                std::fprintf(stderr, "[mem-capacity] warning: %s\n", w.c_str());
     }
     env->ctx.reset(new RunContext{env->opts.cfg, sym, env->dev, comm, env->coll, dist_1d(), env->mem, env->prof});
     env->scope.emplace(*env->ctx, env->opts.cfg);
