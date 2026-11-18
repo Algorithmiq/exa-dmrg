@@ -14,6 +14,9 @@ exact eigenproblem of every root and every root must be FCI's:
   * RDMs: every non-degenerate root's 1- and 2-RDMs equal PySCF's `make_rdm12s` of the FCI root to
     1e-8, its <S^2> (`measure_s2(root=)`) PySCF's `spin_square` to 1e-8, and the state-averaged
     RDMs (`average=True`) the weighted sum of the roots' with the caller's weights.
+  * A cut through a degenerate pair (k = 3, the third and fourth roots are one pair): the energies
+    and every root's <S^2> are still FCI's. The averaged RDMs depend on which member the solve
+    keeps and are not compared.
 
 The two-rank runs are tests/python/excited_states_mpi.py's (ctest compop_excited_states_mpi2).
 """
@@ -213,3 +216,21 @@ def test_state_averaged_rdms_are_the_weighted_sum(rdm_run):
             ref = sum(w[i] * np.asarray(per[i][c]) for i in range(k))
             assert np.max(np.abs(np.asarray(sa[c]) - ref)) < 1e-12
     assert np.max(np.abs(s.make_rdm1(spin_traced=True, average=True) - (sa1[0] + sa1[1]))) < 1e-12
+
+
+def test_u1_degenerate_cut_keeps_energies_and_spins(cell):
+    from pyscf import fci
+
+    e = cell["e"]
+    assert e[3] - e[2] < 1e-10 and e[2] - e[1] > GAP  # three roots split the pair of roots 2 and 3
+    spins = [fci.spin_op.spin_square0(cell["ci"][i], NCAS, NELEC)[0] for i in range(4)]
+    assert abs(spins[2] - spins[3]) < 1e-8  # either member has the pair's spin
+    s, e_sa = run(cell, 3, True, tuning=TIGHT)
+    try:
+        got = np.asarray(s.energies())
+        assert np.max(np.abs(got - e[:3])) < 1e-9, got - e[:3]
+        assert abs(e_sa - float(np.mean(got))) < 1e-12
+        for i in range(3):
+            assert abs(s.measure_s2(root=i) - spins[i]) < 1e-8, (i, s.measure_s2(root=i), spins[i])
+    finally:
+        s.cleanup()
