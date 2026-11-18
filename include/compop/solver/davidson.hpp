@@ -27,6 +27,8 @@ struct DavidsonOptions {
     double rtol = 1e-7;        // stop when the residual norm drops below
     bool diag_partial = false; // the diagonal is this rank's term share; the space completes it
     bool trace = false;        // one line per iteration on stderr
+    int fit = -1;              // the subspace the ranks agreed on (< 0: the space fits itself)
+    bool release_cd = false;   // with `fit`: the device space takes the cre/des region first
 };
 
 // The lowest eigenpair of op by Davidson iteration in the space: diag and psi are whole packed host

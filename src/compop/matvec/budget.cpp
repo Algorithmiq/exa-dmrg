@@ -108,7 +108,7 @@ PlanBudget plan_budget(const OperandCensus& c,
         // than the region's size, arm the release and plan RESIDENT — rolling mode re-forms the
         // whole comp set every Davidson iteration, which costs far more than one extra
         // half-hydration per bond.
-        if (!form_res && cd_rb && !cd_policy_release) {
+        if (!form_res && cd_rb && !cd_policy_release && r.may_arm_cd) {
             // released, the region's hits become d_op copies
             const std::size_t rb = cd_rb, copies = c.cd_doubles * sizeof(double);
             if (fixed_b + copies + (cf + rb) / 8 <= cf + rb) {
@@ -190,6 +190,8 @@ PlanBudget plan_budget(const OperandCensus& c,
     b.up_doubles = up_doubles;
     b.dav_reserve = dav_reserve;
     b.external = ext;
+    // what leaves the ledger, and a region released by policy (outside the ledger already)
+    b.released = (m.external > ext ? m.external - ext : 0) + (m.cd.by_policy() && !m.cd_streamed ? m.cd.bytes : 0);
     // The partial formed residency of rolling mode: whatever the card has left after the ledger,
     // the uploaded blocks, the actual U/V buffers (known once chunked), Ψ/σ, the rolling window and
     // the Davidson reserve — under the same 12.5% margin as the resident/rolling decision. The

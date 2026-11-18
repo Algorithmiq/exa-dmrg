@@ -148,6 +148,9 @@ struct MatvecPlan {
     };
     std::vector<CForm> cform;
     long window_doubles = 0; // window buffer size = max over chunks of win_doubles
+    // Device bytes the executor hands back before the solve: the regions and the grow source its
+    // operands do not live in.
+    std::size_t released_bytes = 0;
 
     // Free the heavy build-time descriptor arrays once the GpuExecutor ctor has uploaded them to
     // the device; pack/unpack only need the layout afterwards.

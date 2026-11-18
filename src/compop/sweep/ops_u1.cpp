@@ -133,6 +133,7 @@ void U1Ops::begin_bond() {
     forecast_.clear();
     ctx_.mem.set_bond_forecast(use_gpu_ && !frozen_ ? &forecast_ : nullptr);
     ctx_.mem.set_bond_plan(nullptr);
+    ctx_.mem.clear_solve_plan();
 }
 
 BlockShape U1Ops::known_shape(char side, int i) const {
@@ -735,6 +736,7 @@ double U1Ops::solve_root(int b, DotBlockVec& psi) {
             so.host_refusal = "compop: host Davidson fallback at a bond with A/B stubs (ab_offload) — rerun with "
                               "COMPOP_AB_OFFLOAD=0 or free more VRAM";
         so.trace = opts_.cfg.debug && b == 0;
+        so.mem = use_gpu_ ? &ctx_.mem : nullptr;
         const BondSolveResult solved = bond_solve(plan, dvDiag, psi, dist_, so);
         e = solved.energy;
         // a bond that does not grow keeps its matvec pool until the next bond's build

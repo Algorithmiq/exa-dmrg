@@ -13,6 +13,7 @@
 namespace compop {
 
 class GpuBondCtx;
+struct SolveAgreement;
 
 class Matvec {
 public:
@@ -46,6 +47,9 @@ public:
     // released. Runs no collectives; throws when the executor cannot be built.
     void build_device(bool tight = false);
     GpuExecutor* executor() const { return exec_.get(); }
+    // This rank's figures of the bond's second agreement, from the device plan (compiled first;
+    // matvec/estimate.hpp).
+    SolveAgreement agreement_figures();
     // Drops the device plan and executor (an executor that did not fit).
     void drop_device();
     // The host serves the bond from now on: this rank could not build its executor.

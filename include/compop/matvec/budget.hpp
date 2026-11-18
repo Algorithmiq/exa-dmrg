@@ -42,6 +42,7 @@ struct PlanRequest {
     int dav_maxdim = 8;
     long chunk_budget = 0; // the caller's U/V budget (doubles); <= 0: none
     int ranks = 1;
+    bool may_arm_cd = true; // the cre/des region may be armed for release (the ranks agreed the grow re-hydrates)
 };
 
 // The U/V and forming budget of one plan and the residency changes it assumes.
@@ -57,6 +58,7 @@ struct PlanBudget {
     bool park_stash = false;     // the grow source is parked for the solve
     bool arm_cd = false;         // the cre/des region is released before the U/V allocation
     std::size_t external = 0;    // the ledger once the A/B region, the stash and the region leave it
+    std::size_t released = 0;    // device bytes the executor releases before the solve (bytes)
     // The rolling plan's partial residency budget, from the chunked plan (doubles).
     std::function<long(const MatvecPlan&)> persist;
     // The [plan] lines.

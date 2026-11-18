@@ -28,10 +28,12 @@
 #include "compop/comm/mpi_ops.hpp" // compop_allreduce_bsops — S/H partial completion
 #include "compop/core/site.hpp"
 #include "compop/memory/query.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/store/serialize.hpp" // write_bsop/read_bsop — the A/B allgather wire format
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -1455,10 +1457,16 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     if (compop_mpi().size > 1 && compop_cd_device_mode() && !compop_cd_stream_served()) {
         // A streamed region left the cre this grow reads in its need region. Otherwise:
         // the release may be rank-local (the plan arms it from per-rank VRAM state), and the
-        // hydration is collective — agree first, then rebuild together (a rank with a live
-        // region re-hydrates over it; alloc_resident starts fresh either way).
+        // hydration is collective — the ranks agreed on it with the solve's plan, else they agree
+        // now; then they rebuild together (a rank with a live region re-hydrates over it;
+        // alloc_resident starts fresh either way).
+        const RunContext* run = current_run();
+        const SolvePlan* plan = run ? run->mem.solve_plan() : nullptr;
         int need = compop_cd_region_empty() ? 1 : 0;
-        compop_allreduce_max(need);
+        if (plan)
+            need = plan->rehydrate ? 1 : 0;
+        else
+            compop_allreduce_max(need);
         if (need) {
             CProfScope _rh("grow/cd-rehydrate");
             if (GpuBondCtx* cd = compop_cd_ctx_get())

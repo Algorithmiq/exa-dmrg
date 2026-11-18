@@ -5,8 +5,11 @@
 
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/store/estimate.hpp"
+#include "compop/store/operand.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/store/residency.hpp"
 
 namespace compop {
 
@@ -41,6 +44,24 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
              + 20 * (p.form.size() + p.cform.size()) + 28 * form_groups + 12 * zero;
     d.window = p.form_resident ? 0 : static_cast<std::size_t>(p.window_doubles);
     return d;
+}
+
+SolveAgreement solve_figures(const MatvecPlan& p, const GpuBondCtx* op_ctx) {
+    SolveAgreement a;
+    const MatvecDevice d = estimate_matvec_device(p, op_ctx);
+    const CdRegionFate fate = cd_region_fate();
+    const bool cd_gone = fate.release(gpu_bs_cd_release_armed());
+    const double exec = static_cast<double>((d.op + d.work + d.window) * sizeof(double) + d.desc);
+    const double stream = compop_cd_stream_active() ? static_cast<double>(compop_cd_stream_reserve_bytes()) : 0.0;
+    const double free =
+        std::max(0.0, static_cast<double>(mem_device_free()) + static_cast<double>(p.released_bytes) - exec - stream);
+    const std::size_t region = cd_gone ? 0 : compop_cd_region_bytes();
+    a.v[SolveAgreement::Rolling] = p.form_resident ? 0.0 : 1.0;
+    a.v[SolveAgreement::CdGone] = cd_gone ? 1.0 : 0.0;
+    a.v[SolveAgreement::Rows] = static_cast<double>(p.total_psi);
+    a.v[SolveAgreement::NegFree] = -free;
+    a.v[SolveAgreement::NegFreeRelease] = -(free + static_cast<double>(region));
+    return a;
 }
 
 void forecast_matvec(const MatvecDevice& d, MemForecast& f) {

@@ -12,6 +12,7 @@
 namespace compop {
 
 class Matvec;
+class RunMemory;
 
 struct BondSolveOptions {
     int max_it = 120;
@@ -26,6 +27,10 @@ struct BondSolveOptions {
     bool trace = false;                 // the host Davidson's iteration lines (stderr)
     const char* device_scope = nullptr; // profile bucket of the device Davidson (nullptr: none)
     const char* host_scope = nullptr;   // profile bucket of the host Davidson (nullptr: none)
+    // The run's memory: once every rank has compiled its device plan the ranks agree on the solve
+    // through it (whole cre/des region, the Davidson's subspace, the grow's re-hydration), and the
+    // plan is kept there for the grow (nullptr: the solve votes).
+    RunMemory* mem = nullptr;
 };
 
 struct BondSolveResult {
@@ -37,7 +42,8 @@ struct BondSolveResult {
 // The lowest eigenpair of the bond Hamiltonian behind mv. psi: the guess on the canonical structure
 // of diag in, the converged vector out. diag: the preconditioner diagonal (this rank's term share
 // when mv's is one; the Davidson space completes it).
-//  - Device attempt (attempt_device): this rank builds its device plan and executor (no
+//  - Device attempt (attempt_device): this rank compiles its device plan; with `mem` the ranks
+//    agree on the solve's plan from the compiled plans. Then it builds its executor (no
 //    collectives; an executor that does not fit is built once more with the tight plan), then
 //    one vote of every rank: 2 = device, 1 = host with a usable matvec, 0 = this rank has no
 //    executor and serves the host matvec. All ranks at 2 run the device Davidson.

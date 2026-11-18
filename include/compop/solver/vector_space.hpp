@@ -22,6 +22,11 @@ public:
     // The subspace dimension the space can hold, at most maxdim (rank-uniform). Throws
     // GpuDavidsonFallback on every rank together when it is below the minimum subspace.
     virtual int fit(int maxdim) = 0;
+    // The subspace dimension the ranks agreed on, at most maxdim, without a collective; with
+    // `release_cd` the device space first takes the cre/des region where nothing reads it. Throws
+    // GpuDavidsonFallback (on every rank, the figure being the same everywhere) below the minimum
+    // subspace.
+    virtual int fit_agreed(int maxdim, int agreed, bool /*release_cd*/) { return agreed < maxdim ? agreed : maxdim; }
     // A probe of the guess and the operator (the poison audit of the configuration).
     virtual void audit(LinearOperator&, const double*, const double*) {}
     // Holds the work vectors and a subspace of up to maxdim columns. Throws GpuDavidsonFallback on

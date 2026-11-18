@@ -1,8 +1,8 @@
 #pragma once
 
 #include "compop/backend/memory.hpp"
-#include "compop/memory/capacity.hpp"
 #include "compop/memory/budget.hpp"
+#include "compop/memory/capacity.hpp"
 #include "compop/memory/forecast.hpp"
 
 // The memory side of a run: its capacities, measured once at its start, the bond phases the ledger
@@ -31,6 +31,14 @@ public:
     // by themselves).
     void set_bond_plan(const BondBudget* p) { plan_ = p; }
     const BondBudget* bond_plan() const { return plan_; }
+    // The solve's plan of the bond in progress, from the ranks' second agreement once their matvec
+    // plans are compiled (null: none, the solver and the grow vote by themselves).
+    void set_solve_plan(const SolvePlan& p) {
+        solve_ = p;
+        solve_on_ = true;
+    }
+    void clear_solve_plan() { solve_on_ = false; }
+    const SolvePlan* solve_plan() const { return solve_on_ ? &solve_ : nullptr; }
     // The device memory the decisions are made against (Config::plan_policy): V1 the run's
     // capacity, V0 the baseline measured at the first call; and the bytes the bond keeps resident
     // through the solve next to the matvec: V1 the forecast's sets alive in the Davidson (false
@@ -61,6 +69,8 @@ private:
     MemForecast* bond_ = nullptr;
     std::size_t host_base_ = 0;
     const BondBudget* plan_ = nullptr;
+    SolvePlan solve_;
+    bool solve_on_ = false;
     mutable long checks_ = 0, differs_ = 0;
     int at_sweep_ = -1, at_bond_ = -1;
     bool at_fwd_ = true;

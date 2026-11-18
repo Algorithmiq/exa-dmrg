@@ -62,6 +62,10 @@ void Matvec::build_device(bool tight) {
         rss_mark();
 }
 
+SolveAgreement Matvec::agreement_figures() {
+    return solve_figures(device_plan(), op_ctx());
+}
+
 void Matvec::drop_device() {
     exec_.reset();
     plan_.reset();

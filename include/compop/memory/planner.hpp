@@ -96,6 +96,29 @@ BondAgreement agree_bond(const BondAgreement& local);
 // The bond's plan from the agreed figures: the slab budgets, whether the P and the Q outputs stay
 // on the device and whether the A/B window is a device region. A knob that forces a mode wins.
 BondBudget plan_agreed(const BondAgreement& a, const PlannerKnobs& k, PlannerPolicy policy = PlannerPolicy::V0);
+// A bond's second agreement, once every rank has compiled its matvec plan: the figures of the
+// solve and the grow, the largest of each over the ranks (a free amount enters negated). One
+// collective per solving bond above one rank.
+struct SolveAgreement {
+    enum : int {
+        Rolling,        // the plan forms through a rolling window
+        CdGone,         // the executor releases the cre/des region before the solve
+        Rows,           // the Davidson's vector length (0: no plan)
+        NegFree,        // −(device bytes free for the Davidson once the executor is built)
+        NegFreeRelease, // −(the same with this rank's cre/des region released)
+        Count
+    };
+    double v[Count];
+    SolveAgreement();
+};
+// The largest figures over the ranks (one collective above one rank).
+SolveAgreement agree_solve(const SolveAgreement& local);
+// The solve's plan from the agreed figures: the cre/des region goes to the Davidson when the free
+// memory holds less than `min_subspace_bytes` (the minimum subspace's working set) and a rank may
+// release it; the grow re-hydrates whenever a rank's region may be gone (a streamed region made
+// whole adds itself, the solver knowing the stream).
+SolvePlan plan_solve(const SolveAgreement& a, std::size_t min_subspace_bytes, const PlannerKnobs& k);
+
 // The bytes a family's resident P/Q outputs need on the device under policy V0: the need (one rank:
 // every output; more: the owned share, the largest slab and the slab budget) with a quarter and
 // 512 MiB to spare.

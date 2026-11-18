@@ -37,7 +37,7 @@ double davidson(LinearOperator& op,
     const std::size_t lo = nl * static_cast<std::size_t>(dist.rank()); // this slice's start
     const std::size_t own = lo < static_cast<std::size_t>(n) ? std::min(nl, static_cast<std::size_t>(n) - lo)
                                                              : 0; // real (unpadded) entries in this slice
-    const int maxdim = sp.fit(o.maxdim);
+    const int maxdim = o.fit >= 0 ? sp.fit_agreed(o.maxdim, o.fit, o.release_cd) : sp.fit(o.maxdim);
     sp.audit(op, h_diag, h_psi);
     sp.allocate(maxdim);
     sp.load_guess(h_psi);

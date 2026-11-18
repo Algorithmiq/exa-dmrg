@@ -14,13 +14,13 @@
 
 #include "compop/comm/mpi.hpp" // compop_mpi — the rank count of the plan request
 #include "compop/matvec/budget.hpp"
-#include "compop/util/run_context.hpp"
-#include "compop/memory/run_memory.hpp"
 #include "compop/matvec/compiler.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // compop_cfg — plan/chunking tuning knobs
 #include "compop/util/cprof.hpp"  // prof_level (deep-debug prints)
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -128,6 +128,10 @@ PlanBudget U1Matvec::plan_budget_for(bool tight, long n) const {
     req.chunk_budget = chunk_budget_;
     req.ranks = compop_mpi().size;
     const RunContext* run = current_run();
+    // a tight rebuild after the ranks agreed on the solve: the region is released only where they
+    // agreed the grow re-hydrates it
+    if (const SolvePlan* sp = run && tight ? run->mem.solve_plan() : nullptr)
+        req.may_arm_cd = sp->rehydrate;
     if (!run || compop_cfg().plan_policy == 0)
         return plan_budget(census, mem, n, n, req);
     // Policy V1: the run's capacity and the bond forecast's resident sets; the V0 decisions are
@@ -142,7 +146,9 @@ PlanBudget U1Matvec::plan_budget_for(bool tight, long n) const {
     run->mem.shadow("v1 vs v0: formed set resident", b1.form_resident ? 1 : 0, b0.form_resident ? 1 : 0);
     run->mem.shadow("v1 vs v0: cre/des region armed", b1.arm_cd ? 1 : 0, b0.arm_cd ? 1 : 0);
     run->mem.shadow("v1 vs v0: stash parked", b1.park_stash ? 1 : 0, b0.park_stash ? 1 : 0);
-    run->mem.shadow("v1 vs v0: U/V budget (doubles)", static_cast<double>(b1.uv_budget), static_cast<double>(b0.uv_budget));
+    run->mem.shadow("v1 vs v0: U/V budget (doubles)",
+                    static_cast<double>(b1.uv_budget),
+                    static_cast<double>(b0.uv_budget));
     return b1;
 }
 
@@ -152,7 +158,9 @@ MatvecPlan U1Matvec::make_device_plan(bool tight) const {
     ex_->prepare();
     const PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
     prepare_matvec_residency(pb);
-    return compile_plan(pb);
+    MatvecPlan p = compile_plan(pb);
+    p.released_bytes = pb.released;
+    return p;
 }
 
 MatvecPlan U1Matvec::make_host_plan() const {

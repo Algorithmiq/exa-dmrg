@@ -182,6 +182,25 @@ public:
         return maxdim > fitI ? fitI : maxdim;
     }
 
+    // The agreed fit: every rank takes the same figure, so a too-small subspace bails out all ranks
+    // together without a vote. The region release is rank-local; the ranks agreed the grow
+    // re-hydrates it.
+    int fit_agreed(int maxdim, int agreed, bool release_cd) override {
+        if (release_cd && compop_cd_region_bytes() && !gpu_bs_cd_region_referenced() && !compop_cd_stream_served()) {
+            compop_cd_region_release();
+            std::fprintf(stderr, "[dav] rank %d released the cre/des region for the subspace\n", dist_.rank());
+        }
+        if (agreed < kDavMinSubspace) {
+            if (dist_.rank() == 0)
+                std::fprintf(stderr,
+                             "[dav] the subspace does not fit: %d vectors of n=%d on the tightest rank\n",
+                             agreed,
+                             n_);
+            throw GpuDavidsonFallback("gpu_davidson: VRAM too tight for the subspace");
+        }
+        return maxdim > agreed ? agreed : maxdim;
+    }
+
     void audit(LinearOperator& op, const double* h_diag, const double* h_psi) override {
         if (!compop_cfg().poison_foreign) // audit: name the NaN input
             return;

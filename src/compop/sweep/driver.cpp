@@ -331,6 +331,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         ~ReportEnd() {
             mem_report_run_end();
             ctx.mem.set_bond_plan(nullptr);
+            ctx.mem.clear_solve_plan();
             ctx.mem.set_bond_forecast(nullptr);
             if (ctx.mem.shadow_checks() > 0 && (ctx.comm.root() || ctx.mem.shadow_differs() > 0))
                 std::fprintf(stderr,

@@ -90,9 +90,13 @@ bool plan_managed_op(std::size_t op_doubles,
     return !plain;
 }
 
-std::size_t plan_pq_need_bytes(std::size_t total, std::size_t owned, std::size_t max_slab, int ranks, long slab_budget) {
-    const std::size_t need = (ranks > 1 ? owned + max_slab + static_cast<std::size_t>(std::max(slab_budget, 0L)) : total)
-                             * sizeof(double);
+std::size_t plan_pq_need_bytes(std::size_t total,
+                               std::size_t owned,
+                               std::size_t max_slab,
+                               int ranks,
+                               long slab_budget) {
+    const std::size_t need =
+        (ranks > 1 ? owned + max_slab + static_cast<std::size_t>(std::max(slab_budget, 0L)) : total) * sizeof(double);
     return need + need / 4 + (std::size_t{512} << 20);
 }
 
@@ -234,6 +238,30 @@ BondAgreement agree_bond(const BondAgreement& local) {
     BondAgreement a = local;
     compop_allreduce_max_doubles(a.v, BondAgreement::Count);
     return a;
+}
+
+SolveAgreement::SolveAgreement() {
+    for (double& x : v)
+        x = 0.0;
+}
+
+SolveAgreement agree_solve(const SolveAgreement& local) {
+    SolveAgreement a = local;
+    compop_allreduce_max_doubles(a.v, SolveAgreement::Count);
+    return a;
+}
+
+SolvePlan plan_solve(const SolveAgreement& a, std::size_t min_subspace_bytes, const PlannerKnobs& k) {
+    SolvePlan p;
+    const auto bytes = [](double neg) { return neg < 0.0 ? static_cast<std::size_t>(-neg) : std::size_t{0}; };
+    const std::size_t free = bytes(a.v[SolveAgreement::NegFree]);
+    const std::size_t free_release = bytes(a.v[SolveAgreement::NegFreeRelease]);
+    p.cd_whole = a.v[SolveAgreement::Rolling] > 0.0;
+    p.rows = static_cast<long>(a.v[SolveAgreement::Rows]);
+    p.release_cd = k.cd_release != 0 && free < min_subspace_bytes && free_release > free;
+    p.dav_free = p.release_cd ? free_release : free;
+    p.rehydrate = a.v[SolveAgreement::CdGone] > 0.0 || p.release_cd;
+    return p;
 }
 
 BondBudget plan_agreed(const BondAgreement& a, const PlannerKnobs& k, PlannerPolicy) {

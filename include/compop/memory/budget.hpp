@@ -43,4 +43,15 @@ struct BondBudget {
     } fit;
 };
 
+// What the bond's second agreement decides, once every rank has compiled its matvec plan: the
+// cre/des region's fate through the solve and the grow, and the device memory the Davidson's
+// subspace may take.
+struct SolvePlan {
+    bool cd_whole = false;    // a streamed cre/des region is hydrated whole (a plan forms rolling)
+    bool release_cd = false;  // the Davidson takes the cre/des region where nothing reads it
+    bool rehydrate = false;   // the grow hydrates its source's cre/des region again
+    long rows = 0;            // the Davidson's vector length
+    std::size_t dav_free = 0; // device bytes for the Davidson once the executor is built (bytes)
+};
+
 } // namespace compop

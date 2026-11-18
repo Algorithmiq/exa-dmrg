@@ -5,6 +5,7 @@
 
 #include "compop/matvec/plan.hpp"
 #include "compop/memory/forecast.hpp"
+#include "compop/memory/planner.hpp"
 #include "compop/memory/shape.hpp"
 
 // Device sizes of a bond's matvec: the sets of a compiled plan as its executor allocates them, and
@@ -22,6 +23,12 @@ struct MatvecDevice {
     std::size_t window = 0; // the rolling forming window
 };
 MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ctx);
+
+// This rank's figures of the bond's second agreement from its compiled plan: whether it forms
+// rolling, whether its executor releases the cre/des region, and the device memory left for the
+// Davidson once the executor is built (the memory free now, less the executor's sets and a cre/des
+// stream's reserve, plus what the executor releases), without and with the cre/des region.
+SolveAgreement solve_figures(const MatvecPlan& p, const GpuBondCtx* op_ctx);
 
 // The executor's sets from its construction until the grow releases them: d_op (exact), the work
 // buffers with the descriptors (a bound) and the rolling window (exact).

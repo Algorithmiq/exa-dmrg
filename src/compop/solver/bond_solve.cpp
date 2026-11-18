@@ -13,6 +13,8 @@
 
 #include "compop/backend/memory.hpp"
 #include "compop/matvec/matvec.hpp"
+#include "compop/memory/planner.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
 #include "compop/solver/vector_space.hpp"
@@ -45,10 +47,39 @@ double device_attempt(Matvec& mv,
     // setup/VRAM failure) vetoes it for all ranks — they fall back to the host loop together
     // (where each rank's apply still uses its own best executor).
     int ok = (mv.device() && !compop_cfg().host_davidson) ? 1 : 0;
-    // A streamed cre/des region is read once, by a resident forming. Every rank plans first; one
-    // rolling plan anywhere turns the layout into the whole region, and the plans are made again
-    // against it.
-    if (compop_cd_stream_active()) {
+    // The bond's second agreement: every rank compiles its plan, then the ranks agree on the solve.
+    // A streamed cre/des region is read once, by a resident forming: one rolling plan anywhere turns
+    // the layout into the whole region, and the plans are made again against it.
+    const SolvePlan* plan = nullptr;
+    if (o.mem) {
+        SolveAgreement local;
+        if (ok) {
+            try {
+                local = mv.agreement_figures();
+            }
+            catch (const std::exception&) {
+                local.v[SolveAgreement::Rolling] = 1.0;
+                mv.drop_device();
+            }
+        }
+        const SolveAgreement a = dist.distributed() ? agree_solve(local) : local;
+        const long rows = static_cast<long>(a.v[SolveAgreement::Rows]);
+        const std::size_t min_bytes =
+            rows > 0 ? dav_working_bytes(kDavMinSubspace, static_cast<int>(rows), dist.size()) : std::size_t{0};
+        SolvePlan sp = plan_solve(a, min_bytes, PlannerKnobs::of(compop_cfg()));
+        if (compop_cd_stream_active() && sp.cd_whole) {
+            // the whole region the plans are made again against may be released by them
+            sp.rehydrate = true;
+            mv.drop_device();
+            if (GpuBondCtx* cd = compop_cd_ctx_get())
+                compop_cd_stream_full(*cd);
+            else
+                compop_cd_stream_end();
+        }
+        o.mem->set_solve_plan(sp);
+        plan = o.mem->solve_plan();
+    }
+    else if (compop_cd_stream_active()) {
         int full = 0;
         if (ok) {
             try {
@@ -140,6 +171,11 @@ double device_attempt(Matvec& mv,
         d.maxdim = dav_maxdim();
         d.rtol = o.rtol;
         d.diag_partial = diag_partial;
+        if (plan) { // the subspace the agreed free memory holds
+            const long fit = dav_fit_dim(plan->dav_free, static_cast<int>(p.total_psi), dist.size());
+            d.fit = static_cast<int>(std::min<long>(fit, d.maxdim));
+            d.release_cd = plan->release_cd;
+        }
         const double e = davidson(*mv.executor(), *space, dist, d, pdiag.data(), ppsi.data(), iterations);
         psi = p.psi.unpack(ppsi);
         return e;
