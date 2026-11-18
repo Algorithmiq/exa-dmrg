@@ -88,6 +88,20 @@ void forecast_warmup_grow(const Config& cfg,
                           const WarmupGrowIn& in,
                           MemForecast& f);
 
+// A spin-adapted bond's device sets at its top: the staging, and what the previous bond left until
+// the build frees it (its grow's executor pool; a bond that did not grow, its matvec pool).
+struct Su2BondIn {
+    std::size_t staging_pinned = 0;           // pinned staging held (bytes)
+    std::size_t carry_exec = 0;               // the executor pool held (bytes)
+    std::size_t carry_op = 0, carry_work = 0; // the matvec pool held (bytes)
+    std::size_t carry_window = 0;             // its rolling window (bytes)
+};
+void forecast_su2_bond(const Su2BondIn& in, MemForecast& f);
+// The spin-adapted grow of a source block of `source` stored doubles: its device context (at most
+// the block's operators and the `extra` doubles of the isometry, the identity and the parity) and
+// the executor pool its budget caps, held into the next bond's top.
+void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, MemForecast& f);
+
 // Host memory of a bond: the process's resident memory at the run's start, the blocks the bond
 // holds in host memory and the Ψ-sized vectors of the solve.
 void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f);

@@ -347,10 +347,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
                                          cd_window_open);
     SymmetryOps &ops = su2 ? static_cast<SymmetryOps &>(*su2_ops) : *u1_ops;
     ops.set_weights(weights);
-    // The memory report reads the forecast of every bond of the Abelian run; the run's end writes
-    // the last one.
-    if (!su2)
-        ctx.mem.set_forecast(&ops.forecast());
+    // The memory report reads the forecast of every bond; the run's end writes the last one.
+    ctx.mem.set_forecast(&ops.forecast());
     // The run's end: the report writes the last bond, the bond's plan and forecast go with the
     // ops, and the decisions checked against the plans are summed up.
     struct ReportEnd {

@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "compop/matvec/plan.hpp"
@@ -55,7 +56,10 @@ struct CompilePolicy {
 struct FormingSet {
     const std::map<const double*, std::vector<FormEntry>>* entries = nullptr;
     const std::vector<StackForm>* stacks = nullptr;
-    bool formed(const double* host) const { return entries && entries->count(host) != 0; }
+    std::unordered_set<const double*> stack_out; // the stacks' formed blocks (the compiler fills it)
+    bool formed(const double* host) const {
+        return (entries && entries->count(host) != 0) || stack_out.count(host) != 0;
+    }
 };
 
 // The source of a forming entry as an operand.
@@ -69,9 +73,9 @@ struct CompileOperands {
     const std::unordered_map<const double*, OpTag>* tag = nullptr;          // op_tag
 };
 
-// The compile policy of a symmetry's plans. U(1): content dedup, batches of Config::plan_batch
-// units (32768 by default) with a 20% reserve, the rolling window. SU(2): pointer dedup, all units
-// in one pass, units without chains skipped.
+// The compile policy of a symmetry's plans, the same for both: content dedup, batches of
+// Config::plan_batch units (32768 by default) with a 20% reserve, the rolling window. A plan with
+// stacked formings compiles in one pass.
 CompilePolicy compile_policy(const SymmetryRules& rules);
 
 // Wall times of the compile phases (bsprof only) and the largest pass of unit chains (debug only).
@@ -82,10 +86,7 @@ struct CompileStats {
 
 class PlanCompiler {
 public:
-    PlanCompiler(const CompilePolicy& policy, const CompileOperands& operands, const FormingSet& forming)
-        : policy_(policy),
-          operands_(operands),
-          forming_(forming) {}
+    PlanCompiler(const CompilePolicy& policy, const CompileOperands& operands, const FormingSet& forming);
     // The plan of the expander's units under the budget: the units' chains in unit order, a chunk
     // closing where the next unit would pass the U/V budget or the rolling window budget.
     MatvecPlan compile(const ChainExpander& units, const PlanBudget& budget, CompileStats* stats = nullptr) const;

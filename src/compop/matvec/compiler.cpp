@@ -368,20 +368,25 @@ OperandHandle source_operand(const FormEntry& e) {
 
 CompilePolicy compile_policy(const SymmetryRules& rules) {
     CompilePolicy pol;
-    if (rules.spin_adapted()) {
-        pol.dedup = CompilePolicy::Dedup::Pointer;
-        pol.skip_empty = true;
-        pol.grain = 4;
-        pol.name = "su2";
-        return pol;
-    }
     pol.dedup = CompilePolicy::Dedup::Content;
     pol.batch = compop_cfg().plan_batch > 0 ? compop_cfg().plan_batch : 32768;
     pol.reserve = 1.2;
     pol.window = true;
     pol.grain = 16;
-    pol.name = "u1";
+    pol.name = rules.spin_adapted() ? "su2" : "u1";
     return pol;
+}
+
+PlanCompiler::PlanCompiler(const CompilePolicy& policy, const CompileOperands& operands, const FormingSet& forming)
+    : policy_(policy),
+      operands_(operands),
+      forming_(forming) {
+    // a stacked forming is wired once the operand table is complete: one pass
+    if (forming_.stacks) {
+        policy_.batch = 0;
+        for (const StackForm& f : *forming_.stacks)
+            forming_.stack_out.insert(f.out.begin(), f.out.end());
+    }
 }
 
 MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb, CompileStats* stats) const {

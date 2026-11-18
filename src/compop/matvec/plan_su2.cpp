@@ -6,30 +6,40 @@
 #include <utility>
 
 #include "compop/backend/device.hpp"
+#include "compop/comm/mpi.hpp"
 #include "compop/matvec/budget.hpp"
 #include "compop/matvec/compiler.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/memory/query.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
 // The U/V budget (doubles per stage buffer): the caller's value, the run's chunk setting, or the
-// adaptive default carved from the free device memory after the operators, Ψ/σ and the Davidson
-// subspace reserve — with the same 32-bit offset clamp as the Abelian plan.
+// adaptive default carved from the device memory the decisions are made against (RunMemory) after
+// the operators, Ψ/σ and the Davidson's working subspace over this rank's rows — the Abelian plan's
+// reserve rule and 32-bit offset clamp.
 long su2_uv_budget(const MatvecPlan& p, long requested, bool tight) {
-    long b = requested > 0 ? requested : compop_cfg().gpu_chunk_doubles;
+    const Config& cfg = compop_cfg();
+    long b = requested > 0 ? requested : cfg.gpu_chunk_doubles;
     std::size_t ops = 0;
     for (const OperandHandle& o : p.ops)
         ops += static_cast<std::size_t>(o.size);
-    const int maxdim = std::max(compop_cfg().dav_maxdim, kDavMinSubspace);
+    const int maxdim = std::max(cfg.dav_maxdim, kDavMinSubspace);
+    const int dav_dim = cfg.dav_reserve_dim > 0   ? std::min(maxdim, cfg.dav_reserve_dim)
+                        : cfg.dav_reserve_dim < 0 ? std::min(maxdim, kDavMinSubspace)
+                                                  : maxdim;
     const std::size_t reserve = ops + static_cast<std::size_t>(p.total_psi) + p.total_sig
-                                + dav_working_bytes(maxdim, p.total_psi, 1) / sizeof(double);
+                                + dav_working_bytes(dav_dim, p.total_psi, compop_mpi().size) / sizeof(double);
     if (b <= 0) {
         b = 16L << 20;
-        const std::size_t adaptive = adaptive_uv_budget_doubles(reserve, mem_device_baseline());
+        const RunContext* run = current_run();
+        const std::size_t adaptive =
+            adaptive_uv_budget_doubles(reserve, run ? run->mem.baseline() : mem_device_baseline());
         if (adaptive > static_cast<std::size_t>(b))
             b = static_cast<long>(adaptive);
     }

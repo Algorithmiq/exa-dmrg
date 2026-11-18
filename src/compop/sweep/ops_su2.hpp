@@ -79,7 +79,9 @@ public:
     void begin_half() override { next_.reset(); }
     // The bond's Hamiltonian goes once the bond is done.
     void end_bond() override { cur_.reset(); }
-    // No device memory is predicted.
+    // A frozen bond has no forecast; a solving bond's starts at its build.
+    void begin_bond() override;
+    // The bond's predicted device memory (on the device path).
     const MemForecast& forecast() const override { return forecast_; }
     // The energy of the guess g at the bond after b (fwd: b+1) with the host Hamiltonian; out of
     // core it reloads the blocks it reads.
@@ -141,6 +143,7 @@ private:
     bool gpu_, dense_, verbose_, device_forming_;
     const Distribution& dist_;
     double rtol_ = 1e-7;
+    int grow_dir_ = 0;
     MemForecast forecast_;
     RenormBlock vac_;
     std::unique_ptr<SU2Heff> cur_, next_;

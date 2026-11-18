@@ -10,17 +10,22 @@
 
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp"
+#include "compop/backend/memory.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/core/symmetry.hpp"
+#include "compop/matvec/executor.hpp"
 #include "compop/matvec/plan_su2.hpp"
 #include "compop/measure/abelian_view.hpp"
+#include "compop/memory/planner.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
 #include "compop/state/uncouple_su2.hpp"
+#include "compop/sweep/bond_memory.hpp"
 #include "compop/sweep/solver_internal.hpp"
+#include "compop/sweep/sweep_prof.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/profiler.hpp"
 
@@ -617,7 +622,28 @@ void Su2Ops::measure(int b, const StateBlock& psi, const BlockC* cs, const BondV
         ctx_.prof.tim.measure += cprof_now() - m0;
 }
 
+void Su2Ops::begin_bond() {
+    forecast_.clear();
+    ctx_.mem.set_bond_forecast(nullptr);
+    ctx_.mem.clear_solve_plan();
+}
+
 void Su2Ops::build(int b, int grow_dir, BondShape& s) {
+    grow_dir_ = grow_dir;
+    if (gpu_) {
+        // What the previous bond left goes before this bond's build: its grow's executor pool and
+        // its matvec pool.
+        Su2BondIn in;
+        in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
+        in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
+        in.carry_op = mem_ledger_get(MemTag::OpPool, MemKind::Device).now;
+        in.carry_work = mem_ledger_get(MemTag::MatvecWork, MemKind::Device).now;
+        in.carry_window = mem_ledger_get(MemTag::FormWindow, MemKind::Device).now;
+        forecast_su2_bond(in, forecast_);
+        ctx_.mem.set_bond_forecast(&forecast_);
+        gpu_res_release_buffers();
+        gpu_bs_release_matvec_buffers();
+    }
     ctx_.mem.phase(MemPhase::Matvec);
     // The next bond's Hamiltonian, built for the prediction of its guess, reads the same two blocks:
     // it is taken over instead of built again.
@@ -656,6 +682,8 @@ double Su2Ops::solve_root(int /*b*/, DotBlockVec& psi) {
         return ground(h, psi, dist_) + ecore_;
     SU2Matvec mv(h, dist_);
     const DotBlockVec diag = mv.diagonal();
+    if (ctx_.mem.bond_forecast() == &forecast_)
+        forecast_davidson(std::max(ctx_.cfg.dav_maxdim, 8), static_cast<int>(diag.stored()), dist_.size(), forecast_);
     psi = transported.empty() ? canonical_psi_su2(h) : match_structure(transported, canonical_psi_su2(h));
     if (psi.empty()) // the target sector is unreachable at this bond: the sentinel, no solve
         return 1e18;
@@ -672,7 +700,12 @@ double Su2Ops::solve_root(int /*b*/, DotBlockVec& psi) {
                           "device-formed — rerun on the host (gpu=False)";
     so.device_scope = "su2/solve/davidson";
     so.host_scope = "su2/solve/davidson-host";
+    so.mem = gpu_ ? &ctx_.mem : nullptr;
     const BondSolveResult solved = bond_solve(mv, diag, psi, dist_, so);
+    // a bond that does not grow keeps its matvec pool until the next bond's build
+    if (ctx_.mem.bond_forecast() == &forecast_ && grow_dir_ == 0)
+        for (MemTag t : {MemTag::OpPool, MemTag::MatvecWork, MemTag::FormWindow})
+            forecast_.extend(t, MemPhase::Matvec, MemPhase::Predict);
     ctx_.prof.bond_iterations = solved.iterations;
     return solved.energy + ecore_;
 }
@@ -686,6 +719,15 @@ Su2Ops::decimate(int /*b*/, bool sys, const StateBlock& psi, const BondShape& s,
 // its operators, so it and the grown block do not coexist on the host; its device copies, which the
 // rest of the grow reads, keep their keys. The caller writes the grown block through (save_block).
 void Su2Ops::grow(int b, bool sys, const BlockC& C) {
+    if (ctx_.mem.bond_forecast() == &forecast_) { // the grow's sets, before it allocates them
+        const RenormBlock& X = sys ? left_of(b) : right_of(b);
+        std::size_t iso = 0; // the isometry, and the source's identity and parity per sector
+        for (const BlockSparseOp& o : C.slice)
+            iso += o.velems();
+        for (const SecRange& r : X.secs)
+            iso += 2 * static_cast<std::size_t>(r.len) * static_cast<std::size_t>(r.len);
+        forecast_su2_grow(renorm_doubles(X).total(), iso, plan_grow_res_budget(PlannerKnobs::of(ctx_.cfg)), forecast_);
+    }
     std::vector<int> orbs;
     if (sys) {
         for (int q = 0; q <= b; ++q)

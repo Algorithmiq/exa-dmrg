@@ -198,6 +198,25 @@ void forecast_warmup_grow(const Config& cfg,
             f.add(s.tag, s.bytes, w, w, s.fig, s.kind);
 }
 
+void forecast_su2_bond(const Su2BondIn& in, MemForecast& f) {
+    const unsigned bond = span(MemPhase::Hydrate, MemPhase::Predict);
+    f.add_phases(MemTag::Staging, kHostRegionStaging, bond, MemFigure::Cap);
+    f.add_phases(MemTag::Staging, in.staging_pinned + kHostRegionStaging, bond, MemFigure::Cap, MemKind::Pinned);
+    f.add(MemTag::ExecPool, in.carry_exec, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::OpPool, in.carry_op, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::MatvecWork, in.carry_work, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+    f.add(MemTag::FormWindow, in.carry_window, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
+}
+
+void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, MemForecast& f) {
+    f.add(MemTag::BondCtx, (source + extra) * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Cap);
+    f.add(MemTag::ExecPool,
+          2 * static_cast<std::size_t>(std::max(grow_res, 0L)) * kD,
+          MemPhase::Grow,
+          MemPhase::Predict,
+          MemFigure::Cap);
+}
+
 void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f) {
     f.add_named(MemSpace::Host, "process", base, MemPhase::Hydrate, MemPhase::Predict);
     f.add_named(MemSpace::Host, "blocks", blocks, MemPhase::Hydrate, MemPhase::Predict);
