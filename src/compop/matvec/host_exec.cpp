@@ -123,6 +123,12 @@ void HostExecutor::apply_block_host(const double* X, double* Y, const BlockLayou
     plan_.psi.scatter_wide(S.data(), l, Y);
 }
 
+std::size_t HostExecutor::column_bytes() const {
+    return (static_cast<std::size_t>(plan_.total_psi) + static_cast<std::size_t>(plan_.total_sig)
+            + static_cast<std::size_t>(plan_.total_U) + static_cast<std::size_t>(plan_.total_V))
+           * sizeof(double);
+}
+
 void HostExecutor::run(const double* P, double* S, int a) const {
     const MatvecPlan& plan = plan_;
     const long wa = a;

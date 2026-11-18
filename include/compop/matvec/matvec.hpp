@@ -31,6 +31,10 @@ public:
     // prepare_apply).
     LinearOperator& host_operator();
     const PsiLayout& layout() const;
+    // The host executor's bytes per column of an apply (0 while the device serves apply), and the
+    // most columns one of its applies takes.
+    std::size_t host_column_bytes() const;
+    void cap_host_columns(int kcap);
     // The preconditioner diagonal over the canonical structure.
     virtual DotBlockVec diagonal() const = 0;
     // The diagonal holds this rank's term share; the solve completes it across the ranks.

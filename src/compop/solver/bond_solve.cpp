@@ -14,6 +14,7 @@
 #include "compop/backend/memory.hpp"
 #include "compop/matvec/matvec.hpp"
 #include "compop/memory/planner.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
@@ -291,6 +292,13 @@ BondSolveResult solve_target(Matvec& mv,
         d.diag_partial = diag_partial;
         d.trace = o.trace;
         if (k > 1) {
+            // the host executor's columns per apply from the host room, next to the subspace
+            if (const std::size_t col = mv.host_column_bytes()) {
+                const int kc = plan_host_kcap(k, d.maxdim, layout.total, dist.size(), col, mem_host_room_free());
+                mv.cap_host_columns(kc);
+                if (kc < k && prof_level() >= 2 && dist.rank() == 0)
+                    std::fprintf(stderr, "    [plan] host Davidson: %d of %d columns per apply\n", kc, k);
+            }
             d.kcap = r.kcap = agreed_cols(mv.host_operator(), k, dist);
             const DavidsonRoots dr = davidson_block(mv.host_operator(), *space, dist, d, k, pdiag.data(), ppsi.data());
             unpack_roots(layout, ppsi, dr, *t.roots, r);

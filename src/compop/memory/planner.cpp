@@ -1,6 +1,7 @@
 #include "compop/memory/planner.hpp"
 
 #include <algorithm>
+#include <limits>
 
 #include "compop/comm/mpi.hpp"
 #include "compop/solver/davidson.hpp"
@@ -295,6 +296,15 @@ SolvePlan plan_solve(const SolveAgreement& a, int k, int np, const PlannerKnobs&
     p.dav_free = (p.release_cd ? free_release : free) + static_cast<std::size_t>(k - p.kcap) * column;
     p.rehydrate = a.v[SolveAgreement::CdGone] > 0.0 || p.release_cd;
     return p;
+}
+
+int plan_host_kcap(int k, int maxdim, int n, int np, std::size_t column_bytes, std::size_t free_bytes) {
+    if (k <= 1 || free_bytes == std::numeric_limits<std::size_t>::max())
+        return std::max(k, 1);
+    for (int kc = k; kc >= 1; --kc)
+        if (dav_peak_bytes(maxdim, n, np, k, kc) + static_cast<std::size_t>(kc) * column_bytes <= free_bytes)
+            return kc;
+    return 1;
 }
 
 BondBudget plan_agreed(const BondAgreement& a, const PlannerKnobs& k, PlannerPolicy) {

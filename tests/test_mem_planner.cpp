@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <functional>
+#include <limits>
 
 #include "compop/matvec/budget.hpp"
 #include "compop/memory/phase_table.hpp"
@@ -356,6 +357,13 @@ void root_plans() {
     CHECK(p.kcap == 10 && p.release_cd && p.rehydrate);
     p = plan_solve(agreement(0, 0, small), k, np, kn); // nothing fits: one column, the host Davidson
     CHECK(p.kcap == 1 && !p.release_cd);
+    // the host executor's columns: the same ladder against the host room
+    const std::size_t host10 = dav_peak_bytes(40, n, np, k, 10) + 10 * col;
+    CHECK(plan_host_kcap(k, 40, n, np, col, host10) == 10);
+    CHECK(plan_host_kcap(k, 40, n, np, col, dav_peak_bytes(40, n, np, k, 4) + 4 * col) == 4);
+    CHECK(plan_host_kcap(k, 40, n, np, col, 0) == 1);
+    CHECK(plan_host_kcap(k, 40, n, np, col, std::numeric_limits<std::size_t>::max()) == 10);
+    CHECK(plan_host_kcap(1, 40, n, np, col, 0) == 1);
 }
 
 } // namespace

@@ -126,6 +126,12 @@ SolvePlan plan_solve(const SolveAgreement& a, std::size_t min_subspace_bytes, co
 // (the Davidson falls back to the host).
 SolvePlan plan_solve(const SolveAgreement& a, int k, int np, const PlannerKnobs& kn);
 
+// The columns one apply of the host executor takes for k > 1 roots: the most up to k with which
+// the host Davidson's subspace of up to `maxdim` columns over Ψ of n doubles and the executor's
+// bytes per column (Ψ, σ, U and V) fit `free_bytes` of host memory, each column fewer freeing
+// those bytes; else one column. k = 1 or an unknown room (SIZE_MAX): k.
+int plan_host_kcap(int k, int maxdim, int n, int np, std::size_t column_bytes, std::size_t free_bytes);
+
 // The bytes a family's resident P/Q outputs need on the device under policy V0: the need (one rank:
 // every output; more: the owned share, the largest slab and the slab budget) with a quarter and
 // 512 MiB to spare.

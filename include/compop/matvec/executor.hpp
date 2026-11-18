@@ -49,9 +49,12 @@ public:
     int size() const override { return plan_.total_psi; }
     // psi: plan.total_psi doubles; sig: plan.total_sig doubles, overwritten.
     void apply_host(const double* psi, double* sig) override;
-    // Any count of columns in one pass over the plan.
-    int max_cols() const override { return 1 << 20; }
+    // Up to max_cols() columns in one pass over the plan (any count unless capped).
+    int max_cols() const override { return max_cols_; }
+    void set_max_cols(int kcap) { max_cols_ = kcap < 1 ? 1 : kcap; }
     void apply_block_host(const double* X, double* Y, const BlockLayout& l) override;
+    // Host bytes one column of an apply takes: Ψ, σ, U and V.
+    std::size_t column_bytes() const;
 
 private:
     // psi and sig in the wide layout of a columns
@@ -60,6 +63,7 @@ private:
     const MatvecPlan& plan_;
     ExecSchedule sched_;
     HostOperands ops_;
+    int max_cols_ = 1 << 20;
 };
 
 // Block-sparse GPU executor: runs a MatvecPlan on the device. The ctor uploads the operator

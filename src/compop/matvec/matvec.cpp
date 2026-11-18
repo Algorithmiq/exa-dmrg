@@ -120,6 +120,15 @@ LinearOperator& Matvec::host_operator() {
     return *host_exec_;
 }
 
+std::size_t Matvec::host_column_bytes() const {
+    return (device_ && !host_) || !host_exec_ ? 0 : host_exec_->column_bytes();
+}
+
+void Matvec::cap_host_columns(int kcap) {
+    if (host_exec_)
+        host_exec_->set_max_cols(kcap);
+}
+
 const PsiLayout& Matvec::layout() const {
     return device_ && !host_ ? plan_->psi : host_plan_->psi;
 }
