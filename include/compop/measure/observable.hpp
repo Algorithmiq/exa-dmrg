@@ -1,0 +1,56 @@
+// The measurement framework. A measurement pass visits every bond of the retained MPS once, in
+// forward order; a BondVisitor hands each bond to its observables, and each observable takes the
+// contributions that are exact at that bond. Under MPI every rank visits every bond with the same
+// replicated state; finish() completes the per-rank partials.
+#pragma once
+
+#include <vector>
+
+namespace compop {
+
+struct DotBlockVec;
+struct RenormBlock;
+struct BlockC;
+class GpuBondCtx;
+
+// One bond of a measurement pass.
+struct BondContext {
+    const DotBlockVec& psi; // the bond's two-site state, the same on every rank
+    const RenormBlock& L;   // the blocks {0..b-1} and {b+2..K-1}, vacuum blocks at the chain ends
+    const RenormBlock& R;
+    int b;
+    // The isometry this bond's decimation produced: nullptr at b = 0 and where the pass has none.
+    const BlockC* cs = nullptr;
+    // The grow stash that holds L's stubbed A/B, or nullptr when they are on the host.
+    const GpuBondCtx* sys_stash = nullptr;
+};
+
+// What an observable reads.
+struct Needs {
+    bool env_pairs = false; // the environment block's stored pair operators
+    bool isometry = false;  // BondContext::cs
+};
+
+// One quantity measured over a pass: needs() before the pass, enumerate() once per bond, finish()
+// after the last bond. finish() is collective; the results are read from the concrete class.
+class Observable {
+public:
+    virtual ~Observable() = default;
+    virtual Needs needs() const = 0;
+    virtual void enumerate(const BondContext& bond) = 0;
+    virtual void finish() = 0;
+};
+
+// The observables of one pass, visited in the order they were added.
+class BondVisitor {
+public:
+    void add(Observable& o) { obs_.push_back(&o); }
+    // The union of the observables' needs.
+    Needs needs() const;
+    void bond(const BondContext& c) const;
+
+private:
+    std::vector<Observable*> obs_;
+};
+
+} // namespace compop

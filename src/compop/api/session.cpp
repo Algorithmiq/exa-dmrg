@@ -1,7 +1,7 @@
 // Session — see session.hpp. compute() delegates to the sweep driver with the keep hook.
 // Measurements run as a MEASUREMENT SWEEP: one extra frozen resume sweep ending forward. No bond is
 // solved; the retained Ψ is carried across the bonds by the sweep's decimation and prediction, and
-// every requested pass measures it against the live blocks through the driver's MeasureHook — bases
+// every requested observable measures it against the live blocks through the driver's BondVisitor — bases
 // consistent per bond (integer 1-RDM traces, E_rec residuals at the canonical-MPS level). The
 // retained state is the one this sweep leaves behind. The chain edges (the un-truncated single-site
 // init blocks) use trivial identity isometries.
@@ -748,20 +748,6 @@ double Session::trial_isometries(const std::string& dir,
 }
 
 namespace {
-// Trivial identity isometry of a chain-edge superblock (vacuum ⊗ dot, or dot ⊗ vacuum): the
-// single-site init blocks are never decimated, so no BlockC was stored for them — the mapping
-// onto the init block's basis is the identity on the dot (the init basis is the site basis).
-BlockC edge_blockc(bool sysSide) {
-    const int nd = n_dot_states();
-    DenseMatrix I(nd, nd, 0.0);
-    std::vector<SZ> qn;
-    for (int a = 0; a < nd; ++a) {
-        I(a, a) = 1.0;
-        qn.push_back(dot_qn(a));
-    }
-    return blockc_from_dense(I, qn, /*blockDim=*/1, sysSide);
-}
-
 double vn_entropy(std::vector<double> ev) { // von-Neumann entropy of a spectrum (nats)
     double S = 0.0;
     for (double p : ev)
@@ -777,71 +763,42 @@ double binary_entropy(double p) {
         S -= (1.0 - p) * std::log(1.0 - p);
     return S;
 }
-
-// The measurement-sweep hook (MeasureHook, driver.hpp): dispatch each bond's freshly solved
-// Ψ to the active passes. cs is the isometry this bond's decimation produced; SpatialMiPass
-// absorbs orbital b through it (edge identity at b = 0, none at the last bond) — the same
-// isometry the sweep's own White prediction uses, so the aux recursion stays consistent with
-// the state evolution.
-struct SweepMeasureHook final : MeasureHook {
-    MeasureSweep* meas = nullptr;
-    RdmPass* rdm = nullptr;
-    SpatialMiPass* mi = nullptr;
-    int K = 0;
-    // Only the RDM pass reads the environment block: the energy and mutual-information passes
-    // take the system block alone (MeasureSweep::bond / SpatialMiPass::bond).
-    bool needs_env_ab() const override { return rdm != nullptr; }
-    void bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb, int b, const BlockC* cs) override {
-        if (meas)
-            meas->bond(psi, Lb, b, sys_stash);
-        if (rdm)
-            rdm->bond(psi, Lb, Rb, b);
-        if (mi) {
-            if (b == 0) {
-                const BlockC e = edge_blockc(/*sysSide=*/true);
-                mi->bond(psi, Lb, b, K > 2 ? &e : nullptr);
-            }
-            else {
-                mi->bond(psi, Lb, b, b < K - 2 ? cs : nullptr);
-            }
-        }
-    }
-};
 } // namespace
 
 void Session::measurement_sweep(bool want_rdm, bool want_mi) {
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
-    // The spin-adapted run's hook sees the bond objects UNCOUPLED to the Abelian labels, which
-    // is what lets MeasureSweep and RdmPass run on them unchanged. The two-orbital pass also
-    // needs the bond's ISOMETRY in that representation (it grows its auxiliary transitions
-    // through it) — that uncoupling does not exist yet.
+    // The spin-adapted run hands the observables the bond objects UNCOUPLED to the Abelian
+    // labels, which is what lets SpinEntropy and Rdm12 run on them unchanged. The two-orbital
+    // observable also needs the bond's ISOMETRY in that representation (it grows its auxiliary
+    // transitions through it) — that uncoupling does not exist yet.
     if (session_is_su2(st_) && want_mi)
         throw std::runtime_error("Session: the two-orbital mutual information is not available in "
                                  "SU(2) mode yet");
     // One warm resume sweep that ends FORWARD: a forward-retained state resumes backward first
     // (the driver's alternation), so it needs two halves; a backward-retained one needs one.
     const int nswp = st_.psi_fwd ? 2 : 1;
-    MeasureSweep meas(true, st_.K, fd_.uhf);
-    std::unique_ptr<RdmPass> rdm;
+    SpinEntropy meas(st_.K, fd_.uhf);
+    std::unique_ptr<Rdm12> rdm;
     if (want_rdm)
-        rdm = std::make_unique<RdmPass>(st_.K, opts_.gpu);
-    std::unique_ptr<SpatialMiPass> mi;
+        rdm = std::make_unique<Rdm12>(st_.K, opts_.gpu);
+    std::unique_ptr<PairEntropy> mi;
     if (want_mi)
-        mi = std::make_unique<SpatialMiPass>(st_.K);
-    SweepMeasureHook hook;
-    hook.meas = &meas;
-    hook.rdm = rdm.get();
-    hook.mi = mi.get();
-    hook.K = st_.K;
+        mi = std::make_unique<PairEntropy>(st_.K);
+    BondVisitor visit;
+    visit.add(meas);
+    if (rdm)
+        visit.add(*rdm);
+    if (mi)
+        visit.add(*mi);
     RunOptions o = opts_;
-    o.e_conv = 0.0; // the hooked run must execute exactly nswp sweeps (driver contract)
+    o.e_conv = 0.0; // the measuring run must execute exactly nswp sweeps (driver contract)
     // The measurement must not alter compute()'s reported figures — the state advances by one
     // (variationally never worse) sweep, but E/DW/sweeps/converged keep describing the compute.
     const double dw_keep = dw_;
     const int sweeps_keep = sweeps_done_;
     const bool conv_keep = converged_;
-    run_dmrg(fd_, n_elec_, two_sz_, st_.max_bond, nswp, o, &st_, &hook);
+    run_dmrg(fd_, n_elec_, two_sz_, st_.max_bond, nswp, o, &st_, &visit);
     dw_ = dw_keep;
     sweeps_done_ = sweeps_keep;
     converged_ = conv_keep;
@@ -855,7 +812,8 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
     }
     if (rdm) {
         RssPhase _r("measure/rdm-finish");
-        rdm_ = rdm->finish();
+        rdm->finish();
+        rdm_ = std::move(rdm->result());
         for (std::vector<double>* d : {&rdm_.dm1a, &rdm_.dm1b})
             to_orbital_order(*d, order_, 2);
         for (std::vector<double>* d : {&rdm_.dm2aa, &rdm_.dm2ab, &rdm_.dm2bb})
@@ -864,7 +822,8 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
     }
     if (mi) {
         RssPhase _i("measure/mi-finish");
-        mi_s2_ = mi->finish();
+        mi->finish();
+        mi_s2_ = std::move(mi->result());
         to_orbital_order(mi_s2_, order_, 2);
         mi_done_ = true;
     }
@@ -918,7 +877,7 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
         return I;
     }
     // ---- Spatial: two-orbital RDMs via the aux-transition pass (rdm.hpp), evaluated during the
-    // measurement sweep (hook); the pair entropies are cached.
+    // measurement sweep; the pair entropies are cached.
     if (!mi_done_)
         measurement_sweep(/*want_rdm=*/rdm_done_, /*want_mi=*/true);
     std::vector<double> I(static_cast<std::size_t>(K) * K, 0.0);
@@ -970,7 +929,7 @@ void Session::ensure_rdm() {
         return;
     // Multi-rank: NO store is ever completed or transferred. The element→bond assignment
     // guarantees at most ONE owned-share object per element (the R-side A/B pair; the L side
-    // uses replicated cre/des only), so RdmPass evaluates each element on that pair's owner
+    // uses replicated cre/des only), so Rdm12 evaluates each element on that pair's owner
     // rank from its own share, and finish() sums the per-rank partial arrays (a ~K^4-double
     // allreduce). Peak memory equals the serial pass; the work parallelizes ~1/np.
     // Collective: every rank must call the RDM entry points in the same order.

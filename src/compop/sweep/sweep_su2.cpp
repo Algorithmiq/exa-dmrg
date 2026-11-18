@@ -17,6 +17,7 @@
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/executor.hpp" // gpu_bs_*_peak_bytes — the device peaks of the summary
 #include "compop/matvec/plan_su2.hpp"
+#include "compop/measure/observable.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
@@ -950,11 +951,13 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
         // loop's b). Uncoupling is what makes them reusable verbatim: they read a two-site state
         // and the block's stored operators, and both exist in the Abelian representation of the
         // M = S component.
-        std::unique_ptr<RdmPass> rdm;
+        std::unique_ptr<Rdm12> rdm;
         if (o.measure_rdm) // the grouped sandwich on the device in a device run (the uncoupled blocks are plain host
                            // blocks)
-            rdm = std::make_unique<RdmPass>(K, o.gpu && gpu_available());
-        MeasureSweep meas(o.measure_observables, K, /*uhf=*/false);
+            rdm = std::make_unique<Rdm12>(K, o.gpu && gpu_available());
+        std::unique_ptr<SpinEntropy> meas;
+        if (o.measure_observables)
+            meas = std::make_unique<SpinEntropy>(K, /*uhf=*/false);
         DotBlockVec g;
         if (last_bond_solved == 0 && !last_forward)
             g = last_state;
@@ -982,11 +985,13 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
             const DotBlockVec pu = uncouple_psi(psi, h.cbL, h.cbR, Lb.secs, Rb.secs, Lu, Ru, target);
             {
                 const SymModeScope u1(SymMode::U1);
+                const BondContext bc{pu, Lu, Ru, b};
                 if (rdm)
-                    rdm->bond(pu, Lu, Ru, b);
-                meas.bond(pu, Lu, b);
+                    rdm->enumerate(bc);
+                if (meas)
+                    meas->enumerate(bc);
                 if (o.measure)
-                    o.measure->bond(pu, Lu, Ru, b, /*cs=*/nullptr);
+                    o.measure->bond(bc);
             }
             last_psi = psi;
             last_bond = b;
@@ -1008,10 +1013,12 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
         res.psi_last = std::move(last_psi);
         res.psi_bond = last_bond;
         const SymModeScope u1(SymMode::U1);
-        if (rdm)
-            res.rdm = rdm->finish();
-        if (o.measure_observables) {
-            meas.finish();
+        if (rdm) {
+            rdm->finish();
+            res.rdm = std::move(rdm->result());
+        }
+        if (meas) {
+            meas->finish();
             const Measurements& m = compop_measurements();
             res.s2 = m.s2;
             res.orbital_entropy = m.orbital_entropy;

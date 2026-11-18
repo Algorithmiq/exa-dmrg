@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "compop/decimate/renorm_bs.hpp" // BlockC — the aux-transition recursion isometries
+#include "compop/measure/observable.hpp"
 #include "compop/store/renorm_block.hpp" // RenormBlock
 
 namespace compop {
@@ -84,18 +85,24 @@ double bond_sandwich(const DotBlockVec& psi,
 // element (see rdm.cpp).
 int rdm_bond(const std::vector<ElemOp>& ops, int K);
 
-// Per-bond accumulator driven by the session's measurement walk: bond() evaluates every
-// 1-/2-RDM element assigned to bond b (OpenMP over elements), finish() mirrors the hermitian
-// partners and returns the pyscf-convention arrays. MPI-collective: each element is evaluated
-// on its R-pair's owner rank (elements over replicated data round-robin) and finish()
-// allreduces the partial arrays, so every rank returns the full result.
-class RdmPass {
+// The 1-/2-RDMs: enumerate() evaluates every element assigned to the bond (OpenMP over element
+// groups), finish() mirrors the hermitian partners and returns the pyscf-convention arrays.
+// MPI-collective: each element is evaluated on its R-pair's owner rank (elements over replicated
+// data round-robin) and finish() allreduces the partial arrays, so every rank returns the full
+// result.
+class Rdm12 final : public Observable {
 public:
     // device: evaluate the grouped sandwich on the GPU (the run's own GPU mode; the host
     // evaluator stays the reference and runs whenever this is false).
-    explicit RdmPass(int K, bool device = false);
-    void bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb, int b);
-    RdmResults finish();
+    explicit Rdm12(int K, bool device = false);
+    Needs needs() const override {
+        Needs n;
+        n.env_pairs = true;
+        return n;
+    }
+    void enumerate(const BondContext& bond) override;
+    void finish() override;
+    RdmResults& result() { return res_; }
 
 private:
     int K_;
@@ -110,6 +117,7 @@ private:
     double group_n_ = 0.0, demand_n_ = 0.0;
     double verify_max_ = 0.0; // cross-check: worst |grouped - reference| so far (this rank)
     bool device_ = false;
+    RdmResults res_;
 };
 
 // ---- Spatial two-orbital RDMs / mutual information ------------------------------------------
@@ -121,16 +129,22 @@ private:
 // (O_Y = Σ_ab m(a,b)·C_aᵀ·[P^|m|]·C_b, exactly the engine's own renormalization rule, so the
 // aux operators are what stored families would have been). Fermionic cross-factor parities are
 // tracked exactly as in rdm_eval. Must be driven in FORWARD bond order.
-class SpatialMiPass {
+class PairEntropy final : public Observable {
 public:
-    explicit SpatialMiPass(int K);
+    explicit PairEntropy(int K);
+    Needs needs() const override {
+        Needs n;
+        n.isometry = true;
+        return n;
+    }
     // Evaluate every pair (p, b+1) at bond b (p < b via the aux transitions, p = b on the c1
-    // dot), then absorb orbital b into the aux set through cs_next = Cs[b] (the isometry the
-    // walk uses to transport to bond b+1; ignored at the last bond).
-    void bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, const BlockC* cs_next);
+    // dot), then absorb orbital b into the aux set through the bond's isometry (the identity on
+    // the dot at b = 0; none at the last bond).
+    void enumerate(const BondContext& bond) override;
+    void finish() override {}
     // Pair entropies S2[p·K+q] (symmetric, diagonal 0) — mutual information assembly is the
     // session's job (it owns the S1 values).
-    std::vector<double> finish();
+    std::vector<double>& result() { return s2_; }
 
 private:
     int K_;

@@ -123,35 +123,17 @@ DenseMatrix sector_vecs(const DenseMatrix& A, const std::vector<SZ>& qn, int M, 
 // Session instead of tearing it down — the compute-then-measure workflow (compop/session.hpp).
 struct SessionState;
 
-// Per-bond measurement hook of the MEASUREMENT SWEEP (session.cpp): fired on the LAST sweep of a
-// hooked run, which must be a FORWARD half (the caller sizes n_sweeps so exactly one forward half
-// ends the run; e_conv must be off). Called once per bond after the solve and (b >= 1) the
-// decimation, while BOTH blocks are still live (under the A/B offload a stubbed pair is read on
-// the device: Rb's in the A/B window, Lb's in sys_stash): psi = the freshly converged two-site
-// state (rank-0 broadcast, normalized), Lb/Rb = the blocks the solve used ({0..b-1} / {b+2..K-1},
-// vacuum at the edges), cs = the isometry this bond's decimation just produced (nullptr at b = 0).
-// The measured state is therefore basis-consistent at every bond — the canonical-MPS measurement.
-struct DotBlockVec;
-struct RenormBlock;
-struct BlockC;
-class GpuBondCtx;
-struct MeasureHook {
-    virtual void bond(const DotBlockVec& psi,
-                      const RenormBlock& Lb,
-                      const RenormBlock& Rb,
-                      int b,
-                      const BlockC* cs) = 0;
-    // Set by the sweep before each bond(): the grow stash holding Lb's stubbed A/B, or nullptr when
-    // Lb's A/B are on the host.
-    const GpuBondCtx* sys_stash = nullptr;
-    // Whether any attached pass reads the ENVIRONMENT block's stored pairs. Under the A/B
-    // host-offload that decides whether the sweep reads that block's spill back per bond, which is
-    // the frozen sweep's largest disk cost — so a hook that only measures the system side says no.
-    // Conservative default: a hook that does not answer gets the hydration.
-    virtual bool needs_env_ab() const { return true; }
-    virtual ~MeasureHook() = default;
-};
-
+// `measure` (optional): the observables of a MEASUREMENT SWEEP (session.cpp), visited on the LAST
+// sweep of the run, which must be a FORWARD half (the caller sizes n_sweeps so exactly one forward
+// half ends the run; e_conv must be off). Each bond is visited once after the solve and (b >= 1)
+// the decimation, while BOTH blocks are still live (under the A/B offload a stubbed pair is read on
+// the device: R's in the A/B window, L's in BondContext::sys_stash): psi = the freshly converged
+// two-site state (rank-0 broadcast, normalized), L/R = the blocks the solve used ({0..b-1} /
+// {b+2..K-1}, vacuum at the edges), cs = the isometry this bond's decimation just produced
+// (nullptr at b = 0). The measured state is therefore basis-consistent at every bond — the
+// canonical-MPS measurement. Under the A/B host-offload the environment block's spill is read back
+// per bond only when an observable needs its pairs (Needs::env_pairs).
+class BondVisitor;
 double run_dmrg(const FCIDUMP& fd,
                 int n_elec,
                 int two_sz,
@@ -159,7 +141,7 @@ double run_dmrg(const FCIDUMP& fd,
                 int n_sweeps,
                 const RunOptions& opts,
                 SessionState* keep = nullptr,
-                MeasureHook* measure = nullptr);
+                BondVisitor* measure = nullptr);
 
 // Overload with the options taken from the environment (RunOptions::from_env()).
 double run_dmrg(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond, int n_sweeps);

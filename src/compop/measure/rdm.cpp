@@ -1072,7 +1072,7 @@ void eval_group(const BondView& V,
 
 } // namespace
 
-RdmPass::RdmPass(int K, bool device) : K_(K), device_(device) {
+Rdm12::Rdm12(int K, bool device) : K_(K), device_(device) {
     for (auto& g : g1_)
         g.assign(static_cast<std::size_t>(K) * K, 0.0);
     const std::size_t k4 = static_cast<std::size_t>(K) * K * K * K;
@@ -1080,7 +1080,11 @@ RdmPass::RdmPass(int K, bool device) : K_(K), device_(device) {
         g.assign(k4, 0.0);
 }
 
-void RdmPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBlock& Rb, int b) {
+void Rdm12::enumerate(const BondContext& bond) {
+    const DotBlockVec& psi = bond.psi;
+    const RenormBlock& Lb = bond.L;
+    const RenormBlock& Rb = bond.R;
+    const int b = bond.b;
     const int K = K_;
     // MPI distribution WITHOUT completing any store: the bond assignment min(o[1], K-2) puts
     // at most ONE elementary op (replicated cre/des) on L and at most ONE stored pair op
@@ -1103,7 +1107,7 @@ void RdmPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBl
             return compop_pair_owner(mu[0], mu[1]);
         return static_cast<int>(spread % np);
     };
-    // Normalize per bond (as MeasureSweep and SpatialMiPass do): the walk-transported Ψ loses
+    // Normalize per bond (as SpinEntropy and PairEntropy do): the walk-transported Ψ loses
     // norm through the truncation at every step — without the 1/⟨Ψ|Ψ⟩ every element measured at
     // a far bond is systematically damped by that bond's accumulated norm loss (non-integer
     // 1-RDM traces, |E| from the reconstruction too small; ~mHa on loosely converged states,
@@ -1320,7 +1324,7 @@ void RdmPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, const RenormBl
     }
 }
 
-RdmResults RdmPass::finish() {
+void Rdm12::finish() {
     const int K = K_;
     // Multi-rank: sum the per-rank partial element arrays (each element was evaluated on
     // exactly one rank) BEFORE the hermitian mirrors/repack — every rank then holds the full,
@@ -1367,7 +1371,7 @@ RdmResults RdmPass::finish() {
                     }
 
     // ---- Repackage in the pyscf make_rdm12s conventions (see rdm.hpp).
-    RdmResults res;
+    RdmResults& res = res_;
     res.K = K;
     if (compop_cfg().rdm_verify) { // config: rank-uniform, so the collective is safe to gate on it
         double v = verify_max_;
@@ -1397,7 +1401,6 @@ RdmResults RdmPass::finish() {
                     res.dm2ab[o] = at(g2_[1], p, r, s, q);
                     res.dm2bb[o] = at(g2_[2], p, r, s, q);
                 }
-    return res;
 }
 
 void rdm1_spin_traced(const RdmResults& r, double* out) {
@@ -1416,7 +1419,7 @@ void rdm2_spin_traced(const RdmResults& r, double* out) {
         }
 }
 
-// ---- SpatialMiPass — see rdm.hpp ------------------------------------------------------------
+// ---- PairEntropy — see rdm.hpp --------------------------------------------------------------
 
 namespace {
 // N and parity of the 4 dot states |0⟩,|α⟩,|β⟩,|αβ⟩.
@@ -1443,15 +1446,42 @@ BlockSparseOp parity_diag(const std::vector<SecRange>& secs, int dim) {
                 d[static_cast<std::size_t>(s.start + i)] = -1.0;
     return bs_diag(d, secs);
 }
+
+// The isometry of a chain-end bond: the single-site init block is never decimated, so the mapping
+// onto its basis is the identity on the dot.
+BlockC edge_isometry() {
+    const int nd = n_dot_states();
+    DenseMatrix I(nd, nd, 0.0);
+    std::vector<SZ> qn;
+    for (int a = 0; a < nd; ++a) {
+        I(a, a) = 1.0;
+        qn.push_back(dot_qn(a));
+    }
+    return blockc_from_dense(I, qn, /*blockDim=*/1, /*sysSide=*/true);
+}
 } // namespace
 
-SpatialMiPass::SpatialMiPass(int K)
+PairEntropy::PairEntropy(int K)
     : K_(K),
       s2_(static_cast<std::size_t>(K) * K, 0.0),
       aux_(static_cast<std::size_t>(K)),
       have_(static_cast<std::size_t>(K), false) {}
 
-void SpatialMiPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, const BlockC* cs_next) {
+void PairEntropy::enumerate(const BondContext& bond) {
+    const DotBlockVec& psi = bond.psi;
+    const RenormBlock& Lb = bond.L;
+    const int b = bond.b;
+    // The isometry orbital b is absorbed through: the identity on the dot at b = 0, none at the
+    // last bond (no later bond reads the aux set).
+    BlockC edge;
+    const BlockC* cs_next = nullptr;
+    if (b == 0) {
+        edge = edge_isometry();
+        cs_next = K_ > 2 ? &edge : nullptr;
+    }
+    else if (b < K_ - 2) {
+        cs_next = bond.cs;
+    }
     const SiteMats& sm = site_mats();
     const int q = b + 1;
     const double n2 = dot(psi, psi);
@@ -1559,10 +1589,6 @@ void SpatialMiPass::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, c
             }
         have_[static_cast<std::size_t>(b)] = true;
     }
-}
-
-std::vector<double> SpatialMiPass::finish() {
-    return std::move(s2_);
 }
 
 } // namespace compop

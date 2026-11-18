@@ -41,8 +41,9 @@
 #include "compop/core/symmetry.hpp" // SymModeScope — the run's symmetry mode   // host RSS peak attribution (shared with comp apply_bs)
 #include "compop/decimate/renorm_bs.hpp" // BlockC, blockc_from_dense, predict_*_bs (block-sparse renorm)
 #include "compop/heff/comp.hpp"
-#include "compop/matvec/executor.hpp" // gpu_bs_vram_peak_bytes()
-#include "compop/measure/measure.hpp" // compop_measurements_reset — observables publish via the session pass
+#include "compop/matvec/executor.hpp"    // gpu_bs_vram_peak_bytes()
+#include "compop/measure/measure.hpp"    // compop_measurements_reset — observables publish via the session pass
+#include "compop/measure/observable.hpp" // BondVisitor — the measurement sweep's observables
 #include "compop/memory/forecast.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
@@ -1038,7 +1039,7 @@ double run_dmrg(const FCIDUMP &fd,
                 int n_sweeps,
                 const RunOptions &opts_in,
                 SessionState *keep,
-                MeasureHook *measure) {
+                BondVisitor *measure) {
     const int K = fd.norb;
     compop_measurements_reset(); // the run's measurement pass publishes fresh
                                  // results (or none)
@@ -1299,7 +1300,7 @@ double run_dmrg(const FCIDUMP &fd,
     }
     if (sym_mode() == SymMode::SU2) {
         // The spin-adapted sweep: its own driver over the coupled-basis pieces, with the same
-        // retained-state and measurement-hook contract as the Abelian one (the hook sees the
+        // retained-state and measurement contract as the Abelian one (the observables see the
         // bond objects UNCOUPLED, so the measurement passes are reused verbatim). The bond solve
         // and the grow run on the device when asked (the Abelian executor and fused projection on
         // the spin-adapted plan and recipe); above one rank the terms are distributed over
@@ -1323,7 +1324,7 @@ double run_dmrg(const FCIDUMP &fd,
         so.summary = prof;
         so.keep = keep;
         so.measure = measure;
-        so.measure_observables = measure != nullptr; // the hook's passes want ⟨S²⟩/entropies too
+        so.measure_observables = measure != nullptr; // a measuring run wants ⟨S²⟩/entropies too
         const SU2SweepResult r = run_dmrg_su2(fd, n_elec, two_sz, so, dist);
         rss_sampler_stop();
         if (keep)
@@ -2205,15 +2206,15 @@ double run_dmrg(const FCIDUMP &fd,
     // right-to-left and left the sys chain empty, a fresh run's configuration — or,
     // from a system chain, backward from bond K-2 after rebuilding the left blocks.
     const int dir0 = ((resume && !trial_start && keep->psi_fwd) || trial_sys) ? 1 : 0;
-    // Measurement-sweep contract (MeasureHook): the hook fires on the run's LAST
+    // Measurement-sweep contract (BondVisitor): the visitor runs on the run's LAST
     // sweep, which must be a forward half, and the run must not stop early — the
     // caller (the session's measurement sweep) sizes n_sweeps accordingly and
     // keeps e_conv off.
     if (measure && ((n_sweeps - 1 + dir0) % 2 != 0))
-        throw std::runtime_error("run_dmrg: the measurement hook requires the "
+        throw std::runtime_error("run_dmrg: the measurement visitor requires the "
                                  "last sweep to be forward");
     if (measure && opts.e_conv > 0)
-        throw std::runtime_error("run_dmrg: the measurement hook requires e_conv off");
+        throw std::runtime_error("run_dmrg: the measurement visitor requires e_conv off");
     // Seed the resumed run's first bond with the retained converged Ψ — exact in the
     // current bases, since it was saved at that bond. Later bonds are seeded by the
     // White prediction chain; a stale cross-sweep guess is dim-checked and dropped
@@ -2285,7 +2286,7 @@ double run_dmrg(const FCIDUMP &fd,
                             // wrong-root signature (frozen halves solve nothing → omitted)
         if (!std::isnan(bond_e))
             std::snprintf(ebuf, sizeof(ebuf), " · E %.10f", bond_e);
-        char mbuf[32] = ""; // the measurement hook, when one is attached to this bond
+        char mbuf[32] = ""; // the measurement visit, when this bond is measured
         if (z.ms - a.ms > 0.0)
             std::snprintf(mbuf, sizeof(mbuf), " · measure %.1f", z.ms - a.ms);
         std::fprintf(stderr,
@@ -2305,15 +2306,15 @@ double run_dmrg(const FCIDUMP &fd,
                      dwbuf,
                      ebuf);
     };
-    // Measurement-sweep hook dispatch (see MeasureHook in driver.hpp): measure this bond's
-    // freshly converged Ψ against the live blocks, basis-consistent by construction. Under the
-    // A/B offload a stubbed block is read where the solve sweep reads it (meas_ab_device): L's
-    // B_ii off the grow stash, R's pairs in the A/B window. Otherwise it is hydrated on the host.
+    // Measurement-sweep visit (see run_dmrg in driver.hpp): measure this bond's freshly
+    // converged Ψ against the live blocks, basis-consistent by construction. Under the A/B
+    // offload a stubbed block is read where the solve sweep reads it (meas_ab_device): L's B_ii
+    // off the grow stash, R's pairs in the A/B window. Otherwise it is hydrated on the host.
     // Hydrating L replaces the stub allocations, so the stash chain is reset first and the next
-    // grow uploads from the host values. R is a transient (freed after the hook), hydrated only
-    // for a hook that reads it (needs_env_ab); load_ab purges its replaced stub pointers from the
-    // device table.
-    int cd_window_bond = -100; // bond whose measurement hook opened the window (its grow reuses it)
+    // grow uploads from the host values. R is a transient (freed after the visit), hydrated only
+    // when an observable reads its pairs (Needs::env_pairs); load_ab purges its replaced stub
+    // pointers from the device table.
+    int cd_window_bond = -100; // bond whose measurement visit opened the window (its grow reuses it)
     auto measure_bond = [&](int b, const DotBlockVec &psiBv, const BlockC *cs) {
         const double m0 = prof ? now() : 0;
         const bool on_dev = ab_off && use_gpu && compop_meas_ab_device_mode();
@@ -2322,15 +2323,14 @@ double run_dmrg(const FCIDUMP &fd,
             g1_reset();
             hydrate_ab(ensureL(b - 1), 'L', b - 1, false);
         }
-        if (ab_off && b <= K - 3 && measure->needs_env_ab()) {
+        if (ab_off && b <= K - 3 && measure->needs().env_pairs) {
             RenormBlock &R = ensureR(b + 2);
             if (R.ab_stub && !(on_dev && ab_win_r == b + 2))
                 hydrate_ab(R, 'R', b + 2, false);
         }
-        measure->sys_stash = l_dev ? g1prev : nullptr;
         // Distributed cre/des: the frozen sweep never runs solve_bond, so no window is open —
         // open it for both blocks (the 2-RDM's single elementary ops sit on either side); the
-        // re-grow behind the hook reuses it.
+        // re-grow behind the visit reuses it.
         cd_window_open(b != 0 ? &ensureL(b - 1) : nullptr, b != K - 2 ? &ensureR(b + 2) : nullptr);
         cd_window_bond = b;
         const RenormBlock &Lb = (b == 0) ? vac : ensureL(b - 1);
@@ -2340,7 +2340,7 @@ double run_dmrg(const FCIDUMP &fd,
         {
             RssPhase _mb("measure/bond");
             mem_ledger_phase(MemPhase::Measure);
-            measure->bond(psiBv, Lb, Rb, b, cs);
+            measure->bond(BondContext{psiBv, Lb, Rb, b, cs, l_dev ? g1prev : nullptr});
         } // named for the crash report
         if (b <= K - 3)
             freeR(b + 2); // deferred from the post-solve point (see the loop)
@@ -2377,13 +2377,13 @@ double run_dmrg(const FCIDUMP &fd,
         if (rank_ == 0)
             ns.ops.push_back(&X.H);
     };
-    // A hooked run is a FROZEN canonicalization sweep: the Davidson solve is
+    // A measuring run is a FROZEN canonicalization sweep: the Davidson solve is
     // skipped entirely and Ψ is only TRANSPORTED, bond by bond, through its own
     // freshly decimated isometries. The decimation of the transported two-site
     // state is exact (the retained MPS already has rank ≤ max_bond across every
     // cut, so the discarded weight is roundoff) and yields the state's own
     // Schmidt basis — the blocks re-grown through it are basis-consistent with Ψ
-    // at every bond. The hook therefore measures the retained MPS itself, with no
+    // at every bond. The visitor therefore measures the retained MPS itself, with no
     // re-optimization and no additional truncation (and no matvec cost). Both
     // halves of a two-half measurement run (forward-retained states transport
     // back first) are frozen.
@@ -2469,7 +2469,7 @@ double run_dmrg(const FCIDUMP &fd,
         // and timings are reported per half, labelled with its direction. A run may
         // end on EITHER chain end.
         const bool fwd_half = ((sweep + dir0) % 2 == 0);
-        // The measurement hook fires only on the run's last sweep (a forward half,
+        // The measurement visit runs only on the run's last sweep (a forward half,
         // see the guard).
         const bool measuring = measure && fwd_half && sweep == n_sweeps - 1;
         // Perturbative-noise amplitude of THIS sweep (opts.noise, broadcast →
@@ -2549,7 +2549,7 @@ double run_dmrg(const FCIDUMP &fd,
                     sweep_e = std::min(sweep_e, eb);
                 }
                 formpq_release();
-                // Measuring: the R block must stay live for the hook — freeR moves into
+                // Measuring: the R block must stay live for the visit — freeR moves into
                 // measure_bond.
                 if (!measuring && b <= K - 3)
                     freeR(b + 2); // OOC: env block only needed by solve()
@@ -2581,7 +2581,7 @@ double run_dmrg(const FCIDUMP &fd,
                     if (measuring)
                         measure_bond(b, psiBv, &CsysBc[b]);
                     if (prof && measuring)
-                        t0 = now(); // keep the grow timer clean of the hook
+                        t0 = now(); // keep the grow timer clean of the visit
                     // Renormalization (Eqs. 15-18): grow the system block by site b and
                     // project Cᵀ·O·C per operator (no dense 4M materialization). On the
                     // GPU when use_gpu, else CPU — bit-faithful.
@@ -2616,7 +2616,7 @@ double run_dmrg(const FCIDUMP &fd,
                         // open the hydration window on the consumed block (freed right after). In
                         // device mode this is a no-op because the SOLVE's device region covers the
                         // grow — but a frozen (measurement) sweep never solves, so the window is
-                        // opened here (or was, by this bond's measurement hook): without it the
+                        // opened here (or was, by this bond's measurement visit): without it the
                         // re-grown blocks' cross terms (A_kp ← cre_k) form from stub bytes, which the
                         // energy never sees but every R-side pair element of the 2-RDM reads.
                         if (!frozen)
@@ -2867,7 +2867,7 @@ double run_dmrg(const FCIDUMP &fd,
                         // forward loop).
                         std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
                         // See the forward loop: frozen sweeps have no solve region — the backward
-                        // TRANSPORT half has no measure hook either, so this is its only window.
+                        // TRANSPORT half has no measurement visit either, so this is its only window.
                         if (!frozen)
                             compop_hydrate_cd(ensureR(b + 2));
                         else

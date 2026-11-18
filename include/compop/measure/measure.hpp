@@ -1,6 +1,6 @@
 // Measurement pass over the (converged) MPS — the home of the run-end observables. Nothing is
 // tracked through the DMRG itself: the session's post-run pass (Session::ensure_measured)
-// re-visits every bond of the retained MPS and feeds it to MeasureSweep::bond; each observable
+// re-visits every bond of the retained MPS and hands it to the observables (observable.hpp); each
 // extracts its contributions from what is exact there —
 // the converged two-site Ψ, the centre-site (dot) operators, and the STORED renormalized block
 // operators. The governing rule: a SINGLE renormalized operator per block side is exact in
@@ -24,13 +24,13 @@
 // (rdm.hpp).
 #pragma once
 
+#include <array>
 #include <vector>
 
+#include "compop/measure/observable.hpp"
 #include "compop/store/renorm_block.hpp" // RenormBlock
 
 namespace compop {
-
-struct DotBlockVec;
 
 // Results of the most recent run's measurement pass. Identical on every rank after finish()
 // (⟨S²⟩ is Allreduced from the owned-share partials; the entropies come from the replicated Ψ).
@@ -47,20 +47,18 @@ struct Measurements {
 const Measurements& compop_measurements();
 void compop_measurements_reset();
 
-// The per-bond accumulator the session's measurement pass drives over the chain. bond() must run
-// while the bond's L block is still resident (its stored B_ii are the ⟨S²⟩ operands) and before
-// anything mutates Ψ. finish() completes the cross-rank partials, publishes compop_measurements()
-// and logs the results on rank 0.
-class MeasureSweep {
+// ⟨Ŝ²⟩ and the single-orbital entropies. enumerate() must run while the bond's L block is still
+// resident (its stored B_ii are the ⟨S²⟩ operands; a stubbed one is read off BondContext::sys_stash)
+// and before anything mutates Ψ. finish() completes the cross-rank partials, publishes
+// compop_measurements() and logs the results on rank 0.
+class SpinEntropy final : public Observable {
 public:
-    MeasureSweep(bool enabled, int K, bool uhf = false);
-    bool enabled() const { return on_; }
-    // sys_stash: the device context that holds Lb's stubbed B_ii (see MeasureHook::sys_stash).
-    void bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, const GpuBondCtx* sys_stash = nullptr);
-    void finish();
+    explicit SpinEntropy(int K, bool uhf = false);
+    Needs needs() const override { return {}; }
+    void enumerate(const BondContext& bond) override;
+    void finish() override;
 
 private:
-    bool on_;
     int K_;
     bool uhf_ = false;                     // UHF integrals → log the same-spatial-basis caveat next to ⟨S²⟩
     double s2_ = 0.0;                      // this rank's ⟨S²⟩ partial

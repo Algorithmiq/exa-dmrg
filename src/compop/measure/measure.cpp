@@ -73,14 +73,14 @@ void compop_measurements_reset() {
     g_meas = Measurements();
 }
 
-MeasureSweep::MeasureSweep(bool enabled, int K, bool uhf) : on_(enabled), K_(K), uhf_(uhf) {
-    if (on_)
-        p_.assign(static_cast<std::size_t>(K), {0.0, 0.0, 0.0, 0.0});
+SpinEntropy::SpinEntropy(int K, bool uhf) : K_(K), uhf_(uhf) {
+    p_.assign(static_cast<std::size_t>(K), {0.0, 0.0, 0.0, 0.0});
 }
 
-void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, const GpuBondCtx* sys_stash) {
-    if (!on_)
-        return;
+void SpinEntropy::enumerate(const BondContext& bond) {
+    const DotBlockVec& psi = bond.psi;
+    const RenormBlock& Lb = bond.L;
+    const int b = bond.b;
     const SiteSpin& d = site_spin();
     const std::vector<SecRange>& Ls = Lb.secs;
     std::map<int, int> lOf; // L-sector start offset → sector index
@@ -127,9 +127,9 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, co
         const BlockSparseOp* op = f.op;
         BlockSparseOp host;
         if (op->shell()) {
-            if (!sys_stash)
-                throw std::runtime_error("MeasureSweep: B_ii is a stub and no device stash holds it");
-            host = compop_ctx_fetch_host(*op, *sys_stash);
+            if (!bond.sys_stash)
+                throw std::runtime_error("SpinEntropy: B_ii is a stub and no device stash holds it");
+            host = compop_ctx_fetch_host(*op, *bond.sys_stash);
             op = &host;
         }
         if (f.tr)
@@ -140,7 +140,7 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, co
     // Explicit per-component owner gate: grown stores are owned-share (the gate is then a
     // no-op), but the INIT single-orbital blocks are replicated on every rank — without the
     // gate their B_ii would enter the allreduced sum once per rank (an np-fold over-count of
-    // the pairs anchored on them). Mirrors RdmPass's eval_owner.
+    // the pairs anchored on them). Mirrors Rdm12's eval_owner.
     const int np_ = compop_mpi().size, rk_ = compop_mpi().rank;
     auto owned = [&](int mi, int mj) { return np_ == 1 || compop_pair_owner(mi, mj) == rk_; };
     for (int i : Lb.e.orbs) {
@@ -217,9 +217,7 @@ void MeasureSweep::bond(const DotBlockVec& psi, const RenormBlock& Lb, int b, co
     s2_ += val / n2;
 }
 
-void MeasureSweep::finish() {
-    if (!on_)
-        return;
+void SpinEntropy::finish() {
     // Complete the ⟨S²⟩ partials (owned-share B stores; centre-site terms on rank 0). The
     // entropies need no reduction (replicated Ψ).
     compop_allreduce_sum(&s2_, 1);
