@@ -31,7 +31,10 @@ and `gpu_resident_batched_gemm`
 ([`src/compop/backend/gpu/resident_exec.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/resident_exec.cu))
 with the descriptor structs `ResidentGemm` / `ResidentRed`
 ([`include/compop/algebra/resident_exec.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/algebra/resident_exec.hpp)).
-Builds without
+The `GpuCompBs` constructor runs in phases: operand resolution, upload, the schedule
+(`GemmScheduler`, [`src/compop/matvec/schedule.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/schedule.cpp)),
+device forming, the region and park policy, the buffers, and the binding of its pointer arrays
+to the schedule. `pipeline_` then issues the schedule's runs on their streams. Builds without
 CUDA link `src/compop/backend/host/gpu_stub.cpp`, where the GPU entry points report no device and
 fail if they are reached with work. The engine then runs CPU-only.
 :::
