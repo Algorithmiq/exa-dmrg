@@ -95,7 +95,8 @@ public:
                    int e_conv_min_sweeps = 0);
 
     // The retained MPS's environment isometries, sites 1..K-2: a right-gauge isometry chain (a
-    // basis, not a state). Read-only. Throws without a retained state.
+    // basis, not a state), in the session's labels (a spin-adapted session's chain is SU(2)-tagged).
+    // Read-only. Throws without a retained state.
     state::Mps export_isometries() const;
 
     // The retained MPS as a state: the centre and the isometries of the side the last sweep half
@@ -108,7 +109,8 @@ public:
     // Take an isometry chain built outside the engine and sweep from it. Downstream this is
     // restart()'s machinery, but the chain comes from the caller, so it is checked first: its
     // shape (state::validate, orthonormality to `tol`), no centre, this session's orbital count,
-    // symmetry and target, and its recorded order this session's. Under MPI the per-rank chains
+    // labels (an SU(2) chain for a spin-adapted session) and target, and its recorded order this
+    // session's. Under MPI the per-rank chains
     // are checksummed and required to agree. A right-gauge chain rebuilds the right blocks and
     // starts forward, a left-gauge one the left blocks and starts backward. The chain is in site
     // order (see order()), so the order has to be fixed first.

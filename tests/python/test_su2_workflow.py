@@ -9,7 +9,9 @@ reaches the exact energy and the U(1) engine's lossless run is the reference:
   half each start a new session (trial_isometries) that ends within 1e-10 of the run that
   continues the saved one, in core and out of core;
 - the RDMs (1e-8) and the mutual information (1e-10) of the singlet and the triplet are the U(1)
-  solve's.
+  solve's;
+- the exported SU(2) chain starts a new session (trial_mps) that ends within 1e-10 of the run that
+  continues the exporting one.
 """
 
 import os
@@ -135,6 +137,24 @@ class Su2Workflow(unittest.TestCase):
                 self.assertLess(float(np.abs(a - b).max()), 1e-10, f"2S = {two_s}, spin_orbital = {spin_orbital}")
             su2.cleanup()
             u1.cleanup()
+
+    def test_an_exported_chain_starts_a_new_session(self):
+        """export_isometries() of a spin-adapted session is an SU(2) chain; trial_mps() of a new
+        session takes it and ends within 1e-10 of the run that continues the exporting one. A
+        session of the other symmetry refuses it."""
+        a = self.session("export_a", 0)
+        a.compute(M_SU2, 2, warmup_bond=16)
+        iso = a.export_isometries()
+        self.assertEqual(iso["sym"], "su2")
+        e_cont, _ = a.project(M_SU2, 2)
+        a.cleanup()
+        b = self.session("export_b", 0)
+        e, _ = b.trial_mps(iso, M_SU2, 2)
+        b.cleanup()
+        self.assertAlmostEqual(e, e_cont, delta=1e-10)
+        self.assertAlmostEqual(e, self.e_u1, delta=1e-10)
+        with self.assertRaisesRegex(RuntimeError, "an SU\\(2\\) one, this session is U\\(1\\)"):
+            self.session("export_u1", 0, sym="u1").trial_mps(iso, M_U1, 1)
 
 
 if __name__ == "__main__":

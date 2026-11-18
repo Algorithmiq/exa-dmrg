@@ -551,8 +551,9 @@ class DMRGCI(lib.StreamObject):
             guess = ci0 if looks_like_ci_guess(ci0) else self.ci_guess
             if guess is not None and not (isinstance(guess, str) and guess == "off"):
                 raise NotImplementedError(
-                    'sym="su2" has no CI trial start yet (ci_guess=%s)'
-                    % (guess if isinstance(guess, str) else type(guess).__name__,)
+                    'sym="su2" takes no CI starting guess (ci_guess=%s): the guess is a U(1) MPS, and a '
+                    "spin-adapted session starts from an SU(2) chain only (Dmrg.export_isometries, "
+                    "save_isometries)" % (guess if isinstance(guess, str) else type(guess).__name__,)
                 )
         else:
             na, nb = _unpack_nelec(nelec, self.spin)
@@ -884,7 +885,10 @@ class DMRGCI(lib.StreamObject):
         Private: what `trial_mps` takes back, not a state.
         """
         if self.spin_adapted:
-            raise NotImplementedError('sym="su2" has no isometry-chain export yet')
+            raise NotImplementedError(
+                'sym="su2": the isometry chain is an SU(2) one, which an Mps (U(1)) does not hold; the '
+                "engine's Session.export_isometries() gives it as a state dict"
+            )
         iso = self._session().export_isometries()
         return self._stamp(Mps.from_isometries(iso, int(iso["norb"])))
 

@@ -3,9 +3,8 @@
 // sweep), project() re-optimizes at a different multiplet count, restart() reuses the chain on
 // rotated integrals. export_state() and the overlap read the state through its uncoupled
 // 2Sz = 2S member: it is the U(1) ground state (|<su2|u1>| >= 1 - 1e-10, <a|a> = 1), in both
-// gauges and out of core. The paths not available in the mode (the isometry chain export,
-// trial_mps) refuse it instead of returning something meaningless. The serializer's mode byte is
-// gated too.
+// gauges and out of core. export_isometries() gives the SU(2) chain and trial_mps() starts a new
+// spin-adapted session from it. The serializer's mode byte is gated too.
 
 #include <cmath>
 #include <cstdio>
@@ -175,9 +174,17 @@ int main(int argc, char** argv) {
     std::printf("  session restart (rotated integrals): %.10f\n", er);
     CHECK_CLOSE(er, efci, 1e-9);
 
-    // the Abelian-only contracts refuse the mode
-    CHECK(refuses([&] { (void)sess.export_isometries(); }, "not available in SU(2) mode yet"));
-    CHECK(refuses([&] { (void)sess.trial_mps({}, 16, 1); }, "not available in SU(2) mode yet"));
+    // the exported chain is an SU(2) one: a new spin-adapted session starts from it, a U(1) one
+    // refuses it
+    {
+        const state::Mps iso = sess.export_isometries();
+        CHECK(iso.sym == SymMode::SU2 && !iso.has_centre());
+        Session fresh(rotate(fd, 0.3), fd.nelec, 0, su2_opts());
+        const double et = fresh.trial_mps(iso, 64, 2);
+        std::printf("  trial_mps from the exported SU(2) chain: %.10f\n", et);
+        CHECK_CLOSE(et, efci, 1e-9);
+        CHECK(refuses([&] { (void)u1.trial_mps(iso, 64, 1); }, "an SU(2) one, this session is U(1)"));
+    }
     // Out of core: the same session contract with the chain paged to scratch — compute, the
     // on-demand observables and RDMs, and a projection down and back up, all equal to the in-core run.
     {

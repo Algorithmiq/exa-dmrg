@@ -300,9 +300,6 @@ double Session::restart(FCIDUMP fd,
 }
 
 state::Mps Session::export_isometries() const {
-    // The SU(2) chain has no Abelian form without uncoupling, and its chain ends differ.
-    if (session_is_su2(st_))
-        throw std::runtime_error("Session: export_isometries is not available in SU(2) mode yet");
     if (!st_.valid())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     return state::from_retained(st_, order_, state::Part::Chain);
@@ -358,9 +355,8 @@ double Session::trial_mps(const state::Mps& chain,
                           double e_conv,
                           double tol,
                           std::vector<double> noise) {
-    if (opts_.sym == SymMode::SU2)
-        throw std::runtime_error("Session: trial_mps is not available in SU(2) mode yet");
     const int K = fd_.norb;
+    const SymMode labels = opts_.sym == SymMode::SU2 ? SymMode::SU2 : SymMode::U1;
     const auto bad = [](const std::string& m) { throw std::runtime_error("Session: " + m); };
     agree_on([&] {
         if (n_sweeps < 1)
@@ -376,8 +372,9 @@ double Session::trial_mps(const state::Mps& chain,
         if (chain.norb != K)
             bad("trial_mps: the chain spans " + std::to_string(chain.norb) + " orbitals, this session "
                 + std::to_string(K));
-        if (chain.sym != SymMode::U1)
-            bad("trial_mps: the chain is an SU(2) one, this session is U(1)");
+        if (chain.sym != labels)
+            bad(std::string("trial_mps: the chain is ") + (chain.sym == SymMode::SU2 ? "an SU(2)" : "a U(1)")
+                + " one, this session is " + (labels == SymMode::SU2 ? "SU(2)" : "U(1)"));
         if (!chain.order.empty() && chain.order != site_map())
             bad("trial_mps: the chain is in a different orbital order than this session (see order())");
     });
