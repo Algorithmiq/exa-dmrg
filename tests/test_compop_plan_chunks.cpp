@@ -4,6 +4,10 @@
 // single term larger than it. Terms with the identity on the R block write no U at all (stage 2
 // reads Ψ), so a run of them must still close its chunk on the V extent. Real bonds of N2/STO-3G,
 // both 2-index decompositions, budgets from one term per chunk to one chunk per plan. Host only.
+// The device schedule of each plan (matvec/schedule.hpp) is checked against its definition: per
+// chunk and stage a permutation of the chunk's entries, the runs in ascending key order with the
+// entries of a run sharing the key and in plan order, lanes dealt round-robin and joins at the
+// colour changes; the reductions grouped by σ block in first-occurrence order.
 //
 // Usage: test_compop_plan_chunks <fcidump>
 
@@ -11,10 +15,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <tuple>
 #include <vector>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/heff/comp.hpp"
+#include "compop/matvec/schedule.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_util.hpp"
 
@@ -50,6 +56,96 @@ double maxdiff(const DenseMatrix& a, const DenseMatrix& b) {
     return d;
 }
 
+// The batching key of a stage entry under the storage orientations.
+using Key = std::tuple<int, int, int, int, int, int, int>;
+Key key_of(const GpuCompBsPlan::G1& e, const std::vector<char>& tr) {
+    const bool str = tr[static_cast<std::size_t>(e.b_op)] != 0, t = e.transB != str;
+    return {e.color, t, e.rows, e.cols, e.k, str ? (t ? e.k : e.cols) : e.b_ld, e.sgn < 0};
+}
+Key key_of(const GpuCompBsPlan::G2& e, const std::vector<char>& tr) {
+    const bool str = tr[static_cast<std::size_t>(e.a_op)] != 0, t = e.transA != str;
+    return {e.color, t, e.rows, e.cols, e.k, str ? (t ? e.rows : e.k) : e.a_ld, e.sgn < 0};
+}
+Key key_of(const GemmRun& r) {
+    return {r.color, r.trans, r.m, r.n, r.k, r.op_ld, r.alpha < 0};
+}
+
+// One stage of a chunk: the runs [rlo, rhi) cover the entries [elo, ehi) once.
+template <class E>
+bool stage_ok(const std::vector<E>& ent,
+              const std::vector<GemmRun>& runs,
+              const std::vector<int>& order,
+              int rlo,
+              int rhi,
+              int elo,
+              int ehi,
+              int lanes,
+              const std::vector<char>& tr) {
+    std::vector<int> seen(static_cast<std::size_t>(ehi - elo), 0);
+    bool ok = true;
+    for (int r = rlo; r < rhi; ++r) {
+        const GemmRun& run = runs[static_cast<std::size_t>(r)];
+        const int idx = r - rlo;
+        ok = ok && run.lo < run.hi && run.lane == idx % lanes;
+        ok = ok && run.join == (idx > 0 && run.color != runs[static_cast<std::size_t>(r) - 1].color);
+        ok = ok && (idx == 0 || key_of(runs[static_cast<std::size_t>(r) - 1]) < key_of(run));
+        for (int q = run.lo; q < run.hi; ++q) {
+            const int i = order[static_cast<std::size_t>(q)];
+            ok = ok && i >= elo && i < ehi && key_of(ent[static_cast<std::size_t>(i)], tr) == key_of(run);
+            ok = ok && (q == run.lo || order[static_cast<std::size_t>(q) - 1] < i);
+            if (i >= elo && i < ehi)
+                ++seen[static_cast<std::size_t>(i - elo)];
+        }
+    }
+    for (int c : seen)
+        ok = ok && c == 1;
+    return ok;
+}
+
+// The device schedule of a plan, with every other operand stored transposed.
+bool schedule_ok(const GpuCompBsPlan& plan) {
+    OperandStorage st;
+    st.transposed.assign(plan.ops.size(), 0);
+    for (std::size_t i = 0; i < plan.ops.size(); i += 2)
+        st.transposed[i] = 1;
+    const int lanes = 4;
+    const ExecSchedule s = GemmScheduler(ScheduleStrategy::DeviceBatched, lanes).schedule(plan, st);
+    bool ok = s.chunks.size() == plan.chunks.size() && s.g1_order.size() == plan.g1.size()
+              && s.g2_order.size() == plan.g2.size() && s.red_order.size() == plan.red.size();
+    for (std::size_t c = 0; ok && c < plan.chunks.size(); ++c) {
+        const GpuCompBsPlan::Chunk& pc = plan.chunks[c];
+        const ExecChunk& ec = s.chunks[c];
+        ok = ok && ec.u_used == pc.u_used && ec.v_used == pc.v_used;
+        ok = ok && stage_ok(plan.g1, s.g1, s.g1_order, ec.g1_lo, ec.g1_hi, pc.g1_lo, pc.g1_hi, lanes, st.transposed);
+        ok = ok && stage_ok(plan.g2, s.g2, s.g2_order, ec.g2_lo, ec.g2_hi, pc.g2_lo, pc.g2_hi, lanes, st.transposed);
+        std::vector<int> seen(static_cast<std::size_t>(pc.red_hi - pc.red_lo), 0);
+        std::vector<long> blocks;
+        for (int g = ec.red_lo; g < ec.red_hi; ++g) {
+            const ReduceRun& run = s.red[static_cast<std::size_t>(g)];
+            const int first = s.red_order[static_cast<std::size_t>(run.lo)];
+            ok = ok
+                 && (g == ec.red_lo
+                     || s.red_order[static_cast<std::size_t>(s.red[static_cast<std::size_t>(g) - 1].lo)] < first);
+            for (long b : blocks)
+                ok = ok && b != run.s_off;
+            blocks.push_back(run.s_off);
+            for (int q = run.lo; q < run.hi; ++q) {
+                const int i = s.red_order[static_cast<std::size_t>(q)];
+                ok = ok && i >= pc.red_lo && i < pc.red_hi && plan.red[static_cast<std::size_t>(i)].s_off == run.s_off;
+                ok = ok
+                     && run.len
+                            == plan.red[static_cast<std::size_t>(i)].rows * plan.red[static_cast<std::size_t>(i)].cols;
+                ok = ok && (q == run.lo || s.red_order[static_cast<std::size_t>(q) - 1] < i);
+                if (i >= pc.red_lo && i < pc.red_hi)
+                    ++seen[static_cast<std::size_t>(i - pc.red_lo)];
+            }
+        }
+        for (int c2 : seen)
+            ok = ok && c2 == 1;
+    }
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -62,7 +158,7 @@ int main(int argc, char** argv) {
     const Integrals ints{&fd};
     const DenseMatrix none;
     double worst = 0.0;
-    long over = 0, checked = 0;
+    long over = 0, checked = 0, bad_schedules = 0;
     for (const int b : {2, K / 2, K - 4}) {
         RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
@@ -90,6 +186,7 @@ int main(int argc, char** argv) {
                 const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
                 const double d = maxdiff(fb.apply_bs_via_plan(plan, psi).to_dense(4 * fb.ML, 4 * fb.MR), ref);
                 worst = std::max(worst, d);
+                bad_schedules += schedule_ok(plan) ? 0 : 1;
                 // extents: a chunk above the budget must be a single term — recognisable as a chunk
                 // whose entries all come from one term; the plan does not record terms, so the check
                 // is the weaker one that no chunk exceeds the budget by more than the bond's largest
@@ -114,5 +211,6 @@ int main(int argc, char** argv) {
     std::printf("  %ld chunks checked, %ld above budget + one term; worst plan deviation %.3e\n", checked, over, worst);
     CHECK(worst < 1e-10);
     CHECK(over == 0);
+    CHECK(bad_schedules == 0);
     return dmrg_test::summary();
 }

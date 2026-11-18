@@ -1,0 +1,97 @@
+#pragma once
+
+#include <vector>
+
+#include "compop/matvec/plan.hpp"
+
+// The execution schedule of a compiled plan: per chunk, which GEMM entries run together, in which
+// order and on which lane, how the ζ-reductions group into σ blocks and how the forming entries
+// group into formed blocks. It holds plan entry indices only; an executor binds its own addresses
+// to it. The colours of the plan are the accumulation-order contract: the GEMMs into one U or V
+// slot run in colour order, the reductions into one σ block in plan order.
+
+namespace compop {
+
+// One run of a GEMM stage: the entries [lo, hi) of the stage's order, issued together.
+struct GemmRun {
+    int color = 0;
+    int lo = 0, hi = 0;
+    int lane = 0;      // the concurrent lane the run is issued on
+    bool join = false; // the lanes join before the run (a colour boundary inside the chunk)
+    // DeviceBatched: the shape every entry of the run shares, with the transpose and the leading
+    // dimension of the stored operand in its storage orientation, and the sign of the product
+    bool trans = false;
+    int m = 0, n = 0, k = 0, op_ld = 0;
+    double alpha = 1.0;
+};
+
+// The ζ-reduction entries [lo, hi) of the reduction order into the σ block at s_off (len doubles).
+struct ReduceRun {
+    long s_off = 0;
+    int len = 0;
+    int lo = 0, hi = 0;
+};
+
+// The forming entries [lo, hi) of one formed block (rows × cols). Constructor forming: entries of
+// form_order, out = the formed operand. Rolling forming: entries of plan.cform, out = the block's
+// window offset.
+struct FormRun {
+    long out = 0;
+    int rows = 0, cols = 0;
+    int lo = 0, hi = 0;
+};
+
+// One chunk: its run ranges, the U/V extents it writes and its rolling window (0 without one).
+struct ExecChunk {
+    int g1_lo = 0, g1_hi = 0, g2_lo = 0, g2_hi = 0;
+    int red_lo = 0, red_hi = 0;
+    int cform_lo = 0, cform_hi = 0;
+    long u_used = 0, v_used = 0, win_doubles = 0;
+};
+
+struct ExecSchedule {
+    int lanes = 1;
+    std::vector<GemmRun> g1, g2; // runs, chunk by chunk
+    std::vector<ReduceRun> red;
+    std::vector<FormRun> form;  // the constructor forming (resident blocks)
+    std::vector<FormRun> cform; // the rolling forming, chunk by chunk
+    std::vector<ExecChunk> chunks;
+    // The plan entries in run order: g1_order[r] indexes plan.g1, and so on.
+    std::vector<int> g1_order, g2_order, red_order, form_order;
+    // Drops the entry orders once an executor has bound its addresses to them.
+    void release_orders() {
+        g1_order = {};
+        g2_order = {};
+        red_order = {};
+        form_order = {};
+    }
+};
+
+// How an executor stores the plan's operands: per operand, stored transposed (a des block read
+// from its cre slot) and read from the streamed cre/des region. Empty: neither.
+struct OperandStorage {
+    std::vector<char> transposed;
+    std::vector<char> streamed;
+};
+
+enum class ScheduleStrategy : signed char {
+    // Per chunk and stage, the entries grouped by (colour, transpose, shape, operand ld, sign) in
+    // ascending key order, plan order inside a group, the runs dealt round-robin to the lanes and
+    // the lanes joined at each colour boundary: one batched GEMM per run.
+    DeviceBatched,
+    // Per chunk and stage, one run per colour in ascending order: the entries of a run write
+    // distinct slots and run in parallel, and the colour-0 run is the first write of every slot.
+    HostColour,
+};
+
+class GemmScheduler {
+public:
+    explicit GemmScheduler(ScheduleStrategy strategy, int lanes = 1) : strategy_(strategy), lanes_(lanes) {}
+    ExecSchedule schedule(const GpuCompBsPlan& plan, const OperandStorage& storage = {}) const;
+
+private:
+    ScheduleStrategy strategy_;
+    int lanes_;
+};
+
+} // namespace compop

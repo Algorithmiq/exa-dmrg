@@ -1,4 +1,5 @@
 #include "compop/matvec/executor.hpp"
+#include "compop/matvec/schedule.hpp"
 
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu/util.hpp"
@@ -1014,6 +1015,20 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         im.aud_chunks = plan.chunks;
     }
 
+    // The schedule of the plan on this executor's operand storage (the GEMM runs and lanes, the
+    // reduction groups, the forming groups); the phases below bind their device addresses to it.
+    const double t_sched0 = prof ? bsprof_now() : 0.0;
+    ExecSchedule sched;
+    {
+        OperandStorage storage;
+        storage.transposed = op_tr_;
+        storage.streamed.assign(plan.ops.size(), 0);
+        for (std::size_t i = 0; i < plan.ops.size(); ++i)
+            storage.streamed[i] = s_src[i] != static_cast<std::size_t>(-1);
+        sched = GemmScheduler(ScheduleStrategy::DeviceBatched, GemmStreams::N).schedule(plan, storage);
+    }
+    const double sched_time = prof ? bsprof_now() - t_sched0 : 0.0;
+
     // Device forming — two modes (plan.form_resident, decided in the plan build):
     //   RESIDENT: formed blocks own d_op slots; ONE zero_kernel + ONE grouped forming launch here
     //             in the ctor; every apply just reads them (kern-cheap).
@@ -1051,37 +1066,38 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             glo.push_back(static_cast<int>(hs.size()));
             ghi.push_back(0); // patched on close
         };
-        int prev_out = -1;
-        for (std::size_t j = 0; j < plan.form.size(); ++j) {
-            const auto& f = plan.form[j]; // entries are contiguous per out_op (plan Pass B)
-            if (!plan.form_resident && plan.op_formed[f.out_op] != 2)
-                continue;
-            if (streamed(f.src_op)) { // accumulated from its slice after the zeroing below
+        // Entries whose source streams in are added by the slices, onto the zeroed outputs.
+        for (const GpuCompBsPlan::Form& f : plan.form) {
+            if ((plan.form_resident || plan.op_formed[f.out_op] == 2) && streamed(f.src_op))
                 im.s_form.push_back({im.d_op + opoff[f.out_op],
                                      f.rows,
                                      f.cols,
                                      f.transpose != (op_tr_[static_cast<std::size_t>(f.src_op)] != 0) ? 1 : 0,
                                      s_src[static_cast<std::size_t>(f.src_op)],
                                      f.w});
-                continue;
+        }
+        // The storage orientation composes with the forming entry's own transpose.
+        for (const FormRun& run : sched.form) {
+            open_group(im.d_op + opoff[static_cast<std::size_t>(run.out)], run.rows, run.cols);
+            for (int q = run.lo; q < run.hi; ++q) {
+                const GpuCompBsPlan::Form& f = plan.form[static_cast<std::size_t>(sched.form_order[q])];
+                add_entry(op_dev[f.src_op], f.w, f.transpose != (op_tr_[static_cast<std::size_t>(f.src_op)] != 0));
             }
-            if (f.out_op != prev_out)
-                open_group(im.d_op + opoff[f.out_op], f.rows, f.cols);
-            prev_out = f.out_op;
-            // The storage orientation composes with the forming entry's own transpose.
-            add_entry(op_dev[f.src_op], f.w, f.transpose != (op_tr_[static_cast<std::size_t>(f.src_op)] != 0));
             ghi.back() = static_cast<int>(hs.size());
         }
         const int ng_ctor = static_cast<int>(gd.size());
         if (!plan.form_resident) {
-            for (std::size_t c = 0; c < plan.chunks.size(); ++c) {
+            for (const ExecChunk& ck : sched.chunks) {
                 im.chunks_fg.push_back(static_cast<int>(gd.size()));
-                for (int j = plan.chunks[c].f_lo; j < plan.chunks[c].f_hi; ++j) {
-                    const auto& f = plan.cform[j];
-                    if (j == plan.chunks[c].f_lo || plan.cform[j - 1].out_off != f.out_off)
-                        open_group(im.d_win + f.out_off, f.rows, f.cols);
-                    // The storage orientation composes with the forming entry's own transpose.
-                    add_entry(op_dev[f.src_op], f.w, f.transpose != (op_tr_[static_cast<std::size_t>(f.src_op)] != 0));
+                for (int r = ck.cform_lo; r < ck.cform_hi; ++r) {
+                    const FormRun& run = sched.cform[static_cast<std::size_t>(r)];
+                    open_group(im.d_win + run.out, run.rows, run.cols);
+                    for (int j = run.lo; j < run.hi; ++j) {
+                        const GpuCompBsPlan::CForm& f = plan.cform[static_cast<std::size_t>(j)];
+                        add_entry(op_dev[f.src_op],
+                                  f.w,
+                                  f.transpose != (op_tr_[static_cast<std::size_t>(f.src_op)] != 0));
+                    }
                     ghi.back() = static_cast<int>(hs.size());
                 }
                 im.chunks_fg.push_back(static_cast<int>(gd.size()));
@@ -1364,62 +1380,29 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                          rss_mem_total_mb() / 1024.0);
         }
     }
-    // ζ-reduction descriptors, GROUPED BY OUTPUT σ BLOCK (the deterministic gather kernel). Per
-    // chunk, plan.red entries are bucketed by s_off in first-occurrence order with the original
-    // entry order kept inside each group — every σ element then accumulates its contributions in
-    // exactly the CPU-replay order (apply_bs_via_plan), reproducible run-to-run. The entry arrays
-    // (v_off, ζ) are permuted into group order (e_lo/e_hi index them absolutely); a chunk's group
-    // range is rg_lo/rg_hi. Chunks have disjoint entry ranges → grouped in parallel, concatenated
-    // in chunk order (bit-identical to a serial pass).
+    // ζ-reduction descriptors, one group per σ block of a chunk (the schedule's reduction runs):
+    // the entry arrays (v_off, ζ) in run order, per group [σ-offset | len | entry-lo | entry-hi].
+    // Every σ element accumulates its contributions in plan order (the deterministic gather kernel).
     {
-        const int nck = static_cast<int>(plan.chunks.size());
-        struct Local {
-            std::vector<int> voff, gs, gl, ge0, ge1;
-            std::vector<double> zeta;
-        };
-        std::vector<Local> loc(nck);
-#pragma omp parallel for schedule(dynamic, 1)
-        for (int c = 0; c < nck; ++c) {
-            Local& L = loc[c];
-            const int lo = plan.chunks[c].red_lo, hi = plan.chunks[c].red_hi;
-            std::unordered_map<int, int> gidx; // s_off → local group index (first occurrence)
-            std::vector<std::vector<int>> ent; // per group: plan.red indices, original order
-            for (int i = lo; i < hi; ++i) {
-                const auto [it, ins] = gidx.emplace(static_cast<int>(plan.red[i].s_off), static_cast<int>(ent.size()));
-                if (ins)
-                    ent.emplace_back();
-                ent[it->second].push_back(i);
-            }
-            for (const std::vector<int>& g : ent) {
-                const GpuCompBsPlan::Red& r0 = plan.red[g.front()];
-                L.gs.push_back(static_cast<int>(r0.s_off));
-                L.gl.push_back(r0.rows * r0.cols); // all entries of a group share the σ block dims
-                L.ge0.push_back(static_cast<int>(L.voff.size()));
-                for (int i : g) {
-                    const GpuCompBsPlan::Red& r = plan.red[i];
-                    L.voff.push_back(static_cast<int>(r.from_u ? ~r.v_off : r.v_off)); // <0 = U-backed (kernel decode)
-                    L.zeta.push_back(r.zeta);
-                }
-                L.ge1.push_back(static_cast<int>(L.voff.size()));
-            }
+        const std::size_t ne = sched.red_order.size(), ng = sched.red.size();
+        std::vector<int> voff(ne), gs(ng), gl(ng), ge0(ng), ge1(ng);
+        std::vector<double> zeta(ne);
+        for (std::size_t q = 0; q < ne; ++q) {
+            const GpuCompBsPlan::Red& r = plan.red[static_cast<std::size_t>(sched.red_order[q])];
+            voff[q] = static_cast<int>(r.from_u ? ~r.v_off : r.v_off); // <0 = U-backed (kernel decode)
+            zeta[q] = r.zeta;
         }
-        std::vector<int> voff, gs, gl, ge0, ge1;
-        std::vector<double> zeta;
-        for (int c = 0; c < nck; ++c) {
-            Local& L = loc[c];
-            const int ebase = static_cast<int>(voff.size());
-            im.chunks[c].rg_lo = static_cast<int>(gs.size());
-            voff.insert(voff.end(), L.voff.begin(), L.voff.end());
-            zeta.insert(zeta.end(), L.zeta.begin(), L.zeta.end());
-            for (std::size_t g = 0; g < L.gs.size(); ++g) {
-                gs.push_back(L.gs[g]);
-                gl.push_back(L.gl[g]);
-                ge0.push_back(L.ge0[g] + ebase); // rebase the entry ranges onto the global arrays
-                ge1.push_back(L.ge1[g] + ebase);
-            }
-            im.chunks[c].rg_hi = static_cast<int>(gs.size());
+        for (std::size_t g = 0; g < ng; ++g) {
+            const ReduceRun& run = sched.red[g];
+            gs[g] = static_cast<int>(run.s_off);
+            gl[g] = run.len;
+            ge0[g] = run.lo;
+            ge1[g] = run.hi;
         }
-        const std::size_t ng = gs.size();
+        for (std::size_t c = 0; c < sched.chunks.size(); ++c) {
+            im.chunks[c].rg_lo = sched.chunks[c].red_lo;
+            im.chunks[c].rg_hi = sched.chunks[c].red_hi;
+        }
         im.d_red_voff = pii(5, voff.size());
         im.d_red_zeta = pd(6, zeta.size());
         // Chunk prefix over ALL groups (the kernel's work map; a chunk range slices it like the
@@ -1447,54 +1430,55 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         im.h_rg_cpre = gcp;
     }
 
-    // Build a stage's colored/scaled GEMM groups + device pointer arrays, GROUPED WITHIN EACH CHUNK
-    // (cross-chunk grouping is impossible — chunks reuse the same U/V offsets). Within a chunk, Key
-    // orders by color (cross-color beta=1 accumulation runs ascending), then alpha (one sign/group).
-    // Identity GEMMs (op index <0) are handled by the kernels above. Records per-chunk group ranges.
-    auto build_stage = [&](bool stage2,
-                           std::vector<Group>& groups,
-                           const double*** dA,
-                           const double*** dB,
-                           double*** dC,
-                           int slotBase) {
-        struct Key {
-            int color, trans, m, n, k, opld, sgnbit;
-            bool operator<(const Key& o) const {
-                return std::tie(color, trans, m, n, k, opld, sgnbit)
-                       < std::tie(o.color, o.trans, o.m, o.n, o.k, o.opld, o.sgnbit);
+    // A stage's batched-GEMM groups (the schedule's runs) and their device pointer arrays, in run
+    // order. ROLLING formed operands resolve to their chunk's window offsets; RESIDENT formed
+    // blocks own d_op slots, so op_dev already points at them.
+    auto bind_stage = [&](bool stage2,
+                          const std::vector<GemmRun>& runs,
+                          const std::vector<int>& order,
+                          std::vector<Group>& groups,
+                          const double*** dA,
+                          const double*** dB,
+                          double*** dC,
+                          int slotBase) {
+        groups.clear();
+        groups.reserve(runs.size());
+        for (const GemmRun& r : runs) {
+            Group grp;
+            grp.m = r.m;
+            grp.n = r.n;
+            grp.k = r.k;
+            grp.off = r.lo;
+            grp.cnt = r.hi - r.lo;
+            grp.color = r.color; // pipeline_ joins the streams at color boundaries
+            grp.alpha = r.alpha;
+            if (!stage2) { // C(U) = sgn · A(psi) · op(B = O^R)
+                grp.opA = CUBLAS_OP_N;
+                grp.opB = r.trans ? CUBLAS_OP_T : CUBLAS_OP_N;
+                grp.lda = r.k;
+                grp.ldb = r.op_ld;
+                grp.ldc = r.n;
             }
-        };
-        std::vector<const double*> hA, hB;
-        std::vector<double*> hC;
-        // One entry per non-identity GEMM — reserve upfront (the incremental growth of these
-        // multi-million-entry vectors is a visible ctorGroup cost at small-M bonds).
-        const std::size_t nres = stage2 ? plan.g2.size() : plan.g1.size();
-        hA.reserve(nres);
-        hB.reserve(nres);
-        hC.reserve(nres);
-        // Per-chunk grouping is INDEPENDENT (chunks reuse the same U/V offsets → never grouped
-        // across chunks), so build each chunk's groups + pointer fragments in PARALLEL into local
-        // buffers, then concat in chunk order. The per-chunk stable_sort of the g1/g2 entries is
-        // the ctorGroup host cost at large K; parallel over chunks cuts it in the rolling/multi-
-        // chunk regime. Bit-identical: same chunk order, same stable_sort within a chunk, same
-        // within-group pointer order — only the sort/fill moves off the serial path.
-        const int nck = static_cast<int>(plan.chunks.size());
-        struct Local {
-            std::vector<Group> g;
-            std::vector<const double*> A, B;
-            std::vector<double*> C;
-        };
-        std::vector<Local> loc(nck);
+            else { // C(V) = sgn · op(A = O^L) · B(U)
+                grp.opA = r.trans ? CUBLAS_OP_T : CUBLAS_OP_N;
+                grp.opB = CUBLAS_OP_N;
+                grp.lda = r.op_ld;
+                grp.ldb = r.n;
+                grp.ldc = r.n;
+            }
+            groups.push_back(grp);
+        }
+        const int n = static_cast<int>(order.size());
+        std::vector<const double*> hA(order.size()), hB(order.size());
+        std::vector<double*> hC(order.size());
+        const int nck = static_cast<int>(sched.chunks.size());
 #pragma omp parallel for schedule(dynamic, 1)
         for (int c = 0; c < nck; ++c) {
-            Local& L = loc[c];
-            const int glo = stage2 ? plan.chunks[c].g2_lo : plan.chunks[c].g1_lo;
-            const int ghi = stage2 ? plan.chunks[c].g2_hi : plan.chunks[c].g1_hi;
-            // ROLLING formed op ids resolve to THIS chunk's window offsets; RESIDENT formed
-            // blocks own d_op slots, so op_dev already points at them.
+            const ExecChunk& ck = sched.chunks[static_cast<std::size_t>(c)];
+            const GpuCompBsPlan::Chunk& pc = plan.chunks[static_cast<std::size_t>(c)];
             std::unordered_map<int, const double*> wmap;
             if (!plan.form_resident)
-                for (int w = plan.chunks[c].w_lo; w < plan.chunks[c].w_hi; ++w)
+                for (int w = pc.w_lo; w < pc.w_hi; ++w)
                     wmap.emplace(plan.cwin_op[w], im.d_win + plan.cwin_off[w]);
             auto opres = [&](int id) -> const double* {
                 if (!plan.form_resident && static_cast<std::size_t>(id) < plan.op_formed.size()
@@ -1502,123 +1486,35 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     return wmap.at(id); // rolling-window block → this chunk's window offset
                 return op_dev[id];      // uploaded, ctx-resident or ctor-formed (d_op slot)
             };
-            double* const ub = im.d_U;
-            double* const vb = im.d_V;
-            // Sort-based grouping (ascending Key order, entries within a key in original i order
-            // via stable_sort — the same order a std::map would give, without the per-entry node
-            // allocations that dominate the host time at millions of g1/g2 entries).
-            std::vector<std::pair<Key, int>> ent;
-            ent.reserve(static_cast<std::size_t>(ghi - glo));
-            for (int i = glo; i < ghi; ++i) {
+            const int rlo = stage2 ? ck.g2_lo : ck.g1_lo, rhi = stage2 ? ck.g2_hi : ck.g1_hi;
+            if (rlo >= rhi)
+                continue;
+            for (int q = runs[static_cast<std::size_t>(rlo)].lo; q < runs[static_cast<std::size_t>(rhi) - 1].hi; ++q) {
+                const std::size_t i = static_cast<std::size_t>(order[static_cast<std::size_t>(q)]);
                 if (!stage2) {
-                    const auto& e = plan.g1[i];
-                    const bool str = e.b_op >= 0 && op_tr_[static_cast<std::size_t>(e.b_op)] != 0;
-                    const bool tB = e.transB != str;
-                    ent.push_back(
-                        {{e.color, tB, e.rows, e.cols, e.k, str ? (tB ? e.k : e.cols) : e.b_ld, e.sgn < 0 ? 1 : 0}, i});
+                    const GpuCompBsPlan::G1& e = plan.g1[i];
+                    hA[q] = im.d_psi + e.a_off;
+                    hB[q] = opres(e.b_op);
+                    hC[q] = im.d_U + e.u_off;
                 }
                 else {
-                    const auto& e = plan.g2[i];
-                    // The odd-h.c. column parity groups by sign into the batch alpha (as g1).
-                    // b_psi is NOT in the key: a Ψ-backed B has the same shape/ld (the packed Ψ
-                    // block ld == cols == n, like a U slot), so it batches with U-backed GEMMs.
-                    if (compop_cfg().poison_foreign)
-                        if ((!e.transA && e.a_ld < e.k) || (e.transA && e.a_ld < e.rows)) {
-                            const auto fit = plan.op_fam_dbg.find(static_cast<std::size_t>(e.a_op) < plan.ops.size()
-                                                                      ? plan.ops[static_cast<std::size_t>(e.a_op)].host
-                                                                      : nullptr);
-                            std::fprintf(stderr,
-                                         "[cd-dev] rank %d BAD G2 ENTRY: rows=%d cols=%d k=%d "
-                                         "a_ld=%d transA=%d a_op=%d fam=%d\n",
-                                         compop_mpi().rank,
-                                         e.rows,
-                                         e.cols,
-                                         e.k,
-                                         e.a_ld,
-                                         e.transA,
-                                         e.a_op,
-                                         fit != plan.op_fam_dbg.end() ? fit->second : -1);
-                        }
-                    const bool str = e.a_op >= 0 && op_tr_[static_cast<std::size_t>(e.a_op)] != 0;
-                    const bool tA = e.transA != str;
-                    ent.push_back(
-                        {{e.color, tA, e.rows, e.cols, e.k, str ? (tA ? e.rows : e.k) : e.a_ld, e.sgn < 0 ? 1 : 0}, i});
+                    const GpuCompBsPlan::G2& e = plan.g2[i];
+                    hA[q] = opres(e.a_op);
+                    hB[q] = (e.b_psi ? im.d_psi : im.d_U) + e.b_off;
+                    hC[q] = im.d_V + e.v_off;
                 }
-            }
-            std::stable_sort(ent.begin(), ent.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
-            int lpos = 0; // pointer offset LOCAL to this chunk's fragment (rebased in the merge)
-            for (std::size_t r0 = 0; r0 < ent.size();) {
-                std::size_t r1 = r0;
-                while (r1 < ent.size() && !(ent[r0].first < ent[r1].first))
-                    ++r1; // equal-key run
-                const Key& key = ent[r0].first;
-                Group grp;
-                grp.m = key.m;
-                grp.n = key.n;
-                grp.k = key.k;
-                grp.off = lpos;
-                grp.cnt = static_cast<int>(r1 - r0);
-                grp.color = key.color; // pipeline_ joins the streams at color boundaries
-                if (!stage2) {         // C(U) = sgn · A(psi) · op(B = O^R)
-                    grp.opA = CUBLAS_OP_N;
-                    grp.opB = key.trans ? CUBLAS_OP_T : CUBLAS_OP_N;
-                    grp.lda = key.k;
-                    grp.ldb = key.opld;
-                    grp.ldc = key.n;
-                    grp.alpha = key.sgnbit ? -1.0 : 1.0;
-                }
-                else { // C(V) = sgn · op(A = O^L) · B(U)
-                    grp.opA = key.trans ? CUBLAS_OP_T : CUBLAS_OP_N;
-                    grp.opB = CUBLAS_OP_N;
-                    grp.lda = key.opld;
-                    grp.ldb = key.n;
-                    grp.ldc = key.n;
-                    grp.alpha = key.sgnbit ? -1.0 : 1.0; // odd-h.c. column parity
-                }
-                for (std::size_t r = r0; r < r1; ++r) {
-                    const int i = ent[r].second;
-                    if (!stage2) {
-                        const auto& e = plan.g1[i];
-                        L.A.push_back(im.d_psi + e.a_off);
-                        L.B.push_back(opres(e.b_op));
-                        L.C.push_back(ub + e.u_off);
-                    }
-                    else {
-                        const auto& e = plan.g2[i];
-                        L.A.push_back(opres(e.a_op));
-                        L.B.push_back((e.b_psi ? im.d_psi : ub) + e.b_off);
-                        L.C.push_back(vb + e.v_off);
-                    }
-                }
-                lpos += grp.cnt;
-                L.g.push_back(grp);
-                r0 = r1;
             }
         }
-        // Serial concat in chunk order: rebase each chunk's group pointer-offsets onto the global
-        // hA/hB/hC arrays (base = running pointer count == the original serial `pos`) and record
-        // the chunk's global group range. im.chunks[c] is written ONLY here (no parallel race).
-        for (int c = 0; c < nck; ++c) {
-            Local& L = loc[c];
-            const int base = static_cast<int>(hA.size());
-            const int grp_lo = static_cast<int>(groups.size());
-            for (Group g : L.g) {
-                g.off += base;
-                groups.push_back(g);
-            }
-            hA.insert(hA.end(), L.A.begin(), L.A.end());
-            hB.insert(hB.end(), L.B.begin(), L.B.end());
-            hC.insert(hC.end(), L.C.begin(), L.C.end());
+        for (std::size_t c = 0; c < sched.chunks.size(); ++c) {
             if (!stage2) {
-                im.chunks[c].g1g_lo = grp_lo;
-                im.chunks[c].g1g_hi = (int)groups.size();
+                im.chunks[c].g1g_lo = sched.chunks[c].g1_lo;
+                im.chunks[c].g1g_hi = sched.chunks[c].g1_hi;
             }
             else {
-                im.chunks[c].g2g_lo = grp_lo;
-                im.chunks[c].g2g_hi = (int)groups.size();
+                im.chunks[c].g2g_lo = sched.chunks[c].g2_lo;
+                im.chunks[c].g2g_hi = sched.chunks[c].g2_hi;
             }
         }
-        const int n = (int)hA.size();
         if (n) {
             *dA = static_cast<const double**>(pool_get(slotBase, n * sizeof(double*)));
             *dB = static_cast<const double**>(pool_get(slotBase + 1, n * sizeof(double*)));
@@ -1630,11 +1526,11 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     };
     const double t_grp0 = prof ? bsprof_now() : 0.0;
     if (prof)
-        bsprof_add(BsPhase::CtorAlloc, t_grp0 - t_ctor0 - form_time); // forming split into CtorForm
-    build_stage(false, im.g1, &im.d_A1, &im.d_B1, &im.d_C1, 16);
-    build_stage(true, im.g2, &im.d_A2, &im.d_B2, &im.d_C2, 19);
+        bsprof_add(BsPhase::CtorAlloc, t_grp0 - t_ctor0 - form_time - sched_time); // forming split into CtorForm
+    bind_stage(false, sched.g1, sched.g1_order, im.g1, &im.d_A1, &im.d_B1, &im.d_C1, 16);
+    bind_stage(true, sched.g2, sched.g2_order, im.g2, &im.d_A2, &im.d_B2, &im.d_C2, 19);
     if (prof)
-        bsprof_add(BsPhase::CtorGroup, bsprof_now() - t_grp0);
+        bsprof_add(BsPhase::CtorGroup, bsprof_now() - t_grp0 + sched_time);
 }
 
 void GpuCompBs::stream_slice(const double* dev, std::size_t lo, std::size_t hi) {

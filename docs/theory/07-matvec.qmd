@@ -122,7 +122,11 @@ Between building and executing, everything is flattened into packed device buffe
 - **Colors and streams:** GEMMs writing the same output block are ordered by an occurrence
   index (the *color*). Same-color GEMMs write disjoint outputs and may run concurrently on
   multiple CUDA streams; colors execute in ascending order so accumulation
-  ($\beta = 1$) stays well-defined.
+  ($\beta = 1$) stays well-defined. The `GemmScheduler` turns the plan into an
+  `ExecSchedule`: per chunk, runs of GEMMs that share color, transpose, shape and sign (one
+  batched GEMM each, dealt round-robin to the streams, the streams joined at each color
+  change), the reductions grouped by output block, and the forming grouped by formed block.
+  The executor only binds its device addresses to it.
 
 ## Where the signs live
 
@@ -248,6 +252,7 @@ solver's peak.
 | term expansion | @eq-term | `U1ChainExpander::units`, `::Unit`, `dot_transitions`, `SymmetryRules` | `src/compop/matvec/expand_u1.cpp`, `include/compop/core/symmetry.hpp` |
 | CPU reference matvec | @eq-twostage | `CompBatched::apply_bs` | `src/compop/heff/comp.cpp` |
 | GPU plan | @eq-twostage | `PlanCompiler`, `CompilePolicy`, `U1ChainExpander::expand`, `GpuCompBsPlan`, `OperandResolver`, `plan_budget` | `src/compop/matvec/compiler.cpp`, `src/compop/matvec/expand_u1.cpp`, `src/compop/store/operand.cpp`, `src/compop/matvec/budget.cpp` |
+| GEMM schedule | — | `GemmScheduler`, `ExecSchedule`, `ScheduleStrategy` | `src/compop/matvec/schedule.cpp`, `include/compop/matvec/schedule.hpp` |
 | GPU executor | @eq-twostage | `GpuCompBs` (`pipeline_`, `red_gather_kernel`, `form_grouped_kernel`) | `src/compop/backend/gpu/comp_bs.cu` |
 | plan replay oracle | — | `apply_bs_via_plan`, `PsiLayout::pack` / `unpack`, `replay_plan_host` | `src/compop/heff/comp.cpp`, `src/compop/matvec/psi_layout.cpp`, `src/compop/matvec/host_exec.cpp` |
 | canonical block order | — | `for_each_canonical_block` | `src/compop/matvec/comp_internal.hpp` |
