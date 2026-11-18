@@ -82,6 +82,7 @@ add_library(compop STATIC
   src/compop/matvec/estimate.cpp
   src/compop/matvec/expand_su2.cpp
   src/compop/matvec/expand_u1.cpp
+  src/compop/matvec/gemm_dump.cpp
   src/compop/matvec/host_exec.cpp
   src/compop/matvec/matvec.cpp
   src/compop/matvec/plan_hash.cpp
@@ -200,6 +201,25 @@ if(USE_CUDA AND CMAKE_CUDA_COMPILER)
 else()
   target_sources(compop PRIVATE src/compop/backend/host/gpu_stub.cpp)
   message(STATUS "CUDA backend: OFF (CPU-only stubs)")
+endif()
+
+# --- compop_gemm_replay ---------------------------------------------------------
+# Replays the matvec GEMMs of a COMPOP_GEMM_DUMP file on one GPU (tools/gemm_replay). cuTENSOR is
+# optional: -DCUTENSOR_ROOT=<install> (or $EBROOTCUTENSOR) adds the block-sparse variants.
+if(USE_CUDA AND CMAKE_CUDA_COMPILER)
+  add_executable(compop_gemm_replay tools/gemm_replay/gemm_replay.cpp src/compop/backend/gpu/gemm_replay.cu)
+  target_include_directories(compop_gemm_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(compop_gemm_replay PRIVATE compop CUDA::cublas CUDA::cudart)
+  set_target_properties(compop_gemm_replay PROPERTIES CUDA_ARCHITECTURES "${DMRG_CUDA_ARCH}")
+  set(CUTENSOR_ROOT "$ENV{EBROOTCUTENSOR}" CACHE PATH "cuTENSOR install for compop_gemm_replay")
+  find_library(CUTENSOR_LIB NAMES cutensor HINTS ${CUTENSOR_ROOT}/lib ${CUTENSOR_ROOT}/lib64 NO_DEFAULT_PATH)
+  find_path(CUTENSOR_INCLUDE NAMES cutensor.h HINTS ${CUTENSOR_ROOT}/include NO_DEFAULT_PATH)
+  if(CUTENSOR_LIB AND CUTENSOR_INCLUDE)
+    target_compile_definitions(compop_gemm_replay PRIVATE COMPOP_HAVE_CUTENSOR)
+    target_include_directories(compop_gemm_replay PRIVATE ${CUTENSOR_INCLUDE})
+    target_link_libraries(compop_gemm_replay PRIVATE ${CUTENSOR_LIB})
+    message(STATUS "compop_gemm_replay: cuTENSOR ${CUTENSOR_LIB}")
+  endif()
 endif()
 
 # --- Python bindings (nanobind) ----------------------------------------------

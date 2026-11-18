@@ -35,6 +35,8 @@ struct MatvecPlan {
     std::vector<std::array<signed char, 3>> op_tag;
     // COMPOP_COST_DUMP: (HTerm::cost_key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
     std::vector<std::pair<int, double>> key_flops;
+    // COMPOP_GEMM_DUMP: per term unit in plan order, its first g1, g2 and red entry.
+    std::vector<std::array<long, 3>> units;
 
     PsiLayout psi; // the packed Ψ and σ layout (canonical order; ld = cols); pack/unpack read it
 
@@ -161,6 +163,7 @@ struct MatvecPlan {
         sform = {};
         ops = {};
         chunks = {};
+        units = {};
     }
 };
 

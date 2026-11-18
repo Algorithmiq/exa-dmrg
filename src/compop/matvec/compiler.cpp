@@ -408,6 +408,7 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
     const long form_budget = pb.form_resident ? std::numeric_limits<long>::max() : pb.window_budget;
     const bool track_window = policy_.window && !pb.form_resident && has_entries;
     const bool cost = src.has_cost_keys() && compop_cfg().cost_dump;
+    const bool units = compop_cfg().gemm_dump > 0;
     const bool audit = compop_cfg().poison_foreign;
     const bool timed = bsprof_on();
     const bool dbg = compop_cfg().debug;
@@ -545,6 +546,8 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
             o1[k] = g1cnt;
             o2[k] = g2cnt;
             orr[k] = redcnt;
+            if (units)
+                p.units.push_back({g1cnt, g2cnt, redcnt});
             g1cnt += static_cast<long>(tp.g1.size());
             g2cnt += static_cast<long>(tp.g2.size());
             redcnt += static_cast<long>(tp.red.size());

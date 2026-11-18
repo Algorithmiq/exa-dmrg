@@ -55,6 +55,10 @@ struct Config {
                              // each of this rank's term keys (HTerm::cost_key, Σ over the bond's applies)
                              // to cost_r<rank>.tsv in the working directory — the input of an
                              // offline study of the term-to-rank map.
+    int gemm_dump = 0;       // COMPOP_GEMM_DUMP: the sweep (counted from 1) whose matvec executors write
+                             // their GEMM lists to gemm_s<sweep>_<f|b><bond>_r<rank>_<n>.gdump in the
+                             // working directory, for compop_gemm_replay; COMPOP_GEMM_DUMP_BONDS and
+                             // COMPOP_GEMM_DUMP_RANKS select bonds and ranks. 0 = off.
     bool net_probe = false;  // COMPOP_NET_PROBE: measure the machine's collective throughput
                              // (per-owner broadcasts vs allgather vs one big broadcast) before the
                              // first sweep and print an [net] report — the reference a measured
