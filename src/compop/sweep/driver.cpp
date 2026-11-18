@@ -424,13 +424,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
     RssPhase _teardown("run/teardown"); // names a fault in the run's own wind-down for the crash report
     store.ab_ctx().release_buffer();    // the last bond's A/B window (idle through measurement otherwise)
     conv.fill(res);
-    if (su2) {
-        // The spin-adapted run returns the lowest bond energy of its last sweep and counts its
-        // bond dimension in states.
-        if (!frozen)
-            res.energy = su2_report->last_sweep_energy();
+    if (su2) // the spin-adapted run counts its bond dimension in states
         res.states_kept = su2_report->states_kept();
-    }
     // The final state sits at the END of the last EXECUTED sweep (early convergence stops before
     // n_sweeps - 1): bond K-2 after a forward half, bond 0 after a backward one.
     res.retained_fwd = res.sweeps > 0 && ((res.sweeps - 1 + dir0) % 2 == 0);

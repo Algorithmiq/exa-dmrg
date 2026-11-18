@@ -114,8 +114,7 @@ DenseMatrix sector_vecs(const DenseMatrix& A, const std::vector<SZ>& qn, int M, 
 // What a run produced. A frozen (measurement) run solves no bond, so its energies are NaN.
 struct RunResult {
     // The lowest bond energy of the run (incl. ecore); a resumed run's first sweep, which solves in
-    // mixed bases, does not count unless it is the only one. An SU(2) run reports the lowest bond
-    // energy of its last sweep.
+    // mixed bases, does not count unless it is the only one.
     double energy = std::numeric_limits<double>::quiet_NaN();
     // The largest discarded weight of the last sweep: it pairs with the energy for bond-dimension
     // extrapolation.

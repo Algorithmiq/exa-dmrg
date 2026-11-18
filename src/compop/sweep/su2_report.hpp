@@ -35,8 +35,6 @@ public:
 
     // The largest block of the run, in states.
     int states_kept() const { return states_kept_; }
-    // The lowest bond energy of the last sweep.
-    double last_sweep_energy() const { return emin_; }
 
 private:
     struct Meter;
