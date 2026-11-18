@@ -483,6 +483,11 @@ add_test(NAME mem_ledger COMMAND test_mem_ledger)
 # Compares the device's free memory before and after its allocations: no other test alongside.
 set_tests_properties(mem_ledger PROPERTIES RUN_SERIAL TRUE)
 
+# The memory model: forecast sets per space and phase, and the bond phase of a host phase path.
+add_executable(test_mem_model test_mem_model.cpp)
+target_link_libraries(test_mem_model PRIVATE compop)
+add_test(NAME mem_model COMMAND test_mem_model)
+
 # A test's PYTHONPATH extends the one CMake was configured under instead of replacing it:
 # module-based installations (Lmod/EasyBuild) provide numpy, scipy and mpi4py only through
 # PYTHONPATH.

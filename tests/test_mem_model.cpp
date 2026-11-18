@@ -1,0 +1,80 @@
+// The memory model: forecast sets per space and phase, and the bond phase of the host sampler's
+// phase paths.
+//
+// Usage: test_mem_model   (no args)
+
+#include <string>
+
+#include "compop/memory/forecast.hpp"
+#include "compop/memory/report.hpp"
+#include "test_util.hpp"
+
+using namespace compop;
+
+namespace {
+
+MemPhase phase_of(const std::string& path) {
+    MemPhase p = MemPhase::Count;
+    if (!mem_phase_of_rss_path(path, &p))
+        return MemPhase::Count;
+    return p;
+}
+
+void forecast_spaces() {
+    MemForecast f;
+    f.add(MemTag::CdRegion, 100, MemPhase::Hydrate, MemPhase::Predict);
+    f.add(MemTag::Davidson, 40, MemPhase::Davidson, MemPhase::Davidson);
+    f.add_named(MemSpace::Host, "blocks", 1000, MemPhase::Hydrate, MemPhase::Grow);
+    f.add_named(MemSpace::Disk, "blocks", 5000, MemPhase::Predict, MemPhase::Predict);
+    f.add_host("measure", 7);
+    f.add_named(MemSpace::Host, "empty", 0, MemPhase::Hydrate, MemPhase::Grow); // dropped
+    CHECK(f.phase_bytes(MemPhase::Davidson) == 140);
+    CHECK(f.phase_bytes(MemPhase::Grow) == 100);
+    CHECK(f.phase_tag_bytes(MemPhase::Davidson, MemTag::Davidson) == 40);
+    CHECK(f.phase_space_bytes(MemPhase::Grow, MemSpace::Host) == 1000);
+    CHECK(f.phase_space_bytes(MemPhase::Measure, MemSpace::Host) == 1007);
+    CHECK(f.phase_space_bytes(MemPhase::Predict, MemSpace::Host) == 0);
+    CHECK(f.phase_space_bytes(MemPhase::Predict, MemSpace::Disk) == 5000);
+    CHECK(f.named_sets().size() == 3);
+    CHECK(std::string(mem_space_name(MemSpace::Disk)) == "disk");
+    f.clear();
+    CHECK(f.sets().empty() && f.named_sets().empty());
+}
+
+void rss_paths() {
+    CHECK(phase_of("hydrate") == MemPhase::Hydrate);
+    CHECK(phase_of("hydrate>ooc/ab-load") == MemPhase::Hydrate);
+    CHECK(phase_of("plan") == MemPhase::Hydrate);
+    CHECK(phase_of("plan>bond/hydrate_cd>cd/reduce") == MemPhase::Hydrate);
+    CHECK(phase_of("plan>build/formPQ") == MemPhase::FormPQ);
+    CHECK(phase_of("plan>build/formPQ>formPQ/form>bsmerge/pack") == MemPhase::FormPQ);
+    CHECK(phase_of("plan>build/compS-form-gpu>compSg/form") == MemPhase::CompS);
+    CHECK(phase_of("plan>build/sys") == MemPhase::CompS);
+    CHECK(phase_of("plan>mvplan") == MemPhase::Matvec);
+    CHECK(phase_of("davidson>mv/sigma-reduce") == MemPhase::Davidson);
+    CHECK(phase_of("decimate>dec/eigh") == MemPhase::Decimate);
+    CHECK(phase_of("measure/bond>measure/rdm-device") == MemPhase::Measure);
+    CHECK(phase_of("grow>fap_exec") == MemPhase::Grow);
+    CHECK(phase_of("predict") == MemPhase::Predict);
+    CHECK(phase_of("su2/solve>plan") == MemPhase::Matvec);
+    CHECK(phase_of("su2/solve>upload+form") == MemPhase::Matvec);
+    CHECK(phase_of("su2/solve>davidson") == MemPhase::Davidson);
+    CHECK(phase_of("su2/solve") == MemPhase::Davidson);
+    CHECK(phase_of("su2/build_heff") == MemPhase::CompS);
+    CHECK(phase_of("su2/decimate+grow") == MemPhase::Decimate);
+    CHECK(phase_of("su2/decimate+grow>su2/grow/device") == MemPhase::Grow);
+    CHECK(phase_of("su2/uncouple+measure") == MemPhase::Measure);
+    CHECK(phase_of("su2/warmup") == MemPhase::Warmup);
+    CHECK(phase_of("(idle)") == MemPhase::Count);
+    CHECK(phase_of("run/teardown") == MemPhase::Count);
+    CHECK(phase_of("measure/finish") == MemPhase::Count);
+    CHECK(phase_of("ooc/ab-writer") == MemPhase::Count);
+}
+
+} // namespace
+
+int main() {
+    forecast_spaces();
+    rss_paths();
+    return dmrg_test::summary();
+}

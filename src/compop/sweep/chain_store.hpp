@@ -6,6 +6,7 @@
 
 #include "compop/core/blockvec.hpp"
 #include "compop/decimate/renorm_bs.hpp"
+#include "compop/memory/report.hpp" // kScratchKinds
 #include "compop/store/async_ooc.hpp"
 #include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp"
@@ -96,6 +97,9 @@ public:
     // the ranks (collective; rank 0 prints).
     double scratch_mb() const;
     void scratch_by_kind(bool root) const;
+    // This rank's scratch bytes by kind (blocks, A/B spill, isometries, warm starts, other); zeros
+    // without OOC.
+    void scratch_kind_bytes(std::size_t (&bytes)[kScratchKinds]) const;
 
     // Hand the chain to a retained state: blocks, isometries, the pager and its front-end, the warm
     // starts (out of core: on the pager) and the final two-site state of the last half, at bond

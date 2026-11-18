@@ -2,15 +2,23 @@
 
 #include "compop/memory/forecast.hpp"
 
+#include <cstddef>
+#include <string>
+
 // The memory report: with COMPOP_MEM_REPORT=<path> every bond of a sweep writes one JSON object per
 // line for each phase, space and tag it predicted or measured,
 //   {"run", "sweep", "dir", "bond", "phase", "space", "tag", "predicted", "measured"}
 // in bytes (null where a side has no figure). The predicted side is the bond's forecast, the
-// measured side the ledger's phase peaks of the bond. Rank 0 writes <path>, rank r <path>.<r>.
-// Writing only; nothing decides on it.
+// measured side the ledger's phase peaks of the bond (spaces device, pinned, managed) and the
+// sampled resident host memory of its phases (space host, tag rss). The forecast's named host and
+// disk sets have a predicted figure only. Every half sweep adds this rank's scratch files by kind
+// (bond -1, phase "sweep", space disk). Rank 0 writes <path>, rank r <path>.<r>. Writing only;
+// nothing decides on it.
 
 namespace compop {
 
+// Whether this process writes a report.
+bool mem_report_on();
 // A run starts on `rank`: the report opens at the first run of the process that names a file.
 void mem_report_run_begin(int rank);
 // The run ends: the pending bond is written and the forecast forgotten.
@@ -21,5 +29,13 @@ void mem_report_set_forecast(const MemForecast* f);
 void mem_report_bond(int sweep, bool fwd, int b);
 // Write the pending bond now, before its phase peaks are cleared.
 void mem_report_flush();
+// The scratch files of this rank by kind after a half sweep, in bytes: blocks, A/B spill,
+// isometries, warm starts, other.
+constexpr int kScratchKinds = 5;
+void mem_report_disk(int sweep, bool fwd, const std::size_t (&bytes)[kScratchKinds]);
+
+// The bond phase a host-memory phase path of the sampler (util/rssmark.hpp, "plan>build/formPQ")
+// belongs to; false for a path outside the bond phases (the run's teardown, a pass's finish).
+bool mem_phase_of_rss_path(const std::string& path, MemPhase* phase);
 
 } // namespace compop

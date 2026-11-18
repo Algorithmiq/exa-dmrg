@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <sstream>
@@ -336,12 +337,13 @@ double ChainStore::scratch_mb() const {
     return mb;
 }
 
-void ChainStore::scratch_by_kind(bool root) const {
+void ChainStore::scratch_kind_bytes(std::size_t (&bytes)[kScratchKinds]) const {
     // The renormalized blocks (blk_*), their spilled A/B (ab_*), the isometries (Cs/Ce) and the warm
-    // starts (Gf/Gb), summed over the ranks, and the largest rank's.
+    // starts (Gf/Gb).
+    for (std::size_t& b : bytes)
+        b = 0;
     if (!use_ooc_ || !pager)
         return;
-    double kb[5] = {0, 0, 0, 0, 0};
     std::error_code ec;
     for (std::filesystem::directory_iterator it(pager->dir(), ec), end; !ec && it != end; ++it) {
         if (!it->is_regular_file(ec))
@@ -352,8 +354,21 @@ void ChainStore::scratch_by_kind(bool root) const {
                       : (f.rfind("Cs_", 0) == 0 || f.rfind("Ce_", 0) == 0) ? 2
                       : (f.rfind("Gf_", 0) == 0 || f.rfind("Gb_", 0) == 0) ? 3
                                                                            : 4;
-        kb[k] += static_cast<double>(it->file_size(ec)) / 1e9;
+        const std::uintmax_t n = it->file_size(ec);
+        if (!ec)
+            bytes[k] += static_cast<std::size_t>(n);
     }
+}
+
+void ChainStore::scratch_by_kind(bool root) const {
+    // The scratch by kind summed over the ranks, and the largest rank's.
+    if (!use_ooc_ || !pager)
+        return;
+    std::size_t by[kScratchKinds];
+    scratch_kind_bytes(by);
+    double kb[5];
+    for (int k = 0; k < 5; ++k)
+        kb[k] = static_cast<double>(by[k]) / 1e9;
     double ks[5], km[5];
     std::copy(kb, kb + 5, ks);
     std::copy(kb, kb + 5, km);

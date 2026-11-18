@@ -6,25 +6,30 @@
 namespace compop {
 
 namespace {
-bool alive(const MemSet& s, MemPhase p) {
-    return static_cast<int>(s.first) <= static_cast<int>(p) && static_cast<int>(p) <= static_cast<int>(s.last);
+bool alive(MemPhase first, MemPhase last, MemPhase p) {
+    return static_cast<int>(first) <= static_cast<int>(p) && static_cast<int>(p) <= static_cast<int>(last);
 }
+const char* const kSpaceNames[static_cast<int>(MemSpace::Count)] = {"device", "pinned", "host", "disk"};
 } // namespace
+
+const char* mem_space_name(MemSpace space) {
+    return kSpaceNames[static_cast<int>(space)];
+}
 
 void MemForecast::add(MemTag tag, std::size_t bytes, MemPhase first, MemPhase last) {
     if (bytes)
         sets_.push_back({tag, bytes, first, last});
 }
 
-void MemForecast::add_host(const char* name, std::size_t bytes) {
+void MemForecast::add_named(MemSpace space, const char* name, std::size_t bytes, MemPhase first, MemPhase last) {
     if (bytes)
-        host_.push_back({name, bytes});
+        named_.push_back({space, name, bytes, first, last});
 }
 
 std::size_t MemForecast::phase_bytes(MemPhase phase) const {
     std::size_t b = 0;
     for (const MemSet& s : sets_)
-        if (alive(s, phase))
+        if (alive(s.first, s.last, phase))
             b += s.bytes;
     return b;
 }
@@ -32,7 +37,15 @@ std::size_t MemForecast::phase_bytes(MemPhase phase) const {
 std::size_t MemForecast::phase_tag_bytes(MemPhase phase, MemTag tag) const {
     std::size_t b = 0;
     for (const MemSet& s : sets_)
-        if (s.tag == tag && alive(s, phase))
+        if (s.tag == tag && alive(s.first, s.last, phase))
+            b += s.bytes;
+    return b;
+}
+
+std::size_t MemForecast::phase_space_bytes(MemPhase phase, MemSpace space) const {
+    std::size_t b = 0;
+    for (const MemNamedSet& s : named_)
+        if (s.space == space && alive(s.first, s.last, phase))
             b += s.bytes;
     return b;
 }
@@ -74,8 +87,8 @@ std::string mem_forecast_line(const MemForecast& f, MemPhase first, MemPhase las
                       mem_ledger_phase_peak(ph, MemKind::Device) / gib);
         out += buf;
     }
-    for (const MemHostSet& h : f.host_sets()) {
-        std::snprintf(buf, sizeof buf, " | host %s %.3f", h.name, h.bytes / gib);
+    for (const MemNamedSet& h : f.named_sets()) {
+        std::snprintf(buf, sizeof buf, " | %s %s %.3f", mem_space_name(h.space), h.name, h.bytes / gib);
         out += buf;
     }
     return out;

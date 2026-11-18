@@ -1421,6 +1421,14 @@ RunResult run_dmrg(const FCIDUMP &fd,
     struct ReportEnd {
         ~ReportEnd() { mem_report_run_end(); }
     } report_end;
+    // This rank's scratch files by kind after a half sweep, into the report.
+    auto report_disk = [&](int sweep, bool fwd) {
+        if (!mem_report_on())
+            return;
+        std::size_t by[kScratchKinds];
+        store.scratch_kind_bytes(by);
+        mem_report_disk(sweep, fwd, by);
+    };
 
     RunResult res;
     // The run's energies and its e_conv stop (convergence.hpp).
@@ -1923,6 +1931,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
             if (use_ooc && sweep + 1 < n_sweeps && K - 3 >= 0)
                 store.ooc->prefetch('L', K - 3);
             ckpt.half_done(/*fwd=*/true, store);
+            report_disk(sweep, /*fwd=*/true);
         }
         else {
             // backward (b = K-2 .. 0): solve each bond, grow the right block R[b+1]
@@ -2119,6 +2128,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
             if (use_ooc && sweep + 1 < n_sweeps && K - 1 >= 2)
                 store.ooc->prefetch('R', 2);
             ckpt.half_done(/*fwd=*/false, store);
+            report_disk(sweep, /*fwd=*/false);
         }
         // The sweep's energy against its same-direction predecessor and the stop decision
         // (collective).
