@@ -17,6 +17,8 @@ namespace {
 constexpr std::size_t kD = sizeof(double);
 constexpr std::size_t kTrim = std::size_t{4} << 30;                // the region scratch kept at a bond's top
 constexpr std::size_t kHostRegionStaging = std::size_t{512} << 20; // the device staging's cap
+constexpr std::size_t kUploadLane = std::size_t{128} << 20;        // the A/B upload lane's two pinned buffers
+constexpr std::size_t kOpStage = std::size_t{32} << 20;            // one buffer of the d_op upload's pinned pair
 
 // The phases from `first` through `last`.
 constexpr unsigned span(MemPhase first, MemPhase last) {
@@ -47,7 +49,45 @@ void forecast_bond_blocks(const Config& cfg,
     // up to its cap), the device eigensolver's buffers, and the previous grow's pool and slab
     // scratch until this bond's top frees the pool and trims the scratch.
     f.add_phases(MemTag::Staging, kHostRegionStaging, bond, MemFigure::Cap);
-    f.add_phases(MemTag::Staging, in.staging_pinned + kHostRegionStaging, bond, MemFigure::Cap, MemKind::Pinned);
+    if (in.np > 1) { // the regions of the bond pass the pinned bounce
+        f.add_phases(MemTag::Staging, in.staging_pinned + kHostRegionStaging, bond, MemFigure::Cap, MemKind::Pinned);
+    }
+    else {
+        // one rank: the A/B upload lane, from the matvec the d_op upload's pair, from the solve the
+        // bounce the Davidson reads its diagonal through (the grow's downloads may grow it)
+        std::size_t blk = 0; // the largest operand block
+        for (const BlockShape* X : {&L, &R})
+            for (const SecRange& r : X->secs)
+                blk = std::max(blk, static_cast<std::size_t>(r.len) * r.len);
+        const std::size_t lane = in.ab_offload ? kUploadLane : 0;
+        const std::size_t pair = 2 * std::max(kOpStage, blk * kD);
+        const std::size_t diag = std::min(kHostRegionStaging, in.psi * kD);
+        const std::size_t held = in.staging_pinned;
+        f.add(MemTag::Staging,
+              std::max(held, lane),
+              MemPhase::Hydrate,
+              MemPhase::CompS,
+              MemFigure::Cap,
+              MemKind::Pinned);
+        f.add(MemTag::Staging,
+              std::max(held, lane + pair),
+              MemPhase::Matvec,
+              MemPhase::Matvec,
+              MemFigure::Cap,
+              MemKind::Pinned);
+        f.add(MemTag::Staging,
+              std::max(held, lane + pair + diag),
+              MemPhase::Davidson,
+              MemPhase::Measure,
+              MemFigure::Cap,
+              MemKind::Pinned);
+        f.add(MemTag::Staging,
+              std::max(held, lane + pair + diag),
+              MemPhase::Grow,
+              MemPhase::Predict,
+              MemFigure::Cap,
+              MemKind::Pinned);
+    }
     f.add_phases(MemTag::Dense, in.dense, bond, MemFigure::Exact);
     f.add(MemTag::ExecPool, in.carry_exec, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
     f.add(MemTag::RegionScratch, in.carry_scratch, MemPhase::Hydrate, MemPhase::Hydrate, MemFigure::Exact);
@@ -155,6 +195,14 @@ void forecast_grow(const BlockShape& X,
     // too when they do not stay on the device. A parked stash's host copy leaves before they
     // arrive, so the grow holds the larger of the two.
     const BlockDoubles y = estimate_block_doubles(Y, ext_y, in.rank, in.np);
+    // One rank: the grow downloads the grown block's operators through the pinned bounce, which
+    // grows past the Davidson's diagonal up to its cap.
+    if (in.np <= 1) {
+        const std::size_t dl = std::min(kHostRegionStaging, y.total() * kD);
+        const std::size_t had = std::min(kHostRegionStaging, in.psi * kD);
+        if (dl > had)
+            f.raise(MemTag::Staging, MemPhase::Grow, f.phase_bytes(MemPhase::Grow, MemKind::Pinned) + dl - had);
+    }
     const std::size_t grown = (y.total() - (stashed ? y.A + y.B : 0)) * kD;
     const std::size_t parked = f.named_bytes(MemPhase::Grow, MemSpace::Host, "parked stash");
     f.add_named(MemSpace::Host, "grown block", grown > parked ? grown - parked : 0, MemPhase::Grow, MemPhase::Grow);

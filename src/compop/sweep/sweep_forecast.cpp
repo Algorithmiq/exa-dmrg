@@ -50,6 +50,8 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     bi.np = np;
     bi.total = in.cap.device_total;
     bi.cd_device = in.cd_device;
+    bi.psi = estimate_psi_doubles(L, R, in.target);
+    bi.ab_offload = in.ab_offload;
     // the incoming stash: the block the previous grow of this half made
     const bool stashed = fwd ? b >= 1 : b <= K - 3;
     BondInputs st;
@@ -133,6 +135,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         gi.rank = rank;
         gi.np = np;
         gi.stash_in = stashed;
+        gi.psi = psi;
         st.dop_slot = md.op;
         gi.stash_cap = plan_stash_budget(st, knobs);
         gi.grow_res = plan_grow_res_budget(knobs);

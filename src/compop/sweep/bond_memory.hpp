@@ -21,6 +21,8 @@ struct BondBlocksIn {
     int rank = 0, np = 1;
     std::size_t total = 0;                        // device memory (bytes), for the size rules
     std::size_t staging_pinned = 0;               // pinned staging held (bytes, grows within a run)
+    std::size_t psi = 0;                          // the two-site state (doubles)
+    bool ab_offload = false;                      // the A/B host offload is on
     std::size_t dense = 0;                        // the device eigensolver's buffers held (bytes)
     std::size_t carry_exec = 0;                   // the executor pool held from the previous bond (bytes)
     std::size_t carry_scratch = 0;                // the region scratch held from the previous bond (bytes)
@@ -67,6 +69,7 @@ struct GrowIn {
     long grow_res = 0;           // the grow executor's chunk budget (doubles)
     long comps_slab = 0;         // the S/H slab budget (doubles)
     std::size_t scratch_hwm = 0; // the largest region scratch slot so far (bytes)
+    std::size_t psi = 0;         // the bond's two-site state (doubles)
 };
 void forecast_grow(const BlockShape& X,
                    const std::vector<int>& ext_x,

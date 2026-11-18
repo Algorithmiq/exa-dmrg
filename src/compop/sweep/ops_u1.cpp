@@ -195,6 +195,8 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         in.np = np;
         in.total = mem_device_total();
         in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
+        in.psi = psi_doubles_ = estimate_psi_doubles(L, R, SZ(n_elec_, two_sz_));
+        in.ab_offload = store_.ab_off();
         in.dense = mem_ledger_get(MemTag::Dense, MemKind::Device).now;
         in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
         in.carry_scratch = mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now;
@@ -884,6 +886,7 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             gi.rank = dist_.rank();
             gi.np = dist_.size();
             gi.stash_in = in != nullptr;
+            gi.psi = psi_doubles_;
             gi.cd_region = !(ctx_.cfg.poison_foreign & 16) && cd_device_mode(ctx_.cfg, ctx_.comm.size);
             BondInputs bi;
             bi.ab_offload = store_.ab_off();

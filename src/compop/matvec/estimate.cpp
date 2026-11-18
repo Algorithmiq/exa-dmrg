@@ -47,6 +47,8 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
              + 20 * (p.form.size() + p.cform.size()) + 28 * form_groups + 12 * zero;
     if (kcap > 1) // the Ψ/U/V pointers of the wide stages and the packed block table
         d.desc += 16 * (p.g1.size() + p.g2.size()) + 8 * (p.psi.blk.size() + 1);
+    if (compop_cd_stream_active()) // the alignment pad of a streamed slice's forming descriptors
+        d.desc += 64;
     d.window = p.form_resident ? 0 : static_cast<std::size_t>(p.window_doubles);
     return d;
 }

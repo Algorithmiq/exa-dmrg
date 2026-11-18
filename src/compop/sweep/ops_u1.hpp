@@ -105,8 +105,9 @@ private:
     int noise_seed_ = 0;
     int grow_dir_ = 0;
     MemForecast forecast_;
-    BondBudget plan_;           // the bond's agreed plan
-    int cd_window_bond_ = -100; // the bond whose measurement visit opened the cre/des window
+    std::size_t psi_doubles_ = 0; // the bond's two-site state, for the grow's forecast
+    BondBudget plan_;             // the bond's agreed plan
+    int cd_window_bond_ = -100;   // the bond whose measurement visit opened the cre/des window
     // The grow stash: two slots, the one holding the last grown block and its index.
     GpuBondCtx g1slot_[2];
     // The forming chain of the current bond: the comp side's A/B sources, its formed P and Q.
