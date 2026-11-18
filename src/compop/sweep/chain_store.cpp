@@ -344,14 +344,18 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
         for (int s = 0; s < 2; ++s)
             if (w[s])
                 total += ab_owned_doubles(*w[s]);
-        // The grow stash's reserve: the matvec's retained d_op slot + a U/V floor. When the
-        // window would eat into that, this bond runs the host path -- correct either way.
-        const std::size_t freeB = mem_device_baseline();
-        const std::size_t need = (total + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20)) * sizeof(double);
-        if (total == 0 || freeB == 0 || need > freeB)
-            dev = false;
-        if (const BondBudget* plan = ctx_.mem.bond_plan(); plan && total > 0)
-            ctx_.mem.shadow("A/B window on the device", dev ? 1.0 : 0.0, plan->ab_window_device ? 1.0 : 0.0);
+        // The bond's plan decides (the window next to the retained d_op slot and a U/V floor on
+        // every rank); without one the same rule on this rank's baseline. The host path is correct
+        // either way.
+        if (const BondBudget* plan = ctx_.mem.bond_plan()) {
+            dev = total > 0 && plan->ab_window_device;
+        }
+        else {
+            const std::size_t freeB = mem_device_baseline();
+            const std::size_t need = (total + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20)) * sizeof(double);
+            if (total == 0 || freeB == 0 || need > freeB)
+                dev = false;
+        }
     }
     if (!dev) {
         for (int s = 0; s < 2; ++s)

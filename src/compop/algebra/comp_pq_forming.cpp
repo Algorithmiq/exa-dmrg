@@ -416,23 +416,14 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
 // The forming slab budget under the ping-pong pipeline (two live slots): the configured budget,
 // capped so both slots together stay within half the clean-free baseline.
 long piped_slab_budget() {
+    if (const RunContext* run = current_run()) // the run's budget, the same on every rank
+        return run->mem.pq_slab_budget();
     long b = static_cast<long>(compop_forming_budget_doubles());
     if (const std::size_t cf = mem_device_baseline())
         b = std::min(b, static_cast<long>(cf / sizeof(double) / 4));
-    if (const RunContext* run = current_run())
-        if (const BondBudget* plan = run->mem.bond_plan())
-            run->mem.shadow("P/Q slab budget", static_cast<double>(b), static_cast<double>(plan->pq_slab_budget));
     return b;
 }
 
-// The resident decision of the P (p) or Q outputs against the bond's plan.
-void shadow_pq(const char* what, bool resident, bool decided, bool p) {
-    if (!decided)
-        return;
-    if (const RunContext* run = current_run())
-        if (const BondBudget* plan = run->mem.bond_plan())
-            run->mem.shadow(what, resident ? 1.0 : 0.0, (p ? plan->p_resident : plan->q_resident) ? 1.0 : 0.0);
-}
 
 [[noreturn]] void throw_no_resident(const char* fn, long need, long ctotal, long max_slab) {
     char msg[320];
@@ -966,18 +957,25 @@ OpStore<std::array<int, 4>> form_comp_P_gpu(const RenormBlock& X,
                                    stc[st].lo,
                                    stc[st].hi,
                                    dist);
-    // COLLECTIVE resident decision: the two modes complete their partials with DIFFERENT
-    // collectives (device-region Allreduce vs allgather merge) — diverging ranks would deadlock.
-    // The device need = the persistent share + the slab scratch + the wastack's res pool (mpi).
+    // Resident or classic: the two modes complete their partials with different collectives
+    // (device-region Allreduce vs allgather merge), so every rank must take the same one. The bond's
+    // agreed plan decides; without one, a vote. The device need = the persistent share + the slab
+    // scratch + the wastack's res pool (mpi).
     const long need = mpi ? ctotal + max_slab + piped_slab_budget() : total;
-    int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
-    {
+    const RunContext* run = current_run();
+    const BondBudget* plan = run ? run->mem.bond_plan() : nullptr;
+    int res_vote = 0;
+    if (plan) {
+        res_vote = out_ctx && total > 0 && plan->p_resident ? 1 : 0;
+        arrival_settle();
+    }
+    else {
+        res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
         arrival_settle();
         CProfScope _v("formPQ/vote");
         dist.agree_min(res_vote);
     } // the bond's first blocking rendezvous
     const bool resident = res_vote != 0;
-    shadow_pq("P outputs on the device", resident, out_ctx && total > 0, true);
     if (mpi && !resident && out_ctx && total > 0 && compop_cfg().formpq_resident < 0)
         throw_no_resident("form_comp_P_gpu", need, ctotal, max_slab);
     // MPI: allocate at least ONE double so a rank owning NO outputs at this bond (small external
@@ -1193,16 +1191,22 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RenormBlock& X,
                                    stc[st].lo,
                                    stc[st].hi,
                                    dist);
-    // COLLECTIVE resident decision (see form_comp_P_gpu).
+    // Resident or classic (see form_comp_P_gpu).
     const long need = mpi ? ctotal + max_slab + piped_slab_budget() : total;
-    int res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
-    {
+    const RunContext* run = current_run();
+    const BondBudget* plan = run ? run->mem.bond_plan() : nullptr;
+    int res_vote = 0;
+    if (plan) {
+        res_vote = out_ctx && total > 0 && plan->q_resident ? 1 : 0;
+        arrival_settle();
+    }
+    else {
+        res_vote = (out_ctx && total > 0 && resident_fits(need)) ? 1 : 0;
         arrival_settle();
         CProfScope _v("formPQ/vote");
         dist.agree_min(res_vote);
     } // the bond's first blocking rendezvous
     const bool resident = res_vote != 0;
-    shadow_pq("Q outputs on the device", resident, out_ctx && total > 0, false);
     if (mpi && !resident && out_ctx && total > 0 && compop_cfg().formpq_resident < 0)
         throw_no_resident("form_comp_Q_gpu", need, ctotal, max_slab);
     // MPI: allocate at least ONE double so a rank owning NO outputs at this bond (small external

@@ -485,15 +485,14 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         std::vector<RKey> keys;
     };
     std::vector<RSlab> slabs;
+    // The pipeline holds TWO slab buffers (ping-pong): the run's budget caps the slab so both together
+    // stay within half the baseline free device memory -- on a large card the configured budget wins,
+    // on a small one the slabs shrink. Every rank cuts the same slabs (one collective each).
     long budget = static_cast<long>(compop_comps_slab_doubles());
-    // The pipeline holds TWO slab buffers (ping-pong): cap the slab so both together stay within
-    // half the clean-free baseline -- on a large card the configured budget wins, on a small one
-    // the slabs shrink instead of the two slots overrunning VRAM.
-    if (const std::size_t cf = mem_device_baseline())
-        budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
     if (const RunContext* run = current_run())
-        if (const BondBudget* plan = run->mem.bond_plan())
-            run->mem.shadow("comp-S slab budget", static_cast<double>(budget), static_cast<double>(plan->comps_slab_budget));
+        budget = run->mem.comps_slab_budget();
+    else if (const std::size_t cf = mem_device_baseline())
+        budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
     // Key order of the partition. Only ONE rank ever reads a key's values (Distribution::s_key_owner —
     // the same function build_comp keys the µ S-coupling terms by), so grouping the keys by owner
     // makes every slab the property of a single rank: its completion is then a DIRECTED reduce to

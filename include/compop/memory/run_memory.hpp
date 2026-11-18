@@ -31,6 +31,10 @@ public:
     // by themselves).
     void set_bond_plan(const BondBudget* p) { plan_ = p; }
     const BondBudget* bond_plan() const { return plan_; }
+    // The P/Q forming and the comp-S and S/H completion slab budgets (doubles): the bond plan's,
+    // else from the run's capacity — the same on every rank, as the slabs' collectives need.
+    long pq_slab_budget() const;
+    long comps_slab_budget() const;
     // A decision a component took against the plan's: a difference is reported and counted.
     void shadow(const char* what, double runtime, double planned) const;
     long shadow_checks() const { return checks_; }

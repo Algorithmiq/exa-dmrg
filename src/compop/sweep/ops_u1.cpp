@@ -26,6 +26,7 @@
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/estimate.hpp"
+#include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/sweep/bond_memory.hpp"
 #include "compop/sweep/noise.hpp"
@@ -613,8 +614,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         // it SURVIVES the solve — under the release policy the matvec ctor frees it right after
         // copying its operands, and reserving it anyway would leave that VRAM idle for the bond.
         const std::size_t cd_b = cd_ctx_.resident_bytes();
-        const bool cd_freed = ctx_.comm.size > 1 && ctx_.cfg.cd_release != 0 && cd_b
-                              && (ctx_.cfg.cd_release == 1 || cd_b * 8 >= mem_device_total());
+        const bool cd_freed = cd_b && cd_region_fate().by_policy(); // the executor's rule
         gpu_bs_set_external_resident_bytes(formpq_qout_.resident_bytes() + formpq_pout_.resident_bytes()
                                            + formpq_ctx_.resident_bytes() + (cd_freed ? 0 : cd_b)
                                            + store_.ab_ctx().resident_bytes() + (g1ok ? g1ok->resident_bytes() : 0)

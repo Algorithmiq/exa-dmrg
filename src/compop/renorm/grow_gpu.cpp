@@ -1,6 +1,7 @@
 // Device-resident GPU grow: the fused form+project executor (form_and_project_facs_gpu) behind the entry
 // points form_project_all_sys/env_gpu (renorm_block.cpp) and form_project_facs_gpu (the SU(2) grow).
 #include "compop/memory/run_memory.hpp"
+#include "compop/memory/planner.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/util/run_context.hpp"
 #include "compop/algebra/dotblocks.hpp"
@@ -174,14 +175,12 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             for (int sp = 0; sp < 2; ++sp)
                 add_key({3, i, sp, 0, 0});
         add_key({4, 0, 0, 0, 0});
-        // Slab budget: the configured comp-S slab, capped so the ping-pong pair stays within half
-        // the clean-free baseline (the same rule the forming slabs use).
+        // Slab budget: the run's comp-S slab budget, the same on every rank (one collective per slab).
         long budget = static_cast<long>(compop_comps_slab_doubles());
-        if (const std::size_t cf = mem_device_baseline())
-            budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
         if (const RunContext* run = current_run())
-            if (const BondBudget* plan = run->mem.bond_plan())
-                run->mem.shadow("S/H slab budget", static_cast<double>(budget), static_cast<double>(plan->comps_slab_budget));
+            budget = run->mem.comps_slab_budget();
+        else if (const std::size_t cf = mem_device_baseline())
+            budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
         long off = 0;
         for (std::size_t q = 0; q < shk.size(); ++q) {
             const bool isH = shk[q].key[0] == 4;
@@ -799,27 +798,15 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                     ab_total += plans[p].out_size[li];
             }
         }
-        std::size_t STASH_BUDGET = 1u << 30; // doubles (8 GB) — the moderate-bond-dimension case
-        // ACTIVE A/B host-offload: the stash GATES the spill (spill_ab is layout-gated), so the
-        // 8-GB perf default would cut the RAM saving off exactly where the A/B get big (past
-        // 8 GB the stash drops to zero, the blocks stay full and host RAM falls back to the
-        // un-offloaded profile). Under offload only the free-VRAM-aware
-        // cap below limits the stash; COMPOP_AB_STASH_DOUBLES still overrides.
-        if (ab_offload)
-            STASH_BUDGET = std::numeric_limits<std::size_t>::max();
-        if (compop_cfg().ab_stash_doubles >= 0)
-            STASH_BUDGET = static_cast<std::size_t>(compop_cfg().ab_stash_doubles);
-        // Free-VRAM-aware cap: the stash persists into the NEXT matvec, whose adaptive U/V budget
-        // self-limits to free VRAM — so the ONLY OOM risk is stash + the matvec's d_op + the U/V floor
-        // exceeding TOTAL device memory. Reserve the retained max matvec d_op + a U/V floor and cap the
-        // stash at the remainder. At large bond dimension the d_op dominates VRAM ⇒ the cap collapses ⇒ the
-        // stash is skipped (uploads instead) ⇒ the stash NEVER crowds the matvec into an OOM. So the
-        // resident stash (the only extra VRAM this adds) backs off exactly when memory is tight.
-        if (const std::size_t total_d = mem_device_total() / sizeof(double)) {
-            const std::size_t reserve_d = gpu_bs_dop_slot_doubles() + (128u << 20); // max d_op + ~1GB U/V floor
-            const std::size_t safe = total_d > reserve_d ? total_d - reserve_d : 0;
-            STASH_BUDGET = std::min(STASH_BUDGET, safe);
-        }
+        // The stash budget (memory/planner.hpp plan_stash_budget): 1 Gi doubles, unbounded under the
+        // A/B offload (the stash gates the spill there), the knob's when set; at most what the device
+        // leaves next to the retained d_op slot and a U/V floor, so the stash backs off exactly when
+        // the next matvec would need the memory.
+        BondInputs bi;
+        bi.ab_offload = ab_offload;
+        bi.total = mem_device_total();
+        bi.dop_slot = gpu_bs_dop_slot_doubles();
+        const std::size_t STASH_BUDGET = plan_stash_budget(bi, PlannerKnobs::of(compop_cfg()));
         if (ab_total <= STASH_BUDGET) { // fits ⇒ stash device-resident
             ab_off = std::move(cand);
             ab_ctx->alloc_resident(ab_total);
