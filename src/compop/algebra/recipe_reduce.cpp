@@ -14,8 +14,18 @@
 
 #include "compop/algebra/dotblocks_internal.hpp"
 #include "compop/core/symmetry.hpp"
+#include "compop/util/config.hpp"
 
 namespace compop {
+
+bool stack_runs_as_gemm(const StackForm& f, std::size_t n_out, std::size_t n_src) {
+    constexpr double kStackGemmMinFlop = 1e6;
+    constexpr std::size_t kStackGemmMinWeights = 4096;
+    if (compop_cfg().su2_form_stack >= 2)
+        return true;
+    const double flop = 2.0 * f.rows * f.cols * static_cast<double>(n_out) * n_src;
+    return !(n_out < 2 || (flop < kStackGemmMinFlop && n_out * n_src < kStackGemmMinWeights));
+}
 
 void form_block_host(DenseMatrix& out, const std::vector<FormEntry>& es) {
     double* d = out.data().data();

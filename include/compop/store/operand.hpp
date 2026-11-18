@@ -27,6 +27,14 @@ struct OperandHandle {
 // The handle of block x of op.
 OperandHandle operand_handle(const BlockSparseOp& op, int x);
 
+// Where an operand block comes from, for the device-memory attribution: a stored operator of the
+// left or right block, or a dot-extended factor of the sys (L⊗c1) or env (c2⊗R) side. owned: this
+// rank owns the block's key (pair / S-term owner), 0 = a foreign key, −1 = no owner (H).
+struct OpTag {
+    enum Origin : signed char { StoredL = 0, StoredR = 1, SysFac = 2, EnvFac = 3 };
+    signed char origin = 0, fam = 0, owned = -1;
+};
+
 // A resolved operand: its site, the device address of a resident hit, whether that slot stores
 // the block transposed (a des key on its cre slot), and the slot of a streamed key.
 struct OperandLoc {

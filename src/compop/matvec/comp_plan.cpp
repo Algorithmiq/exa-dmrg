@@ -6,6 +6,7 @@
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/budget.hpp"
+#include "compop/matvec/compiler.hpp"
 
 #include <algorithm>
 #include <array>
@@ -242,27 +243,6 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
 
 namespace {
 
-// Content hash for the operator-block dedup: FNV-1a over ~64 evenly-spaced doubles + the size —
-// NOT the whole block (a full-block scan would be O(block) per operator and dominate the
-// sequential plan merge). A hash collision is still fully verified by a memcmp at the caller
-// (bit-identical dedup preserved); the sampling only risks a few extra memcmps (rare — distinct
-// operator blocks almost always differ in the 64-point sample). Small blocks (n<64) hash in full.
-std::uint64_t content_hash(const double* d, int n) {
-    std::uint64_t h = 1469598103934665603ull ^ static_cast<std::uint64_t>(n);
-    const auto* u = reinterpret_cast<const std::uint64_t*>(d);
-    const int S = n < 64 ? n : 64;
-    for (int i = 0; i < S; ++i) {
-        const int idx = static_cast<int>(static_cast<long>(i) * n / S);
-        h = (h ^ u[idx]) * 1099511628211ull;
-    }
-    return h;
-}
-
-// The forming source of r as an operand.
-OperandHandle src_handle(const FormEntry& r) {
-    return {r.src, static_cast<long>(r.rows) * r.cols, r.src_stub};
-}
-
 // The device footprint of the plan's operands over this rank's term slice [t_lo, t_hi): the plan
 // uploads and forms only the operators its own terms reference. Formed comp-ops count at their
 // full size (a compact shell occupies its whole block on the device). A block read in place from a
@@ -318,7 +298,7 @@ OperandCensus operand_census(const std::vector<CompBatched::Term>& terms,
     if (!c.ab_used)
         for (const auto& kv : h.comp_forms) {
             for (const FormEntry& r : kv.second)
-                if (operand_in_ab_region(src_handle(r))) {
+                if (operand_in_ab_region(source_operand(r))) {
                     c.ab_used = true;
                     break;
                 }
@@ -344,179 +324,6 @@ OperandCensus operand_census(const std::vector<CompBatched::Term>& terms,
         c.stash_used = used;
     }
     return c;
-}
-
-// Device-forming wiring: ops blocks that are comp-op OUTPUTS (in h.comp_forms) are marked
-// FORMED (GpuCompBs builds them IN d_op from the stored ops) instead of uploaded. Each forming
-// input goes through the dedup state, so inputs that are ALREADY matvec operators (X.A/B) dedup
-// (no re-upload) — only the comp-op-specific inputs are appended, and the comp-op OUTPUT upload
-// is replaced by a device reduction. In ROLLING mode the per-chunk forming entries (cform) are
-// sliced out of p.form afterwards, resolved to window offsets.
-void wire_device_forming(GpuCompBsPlan& p,
-                         const CompH& h,
-                         std::unordered_map<const double*, int>& opidx,
-                         std::unordered_map<std::uint64_t, std::vector<int>>& ophash,
-                         long persist_budget_doubles,
-                         const GpuBondCtx* src_ctx) {
-    const int n0 = static_cast<int>(p.ops.size());
-    p.op_formed.assign(n0, 0);
-    // Pass A: mark EVERY comp-op output block formed FIRST — so a forming source can never dedup
-    // onto a formed block (that would make the forming read a block being formed in the same
-    // kernel launch).
-    for (int i = 0; i < n0; ++i)
-        if (h.comp_forms.count(p.ops[i].host))
-            p.op_formed[i] = 1;
-    // add_src: like the plan's add_op but NEVER resolves a forming input to a FORMED block — the
-    // forming must read uploaded data, not a block being written in the same forming pass. A
-    // source can alias a formed block via EITHER dedup: content (same bytes) OR ptr (the source
-    // is also a matvec operator that content-deduped onto a comp-op output during the plan
-    // build, so opidx[src] → the formed id). Both are skipped; src_up caches the chosen uploaded
-    // id per source ptr (avoids re-appending duplicates).
-    std::unordered_map<const double*, int> src_up;
-    const OperandResolver src_resolver(src_ctx);
-    auto add_src = [&](const OperandHandle& oh) -> int {
-        const double* ptr = oh.host;
-        const int size = static_cast<int>(oh.size);
-        auto sit = src_up.find(ptr);
-        if (sit != src_up.end())
-            return sit->second;
-        auto pit = opidx.find(ptr);
-        if (pit != opidx.end() && !p.op_formed[pit->second]) {
-            src_up.emplace(ptr, pit->second);
-            return pit->second;
-        }
-        // CTX-RESIDENT source (A/B host-offload): a stub A/B block referenced ONLY as a forming
-        // source (never a µ-term operand → not in opidx) has meaningless host bytes — reference
-        // its resident device copy instead. Checked BEFORE hashing (the hash would read the stub
-        // out of bounds). Mirrors add_op's ctx fast path: never a dedup candidate.
-        if (src_resolver.site(oh) != OperandSite::Upload) {
-            const int id = static_cast<int>(p.ops.size());
-            p.ops.push_back(oh);
-            p.op_formed.push_back(0);
-            src_up.emplace(ptr, id);
-            opidx.emplace(ptr, id);
-            auto ff = h.op_family.find(ptr);
-            if (ff != h.op_family.end())
-                p.op_fam[ff->second] += size;
-            return id;
-        }
-        std::vector<int>& bucket = ophash[content_hash(ptr, size)];
-        for (int cand : bucket)
-            if (!p.op_formed[cand] && p.ops[cand].size == size
-                && std::memcmp(p.ops[cand].host, ptr, static_cast<std::size_t>(size) * sizeof(double)) == 0) {
-                src_up.emplace(ptr, cand);
-                return cand;
-            }
-        const int id = static_cast<int>(p.ops.size());
-        p.ops.push_back(oh);
-        p.op_formed.push_back(0); // an uploaded forming input
-        bucket.push_back(id);
-        src_up.emplace(ptr, id);
-        auto ff = h.op_family.find(ptr);
-        if (ff != h.op_family.end())
-            p.op_fam[ff->second] += size;
-        return id;
-    };
-    // Pass B: emit each formed block's reductions (sources uploaded via add_src). Record each
-    // formed op's contiguous [lo,hi) range in p.form for the per-chunk slicing below.
-    std::unordered_map<int, std::pair<int, int>> frange;
-    for (int i = 0; i < n0; ++i) {
-        if (!p.op_formed[i])
-            continue;
-        const int lo = static_cast<int>(p.form.size());
-        for (const FormEntry& r : h.comp_forms.at(p.ops[i].host))
-            p.form.push_back({i, add_src(src_handle(r)), r.w * r.scale, r.transpose ? 1 : 0, r.rows, r.cols});
-        frange.emplace(i, std::make_pair(lo, static_cast<int>(p.form.size())));
-    }
-    // PARTIAL RESIDENCY (rolling mode): promote the formed blocks with the largest WINDOW
-    // footprint (block size × number of chunk windows it appears in — exactly the bytes the
-    // executor would otherwise re-form in every apply) to CTOR-FORMED d_op residents
-    // (op_formed = 2) until the spare-VRAM budget is exhausted. A promoted block is formed ONCE
-    // per bond by the executor ctor instead of once per chunk per apply — without this, the
-    // rolling bonds re-form tens of GB per Davidson iteration and the forming kernel dominates
-    // the matvec. The remaining blocks stay in the (correspondingly smaller) rolling window.
-    // Deterministic: footprint and tie-break are functions of the plan alone.
-    if (!p.form_resident && persist_budget_doubles > 0 && !p.cwin_op.empty()) {
-        std::unordered_map<int, long> foot; // formed op id → Σ window doubles over all chunks
-        for (int op : p.cwin_op)
-            foot[op] += p.ops[op].size;
-        std::vector<std::pair<long, int>> cand;
-        cand.reserve(foot.size());
-        for (const auto& kv : foot)
-            cand.push_back({kv.second, kv.first});
-        std::sort(cand.begin(), cand.end(), [](const std::pair<long, int>& a, const std::pair<long, int>& b) {
-            return a.first != b.first ? a.first > b.first : a.second < b.second;
-        });
-        long left = persist_budget_doubles;
-        for (const auto& c : cand)
-            if (p.ops[c.second].size <= left) {
-                p.op_formed[c.second] = 2;
-                left -= p.ops[c.second].size;
-            }
-        // Rewrite the chunk windows without the promoted blocks (compact offsets).
-        std::vector<int> nw_op;
-        std::vector<long> nw_off;
-        nw_op.reserve(p.cwin_op.size());
-        nw_off.reserve(p.cwin_off.size());
-        p.window_doubles = 0;
-        for (auto& ck : p.chunks) {
-            const int lo = static_cast<int>(nw_op.size());
-            long w = 0;
-            for (int i = ck.w_lo; i < ck.w_hi; ++i) {
-                const int op = p.cwin_op[i];
-                if (p.op_formed[op] == 2)
-                    continue;
-                nw_op.push_back(op);
-                nw_off.push_back(w);
-                w += p.ops[op].size;
-            }
-            ck.w_lo = lo;
-            ck.w_hi = static_cast<int>(nw_op.size());
-            ck.win_doubles = w;
-            p.window_doubles = std::max(p.window_doubles, w);
-        }
-        p.cwin_op = std::move(nw_op);
-        p.cwin_off = std::move(nw_off);
-    }
-    // Per-chunk forming entries (ROLLING mode only) — each chunk's remaining window blocks
-    // resolved to their window offsets. A block used by k chunks is re-formed k times (per apply); term
-    // construction clusters a comp-op's terms, so cross-chunk repetition stays bounded.
-    // Two-pass parallel build (serially, this per-chunk×window×reduction materialization would be
-    // the dominant cost in forming(recipe) at large K): pass 1 counts
-    // each chunk's cform entries → prefix-sum f_lo/f_hi + total (serial, cheap); pass 2 fills each
-    // chunk's DISJOINT [f_lo,f_hi) range in parallel. frange is read-only here (concurrent reads
-    // safe). Bit-identical: same chunk order, same within-chunk order as the serial append.
-    if (!p.form_resident) {
-        const int nck = static_cast<int>(p.chunks.size());
-        long tot = 0;
-        for (int c = 0; c < nck; ++c) {
-            GpuCompBsPlan::Chunk& ck = p.chunks[c];
-            long cnt = 0;
-            for (int w = ck.w_lo; w < ck.w_hi; ++w) {
-                const auto it = frange.find(p.cwin_op[w]);
-                if (it != frange.end())
-                    cnt += it->second.second - it->second.first;
-            }
-            ck.f_lo = static_cast<int>(tot);
-            tot += cnt;
-            ck.f_hi = static_cast<int>(tot);
-        }
-        p.cform.resize(tot);
-#pragma omp parallel for schedule(dynamic, 1)
-        for (int c = 0; c < nck; ++c) {
-            const GpuCompBsPlan::Chunk& ck = p.chunks[c];
-            long o = ck.f_lo;
-            for (int w = ck.w_lo; w < ck.w_hi; ++w) {
-                const auto it = frange.find(p.cwin_op[w]);
-                if (it == frange.end())
-                    continue; // no contributions → the zeroed window slot IS the value
-                for (int j = it->second.first; j < it->second.second; ++j) {
-                    const GpuCompBsPlan::Form& f = p.form[j];
-                    p.cform[o++] = {p.cwin_off[w], f.src_op, f.w, f.transpose, f.rows, f.cols};
-                }
-            }
-        }
-    }
 }
 
 } // namespace
@@ -546,73 +353,6 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs(bool tight) const {
 GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb, const PsiLayout& layout) const {
     const std::vector<SecRange>& Ls = h.sysSecs;
     const std::vector<SecRange>& Rs = h.envSecs;
-    GpuCompBsPlan p;
-
-    // Global operator-block dedup (called in the sequential merge below). The facs feeding the
-    // matvec store their block data as separate COPIES, so distinct fac.block pointers often hold
-    // byte-identical operators — a pointer-only dedup would upload each copy to d_op. So dedup by
-    // CONTENT too: hash the block doubles (content_hash), and on a hash hit verify with a full
-    // memcmp before reusing (no false merge → bit-identical). d_op then holds each distinct
-    // operator once.
-    std::unordered_map<const double*, int> opidx;               // ptr → id (fast path for repeat pointers)
-    std::unordered_map<std::uint64_t, std::vector<int>> ophash; // content hash → candidate ids
-    // Block-data-ptr → operator family (0=a 1=A 2=B 3=S 4=P 5=Q 6=H) for the [BSMEM] breakdown.
-    // Precomputed in build_comp over the dot-extended sys/env facs AND the relocated-coupling
-    // Lb/Rb stored ops (which this method cannot see) — so add_op attributes a relocated block to
-    // its true family even when uploaded before its content-dedup partner. See CompH::op_family.
-    const std::unordered_map<const double*, signed char>& op_family = h.op_family;
-    // A stub reaching the hash below would read past its diagonal-only host buffer: the resolver
-    // throws for a stub that misses every resident set.
-    const OperandResolver resolver(op_ctx_);
-    auto add_op = [&](const OperandHandle& oh) -> int {
-        const double* ptr = oh.host;
-        const int size = static_cast<int>(oh.size);
-        auto it = opidx.find(ptr);
-        if (it != opidx.end())
-            return it->second;
-        // A comp-op OUTPUT block (in comp_forms) gets its value from its forming recipe, keyed by
-        // THIS ptr — it must NEVER content-dedup (in either direction). Otherwise, when the facs
-        // are built as zero shells (comp_shell), all same-dim comp-op blocks are byte-identical
-        // (all zeros) and would collapse to one slot, so only one recipe would fire and every
-        // other formed fac would read the wrong value. (Ptr-dedup above stays valid: the same
-        // block referenced twice is the same slot.)
-        // FAST PATH (checked BEFORE hashing): a formed block never joins a dedup bucket, so do
-        // not hash/memcmp its host data at all — the shells are large zero fills; their host
-        // bytes are never meaningful. Same for CTX-RESIDENT blocks: their device copy is
-        // referenced by ptr in the ctor, so (a) content-dedup onto another block would DROP the
-        // ptr from ops and forfeit the resident reference, and (b) a diag-shell's host bytes
-        // are shorter than the block — the memcmp would read out of bounds.
-        if (resolver.site(oh, h.comp_forms.count(ptr) != 0) != OperandSite::Upload) {
-            const int id = static_cast<int>(p.ops.size());
-            p.ops.push_back(oh);
-            auto ff = op_family.find(ptr);
-            if (ff != op_family.end())
-                p.op_fam[ff->second] += size;
-            if (compop_cfg().poison_foreign || compop_cfg().nan_check)
-                if (ff != op_family.end())
-                    p.op_fam_dbg[ptr] = ff->second;
-            opidx.emplace(ptr, id);
-            return id; // intentionally NOT in any hash bucket (never a dedup candidate)
-        }
-        std::vector<int>& bucket = ophash[content_hash(ptr, size)];
-        for (int cand : bucket)
-            if (h.comp_forms.count(p.ops[cand].host) == 0 && p.ops[cand].size == size
-                && std::memcmp(p.ops[cand].host, ptr, static_cast<std::size_t>(size) * sizeof(double)) == 0) {
-                opidx.emplace(ptr, cand); // byte-identical to an already-uploaded op → reuse it
-                return cand;
-            }
-        const int id = static_cast<int>(p.ops.size());
-        p.ops.push_back(oh);
-        auto ff = op_family.find(ptr); // attribute this distinct block to its family
-        if (ff != op_family.end())
-            p.op_fam[ff->second] += size;
-        if (compop_cfg().poison_foreign || compop_cfg().nan_check)
-            if (ff != op_family.end())
-                p.op_fam_dbg[ptr] = ff->second;
-        opidx.emplace(ptr, id);
-        bucket.push_back(id);
-        return id;
-    };
 
     // The canonical Ψ/σ layout (psi_layout_u1).
     // coffArr[(cc·nL+li)·nR+rj] = packed offset (−1 if not allowed) for the reduction lookup;
@@ -624,391 +364,209 @@ GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb, const 
         int li, rj, off;
     };
     std::array<std::vector<Cb>, 16> cohort;
-    p.psi = layout;
-    for (const PsiLayout::Blk& b : p.psi.blk) {
+    for (const PsiLayout::Blk& b : layout.blk) {
         coffArr[(b.cc * nL + b.li) * nR + b.rj] = b.off;
         cohort[b.cc].push_back({b.li, b.rj, b.off});
     }
-    p.total_psi = p.total_sig = p.psi.total;
 
-    // Per-term enumeration is independent (each term owns a contiguous U/V range), so it parallelizes:
-    // PHASE 1 (OpenMP) builds each term's g1/g2/red with U/V offsets LOCAL to the term, per-term color
-    // counting, and a per-term operator dedup (op blocks recorded as local indices). PHASE 2
-    // (sequential, cheap) prefix-sums the U/V bases, remaps the local op indices to the global op
-    // table, and appends in term order — producing a plan equivalent to the serial build.
-    struct TP {
-        std::vector<GpuCompBsPlan::G1> g1;
-        std::vector<GpuCompBsPlan::G2> g2;
-        std::vector<GpuCompBsPlan::Red> red;
-        std::vector<OperandHandle> ops; // per-term op blocks; g1.b_op/g2.a_op index into this
-        int uloc = 0, vloc = 0;
+    // The units are this rank's term slice [t_lo, t_hi): under MPI each rank's plan (and its d_op
+    // upload/forming set) covers its own µ-terms — the σ it produces is partial and the driver
+    // completes it. Single rank ⇒ [0, nterm).
+    UnitSource src;
+    src.layout = &layout;
+    src.count = t_hi - t_lo;
+    // One term's chains, with U/V offsets local to the term and a per-term operator dedup.
+    src.expand = [&](long u, UnitChains& tp) {
+        const Term& tm = terms[static_cast<std::size_t>(t_lo + u)];
+        const int cc = dot_pair(tm.c1, tm.c2), ccp = dot_pair(tm.c1p, tm.c2p);
+        const bool negIn = tm.odd && !tm.hc;
+        std::unordered_map<const double*, int> lop; // per-term op dedup → local index
+        // Registers the VIRTUAL size: for a compact shell the d_op slot must be the full
+        // brows×bcols block (the GPU forms the values there); the host holds only the diag.
+        auto ladd = [&](const BlockSparseOp& O, int o) -> int {
+            const OperandHandle oh = operand_handle(O, o);
+            auto it = lop.find(oh.host);
+            if (it != lop.end())
+                return it->second;
+            const int id = static_cast<int>(tp.ops.size());
+            tp.ops.push_back(oh);
+            lop.emplace(oh.host, id);
+            return id;
+        };
+        // Slot maps. NEGATIVE values are the identity-skip encodings (~offset): a uslot entry
+        // < 0 is Ψ-BACKED (identity O^R — stage 2 reads the packed Ψ there, no stage-1 copy);
+        // a vslot entry < 0 is U-BACKED (identity O^L — the reduction reads U there, no
+        // stage-2 copy). At most one side of a term is the identity (build_comp emits no
+        // 1⊗1 µ), so a Ψ-backed slot never reaches the reduction directly.
+        std::map<std::pair<int, int>, long> uslot, vslot;
+        std::set<std::pair<int, int>> upsgn; // Ψ-backed slots with a NEGATIVE input parity
+        std::map<long, int> colorU, colorV;
+        auto getU = [&](int li, int rj2, int rows, int cols) {
+            auto it = uslot.find({li, rj2});
+            if (it != uslot.end())
+                return it->second;
+            const long o = tp.uloc;
+            uslot[{li, rj2}] = o;
+            tp.uloc += rows * cols;
+            return o;
+        };
+        auto getV = [&](int li2, int rj2, int rows, int cols) {
+            auto it = vslot.find({li2, rj2});
+            if (it != vslot.end())
+                return it->second;
+            const long o = tp.vloc;
+            vslot[{li2, rj2}] = o;
+            tp.vloc += rows * cols;
+            return o;
+        };
+        // Stage 1: U(li, r'-sec) = sgn · Ψ(li,rj) · op(O^R).
+        for (const Cb& cb : cohort[cc]) {
+            const int li = cb.li, rj = cb.rj, a_off = cb.off, Ll = Ls[li].len, Rrj = Rs[rj].len;
+            const double sgn = (negIn && ((Ls[li].q.n + dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
+            if (!tm.OR) {
+                // Identity O^R: skip the stage-1 copy — stage 2 reads the packed Ψ block
+                // directly (Ψ offsets are global, so no U space is consumed); the input
+                // coupling parity folds into the stage-2 GEMM sign.
+                uslot[{li, rj}] = ~static_cast<long>(a_off);
+                if (sgn < 0)
+                    upsgn.insert({li, rj});
+                continue;
+            }
+            const BlockSparseOp& O = *tm.OR;
+            for (int o = 0; o < O.nblocks(); ++o) {
+                if (!tm.hc && O.ket[o] == rj) {
+                    const int rpr = O.bra[o], Rb = Rs[rpr].len;
+                    const long u_ = getU(li, rpr, Ll, Rb);
+                    tp.g1.push_back({colorU[u_]++, Ll, Rb, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), true, u_});
+                }
+                else if (tm.hc && O.bra[o] == rj) {
+                    const int rpr = O.ket[o], Rk = Rs[rpr].len;
+                    const long u_ = getU(li, rpr, Ll, Rk);
+                    tp.g1.push_back({colorU[u_]++, Ll, Rk, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), false, u_});
+                }
+            }
+        }
+        // Stage 2: V(l'-sec, r'-sec) = op(O^L) · U. sOL: the odd-h.c. column parity
+        // (-1)^{N_L(ket)} — constant per operand block — rides as the per-GEMM sign
+        // (see CompBatched::build).
+        const bool sOL = tm.hc && tm.odd && tm.OL;
+        for (const auto& [key, u_] : uslot) {
+            const int li = key.first, rj2 = key.second, Lli = Ls[li].len, Rc = Rs[rj2].len;
+            const bool upsi = u_ < 0; // identity-O^R term: B = packed Ψ
+            const long boff = upsi ? ~u_ : u_;
+            const double us = (upsi && upsgn.count(key)) ? -1.0 : 1.0;
+            if (!tm.OL) {
+                // Identity O^L: skip the stage-2 copy — the reduction reads this U slot
+                // directly (O^R is non-null here, so u is a real GEMM output, never Ψ-backed).
+                vslot[{li, rj2}] = ~u_;
+                continue;
+            }
+            const BlockSparseOp& O = *tm.OL;
+            for (int o = 0; o < O.nblocks(); ++o) {
+                if (!tm.hc && O.ket[o] == li) {
+                    const int lpr = O.bra[o], Lb = Ls[lpr].len;
+                    const long v = getV(lpr, rj2, Lb, Rc);
+                    tp.g2.push_back({colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, boff, v, us, upsi});
+                }
+                else if (tm.hc && O.bra[o] == li) {
+                    const int lpr = O.ket[o], Lk = Ls[lpr].len;
+                    const long v = getV(lpr, rj2, Lk, Rc);
+                    const double s2 = ((sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0) * us;
+                    tp.g2.push_back({colorV[v]++, Lk, Rc, Lli, ladd(O, o), O.bcols(o), true, boff, v, s2, upsi});
+                }
+            }
+        }
+        // Reduction: σ[ccp](l'-sec, r'-sec) += ζ_t · SRC (V, or U for an identity-O^L term).
+        for (const auto& [key, v] : vslot) {
+            const int so = coffArr[(ccp * nL + key.first) * nR + key.second];
+            if (so < 0)
+                continue;
+            const bool fu = v < 0;
+            tp.red.push_back({fu ? ~v : v, so, Ls[key.first].len, Rs[key.second].len, tm.w, fu});
+        }
     };
-    // Chunking caps the REUSED U/V device buffers at a doubles budget, so VRAM stays bounded
-    // independent of nterm (a flat per-term layout would grow as nterm·M²/S). A term larger than
-    // the budget forms its own chunk. All budget policy is in plan_budget (matvec/budget.hpp).
-    p.form_resident = pb.form_resident;
-    const long budget = pb.uv_budget;
-    // Rolling-forming window: a chunk also closes when the formed comp-op blocks it references
-    // would exceed the window budget (rolling mode only — resident mode never closes on forming
-    // and builds no window).
-    const long form_budget = pb.form_resident ? std::numeric_limits<long>::max() : pb.window_budget;
-    const bool track_window = !pb.form_resident && !h.comp_forms.empty();
-    int uoff = 0, voff = 0, g1lo = 0, g2lo = 0, redlo = 0;
-    // Running g1/g2/red totals (== p.g1.size() etc. AT batch boundaries). PHASE-2b writes each term's
-    // entries at a PRE-COMPUTED offset, so PHASE-2a must track the running totals itself — p.g1 is only
-    // grown to g1cnt AFTER 2a computes the batch's offsets — rather than reading the not-yet-grown p.g1.size().
-    long g1cnt = 0, g2cnt = 0, redcnt = 0;
-    // Per-chunk formed-window state (rolling mode): ptr-keyed dedup + (global op id, window offset).
-    long cw = 0;
-    std::unordered_set<const double*> cseen;
-    std::vector<int> cw_op;
-    std::vector<long> cw_off;
-    auto close_chunk = [&] {
-        GpuCompBsPlan::Chunk ck{g1lo,
-                                static_cast<int>(g1cnt),
-                                g2lo,
-                                static_cast<int>(g2cnt),
-                                redlo,
-                                static_cast<int>(redcnt)};
-        ck.u_used = uoff; // this chunk's actual U/V extents (the executor zeroes only these)
-        ck.v_used = voff;
-        ck.win_doubles = cw;
-        ck.w_lo = static_cast<int>(p.cwin_op.size());
-        p.cwin_op.insert(p.cwin_op.end(), cw_op.begin(), cw_op.end());
-        p.cwin_off.insert(p.cwin_off.end(), cw_off.begin(), cw_off.end());
-        ck.w_hi = static_cast<int>(p.cwin_op.size());
-        p.chunks.push_back(ck);
-        p.window_doubles = std::max(p.window_doubles, cw);
-        g1lo = static_cast<int>(g1cnt);
-        g2lo = static_cast<int>(g2cnt);
-        redlo = static_cast<int>(redcnt);
-        p.total_U = std::max(p.total_U, uoff);
-        p.total_V = std::max(p.total_V, voff);
-        uoff = voff = 0;
-        cw = 0;
-        cseen.clear();
-        cw_op.clear();
-        cw_off.clear();
-    };
-    // Build the per-term descriptors (TP) in BATCHES rather than all nterm at once: the full tps[]
-    // is the largest host transient (O(nterm)) and in the merge it coexists with the persistent
-    // p.g1/g2/red — so an all-at-once build would peak at ~tps + plan. Building BATCH terms,
-    // merging+freeing them, then the next batch bounds the tps transient to O(BATCH) while leaving
-    // the plan (and its chunk layout) byte-identical to the all-at-once build. Each batch is built
-    // in parallel (BATCH ≫ threads), the merge is sequential (chunk/op-dedup state carries across
-    // batches). The estimate-from-first-batch reserve avoids p.g1/g2/red realloc copy-transients
-    // (a realloc near the final size would itself spike the peak, negating the batching win).
-    int BATCH = 32768; // terms per build batch
+    if (compop_cfg().cost_dump)
+        src.cost_key = [&](long u) { return terms[static_cast<std::size_t>(t_lo + u)].key; };
+    // distribution audit: name the term, not the symptom (a stub has no values to read)
+    if (compop_cfg().poison_foreign)
+        src.audit = [&](long u, const OperandHandle& oh) {
+            if (oh.stub)
+                return;
+            bool bad = false;
+            for (long e = 0; e < oh.size && !bad; ++e)
+                bad = std::isnan(oh.host[e]);
+            if (!bad)
+                return;
+            const long t = t_lo + u;
+            const Term& tm = terms[static_cast<std::size_t>(t)];
+            const auto fit = h.op_family.find(oh.host);
+            std::fprintf(stderr,
+                         "[poison] rank %d plan term t=%ld owner=%d OL=%d OR=%d hc=%d "
+                         "odd=%d w=%.3g refs NaN op (size %ld fam=%d ptr=%p OLp=%p "
+                         "ORp=%p)\n",
+                         compop_mpi().rank,
+                         t,
+                         tm.owner,
+                         tm.OL != nullptr,
+                         tm.OR != nullptr,
+                         tm.hc,
+                         tm.odd,
+                         tm.w,
+                         oh.size,
+                         fit != h.op_family.end() ? fit->second : -1,
+                         static_cast<const void*>(oh.host),
+                         static_cast<const void*>(tm.OL),
+                         static_cast<const void*>(tm.OR));
+        };
+
+    // The units are expanded and merged in batches: the chains of a batch are the largest host
+    // transient, so a batch is merged and freed before the next (the plan does not depend on the
+    // batch size). Content dedup: the factors feeding the matvec store their blocks as separate
+    // copies, so distinct pointers often hold byte-identical operators that d_op holds once.
+    CompilePolicy pol;
+    pol.dedup = CompilePolicy::Dedup::Content;
+    pol.batch = 32768;
     if (plan_batch_ > 0)
-        BATCH = plan_batch_; // explicit override from the caller (set_plan_batch)
+        pol.batch = plan_batch_; // the caller's override (set_plan_batch)
     else if (compop_cfg().plan_batch > 0)
-        BATCH = compop_cfg().plan_batch; // config (env) override
-    const bool dbg_plan = compop_cfg().debug;
-    std::size_t tps_peak_b = 0; // peak single-batch tps bytes (the actual transient)
-    bool reserved = false;
-    // Plan-enumeration sub-split (deep profiling): phase1 = the parallel per-term TP build;
-    // phase2a = the SEQUENTIAL merge (chunk placement, op-dedup, offsets); phase2b = the parallel
-    // descriptor write; the forming recipe is timed separately below. Separates parallel work
-    // that wants more cores from the sequential append that does not scale.
-    const bool pprof = bsprof_on();
-    double t_p1 = 0, t_p2a = 0, t_p2b = 0;
-    // Enumerate ONLY this rank's term slice [t_lo, t_hi): under MPI each rank's plan (and its
-    // d_op upload/forming set) covers its own µ-terms — the σ it produces is partial and the
-    // driver Allreduces. Single rank ⇒ [0, nterm), byte-identical to the undistributed plan.
-    for (int t0 = t_lo; t0 < t_hi; t0 += BATCH) {
-        const int t1 = std::min(t0 + BATCH, t_hi);
-        std::vector<TP> tps(t1 - t0);
-        const double _tp1 = pprof ? bsprof_now() : 0.0;
-#pragma omp parallel for schedule(dynamic, 16)
-        for (int t = t0; t < t1; ++t) {
-            TP& tp = tps[t - t0];
-            const Term& tm = terms[t];
-            const int cc = dot_pair(tm.c1, tm.c2), ccp = dot_pair(tm.c1p, tm.c2p);
-            const bool negIn = tm.odd && !tm.hc;
-            std::unordered_map<const double*, int> lop; // per-term op dedup → local index
-            // Registers the VIRTUAL size: for a compact shell the d_op slot must be the full
-            // brows×bcols block (the GPU forms the values there); the host holds only the diag.
-            auto ladd = [&](const BlockSparseOp& O, int o) -> int {
-                const OperandHandle oh = operand_handle(O, o);
-                auto it = lop.find(oh.host);
-                if (it != lop.end())
-                    return it->second;
-                const int id = static_cast<int>(tp.ops.size());
-                tp.ops.push_back(oh);
-                lop.emplace(oh.host, id);
-                return id;
-            };
-            // Slot maps. NEGATIVE values are the identity-skip encodings (~offset): a uslot entry
-            // < 0 is Ψ-BACKED (identity O^R — stage 2 reads the packed Ψ there, no stage-1 copy);
-            // a vslot entry < 0 is U-BACKED (identity O^L — the reduction reads U there, no
-            // stage-2 copy). At most one side of a term is the identity (build_comp emits no
-            // 1⊗1 µ), so a Ψ-backed slot never reaches the reduction directly.
-            std::map<std::pair<int, int>, int> uslot, vslot;
-            std::set<std::pair<int, int>> upsgn; // Ψ-backed slots with a NEGATIVE input parity
-            std::map<int, int> colorU, colorV;
-            auto getU = [&](int li, int rj2, int rows, int cols) {
-                auto it = uslot.find({li, rj2});
-                if (it != uslot.end())
-                    return it->second;
-                const int o = tp.uloc;
-                uslot[{li, rj2}] = o;
-                tp.uloc += rows * cols;
-                return o;
-            };
-            auto getV = [&](int li2, int rj2, int rows, int cols) {
-                auto it = vslot.find({li2, rj2});
-                if (it != vslot.end())
-                    return it->second;
-                const int o = tp.vloc;
-                vslot[{li2, rj2}] = o;
-                tp.vloc += rows * cols;
-                return o;
-            };
-            // Stage 1: U(li, r'-sec) = sgn · Ψ(li,rj) · op(O^R).
-            for (const Cb& cb : cohort[cc]) {
-                const int li = cb.li, rj = cb.rj, a_off = cb.off, Ll = Ls[li].len, Rrj = Rs[rj].len;
-                const double sgn = (negIn && ((Ls[li].q.n + dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
-                if (!tm.OR) {
-                    // Identity O^R: skip the stage-1 copy — stage 2 reads the packed Ψ block
-                    // directly (Ψ offsets are global, so no U space is consumed); the input
-                    // coupling parity folds into the stage-2 GEMM sign.
-                    uslot[{li, rj}] = ~a_off;
-                    if (sgn < 0)
-                        upsgn.insert({li, rj});
-                    continue;
-                }
-                const BlockSparseOp& O = *tm.OR;
-                for (int o = 0; o < O.nblocks(); ++o) {
-                    if (!tm.hc && O.ket[o] == rj) {
-                        const int rpr = O.bra[o], Rb = Rs[rpr].len, u = getU(li, rpr, Ll, Rb);
-                        tp.g1.push_back({colorU[u]++, Ll, Rb, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), true, u});
-                    }
-                    else if (tm.hc && O.bra[o] == rj) {
-                        const int rpr = O.ket[o], Rk = Rs[rpr].len, u = getU(li, rpr, Ll, Rk);
-                        tp.g1.push_back({colorU[u]++, Ll, Rk, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), false, u});
-                    }
-                }
-            }
-            // Stage 2: V(l'-sec, r'-sec) = op(O^L) · U. sOL: the odd-h.c. column parity
-            // (-1)^{N_L(ket)} — constant per operand block — rides as the per-GEMM sign
-            // (see CompBatched::build).
-            const bool sOL = tm.hc && tm.odd && tm.OL;
-            for (const auto& [key, u] : uslot) {
-                const int li = key.first, rj2 = key.second, Lli = Ls[li].len, Rc = Rs[rj2].len;
-                const bool upsi = u < 0; // identity-O^R term: B = packed Ψ
-                const int boff = upsi ? ~u : u;
-                const double us = (upsi && upsgn.count(key)) ? -1.0 : 1.0;
-                if (!tm.OL) {
-                    // Identity O^L: skip the stage-2 copy — the reduction reads this U slot
-                    // directly (O^R is non-null here, so u is a real GEMM output, never Ψ-backed).
-                    vslot[{li, rj2}] = ~u;
-                    continue;
-                }
-                const BlockSparseOp& O = *tm.OL;
-                for (int o = 0; o < O.nblocks(); ++o) {
-                    if (!tm.hc && O.ket[o] == li) {
-                        const int lpr = O.bra[o], Lb = Ls[lpr].len, v = getV(lpr, rj2, Lb, Rc);
-                        tp.g2.push_back({colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, boff, v, us, upsi});
-                    }
-                    else if (tm.hc && O.bra[o] == li) {
-                        const int lpr = O.ket[o], Lk = Ls[lpr].len, v = getV(lpr, rj2, Lk, Rc);
-                        const double s2 = ((sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0) * us;
-                        tp.g2.push_back({colorV[v]++, Lk, Rc, Lli, ladd(O, o), O.bcols(o), true, boff, v, s2, upsi});
-                    }
-                }
-            }
-            // Reduction: σ[ccp](l'-sec, r'-sec) += ζ_t · SRC (V, or U for an identity-O^L term).
-            for (const auto& [key, v] : vslot) {
-                const int so = coffArr[(ccp * nL + key.first) * nR + key.second];
-                if (so < 0)
-                    continue;
-                const bool fu = v < 0;
-                tp.red.push_back({fu ? ~v : v, so, Ls[key.first].len, Rs[key.second].len, tm.w, fu});
-            }
-        }
-        if (pprof)
-            t_p1 += bsprof_now() - _tp1;
-        // Reserve p.g1/g2/red once, extrapolating from this first batch (+20% headroom).
-        if (!reserved) {
-            std::size_t b1 = 0, b2 = 0, br = 0;
-            for (const TP& tp : tps) {
-                b1 += tp.g1.size();
-                b2 += tp.g2.size();
-                br += tp.red.size();
-            }
-            const double scale = 1.2 * static_cast<double>(t_hi - t_lo) / static_cast<double>(t1 - t0);
-            p.g1.reserve(static_cast<std::size_t>(b1 * scale));
-            p.g2.reserve(static_cast<std::size_t>(b2 * scale));
-            p.red.reserve(static_cast<std::size_t>(br * scale));
-            reserved = true;
-        }
-        // PHASE 2 (this batch): 2a (sequential) computes each term's chunk placement, U/V bases, the
-        // global op-index remap (gmap) and its global g1/g2/red write offsets — cheap O(nterm)/O(ops)
-        // scans that carry state across terms (chunk boundaries + the shared op-dedup table). 2b
-        // (parallel) then WRITES each term's remapped entries into disjoint p.g1/g2/red ranges. The
-        // plan is byte-identical to a serial append: same term order, same chunks, same op indices.
-        const double _tp2a = pprof ? bsprof_now() : 0.0;
-        const int nb = t1 - t0;
-        std::vector<int> baseU(nb), baseV(nb);
-        std::vector<long> o1(nb), o2(nb), orr(nb), gmoff(nb); // per-term global write offsets + gmap slice
-        std::vector<int> gflat; // flattened per-term local→global op maps (avoids nb small allocations)
-        for (int t = t0; t < t1; ++t) {
-            const int k = t - t0;
-            TP& tp = tps[k];
-            // This term's NEW formed-window bytes (formed blocks not yet in the chunk window).
-            long newf = 0;
-            if (track_window)
-                for (std::size_t i = 0; i < tp.ops.size(); ++i)
-                    if (!cseen.count(tp.ops[i].host) && h.comp_forms.count(tp.ops[i].host))
-                        newf += tp.ops[i].size;
-            // A chunk is open once it holds any entry — not only once it has a U extent: a term
-            // with the identity on the R block writes no U (stage 2 reads Ψ), and a run of them
-            // must still close the chunk on its V extent and window, or V grows without bound.
-            const bool open = g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo;
-            if (open && (uoff + tp.uloc > budget || voff + tp.vloc > budget || cw + newf > form_budget))
-                close_chunk();
-            // The chunk extents are 32-bit element offsets (descriptors and kernels): a wrap would
-            // turn into out-of-bounds device writes, so it aborts naming the sizes instead.
-            if (static_cast<long long>(uoff) + tp.uloc > std::numeric_limits<int>::max()
-                || static_cast<long long>(voff) + tp.vloc > std::numeric_limits<int>::max())
-                throw std::runtime_error("comp plan: a U/V chunk extent passes the 32-bit offset limit (U "
-                                         + std::to_string(uoff) + " + " + std::to_string(tp.uloc) + ", V "
-                                         + std::to_string(voff) + " + " + std::to_string(tp.vloc) + " doubles)");
-            baseU[k] = uoff;
-            baseV[k] = voff;
-            uoff += tp.uloc;
-            voff += tp.vloc;
-            gmoff[k] = static_cast<long>(gflat.size());
-            for (std::size_t i = 0; i < tp.ops.size(); ++i) {
-                // distribution audit: name the term, not the symptom (a stub has no values to read)
-                if (compop_cfg().poison_foreign && !tp.ops[i].stub) {
-                    const CompBatched::Term& tm = terms[t];
-                    bool bad = false;
-                    for (long e = 0; e < tp.ops[i].size && !bad; ++e)
-                        bad = std::isnan(tp.ops[i].host[e]);
-                    if (bad) {
-                        const auto fit = h.op_family.find(tp.ops[i].host);
-                        std::fprintf(stderr,
-                                     "[poison] rank %d plan term t=%d owner=%d OL=%d OR=%d hc=%d "
-                                     "odd=%d w=%.3g refs NaN op (size %ld fam=%d ptr=%p OLp=%p "
-                                     "ORp=%p)\n",
-                                     compop_mpi().rank,
-                                     t,
-                                     tm.owner,
-                                     tm.OL != nullptr,
-                                     tm.OR != nullptr,
-                                     tm.hc,
-                                     tm.odd,
-                                     tm.w,
-                                     tp.ops[i].size,
-                                     fit != h.op_family.end() ? fit->second : -1,
-                                     static_cast<const void*>(tp.ops[i].host),
-                                     static_cast<const void*>(tm.OL),
-                                     static_cast<const void*>(tm.OR));
-                    }
-                }
-                const int gid = add_op(tp.ops[i]);
-                gflat.push_back(gid);
-                // Register formed blocks in the chunk window (first use in this chunk assigns the offset).
-                if (track_window && h.comp_forms.count(tp.ops[i].host) && cseen.insert(tp.ops[i].host).second) {
-                    cw_op.push_back(gid);
-                    cw_off.push_back(cw);
-                    cw += tp.ops[i].size;
-                }
-            }
-            if (compop_cfg().cost_dump) {
-                double f = 0.0;
-                for (const auto& g : tp.g1)
-                    f += 2.0 * g.rows * g.cols * g.k;
-                for (const auto& g : tp.g2)
-                    f += 2.0 * g.rows * g.cols * g.k;
-                if (p.key_flops.empty() || p.key_flops.back().first != terms[t].key)
-                    p.key_flops.push_back({terms[t].key, 0.0});
-                p.key_flops.back().second += f;
-            }
-            o1[k] = g1cnt;
-            o2[k] = g2cnt;
-            orr[k] = redcnt;
-            g1cnt += static_cast<long>(tp.g1.size());
-            g2cnt += static_cast<long>(tp.g2.size());
-            redcnt += static_cast<long>(tp.red.size());
-        }
-        if (pprof)
-            t_p2a += bsprof_now() - _tp2a;
-        // Grow the plan vectors to this batch's running totals (the reserve above avoids a realloc here),
-        // then fill in parallel. resize default-constructs the new slots — every one is overwritten in 2b.
-        p.g1.resize(g1cnt);
-        p.g2.resize(g2cnt);
-        p.red.resize(redcnt);
-        const double _tp2b = pprof ? bsprof_now() : 0.0;
-#pragma omp parallel for schedule(dynamic, 16)
-        for (int t = t0; t < t1; ++t) {
-            const int k = t - t0;
-            TP& tp = tps[k];
-            const int bU = baseU[k], bV = baseV[k];
-            const int* gm = gflat.data() + gmoff[k];
-            long w = o1[k];
-            for (GpuCompBsPlan::G1 e : tp.g1) {
-                e.u_off += bU; // chunk-local
-                e.b_op = gm[e.b_op];
-                p.g1[w++] = e;
-            }
-            w = o2[k];
-            for (GpuCompBsPlan::G2 e : tp.g2) {
-                if (!e.b_psi)
-                    e.b_off += bU; // chunk-local U (Ψ offsets are global)
-                e.v_off += bV;     // chunk-local
-                e.a_op = gm[e.a_op];
-                p.g2[w++] = e;
-            }
-            w = orr[k];
-            for (GpuCompBsPlan::Red e : tp.red) {
-                // Chunk-local source: V, or U for an identity-O^L term. e.s_off stays global
-                // (σ accumulates across chunks).
-                e.v_off += e.from_u ? bU : bV;
-                p.red[w++] = e;
-            }
-        }
-        if (pprof)
-            t_p2b += bsprof_now() - _tp2b;
-        if (dbg_plan) {
-            std::size_t b = 0;
-            for (const TP& tp : tps)
-                b += tp.g1.size() * sizeof(GpuCompBsPlan::G1) + tp.g2.size() * sizeof(GpuCompBsPlan::G2)
-                     + tp.red.size() * sizeof(GpuCompBsPlan::Red) + tp.ops.size() * sizeof(OperandHandle);
-            tps_peak_b = std::max(tps_peak_b, b);
-        }
-    }
-    if (g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo)
-        close_chunk(); // final partial chunk (it may hold no U: identity-R terms only)
-    const double _ts3 = pprof ? bsprof_now() : 0.0;
-
-    if (!h.comp_forms.empty()) {
-        // The partial formed residency of rolling mode, from the chunked plan.
-        const long persist = !pb.form_resident && pb.persist ? pb.persist(p) : 0;
-        // The forming-source ctx resolution is only NEEDED (and only exercised) under the A/B
-        // host-offload, where stub sources must resolve to their resident device copies. Keep it
-        // off otherwise: the non-offload plan resolves its sources without it.
-        wire_device_forming(p, h, opidx, ophash, persist, compop_cfg().ab_offload != 0 ? op_ctx_ : nullptr);
-    }
+        pol.batch = compop_cfg().plan_batch;
+    pol.reserve = 1.2;
+    pol.window = true;
+    pol.grain = 16;
+    pol.name = "u1";
+    // A stub reaching the content hash would read past its diagonal-only host buffer: the resolver
+    // throws for a stub that misses every resident set. The forming sources resolve against the
+    // bond's context chain only under the A/B host offload, where stub sources must find their
+    // resident device copies.
+    const OperandResolver resolver(op_ctx_);
+    const OperandResolver source_resolver(compop_cfg().ab_offload != 0 ? op_ctx_ : nullptr);
+    CompileOperands operands;
+    operands.resolver = &resolver;
+    operands.source_resolver = &source_resolver;
+    operands.family = &h.op_family;
+    operands.tag = &h.op_tag;
+    FormingSet forming;
+    forming.entries = &h.comp_forms;
+    CompileStats st;
+    GpuCompBsPlan p = PlanCompiler(pol, operands, forming).compile(src, pb, &st);
 
     if (prof_level() >= 3) // plan phase timings — deep debug only
         std::fprintf(stderr,
                      "    [debug] plan phase1(par) %.1f · phase2a(dedup) %.1f · phase2b(write) %.1f · "
                      "forming(recipe) %.1f s\n",
-                     t_p1,
-                     t_p2a,
-                     t_p2b,
-                     bsprof_now() - _ts3);
+                     st.expand,
+                     st.place,
+                     st.write,
+                     st.forming);
 
-    if (dbg_plan) { // host-memory breakdown of the per-bond GPU plan
+    if (compop_cfg().debug) { // host-memory breakdown of the per-bond GPU plan
         auto mb = [](std::size_t n, std::size_t sz) { return n * sz / 1048576.0; };
         std::size_t op_b = 0;
         for (const OperandHandle& o : p.ops)
             op_b += static_cast<std::size_t>(o.size) * sizeof(double);
         std::fprintf(stderr,
                      "[PLAN] ML=%d MR=%d nterm=%d terms=%.0fMB | g1=%zu(%.0fMB) g2=%zu(%.0fMB) red=%zu(%.0fMB) "
-                     "tps_peak=%.0fMB opdata=%.0fMB | total_U=%d total_V=%d(%.0fMB) chunks=%zu\n",
+                     "tps_peak=%.0fMB opdata=%.0fMB | total_U=%ld total_V=%ld(%.0fMB) chunks=%zu\n",
                      ML,
                      MR,
                      nterm,
@@ -1019,11 +577,11 @@ GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb, const 
                      mb(p.g2.size(), sizeof(GpuCompBsPlan::G2)),
                      p.red.size(),
                      mb(p.red.size(), sizeof(GpuCompBsPlan::Red)),
-                     tps_peak_b / 1048576.0,
+                     st.pass_peak_bytes / 1048576.0,
                      op_b / 1048576.0,
                      p.total_U,
                      p.total_V,
-                     mb(p.total_U + p.total_V, sizeof(double)),
+                     mb(static_cast<std::size_t>(p.total_U + p.total_V), sizeof(double)),
                      p.chunks.size());
     }
     // Plan-stability probe: the matvec plan is a pure function of (terms, Ls, Rs); terms is
@@ -1038,11 +596,11 @@ GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb, const 
             for (const SecRange& s : S)
                 v.push_back({s.q.n, s.q.two_sz, withdim ? s.len : 0});
             std::sort(v.begin(), v.end());
-            std::uint64_t h = 1469598103934665603ull;
+            std::uint64_t hh = 1469598103934665603ull;
             for (const auto& a : v)
                 for (int x : a)
-                    h = (h ^ static_cast<unsigned int>(x)) * 1099511628211ull;
-            return h;
+                    hh = (hh ^ static_cast<unsigned int>(x)) * 1099511628211ull;
+            return hh;
         };
         const std::uint64_t setH = hsec(Ls, false) * 31 + hsec(Rs, false);
         const std::uint64_t dimH = hsec(Ls, true) * 31 + hsec(Rs, true);
@@ -1061,15 +619,6 @@ GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb, const 
                      static_cast<unsigned long long>(setH),
                      static_cast<unsigned long long>(dimH));
     }
-    if (!h.op_tag.empty()) {
-        p.op_tag.assign(p.ops.size(), {-1, -1, -1});
-        for (std::size_t i = 0; i < p.ops.size(); ++i) {
-            const auto it = h.op_tag.find(p.ops[i].host);
-            if (it != h.op_tag.end())
-                p.op_tag[i] = {it->second.origin, it->second.fam, it->second.owned};
-        }
-    }
-    plan_fingerprint_report(p, "u1");
     return p;
 }
 

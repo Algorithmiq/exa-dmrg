@@ -30,14 +30,6 @@ namespace compop {
 struct PlanBudget;
 struct BSBlock; // the identity / parity operators of a block the recipes reference (dotblocks_internal.hpp)
 
-// Where an operand block comes from, for the device-memory attribution: a stored operator of the
-// left or right block, or a dot-extended factor of the sys (L⊗c1) or env (c2⊗R) side. owned: this
-// rank owns the block's key (pair / S-term owner), 0 = a foreign key, −1 = no owner (H).
-struct OpTag {
-    enum Origin : signed char { StoredL = 0, StoredR = 1, SysFac = 2, EnvFac = 3 };
-    signed char origin = 0, fam = 0, owned = -1;
-};
-
 // One µ-term, as a (sys = O^L⊗O^C1 | env = O^C2⊗O^R) factored product. The L/C1 and
 // C2/R internal Jordan-Wigner strings are already baked into the factor operators
 // (the PX/oP factors), so the only remaining sign is the sys|env coupling parity on

@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -511,7 +512,8 @@ void gpu_mv_kern_split(double out[4], long cnt[4]) {
 }
 
 struct GpuCompBs::Impl {
-    int total_psi = 0, total_U = 0, total_V = 0, total_sig = 0;
+    int total_psi = 0, total_sig = 0;
+    long total_U = 0, total_V = 0;
     // Pinned-host copy of the rolling window (config form_cache_bytes). The formed comp-op set is
     // a function of the BOND only — it does not depend on Ψ — so re-forming it inside every apply
     // is repeated work. The first apply keeps each chunk's window in host memory and the later
@@ -602,7 +604,7 @@ struct GpuCompBs::Impl {
     // fg_lo/fg_hi slice the forming GROUP arrays (rolling mode); win_doubles = window prefix to zero.
     struct CExec {
         int rg_lo, rg_hi, g1g_lo, g1g_hi, g2g_lo, g2g_hi;
-        int u_used = 0, v_used = 0; // U/V prefix this chunk actually writes (memset extent)
+        long u_used = 0, v_used = 0; // U/V prefix this chunk actually writes (memset extent)
         int fg_lo = 0, fg_hi = 0;
         long win_doubles = 0;
     };
@@ -631,6 +633,12 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     im.total_U = plan.total_U;
     im.total_V = plan.total_V;
     im.total_sig = plan.total_sig;
+    // The reduction descriptors hold 32-bit offsets into U, V and σ: a longer buffer would wrap
+    // into out-of-bounds device writes.
+    if (plan.total_U > std::numeric_limits<int>::max() || plan.total_V > std::numeric_limits<int>::max())
+        throw std::runtime_error("GpuCompBs: a U/V chunk extent passes the 32-bit offsets of the reduction "
+                                 "descriptors (U "
+                                 + std::to_string(plan.total_U) + ", V " + std::to_string(plan.total_V) + " doubles)");
     // The plan's FP64 GEMM work per apply (every g1/g2 entry is a real GEMM — identity factors
     // never materialize as entries).
     for (const auto& g : plan.g1)
@@ -1377,19 +1385,19 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             std::unordered_map<int, int> gidx; // s_off → local group index (first occurrence)
             std::vector<std::vector<int>> ent; // per group: plan.red indices, original order
             for (int i = lo; i < hi; ++i) {
-                const auto [it, ins] = gidx.emplace(plan.red[i].s_off, static_cast<int>(ent.size()));
+                const auto [it, ins] = gidx.emplace(static_cast<int>(plan.red[i].s_off), static_cast<int>(ent.size()));
                 if (ins)
                     ent.emplace_back();
                 ent[it->second].push_back(i);
             }
             for (const std::vector<int>& g : ent) {
                 const GpuCompBsPlan::Red& r0 = plan.red[g.front()];
-                L.gs.push_back(r0.s_off);
+                L.gs.push_back(static_cast<int>(r0.s_off));
                 L.gl.push_back(r0.rows * r0.cols); // all entries of a group share the σ block dims
                 L.ge0.push_back(static_cast<int>(L.voff.size()));
                 for (int i : g) {
                     const GpuCompBsPlan::Red& r = plan.red[i];
-                    L.voff.push_back(r.from_u ? ~r.v_off : r.v_off); // <0 = U-backed (kernel decode)
+                    L.voff.push_back(static_cast<int>(r.from_u ? ~r.v_off : r.v_off)); // <0 = U-backed (kernel decode)
                     L.zeta.push_back(r.zeta);
                 }
                 L.ge1.push_back(static_cast<int>(L.voff.size()));
@@ -2170,7 +2178,7 @@ void GpuCompBs::audit_apply_() {
                 const GpuCompBsPlan::G1& e = im.aud_g1[static_cast<std::size_t>(i)];
                 if (pos >= e.u_off && pos < e.u_off + static_cast<long>(e.rows) * e.cols) {
                     std::fprintf(stderr,
-                                 "[nan]   U@%ld <- G1 %dx%d k=%d a_off=%d b_op=%d (%c fam %d, operand %s)\n",
+                                 "[nan]   U@%ld <- G1 %dx%d k=%d a_off=%ld b_op=%d (%c fam %d, operand %s)\n",
                                  pos,
                                  e.rows,
                                  e.cols,
@@ -2189,7 +2197,7 @@ void GpuCompBs::audit_apply_() {
             const GpuCompBsPlan::G2& e = im.dbg_g2[static_cast<std::size_t>(i)];
             if (pos >= e.v_off && pos < e.v_off + static_cast<long>(e.rows) * e.cols) {
                 std::fprintf(stderr,
-                             "[nan]   V@%ld <- G2 %dx%d k=%d a_op=%d (%c fam %d, operand %s) b_off=%d from %s\n",
+                             "[nan]   V@%ld <- G2 %dx%d k=%d a_op=%d (%c fam %d, operand %s) b_off=%ld from %s\n",
                              pos,
                              e.rows,
                              e.cols,

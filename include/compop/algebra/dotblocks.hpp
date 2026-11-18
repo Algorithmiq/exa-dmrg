@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <vector>
@@ -171,6 +172,13 @@ struct StackForm {
     std::vector<char> src_stub;     // per source: the host buffer holds only the diagonal
     std::vector<double> W;          // out.size() × src.size(), row-major
 };
+
+// Whether a stack with n_out outputs read by the plan over n_src used sources runs as one GEMM: where
+// its outputs share the sources and it carries enough weights (or work) to outweigh a launch,
+// whatever the block size (a class of many outputs over many sources on one-element blocks is a GEMV
+// that per-entry reductions would walk entry by entry). A stack of one output, or a small one, runs
+// as per-entry reductions. Config::su2_form_stack = 2 sends every stack to the GEMM.
+bool stack_runs_as_gemm(const StackForm& f, std::size_t n_out, std::size_t n_src);
 
 // GPU forming of the complementary S factor list (ENV dot order) — "form intermediates on the
 // fly" (Eq. 24). Same result as the host S factor lists of the matvec build (comp_S_recipe_env

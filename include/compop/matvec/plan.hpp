@@ -18,10 +18,11 @@ namespace compop {
 // CompBatched::apply_bs: per term, stage-1 GEMMs U = op(Ψ_block)·op(O^R_block), stage-2
 // V = op(O^L_block)·U, then ζ-reduction into the canonical σ blocks. Ψ/σ are packed in
 // DotBlockVec canonical order; U/V slots are assigned per (term, sector-pair). All offsets are
-// element offsets into the packed buffers (GPU-ready). Validated on the CPU
+// 64-bit element offsets into the packed buffers, the GEMM dimensions 32-bit. Validated on the CPU
 // (apply_bs_via_plan == apply_bs) before the device executor consumes it.
 struct GpuCompBsPlan {
-    int total_psi = 0, total_U = 0, total_V = 0, total_sig = 0; // packed buffer sizes (doubles)
+    int total_psi = 0, total_sig = 0; // packed Ψ / σ sizes (doubles)
+    long total_U = 0, total_V = 0;    // the reused U / V buffer sizes (doubles)
 
     std::vector<OperandHandle> ops; // deduped operator blocks (host row-major)
     // d_op bytes (doubles) per operator family, for the [BSMEM] diagnostic / VRAM tuning (which
@@ -30,7 +31,7 @@ struct GpuCompBsPlan {
     long op_fam[7] = {0, 0, 0, 0, 0, 0, 0};
     std::unordered_map<const double*, signed char> op_fam_dbg; // audit only: ptr → family
     // Profiling ≥ 3, parallel to ops: (origin, family, owned) of each operand (OpTag in
-    // comp.hpp; origin −1 = untagged) — the executor's [vram-ledger] attribution.
+    // store/operand.hpp; origin −1 = untagged) — the executor's [vram-ledger] attribution.
     std::vector<std::array<signed char, 3>> op_tag;
     // COMPOP_COST_DUMP: (Quad::key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
     std::vector<std::pair<int, double>> key_flops;
@@ -42,11 +43,12 @@ struct GpuCompBsPlan {
     // entry — their stage-2 GEMMs read the packed Ψ directly (G2::b_psi), so b_op is always ≥ 0.
     struct G1 {
         int color, rows, cols, k;
-        int a_off, a_ld;
+        long a_off;
+        int a_ld;
         double sgn;
         int b_op, b_ld;
         bool transB;
-        int u_off;
+        long u_off;
     };
     std::vector<G1> g1;
 
@@ -60,7 +62,7 @@ struct GpuCompBsPlan {
         int color, rows, cols, k;
         int a_op, a_ld;
         bool transA;
-        int b_off, v_off;
+        long b_off, v_off;
         double sgn = 1.0;
         bool b_psi = false;
     };
@@ -70,7 +72,8 @@ struct GpuCompBsPlan {
     // (identity-O^L term — its stage-2 copy is skipped; O^R is non-null there, so the U slot is
     // a real GEMM output, never Ψ-backed).
     struct Red {
-        int v_off, s_off, rows, cols;
+        long v_off, s_off;
+        int rows, cols;
         double zeta;
         bool from_u = false;
     };
@@ -87,8 +90,8 @@ struct GpuCompBsPlan {
     // the window right before this chunk's GEMMs, inside EVERY apply).
     struct Chunk {
         int g1_lo, g1_hi, g2_lo, g2_hi, red_lo, red_hi;
-        int u_used = 0, v_used = 0; // this chunk's U/V extents — the executor zeroes only these
-                                    // prefixes (total_U/total_V is the max, most chunks use less)
+        long u_used = 0, v_used = 0; // this chunk's U/V extents — the executor zeroes only these
+                                     // prefixes (total_U/total_V is the max, most chunks use less)
         long win_doubles = 0;
         int w_lo = 0, w_hi = 0, f_lo = 0, f_hi = 0;
     };

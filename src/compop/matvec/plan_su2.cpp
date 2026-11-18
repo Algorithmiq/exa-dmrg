@@ -15,31 +15,13 @@
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/budget.hpp"
+#include "compop/matvec/compiler.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
 
 namespace compop {
-
-namespace {
-
-// One term's descriptors with U/V offsets local to the term and operator blocks as local ids.
-struct TermPlan {
-    std::vector<GpuCompBsPlan::G1> g1;
-    std::vector<GpuCompBsPlan::G2> g2;
-    std::vector<GpuCompBsPlan::Red> red;
-    std::vector<OperandHandle> ops; // the block's TRUE size (a shell stores only its diagonal)
-    int uloc = 0, vloc = 0;
-};
-
-// Source c of a stacked forming as an operand.
-OperandHandle stack_src(const StackForm& f, int c) {
-    const std::size_t i = static_cast<std::size_t>(c);
-    return {f.src[i], static_cast<long>(f.rows) * f.cols, i < f.src_stub.size() && f.src_stub[i] != 0};
-}
-
-} // namespace
 
 // The U/V budget (doubles per stage buffer): the caller's value, the run's chunk setting, or the
 // adaptive default carved from the free device memory after the operators, Ψ/σ and the Davidson
@@ -67,10 +49,8 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution
 
 SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const Distribution& dist) {
     SU2DevicePlan d;
-    GpuCompBsPlan& p = d.plan;
-    p.psi = psi_layout_su2(h);
-    p.total_psi = p.total_sig = p.psi.total;
-    const std::vector<PsiLayout::Blk>& pbs = p.psi.blk; // li / rj: the L / R coupled entries
+    const PsiLayout layout = psi_layout_su2(h);
+    const std::vector<PsiLayout::Blk>& pbs = layout.blk; // li / rj: the L / R coupled entries
     // (o1, o2) → packed σ offset (−1 outside the layout), as a table
     std::vector<int> sig_off(h.cbL.e.size() * h.cbR.e.size(), -1);
     for (const PsiLayout::Blk& b : pbs)
@@ -100,20 +80,20 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const D
             in_target[static_cast<std::size_t>(a) * nER + b] =
                 in_target_su2(h.cbL.e[static_cast<std::size_t>(a)], h.cbR.e[static_cast<std::size_t>(b)], h.target);
 
-    // PHASE 1: every term's chains, with term-local U/V offsets and operator ids — independent
-    // per term, so built in parallel (the recoupling tables are thread-local memos).
-    std::vector<TermPlan> tps(h.terms.size());
+    // The units are the terms in list order; another rank's term has no chains (this plan's σ is a
+    // partial). A term's chains are independent of the others' (the recoupling tables are
+    // thread-local memos).
     const int rank = dist.rank();
-    const int nterms = static_cast<int>(h.terms.size());
-#pragma omp parallel for schedule(dynamic, 4)
-    for (int tix = 0; tix < nterms; ++tix) {
+    UnitSource src;
+    src.layout = &layout;
+    src.count = static_cast<long>(h.terms.size());
+    src.expand = [&](long tix, UnitChains& tp) {
         const std::size_t ti = static_cast<std::size_t>(tix);
         if (h.terms[ti].owner != rank)
-            continue; // another rank's term: this plan's σ is a partial
+            return;
         SU2Term t = h.terms[ti];
         if (!t.OL && !t.OR)
             t.OL = &d.identity_L; // an explicit operand: the plan has no Ψ → σ copy
-        TermPlan& tp = tps[ti];
         std::unordered_map<const DenseMatrix*, int> lop;
         auto opid = [&](const EffBlock& b) {
             auto it = lop.find(b.m);
@@ -128,11 +108,11 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const D
         const std::vector<EffBlock> BR = effective_blocks_su2(t, false, h.Rsecs);
         int lidx = -1; // index of the current L block in BL (part of the V slot key)
         // stage-1 slots: (Ψ block, output R block sector) → local U offset, ~Ψ offset when Ψ-backed
-        std::map<std::pair<int, int>, int> uslot;
+        std::map<std::pair<int, int>, long> uslot;
         // stage-2 slots: one per PRODUCT op(L block) · U slot — every output entry pair the chain
         // reaches reads the same product, weighted on its own reduction
-        std::map<std::pair<int, int>, int> vslot; // (L block index, U slot) → local V offset
-        std::map<int, int> colorU, colorV;
+        std::map<std::pair<int, long>, long> vslot; // (L block index, U slot) → local V offset
+        std::map<long, int> colorU, colorV;
         for (int pi = 0; pi < static_cast<int>(pbs.size()); ++pi) {
             const PsiLayout::Blk& pb = pbs[static_cast<std::size_t>(pi)];
             const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pb.li)];
@@ -157,12 +137,12 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const D
                             if (w == 0.0)
                                 continue;
                             // stage 1 (once per (Ψ block, R block)): U = Ψ · op(R)
-                            int u;
+                            long u;
                             auto ui = uslot.find({pi, R.bra});
                             if (ui != uslot.end())
                                 u = ui->second;
                             else if (!R.m) {
-                                u = ~pb.off; // identity R: stage 2 reads the packed Ψ block
+                                u = ~static_cast<long>(pb.off); // identity R: stage 2 reads the packed Ψ block
                                 uslot[{pi, R.bra}] = u;
                             }
                             else {
@@ -175,7 +155,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const D
                                     {colorU[u]++, rows, colsU, kR, pb.off, kR, 1.0, opid(R), R.cols, !R.tr, u});
                             }
                             const bool upsi = u < 0;
-                            const int boff = upsi ? ~u : u;
+                            const long boff = upsi ? ~u : u;
                             const int soff = sig_off[static_cast<std::size_t>(o1i) * nER + o2i];
                             if (!L.m) {
                                 // identity L: the reduction reads the stage-1 slot (never Ψ-backed —
@@ -184,8 +164,8 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const D
                                 continue;
                             }
                             // stage 2 (once per product): V = op(L) · U; then σ(o1, o2) += w · V
-                            const std::pair<int, int> vkey{lidx, u};
-                            int v;
+                            const std::pair<int, long> vkey{lidx, u};
+                            long v;
                             auto vi = vslot.find(vkey);
                             if (vi != vslot.end())
                                 v = vi->second;
@@ -202,156 +182,21 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const D
                 }
             }
         }
-    }
+    };
 
-    // PHASE 2: the global operator table (deduplicated by block), the U/V budget, and the
-    // sequential merge into chunks whose reused U/V extents stay within it.
-    std::unordered_map<const double*, int> gop;
-    auto global_op = [&](const OperandHandle& oh) {
-        auto it = gop.find(oh.host);
-        if (it != gop.end())
-            return it->second;
-        const int id = static_cast<int>(p.ops.size());
-        p.ops.push_back(oh);
-        gop.emplace(oh.host, id);
-        return id;
-    };
-    std::vector<std::vector<int>> gmap(tps.size());
-    for (std::size_t ti = 0; ti < tps.size(); ++ti)
-        for (std::size_t i = 0; i < tps[ti].ops.size(); ++i)
-            gmap[ti].push_back(global_op(tps[ti].ops[i]));
-    p.op_formed.assign(p.ops.size(), 0);
-    // Stacked forming: the rows whose shell block a term reads (the others are never formed) and
-    // the sources those rows weigh, uploaded as ordinary operands. A stack runs as a GEMM where its
-    // outputs share the sources and it carries enough weights (or work) to outweigh a launch —
-    // whatever the block size: a class of many outputs over many sources on one-element blocks is
-    // a GEMV that the per-entry reductions would walk entry by entry. A stack of one output, or a
-    // small one, goes to the per-entry reductions (one grouped launch for all of them).
-    // Config::su2_form_stack = 2 sends every stack to the GEMM path.
-    if (!h.stacks.empty()) {
-        constexpr double kStackGemmMinFlop = 1e6;
-        constexpr std::size_t kStackGemmMinWeights = 4096;
-        const bool all_gemm = compop_cfg().su2_form_stack >= 2;
-        const int n0 = static_cast<int>(p.ops.size());
-        std::unordered_map<const double*, int> opi; // the operand blocks the terms read
-        for (int i = 0; i < n0; ++i)
-            opi.emplace(p.ops[static_cast<std::size_t>(i)].host, i);
-        for (const StackForm& f : h.stacks) {
-            const std::size_t ns = f.src.size();
-            std::vector<int> rows, rop; // kept rows and their operand index
-            for (std::size_t g = 0; g < f.out.size(); ++g) {
-                const auto it = opi.find(f.out[g]);
-                if (it == opi.end())
-                    continue;
-                rows.push_back(static_cast<int>(g));
-                rop.push_back(it->second);
-            }
-            if (rows.empty())
-                continue;
-            std::vector<char> used(ns, 0);
-            for (int g : rows)
-                for (std::size_t c = 0; c < ns; ++c)
-                    used[c] = used[c] || f.W[static_cast<std::size_t>(g) * ns + c] != 0.0;
-            std::vector<int> cols;
-            for (std::size_t c = 0; c < ns; ++c)
-                if (used[c])
-                    cols.push_back(static_cast<int>(c));
-            const double flop = 2.0 * f.rows * f.cols * static_cast<double>(rows.size()) * cols.size();
-            if (!all_gemm
-                && (rows.size() < 2
-                    || (flop < kStackGemmMinFlop && rows.size() * cols.size() < kStackGemmMinWeights))) {
-                for (std::size_t r = 0; r < rows.size(); ++r) { // contiguous per formed block, as the executor requires
-                    const int g = rows[r], op = rop[r];
-                    p.op_formed[static_cast<std::size_t>(op)] = 1;
-                    for (int c : cols) {
-                        const double w = f.W[static_cast<std::size_t>(g) * ns + static_cast<std::size_t>(c)];
-                        if (w != 0.0)
-                            p.form.push_back({op,
-                                              global_op(stack_src(f, c)),
-                                              w,
-                                              f.tr[static_cast<std::size_t>(c)] ? 1 : 0,
-                                              f.rows,
-                                              f.cols});
-                    }
-                }
-                continue;
-            }
-            GpuCompBsPlan::SForm sf;
-            sf.rows = f.rows;
-            sf.cols = f.cols;
-            for (int op : rop) {
-                p.op_formed[static_cast<std::size_t>(op)] = 1;
-                sf.out_op.push_back(op);
-            }
-            for (int c : cols) {
-                sf.src_op.push_back(global_op(stack_src(f, c)));
-                sf.src_tr.push_back(f.tr[static_cast<std::size_t>(c)]);
-            }
-            sf.W.reserve(rows.size() * cols.size());
-            for (int g : rows)
-                for (int c : cols)
-                    sf.W.push_back(f.W[static_cast<std::size_t>(g) * ns + static_cast<std::size_t>(c)]);
-            p.sform.push_back(std::move(sf));
-        }
-        p.op_formed.resize(p.ops.size(), 0);
-        p.form_resident = true;
-    }
-    const long budget = uv_budget(p);
-    int uoff = 0, voff = 0, g1lo = 0, g2lo = 0, redlo = 0;
-    auto close_chunk = [&] {
-        GpuCompBsPlan::Chunk ck{g1lo,
-                                static_cast<int>(p.g1.size()),
-                                g2lo,
-                                static_cast<int>(p.g2.size()),
-                                redlo,
-                                static_cast<int>(p.red.size())};
-        ck.u_used = uoff;
-        ck.v_used = voff;
-        p.chunks.push_back(ck);
-        g1lo = static_cast<int>(p.g1.size());
-        g2lo = static_cast<int>(p.g2.size());
-        redlo = static_cast<int>(p.red.size());
-        p.total_U = std::max(p.total_U, uoff);
-        p.total_V = std::max(p.total_V, voff);
-        uoff = voff = 0;
-    };
-    for (std::size_t ti = 0; ti < tps.size(); ++ti) {
-        const TermPlan& tp = tps[ti];
-        if (tp.g1.empty() && tp.g2.empty() && tp.red.empty())
-            continue;
-        // open = holds any entry (identity-R terms write no U, see the Abelian plan)
-        const bool open = static_cast<int>(p.g1.size()) > g1lo || static_cast<int>(p.g2.size()) > g2lo
-                          || static_cast<int>(p.red.size()) > redlo;
-        if (open && (uoff + tp.uloc > budget || voff + tp.vloc > budget))
-            close_chunk();
-        if (static_cast<long long>(uoff) + tp.uloc > std::numeric_limits<int>::max()
-            || static_cast<long long>(voff) + tp.vloc > std::numeric_limits<int>::max())
-            throw std::runtime_error("su2 plan: a U/V chunk extent passes the 32-bit offset limit");
-        const int bU = uoff, bV = voff;
-        uoff += tp.uloc;
-        voff += tp.vloc;
-        const std::vector<int>& gm = gmap[ti];
-        for (GpuCompBsPlan::G1 e : tp.g1) {
-            e.u_off += bU;
-            e.b_op = gm[static_cast<std::size_t>(e.b_op)];
-            p.g1.push_back(e);
-        }
-        for (GpuCompBsPlan::G2 e : tp.g2) {
-            if (!e.b_psi)
-                e.b_off += bU;
-            e.v_off += bV;
-            e.a_op = gm[static_cast<std::size_t>(e.a_op)];
-            p.g2.push_back(e);
-        }
-        for (GpuCompBsPlan::Red e : tp.red) {
-            e.v_off += e.from_u ? bU : bV;
-            p.red.push_back(e);
-        }
-    }
-    if (g1lo < static_cast<int>(p.g1.size()) || g2lo < static_cast<int>(p.g2.size())
-        || redlo < static_cast<int>(p.red.size()))
-        close_chunk();
-    plan_fingerprint_report(p, "su2");
+    // Pointer dedup over the whole term list at once, then the stacked forming of the shell blocks
+    // the terms read, then the U/V budget from the complete operand table; a term without chains
+    // takes no part in the chunking.
+    CompilePolicy pol;
+    pol.dedup = CompilePolicy::Dedup::Pointer;
+    pol.skip_empty = true;
+    pol.grain = 4;
+    pol.name = "su2";
+    FormingSet forming;
+    forming.stacks = &h.stacks;
+    PlanBudget pb;
+    pb.uv = uv_budget;
+    d.plan = PlanCompiler(pol, CompileOperands{}, forming).compile(src, pb);
     return d;
 }
 

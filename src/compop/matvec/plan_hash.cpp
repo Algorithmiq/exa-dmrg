@@ -12,7 +12,8 @@ namespace compop {
 
 namespace {
 
-// FNV-1a over the field values (never over struct bytes, whose padding is undefined).
+// FNV-1a over the field values as 64-bit integers (never over struct bytes, whose padding is
+// undefined), so the hash does not depend on the width a field is stored in.
 struct Fnv {
     std::uint64_t h = 1469598103934665603ull;
     void u(std::uint64_t x) {
@@ -94,18 +95,18 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
     }
     f.i(static_cast<long long>(p.chunks.size()));
     for (const GpuCompBsPlan::Chunk& c : p.chunks) {
-        for (int x : {c.g1_lo,
-                      c.g1_hi,
-                      c.g2_lo,
-                      c.g2_hi,
-                      c.red_lo,
-                      c.red_hi,
-                      c.u_used,
-                      c.v_used,
-                      c.w_lo,
-                      c.w_hi,
-                      c.f_lo,
-                      c.f_hi})
+        for (long long x : {static_cast<long long>(c.g1_lo),
+                            static_cast<long long>(c.g1_hi),
+                            static_cast<long long>(c.g2_lo),
+                            static_cast<long long>(c.g2_hi),
+                            static_cast<long long>(c.red_lo),
+                            static_cast<long long>(c.red_hi),
+                            static_cast<long long>(c.u_used),
+                            static_cast<long long>(c.v_used),
+                            static_cast<long long>(c.w_lo),
+                            static_cast<long long>(c.w_hi),
+                            static_cast<long long>(c.f_lo),
+                            static_cast<long long>(c.f_hi)})
             f.i(x);
         f.i(c.win_doubles);
     }

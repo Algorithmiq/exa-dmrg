@@ -173,9 +173,9 @@ PlanBudget plan_budget(const OperandCensus& c,
         b.report.tight_budget = budget;
         b.report.free_b = freeB;
     }
-    // INT-SAFETY CLAMP (applies to all three budget sources): uoff/voff, total_U/total_V and the
-    // g1/g2 u_off/v_off descriptors are all 32-bit, so one chunk's buffer must stay below 2^31
-    // doubles — cap at 1<<30 doubles (8.6 GB/buffer), more than any bond needs.
+    // INT-SAFETY CLAMP (applies to all three budget sources): the executor's reduction descriptors
+    // hold 32-bit U/V offsets, so one chunk's buffer must stay below 2^31 doubles — cap at 1<<30
+    // doubles (8.6 GB/buffer), more than any bond needs.
     constexpr long kMaxChunkDoubles = 1L << 30;
     b.report.clamped = budget > kMaxChunkDoubles;
     if (b.report.clamped)
