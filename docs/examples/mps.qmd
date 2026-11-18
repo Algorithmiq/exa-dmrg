@@ -18,12 +18,11 @@ empty / α / β / doubly, one row per determinant, plus a coefficient each. An S
 (Dice, Arrow), an internal CISD and a hand-written guess are the same object from here on, so
 they share every line of code below this point — and therefore every test.
 
-**Isometries** are the engine's exchange form: one truncation matrix per site, sites $1..K-2$,
-in the layout `Dmrg.trial_mps()` consumes and `Dmrg.export_isometries()` emits. They are a change
-of basis, and a detail of the binding rather than a currency — everything above passes an `Mps`,
-and `isometries()` is called at the one call that needs the triples. They also carry no record of
-the orbital order they were built under, which is why `ci_guess` takes an `Mps` and refuses raw
-triples.
+**Isometries** are an isometry chain: one truncation per site, sites $1..K-2$, as the state dict
+`Dmrg.trial_mps()` consumes and `Dmrg.export_isometries()` emits. They are a change of basis, and a
+detail of the binding rather than a currency — everything above passes an `Mps`, and
+`isometries()` is called at the one call that needs the chain. A raw chain need not record the
+orbital order it was built under, which is why `ci_guess` takes an `Mps` and refuses raw chains.
 
 **A state** is a wavefunction — every site present, the amplitudes included. `to_fcivec()` and
 `amplitude()` work on one.

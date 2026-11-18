@@ -318,8 +318,8 @@ list:
 | a dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
 | an `Mps` | `Mps.load(path)`, `solver.export_state()`, or `Mps.from_isometries(drv.export_isometries(), norb)` |
 
-Raw `(C, block_qn, kept_qn)` triples are **not** accepted, and passing them raises pointing at
-`Mps.from_isometries`. They carry no record of the orbital order they were built under, so one
+A raw isometry chain (a state dict) is **not** accepted, and passing one raises pointing at
+`Mps.from_isometries`. It need not record the orbital order it was built under, so one
 exported from a `reorder`ed run describes a different orbital at every site while every dimension
 still lines up. `Mps` carries the order (`mps.order`), and the solver warns only when it actually
 disagrees with the run's.

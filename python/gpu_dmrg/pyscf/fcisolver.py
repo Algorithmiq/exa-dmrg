@@ -704,7 +704,7 @@ class DMRGCI(lib.StreamObject):
             if order is not None and trial.order != order:
                 # A guess is taken in site order and never permuted, so one built under a
                 # different `reorder` describes a different orbital at every site. The engine
-                # sees only dimensions, which still line up.
+                # refuses a recorded order that differs; an unrecorded one it cannot see.
                 log.warn(
                     "ci_guess: the Mps given is used as given, but reorder=%r permuted the "
                     "orbitals for this run and its own order is %s. Every site now "

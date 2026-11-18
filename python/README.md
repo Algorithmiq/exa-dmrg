@@ -906,15 +906,17 @@ the padding as zeros at the tail of a bond.
 
 **Overlaps run in the engine, not here.** `drv.overlap(a, b)` takes two runs, two stored states or
 one of each, and contracts them on the engine's own block-sparse form: a run is read in place (its
-isometries and centre, from the pager under OOC), a stored state is copied in once through
-`Mps.export_state()`, and nothing is densified. It runs on the session's GPU when there is one.
-`mps.overlap(other)` is the same call without a session. The typical use is a lower bond dimension
-against a higher one:
+isometries and centre, from the pager under OOC), a stored state goes in as its state dict
+(`Mps.export_state()`), copied in once, and nothing is densified. It runs on the session's GPU when
+there is one. `mps.overlap(other)` is the same call without a session, and takes an `Mps` or a run.
+A spin-adapted run is read as the U(1) state of its 2Sz = 2S member. The typical use is a lower bond
+dimension against a higher one:
 
 ```python
 lo = Mps.load('d500.mps.npz')
 drv.compute(max_bond=1200, n_sweeps=20)
-drv.overlap(lo, drv)                          # signed and not normalized; both are normalized here
+drv.overlap(lo.export_state(), drv)          # signed and not normalized; both are normalized here
+lo.overlap(drv)                               # the same
 ```
 
 Different `(N, 2Sz)` gives 0. Different orbital counts raise, and so do two recorded orbital orders
