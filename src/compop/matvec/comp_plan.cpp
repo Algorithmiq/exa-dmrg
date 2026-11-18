@@ -16,6 +16,7 @@
 #include "compop/matvec/budget.hpp"
 #include "compop/matvec/compiler.hpp"
 #include "compop/memory/run_memory.hpp"
+#include "compop/solver/davidson.hpp"
 #include "compop/store/operand.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp" // compop_cfg — plan/chunking tuning knobs
@@ -124,7 +125,9 @@ PlanBudget U1Matvec::plan_budget_for(bool tight, long n) const {
     PlanRequest req;
     req.tight = tight;
     req.device_davidson = device() && !compop_cfg().host_davidson;
-    req.dav_maxdim = dav_maxdim_cfg();
+    req.dav_maxdim = std::max(dav_maxdim_cfg(), dav_min_subspace(roots()));
+    req.roots = roots();
+    req.cols = columns();
     req.chunk_budget = chunk_budget_;
     req.ranks = compop_mpi().size;
     const RunContext* run = current_run();
@@ -157,8 +160,8 @@ MatvecPlan U1Matvec::make_device_plan(bool tight) const {
         throw std::logic_error("U1Matvec: the plan of a bond that was not built");
     ex_->prepare();
     PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
-    if (columns() > 1) // U and V are held once per column
-        pb.uv_budget = std::max(1L, pb.uv_budget / columns());
+    if (roots() > 1) // U and V are held once per column
+        pb.uv_budget = std::max(1L, pb.uv_budget / roots());
     prepare_matvec_residency(pb);
     MatvecPlan p = compile_plan(pb);
     p.released_bytes = pb.released;

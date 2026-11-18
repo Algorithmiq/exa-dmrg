@@ -683,7 +683,12 @@ double Su2Ops::solve_root(int /*b*/, DotBlockVec& psi) {
     SU2Matvec mv(h, dist_);
     const DotBlockVec diag = mv.diagonal();
     if (ctx_.mem.bond_forecast() == &forecast_)
-        forecast_davidson(std::max(ctx_.cfg.dav_maxdim, 8), static_cast<int>(diag.stored()), dist_.size(), forecast_);
+        forecast_davidson(std::max(ctx_.cfg.dav_maxdim, dav_min_subspace(nroots())),
+                          static_cast<int>(diag.stored()),
+                          dist_.size(),
+                          forecast_,
+                          nroots(),
+                          nroots());
     psi = transported.empty() ? canonical_psi_su2(h) : match_structure(transported, canonical_psi_su2(h));
     if (psi.empty()) // the target sector is unreachable at this bond: the sentinel, no solve
         return 1e18;

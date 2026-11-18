@@ -114,6 +114,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     const std::vector<double> weights = run_weights(opts);
     if (weights.size() > 1)
         throw std::invalid_argument("run_dmrg: nroots > 1 needs the block Davidson, which this build does not have");
+    mem_report_roots(static_cast<int>(weights.size()));
     const bool use_gpu = ctx.dev.gpu;
     // The spin-adapted run: the same sweeps over the coupled-basis pieces (ops_su2.hpp), with its
     // own warm-up seed and reports (su2_report.hpp); the observables see every bond uncoupled. Its
@@ -263,6 +264,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         fi.cfg = &ctx.cfg;
         fi.K = K;
         fi.target = SZ(n_elec, two_sz);
+        fi.nroots = static_cast<int>(weights.size());
         fi.np = ctx.comm.size;
         fi.ooc = store.ooc_on();
         fi.ab_offload = store.ab_off();

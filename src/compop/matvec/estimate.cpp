@@ -65,6 +65,11 @@ SolveAgreement solve_figures(const MatvecPlan& p, const MatvecDevice& d) {
     a.v[SolveAgreement::Rows] = static_cast<double>(p.total_psi);
     a.v[SolveAgreement::NegFree] = -free;
     a.v[SolveAgreement::NegFreeRelease] = -(free + static_cast<double>(region));
+    // what one column fewer frees: Ψ, σ, U and V of one column
+    a.v[SolveAgreement::NegColumn] =
+        -static_cast<double>((static_cast<std::size_t>(p.total_psi) + static_cast<std::size_t>(p.total_sig)
+                              + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V))
+                             * sizeof(double));
     return a;
 }
 

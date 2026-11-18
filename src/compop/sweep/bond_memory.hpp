@@ -48,8 +48,9 @@ void forecast_bond_blocks(const Config& cfg,
                           const BondBlocksIn& in,
                           MemForecast& f);
 
-// The Davidson's subspace of up to `maxdim` columns over Ψ of n doubles.
-void forecast_davidson(int maxdim, int n, int np, MemForecast& f);
+// The Davidson's subspace of up to `maxdim` columns over Ψ of n doubles, k roots and kcap columns
+// per apply.
+void forecast_davidson(int maxdim, int n, int np, MemForecast& f, int k = 1, int kcap = 1);
 
 // The grow of X into Y over `ext` (the orbitals outside Y): the outgoing stash, the grow's
 // context, its executor pool and its slab scratch.
@@ -104,6 +105,6 @@ void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, Mem
 
 // Host memory of a bond: the process's resident memory at the run's start, the blocks the bond
 // holds in host memory and the Ψ-sized vectors of the solve.
-void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f);
+void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f, int k = 1);
 
 } // namespace compop

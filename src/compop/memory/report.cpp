@@ -292,6 +292,14 @@ void mem_report_capacity(const Capacity& c) {
     std::fflush(g_file);
 }
 
+void mem_report_roots(int k) {
+    if (!g_file || k <= 1)
+        return;
+    const Pending p{true, -1, -1, "-"};
+    line(p, "run", "solve", "roots", -1, static_cast<long long>(k));
+    std::fflush(g_file);
+}
+
 bool mem_phase_of_rss_path(const std::string& path, MemPhase* phase) {
     std::string outer;
     std::size_t at = 0;

@@ -128,9 +128,13 @@ void forecast_bond_blocks(const Config& cfg,
           MemFigure::Cap);
 }
 
-void forecast_davidson(int maxdim, int n, int np, MemForecast& f) {
+void forecast_davidson(int maxdim, int n, int np, MemForecast& f, int k, int kcap) {
     f.drop(MemTag::Davidson);
-    f.add(MemTag::Davidson, dav_peak_bytes(maxdim, n, np), MemPhase::Davidson, MemPhase::Davidson, MemFigure::Cap);
+    f.add(MemTag::Davidson,
+          dav_peak_bytes(maxdim, n, np, k, kcap),
+          MemPhase::Davidson,
+          MemPhase::Davidson,
+          MemFigure::Cap);
 }
 
 void forecast_grow(const BlockShape& X,
@@ -217,11 +221,15 @@ void forecast_su2_grow(std::size_t source, std::size_t extra, long grow_res, Mem
           MemFigure::Cap);
 }
 
-void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f) {
+void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f, int k) {
     f.add_named(MemSpace::Host, "process", base, MemPhase::Hydrate, MemPhase::Predict);
     f.add_named(MemSpace::Host, "blocks", blocks, MemPhase::Hydrate, MemPhase::Predict);
-    // the guess, the diagonal, the state and the residual of the solve
-    f.add_named(MemSpace::Host, "psi", 4 * psi * kD, MemPhase::Davidson, MemPhase::Predict);
+    // the guesses, the diagonal, the states and the residual of the solve
+    f.add_named(MemSpace::Host,
+                "psi",
+                (2 * static_cast<std::size_t>(k) + 2) * psi * kD,
+                MemPhase::Davidson,
+                MemPhase::Predict);
     f.set_host_complete(true);
 }
 

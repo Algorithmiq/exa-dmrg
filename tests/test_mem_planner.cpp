@@ -321,6 +321,43 @@ void agreed_plans() {
     CHECK(plan_pq_need_bytes(1000, 10, 20, 4, 30) == 480 + 120 + (std::size_t{512} << 20));
 }
 
+// The Davidson of several roots: one root keeps the old figures, and the second agreement takes the
+// most columns per apply with which the minimum subspace of k roots fits, then the cre/des region,
+// then one column.
+void root_plans() {
+    const int n = 1000003, np = 4;
+    const std::size_t nl = dav_slice_len(n, np), full = 2 * nl * np;
+    CHECK(dav_working_bytes(8, n, np) == ((2 * 8 + 6) * nl + full) * 8 + kDavVramMarginBytes);
+    CHECK(dav_device_bytes(40, n, np) == ((2 * 40 + 4) * nl + 40 + 40 * 40 + full) * 8);
+    CHECK(dav_working_bytes(30, n, np, 10, 10) == ((60 + 33) * nl + 10 * full) * 8 + kDavVramMarginBytes);
+    CHECK(dav_device_bytes(40, n, np, 10, 3) == ((80 + 31) * nl + 400 + 1600 + 3 * full) * 8);
+    CHECK(dav_peak_bytes(40, n, np) >= dav_device_bytes(40, n, np));
+    CHECK(dav_peak_bytes(40, n, np, 10, 10) >= dav_device_bytes(40, n, np, 10, 10));
+    CHECK(dav_min_subspace(1) == kDavMinSubspace && dav_min_subspace(2) == 8 && dav_min_subspace(10) == 30);
+    CHECK(dav_fit_dim(dav_working_bytes(30, n, np, 10, 4), n, np, 10, 4) == 30);
+    const int k = 10;
+    const auto agreement = [&](std::size_t free, std::size_t release, std::size_t column) {
+        SolveAgreement a;
+        a.v[SolveAgreement::Rows] = n;
+        a.v[SolveAgreement::NegFree] = -static_cast<double>(free);
+        a.v[SolveAgreement::NegFreeRelease] = -static_cast<double>(release);
+        a.v[SolveAgreement::NegColumn] = -static_cast<double>(column);
+        return a;
+    };
+    const PlannerKnobs kn;
+    const std::size_t col = std::size_t{64} << 20, small = std::size_t{1} << 20;
+    const std::size_t need10 = dav_working_bytes(30, n, np, k, 10), need4 = dav_working_bytes(30, n, np, k, 4);
+    SolvePlan p = plan_solve(agreement(need10, need10, col), k, np, kn); // k columns fit
+    CHECK(p.kcap == 10 && !p.release_cd && p.dav_free == need10);
+    const std::size_t f4 = need4 - 6 * col; // four columns fit once six free their bytes
+    p = plan_solve(agreement(f4, f4, col), k, np, kn);
+    CHECK(p.kcap == 4 && !p.release_cd && p.dav_free == need4);
+    p = plan_solve(agreement(0, need10, small), k, np, kn); // no column count fits; the region does
+    CHECK(p.kcap == 10 && p.release_cd && p.rehydrate);
+    p = plan_solve(agreement(0, 0, small), k, np, kn); // nothing fits: one column, the host Davidson
+    CHECK(p.kcap == 1 && !p.release_cd);
+}
+
 } // namespace
 
 int main() {
@@ -329,6 +366,7 @@ int main() {
     live_sets();
     single_rules();
     agreed_plans();
+    root_plans();
     compop_cfg_set(Config{});
     return dmrg_test::summary();
 }

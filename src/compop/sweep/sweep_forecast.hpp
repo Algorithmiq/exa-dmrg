@@ -25,6 +25,7 @@ struct SweepForecastIn {
     const Config* cfg = nullptr;
     int K = 0;
     SZ target;
+    int nroots = 1; // the roots of the run
     int np = 1;
     bool ooc = false, ab_offload = false, cd_device = false;
     Capacity cap;              // this rank's capacities, reduced over the ranks

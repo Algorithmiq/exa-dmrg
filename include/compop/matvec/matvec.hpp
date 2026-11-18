@@ -38,9 +38,13 @@ public:
     // The host matvec can read this rank's operands (a device-resident operator has no host values).
     virtual bool host_capable() const { return true; }
 
-    // The columns one device apply takes, the roots of a block solve (1 unless set): the plan is
-    // compiled with the U/V budget divided by it and the executor holds Ψ, σ, U and V that many
-    // times. A change drops the device plan and executor.
+    // The roots of a block solve (1 unless set): the device plan reserves their Davidson and is
+    // compiled with the U/V budget divided by them, and one apply takes as many columns. A change
+    // drops the device plan and executor.
+    void set_roots(int k);
+    int roots() const { return roots_; }
+    // The columns one device apply takes, at most the roots: the executor holds Ψ, σ, U and V that
+    // many times. A change drops the executor; the plan stays.
     void set_columns(int kcap);
     int columns() const { return cols_; }
     // Run on the device: the device plan and executor serve apply.
@@ -77,7 +81,7 @@ private:
     const MatvecDevice& device_estimate();
 
     bool device_ = false, host_ = false;
-    int cols_ = 1;
+    int roots_ = 1, cols_ = 1;
     std::unique_ptr<MatvecPlan> plan_, host_plan_;
     std::unique_ptr<MatvecDevice> estimate_;
     std::unique_ptr<GpuExecutor> exec_;

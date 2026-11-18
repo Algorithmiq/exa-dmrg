@@ -17,10 +17,20 @@ namespace compop {
 Matvec::Matvec() = default;
 Matvec::~Matvec() = default;
 
-void Matvec::set_columns(int kcap) {
-    kcap = kcap < 1 ? 1 : kcap;
-    if (kcap != cols_)
+void Matvec::set_roots(int k) {
+    k = k < 1 ? 1 : k;
+    if (k != roots_)
         drop_device();
+    roots_ = k;
+    cols_ = k;
+}
+
+void Matvec::set_columns(int kcap) {
+    kcap = kcap < 1 ? 1 : (kcap > roots_ ? roots_ : kcap);
+    if (kcap != cols_) {
+        exec_.reset();
+        estimate_.reset();
+    }
     cols_ = kcap;
 }
 

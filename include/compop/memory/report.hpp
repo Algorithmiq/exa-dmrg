@@ -37,6 +37,8 @@ constexpr int kScratchKinds = 5;
 void mem_report_disk(int sweep, bool fwd, const std::size_t (&bytes)[kScratchKinds]);
 // The run's capacities.
 void mem_report_capacity(const Capacity& c);
+// The run's roots (a record only for more than one).
+void mem_report_roots(int k);
 
 // The bond phase a host-memory phase path of the sampler (util/rssmark.hpp, "plan>build/formPQ")
 // belongs to; false for a path outside the bond phases (the run's teardown, a pass's finish).

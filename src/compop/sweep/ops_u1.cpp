@@ -169,7 +169,8 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
                 add_block(store_.shape('R', i), 'R', i);
             }
         }
-        forecast_host(ctx_.mem.host_base(), blocks, estimate_psi_doubles(L, R, SZ(n_elec_, two_sz_)), forecast_);
+        forecast_host(
+            ctx_.mem.host_base(), blocks, estimate_psi_doubles(L, R, SZ(n_elec_, two_sz_)), forecast_, nroots());
     }
     if (!use_gpu_ || frozen_)
         return;
@@ -703,10 +704,12 @@ double U1Ops::solve_root(int b, DotBlockVec& psi) {
         rss_phase_push("davidson"); // diagonal + Krylov solve (the device plan build lands inside)
         DotBlockVec dvDiag = plan.diagonal();
         if (use_gpu_)
-            forecast_davidson(std::max(ctx_.cfg.dav_maxdim, 8),
+            forecast_davidson(std::max(ctx_.cfg.dav_maxdim, dav_min_subspace(nroots())),
                               static_cast<int>(dvDiag.stored()),
                               ctx_.comm.size,
-                              forecast_);
+                              forecast_,
+                              nroots(),
+                              nroots());
         // Multi-rank: the diagonal is term-sliced like the matvec; the bond solve completes it. Its
         // block structure is rank-uniform already, so canonicalizing the guess needs no completion.
         if (rss_trace)

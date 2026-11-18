@@ -40,6 +40,8 @@ struct PlanRequest {
     bool tight = false;           // an executor did not fit: rolling forming, U/V from the VRAM free now
     bool device_davidson = false; // reserve the device Davidson's subspace
     int dav_maxdim = 8;
+    int roots = 1;         // the roots the Davidson solves for
+    int cols = 1;          // the columns one apply takes (Ψ and σ held that many times)
     long chunk_budget = 0; // the caller's U/V budget (doubles); <= 0: none
     int ranks = 1;
     bool may_arm_cd = true; // the cre/des region may be armed for release (the ranks agreed the grow re-hydrates)

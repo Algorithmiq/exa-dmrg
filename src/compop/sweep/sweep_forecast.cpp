@@ -96,16 +96,20 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     const std::size_t psi = estimate_psi_doubles(L, R, in.target);
     MatvecDevice md;
     md.op = op.formed + op.upload;
-    md.work = 2 * psi + 2 * (std::size_t{16} << 20);
+    const int k = std::max(in.nroots, 1);
+    const std::size_t kk = static_cast<std::size_t>(k);
+    md.work = 2 * psi * kk + 2 * (std::size_t{16} << 20);
     forecast_matvec(md, f);
-    const int dav_dim = cfg.dav_reserve_dim > 0   ? std::min(cfg.dav_maxdim, cfg.dav_reserve_dim)
-                        : cfg.dav_reserve_dim < 0 ? std::min(cfg.dav_maxdim, kDavMinSubspace)
-                                                  : cfg.dav_maxdim;
+    const int min_dim = dav_min_subspace(k);
+    const int maxdim = k > 1 ? std::max(cfg.dav_maxdim, min_dim) : cfg.dav_maxdim;
+    const int dav_dim = cfg.dav_reserve_dim > 0   ? std::min(maxdim, std::max(cfg.dav_reserve_dim, k > 1 ? min_dim : 0))
+                        : cfg.dav_reserve_dim < 0 ? std::min(maxdim, min_dim)
+                                                  : maxdim;
     { // the working subspace as dav_working_bytes counts it, over a Ψ that may pass 32 bits here
         const std::size_t nl = (psi + static_cast<std::size_t>(np) - 1) / static_cast<std::size_t>(np);
-        const std::size_t full = np <= 1 ? 0 : 2 * nl * static_cast<std::size_t>(np);
+        const std::size_t full = np <= 1 ? 0 : 2 * kk * nl * static_cast<std::size_t>(np);
         f.add(MemTag::Davidson,
-              ((2 * static_cast<std::size_t>(dav_dim) + 6) * nl + full) * kD + kDavVramMarginBytes,
+              ((2 * static_cast<std::size_t>(dav_dim) + 3 * kk + 3) * nl + full) * kD + kDavVramMarginBytes,
               MemPhase::Davidson,
               MemPhase::Davidson,
               MemFigure::Bound);
@@ -142,7 +146,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
             add_block(in.R[static_cast<std::size_t>(i)], orbs_between(0, i - 1));
         }
     }
-    forecast_host(in.host_base, blocks, psi, f);
+    forecast_host(in.host_base, blocks, psi, f, k);
     // the modes, each adding its change to the previous ones
     const std::size_t window = static_cast<std::size_t>(plan_window_budget(knobs)) * kD;
     const std::size_t formed = op.formed * kD;

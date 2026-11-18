@@ -48,8 +48,9 @@ using UvBudget = std::function<long(const MatvecPlan&)>;
 
 // The run's U/V budget of a spin-adapted plan: requested > 0, else the chunk setting, else the
 // free device memory next to the operators, Ψ/σ and the Davidson subspace. tight: at most what the
-// VRAM free now holds next to them (the request after an executor that did not fit).
-long su2_uv_budget(const MatvecPlan& p, long requested, bool tight = false);
+// VRAM free now holds next to them (the request after an executor that did not fit). roots, cols:
+// the block solve's roots and the columns one apply takes (Ψ and σ held cols times).
+long su2_uv_budget(const MatvecPlan& p, long requested, bool tight = false, int roots = 1, int cols = 1);
 
 // Build the plan of a bond Hamiltonian. uv_budget (doubles per stage buffer) bounds the reused
 // U/V buffers by chunking the terms; the compile calls it once its operand table is known.

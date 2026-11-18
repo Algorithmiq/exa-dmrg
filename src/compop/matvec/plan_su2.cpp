@@ -23,18 +23,21 @@ namespace compop {
 // adaptive default carved from the device memory the decisions are made against (RunMemory) after
 // the operators, Ψ/σ and the Davidson's working subspace over this rank's rows — the Abelian plan's
 // reserve rule and 32-bit offset clamp.
-long su2_uv_budget(const MatvecPlan& p, long requested, bool tight) {
+long su2_uv_budget(const MatvecPlan& p, long requested, bool tight, int roots, int cols) {
     const Config& cfg = compop_cfg();
     long b = requested > 0 ? requested : cfg.gpu_chunk_doubles;
     std::size_t ops = 0;
     for (const OperandHandle& o : p.ops)
         ops += static_cast<std::size_t>(o.size);
-    const int maxdim = std::max(cfg.dav_maxdim, kDavMinSubspace);
-    const int dav_dim = cfg.dav_reserve_dim > 0   ? std::min(maxdim, cfg.dav_reserve_dim)
-                        : cfg.dav_reserve_dim < 0 ? std::min(maxdim, kDavMinSubspace)
+    const int min_dim = dav_min_subspace(roots);
+    const int maxdim = std::max(cfg.dav_maxdim, min_dim);
+    const int dav_dim = cfg.dav_reserve_dim > 0
+                            ? std::min(maxdim, std::max(cfg.dav_reserve_dim, roots > 1 ? min_dim : 0))
+                        : cfg.dav_reserve_dim < 0 ? std::min(maxdim, min_dim)
                                                   : maxdim;
-    const std::size_t reserve = ops + static_cast<std::size_t>(p.total_psi) + p.total_sig
-                                + dav_working_bytes(dav_dim, p.total_psi, compop_mpi().size) / sizeof(double);
+    const std::size_t reserve =
+        ops + (static_cast<std::size_t>(p.total_psi) + p.total_sig) * static_cast<std::size_t>(cols)
+        + dav_working_bytes(dav_dim, p.total_psi, compop_mpi().size, roots, cols) / sizeof(double);
     if (b <= 0) {
         b = 16L << 20;
         const RunContext* run = current_run();
@@ -82,10 +85,10 @@ MatvecPlan SU2Matvec::compile_device(bool tight) {
     SU2DevicePlan d;
     {
         CProfScope _t("su2/solve/plan");
-        const long kc = columns(); // U and V are held once per column
+        const int k = roots(), kc = columns(); // U and V are held once per column
         d = make_plan_su2(
             h_,
-            [tight, kc](const MatvecPlan& p) { return std::max(1L, su2_uv_budget(p, 0, tight) / kc); },
+            [tight, k, kc](const MatvecPlan& p) { return std::max(1L, su2_uv_budget(p, 0, tight, k, kc) / k); },
             dist_);
     }
     if (prof_level() >= 2) { // the plan's shape: what the executor batches

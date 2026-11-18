@@ -106,18 +106,25 @@ struct SolveAgreement {
         Rows,           // the Davidson's vector length (0: no plan)
         NegFree,        // −(device bytes free for the Davidson once the executor is built)
         NegFreeRelease, // −(the same with this rank's cre/des region released)
+        NegColumn,      // −(the executor's bytes per column of an apply; several roots only)
         Count
     };
     double v[Count];
     SolveAgreement();
 };
-// The largest figures over the ranks (one collective above one rank).
-SolveAgreement agree_solve(const SolveAgreement& local);
+// The largest figures over the ranks (one collective above one rank); the column figure enters only
+// for k > 1 roots.
+SolveAgreement agree_solve(const SolveAgreement& local, int k = 1);
 // The solve's plan from the agreed figures: the cre/des region goes to the Davidson when the free
 // memory holds less than `min_subspace_bytes` (the minimum subspace's working set) and a rank may
 // release it; the grow re-hydrates whenever a rank's region may be gone (a streamed region made
 // whole adds itself, the solver knowing the stream).
 SolvePlan plan_solve(const SolveAgreement& a, std::size_t min_subspace_bytes, const PlannerKnobs& k);
+// The same for k > 1 roots over np ranks, and the columns one apply takes (SolvePlan::kcap): the
+// most columns up to k with which the minimum subspace of k roots fits, each column fewer freeing
+// the executor's bytes per column; then the same with the cre/des region released; else one column
+// (the Davidson falls back to the host).
+SolvePlan plan_solve(const SolveAgreement& a, int k, int np, const PlannerKnobs& kn);
 
 // The bytes a family's resident P/Q outputs need on the device under policy V0: the need (one rank:
 // every output; more: the owned share, the largest slab and the slab budget) with a quarter and

@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "compop/comm/mpi.hpp"
+#include "compop/solver/davidson.hpp"
 
 namespace compop {
 
@@ -245,9 +246,9 @@ SolveAgreement::SolveAgreement() {
         x = 0.0;
 }
 
-SolveAgreement agree_solve(const SolveAgreement& local) {
+SolveAgreement agree_solve(const SolveAgreement& local, int k) {
     SolveAgreement a = local;
-    compop_allreduce_max_doubles(a.v, SolveAgreement::Count);
+    compop_allreduce_max_doubles(a.v, k > 1 ? SolveAgreement::Count : SolveAgreement::NegColumn);
     return a;
 }
 
@@ -260,6 +261,38 @@ SolvePlan plan_solve(const SolveAgreement& a, std::size_t min_subspace_bytes, co
     p.rows = static_cast<long>(a.v[SolveAgreement::Rows]);
     p.release_cd = k.cd_release != 0 && free < min_subspace_bytes && free_release > free;
     p.dav_free = p.release_cd ? free_release : free;
+    p.rehydrate = a.v[SolveAgreement::CdGone] > 0.0 || p.release_cd;
+    return p;
+}
+
+SolvePlan plan_solve(const SolveAgreement& a, int k, int np, const PlannerKnobs& kn) {
+    SolvePlan p;
+    const auto bytes = [](double neg) { return neg < 0.0 ? static_cast<std::size_t>(-neg) : std::size_t{0}; };
+    const std::size_t free = bytes(a.v[SolveAgreement::NegFree]);
+    const std::size_t free_release = bytes(a.v[SolveAgreement::NegFreeRelease]);
+    const std::size_t column = bytes(a.v[SolveAgreement::NegColumn]);
+    p.cd_whole = a.v[SolveAgreement::Rolling] > 0.0;
+    p.rows = static_cast<long>(a.v[SolveAgreement::Rows]);
+    const int rows = static_cast<int>(p.rows);
+    const auto fits = [&](std::size_t f, int kc) {
+        const std::size_t have = f + static_cast<std::size_t>(k - kc) * column;
+        return rows <= 0 || have >= dav_working_bytes(dav_min_subspace(k), rows, np, k, kc);
+    };
+    p.kcap = 1;
+    bool found = false;
+    for (int kc = k; kc >= 1 && !found; --kc)
+        if (fits(free, kc)) {
+            p.kcap = kc;
+            found = true;
+        }
+    if (!found && kn.cd_release != 0 && free_release > free)
+        for (int kc = k; kc >= 1 && !found; --kc)
+            if (fits(free_release, kc)) {
+                p.kcap = kc;
+                p.release_cd = true;
+                found = true;
+            }
+    p.dav_free = (p.release_cd ? free_release : free) + static_cast<std::size_t>(k - p.kcap) * column;
     p.rehydrate = a.v[SolveAgreement::CdGone] > 0.0 || p.release_cd;
     return p;
 }
