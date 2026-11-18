@@ -16,9 +16,13 @@
 #include <utility>
 #include <vector>
 
+#include "compop/comm/mpi.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/state_block.hpp"
 #include "compop/matvec/psi_layout.hpp"
+#include "compop/measure/observable.hpp"
+#include "compop/measure/rdm12.hpp"
+#include "compop/measure/sink.hpp"
 #include "compop/solver/linear_operator.hpp"
 #include "test_util.hpp"
 
@@ -329,11 +333,92 @@ void wide_layout() {
     }
 }
 
+// The sink keyed by root pairs: every pair keeps its own elements, a diagonal pair mirrors into
+// itself, a transition pair (j, i) mirrors from (i, j), and the pyscf repack reads one pair. A pair
+// without its swap, a pair twice and a foreign pair are refused.
+void sink_pairs() {
+    std::printf("[roots] sink root pairs\n");
+    const int K = 3;
+    const std::vector<RootPair> pairs{{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+    DenseSink sink(K, pairs);
+    CHECK(sink.pairs().size() == 4);
+    CHECK(sink.output_bytes() == 4 * (2 * 9 + 3 * 81) * sizeof(double));
+    // A value that names its pair and its element.
+    auto v1 = [](RootPair rp, int sp, int p, int q) {
+        return 1000.0 * rp.bra + 100.0 * rp.ket + 10.0 * sp + p + 0.1 * q;
+    };
+    auto v2 = [](RootPair rp, int c, int p, int q, int r, int s) {
+        return 1e4 * rp.bra + 1e3 * rp.ket + 100.0 * c + 10.0 * p + q + 0.1 * r + 0.01 * s;
+    };
+    for (const RootPair rp : pairs) {
+        for (int sp = 0; sp < 2; ++sp)
+            for (int p = 0; p < K; ++p)
+                for (int q = p; q < K; ++q)
+                    sink.put1(rp, sp, p, q, v1(rp, sp, p, q));
+        for (int c = 0; c < 3; ++c)
+            for (int p = 0; p < K; ++p)
+                for (int q = 0; q < K; ++q)
+                    for (int r = 0; r < K; ++r)
+                        for (int s = 0; s < K; ++s) {
+                            const std::array<int, 4> idx{p, q, r, s}, mir{s, r, q, p};
+                            if (!(mir < idx))
+                                sink.put2(rp, c, p, q, r, s, v2(rp, c, p, q, r, s));
+                        }
+    }
+    sink.finish(Comm{});
+    for (const RootPair rp : pairs) {
+        const RootPair sw{rp.ket, rp.bra};
+        RdmResults res;
+        sink.results(res, rp);
+        bool ok = res.K == K;
+        for (int p = 0; p < K; ++p)
+            for (int q = 0; q < K; ++q) {
+                // dm1a[p,q] = g1[q,p]: evaluated for q <= p, else the swap pair's g1[p,q]
+                const double want = q <= p ? v1(rp, 0, q, p) : v1(sw, 0, p, q);
+                ok = ok && res.dm1a[static_cast<std::size_t>(p) * K + q] == want;
+            }
+        for (int p = 0; p < K; ++p)
+            for (int q = 0; q < K; ++q)
+                for (int r = 0; r < K; ++r)
+                    for (int s = 0; s < K; ++s) {
+                        // dm2ab[p,q,r,s] = g2[1][p,r,s,q]
+                        const std::array<int, 4> idx{p, r, s, q}, mir{q, s, r, p};
+                        const double want = mir < idx ? v2(sw, 1, q, s, r, p) : v2(rp, 1, p, r, s, q);
+                        ok = ok && res.dm2ab[((static_cast<std::size_t>(p) * K + q) * K + r) * K + s] == want;
+                    }
+        CHECK(ok);
+    }
+    auto refused = [](std::vector<RootPair> p) {
+        try {
+            DenseSink s(2, std::move(p));
+        }
+        catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    CHECK(!refused({{0, 0}}));
+    CHECK(refused({}));
+    CHECK(refused({{0, 0}, {0, 1}}));
+    CHECK(refused({{0, 0}, {0, 0}}));
+    CHECK(refused({{-1, -1}}));
+    bool threw = false;
+    DenseSink one(2);
+    try {
+        one.put1(RootPair{1, 1}, 0, 0, 0, 1.0);
+    }
+    catch (const std::out_of_range&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
 } // namespace
 
 int main() {
     block_apply();
     state_block();
     wide_layout();
+    sink_pairs();
     return dmrg_test::summary();
 }

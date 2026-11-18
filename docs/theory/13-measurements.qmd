@@ -79,7 +79,7 @@ a run with a `BondVisitor` skips the solve (`U1Ops::shape_of` supplies the super
 lists), crosses the untruncated chain edges with identity isometries, and hands every bond to
 the visitor once after the decimation, with both blocks live. The visitor passes a
 `BondContext`, which also carries the run's context (its communicator, distribution and
-configuration), to each `Observable` (`needs()`, `enumerate()`, `finish()`;
+configuration) and every root of the bond (`root_view(i)`), to each `Observable` (`needs()`, `enumerate()`, `finish()`;
 [`include/compop/measure/observable.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/measure/observable.hpp)),
 and `Needs::env_pairs` decides whether the environment block's pairs are read back. Under the A/B offload a stubbed
 block is read where the solve reads it: the environment block's pairs in the A/B device
@@ -200,8 +200,9 @@ with the shared contractor `bond_sandwich` is the per-element reference
 factors are resolved to single stored operators by `resolve_side` (`fetch_A` / `fetch_B` +
 transpose for the double-annihilation case,
 [`src/compop/measure/operator_source.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/measure/operator_source.cpp)).
-Every element goes into an `ElementSink`; the `DenseSink` allreduces, mirrors, and repackages
-into `dm1a/dm1b/dm2aa/dm2ab/dm2bb`. Every element is gated against pyscf FCI in the test
+Every element goes into an `ElementSink` under its root pair ⟨bra|…|ket⟩ (`RootPair`, (0, 0)
+for a single state); the `DenseSink` allreduces, mirrors (the mirror of a (j, i) element is the
+(i, j) one), and repackages one pair into `dm1a/dm1b/dm2aa/dm2ab/dm2bb`. Every element is gated against pyscf FCI in the test
 suite. The Python entry points are `make_rdm1()` / `make_rdm2()`, cached by `ensure_rdm()`.
 :::
 

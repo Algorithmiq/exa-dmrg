@@ -14,12 +14,13 @@ namespace compop {
 struct DotBlockVec;
 struct RenormBlock;
 struct BlockC;
+struct StateBlock;
 class GpuBondCtx;
 
 // One bond of a measurement pass.
 struct BondContext {
     const RunContext& run;  // the run that visits the bond
-    const DotBlockVec& psi; // the bond's two-site state, the same on every rank
+    const DotBlockVec& psi; // the two-site state of root `root`, the same on every rank
     const RenormBlock& L;   // the blocks {0..b-1} and {b+2..K-1}, vacuum blocks at the chain ends
     const RenormBlock& R;
     int b;
@@ -27,6 +28,13 @@ struct BondContext {
     const BlockC* cs = nullptr;
     // The grow stash that holds L's stubbed A/B, or nullptr when they are on the host.
     const GpuBondCtx* sys_stash = nullptr;
+    // Every root of the bond in the same bases (nullptr: psi is the only one), and the root psi is.
+    const StateBlock* roots = nullptr;
+    int root = 0;
+
+    int nroots() const;
+    // The same bond seen from root i: psi is roots->root(i).
+    BondContext root_view(int i) const;
 };
 
 // What an observable reads and holds.

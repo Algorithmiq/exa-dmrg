@@ -110,11 +110,12 @@ void Rdm12::enumerate(const BondContext& bond) {
         int fam;
         std::array<int, 4> idx;
     };
+    const RootPair rp{bond.root, bond.root};
     auto put = [&](const ElemAt& at, double v) {
         if (at.fam < 2)
-            sink_.put1(at.fam, at.idx[0], at.idx[1], v);
+            sink_.put1(rp, at.fam, at.idx[0], at.idx[1], v);
         else
-            sink_.put2(at.fam - 2, at.idx[0], at.idx[1], at.idx[2], at.idx[3], v);
+            sink_.put2(rp, at.fam - 2, at.idx[0], at.idx[1], at.idx[2], at.idx[3], v);
     };
     struct ElemRec {
         int kL, kR;

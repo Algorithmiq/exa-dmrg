@@ -1,6 +1,21 @@
 #include "compop/measure/observable.hpp"
 
+#include <stdexcept>
+#include <string>
+
+#include "compop/core/state_block.hpp"
+
 namespace compop {
+
+int BondContext::nroots() const {
+    return roots ? roots->nroots() : 1;
+}
+
+BondContext BondContext::root_view(int i) const {
+    if (i < 0 || i >= nroots())
+        throw std::out_of_range("BondContext: no root " + std::to_string(i) + " at bond " + std::to_string(b));
+    return BondContext{run, roots ? roots->root(i) : psi, L, R, b, cs, sys_stash, roots, i};
+}
 
 Needs BondVisitor::needs() const {
     Needs n;
