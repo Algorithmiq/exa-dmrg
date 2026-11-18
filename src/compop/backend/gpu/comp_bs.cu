@@ -482,13 +482,6 @@ void gpu_bs_release_matvec_buffers() {
     managed_op_release(); // frees g_managed_op + zeros g_managed_op_cap
 }
 
-// Adaptive U/V chunk budget (doubles per buffer): RESERVE d_op + Ψ/σ (+12.5% safety) out of the clean
-// free VRAM and split only the remainder between the two reused stage buffers. So the chunks shrink as
-// d_op grows (∝M²), keeping the whole per-bond footprint (d_op + U/V + Ψ/σ + descriptors) inside VRAM
-// as PLAIN device memory. Returns 0 (→ caller keeps the fixed 16M floor) when there is no device or
-// d_op + Ψ/σ already (nearly) fills the card — the ctor then decides plain-vs-managed on the exact
-// op_tot. The clean free is the right baseline because the device-buffer pool is grow-only and reused
-// across bonds, so the peak per-bond footprint is what must fit. COMPOP_GPU_CHUNK_DOUBLES overrides this.
 namespace {
 std::size_t g_external_resident = 0;
 std::size_t g_formed_peak = 0;
@@ -501,21 +494,6 @@ std::size_t gpu_bs_external_resident_bytes() {
 }
 std::size_t gpu_bs_formed_peak_bytes() {
     return g_formed_peak;
-}
-
-std::size_t gpu_adaptive_uv_budget_doubles(std::size_t reserve_doubles) {
-    const std::size_t freeB = clean_free_bytes();
-    if (freeB == 0)
-        return 0; // no device → caller keeps the fixed floor, plain
-    // Headroom on top of the caller's reserve: library workspaces, descriptor buffers and
-    // allocator fragmentation. The caller's reserve names the resident buffers explicitly (d_op
-    // slot, Davidson subspace, Ψ/σ, the out-of-pool ledger), so this is a fragmentation cushion,
-    // not a stand-in for unknown consumers — a fraction of the card with a floor for small cards.
-    const std::size_t cushion = std::max<std::size_t>(freeB / 16, std::size_t{2} << 30);
-    const std::size_t reserve_b = reserve_doubles * sizeof(double) + cushion;
-    if (reserve_b >= freeB)
-        return 0; // d_op + Ψ/σ ~ fills the card → floor U/V; ctor picks plain/managed
-    return (freeB - reserve_b) / 2 / sizeof(double);
 }
 
 // Matvec kernel split (see gpu_comp.hpp): what the apply's "kern" bucket is made of, plus how

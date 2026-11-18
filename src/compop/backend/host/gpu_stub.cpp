@@ -442,9 +442,6 @@ std::size_t gpu_bs_clean_free_bytes() {
 std::size_t gpu_bs_dop_slot_doubles() {
     return 0;
 }
-std::size_t gpu_adaptive_uv_budget_doubles(std::size_t) {
-    return 0;
-} // no device → floor, plain
 void gpu_bs_set_external_resident_bytes(std::size_t) {}
 std::size_t gpu_bs_external_resident_bytes() {
     return 0;

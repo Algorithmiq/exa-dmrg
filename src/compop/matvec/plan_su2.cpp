@@ -14,6 +14,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/comm/mpi.hpp"
+#include "compop/matvec/budget.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/util/config.hpp"
@@ -65,10 +66,12 @@ OperandHandle stack_src(const StackForm& f, int c) {
     return {f.src[i], static_cast<long>(f.rows) * f.cols, i < f.src_stub.size() && f.src_stub[i] != 0};
 }
 
+} // namespace
+
 // The U/V budget (doubles per stage buffer): the caller's value, the run's chunk setting, or the
 // adaptive default carved from the free device memory after the operators, Ψ/σ and the Davidson
 // subspace reserve — with the same 32-bit offset clamp as the Abelian plan.
-long uv_budget_of(const GpuCompBsPlan& p, long requested) {
+long su2_uv_budget(const GpuCompBsPlan& p, long requested) {
     long b = requested > 0 ? requested : compop_cfg().gpu_chunk_doubles;
     if (b <= 0) {
         b = 16L << 20;
@@ -78,14 +81,12 @@ long uv_budget_of(const GpuCompBsPlan& p, long requested) {
         const int maxdim = std::max(compop_cfg().dav_maxdim, kDavMinSubspace);
         const std::size_t reserve = ops + static_cast<std::size_t>(p.total_psi) + p.total_sig
                                     + dav_working_bytes(maxdim, p.total_psi, 1) / sizeof(double);
-        const std::size_t adaptive = gpu_adaptive_uv_budget_doubles(reserve);
+        const std::size_t adaptive = adaptive_uv_budget_doubles(reserve, gpu_bs_clean_free_bytes());
         if (adaptive > static_cast<std::size_t>(b))
             b = static_cast<long>(adaptive);
     }
     return std::min(b, 1L << 30);
 }
-
-} // namespace
 
 std::vector<double> SU2DevicePlan::pack(const DotBlockVec& v) const {
     std::vector<double> P(static_cast<std::size_t>(plan.total_psi), 0.0);
@@ -117,6 +118,10 @@ DotBlockVec SU2DevicePlan::unpack(const std::vector<double>& packed) const {
 }
 
 SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution& dist) {
+    return make_plan_su2(h, [uv_budget](const GpuCompBsPlan& p) { return su2_uv_budget(p, uv_budget); }, dist);
+}
+
+SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const Distribution& dist) {
     SU2DevicePlan d;
     GpuCompBsPlan& p = d.plan;
     d.structure = canonical_psi_su2(h);
@@ -349,7 +354,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution
         p.op_formed.resize(p.ops.size(), 0);
         p.form_resident = true;
     }
-    const long budget = uv_budget_of(p, uv_budget);
+    const long budget = uv_budget(p);
     int uoff = 0, voff = 0, g1lo = 0, g2lo = 0, redlo = 0;
     auto close_chunk = [&] {
         GpuCompBsPlan::Chunk ck{g1lo,

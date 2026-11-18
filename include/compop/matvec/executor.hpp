@@ -105,13 +105,6 @@ std::size_t gpu_bs_dop_slot_doubles(); // grow-only d_op pool-slot size (doubles
 // U/V budget. Call at the start of the GPU grow. No-op without CUDA.
 void gpu_bs_release_matvec_buffers();
 
-// Adaptive U/V chunk budget (doubles per stage buffer): reserve `reserve_doubles` (op_data + ψ + σ) +
-// a 12.5% safety margin out of the clean free VRAM (captured at the first call, pool empty), then split
-// the remainder between the two reused U/V buffers. So the chunks shrink as d_op grows, keeping the
-// whole per-bond footprint inside VRAM (→ plain device memory). Returns 0 (→ caller keeps the fixed
-// 16M floor) when there is no device or d_op + ψ/σ already (nearly) fill the card; the GpuCompBs ctor
-// then decides plain-vs-managed on the EXACT op_tot. COMPOP_GPU_CHUNK_DOUBLES overrides it.
-std::size_t gpu_adaptive_uv_budget_doubles(std::size_t reserve_doubles);
 // Ledger of the resident device buffers that live OUTSIDE the executor pool through the solve
 // window (formed P/Q outputs, the cre/des and A/B regions, the A/B stash, the forming scratch).
 // The driver sets it before each bond's GPU plan; the plan reserves it next to d_op, Ψ/σ and

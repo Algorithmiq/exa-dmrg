@@ -1,0 +1,95 @@
+#pragma once
+
+#include <cstddef>
+#include <functional>
+
+#include "compop/matvec/plan.hpp"
+#include "compop/store/operand.hpp"
+
+// The device-memory budget of a matvec plan: a pure function of the plan's operand census, the
+// device memory and the config, and the residency changes it assumes, applied before the compile.
+
+namespace compop {
+
+// What a plan's operands occupy on the device, per distinct block of this rank's terms.
+struct OperandCensus {
+    std::size_t up_doubles = 0;     // uploaded into d_op
+    std::size_t formed_doubles = 0; // formed comp-op blocks at their full size
+    std::size_t ref_doubles = 0;    // read in place from a resident set
+    std::size_t cd_doubles = 0;     // cre/des-region hits, one per region slot
+    bool forms = false;             // the plan forms comp-op blocks
+    bool ab_used = false;           // an operand or a forming source lives in the A/B region
+    bool stash_used = false;        // an operand or a forming source lives in the parkable stash
+};
+
+// The device memory a budget is decided against.
+struct MatvecMemory {
+    std::size_t clean_free = 0; // the matvec's baseline free VRAM (bytes; 0: no device)
+    std::size_t free_now = 0;   // the VRAM free now (bytes; read for the tight plan only)
+    std::size_t external = 0;   // the resident buffers outside the executor pool (ledger, bytes)
+    std::size_t ab_region = 0;  // the A/B region (bytes)
+    std::size_t stash = 0;      // the grow source that may be parked for the solve (bytes; 0: none)
+    CdRegionFate cd;            // the cre/des region
+    bool cd_streamed = false;   // the cre/des region streams
+    std::size_t dop_slot = 0;   // the executor's d_op pool slot (doubles)
+};
+MatvecMemory matvec_memory(bool tight);
+
+// One plan build's request.
+struct PlanRequest {
+    bool tight = false;           // an executor did not fit: rolling forming, U/V from the VRAM free now
+    bool device_davidson = false; // reserve the device Davidson's subspace
+    int dav_maxdim = 8;
+    long chunk_budget = 0; // the caller's U/V budget (doubles); <= 0: none
+    int ranks = 1;
+};
+
+// The U/V and forming budget of one plan and the residency changes it assumes.
+struct PlanBudget {
+    long uv_budget = 0; // per reused U/V buffer (doubles)
+    bool form_resident = true;
+    long window_budget = 0;      // the rolling window cap (doubles)
+    std::size_t up_doubles = 0;  // distinct uploaded operand doubles
+    std::size_t dav_reserve = 0; // the device Davidson's reserve (doubles)
+    bool park_stash = false;     // the grow source is parked for the solve
+    bool arm_cd = false;         // the cre/des region is released before the U/V allocation
+    std::size_t external = 0;    // the ledger once the A/B region, the stash and the region leave it
+    // The rolling plan's partial residency budget, from the chunked plan (doubles).
+    std::function<long(const GpuCompBsPlan&)> persist;
+    // The [plan] lines.
+    struct Report {
+        bool form_line = false, armed = false, forced = false;
+        std::size_t fixed_b = 0, up = 0, formed = 0, dav = 0, psi_sig = 0, cf = 0, ref = 0;
+        bool tight_line = false;
+        long tight_budget = 0;
+        std::size_t free_b = 0;
+        bool clamped = false;
+        long total_psi = 0;
+    } report;
+};
+
+// The budget, without side effects (config reads aside):
+//  - form_resident: keep the formed comp-op set resident in d_op (one forming pass per bond) when
+//    it fits next to everything else; roll it through a bounded window (re-formed per chunk in
+//    every apply) only when it does not. Config::form_resident forces either mode.
+//  - window_budget: the rolling window cap; Config::form_chunk_doubles overrides.
+//  - uv_budget: the per-chunk cap of the reused U/V buffers. Priority: the caller's chunk budget,
+//    Config::gpu_chunk_doubles, the adaptive default (d_op, Ψ/σ, the Davidson subspace and the
+//    ledger reserved out of the baseline free VRAM, the rest split between U and V), a 16M floor.
+// A region nothing of the plan reads leaves the ledger; the cre/des region is armed for release
+// when residency fails by no more than its size.
+PlanBudget plan_budget(const OperandCensus& c,
+                       const MatvecMemory& m,
+                       long total_psi,
+                       long total_sig,
+                       const PlanRequest& r);
+
+// Applies the residency changes the budget assumed (the ledger, the park plan, the cre/des
+// arming) and prints its report. Runs before the compile; the executor reads all three.
+void prepare_matvec_residency(const PlanBudget& b);
+
+// The adaptive U/V budget (doubles per buffer): the reserve and a fragmentation cushion out of the
+// baseline free VRAM, the rest split between the two buffers. 0: no device or no room.
+std::size_t adaptive_uv_budget_doubles(std::size_t reserve_doubles, std::size_t clean_free_bytes);
+
+} // namespace compop

@@ -27,6 +27,7 @@
 
 namespace compop {
 
+struct PlanBudget;
 struct BSBlock; // the identity / parity operators of a block the recipes reference (dotblocks_internal.hpp)
 
 // Where an operand block comes from, for the device-memory attribution: a stored operator of the
@@ -189,7 +190,10 @@ struct CompBatched {
     // Export the block-sparse matvec (apply_bs) as a GpuCompBsPlan — Ψ/σ/U/V packed
     // per (sector,sector) block (VRAM ~S× smaller than a flat per-term layout). apply_bs_via_plan
     // replays it on the CPU (validates the plan == apply_bs; also the GPU executor's reference).
-    GpuCompBsPlan make_gpu_comp_plan_bs() const;
+    // The budget is decided first and its residency changes applied (prepare_matvec_residency);
+    // tight: the request after an executor that did not fit (rolling forming, U/V from the VRAM
+    // free now).
+    GpuCompBsPlan make_gpu_comp_plan_bs(bool tight = false) const;
     DotBlockVec apply_bs_via_plan(const GpuCompBsPlan& plan, const DotBlockVec& psi) const;
     // Pack a DotBlockVec into the plan's canonical packed layout / unpack a packed σ back. These are
     // the host side of GpuCompBs::apply (which takes packed arrays).
@@ -216,8 +220,11 @@ struct CompBatched {
 private:
     // Lazy per-bond device build (plan + executor + fh release) — shared by apply_bs and
     // davidson_bs_gpu, whichever runs first.
-    void ensure_gpu_plan() const; // the device plan alone (the executor reads it in ensure_gpu_bs)
-    void ensure_gpu_bs() const;
+    void ensure_gpu_plan(bool tight = false) const; // the device plan alone (the executor reads it in ensure_gpu_bs)
+    void ensure_gpu_bs(bool tight = false) const;
+    // The bond's plan budget (operand census, device memory, request) and the compile under it.
+    PlanBudget plan_budget_for(bool tight) const;
+    GpuCompBsPlan compile_gpu_comp_plan_bs(const PlanBudget& pb) const;
 
     bool use_gpu_ = false;
     const Distribution* dist_ = &dist_1d(); // set by build

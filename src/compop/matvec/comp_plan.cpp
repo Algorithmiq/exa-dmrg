@@ -5,6 +5,7 @@
 #include "compop/backend/memory.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/heff/comp.hpp"
+#include "compop/matvec/budget.hpp"
 
 #include <algorithm>
 #include <array>
@@ -34,15 +35,6 @@
 
 namespace compop {
 
-namespace {
-// Set while an executor that did not fit the device is planned again (davidson_bs_gpu): the plan
-// forms the comp set on the fly and sizes U/V from the VRAM actually free.
-bool g_plan_tight = false;
-void compop_plan_tight(bool on) {
-    g_plan_tight = on;
-}
-} // namespace
-
 void CompBatched::set_use_gpu(bool on) {
     use_gpu_ = on;
     if (!on) {
@@ -53,23 +45,23 @@ void CompBatched::set_use_gpu(bool on) {
 
 // Lazy per-bond device build (plan + GpuCompBs executor + fh release) — shared by apply_bs and
 // the device Davidson (davidson_bs_gpu), whichever runs first.
-void CompBatched::ensure_gpu_plan() const {
+void CompBatched::ensure_gpu_plan(bool tight) const {
     if (bsplan_)
         return;
     const bool prof = bsprof_on();
     gpu_res_release_buffers(); // grow done for the prev bond → free its pool so the matvec reuses VRAM
     const double tb = prof ? bsprof_now() : 0.0;
-    bsplan_ = std::make_unique<GpuCompBsPlan>(make_gpu_comp_plan_bs());
+    bsplan_ = std::make_unique<GpuCompBsPlan>(make_gpu_comp_plan_bs(tight));
     if (prof)
         bsprof_add(BsPhase::PlanEnum, bsprof_now() - tb);
 }
 
-void CompBatched::ensure_gpu_bs() const {
+void CompBatched::ensure_gpu_bs(bool tight) const {
     if (gpu_bs_)
         return;
     RssPhase _ph("mvplan"); // the fh + plan-descriptor + upload-staging transient, by name
     const bool prof = bsprof_on();
-    ensure_gpu_plan();
+    ensure_gpu_plan(tight);
     // RSS peak candidate: fh (h.sys/env, the dot-extended matvec ops) AND the just-built O(nterm)
     // plan descriptors (g1/g2/red) are BOTH live here. Mark before the upload+free so the memory
     // summary can attribute it.
@@ -156,15 +148,12 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
         // construction run no collectives, so only the failing ranks repeat them.
         for (int attempt = 0; attempt < 2; ++attempt) {
             try {
-                compop_plan_tight(attempt > 0);
-                ensure_gpu_bs();
-                compop_plan_tight(false);
+                ensure_gpu_bs(/*tight=*/attempt > 0);
                 if (bsplan_->total_psi <= 0 || bsplan_->total_sig != bsplan_->total_psi)
                     ok = 0;
                 break;
             }
             catch (const std::exception& ex) {
-                compop_plan_tight(false);
                 const bool oom = std::strstr(ex.what(), "out of memory") != nullptr;
                 if (attempt == 0 && oom) {
                     std::fprintf(stderr,
@@ -274,49 +263,21 @@ OperandHandle src_handle(const FormEntry& r) {
     return {r.src, static_cast<long>(r.rows) * r.cols, r.src_stub};
 }
 
-// U/V + forming budget policy for one bond's plan. All device-memory decisions live here:
-//  - form_resident: keep the FORMED comp-op set resident in d_op (one forming pass per bond,
-//    in the ctor) whenever it fits the card next to everything else; ROLL through a bounded
-//    window (re-formed per chunk in every apply — the paper's "form intermediates" step) only
-//    when residency would not fit, which is exactly where the window buys bond dimension.
-//    Rolling trades forming-kernel time for VRAM, so it must never be the default when the
-//    resident set fits. COMPOP_FORM_RESIDENT=1/0 forces either mode.
-//  - window_budget: the rolling window cap (doubles); COMPOP_FORM_CHUNK_DOUBLES overrides.
-//  - uv_budget: per-chunk cap of the REUSED U/V stage buffers (doubles per buffer), so VRAM is
-//    ~budget-bound independent of nterm. Priority: (1) the caller's set_chunk_budget override —
-//    explicit and deterministic, the right choice for multi-process/HPC runs; (2) the
-//    COMPOP_GPU_CHUNK_DOUBLES env var; (3) the ADAPTIVE default — reserve d_op + Ψ/σ + the Davidson
-//    V/W columns out of free VRAM and split the remainder between U/V, so the buffers fill the
-//    card without crowding out d_op (the ctor makes the final plain-vs-managed call);
-//    (4) a fixed 16M floor when no device info is available (CPU replay, no-CUDA build, tests).
-struct PlanBudget {
-    long uv_budget;
-    bool form_resident;
-    long window_budget;
-    std::size_t up_doubles = 0;  // distinct UPLOADED operator doubles (for the persist budget)
-    std::size_t dav_reserve = 0; // Davidson V/W reserve in doubles (for the persist budget)
-};
-PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
-                              const std::vector<CompBatched::Term>& terms,
-                              int t_lo,
-                              int t_hi,
-                              const CompH& h,
-                              bool want_device_davidson,
-                              int dav_maxdim,
-                              long chunk_budget_override,
-                              const GpuBondCtx* op_ctx) {
-    // Distinct-operator storage split into what the executor puts into its d_op pool — the
-    // UPLOADED stored blocks and, above one rank, the copies of cre/des-region hits — vs the
-    // FORMED comp-ops (velems: compact shells occupy their FULL block, on whichever side they
-    // live). A block the executor REFERENCES in a resident device set (the bond's context chain,
-    // the A/B region, the cre/des region at one rank) costs no d_op: those sets are already in the
-    // driver's resident ledger (gpu_bs_external_resident_bytes) and must not count twice. Feeds both
-    // the resident-vs-rolling decision and the adaptive U/V reserve. Only this rank's term slice
-    // [t_lo, t_hi) counts — the plan uploads/forms only the operators its own terms reference.
-    // cre/des-region hits are copied into d_op only when the region is handed to the Davidson
-    // (one copy per region block — a des key shares its cre slot); cd_doubles holds them apart.
-    std::size_t up_doubles = 0, formed_doubles = 0, ref_doubles = 0, cd_doubles = 0;
-    bool ab_used = false; // an operand or a forming source lives in the A/B region
+// The device footprint of the plan's operands over this rank's term slice [t_lo, t_hi): the plan
+// uploads and forms only the operators its own terms reference. Formed comp-ops count at their
+// full size (a compact shell occupies its whole block on the device). A block read in place from a
+// resident set (the bond's context chain, the A/B region, the cre/des region at one rank) costs
+// no d_op: those sets are in the driver's resident ledger already. cre/des-region hits count
+// apart, once per region slot (a des key shares its cre slot): the budget decides whether they
+// become d_op copies. stash: the parkable grow source (nullptr: none), searched for operands.
+OperandCensus operand_census(const std::vector<CompBatched::Term>& terms,
+                             int t_lo,
+                             int t_hi,
+                             const CompH& h,
+                             const GpuBondCtx* op_ctx,
+                             const GpuBondCtx* stash) {
+    OperandCensus c;
+    c.forms = !h.comp_forms.empty();
     {
         std::unordered_map<const BlockSparseOp*, char> seen;
         std::unordered_set<const double*> cd_seen;
@@ -326,7 +287,7 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
         const OperandResolver resolver(op_ctx);
         auto count = [&](const BlockSparseOp* O) {
             if (formed_op(O)) {
-                formed_doubles += O->velems();
+                c.formed_doubles += O->velems();
                 return;
             }
             for (int x = 0; x < O->nblocks(); ++x) {
@@ -339,11 +300,11 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
                                              ? loc.dev
                                              : reinterpret_cast<const double*>(loc.stream_off + 1);
                     if (cd_seen.insert(slot).second)
-                        cd_doubles += n;
+                        c.cd_doubles += n;
                     continue;
                 }
-                ab_used = ab_used || operand_in_ab_region(oh);
-                (loc.site == OperandSite::Upload ? up_doubles : ref_doubles) += n;
+                c.ab_used = c.ab_used || operand_in_ab_region(oh);
+                (loc.site == OperandSite::Upload ? c.up_doubles : c.ref_doubles) += n;
             }
         };
         for (int t = t_lo; t < t_hi; ++t) {
@@ -354,191 +315,51 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
                 count(tm.OL);
         }
     }
-    // Davidson reserve: the device Davidson holds V/W (2 × maxdim × n) NEXT to d_op + U/V.
-    // Without it the adaptive budget hands all remaining VRAM to U/V and gpu_davidson_ground
-    // falls back to the host at exactly the most expensive bonds.
-    // Reserved for a WORKING subspace, not the full cap: dav_maxdim (40) at plan time put a
-    // ~2*40*psi hole into the residency arithmetic and flipped form_res to rolling at exactly
-    // the expensive bonds — the per-apply re-forming that dominated the matvec. The runtime
-    // Davidson clamps its subspace to the real free VRAM (and releases the cre/des region first
-    // when even the minimum does not fit), so the plan only needs room for the subspace it will
-    // actually get.
-    const int dav_rsv_dim = compop_cfg().dav_reserve_dim > 0   ? std::min(dav_maxdim, compop_cfg().dav_reserve_dim)
-                            : compop_cfg().dav_reserve_dim < 0 ? std::min(dav_maxdim, kDavMinSubspace)
-                                                               : dav_maxdim;
-    // Exactly what gpu_davidson_ground's fit rule demands for dav_rsv_dim (one shared formula:
-    // sliced V/W + work vectors + the full pair the matvec needs + the library margin).
-    const std::size_t dav_reserve =
-        want_device_davidson ? dav_working_bytes(dav_rsv_dim, p.total_psi, compop_mpi().size) / sizeof(double) : 0;
-    // Rolling window budget (doubles).
-    long fb = 128L << 20;
-    if (compop_cfg().form_chunk_doubles > 0)
-        fb = compop_cfg().form_chunk_doubles;
-    // The A/B region's fate, as the executor will decide it (same rule): released before the
-    // solve when nothing of this plan lives there — then it leaves the resident ledger now, so the
-    // budget below hands its VRAM to U/V and the formed set.
-    if (!ab_used)
+    if (!c.ab_used)
         for (const auto& kv : h.comp_forms) {
             for (const FormEntry& r : kv.second)
                 if (operand_in_ab_region(src_handle(r))) {
-                    ab_used = true;
+                    c.ab_used = true;
                     break;
                 }
-            if (ab_used)
+            if (c.ab_used)
                 break;
         }
-    if (!ab_used && compop_cfg().ab_release != 0)
-        if (const std::size_t ab = compop_ab_region_bytes()) {
-            const std::size_t ext = gpu_bs_external_resident_bytes();
-            gpu_bs_set_external_resident_bytes(ext > ab ? ext - ab : 0);
-        }
-    // The grow source the executor parks for the solve when nothing of this plan lives in it and the
-    // host can hold it leaves the ledger the same way; the decision is recorded for the executor.
-    compop_park_plan(false);
-    if (GpuBondCtx* st = compop_park_stash_get();
-        st && compop_cfg().stash_park != 0 && st->resident_bytes() > 0 && compop_park_fits(st->resident_bytes())) {
+    if (stash) {
         bool used = false;
         for (int t = t_lo; t < t_hi && !used; ++t)
             for (const BlockSparseOp* O : {terms[t].OL, terms[t].OR})
                 if (O)
                     for (int x = 0; x < O->nblocks() && !used; ++x)
-                        used = st->has_own(O->blk[static_cast<std::size_t>(x)].data().data());
+                        used = stash->has_own(O->blk[static_cast<std::size_t>(x)].data().data());
         for (const auto& kv : h.comp_forms) {
             if (used)
                 break;
             for (const FormEntry& r : kv.second)
-                if (st->has_own(r.src)) {
+                if (stash->has_own(r.src)) {
                     used = true;
                     break;
                 }
         }
-        if (!used) {
-            const std::size_t sb = st->resident_bytes(), ext = gpu_bs_external_resident_bytes();
-            gpu_bs_set_external_resident_bytes(ext > sb ? ext - sb : 0);
-            compop_park_plan(true);
-        }
+        c.stash_used = used;
     }
-    // The cre/des region's fate, as the executor will decide it (same rule): released by policy
-    // (forced, or a large slice of the card) — then its hits are d_op copies and the driver's
-    // ledger already excludes the region — or kept, its hits referenced in place.
-    const CdRegionFate cd_fate = cd_region_fate();
-    const std::size_t cd_rb = cd_fate.bytes;
-    // A streamed region gives its term operands d_op copies, like a released one.
-    const bool cd_policy_release = cd_fate.by_policy() || compop_cd_stream_active();
-    if (cd_policy_release)
-        up_doubles += cd_doubles;
-    else
-        ref_doubles += cd_doubles;
-    // Resident-vs-rolling decision (see the struct comment).
-    bool form_res = true;
-    if (!h.comp_forms.empty()) {
-        const std::size_t cf = gpu_bs_clean_free_bytes();
-        const std::size_t fixed_b = (up_doubles + formed_doubles + dav_reserve + static_cast<std::size_t>(p.total_psi)
-                                     + p.total_sig + 2ul * (16u << 20))
-                                        * sizeof(double)
-                                    + gpu_bs_external_resident_bytes();
-        form_res = cf == 0 || fixed_b + cf / 8 <= cf; // 12.5% margin; no device info → resident
-        const bool fit_res = form_res;
-        // The solve window's cre/des region is releasable (the ctor copies its few region
-        // operands into d_op and the grow re-hydrates its side): when residency fails by no more
-        // than the region's size, arm the release and plan RESIDENT — rolling mode re-forms the
-        // whole comp set every Davidson iteration, which costs far more than one extra
-        // half-hydration per bond.
-        bool armed_cd = false;
-        if (!form_res && cd_rb && !cd_policy_release) {
-            // released, the region's hits become d_op copies
-            const std::size_t rb = cd_rb, copies = cd_doubles * sizeof(double);
-            if (fixed_b + copies + (cf + rb) / 8 <= cf + rb) {
-                gpu_bs_cd_release_arm();
-                form_res = true;
-                armed_cd = true;
-                up_doubles += cd_doubles;
-                ref_doubles -= cd_doubles;
-                // The region will be gone before U/V allocate, so drop it from the ledger the
-                // budget below reads — otherwise the freed VRAM stays idle for this bond.
-                const std::size_t ext = gpu_bs_external_resident_bytes();
-                gpu_bs_set_external_resident_bytes(ext > rb ? ext - rb : 0);
-            }
-        }
-        if (compop_cfg().form_resident >= 0)
-            form_res = compop_cfg().form_resident != 0;
-        if (g_plan_tight)
-            form_res = false;
-        // Reported AFTER every step that can change it — the fit, the cre/des arming and the
-        // config override — so the line always names the residency the bond actually runs with.
-        if (prof_level() >= 3 && compop_mpi().rank == 0)
-            std::fprintf(stderr,
-                         "    [plan] form_res=%d%s%s · fixed %.1f GB (up %.1f · formed %.1f · dav %.1f "
-                         "· psi %.1f) vs cf %.1f GB · %.1f GB referenced in resident sets\n",
-                         form_res ? 1 : 0,
-                         armed_cd ? " (cd-release armed)" : "",
-                         (compop_cfg().form_resident >= 0 && form_res != fit_res) ? " (forced)" : "",
-                         fixed_b / 1e9,
-                         up_doubles * 8 / 1e9,
-                         formed_doubles * 8 / 1e9,
-                         dav_reserve * 8 / 1e9,
-                         (static_cast<std::size_t>(p.total_psi) + p.total_sig) * 8 / 1e9,
-                         cf / 1e9,
-                         ref_doubles * 8 / 1e9);
-    }
-    // U/V chunk budget.
-    long budget = 16L << 20;
-    if (chunk_budget_override > 0) {
-        budget = chunk_budget_override; // (1) explicit caller override (set_chunk_budget)
-    }
-    else if (compop_cfg().gpu_chunk_doubles > 0) {
-        budget = compop_cfg().gpu_chunk_doubles; // (2) config (env) override
-    }
-    else {
-        // (3) adaptive default. Reserve what the ctor will put on the device — the uploaded
-        // stored blocks + (resident formed set | rolling window) — so U/V fills the REST of
-        // the card without crowding d_op.
-        const std::size_t op_doubles = up_doubles + (form_res ? formed_doubles : static_cast<std::size_t>(fb));
-        // Reserve the LARGER of this bond's d_op and the grow-only d_op pool slot (the running
-        // max over bonds/sweeps): the retained pool slot holds the biggest d_op seen so far, so
-        // the U/V budget must leave room for THAT, not just this bond — else a small-d_op bond
-        // hands out big U/V that, together with the retained slot, overruns VRAM.
-        const std::size_t op_reserve = std::max(op_doubles, gpu_bs_dop_slot_doubles());
-        // Plus the resident buffers outside the pool (the driver's ledger): they hold their VRAM
-        // through the solve, so the U/V budget must be carved from what is left after them.
-        const std::size_t reserve = op_reserve + dav_reserve + static_cast<std::size_t>(p.total_psi) + p.total_sig
-                                    + gpu_bs_external_resident_bytes() / sizeof(double);
-        const std::size_t adaptive = gpu_adaptive_uv_budget_doubles(reserve);
-        if (adaptive > 16UL << 20)
-            budget = static_cast<long>(adaptive); // only ever RAISE above the floor
-    }
-    // Tight plan (an executor that did not fit): size U/V from the VRAM actually free now, after
-    // the failed attempt's buffers were released, instead of from the clean-free bookkeeping.
-    if (g_plan_tight) {
-        const std::size_t op_doubles = up_doubles + static_cast<std::size_t>(fb);
-        const std::size_t need =
-            (op_doubles + dav_reserve + static_cast<std::size_t>(p.total_psi) + p.total_sig) * sizeof(double)
-            + (std::size_t{2} << 30);
-        const std::size_t freeB = gpu_free_vram_bytes();
-        const long fit = freeB > need ? static_cast<long>((freeB - need) / 2 / sizeof(double)) : 0;
-        budget = std::max(16L << 20, std::min(budget, fit));
-        if (compop_mpi().rank == 0 || prof_level() >= 2)
-            std::fprintf(stderr,
-                         "    [plan] rank %d tight: rolling forming, U/V %.2f GB per buffer (free %.1f GB)\n",
-                         compop_mpi().rank,
-                         budget * 8 / 1e9,
-                         freeB / 1e9);
-    }
-    // INT-SAFETY CLAMP (applies to all three budget sources): uoff/voff, total_U/total_V and the
-    // g1/g2 u_off/v_off descriptors are all 32-bit, so one chunk's buffer must stay below 2^31
-    // doubles — cap at 1<<30 doubles (8.6 GB/buffer), more than any bond needs. Full 64-bit
-    // offsets would only be needed once a single op_tot exceeds INT_MAX.
-    constexpr long kMaxChunkDoubles = 1L << 30;
-    const bool budget_clamped = budget > kMaxChunkDoubles;
-    if (budget_clamped)
-        budget = kMaxChunkDoubles;
-    if (prof_level() >= 3 && compop_mpi().rank == 0)
-        std::fprintf(stderr,
-                     "    [plan] U/V budget %.2f GB per buffer%s · psi %.2f GB\n",
-                     budget * 8 / 1e9,
-                     budget_clamped ? " (offset-clamped)" : "",
-                     static_cast<std::size_t>(p.total_psi) * 8 / 1e9);
-    return {budget, form_res, fb, up_doubles, dav_reserve};
+    return c;
+}
+
+// The packed Ψ length of the bond's canonical layout. The plan descriptors and the device
+// pack/unpack kernels use 32-bit offsets, so a longer vector aborts instead of wrapping.
+long packed_psi_doubles(const CompH& h) {
+    long long n = 0;
+    for_each_canonical_block(h.target, h.sysSecs, h.envSecs, [&](int, int li, int rj) {
+        n += static_cast<long long>(h.sysSecs[static_cast<std::size_t>(li)].len)
+             * h.envSecs[static_cast<std::size_t>(rj)].len;
+    });
+    if (n > static_cast<long long>(std::numeric_limits<int>::max()))
+        throw std::runtime_error(
+            "comp plan: the packed psi/sigma vector needs " + std::to_string(n)
+            + " doubles, past the 32-bit offset limit of " + std::to_string(std::numeric_limits<int>::max())
+            + " — the plan descriptors and pack/unpack kernels require 64-bit offsets for this bond");
+    return static_cast<long>(n);
 }
 
 // Device-forming wiring: ops blocks that are comp-op OUTPUTS (in h.comp_forms) are marked
@@ -716,9 +537,29 @@ void wire_device_forming(GpuCompBsPlan& p,
 
 } // namespace
 
-GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
+PlanBudget CompBatched::plan_budget_for(bool tight) const {
+    const long n = packed_psi_doubles(h);
+    const MatvecMemory mem = matvec_memory(tight);
+    const OperandCensus census =
+        operand_census(terms, t_lo, t_hi, h, op_ctx_, mem.stash > 0 ? compop_park_stash_get() : nullptr);
+    PlanRequest req;
+    req.tight = tight;
+    req.device_davidson = use_gpu_ && !compop_cfg().host_davidson;
+    req.dav_maxdim = dav_maxdim_cfg();
+    req.chunk_budget = chunk_budget_;
+    req.ranks = compop_mpi().size;
+    return plan_budget(census, mem, n, n, req);
+}
+
+GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs(bool tight) const {
     if (sym_mode() == SymMode::SU2) // same two-stage structure as build(), same reason
         throw std::runtime_error("compop: the device matvec plan " + std::string("is not available in SU(2) mode yet"));
+    const PlanBudget pb = plan_budget_for(tight);
+    prepare_matvec_residency(pb);
+    return compile_gpu_comp_plan_bs(pb);
+}
+
+GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb) const {
     const std::vector<SecRange>& Ls = h.sysSecs;
     const std::vector<SecRange>& Rs = h.envSecs;
     GpuCompBsPlan p;
@@ -835,16 +676,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     };
     // Chunking caps the REUSED U/V device buffers at a doubles budget, so VRAM stays bounded
     // independent of nterm (a flat per-term layout would grow as nterm·M²/S). A term larger than
-    // the budget forms its own chunk. All budget policy is in choose_plan_budget above.
-    const PlanBudget pb = choose_plan_budget(p,
-                                             terms,
-                                             t_lo,
-                                             t_hi,
-                                             h,
-                                             use_gpu_ && !compop_cfg().host_davidson,
-                                             dav_maxdim_cfg(),
-                                             chunk_budget_,
-                                             op_ctx_);
+    // the budget forms its own chunk. All budget policy is in plan_budget (matvec/budget.hpp).
     p.form_resident = pb.form_resident;
     const long budget = pb.uv_budget;
     // Rolling-forming window: a chunk also closes when the formed comp-op blocks it references
@@ -1183,27 +1015,8 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     const double _ts3 = pprof ? bsprof_now() : 0.0;
 
     if (!h.comp_forms.empty()) {
-        // Budget for the PARTIAL formed-residency of rolling mode: whatever the card has left
-        // after the resident buffers outside the pool (the driver's ledger), the uploaded blocks,
-        // the ACTUAL U/V buffers (known post-chunking), Ψ/σ, the rolling window and the Davidson
-        // V/W reserve — under the same 12.5% margin as the resident/rolling decision. The tight
-        // plan reads the VRAM actually free instead, which already excludes the ledger.
-        // Config::form_persist_doubles overrides; 0 disables.
-        long persist = 0;
-        if (!pb.form_resident) {
-            const std::size_t cf = (g_plan_tight ? gpu_free_vram_bytes() : gpu_bs_clean_free_bytes()) / sizeof(double);
-            if (cf) {
-                const std::size_t usable = cf - cf / 8;
-                const std::size_t need = pb.up_doubles + pb.dav_reserve + static_cast<std::size_t>(p.total_psi)
-                                         + p.total_sig + static_cast<std::size_t>(p.total_U) + p.total_V
-                                         + static_cast<std::size_t>(p.window_doubles)
-                                         + (g_plan_tight ? 0 : gpu_bs_external_resident_bytes() / sizeof(double));
-                if (usable > need)
-                    persist = static_cast<long>(usable - need);
-            }
-            if (compop_cfg().form_persist_doubles >= 0)
-                persist = compop_cfg().form_persist_doubles;
-        }
+        // The partial formed residency of rolling mode, from the chunked plan.
+        const long persist = !pb.form_resident && pb.persist ? pb.persist(p) : 0;
         // The forming-source ctx resolution is only NEEDED (and only exercised) under the A/B
         // host-offload, where stub sources must resolve to their resident device copies. Keep it
         // off otherwise: the non-offload plan resolves its sources without it.

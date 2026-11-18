@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include "compop/core/blockvec.hpp"
@@ -40,12 +41,20 @@ struct SU2DevicePlan {
     DotBlockVec unpack(const std::vector<double>& packed) const;
 };
 
+// The U/V budget of a plan (doubles per stage buffer), from its operand table and Ψ/σ sizes.
+using UvBudget = std::function<long(const GpuCompBsPlan&)>;
+
+// The run's U/V budget of a spin-adapted plan: requested > 0, else the chunk setting, else the
+// free device memory next to the operators, Ψ/σ and the Davidson subspace.
+long su2_uv_budget(const GpuCompBsPlan& p, long requested);
+
 // Build the plan of a bond Hamiltonian. uv_budget (doubles per stage buffer) bounds the reused
-// U/V buffers by chunking the terms; <= 0 takes the run's chunk setting or, without one, sizes
-// the buffers from the free device memory next to the operators, Ψ/σ and the Davidson subspace.
+// U/V buffers by chunking the terms; the compile calls it once its operand table is known.
 // The plan points into the operators the term list references, so the SU2Heff (and the blocks
 // its borrowed factors point into) must outlive the plan's consumers.
 // Only this rank's terms (dist) enter the plan.
+SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const Distribution& dist = dist_1d());
+// The same with su2_uv_budget(requested).
 SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget = 0, const Distribution& dist = dist_1d());
 
 // The device Davidson on a bond: builds the plan and the executor, runs gpu_davidson_ground
