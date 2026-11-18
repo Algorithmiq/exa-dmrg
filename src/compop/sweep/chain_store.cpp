@@ -1,6 +1,3 @@
-#include "compop/memory/run_memory.hpp"
-#include "compop/memory/query.hpp"
-#include "compop/util/run_context.hpp"
 #include "compop/sweep/chain_store.hpp"
 
 #include <array>
@@ -17,8 +14,11 @@
 #include "compop/comm/mpi.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/matvec/executor.hpp" // gpu_bs_dop_slot_doubles
+#include "compop/memory/query.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/store/serialize.hpp" // write/read_dotblockvec — the warm starts rank 0 hands to the others
 #include "compop/util/cprof.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -73,6 +73,36 @@ ChainStore::ChainStore(const RunContext& ctx,
     compop_ab_ctx_set(&ab_ctx_);
     if (ab_device_ && ctx.comm.root())
         std::fprintf(stderr, "[compop] A/B device window: ON\n");
+}
+
+void ChainStore::enable_ooc(const std::string& scratch_dir) {
+    if (use_ooc_)
+        return;
+    pager = std::make_unique<BlockPager>(scratch_dir.empty() ? ooc_scratch_root() : scratch_dir);
+    pager->share_root_entries();
+    ooc = std::make_unique<AsyncOoc>(*pager);
+    use_ooc_ = true;
+    // what the run holds so far goes to the pager, as an out-of-core run would have left it
+    for (int i = 0; i < K_; ++i) {
+        if (Lblk[i].dim() > 0)
+            ooc->save('L', i, Lblk[i]);
+        if (Rblk[i].dim() > 0)
+            ooc->save('R', i, Rblk[i]);
+    }
+    for (int i = 0; i < K_; ++i) {
+        if (Lblk[i].dim() > 0)
+            free_l(i);
+        if (Rblk[i].dim() > 0)
+            free_r(i);
+        if (!CsysBc[i].empty())
+            save_free_cs(i);
+        if (!CenvBc[i].empty())
+            save_free_ce(i);
+        if (!guessF[i].empty())
+            save_free_warm(true, i);
+        if (!guessB[i].empty())
+            save_free_warm(false, i);
+    }
 }
 
 ChainStore::~ChainStore() {

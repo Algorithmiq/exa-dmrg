@@ -53,6 +53,10 @@ public:
     const std::vector<double>& weights() const { return weights_; }
 
     bool ooc_on() const { return use_ooc_; }
+    // Out of core from here on (scratch_dir empty: COMPOP_SCRATCH or the default): the blocks,
+    // isometries and warm starts held so far go to the pager. Collective. The A/B offload stays as
+    // the run started.
+    void enable_ooc(const std::string& scratch_dir);
     bool ab_off() const { return ab_off_; }
     // The A/B window may be a device region.
     bool ab_device() const { return ab_device_; }

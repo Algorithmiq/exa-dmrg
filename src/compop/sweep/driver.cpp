@@ -158,7 +158,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     ChainStore store(ctx, K, opts, start.retained() ? keep : nullptr, weights);
     if (start.retained())
         store.adopt_chains(*keep, start.trial(), start.trial_sys());
-    const bool use_ooc = store.ooc_on();
+    bool use_ooc = store.ooc_on();
     // ---- Profiling summary (profiling>=1): a per-sweep / warm-up block with
     // mem/VRAM + a timing tree, printed by sweep_prof.cpp. The wrappers close
     // over the sweep state the printer cannot see: the ooc waits, the resident
@@ -283,6 +283,33 @@ RunResult run_dmrg(const FCIDUMP &fd,
         }
         return fi;
     };
+    // ooc not given: the forecast before the first sweep reads extrapolated shapes, so a host peak
+    // above the host room turns out of core only under plan_strict = 1 and is a warning otherwise
+    if (opts.ooc_auto && !use_ooc && use_gpu && !su2 && measure == nullptr && !start.retained()
+        && ctx.cfg.plan_forecast != 0 && n_sweeps > 0) {
+        SweepForecastIn fi = forecast_in(-1);
+        extrapolated_chain(K, fi.target, max_bond, ctx.cfg.plan_forecast, fi);
+        std::size_t host = 0;
+        for (const bool fwd : {true, false})
+            for (const BondFit &r : forecast_sweep(fi, fwd))
+                host = std::max(host, r.host);
+        const std::size_t room = plan_host_room(fi.cap);
+        if (room > 0 && host > room) {
+            const bool turn = ctx.cfg.plan_strict == 1;
+            if (root)
+                std::fprintf(stderr,
+                             "[mem-plan] %s: the forecast before the first sweep holds %.1f GiB of host memory "
+                             "with every block in memory, %.1f GiB to plan with%s\n",
+                             turn ? "out of core" : "warning",
+                             host / 1073741824.0,
+                             room / 1073741824.0,
+                             turn ? "" : " (extrapolated shapes; ooc=True or COMPOP_PLAN_STRICT=1 runs out of core)");
+            if (turn) {
+                store.enable_ooc(opts.scratch_dir);
+                use_ooc = true;
+            }
+        }
+    }
 
     // Two centre sites at (b, b+1): system {0..b-1}, env {b+2..K-1}; superblocks
     // sysSuper={0..b}, envSuper={b+1..K-1}. SVD of Ψ splits the b|b+1 bond.
@@ -598,6 +625,7 @@ RunOptions RunOptions::from_env() {
     };
     o.gpu = on("COMPOP_GPU");
     o.ooc = on("COMPOP_OOC");
+    o.ooc_auto = std::getenv("COMPOP_OOC") == nullptr;
     // profiling is a Python-kwarg-only knob (int 0-3) — intentionally NOT read
     // from the environment.
     if (const char *e = std::getenv("COMPOP_WARMUP_BOND"))

@@ -68,7 +68,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
         struct Payload { // the rank-0-authoritative POD slice of RunOptions
             Config cfg;
             SymMode sym;
-            bool gpu, ooc;
+            bool gpu, ooc, ooc_auto;
             int profiling;
             long gpu_chunk_doubles;
             int plan_batch, n_threads, warmup_bond;
@@ -80,6 +80,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
             opts.sym,
             opts.gpu,
             opts.ooc,
+            opts.ooc_auto,
             opts.profiling,
             opts.gpu_chunk_doubles,
             opts.plan_batch,
@@ -96,6 +97,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
         opts.sym = b.sym;
         opts.gpu = b.gpu;
         opts.ooc = b.ooc;
+        opts.ooc_auto = b.ooc_auto;
         opts.profiling = b.profiling;
         opts.gpu_chunk_doubles = b.gpu_chunk_doubles;
         opts.plan_batch = b.plan_batch;
