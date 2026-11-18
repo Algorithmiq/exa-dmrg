@@ -11,7 +11,9 @@ reaches the exact energy and the U(1) engine's lossless run is the reference:
 - the RDMs (1e-8) and the mutual information (1e-10) of the singlet and the triplet are the U(1)
   solve's;
 - the exported SU(2) chain starts a new session (trial_mps) that ends within 1e-10 of the run that
-  continues the exporting one.
+  continues the exporting one;
+- the determinants of the exported state (the uncoupled 2Sz = 2S member) are pyscf's FCI vector's
+  and the U(1) solve's, signs included, for the singlet and the triplet.
 """
 
 import os
@@ -155,6 +157,45 @@ class Su2Workflow(unittest.TestCase):
         self.assertAlmostEqual(e, self.e_u1, delta=1e-10)
         with self.assertRaisesRegex(RuntimeError, "an SU\\(2\\) one, this session is U\\(1\\)"):
             self.session("export_u1", 0, sym="u1").trial_mps(iso, M_U1, 1)
+
+    def test_determinants_of_the_uncoupled_state(self):
+        """The leading determinants of the exported M = S member (singlet and triplet) against the
+        U(1) solve of the same 2Sz and against pyscf's FCI vector: the same set, and the same
+        coefficients with their relative signs once the overall sign is fixed on the largest."""
+        from gpu_dmrg.state import ci as ci_to_mps
+        from gpu_dmrg.state.mps import Mps
+        from pyscf.fci import direct_spin1, spin_op
+
+        cutoff = 1e-3
+
+        def as_map(occ, coeff):
+            return {"".join("0ab2"[x] for x in row): float(c) for row, c in zip(occ, coeff)}
+
+        def aligned(got, want):
+            lead = max(want, key=lambda k: abs(want[k]))
+            sign = np.sign(got[lead] * want[lead])
+            return {k: sign * v for k, v in got.items()}
+
+        for two_s, nelec in ((0, (4, 4)), (2, (5, 3))):
+            es, cs = direct_spin1.kernel(self.h1, self.g2, 8, nelec, ecore=self.ecore, nroots=2, conv_tol=1e-14)
+            self.assertGreater(es[1] - es[0], 1e-6)  # one ground state of the sector
+            self.assertAlmostEqual(spin_op.spin_square(cs[0], 8, nelec)[0], two_s / 2 * (two_s / 2 + 1), delta=1e-8)
+            dets = ci_to_mps.ci_to_dets(cs[0], 8, nelec, tol=cutoff)
+            fci = as_map(*ci_to_mps.as_dets(dets, 8))
+            got = {}
+            for sym, m in (("su2", M_SU2), ("u1", M_U1)):
+                s = self.session(f"dets_{sym}_{two_s}", two_s, sym=sym)
+                e, _ = s.compute(m, 4, warmup_bond=16)
+                self.assertAlmostEqual(e, es[0], delta=1e-8)
+                got[sym] = as_map(*Mps.from_engine(s).dets(coeff_cutoff=cutoff))
+                s.cleanup()
+            for sym in ("su2", "u1"):
+                self.assertEqual(set(got[sym]), set(fci), f"2S = {two_s}, {sym}")
+                g = aligned(got[sym], fci)
+                worst = max(abs(g[k] - fci[k]) for k in fci)
+                self.assertLess(worst, 1e-6, f"2S = {two_s}, {sym} against FCI")
+            g = aligned(got["su2"], got["u1"])
+            self.assertLess(max(abs(g[k] - got["u1"][k]) for k in got["u1"]), 1e-6, f"2S = {two_s}")
 
 
 if __name__ == "__main__":

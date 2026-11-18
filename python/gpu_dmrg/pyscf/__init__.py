@@ -53,7 +53,9 @@ MPS restart across macroiterations               ``mps_restart = True`` (off by
                                                  default — it can move a converged
                                                  energy on a trapping cell)
 S²-adapted (SU(2)) solve                         ``sym='su2'``, ``spin`` = 2S; no
-                                                 noise, CI guess or MPS export
+                                                 noise or CI guess. The exported state
+                                                 (and its determinants) is the 2Sz = 2S
+                                                 member
 running without a GPU                            unsupported
 ===============================================  ==================================
 
