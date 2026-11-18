@@ -1,11 +1,13 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "compop/core/blockvec.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/heff/matvec_su2.hpp"
+#include "compop/matvec/expander.hpp"
 #include "compop/matvec/plan.hpp"
 
 namespace compop {
@@ -29,12 +31,15 @@ namespace compop {
 // Identities. A term with the identity on the R block reads Ψ directly in stage 2 (the plan's
 // Ψ-backed slot); one with the identity on the L block reduces its stage-1 slot directly
 // (U-backed). A term with the identity on BOTH blocks — the centre-site-only pieces of the two
-// block Hamiltonians — uses an explicit identity operator on the L block, which the plan owns.
+// block Hamiltonians — uses an explicit identity operator on the L block, which the expander owns.
 // The packed vectors of the plan (GpuCompBs::apply operands) come from and go to the canonical
 // structure through plan.psi (psi_layout_su2).
+//
+// The chains come from the SU2ChainExpander and the plan from the PlanCompiler under the SU(2)
+// compile policy.
 struct SU2DevicePlan {
     GpuCompBsPlan plan;
-    BlockSparseOp identity_L;
+    std::unique_ptr<SU2ChainExpander> expander; // holds the identity the plan's operands point into
 };
 
 // The U/V budget of a plan (doubles per stage buffer), from its operand table and Ψ/σ sizes.

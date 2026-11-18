@@ -215,7 +215,10 @@ bool in_target(const CoupledEntry& a, const CoupledEntry& b, const SZ& target) {
 }
 } // namespace
 
-std::vector<EffBlock> effective_blocks_su2(const SU2Term& t, bool sysSide, const std::vector<SecRange>& secs) {
+std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,
+                                           const SU2Term& t,
+                                           bool sysSide,
+                                           const std::vector<SecRange>& secs) {
     const BlockSparseOp* O = sysSide ? t.OL : t.OR;
     const bool adjoint = sysSide ? t.trL : t.trR;
     const int two_k = sysSide ? t.kL : t.kR;
@@ -232,10 +235,10 @@ std::vector<EffBlock> effective_blocks_su2(const SU2Term& t, bool sysSide, const
         const int rows = secs[static_cast<std::size_t>(sb)].len, cols = secs[static_cast<std::size_t>(sk)].len;
         // the adjoint tensor: bs_adjoint's block (bra = sk, ket = sb) = c_adj(S_sk, S_sb, k) · mᵀ;
         // the literal transpose (hc) transposes once more — an even count is the stored layout
-        const double c =
-            adjoint
-                ? c_adj(secs[static_cast<std::size_t>(sk)].q.two_sz, secs[static_cast<std::size_t>(sb)].q.two_sz, two_k)
-                : 1.0;
+        const double c = adjoint ? rules.adjoint(secs[static_cast<std::size_t>(sk)].q.two_sz,
+                                                 secs[static_cast<std::size_t>(sb)].q.two_sz,
+                                                 two_k)
+                                 : 1.0;
         const bool tr = adjoint != t.hc;
         out.push_back(
             {tr ? sk : sb, tr ? sb : sk, &O->blk[static_cast<std::size_t>(b)], tr, c, rows, cols, O->shell()});
@@ -243,7 +246,8 @@ std::vector<EffBlock> effective_blocks_su2(const SU2Term& t, bool sysSide, const
     return out;
 }
 
-double chain_weight_su2(const SU2Heff& h,
+double chain_weight_su2(const SymmetryRules& rules,
+                        const SU2Heff& h,
                         const SU2Term& t,
                         const CoupledEntry& e1,
                         const CoupledEntry& e2,
@@ -267,12 +271,12 @@ double chain_weight_su2(const SU2Heff& h,
     const SZ &lbq = h.Lsecs[static_cast<std::size_t>(lb)].q, &lkq = h.Lsecs[static_cast<std::size_t>(lk)].q,
              &rbq = h.Rsecs[static_cast<std::size_t>(rb)].q, &rkq = h.Rsecs[static_cast<std::size_t>(rk)].q;
     const bool sL = t.hc != t.swapL, sR = t.hc != t.swapR;
-    const double f1s = sL ? block_dot_factor(t.kL, t.kC1, t.kSys, lkq, lbq, e1.dot, o1.dot, e1.q, o1.q, true)
-                          : block_dot_factor(t.kL, t.kC1, t.kSys, lbq, lkq, o1.dot, e1.dot, o1.q, e1.q, true);
-    const double f1e = sR ? block_dot_factor(t.kR, t.kC2, t.kEnv, rkq, rbq, e2.dot, o2.dot, e2.q, o2.q, false)
-                          : block_dot_factor(t.kR, t.kC2, t.kEnv, rbq, rkq, o2.dot, e2.dot, o2.q, e2.q, false);
-    const double f2 = t.hc ? term_factor(t.kSys, e1.q, o1.q, e2.q, o2.q, h.target)
-                           : term_factor(t.kSys, o1.q, e1.q, o2.q, e2.q, h.target);
+    const double f1s = sL ? rules.block_dot(t.kL, t.kC1, t.kSys, lkq, lbq, e1.dot, o1.dot, e1.q, o1.q, true)
+                          : rules.block_dot(t.kL, t.kC1, t.kSys, lbq, lkq, o1.dot, e1.dot, o1.q, e1.q, true);
+    const double f1e = sR ? rules.block_dot(t.kR, t.kC2, t.kEnv, rkq, rbq, e2.dot, o2.dot, e2.q, o2.q, false)
+                          : rules.block_dot(t.kR, t.kC2, t.kEnv, rbq, rkq, o2.dot, e2.dot, o2.q, e2.q, false);
+    const double f2 = t.hc ? rules.term(t.kSys, e1.q, o1.q, e2.q, o2.q, h.target)
+                           : rules.term(t.kSys, o1.q, e1.q, o2.q, e2.q, h.target);
     const double jw = t.env_odd && (t.hc ? o1 : e1).q.is_odd() ? -1.0 : 1.0;
     return t.coeff * d1 * d2 * f1s * f1e * f2 * jw;
 }
@@ -298,6 +302,7 @@ DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi, const Distributi
         for (BlockVec::Blk& b : bv.blocks)
             out[{b.r0, b.c0}] = &b.m;
 
+    const SymmetryRules& rules = symmetry_rules();
     const int rank = dist.rank();
     for (const SU2Term& t : h.terms) {
         if (t.owner != rank)
@@ -322,8 +327,8 @@ DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi, const Distributi
             }
             return bl;
         };
-        const auto BL = materialize(effective_blocks_su2(t, true, h.Lsecs), h.Lsecs);
-        const auto BR = materialize(effective_blocks_su2(t, false, h.Rsecs), h.Rsecs);
+        const auto BL = materialize(effective_blocks_su2(rules, t, true, h.Lsecs), h.Lsecs);
+        const auto BR = materialize(effective_blocks_su2(rules, t, false, h.Rsecs), h.Rsecs);
         for (const BlockVec& bv : psi.blk)
             for (const BlockVec::Blk& pb : bv.blocks) {
                 const CoupledEntry& e1 = iL.at(h.cbL, pb.r0);
@@ -341,7 +346,7 @@ DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi, const Distributi
                             for (const CoupledEntry& o2 : h.cbR.e) {
                                 if (o2.bsec != rb || !in_target(o1, o2, h.target))
                                     continue;
-                                const double w = chain_weight_su2(h, t, e1, e2, o1, o2, lb, lk, rb, rk);
+                                const double w = chain_weight_su2(rules, h, t, e1, e2, o1, o2, lb, lk, rb, rk);
                                 if (w == 0.0)
                                     continue;
                                 DenseMatrix* dst = out.at({o1.start, o2.start});
@@ -355,61 +360,6 @@ DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi, const Distributi
             }
     }
     return sig;
-}
-
-DotBlockVec diagonal_su2(const SU2Heff& h) {
-    // The diagonal of every Ψ block from the term list: only chains that return to the same
-    // entry pair contribute — diagonal dot transitions, the diagonal (bra == ket) operator
-    // blocks, the same coupled sectors — with the same weight as in apply_su2 (a transposed
-    // partner has the same diagonal as its base term, and on the diagonal the swapped labels
-    // coincide with the unswapped ones).
-    const EntryIndex iL(h.cbL), iR(h.cbR);
-    DotBlockVec d = canonical_psi_su2(h);
-    auto diag_of = [&](const BlockSparseOp* O, bool adjoint, int two_k, const std::vector<SecRange>& secs, int sec) {
-        // the diagonal of the effective operator's (sec, sec) block; identity → ones
-        std::vector<double> v(static_cast<std::size_t>(secs[static_cast<std::size_t>(sec)].len), 1.0);
-        if (!O)
-            return v;
-        std::fill(v.begin(), v.end(), 0.0);
-        for (int b = 0; b < O->nblocks(); ++b)
-            if (O->bra[static_cast<std::size_t>(b)] == sec && O->ket[static_cast<std::size_t>(b)] == sec) {
-                const DenseMatrix& m = O->blk[static_cast<std::size_t>(b)];
-                const double c = adjoint ? c_adj(secs[static_cast<std::size_t>(sec)].q.two_sz,
-                                                 secs[static_cast<std::size_t>(sec)].q.two_sz,
-                                                 two_k)
-                                         : 1.0;
-                const bool compact = O->shell(); // a shell block IS its diagonal, as a column
-                for (int i = 0; i < m.rows(); ++i)
-                    v[static_cast<std::size_t>(i)] = c * (compact ? m(i, 0) : m(i, i));
-            }
-        return v;
-    };
-    for (BlockVec& bv : d.blk)
-        for (BlockVec::Blk& blk : bv.blocks) {
-            const CoupledEntry& e1 = iL.at(h.cbL, blk.r0);
-            const CoupledEntry& e2 = iR.at(h.cbR, blk.c0);
-            const double jw_odd = e1.q.is_odd() ? -1.0 : 1.0;
-            for (const SU2Term& t : h.terms) {
-                const double d1 = t.D1 ? (*t.D1)(e1.dot, e1.dot) : 1.0;
-                const double d2 = t.D2 ? (*t.D2)(e2.dot, e2.dot) : 1.0;
-                if (d1 == 0.0 || d2 == 0.0)
-                    continue;
-                const SZ& lq = h.Lsecs[static_cast<std::size_t>(e1.bsec)].q;
-                const SZ& rq = h.Rsecs[static_cast<std::size_t>(e2.bsec)].q;
-                const double f = block_dot_factor(t.kL, t.kC1, t.kSys, lq, lq, e1.dot, e1.dot, e1.q, e1.q, true)
-                                 * block_dot_factor(t.kR, t.kC2, t.kEnv, rq, rq, e2.dot, e2.dot, e2.q, e2.q, false)
-                                 * term_factor(t.kSys, e1.q, e1.q, e2.q, e2.q, h.target);
-                const double w = t.coeff * d1 * d2 * f * (t.env_odd ? jw_odd : 1.0);
-                if (w == 0.0)
-                    continue;
-                const std::vector<double> dl = diag_of(t.OL, t.trL, t.kL, h.Lsecs, e1.bsec);
-                const std::vector<double> dr = diag_of(t.OR, t.trR, t.kR, h.Rsecs, e2.bsec);
-                for (int i = 0; i < blk.m.rows(); ++i)
-                    for (int j = 0; j < blk.m.cols(); ++j)
-                        blk.m(i, j) += w * dl[static_cast<std::size_t>(i)] * dr[static_cast<std::size_t>(j)];
-            }
-        }
-    return d;
 }
 
 } // namespace compop

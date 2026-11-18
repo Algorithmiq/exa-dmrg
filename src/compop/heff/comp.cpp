@@ -1,7 +1,7 @@
-// CompBatched — term expansion and the CPU executor family: build (µ-terms → dot-resolved
-// Terms), apply_bs (block-sparse σ = H·Ψ), pack/unpack, the CPU plan replay and the
-// block-sparse preconditioner diagonal. Everything here is the bit-exact reference the
-// GPU executor is gated against. The GPU plan/executor glue lives in comp_plan.cpp.
+// CompBatched — the bond's units and the CPU executor family: build (µ-terms → the units of the
+// U(1) chain expander), apply_bs (block-sparse σ = H·Ψ), the CPU plan replay and the block-sparse
+// preconditioner diagonal. Everything here is the bit-exact reference the GPU executor is gated
+// against. The GPU plan/executor glue lives in comp_plan.cpp.
 #include "compop/heff/comp.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 
@@ -21,28 +21,6 @@
 namespace compop {
 
 namespace {
-// Dot-state transitions (c_in → c_out, value) of a 4×4 centre-site operator (or the
-// identity if O is null): tr=hc ⇒ O(c_in,c_out), else O(c_out,c_in).
-void dot_transitions(const DenseMatrix* O, bool hc, std::vector<std::array<int, 2>>& io, std::vector<double>& val) {
-    io.clear();
-    val.clear();
-    if (!O) {
-        for (int c = 0; c < n_dot_states(); ++c) {
-            io.push_back({c, c});
-            val.push_back(1.0);
-        }
-        return;
-    }
-    for (int cout = 0; cout < n_dot_states(); ++cout)
-        for (int cin = 0; cin < n_dot_states(); ++cin) {
-            const double v = hc ? (*O)(cin, cout) : (*O)(cout, cin);
-            if (v != 0.0) {
-                io.push_back({cin, cout});
-                val.push_back(v);
-            }
-        }
-}
-
 // Per-dot-pair input lookup: in[c1*4+c2][(l-sector, r-sector)] → Ψ block. Blocks whose
 // sectors are not in this bond's basis are skipped: a stale cross-sweep guess lives in a
 // different (re-grown) basis — those blocks just don't contribute; Davidson refines the guess.
@@ -67,72 +45,13 @@ std::array<std::map<std::pair<int, int>, const DenseMatrix*>, 16> psi_block_look
 
 void CompBatched::build(CompH&& src, const Distribution& dist) {
     dist_ = &dist;
-    // The two-stage contraction (U summed over the contracted env sector, then O^L) is exact only
-    // while the per-term weight is constant over that sum. The SU(2) scalar of a (l, r) → (l', r')
-    // chain depends on the contracted sector (term_factor), so the stage-1 slots of that mode must
-    // be keyed by the input sector as well and the scalar ride as the stage-2 GEMM alpha.
-    if (sym_mode() == SymMode::SU2)
-        throw std::runtime_error("compop: the two-stage matvec plan "
-                                 + std::string("is not available in SU(2) mode yet"));
+    // the run's chain expansion (throws in SU(2) mode, which has its own)
+    ex_ = std::make_unique<U1ChainExpander>(symmetry_rules(), src.target, src.sysSecs, src.envSecs, src.ML, src.MR);
     h = std::move(src);
     ML = h.ML;
     MR = h.MR;
-    terms.clear();
-    std::vector<std::array<int, 2>> io1, io2;
-    std::vector<double> v1, v2;
-    for (const Quad& q : h.mu) {
-        dot_transitions(q.OC1, q.hc, io1, v1);
-        dot_transitions(q.OC2, q.hc, io2, v2);
-        for (std::size_t a = 0; a < io1.size(); ++a)
-            for (std::size_t b = 0; b < io2.size(); ++b) {
-                const double w = q.coeff * v1[a] * v2[b];
-                if (w == 0.0)
-                    continue;
-                Term t;
-                t.c1 = io1[a][0];
-                t.c1p = io1[a][1];
-                t.c2 = io2[b][0];
-                t.c2p = io2[b][1];
-                t.w = w;
-                t.OL = q.OL;  // M_L×M_L block-sparse (nullptr = identity on l)
-                t.OR = q.ORr; // M_R×M_R block-sparse (nullptr = identity on r)
-                t.hc = q.hc;
-                t.odd = q.odd;
-                t.owner = q.owner;
-                t.two_k = q.two_k;
-                t.key = q.key;
-                terms.push_back(t);
-            }
-    }
-    nterm = static_cast<int>(terms.size());
-
-    // Odd h.c. OUTPUT coupling parity: the column scale (-1)^{N_L(ket)} is constant per O^L
-    // KET SECTOR, i.e. constant per stage-2 GEMM operand block — so every consumer derives it
-    // from (hc && odd && OL) + the ket sector's particle-number parity, and on the device it
-    // rides as the per-GEMM sign (batched-GEMM alpha, see GpuCompBsPlan::G2::sgn). Terms keep
-    // pointing at the ORIGINAL operator — no parity-scaled operator copies exist anywhere.
-    // Only the c1'-dot part of the parity is constant per TERM, so it folds into the weight here.
-    {
-        const double sdot[4] = {1.0, -1.0, -1.0, 1.0}; // (-1)^{N_dot(c)}
-        for (int t = 0; t < nterm; ++t) {
-            Term& tm = terms[t];
-            if (tm.hc && tm.odd && tm.OL)
-                tm.w *= sdot[tm.c1p];
-        }
-    }
-
-    // Sort by output dot-block (c1',c2') so the per-output reduction groups are contiguous.
-    std::stable_sort(terms.begin(), terms.end(), [](const Term& a, const Term& b) {
-        return dot_pair(a.c1p, a.c2p) < dot_pair(b.c1p, b.c2p);
-    });
-    // MPI term slice: group the (identical-on-every-rank) term list by OWNER (assigned in
-    // build_comp: 2-index terms follow the pair owner — the same map that splits the P/Q
-    // forming and the grow, so a rank's terms only touch operators it owns/forms/stashes) and
-    // take this rank's contiguous owner range. The stable sort preserves the output-block order
-    // within each owner. Single rank ⇒ untouched list, [0, nterm) — bit-identical serial path.
-    const auto [lo, hi] = dist.slice_units(terms, [](const Term& t) { return t.owner; });
-    t_lo = static_cast<int>(lo);
-    t_hi = static_cast<int>(hi);
+    ex_->units(h.mu, dist);
+    nterm = static_cast<int>(ex_->total());
     if (prof_level() >= 2) // per-bond term-count diagnostic (with the other per-bond blocks)
         std::fprintf(stderr, "[COMPB] ML=%d MR=%d mu=%zu nterm=%d\n", ML, MR, h.mu.size(), nterm);
 }
@@ -179,10 +98,10 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
     };
     std::array<BMap, 16> out;
 
-    // This rank's term slice only (see build): under MPI the result is a PARTIAL σ that the
-    // caller Allreduces; with a 1-rank communicator the slice is the full list.
-    for (int t = t_lo; t < t_hi; ++t) {
-        const Term& tm = terms[t];
+    // This rank's units only (see build): under MPI the result is a PARTIAL σ that the caller
+    // completes; with a 1-rank communicator every unit.
+    for (long t = 0; t < ex_->size(); ++t) {
+        const U1ChainExpander::Unit& tm = ex_->unit(t);
         const int cc = dot_pair(tm.c1, tm.c2), ccp = dot_pair(tm.c1p, tm.c2p);
         const bool negIn = tm.odd && !tm.hc; // input sys-coupling parity (else on the output side)
 
@@ -251,82 +170,7 @@ DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotB
 }
 
 DotBlockVec CompBatched::diagonal_bs() const {
-    // Per-operator diagonal extraction, cached by (pointer, parity flag). par: the odd-h.c.
-    // column parity (-1)^{N(sec)} applied per diagonal sector (see CompBatched::build — terms
-    // point at the ORIGINAL operator, so the sign is applied here, not stored in the data).
-    auto bsdiag = [](const BlockSparseOp* p, const std::vector<SecRange>& secs, int dim, bool par) {
-        std::vector<double> v(dim, 0.0);
-        if (!p) {
-            std::fill(v.begin(), v.end(), 1.0); // identity
-            return v;
-        }
-        for (int i = 0; i < p->nblocks(); ++i)
-            if (p->bra[i] == p->ket[i]) {
-                const SecRange& sr = secs[p->bra[i]];
-                const double sg = (par && (sr.q.n & 1)) ? -1.0 : 1.0;
-                for (int x = 0; x < sr.len; ++x)
-                    v[sr.start + x] =
-                        sg * (p->shell() ? p->blk[i](x, 0) : p->blk[i](x, x)); // compact shell: blk IS the diag
-            }
-        return v;
-    };
-    std::map<std::pair<const BlockSparseOp*, bool>, std::vector<double>> Lc;
-    std::map<const BlockSparseOp*, std::vector<double>> Rc;
-    auto getL = [&](const BlockSparseOp* p, bool par) -> const std::vector<double>& {
-        auto it = Lc.find({p, par});
-        return it != Lc.end() ? it->second
-                              : Lc.emplace(std::make_pair(p, par), bsdiag(p, h.sysSecs, ML, par)).first->second;
-    };
-    auto getR = [&](const BlockSparseOp* p) -> const std::vector<double>& {
-        auto it = Rc.find(p);
-        return it != Rc.end() ? it->second : Rc.emplace(p, bsdiag(p, h.envSecs, MR, false)).first->second;
-    };
-
-    // Canonical target structure (== apply_bs's output block set), zeroed.
-    DotBlockVec dv;
-    for_each_canonical_block(h.target, h.sysSecs, h.envSecs, [&](int cc, int li, int rj) {
-        dv.blk[cc].blocks.push_back(
-            {h.sysSecs[li].start, h.envSecs[rj].start, DenseMatrix(h.sysSecs[li].len, h.envSecs[rj].len, 0.0)});
-    });
-    // Accumulate the diagonal terms straight into the blocks. PARALLEL OVER BLOCKS: group the
-    // diagonal dot-transition terms per cc and pre-fill the diag caches sequentially (the maps
-    // are not thread-safe; the parallel region then only find()s), so each block is written by
-    // exactly one thread with the per-term accumulation order unchanged → bit-identical to the
-    // sequential loop.
-    // This rank's term slice only (each diagonal contribution counted exactly once across
-    // ranks; the driver Allreduces the partial diagonal — full list at 1 rank, no-op reduce).
-    std::array<std::vector<const Term*>, 16> diag_terms;
-    for (int ti = t_lo; ti < t_hi; ++ti) {
-        const Term& t = terms[ti];
-        if (t.c1 != t.c1p || t.c2 != t.c2p)
-            continue;                      // only diagonal dot transitions
-        getL(t.OL, t.hc && t.odd && t.OL); // pre-fill the caches (sequential)
-        getR(t.OR);
-        diag_terms[dot_pair(t.c1, t.c2)].push_back(&t);
-    }
-    for (int cc = 0; cc < n_dot_pairs(); ++cc) {
-        const std::vector<const Term*>& tl = diag_terms[cc];
-        if (tl.empty())
-            continue;
-        BlockVec& bv = dv.blk[cc];
-#pragma omp parallel for schedule(dynamic, 1)
-        for (std::size_t bi = 0; bi < bv.blocks.size(); ++bi) {
-            BlockVec::Blk& blk = bv.blocks[bi];
-            for (const Term* tp : tl) {
-                const Term& t = *tp;
-                const std::vector<double>& OL = getL(t.OL, t.hc && t.odd && t.OL);
-                const std::vector<double>& OR = getR(t.OR);
-                for (int i = 0; i < blk.m.rows(); ++i) {
-                    const double wl = t.w * OL[blk.r0 + i];
-                    if (wl == 0.0)
-                        continue;
-                    for (int j = 0; j < blk.m.cols(); ++j)
-                        blk.m(i, j) += wl * OR[blk.c0 + j];
-                }
-            }
-        }
-    }
-    return dv;
+    return ex_->diagonal();
 }
 
 } // namespace compop

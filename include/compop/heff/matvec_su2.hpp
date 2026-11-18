@@ -95,14 +95,19 @@ struct EffBlock {
     int rows = 0, cols = 0; // the STORED block's dimensions (a shell stores only its diagonal)
     bool stub = false;      // the host block holds only the diagonal
 };
-std::vector<EffBlock> effective_blocks_su2(const SU2Term& t, bool sysSide, const std::vector<SecRange>& secs);
+// rules: the adjoint scale (c_adj).
+std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,
+                                           const SU2Term& t,
+                                           bool sysSide,
+                                           const std::vector<SecRange>& secs);
 
 // The weight of one GEMM chain of a term: the Ψ block (e1, e2) reaches the output block (o1, o2)
 // through the effective operator blocks L: lk → lb and R: rk → rb (block sectors), with the weight
 //   coeff · D_1(o1.dot, e1.dot) · D_2(o2.dot, e2.dot) · f1_sys · f1_env · f2 · JW,
-// the recoupling scalars taken for the UNTRANSPOSED chain (see the file comment). Zero when the
-// chain does not contribute.
-double chain_weight_su2(const SU2Heff& h,
+// the recoupling scalars taken for the UNTRANSPOSED chain (see the file comment) from the rules.
+// Zero when the chain does not contribute.
+double chain_weight_su2(const SymmetryRules& rules,
+                        const SU2Heff& h,
                         const SU2Term& t,
                         const CoupledEntry& e1,
                         const CoupledEntry& e2,
@@ -131,7 +136,8 @@ DotBlockVec canonical_psi_su2(const SU2Heff& h);
 // σ = H Ψ over the canonical structure — this rank's terms (a partial σ above one rank).
 DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi, const Distribution& dist = dist_1d());
 
-// The diagonal of H over the canonical structure (Davidson preconditioner).
+// The diagonal of H over the canonical structure (Davidson preconditioner): the diagonal of the
+// run's SU2ChainExpander (matvec/expander.hpp).
 DotBlockVec diagonal_su2(const SU2Heff& h);
 
 } // namespace compop

@@ -77,7 +77,7 @@ void CompBatched::ensure_gpu_bs(bool tight) const {
     // iterations — free everything pack/unpack don't need (they only read the layout), so the
     // held host footprint is O(blocks).
     bsplan_->release_build_arrays();
-    // fh-streaming: the OPERATOR BLOCK DATA — h.sys/h.env DotOps, the Quad/Term lists — is the
+    // fh-streaming: the OPERATOR BLOCK DATA — h.sys/h.env DotOps, the µ list and the units — is the
     // tens-of-GB per-bond fh transient, and the plan's ops only pointed INTO it. d_op now
     // holds a device copy, and the rest of this bond (Davidson loop + decimate + grow, the
     // RSS-peak phases) never touches the host operators again: pack/unpack use only
@@ -87,8 +87,7 @@ void CompBatched::ensure_gpu_bs(bool tight) const {
     h.sys = SysDotOps{};
     h.env = EnvDotOps{};
     h.mu = {};
-    terms = {};
-    terms.shrink_to_fit();
+    ex_->release_units();
     h.comp_forms = {}; // comp-op forming recipe + its operands: consumed by the ctor (formed
     h.keep = {};       // into d_op) → dead weight now, free with fh
     if (prof)
@@ -243,16 +242,14 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
 
 namespace {
 
-// The device footprint of the plan's operands over this rank's term slice [t_lo, t_hi): the plan
-// uploads and forms only the operators its own terms reference. Formed comp-ops count at their
+// The device footprint of the plan's operands over this rank's units: the plan uploads and forms
+// only the operators its own units reference. Formed comp-ops count at their
 // full size (a compact shell occupies its whole block on the device). A block read in place from a
 // resident set (the bond's context chain, the A/B region, the cre/des region at one rank) costs
 // no d_op: those sets are in the driver's resident ledger already. cre/des-region hits count
 // apart, once per region slot (a des key shares its cre slot): the budget decides whether they
 // become d_op copies. stash: the parkable grow source (nullptr: none), searched for operands.
-OperandCensus operand_census(const std::vector<CompBatched::Term>& terms,
-                             int t_lo,
-                             int t_hi,
+OperandCensus operand_census(const U1ChainExpander& ex,
                              const CompH& h,
                              const GpuBondCtx* op_ctx,
                              const GpuBondCtx* stash) {
@@ -287,8 +284,8 @@ OperandCensus operand_census(const std::vector<CompBatched::Term>& terms,
                 (loc.site == OperandSite::Upload ? c.up_doubles : c.ref_doubles) += n;
             }
         };
-        for (int t = t_lo; t < t_hi; ++t) {
-            const CompBatched::Term& tm = terms[t];
+        for (long t = 0; t < ex.size(); ++t) {
+            const U1ChainExpander::Unit& tm = ex.unit(t);
             if (tm.OR && seen.emplace(tm.OR, 0).second)
                 count(tm.OR);
             if (tm.OL && seen.emplace(tm.OL, 0).second)
@@ -307,8 +304,8 @@ OperandCensus operand_census(const std::vector<CompBatched::Term>& terms,
         }
     if (stash) {
         bool used = false;
-        for (int t = t_lo; t < t_hi && !used; ++t)
-            for (const BlockSparseOp* O : {terms[t].OL, terms[t].OR})
+        for (long t = 0; t < ex.size() && !used; ++t)
+            for (const BlockSparseOp* O : {ex.unit(t).OL, ex.unit(t).OR})
                 if (O)
                     for (int x = 0; x < O->nblocks() && !used; ++x)
                         used = stash->has_own(O->blk[static_cast<std::size_t>(x)].data().data());
@@ -330,8 +327,7 @@ OperandCensus operand_census(const std::vector<CompBatched::Term>& terms,
 
 PlanBudget CompBatched::plan_budget_for(bool tight, long n) const {
     const MatvecMemory mem = matvec_memory(tight);
-    const OperandCensus census =
-        operand_census(terms, t_lo, t_hi, h, op_ctx_, mem.stash > 0 ? compop_park_stash_get() : nullptr);
+    const OperandCensus census = operand_census(*ex_, h, op_ctx_, mem.stash > 0 ? compop_park_stash_get() : nullptr);
     PlanRequest req;
     req.tight = tight;
     req.device_davidson = use_gpu_ && !compop_cfg().host_davidson;
@@ -342,198 +338,18 @@ PlanBudget CompBatched::plan_budget_for(bool tight, long n) const {
 }
 
 GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs(bool tight) const {
-    if (sym_mode() == SymMode::SU2) // same two-stage structure as build(), same reason
-        throw std::runtime_error("compop: the device matvec plan " + std::string("is not available in SU(2) mode yet"));
-    const PsiLayout layout = psi_layout_u1(h.target, h.sysSecs, h.envSecs);
-    const PlanBudget pb = plan_budget_for(tight, layout.total);
+    if (!ex_)
+        throw std::logic_error("CompBatched: the plan of a bond that was not built");
+    ex_->prepare();
+    const PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
     prepare_matvec_residency(pb);
-    return compile_gpu_comp_plan_bs(pb, layout);
-}
-
-GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb, const PsiLayout& layout) const {
-    const std::vector<SecRange>& Ls = h.sysSecs;
-    const std::vector<SecRange>& Rs = h.envSecs;
-
-    // The canonical Ψ/σ layout (psi_layout_u1).
-    // coffArr[(cc·nL+li)·nR+rj] = packed offset (−1 if not allowed) for the reduction lookup;
-    // cohort[cc] = the canonical input blocks of dot pair cc, so stage 1 iterates ~S blocks per
-    // term instead of nL·nR (the dominant plan-enumeration cost at large nterm).
-    const int nL = static_cast<int>(Ls.size()), nR = static_cast<int>(Rs.size());
-    std::vector<int> coffArr(16 * nL * nR, -1);
-    struct Cb {
-        int li, rj, off;
-    };
-    std::array<std::vector<Cb>, 16> cohort;
-    for (const PsiLayout::Blk& b : layout.blk) {
-        coffArr[(b.cc * nL + b.li) * nR + b.rj] = b.off;
-        cohort[b.cc].push_back({b.li, b.rj, b.off});
-    }
-
-    // The units are this rank's term slice [t_lo, t_hi): under MPI each rank's plan (and its d_op
-    // upload/forming set) covers its own µ-terms — the σ it produces is partial and the driver
-    // completes it. Single rank ⇒ [0, nterm).
-    UnitSource src;
-    src.layout = &layout;
-    src.count = t_hi - t_lo;
-    // One term's chains, with U/V offsets local to the term and a per-term operator dedup.
-    src.expand = [&](long u, UnitChains& tp) {
-        const Term& tm = terms[static_cast<std::size_t>(t_lo + u)];
-        const int cc = dot_pair(tm.c1, tm.c2), ccp = dot_pair(tm.c1p, tm.c2p);
-        const bool negIn = tm.odd && !tm.hc;
-        std::unordered_map<const double*, int> lop; // per-term op dedup → local index
-        // Registers the VIRTUAL size: for a compact shell the d_op slot must be the full
-        // brows×bcols block (the GPU forms the values there); the host holds only the diag.
-        auto ladd = [&](const BlockSparseOp& O, int o) -> int {
-            const OperandHandle oh = operand_handle(O, o);
-            auto it = lop.find(oh.host);
-            if (it != lop.end())
-                return it->second;
-            const int id = static_cast<int>(tp.ops.size());
-            tp.ops.push_back(oh);
-            lop.emplace(oh.host, id);
-            return id;
-        };
-        // Slot maps. NEGATIVE values are the identity-skip encodings (~offset): a uslot entry
-        // < 0 is Ψ-BACKED (identity O^R — stage 2 reads the packed Ψ there, no stage-1 copy);
-        // a vslot entry < 0 is U-BACKED (identity O^L — the reduction reads U there, no
-        // stage-2 copy). At most one side of a term is the identity (build_comp emits no
-        // 1⊗1 µ), so a Ψ-backed slot never reaches the reduction directly.
-        std::map<std::pair<int, int>, long> uslot, vslot;
-        std::set<std::pair<int, int>> upsgn; // Ψ-backed slots with a NEGATIVE input parity
-        std::map<long, int> colorU, colorV;
-        auto getU = [&](int li, int rj2, int rows, int cols) {
-            auto it = uslot.find({li, rj2});
-            if (it != uslot.end())
-                return it->second;
-            const long o = tp.uloc;
-            uslot[{li, rj2}] = o;
-            tp.uloc += rows * cols;
-            return o;
-        };
-        auto getV = [&](int li2, int rj2, int rows, int cols) {
-            auto it = vslot.find({li2, rj2});
-            if (it != vslot.end())
-                return it->second;
-            const long o = tp.vloc;
-            vslot[{li2, rj2}] = o;
-            tp.vloc += rows * cols;
-            return o;
-        };
-        // Stage 1: U(li, r'-sec) = sgn · Ψ(li,rj) · op(O^R).
-        for (const Cb& cb : cohort[cc]) {
-            const int li = cb.li, rj = cb.rj, a_off = cb.off, Ll = Ls[li].len, Rrj = Rs[rj].len;
-            const double sgn = (negIn && ((Ls[li].q.n + dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
-            if (!tm.OR) {
-                // Identity O^R: skip the stage-1 copy — stage 2 reads the packed Ψ block
-                // directly (Ψ offsets are global, so no U space is consumed); the input
-                // coupling parity folds into the stage-2 GEMM sign.
-                uslot[{li, rj}] = ~static_cast<long>(a_off);
-                if (sgn < 0)
-                    upsgn.insert({li, rj});
-                continue;
-            }
-            const BlockSparseOp& O = *tm.OR;
-            for (int o = 0; o < O.nblocks(); ++o) {
-                if (!tm.hc && O.ket[o] == rj) {
-                    const int rpr = O.bra[o], Rb = Rs[rpr].len;
-                    const long u_ = getU(li, rpr, Ll, Rb);
-                    tp.g1.push_back({colorU[u_]++, Ll, Rb, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), true, u_});
-                }
-                else if (tm.hc && O.bra[o] == rj) {
-                    const int rpr = O.ket[o], Rk = Rs[rpr].len;
-                    const long u_ = getU(li, rpr, Ll, Rk);
-                    tp.g1.push_back({colorU[u_]++, Ll, Rk, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), false, u_});
-                }
-            }
-        }
-        // Stage 2: V(l'-sec, r'-sec) = op(O^L) · U. sOL: the odd-h.c. column parity
-        // (-1)^{N_L(ket)} — constant per operand block — rides as the per-GEMM sign
-        // (see CompBatched::build).
-        const bool sOL = tm.hc && tm.odd && tm.OL;
-        for (const auto& [key, u_] : uslot) {
-            const int li = key.first, rj2 = key.second, Lli = Ls[li].len, Rc = Rs[rj2].len;
-            const bool upsi = u_ < 0; // identity-O^R term: B = packed Ψ
-            const long boff = upsi ? ~u_ : u_;
-            const double us = (upsi && upsgn.count(key)) ? -1.0 : 1.0;
-            if (!tm.OL) {
-                // Identity O^L: skip the stage-2 copy — the reduction reads this U slot
-                // directly (O^R is non-null here, so u is a real GEMM output, never Ψ-backed).
-                vslot[{li, rj2}] = ~u_;
-                continue;
-            }
-            const BlockSparseOp& O = *tm.OL;
-            for (int o = 0; o < O.nblocks(); ++o) {
-                if (!tm.hc && O.ket[o] == li) {
-                    const int lpr = O.bra[o], Lb = Ls[lpr].len;
-                    const long v = getV(lpr, rj2, Lb, Rc);
-                    tp.g2.push_back({colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, boff, v, us, upsi});
-                }
-                else if (tm.hc && O.bra[o] == li) {
-                    const int lpr = O.ket[o], Lk = Ls[lpr].len;
-                    const long v = getV(lpr, rj2, Lk, Rc);
-                    const double s2 = ((sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0) * us;
-                    tp.g2.push_back({colorV[v]++, Lk, Rc, Lli, ladd(O, o), O.bcols(o), true, boff, v, s2, upsi});
-                }
-            }
-        }
-        // Reduction: σ[ccp](l'-sec, r'-sec) += ζ_t · SRC (V, or U for an identity-O^L term).
-        for (const auto& [key, v] : vslot) {
-            const int so = coffArr[(ccp * nL + key.first) * nR + key.second];
-            if (so < 0)
-                continue;
-            const bool fu = v < 0;
-            tp.red.push_back({fu ? ~v : v, so, Ls[key.first].len, Rs[key.second].len, tm.w, fu});
-        }
-    };
-    if (compop_cfg().cost_dump)
-        src.cost_key = [&](long u) { return terms[static_cast<std::size_t>(t_lo + u)].key; };
-    // distribution audit: name the term, not the symptom (a stub has no values to read)
-    if (compop_cfg().poison_foreign)
-        src.audit = [&](long u, const OperandHandle& oh) {
-            if (oh.stub)
-                return;
-            bool bad = false;
-            for (long e = 0; e < oh.size && !bad; ++e)
-                bad = std::isnan(oh.host[e]);
-            if (!bad)
-                return;
-            const long t = t_lo + u;
-            const Term& tm = terms[static_cast<std::size_t>(t)];
-            const auto fit = h.op_family.find(oh.host);
-            std::fprintf(stderr,
-                         "[poison] rank %d plan term t=%ld owner=%d OL=%d OR=%d hc=%d "
-                         "odd=%d w=%.3g refs NaN op (size %ld fam=%d ptr=%p OLp=%p "
-                         "ORp=%p)\n",
-                         compop_mpi().rank,
-                         t,
-                         tm.owner,
-                         tm.OL != nullptr,
-                         tm.OR != nullptr,
-                         tm.hc,
-                         tm.odd,
-                         tm.w,
-                         oh.size,
-                         fit != h.op_family.end() ? fit->second : -1,
-                         static_cast<const void*>(oh.host),
-                         static_cast<const void*>(tm.OL),
-                         static_cast<const void*>(tm.OR));
-        };
-
-    // The units are expanded and merged in batches: the chains of a batch are the largest host
-    // transient, so a batch is merged and freed before the next (the plan does not depend on the
-    // batch size). Content dedup: the factors feeding the matvec store their blocks as separate
-    // copies, so distinct pointers often hold byte-identical operators that d_op holds once.
-    CompilePolicy pol;
-    pol.dedup = CompilePolicy::Dedup::Content;
-    pol.batch = 32768;
+    // The units are this rank's (build): under MPI each rank's plan (and its d_op upload/forming
+    // set) covers its own units — the σ it produces is partial and the driver completes it.
+    // Content dedup: the factors feeding the matvec store their blocks as separate copies, so
+    // distinct pointers often hold byte-identical operators that d_op holds once.
+    CompilePolicy pol = compile_policy(symmetry_rules());
     if (plan_batch_ > 0)
         pol.batch = plan_batch_; // the caller's override (set_plan_batch)
-    else if (compop_cfg().plan_batch > 0)
-        pol.batch = compop_cfg().plan_batch;
-    pol.reserve = 1.2;
-    pol.window = true;
-    pol.grain = 16;
-    pol.name = "u1";
     // A stub reaching the content hash would read past its diagonal-only host buffer: the resolver
     // throws for a stub that misses every resident set. The forming sources resolve against the
     // bond's context chain only under the A/B host offload, where stub sources must find their
@@ -548,7 +364,7 @@ GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb, const 
     FormingSet forming;
     forming.entries = &h.comp_forms;
     CompileStats st;
-    GpuCompBsPlan p = PlanCompiler(pol, operands, forming).compile(src, pb, &st);
+    GpuCompBsPlan p = PlanCompiler(pol, operands, forming).compile(*ex_, pb, &st);
 
     if (prof_level() >= 3) // plan phase timings — deep debug only
         std::fprintf(stderr,
@@ -570,7 +386,7 @@ GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb, const 
                      ML,
                      MR,
                      nterm,
-                     mb(terms.size(), sizeof(Term)),
+                     mb(static_cast<std::size_t>(ex_->total()), sizeof(U1ChainExpander::Unit)),
                      p.g1.size(),
                      mb(p.g1.size(), sizeof(GpuCompBsPlan::G1)),
                      p.g2.size(),
@@ -590,6 +406,9 @@ GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb, const 
     // bond (match by ML/MR/nterm): dimH stable ⇒ full plan reuse would be possible; setH stable,
     // dimH not ⇒ structure reuse (restamp dims); both varying ⇒ no caching opportunity.
     if (prof_level() >= 3) { // plan signature (op counts + determinism hashes) — deep debug only
+        const std::vector<SecRange>& Ls = ex_->Ls();
+        const std::vector<SecRange>& Rs = ex_->Rs();
+        const int nL = static_cast<int>(Ls.size()), nR = static_cast<int>(Rs.size());
         auto hsec = [](const std::vector<SecRange>& S, bool withdim) -> std::uint64_t {
             std::vector<std::array<int, 3>> v;
             v.reserve(S.size());

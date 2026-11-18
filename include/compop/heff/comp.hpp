@@ -11,6 +11,7 @@
 #include "compop/core/quantum_number.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/matvec/expander.hpp"
 #include "compop/store/renorm_block.hpp"
 
 // Four-operator effective Hamiltonian of the complementary-operator algorithm
@@ -124,42 +125,22 @@ CompH build_comp(const RenormBlock& Lb,
 // U/V intermediates block-sparse; with set_use_gpu the same plan runs on the device (GpuCompBs). The
 // referenced CompH is moved in and owned by the plan (the Quad operator pointers stay valid).
 struct CompBatched {
-    int ML = 0, MR = 0, nterm = 0; // left/right block dims, number of dot-resolved terms
-    // h/terms are `mutable` so the const apply_bs can RELEASE the operator block data (h.sys/
-    // h.env DotOps, the Quad/Term lists — the tens-of-GB per-bond fh transient) right after
-    // the GPU plan is uploaded to the device: the GPU path never reads them again (it runs off d_op +
-    // the lightweight h.sysSecs/envSecs/target that pack/unpack need). Frees fh before the long
-    // Davidson loop + decimate + grow, so it doesn't sit resident through the RSS-peak phases.
+    int ML = 0, MR = 0, nterm = 0; // left/right block dims, number of dot-resolved terms (all ranks)
+    // h is `mutable` so the const apply_bs can RELEASE the operator block data (h.sys/h.env DotOps,
+    // the µ list — the tens-of-GB per-bond fh transient) right after the GPU plan is uploaded to
+    // the device: the GPU path never reads them again (it runs off d_op + the lightweight
+    // h.sysSecs/envSecs/target that pack/unpack need). Frees fh before the long Davidson loop +
+    // decimate + grow, so it doesn't sit resident through the RSS-peak phases.
     mutable CompH h; // owns the operators the terms point into
-    // One dot-state-resolved term: O^L · Ψ(c1,c2) · op(O^R) → σ(c1',c2'), weight w.
-    struct Term {
-        int c1, c2, c1p, c2p;    // input / output centre-site states
-        double w;                // q.coeff · O^C1[c1',c1] · O^C2[c2',c2]
-        const BlockSparseOp* OL; // M_L×M_L block-sparse (nullptr = identity on l)
-        const BlockSparseOp* OR; // M_R×M_R block-sparse (nullptr = identity on r)
-        bool hc;                 // O^S,O^E transposed; coupling parity on the OUTPUT
-        bool odd;                // apply the N(sys) coupling parity
-        int owner;               // MPI owner rank (from the Quad; see Quad::owner)
-        int two_k = 0;           // coupled spin rank of the sys/env operator pair (Quad::two_k)
-        int key = -1;            // cost key (Quad::key)
-    };
-    mutable std::vector<Term> terms; // sorted by output block (c1'*4+c2') (see `h` above)
-    // MPI term slice [t_lo, t_hi): this rank's contiguous share of `terms`. Multi-rank, build()
-    // stable-sorts the terms by owner (Distribution::slice_units; the owners come from build_comp,
-    // aligned with the P/Q forming and grow splits) and the slice is this rank's owner range; every rank computes
-    // the same partition from the identical pre-sort list. apply_bs, the GPU plan AND
-    // diagonal_bs cover ONLY the slice, so a rank produces a PARTIAL σ / diagonal and the
-    // driver Allreduces them (σ per Davidson iteration, the diagonal once per bond). With a
-    // 1-rank communicator the list is untouched and the slice is [0, nterm) — bit-identical to
-    // a serial build.
-    int t_lo = 0, t_hi = 0;
-    // Build the per-bond plan from the four-operator term list (Eq. 5): expand each µ-term into
-    // its dot-state transitions and sort by output block. The odd-h.c. output coupling parity
-    // (-1)^{N_L(ket)} is NOT folded into operator copies — it is derived from (hc && odd && OL)
-    // + the ket sector's particle-number parity wherever the term is applied (CPU apply, plan
-    // replay, diagonal) and rides as the per-GEMM sign on the device (see GpuCompBsPlan::G2::sgn).
-    // dist: the term slice and, for the device Davidson, the vector slices and completions; it must
-    // outlive this object.
+    // Build the per-bond plan from the four-operator term list (Eq. 5): the run's chain expander
+    // (U1ChainExpander, from the SymmetryRules) splits each µ-term into its dot-state transitions,
+    // sorted by output block, and keeps this rank's owner range of them (MPI: each rank produces a
+    // PARTIAL σ / diagonal that the driver completes; one rank: every unit). The odd-h.c. output
+    // coupling parity (-1)^{N_L(ket)} is NOT folded into operator copies — it is derived from
+    // (hc && odd && OL) + the ket sector's particle-number parity wherever a unit is applied (CPU
+    // apply, plan replay, diagonal) and rides as the per-GEMM sign on the device (see
+    // GpuCompBsPlan::G2::sgn). dist: the unit slice and, for the device Davidson, the vector slices
+    // and completions; it must outlive this object.
     void build(CompH&& src, const Distribution& dist = dist_1d());
     // Block-sparse matvec: σ = H·Ψ (Eqs. 9-13) with the wavefunction and the two-stage U/V
     // intermediates kept block-sparse (no dense 4M_L×4M_R matrix). Ψ/σ are DotBlockVec over
@@ -180,8 +161,9 @@ struct CompBatched {
                            bool diag_partial = false) const;
 
     // Export the block-sparse matvec (apply_bs) as a GpuCompBsPlan — Ψ/σ/U/V packed
-    // per (sector,sector) block (VRAM ~S× smaller than a flat per-term layout). apply_bs_via_plan
-    // replays it on the CPU (validates the plan == apply_bs; also the GPU executor's reference).
+    // per (sector,sector) block (VRAM ~S× smaller than a flat per-term layout): the PlanCompiler
+    // over the expander's units under the symmetry's compile policy. apply_bs_via_plan replays it
+    // on the CPU (validates the plan == apply_bs; also the GPU executor's reference).
     // The budget is decided first and its residency changes applied (prepare_matvec_residency);
     // tight: the request after an executor that did not fit (rolling forming, U/V from the VRAM
     // free now).
@@ -210,13 +192,12 @@ private:
     // davidson_bs_gpu, whichever runs first.
     void ensure_gpu_plan(bool tight = false) const; // the device plan alone (the executor reads it in ensure_gpu_bs)
     void ensure_gpu_bs(bool tight = false) const;
-    // The bond's plan budget (operand census, device memory, request; n = the packed Ψ length) and
-    // the compile under it.
+    // The bond's plan budget (operand census, device memory, request; n = the packed Ψ length).
     PlanBudget plan_budget_for(bool tight, long n) const;
-    GpuCompBsPlan compile_gpu_comp_plan_bs(const PlanBudget& pb, const PsiLayout& layout) const;
 
     bool use_gpu_ = false;
     const Distribution* dist_ = &dist_1d(); // set by build
+    std::unique_ptr<U1ChainExpander> ex_;   // this rank's units (set by build; released after the upload)
 
     mutable bool host_matvec_ = false;   // this rank's executor did not fit: the host matvec serves the bond
     const GpuBondCtx* op_ctx_ = nullptr; // borrowed; owned by the sweep, valid for this bond's Davidson

@@ -3,7 +3,9 @@
 #include "compop/matvec/compiler.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -11,7 +13,10 @@
 #include <utility>
 
 #include "compop/algebra/dotblocks.hpp" // FormEntry, StackForm, stack_runs_as_gemm
+#include "compop/comm/mpi.hpp"
+#include "compop/core/symmetry.hpp"
 #include "compop/matvec/budget.hpp"
+#include "compop/matvec/expander.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
 
@@ -327,20 +332,66 @@ void wire_entries(GpuCompBsPlan& p,
     }
 }
 
+// The distribution audit: an operand of unit u whose host values hold a NaN names the unit, not the
+// symptom (a stub has no values to read).
+void audit_operand(const ChainExpander& ex,
+                   long u,
+                   const OperandHandle& oh,
+                   const std::unordered_map<const double*, signed char>* family) {
+    if (oh.stub)
+        return;
+    bool bad = false;
+    for (long e = 0; e < oh.size && !bad; ++e)
+        bad = std::isnan(oh.host[e]);
+    if (!bad)
+        return;
+    int fam = -1;
+    if (family) {
+        const auto it = family->find(oh.host);
+        if (it != family->end())
+            fam = it->second;
+    }
+    std::fprintf(stderr,
+                 "[poison] rank %d plan term %s refs NaN op (size %ld fam=%d ptr=%p)\n",
+                 compop_mpi().rank,
+                 ex.describe(u).c_str(),
+                 oh.size,
+                 fam,
+                 static_cast<const void*>(oh.host));
+}
+
 } // namespace
 
 OperandHandle source_operand(const FormEntry& e) {
     return {e.src, static_cast<long>(e.rows) * e.cols, e.src_stub};
 }
 
-GpuCompBsPlan PlanCompiler::compile(const UnitSource& src, const PlanBudget& pb, CompileStats* stats) const {
+CompilePolicy compile_policy(const SymmetryRules& rules) {
+    CompilePolicy pol;
+    if (rules.spin_adapted()) {
+        pol.dedup = CompilePolicy::Dedup::Pointer;
+        pol.skip_empty = true;
+        pol.grain = 4;
+        pol.name = "su2";
+        return pol;
+    }
+    pol.dedup = CompilePolicy::Dedup::Content;
+    pol.batch = compop_cfg().plan_batch > 0 ? compop_cfg().plan_batch : 32768;
+    pol.reserve = 1.2;
+    pol.window = true;
+    pol.grain = 16;
+    pol.name = "u1";
+    return pol;
+}
+
+GpuCompBsPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb, CompileStats* stats) const {
     GpuCompBsPlan p;
-    p.psi = *src.layout;
+    p.psi = src.layout();
     p.total_psi = p.total_sig = p.psi.total;
     p.form_resident = pb.form_resident;
     OperandTable table(p, policy_.dedup, operands_, forming_);
     const bool has_entries = forming_.entries && !forming_.entries->empty();
-    const long n = src.count;
+    const long n = src.size();
     const long step = policy_.batch > 0 ? policy_.batch : std::max(n, 1L);
     if (forming_.stacks && n > step)
         throw std::logic_error("plan compiler: a stacked forming needs a one-pass compile");
@@ -348,7 +399,8 @@ GpuCompBsPlan PlanCompiler::compile(const UnitSource& src, const PlanBudget& pb,
     // budget; a resident plan never closes on forming and builds no window.
     const long form_budget = pb.form_resident ? std::numeric_limits<long>::max() : pb.window_budget;
     const bool track_window = policy_.window && !pb.form_resident && has_entries;
-    const bool cost = static_cast<bool>(src.cost_key) && compop_cfg().cost_dump;
+    const bool cost = src.has_cost_keys() && compop_cfg().cost_dump;
+    const bool audit = compop_cfg().poison_foreign;
     const bool timed = bsprof_on();
     const bool dbg = compop_cfg().debug;
     CompileStats st;
@@ -430,8 +482,8 @@ GpuCompBsPlan PlanCompiler::compile(const UnitSource& src, const PlanBudget& pb,
         for (long k = 0; k < nb; ++k) {
             gmoff[k] = static_cast<long>(gflat.size());
             for (const OperandHandle& oh : tps[k].ops) {
-                if (src.audit)
-                    src.audit(u0 + k, oh);
+                if (audit)
+                    audit_operand(src, u0 + k, oh, operands_.family);
                 gflat.push_back(table.add(oh));
             }
         }

@@ -78,6 +78,8 @@ add_library(compop STATIC
   src/compop/matvec/budget.cpp
   src/compop/matvec/comp_plan.cpp
   src/compop/matvec/compiler.cpp
+  src/compop/matvec/expand_su2.cpp
+  src/compop/matvec/expand_u1.cpp
   src/compop/matvec/host_exec.cpp
   src/compop/matvec/plan_hash.cpp
   src/compop/matvec/plan_su2.cpp

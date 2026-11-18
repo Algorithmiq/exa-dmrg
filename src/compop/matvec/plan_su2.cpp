@@ -48,155 +48,18 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution
 }
 
 SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const Distribution& dist) {
+    const SymmetryRules& rules = symmetry_rules();
     SU2DevicePlan d;
-    const PsiLayout layout = psi_layout_su2(h);
-    const std::vector<PsiLayout::Blk>& pbs = layout.blk; // li / rj: the L / R coupled entries
-    // (o1, o2) → packed σ offset (−1 outside the layout), as a table
-    std::vector<int> sig_off(h.cbL.e.size() * h.cbR.e.size(), -1);
-    for (const PsiLayout::Blk& b : pbs)
-        sig_off[static_cast<std::size_t>(b.li) * h.cbR.e.size() + static_cast<std::size_t>(b.rj)] = b.off;
-    // the identity on the L block, for the terms whose both blocks are the identity
-    for (int s = 0; s < static_cast<int>(h.Lsecs.size()); ++s) {
-        const int n = h.Lsecs[static_cast<std::size_t>(s)].len;
-        DenseMatrix I(n, n, 0.0);
-        for (int x = 0; x < n; ++x)
-            I(x, x) = 1.0;
-        d.identity_L.bra.push_back(s);
-        d.identity_L.ket.push_back(s);
-        d.identity_L.blk.push_back(std::move(I));
-    }
-    // Ψ blocks by input entry pair, for the chain enumeration
-    // entries by block sector, both sides
-    std::vector<std::vector<int>> entL(h.Lsecs.size()), entR(h.Rsecs.size());
-    for (int i = 0; i < static_cast<int>(h.cbL.e.size()); ++i)
-        entL[static_cast<std::size_t>(h.cbL.e[static_cast<std::size_t>(i)].bsec)].push_back(i);
-    for (int i = 0; i < static_cast<int>(h.cbR.e.size()); ++i)
-        entR[static_cast<std::size_t>(h.cbR.e[static_cast<std::size_t>(i)].bsec)].push_back(i);
-    // which entry pairs lie in the target sector — one table instead of a fusion per candidate
-    const int nEL = static_cast<int>(h.cbL.e.size()), nER = static_cast<int>(h.cbR.e.size());
-    std::vector<char> in_target(static_cast<std::size_t>(nEL) * nER, 0);
-    for (int a = 0; a < nEL; ++a)
-        for (int b = 0; b < nER; ++b)
-            in_target[static_cast<std::size_t>(a) * nER + b] =
-                in_target_su2(h.cbL.e[static_cast<std::size_t>(a)], h.cbR.e[static_cast<std::size_t>(b)], h.target);
-
-    // The units are the terms in list order; another rank's term has no chains (this plan's σ is a
-    // partial). A term's chains are independent of the others' (the recoupling tables are
-    // thread-local memos).
-    const int rank = dist.rank();
-    UnitSource src;
-    src.layout = &layout;
-    src.count = static_cast<long>(h.terms.size());
-    src.expand = [&](long tix, UnitChains& tp) {
-        const std::size_t ti = static_cast<std::size_t>(tix);
-        if (h.terms[ti].owner != rank)
-            return;
-        SU2Term t = h.terms[ti];
-        if (!t.OL && !t.OR)
-            t.OL = &d.identity_L; // an explicit operand: the plan has no Ψ → σ copy
-        std::unordered_map<const DenseMatrix*, int> lop;
-        auto opid = [&](const EffBlock& b) {
-            auto it = lop.find(b.m);
-            if (it != lop.end())
-                return it->second;
-            const int id = static_cast<int>(tp.ops.size());
-            tp.ops.push_back({b.m->data().data(), static_cast<long>(b.rows) * b.cols, b.stub});
-            lop.emplace(b.m, id);
-            return id;
-        };
-        const std::vector<EffBlock> BL = effective_blocks_su2(t, true, h.Lsecs);
-        const std::vector<EffBlock> BR = effective_blocks_su2(t, false, h.Rsecs);
-        int lidx = -1; // index of the current L block in BL (part of the V slot key)
-        // stage-1 slots: (Ψ block, output R block sector) → local U offset, ~Ψ offset when Ψ-backed
-        std::map<std::pair<int, int>, long> uslot;
-        // stage-2 slots: one per PRODUCT op(L block) · U slot — every output entry pair the chain
-        // reaches reads the same product, weighted on its own reduction
-        std::map<std::pair<int, long>, long> vslot; // (L block index, U slot) → local V offset
-        std::map<long, int> colorU, colorV;
-        for (int pi = 0; pi < static_cast<int>(pbs.size()); ++pi) {
-            const PsiLayout::Blk& pb = pbs[static_cast<std::size_t>(pi)];
-            const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pb.li)];
-            const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(pb.rj)];
-            lidx = -1;
-            for (const EffBlock& L : BL) {
-                ++lidx;
-                if (L.ket != e1.bsec)
-                    continue;
-                for (const EffBlock& R : BR) {
-                    if (R.ket != e2.bsec)
-                        continue;
-                    const int rows = e1.len, kR = e2.len, colsU = h.Rsecs[static_cast<std::size_t>(R.bra)].len;
-                    for (int o1i : entL[static_cast<std::size_t>(L.bra)]) {
-                        const CoupledEntry& o1 = h.cbL.e[static_cast<std::size_t>(o1i)];
-                        for (int o2i : entR[static_cast<std::size_t>(R.bra)]) {
-                            const CoupledEntry& o2 = h.cbR.e[static_cast<std::size_t>(o2i)];
-                            if (!in_target[static_cast<std::size_t>(o1i) * nER + o2i])
-                                continue;
-                            const double w =
-                                chain_weight_su2(h, t, e1, e2, o1, o2, L.bra, L.ket, R.bra, R.ket) * L.scale * R.scale;
-                            if (w == 0.0)
-                                continue;
-                            // stage 1 (once per (Ψ block, R block)): U = Ψ · op(R)
-                            long u;
-                            auto ui = uslot.find({pi, R.bra});
-                            if (ui != uslot.end())
-                                u = ui->second;
-                            else if (!R.m) {
-                                u = ~static_cast<long>(pb.off); // identity R: stage 2 reads the packed Ψ block
-                                uslot[{pi, R.bra}] = u;
-                            }
-                            else {
-                                u = tp.uloc;
-                                tp.uloc += rows * colsU;
-                                uslot[{pi, R.bra}] = u;
-                                // op(B) = (effective R block)ᵀ: the stored block untransposed when the
-                                // effective block is its transpose, transposed otherwise
-                                tp.g1.push_back(
-                                    {colorU[u]++, rows, colsU, kR, pb.off, kR, 1.0, opid(R), R.cols, !R.tr, u});
-                            }
-                            const bool upsi = u < 0;
-                            const long boff = upsi ? ~u : u;
-                            const int soff = sig_off[static_cast<std::size_t>(o1i) * nER + o2i];
-                            if (!L.m) {
-                                // identity L: the reduction reads the stage-1 slot (never Ψ-backed —
-                                // a both-identity term carries the explicit identity operand)
-                                tp.red.push_back({boff, soff, rows, colsU, w, true});
-                                continue;
-                            }
-                            // stage 2 (once per product): V = op(L) · U; then σ(o1, o2) += w · V
-                            const std::pair<int, long> vkey{lidx, u};
-                            long v;
-                            auto vi = vslot.find(vkey);
-                            if (vi != vslot.end())
-                                v = vi->second;
-                            else {
-                                v = tp.vloc;
-                                tp.vloc += o1.len * colsU;
-                                vslot[vkey] = v;
-                                tp.g2.push_back(
-                                    {colorV[v]++, o1.len, colsU, rows, opid(L), L.cols, L.tr, boff, v, 1.0, upsi});
-                            }
-                            tp.red.push_back({v, soff, o1.len, colsU, w, false});
-                        }
-                    }
-                }
-            }
-        }
-    };
-
-    // Pointer dedup over the whole term list at once, then the stacked forming of the shell blocks
-    // the terms read, then the U/V budget from the complete operand table; a term without chains
-    // takes no part in the chunking.
-    CompilePolicy pol;
-    pol.dedup = CompilePolicy::Dedup::Pointer;
-    pol.skip_empty = true;
-    pol.grain = 4;
-    pol.name = "su2";
+    d.expander = std::make_unique<SU2ChainExpander>(rules, h);
+    d.expander->prepare();
+    d.expander->units(h.terms, dist);
+    // the stacked forming of the shell blocks the terms read, then the U/V budget from the complete
+    // operand table
     FormingSet forming;
     forming.stacks = &h.stacks;
     PlanBudget pb;
     pb.uv = uv_budget;
-    d.plan = PlanCompiler(pol, CompileOperands{}, forming).compile(src, pb);
+    d.plan = PlanCompiler(compile_policy(rules), CompileOperands{}, forming).compile(*d.expander, pb);
     return d;
 }
 

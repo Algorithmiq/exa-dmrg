@@ -16,9 +16,11 @@
 
 namespace compop {
 
+class ChainExpander;
 struct FormEntry;
 struct StackForm;
 struct PlanBudget;
+struct SymmetryRules;
 
 // The GEMM chains of one unit: its stage-1 and stage-2 entries and reductions with U/V offsets
 // local to the unit, operand ids into its own operand list, and its U/V extents.
@@ -29,18 +31,6 @@ struct UnitChains {
     std::vector<OperandHandle> ops;
     long uloc = 0, vloc = 0;
     bool empty() const { return g1.empty() && g2.empty() && red.empty(); }
-};
-
-// The units a plan is compiled from.
-struct UnitSource {
-    const PsiLayout* layout = nullptr; // the packed Ψ/σ layout the chains address
-    long count = 0;                    // this rank's units
-    // The chains of unit u; called concurrently for distinct units.
-    std::function<void(long u, UnitChains& out)> expand;
-    // The cost key of unit u, for COMPOP_COST_DUMP (empty: the units carry none).
-    std::function<int(long u)> cost_key;
-    // Called for every operand of every unit in plan order, before it enters the table (empty: none).
-    std::function<void(long u, const OperandHandle& op)> audit;
 };
 
 // How the compile merges the units.
@@ -79,6 +69,11 @@ struct CompileOperands {
     const std::unordered_map<const double*, OpTag>* tag = nullptr;          // op_tag
 };
 
+// The compile policy of a symmetry's plans. U(1): content dedup, batches of Config::plan_batch
+// units (32768 by default) with a 20% reserve, the rolling window. SU(2): pointer dedup, all units
+// in one pass, units without chains skipped.
+CompilePolicy compile_policy(const SymmetryRules& rules);
+
 // Wall times of the compile phases (bsprof only) and the largest pass of unit chains (debug only).
 struct CompileStats {
     double expand = 0.0, place = 0.0, write = 0.0, forming = 0.0;
@@ -91,9 +86,9 @@ public:
         : policy_(policy),
           operands_(operands),
           forming_(forming) {}
-    // The plan of the units under the budget: the units' chains in unit order, a chunk closing
-    // where the next unit would pass the U/V budget or the rolling window budget.
-    GpuCompBsPlan compile(const UnitSource& units, const PlanBudget& budget, CompileStats* stats = nullptr) const;
+    // The plan of the expander's units under the budget: the units' chains in unit order, a chunk
+    // closing where the next unit would pass the U/V budget or the rolling window budget.
+    GpuCompBsPlan compile(const ChainExpander& units, const PlanBudget& budget, CompileStats* stats = nullptr) const;
 
 private:
     CompilePolicy policy_;

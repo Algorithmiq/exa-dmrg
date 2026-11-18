@@ -1,4 +1,5 @@
 #include "compop/core/symmetry.hpp"
+#include "compop/core/coupled.hpp" // block_dot_factor, term_factor
 
 #include <cmath>
 #include <stdexcept>
@@ -157,6 +158,21 @@ double c_adj(int two_s_bra, int two_s_ket, int two_k) {
         return 0.0;
     // <S'||T+||S> = (-1)^(S - S' + k) · sqrt((2S+1)/(2S'+1)) · <S||T||S'>
     return phase(two_s_ket - two_s_bra + two_k) * std::sqrt((two_s_ket + 1.0) / (two_s_bra + 1.0));
+}
+
+const SymmetryRules& symmetry_rules() {
+    static const SymmetryRules u1{SymMode::U1, 4, &block_dot_factor, &term_factor, &c_adj};
+    static const SymmetryRules uhf{SymMode::UHF_U1, 4, &block_dot_factor, &term_factor, &c_adj};
+    static const SymmetryRules su2{SymMode::SU2, 3, &block_dot_factor, &term_factor, &c_adj};
+    switch (g_mode) {
+        case SymMode::SU2:
+            return su2;
+        case SymMode::UHF_U1:
+            return uhf;
+        case SymMode::U1:
+            break;
+    }
+    return u1;
 }
 
 } // namespace compop

@@ -106,4 +106,30 @@ double f3(int two_ssys, int two_s2, int two_ssys_new, int two_sr, int two_S, int
 double f4(int two_s_bra, int two_s_mid, int two_s_ket, int two_k1, int two_k2, int two_k);
 double c_adj(int two_s_bra, int two_s_ket, int two_k);
 
+// The symmetry's rules as one runtime object for the builders of plans and recipes (never read
+// inside a GEMM): the mode, the centre site's states and the recoupling scalars a chain expansion
+// applies — the block ⊗ dot recoupling (block_dot_factor), the sys·env scalar product
+// (term_factor) and the adjoint of a tensor (c_adj), each exactly 1 in U1 mode.
+struct SymmetryRules {
+    SymMode kind = SymMode::U1;
+    int n_dot_states = 4;
+    double (*block_dot)(int two_k_src,
+                        int two_k_dot,
+                        int two_k_out,
+                        const SZ& srcBra,
+                        const SZ& srcKet,
+                        int a,
+                        int b,
+                        const SZ& outBra,
+                        const SZ& outKet,
+                        bool sysSide) = nullptr;
+    double (*term)(int two_k, const SZ& lBra, const SZ& lKet, const SZ& rBra, const SZ& rKet, const SZ& target) =
+        nullptr;
+    double (*adjoint)(int two_s_bra, int two_s_ket, int two_k) = nullptr;
+    bool spin_adapted() const { return kind == SymMode::SU2; }
+};
+
+// The rules of the run's mode.
+const SymmetryRules& symmetry_rules();
+
 } // namespace compop
