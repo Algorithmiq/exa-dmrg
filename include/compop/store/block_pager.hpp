@@ -43,6 +43,8 @@ public:
     void save_dotvec(const std::string& tag, int idx, const DotBlockVec& v) const;
     DotBlockVec load_dotvec(const std::string& tag, int idx) const;
     bool has(const std::string& tag, int idx) const;
+    // Delete an entry if it exists.
+    void remove(const std::string& tag, int idx) const;
 
     // ---- A/B host-offload (RenormBlock::ab_stub): the per-block A/B DATA file. save_ab writes
     // the spilled full operators (key + shell-capable bsop stream); load_ab replaces the block's

@@ -853,12 +853,21 @@ NB_MODULE(_compop, m) {
                int max_bond,
                int n_sweeps,
                double e_conv,
-               std::vector<double> noise) {
+               std::vector<double> noise,
+               std::optional<int> nroots,
+               std::optional<std::vector<double>> weights) {
                 FCIDUMP fd = fd_from_arrays(h1e, g2e, ecore, n_elec, two_sz);
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
-                    e = s.restart(std::move(fd), max_bond, n_sweeps, e_conv, std::move(noise));
+                    e = s.restart(std::move(fd),
+                                  max_bond,
+                                  n_sweeps,
+                                  e_conv,
+                                  std::move(noise),
+                                  0,
+                                  std::move(nroots),
+                                  std::move(weights));
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
@@ -871,6 +880,8 @@ NB_MODULE(_compop, m) {
             nb::arg("n_sweeps"),
             nb::arg("e_conv") = 0.0,
             nb::arg("noise") = std::vector<double>(),
+            nb::arg("nroots") = std::optional<int>(),
+            nb::arg("weights") = std::optional<std::vector<double>>(),
             "Restart on new integrals, reusing the retained MPS's isometries as the warm-up "
             "seed. The renormalized operator blocks are rebuilt from the new Hamiltonian (they "
             "have to be — they were renormalized against the old one), so only the MPS shape "
@@ -881,7 +892,10 @@ NB_MODULE(_compop, m) {
             "(energy, discarded_weight) like compute(). Throws without a retained MPS. `noise` "
             "is compute()'s per-sweep schedule and matters MORE here: trial-start starts inside "
             "the previous state's basin by construction, which is the point when the orbitals "
-            "barely moved and a liability when the retained state was itself trapped.")
+            "barely moved and a liability when the retained state was itself trapped. nroots: "
+            "the root count from this run on, with weights (None: equal ones); weights alone: "
+            "new weights for the current roots. The first min(old, new) retained roots seed the "
+            "run, the others start cold.")
         .def(
             "restart", // UHF overload — mirrors the unrestricted constructor
             [](Session& s,
@@ -896,12 +910,21 @@ NB_MODULE(_compop, m) {
                int max_bond,
                int n_sweeps,
                double e_conv,
-               std::vector<double> noise) {
+               std::vector<double> noise,
+               std::optional<int> nroots,
+               std::optional<std::vector<double>> weights) {
                 FCIDUMP fd = fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore, n_elec, two_sz);
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
-                    e = s.restart(std::move(fd), max_bond, n_sweeps, e_conv, std::move(noise));
+                    e = s.restart(std::move(fd),
+                                  max_bond,
+                                  n_sweeps,
+                                  e_conv,
+                                  std::move(noise),
+                                  0,
+                                  std::move(nroots),
+                                  std::move(weights));
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
@@ -917,6 +940,8 @@ NB_MODULE(_compop, m) {
             nb::arg("n_sweeps"),
             nb::arg("e_conv") = 0.0,
             nb::arg("noise") = std::vector<double>(),
+            nb::arg("nroots") = std::optional<int>(),
+            nb::arg("weights") = std::optional<std::vector<double>>(),
             "Unrestricted restart(): separate alpha/beta blocks, otherwise identical to the "
             "restricted overload. The retained MPS must itself come from an unrestricted "
             "session — restart() cannot switch flavour.")

@@ -87,6 +87,11 @@ bool BlockPager::has(const std::string& tag, int idx) const {
     return fs::exists(path(tag, idx), ec);
 }
 
+void BlockPager::remove(const std::string& tag, int idx) const {
+    std::error_code ec;
+    fs::remove(path(tag, idx), ec);
+}
+
 namespace {
 // The stream every pager file is written and read through. The serializers emit one header and
 // one payload per block, and std::filebuf hands every request above 1 KiB straight to the kernel,

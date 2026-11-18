@@ -266,9 +266,20 @@ double Session::restart(FCIDUMP fd,
                         int n_sweeps,
                         double e_conv,
                         std::vector<double> noise,
-                        int e_conv_min_sweeps) {
+                        int e_conv_min_sweeps,
+                        std::optional<int> nroots,
+                        std::optional<std::vector<double>> weights) {
     const CommScope comm_scope(comm_); // this session's communicator outside its runs
+    RunOptions roots = opts_;
+    if (nroots) {
+        roots.nroots = *nroots;
+        roots.weights = weights.value_or(std::vector<double>());
+    }
+    else if (weights) {
+        roots.weights = *weights;
+    }
     agree_on([&] {
+        run_weights(roots); // throws on a root count or weights a run refuses
         if (!st_.valid())
             throw std::runtime_error("Session: no retained MPS — call compute() first");
         if (n_sweeps < 1)
@@ -296,6 +307,8 @@ double Session::restart(FCIDUMP fd,
     mi_done_ = false;
     mi_s2_.clear();
     fd_ = std::move(fd);
+    opts_.nroots = roots.nroots;
+    opts_.weights = std::move(roots.weights);
     RunOptions o = opts_;
     o.e_conv = e_conv;
     o.e_conv_min_sweeps = e_conv_min_sweeps;

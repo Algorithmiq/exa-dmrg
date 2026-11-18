@@ -37,6 +37,8 @@ StartState::of(const RetainedState* keep, SymMode sym, int K, int n_elec, int tw
 void StartState::seed(RetainedState& keep, ChainStore& store, int K) const {
     if (!retained())
         return;
+    // A run of fewer roots than the one before reads none of the extra roots' warm starts.
+    store.drop_guesses_from(static_cast<int>(store.weights().size()));
     if (!trial())
         store.adopt_warm(keep);
     // Later bonds are seeded by the White prediction chain; a stale cross-sweep guess is

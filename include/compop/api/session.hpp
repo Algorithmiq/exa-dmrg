@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "compop/comm/mpi.hpp"
@@ -87,12 +88,18 @@ public:
     // 0's `fd` becomes every rank's, as in the constructor. It is in the caller's orbital order and
     // is permuted into the session's chain order.
     // Otherwise behaves like compute(), `noise` included. Throws without a retained state.
+    //
+    // `nroots` changes the session's root count from this run on, with `weights` (empty: equal ones);
+    // `weights` alone changes the weights of the current roots. The run takes the first
+    // min(old, new) retained roots as guesses and cold-starts the others.
     double restart(FCIDUMP fd,
                    int max_bond,
                    int n_sweeps,
                    double e_conv = 0.0,
                    std::vector<double> noise = {},
-                   int e_conv_min_sweeps = 0);
+                   int e_conv_min_sweeps = 0,
+                   std::optional<int> nroots = std::nullopt,
+                   std::optional<std::vector<double>> weights = std::nullopt);
 
     // The retained MPS's environment isometries, sites 1..K-2: a right-gauge isometry chain (a
     // basis, not a state), in the session's labels (a spin-adapted session's chain is SU(2)-tagged).

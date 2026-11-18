@@ -93,6 +93,9 @@ public:
     // lacks empty.
     void save_guess(const char* tag, int b, const StateBlock& v);
     bool load_guess(const char* tag, int b, StateBlock& out);
+    // Remove the warm-start entries of roots `root` and above at every bond (rank 0, out of core):
+    // the roots of an earlier run of more roots.
+    void drop_guesses_from(int root);
     // The per-direction warm start of bond b: loaded at the top of its bond, saved and freed at the
     // bottom (it is only reused by the same bond and direction one sweep later). Out of core only.
     // With several roots only the warm start of a half's first bond is kept, the one a half reads.

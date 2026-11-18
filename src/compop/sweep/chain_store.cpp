@@ -1,5 +1,6 @@
 #include "compop/sweep/chain_store.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -255,12 +256,28 @@ void ChainStore::save_guess(const char* tag, int b, const StateBlock& v) {
     if (!ctx_.comm.root())
         return;
     // Root 0 always has an entry (empty without a state); an absent other root has none and loads
-    // empty.
+    // empty, so an entry left by an earlier run is removed.
     if (v.nroots() == 0)
         pager->save_dotvec(tag, b, DotBlockVec());
-    for (int i = 0; i < v.nroots(); ++i)
+    for (int i = 0; i < v.nroots(); ++i) {
+        const std::string name = i == 0 ? std::string(tag) : tag + ("r" + std::to_string(i));
         if (i == 0 || !v.root(i).empty())
-            pager->save_dotvec(i == 0 ? std::string(tag) : tag + ("r" + std::to_string(i)), b, v.root(i));
+            pager->save_dotvec(name, b, v.root(i));
+        else if (pager->has(name, b))
+            pager->remove(name, b);
+    }
+}
+
+void ChainStore::drop_guesses_from(int root) {
+    if (!use_ooc_ || !pager || !ctx_.comm.root())
+        return;
+    for (const char* tag : {"Gf", "Gb"})
+        for (int i = std::max(root, 1); i < kMaxRoots; ++i) {
+            const std::string name = tag + ("r" + std::to_string(i));
+            for (int b = 0; b < K_; ++b)
+                if (pager->has(name, b))
+                    pager->remove(name, b);
+        }
 }
 
 bool ChainStore::load_guess(const char* tag, int b, StateBlock& out) {
@@ -481,11 +498,11 @@ void ChainStore::scratch_by_kind(bool root) const {
 
 void ChainStore::release(RetainedState& keep, bool psi_fwd, int psi_bond) {
     // Several roots keep warm starts at the half-start bonds only: the state at the retained bond is
-    // then the hand-off copy the opposite half starts from.
+    // then the hand-off copy the opposite half starts from. The entry of the half's own direction
+    // at that bond is not written by such a run, and one left by an earlier one-root run is stale.
     const bool roots = weights_.size() > 1;
-    bool loaded = use_ooc_ && pager && load_guess(psi_fwd ? "Gf" : "Gb", psi_bond, keep.psi);
-    if (!loaded && roots && use_ooc_ && pager)
-        loaded = load_guess(psi_fwd ? "Gb" : "Gf", psi_bond, keep.psi);
+    const char* tag = (psi_fwd != roots) ? "Gf" : "Gb";
+    const bool loaded = use_ooc_ && pager && load_guess(tag, psi_bond, keep.psi);
     std::vector<StateBlock>& gvec = warm(psi_fwd);
     if (!loaded && !gvec.empty())
         keep.psi = std::move(gvec[static_cast<std::size_t>(psi_bond)]);
