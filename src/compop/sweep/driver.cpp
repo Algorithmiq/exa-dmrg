@@ -112,8 +112,6 @@ RunResult run_dmrg(const FCIDUMP &fd,
     const bool root = ctx.comm.root();
     // The run's roots and their weights (rank 0's options, so every rank throws alike).
     const std::vector<double> weights = run_weights(opts);
-    if (weights.size() > 1)
-        throw std::invalid_argument("run_dmrg: nroots > 1 needs the block Davidson, which this build does not have");
     mem_report_roots(static_cast<int>(weights.size()));
     const bool use_gpu = ctx.dev.gpu;
     // The spin-adapted run: the same sweeps over the coupled-basis pieces (ops_su2.hpp), with its

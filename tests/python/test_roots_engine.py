@@ -1,8 +1,8 @@
 """Gate for the root interfaces of the engine session at one root.
 
-A session solves for `nroots` roots with `weights`; until the block Davidson exists only one root
-runs, and that run has to be the ground-state run it always was. So everything here compares the
-root interfaces against the one-root ones they extend, bit for bit within one session:
+A session solves for `nroots` roots with `weights`; the one-root run has to be the ground-state run
+it always was. So everything here compares the root interfaces against the one-root ones they
+extend, bit for bit within one session:
 
   * the options: `nroots=1` and any single weight (normalized to 1) give the default run (another
     session, so to 1e-10: the device budgets of a later session may differ);
@@ -10,7 +10,8 @@ root interfaces against the one-root ones they extend, bit for bit within one se
   * the RDMs: `make_rdm1/2(root=0)` and the state-averaged `average=True` are the default RDMs;
   * the export: `export_states()` is the one `export_state()`.
 
-and that more roots, or weights that do not fit them, are refused before a run starts.
+and that root counts outside 1..10, or weights that do not fit them, are refused before a run
+starts. Several roots are test_excited_states.py's.
 All-active H2O/STO-3G at a lossless bond dimension, so the state is exact and unique.
 """
 
@@ -113,9 +114,9 @@ def test_export_states_is_the_one_state(default):
 
 @pytest.mark.parametrize(
     "kw",
-    [{"nroots": 2}, {"nroots": 0}, {"nroots": 11}, {"nroots": 2, "weights": [1.0]}, {"weights": [-1.0]}],
+    [{"nroots": 0}, {"nroots": 11}, {"nroots": 2, "weights": [1.0]}, {"weights": [-1.0]}],
 )
-def test_more_roots_and_bad_weights_are_refused(cell, kw):
+def test_bad_roots_and_weights_are_refused(cell, kw):
     s = session(cell, **kw)
     with pytest.raises(ValueError, match="run_dmrg: "):
         s.compute(max_bond=8, n_sweeps=1)

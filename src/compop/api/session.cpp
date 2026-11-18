@@ -672,7 +672,13 @@ void Session::cleanup() {
     mi_s2_.clear();
 }
 
-double Session::measure_s2() {
+double Session::measure_s2(int root) {
+    if (root != 0) {
+        std::vector<double> one(static_cast<std::size_t>(st_.K) * static_cast<std::size_t>(st_.K), 0.0);
+        for (int p = 0; p < st_.K; ++p)
+            one[static_cast<std::size_t>(p) * static_cast<std::size_t>(st_.K) + static_cast<std::size_t>(p)] = 1.0;
+        return measure_s2_ovlp(one, root);
+    }
     ensure_measured();
     return meas_.s2;
 }
@@ -738,9 +744,8 @@ const RdmResults& Session::sa_rdms() {
     return sa_rdm_;
 }
 
-double Session::measure_s2_ovlp(const std::vector<double>& ab_ovlp) {
-    ensure_rdm();
-    const RdmResults& r0 = rdms_.at(0);
+double Session::measure_s2_ovlp(const std::vector<double>& ab_ovlp, int root) {
+    const RdmResults& r0 = rdms(root);
     const int K = st_.K;
     if (static_cast<int>(ab_ovlp.size()) != K * K)
         throw std::runtime_error("Session: ab_ovlp must be norb x norb");

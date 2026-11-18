@@ -73,7 +73,8 @@ struct RunOptions {
     std::vector<double> noise;
     // The roots of the target sector the run solves for, in energy order, and their weights in the
     // state-averaged density matrix (empty: equal weights; normalized to sum 1). Broadcast with the
-    // rank-0 options. One root is the ground state; more are refused until the block Davidson exists.
+    // rank-0 options. One root is the ground-state run; more run state-averaged over one chain of
+    // isometries, solved by the block Davidson.
     int nroots = 1;
     std::vector<double> weights;
     int gpu_device = -1;     // COMPOP_GPU_DEVICE — device index for this process; -1 = runtime

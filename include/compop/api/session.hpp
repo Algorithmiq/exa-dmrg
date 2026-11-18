@@ -152,8 +152,9 @@ public:
     double overlap(const MpsChain& a, const MpsChain& b, int gpu = -1) const;
 
     // On-demand observables of the retained MPS (one shared measurement pass, lazy and cached
-    // until the next compute()/cleanup()). Throws without a retained state.
-    double measure_s2();
+    // until the next compute()/cleanup()). Throws without a retained state. A root other than 0 reads
+    // its RDMs (measure_s2_ovlp with W = 1).
+    double measure_s2(int root = 0);
 
     // Spin-resolved reduced density matrices of root `root` in the pyscf make_rdm12s conventions
     // (see compop/rdm.hpp), lazy and cached until the next compute()/project()/cleanup(). Collective:
@@ -167,8 +168,8 @@ public:
     // Physical ⟨S²⟩ from the RDMs: ab_ovlp = the α/β active-MO overlap W = CαᵀS_AO Cβ (K×K,
     // row-major, the caller's orbital order). With UHF orbitals the α/β spatial bases differ, so the same-basis
     // convention of measure_s2() is not the physical value; this folds the overlap in (a port of pyscf's
-    // spin_square_general). Pass W = 1 to reproduce the same-basis value.
-    double measure_s2_ovlp(const std::vector<double>& ab_ovlp);
+    // spin_square_general). Pass W = 1 to reproduce the same-basis value. root: the root's RDMs.
+    double measure_s2_ovlp(const std::vector<double>& ab_ovlp, int root = 0);
 
     // Mutual information I_pq = ½·(S1_p + S1_q − S2_pq)·(1 − δ_pq) (nats, the Block2/QCMaquis
     // convention). spatial: K×K over spatial orbitals (two-orbital RDMs need up-to-4-operator

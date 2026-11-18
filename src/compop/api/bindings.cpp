@@ -606,9 +606,9 @@ NB_MODULE(_compop, m) {
         "and at most max_bond, for reorder_probe_sweeps (8) sweeps to reorder_probe_e_conv "
         "(1e-5)), or an explicit permutation (site k holds orbital order[k]). The integrals "
         "are permuted inside; every orbital-indexed result comes back in the caller's order. nroots: the "
-        "roots of the target sector to solve for (1, the ground state; more need the block Davidson "
-        "and are refused for now), weights: theirs in the state-averaged density matrix (equal by "
-        "default, normalized by the engine).")
+        "roots of the target sector to solve for in energy order (1, the ground state; up to 10 run "
+        "state-averaged over one chain of isometries), weights: theirs in the state-averaged density "
+        "matrix (equal by default, normalized by the engine).")
         .def(
             "__init__",
             [session_opts](Session* self,
@@ -1128,21 +1128,23 @@ NB_MODULE(_compop, m) {
             "COLLECTIVE under MPI (every rank must call; each returns the full RDMs).")
         .def(
             "measure_s2",
-            [](Session& s, std::optional<Arr2> ab_ovlp) {
+            [](Session& s, std::optional<Arr2> ab_ovlp, int root) {
                 if (ab_ovlp) {
                     const int K = static_cast<int>(ab_ovlp->shape(0));
                     std::vector<double> W(ab_ovlp->data(), ab_ovlp->data() + static_cast<std::size_t>(K) * K);
                     nb::gil_scoped_release rel;
-                    return s.measure_s2_ovlp(W);
+                    return s.measure_s2_ovlp(W, root);
                 }
                 nb::gil_scoped_release rel;
-                return s.measure_s2();
+                return s.measure_s2(root);
             },
             nb::arg("ab_ovlp") = std::optional<Arr2>(),
-            "<S^2> of the retained MPS. Without ab_ovlp: the same-spatial-basis convention "
-            "(cheap sweep pass; NOT physical for UHF orbitals). With ab_ovlp = the alpha/beta "
-            "active-MO overlap W = C_a^T S_AO C_b (norb x norb): the PHYSICAL <S^2> via the "
-            "RDM contraction (pyscf spin_square_general).")
+            nb::arg("root") = 0,
+            "<S^2> of root `root` of the retained MPS. Without ab_ovlp: the same-spatial-basis "
+            "convention (root 0: the cheap sweep pass, another root: its RDMs; NOT physical for UHF "
+            "orbitals). With ab_ovlp = the alpha/beta active-MO overlap W = C_a^T S_AO C_b (norb x "
+            "norb): the PHYSICAL <S^2> via the RDM contraction (pyscf spin_square_general). "
+            "COLLECTIVE under MPI when it reads the RDMs.")
         .def(
             "mutual_information",
             [](Session& s, bool spin_orbital) {
