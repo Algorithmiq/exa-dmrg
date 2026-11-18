@@ -17,11 +17,10 @@
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/executor.hpp" // gpu_bs_*_peak_bytes — the device peaks of the summary
 #include "compop/matvec/plan_su2.hpp"
-#include "compop/measure/observable.hpp"
+#include "compop/measure/abelian_view.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
-#include "compop/state/uncouple_su2.hpp"
 #include "compop/store/block_pager.hpp"
 #include "compop/sweep/solver_internal.hpp"
 #include "compop/sweep/sweep_prof.hpp" // renorm_doubles — the store sizes of the summary
@@ -946,11 +945,9 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
         // state is exact: its environment part lies in the span of the environment chain, which
         // has at most max_bond multiplets across every cut. A bond without an isometry to
         // transport through (a chain that never swept backward) is solved instead.
-        // Each bond hands the M = S component of its state, with the two blocks uncoupled to the
-        // Abelian labels, to the U(1) engine's measurement passes (their bond index is this
-        // loop's b). Uncoupling is what makes them reusable verbatim: they read a two-site state
-        // and the block's stored operators, and both exist in the Abelian representation of the
-        // M = S component.
+        // Each bond hands its Abelian view (abelian_view.hpp) to the U(1) observables (their bond
+        // index is this loop's b): they read a two-site state and the blocks' stored operators,
+        // and both exist in the Abelian representation of the M = S component.
         std::unique_ptr<Rdm12> rdm;
         if (o.measure_rdm) // the grouped sandwich on the device in a device run (the uncoupled blocks are plain host
                            // blocks)
@@ -958,6 +955,13 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
         std::unique_ptr<SpinEntropy> meas;
         if (o.measure_observables)
             meas = std::make_unique<SpinEntropy>(K, /*uhf=*/false);
+        BondVisitor visit;
+        if (rdm)
+            visit.add(*rdm);
+        if (meas)
+            visit.add(*meas);
+        if (o.measure)
+            visit.add(*o.measure);
         DotBlockVec g;
         if (last_bond_solved == 0 && !last_forward)
             g = last_state;
@@ -981,18 +985,8 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
             else
                 psi = std::move(g);
             CProfScope _tu("su2/uncouple+measure");
-            const RenormBlock Lu = uncouple_block(Lb), Ru = uncouple_block(Rb);
-            const DotBlockVec pu = uncouple_psi(psi, h.cbL, h.cbR, Lb.secs, Rb.secs, Lu, Ru, target);
-            {
-                const SymModeScope u1(SymMode::U1);
-                const BondContext bc{pu, Lu, Ru, b};
-                if (rdm)
-                    rdm->enumerate(bc);
-                if (meas)
-                    meas->enumerate(bc);
-                if (o.measure)
-                    o.measure->bond(bc);
-            }
+            const AbelianBond ab = abelian_view(psi, h.cbL, h.cbR, Lb, Rb, target);
+            visit_abelian(visit, ab, b);
             last_psi = psi;
             last_bond = b;
             g = DotBlockVec();
@@ -1012,13 +1006,15 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
             meter.summary("Measurement pass");
         res.psi_last = std::move(last_psi);
         res.psi_bond = last_bond;
-        const SymModeScope u1(SymMode::U1);
-        if (rdm) {
-            rdm->finish();
+        std::vector<Observable*> own; // the observables of this pass; the caller's finish with the caller
+        if (rdm)
+            own.push_back(rdm.get());
+        if (meas)
+            own.push_back(meas.get());
+        finish_abelian(own);
+        if (rdm)
             res.rdm = std::move(rdm->result());
-        }
         if (meas) {
-            meas->finish();
             const Measurements& m = meas->result();
             res.s2 = m.s2;
             res.orbital_entropy = m.orbital_entropy;

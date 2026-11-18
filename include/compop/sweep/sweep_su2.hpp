@@ -61,10 +61,10 @@ struct SU2SweepOptions {
     // replaces the warm-up — and the run re-retains into it. `isometries_only` takes the chain's
     // isometries but rebuilds the blocks (the integrals changed).
     SessionState* keep = nullptr;
-    // Observables visited in the final forward pass with the UNCOUPLED objects
-    // (uncouple_su2.hpp), so the U(1) observables run on them verbatim. The bond's isometry is
-    // null: an observable that needs it (the two-orbital mutual information) is not available in
-    // this mode yet.
+    // Observables visited in the final forward pass with each bond's Abelian view
+    // (abelian_view.hpp), so the U(1) observables run on it verbatim. The bond's isometry is null:
+    // an observable that needs it (the two-orbital mutual information) is not available in this
+    // mode yet.
     BondVisitor* measure = nullptr;
     bool verbose = false;
     // The resource summary after the warm-up, every sweep and the measurement pass: per-rank host

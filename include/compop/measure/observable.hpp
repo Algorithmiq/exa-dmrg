@@ -47,6 +47,8 @@ public:
 class BondVisitor {
 public:
     void add(Observable& o) { obs_.push_back(&o); }
+    // Appends the observables of another visitor.
+    void add(const BondVisitor& v) { obs_.insert(obs_.end(), v.obs_.begin(), v.obs_.end()); }
     // The union of the observables' needs; the output bytes add up.
     Needs needs() const;
     void bond(const BondContext& c) const;
