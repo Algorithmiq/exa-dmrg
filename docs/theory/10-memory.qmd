@@ -113,4 +113,4 @@ retain it and resident memory would ratchet upward.
 | paging hooks | `ChainStore` (`save_l`/`ensure_l`/`free_l`/`save_free_cs`/…) | `src/compop/sweep/chain_store.cpp` |
 | stub format | `bs_to_stub`, `vrows`/`vcols`, `velems` | `src/compop/core/blocksparse.cpp` |
 | spill + rehydration | `spill_ab`, `AbWriter`, `ChainStore::hydrate_ab` / `load_ab` | `src/compop/store/renorm_block.cpp`, `src/compop/store/block_pager.cpp`, `src/compop/sweep/chain_store.cpp` |
-| in-bond releases | fh release in `ensure_gpu_bs`, `on_sources_done`, `malloc_trim` | `src/compop/matvec/comp_plan.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/sweep/driver.cpp` |
+| in-bond releases | fh release in `ensure_gpu_bs`, `on_sources_done`, `malloc_trim` | `src/compop/matvec/comp_plan.cpp`, `src/compop/store/renorm_block.cpp`, `src/compop/sweep/bond_step.cpp` |

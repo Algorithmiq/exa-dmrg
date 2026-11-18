@@ -141,8 +141,9 @@ typically require only a few iterations.
 
 ::: {.callout-note title="In the code"}
 
-[`solve_bond`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)
+[`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)
 builds the bond's operator/term structure (`build_comp`) and its matvec (`U1Matvec`), then
+`U1Ops::solve` calls
 [`bond_solve`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/bond_solve.cpp)
 runs the Davidson solver
 ([`davidson`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/solver/davidson.cpp))
@@ -235,11 +236,13 @@ see the measurements chapter).
 dimensions.](figures/fig-convergence.svg){#fig-convergence}
 
 ::: {.callout-note title="In the code"}
-The two sweep loops of
-[`run_dmrg`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)
-(`src/compop/sweep/driver.cpp`) — all steps of this chapter appear there within roughly 40 lines
-per direction: `solve_bond` → `decimate_*` → `grow_renorm_*` → `predict_*`, plus the
-out-of-core paging hooks (chapter 9) and the per-sweep summary.
+The bond step
+[`BondStep`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_step.cpp)
+(`src/compop/sweep/bond_step.cpp`) holds all steps of this chapter for both directions: build and
+solve → decimate → grow → predict, plus the out-of-core paging hooks (chapter 9). A `Mirror`
+(`src/compop/sweep/mirror.hpp`) gives the direction's rules, the symmetry's `SymmetryOps`
+(`U1Ops`, `Su2Ops`) do the work, and `run_sweeps` alternates the halves. The SU(2) run keeps its
+own start, stop, energy and measurement rules in `Su2Compat` (`src/compop/sweep/su2_compat.cpp`).
 :::
 
 ## Extrapolation: from finite $M$ to the exact limit
@@ -275,11 +278,11 @@ intercept.](figures/fig-extrapolation.svg){#fig-extrap}
 |---|---|---|---|
 | superblock wavefunction | @eq-twosite | `DotBlockVec` | `include/compop/core/blockvec.hpp` |
 | warm-up | — | `Warmup`, `BlockHSeeder`, `ChainSeeder`, `lowest_h_eigvecs` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/driver.cpp` |
-| bond solve | @eq-eigen | `solve_bond`, `bond_solve`, `davidson` | `src/compop/sweep/driver.cpp`, `src/compop/solver/bond_solve.cpp`, `src/compop/solver/davidson.cpp` |
+| bond solve | @eq-eigen | `SymmetryOps::build` / `solve`, `bond_solve`, `davidson` | `src/compop/sweep/ops_u1.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/solver/bond_solve.cpp`, `src/compop/solver/davidson.cpp` |
 | decimation | @eq-rho | `decimate_sys_bs`, `decimate_env_bs` → `BlockC` | `src/compop/decimate/renorm_bs.cpp` |
 | growth / renormalization | @eq-renorm | `grow_renorm_bs_gpu`, `form_project_all_*_gpu` | `src/compop/store/renorm_block.cpp`, `src/compop/renorm/grow_gpu.cpp` |
 | prediction | — | `predict_forward_bs`, `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |
-| sweep driver, `e_conv` | — | `run_dmrg`, `RunResult`, `StartState`, `ConvergenceMonitor` | `src/compop/sweep/driver.cpp`, `src/compop/sweep/start_state.cpp`, `src/compop/sweep/convergence.cpp` |
+| sweep driver, `e_conv` | — | `run_dmrg`, `run_sweeps`, `BondStep`, `Mirror`, `RunResult`, `StartState`, `ConvergenceMonitor`, `Su2Compat` | `src/compop/sweep/driver.cpp`, `src/compop/sweep/bond_step.cpp`, `src/compop/sweep/start_state.cpp`, `src/compop/sweep/convergence.cpp`, `src/compop/sweep/su2_compat.cpp` |
 | extrapolation ladder | @eq-extrapolation | `Session::project` | `src/compop/api/session.cpp` |
 | MPS trial / restart on a new $H$ | — | `Session::restart`, `StartState`, `ChainSeeder` | `src/compop/api/session.cpp`, `src/compop/sweep/start_state.cpp`, `src/compop/sweep/warmup.cpp` |
 | Taking an externally built chain | Li [-@li2021] eqs. 5–13 | `Session::export_isometries` / `trial_mps`, `gpu_dmrg.state.ci.dets_to_mps` | `src/compop/api/session.cpp`, `python/gpu_dmrg/state/ci.py` |

@@ -244,5 +244,5 @@ superblocks. Single-orbital blocks start from `init_renorm_block`. A resumed ses
 | P/Q forming | @eq-wastack | `form_comp_P/Q_gpu`, `wastack_gpu` | `src/compop/algebra/comp_pq_forming.cpp` |
 | decimation | chapter 3 | `decimate_sys_bs` / `decimate_env_bs`, `decimate_core`, `blockc_from_dense` | `src/compop/decimate/renorm_bs.cpp` |
 | prediction | chapter 3 | `predict_forward_bs` / `predict_backward_bs` | `src/compop/decimate/renorm_bs.cpp` |
-| warm-up seeding | — | `Warmup`, `BlockHSeeder`, `lowest_h_eigvecs`, `init_renorm_block`, `init_vacuum_block` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/driver.cpp`, `src/compop/store/renorm_block.cpp` |
+| warm-up seeding | — | `Warmup`, `BlockHSeeder`, `Su2Ops::warm_env`, `lowest_h_eigvecs`, `init_renorm_block`, `init_vacuum_block` | `src/compop/sweep/warmup.cpp`, `src/compop/sweep/ops_su2.cpp`, `src/compop/sweep/driver.cpp`, `src/compop/store/renorm_block.cpp` |
 | explicit small blocks | — | `build_explicit_block`, `block_hamiltonian`, `comp_S/P/Q` (dense) | `src/compop/store/renorm_block.cpp` |

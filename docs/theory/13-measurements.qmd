@@ -73,9 +73,9 @@ $$ {#eq-walk-norm}
 which is a roundoff-level guard in sweep mode.
 
 ::: {.callout-note title="In the code"}
-The frozen transport lives in the sweep driver
-([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)):
-a run with a `BondVisitor` skips `solve_bond` (`frozen_qn` supplies the superblock sector
+The frozen transport lives in the bond step
+([`src/compop/sweep/bond_step.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/bond_step.cpp)):
+a run with a `BondVisitor` skips the solve (`U1Ops::shape_of` supplies the superblock sector
 lists), crosses the untruncated chain edges with identity isometries, and hands every bond to
 the visitor once after the decimation, with both blocks live. The visitor passes a
 `BondContext` to each `Observable` (`needs()`, `enumerate()`, `finish()`;
@@ -276,10 +276,10 @@ $(E, \varepsilon)$ pair.
 | object | equation | function / type | file |
 |---|---|---|---|
 | retained state | — | `RetainedState`, keep-hook in `run_dmrg` | `include/compop/sweep/retained.hpp`, `src/compop/sweep/driver.cpp` |
-| measurement sweep | @eq-walk-norm | `measurement_sweep`, `frozen_qn`, `BondVisitor`, `Observable` | `src/compop/api/session.cpp`, `src/compop/sweep/driver.cpp`, `include/compop/measure/observable.hpp` |
+| measurement sweep | @eq-walk-norm | `measurement_sweep`, `BondStep`, `U1Ops::shape_of` / `measure`, `BondVisitor`, `Observable` | `src/compop/api/session.cpp`, `src/compop/sweep/bond_step.cpp`, `src/compop/sweep/ops_u1.cpp`, `include/compop/measure/observable.hpp` |
 | $\langle \hat S^2\rangle$ (same basis) + entropies | @eq-s2, @eq-spin-from-b | `SpinEntropy`, `Measurements` | `src/compop/measure/spin_entropy.cpp` |
 | RDMs | @eq-rdm-def, @eq-rdm-bond | `Rdm12`, `DenseSink`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/compop/measure/rdm12.cpp`, `src/compop/measure/sink.cpp`, `src/compop/measure/element.cpp`, `src/compop/measure/operator_source.cpp` |
-| SU(2) measurements | — | `abelian_view`, `uncouple_block`, `uncouple_psi` | `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
+| SU(2) measurements | — | `Su2Compat::measurement_pass`, `abelian_view`, `uncouple_block`, `uncouple_psi` | `src/compop/sweep/su2_compat.cpp`, `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
 | physical $\langle \hat S^2\rangle$ (UHF) | — | `measure_s2_ovlp` | `src/compop/api/session.cpp` |
 | mutual information | @eq-mi | `mutual_information`, `PairEntropy` | `src/compop/api/session.cpp`, `src/compop/measure/pair_entropy.cpp` |
 | extrapolation rung | — | `Session::project` | `src/compop/api/session.cpp` |

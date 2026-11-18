@@ -280,7 +280,7 @@ $K_\text{short}^2$ term count, and decides per bond:
 
 ::: {.callout-note title="In the code"}
 The `sys_normal` flag at the top of
-[`solve_bond`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp). The
+[`U1Ops::build`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp). The
 per-bond header (profiling ≥ 2) prints `sys-normal(NC)` / `env-normal(CN)`.
 :::
 
@@ -305,8 +305,8 @@ can be formed at the consuming bond from the renormalized $A, B$ — renormalizi
 equivalent to forming them from the renormalized inputs. The forming is one
 weight-matrix-times-stacked-blocks GEMM per output sector pair
 ([`form_comp_P_gpu` / `form_comp_Q_gpu` → `wastack_gpu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/algebra/comp_pq_forming.cpp),
-`src/compop/algebra/comp_pq_forming.cpp`), triggered per bond by `ensure_block_pq()`
-([`src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp)).
+`src/compop/algebra/comp_pq_forming.cpp`), triggered per bond by `U1Ops::ensure_block_pq()`
+([`src/compop/sweep/ops_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/ops_u1.cpp)).
 This halves the stored/serialized block bytes. The per-sweep forming cost is printed as
 `[pqform]`.
 
@@ -321,7 +321,7 @@ This halves the stored/serialized block bytes. The per-sweep forming cost is pri
 | block Hamiltonians $\hat H_L$, $\hat H_R$ | @eq-decomposition | `RenormBlock::H` | `include/compop/store/renorm_block.hpp` |
 | partner reconstruction | — | `fetch_A`, `fetch_B` | `include/compop/store/renorm_block.hpp` |
 | $\mu$-term emission | @eq-decomposition | `build_comp`, `HTerm` | `src/compop/heff/comp_build.cpp` |
-| NC/CN switch | — | `sys_normal` in `solve_bond` | `src/compop/sweep/driver.cpp` |
+| NC/CN switch | — | `sys_normal` in `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
 | on-demand $P/Q$ forming | @eq-p, @eq-q | `ensure_block_pq`, `form_comp_P_gpu`, `wastack_gpu` | `src/compop/algebra/comp_pq_forming.cpp` |
 
 ## References {.unnumbered}
