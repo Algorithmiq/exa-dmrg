@@ -1,0 +1,179 @@
+// The plan fingerprint: one hash over everything the executor reads from a compiled plan.
+#include <bit>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "compop/comm/mpi.hpp"
+#include "compop/matvec/gpu_comp.hpp"
+
+namespace compop {
+
+namespace {
+
+// FNV-1a over the field values (never over struct bytes, whose padding is undefined).
+struct Fnv {
+    std::uint64_t h = 1469598103934665603ull;
+    void u(std::uint64_t x) {
+        for (int i = 0; i < 8; ++i)
+            h = (h ^ ((x >> (8 * i)) & 0xffu)) * 1099511628211ull;
+    }
+    void i(long long x) { u(static_cast<std::uint64_t>(x)); }
+    void d(double x) { u(std::bit_cast<std::uint64_t>(x)); }
+};
+
+bool plan_hash_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("COMPOP_PLAN_HASH");
+        return v && *v && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
+} // namespace
+
+std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
+    Fnv f;
+    f.i(p.total_psi);
+    f.i(p.total_U);
+    f.i(p.total_V);
+    f.i(p.total_sig);
+    f.i(static_cast<long long>(p.op_size.size()));
+    for (int s : p.op_size)
+        f.i(s);
+    for (long x : p.op_fam)
+        f.i(x);
+    f.i(static_cast<long long>(p.op_formed.size()));
+    for (char c : p.op_formed)
+        f.i(c);
+    for (const auto* blks : {&p.psi_blk, &p.sig_blk}) {
+        f.i(static_cast<long long>(blks->size()));
+        for (const GpuCompBsPlan::Blk& b : *blks) {
+            f.i(b.off);
+            f.i(b.rows);
+            f.i(b.cols);
+        }
+    }
+    f.i(static_cast<long long>(p.g1.size()));
+    for (const GpuCompBsPlan::G1& e : p.g1) {
+        f.i(e.color);
+        f.i(e.rows);
+        f.i(e.cols);
+        f.i(e.k);
+        f.i(e.a_off);
+        f.i(e.a_ld);
+        f.d(e.sgn);
+        f.i(e.b_op);
+        f.i(e.b_ld);
+        f.i(e.transB);
+        f.i(e.u_off);
+    }
+    f.i(static_cast<long long>(p.g2.size()));
+    for (const GpuCompBsPlan::G2& e : p.g2) {
+        f.i(e.color);
+        f.i(e.rows);
+        f.i(e.cols);
+        f.i(e.k);
+        f.i(e.a_op);
+        f.i(e.a_ld);
+        f.i(e.transA);
+        f.i(e.b_off);
+        f.i(e.v_off);
+        f.d(e.sgn);
+        f.i(e.b_psi);
+    }
+    f.i(static_cast<long long>(p.red.size()));
+    for (const GpuCompBsPlan::Red& e : p.red) {
+        f.i(e.v_off);
+        f.i(e.s_off);
+        f.i(e.rows);
+        f.i(e.cols);
+        f.d(e.zeta);
+        f.i(e.from_u);
+    }
+    f.i(static_cast<long long>(p.chunks.size()));
+    for (const GpuCompBsPlan::Chunk& c : p.chunks) {
+        for (int x : {c.g1_lo,
+                      c.g1_hi,
+                      c.g2_lo,
+                      c.g2_hi,
+                      c.red_lo,
+                      c.red_hi,
+                      c.u_used,
+                      c.v_used,
+                      c.w_lo,
+                      c.w_hi,
+                      c.f_lo,
+                      c.f_hi})
+            f.i(x);
+        f.i(c.win_doubles);
+    }
+    f.i(static_cast<long long>(p.form.size()));
+    for (const GpuCompBsPlan::Form& e : p.form) {
+        f.i(e.out_op);
+        f.i(e.src_op);
+        f.d(e.w);
+        f.i(e.transpose);
+        f.i(e.rows);
+        f.i(e.cols);
+    }
+    f.i(static_cast<long long>(p.sform.size()));
+    for (const GpuCompBsPlan::SForm& s : p.sform) {
+        f.i(s.rows);
+        f.i(s.cols);
+        f.i(static_cast<long long>(s.out_op.size()));
+        for (int x : s.out_op)
+            f.i(x);
+        f.i(static_cast<long long>(s.src_op.size()));
+        for (int x : s.src_op)
+            f.i(x);
+        for (char t : s.src_tr)
+            f.i(t);
+        f.i(static_cast<long long>(s.W.size()));
+        for (double w : s.W)
+            f.d(w);
+    }
+    f.i(p.form_resident);
+    f.i(static_cast<long long>(p.cwin_op.size()));
+    for (int x : p.cwin_op)
+        f.i(x);
+    for (long x : p.cwin_off)
+        f.i(x);
+    f.i(static_cast<long long>(p.cform.size()));
+    for (const GpuCompBsPlan::CForm& e : p.cform) {
+        f.i(e.out_off);
+        f.i(e.src_op);
+        f.d(e.w);
+        f.i(e.transpose);
+        f.i(e.rows);
+        f.i(e.cols);
+    }
+    f.i(p.window_doubles);
+    return f.h;
+}
+
+void plan_fingerprint_report(const GpuCompBsPlan& p, const char* sym) {
+    if (!plan_hash_on())
+        return;
+    static int seq = 0;
+    std::fprintf(stderr,
+                 "[planhash] r%d %s #%d psi %d g1 %zu g2 %zu red %zu chunks %zu ops %zu form %zu sform %zu cform %zu "
+                 "%s h %016llx\n",
+                 compop_mpi().rank,
+                 sym,
+                 seq++,
+                 p.total_psi,
+                 p.g1.size(),
+                 p.g2.size(),
+                 p.red.size(),
+                 p.chunks.size(),
+                 p.op_size.size(),
+                 p.form.size(),
+                 p.sform.size(),
+                 p.cform.size(),
+                 p.form_resident ? "resident" : "rolling",
+                 static_cast<unsigned long long>(plan_fingerprint(p)));
+}
+
+} // namespace compop

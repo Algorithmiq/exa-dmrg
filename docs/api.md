@@ -397,3 +397,4 @@ compare, and diagnostics.
 | `COMPOP_SU2_VERBOSE` | per-bond lines of the spin-adapted sweep |
 | `COMPOP_MODULEPATH` | where the Python package looks for `_compop` |
 | `COMPOP_COLL_TRACE` | a directory: every collective call appends its function name and byte count to `coll.<rank>.txt` there, in call order — two runs whose files differ issued different collective sequences |
+| `COMPOP_PLAN_HASH` | any value but `0`: every compiled matvec plan prints one `[planhash]` line to stderr (rank, symmetry, sequence number, entry counts and a hash of the plan's entries, chunks, operand sizes and forming) — two runs with the same lines compiled the same plans |

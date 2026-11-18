@@ -399,6 +399,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget) {
     if (g1lo < static_cast<int>(p.g1.size()) || g2lo < static_cast<int>(p.g2.size())
         || redlo < static_cast<int>(p.red.size()))
         close_chunk();
+    plan_fingerprint_report(p, "su2");
     return d;
 }
 

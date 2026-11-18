@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -162,6 +163,14 @@ struct GpuCompBsPlan {
         chunks = {};
     }
 };
+
+// A hash of everything the executor reads from a compiled plan (entries, chunks, operand sizes,
+// forming entries and stacks, colours; not the operand addresses). Two plans with the same
+// fingerprint run the same GEMMs and reductions.
+std::uint64_t plan_fingerprint(const GpuCompBsPlan& plan);
+// With COMPOP_PLAN_HASH set, one [planhash] line per compiled plan on stderr: rank, symmetry, a
+// per-process sequence number, the entry counts and the fingerprint.
+void plan_fingerprint_report(const GpuCompBsPlan& plan, const char* sym);
 
 // Host replay of a plan on packed buffers — the stage-1/stage-2 GEMMs and the ζ-reduction in
 // exactly the device kernels' arithmetic, chunk by chunk over the reused U/V buffers. The

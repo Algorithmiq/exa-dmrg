@@ -75,6 +75,7 @@ add_library(compop STATIC
   src/compop/heff/comp_s.cpp
   src/compop/heff/matvec_su2.cpp
   src/compop/matvec/comp_plan.cpp
+  src/compop/matvec/plan_hash.cpp
   src/compop/matvec/plan_su2.cpp
   src/compop/measure/measure.cpp
   src/compop/memory/forecast.cpp

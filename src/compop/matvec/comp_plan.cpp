@@ -1286,6 +1286,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                 p.op_tag[i] = {it->second.origin, it->second.fam, it->second.owned};
         }
     }
+    plan_fingerprint_report(p, "u1");
     return p;
 }
 

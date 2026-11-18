@@ -78,6 +78,7 @@ const char* const kOtherEnv[] = {
     "COMPOP_GPU_DEVICE",
     "COMPOP_SCRATCH",
     "COMPOP_COLL_TRACE",
+    "COMPOP_PLAN_HASH",
     "COMPOP_SU2_VERBOSE",
     "COMPOP_RSS_TRACE",
     "COMPOP_RSS_ALARM_MB",
