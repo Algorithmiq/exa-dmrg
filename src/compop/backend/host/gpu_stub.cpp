@@ -246,18 +246,15 @@ void GpuBondCtx::set_mem_tag(MemTag) {}
 bool GpuBondCtx::parked() const {
     return false;
 }
-bool GpuBondCtx::has_own(const double*) const {
+bool GpuBondCtx::has_own(const OperandHandle&) const {
     return false;
 }
-const double* GpuBondCtx::device(const double*) const {
-    return nullptr;
-}
-const double* GpuBondCtx::device(const double*, bool* tr) const {
+const double* GpuBondCtx::device(const OperandHandle&, bool* tr) const {
     if (tr)
         *tr = false;
     return nullptr;
 }
-bool GpuBondCtx::has(const double*) const {
+bool GpuBondCtx::has(const OperandHandle&) const {
     return false;
 }
 double* GpuBondCtx::resident_base() const {
@@ -406,16 +403,21 @@ void gpu_mv_kern_split(double out[4], long cnt[4]) {
         cnt[i] = 0;
     }
 }
-const double* compop_ab_lookup(const double*, bool*) {
+const double* compop_ab_lookup(const OperandHandle&, bool*) {
     return nullptr;
 }
-const double* compop_cd_lookup(const double*, bool* tr) {
+const double* compop_cd_lookup(const OperandHandle&, bool* tr) {
     if (tr)
         *tr = false;
     return nullptr;
 }
 void compop_gpu_purge_host_keys(const std::vector<const double*>&, PurgeSite) {}
-const double* GpuBondCtx::cd_lookup(const double*, bool* tr) {
+bool compop_resid_check_on() {
+    return false;
+}
+void compop_resid_check_flat(const OperandHandle&, long, long, bool) {}
+void compop_resid_check_order(bool) {}
+const double* GpuBondCtx::cd_lookup(const OperandHandle&, bool* tr) {
     if (tr)
         *tr = false;
     return nullptr;

@@ -1434,7 +1434,7 @@ void GpuExecutor::Impl::release_regions(const MatvecPlan& plan, const OperandRou
         if (GpuBondCtx* st = compop_park_stash_get(); st && !st->parked() && st->resident_bytes() > 0) {
             bool used = false;
             for (std::size_t i = 0; i < plan.ops.size() && !used; ++i)
-                used = !r.is_formed(i) && r.read_after_forming(i) && st->has_own(plan.ops[i].host);
+                used = !r.is_formed(i) && r.read_after_forming(i) && st->has_own(plan.ops[i]);
             if (!used) {
                 const std::size_t sb = st->resident_bytes();
                 st->park();

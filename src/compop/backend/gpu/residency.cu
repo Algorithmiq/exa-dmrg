@@ -9,10 +9,14 @@
 #include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -21,6 +25,121 @@ namespace compop {
 
 using namespace detail;
 
+
+namespace {
+// COMPOP_RESID_CHECK: every lookup resolves by pointer and by id and the two are compared. 1 aborts
+// on a mismatch, 2 only counts it. The counts are reported at exit, one line per rank.
+struct ResidCheck {
+    int mode = 0;
+    int rank = -1;
+    std::atomic<long> lookups{0}, agree{0}, anon{0}, anon_named{0}, mismatch{0}, id_only_live{0}, slices{0},
+        slice_id{0}, add_diff{0}, flat{0}, stacks{0}, stacks_reordered{0};
+    // per purge site: lookups only a ghost answers (and of those, ghosts of a slot that was never
+    // filled), ghosts ahead of a later hit; ids a purge moved to the ghosts (and of those, pending
+    // uploads), anonymous keys it removed
+    std::atomic<long> ghost[kPurgeSites], ghost_pending[kPurgeSites], shadow[kPurgeSites], purged[kPurgeSites],
+        purged_pending[kPurgeSites], purged_anon[kPurgeSites];
+    std::atomic<int> notes{0};
+    ResidCheck() {
+        const char* v = std::getenv("COMPOP_RESID_CHECK");
+        mode = v && *v ? std::atoi(v) : 0;
+        for (int s = 0; s < kPurgeSites; ++s)
+            ghost[s] = ghost_pending[s] = shadow[s] = purged[s] = purged_pending[s] = purged_anon[s] = 0;
+    }
+    ~ResidCheck() {
+        if (mode)
+            report();
+    }
+    bool note() { return notes.fetch_add(1) < 8; }
+    void report() const {
+        std::string g;
+        for (int s = 0; s < kPurgeSites; ++s) {
+            char buf[128];
+            std::snprintf(buf,
+                          sizeof buf,
+                          " %s=%ld/%ld/%ld/%ld/%ld/%ld",
+                          purge_site_name(static_cast<PurgeSite>(s)),
+                          purged[s].load(),
+                          purged_pending[s].load(),
+                          purged_anon[s].load(),
+                          ghost[s].load(),
+                          ghost_pending[s].load(),
+                          shadow[s].load());
+            g += buf;
+        }
+        std::fprintf(stderr,
+                     "[resid-check] rank %d lookups %ld agree %ld anon %ld anon-named %ld mismatch %ld id-only-live %ld "
+                     "slices %ld slice-id %ld add-diff %ld flat %ld comps-stacks %ld/%ld-reordered "
+                     "site(purged/purged-pending/purged-anon/ghost/ghost-pending/shadow):%s\n",
+                     rank,
+                     lookups.load(),
+                     agree.load(),
+                     anon.load(),
+                     anon_named.load(),
+                     mismatch.load(),
+                     id_only_live.load(),
+                     slices.load(),
+                     slice_id.load(),
+                     add_diff.load(),
+                     flat.load(),
+                     stacks.load(),
+                     stacks_reordered.load(),
+                     g.c_str());
+    }
+};
+ResidCheck& rcheck() {
+    static ResidCheck c;
+    return c;
+}
+} // namespace
+
+bool compop_resid_check_on() {
+    return rcheck().mode != 0;
+}
+
+void compop_resid_check_order(bool reordered) {
+    ResidCheck& rc = rcheck();
+    if (!rc.mode)
+        return;
+    ++rc.stacks;
+    if (reordered)
+        ++rc.stacks_reordered;
+}
+
+void compop_resid_check_flat(const OperandHandle& h, long ptr_slot, long id_slot, bool ptr_named) {
+    ResidCheck& rc = rcheck();
+    if (!rc.mode)
+        return;
+    if (rc.rank < 0)
+        rc.rank = compop_mpi().rank;
+    ++rc.lookups;
+    ++rc.flat;
+    if (!h.id.named() || h.off != 0) {
+        ++(h.id.named() ? rc.slices : rc.anon);
+        if (!h.id.named() && ptr_slot >= 0 && ptr_named)
+            ++rc.anon_named;
+        return;
+    }
+    if (ptr_slot == id_slot) {
+        ++rc.agree;
+        return;
+    }
+    if (ptr_slot < 0) {
+        ++rc.id_only_live;
+        if (rc.note())
+            std::fprintf(stderr, "[resid-check] rank %d id-only-live %s in the streamed layout\n", rc.rank, to_string(h.id).c_str());
+        return;
+    }
+    ++rc.mismatch;
+    std::fprintf(stderr,
+                 "[resid-check] rank %d MISMATCH %s in the streamed layout: pointer slot %ld, id slot %ld\n",
+                 rc.rank,
+                 to_string(h.id).c_str(),
+                 ptr_slot,
+                 id_slot);
+    if (rc.mode == 1)
+        std::abort();
+}
 
 // Per-bond resident operator context: the bond's stored qop blocks uploaded ONCE, shared
 // by the matvec + grow. add() accumulates distinct blocks (deduped by host ptr) with their offsets; the
@@ -137,8 +256,17 @@ struct GpuBondCtx::Impl {
                 const auto o = off.find(k);
                 const bool pending = o != off.end() && !uploaded_slot(o->second);
                 unname(k);
-                if (!id_off.count(id))
+                if (!id_off.count(id)) {
                     ghost[id] = Ghost{site, pending};
+                    if (rcheck().mode) {
+                        ++rcheck().purged[static_cast<int>(site)];
+                        if (pending)
+                            ++rcheck().purged_pending[static_cast<int>(site)];
+                    }
+                }
+            }
+            else if (rcheck().mode && off.count(k)) {
+                ++rcheck().purged_anon[static_cast<int>(site)];
             }
             any = off.erase(k) != 0 || any;
             tr_keys.erase(k);
@@ -155,26 +283,233 @@ struct GpuBondCtx::Impl {
         hp.resize(w);
         hs.resize(w);
     }
-    bool has(const double* h) const { // resident here (own off) or in the parent chain — no finalize
-        if (off.count(h) != 0 || (parent && parent->has(h)))
-            return true;
-        if (parent)
-            return false; // the process-wide regions are checked once, at the chain tail
-        return (cd && cd != this && cd->off.count(h) != 0) || (ab && ab != this && ab->off.count(h) != 0);
+    // ---- resolution: this context, its parent chain, then the process-wide regions ----------
+    struct Hit {
+        const Impl* at = nullptr;
+        std::size_t off = 0;
+        bool tr = false;
+        int pos = -1; // place in the walk
+        explicit operator bool() const { return at != nullptr; }
+    };
+    // Walk the chain, then (at its tail) the cre/des and the A/B regions; own(c, region, hit) tests
+    // one context.
+    template <class Own>
+    Hit walk(Own&& own) const {
+        int pos = 0;
+        const Impl* c = this;
+        for (;; ++pos) {
+            Hit h;
+            if (own(c, false, h)) {
+                h.at = c;
+                h.pos = pos;
+                return h;
+            }
+            if (!c->parent)
+                break;
+            c = c->parent;
+        }
+        for (const Impl* rg : {cd, ab}) {
+            ++pos;
+            if (!rg || rg == c)
+                continue;
+            Hit h;
+            if (own(rg, true, h)) {
+                h.at = rg;
+                h.pos = pos;
+                return h;
+            }
+        }
+        return Hit{};
     }
+    static bool own_ptr(const Impl* c, const double* p, Hit& h) {
+        const auto it = c->off.find(p);
+        if (it == c->off.end())
+            return false;
+        h.off = it->second;
+        h.tr = c->tr_keys.count(p) != 0;
+        return true;
+    }
+    static bool own_id(const Impl* c, const OperandId& id, Hit& h) {
+        const auto it = c->id_off.find(id);
+        if (it == c->id_off.end())
+            return false;
+        h.off = it->second.off;
+        h.tr = it->second.tr;
+        return true;
+    }
+    // The key a handle resolves by: its id once ids are authoritative.
+    static bool by_id(const OperandHandle& h) { return resolves_by_id(h); }
+    // The handle's slot along the walk. bind: the contexts are read (a parked one throws, pending
+    // uploads go up first).
+    Hit resolve(const OperandHandle& h, bool bind) const {
+        const bool idkey = by_id(h);
+        auto own_key = [&](const Impl* c, bool region, Hit& x) {
+            if (bind && !region) {
+                if (c->parked)
+                    throw std::runtime_error("GpuBondCtx: a parked context was read before unpark()");
+                const_cast<Impl*>(c)->finalize();
+            }
+            return idkey ? own_id(c, h.id, x) : own_ptr(c, h.host, x);
+        };
+        const Hit a = walk(own_key);
+        if (rcheck().mode) {
+            const Hit p = idkey ? walk([&](const Impl* c, bool, Hit& x) { return own_ptr(c, h.host, x); }) : a;
+            const Hit i = idkey ? a
+                          : h.id.named() ? walk([&](const Impl* c, bool, Hit& x) { return own_id(c, h.id, x); })
+                                         : Hit{};
+            check(h, p, i);
+        }
+        return a;
+    }
+    // The first ghost of id along the walk.
+    Hit ghost_of(const OperandId& id, Ghost* g) const {
+        return walk([&](const Impl* c, bool, Hit&) {
+            const auto it = c->ghost.find(id);
+            if (it == c->ghost.end())
+                return false;
+            *g = it->second;
+            return true;
+        });
+    }
+    // A decision that found h nowhere but a ghost would answer it: in this context only (own) or
+    // along the walk past it.
+    void ghost_note(const OperandHandle& h, bool elsewhere) const {
+        Ghost g{};
+        bool hit = false;
+        if (elsewhere)
+            hit = static_cast<bool>(walk([&](const Impl* c, bool, Hit&) {
+                if (c == this)
+                    return false;
+                const auto it = c->ghost.find(h.id);
+                if (it == c->ghost.end())
+                    return false;
+                g = it->second;
+                return true;
+            }));
+        else if (const auto it = ghost.find(h.id); it != ghost.end()) {
+            g = it->second;
+            hit = true;
+        }
+        if (!hit)
+            return;
+        ++rcheck().ghost[static_cast<int>(g.site)];
+        if (g.pending)
+            ++rcheck().ghost_pending[static_cast<int>(g.site)];
+    }
+    // Compare the pointer and the id resolution of one lookup.
+    void check(const OperandHandle& h, const Hit& p, const Hit& i) const {
+        ResidCheck& rc = rcheck();
+        if (rc.rank < 0)
+            rc.rank = compop_mpi().rank;
+        ++rc.lookups;
+        if (!h.id.named()) {
+            ++rc.anon;
+            if (p && p.at->ptr_id.count(h.host))
+                ++rc.anon_named;
+            return;
+        }
+        if (h.off != 0) { // a row slice: its pointer is inside the block
+            ++rc.slices;
+            if (i && !p)
+                ++rc.slice_id;
+            return;
+        }
+        Ghost g{};
+        const Hit gh = ghost_of(h.id, &g);
+        if (gh && (!p || gh.pos < p.pos))
+            ++(p ? rc.shadow : rc.ghost)[static_cast<int>(g.site)];
+        if (gh && !p && g.pending)
+            ++rc.ghost_pending[static_cast<int>(g.site)];
+        if (p && i && p.at == i.at && p.off == i.off && p.tr == i.tr) {
+            ++rc.agree;
+            return;
+        }
+        if (!p && !i) {
+            if (!gh)
+                ++rc.agree;
+            return;
+        }
+        if (!p) {
+            ++rc.id_only_live;
+            if (rc.note())
+                std::fprintf(stderr,
+                             "[resid-check] rank %d id-only-live %s at walk %d off %zu\n",
+                             rc.rank,
+                             to_string(h.id).c_str(),
+                             i.pos,
+                             i.off);
+            return;
+        }
+        ++rc.mismatch;
+        std::fprintf(stderr,
+                     "[resid-check] rank %d MISMATCH %s: pointer at walk %d off %zu tr %d, id %s\n",
+                     rc.rank,
+                     to_string(h.id).c_str(),
+                     p.pos,
+                     p.off,
+                     p.tr ? 1 : 0,
+                     i ? ("at walk " + std::to_string(i.pos) + " off " + std::to_string(i.off)).c_str() : "missing");
+        if (rc.mode == 1)
+            std::abort();
+    }
+    bool has(const OperandHandle& h) const { return static_cast<bool>(resolve(h, false)); }
     // Resident in the parent chain or, with no parent, in a process-wide region.
-    bool resident_elsewhere(const double* h) const {
-        if (parent)
-            return parent->has(h);
-        return (cd && cd != this && cd->off.count(h) != 0) || (ab && ab != this && ab->off.count(h) != 0);
+    bool resident_elsewhere(const OperandHandle& h) const {
+        const bool idkey = by_id(h);
+        auto own_key = [&](const Impl* c, bool, Hit& x) {
+            if (c == this)
+                return false;
+            return idkey ? own_id(c, h.id, x) : own_ptr(c, h.host, x);
+        };
+        const bool a = static_cast<bool>(walk(own_key));
+        if (rcheck().mode && h.id.named()) {
+            const bool other = static_cast<bool>(walk([&](const Impl* c, bool, Hit& x) {
+                return c != this && (idkey ? own_ptr(c, h.host, x) : own_id(c, h.id, x));
+            }));
+            if (!a && !other)
+                ghost_note(h, true);
+            if (other != a) {
+                ++rcheck().add_diff;
+                if (rcheck().note())
+                    std::fprintf(stderr,
+                                 "[resid-check] rank %d add: %s resident elsewhere by pointer %d, by id %d\n",
+                                 rcheck().rank,
+                                 to_string(h.id).c_str(),
+                                 idkey ? other : a,
+                                 idkey ? a : other);
+            }
+        }
+        return a;
+    }
+    // Registered in this context itself.
+    bool has_own(const OperandHandle& h) const {
+        Hit x;
+        const bool idkey = by_id(h);
+        const bool a = idkey ? own_id(this, h.id, x) : own_ptr(this, h.host, x);
+        if (rcheck().mode && h.id.named() && h.off == 0) {
+            const bool other = idkey ? own_ptr(this, h.host, x) : own_id(this, h.id, x);
+            if (!a && !other)
+                ghost_note(h, false);
+            if (other != a) {
+                ++rcheck().add_diff;
+                if (rcheck().note())
+                    std::fprintf(stderr,
+                                 "[resid-check] rank %d own: %s registered by pointer %d, by id %d\n",
+                                 rcheck().rank,
+                                 to_string(h.id).c_str(),
+                                 idkey ? other : a,
+                                 idkey ? a : other);
+            }
+        }
+        return a;
     }
     // Whether the slot at offset o holds its block on the device (filled in place, or uploaded).
     bool uploaded_slot(std::size_t o) const { return o < up_total; }
     void add(const std::vector<OperandHandle>& blocks) {
         for (const OperandHandle& b : blocks) {
-            if (off.count(b.host))
+            if (has_own(b))
                 continue;
-            if (resident_elsewhere(b.host))
+            if (resident_elsewhere(b))
                 continue; // resident in the predecessor or a region → reference, no upload
             off.emplace(b.host, total);
             name(b.host, b.id, total, false);
@@ -281,33 +616,67 @@ struct GpuBondCtx::Impl {
         d = nullptr;
         cap = 0;
     } // free the device stash entirely
-    const double* device(const double* host, bool* transposed = nullptr) {
-        if (parked)
-            throw std::runtime_error("GpuBondCtx: a parked context was read before unpark()");
+    const double* device(const OperandHandle& h, bool* transposed) const {
+        const Hit x = resolve(h, true);
         if (transposed)
-            *transposed = false;
-        finalize();
-        auto it = off.find(host);
-        if (it != off.end()) {
-            if (transposed)
-                *transposed = tr_keys.count(host) != 0;
-            return d + it->second;
+            *transposed = x ? x.tr : false;
+        return x ? x.at->d + x.off : nullptr;
+    }
+    // One region's slot of h (the region holds no parent).
+    const double* region_lookup(const OperandHandle& h, bool* transposed) const {
+        const bool idkey = by_id(h);
+        Hit a;
+        if (idkey ? own_id(this, h.id, a) : own_ptr(this, h.host, a))
+            a.at = this;
+        if (rcheck().mode) {
+            Hit p = idkey ? Hit{} : a, i = idkey ? a : Hit{};
+            if (idkey ? own_ptr(this, h.host, p) : (h.id.named() && own_id(this, h.id, i)))
+                (idkey ? p : i).at = this;
+            check_region(h, p, i);
         }
-        if (parent)
-            return parent->device(host, transposed); // the predecessor's resident stash
-        // Chain end: the process-wide regions (distributed cre/des, frozen-side A/B). Both are
-        // filled externally (no finalize) and checked once, at the tail of the parent chain.
-        for (Impl* rg : {cd, ab}) {
-            if (!rg || rg == this)
-                continue;
-            auto ic = rg->off.find(host);
-            if (ic != rg->off.end()) {
-                if (transposed)
-                    *transposed = rg->tr_keys.count(host) != 0;
-                return rg->d + ic->second;
-            }
+        if (transposed)
+            *transposed = a ? a.tr : false;
+        return a ? d + a.off : nullptr;
+    }
+    // check() for a lookup in one region.
+    void check_region(const OperandHandle& h, Hit p, Hit i) const {
+        p.pos = p ? 0 : -1;
+        i.pos = i ? 0 : -1;
+        ResidCheck& rc = rcheck();
+        if (rc.rank < 0)
+            rc.rank = compop_mpi().rank;
+        if (!h.id.named() || h.off != 0) {
+            check(h, p, i);
+            return;
         }
-        return nullptr;
+        const auto gi = ghost.find(h.id);
+        ++rc.lookups;
+        if (gi != ghost.end() && !p) {
+            ++rc.ghost[static_cast<int>(gi->second.site)];
+            if (gi->second.pending)
+                ++rc.ghost_pending[static_cast<int>(gi->second.site)];
+        }
+        if ((p && i && p.off == i.off && p.tr == i.tr) || (!p && !i)) {
+            if (!(!p && gi != ghost.end()))
+                ++rc.agree;
+            return;
+        }
+        if (!p) {
+            ++rc.id_only_live;
+            if (rc.note())
+                std::fprintf(stderr, "[resid-check] rank %d id-only-live %s in a region\n", rc.rank, to_string(h.id).c_str());
+            return;
+        }
+        ++rc.mismatch;
+        std::fprintf(stderr,
+                     "[resid-check] rank %d MISMATCH %s in a region: pointer off %zu tr %d, id %s\n",
+                     rc.rank,
+                     to_string(h.id).c_str(),
+                     p.off,
+                     p.tr ? 1 : 0,
+                     i ? std::to_string(i.off).c_str() : "missing");
+        if (rc.mode == 1)
+            std::abort();
     }
 };
 GpuBondCtx::Impl* GpuBondCtx::Impl::cd = nullptr;
@@ -371,20 +740,13 @@ void compop_cd_region_release() {
 void compop_cd_ctx_set(GpuBondCtx* ctx) {
     GpuBondCtx::set_cd(ctx);
 }
-const double* GpuBondCtx::cd_lookup(const double* h, bool* transposed) {
+const double* GpuBondCtx::cd_lookup(const OperandHandle& h, bool* transposed) {
     if (transposed)
         *transposed = false;
     Impl* cd = Impl::cd;
-    if (!cd)
-        return nullptr;
-    auto it = cd->off.find(h);
-    if (it == cd->off.end())
-        return nullptr;
-    if (transposed)
-        *transposed = cd->tr_keys.count(h) != 0;
-    return cd->d + it->second;
+    return cd ? cd->region_lookup(h, transposed) : nullptr;
 }
-const double* compop_cd_lookup(const double* h, bool* transposed) {
+const double* compop_cd_lookup(const OperandHandle& h, bool* transposed) {
     return GpuBondCtx::cd_lookup(h, transposed);
 }
 GpuBondCtx* g_ab_owner = nullptr;
@@ -402,20 +764,13 @@ void compop_ab_region_release() {
 void compop_ab_ctx_set(GpuBondCtx* ctx) {
     GpuBondCtx::set_ab(ctx);
 }
-const double* GpuBondCtx::ab_lookup(const double* h, bool* transposed) {
+const double* GpuBondCtx::ab_lookup(const OperandHandle& h, bool* transposed) {
     if (transposed)
         *transposed = false;
     Impl* ab = Impl::ab;
-    if (!ab)
-        return nullptr;
-    auto it = ab->off.find(h);
-    if (it == ab->off.end())
-        return nullptr;
-    if (transposed)
-        *transposed = ab->tr_keys.count(h) != 0;
-    return ab->d + it->second;
+    return ab ? ab->region_lookup(h, transposed) : nullptr;
 }
-const double* compop_ab_lookup(const double* h, bool* transposed) {
+const double* compop_ab_lookup(const OperandHandle& h, bool* transposed) {
     return GpuBondCtx::ab_lookup(h, transposed);
 }
 // Contract in residency.hpp: called by every producer of dying block data (block free, stubbing,
@@ -439,14 +794,11 @@ bool GpuBondCtx::empty() const {
 void GpuBondCtx::release_buffer() {
     impl_->release_buffer();
 }
-const double* GpuBondCtx::device(const double* host) const {
-    return impl_->device(host);
+const double* GpuBondCtx::device(const OperandHandle& h, bool* transposed) const {
+    return impl_->device(h, transposed);
 }
-const double* GpuBondCtx::device(const double* host, bool* transposed) const {
-    return impl_->device(host, transposed);
-}
-bool GpuBondCtx::has(const double* host) const {
-    return impl_->has(host);
+bool GpuBondCtx::has(const OperandHandle& h) const {
+    return impl_->has(h);
 }
 double* GpuBondCtx::resident_base() const {
     return impl_->d;
@@ -496,8 +848,8 @@ void GpuBondCtx::set_mem_tag(MemTag tag) {
 bool GpuBondCtx::parked() const {
     return impl_->parked;
 }
-bool GpuBondCtx::has_own(const double* host) const {
-    return impl_->off.count(host) != 0;
+bool GpuBondCtx::has_own(const OperandHandle& h) const {
+    return impl_->has_own(h);
 }
 void compop_park_stash_set(GpuBondCtx* ctx) {
     g_park_stash = ctx;

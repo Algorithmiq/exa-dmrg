@@ -73,6 +73,9 @@ private:
 // Whether h is a key of the A/B region, whatever else holds it.
 bool operand_in_ab_region(const OperandHandle& h);
 
+// Whether the registries resolve h by its id (else by its host buffer).
+bool resolves_by_id(const OperandHandle& h);
+
 // The cre/des region's fate for a bond's solve: released before the matvec's U/V allocation (its
 // operands then get d_op copies) or kept and read in place.
 struct CdRegionFate {

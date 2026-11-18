@@ -654,7 +654,7 @@ BlockSparseOp fetch_host_via(const BlockSparseOp& stub, Lookup lookup, const cha
         DenseMatrix m(r, c, 0.0);
         if (n) {
             bool tr = false;
-            const double* dev = lookup(stub.blk[static_cast<std::size_t>(x)].data().data(), &tr);
+            const double* dev = lookup(operand_handle(stub, x), &tr);
             if (!dev)
                 throw std::runtime_error(missing);
             if (!tr) {
@@ -674,19 +674,19 @@ BlockSparseOp fetch_host_via(const BlockSparseOp& stub, Lookup lookup, const cha
 BlockSparseOp compop_cd_fetch_host(const BlockSparseOp& stub) {
     return fetch_host_via(
         stub,
-        [](const double* h, bool* tr) { return GpuBondCtx::cd_lookup(h, tr); },
+        [](const OperandHandle& h, bool* tr) { return GpuBondCtx::cd_lookup(h, tr); },
         "compop_cd_fetch_host: operator block is not in the cre/des device window");
 }
 BlockSparseOp compop_ab_fetch_host(const BlockSparseOp& stub) {
     return fetch_host_via(
         stub,
-        [](const double* h, bool* tr) { return compop_ab_lookup(h, tr); },
+        [](const OperandHandle& h, bool* tr) { return compop_ab_lookup(h, tr); },
         "compop_ab_fetch_host: pair block is not in the A/B device window");
 }
 BlockSparseOp compop_ctx_fetch_host(const BlockSparseOp& stub, const GpuBondCtx& ctx) {
     return fetch_host_via(
         stub,
-        [&ctx](const double* h, bool* tr) { return ctx.device(h, tr); },
+        [&ctx](const OperandHandle& h, bool* tr) { return ctx.device(h, tr); },
         "compop_ctx_fetch_host: operator block is not in the device context");
 }
 namespace {
@@ -931,9 +931,23 @@ struct CdStream {
     bool served = false; // the stream ran for this bond: the grow reads the need region
     CdLayout lay;
     std::unordered_map<const double*, std::size_t> slot_of; // key → index into lay.reg
+    std::unordered_map<OperandId, std::size_t, OperandIdHash> slot_of_id; // the same by id
     std::vector<std::size_t> need;                          // indices into lay.reg (cre and des keys)
 };
 CdStream g_cds;
+
+// The layout slot of h (-1: none), by the key the registries resolve by.
+long cds_slot(const OperandHandle& h) {
+    const auto ip = g_cds.slot_of.find(h.host);
+    const long ps = ip == g_cds.slot_of.end() ? -1 : static_cast<long>(ip->second);
+    long is = -1;
+    if (h.id.named() && h.off == 0) {
+        const auto ii = g_cds.slot_of_id.find(h.id);
+        is = ii == g_cds.slot_of_id.end() ? -1 : static_cast<long>(ii->second);
+    }
+    compop_resid_check_flat(h, ps, is, ps >= 0 && g_cds.lay.reg[static_cast<std::size_t>(ps)].id.named());
+    return resolves_by_id(h) ? is : ps;
+}
 } // namespace
 
 bool compop_cd_prepare(const RenormBlock* L,
@@ -950,8 +964,11 @@ bool compop_cd_prepare(const RenormBlock* L,
         if (mode == 1 || big) {
             g_cds.lay = std::move(lay);
             g_cds.active = true;
-            for (std::size_t k = 0; k < g_cds.lay.reg.size(); ++k)
+            for (std::size_t k = 0; k < g_cds.lay.reg.size(); ++k) {
                 g_cds.slot_of.emplace(g_cds.lay.reg[k].host, k);
+                if (g_cds.lay.reg[k].id.named())
+                    g_cds.slot_of_id.emplace(g_cds.lay.reg[k].id, k);
+            }
             // The grow's need set: X's owned cre/des and those of every pair (i,p) this rank owns.
             if (grow_src && grow_site >= 0) {
                 const RenormBlock& X = *grow_src;
@@ -966,9 +983,9 @@ bool compop_cd_prepare(const RenormBlock* L,
                             continue;
                         auto take = [&](const BlockSparseOp& op) {
                             for (int x = 0; x < op.nblocks(); ++x) {
-                                const auto it = g_cds.slot_of.find(op.blk[static_cast<std::size_t>(x)].data().data());
-                                if (it != g_cds.slot_of.end())
-                                    g_cds.need.push_back(it->second);
+                                const long k = cds_slot(operand_handle(op, x));
+                                if (k >= 0)
+                                    g_cds.need.push_back(static_cast<std::size_t>(k));
                             }
                         };
                         take(X.cre[a][sp]);
@@ -1003,13 +1020,13 @@ bool compop_cd_stream_served() {
     return g_cds.served;
 }
 
-bool compop_cd_stream_slot(const double* h, std::size_t* off, std::size_t* n, bool* transposed) {
+bool compop_cd_stream_slot(const OperandHandle& h, std::size_t* off, std::size_t* n, bool* transposed) {
     if (!g_cds.active)
         return false;
-    const auto it = g_cds.slot_of.find(h);
-    if (it == g_cds.slot_of.end())
+    const long k = cds_slot(h);
+    if (k < 0)
         return false;
-    const CdSlot& sl = g_cds.lay.reg[it->second];
+    const CdSlot& sl = g_cds.lay.reg[static_cast<std::size_t>(k)];
     if (off)
         *off = sl.off;
     if (n)

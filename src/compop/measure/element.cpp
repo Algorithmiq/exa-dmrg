@@ -264,7 +264,7 @@ struct DeviceBatch {
     std::vector<char> dottr;
     std::vector<const double*> dotop;
 };
-using DevResolve = std::function<const double*(const double*, bool*)>;
+using DevResolve = std::function<const double*(const OperandHandle&, bool*)>;
 
 // Build one batch: groups join from `gi` on until the residual budget is passed (a group always
 // joins whole). Returns false when an operand has no device copy anywhere.
@@ -354,7 +354,7 @@ bool build_device_batch(const BondView& V,
                 }
                 const DenseMatrix& sb = S.src->blk[static_cast<std::size_t>(o)];
                 bool str = false;
-                if (!dev_of(sb.data().data(), &str))
+                if (!dev_of(operand_handle(*S.src, o), &str))
                     return false;             // operand not on the device
                 const bool stt = str != S.tr; // storage orientation XOR the element's view
                 const int sid = op_id(sb.data().data(), nsp * ns, S.src->shell(), operand_id(*S.src, o));
@@ -482,9 +482,8 @@ bool build_device_batch(const BondView& V,
                     const int oi = oat[static_cast<std::size_t>(cp * V.nC + c)];
                     if (oi < 0)
                         continue;
-                    const DenseMatrix& ob = C.src->blk[static_cast<std::size_t>(o)];
                     bool otr = false;
-                    const double* od = dev_of(ob.data().data(), &otr);
+                    const double* od = dev_of(operand_handle(*C.src, o), &otr);
                     if (!od)
                         return false;
                     const bool ott = otr != C.tr;
@@ -582,7 +581,8 @@ bool rdm_groups_device(bool device,
             if (m.data().empty())
                 continue;
             const double* h = m.data().data();
-            if (compop_cd_lookup(h) || compop_ab_lookup(h))
+            const OperandHandle oh = operand_handle(*vw.src, o);
+            if (compop_cd_lookup(oh) || compop_ab_lookup(oh))
                 continue;
             if (vw.src->shell()) {
                 resolved = false;
@@ -611,7 +611,7 @@ bool rdm_groups_device(bool device,
         return false;
     ctx.add(up);
     ctx.ensure_uploaded();
-    auto dev_of = [&](const double* h, bool* tr) -> const double* {
+    auto dev_of = [&](const OperandHandle& h, bool* tr) -> const double* {
         const double* d = ctx.device(h, tr);
         if (!d)
             d = compop_cd_lookup(h, tr);

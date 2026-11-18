@@ -670,7 +670,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 // as a device offset (ResidentRed::src_off); a host sub-pointer into the stub
                 // would be out of bounds. The driver guarantees residency (spill ⇔ stash kept).
                 const bool stub = sop.shell();
-                if (stub && (!ctx || !ctx->has(sblk.data().data())))
+                if (stub && (!ctx || !ctx->has(operand_handle(sop, pr.cb[pc.c0 + r][1]))))
                     throw std::runtime_error(
                         "wastack_gpu: stub A/B source without a device-resident copy (ab_offload)");
                 ResidentRed g;

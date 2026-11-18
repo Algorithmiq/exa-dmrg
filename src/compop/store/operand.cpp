@@ -65,19 +65,19 @@ OperandLoc OperandResolver::resolve(const OperandHandle& h, bool formed, bool bi
         l.site = OperandSite::Formed;
         return l;
     }
-    if ((l.dev = compop_cd_lookup(h.host, &l.transposed))) {
+    if ((l.dev = compop_cd_lookup(h, &l.transposed))) {
         l.site = OperandSite::CdRegion;
         return l;
     }
-    if (streamed_ && compop_cd_stream_slot(h.host, &l.stream_off, &l.stream_n, &l.transposed)) {
+    if (streamed_ && compop_cd_stream_slot(h, &l.stream_off, &l.stream_n, &l.transposed)) {
         l.site = OperandSite::CdStream;
         return l;
     }
-    if (ctx_ && (bind ? (l.dev = ctx_->device(h.host, &l.transposed)) != nullptr : ctx_->has(h.host))) {
+    if (ctx_ && (bind ? (l.dev = ctx_->device(h, &l.transposed)) != nullptr : ctx_->has(h))) {
         l.site = OperandSite::BondCtx;
         return l;
     }
-    if ((l.dev = compop_ab_lookup(h.host, &l.transposed))) {
+    if ((l.dev = compop_ab_lookup(h, &l.transposed))) {
         l.site = OperandSite::AbRegion;
         return l;
     }
@@ -88,7 +88,11 @@ OperandLoc OperandResolver::resolve(const OperandHandle& h, bool formed, bool bi
 }
 
 bool operand_in_ab_region(const OperandHandle& h) {
-    return compop_ab_lookup(h.host) != nullptr;
+    return compop_ab_lookup(h) != nullptr;
+}
+
+bool resolves_by_id(const OperandHandle&) {
+    return false;
 }
 
 CdRegionFate cd_region_fate() {

@@ -102,12 +102,12 @@ OperandCensus operand_census(const U1ChainExpander& ex,
             for (const BlockSparseOp* O : {ex.unit(t).OL, ex.unit(t).OR})
                 if (O)
                     for (int x = 0; x < O->nblocks() && !used; ++x)
-                        used = stash->has_own(O->blk[static_cast<std::size_t>(x)].data().data());
+                        used = stash->has_own(operand_handle(*O, x));
         for (const auto& kv : h.comp_forms) {
             if (used)
                 break;
             for (const FormEntry& r : kv.second)
-                if (stash->has_own(r.src)) {
+                if (stash->has_own(source_operand(r))) {
                     used = true;
                     break;
                 }

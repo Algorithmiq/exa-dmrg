@@ -43,10 +43,10 @@ public:
     void add(const std::vector<OperandHandle>& blocks);
     void add(const std::vector<const double*>& blocks, const std::vector<int>& sizes); // anonymous blocks
     void ensure_uploaded() const; // force the lazy bulk H2D now (so it is timed as transfer, not host-prep)
-    const double* device(const double* host) const; // device ptr for a cached host block, else nullptr
-    // Same, also reporting whether the resolved slot holds the block TRANSPOSED (register_resident).
-    const double* device(const double* host, bool* transposed) const;
-    bool has(const double* host) const; // resident here or in the parent chain (no finalize/upload)
+    // The device address of a block resident here, in the parent chain or a region (else nullptr),
+    // and whether that slot holds it TRANSPOSED (register_resident).
+    const double* device(const OperandHandle& h, bool* transposed = nullptr) const;
+    bool has(const OperandHandle& h) const; // resident here or in the parent chain (no finalize/upload)
     double* resident_base() const;      // raw device buffer (alloc_resident target; keep_dev for the executor)
     std::size_t resident_bytes() const; // allocated device stash size (VRAM accounting; 0 without CUDA)
 
@@ -73,10 +73,10 @@ public:
     // Install/clear this ctx as the process-wide last-resort resolution context (the distributed
     // cre/des region — see compop_cd_ctx_set). Static: affects every chain's fallback.
     static void set_cd(GpuBondCtx* ctx);
-    static const double* cd_lookup(const double* h, bool* transposed = nullptr); // see compop_cd_lookup
+    static const double* cd_lookup(const OperandHandle& h, bool* transposed = nullptr); // see compop_cd_lookup
     // The frozen-side A/B region â see compop_ab_ctx_set. Same static-fallback mechanics as set_cd.
     static void set_ab(GpuBondCtx* ctx);
-    static const double* ab_lookup(const double* h, bool* transposed = nullptr); // see compop_ab_lookup
+    static const double* ab_lookup(const OperandHandle& h, bool* transposed = nullptr); // see compop_ab_lookup
     // Scrub dying host keys from EVERY live ctx registry (see compop_gpu_purge_host_keys).
     static void purge_host_keys(const std::vector<const double*>& keys, PurgeSite site);
     bool empty() const;
@@ -88,7 +88,7 @@ public:
     void park();
     void unpark();
     bool parked() const;
-    bool has_own(const double* host) const; // resident in THIS context (no parent chain)
+    bool has_own(const OperandHandle& h) const; // resident in THIS context (no parent chain)
     // The memory-ledger tag of the device buffer (BondCtx unless set); set before it is allocated.
     void set_mem_tag(MemTag tag);
 
@@ -106,13 +106,13 @@ void compop_cd_ctx_set(GpuBondCtx* ctx); // implemented as GpuBondCtx::set_cd (f
 
 // Direct lookup in the process-wide cd region (nullptr on miss / when unset) — the fallback for
 // resolution sites that run WITHOUT a per-bond ctx object.
-const double* compop_cd_lookup(const double* h, bool* transposed = nullptr);
+const double* compop_cd_lookup(const OperandHandle& h, bool* transposed = nullptr);
 
 // Streamed region (renorm_block.cpp, compop_cd_prepare): the layout is kept but not resident. A key of the
 // layout reports its offset and length in the cre prefix and whether it reads its slot transposed.
 bool compop_cd_stream_active();
 bool compop_cd_stream_served(); // the stream ran for this bond: the grow's need region is installed
-bool compop_cd_stream_slot(const double* h, std::size_t* off, std::size_t* n, bool* transposed);
+bool compop_cd_stream_slot(const OperandHandle& h, std::size_t* off, std::size_t* n, bool* transposed);
 
 // What a kept layout will occupy while it streams: one slice and the grow's need region (0 otherwise).
 std::size_t compop_cd_stream_reserve_bytes();
@@ -127,7 +127,7 @@ void compop_cd_stream_run(std::size_t budget,
 // solve block's owned A/B, streamed disk->device per bond (the host store keeps its stubs).
 // Every GpuBondCtx chain falls through to it, so consumers need no per-call-site wiring.
 void compop_ab_ctx_set(GpuBondCtx* ctx);
-const double* compop_ab_lookup(const double* h, bool* transposed = nullptr);
+const double* compop_ab_lookup(const OperandHandle& h, bool* transposed = nullptr);
 
 // The installed cre/des region as an object: the matvec's deferred release (the Davidson-phase
 // VRAM handback, COMPOP_CD_RELEASE) and the grow's re-hydration need its owner, emptiness
@@ -161,5 +161,14 @@ bool compop_park_planned();
 // holds the ids of its blocks: a purged key's id moves to the registry's ghost set, tagged with
 // the site.
 void compop_gpu_purge_host_keys(const std::vector<const double*>& keys, PurgeSite site);
+
+// COMPOP_RESID_CHECK: lookups resolve by pointer and by id and compare the two (1: a mismatch aborts,
+// 2: it is counted); each rank reports the counts at exit. flat: one lookup outside the contexts
+// (the streamed cre/des layout), its slot by pointer and by id (-1: none) and whether the pointer's
+// slot is a named one.
+bool compop_resid_check_on();
+void compop_resid_check_flat(const OperandHandle& h, long ptr_slot, long id_slot, bool ptr_named);
+// One stacked comp-S GEMM: whether its columns, in device-address order, are out of id order.
+void compop_resid_check_order(bool reordered);
 
 } // namespace compop
