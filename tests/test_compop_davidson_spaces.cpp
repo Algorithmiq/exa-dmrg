@@ -4,6 +4,10 @@
 // lowest eigenpair from the same cold start: eigenvalues within 1e-10 and |<ψ_host|ψ_device>| ≥
 // 1 − 1e-10. The host eigenvalue also matches the dense lowest eigenvalue of every bond small
 // enough to assemble. Without a device only the dense comparison runs.
+// The block solve of k = 3 and k = 10 roots at its smallest subspace (3k, so it restarts often, and a
+// problem smaller than it fills it): every root's residual and the orthonormality of the roots to
+// 1e-8 and 1e-10, the k lowest dense eigenvalues to 1e-10, and the device energies equal to the host
+// ones to 1e-10.
 //
 // Usage: test_compop_davidson_spaces <n2 fcidump> <h4 fcidump> <li fcidump>
 
@@ -62,7 +66,32 @@ RenormBlock cap_block(RenormBlock blk, int Mmax, double n_fill) {
 struct Worst {
     double de = 0.0, overlap = 0.0, dense = 0.0;
     int problems = 0, device = 0, dense_checked = 0;
+    double blk_res = 0.0, blk_orth = 0.0, blk_dense = 0.0, blk_dev = 0.0;
+    int blk = 0, blk_dense_checked = 0, blk_device = 0;
 };
+
+// The k roots of a block solve: the worst residual ‖A·x_i − e_i·x_i‖ and the worst |x_iᵀx_j − δ_ij|.
+void check_roots(LinearOperator& A, const std::vector<double>& X, const std::vector<double>& e, int n, Worst& w) {
+    const int k = static_cast<int>(e.size());
+    std::vector<double> y(static_cast<std::size_t>(n));
+    for (int i = 0; i < k; ++i) {
+        const double* x = X.data() + static_cast<std::size_t>(i) * n;
+        A.apply_host(x, y.data());
+        double r = 0.0;
+        for (int q = 0; q < n; ++q) {
+            const double d = y[static_cast<std::size_t>(q)] - e[static_cast<std::size_t>(i)] * x[q];
+            r += d * d;
+        }
+        w.blk_res = std::max(w.blk_res, std::sqrt(r));
+        for (int j = 0; j < k; ++j) {
+            const double* xj = X.data() + static_cast<std::size_t>(j) * n;
+            double d = 0.0;
+            for (int q = 0; q < n; ++q)
+                d += x[q] * xj[q];
+            w.blk_orth = std::max(w.blk_orth, std::fabs(d - (i == j ? 1.0 : 0.0)));
+        }
+    }
+}
 
 // Both spaces on one packed eigenproblem (plan, diagonal), from the same cold start.
 void compare(const char* name, const MatvecPlan& plan, const DotBlockVec& diag, Worst& w) {
@@ -98,6 +127,43 @@ void compare(const char* name, const MatvecPlan& plan, const DotBlockVec& diag, 
         ++w.device;
         std::printf(" · device %.12f (%d it) · |ΔE| %.2e · 1 − |<h|d>| %.2e", ed, its, std::fabs(eh - ed), gap);
     }
+    std::vector<std::vector<double>> blk_e; // the block solves' energies, k = 3 and 10
+    for (const int k : {3, 10}) {
+        DavidsonOptions ob;
+        ob.max_it = 600;
+        ob.maxdim = dav_min_subspace(k);
+        ob.rtol = 1e-9;
+        if (n <= k) { // a problem smaller than the subspace fills it: the dependent columns must drop
+            blk_e.emplace_back();
+            continue;
+        }
+        std::vector<double> X(static_cast<std::size_t>(k) * n, 0.0);
+        const DavidsonRoots rh =
+            davidson_block(host, *make_host_space(n, dist_1d()), dist_1d(), ob, k, pdiag.data(), X.data());
+        check_roots(host, X, rh.energies, n, w);
+        ++w.blk;
+        std::printf("\n    k %d: host %.12f .. %.12f (%d it)",
+                    k,
+                    rh.energies.front(),
+                    rh.energies.back(),
+                    rh.iterations);
+        if (gpu_available()) {
+            GpuExecutor dev(plan);
+            std::vector<double> Xd(static_cast<std::size_t>(k) * n, 0.0);
+            const DavidsonRoots rd =
+                davidson_block(dev, *make_device_space(n, dist_1d()), dist_1d(), ob, k, pdiag.data(), Xd.data());
+            check_roots(host, Xd, rd.energies, n, w);
+            double d = 0.0;
+            for (int i = 0; i < k; ++i)
+                d = std::max(
+                    d,
+                    std::fabs(rh.energies[static_cast<std::size_t>(i)] - rd.energies[static_cast<std::size_t>(i)]));
+            w.blk_dev = std::max(w.blk_dev, d);
+            ++w.blk_device;
+            std::printf(" · device |ΔE| %.2e (%d it)", d, rd.iterations);
+        }
+        blk_e.push_back(rh.energies);
+    }
     if (n <= 1200) { // the dense lowest eigenvalue
         DenseMatrix H(n, n, 0.0);
         std::vector<double> e(static_cast<std::size_t>(n), 0.0), col(static_cast<std::size_t>(n));
@@ -110,9 +176,17 @@ void compare(const char* name, const MatvecPlan& plan, const DotBlockVec& diag, 
         }
         std::vector<double> ev;
         eigh(H, ev, nullptr);
-        const double e0 = *std::min_element(ev.begin(), ev.end());
+        std::sort(ev.begin(), ev.end());
+        const double e0 = ev.front();
         w.dense = std::max(w.dense, std::fabs(eh - e0));
         ++w.dense_checked;
+        for (const std::vector<double>& eb : blk_e) {
+            if (eb.empty())
+                continue;
+            for (std::size_t i = 0; i < eb.size(); ++i)
+                w.blk_dense = std::max(w.blk_dense, std::fabs(eb[i] - ev[i]));
+            ++w.blk_dense_checked;
+        }
         std::printf(" · dense %.12f", e0);
     }
     std::printf("\n");
@@ -189,6 +263,21 @@ int main(int argc, char** argv) {
                 w.overlap,
                 w.dense_checked,
                 w.dense);
+    std::printf("%d block solves, %d against the device: worst residual %.3e, worst |XᵀX − 1| %.3e, worst device "
+                "|ΔE| %.3e; %d dense: worst |ΔE| %.3e\n",
+                w.blk,
+                w.blk_device,
+                w.blk_res,
+                w.blk_orth,
+                w.blk_dev,
+                w.blk_dense_checked,
+                w.blk_dense);
+    CHECK(w.blk >= 36);
+    CHECK(w.blk_res <= 1e-8);
+    CHECK(w.blk_orth <= 1e-10);
+    CHECK(w.blk_dev <= 1e-10);
+    CHECK(w.blk_dense_checked >= 3);
+    CHECK(w.blk_dense <= 1e-10);
     CHECK(w.problems >= 20);
     CHECK(w.de <= 1e-10);
     CHECK(w.overlap <= 1e-10);

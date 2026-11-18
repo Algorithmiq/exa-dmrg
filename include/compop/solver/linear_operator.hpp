@@ -2,16 +2,34 @@
 
 #include <cstddef>
 #include <stdexcept>
+#include <vector>
 
 namespace compop {
+
+// The storage of a columns of length n: each column is cut into slices of `slice` entries and the
+// slices are stored slice-major, entry j of column i at (j / slice) · a · slice + i · slice +
+// j % slice. A slice of at least n entries puts the columns back to back, column i at i · slice;
+// the distributed Davidson passes its row-slice length, so the input it assembles from the ranks'
+// slices is the operator's input as it is.
+struct BlockLayout {
+    int a = 1;
+    std::size_t slice = 0;
+    std::size_t pos(int i, std::size_t j) const {
+        const std::size_t na = static_cast<std::size_t>(a), ni = static_cast<std::size_t>(i);
+        return (j / slice) * na * slice + ni * slice + j % slice;
+    }
+    // The doubles a block of this layout spans for vectors of length n.
+    std::size_t span(int n) const {
+        const std::size_t nn = static_cast<std::size_t>(n);
+        return ((nn + slice - 1) / slice) * static_cast<std::size_t>(a) * slice;
+    }
+};
 
 // A linear operator on packed vectors of length size(): y = A·x, with x and y in host memory, or
 // in device memory for an operator that runs on the device.
 //
-// The block apply takes a columns at once, the roots of one target sector. The solver space keeps
-// every root as one column in the packed layout, each distributed by rows over the ranks like a
-// single vector; the operator reads and writes whole packed columns, column i of X and Y at
-// offset i · size().
+// The block apply takes a columns at once, the roots of one target sector, in a BlockLayout. The
+// entries of Y outside the n of each column are left as they are.
 class LinearOperator {
 public:
     virtual ~LinearOperator() = default;
@@ -22,16 +40,29 @@ public:
 
     // The most columns the operator applies together; the block apply takes any count.
     virtual int max_cols() const { return 1; }
-    // Y = A·X over a columns. The default applies one column at a time.
-    virtual void apply_block_host(const double* X, double* Y, int a) {
+    // Y = A·X over l.a columns. The default applies one column at a time.
+    virtual void apply_block_host(const double* X, double* Y, const BlockLayout& l) {
         const std::size_t n = static_cast<std::size_t>(size());
-        for (int i = 0; i < a; ++i)
-            apply_host(X + static_cast<std::size_t>(i) * n, Y + static_cast<std::size_t>(i) * n);
+        if (l.slice >= n || l.a == 1) {
+            for (int i = 0; i < l.a; ++i)
+                apply_host(X + static_cast<std::size_t>(i) * l.slice, Y + static_cast<std::size_t>(i) * l.slice);
+            return;
+        }
+        std::vector<double> x(n), y(n);
+        for (int i = 0; i < l.a; ++i) {
+            for (std::size_t j = 0; j < n; ++j)
+                x[j] = X[l.pos(i, j)];
+            apply_host(x.data(), y.data());
+            for (std::size_t j = 0; j < n; ++j)
+                Y[l.pos(i, j)] = y[j];
+        }
     }
-    virtual void apply_block_device(const double* X, double* Y, int a) {
-        const std::size_t n = static_cast<std::size_t>(size());
-        for (int i = 0; i < a; ++i)
-            apply_device(X + static_cast<std::size_t>(i) * n, Y + static_cast<std::size_t>(i) * n);
+    // The default applies one column at a time; it cannot reorder device slices.
+    virtual void apply_block_device(const double* X, double* Y, const BlockLayout& l) {
+        if (l.slice < static_cast<std::size_t>(size()) && l.a > 1)
+            throw std::logic_error("the operator has no device block form for sliced columns");
+        for (int i = 0; i < l.a; ++i)
+            apply_device(X + static_cast<std::size_t>(i) * l.slice, Y + static_cast<std::size_t>(i) * l.slice);
     }
 };
 

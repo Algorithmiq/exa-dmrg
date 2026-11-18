@@ -79,21 +79,25 @@ public:
           own_(lo_ < static_cast<std::size_t>(n) ? std::min(nl_, static_cast<std::size_t>(n) - lo_) : 0) {}
 
     std::size_t rows() const override { return nl_; }
+    void set_roots(int k, int kcap) override {
+        k_ = static_cast<std::size_t>(std::max(k, 1));
+        kcap_ = static_cast<std::size_t>(std::max(kcap, 1));
+    }
     int fit(int maxdim) override { return maxdim; }
 
     void allocate(int maxdim) override {
         maxcols_ = static_cast<std::size_t>(maxdim);
-        cap_ = std::min<std::size_t>(maxcols_, 8);
+        cap_ = static_cast<std::size_t>(dav_first_cols(maxdim, static_cast<int>(k_)));
         V_.assign(nl_ * cap_, 0.0);
         W_.assign(nl_ * cap_, 0.0);
         diag_.assign(nl_, 0.0);
-        x_.assign(nl_, 0.0);
-        hx_.assign(nl_, 0.0);
-        r_.assign(nl_, 0.0);
-        c_.assign(maxcols_, 0.0);
+        x_.assign(nl_ * k_, 0.0);
+        hx_.assign(nl_ * k_, 0.0);
+        r_.assign(nl_ * k_, 0.0);
+        c_.assign(maxcols_ * k_, 0.0);
         if (nranks_ > 1) { // the matvec reads a whole input and writes a whole partial output
-            in_.assign(nfull_, 0.0);
-            out_.assign(nfull_, 0.0);
+            in_.assign(nfull_ * kcap_, 0.0);
+            out_.assign(nfull_ * kcap_, 0.0);
         }
     }
 
@@ -223,8 +227,133 @@ public:
         }
     }
 
+    void load_block(const double* full, int i0, int a) override {
+        for (int q = 0; q < a; ++q)
+            load_slice(r_.data() + col(i0 + q), full + static_cast<std::size_t>(q) * static_cast<std::size_t>(n_));
+    }
+
+    double nrm2_col(Vec v, int i) const override {
+        const double* p = (v == Vec::V0 ? V_.data() : vec(v)) + col(i);
+        double s = 0.0;
+        for (std::size_t r = 0; r < nl_; ++r)
+            s += p[r] * p[r];
+        return std::sqrt(s);
+    }
+
+    void apply_block(LinearOperator& op, int m, int a) override {
+        for (int lo = 0; lo < a; lo += static_cast<int>(kcap_)) {
+            const int c = std::min(a - lo, static_cast<int>(kcap_));
+            const double* v = V_.data() + col(m + lo);
+            double* w = W_.data() + col(m + lo);
+            const std::size_t cn = static_cast<std::size_t>(c) * nl_;
+            if (nranks_ > 1) {
+                {
+                    CProfScope _kb("mv/krylov-gather");
+                    dist_.allgather_host(v, in_.data(), cn);
+                }
+                std::fill(out_.begin(), out_.begin() + static_cast<std::ptrdiff_t>(cn * nranks_), 0.0);
+                op.apply_block_host(in_.data(), out_.data(), BlockLayout{c, nl_});
+                CProfScope _sr("mv/sigma-reduce");
+                dist_.reduce_scatter_host(out_.data(), w, cn);
+            }
+            else {
+                op.apply_block_host(v, w, BlockLayout{c, nl_});
+            }
+        }
+    }
+
+    // X = V·S: with the columns as rows, X (k × nl) = Sᵀ (k × m, S's storage) · V (m × nl)
+    void ritz_block(int m, const double* S, const double* theta) override {
+        const int k = static_cast<int>(k_);
+        gemm_raw(false, false, k, li(), m, 1.0, S, m, V_.data(), li(), 0.0, x_.data(), li());
+        gemm_raw(false, false, k, li(), m, 1.0, S, m, W_.data(), li(), 0.0, hx_.data(), li());
+        residuals(theta);
+    }
+
+    void residuals(const double* theta) override {
+        for (std::size_t i = 0; i < k_; ++i) {
+            const double* x = x_.data() + i * nl_;
+            const double* hx = hx_.data() + i * nl_;
+            double* r = r_.data() + i * nl_;
+            for (std::size_t q = 0; q < nl_; ++q)
+                r[q] = hx[q] - theta[i] * x[q];
+        }
+    }
+
+    void compact(const int* act, int a) override {
+        for (int j = 0; j < a; ++j)
+            if (act[j] != j)
+                std::copy(r_.begin() + static_cast<std::ptrdiff_t>(col(act[j])),
+                          r_.begin() + static_cast<std::ptrdiff_t>(col(act[j]) + nl_),
+                          r_.begin() + static_cast<std::ptrdiff_t>(col(j)));
+    }
+
+    void precondition_block(const double* theta, int a) override {
+        for (int j = 0; j < a; ++j) {
+            double* r = r_.data() + col(j);
+            for (std::size_t i = 0; i < nl_; ++i) {
+                double den = diag_[i] - theta[j];
+                if (std::fabs(den) < 1e-6)
+                    den = den < 0 ? -1e-6 : 1e-6;
+                r[i] /= den;
+            }
+        }
+    }
+
+    // C (m × a column-major) = Vᵀ·R: as rows, Cᵀ (a × m) = R (a × nl) · Vᵀ
+    void project_block(int m, int a) override {
+        gemm_raw(false, true, a, m, li(), 1.0, r_.data(), li(), V_.data(), li(), 0.0, c_.data(), m);
+    }
+
+    void subtract_block(int m, int a) override {
+        gemm_raw(false, false, a, li(), m, -1.0, c_.data(), m, V_.data(), li(), 1.0, r_.data(), li());
+    }
+
+    void gram_block(Vec v, int m, int a, double* g) const override {
+        const double* y = v == Vec::R ? r_.data() : V_.data() + col(m);
+        gemm_raw(false, true, a, a, li(), 1.0, y, li(), y, li(), 0.0, g, a);
+    }
+
+    void r_to_v(int m, int a, const double* T, int b) override {
+        gemm_raw(false, false, b, li(), a, 1.0, T, a, r_.data(), li(), 0.0, V_.data() + col(m), li());
+    }
+
+    void v_to_v(int m, int a, const double* T, int b) override {
+        gemm_raw(false, false, b, li(), a, 1.0, T, a, V_.data() + col(m), li(), 0.0, r_.data(), li());
+        std::copy(r_.begin(),
+                  r_.begin() + static_cast<std::ptrdiff_t>(col(b)),
+                  V_.begin() + static_cast<std::ptrdiff_t>(col(m)));
+    }
+
+    void restart_block(int m, const double* Q, int p) override {
+        const std::ptrdiff_t k = static_cast<std::ptrdiff_t>(col(static_cast<int>(k_)));
+        if (p > 0)
+            gemm_raw(false, false, p, li(), m, 1.0, Q, m, V_.data(), li(), 0.0, r_.data(), li());
+        std::copy(x_.begin(), x_.end(), V_.begin());
+        std::copy(r_.begin(), r_.begin() + static_cast<std::ptrdiff_t>(col(p)), V_.begin() + k);
+        if (p > 0)
+            gemm_raw(false, false, p, li(), m, 1.0, Q, m, W_.data(), li(), 0.0, r_.data(), li());
+        std::copy(hx_.begin(), hx_.end(), W_.begin());
+        std::copy(r_.begin(), r_.begin() + static_cast<std::ptrdiff_t>(col(p)), W_.begin() + k);
+    }
+
+    void store_block(double* full, int k) override {
+        for (int i = 0; i < k; ++i) {
+            const double* x = x_.data() + col(i);
+            double* out = full + static_cast<std::size_t>(i) * static_cast<std::size_t>(n_);
+            if (nranks_ > 1) {
+                dist_.allgather_host(x, out_.data(), nl_);
+                std::copy(out_.begin(), out_.begin() + n_, out);
+            }
+            else {
+                std::copy(x, x + n_, out);
+            }
+        }
+    }
+
 private:
     int li() const { return static_cast<int>(nl_); }
+    std::size_t col(int i) const { return static_cast<std::size_t>(i) * nl_; }
     // out = M·s over the first k columns of the column-major M (nl rows)
     void combine(const double* M, int k, const double* s, double* out) const {
         gemm_raw(true, false, li(), 1, k, 1.0, M, li(), s, 1, 0.0, out, 1);
@@ -253,6 +382,7 @@ private:
     int n_, nranks_;
     std::size_t nl_, nfull_, lo_, own_;
     std::size_t cap_ = 0, maxcols_ = 0; // V/W columns held; the growth cap
+    std::size_t k_ = 1, kcap_ = 1;      // the roots; the columns per operator apply
     std::vector<double> V_, W_, diag_, x_, hx_, r_, c_, in_, out_;
 };
 

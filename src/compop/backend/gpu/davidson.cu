@@ -132,6 +132,10 @@ public:
     }
 
     std::size_t rows() const override { return nl_; }
+    void set_roots(int k, int kcap) override {
+        k_ = static_cast<std::size_t>(std::max(k, 1));
+        kcap_ = static_cast<std::size_t>(std::max(kcap, 1));
+    }
 
     // Clamp the dimension to what the free VRAM holds — the matvec's U/V and pools are already
     // allocated by the executor and V/W growth is capped at maxdim, so nothing else claims VRAM
@@ -143,11 +147,12 @@ public:
         std::size_t free_b = 0, tot_b = 0;
         cudaMemGetInfo(&free_b, &tot_b);
         cudaGetLastError();
-        const int n = n_, nranks = nranks_;
-        const auto fit_of = [n, nranks](std::size_t fb) { return dav_fit_dim(fb, n, nranks); };
+        const int n = n_, nranks = nranks_, k = static_cast<int>(k_), kcap = static_cast<int>(kcap_);
+        const auto fit_of = [n, nranks, k, kcap](std::size_t fb) { return dav_fit_dim(fb, n, nranks, k, kcap); };
         const long fit = fit_of(free_b);
         int fitI = static_cast<int>(fit > INT_MAX ? INT_MAX : fit);
-        if (fitI < kDavMinSubspace && dist_.distributed() && compop_cfg().cd_release != 0 && compop_cd_region_bytes()
+        const int min_dim = dav_min_subspace(k);
+        if (fitI < min_dim && dist_.distributed() && compop_cfg().cd_release != 0 && compop_cd_region_bytes()
             && !gpu_bs_cd_region_referenced() && !compop_cd_stream_served()) {
             // Last-resort VRAM: the solve window's cre/des region is releasable here when the matvec
             // reads nothing from it, and the grow re-hydrates collectively (rank-local releases are
@@ -165,7 +170,7 @@ public:
                          free_b / 1e9,
                          fitI);
         }
-        if (fitI < kDavMinSubspace) // name the tight rank BEFORE the collective decides
+        if (fitI < min_dim) // name the tight rank BEFORE the collective decides
             std::fprintf(stderr,
                          "[dav] rank %d subspace does not fit: free %.2f GB / total %.2f GB, n=%d "
                          "(one subspace vector = %.2f GB on this rank's %zu of %d rows)\n",
@@ -177,7 +182,7 @@ public:
                          nl_,
                          n_);
         dist_.agree_min(fitI);
-        if (fitI < kDavMinSubspace)
+        if (fitI < min_dim)
             throw GpuDavidsonFallback("gpu_davidson: VRAM too tight for the subspace");
         return maxdim > fitI ? fitI : maxdim;
     }
@@ -190,7 +195,7 @@ public:
             compop_cd_region_release();
             std::fprintf(stderr, "[dav] rank %d released the cre/des region for the subspace\n", dist_.rank());
         }
-        if (agreed < kDavMinSubspace) {
+        if (agreed < dav_min_subspace(static_cast<int>(k_))) {
             if (dist_.rank() == 0)
                 std::fprintf(stderr,
                              "[dav] the subspace does not fit: %d vectors of n=%d on the tightest rank\n",
@@ -235,20 +240,20 @@ public:
     // subspace instead of falling back to the host). Allocation failures are VOTED: if any rank
     // cannot allocate, every rank throws GpuDavidsonFallback — never one rank alone.
     void allocate(int maxdim) override {
-        const std::size_t cols0 = static_cast<std::size_t>(maxdim < 8 ? maxdim : 8);
+        const std::size_t cols0 = static_cast<std::size_t>(dav_first_cols(maxdim, static_cast<int>(k_)));
         int alloc_ok = 1;
         try {
             V_ = std::make_unique<DevGrowBufD>(nl_, cols0);
             W_ = std::make_unique<DevGrowBufD>(nl_, cols0);
             diag_ = std::make_unique<DevBufD>(nl_);
-            x_ = std::make_unique<DevBufD>(nl_);
-            hx_ = std::make_unique<DevBufD>(nl_);
-            r_ = std::make_unique<DevBufD>(nl_);
-            c_ = std::make_unique<DevBufD>(static_cast<std::size_t>(maxdim));
+            x_ = std::make_unique<DevBufD>(nl_ * k_);
+            hx_ = std::make_unique<DevBufD>(nl_ * k_);
+            r_ = std::make_unique<DevBufD>(nl_ * k_);
+            c_ = std::make_unique<DevBufD>(static_cast<std::size_t>(maxdim) * k_);
             hss_ = std::make_unique<DevBufD>(static_cast<std::size_t>(maxdim) * maxdim);
             if (nranks_ > 1) { // the matvec needs a whole input and writes a whole partial output
-                in_ = std::make_unique<DevBufD>(nfull_);
-                out_ = std::make_unique<DevBufD>(nfull_);
+                in_ = std::make_unique<DevBufD>(nfull_ * kcap_);
+                out_ = std::make_unique<DevBufD>(nfull_ * kcap_);
             }
         }
         catch (const std::exception&) {
@@ -260,8 +265,8 @@ public:
         V_->maxcols = static_cast<std::size_t>(maxdim); // growth stops at the fitted subspace
         W_->maxcols = static_cast<std::size_t>(maxdim);
         if (nranks_ > 1) { // the matvec writes only the first n entries; the pad tail must read zero
-            check_gpu(cudaMemset(out_->p, 0, nfull_ * sizeof(double)), "zero sigma pad");
-            check_gpu(cudaMemset(in_->p, 0, nfull_ * sizeof(double)), "zero input pad");
+            check_gpu(cudaMemset(out_->p, 0, nfull_ * kcap_ * sizeof(double)), "zero sigma pad");
+            check_gpu(cudaMemset(in_->p, 0, nfull_ * kcap_ * sizeof(double)), "zero input pad");
         }
     }
 
@@ -388,7 +393,153 @@ public:
         }
     }
 
+    void load_block(const double* full, int i0, int a) override {
+        for (int q = 0; q < a; ++q)
+            upload_slice(r_->p + col(i0 + q), full + static_cast<std::size_t>(q) * static_cast<std::size_t>(n_));
+    }
+
+    double nrm2_col(Vec v, int i) const override {
+        double r = 0.0;
+        check_blas(cublasDnrm2(h_, nli_, (v == Vec::V0 ? V_->p : vec(v)) + col(i), 1, &r), "dnrm2 col");
+        return r;
+    }
+
+    // Above one rank the slices of the c columns of one apply gather slice-major (ranks, c, rows)
+    // into the input, and the partial output, zeroed first, reduce-scatters back into W.
+    void apply_block(LinearOperator& op, int m, int a) override {
+        for (int lo = 0; lo < a; lo += static_cast<int>(kcap_)) {
+            const int c = std::min(a - lo, static_cast<int>(kcap_));
+            const double* v = V_->p + col(m + lo);
+            double* w = W_->p + col(m + lo);
+            const std::size_t cn = static_cast<std::size_t>(c) * nl_;
+            if (nranks_ > 1) {
+                {
+                    CProfScope _kb("mv/krylov-gather");
+                    dist_.allgather_device(v, in_->p, cn);
+                }
+                check_gpu(cudaMemset(out_->p, 0, cn * static_cast<std::size_t>(nranks_) * sizeof(double)),
+                          "zero sigma");
+                op.apply_block_device(in_->p, out_->p, BlockLayout{c, nl_});
+                CProfScope _sr("mv/sigma-reduce");
+                dist_.reduce_scatter_device(out_->p, w, cn);
+            }
+            else {
+                op.apply_block_device(v, w, BlockLayout{c, nl_});
+            }
+        }
+    }
+
+    void ritz_block(int m, const double* S, const double* theta) override {
+        const double one = 1.0, zero = 0.0;
+        const int k = static_cast<int>(k_);
+        check_gpu(cudaMemcpy(c_->p, S, static_cast<std::size_t>(m) * k_ * sizeof(double), cudaMemcpyHostToDevice),
+                  "H2D S");
+        check_blas(
+            cublasDgemm(h_, CUBLAS_OP_N, CUBLAS_OP_N, nli_, k, m, &one, V_->p, nli_, c_->p, m, &zero, x_->p, nli_),
+            "X=VS");
+        check_blas(
+            cublasDgemm(h_, CUBLAS_OP_N, CUBLAS_OP_N, nli_, k, m, &one, W_->p, nli_, c_->p, m, &zero, hx_->p, nli_),
+            "AX=WS");
+        residuals(theta);
+    }
+
+    void residuals(const double* theta) override {
+        check_gpu(cudaMemcpy(r_->p, hx_->p, nl_ * k_ * sizeof(double), cudaMemcpyDeviceToDevice), "R=AX");
+        for (std::size_t i = 0; i < k_; ++i) {
+            const double ml = -theta[i];
+            check_blas(
+                cublasDaxpy(h_, nli_, &ml, x_->p + col(static_cast<int>(i)), 1, r_->p + col(static_cast<int>(i)), 1),
+                "R-=tX");
+        }
+    }
+
+    void compact(const int* act, int a) override {
+        for (int j = 0; j < a; ++j)
+            if (act[j] != j)
+                check_gpu(
+                    cudaMemcpy(r_->p + col(j), r_->p + col(act[j]), nl_ * sizeof(double), cudaMemcpyDeviceToDevice),
+                    "compact R");
+    }
+
+    void precondition_block(const double* theta, int a) override {
+        for (int j = 0; j < a; ++j)
+            precond_kernel<<<(nli_ + 255) / 256, 256>>>(r_->p + col(j), r_->p + col(j), diag_->p, theta[j], nli_);
+        check_gpu(cudaGetLastError(), "precond block");
+    }
+
+    void project_block(int m, int a) override {
+        const double one = 1.0, zero = 0.0;
+        check_blas(
+            cublasDgemm(h_, CUBLAS_OP_T, CUBLAS_OP_N, m, a, nli_, &one, V_->p, nli_, r_->p, nli_, &zero, c_->p, m),
+            "C=VtR");
+    }
+
+    void subtract_block(int m, int a) override {
+        const double one = 1.0, mone = -1.0;
+        check_blas(
+            cublasDgemm(h_, CUBLAS_OP_N, CUBLAS_OP_N, nli_, a, m, &mone, V_->p, nli_, c_->p, m, &one, r_->p, nli_),
+            "R-=VC");
+    }
+
+    void gram_block(Vec v, int m, int a, double* g) const override {
+        const double one = 1.0, zero = 0.0;
+        const double* y = v == Vec::R ? r_->p : V_->p + col(m);
+        check_blas(cublasDgemm(h_, CUBLAS_OP_T, CUBLAS_OP_N, a, a, nli_, &one, y, nli_, y, nli_, &zero, hss_->p, a),
+                   "G=YtY");
+        check_gpu(cudaMemcpy(g, hss_->p, static_cast<std::size_t>(a) * a * sizeof(double), cudaMemcpyDeviceToHost),
+                  "D2H G");
+    }
+
+    void r_to_v(int m, int a, const double* T, int b) override { times(r_->p, a, T, b, V_->p + col(m)); }
+
+    void v_to_v(int m, int a, const double* T, int b) override {
+        times(V_->p + col(m), a, T, b, r_->p);
+        check_gpu(cudaMemcpy(V_->p + col(m), r_->p, col(b) * sizeof(double), cudaMemcpyDeviceToDevice), "V=R");
+    }
+
+    void restart_block(int m, const double* Q, int p) override {
+        const std::size_t kb = col(static_cast<int>(k_)) * sizeof(double);
+        if (p > 0)
+            times(V_->p, m, Q, p, r_->p, m);
+        check_gpu(cudaMemcpy(V_->p, x_->p, kb, cudaMemcpyDeviceToDevice), "restart V=X");
+        if (p > 0)
+            check_gpu(
+                cudaMemcpy(V_->p + col(static_cast<int>(k_)), r_->p, col(p) * sizeof(double), cudaMemcpyDeviceToDevice),
+                "restart V+=VQ");
+        if (p > 0)
+            times(W_->p, m, Q, p, r_->p, m);
+        check_gpu(cudaMemcpy(W_->p, hx_->p, kb, cudaMemcpyDeviceToDevice), "restart W=AX");
+        if (p > 0)
+            check_gpu(
+                cudaMemcpy(W_->p + col(static_cast<int>(k_)), r_->p, col(p) * sizeof(double), cudaMemcpyDeviceToDevice),
+                "restart W+=WQ");
+    }
+
+    void store_block(double* full, int k) override {
+        for (int i = 0; i < k; ++i) {
+            double* out = full + static_cast<std::size_t>(i) * static_cast<std::size_t>(n_);
+            if (nranks_ > 1) {
+                dist_.allgather_device(x_->p + col(i), out_->p, nl_);
+                check_gpu(cudaMemcpy(out, out_->p, nb(), cudaMemcpyDeviceToHost), "D2H X");
+            }
+            else {
+                check_gpu(cudaMemcpy(out, x_->p + col(i), nb(), cudaMemcpyDeviceToHost), "D2H X");
+            }
+        }
+    }
+
 private:
+    std::size_t col(int i) const { return static_cast<std::size_t>(i) * nl_; }
+    // dst = src · T over the slice rows (src: a columns, T: a × b column-major with leading
+    // dimension ldt, uploaded into the coefficient buffer)
+    void times(const double* src, int a, const double* T, int b, double* dst, int ldt = 0) {
+        const double one = 1.0, zero = 0.0;
+        const int ld = ldt > 0 ? ldt : a;
+        check_gpu(cudaMemcpy(c_->p, T, static_cast<std::size_t>(ld) * b * sizeof(double), cudaMemcpyHostToDevice),
+                  "H2D T");
+        check_blas(cublasDgemm(h_, CUBLAS_OP_N, CUBLAS_OP_N, nli_, b, a, &one, src, nli_, c_->p, ld, &zero, dst, nli_),
+                   "Y=XT");
+    }
     std::size_t nb() const { return static_cast<std::size_t>(n_) * sizeof(double); }
     double* vec(Vec v) const {
         switch (v) {
@@ -416,7 +567,8 @@ private:
     int n_, nranks_;
     std::size_t nl_, nfull_; // rows this rank owns; the padded packed length
     int nli_;
-    std::size_t lo_, own_; // this slice's start; its real (unpadded) entries
+    std::size_t lo_, own_;         // this slice's start; its real (unpadded) entries
+    std::size_t k_ = 1, kcap_ = 1; // the roots; the columns per operator apply
     cublasHandle_t h_ = nullptr;
     std::unique_ptr<DevGrowBufD> V_, W_;
     std::unique_ptr<DevBufD> diag_, x_, hx_, r_, c_, hss_, in_, out_;

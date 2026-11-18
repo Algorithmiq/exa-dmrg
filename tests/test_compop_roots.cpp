@@ -72,18 +72,32 @@ void block_apply() {
     CHECK(op.max_cols() == 1);
     const std::vector<double> X = random_vec(static_cast<std::size_t>(a) * n, rng);
     std::vector<double> Y(static_cast<std::size_t>(a) * n, -1.0), y(static_cast<std::size_t>(n));
-    op.apply_block_host(X.data(), Y.data(), a);
+    op.apply_block_host(X.data(), Y.data(), BlockLayout{a, static_cast<std::size_t>(n)});
     for (int i = 0; i < a; ++i) {
         op.apply_host(X.data() + static_cast<std::size_t>(i) * n, y.data());
         for (int r = 0; r < n; ++r)
             CHECK(Y[static_cast<std::size_t>(i) * n + r] == y[static_cast<std::size_t>(r)]);
     }
     std::vector<double> Z(Y);
-    op.apply_block_host(X.data(), Z.data(), 0);
+    op.apply_block_host(X.data(), Z.data(), BlockLayout{0, static_cast<std::size_t>(n)});
     CHECK(Z == Y);
+    // slices of 3 rows: entry j of column i at (j / 3) · a · 3 + i · 3 + j % 3, the padding untouched
+    const BlockLayout sl{a, 3};
+    std::vector<double> Xs(sl.span(n), 0.0), Ys(sl.span(n), -2.0);
+    for (int i = 0; i < a; ++i)
+        for (int r = 0; r < n; ++r)
+            Xs[sl.pos(i, static_cast<std::size_t>(r))] = X[static_cast<std::size_t>(i) * n + r];
+    op.apply_block_host(Xs.data(), Ys.data(), sl);
+    int pad = 0;
+    for (int i = 0; i < a; ++i)
+        for (int r = 0; r < n; ++r)
+            CHECK(Ys[sl.pos(i, static_cast<std::size_t>(r))] == Y[static_cast<std::size_t>(i) * n + r]);
+    for (const double v : Ys)
+        pad += v == -2.0 ? 1 : 0;
+    CHECK(pad == static_cast<int>(sl.span(n)) - a * n);
     bool threw = false;
     try {
-        op.apply_block_device(X.data(), Z.data(), a);
+        op.apply_block_device(X.data(), Z.data(), BlockLayout{a, static_cast<std::size_t>(n)});
     }
     catch (const std::logic_error&) {
         threw = true;
