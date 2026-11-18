@@ -1,0 +1,120 @@
+// The chain's storage through a run. Private to src/compop.
+#pragma once
+
+#include <memory>
+#include <vector>
+
+#include "compop/core/blockvec.hpp"
+#include "compop/decimate/renorm_bs.hpp"
+#include "compop/store/async_ooc.hpp"
+#include "compop/store/block_pager.hpp"
+#include "compop/store/renorm_block.hpp"
+#include "compop/store/residency.hpp"
+#include "compop/sweep/driver.hpp"
+#include "compop/sweep/retained.hpp"
+#include "compop/sweep/sweep_prof.hpp"
+
+namespace compop {
+
+// The renormalized blocks of both sides, the isometries and the per-bond warm starts of a U(1) run
+// and, out of core (the paper's operator streaming, arXiv:2311.02854 §3), the pager that holds
+// them, its asynchronous front-end (Fig. 1c), and the A/B spill of the host offload with its device
+// window. Only a sliding window of blocks is resident; a block is freed only after it is saved,
+// and ensure_l/ensure_r reload on demand, so over-eviction costs a reload, never a wrong result.
+// The isometries and the warm starts are saved and loaded synchronously.
+//
+// Member order matters: the async front-end reads the blocks by reference while it drains, and
+// the A/B writer writes through the pager, so the blocks are declared first, then the pager, the
+// front-end and the writer (destroyed in reverse: writer, front-end, pager, blocks).
+class ChainStore {
+public:
+    // A chain of K sites. Out of core, the pager is the retained state's when `adopt` holds one
+    // (a resume: its scratch holds the retained blocks), else a fresh one; the A/B offload needs
+    // the pager and the GPU grow.
+    ChainStore(int K, const RunOptions& opts, bool root, bool prof, SweepTimers& tim, RetainedState* adopt);
+    ~ChainStore();
+    ChainStore(const ChainStore&) = delete;
+    ChainStore& operator=(const ChainStore&) = delete;
+
+    // Take over the retained chains: blocks and both isometry sides from a resume; a trial start
+    // keeps only the isometries of its side (sys: the system chain) and drops the rest, so the
+    // rebuild never holds two chains at once.
+    void adopt_chains(RetainedState& keep, bool trial, bool sys);
+    // Take over the retained in-memory warm starts (out of core they are on the pager already).
+    void adopt_warm(RetainedState& keep);
+
+    bool ooc_on() const { return use_ooc_; }
+    bool ab_off() const { return ab_off_; }
+    // From here on the isometry I/O counts toward the sweep's OOC timers.
+    void set_sweep_phase() { sweep_phase_ = true; }
+
+    // The blocks: L[k] = {0..k}, R[k] = {k..K-1}. ensure_* reloads a paged-out block; save_* writes
+    // one back in the background; free_* waits for that write and drops the resident copy; drop
+    // removes the files of a block the run will not read again (the one-orbital edge blocks stay).
+    RenormBlock& ensure_l(int i);
+    RenormBlock& ensure_r(int i);
+    void save_l(int i);
+    void save_r(int i);
+    void free_l(int i);
+    void free_r(int i);
+    void drop(char side, int i);
+
+    // The isometries: save_free_* persists the one that produced L[b] / R[b] and frees it in memory;
+    // load_* reads a fresh copy (an empty one when it was never built, e.g. the untruncated edge).
+    void save_free_cs(int b);
+    void save_free_ce(int b);
+    BlockC load_cs(int b);
+    BlockC load_ce(int b);
+
+    // The warm starts are the same on every rank (each bond's Ψ is), so only rank 0 keeps them on
+    // disk. load_guess is collective: rank 0 reads the entry and hands its bytes to the others.
+    void save_guess(const char* tag, int b, const DotBlockVec& v);
+    bool load_guess(const char* tag, int b, DotBlockVec& out);
+    // The per-direction warm start of bond b: loaded at the top of its bond, saved and freed at the
+    // bottom (it is only reused by the same bond and direction one sweep later). Out of core only.
+    std::vector<DotBlockVec>& warm(bool fwd) { return fwd ? guessF : guessB; }
+    void load_warm(bool fwd, int b);
+    void save_free_warm(bool fwd, int b);
+
+    // A/B host offload: hydrate a block's stubs from the pager spill (a no-op for full blocks, or
+    // when the device stash covers the block).
+    void hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered);
+    // One bond's A/B window, both sides at once: device mode streams the spill files straight into
+    // the window (the host stays stubs); otherwise, or when the window would crowd the matvec pool,
+    // the stubs are hydrated in place. The previous bond's window is released either way.
+    void hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock* R, int ri, bool covR);
+    int ab_window_r() const { return ab_win_r_; } // the R block whose A/B share is in the window, else -100
+    GpuBondCtx& ab_ctx() { return ab_ctx_; }
+
+    // The residual OOC waits the async front-end could not hide (the sync timers without it).
+    double save_wait_s() const;
+    double load_wait_s() const;
+    // This rank's scratch directory size in MB (0 without OOC), and the scratch by kind of file over
+    // the ranks (collective; rank 0 prints).
+    double scratch_mb() const;
+    void scratch_by_kind(bool root) const;
+
+    // Hand the chain to a retained state: blocks, isometries, the pager and its front-end, the warm
+    // starts (out of core: on the pager) and the final two-site state of the last half, at bond
+    // psi_bond after a forward (psi_fwd) or backward half. Collective out of core.
+    void release(RetainedState& keep, bool psi_fwd, int psi_bond);
+
+    std::vector<RenormBlock> Lblk, Rblk;
+    std::vector<BlockC> CsysBc, CenvBc;
+    std::vector<DotBlockVec> guessF, guessB;
+    std::unique_ptr<BlockPager> pager;
+    std::unique_ptr<AsyncOoc> ooc;
+    std::unique_ptr<AbWriter> abw;
+
+private:
+    std::size_t ab_owned_doubles(const RenormBlock& X) const;
+
+    int K_;
+    bool use_ooc_, ab_off_, ab_device_, prof_;
+    SweepTimers& tim_;
+    bool sweep_phase_ = false;
+    GpuBondCtx ab_ctx_;
+    int ab_win_r_ = -100;
+};
+
+} // namespace compop

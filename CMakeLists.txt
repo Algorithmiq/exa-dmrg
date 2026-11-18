@@ -105,6 +105,7 @@ add_library(compop STATIC
   src/compop/store/operand.cpp
   src/compop/store/renorm_block.cpp
   src/compop/store/serialize.cpp
+  src/compop/sweep/chain_store.cpp
   src/compop/sweep/convergence.cpp
   src/compop/sweep/driver.cpp
   src/compop/sweep/noise.cpp

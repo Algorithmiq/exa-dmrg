@@ -1,0 +1,389 @@
+#include "compop/sweep/chain_store.hpp"
+
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "compop/backend/memory.hpp" // MemTag
+#include "compop/comm/mpi.hpp"
+#include "compop/matvec/executor.hpp" // gpu_bs_clean_free_bytes, gpu_bs_dop_slot_doubles
+#include "compop/store/serialize.hpp" // write/read_dotblockvec — the warm starts rank 0 hands to the others
+#include "compop/util/cprof.hpp"
+
+namespace compop {
+
+namespace {
+double steady_now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
+ChainStore::ChainStore(int K, const RunOptions& opts, bool root, bool prof, SweepTimers& tim, RetainedState* adopt)
+    : Lblk(K),
+      Rblk(K),
+      CsysBc(K),
+      CenvBc(K),
+      guessF(K),
+      guessB(K),
+      K_(K),
+      use_ooc_(opts.ooc),
+      ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0),
+      ab_device_(ab_off_ && compop_cd_device_mode()),
+      prof_(prof),
+      tim_(tim) {
+    if (use_ooc_) {
+        if (adopt) {
+            pager = std::move(adopt->pager);
+            ooc = std::move(adopt->ooc);
+        }
+        else {
+            pager = std::make_unique<BlockPager>(opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir);
+            pager->share_root_entries();
+            ooc = std::make_unique<AsyncOoc>(*pager);
+        }
+    }
+    if (ab_off_) {
+        abw = std::make_unique<AbWriter>(*pager);
+        if (root)
+            std::fprintf(stderr, "[compop] A/B host-offload: ON (stubs + pager spill)\n");
+    }
+    // Frozen-side A/B device window: the solve bond's non-stash side is hydrated disk->device
+    // instead of disk->host, so the host store keeps its stubs, and every consumer (P/Q forming,
+    // comp-S forming, the matvec plan) references one resident copy through the process-wide
+    // fallback instead of re-staging the share per call.
+    ab_ctx_.set_mem_tag(MemTag::AbRegion);
+    compop_ab_ctx_set(&ab_ctx_);
+    if (ab_device_ && root)
+        std::fprintf(stderr, "[compop] A/B device window: ON\n");
+}
+
+ChainStore::~ChainStore() {
+    compop_ab_ctx_set(nullptr);
+}
+
+void ChainStore::adopt_chains(RetainedState& keep, bool trial, bool sys) {
+    // Stale entries are overwritten before any read, exactly as in a continuing multi-sweep run.
+    if (!trial) { // same Hamiltonian: blocks and both chains carry over
+        Lblk = std::move(keep.Lblk);
+        Rblk = std::move(keep.Rblk);
+        CsysBc = std::move(keep.CsysBc);
+    }
+    else {
+        // These were renormalized against the previous Hamiltonian, so keeping them would mix two
+        // Hamiltonians into one energy. Released here, not at the handoff, so the rebuild never
+        // holds two chains at once. The other side's chain stays empty: sweep 0 builds it as a
+        // fresh run does.
+        keep.Lblk.clear();
+        keep.Rblk.clear();
+        if (sys) {
+            CsysBc = std::move(keep.CsysBc);
+            keep.CenvBc.clear();
+        }
+        else {
+            keep.CsysBc.clear();
+        }
+    }
+    if (!sys)
+        CenvBc = std::move(keep.CenvBc);
+}
+
+void ChainStore::adopt_warm(RetainedState& keep) {
+    if (use_ooc_ || static_cast<int>(keep.guessF.size()) != K_)
+        return;
+    guessF = std::move(keep.guessF);
+    guessB = std::move(keep.guessB);
+}
+
+RenormBlock& ChainStore::ensure_l(int i) {
+    if (use_ooc_ && Lblk[i].dim() == 0)
+        Lblk[i] = ooc->ensure('L', i);
+    return Lblk[i];
+}
+
+RenormBlock& ChainStore::ensure_r(int i) {
+    if (use_ooc_ && Rblk[i].dim() == 0)
+        Rblk[i] = ooc->ensure('R', i);
+    return Rblk[i];
+}
+
+void ChainStore::save_l(int i) {
+    if (use_ooc_)
+        ooc->save('L', i, Lblk[i]);
+}
+
+void ChainStore::save_r(int i) {
+    if (use_ooc_)
+        ooc->save('R', i, Rblk[i]);
+}
+
+void ChainStore::free_l(int i) {
+    if (!use_ooc_)
+        return;
+    ooc->wait_saved('L', i);
+    compop_purge_block_keys(Lblk[i]); // heap addresses recycle — no stale registry keys
+    Lblk[i] = RenormBlock();
+}
+
+void ChainStore::free_r(int i) {
+    if (!use_ooc_)
+        return;
+    ooc->wait_saved('R', i);
+    compop_purge_block_keys(Rblk[i]);
+    Rblk[i] = RenormBlock();
+}
+
+void ChainStore::drop(char side, int i) {
+    // A block of the opposite side is read by one bond of a half (the solve's environment or
+    // system block), and the half that follows grows that side anew.
+    if (!use_ooc_ || (side == 'L' && i <= 0) || (side == 'R' && i >= K_ - 1))
+        return;
+    ooc->wait_saved(side, i);
+    if (abw)
+        abw->wait(side, i);
+    pager->remove(side, i);
+}
+
+void ChainStore::save_free_cs(int b) {
+    if (!use_ooc_)
+        return;
+    const double t = prof_ ? steady_now() : 0;
+    pager->save_blockc("Cs", b, CsysBc[b]);
+    if (prof_ && sweep_phase_)
+        tim_.ooc_save += steady_now() - t;
+    CsysBc[b] = BlockC();
+}
+
+void ChainStore::save_free_ce(int b) {
+    if (!use_ooc_)
+        return;
+    const double t = prof_ ? steady_now() : 0;
+    pager->save_blockc("Ce", b, CenvBc[b]);
+    if (prof_ && sweep_phase_)
+        tim_.ooc_save += steady_now() - t;
+    CenvBc[b] = BlockC();
+}
+
+BlockC ChainStore::load_ce(int b) {
+    if (!pager->has("Ce", b))
+        return BlockC();
+    const double t = prof_ ? steady_now() : 0;
+    BlockC c = pager->load_blockc("Ce", b);
+    if (prof_ && sweep_phase_)
+        tim_.ooc_load += steady_now() - t;
+    return c;
+}
+
+BlockC ChainStore::load_cs(int b) {
+    if (!pager->has("Cs", b))
+        return BlockC();
+    const double t = prof_ ? steady_now() : 0;
+    BlockC c = pager->load_blockc("Cs", b);
+    if (prof_ && sweep_phase_)
+        tim_.ooc_load += steady_now() - t;
+    return c;
+}
+
+void ChainStore::save_guess(const char* tag, int b, const DotBlockVec& v) {
+    if (compop_mpi().rank == 0)
+        pager->save_dotvec(tag, b, v);
+}
+
+bool ChainStore::load_guess(const char* tag, int b, DotBlockVec& out) {
+    const bool root0 = compop_mpi().rank == 0;
+    int have = root0 && pager->has(tag, b) ? 1 : 0;
+    if (compop_mpi().size > 1)
+        compop_bcast_bytes(&have, sizeof have);
+    if (!have)
+        return false;
+    if (compop_mpi().size == 1) {
+        out = pager->load_dotvec(tag, b);
+        return true;
+    }
+    std::string bytes;
+    if (root0) {
+        std::ostringstream os;
+        write_dotblockvec(os, pager->load_dotvec(tag, b));
+        bytes = os.str();
+    }
+    long long nb = static_cast<long long>(bytes.size());
+    compop_bcast_bytes(&nb, sizeof nb);
+    bytes.resize(static_cast<std::size_t>(nb));
+    compop_bcast_bytes(bytes.data(), bytes.size());
+    std::istringstream is(bytes);
+    out = read_dotblockvec(is);
+    return true;
+}
+
+void ChainStore::load_warm(bool fwd, int b) {
+    if (!use_ooc_)
+        return;
+    const double t = prof_ ? steady_now() : 0;
+    load_guess(fwd ? "Gf" : "Gb", b, warm(fwd)[b]);
+    if (prof_)
+        tim_.ooc_load += steady_now() - t;
+}
+
+void ChainStore::save_free_warm(bool fwd, int b) {
+    if (!use_ooc_)
+        return;
+    const double t = prof_ ? steady_now() : 0;
+    std::vector<DotBlockVec>& g = warm(fwd);
+    save_guess(fwd ? "Gf" : "Gb", b, g[b]);
+    if (prof_)
+        tim_.ooc_save += steady_now() - t;
+    g[b] = DotBlockVec();
+}
+
+void ChainStore::hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered) {
+    if (!X.ab_stub || stash_covered)
+        return;
+    const double t0 = prof_ ? steady_now() : 0;
+    abw->wait(side, idx);       // the spill write must land first
+    ooc->wait_saved(side, idx); // the async block save reads X by reference —
+                                // no mutation under its feet (sync mode: no-op)
+    pager->load_ab(side, idx, X);
+    if (prof_)
+        tim_.ooc_load += steady_now() - t0;
+}
+
+// The rank's owned A/B share of one block (VIRTUAL doubles) — exactly what spill_ab wrote to the
+// pager, so it sizes the device window the spill stream will fill.
+std::size_t ChainStore::ab_owned_doubles(const RenormBlock& X) const {
+    const int np = compop_mpi().size, rk = compop_mpi().rank;
+    std::size_t d = 0;
+    for (const auto* st : {&X.A, &X.B})
+        for (const auto& kv : st->m) {
+            const std::array<int, 4>& k = kv.first;
+            if (np > 1 && compop_pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]) != rk)
+                continue;
+            d += kv.second.velems();
+        }
+    return d;
+}
+
+void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock* R, int ri, bool covR) {
+    CProfScope _ab("ooc/ab-load");
+    RenormBlock* w[2] = {(L && L->ab_stub && !covL) ? L : nullptr, (R && R->ab_stub && !covR) ? R : nullptr};
+    const char ws[2] = {'L', 'R'};
+    const int wi[2] = {li, ri};
+    ab_ctx_.release_buffer();
+    ab_win_r_ = -100;
+    if (!w[0] && !w[1])
+        return;
+    bool dev = ab_device_;
+    std::size_t total = 0;
+    if (dev) {
+        for (int s = 0; s < 2; ++s)
+            if (w[s])
+                total += ab_owned_doubles(*w[s]);
+        // The grow stash's reserve: the matvec's retained d_op slot + a U/V floor. When the
+        // window would eat into that, this bond runs the host path -- correct either way.
+        const std::size_t freeB = gpu_bs_clean_free_bytes();
+        const std::size_t need = (total + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20)) * sizeof(double);
+        if (total == 0 || freeB == 0 || need > freeB)
+            dev = false;
+    }
+    if (!dev) {
+        for (int s = 0; s < 2; ++s)
+            if (w[s])
+                hydrate_ab(*w[s], ws[s], wi[s], false);
+        return;
+    }
+    const double t0 = prof_ ? steady_now() : 0;
+    ab_ctx_.alloc_resident(total);
+    std::size_t cur = 0;
+    for (int s = 0; s < 2; ++s)
+        if (w[s]) {
+            abw->wait(ws[s], wi[s]);       // the spill write must land first
+            ooc->wait_saved(ws[s], wi[s]); // no mutation under the async block save
+            cur = pager->load_ab_device(ws[s], wi[s], *w[s], ab_ctx_, ab_ctx_.stash_buffer(), cur);
+        }
+    if (cur != total)
+        throw std::runtime_error("hydrate_ab_bond: the A/B spill stream does not match the owned share");
+    if (w[1])
+        ab_win_r_ = ri;
+    if (prof_)
+        tim_.ooc_load += steady_now() - t0;
+}
+
+double ChainStore::save_wait_s() const {
+    return use_ooc_ ? ooc->save_wait_s() : tim_.ooc_save;
+}
+
+double ChainStore::load_wait_s() const {
+    return use_ooc_ ? ooc->load_wait_s() : tim_.ooc_load;
+}
+
+double ChainStore::scratch_mb() const {
+    if (!use_ooc_ || !pager)
+        return 0.0;
+    std::error_code ec;
+    double mb = 0.0;
+    for (std::filesystem::recursive_directory_iterator it(pager->dir(), ec), end; !ec && it != end; ++it)
+        if (it->is_regular_file(ec))
+            mb += static_cast<double>(it->file_size(ec)) / 1048576.0;
+    return mb;
+}
+
+void ChainStore::scratch_by_kind(bool root) const {
+    // The renormalized blocks (blk_*), their spilled A/B (ab_*), the isometries (Cs/Ce) and the warm
+    // starts (Gf/Gb), summed over the ranks, and the largest rank's.
+    if (!use_ooc_ || !pager)
+        return;
+    double kb[5] = {0, 0, 0, 0, 0};
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(pager->dir(), ec), end; !ec && it != end; ++it) {
+        if (!it->is_regular_file(ec))
+            continue;
+        const std::string f = it->path().filename().string();
+        const int k = f.rfind("blk_", 0) == 0                              ? 0
+                      : f.rfind("ab_", 0) == 0                             ? 1
+                      : (f.rfind("Cs_", 0) == 0 || f.rfind("Ce_", 0) == 0) ? 2
+                      : (f.rfind("Gf_", 0) == 0 || f.rfind("Gb_", 0) == 0) ? 3
+                                                                           : 4;
+        kb[k] += static_cast<double>(it->file_size(ec)) / 1e9;
+    }
+    double ks[5], km[5];
+    std::copy(kb, kb + 5, ks);
+    std::copy(kb, kb + 5, km);
+    compop_allreduce_sum(ks, 5);
+    compop_allreduce_max_doubles(km, 5);
+    if (root)
+        std::fprintf(stderr,
+                     "  OOC scratch by kind, GB (all ranks / largest rank): blocks %.0f/%.1f · A/B spill "
+                     "%.0f/%.1f · truncation %.0f/%.1f · warm starts %.0f/%.1f · other %.0f/%.1f\n",
+                     ks[0],
+                     km[0],
+                     ks[1],
+                     km[1],
+                     ks[2],
+                     km[2],
+                     ks[3],
+                     km[3],
+                     ks[4],
+                     km[4]);
+}
+
+void ChainStore::release(RetainedState& keep, bool psi_fwd, int psi_bond) {
+    const bool loaded = use_ooc_ && pager && load_guess(psi_fwd ? "Gf" : "Gb", psi_bond, keep.psi0);
+    std::vector<DotBlockVec>& gvec = warm(psi_fwd);
+    if (!loaded && !gvec.empty())
+        keep.psi0 = std::move(gvec[static_cast<std::size_t>(psi_bond)]);
+    if (!use_ooc_) { // the warm starts for a later resume (out of core: on the pager)
+        keep.guessF = std::move(guessF);
+        keep.guessB = std::move(guessB);
+    }
+    keep.Lblk = std::move(Lblk);
+    keep.Rblk = std::move(Rblk);
+    keep.CsysBc = std::move(CsysBc);
+    keep.CenvBc = std::move(CenvBc);
+    keep.ooc = std::move(ooc);
+    keep.pager = std::move(pager);
+}
+
+} // namespace compop
