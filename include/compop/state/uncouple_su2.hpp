@@ -5,6 +5,8 @@
 
 #include "compop/core/blockvec.hpp"
 #include "compop/core/coupled.hpp"
+#include "compop/decimate/renorm_bs.hpp"
+#include "compop/state/mps.hpp"
 #include "compop/store/renorm_block.hpp"
 
 namespace compop {
@@ -18,6 +20,9 @@ namespace compop {
 //
 // The uncoupled basis of a block: the states of every multiplet, sector-ordered by (N, 2M); inside
 // one (N, 2M) sector the multiplets appear in the order of their (N, 2S) sectors, then by index.
+//
+// Every uncoupling throws where a Clebsch-Gordan coefficient it needs would lose its precision
+// (cg_precise in compop/core/wigner.hpp), rather than return a slightly wrong result.
 
 struct UncoupledLayout {
     std::vector<SZ> qn;         // (N, 2M) of every state
@@ -45,5 +50,20 @@ DotBlockVec uncouple_psi(const DotBlockVec& psi,
                          const RenormBlock& Lu,
                          const RenormBlock& Ru,
                          SZ target);
+
+// The Abelian isometry of a spin-adapted one: each member of a kept multiplet as the
+// Clebsch-Gordan combination of block and site members it is, coupled block (x) site on the
+// system side and site (x) block on the environment side (the engine's order). Over the uncoupled
+// bases of the block and kept sectors; every block the U(1) labels allow is present.
+BlockC uncouple(const BlockC& c);
+
+namespace state {
+
+// The 2M = two_m component of a spin-adapted MPS as a U(1) one: every isometry uncoupled, the
+// centre's (N, 2S) state projected onto its 2M member, bonds over the uncoupled bases (the site
+// basis bond in the U(1) site order). Norm-preserving. two_m = target 2S gives the highest member.
+Mps uncouple(const Mps& m, int two_m);
+
+} // namespace state
 
 } // namespace compop

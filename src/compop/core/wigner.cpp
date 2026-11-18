@@ -137,6 +137,13 @@ double clebsch_gordan(int two_j1, int two_m1, int two_j2, int two_m2, int two_J,
     return sum;
 }
 
+bool cg_precise(int two_j1, int two_j2, int two_J, int two_M) {
+    const int lo = std::min({two_j1, two_j2, two_J}), hi = std::max({two_j1, two_j2, two_J});
+    if (lo <= 4 || std::abs(two_M) == two_J)
+        return hi <= kCgPreciseTwoJ;
+    return hi <= kCgPreciseGeneralTwoJ;
+}
+
 double wigner_6j(int two_j1, int two_j2, int two_j3, int two_j4, int two_j5, int two_j6) {
     if (!triangle(two_j1, two_j2, two_j3) || !triangle(two_j1, two_j5, two_j6) || !triangle(two_j4, two_j2, two_j6)
         || !triangle(two_j4, two_j5, two_j3))

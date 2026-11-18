@@ -1,18 +1,33 @@
-// The block-sparse uncoupling of an SU(2) block against a dense reference: every operator of the
-// uncoupled block (cre, des, A, B) must have the same blocks with the same bits. Blocks: a lossless
-// grown block and every block of a truncated N2 run.
+// The uncoupling of spin-adapted objects to the Abelian ones.
+//  (a) An SU(2) block, block-sparse against a dense reference: every operator of the uncoupled
+//      block (cre, des, A, B) has the same blocks with the same bits. Blocks: a lossless grown block
+//      and every block of a truncated N2 run.
+//  (b) Uncoupling commutes with growing: the U(1) chain grown from the vacuum through the
+//      uncoupled isometries of an SU(2) chain has, block by block, the uncoupled SU(2) block's
+//      normal operators (1e-12). Both sides of a truncated N2 run.
+//  (c) The uncoupled state is the U(1) state: the 2M = 2S member of a lossless SU(2) ground state
+//      against the lossless U(1) ground state of 2Sz = 2S, |<u1|uncouple(su2)>| >= 1 - 1e-10, and
+//      its energy evaluated by the U(1) Hamiltonian (dense, 4^K) is E_SU2 to 1e-10 (singlet,
+//      triplet, doublet).
+//  (d) The Clebsch-Gordan range check: orthogonality holds at its limits, and an uncoupling past
+//      them throws.
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "compop/api/session.hpp"
 #include "compop/core/fcidump.hpp"
+#include "compop/core/full_hamiltonian.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/core/wigner.hpp"
 #include "compop/renorm/grow_su2.hpp"
+#include "compop/state/mps.hpp"
 #include "compop/state/uncouple_su2.hpp"
 #include "compop/sweep/sweep_su2.hpp"
 #include "test_util.hpp"
@@ -204,11 +219,167 @@ int check_block(const RenormBlock& X, const char* label) {
     return n;
 }
 
+// The largest |a - b| over the dense forms of two operators on one basis.
+double op_diff(const BlockSparseOp& a, const BlockSparseOp& b, const std::vector<SecRange>& secs, int dim) {
+    const DenseMatrix x = a.to_dense(secs, dim, secs, dim), y = b.to_dense(secs, dim, secs, dim);
+    double d = 0.0;
+    for (std::size_t i = 0; i < x.data().size(); ++i)
+        d = std::fmax(d, std::fabs(x.data()[i] - y.data()[i]));
+    return d;
+}
+
+// (b) along one side of a retained SU(2) chain: grow the U(1) chain from the vacuum through the
+// uncoupled isometries and compare every block with the uncoupled SU(2) one. Returns the largest
+// deviation; `n` counts the operators compared.
+double grow_commutation(const FCIDUMP& fd, const SessionState& st, bool sys, int& n) {
+    const int K = fd.norb;
+    const Integrals ints{&fd};
+    const auto outside = [K](int lo, int hi) {
+        std::vector<int> v;
+        for (int o = 0; o < K; ++o)
+            if (o < lo || o > hi)
+                v.push_back(o);
+        return v;
+    };
+    double worst = 0.0;
+    RenormBlock prev;
+    {
+        std::vector<int> all(static_cast<std::size_t>(K));
+        for (int o = 0; o < K; ++o)
+            all[static_cast<std::size_t>(o)] = o;
+        const SymModeScope u1(SymMode::U1);
+        prev = init_vacuum_block(all);
+    }
+    for (int step = 0; step <= K - 2; ++step) {
+        const int k = sys ? step : K - 1 - step; // the orbital grown in
+        const RenormBlock& Y = (sys ? st.Lblk : st.Rblk)[static_cast<std::size_t>(k)];
+        const BlockC& C = (sys ? st.CsysBc : st.CenvBc)[static_cast<std::size_t>(k)];
+        if (Y.dim() == 0 || C.empty())
+            break;
+        RenormBlock want;
+        BlockC Cu;
+        {
+            const SymModeScope su2(SymMode::SU2);
+            want = uncouple_block(Y);
+            Cu = uncouple(C);
+        }
+        const SymModeScope u1(SymMode::U1);
+        const std::vector<int> ext = sys ? outside(0, k) : outside(k, K - 1);
+        RenormBlock got = sys ? grow_renorm_bs(prev, k, ints, ext, Cu, /*form_pq=*/false)
+                              : grow_renorm_left_bs(prev, k, ints, ext, Cu, /*form_pq=*/false);
+        CHECK(got.qn == want.qn);
+        if (got.qn != want.qn)
+            return 1.0;
+        for (std::size_t i = 0; i < want.cre.size(); ++i)
+            for (int s = 0; s < 2; ++s) {
+                worst = std::fmax(worst, op_diff(got.cre[i][s], want.cre[i][s], want.secs, want.dim()));
+                worst = std::fmax(worst, op_diff(got.des[i][s], want.des[i][s], want.secs, want.dim()));
+                n += 2;
+            }
+        for (const auto* pair : {&want.A, &want.B}) {
+            const OpStore<std::array<int, 4>>& mine = pair == &want.A ? got.A : got.B;
+            for (const auto& [key, op] : pair->m) {
+                const auto it = mine.m.find(key);
+                if (it == mine.m.end())
+                    continue;
+                worst = std::fmax(worst, op_diff(it->second, op, want.secs, want.dim()));
+                ++n;
+            }
+        }
+        prev = std::move(got);
+    }
+    return worst;
+}
+
+// The amplitudes of a right-gauge U(1) MPS over the 4^K product basis, site 0 the most
+// significant factor (full_hamiltonian's order).
+std::vector<double> amplitudes(const state::Mps& m) {
+    const int K = m.norb;
+    const state::DenseTensor c = state::to_dense(m, -1); // [1, 4, 4, d2]
+    std::vector<double> v(c.data.begin(), c.data.end()); // [n0, n1, r]
+    int dr = c.shape[3];
+    for (int k = 2; k <= K - 2; ++k) {
+        const state::DenseTensor t = state::to_dense(m, k); // [dr, 4, d']
+        const int dn = t.shape[2];
+        const std::size_t pre = v.size() / static_cast<std::size_t>(dr);
+        std::vector<double> w(pre * 4 * static_cast<std::size_t>(dn), 0.0);
+        for (std::size_t p = 0; p < pre; ++p)
+            for (int r = 0; r < dr; ++r) {
+                const double x = v[p * static_cast<std::size_t>(dr) + r];
+                if (x == 0.0)
+                    continue;
+                for (int n = 0; n < 4; ++n)
+                    for (int q = 0; q < dn; ++q)
+                        w[(p * 4 + n) * static_cast<std::size_t>(dn) + q] +=
+                            x * t.data[(static_cast<std::size_t>(r) * 4 + n) * dn + q];
+            }
+        v.swap(w);
+        dr = dn;
+    }
+    return v; // the last bond is site K-1's basis
+}
+
+double rayleigh(const DenseMatrix& H, const std::vector<double>& v, double ecore) {
+    double vv = 0.0, vhv = 0.0;
+    for (int i = 0; i < H.rows(); ++i) {
+        vv += v[static_cast<std::size_t>(i)] * v[static_cast<std::size_t>(i)];
+        double hv = 0.0;
+        for (int j = 0; j < H.cols(); ++j)
+            hv += H(i, j) * v[static_cast<std::size_t>(j)];
+        vhv += v[static_cast<std::size_t>(i)] * hv;
+    }
+    return vhv / vv + ecore;
+}
+
+// (c) for one target: the lossless U(1) state against the uncoupled lossless SU(2) one.
+void uncoupled_state(const FCIDUMP& fd, int n_elec, int two_s, const char* label) {
+    RunOptions o;
+    o.n_threads = 1;
+    Session u1(fd, n_elec, two_s, o);
+    const double e_u1 = u1.compute(64, 4);
+    const state::Mps a = u1.export_state();
+    SessionState st;
+    SU2SweepOptions so;
+    so.max_bond = 64;
+    so.n_sweeps = 4;
+    so.keep = &st;
+    const double e_su2 = run_dmrg_su2(fd, n_elec, two_s, so).energy;
+    const state::Mps b = state::uncouple(state::from_retained(st, {}, state::Part::State), two_s);
+    state::validate(b);
+    const auto ca = state::to_chain(std::make_shared<const state::Mps>(a));
+    const auto cb = state::to_chain(std::make_shared<const state::Mps>(b));
+    const double ov = mps_overlap(ca, cb, false), nb = mps_overlap(cb, cb, false);
+    const DenseMatrix H = build_full_hamiltonian(fd);
+    const std::vector<double> va = amplitudes(a), vb = amplitudes(b);
+    double dot = 0.0;
+    for (std::size_t i = 0; i < va.size(); ++i)
+        dot += va[i] * vb[i];
+    const double ea = rayleigh(H, va, fd.ecore), eb = rayleigh(H, vb, fd.ecore);
+    std::printf("  %s: E_U1 %.12f  E_SU2 %.12f  |<u1|uncouple(su2)>| %.15f (dense %.15f)  <b|b> %.15f\n"
+                "      U(1) energy of the uncoupled state %.12f (dE %.1e), of the U(1) state %.12f (dE %.1e)\n",
+                label,
+                e_u1,
+                e_su2,
+                std::fabs(ov),
+                std::fabs(dot),
+                nb,
+                eb,
+                eb - e_su2,
+                ea,
+                ea - e_u1);
+    CHECK(std::fabs(ov) >= 1.0 - 1e-10);
+    CHECK_CLOSE(std::fabs(dot), std::fabs(ov), 1e-12);
+    CHECK_CLOSE(nb, 1.0, 1e-10);
+    CHECK_CLOSE(ea, e_u1, 1e-10); // the contraction itself, on the state it was not built for
+    CHECK_CLOSE(eb, e_su2, 1e-10);
+    CHECK_CLOSE(e_su2, e_u1, 1e-9);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::printf("usage: %s h4.fcidump n2.fcidump\n", argv[0]);
+        std::printf("usage: %s h4.fcidump n2.fcidump [li_cas53.fcidump]\n", argv[0]);
         return 1;
     }
     // a lossless grown block {0, 1, 2}
@@ -246,6 +417,70 @@ int main(int argc, char** argv) {
             }
         std::printf("  N2 M = 6: %d blocks, %d operators bit-identical\n", nb, n);
         CHECK(nb > 0);
+        // (b) uncoupling commutes with growing, along both sides of the retained chain
+        for (const bool sys : {true, false}) {
+            int ops = 0;
+            const double d = grow_commutation(n2, st, sys, ops);
+            std::printf("  N2 M = 6, %s chain grown in U(1) through the uncoupled isometries: %d operators, max "
+                        "deviation %.2e\n",
+                        sys ? "system" : "environment",
+                        ops,
+                        d);
+            CHECK(ops > 0);
+            CHECK(d < 1e-12);
+        }
+    }
+    // (c) the uncoupled state against the U(1) one
+    {
+        const FCIDUMP h4 = read_fcidump(argv[1]);
+        uncoupled_state(h4, h4.nelec, 0, "H4 singlet");
+        uncoupled_state(h4, h4.nelec, 2, "H4 triplet");
+        if (argc > 3) {
+            const FCIDUMP li = read_fcidump(argv[3]);
+            uncoupled_state(li, li.nelec, 1, "Li CAS(3,5) doublet");
+        }
+    }
+    // (d) the Clebsch-Gordan range: orthogonality at the limits, and a refusal past them
+    {
+        double worst = 0.0;
+        const auto ortho = [&](int j1, int j2, int M) {
+            for (int J = std::abs(j1 - j2); J <= j1 + j2; J += 2)
+                for (int Jp = J; Jp <= j1 + j2; Jp += 2) {
+                    if (std::abs(M) > J || !cg_precise(j1, j2, J, M) || !cg_precise(j1, j2, Jp, M))
+                        continue;
+                    double sum = 0.0;
+                    for (int m1 = -j1; m1 <= j1; m1 += 2)
+                        sum += clebsch_gordan(j1, m1, j2, M - m1, J, M) * clebsch_gordan(j1, m1, j2, M - m1, Jp, M);
+                    worst = std::fmax(worst, std::fabs(sum - (J == Jp ? 1.0 : 0.0)));
+                }
+        };
+        ortho(kCgPreciseTwoJ, 1, 1);
+        ortho(kCgPreciseTwoJ, 4, 0);
+        ortho(kCgPreciseGeneralTwoJ, kCgPreciseGeneralTwoJ, 0);
+        ortho(kCgPreciseGeneralTwoJ, kCgPreciseGeneralTwoJ - 1, 1);
+        std::printf("  Clebsch-Gordan orthogonality at the precise range's limits: max deviation %.2e\n", worst);
+        CHECK(worst < 1e-12);
+        CHECK(cg_precise(kCgPreciseTwoJ, 1, kCgPreciseTwoJ - 1, 1)
+              && !cg_precise(kCgPreciseTwoJ + 2, 1, kCgPreciseTwoJ + 1, 1));
+        CHECK(cg_precise(30, 30, 40, 40) && !cg_precise(30, 30, 40, 0));
+        // an isometry whose block sector has 2S beyond the range
+        BlockC c;
+        c.blockSecs = {SecRange{SZ{170, kCgPreciseTwoJ + 2}, 0, 1}};
+        c.keptSecs = {SecRange{SZ{171, kCgPreciseTwoJ + 3}, 0, 1}};
+        c.blockDim = c.keptDim = 1;
+        c.sysSide = true;
+        c.slice[1].bra = {0};
+        c.slice[1].ket = {0};
+        c.slice[1].blk = {DenseMatrix(1, 1, 1.0)};
+        bool refused = false;
+        try {
+            (void)uncouple(c);
+        }
+        catch (const std::runtime_error& e) {
+            refused = std::string(e.what()).find("precision") != std::string::npos;
+        }
+        std::printf("  an isometry at 2S = %d: %s\n", kCgPreciseTwoJ + 2, refused ? "refused" : "ACCEPTED");
+        CHECK(refused);
     }
     CHECK(sym_mode() == SymMode::U1);
     return dmrg_test::summary();

@@ -1,7 +1,9 @@
 #include "compop/state/uncouple_su2.hpp"
 
 #include <algorithm>
+#include <array>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "compop/core/symmetry.hpp"
@@ -42,6 +44,17 @@ UncoupledLayout uncoupled_layout(const std::vector<SecRange>& su2secs) {
 
 namespace {
 
+// clebsch_gordan, refused where it would lose its precision (cg_precise).
+double cg(int two_j1, int two_m1, int two_j2, int two_m2, int two_J, int two_M) {
+    if (!cg_precise(two_j1, two_j2, two_J, two_M))
+        throw std::runtime_error("uncouple: the spins 2S = " + std::to_string(two_j1) + ", " + std::to_string(two_j2)
+                                 + ", " + std::to_string(two_J) + " are beyond the range where the Clebsch-Gordan "
+                                 + "coefficients keep their precision (2S <= " + std::to_string(kCgPreciseTwoJ)
+                                 + " next to a spin of at most 1 or for the highest member, 2S <= "
+                                 + std::to_string(kCgPreciseGeneralTwoJ) + " otherwise)");
+    return clebsch_gordan(two_j1, two_m1, two_j2, two_m2, two_J, two_M);
+}
+
 // U(1) blocks keyed by (bra sector, ket sector) of the uncoupled basis.
 using BlockMap = std::map<std::pair<int, int>, DenseMatrix>;
 
@@ -70,8 +83,8 @@ BlockMap component(const BlockSparseOp& red,
             const int two_mb = two_mk + two_q;
             if (std::abs(two_mb) > br.q.two_sz)
                 continue;
-            const double cg = clebsch_gordan(kt.q.two_sz, two_mk, two_k, two_q, br.q.two_sz, two_mb);
-            if (cg == 0.0)
+            const double w = cg(kt.q.two_sz, two_mk, two_k, two_q, br.q.two_sz, two_mb);
+            if (w == 0.0)
                 continue;
             const int rb = L.run.at({sb, two_mb}), rk = L.run.at({sk, two_mk});
             const int ub = sector_of(L, rb), uk = sector_of(L, rk);
@@ -81,7 +94,7 @@ BlockMap component(const BlockSparseOp& red,
             const int r0 = rb - ubr.start, c0 = rk - ukt.start;
             for (int i = 0; i < m.rows(); ++i)
                 for (int j = 0; j < m.cols(); ++j)
-                    o(r0 + i, c0 + j) += cg * m(i, j);
+                    o(r0 + i, c0 + j) += w * m(i, j);
         }
     }
     return out;
@@ -193,9 +206,9 @@ RenormBlock uncouple_block(const RenormBlock& X) {
                             const auto it = comps->find(sz[s] + sz[t]);
                             if (it == comps->end())
                                 continue;
-                            const double cg = clebsch_gordan(1, sz[s], 1, sz[t], two_k, sz[s] + sz[t]);
-                            if (cg != 0.0)
-                                add(m, it->second, cg);
+                            const double w = cg(1, sz[s], 1, sz[t], two_k, sz[s] + sz[t]);
+                            if (w != 0.0)
+                                add(m, it->second, w);
                         }
                         Y.A.set({gi, gj, s, t}, assemble(std::move(m), Y.secs, op_sym(OpKind::A, s, t)));
                     }
@@ -207,9 +220,9 @@ RenormBlock uncouple_block(const RenormBlock& X) {
                             const auto it = comps->find(sz[s] - sz[t]);
                             if (it == comps->end())
                                 continue;
-                            const double cg = clebsch_gordan(1, sz[s], 1, -sz[t], two_k, sz[s] - sz[t]);
-                            if (cg != 0.0)
-                                add(m, it->second, ph * cg);
+                            const double w = cg(1, sz[s], 1, -sz[t], two_k, sz[s] - sz[t]);
+                            if (w != 0.0)
+                                add(m, it->second, ph * w);
                         }
                         Y.B.set({gi, gj, s, t}, assemble(std::move(m), Y.secs, op_sym(OpKind::B, s, t)));
                     }
@@ -250,21 +263,21 @@ DotBlockVec uncouple_psi(const DotBlockVec& psi,
                 const int two_me = two_S - two_ms;
                 if (std::abs(two_me) > e2.q.two_sz)
                     continue;
-                const double c0 = clebsch_gordan(e1.q.two_sz, two_ms, e2.q.two_sz, two_me, two_S, two_S);
+                const double c0 = cg(e1.q.two_sz, two_ms, e2.q.two_sz, two_me, two_S, two_S);
                 if (c0 == 0.0)
                     continue;
                 for (int two_ml = ql.two_sz; two_ml >= -ql.two_sz; two_ml -= 2) {
                     const int two_m1 = two_ms - two_ml;
                     if (std::abs(two_m1) > two_s1)
                         continue;
-                    const double c1 = clebsch_gordan(ql.two_sz, two_ml, two_s1, two_m1, e1.q.two_sz, two_ms);
+                    const double c1 = cg(ql.two_sz, two_ml, two_s1, two_m1, e1.q.two_sz, two_ms);
                     if (c1 == 0.0)
                         continue;
                     for (int two_m2 = two_s2; two_m2 >= -two_s2; two_m2 -= 2) {
                         const int two_mr = two_me - two_m2;
                         if (std::abs(two_mr) > qr.two_sz)
                             continue;
-                        const double c2 = clebsch_gordan(two_s2, two_m2, qr.two_sz, two_mr, e2.q.two_sz, two_me);
+                        const double c2 = cg(two_s2, two_m2, qr.two_sz, two_mr, e2.q.two_sz, two_me);
                         if (c2 == 0.0)
                             continue;
                         const double w = c0 * c1 * c2;
@@ -280,5 +293,256 @@ DotBlockVec uncouple_psi(const DotBlockVec& psi,
     const SymModeScope scope(SymMode::U1);
     return DotBlockVec::from_dense(Psi, Lu.secs, Ru.secs, target);
 }
+
+namespace {
+
+// The U(1) dot state of member 2m of dot multiplet d: |0>, |up> / |dn>, |updn>.
+int dot_state(int d, int two_m) {
+    return d == 1 ? (two_m > 0 ? 1 : 2) : (d == 0 ? 0 : 3);
+}
+
+// The spin of dot multiplet d, doubled.
+int dot_spin(int d) {
+    return d == 1 ? 1 : 0;
+}
+
+// Where each member of a spin-adapted basis lands in its uncoupled basis.
+struct Members {
+    std::vector<SecRange> secs;                            // the U(1) sectors
+    std::map<std::pair<int, int>, std::pair<int, int>> at; // (sector, 2M) → (U(1) sector, offset)
+};
+
+// The uncoupled layout of a basis.
+Members members(const std::vector<SecRange>& su2secs) {
+    const UncoupledLayout L = uncoupled_layout(su2secs);
+    Members m;
+    m.secs = L.secs;
+    for (const auto& [key, first] : L.run) {
+        const int u = sector_of(L, first);
+        m.at[key] = {u, first - L.secs[static_cast<std::size_t>(u)].start};
+    }
+    return m;
+}
+
+// The site basis bond in the U(1) site order, (0,0) (1,1) (1,-1) (2,0), one state per sector.
+Members site_members(const std::vector<SecRange>& su2secs) {
+    Members m;
+    for (int a = 0; a < 4; ++a) {
+        const SZ q = kSiteQN[a];
+        int s = -1;
+        for (int i = 0; i < static_cast<int>(su2secs.size()); ++i)
+            if (su2secs[static_cast<std::size_t>(i)].q.n == q.n && su2secs[static_cast<std::size_t>(i)].len == 1
+                && su2secs[static_cast<std::size_t>(i)].q.two_sz >= std::abs(q.two_sz))
+                s = i;
+        if (s < 0)
+            throw std::runtime_error("uncouple: the site basis bond lacks the member " + q.str());
+        m.secs.push_back(SecRange{q, a, 1});
+        m.at[{s, q.two_sz}] = {a, 0};
+    }
+    return m;
+}
+
+using U1Blocks = std::map<std::array<int, 3>, DenseMatrix>; // (dot state, outer sector, inner sector)
+
+// Each member of an isometry's kept multiplets over the members of its block multiplets and its
+// site multiplet, block (x) site on the system side, site (x) block on the environment side.
+void uncouple_site(int d,
+                   const SecRange& bs,
+                   int block,
+                   const SecRange& ks,
+                   int kept,
+                   const DenseMatrix& m,
+                   const Members& mo,
+                   const Members& mi,
+                   bool sys,
+                   U1Blocks& out) {
+    const int two_sd = dot_spin(d);
+    for (int two_mk = ks.q.two_sz; two_mk >= -ks.q.two_sz; two_mk -= 2)
+        for (int two_md = two_sd; two_md >= -two_sd; two_md -= 2) {
+            const int two_mb = two_mk - two_md;
+            if (std::abs(two_mb) > bs.q.two_sz)
+                continue;
+            const double w = sys ? cg(bs.q.two_sz, two_mb, two_sd, two_md, ks.q.two_sz, two_mk)
+                                 : cg(two_sd, two_md, bs.q.two_sz, two_mb, ks.q.two_sz, two_mk);
+            if (w == 0.0)
+                continue;
+            const auto [uo, oo] = mo.at.at({block, two_mb});
+            const auto [ui, oi] = mi.at.at({kept, two_mk});
+            DenseMatrix& o = out.try_emplace({dot_state(d, two_md), uo, ui},
+                                             mo.secs[static_cast<std::size_t>(uo)].len,
+                                             mi.secs[static_cast<std::size_t>(ui)].len,
+                                             0.0)
+                                 .first->second;
+            for (int i = 0; i < m.rows(); ++i)
+                for (int j = 0; j < m.cols(); ++j)
+                    o(oo + i, oi + j) += w * m(i, j);
+        }
+}
+
+// The blocks the U(1) labels allow, in the engine's order (dot state, outer sector, inner
+// sector); a block without an entry in `got` is zero.
+template <class Emit>
+void emit_site(U1Blocks& got, const Members& mo, const Members& mi, Emit&& emit) {
+    for (int a = 0; a < 4; ++a)
+        for (int uo = 0; uo < static_cast<int>(mo.secs.size()); ++uo)
+            for (int ui = 0; ui < static_cast<int>(mi.secs.size()); ++ui) {
+                const SecRange &x = mo.secs[static_cast<std::size_t>(uo)], &y = mi.secs[static_cast<std::size_t>(ui)];
+                if (y.q != x.q + kSiteQN[a])
+                    continue;
+                const auto it = got.find({a, uo, ui});
+                emit(a, uo, ui, it != got.end() ? std::move(it->second) : DenseMatrix(x.len, y.len, 0.0));
+            }
+}
+
+} // namespace
+
+BlockC uncouple(const BlockC& c) {
+    const Members mo = members(c.blockSecs), mi = members(c.keptSecs);
+    U1Blocks got;
+    for (int d = 0; d < 3; ++d) {
+        const BlockSparseOp& s = c.slice[static_cast<std::size_t>(d)];
+        for (int b = 0; b < s.nblocks(); ++b) {
+            const int block = s.bra[static_cast<std::size_t>(b)], kept = s.ket[static_cast<std::size_t>(b)];
+            uncouple_site(d,
+                          c.blockSecs[static_cast<std::size_t>(block)],
+                          block,
+                          c.keptSecs[static_cast<std::size_t>(kept)],
+                          kept,
+                          s.blk[static_cast<std::size_t>(b)],
+                          mo,
+                          mi,
+                          c.sysSide,
+                          got);
+        }
+    }
+    BlockC u;
+    u.blockSecs = mo.secs;
+    u.keptSecs = mi.secs;
+    for (const SecRange& x : u.blockSecs)
+        u.blockDim += x.len;
+    for (const SecRange& x : u.keptSecs)
+        u.keptDim += x.len;
+    u.sysSide = c.sysSide;
+    emit_site(got, mo, mi, [&](int a, int uo, int ui, DenseMatrix&& m) {
+        BlockSparseOp& s = u.slice[static_cast<std::size_t>(a)];
+        s.bra.push_back(uo);
+        s.ket.push_back(ui);
+        s.blk.push_back(std::move(m));
+    });
+    return u;
+}
+
+namespace state {
+
+Mps uncouple(const Mps& m, int two_m) {
+    if (m.sym != SymMode::SU2)
+        throw std::runtime_error("uncouple: the MPS is not a spin-adapted one");
+    const int two_s = m.target.two_sz;
+    if (std::abs(two_m) > two_s || (two_s - two_m) % 2 != 0)
+        throw std::runtime_error("uncouple: 2M = " + std::to_string(two_m)
+                                 + " is no member of the target's 2S = " + std::to_string(two_s));
+    const int K = m.norb;
+    const bool sys = m.gauge == Gauge::Left;
+    Mps u = make_mps(SymMode::U1, m.gauge, K, SZ{m.target.n, two_m}, m.order);
+    const int edge = sys ? 1 : K - 1; // the bond that is the site basis
+    std::vector<Members> mem(static_cast<std::size_t>(K + 1));
+    for (int b = 0; b <= K; ++b) {
+        const std::vector<SecRange>& t = m.bonds[static_cast<std::size_t>(b)];
+        if (t.empty())
+            continue;
+        mem[static_cast<std::size_t>(b)] = b == edge ? site_members(t) : members(t);
+        u.bonds[static_cast<std::size_t>(b)] = mem[static_cast<std::size_t>(b)].secs;
+    }
+    for (int k = 0; k < K; ++k) {
+        if (m.sites[static_cast<std::size_t>(k)].empty())
+            continue;
+        const int ob = sys ? k : k + 1, ib = sys ? k + 1 : k;
+        const Members &mo = mem[static_cast<std::size_t>(ob)], &mi = mem[static_cast<std::size_t>(ib)];
+        U1Blocks got;
+        for (const SiteBlock& b : m.sites[static_cast<std::size_t>(k)])
+            uncouple_site(b.n,
+                          m.bonds[static_cast<std::size_t>(ob)][static_cast<std::size_t>(b.block)],
+                          b.block,
+                          m.bonds[static_cast<std::size_t>(ib)][static_cast<std::size_t>(b.kept)],
+                          b.kept,
+                          b.m,
+                          mo,
+                          mi,
+                          sys,
+                          got);
+        std::vector<SiteBlock>& out = u.sites[static_cast<std::size_t>(k)];
+        emit_site(got, mo, mi, [&](int a, int uo, int ui, DenseMatrix&& x) {
+            out.push_back({a, uo, ui, std::move(x)});
+        });
+    }
+    if (m.has_centre()) {
+        // Psi_M(l M_l, c1 m1, c2 m2, r M_r) = Σ <s1 ms; s2 me | S M> <S_l M_l; s_c1 m1 | s1 ms>
+        //                                       <s_c2 m2; S_r M_r | s2 me> · Psi(l, c1 s1, c2 s2, r)
+        const int lb = m.centre_bond(), rb = lb + 2;
+        const Members &ml = mem[static_cast<std::size_t>(lb)], &mr = mem[static_cast<std::size_t>(rb)];
+        std::map<std::array<int, 4>, DenseMatrix> got; // (a1, a2, l, r)
+        for (const CentreBlock& b : m.centre) {
+            const SZ ql = m.bonds[static_cast<std::size_t>(lb)][static_cast<std::size_t>(b.l)].q;
+            const SZ qr = m.bonds[static_cast<std::size_t>(rb)][static_cast<std::size_t>(b.r)].q;
+            const int s1 = dot_spin(b.c1), s2 = dot_spin(b.c2);
+            for (int two_ms = b.two_s1; two_ms >= -b.two_s1; two_ms -= 2) {
+                const int two_me = two_m - two_ms;
+                if (std::abs(two_me) > b.two_s2)
+                    continue;
+                const double c0 = cg(b.two_s1, two_ms, b.two_s2, two_me, two_s, two_m);
+                if (c0 == 0.0)
+                    continue;
+                for (int two_ml = ql.two_sz; two_ml >= -ql.two_sz; two_ml -= 2) {
+                    const int two_m1 = two_ms - two_ml;
+                    if (std::abs(two_m1) > s1)
+                        continue;
+                    const double c1 = cg(ql.two_sz, two_ml, s1, two_m1, b.two_s1, two_ms);
+                    if (c1 == 0.0)
+                        continue;
+                    for (int two_m2 = s2; two_m2 >= -s2; two_m2 -= 2) {
+                        const int two_mr = two_me - two_m2;
+                        if (std::abs(two_mr) > qr.two_sz)
+                            continue;
+                        const double c2 = cg(s2, two_m2, qr.two_sz, two_mr, b.two_s2, two_me);
+                        if (c2 == 0.0)
+                            continue;
+                        const double w = c0 * c1 * c2;
+                        const auto [ul, ol] = ml.at.at({b.l, two_ml});
+                        const auto [ur, orr] = mr.at.at({b.r, two_mr});
+                        DenseMatrix& o = got.try_emplace({dot_state(b.c1, two_m1), dot_state(b.c2, two_m2), ul, ur},
+                                                         ml.secs[static_cast<std::size_t>(ul)].len,
+                                                         mr.secs[static_cast<std::size_t>(ur)].len,
+                                                         0.0)
+                                             .first->second;
+                        for (int i = 0; i < b.m.rows(); ++i)
+                            for (int j = 0; j < b.m.cols(); ++j)
+                                o(ol + i, orr + j) += w * b.m(i, j);
+                    }
+                }
+            }
+        }
+        // the blocks the U(1) labels allow, in the order (c1, c2, l, r)
+        for (int a1 = 0; a1 < 4; ++a1)
+            for (int a2 = 0; a2 < 4; ++a2)
+                for (int ul = 0; ul < static_cast<int>(ml.secs.size()); ++ul)
+                    for (int ur = 0; ur < static_cast<int>(mr.secs.size()); ++ur) {
+                        const SecRange &x = ml.secs[static_cast<std::size_t>(ul)],
+                                       &y = mr.secs[static_cast<std::size_t>(ur)];
+                        if (x.q + kSiteQN[a1] + kSiteQN[a2] + y.q != u.target)
+                            continue;
+                        const auto it = got.find({a1, a2, ul, ur});
+                        u.centre.push_back({ul,
+                                            a1,
+                                            a2,
+                                            ur,
+                                            0,
+                                            0,
+                                            it != got.end() ? std::move(it->second) : DenseMatrix(x.len, y.len, 0.0)});
+                    }
+    }
+    return u;
+}
+
+} // namespace state
 
 } // namespace compop
