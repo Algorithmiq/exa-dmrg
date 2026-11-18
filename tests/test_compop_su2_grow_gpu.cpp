@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
             }
         // the truncated steps of a converged sweep: its retained isometries, both chains
         {
-            SessionState st;
+            RetainedState st;
             SU2SweepOptions o;
             o.max_bond = 3;
             o.n_sweeps = 4;

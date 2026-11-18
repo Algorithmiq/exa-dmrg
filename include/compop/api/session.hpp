@@ -20,62 +20,10 @@
 #include "compop/measure/spin_entropy.hpp"
 #include "compop/state/mps.hpp"
 #include "compop/state/overlap.hpp"
-#include "compop/store/async_ooc.hpp"
-#include "compop/store/block_pager.hpp"
-#include "compop/store/renorm_block.hpp"
 #include "compop/sweep/driver.hpp"
+#include "compop/sweep/retained.hpp"
 
 namespace compop {
-
-// What a retained state describes: its chain (orbital count, orbital order), its target and its
-// labels, and the integral flavour it was built with. A restart reuses it only on the same key.
-struct RetainedKey {
-    int norb = 0, n_elec = 0, two_sz = 0; // two_sz is 2S in SU(2) mode
-    SymMode sym = SymMode::U1;            // U1 or SU2: the labels
-    bool uhf = false;
-    std::vector<int> order; // site k holds orbital order[k]; empty = the orbital order
-    bool operator==(const RetainedKey& o) const;
-};
-
-// The retained end-of-run state (run_dmrg's `keep`). The MPS is the two isometry sides
-// (CsysBc/CenvBc) plus the final two-site state psi0; the renormalized blocks carry the operators
-// the measurements read. With OOC these live in the pager's scratch.
-//
-// Member order matters: the pager must outlive the async front-end, and members destroy in
-// reverse declaration order, so pager is declared first.
-struct SessionState {
-    int K = 0, n_elec = 0, two_sz = 0, max_bond = 0;
-    bool use_ooc = false;
-    std::unique_ptr<BlockPager> pager;
-    std::unique_ptr<AsyncOoc> ooc;
-    RenormBlock vac;
-    std::vector<RenormBlock> Lblk, Rblk;
-    std::vector<BlockC> CsysBc, CenvBc;
-    // The final converged two-site state and where it lives: bond 0 after a backward half,
-    // bond K-2 after a forward half.
-    DotBlockVec psi0;
-    // Per-bond warm-start guesses, both directions (with OOC they live on the pager). A resumed
-    // run seeds its Davidson solves from these; without them the first resumed sweep's early
-    // bonds start from random vectors and under-converge.
-    std::vector<DotBlockVec> guessF, guessB;
-    int psi_bond = 0;
-    bool psi_fwd = false; // true = the last half was forward (isometries fresh on the L side)
-    // Trial mode, set by restart()/trial_mps(): only CenvBc is meaningful — Lblk/Rblk/CsysBc
-    // belong to a different Hamiltonian, or were never built, and must be rebuilt. The warm-up
-    // then takes each CenvBc[k] instead of deriving it. run_dmrg clears this on the way out.
-    bool isometries_only = false;
-    // Trial mode from the system chain instead (a save after a forward half): only CsysBc is
-    // meaningful, the warm-up rebuilds the left blocks from it and the run starts backward.
-    bool trial_sys = false;
-    // Which symmetry the retained blocks were built in: their labels are (N, 2Sz) in U1/UHF mode
-    // and (N, 2S) over multiplet bases in SU2 mode, so a cross-mode reuse is refused.
-    SymMode sym = SymMode::U1;
-    // The integral flavour and the orbital order the state was built with (set by the session).
-    bool uhf = false;
-    std::vector<int> order;
-    bool valid() const { return K > 0; }
-    RetainedKey key() const { return RetainedKey{K, n_elec, two_sz, sym, uhf, order}; }
-};
 
 // Orbital reordering (RunOptions::reorder): the session solves on a chain whose site k holds orbital
 // order()[k]. It permutes the integrals it is given (here and in restart()) into that order, and
@@ -91,7 +39,7 @@ public:
     // every rank's, after the ranks are checked to agree on the active space and the target (throws
     // on every rank if not).
     Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts);
-    ~Session() = default; // SessionState teardown removes the scratch (pager last)
+    ~Session() = default; // the retained state's teardown removes the scratch (pager last)
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
@@ -273,7 +221,7 @@ private:
     int n_elec_, two_sz_;
     std::vector<int> order_; // site k holds orbital order_[k]; empty = the orbital order
     bool order_fixed_ = true;
-    SessionState st_;
+    RetainedState st_;
     double dw_; // last compute()'s final-sweep max discarded weight
     int sweeps_done_ = 0;
     bool converged_ = false;

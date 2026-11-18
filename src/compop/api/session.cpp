@@ -334,7 +334,7 @@ MpsChain Session::chain() const {
         throw std::runtime_error("Session: overlap expects the retained centre at bond "
                                  + std::to_string(st_.psi_fwd ? K - 2 : 0) + ", found bond "
                                  + std::to_string(st_.psi_bond));
-    const SessionState* st = &st_;
+    const RetainedState* st = &st_;
     const bool sys = st_.psi_fwd;
     auto iso = [st, sys](int k) -> std::shared_ptr<const BlockC> {
         if (st->use_ooc)
@@ -662,27 +662,7 @@ double Session::run(int max_bond, int n_sweeps, const RunOptions& o) {
     dw_ = r.discarded; // the final sweep's max — pairs with the energy for extrapolation
     sweeps_done_ = r.sweeps;
     converged_ = r.converged;
-    if (st_.valid()) {
-        st_.uhf = fd_.uhf;
-        st_.order = order_;
-    }
     return r.energy;
-}
-
-namespace {
-// The order as a key: the identity is the empty order.
-std::vector<int> order_key(const std::vector<int>& o) {
-    for (std::size_t k = 0; k < o.size(); ++k)
-        if (o[k] != static_cast<int>(k))
-            return o;
-    return {};
-}
-} // namespace
-
-bool RetainedKey::operator==(const RetainedKey& o) const {
-    const auto labels = [](SymMode s) { return s == SymMode::SU2 ? SymMode::SU2 : SymMode::U1; };
-    return norb == o.norb && n_elec == o.n_elec && two_sz == o.two_sz && labels(sym) == labels(o.sym) && uhf == o.uhf
-           && order_key(order) == order_key(o.order);
 }
 
 bool Session::can_restart(const RetainedKey& want) const {
@@ -690,7 +670,7 @@ bool Session::can_restart(const RetainedKey& want) const {
 }
 
 void Session::cleanup() {
-    st_ = SessionState(); // ooc drains, then the pager removes the scratch directory
+    st_ = RetainedState(); // ooc drains, then the pager removes the scratch directory
     measured_ = false;
     meas_ = Measurements();
     rdm_done_ = false;

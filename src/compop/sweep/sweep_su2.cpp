@@ -9,7 +9,6 @@
 #include <memory>
 #include <stdexcept>
 
-#include "compop/api/session.hpp" // SessionState — the retained state the session hands in
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/linalg.hpp"
@@ -22,6 +21,7 @@
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
 #include "compop/store/block_pager.hpp"
+#include "compop/sweep/retained.hpp"
 #include "compop/sweep/solver_internal.hpp"
 #include "compop/sweep/sweep_prof.hpp" // renorm_doubles — the store sizes of the summary
 #include "compop/util/config.hpp"
@@ -1029,7 +1029,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
     if (o.keep) {
         // Retain the chain the measurements read: the environment chain (a right-canonical MPS of
         // this Hamiltonian) plus the system chain and the final state.
-        SessionState& st = *o.keep;
+        RetainedState& st = *o.keep;
         st.K = K;
         st.n_elec = n_elec;
         st.two_sz = two_s;
@@ -1051,7 +1051,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
     return res;
 }
 
-bool session_is_su2(const SessionState& st) {
+bool session_is_su2(const RetainedState& st) {
     return st.sym == SymMode::SU2;
 }
 

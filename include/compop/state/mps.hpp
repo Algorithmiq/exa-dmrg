@@ -31,7 +31,7 @@
 #include "compop/decimate/renorm_bs.hpp"
 
 namespace compop {
-struct SessionState;
+struct RetainedState;
 class MpsChain;
 } // namespace compop
 
@@ -129,7 +129,7 @@ enum class Part { State, Chain };
 
 // The retained MPS of a session, copied (loaded through the pager under OOC). Throws on a centre
 // that is not at a chain end, and where an isometry the part needs is missing.
-Mps from_retained(const SessionState& st, const std::vector<int>& order, Part part);
+Mps from_retained(const RetainedState& st, const std::vector<int>& order, Part part);
 
 // An isometry chain from the engine's per-site isometries (norb entries, sites 1..K-2 set), their
 // blocks moved. Not validated.

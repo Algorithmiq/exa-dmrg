@@ -37,7 +37,7 @@ struct SU2SweepResult {
     int psi_bond = 0;
 };
 
-struct SessionState;
+struct RetainedState;
 class BondVisitor;
 
 struct SU2SweepOptions {
@@ -60,7 +60,7 @@ struct SU2SweepOptions {
     // Retained state (the session's `keep`): a valid one is RESUMED from — its environment chain
     // replaces the warm-up — and the run re-retains into it. `isometries_only` takes the chain's
     // isometries but rebuilds the blocks (the integrals changed).
-    SessionState* keep = nullptr;
+    RetainedState* keep = nullptr;
     // Observables visited in the final forward pass with each bond's Abelian view
     // (abelian_view.hpp), so the U(1) observables run on it verbatim. The bond's isometry is null:
     // an observable that needs it (the two-orbital mutual information) is not available in this
@@ -80,8 +80,8 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
                             const Distribution& dist = dist_1d());
 
 // Whether a retained state was produced by a spin-adapted run (its blocks carry (N, 2S) labels
-// and multiplet bases). Stored in SessionState; a cross-mode reuse is refused.
-bool session_is_su2(const SessionState& st);
+// and multiplet bases). A cross-mode reuse is refused.
+bool session_is_su2(const RetainedState& st);
 
 // Convenience: the dense-solve reference sweep with a lossless warm-up.
 SU2SweepResult run_dmrg_su2(const FCIDUMP& fd, int n_elec, int two_s, int max_bond, int n_sweeps);

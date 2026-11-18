@@ -26,8 +26,8 @@ After `compute()` the session keeps everything needed to revisit the converged w
   resumes without random restarts.
 
 ::: {.callout-note title="In the code"}
-The container is `SessionState`
-([`include/compop/api/session.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/api/session.hpp)),
+The container is `RetainedState`
+([`include/compop/sweep/retained.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/sweep/retained.hpp)),
 populated by the keep-hook at the end of
 [`run_dmrg`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp).
 Its `pager` member is declared first so it is destroyed last — the asynchronous out-of-core
@@ -261,7 +261,7 @@ through the frozen backward half first.
 ## Re-optimizing the retained state: `project()`
 
 Chapter 3 introduced `project()` as the extrapolation-ladder primitive. Its mechanics on the
-retained state: the sweep driver detects a valid `SessionState`, verifies that the system
+retained state: the sweep driver detects a valid `RetainedState`, verifies that the system
 matches, skips the warm-up, and resumes sweeping in the direction the state ended on, seeded
 by the retained warm-start guesses. The *first* sweep's decimation re-truncates every bond to
 the new bond dimension — this is the projection, downward or upward (a bond dimension can
@@ -274,7 +274,7 @@ $(E, \varepsilon)$ pair.
 
 | object | equation | function / type | file |
 |---|---|---|---|
-| retained state | — | `SessionState`, keep-hook in `run_dmrg` | `include/compop/api/session.hpp`, `src/compop/sweep/driver.cpp` |
+| retained state | — | `RetainedState`, keep-hook in `run_dmrg` | `include/compop/sweep/retained.hpp`, `src/compop/sweep/driver.cpp` |
 | measurement sweep | @eq-walk-norm | `measurement_sweep`, `frozen_qn`, `BondVisitor`, `Observable` | `src/compop/api/session.cpp`, `src/compop/sweep/driver.cpp`, `include/compop/measure/observable.hpp` |
 | $\langle \hat S^2\rangle$ (same basis) + entropies | @eq-s2, @eq-spin-from-b | `SpinEntropy`, `Measurements` | `src/compop/measure/spin_entropy.cpp` |
 | RDMs | @eq-rdm-def, @eq-rdm-bond | `Rdm12`, `DenseSink`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/compop/measure/rdm12.cpp`, `src/compop/measure/sink.cpp`, `src/compop/measure/element.cpp`, `src/compop/measure/operator_source.cpp` |

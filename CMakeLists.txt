@@ -106,6 +106,7 @@ add_library(compop STATIC
   src/compop/store/renorm_block.cpp
   src/compop/store/serialize.cpp
   src/compop/sweep/driver.cpp
+  src/compop/sweep/retained.cpp
   src/compop/sweep/sweep_prof.cpp
   src/compop/sweep/sweep_su2.cpp
   src/compop/util/bsprof.cpp

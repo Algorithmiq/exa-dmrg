@@ -10,12 +10,12 @@
 #include <string>
 #include <utility>
 
-#include "compop/api/session.hpp" // SessionState
 #include "compop/core/coupled.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/core/wigner.hpp"
 #include "compop/state/overlap.hpp"
 #include "compop/store/block_pager.hpp"
+#include "compop/sweep/retained.hpp"
 
 namespace compop::state {
 
@@ -522,7 +522,7 @@ void put_site(Mps& m, int k, BlockC&& c) {
 
 } // namespace
 
-Mps from_retained(const SessionState& st, const std::vector<int>& order, Part part) {
+Mps from_retained(const RetainedState& st, const std::vector<int>& order, Part part) {
     if (!st.valid())
         throw std::runtime_error("Mps: no retained MPS");
     const int K = st.K;

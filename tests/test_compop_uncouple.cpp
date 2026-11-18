@@ -231,7 +231,7 @@ double op_diff(const BlockSparseOp& a, const BlockSparseOp& b, const std::vector
 // (b) along one side of a retained SU(2) chain: grow the U(1) chain from the vacuum through the
 // uncoupled isometries and compare every block with the uncoupled SU(2) one. Returns the largest
 // deviation; `n` counts the operators compared.
-double grow_commutation(const FCIDUMP& fd, const SessionState& st, bool sys, int& n) {
+double grow_commutation(const FCIDUMP& fd, const RetainedState& st, bool sys, int& n) {
     const int K = fd.norb;
     const Integrals ints{&fd};
     const auto outside = [K](int lo, int hi) {
@@ -338,7 +338,7 @@ void uncoupled_state(const FCIDUMP& fd, int n_elec, int two_s, const char* label
     Session u1(fd, n_elec, two_s, o);
     const double e_u1 = u1.compute(64, 4);
     const state::Mps a = u1.export_state();
-    SessionState st;
+    RetainedState st;
     SU2SweepOptions so;
     so.max_bond = 64;
     so.n_sweeps = 4;
@@ -401,7 +401,7 @@ int main(int argc, char** argv) {
     // every block a truncated run retains
     {
         const FCIDUMP n2 = read_fcidump(argv[2]);
-        SessionState st;
+        RetainedState st;
         SU2SweepOptions so;
         so.max_bond = 6;
         so.n_sweeps = 2;

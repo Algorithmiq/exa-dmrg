@@ -28,7 +28,6 @@
 #include <omp.h>
 
 #include "compop/algebra/dotblocks.hpp" // build_env_dotblocks / materialize_env (warm-up)
-#include "compop/api/session.hpp"       // SessionState — the keep-hook of the compute-then-measure flow
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/backend/transfer.hpp"
@@ -50,6 +49,7 @@
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/store/serialize.hpp" // write/read_dotblockvec — the warm starts rank 0 hands to the others
+#include "compop/sweep/retained.hpp"
 #include "compop/sweep/sweep_prof.hpp"
 #include "compop/sweep/sweep_su2.hpp" // the spin-adapted sweep driver
 #include "compop/util/bsprof.hpp"
@@ -1024,7 +1024,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
                    int max_bond,
                    int n_sweeps,
                    const RunOptions &opts_in,
-                   SessionState *keep,
+                   RetainedState *keep,
                    BondVisitor *measure) {
     const int K = fd.norb;
     const Integrals ints{&fd};
@@ -1321,6 +1321,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
         res.states_kept = r.states_kept;
         if (keep) {
             keep->isometries_only = false;
+            keep->uhf = fd.uhf;
+            keep->order = opts.site_order;
             res.retained_bond = keep->psi_bond;
             res.retained_fwd = keep->psi_fwd;
         }
@@ -3154,6 +3156,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
         keep->vac = vac;
         keep->isometries_only = false; // the run rebuilt the blocks — a complete state again
         keep->trial_sys = false;
+        keep->sym = SymMode::U1; // the labels; unrestricted integrals do not change them
+        keep->uhf = fd.uhf;
+        keep->order = opts.site_order;
         keep->psi_fwd = res.retained_fwd;
         keep->psi_bond = res.retained_bond;
         const char *gtag = keep->psi_fwd ? "Gf" : "Gb";

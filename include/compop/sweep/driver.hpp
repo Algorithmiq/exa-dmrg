@@ -142,9 +142,10 @@ struct RunResult {
 // max_bond, renormalizing the block on each side (Eqs. 15-18). A truncated warm-up (block-
 // Hamiltonian basis) seeds the right blocks. Everything is block-sparse; with opts.gpu the matvec
 // and renormalization run on the GPU.
-// `keep` (optional): hand the end-of-run state (retained MPS + stored blocks/scratch) to a
-// Session instead of tearing it down — the compute-then-measure workflow (compop/session.hpp).
-struct SessionState;
+// `keep` (optional): hand the end-of-run state (retained MPS + stored blocks/scratch) to the caller
+// instead of tearing it down (sweep/retained.hpp); a valid one is the input of a resume or a trial
+// start. The session's compute-then-measure workflow rests on it.
+struct RetainedState;
 
 // `measure` (optional): the observables of a MEASUREMENT SWEEP (session.cpp), visited on the LAST
 // sweep of the run, which must be a FORWARD half (the caller sizes n_sweeps so exactly one forward
@@ -163,7 +164,7 @@ RunResult run_dmrg(const FCIDUMP& fd,
                    int max_bond,
                    int n_sweeps,
                    const RunOptions& opts,
-                   SessionState* keep = nullptr,
+                   RetainedState* keep = nullptr,
                    BondVisitor* measure = nullptr);
 
 // Overload with the options taken from the environment (RunOptions::from_env()).
