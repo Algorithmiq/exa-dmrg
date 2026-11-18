@@ -236,4 +236,12 @@ void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemFor
     f.set_host_complete(true);
 }
 
+bool cd_region_leaves(const Config& cfg, const BlockShape& L, const BlockShape& R, int np, std::size_t total) {
+    if (np <= 1)
+        return false;
+    const std::size_t need = estimate_cd_region_doubles(L.empty() ? nullptr : &L, R.empty() ? nullptr : &R) * kD;
+    const bool big = need * 8 >= total;
+    return (cfg.cd_stream != 0 && (cfg.cd_stream == 1 || big)) || (cfg.cd_release != 0 && (cfg.cd_release == 1 || big));
+}
+
 } // namespace compop

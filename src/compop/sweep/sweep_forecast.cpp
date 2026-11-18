@@ -92,10 +92,18 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     bi.s_inflight = cfg.s_inflight;
     forecast_bond_blocks(cfg, L, R, bi, f);
     // the matvec: d_op from the shapes, Ψ and σ, the U/V floor; the Davidson's working subspace
-    const BlockShape& N = sys_normal ? L : R;
-    const BlockShape& C = sys_normal ? R : L;
-    const std::vector<int> ext_c = sys_normal ? orbs_between(0, b) : orbs_between(b + 1, K - 1);
-    const MatvecOpShape op = estimate_matvec_op(N, C, ext_c, in.cd_device, stashed && sys_normal == fwd, rank, np);
+    MatvecOpIn mi;
+    mi.L = &L;
+    mi.R = &R;
+    mi.b = b;
+    mi.K = K;
+    mi.cd_region = in.cd_device;
+    mi.cd_copies = in.cd_device && cd_region_leaves(cfg, L, R, np, in.cap.device_total);
+    mi.ab_resident[0] = (bi.stash_in > 0 && fwd) || bi.ab[0] != nullptr;
+    mi.ab_resident[1] = (bi.stash_in > 0 && !fwd) || bi.ab[1] != nullptr;
+    mi.rank = rank;
+    mi.np = np;
+    const MatvecOpShape op = estimate_matvec_op(mi);
     const std::size_t psi = estimate_psi_doubles(L, R, in.target);
     MatvecDevice md;
     md.op = op.formed + op.upload;

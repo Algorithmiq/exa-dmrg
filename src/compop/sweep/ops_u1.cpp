@@ -244,11 +244,18 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         forecast_bond_blocks(cfg, L, R, in, forecast_);
         // the matvec's d_op from the shapes alone (the compiled plan's figure replaces it)
         if (!L.empty() || !R.empty()) {
-            const BlockShape& N = sys_normal ? L : R;
-            const BlockShape& C = sys_normal ? R : L;
-            const std::vector<int> ext_c = sys_normal ? complement_orbs(K_, b + 1, K_ - 1) : complement_orbs(K_, 0, b);
-            const bool n_stashed = cov && (sys_normal == fwd);
-            const MatvecOpShape op = estimate_matvec_op(N, C, ext_c, in.cd_device, n_stashed, rank, np);
+            MatvecOpIn mi;
+            mi.L = &L;
+            mi.R = &R;
+            mi.b = b;
+            mi.K = K_;
+            mi.cd_region = in.cd_device;
+            mi.cd_copies = in.cd_device && cd_region_leaves(cfg, L, R, np, in.total);
+            mi.ab_resident[0] = (cov && fwd) || (in.ab_device && in.ab[0]);
+            mi.ab_resident[1] = (cov && !fwd) || (in.ab_device && in.ab[1]);
+            mi.rank = rank;
+            mi.np = np;
+            const MatvecOpShape op = estimate_matvec_op(mi);
             forecast_.add_named(MemSpace::Device,
                                 "op-shape",
                                 (op.formed + op.upload) * sizeof(double),

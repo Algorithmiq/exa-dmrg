@@ -36,26 +36,48 @@ SolveAgreement solve_figures(const MatvecPlan& p, const MatvecDevice& d);
 // buffers with the descriptors (a bound) and the rolling window (exact).
 void forecast_matvec(const MatvecDevice& d, MemForecast& f);
 
-// The complementary P and Q factors the matvec forms on the complementary block X over the
-// orbitals outside it: per output key this rank owns, the factors of one creation or
-// annihilation on X that pair with a dot operator, every allowed sector pair counted. The Abelian
+// The complementary P and Q factors the matvec forms on the block X grown by its dot, over the
+// orbitals outside both (`externals`): per output key this rank owns, one factor per distinct dot
+// operator of its recipe — one creation or annihilation on X, or X's identity (a diagonal block per
+// sector) where both summed orbitals sit on the dot. `sys_side`: X is the system block, whose dot
+// order merges the two same-spin P factors into one. Every allowed sector pair counts. The Abelian
 // labels.
-std::size_t estimate_formed_pq_doubles(const BlockShape& X, const std::vector<int>& externals, int rank, int np);
+std::size_t estimate_formed_pq_doubles(const BlockShape& X,
+                                       const std::vector<int>& externals,
+                                       bool sys_side,
+                                       int rank,
+                                       int np);
 
-// d_op of a bond's matvec from its block shapes, before the bond is built: the formed P/Q factors
-// of the complementary block C over the orbitals outside it and its dot, and the uploaded
-// operands — the normal block N's cre/des (unless the cre/des region holds them) and owned A/B
-// (unless the stash holds them), the complementary S of C, both blocks' H, identity and parity.
-// An estimate, not a bound: the formed and uploaded sets follow the term structure.
+// The complementary S factors of the block X grown by its dot over `externals`: per key (orbital,
+// spin) this rank owns, one factor per distinct dot operator of its recipe, each the sector pairs
+// its shift allows. The Abelian labels.
+std::size_t estimate_comp_s_doubles(const BlockShape& X,
+                                    const std::vector<int>& externals,
+                                    bool sys_side,
+                                    int rank,
+                                    int np);
+
+// d_op of a bond's matvec from its block shapes, before the bond is built: the blocks it forms
+// and the blocks it uploads. Formed: the complementary P/Q factors of the complementary block
+// (the resident P/Q outputs are read in place) and, on one rank, the complementary S factors of
+// both blocks. Uploaded: both blocks' identity, parity and H; their cre/des unless the cre/des
+// region holds them (a region that leaves before the solve gives the term operands copies); the
+// normal block's owned A/B and, on one rank, the other block's as the S forming's sources, unless
+// the stash or the A/B window holds them; the stored S the forming and the dot coupling read;
+// above one rank the owned complementary S factors, completed on the device and uploaded. Every
+// recipe term counts, so integrals that vanish make it an upper bound.
+struct MatvecOpIn {
+    const BlockShape* L = nullptr;        // the block {0..b-1} (null or empty: the vacuum)
+    const BlockShape* R = nullptr;        // the block {b+2..K-1} (null or empty: the vacuum)
+    int b = 0, K = 0;                     // the bond (dots b and b+1) of a chain of K orbitals
+    bool cd_region = false;               // both blocks' cre/des are read from the cre/des region
+    bool cd_copies = false;               // that region leaves before the solve (released or streamed)
+    bool ab_resident[2] = {false, false}; // L's / R's owned A/B are read from the stash or the A/B window
+    int rank = 0, np = 1;
+};
 struct MatvecOpShape {
     std::size_t formed = 0, upload = 0; // doubles
 };
-MatvecOpShape estimate_matvec_op(const BlockShape& N,
-                                 const BlockShape& C,
-                                 const std::vector<int>& ext_c,
-                                 bool cd_region,
-                                 bool ab_stashed,
-                                 int rank,
-                                 int np);
+MatvecOpShape estimate_matvec_op(const MatvecOpIn& in);
 
 } // namespace compop

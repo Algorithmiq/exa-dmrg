@@ -49,6 +49,10 @@ void forecast_bond_blocks(const Config& cfg,
                           const BondBlocksIn& in,
                           MemForecast& f);
 
+// Whether the cre/des region of the solve window between L and R (empty: the vacuum) streams or is
+// released before the solve, by the configuration or its size against `total` device bytes.
+bool cd_region_leaves(const Config& cfg, const BlockShape& L, const BlockShape& R, int np, std::size_t total);
+
 // The Davidson's subspace of up to `maxdim` columns over Ψ of n doubles, k roots and kcap columns
 // per apply.
 void forecast_davidson(int maxdim, int n, int np, MemForecast& f, int k = 1, int kcap = 1);
