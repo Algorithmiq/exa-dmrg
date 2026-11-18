@@ -71,8 +71,9 @@ void mem_ledger_phase(MemPhase phase);
 // amount of one tag.
 std::size_t mem_ledger_phase_peak(MemPhase phase, MemKind kind);
 std::size_t mem_ledger_phase_tag_peak(MemPhase phase, MemTag tag, MemKind kind);
-// Close the bond: its phase peaks join the sweep's maxima and the bond's start over.
-void mem_ledger_end_bond();
+// Close the bond: its phase peaks join the sweep's maxima and the bond's start over, in phase
+// `next` with what is held.
+void mem_ledger_end_bond(MemPhase next = MemPhase::Hydrate);
 void mem_ledger_reset_phase_peaks(); // the bond's and the sweep's
 // One line per phase that held device bytes over the sweep: "phase total | tag peak ...", in GiB.
 std::string mem_ledger_phase_table(MemKind kind);

@@ -17,9 +17,10 @@ public:
     // The run's capacities; they also become the process's (mem_capacity).
     void set_capacity(const Capacity& c);
     const Capacity& capacity() const { return cap_; }
-    // The phase the ledger books the following allocations' peaks under, and a bond's end.
+    // The phase the ledger books the following allocations' peaks under, and a bond's end (the
+    // next bond starts in `next`).
     void phase(MemPhase p) const { mem_ledger_phase(p); }
-    void end_bond() const { mem_ledger_end_bond(); }
+    void end_bond(MemPhase next = MemPhase::Hydrate) const { mem_ledger_end_bond(next); }
     // The forecast the following bonds fill, which the memory report records (null: none).
     void set_forecast(const MemForecast* f);
     const MemForecast* forecast() const { return forecast_; }

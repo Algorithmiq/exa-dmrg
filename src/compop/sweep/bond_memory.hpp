@@ -69,6 +69,25 @@ void forecast_grow(const BlockShape& X,
                    const GrowIn& in,
                    MemForecast& f);
 
+// A warm-up grow of X into Y on the device, all of it in the warm-up phase: what the previous grow
+// left (its executor pool and slab scratch), the staging, the cre/des region of X the grow reads
+// unless it streams, and the grow's own sets without an outgoing stash.
+struct WarmupGrowIn {
+    GrowIn grow;
+    std::size_t total = 0;          // device memory (bytes), for the size rules
+    std::size_t staging_pinned = 0; // pinned staging held (bytes)
+    std::size_t carry_exec = 0;     // the executor pool held from the previous grow (bytes)
+    std::size_t carry_scratch = 0;  // the region scratch held from the previous grow (bytes)
+    bool cd_device = false;         // the cre/des region lives on the device
+};
+void forecast_warmup_grow(const Config& cfg,
+                          const BlockShape& X,
+                          const std::vector<int>& ext_x,
+                          const BlockShape& Y,
+                          const std::vector<int>& ext_y,
+                          const WarmupGrowIn& in,
+                          MemForecast& f);
+
 // Host memory of a bond: the process's resident memory at the run's start, the blocks the bond
 // holds in host memory and the Ψ-sized vectors of the solve.
 void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f);

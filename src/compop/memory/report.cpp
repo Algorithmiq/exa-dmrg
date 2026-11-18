@@ -153,7 +153,7 @@ void write_pending() {
                     return true;
             return false;
         }();
-        for (int ph = static_cast<int>(MemPhase::Hydrate); ph <= static_cast<int>(MemPhase::Predict); ++ph) {
+        for (int ph = static_cast<int>(MemPhase::Hydrate); ph <= static_cast<int>(MemPhase::Warmup); ++ph) {
             const MemPhase phase = static_cast<MemPhase>(ph);
             const long long meas = static_cast<long long>(mem_ledger_phase_peak(phase, kind));
             if (!visited[ph])

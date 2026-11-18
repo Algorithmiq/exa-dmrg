@@ -170,6 +170,34 @@ void forecast_grow(const BlockShape& X,
     }
 }
 
+void forecast_warmup_grow(const Config& cfg,
+                          const BlockShape& X,
+                          const std::vector<int>& ext_x,
+                          const BlockShape& Y,
+                          const std::vector<int>& ext_y,
+                          const WarmupGrowIn& in,
+                          MemForecast& f) {
+    const MemPhase w = MemPhase::Warmup;
+    f.add(MemTag::Staging, kHostRegionStaging, w, w, MemFigure::Cap);
+    f.add(MemTag::Staging, in.staging_pinned + kHostRegionStaging, w, w, MemFigure::Cap, MemKind::Pinned);
+    f.add(MemTag::ExecPool, in.carry_exec, w, w, MemFigure::Exact);
+    f.add(MemTag::RegionScratch, in.carry_scratch, w, w, MemFigure::Exact);
+    if (in.cd_device) {
+        const std::size_t need =
+            estimate_cd_region_doubles(X.side == 'L' ? &X : nullptr, X.side == 'L' ? nullptr : &X) * kD;
+        const int np = in.grow.np;
+        const bool stream = cfg.cd_stream != 0 && np > 1 && (cfg.cd_stream == 1 || need * 8 >= in.total);
+        if (!stream)
+            f.add(MemTag::CdRegion, need, w, w, MemFigure::Exact);
+    }
+    // the grow's sets, moved into the warm-up phase
+    MemForecast g;
+    forecast_grow(X, ext_x, Y, ext_y, in.grow, g);
+    for (const MemSet& s : g.sets())
+        if (s.first == MemPhase::Grow)
+            f.add(s.tag, s.bytes, w, w, s.fig, s.kind);
+}
+
 void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f) {
     f.add_named(MemSpace::Host, "process", base, MemPhase::Hydrate, MemPhase::Predict);
     f.add_named(MemSpace::Host, "blocks", blocks, MemPhase::Hydrate, MemPhase::Predict);

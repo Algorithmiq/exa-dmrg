@@ -13,13 +13,23 @@
 
 #include "compop/algebra/dotblocks.hpp" // build_env_dotblocks / materialize_env
 #include "compop/backend/device.hpp"
+#include "compop/backend/memory.hpp"
+#include "compop/backend/transfer.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/decimate/renorm_bs.hpp" // blockc_from_dense
-#include "compop/store/residency.hpp"    // compop_cd_region_release
+#include "compop/dist/distribution.hpp"
+#include "compop/memory/planner.hpp"
+#include "compop/memory/query.hpp"
+#include "compop/memory/report.hpp"
+#include "compop/memory/run_memory.hpp"
+#include "compop/store/residency.hpp" // compop_cd_region_release
+#include "compop/sweep/bond_memory.hpp"
 #include "compop/sweep/solver_internal.hpp"
+#include "compop/sweep/sweep_forecast.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/malloc_compat.hpp"
+#include "compop/util/run_context.hpp"
 
 // OpenBLAS only (weak symbol: absent under a different BLAS, the call is then a no-op). matrix.cpp
 // pins BLAS to one thread at load; the warm-up raises it for its own span.
@@ -108,7 +118,8 @@ void ChainSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys,
 }
 
 Warmup::Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, GrowWindow window)
-    : K_(K),
+    : ctx_(ctx),
+      K_(K),
       ints_(ints),
       store_(store),
       use_gpu_(ctx.dev.gpu),
@@ -131,6 +142,12 @@ bool Warmup::run(const StartState& start, WarmupSeeder& seeder) {
 }
 
 void Warmup::finish() {
+    // the last grow's record, against its own forecast
+    if (reported_) {
+        mem_report_flush();
+        ctx_.mem.set_forecast(nullptr);
+        reported_ = false;
+    }
     // The warm-up is a clean phase boundary (its grow transients are freed, little is live), so
     // malloc_trim returns them and the sweep starts at its true floor instead of inheriting the
     // warm-up's high-water mark.
@@ -149,6 +166,7 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
         const bool ab_off = store_.ab_off();
         if (ab_off && X.ab_stub)
             store_.hydrate_ab(X, sys ? 'L' : 'R', sys ? k - 1 : k + 1, false);
+        forecast(sys, k, C, ext);
         window_(X, sys, k);
         compop_purge_block_keys(blk[k]);
         std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
@@ -186,6 +204,50 @@ void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
         blk[k] = sys ? grow_renorm_bs(X, k, ints_, ext, C, /*form_pq=*/false)
                      : grow_renorm_left_bs(X, k, ints_, ext, C, /*form_pq=*/false);
     }
+}
+
+void Warmup::forecast(bool sys, int k, const BlockC& C, const std::vector<int>& ext) {
+    if (C.empty())
+        return;
+    const Config& cfg = ctx_.cfg;
+    // the previous grow's record first, then this grow's peaks start
+    mem_report_bond(-1, sys, k);
+    ctx_.mem.end_bond(MemPhase::Warmup);
+    // the source block X and the grown block Y over their orbitals
+    BlockShape X, Y;
+    X.side = Y.side = sys ? 'L' : 'R';
+    X.secs = C.blockSecs;
+    Y.secs = C.keptSecs;
+    for (int i = sys ? 0 : k; i <= (sys ? k : K_ - 1); ++i) {
+        Y.orbs.push_back(i);
+        if (i != k)
+            X.orbs.push_back(i);
+    }
+    const std::vector<int> ext_x = sys ? complement_orbs(K_, 0, k - 1) : complement_orbs(K_, k + 1, K_ - 1);
+    WarmupGrowIn in;
+    in.grow.rank = ctx_.dist.rank();
+    in.grow.np = ctx_.dist.size();
+    in.grow.cd_region = !(cfg.poison_foreign & 16) && cd_device_mode(cfg, ctx_.comm.size);
+    in.grow.grow_res = plan_grow_res_budget(PlannerKnobs::of(cfg));
+    in.grow.comps_slab = ctx_.mem.comps_slab_budget();
+    in.grow.scratch_hwm = gpu_region_scratch_hwm_bytes();
+    in.total = mem_device_total();
+    in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
+    in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
+    in.carry_scratch = mem_ledger_get(MemTag::RegionScratch, MemKind::Device).now;
+    in.cd_device = in.grow.cd_region;
+    forecast_.clear();
+    forecast_warmup_grow(cfg, X, ext_x, Y, ext, in, forecast_);
+    ctx_.mem.set_forecast(&forecast_);
+    reported_ = true;
+    const std::size_t room = plan_device_room(ctx_.mem.capacity());
+    const std::size_t peak = forecast_.phase_bytes(MemPhase::Warmup);
+    if (room > 0 && peak > room && ctx_.comm.root())
+        std::fprintf(stderr,
+                     "[mem-plan] warm-up grow of site %d: %.2f GiB predicted on the device, %.2f GiB to plan with\n",
+                     k,
+                     peak / 1073741824.0,
+                     room / 1073741824.0);
 }
 
 void Warmup::grow_env(WarmupSeeder& seeder) {

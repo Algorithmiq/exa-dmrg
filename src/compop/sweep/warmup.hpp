@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "compop/core/quantum_number.hpp"
+#include "compop/memory/forecast.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/sweep/chain_store.hpp"
 #include "compop/sweep/start_state.hpp"
@@ -90,13 +91,19 @@ private:
     void grow_sys(WarmupSeeder& seeder);
     // Grow block k of one side from X through its isometry.
     void grow(bool sys, int k, RenormBlock& X, bool given);
+    // The device grow's forecast: the memory report's warm-up record (sweep -1) and a warning when it
+    // exceeds the device memory the planner may use.
+    void forecast(bool sys, int k, const BlockC& C, const std::vector<int>& ext);
 
+    const RunContext& ctx_;
     int K_;
     const Integrals& ints_;
     ChainStore& store_;
     bool use_gpu_, prof_;
     SweepTimers& tim_;
     GrowWindow window_;
+    MemForecast forecast_;
+    bool reported_ = false; // a warm-up record is pending in the memory report
 };
 
 } // namespace compop
