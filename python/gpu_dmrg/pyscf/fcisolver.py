@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -20,7 +21,7 @@ from .._engine import _import_compop
 from ..launch import ERI, H1e, _c, _resolve_comm
 from ..state.mps import Mps
 from .guess import Guess, build_trial, looks_like_ci_guess
-from .root_token import RootToken
+from .root_token import RootToken, is_token_list
 
 if TYPE_CHECKING:
     from mpi4py.MPI import Comm
@@ -188,6 +189,16 @@ class DMRGCI(lib.StreamObject):
         it None: PySCF computes the physical ⟨S²⟩ itself from our spin-resolved
         RDMs and would double-count the alpha/beta overlap.
 
+    Several roots
+        ``nroots`` (at most 10) solves for the lowest roots of the target sector in one
+        state-averaged run, ``weights`` (``None`` = equal) are their weights in the averaged
+        density matrix, normalized by the engine. A ``nroots`` keyword of ``kernel()`` (what
+        ``mcscf.state_average_`` passes) overrides the attribute for that call, and the
+        ``weights`` that ``state_average_`` sets on the solver are the engine's. ``kernel()``
+        then returns the root energies as an array and one `RootToken` per root; the RDM
+        methods and ``spin_square`` read a token's root, and the list of all tokens asks for the
+        engine's state-averaged RDMs.
+
     One `compute(max_bond, n_sweeps)` per call — there is no staged bond-dimension
     ramp; a staged schedule would want ``[(M, S), ...]`` stages, and two of Block2's
     schedule columns have no analogue here.
@@ -208,6 +219,8 @@ class DMRGCI(lib.StreamObject):
         tuning: dict[str, Any] | None = None,
         comm: Comm | None = None,
         sym: str = "u1",
+        nroots: int = 1,
+        weights: Sequence[float] | None = None,
     ) -> None:
         """Bind the run settings.
 
@@ -288,7 +301,10 @@ class DMRGCI(lib.StreamObject):
 
         # --- pyscf fcisolver contract; every attribute PySCF writes must
         #     predate the _keys freeze or check_sanity warns ---
-        self.nroots = 1
+        self.nroots = nroots
+        # The roots' weights in the averaged density matrix; None = equal. `mcscf.state_average_`
+        # writes its own here.
+        self.weights = None if weights is None else [float(w) for w in weights]
         # ``sym='u1'``: the Abelian solve, ``spin`` is 2*Sz. ``sym='su2'``: spin-adapted, and
         # ``spin`` is then 2*S — the total spin of the target multiplet, not a projection. For a
         # high-spin target the two coincide, which is why PySCF's ``mol.spin`` carries over; a
@@ -380,6 +396,8 @@ class DMRGCI(lib.StreamObject):
             self.spin,
             self.want_s2,
         )
+        if self.weights is not None:
+            log.info("weights = %s  (normalized by the engine)", self.weights)
         if self._last:
             log.info(
                 "last run (%s): E = %.12f  E_cas = %.12f  ecore = %.12f",
@@ -388,6 +406,8 @@ class DMRGCI(lib.StreamObject):
                 self._last["e_cas"],
                 self._last["ecore"],
             )
+            if len(self._last["energies"]) > 1:
+                log.info("           root energies = %s", self._last["energies"])
             log.info(
                 "           dw = %.3e  sweeps = %d  converged = %s",
                 self._last["dw"],
@@ -434,14 +454,16 @@ class DMRGCI(lib.StreamObject):
         ci0: Guess = None,
         ecore: float = 0,
         **kwargs: Any,
-    ) -> tuple[float, RootToken]:
+    ) -> tuple[float | np.ndarray, RootToken | list[RootToken]]:
         """Run DMRG on the active space. Returns ``(e_tot, civec)``.
 
         ``e_tot`` **includes** ``ecore`` — CASCI derives ``e_cas = e_tot - ecore``.
         ``civec`` is the opaque token PySCF stores in ``mc.ci`` and hands back as
         the first argument of every ``make_rdm*`` call; the state itself lives in
         the engine session, so the token is a `RootToken`: the run counter as an int,
-        naming root 0.
+        naming root 0. With several roots (``nroots``, or the ``nroots`` keyword) ``e_tot``
+        is the array of the root energies in energy order and ``civec`` the list of their
+        tokens.
 
         ``ci0`` is honoured when it is a starting guess this solver understands — a
         dense CI/CASCI vector, an ``SCIvector``, a determinant list, an isometry
@@ -463,7 +485,7 @@ class DMRGCI(lib.StreamObject):
         tol: float | None = None,
         max_memory: float | None = None,  # noqa: ARG002 -- PySCF's signature; see the docstring
         **kwargs: Any,
-    ) -> tuple[float, RootToken]:
+    ) -> tuple[float | np.ndarray, RootToken | list[RootToken]]:
         """Cheaper CI update for CASSCF micro-iterations: fewer sweeps, looser ``e_conv``.
 
         Its mere *presence* is load-bearing — it short-circuits ``solve_approx_ci``
@@ -477,6 +499,7 @@ class DMRGCI(lib.StreamObject):
         (PySCF discards it) and the ``tol`` refinement simply does not fire.
         Restricted CASSCF does pass ``tol = max(conv_tol, norm_gorb**2 * .1)``,
         which buys loose early micro-iterations and tight ones near convergence.
+        Several roots come back as in `kernel`.
         """
         e_conv = max(self.approx_e_conv, tol) if tol else self.approx_e_conv
         return self._solve(h1e, eri, norb, nelec, ecore, self.approx_n_sweeps, e_conv, kwargs, "approx_kernel", ci0)
@@ -493,14 +516,9 @@ class DMRGCI(lib.StreamObject):
         kwargs: dict[str, Any],
         tag: str,
         ci0: Guess = None,
-    ) -> tuple[float, RootToken]:
+    ) -> tuple[float | np.ndarray, RootToken | list[RootToken]]:
         log = logger.new_logger(self, kwargs.get("verbose"))
-        if self.nroots != 1:
-            raise NotImplementedError(
-                "the compop engine is single-root; nroots = %d is unsupported. "
-                "state_average_() and state_specific_() are out of scope; "
-                "state_average_mix_() with ONE root per solver does work." % self.nroots
-            )
+        nroots = int(kwargs.get("nroots") or self.nroots)
         if hasattr(self, "contract_2e"):
             # Its absence is load-bearing: PySCF probes for it and reroutes into dense CI
             # algebra when present. So its presence means something patched this object, and
@@ -570,7 +588,10 @@ class DMRGCI(lib.StreamObject):
         reorder = self._reorder_setting(norb, tag, log)
         args = (h + g) if isinstance(h, tuple) else (h, g)
         uhf = isinstance(h, tuple)
+        weights = self._weights()
         kw = self._engine_kwargs(reorder)
+        if nroots != 1 or weights is not None:
+            kw.update(nroots=nroots, weights=weights)
         self._ncall += 1
 
         # A retained MPS is only a legal trial on the same chain — same active space, same spin
@@ -592,7 +613,16 @@ class DMRGCI(lib.StreamObject):
                 drv = None
             log.debug("mps_restart: reusing the retained isometries as the warm-up seed")
             e, dw = self._drv.restart(
-                *args, float(ecore), na + nb, na - nb, self.max_bond, n_sweeps, e_conv=e_conv, noise=noise
+                *args,
+                float(ecore),
+                na + nb,
+                na - nb,
+                self.max_bond,
+                n_sweeps,
+                e_conv=e_conv,
+                noise=noise,
+                nroots=nroots,
+                weights=weights,
             )
         else:
             self.cleanup()  # the session holds at most one MPS
@@ -617,7 +647,12 @@ class DMRGCI(lib.StreamObject):
         self._order = None if order is None else np.asarray(order, dtype=int)
         if tag == "kernel" and order is not None:
             log.info("reorder[%s] = %s", self.reorder, list(order))
-        return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
+        return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log, nroots)
+
+    def _weights(self) -> list[float] | None:
+        """``weights`` as the engine takes them: a list of floats, or None for equal ones."""
+        w = getattr(self, "weights", None)
+        return None if w is None else [float(x) for x in np.ravel(w)]
 
     def _reorder_setting(self, norb: int, tag: str, log: Logger) -> str | list[int]:
         """What this call asks the engine for: ``'off'``, ``'fiedler'``, ``'fiedler-mi'`` or a permutation.
@@ -833,10 +868,13 @@ class DMRGCI(lib.StreamObject):
         ecore: float,
         tag: str,
         log: Logger,
-    ) -> tuple[float, RootToken]:
+        nroots: int = 1,
+    ) -> tuple[float | np.ndarray, RootToken | list[RootToken]]:
         drv = self._drv
+        energies = [e] if nroots == 1 else [float(x) for x in drv.energies()]
         self._last = {
             "energy": e,
+            "energies": energies,
             "dw": dw,
             "sweeps_done": drv.sweeps_done(),
             "converged": bool(drv.converged()),
@@ -865,12 +903,16 @@ class DMRGCI(lib.StreamObject):
         )
         if e_conv > 0 and not self._last["converged"]:
             log.warn("DMRG did not reach e_conv = %g in %d sweeps", e_conv, self._last["sweeps_done"])
-        return e, RootToken(self._ncall)
+        if nroots == 1:
+            return e, RootToken(self._ncall)
+        for i, (ei, wi) in enumerate(zip(energies, drv.weights(), strict=True)):
+            log.info("DMRG[%s] root %d  E = %.12f  weight %.6g", tag, i, ei, wi)
+        return np.asarray(energies), [RootToken(self._ncall, i) for i in range(len(energies))]
 
     # --------------------------------------------------------------- the MPS out
 
-    def export_state(self) -> Mps:
-        """The converged state as an `Mps`: every site, the centre included, right-canonical.
+    def export_state(self, root: int = 0) -> Mps:
+        """Root ``root`` of the converged state as an `Mps`: every site, the centre included, right-canonical.
 
         mps = solver.export_state()
         mps.save('n2.mps.npz')
@@ -879,7 +921,7 @@ class DMRGCI(lib.StreamObject):
         With ``sym="su2"`` the state comes out as its 2Sz = 2S member, the U(1) MPS the engine
         uncouples it to.
         """
-        return self._stamp(Mps.from_engine(self._session()))
+        return self._stamp(Mps.from_engine(self._session(), root=root))
 
     def _export_isometries(self) -> Mps:
         """The environment isometries as an `Mps` -- sites 1..K-2, no centre, does not measure.
@@ -905,7 +947,12 @@ class DMRGCI(lib.StreamObject):
     #
     # The engine's conventions already are pyscf's make_rdm1s / make_rdm12s, so
     # nothing is reconstructed here. The session measures lazily and caches until
-    # the next compute(), so repeated calls within a macroiteration are free.
+    # the next compute(), so repeated calls within a macroiteration are free, and
+    # it measures every root in the same pass.
+    #
+    # `state` is what kernel() returned: a `RootToken` names its root, the list of
+    # every token of a several-root solve the state average (the engine's averaged
+    # RDMs, with the run's weights), and anything else root 0.
 
     def _session(self) -> Session:
         if self._drv is None:
@@ -914,30 +961,45 @@ class DMRGCI(lib.StreamObject):
             )
         return self._drv
 
+    def _target(self, state: object) -> dict[str, Any]:
+        """The engine's keywords for the state ``state`` names: ``root=``, ``average=True`` or none (root 0)."""
+        if is_token_list(state):
+            k = len(self._session().weights())
+            roots = sorted(t.root for t in state)
+            if roots != list(range(k)):
+                raise ValueError(
+                    "a list of root tokens asks for the state average, which needs every root of the "
+                    "run once: the run has %d roots, the list names %s" % (k, roots)
+                )
+            return {"average": True}
+        if isinstance(state, RootToken) and state.root != 0:
+            return {"root": state.root}
+        return {}
+
     def make_rdm1s(
         self,
-        state: int,  # noqa: ARG002 -- PySCF's signature; the session holds the one state
-        norb: int,  # noqa: ARG002
+        state: RootToken | list[RootToken],
+        norb: int,  # noqa: ARG002 -- PySCF's signature; the session holds the state
         nelec: int | tuple[int, int],  # noqa: ARG002
         **kwargs: Any,
     ) -> tuple[np.ndarray, np.ndarray]:
         """``(dm1a, dm1b)``, ``dm1[p,q] = <a^+_q a_p>``, in the caller's orbital order."""
-        return self._session().make_rdm1()
+        return self._session().make_rdm1(**self._target(state))
 
     def make_rdm1(
         self,
-        state: int,  # noqa: ARG002 -- PySCF's signature; the session holds the one state
-        norb: int,  # noqa: ARG002
+        state: RootToken | list[RootToken],
+        norb: int,  # noqa: ARG002 -- PySCF's signature; the session holds the state
         nelec: int | tuple[int, int],  # noqa: ARG002
         **kwargs: Any,
     ) -> np.ndarray:
         """Spin-traced 1-RDM ``dm1a + dm1b``, in the caller's orbital order."""
-        return self._session().make_rdm1(spin_traced=True)
+        return self._session().make_rdm1(spin_traced=True, **self._target(state))
 
     def make_rdm12s(
         self,
-        state: int,  # noqa: ARG002 -- PySCF's signature; the session holds the one state
-        norb: int,  # noqa: ARG002
+        state: RootToken | list[RootToken],
+        norb: int,  # noqa: ARG002 -- PySCF's signature; the session holds the state
         nelec: int | tuple[int, int],  # noqa: ARG002
         **kwargs: Any,
     ) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]]:
@@ -949,12 +1011,13 @@ class DMRGCI(lib.StreamObject):
         2-tuple / 3-tuple shapes: umc1step.py:319 indexes ``casdm1[0]``.
         """
         drv = self._session()
-        return drv.make_rdm1(), drv.make_rdm2()
+        which = self._target(state)
+        return drv.make_rdm1(**which), drv.make_rdm2(**which)
 
     def make_rdm12(
         self,
-        state: int,  # noqa: ARG002 -- PySCF's signature; the session holds the one state
-        norb: int,  # noqa: ARG002
+        state: RootToken | list[RootToken],
+        norb: int,  # noqa: ARG002 -- PySCF's signature; the session holds the state
         nelec: int | tuple[int, int],  # noqa: ARG002
         **kwargs: Any,
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -964,10 +1027,19 @@ class DMRGCI(lib.StreamObject):
         last term being ``dm2ba[p,q,r,s] = <a^+_pb a^+_ra a_sa a_qb> = dm2ab[r,s,p,q]``.
         """
         drv = self._session()
-        return drv.make_rdm1(spin_traced=True), drv.make_rdm2(spin_traced=True)
+        which = self._target(state)
+        return drv.make_rdm1(spin_traced=True, **which), drv.make_rdm2(spin_traced=True, **which)
 
-    def spin_square(self, civec: int, norb: int, nelec: int | tuple[int, int]) -> tuple[float, float]:  # noqa: ARG002
-        """``(<S^2>, 2S+1)`` measured on the retained MPS.
+    def spin_square(
+        self,
+        civec: RootToken | list[RootToken],
+        norb: int,  # noqa: ARG002 -- PySCF's signature; the session holds the state
+        nelec: int | tuple[int, int],  # noqa: ARG002
+    ) -> tuple[float, float]:
+        """``(<S^2>, 2S+1)`` measured on the retained MPS, of the root ``civec`` names.
+
+        The list of every root's token gives the weighted averages of both, as PySCF's
+        state-average wrapper does.
 
         A real spin-contamination diagnostic, not dmrgscf's exact ``S(S+1)``: the
         engine is SZ, so ⟨S²⟩ is measured. ``CASCI``/``CASSCF`` call this and print
@@ -979,8 +1051,17 @@ class DMRGCI(lib.StreamObject):
         if not self.want_s2:
             raise NotImplementedError("<S^2> measurement disabled (want_s2 = False)")
         drv = self._session()
+        which = self._target(civec)
+        if which.get("average"):
+            w = np.asarray(drv.weights())
+            per = [self._spin_square_root(drv, {"root": i} if i else {}) for i in range(len(w))]
+            return float(np.dot(w, [p[0] for p in per])), float(np.dot(w, [p[1] for p in per]))
+        return self._spin_square_root(drv, which)
+
+    def _spin_square_root(self, drv: Session, which: dict[str, Any]) -> tuple[float, float]:
+        """``(<S^2>, 2S+1)`` of one root (``which``: ``root=`` or none for root 0)."""
         # ab_ovlp is in the caller's orbital order, as the engine takes it
-        ss = drv.measure_s2() if self.ab_ovlp is None else drv.measure_s2(ab_ovlp=_c(self.ab_ovlp))
+        ss = drv.measure_s2(**which) if self.ab_ovlp is None else drv.measure_s2(ab_ovlp=_c(self.ab_ovlp), **which)
         s = 0.5 * (np.sqrt(1.0 + 4.0 * ss) - 1.0)
         return ss, 2.0 * s + 1.0
 

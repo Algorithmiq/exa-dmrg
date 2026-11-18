@@ -62,11 +62,11 @@ imported.
 |---|---|
 | 8 required members callable — `kernel`, `approx_kernel`, `make_rdm12`, `make_rdm12s`, `make_rdm1`, `make_rdm1s`, `spin_square`, `dump_flags` | OK |
 | 11 forbidden members **absent** — `absorb_h1e`, `contract_2e`, `pspace_size`, `transform_ci_for_orbital_rotation`, `large_ci`, `states_large_ci`, `states_transform_ci_for_orbital_rotation`, `trans_rdm1`, `trans_rdm12`, `make_rdm123`, `nevpt_intermediate` | OK |
-| 8 attributes exist **and predate the `_keys` freeze** — `mol`, `orbsym`, `nroots`, `converged`, `spin`, `conv_tol`, `max_cycle`, `lindep` | OK |
+| 9 attributes exist **and predate the `_keys` freeze** — `mol`, `orbsym`, `nroots`, `weights`, `converged`, `spin`, `conv_tol`, `max_cycle`, `lindep` | OK |
 | both `approx_kernel` call shapes bind (with and without `ecore`/`tol`/`max_memory`) | OK |
 | `kernel` binds `verbose=<Logger>`, `max_memory=`, `ecore=` | OK |
 | `lib.StreamObject.check_sanity()` silent after PySCF writes `orbsym`/`mol` | OK |
-| `nroots > 1` raises `NotImplementedError` — from both entry points, **before** the engine import | OK |
+| `nroots > 1` passes every guard, as the attribute and as the `nroots` keyword, from both entry points | OK |
 | RDM access with no retained MPS raises a clear `RuntimeError` (all five accessors) | OK |
 | `want_s2 = False` raises `NotImplementedError`, which is the documented opt-out PySCF catches | OK |
 | restricted ERI unpacked via `restore(1)`; unrestricted blocks passed through untouched; packed blocks on the UHF path rejected; wrong block counts rejected | OK |
@@ -245,7 +245,8 @@ All by design:
 
 | dmrgscf feature | status | why |
 |---|---|---|
-| `nroots > 1`, `weights`, state-average, state-specific | raises | single-root engine |
+| `nroots > 1`, `weights`, state-average | supported | up to 10 roots of one sector, state-averaged (`tests/python/test_state_average.py`) |
+| state-specific | not state-specific | `state_specific_` runs `state + 1` roots state-averaged and keeps root `state` |
 | point-group symmetry (`orbsym`, `wfnsym`, `irrep`) | ignored, warned | no irrep gate in compop |
 | 3-/4-RDMs, `trans_rdm12`, NEVPT2 | unsupported | not in the engine; omitting `nevpt_intermediate` is what makes `mrpt.NEVPT(mc)` unavailable |
 | in-process MPS restart | supported, opt-in | `DMRGCI.mps_restart`; reuses the retained chain across CASSCF macroiterations |

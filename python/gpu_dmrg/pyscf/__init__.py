@@ -26,6 +26,10 @@ swaps in Block/StackBlock. This package is the interface and nothing else: the
     mc.fcisolver = DMRGCI(mol, max_bond=1000)
     mc.kernel()
 
+    # several roots: state-averaged CASSCF, the roots solved in one state-averaged DMRG run
+    mc = DMRGSCF(mf, 8, 8, max_bond=1000).state_average_([0.5, 0.5])
+    mc.kernel()                                  # mc.e_states: the root energies
+
 The solver runs the engine **in-process** — it imports ``_compop`` on the first
 ``kernel()`` call and keeps the converged MPS alive in the session, so the RDMs and
 ⟨S²⟩ that PySCF asks for afterwards are measured against the state that produced the
@@ -38,10 +42,12 @@ There is no CPU-DMRG fallback.
 Limitations, all deliberate:
 
 ===============================================  ==================================
-``nroots > 1``, ``state_average_``,              unsupported (single-root engine).
-``state_specific_``                              But ``state_average_mix_`` with one
-                                                 root per solver *does* work — see
-                                                 ``test_multistate_boundary.py``
+``nroots > 1``, ``state_average_``,              up to 10 roots of one sector in one
+``state_average_mix_``                           state-averaged run; each solver of
+                                                 ``state_average_mix_`` runs its own
+``state_specific_``                              no state-specific DMRG: PySCF asks
+                                                 for state+1 roots, which run
+                                                 state-averaged, and keeps root state
 ``fci.addons.fix_spin_``                         rejected — it injects a
                                                  ``contract_2e`` and asks for an S²
                                                  penalty the engine cannot apply

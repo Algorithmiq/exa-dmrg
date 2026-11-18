@@ -47,8 +47,8 @@ def _install(mc: CASObject, mol: Mole, max_bond: int, e_conv: float, **kwargs: A
         mc.chkfile = path
 
     # the same exports on the CAS object, solver looked up per call rather than bound here
-    def export_state() -> Mps:
-        return mc.fcisolver.export_state()
+    def export_state(root: int = 0) -> Mps:
+        return mc.fcisolver.export_state(root)
 
     def export_isometries() -> Mps:
         return mc.fcisolver._export_isometries()

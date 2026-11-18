@@ -70,7 +70,7 @@ FORBIDDEN = (
 
 # Attributes PySCF writes onto the installed solver. Each must exist *before* the _keys
 # freeze in __init__, or lib.StreamObject.check_sanity() warns on every run.
-PYSCF_WRITES = ("mol", "orbsym", "nroots", "converged", "spin", "conv_tol", "max_cycle", "lindep")
+PYSCF_WRITES = ("mol", "orbsym", "nroots", "weights", "converged", "spin", "conv_tol", "max_cycle", "lindep")
 
 NORB = 4
 
@@ -218,18 +218,20 @@ class SignatureBinding(unittest.TestCase):
 
 class Guards(unittest.TestCase):
     """Unsupported requests must raise, before anything expensive and before the engine is
-    even imported. Silently returning the ground state for `nroots=4` would be worse than
-    failing, because PySCF would go on to use it."""
+    even imported."""
 
-    def test_nroots_guard_raises_without_touching_the_engine(self):
+    def test_several_roots_pass_the_guards(self):
+        """Several roots are the engine's: `nroots` as the attribute and as the keyword
+        `mcscf.state_average_` passes gets past every guard to the integrals (None here)."""
         sol = DMRGCI()
         sol.nroots = 4
-        # Integrals are None on purpose: if this raised anything but NotImplementedError,
-        # the guard would not be the first thing kernel() does.
-        with self.assertRaises(NotImplementedError):
-            sol.kernel(None, None, NORB, (2, 2))
-        with self.assertRaises(NotImplementedError):
-            sol.approx_kernel(None, None, NORB, (2, 2))
+        for call in (sol.kernel, sol.approx_kernel):
+            with self.assertRaises(Exception) as caught:
+                call(None, None, NORB, (2, 2))
+            self.assertNotIsInstance(caught.exception, NotImplementedError)
+        with self.assertRaises(Exception) as caught:
+            DMRGCI().kernel(None, None, NORB, (2, 2), nroots=3)
+        self.assertNotIsInstance(caught.exception, NotImplementedError)
 
     def test_one_orbital_active_space_is_rejected_before_the_engine(self):
         """A one-orbital active space has no bond, and the engine does not fail on it: it
