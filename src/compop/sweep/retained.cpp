@@ -18,4 +18,8 @@ bool RetainedKey::operator==(const RetainedKey& o) const {
            && order_key(order) == order_key(o.order);
 }
 
+bool session_is_su2(const RetainedState& st) {
+    return st.sym == SymMode::SU2;
+}
+
 } // namespace compop

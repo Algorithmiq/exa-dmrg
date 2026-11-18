@@ -68,18 +68,26 @@ public:
     // Builds the next bond's Hamiltonian, carried to its build, and predicts onto it.
     DotBlockVec predict(int b, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) override;
     BlockC edge_isometry(bool sys) const override;
+    std::vector<BlockC>& isometries(bool sys) override { return sys ? CL : CR; }
+    void save_block(bool sys, int k) override;
+    void free_block(bool sys, int k) override;
 
     // The Davidson threshold of the solves.
+    void begin_sweep(double dav_rtol, double /*lam*/, int /*seed*/) override { rtol_ = dav_rtol; }
     void set_rtol(double rtol) { rtol_ = rtol; }
-    // The bond's Hamiltonian, from its build until the next one.
-    const SU2Heff& heff() const { return *cur_; }
     // The sweep turns around: no Hamiltonian is carried over.
-    void drop_carry() { next_.reset(); }
+    void begin_half() override { next_.reset(); }
     // The bond's Hamiltonian goes once the bond is done.
-    void end_bond() { cur_.reset(); }
+    void end_bond() override { cur_.reset(); }
+    int last_iterations() const override { return iters_; }
+    // No device memory is predicted.
+    const MemForecast& forecast() const override { return forecast_; }
     // The energy of the guess g at the bond after b (fwd: b+1) with the host Hamiltonian; out of
     // core it reloads the blocks it reads.
-    double guess_energy(int b, bool fwd, const DotBlockVec& g);
+    double guess_energy(int b, bool fwd, const DotBlockVec& g) override;
+
+    // The bond's Hamiltonian, from its build until the end of the bond.
+    const SU2Heff& heff() const { return *cur_; }
 
     // The chain.
     RenormBlock& ensure_l(int k);
@@ -120,6 +128,8 @@ private:
     bool gpu_, dense_, verbose_, device_forming_;
     const Distribution& dist_;
     double rtol_ = 1e-7;
+    int iters_ = 0;
+    MemForecast forecast_;
     RenormBlock vac_;
     std::unique_ptr<SU2Heff> cur_, next_;
 };

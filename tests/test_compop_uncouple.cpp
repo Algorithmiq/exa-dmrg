@@ -29,7 +29,8 @@
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/state/mps.hpp"
 #include "compop/state/uncouple_su2.hpp"
-#include "compop/sweep/sweep_su2.hpp"
+#include "compop/sweep/driver.hpp"
+#include "compop/sweep/retained.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
@@ -339,11 +340,9 @@ void uncoupled_state(const FCIDUMP& fd, int n_elec, int two_s, const char* label
     const double e_u1 = u1.compute(64, 4);
     const state::Mps a = u1.export_state();
     RetainedState st;
-    SU2SweepOptions so;
-    so.max_bond = 64;
-    so.n_sweeps = 4;
-    so.keep = &st;
-    const double e_su2 = run_dmrg_su2(fd, n_elec, two_s, so).energy;
+    RunOptions so;
+    so.sym = SymMode::SU2;
+    const double e_su2 = run_dmrg(fd, n_elec, two_s, 64, 4, so, &st).energy;
     const state::Mps b = state::uncouple(state::from_retained(st, {}, state::Part::State), two_s);
     state::validate(b);
     const auto ca = state::to_chain(std::make_shared<const state::Mps>(a));
@@ -402,11 +401,9 @@ int main(int argc, char** argv) {
     {
         const FCIDUMP n2 = read_fcidump(argv[2]);
         RetainedState st;
-        SU2SweepOptions so;
-        so.max_bond = 6;
-        so.n_sweeps = 2;
-        so.keep = &st;
-        run_dmrg_su2(n2, n2.nelec, 0, so);
+        RunOptions so;
+        so.sym = SymMode::SU2;
+        run_dmrg(n2, n2.nelec, 0, 6, 2, so, &st);
         int nb = 0, n = 0;
         for (const std::vector<RenormBlock>* side : {&st.Lblk, &st.Rblk})
             for (const RenormBlock& X : *side) {

@@ -463,6 +463,20 @@ void Su2Ops::free_r(int k) {
         R[static_cast<std::size_t>(k)] = RenormBlock();
 }
 
+void Su2Ops::save_block(bool sys, int k) {
+    if (sys)
+        save_l(k);
+    else
+        save_r(k);
+}
+
+void Su2Ops::free_block(bool sys, int k) {
+    if (sys)
+        free_l(k);
+    else
+        free_r(k);
+}
+
 SU2Heff Su2Ops::build_heff(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) const {
     CProfScope _t("su2/build_heff");
     return build_heff_su2(Lb, c1, Rb, c2, ints_, target_, device_forming_, dist_);
@@ -544,6 +558,7 @@ void Su2Ops::shape_of(int b, const DotBlockVec& /*psi*/, BondBases& s) {
 }
 
 void Su2Ops::build(int b, int /*grow_dir*/, BondBases& s) {
+    mem_ledger_phase(MemPhase::Matvec);
     // The next bond's Hamiltonian, built for the prediction of its guess, reads the same two blocks:
     // it is taken over instead of built again.
     cur_ = std::move(next_);
@@ -580,7 +595,9 @@ double Su2Ops::solve(int /*b*/, DotBlockVec& psi) {
                           "device-formed — rerun on the host (gpu=False)";
     so.device_scope = "su2/solve/davidson";
     so.host_scope = "su2/solve/davidson-host";
-    return bond_solve(mv, diag, psi, dist_, so).energy + ecore_;
+    const BondSolveResult solved = bond_solve(mv, diag, psi, dist_, so);
+    iters_ = solved.iterations;
+    return solved.energy + ecore_;
 }
 
 BlockC
@@ -589,7 +606,8 @@ Su2Ops::decimate(int /*b*/, bool sys, const DotBlockVec& psi, const BondBases& s
 }
 
 // Out of core the source block is on the pager: it leaves host memory as soon as the device holds
-// its operators, so it and the grown block do not coexist on the host.
+// its operators, so it and the grown block do not coexist on the host. The caller writes the grown
+// block through (save_block).
 void Su2Ops::grow(int b, bool sys, const BlockC& C) {
     std::vector<int> orbs;
     if (sys) {
@@ -599,7 +617,6 @@ void Su2Ops::grow(int b, bool sys, const BlockC& C) {
         L[static_cast<std::size_t>(b)] = std::move(Y);
         if (&C != &CL[static_cast<std::size_t>(b)])
             CL[static_cast<std::size_t>(b)] = C;
-        save_l(b);
     }
     else {
         for (int q = b + 1; q < K_; ++q)
@@ -608,7 +625,6 @@ void Su2Ops::grow(int b, bool sys, const BlockC& C) {
         R[static_cast<std::size_t>(b + 1)] = std::move(Y);
         if (&C != &CR[static_cast<std::size_t>(b + 1)])
             CR[static_cast<std::size_t>(b + 1)] = C;
-        save_r(b + 1);
     }
 }
 

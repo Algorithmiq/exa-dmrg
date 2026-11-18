@@ -15,9 +15,11 @@
 #include "compop/core/explicit_su2.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/symmetry.hpp"
+#include "compop/measure/rdm12.hpp"
+#include "compop/measure/spin_entropy.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/state/uncouple_su2.hpp"
-#include "compop/sweep/sweep_su2.hpp"
+#include "compop/sweep/driver.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
@@ -122,11 +124,15 @@ void observables_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
     sess.compute(M, 4);
     const double s2_u1 = sess.measure_s2();
     const std::vector<double> ent_u1 = sess.orbital_entropy(), sent_u1 = sess.spin_orbital_entropy();
-    SU2SweepOptions so;
-    so.max_bond = M;
-    so.n_sweeps = 2;
-    so.measure_observables = true;
-    const SU2SweepResult r = run_dmrg_su2(fd, fd.nelec, two_s, so);
+    // the SU(2) run's measurement pass hands every bond's Abelian view to the observables
+    RunOptions so = o;
+    so.sym = SymMode::SU2;
+    SpinEntropy meas(fd.norb);
+    BondVisitor visit;
+    visit.add(meas);
+    run_dmrg(fd, fd.nelec, two_s, M, 2, so, nullptr, &visit);
+    meas.finish();
+    const Measurements& r = meas.result();
     const double S = 0.5 * two_s;
     double de = 0.0, dse = 0.0;
     for (int i = 0; i < fd.norb; ++i)
@@ -152,11 +158,23 @@ void rdms_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
     Session sess(fd, fd.nelec, two_s, o);
     const double e1 = sess.compute(M, 4);
     const RdmResults& r1 = sess.rdms();
-    SU2SweepOptions so;
-    so.max_bond = M;
-    so.n_sweeps = 2;
-    so.measure_rdm = true;
-    const SU2SweepResult r2 = run_dmrg_su2(fd, fd.nelec, two_s, so);
+    // The SU(2) run with its measurement pass: the RDMs of the M = S component.
+    struct Su2Rdms {
+        double energy;
+        RdmResults rdm;
+    };
+    auto su2_rdms = [&](bool gpu) {
+        RunOptions so = o;
+        so.sym = SymMode::SU2;
+        so.gpu = gpu;
+        Rdm12 rdm(fd.norb, gpu);
+        BondVisitor visit;
+        visit.add(rdm);
+        const double e = run_dmrg(fd, fd.nelec, two_s, M, 2, so, nullptr, &visit).energy;
+        rdm.finish();
+        return Su2Rdms{e, std::move(rdm.result())};
+    };
+    const Su2Rdms r2 = su2_rdms(false);
     CHECK(r2.rdm.valid());
     const int K = fd.norb;
     const double d1a = maxabs(r1.dm1a, r2.rdm.dm1a), d1b = maxabs(r1.dm1b, r2.rdm.dm1b);
@@ -201,9 +219,7 @@ void rdms_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
     // The same RDMs with the bond solve, the grow and the grouped sandwich on the device (a device
     // run's measurement pass) — skipped without one.
     if (gpu_available()) {
-        SU2SweepOptions sg = so;
-        sg.gpu = true;
-        const SU2SweepResult rg = run_dmrg_su2(fd, fd.nelec, two_s, sg);
+        const Su2Rdms rg = su2_rdms(true);
         CHECK(rg.rdm.valid());
         const double g1 = std::fmax(maxabs(rg.rdm.dm1a, r2.rdm.dm1a), maxabs(rg.rdm.dm1b, r2.rdm.dm1b));
         const double g2 = std::fmax(maxabs(rg.rdm.dm2aa, r2.rdm.dm2aa),

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,6 +15,7 @@
 #include "compop/matvec/executor.hpp" // gpu_comp_take_key_flops
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
+#include "compop/util/cprof.hpp"
 #include "compop/util/malloc_compat.hpp"
 #include "compop/util/rssmark.hpp"
 
@@ -50,43 +52,33 @@ void cost_dump_bond(int sweep, char dir, int b) {
 } // namespace
 
 BondStep::BondStep(const BondStepConfig& cfg,
-                   U1Ops& ops,
-                   ChainStore& store,
-                   ConvergenceMonitor& conv,
-                   const Checkpointer& ckpt,
+                   const BondRules& rules,
+                   SymmetryOps& ops,
+                   SweepRun& run,
+                   ChainStore* store,
+                   const Checkpointer* ckpt,
                    SweepTimers& tim,
-                   RunResult& res,
-                   const BondVisitor* measure)
+                   RunResult* res,
+                   const BondVisitor* measure,
+                   const BondTest& test)
     : cfg_(cfg),
+      rules_(rules),
       ops_(ops),
+      run_(run),
       store_(store),
-      conv_(conv),
       ckpt_(ckpt),
       tim_(tim),
       res_(res),
       measure_(measure),
+      test_(test),
       frozen_(measure != nullptr),
-      use_ooc_(store.ooc_on()),
+      use_ooc_(store && store->ooc_on()),
       rss_trace_(std::getenv("COMPOP_RSS_TRACE") && cfg.root) {}
 
-void BondStep::free_block(char side, int i) {
-    if (side == 'L')
-        store_.free_l(i);
-    else
-        store_.free_r(i);
-}
-
-void BondStep::save_block(char side, int i) {
-    if (side == 'L')
-        store_.save_l(i);
-    else
-        store_.save_r(i);
-}
-
-BlockC BondStep::load_isometry(char side, int i) {
+BlockC BondStep::load_isometry(bool sys, int i) {
     if (use_ooc_)
-        return side == 'L' ? store_.load_cs(i) : store_.load_ce(i);
-    return isometries(side)[i];
+        return sys ? store_->load_cs(i) : store_->load_ce(i);
+    return ops_.isometries(sys)[static_cast<std::size_t>(i)];
 }
 
 BondStep::Snap BondStep::snap() const {
@@ -96,8 +88,8 @@ BondStep::Snap BondStep::snap() const {
             tim_.decimate,
             tim_.grow,
             tim_.predict,
-            store_.save_wait_s(),
-            store_.load_wait_s(),
+            store_ ? store_->save_wait_s() : 0.0,
+            store_ ? store_->load_wait_s() : 0.0,
             tim_.measure};
 }
 
@@ -159,14 +151,17 @@ void BondStep::half(const Mirror& m, int sweep, bool measuring, double lam) {
     ops_.begin_half(); // the block chain starts fresh each half (the seed block is not GPU-grown)
     for (int b = m.first(); !m.done(b); b = m.next(b))
         bond(m, b);
-    // The last grown block is a full block a following half never reads (it loads the blocks
-    // before it); freeing it also avoids holding two of them across the turn. The next half's
-    // first read is prefetched.
-    free_block(m.side(), m.grown(m.last()));
-    const Mirror back = m.reverse();
-    if (use_ooc_ && sweep + 1 < cfg_.n_sweeps && back.has_other(back.first()))
-        store_.ooc->prefetch(back.other_side(), back.other(back.first()));
-    ckpt_.half_done(m.fwd(), store_);
+    if (store_) {
+        // The last grown block is a full block a following half never reads (it loads the blocks
+        // before it); freeing it also avoids holding two of them across the turn. The next half's
+        // first read is prefetched.
+        ops_.free_block(m.fwd(), m.grown(m.last()));
+        const Mirror back = m.reverse();
+        if (use_ooc_ && sweep + 1 < cfg_.n_sweeps && back.has_other(back.first()))
+            store_->ooc->prefetch(back.other_side(), back.other(back.first()));
+    }
+    if (ckpt_)
+        ckpt_->half_done(m.fwd(), *store_);
 }
 
 void BondStep::bond(const Mirror& m, int b) {
@@ -175,6 +170,7 @@ void BondStep::bond(const Mirror& m, int b) {
     const bool prof = cfg_.prof;
     bond_dw_ = std::numeric_limits<double>::quiet_NaN(); // set by this bond's decimation
     trace_bond_mark(sweep_, fwd, b);
+    run_.begin_bond(m, b);
     rss_set_bond(b);
     mem_ledger_end_bond();
     ops_.begin_bond();
@@ -184,29 +180,32 @@ void BondStep::bond(const Mirror& m, int b) {
     // OOC: reload this bond's cross-sweep warm start from disk — skipped when the White prediction
     // overwrites it anyway. A frozen half seeds only its FIRST bond from the store (the retained
     // Ψ); every later bond must receive the transported state (guarded in ops.shape_of).
-    if (pred_.empty() && (!frozen_ || b == m.first()))
-        store_.load_warm(fwd, b);
+    if (store_ && pred_.empty() && (!frozen_ || b == m.first()))
+        store_->load_warm(fwd, b);
     // Prefetch the NEXT bond's opposite block BEFORE this bond's solve — the load overlaps the full
     // bond. This bond's own opposite block was queued at the previous bond, so FIFO keeps it first.
     if (use_ooc_ && m.has_other(m.next(b)))
-        store_.ooc->prefetch(m.other_side(), m.other(m.next(b)));
-    // The warm start of the bond in this direction: the guess in, the converged state out.
-    DotBlockVec& psi = store_.warm(fwd)[b];
+        store_->ooc->prefetch(m.other_side(), m.other(m.next(b)));
+    // The warm start of the bond in this direction: the guess in, the converged state out. Without
+    // a warm-start store the guess is the prediction or nothing.
+    DotBlockVec& psi = store_ ? store_->warm(fwd)[b] : psi_;
     if (!pred_.empty())
         psi = pred_; // prediction beats stale guess
-    if (store_.ab_off()) {
+    else if (!store_)
+        psi = DotBlockVec();
+    if (store_ && store_->ab_off()) {
         // Hydrate the bond's A/B unless the device stash covers them: the just-grown side keeps its
         // stubs — every consumer (the matvec plan, the P/Q forming, the next grow's projection)
         // reads the resident device copies, which is the offload's RAM saving. The opposite side
         // has no live stash and is hydrated per bond (a bounded transient, freed after the solve).
         RssPhase _h("hydrate");
         const bool cov = ops_.stash_covers(m.source(b));
-        store_.hydrate_ab_bond(b >= 1 ? &store_.ensure_l(b - 1) : nullptr,
-                               b - 1,
-                               fwd && cov,
-                               b <= cfg_.K - 3 ? &store_.ensure_r(b + 2) : nullptr,
-                               b + 2,
-                               !fwd && cov);
+        store_->hydrate_ab_bond(b >= 1 ? &store_->ensure_l(b - 1) : nullptr,
+                                b - 1,
+                                fwd && cov,
+                                b <= cfg_.K - 3 ? &store_->ensure_r(b + 2) : nullptr,
+                                b + 2,
+                                !fwd && cov);
     }
     BondBases bases;
     if (frozen_) {
@@ -219,21 +218,26 @@ void BondStep::bond(const Mirror& m, int b) {
         bond_e_ = eb;
         if (cfg_.debug && cfg_.root)
             std::fprintf(stderr, "  [E] %c s=%d b=%d eb=%.10f\n", m.tag(), sweep_, b, eb);
-        conv_.bond(eb);
+        run_.bond_energy(m, b, eb, psi);
     }
     ops_.release();
     // The opposite block was only needed by the solve. Measuring: it stays live for the visit,
     // which frees it.
     if (!measuring_ && m.has_other(b))
-        free_block(m.other_side(), m.other(b));
-    if (m.grows(b)) {
+        ops_.free_block(!fwd, m.other(b));
+    const bool decimates = rules_.decimate_at_ends || m.grows(b);
+    if (decimates) {
+        std::optional<CProfScope> dg;
+        if (rules_.decimate_grow_scope)
+            dg.emplace(rules_.decimate_grow_scope);
         double t0 = prof ? now() : 0;
         rss_phase_push("decimate");
         mem_ledger_phase(MemPhase::Decimate);
-        BlockC& C = isometries(m.side())[m.grown(b)];
+        BlockC& C = ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))];
         C = ops_.decimate(b, fwd, psi, bases, cfg_.max_bond, &bond_dw_, lam_);
         sweep_dw_ = std::max(sweep_dw_, bond_dw_);
-        res_.states_kept = std::max(res_.states_kept, C.keptDim);
+        if (res_)
+            res_->states_kept = std::max(res_->states_kept, C.keptDim);
         rss_phase_pop();
         if (prof) {
             tim_.decimate += now() - t0;
@@ -262,10 +266,10 @@ void BondStep::bond(const Mirror& m, int b) {
             std::fprintf(stderr,
                          "    [debug] ooc b=%d ready=%zu pending-saves=%zu\n",
                          b,
-                         store_.ooc->ready_count(),
-                         store_.ooc->pending_saves());
-        save_block(m.side(), m.grown(b));  // OOC: persist the grown block (carried into the next bond)
-        free_block(m.side(), m.source(b)); // its source is done this sweep (on disk)
+                         store_->ooc->ready_count(),
+                         store_->ooc->pending_saves());
+        ops_.save_block(fwd, m.grown(b));  // persist the grown block (carried into the next bond)
+        ops_.free_block(fwd, m.source(b)); // its source is done this sweep (on disk)
         rss_phase_pop();
     }
     else if (measuring_) {
@@ -275,18 +279,19 @@ void BondStep::bond(const Mirror& m, int b) {
     rss_phase_push("predict");
     mem_ledger_phase(MemPhase::Predict);
     // White's wavefunction transformation: project the converged Ψ into the next bond's basis as a
-    // near-exact Davidson guess (harmless if wrong — the Davidson reconverges). The untruncated
-    // chain ends use the identity isometry, for the optimizer too: skipping them would leave the
-    // next solve to a stale cross-sweep guess whose sector layout the re-grown opposite side no
-    // longer matches — match_structure then zeroes it and the Davidson starts from noise, which can
-    // converge to a stable wrong fixed point that poisons the edge decimation.
-    if (b == m.last()) {
+    // near-exact Davidson guess (harmless if wrong — the Davidson reconverges).
+    if (b == m.last() || !rules_.predict) {
         pred_ = DotBlockVec(); // the half ends here
     }
-    else {
-        const BlockC fresh = m.grows(b) ? isometries(m.side())[m.grown(b)] : ops_.edge_isometry(fwd);
-        const BlockC far =
-            m.other_untruncated(b) ? ops_.edge_isometry(!fwd) : load_isometry(m.other_side(), m.other(b));
+    else if (rules_.edge_prediction) {
+        // The untruncated chain ends use the identity isometry, for the optimizer too: skipping them
+        // would leave the next solve to a stale cross-sweep guess whose sector layout the re-grown
+        // opposite side no longer matches — match_structure then zeroes it and the Davidson starts
+        // from noise, which can converge to a stable wrong fixed point that poisons the edge
+        // decimation.
+        const BlockC fresh =
+            m.grows(b) ? ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))] : ops_.edge_isometry(fwd);
+        const BlockC far = m.other_untruncated(b) ? ops_.edge_isometry(!fwd) : load_isometry(!fwd, m.other(b));
         const BlockC& cs = fwd ? fresh : far;
         const BlockC& ce = fwd ? far : fresh;
         pred_ = ops_.predict(b, fwd, psi, cs, ce);
@@ -303,39 +308,96 @@ void BondStep::bond(const Mirror& m, int b) {
                          ce.empty() ? 1 : 0,
                          norm(psi));
     }
+    else {
+        // No prediction through an untruncated chain-end block or an isometry the chain lacks.
+        const BlockC& fresh = ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))];
+        const BlockC& far = ops_.isometries(!fwd)[static_cast<std::size_t>(m.other(b))];
+        if (!far.empty() && !m.other_untruncated(b))
+            pred_ = ops_.predict(b, fwd, psi, fwd ? fresh : far, fwd ? far : fresh);
+        else
+            pred_ = DotBlockVec();
+    }
     if (prof)
         tim_.predict += now() - tp0;
     rss_phase_pop();
+    if (test_.check_prediction && !pred_.empty()) { // the guess this bond made for the next one
+        const double q = ops_.guess_energy(b, fwd, pred_);
+        *test_.prediction_error = std::max(*test_.prediction_error, std::fabs(q - bond_e_));
+        if (cfg_.verbose)
+            std::fprintf(stderr,
+                         "[su2]   guess: norm² %.12f  Rayleigh %.12f  (bond E %.12f)\n",
+                         dot(pred_, pred_),
+                         q,
+                         bond_e_);
+    }
     rss_peaks_line(b);
-    if (m.grows(b)) { // OOC: persist the fresh isometry (the opposite half's prediction reloads it)
-        if (fwd)
-            store_.save_free_cs(m.grown(b));
-        else
-            store_.save_free_ce(m.grown(b));
+    if (store_) {
+        if (m.grows(b)) { // OOC: persist the fresh isometry (the opposite half's prediction reloads it)
+            if (fwd)
+                store_->save_free_cs(m.grown(b));
+            else
+                store_->save_free_ce(m.grown(b));
+        }
+        // Half hand-off: the opposite half that follows STARTS at this bond with unchanged bases,
+        // so the converged (frozen: transported) Ψ is its exact seed; its cross-sweep warm start is
+        // a full sweep staler and its sector layout no longer matches after this half's re-grows.
+        if (b == m.last()) {
+            if (use_ooc_)
+                store_->save_guess(fwd ? "Gb" : "Gf", b, psi);
+            else
+                store_->warm(!fwd)[static_cast<std::size_t>(b)] = psi;
+        }
+        store_->save_free_warm(fwd, b); // OOC: persist this bond's converged warm start, free RAM
     }
-    // Half hand-off: the opposite half that follows STARTS at this bond with unchanged bases, so
-    // the converged (frozen: transported) Ψ is its exact seed; its cross-sweep warm start is a full
-    // sweep staler and its sector layout no longer matches after this half's re-grows.
-    if (b == m.last()) {
-        if (use_ooc_)
-            store_.save_guess(fwd ? "Gb" : "Gf", b, psi);
-        else
-            store_.warm(!fwd)[b] = psi;
-    }
-    store_.save_free_warm(fwd, b); // OOC: persist this bond's converged warm start, free RAM
     // Per-bond trim: the bond's freed transients (OOC deserialization, downloads, plan build) would
     // otherwise be retained by the glibc arena and stack into a host peak that dwarfs the live set.
     arrival_mark(kArrSave);
     malloc_trim_if_supported();
     arrival_mark(kArrTrim);
     cost_dump_bond(sweep_, m.tag(), b);
-    store_.drop(m.other_side(), m.other(b));
+    if (store_)
+        store_->drop(m.other_side(), m.other(b));
     if (cfg_.use_gpu && cfg_.per_bond)
         std::fprintf(stderr,
                      "  [mem-forecast] b=%d predicted/measured GiB: %s\n",
                      b,
                      mem_forecast_line(ops_.forecast(), MemPhase::Hydrate, MemPhase::Grow).c_str());
     bond_line(m.tag(), b, bsnap);
+    run_.end_bond(m, b, bond_e_, bond_dw_);
+    ops_.end_bond();
+}
+
+void run_sweeps(BondStep& step,
+                SymmetryOps& ops,
+                SweepRun& run,
+                const NoiseSchedule& noise,
+                int K,
+                int n_sweeps,
+                int dir0,
+                bool frozen,
+                bool measure) {
+    for (int sweep = 0; sweep < n_sweeps; ++sweep) {
+        // Per-sweep Davidson threshold: the leading dav_warm_sweeps sweeps run at the looser
+        // dav_rtol_warm (opt-in; 0 = off), the rest at dav_rtol.
+        const double dav_rtol = (compop_cfg().dav_rtol_warm > 0 && sweep < compop_cfg().dav_warm_sweeps)
+                                    ? compop_cfg().dav_rtol_warm
+                                    : compop_cfg().dav_rtol;
+        run.begin_sweep(sweep);
+        // ONE HALF-SWEEP per iteration, alternating direction (even = forward for a fresh run; dir0
+        // flips a resumed run) — the Block2/Focus sweep-counting convention. Each half visits every
+        // bond once; energy, discarded weight and timings are reported per half, labelled with its
+        // direction. A run may end on EITHER chain end.
+        const bool fwd = ((sweep + dir0) % 2 == 0);
+        // The measurement visit runs only on the run's last sweep (a forward half).
+        const bool measuring = measure && fwd && sweep == n_sweeps - 1;
+        // The perturbative-noise amplitude of THIS sweep (rank-uniform, so the noise mix in the
+        // decimation stays collective); a frozen sweep transports a finished state, never perturbed.
+        const double lam = noise.at(sweep, frozen);
+        ops.begin_sweep(dav_rtol, lam, sweep); // the guess jitter uses the same amplitude
+        step.half(Mirror(fwd, K), sweep, measuring, lam);
+        if (run.end_sweep(sweep, fwd, lam, step.sweep_dw()))
+            break;
+    }
 }
 
 } // namespace compop

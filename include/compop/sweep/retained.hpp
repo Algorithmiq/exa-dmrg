@@ -64,4 +64,8 @@ struct RetainedState {
     RetainedKey key() const { return RetainedKey{K, n_elec, two_sz, sym, uhf, order}; }
 };
 
+// Whether a retained state was produced by a spin-adapted run (its blocks carry (N, 2S) labels
+// and multiplet bases). A cross-mode reuse is refused.
+bool session_is_su2(const RetainedState& st);
+
 } // namespace compop

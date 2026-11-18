@@ -57,8 +57,8 @@
 #include "compop/sweep/ops_u1.hpp"
 #include "compop/sweep/retained.hpp"
 #include "compop/sweep/start_state.hpp"
+#include "compop/sweep/su2_compat.hpp" // the spin-adapted run
 #include "compop/sweep/sweep_prof.hpp"
-#include "compop/sweep/sweep_su2.hpp" // the spin-adapted sweep driver
 #include "compop/sweep/warmup.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp" // compop_cfg_set — publish opts.cfg process-wide at run entry
@@ -322,6 +322,16 @@ double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// A run's side of its sweeps from functions.
+struct SweepRunFns final : SweepRun {
+    std::function<void(int)> begin;
+    std::function<void(double)> energy;
+    std::function<bool(int, bool, double, double)> end;
+    void begin_sweep(int sweep) override { begin(sweep); }
+    void bond_energy(const Mirror & /*m*/, int /*b*/, double e, const DotBlockVec & /*psi*/) override { energy(e); }
+    bool end_sweep(int sweep, bool fwd, double lam, double dw) override { return end(sweep, fwd, lam, dw); }
+};
+
 } // namespace
 
 RunResult run_dmrg(const FCIDUMP &fd,
@@ -331,7 +341,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
                    int n_sweeps,
                    const RunOptions &opts_in,
                    RetainedState *keep,
-                   BondVisitor *measure) {
+                   BondVisitor *measure,
+                   SweepTestOptions *test) {
     const int K = fd.norb;
     const Integrals ints{&fd};
     // Activate the run's MPI communicator (mpi4py handle, or MPI_COMM_WORLD; a
@@ -582,52 +593,35 @@ RunResult run_dmrg(const FCIDUMP &fd,
             std::fprintf(stderr, "[mem-capacity] %s\n", mem_capacity_line(cap).c_str());
     }
     if (sym_mode() == SymMode::SU2) {
-        // The spin-adapted sweep: its own driver over the coupled-basis pieces, with the same
-        // retained-state and measurement contract as the Abelian one (the observables see the
-        // bond objects UNCOUPLED, so the measurement passes are reused verbatim). The bond solve
+        // The spin-adapted run: the shared sweeps and bond step over the coupled-basis pieces, with
+        // its own start, stop, energy and measurement rules (su2_compat.hpp). The observables see
+        // the bond objects UNCOUPLED, so the measurement passes are reused verbatim. The bond solve
         // and the grow run on the device when asked (the Abelian executor and fused projection on
         // the spin-adapted plan and recipe); above one rank the terms are distributed over
         // replicated blocks; out-of-core paging holds the bond's working set only.
         cprof_set_enabled(prof); // the phase buckets the spin-adapted sweep reports
         prof_set_level(root ? profiling : 0);
-        SU2SweepOptions so;
-        so.max_bond = max_bond;
-        so.n_sweeps = n_sweeps;
-        so.e_conv = opts.e_conv;
-        so.e_conv_min_sweeps = opts.e_conv_min_sweeps;
-        so.warmup_cap = opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond;
-        so.dav_rtol = opts.cfg.dav_rtol;
-        so.gpu = use_gpu;
-        so.ooc = opts.ooc;
-        so.scratch_dir = opts.scratch_dir;
-        so.verbose = prof && root;
-        so.summary = prof;
-        so.keep = keep;
-        so.measure = measure;
-        so.measure_observables = measure != nullptr; // a measuring run wants ⟨S²⟩/entropies too
-        const SU2SweepResult r = run_dmrg_su2(fd, n_elec, two_sz, so, dist);
+        Su2Compat su2(fd,
+                      n_elec,
+                      two_sz,
+                      max_bond,
+                      n_sweeps,
+                      opts,
+                      noise,
+                      use_gpu,
+                      profiling,
+                      root,
+                      keep,
+                      measure,
+                      test,
+                      dist);
+        const RunResult res = su2.run();
         mem_report_run_end();
         rss_sampler_stop();
-        RunResult res;
-        res.energy = r.energy;
-        res.discarded = r.discarded;
-        res.sweeps = static_cast<int>(r.sweep_energies.size());
-        res.converged = r.converged;
-        if (res.sweeps >= 3)
-            res.last_de = r.sweep_energies.back() - r.sweep_energies[static_cast<std::size_t>(res.sweeps) - 3];
-        res.sweep_energies = r.sweep_energies;
-        res.sweep_noise.assign(r.sweep_energies.size(), 0.0);
-        res.last_bond_energies = r.bond_energies;
-        res.states_kept = r.states_kept;
-        if (keep) {
-            keep->isometries_only = false;
-            keep->uhf = fd.uhf;
-            keep->order = opts.site_order;
-            res.retained_bond = keep->psi_bond;
-            res.retained_fwd = keep->psi_fwd;
-        }
         return res;
     }
+    if (test && (test->dense_solve || test->lossless_warmup || test->check_prediction))
+        throw std::invalid_argument("run_dmrg: the test modes are available in SU(2) mode only");
     // How the run starts: from scratch, or from the retained state in `keep` (a resume or a trial
     // start, start_state.hpp), which the run hands back through the same hook at return.
     const StartState start = StartState::of(keep, K, n_elec, two_sz, opts.ooc, n_sweeps);
@@ -834,25 +828,10 @@ RunResult run_dmrg(const FCIDUMP &fd,
                             opts.site_order,
                             root,
                             prof);
-    // The bond step of both directions (bond_step.hpp).
-    BondStepConfig step_cfg;
-    step_cfg.K = K;
-    step_cfg.max_bond = max_bond;
-    step_cfg.n_sweeps = n_sweeps;
-    step_cfg.root = root;
-    step_cfg.prof = prof;
-    step_cfg.per_bond = per_bond;
-    step_cfg.deep = deep;
-    step_cfg.debug = opts.cfg.debug;
-    step_cfg.use_gpu = use_gpu;
-    BondStep step(step_cfg, ops, store, conv, ckpt, tim, res, measure);
-    for (int sweep = 0; sweep < n_sweeps; ++sweep) {
-        // Per-sweep Davidson threshold: the leading dav_warm_sweeps sweeps run at
-        // the looser dav_rtol_warm (opt-in; 0 = off), the rest at dav_rtol (default
-        // 1e-7).
-        const double dav_rtol = (compop_cfg().dav_rtol_warm > 0 && sweep < compop_cfg().dav_warm_sweeps)
-                                    ? compop_cfg().dav_rtol_warm
-                                    : compop_cfg().dav_rtol;
+    // The run around its sweeps: the convergence monitor, the profiling summaries and the trims.
+    ProfSnap sw_a;
+    SweepRunFns hooks;
+    hooks.begin = [&](int sweep) {
         // Sweep-entry VRAM ledger (profiling>=2): what is HELD as the sweep begins — the figure
         // that decides whether the coming mid-chain bonds keep their formed sets resident. A
         // climb across sweeps here is a retention bug's first symptom.
@@ -873,7 +852,6 @@ RunResult run_dmrg(const FCIDUMP &fd,
         }
         // Per-sweep summary: snapshot every accumulator at the sweep top; the delta at the bottom
         // (emit_summary) is THIS sweep's cost. Reads are cheap (once/sweep) — no perf impact.
-        ProfSnap sw_a;
         if (prof)
             take_snap(sw_a);
         conv.begin_sweep(sweep);
@@ -881,29 +859,14 @@ RunResult run_dmrg(const FCIDUMP &fd,
         g_store_repl_cd = g_store_repl_s = 0.0;
         g_store_stub_cd = g_store_stub_s = 0.0;
         rss_reset(); // peak-RSS-phase tracker (shared, common/rssmark)
-        // ONE HALF-SWEEP per iteration, alternating direction (even = forward for a
-        // fresh run; dir0 flips a resumed run) — the Block2/Focus sweep-counting
-        // convention. Each half visits every bond once; energy, discarded weight
-        // and timings are reported per half, labelled with its direction. A run may
-        // end on EITHER chain end.
-        const bool fwd_half = ((sweep + dir0) % 2 == 0);
-        // The measurement visit runs only on the run's last sweep (a forward half,
-        // see the guard).
-        const bool measuring = measure && fwd_half && sweep == n_sweeps - 1;
-        // Perturbative-noise amplitude of THIS sweep (rank-uniform, so the noise mix in the
-        // decimation stays collective).
-        // Frozen sweeps transport a finished state — never perturbed. Zero (or
-        // schedule exhausted) leaves every path byte-identical.
-        const double noise_lam = noise.at(sweep, frozen);
-        ops.begin_sweep(dav_rtol, noise_lam, sweep); // the guess jitter uses the same amplitude
-        step.half(Mirror(fwd_half, K), sweep, measuring, noise_lam);
+    };
+    hooks.energy = [&](double e) { conv.bond(e); };
+    hooks.end = [&](int sweep, bool fwd_half, double noise_lam, double sweep_dw) {
         report_disk(sweep, fwd_half);
-        const double sweep_dw = step.sweep_dw();
         // The sweep's energy against its same-direction predecessor and the stop decision
         // (collective).
         const bool converged = conv.end_sweep(noise_lam, sweep_dw);
-        if (prof) { // per-half summary: ALL ranks (collectives inside); rank 0
-                    // prints the tree
+        if (prof) { // per-half summary: ALL ranks (collectives inside); rank 0 prints the tree
             const std::string label =
                 NoiseSchedule::label(sweep, n_sweeps, fwd_half, noise_lam, opts.cfg.noise_jitter != 0);
             ProfSnap sw_b;
@@ -928,16 +891,13 @@ RunResult run_dmrg(const FCIDUMP &fd,
             // The sweep-boundary trim below still runs via the loop exit path — break
             // here would skip it for the final sweep's transients, so trim first.
             malloc_trim_if_supported();
-            break;
+            return true;
         }
-        // Sweep-boundary trim (UNCONDITIONAL — outside the prof guard, so
-        // production runs benefit too). Return the sweep's freed per-bond fh/grow
-        // transients to the OS: without it the glibc arena RETAINS them and RSS
-        // climbs sweep-over-sweep while only a fraction is live. The sweep boundary
-        // is a low point (grow transients freed, little live), and malloc_trim
-        // madvise-releases free pages across the WHOLE arena (not just the top), so
-        // it reclaims the scattered block-sparse frees. Cheap (once per sweep).
-        // Reclaim reported at profiling>=3.
+        // Sweep-boundary trim (UNCONDITIONAL — outside the prof guard, so production runs benefit
+        // too). Return the sweep's freed per-bond transients to the OS: without it the glibc arena
+        // RETAINS them and RSS climbs sweep-over-sweep while only a fraction is live. The sweep
+        // boundary is a low point, and malloc_trim madvise-releases free pages across the WHOLE
+        // arena, so it reclaims the scattered block-sparse frees. Reclaim reported at profiling>=3.
         const double rss_before_trim = deep ? rss_vmrss_mb() : 0.0;
         malloc_trim_if_supported();
         if (deep)
@@ -946,7 +906,21 @@ RunResult run_dmrg(const FCIDUMP &fd,
                          "(drop = reclaimable per-bond churn)\n",
                          rss_before_trim,
                          rss_vmrss_mb());
-    }
+        return false;
+    };
+    // The bond step of both directions (bond_step.hpp).
+    BondStepConfig step_cfg;
+    step_cfg.K = K;
+    step_cfg.max_bond = max_bond;
+    step_cfg.n_sweeps = n_sweeps;
+    step_cfg.root = root;
+    step_cfg.prof = prof;
+    step_cfg.per_bond = per_bond;
+    step_cfg.deep = deep;
+    step_cfg.debug = opts.cfg.debug;
+    step_cfg.use_gpu = use_gpu;
+    BondStep step(step_cfg, BondRules(), ops, hooks, &store, &ckpt, tim, &res, measure);
+    run_sweeps(step, ops, hooks, noise, K, n_sweeps, dir0, frozen, measure != nullptr);
     RssPhase _teardown("run/teardown"); // names a fault in the run's own wind-down for the crash report
     store.ab_ctx().release_buffer();    // the last bond's A/B window (idle through measurement otherwise)
     conv.fill(res);

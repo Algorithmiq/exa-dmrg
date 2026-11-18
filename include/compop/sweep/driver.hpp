@@ -114,8 +114,8 @@ DenseMatrix sector_vecs(const DenseMatrix& A, const std::vector<SZ>& qn, int M, 
 // What a run produced. A frozen (measurement) run solves no bond, so its energies are NaN.
 struct RunResult {
     // The lowest bond energy of the run (incl. ecore); a resumed run's first sweep, which solves in
-    // mixed bases, does not count unless it is the only one. The SU(2) sweep reports the lowest
-    // bond energy of its last sweep.
+    // mixed bases, does not count unless it is the only one. An SU(2) run reports the lowest bond
+    // energy of its last sweep.
     double energy = std::numeric_limits<double>::quiet_NaN();
     // The largest discarded weight of the last sweep: it pairs with the energy for bond-dimension
     // extrapolation.
@@ -148,6 +148,15 @@ struct RunResult {
 // start. The session's compute-then-measure workflow rests on it.
 struct RetainedState;
 
+// Test-only modes of a run, for the gates that compare the production path with its references.
+// SU(2) runs only; a U(1) run refuses them.
+struct SweepTestOptions {
+    bool dense_solve = false;      // each bond's Hamiltonian assembled and diagonalized densely, no prediction
+    bool lossless_warmup = false;  // the warm-up keeps every multiplet
+    bool check_prediction = false; // the energy of every transported guess against the bond that made it
+    double prediction_error = 0.0; // out: the largest |E(guess) − E(bond)| over the run
+};
+
 // `measure` (optional): the observables of a MEASUREMENT SWEEP (session.cpp), visited on the LAST
 // sweep of the run, which must be a FORWARD half (the caller sizes n_sweeps so exactly one forward
 // half ends the run; e_conv must be off). Each bond is visited once after the solve and (b >= 1)
@@ -157,7 +166,10 @@ struct RetainedState;
 // {b+2..K-1}, vacuum at the edges), cs = the isometry this bond's decimation just produced
 // (nullptr at b = 0). The measured state is therefore basis-consistent at every bond — the
 // canonical-MPS measurement. Under the A/B host-offload the environment block's spill is read back
-// per bond only when an observable needs its pairs (Needs::env_pairs).
+// per bond only when an observable needs its pairs (Needs::env_pairs). An SU(2) run sweeps on
+// instead and measures in a forward pass after its sweeps, handing each bond's Abelian view to the
+// observables (measure/abelian_view.hpp); their finish() is the caller's, in the U(1) mode.
+// `test` (optional): the test-only modes.
 class BondVisitor;
 RunResult run_dmrg(const FCIDUMP& fd,
                    int n_elec,
@@ -166,7 +178,8 @@ RunResult run_dmrg(const FCIDUMP& fd,
                    int n_sweeps,
                    const RunOptions& opts,
                    RetainedState* keep = nullptr,
-                   BondVisitor* measure = nullptr);
+                   BondVisitor* measure = nullptr,
+                   SweepTestOptions* test = nullptr);
 
 // Overload with the options taken from the environment (RunOptions::from_env()).
 RunResult run_dmrg(const FCIDUMP& fd, int n_elec, int two_sz, int max_bond, int n_sweeps);

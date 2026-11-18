@@ -96,6 +96,20 @@ SweepCaps U1Ops::caps() const {
     return sweep_caps(rules().kind);
 }
 
+void U1Ops::save_block(bool sys, int k) {
+    if (sys)
+        store_.save_l(k);
+    else
+        store_.save_r(k);
+}
+
+void U1Ops::free_block(bool sys, int k) {
+    if (sys)
+        store_.free_l(k);
+    else
+        store_.free_r(k);
+}
+
 RenormBlock& U1Ops::ensure_l(int i) {
     return store_.ensure_l(i);
 }

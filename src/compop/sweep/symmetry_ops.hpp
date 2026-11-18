@@ -1,6 +1,7 @@
 // The work of one bond that depends on the symmetry of the run's labels. Private to src/compop.
 #pragma once
 
+#include <stdexcept>
 #include <vector>
 
 #include "compop/core/blocksparse.hpp"
@@ -9,6 +10,8 @@
 #include "compop/core/quantum_number.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/decimate/renorm_bs.hpp"
+#include "compop/measure/observable.hpp"
+#include "compop/memory/forecast.hpp"
 #include "compop/sweep/caps.hpp"
 
 namespace compop {
@@ -60,6 +63,35 @@ public:
     virtual DotBlockVec predict(int b, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) = 0;
     // The isometry of an untruncated chain-end block (the single-site init block).
     virtual BlockC edge_isometry(bool sys) const = 0;
+
+    // The chain: the isometries of one side (sys: those that produced L[k], else R[k]), and the
+    // write-through and the release of a block (out of core it is reloaded on demand).
+    virtual std::vector<BlockC>& isometries(bool sys) = 0;
+    virtual void save_block(bool sys, int k) = 0;
+    virtual void free_block(bool sys, int k) = 0;
+
+    // The run's rhythm: a sweep with its Davidson threshold and noise amplitude (the seed of the
+    // guess jitter), a half, a bond and its end.
+    virtual void begin_sweep(double /*dav_rtol*/, double /*lam*/, int /*seed*/) {}
+    virtual void begin_half() {}
+    virtual void begin_bond() {}
+    virtual void end_bond() {}
+    // The last solve's Davidson iterations.
+    virtual int last_iterations() const = 0;
+    // The bond's predicted device memory.
+    virtual const MemForecast& forecast() const = 0;
+
+    // The device stash holds block `block` of the grown side.
+    virtual bool stash_covers(int /*block*/) const { return false; }
+    // A measurement visit of bond b holding psi (frozen_measure).
+    virtual void measure(int /*b*/, const DotBlockVec& /*psi*/, const BlockC* /*cs*/, const BondVisitor& /*visit*/) {
+        throw std::logic_error("run_dmrg: no measurement visit in the sweep of this symmetry");
+    }
+    // The energy of a predicted guess g on the bond after b in the half's direction (a test of the
+    // prediction).
+    virtual double guess_energy(int /*b*/, bool /*fwd*/, const DotBlockVec& /*g*/) {
+        throw std::logic_error("run_dmrg: no guess energy in the sweep of this symmetry");
+    }
 
 private:
     const SymmetryRules& rules_;

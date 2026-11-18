@@ -7,8 +7,6 @@
 // init blocks) use trivial identity isometries.
 #include "compop/api/session.hpp"
 
-#include "compop/sweep/sweep_su2.hpp" // session_is_su2 — the retained state's symmetry
-
 #include <algorithm>
 #include "compop/util/rssmark.hpp" // RssPhase — names the post-sweep completions for the crash report
 

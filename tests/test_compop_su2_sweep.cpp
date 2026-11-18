@@ -13,11 +13,40 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/sweep/driver.hpp"
-#include "compop/sweep/sweep_su2.hpp"
 #include "compop/util/config.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
+
+namespace {
+
+// An SU(2) run through run_dmrg, with the test modes `t`.
+RunResult su2_run(const FCIDUMP& fd, int n_elec, int two_s, int M, int n_sweeps, SweepTestOptions* t = nullptr) {
+    RunOptions o;
+    o.n_threads = 1;
+    o.sym = SymMode::SU2;
+    return run_dmrg(fd, n_elec, two_s, M, n_sweeps, o, nullptr, nullptr, t);
+}
+
+// The dense reference sweep: every bond's Hamiltonian assembled and diagonalized densely, after a
+// lossless warm-up.
+RunResult su2_dense(const FCIDUMP& fd, int n_elec, int two_s, int M, int n_sweeps) {
+    SweepTestOptions t;
+    t.dense_solve = true;
+    t.lossless_warmup = true;
+    return su2_run(fd, n_elec, two_s, M, n_sweeps, &t);
+}
+
+// The production sweep with the energy of every transported guess checked.
+RunResult su2_checked(const FCIDUMP& fd, int n_elec, int two_s, int M, int n_sweeps, double& prediction_error) {
+    SweepTestOptions t;
+    t.check_prediction = true;
+    const RunResult r = su2_run(fd, n_elec, two_s, M, n_sweeps, &t);
+    prediction_error = t.prediction_error;
+    return r;
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 3) {
@@ -29,7 +58,7 @@ int main(int argc, char** argv) {
     const double efci = std::atof(argv[2]);
 
     // H4 singlet, lossless (16 multiplets ≥ every block)
-    const SU2SweepResult s0 = run_dmrg_su2(h4, 4, 0, 64, 2);
+    const RunResult s0 = su2_dense(h4, 4, 0, 64, 2);
     std::printf("  H4 S=0 lossless SU(2): %.10f  (FCI %.10f, dw %.1e)\n", s0.energy, efci, s0.discarded);
     CHECK_CLOSE(s0.energy, efci, 1e-9);
     CHECK(s0.discarded < 1e-12);
@@ -38,7 +67,7 @@ int main(int argc, char** argv) {
     RunOptions o;
     o.n_threads = 1;
     const double u1_t = run_dmrg(h4, 4, 2, 64, 2, o).energy;
-    const SU2SweepResult s1 = run_dmrg_su2(h4, 4, 2, 64, 2);
+    const RunResult s1 = su2_dense(h4, 4, 2, 64, 2);
     std::printf("  H4 S=1 lossless: SU(2) %.10f  U(1) %.10f\n", s1.energy, u1_t);
     CHECK_CLOSE(s1.energy, u1_t, 1e-9);
 
@@ -50,14 +79,11 @@ int main(int argc, char** argv) {
         const double e = run_dmrg(h4, 4, 0, 64, 2, su2).energy;
         std::printf("  H4 S=0 production SU(2) sweep: %.10f\n", e);
         CHECK_CLOSE(e, efci, 1e-9);
-        SU2SweepOptions po;
-        po.max_bond = 64;
-        po.n_sweeps = 2;
-        po.check_prediction = true;
-        const SU2SweepResult pr = run_dmrg_su2(h4, 4, 0, po);
-        std::printf("  H4 S=0 lossless: prediction error %.2e\n", pr.prediction_error);
+        double perr = 0.0;
+        const RunResult pr = su2_checked(h4, 4, 0, 64, 2, perr);
+        std::printf("  H4 S=0 lossless: prediction error %.2e\n", perr);
         CHECK_CLOSE(pr.energy, efci, 1e-9);
-        CHECK(pr.prediction_error < 1e-9);
+        CHECK(perr < 1e-9);
     }
     // The device bond solve (the spin-adapted plan run by the Abelian executor) through the whole
     // production sweep: same energies as the host solve, truncated as well as lossless. Skipped
@@ -82,17 +108,14 @@ int main(int argc, char** argv) {
         // the multiplet count, and M = 10 (the two-orbital blocks' multiplet count) is lossless.
         const FCIDUMP li = read_fcidump(argv[3]);
         const double u1 = run_dmrg(li, li.nelec, li.ms2, 256, 2, o).energy;
-        const SU2SweepResult s = run_dmrg_su2(li, li.nelec, li.ms2, 256, 2);
+        const RunResult s = su2_dense(li, li.nelec, li.ms2, 256, 2);
         std::printf("  Li CAS(5,3) 2S=%d lossless: SU(2) %.10f  U(1) %.10f\n", li.ms2, s.energy, u1);
         CHECK_CLOSE(s.energy, u1, 1e-9);
-        SU2SweepOptions po;
-        po.max_bond = 256;
-        po.n_sweeps = 2;
-        po.check_prediction = true;
-        const SU2SweepResult pr = run_dmrg_su2(li, li.nelec, li.ms2, po);
-        std::printf("  Li lossless production sweep: %.10f  prediction error %.2e\n", pr.energy, pr.prediction_error);
+        double perr = 0.0;
+        const RunResult pr = su2_checked(li, li.nelec, li.ms2, 256, 2, perr);
+        std::printf("  Li lossless production sweep: %.10f  prediction error %.2e\n", pr.energy, perr);
         CHECK_CLOSE(pr.energy, u1, 1e-9);
-        CHECK(pr.prediction_error < 1e-9);
+        CHECK(perr < 1e-9);
         // truncated production sweeps with a truncated warm-up: variational and monotone
         double prev2 = 1e9;
         for (const int M : {2, 4, 10}) {
@@ -111,8 +134,8 @@ int main(int argc, char** argv) {
         // sweep: above the exact energy at M = 2, exact again at the lossless M = 10.
         double prev = 1e9, prev_worst = 1e9;
         for (const int M : {2, 3, 5, 10}) {
-            const SU2SweepResult r = run_dmrg_su2(li, li.nelec, li.ms2, M, 4);
-            const double worst_bond = *std::max_element(r.bond_energies.begin(), r.bond_energies.end());
+            const RunResult r = su2_dense(li, li.nelec, li.ms2, M, 4);
+            const double worst_bond = *std::max_element(r.last_bond_energies.begin(), r.last_bond_energies.end());
             std::printf("  Li M=%2d multiplets: min %.10f (+%.2e)  worst bond +%.2e  dw %.2e\n",
                         M,
                         r.energy,

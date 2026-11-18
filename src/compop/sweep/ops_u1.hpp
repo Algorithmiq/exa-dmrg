@@ -57,22 +57,24 @@ public:
     DotBlockVec predict(int b, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) override;
     void grow(int b, bool sys, const BlockC& C) override;
     BlockC edge_isometry(bool sys) const override;
+    std::vector<BlockC>& isometries(bool sys) override { return sys ? store_.CsysBc : store_.CenvBc; }
+    void save_block(bool sys, int k) override;
+    void free_block(bool sys, int k) override;
 
     // The sweep's Davidson threshold, and its noise amplitude with the jitter's seed.
-    void begin_sweep(double dav_rtol, double noise_lam, int noise_seed);
+    void begin_sweep(double dav_rtol, double noise_lam, int noise_seed) override;
     // The stash chain restarts: a half's first grow uploads its sources.
-    void begin_half();
+    void begin_half() override;
     // The bond's memory forecast starts empty.
-    void begin_bond();
+    void begin_bond() override;
+    int last_iterations() const override { return dav_iters_; }
+    const MemForecast& forecast() const override { return forecast_; }
     // Whether the stash holds block `block` of the chain (the last grown one).
-    bool stash_covers(int block) const;
+    bool stash_covers(int block) const override;
     double stash_mb() const;
-    MemForecast& forecast() { return forecast_; }
     // A measurement visit of bond b holding psi, with its fresh isometry cs (null at b = 0), while
     // both blocks are live; frees R[b+2] after it.
-    void measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondVisitor& visit);
-    // The last solve's Davidson iterations.
-    int last_iterations() const { return dav_iters_; }
+    void measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondVisitor& visit) override;
 
 private:
     struct Impl;

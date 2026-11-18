@@ -1,4 +1,5 @@
-// One bond of a half sweep, for both directions. Private to src/compop.
+// One bond of a half sweep for both directions and both symmetries, and the sweeps around it.
+// Private to src/compop.
 #pragma once
 
 #include <limits>
@@ -7,11 +8,11 @@
 #include "compop/measure/observable.hpp"
 #include "compop/sweep/chain_store.hpp"
 #include "compop/sweep/checkpoint.hpp"
-#include "compop/sweep/convergence.hpp"
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/mirror.hpp"
-#include "compop/sweep/ops_u1.hpp"
+#include "compop/sweep/noise.hpp"
 #include "compop/sweep/sweep_prof.hpp"
+#include "compop/sweep/symmetry_ops.hpp"
 
 namespace compop {
 
@@ -23,24 +24,64 @@ struct BondStepConfig {
     bool per_bond = false; // the per-bond lines (rank 0)
     bool deep = false;     // the deep diagnostics (rank 0)
     bool debug = false;    // cfg.debug
+    bool verbose = false;  // the test lines of the guess energies
     bool use_gpu = false;
+};
+
+// The chain-end rules of a bond step.
+struct BondRules {
+    // The half's first bond decimates too and grows the single-site block at its chain end anew
+    // from the vacuum.
+    bool decimate_at_ends = false;
+    // Predict through the identity across an untruncated chain-end block; else no prediction
+    // there, nor through an empty isometry.
+    bool edge_prediction = true;
+    bool predict = true; // White's prediction at all
+    // The cprof bucket around a decimation and its grow (null: none).
+    const char* decimate_grow_scope = nullptr;
+};
+
+// The run's side of its sweeps: what it records of a solved bond and what it does around each bond
+// and sweep.
+class SweepRun {
+public:
+    virtual ~SweepRun() = default;
+    virtual void begin_sweep(int /*sweep*/) {}
+    virtual void begin_bond(const Mirror& /*m*/, int /*b*/) {}
+    // A solved bond: its energy (incl. the core energy) and state.
+    virtual void bond_energy(const Mirror& m, int b, double e, const DotBlockVec& psi) = 0;
+    // The bond is done: its energy (NaN unsolved) and discarded weight (NaN undecimated).
+    virtual void end_bond(const Mirror& /*m*/, int /*b*/, double /*e*/, double /*dw*/) {}
+    // Closes a sweep of direction fwd, run at noise amplitude lam with largest discarded weight dw;
+    // true stops the run.
+    virtual bool end_sweep(int sweep, bool fwd, double lam, double dw) = 0;
+};
+
+// Test-only modes of a bond step (SweepTestOptions).
+struct BondTest {
+    bool check_prediction = false;
+    double* prediction_error = nullptr; // out: the largest |E(guess) - E(bond)|
 };
 
 // The steps of a bond, in order: the guess (the prediction from the previous bond, else the warm
 // start), the solve (a frozen bond transports its state instead), the decimation of the grown
 // side, the measurement visit of a measuring half, the grow, the prediction for the next bond and
-// the persistence of the bond's isometry and warm start. A Mirror gives the direction's rules; the
-// symmetry's ops do the work.
+// the persistence of the bond's isometry and warm start. A Mirror gives the direction's rules, the
+// symmetry's ops do the work. `store` holds the warm starts and pages the chain asynchronously
+// (null: the ops page their chain themselves and there are no warm starts); `ckpt` writes the
+// isometries after every half (null: none).
 class BondStep {
 public:
     BondStep(const BondStepConfig& cfg,
-             U1Ops& ops,
-             ChainStore& store,
-             ConvergenceMonitor& conv,
-             const Checkpointer& ckpt,
+             const BondRules& rules,
+             SymmetryOps& ops,
+             SweepRun& run,
+             ChainStore* store,
+             const Checkpointer* ckpt,
              SweepTimers& tim,
-             RunResult& res,
-             const BondVisitor* measure);
+             RunResult* res,
+             const BondVisitor* measure,
+             const BondTest& test = BondTest());
 
     // A half sweep of direction m: every bond in order, then the half's end. measuring: the
     // measurement visit runs at every bond; lam: the sweep's noise amplitude.
@@ -50,11 +91,8 @@ public:
 
 private:
     void bond(const Mirror& m, int b);
-    void free_block(char side, int i);
-    void save_block(char side, int i);
-    std::vector<BlockC>& isometries(char side) { return side == 'L' ? store_.CsysBc : store_.CenvBc; }
     // The opposite side's stored isometry of block i: from the pager out of core.
-    BlockC load_isometry(char side, int i);
+    BlockC load_isometry(bool sys, int i);
 
     struct Snap {
         double w, b, m, d, g, p, os, ol, ms;
@@ -66,13 +104,15 @@ private:
     void rss_peaks_line(int b) const;
 
     BondStepConfig cfg_;
-    U1Ops& ops_;
-    ChainStore& store_;
-    ConvergenceMonitor& conv_;
-    const Checkpointer& ckpt_;
+    BondRules rules_;
+    SymmetryOps& ops_;
+    SweepRun& run_;
+    ChainStore* store_;
+    const Checkpointer* ckpt_;
     SweepTimers& tim_;
-    RunResult& res_;
+    RunResult* res_;
     const BondVisitor* measure_;
+    BondTest test_;
     bool frozen_, use_ooc_, rss_trace_;
     // The half in progress.
     int sweep_ = 0;
@@ -80,9 +120,23 @@ private:
     double lam_ = 0.0;
     double sweep_dw_ = 0.0;
     DotBlockVec pred_; // White's prediction for the next bond
+    DotBlockVec psi_;  // the bond's state without a warm-start store
     // The bond in progress: its decimation's discarded weight and its solve's energy.
     double bond_dw_ = std::numeric_limits<double>::quiet_NaN();
     double bond_e_ = std::numeric_limits<double>::quiet_NaN();
 };
+
+// The sweeps of a run: half sweeps alternating from the direction of dir0 (0: forward first),
+// each through `step`, the sweep's Davidson threshold and noise amplitude handed to the ops, until
+// n_sweeps or until `run` stops it. The measurement visit runs on the last sweep, a forward half.
+void run_sweeps(BondStep& step,
+                SymmetryOps& ops,
+                SweepRun& run,
+                const NoiseSchedule& noise,
+                int K,
+                int n_sweeps,
+                int dir0,
+                bool frozen,
+                bool measure);
 
 } // namespace compop

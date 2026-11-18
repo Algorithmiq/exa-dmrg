@@ -19,7 +19,8 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/renorm/grow_su2.hpp"
-#include "compop/sweep/sweep_su2.hpp"
+#include "compop/sweep/driver.hpp"
+#include "compop/sweep/retained.hpp"
 #include "compop/util/config.hpp"
 #include "test_util.hpp"
 
@@ -153,11 +154,9 @@ int main(int argc, char** argv) {
         // the truncated steps of a converged sweep: its retained isometries, both chains
         {
             RetainedState st;
-            SU2SweepOptions o;
-            o.max_bond = 3;
-            o.n_sweeps = 4;
-            o.keep = &st;
-            run_dmrg_su2(fd, fd.nelec, fd.ms2, o);
+            RunOptions o;
+            o.sym = SymMode::SU2;
+            run_dmrg(fd, fd.nelec, fd.ms2, 3, 4, o, &st);
             const RenormBlock vac = init_vacuum_block([&] {
                 std::vector<int> all;
                 for (int q = 0; q < K; ++q)
