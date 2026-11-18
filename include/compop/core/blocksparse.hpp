@@ -34,6 +34,40 @@ std::vector<SecRange> sector_ranges(const std::vector<SZ>& qn);
 inline const SZ kSiteQN[4] = {SZ{0, 0}, SZ{1, 1}, SZ{1, -1}, SZ{2, 0}};
 inline constexpr int kSiteN[4] = {0, 1, 1, 2};
 
+// The identity of an operator held by a BlockSparseOp. A copy names no operator (it may be
+// changed independently of the original) until it is stamped, or set explicitly where the copy is
+// the same operator; a move keeps the identity.
+class OpIdTag {
+public:
+    OpIdTag() = default;
+    OpIdTag(const OpIdTag&) noexcept {}
+    OpIdTag(OpIdTag&& o) noexcept : id_(o.id_) { o.id_ = OpId{}; }
+    OpIdTag& operator=(const OpIdTag&) noexcept {
+        id_ = OpId{};
+        return *this;
+    }
+    OpIdTag& operator=(OpIdTag&& o) noexcept {
+        if (this != &o) {
+            id_ = o.id_;
+            o.id_ = OpId{};
+        }
+        return *this;
+    }
+    const OpId& get() const { return id_; }
+    void set(const OpId& id) { id_ = id; }
+    bool named() const { return id_.named(); }
+
+private:
+    OpId id_;
+};
+
+// What the host holds of an operator: every block in full, each block's diagonal only (a stub or a
+// shell), or nothing.
+enum class HostForm : unsigned char { Full, Diag, Absent };
+// Why the host holds less than the full operator: another rank owns it, its payload went to the
+// A/B spill, or the executor forms its values on the device.
+enum class StubWhy : unsigned char { None, Foreign, Offloaded, Formed };
+
 // A block-sparse operator over a (bra basis, ket basis): only the structurally-nonzero
 // (bra-sector, ket-sector) dense sub-blocks are stored. bra[i]/ket[i] index into the
 // respective SecRange lists; blk[i] is the (braS[bra[i]].len × ketS[ket[i]].len) block.
@@ -48,9 +82,12 @@ struct BlockSparseOp {
     // matrix (formed blocks skip the upload; the diagonal is read by the matvec diagonal only). Written by
     // the matvec's recipe reducers and by bs_to_stub / bs_stub_of.
     std::vector<int> vrows, vcols;
+    OpIdTag id;                   // the operator this is (anonymous unless stamped)
+    StubWhy why = StubWhy::None; // set with the stub or shell form
 
     int nblocks() const { return static_cast<int>(blk.size()); }
     bool shell() const { return !vrows.empty(); }
+    HostForm host_form() const { return shell() ? HostForm::Diag : HostForm::Full; }
     int brows(int i) const { return vrows.empty() ? blk[i].rows() : vrows[i]; }
     int bcols(int i) const { return vcols.empty() ? blk[i].cols() : vcols[i]; }
     std::size_t elems() const { // stored doubles (memory footprint)
@@ -72,6 +109,13 @@ struct BlockSparseOp {
                          const std::vector<SecRange>& ketS,
                          int ketDim) const;
 };
+
+// The id of block x of op (anonymous when op is).
+inline OperandId operand_id(const BlockSparseOp& op, int x) {
+    if (!op.id.named())
+        return OperandId{};
+    return make_operand_id(op.id.get(), op.bra[static_cast<std::size_t>(x)], op.ket[static_cast<std::size_t>(x)]);
+}
 
 // Build a block-sparse operator from a dense one by QUANTUM-NUMBER SELECTION (block-sparse
 // DMRG: sparsity is structural, from symmetry — NO magnitude threshold). A
@@ -125,13 +169,14 @@ BlockSparseOp bs_adjoint(const BlockSparseOp& A, int two_k, const std::vector<Se
 // (min(rows,cols) × 1 — the only host data any consumer reads from a shell: the matvec diagonal), the
 // true dims move to vrows/vcols. The stub blocks keep UNIQUE allocations, so the device-resident
 // registry (GpuBondCtx::register_resident, keyed by host pointers) works on stubs. No-op for
-// shells and empty ops. The A/B host-offload (renorm_block.hpp RenormBlock::ab_stub) is the writer.
-void bs_to_stub(BlockSparseOp& op);
+// shells and empty ops. The stub keeps the operator's identity; why records the reason.
+void bs_to_stub(BlockSparseOp& op, StubWhy why);
 // Structural stub of `op` (block keys, true dims, block diagonals — no full payload) WITHOUT
 // consuming `op`: for a caller that hands the payload ON instead of dropping it (the A/B spill
 // moves it to the pager), so the stub and the full operator never coexist as two copies. Scrubbing
-// the GPU registry is the caller's business here — the payload does not die at this point.
-BlockSparseOp bs_stub_of(const BlockSparseOp& op);
+// the GPU registry is the caller's business here — the payload does not die at this point. The
+// stub is the same operator: it carries op's identity.
+BlockSparseOp bs_stub_of(const BlockSparseOp& op, StubWhy why);
 
 // Diagonal operator diag(d) (d length = basis dim) as block-sparse over `secs`.
 BlockSparseOp bs_diag(const std::vector<double>& d, const std::vector<SecRange>& secs);

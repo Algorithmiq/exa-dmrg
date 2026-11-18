@@ -321,6 +321,7 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<
     if (sym_mode() == SymMode::SU2) {
         RenormBlock B = init_renorm_block_su2(orb, ints, externals);
         B.id = issue_block_id(side, orb);
+        seal_ids(B);
         return B;
     }
     RenormBlock B;
@@ -363,6 +364,7 @@ RenormBlock init_renorm_block(int orb, const Integrals& ints, const std::vector<
             // (both copy the same dense values), and it lets the serializer skip des.
             B.des[i][s] = bs_transpose(B.cre[i][s]);
         }
+    seal_ids(B);
     return B;
 }
 
@@ -390,6 +392,7 @@ RenormBlock init_vacuum_block(const std::vector<int>& externals) {
             }
     }
     B.H = to_blocksparse(zero, B.secs, B.secs, {OpSym{0, 0}}); // 1×1 zero; cre/des empty (no orbitals)
+    seal_ids(B);
     return B;
 }
 
@@ -461,13 +464,13 @@ void distribute_stores(RenormBlock& Y) {
         for (int s = 0; s < 2; ++s)
             if (compop_s_term_owner(Y.e.orbs[a], s) != compop_mpi().rank) {
                 if (a < Y.cre.size())
-                    bs_to_stub(Y.cre[a][s]);
+                    bs_to_stub(Y.cre[a][s], StubWhy::Foreign);
                 if (a < Y.des.size())
-                    bs_to_stub(Y.des[a][s]);
+                    bs_to_stub(Y.des[a][s], StubWhy::Foreign);
             }
     for (auto& kv : Y.S.m)
         if (compop_s_term_owner(kv.first[0], kv.first[1]) != compop_mpi().rank)
-            bs_to_stub(kv.second);
+            bs_to_stub(kv.second, StubWhy::Foreign);
 }
 
 void poison_foreign_ops(RenormBlock& Y) {
@@ -597,6 +600,7 @@ void compop_hydrate_cd(RenormBlock& X, bool force_host) {
         }
         compop_gpu_purge_host_keys(dying);
     }
+    seal_ids(X); // des was rebuilt
     X.cd_hydrated = true;
 }
 
@@ -640,6 +644,8 @@ namespace {
 template <class Lookup>
 BlockSparseOp fetch_host_via(const BlockSparseOp& stub, Lookup lookup, const char* missing) {
     BlockSparseOp out = stub;
+    out.id.set(stub.id.get()); // the same operator, its values on the host
+    out.why = StubWhy::None;
     out.vrows.clear();
     out.vcols.clear();
     for (int x = 0; x < stub.nblocks(); ++x) {
@@ -761,6 +767,47 @@ CdLayout cd_layout(const RenormBlock* A, const RenormBlock* B) {
 
 std::size_t compop_cd_region_doubles(const RenormBlock* L, const RenormBlock* R) {
     return cd_layout(L, R).cre_tot;
+}
+
+namespace {
+// Visit every operator of X with the identity seal_ids gives it.
+template <class Op, class Block, class F>
+void each_op_id(Block& X, F&& f) {
+    for (std::size_t a = 0; a < X.cre.size(); ++a) {
+        const int orb = a < X.e.orbs.size() ? X.e.orbs[a] : static_cast<int>(a);
+        for (int s = 0; s < 2; ++s) {
+            f(static_cast<Op&>(X.cre[a][static_cast<std::size_t>(s)]), make_op_id(X.id, Fam::Cre, kViewPlain, orb, s));
+            if (a < X.des.size())
+                f(static_cast<Op&>(X.des[a][static_cast<std::size_t>(s)]), make_op_id(X.id, Fam::Cre, kViewAdj, orb, s));
+        }
+    }
+    auto pairs = [&](auto& st, Fam fam) {
+        for (auto& kv : st.m)
+            f(static_cast<Op&>(kv.second), make_op_id(X.id, fam, kViewPlain, kv.first[0], kv.first[1], kv.first[2], kv.first[3]));
+    };
+    pairs(X.A, Fam::A);
+    pairs(X.B, Fam::B);
+    pairs(X.P, Fam::P);
+    pairs(X.Q, Fam::Q);
+    for (auto& kv : X.S.m)
+        f(static_cast<Op&>(kv.second), make_op_id(X.id, Fam::S, kViewPlain, kv.first[0], kv.first[1]));
+    f(static_cast<Op&>(X.H), make_op_id(X.id, Fam::H, kViewPlain));
+}
+} // namespace
+
+void seal_ids(RenormBlock& X) {
+    each_op_id<BlockSparseOp>(X, [](BlockSparseOp& op, const OpId& id) { op.id.set(id); });
+}
+
+int verify_ids(const RenormBlock& X, std::string* first) {
+    int bad = 0;
+    each_op_id<const BlockSparseOp>(X, [&](const BlockSparseOp& op, const OpId& id) {
+        if (op.id.get() == id)
+            return;
+        if (bad++ == 0 && first)
+            *first = to_string(make_operand_id(id, 0, 0)) + (op.id.named() ? " carries another id" : " is anonymous");
+    });
+    return bad;
 }
 
 BlockShape block_shape(const RenormBlock& X, char side) {
@@ -1162,6 +1209,7 @@ RenormBlock grow_renorm_project(const DotOpsT& S, int Dx, const DenseMatrix& C, 
         CProfScope _t("grow/mpi_reduceSH");
         allreduce_grow_sh(Y);
     } // MPI S/H completion (no-op serially)
+    seal_ids(Y);
     return Y;
 }
 
@@ -1346,6 +1394,7 @@ RenormBlock grow_renorm_host(const RenormBlock& X,
         Y.P = form_comp_P(Y, ints, externals);
         Y.Q = form_comp_Q(Y, ints, externals);
     }
+    seal_ids(Y);
     return Y;
 }
 } // namespace
@@ -1425,7 +1474,7 @@ void spill_ab(RenormBlock& Y,
                     leaving.push_back(b.data().data());
             compop_gpu_purge_host_keys(leaving);
             BlockSparseOp full = std::move(kv.second);
-            kv.second = bs_stub_of(full);
+            kv.second = bs_stub_of(full, StubWhy::Offloaded);
             spill.emplace_back(std::array<int, 5>{fam, kv.first[0], kv.first[1], kv.first[2], kv.first[3]},
                                std::move(full));
         }
@@ -1519,6 +1568,7 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     if (on_sources_done)
         on_sources_done();
     take_projected(Y, R, externals, &shd);
+    seal_ids(Y); // the spill's stubs and the stash registration carry the identities
     // Renormalize the stored complementary compop P,Q (Eq. 19). P,Q are LINEAR in A,B (Eqs. 22-23),
     // so renormalizing them (Eqs. 15-18) equals forming them from the already-renormalized A,B —
     // the W·Astack GEMM on the GPU. The A,B it reads are the device-resident copies
@@ -1546,6 +1596,7 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     }
     poison_foreign_ops(Y);
     distribute_stores(Y);
+    seal_ids(Y);
     return Y;
 }
 
@@ -1598,8 +1649,11 @@ RenormBlock grow_renorm_left_bs_gpu(const RenormBlock& X,
 }
 
 RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {
-    if (C.rows() == 0)
-        return B; // lossless
+    if (C.rows() == 0) { // lossless: the same block
+        RenormBlock Y = B;
+        seal_ids(Y);
+        return Y;
+    }
     RenormBlock Y;
     Y.id = issue_block_id(B.id.side, B.id.site);
     Y.e.orbs = B.e.orbs;
@@ -1628,6 +1682,7 @@ RenormBlock truncate_block(const RenormBlock& B, const DenseMatrix& C) {
     for (const auto& kv : B.S.m)
         Y.S.set(kv.first, trunc(B.S.at(kv.first), C));
     Y.H = to_blocksparse(trunc(B.Hd(), C), Y.secs, Y.secs, {OpSym{0, 0}});
+    seal_ids(Y);
     return Y;
 }
 

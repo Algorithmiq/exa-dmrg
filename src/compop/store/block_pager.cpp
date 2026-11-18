@@ -241,6 +241,7 @@ RenormBlock BlockPager::load(char side, int idx) const {
     const auto it = ids_.find({side, idx});
     if (it != ids_.end())
         b.id = it->second;
+    seal_ids(b);
     return b;
 }
 
@@ -344,7 +345,8 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
         for (const auto& m : it->second.blk)
             if (!m.data().empty())
                 dying.push_back(m.data().data());
-        it->second = std::move(op); // replace the stub with the real operator
+        op.id.set(it->second.id.get()); // the stub's operator
+        it->second = std::move(op);     // replace the stub with the real operator
     }
     // The stubs' payload vectors died on replacement -- scrub their pointers from every live GPU
     // registry (a device-hydrated bond registered them; a later allocation could false-hit).

@@ -229,6 +229,7 @@ RenormBlock uncouple_block(const RenormBlock& X) {
                     }
                 }
         }
+    seal_ids(Y);
     return Y;
 }
 

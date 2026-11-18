@@ -209,10 +209,15 @@ BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O) {
     return R;
 }
 
-BlockSparseOp bs_stub_of(const BlockSparseOp& op) {
-    if (op.shell() || op.nblocks() == 0)
-        return op;
+BlockSparseOp bs_stub_of(const BlockSparseOp& op, StubWhy why) {
+    if (op.shell() || op.nblocks() == 0) {
+        BlockSparseOp same = op;
+        same.id.set(op.id.get());
+        return same;
+    }
     BlockSparseOp st;
+    st.id.set(op.id.get());
+    st.why = why;
     st.bra = op.bra;
     st.ket = op.ket;
     st.vrows.resize(static_cast<std::size_t>(op.nblocks()));
@@ -231,9 +236,10 @@ BlockSparseOp bs_stub_of(const BlockSparseOp& op) {
     return st;
 }
 
-void bs_to_stub(BlockSparseOp& op) {
+void bs_to_stub(BlockSparseOp& op, StubWhy why) {
     if (op.shell() || op.nblocks() == 0)
         return;
+    op.why = why;
     // The full data vectors die here — scrub their keys from every live GPU registry before the
     // allocator can hand the addresses to a later block (see compop_gpu_purge_host_keys).
     std::vector<const double*> dying;
@@ -268,6 +274,7 @@ BlockSparseOp bs_transpose(const BlockSparseOp& A) {
         T.vrows = A.vcols;
         T.vcols = A.vrows;
         T.blk = A.blk;
+        T.why = A.why;
         return T;
     }
     for (int a = 0; a < A.nblocks(); ++a) {

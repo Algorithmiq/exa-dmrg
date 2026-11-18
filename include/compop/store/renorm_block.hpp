@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -267,6 +268,13 @@ struct RenormBlock {
         S.setbasis(secs, e.dim, OpKind::S);
     }
 };
+
+// Stamp every operator of X with its identity under X.id: cre as (Cre, Plain), des as (Cre, Adj),
+// the stores under their keys, H. Producers call it after the last change of an operator's values.
+void seal_ids(RenormBlock& X);
+// The number of X's operators whose identity is not the one seal_ids gives them; first (when
+// given) names the first.
+int verify_ids(const RenormBlock& X, std::string* first = nullptr);
 
 // The shape of block X on `side` (memory/shape.hpp): its orbitals, its sectors and the share of
 // the allowed sector pairs its creation operators hold.

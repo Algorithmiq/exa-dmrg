@@ -278,6 +278,7 @@ RenormBlock grow_su2(const RenormBlock& X,
     }
     if (!pq_recursive && form_pq && !h_only)
         form_PQ_su2(Y, ints, externals);
+    seal_ids(Y);
     return Y;
 }
 

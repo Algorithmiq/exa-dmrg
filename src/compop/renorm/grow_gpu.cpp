@@ -275,6 +275,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 }
             }
             else {
+                bs.why = StubWhy::Foreign;
                 for (const auto& b : k.blocks) {
                     bs.bra.push_back(b[0]);
                     bs.ket.push_back(b[1]);
@@ -717,6 +718,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     for (int op = 0; op < nop; ++op) {
         if (structOnly[op]) {
             BlockSparseOp& bs = result[keyList[op]];
+            bs.why = StubWhy::Foreign;
             std::set<std::array<int, 2>> seen;
             for (const SubPlan& sp : perKey[op])
                 for (std::size_t li = 0; li < sp.out_bk.size(); ++li) {

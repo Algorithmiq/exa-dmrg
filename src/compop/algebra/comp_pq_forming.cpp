@@ -171,6 +171,7 @@ BlockSparseOp make_diag_shell(const std::vector<SecRange>& secs,
                               long base = 0) {
     const int nsec = static_cast<int>(secs.size());
     BlockSparseOp sh;
+    sh.why = StubWhy::Formed;
     for (int ob = 0; ob < nsec; ++ob)
         for (int ok = 0; ok < nsec; ++ok) {
             const long o = off[static_cast<long>(ob) * nsec + ok];

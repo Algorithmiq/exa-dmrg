@@ -151,6 +151,11 @@ add_executable(test_operand_id test_operand_id.cpp)
 target_link_libraries(test_operand_id PRIVATE compop)
 add_test(NAME operand_id COMMAND test_operand_id)
 
+# Operand identities through moves, copies, stubs, the pager and its A/B spill, rebuilds and truncation.
+add_executable(test_operand_stability test_operand_stability.cpp)
+target_link_libraries(test_operand_stability PRIVATE compop)
+add_test(NAME operand_stability COMMAND test_operand_stability ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump)
+
 # Single-site states and second-quantized operators (fermion algebra).
 add_executable(test_site test_site.cpp)
 target_link_libraries(test_site PRIVATE compop)

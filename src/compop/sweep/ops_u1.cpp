@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "compop/algebra/dotblocks.hpp" // form_comp_P/Q (+ _gpu): the comp side's P/Q on demand
@@ -371,6 +372,7 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
         X.P = form_comp_P(X, ints_, ext);
         X.Q = form_comp_Q(X, ints_, ext);
     }
+    seal_ids(X);
     if (use_gpu_)
         // The forming's per-group transient scratch can reach tens of GB at a CN bond (the comp side
         // is the BIG block there). Keep the cache only at comp-S-region size — retaining a monster
@@ -455,6 +457,12 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     }
     const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);      // OOC: load from disk if paged
     const RenormBlock& Rb = (b == K_ - 2) ? vac_ : ensure_r(b + 2); // (load timed into T_ooc_load)
+    if (ctx_.cfg.debug)
+        for (const RenormBlock* X : {&Lb, &Rb}) {
+            std::string first;
+            if (const int bad = verify_ids(*X, &first))
+                std::fprintf(stderr, "[ids] bond %d: %d operators off their identity, first %s\n", b, bad, first.c_str());
+        }
     arrival_mark(ctx_, kArrStart);
     const double tb0 = prof_ ? steady_now() : 0; // start build timing AFTER the OOC loads
     // Free the PREVIOUS bond's matvec device pool (d_op + U/V, idle since its Davidson ended)

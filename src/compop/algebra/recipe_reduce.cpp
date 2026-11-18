@@ -219,6 +219,7 @@ std::vector<RecipeKey> reduce_core(const std::vector<SContrib>& recipe,
                             B.bra.push_back(ob);
                             B.ket.push_back(ok);
                             if (shells) {
+                                B.why = StubWhy::Formed;
                                 B.blk.emplace_back(std::min(rows, cols), 1, 0.0);
                                 B.vrows.push_back(rows);
                                 B.vcols.push_back(cols);
