@@ -165,58 +165,42 @@ double device_attempt(Matvec& mv,
 } // namespace
 
 BondSolveResult bond_solve(Matvec& mv,
-                           DotBlockVec& diag,
+                           const DotBlockVec& diag,
                            DotBlockVec& psi,
                            const Distribution& dist,
                            const BondSolveOptions& o) {
-    // A term-share diagonal is summed before anything preconditions with it. The device Davidson
-    // completes it itself, into the slice it preconditions with; every other path needs the whole
-    // sum on the host, completed lazily on the path that takes it.
-    bool diag_whole = !mv.diagonal_partial() || !dist.distributed();
-    const auto complete_diag = [&] {
-        if (diag_whole)
-            return;
-        CProfScope _dg("mv/diag-reduce");
-        allreduce_dbv(diag, dist);
-        diag_whole = true;
-    };
-    if (!(mv.device() && !compop_cfg().host_davidson))
-        complete_diag();
+    // A term-share diagonal is completed by the space it preconditions with, into its slice.
+    const bool diag_partial = mv.diagonal_partial() && dist.distributed();
     BondSolveResult r;
-    r.energy = o.attempt_device ? device_attempt(mv, diag, psi, dist, o, !diag_whole) : kNaN;
+    r.energy = o.attempt_device ? device_attempt(mv, diag, psi, dist, o, diag_partial) : kNaN;
     r.device = !std::isnan(r.energy);
-    if (r.device) {
-        r.iterations = davidson_last_iters();
-    }
-    else {
+    if (!r.device) {
         if (!o.host_refusal.empty())
             throw std::runtime_error(o.host_refusal);
-        complete_diag(); // the host loop preconditions with the whole sum
+        // The host Davidson: the same algorithm over the host space, with whatever serves apply
+        // (the device executor where it was built, else the host plan).
         mv.prepare_apply();
+        const PsiLayout& layout = mv.layout();
+        std::vector<double> pdiag = layout.pack(diag);
+        std::vector<double> ppsi = layout.pack(psi);
         std::optional<CProfScope> sc;
         if (o.host_scope)
             sc.emplace(o.host_scope);
-        // Above one rank each rank's matvec covers its own units: a partial σ, summed here.
-        r.energy = davidson_ground_bs(
-            [&](const DotBlockVec& v) {
-                DotBlockVec w = mv.apply(v);
-                allreduce_dbv(w, dist);
-                return w;
-            },
-            diag,
-            psi,
-            dist,
-            o.max_it,
-            o.rtol,
-            o.trace);
-        r.iterations = davidson_host_last_iters();
+        const std::unique_ptr<VectorSpace> space = make_host_space(layout.total, dist);
+        DavidsonOptions d;
+        d.max_it = o.max_it;
+        d.maxdim = dav_maxdim();
+        d.rtol = o.rtol;
+        d.diag_partial = diag_partial;
+        d.trace = o.trace;
+        r.energy = davidson(mv.host_operator(), *space, dist, d, pdiag.data(), ppsi.data());
+        psi = layout.unpack(ppsi);
     }
+    r.iterations = davidson_last_iters();
     if (dist.distributed()) {
-        // The authority's converged Ψ and energy: decimation, grow and prediction then run on
-        // bit-identical data on every rank, so per-solve FP drift across ranks can never
-        // accumulate across bonds. The device Davidson already returns the same bits on every
-        // rank (its answer is the all-gather of the ranks' slices).
-        if (!r.device || o.bcast_device_psi) {
+        // Both Davidson spaces return the same bits on every rank (the answer is the all-gather
+        // of the ranks' slices); the energy is the authority's.
+        if (o.bcast_psi) {
             CProfScope _pb("mv/psi-bcast");
             bcast_dbv(psi, dist);
         }

@@ -725,7 +725,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
         if (o.dense_solve)
             return ground(h, psi, dist) + fd.ecore;
         SU2Matvec mv(h, dist);
-        DotBlockVec diag = mv.diagonal();
+        const DotBlockVec diag = mv.diagonal();
         psi = transported.empty() ? canonical_psi_su2(h) : match_structure(transported, canonical_psi_su2(h));
         if (psi.empty()) // the target sector is unreachable at this bond: the sentinel, no solve
             return 1e18;
@@ -736,7 +736,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
         BondSolveOptions so;
         so.rtol = o.dav_rtol;
         so.attempt_device = o.gpu;
-        so.bcast_device_psi = true;
+        so.bcast_psi = true;
         if (h.shells)
             so.host_refusal = "run_dmrg_su2: the device bond solve is unavailable and the bond's operators are "
                               "device-formed — rerun on the host (gpu=False)";
@@ -857,7 +857,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
                              r_states,
                              e,
                              dw,
-                             o.gpu ? davidson_last_iters() : -1,
+                             davidson_last_iters(),
                              cprof_now() - t_bond);
             dwmax = std::max(dwmax, dw);
             res.states_kept = std::max(res.states_kept, std::max(l_states, r_states));

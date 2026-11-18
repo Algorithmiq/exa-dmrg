@@ -73,6 +73,14 @@ void Dist1D::allgather_device(const double* d_slice, double* d_full, std::size_t
     gpu_allgather_region(d_slice, d_full, n_loc);
 }
 
+void Dist1D::reduce_scatter_host(const double* full, double* slice, std::size_t n_loc) const {
+    compop_reduce_scatter_doubles(full, slice, n_loc);
+}
+
+void Dist1D::allgather_host(const double* slice, double* full, std::size_t n_loc) const {
+    compop_allgather_doubles(slice, full, n_loc);
+}
+
 void Dist1D::sum_ops_host(const std::vector<BlockSparseOp*>& ops) const {
     compop_allreduce_bsops(ops);
 }

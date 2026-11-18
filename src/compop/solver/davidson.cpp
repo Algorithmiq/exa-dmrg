@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -32,6 +33,8 @@ double davidson(LinearOperator& op,
                 double* h_psi) {
     using Vec = VectorSpace::Vec;
     const int n = op.size();
+    if (n <= 0)
+        return 1e18; // empty in-sector (no blocks)
     const int nranks = dist.size();
     const std::size_t nl = sp.rows();
     const std::size_t lo = nl * static_cast<std::size_t>(dist.rank()); // this slice's start
@@ -144,6 +147,8 @@ double davidson(LinearOperator& op,
         // Converge on the true residual only: a |Δλ| early stop can false-plateau one step above
         // the ground state. Rank 0's value decides for everyone.
         dist.authoritative(rn);
+        if (o.trace)
+            std::fprintf(stderr, "  [DAV] it=%d k=%d lam=%.10f rn=%.3e\n", it, k, lam, rn);
         if (rn < o.rtol)
             break;
         sp.precondition(lam);
@@ -171,8 +176,11 @@ double davidson(LinearOperator& op,
         }
         double tn = norm(Vec::R);
         dist.authoritative(tn); // rank-synchronized breakdown decision (see rn above)
-        if (tn < 1e-12)
+        if (tn < 1e-12) {
+            if (o.trace)
+                std::fprintf(stderr, "  [DAV] BREAKDOWN tn=%.3e rn=%.3e\n", tn, rn);
             break;
+        }
         sp.scale(Vec::R, 1.0 / tn);
         // The next Krylov vector; above one rank its assembly from the slices is the lockstep:
         // every rank receives the identical concatenation, so the subspaces cannot drift apart.

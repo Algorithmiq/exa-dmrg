@@ -427,6 +427,16 @@ add_test(NAME compop_host_plan_h4 COMMAND test_compop_host_plan
          ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump 0)
 set_tests_properties(compop_host_plan compop_host_plan_h4 PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
+# The Davidson over the host space == over the device space on fixed bond eigenproblems (U(1) N2,
+# SU(2) H4 and Li): eigenvalues 1e-10, |<ψ|ψ'>| ≥ 1 − 1e-10; the host one also vs dense.
+add_executable(test_compop_davidson_spaces test_compop_davidson_spaces.cpp)
+target_link_libraries(test_compop_davidson_spaces PRIVATE compop)
+add_test(NAME compop_davidson_spaces COMMAND test_compop_davidson_spaces
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_davidson_spaces PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
 # The device-resident GpuComp executor == CPU U1Matvec to FP64 roundoff (<1e-10) on real bonds.
 # Skips itself when no CUDA device is present.
 add_executable(test_compop_gpu test_compop_gpu.cpp)

@@ -1,49 +1,46 @@
-// The host Davidson on DotBlockVec and the two multi-rank vector collectives of the host solve.
+// The host vector space of the Davidson solver and the two multi-rank DotBlockVec collectives of the
+// bond solve.
 #include "compop/solver/davidson_host.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <cstdio>
-#include <functional>
-#include <limits>
+#include <memory>
+#include <new>
 #include <vector>
 
-#include "compop/core/coupled.hpp"
-#include "compop/core/linalg.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/solver/davidson.hpp"
-#include "compop/util/bsprof.hpp"
-#include "compop/util/config.hpp"
+#include "compop/solver/linear_operator.hpp"
+#include "compop/solver/vector_space.hpp"
+#include "compop/util/cprof.hpp"
 
 namespace compop {
 
 namespace {
 
-int g_last_iters = 0; // iterations of the most recent davidson_ground_bs solve
-
 // Flatten-pack a DotBlockVec's block data (the canonical structure is identical
 // on every rank), run `op` on the contiguous buffer, and scatter back. Carrier
 // of the two multi-rank vector collectives below.
 template <class Op>
-void pack_apply_unpack(DotBlockVec &v, Op &&op) {
+void pack_apply_unpack(DotBlockVec& v, Op&& op) {
     std::size_t n = 0;
-    for (const BlockVec &bv : v.blk)
-        for (const BlockVec::Blk &b : bv.blocks)
+    for (const BlockVec& bv : v.blk)
+        for (const BlockVec::Blk& b : bv.blocks)
             n += b.m.data().size();
     if (!n)
         return;
     std::vector<double> buf(n);
     std::size_t off = 0;
-    for (BlockVec &bv : v.blk)
-        for (BlockVec::Blk &b : bv.blocks) {
+    for (BlockVec& bv : v.blk)
+        for (BlockVec::Blk& b : bv.blocks) {
             std::copy(b.m.data().begin(), b.m.data().end(), buf.begin() + off);
             off += b.m.data().size();
         }
     op(buf);
     off = 0;
-    for (BlockVec &bv : v.blk)
-        for (BlockVec::Blk &b : bv.blocks) {
+    for (BlockVec& bv : v.blk)
+        for (BlockVec::Blk& b : bv.blocks) {
             std::copy(buf.begin() + off, buf.begin() + off + b.m.data().size(), b.m.data().begin());
             off += b.m.data().size();
         }
@@ -51,197 +48,218 @@ void pack_apply_unpack(DotBlockVec &v, Op &&op) {
 
 } // namespace
 
-int davidson_host_last_iters() {
-    return g_last_iters;
-}
-
 // Sum a rank-partial σ across ranks, in place (the µ-terms are
 // rank-distributed, so each rank's matvec yields a partial σ). No-op with a
-// 1-rank communicator. Runs once per bond for the diagonal plus once per
-// iteration on the host matvec path.
-void allreduce_dbv(DotBlockVec &v, const Distribution &dist) {
+// 1-rank communicator.
+void allreduce_dbv(DotBlockVec& v, const Distribution& dist) {
     if (dist.size() <= 1)
         return;
-    pack_apply_unpack(v, [&](std::vector<double> &b) { dist.sum_host(b.data(), b.size()); });
+    pack_apply_unpack(v, [&](std::vector<double>& b) { dist.sum_host(b.data(), b.size()); });
 }
 
 // Make the authority's vector everyone's, in place (its converged Ψ).
-void bcast_dbv(DotBlockVec &v, const Distribution &dist) {
+void bcast_dbv(DotBlockVec& v, const Distribution& dist) {
     if (dist.size() <= 1)
         return;
-    pack_apply_unpack(v, [&](std::vector<double> &b) { dist.authoritative(b.data(), b.size() * sizeof(double)); });
+    pack_apply_unpack(v, [&](std::vector<double>& b) { dist.authoritative(b.data(), b.size() * sizeof(double)); });
 }
 
-// Block-sparse Davidson eigensolver: the wavefunction and the
-// whole Krylov subspace are DotBlockVec (only the target-sector blocks exist —
-// the mask is structural, hence free). matvec = the bond matvec (Matvec::apply); `diag`
-// is the preconditioner diagonal as a DotBlockVec with the SAME canonical block
-// structure. This is the RAM win: the subspace holds the wavefunction
-// block-sparse instead of dense 4M_L×4M_R. Psi is the warm-start guess
-// (canonical structure, possibly zero → randomized) and receives the converged
-// vector.
+namespace {
 
-double davidson_ground_bs(const std::function<DotBlockVec(const DotBlockVec &)> &matvec,
-                          const DotBlockVec &diag,
-                          DotBlockVec &Psi,
-                          const Distribution &dist,
-                          int max_it,
-                          double rtol,
-                          bool trace) {
-    // The caller passes a guess already in the matvec's canonical block structure
-    // (or empty), so every subspace vector shares one structure and the
-    // index-aligned dot/axpy stay valid.
-    DotBlockVec v = Psi;
-    auto randomize = [&] {
-        unsigned long sd = 12345;
-        for (auto &blk : v.blk)
-            for (auto &bk : blk.blocks)
-                for (double &x : bk.m.data()) {
-                    sd ^= sd << 13;
-                    sd ^= sd >> 7;
-                    sd ^= sd << 17;
-                    x = (sd % 20001) / 10000.0 - 1.0;
-                }
-    };
-    double nr = norm(v);
-    if (nr < 1e-300) {
-        // Cold start (no transported guess): the lowest-DIAGONAL basis state plus a
-        // small random admixture. A plain fixed-pattern random start can carry
-        // near-zero overlap with the low eigenstates and CONVERGE Davidson onto an
-        // excited root (residual < rtol, and every later sweep reproduces that state
-        // self-consistently — the retained MPS the measurements see then disagrees
-        // with the reported best-bond energy). The lowest diagonal entry is the
-        // target state's dominant determinant, so the spike guarantees O(1)
-        // overlap; the random admixture keeps every sector represented.
-        randomize();
-        scal(v, 1e-3);
-        int mcc = -1;
-        std::size_t mb = 0, me = 0;
-        double mv = std::numeric_limits<double>::max();
-        for (int cc = 0; cc < n_dot_pairs(); ++cc)
-            for (std::size_t bi = 0; bi < diag.blk[cc].blocks.size(); ++bi) {
-                const auto &dd = diag.blk[cc].blocks[bi].m.data();
-                for (std::size_t e = 0; e < dd.size(); ++e)
-                    if (dd[e] < mv) {
-                        mv = dd[e];
-                        mcc = cc;
-                        mb = bi;
-                        me = e;
-                    }
-            }
-        if (mcc >= 0)
-            v.blk[mcc].blocks[mb].m.data()[me] += 1.0;
-        nr = norm(v);
-    }
-    if (nr < 1e-300) {
-        Psi = v;
-        return 1e18;
-    } // empty in-sector (no blocks)
-    scal(v, 1.0 / nr);
+// The host space: V, W and the work vectors as host slices (column-major, nl rows per column).
+class HostSpace final : public VectorSpace {
+public:
+    HostSpace(int n, const Distribution& dist)
+        : dist_(dist),
+          n_(n),
+          nranks_(dist.size()),
+          nl_(dist.vector_slice_len(n)),
+          nfull_(nl_ * static_cast<std::size_t>(nranks_)),
+          lo_(nl_ * static_cast<std::size_t>(dist.rank())),
+          own_(lo_ < static_cast<std::size_t>(n) ? std::min(nl_, static_cast<std::size_t>(n) - lo_) : 0) {}
 
-    std::vector<DotBlockVec> V, W;
-    const int maxdim = std::max(compop_cfg().dav_maxdim, kDavMinSubspace);
-    double lam = 0.0;
-    DotBlockVec x, Hx;
-    const bool prof = bsprof_on();
-    int it_done = 0;
-    for (int it = 0; it < max_it; ++it) {
-        it_done = it + 1;
-        DotBlockVec w = matvec(v);                   // pack/H2D/gemm/kern/D2H/unpack timed inside (BsProf)
-        const double tk = prof ? bsprof_now() : 0.0; // matvec done → Krylov (host) work starts
-        const auto add_kry = [&] {
-            if (prof)
-                bsprof_add(BsPhase::Krylov, bsprof_now() - tk);
-        };
-        V.push_back(v);
-        W.push_back(w);
-        const int k = static_cast<int>(V.size());
-        DenseMatrix Hss(k, k, 0.0);
-        // k² independent inner products (distinct Hss(i,j) → no race). Parallelize
-        // the outer pair only once there is enough work for the team (k²≥16); below
-        // that the inner dot's own 16-way parallelism does the job (and nested
-        // regions would just serialize).
-#pragma omp parallel for collapse(2) schedule(static) if (k >= 4)
-        for (int i = 0; i < k; ++i)
-            for (int j = 0; j < k; ++j)
-                Hss(i, j) = dot(V[i], W[j]);
-        std::vector<double> ev;
-        DenseMatrix S;
-        eigh(Hss, ev, &S);
-        lam = ev[0];
-        x = V[0];
-        scal(x, S(0, 0));
-        Hx = W[0];
-        scal(Hx, S(0, 0));
-        for (int i = 1; i < k; ++i) {
-            axpy(x, S(i, 0), V[i]);
-            axpy(Hx, S(i, 0), W[i]);
+    std::size_t rows() const override { return nl_; }
+    int fit(int maxdim) override { return maxdim; }
+
+    void allocate(int maxdim) override {
+        maxcols_ = static_cast<std::size_t>(maxdim);
+        cap_ = std::min<std::size_t>(maxcols_, 8);
+        V_.assign(nl_ * cap_, 0.0);
+        W_.assign(nl_ * cap_, 0.0);
+        diag_.assign(nl_, 0.0);
+        x_.assign(nl_, 0.0);
+        hx_.assign(nl_, 0.0);
+        r_.assign(nl_, 0.0);
+        c_.assign(maxcols_, 0.0);
+        if (nranks_ > 1) { // the matvec reads a whole input and writes a whole partial output
+            in_.assign(nfull_, 0.0);
+            out_.assign(nfull_, 0.0);
         }
-        DotBlockVec r = Hx;
-        axpy(r, -lam, x); // r = H·x − λ·x
-        double rn = norm(r);
-        // Multi-rank: the matvec Allreduce makes W identical on every rank, so rn
-        // matches; the broadcast pins the stop decision against last-digit
-        // cross-rank drift (no-op serially).
-        dist.authoritative(rn);
-        if (trace)
-            std::fprintf(stderr, "  [DAV] it=%d k=%d lam=%.10f rn=%.3e\n", it, k, lam, rn);
-        // Converge on the true residual only. A |Δλ| early-stop can
-        // false-plateau here: λ can stall for one step above the ground state,
-        // locking onto an excited state — which then corrupts the decimation and
-        // the whole sweep.
-        if (rn < rtol) {
-            add_kry();
-            break;
-        }
-        // Diagonal preconditioner t = r / (diag − λ); t and diag share the
-        // canonical structure.
-        DotBlockVec t = r;
-#pragma omp parallel for schedule(dynamic, 1) // distinct t.blk[bi] → no race
-        for (int bi = 0; bi < n_dot_pairs(); ++bi)
-            for (std::size_t b = 0; b < t.blk[bi].blocks.size(); ++b) {
-                auto &td = t.blk[bi].blocks[b].m.data();
-                const auto &dd = diag.blk[bi].blocks[b].m.data();
-                for (std::size_t e = 0; e < td.size(); ++e) {
-                    double den = dd[e] - lam;
-                    if (std::fabs(den) < 1e-6)
-                        den = den < 0 ? -1e-6 : 1e-6;
-                    td[e] /= den;
-                }
-            }
-        if (k >= maxdim) {
-            V.clear();
-            W.clear();
-            V.push_back(x);
-            W.push_back(Hx);
-        } // restart
-        for (int pass = 0; pass < 2; ++pass) // modified Gram–Schmidt, twice
-            for (const auto &u : V) {
-                const double c = dot(t, u);
-                axpy(t, -c, u);
-            }
-        double tn = norm(t);
-        dist.authoritative(tn); // rank-synchronized breakdown decision (see rn above)
-        if (tn < 1e-12) {
-            if (trace)
-                std::fprintf(stderr, "  [DAV] BREAKDOWN tn=%.3e rn=%.3e\n", tn, rn);
-            add_kry();
-            break;
-        }
-        scal(t, 1.0 / tn);
-        v = t;
-        // Multi-rank: pin the NEW Krylov vector to rank 0's bits. Per-rank
-        // last-digit noise (e.g. the device-formed preconditioner diagonal's atomic
-        // reductions) would otherwise let the subspaces drift apart — the
-        // Allreduced σ then mixes matvecs of DIFFERENT vectors, a feedback that
-        // amplifies the drift exponentially. One Bcast per iteration keeps V
-        // bit-identical on every rank.
-        bcast_dbv(v, dist);
-        add_kry();
     }
-    Psi = x;
-    g_last_iters = it_done;
-    return lam;
+
+    void load_guess(const double* full) override {
+        load_slice(V_.data(), full);
+        if (nranks_ > 1)
+            std::copy(full, full + n_, in_.begin());
+    }
+
+    void load_diag(const double* full, bool partial) override {
+        if (partial && nranks_ > 1) {
+            CProfScope _dg("mv/diag-reduce");
+            std::copy(full, full + n_, out_.begin());
+            dist_.reduce_scatter_host(out_.data(), diag_.data(), nl_);
+            std::fill(out_.begin(), out_.end(), 0.0);
+        }
+        else {
+            load_slice(diag_.data(), full);
+        }
+    }
+
+    void read_diag(double* rows) const override { std::copy(diag_.begin(), diag_.end(), rows); }
+
+    double nrm2(Vec v) const override {
+        const double* p = vec(v);
+        double s = 0.0;
+        for (std::size_t i = 0; i < nl_; ++i)
+            s += p[i] * p[i];
+        return std::sqrt(s);
+    }
+
+    void scale_guess(double s) override {
+        scale(Vec::V0, s);
+        if (nranks_ > 1)
+            for (double& v : in_)
+                v *= s;
+    }
+
+    void scale(Vec v, double s) override {
+        double* p = vec(v);
+        for (std::size_t i = 0; i < nl_; ++i)
+            p[i] *= s;
+    }
+
+    void apply(LinearOperator& op, int k) override {
+        double* w = W_.data() + static_cast<std::size_t>(k) * nl_;
+        if (nranks_ > 1) {
+            op.apply_host(in_.data(), out_.data());
+            CProfScope _sr("mv/sigma-reduce");
+            dist_.reduce_scatter_host(out_.data(), w, nl_);
+        }
+        else {
+            op.apply_host(V_.data() + static_cast<std::size_t>(k) * nl_, w);
+        }
+    }
+
+    // hss[j·k + i] = Σ_r V(r, i)·W(r, j): with the columns as rows of a row-major k × nl matrix,
+    // hss (row-major in j) = W · Vᵀ
+    void gram(int k, double* hss) const override {
+        gemm_raw(false, true, k, k, li(), 1.0, W_.data(), li(), V_.data(), li(), 0.0, hss, k);
+    }
+
+    void ritz(int k, const double* s, double lam) override {
+        combine(V_.data(), k, s, x_.data());
+        combine(W_.data(), k, s, hx_.data());
+        for (std::size_t i = 0; i < nl_; ++i)
+            r_[i] = hx_[i] - lam * x_[i];
+    }
+
+    void precondition(double lam) override {
+        for (std::size_t i = 0; i < nl_; ++i) {
+            double den = diag_[i] - lam;
+            if (std::fabs(den) < 1e-6)
+                den = den < 0 ? -1e-6 : 1e-6;
+            r_[i] /= den;
+        }
+    }
+
+    bool grow(int cols, int) override {
+        const std::size_t c = static_cast<std::size_t>(cols);
+        if (c <= cap_)
+            return true;
+        std::size_t want = std::min(std::max(cap_ * 2, c), std::max(c, maxcols_));
+        try {
+            V_.resize(nl_ * want, 0.0);
+            W_.resize(nl_ * want, 0.0);
+        }
+        catch (const std::bad_alloc&) {
+            return false;
+        }
+        cap_ = want;
+        return true;
+    }
+
+    void restart() override {
+        std::copy(x_.begin(), x_.end(), V_.begin());
+        std::copy(hx_.begin(), hx_.end(), W_.begin());
+    }
+
+    // c = Vᵀ·r: the columns as rows of a row-major k × nl matrix times r
+    void project(int k) override {
+        gemm_raw(false, false, k, 1, li(), 1.0, V_.data(), li(), r_.data(), 1, 0.0, c_.data(), 1);
+    }
+
+    void read_coeffs(int k, double* c) const override { std::copy(c_.begin(), c_.begin() + k, c); }
+    void write_coeffs(int k, const double* c) override { std::copy(c, c + k, c_.begin()); }
+
+    void subtract(int k) override {
+        gemm_raw(true, false, li(), 1, k, -1.0, V_.data(), li(), c_.data(), 1, 1.0, r_.data(), 1);
+    }
+
+    void append(int k) override {
+        if (nranks_ > 1) {
+            CProfScope _kb("mv/krylov-gather");
+            dist_.allgather_host(r_.data(), in_.data(), nl_);
+        }
+        std::copy(r_.begin(), r_.end(), V_.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(k) * nl_));
+    }
+
+    void store_x(double* full) override {
+        if (nranks_ > 1) {
+            dist_.allgather_host(x_.data(), out_.data(), nl_);
+            std::copy(out_.begin(), out_.begin() + n_, full);
+        }
+        else {
+            std::copy(x_.begin(), x_.begin() + n_, full);
+        }
+    }
+
+private:
+    int li() const { return static_cast<int>(nl_); }
+    // out = M·s over the first k columns of the column-major M (nl rows)
+    void combine(const double* M, int k, const double* s, double* out) const {
+        gemm_raw(true, false, li(), 1, k, 1.0, M, li(), s, 1, 0.0, out, 1);
+    }
+    double* vec(Vec v) const {
+        switch (v) {
+            case Vec::V0:
+                return const_cast<double*>(V_.data());
+            case Vec::X:
+                return const_cast<double*>(x_.data());
+            case Vec::HX:
+                return const_cast<double*>(hx_.data());
+            case Vec::R:
+                return const_cast<double*>(r_.data());
+            default:
+                return const_cast<double*>(diag_.data());
+        }
+    }
+    // this rank's rows of a whole vector, the padding zero
+    void load_slice(double* dst, const double* full) const {
+        std::fill(dst, dst + nl_, 0.0);
+        std::copy(full + lo_, full + lo_ + own_, dst);
+    }
+
+    const Distribution& dist_;
+    int n_, nranks_;
+    std::size_t nl_, nfull_, lo_, own_;
+    std::size_t cap_ = 0, maxcols_ = 0; // V/W columns held; the growth cap
+    std::vector<double> V_, W_, diag_, x_, hx_, r_, c_, in_, out_;
+};
+
+} // namespace
+
+std::unique_ptr<VectorSpace> make_host_space(int n, const Distribution& dist) {
+    return std::make_unique<HostSpace>(n, dist);
 }
 
 } // namespace compop

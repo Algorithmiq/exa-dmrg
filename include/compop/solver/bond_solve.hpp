@@ -19,11 +19,11 @@ struct BondSolveOptions {
     // Take part in the device attempt and its vote (a run on the device, or any run whose ranks
     // all vote).
     bool attempt_device = false;
-    // The authority broadcasts a Ψ the device solved as well (it is identical on every rank).
-    bool bcast_device_psi = false;
+    // The authority broadcasts the solved Ψ (identical on every rank already).
+    bool bcast_psi = false;
     // The device solve is required: thrown when it is unavailable (empty: the host may solve).
     std::string host_refusal;
-    bool trace = false;                 // the host Davidson's iteration lines
+    bool trace = false;                 // the host Davidson's iteration lines (stderr)
     const char* device_scope = nullptr; // profile bucket of the device Davidson (nullptr: none)
     const char* host_scope = nullptr;   // profile bucket of the host Davidson (nullptr: none)
 };
@@ -35,18 +35,18 @@ struct BondSolveResult {
 };
 
 // The lowest eigenpair of the bond Hamiltonian behind mv. psi: the guess on the canonical structure
-// of diag in, the converged vector out. diag: the preconditioner diagonal, completed across the
-// ranks in place when mv's is a term share and the host needs it whole.
+// of diag in, the converged vector out. diag: the preconditioner diagonal (this rank's term share
+// when mv's is one; the Davidson space completes it).
 //  - Device attempt (attempt_device): this rank builds its device plan and executor (no
 //    collectives; an executor that does not fit is built once more with the tight plan), then
 //    one vote of every rank: 2 = device, 1 = host with a usable matvec, 0 = this rank has no
 //    executor and serves the host matvec. All ranks at 2 run the device Davidson.
-//  - Fallback: anything less, or a collective bail-out of the device Davidson, runs the host
-//    Davidson on mv.apply (the device executor where it serves, else the host plan) on every rank.
-//  - Authority: above one rank the authority's Ψ (a host solve, or bcast_device_psi) and energy
-//    become everyone's.
+//  - Fallback: anything less, or a collective bail-out of the device Davidson, runs the same
+//    Davidson over the host space on every rank, with what serves mv.apply (the device executor
+//    where it was built, else the host plan).
+//  - Authority: above one rank the authority's energy (and with bcast_psi its Ψ) become everyone's.
 BondSolveResult bond_solve(Matvec& mv,
-                           DotBlockVec& diag,
+                           const DotBlockVec& diag,
                            DotBlockVec& psi,
                            const Distribution& dist,
                            const BondSolveOptions& o);

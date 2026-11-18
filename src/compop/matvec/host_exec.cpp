@@ -98,10 +98,20 @@ HostExecutor::HostExecutor(const GpuCompBsPlan& plan)
       sched_(GemmScheduler(ScheduleStrategy::HostColour).schedule(plan)),
       ops_(plan) {}
 
-std::vector<double> HostExecutor::apply(const std::vector<double>& P) const {
+std::vector<double> HostExecutor::apply(const std::vector<double>& psi) const {
+    std::vector<double> sig(static_cast<std::size_t>(plan_.total_sig));
+    run(psi.data(), sig.data());
+    return sig;
+}
+
+void HostExecutor::apply_host(const double* psi, double* sig) {
+    run(psi, sig);
+}
+
+void HostExecutor::run(const double* P, double* S) const {
     const GpuCompBsPlan& plan = plan_;
-    std::vector<double> U(static_cast<std::size_t>(plan.total_U)), V(static_cast<std::size_t>(plan.total_V)),
-        S(static_cast<std::size_t>(plan.total_sig), 0.0);
+    std::vector<double> U(static_cast<std::size_t>(plan.total_U)), V(static_cast<std::size_t>(plan.total_V));
+    std::fill(S, S + plan.total_sig, 0.0);
     for (const ExecChunk& ck : sched_.chunks) {
         // Stage 1: U[u] = Σ (in colour order) sgn · A(Ψ) · op(B).
         for (int g = ck.g1_lo; g < ck.g1_hi; ++g) {
@@ -117,7 +127,7 @@ std::vector<double> HostExecutor::apply(const std::vector<double>& P) const {
                          e.cols,
                          e.k,
                          e.sgn,
-                         P.data() + e.a_off,
+                         P + e.a_off,
                          e.a_ld,
                          ops_[e.b_op],
                          e.b_ld,
@@ -142,7 +152,7 @@ std::vector<double> HostExecutor::apply(const std::vector<double>& P) const {
                          e.sgn,
                          ops_[e.a_op],
                          e.a_ld,
-                         (e.b_psi ? P.data() : U.data()) + e.b_off,
+                         (e.b_psi ? P : U.data()) + e.b_off,
                          e.cols,
                          beta,
                          V.data() + e.v_off,
@@ -157,14 +167,13 @@ std::vector<double> HostExecutor::apply(const std::vector<double>& P) const {
                 const GpuCompBsPlan::Red& r =
                     plan.red[static_cast<std::size_t>(sched_.red_order[static_cast<std::size_t>(q)])];
                 const double* src = (r.from_u ? U.data() : V.data()) + r.v_off;
-                double* dst = S.data() + r.s_off;
+                double* dst = S + r.s_off;
                 const int n = r.rows * r.cols;
                 for (int i = 0; i < n; ++i)
                     dst[i] += r.zeta * src[i];
             }
         }
     }
-    return S;
 }
 
 std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vector<double>& P) {

@@ -1,7 +1,6 @@
 #include "compop/sweep/driver.hpp"
 #include "compop/backend/memory.hpp"
 
-#include "compop/solver/davidson_host.hpp"
 #include "compop/sweep/solver_internal.hpp"
 #include "compop/util/malloc_compat.hpp"
 

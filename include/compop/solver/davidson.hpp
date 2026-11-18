@@ -24,6 +24,7 @@ struct DavidsonOptions {
     int maxdim = 8;            // the subspace cap (the space may hold fewer columns)
     double rtol = 1e-7;        // stop when the residual norm drops below
     bool diag_partial = false; // the diagonal is this rank's term share; the space completes it
+    bool trace = false;        // one line per iteration on stderr
 };
 
 // The lowest eigenpair of op by Davidson iteration in the space: diag and psi are whole packed host
@@ -48,6 +49,10 @@ int davidson_last_iters();
 // all-gather. Its fit clamps the subspace to the free device memory (all ranks agree on the
 // minimum). Throws without a device.
 std::unique_ptr<VectorSpace> make_device_space(int n, const Distribution& dist);
+// The host space of an n-vector problem: the same row slices in host memory, the projection and
+// the combinations by BLAS GEMMs, σ completed by a host reduce-scatter and the next input
+// assembled by a host all-gather. It holds any subspace it is asked for.
+std::unique_ptr<VectorSpace> make_host_space(int n, const Distribution& dist);
 
 // The device Davidson's hard minimum subspace: below this it falls back to the host (see the
 // fit of the device space). The PLAN reserves VRAM for exactly this many Krylov

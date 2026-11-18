@@ -71,6 +71,16 @@ void Matvec::prepare_apply() {
     }
 }
 
+LinearOperator& Matvec::host_operator() {
+    if (device_ && !host_)
+        return *exec_;
+    return *host_exec_;
+}
+
+const PsiLayout& Matvec::layout() const {
+    return device_ && !host_ ? plan_->psi : host_plan_->psi;
+}
+
 void Matvec::serve_on_host() {
     host_ = true;
     drop_device();

@@ -85,6 +85,9 @@ public:
     // slice of n_loc rows, and assemble the full vector from every rank's slice.
     virtual void reduce_scatter_device(const double* d_full, double* d_slice, std::size_t n_loc) const = 0;
     virtual void allgather_device(const double* d_slice, double* d_full, std::size_t n_loc) const = 0;
+    // The same two on host vectors (the host Davidson).
+    virtual void reduce_scatter_host(const double* full, double* slice, std::size_t n_loc) const = 0;
+    virtual void allgather_host(const double* slice, double* full, std::size_t n_loc) const = 0;
     // Complete rank-partial block-sparse operators on the host (rank-ordered union merge).
     virtual void sum_ops_host(const std::vector<BlockSparseOp*>& ops) const = 0;
 
@@ -137,6 +140,8 @@ public:
     void authoritative(double& v) const override;
     void reduce_scatter_device(const double* d_full, double* d_slice, std::size_t n_loc) const override;
     void allgather_device(const double* d_slice, double* d_full, std::size_t n_loc) const override;
+    void reduce_scatter_host(const double* full, double* slice, std::size_t n_loc) const override;
+    void allgather_host(const double* slice, double* full, std::size_t n_loc) const override;
     void sum_ops_host(const std::vector<BlockSparseOp*>& ops) const override;
     SCompletion s_completion(bool device_formed) const override;
     bool s_slab_directed() const override;

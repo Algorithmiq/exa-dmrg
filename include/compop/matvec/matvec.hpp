@@ -25,6 +25,10 @@ public:
     DotBlockVec apply(const DotBlockVec& psi);
     // Builds what apply runs with (no collectives).
     void prepare_apply();
+    // What apply runs with as an operator on packed host vectors, and their layout (after
+    // prepare_apply).
+    LinearOperator& host_operator();
+    const PsiLayout& layout() const;
     // The preconditioner diagonal over the canonical structure.
     virtual DotBlockVec diagonal() const = 0;
     // The diagonal holds this rank's term share; the solve completes it across the ranks.

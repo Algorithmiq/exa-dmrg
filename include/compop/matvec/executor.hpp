@@ -37,12 +37,17 @@ std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vecto
 // slots); a colour-0 GEMM is the first write of its slot and overwrites it. The reductions run
 // per σ block in parallel, in plan order inside a block. Built once per bond, which forms the
 // formed operands on the host (HostOperands); apply() is the bond's matvec.
-class HostExecutor {
+class HostExecutor final : public LinearOperator {
 public:
     explicit HostExecutor(const GpuCompBsPlan& plan);
     std::vector<double> apply(const std::vector<double>& packed_psi) const;
+    int size() const override { return plan_.total_psi; }
+    // psi: plan.total_psi doubles; sig: plan.total_sig doubles, overwritten.
+    void apply_host(const double* psi, double* sig) override;
 
 private:
+    void run(const double* psi, double* sig) const;
+
     const GpuCompBsPlan& plan_;
     ExecSchedule sched_;
     HostOperands ops_;
