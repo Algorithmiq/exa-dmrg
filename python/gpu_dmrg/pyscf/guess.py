@@ -20,6 +20,7 @@ from pyscf import ao2mo
 from ..launch import ERI, H1e
 from ..state.ci import DetList, Dets, ci_to_dets, cisd_dets
 from ..state.mps import Mps
+from .root_token import RootToken, is_token_list
 
 if TYPE_CHECKING:
     from mpi4py.MPI import Comm
@@ -66,10 +67,10 @@ def looks_like_ci_guess(x: object) -> bool:
 
     Applied to PySCF's ``ci0`` only, never to the ``ci_guess`` attribute: an explicit attribute
     is user intent and may fail loudly, while ``ci0`` is whatever CASSCF hands back — for this
-    solver, an opaque integer token. Anything unrecognized there must be ignored rather than
-    rejected, or ``ci_guess`` would be unusable underneath CASSCF.
+    solver, a `RootToken` or a list of them, which are no guess. Anything unrecognized there must
+    be ignored rather than rejected, or ``ci_guess`` would be unusable underneath CASSCF.
     """
-    if x is None:
+    if x is None or isinstance(x, RootToken) or is_token_list(x):
         return False
     if isinstance(x, (str, Mps)) or hasattr(x, "_strs"):  # policy name, an Mps, a PySCF SCIvector
         return True

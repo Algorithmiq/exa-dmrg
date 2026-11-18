@@ -73,17 +73,19 @@ by default:
 skips it.
 
 ``fcisolver`` holds ``DMRGCI``, ``shortcuts`` the two constructors, ``sync`` the hooks that
-keep every rank on rank 0's orbitals, ``spin`` the ⟨S²⟩ of the whole CAS wavefunction and
-``guess`` the CI starting guess. What is not the fcisolver contract lives beside this package:
-``gpu_dmrg.launch`` and ``gpu_dmrg.reorder`` (no pyscf at all), ``gpu_dmrg.state`` (the MPS and
-the CI conversion) and ``gpu_dmrg.analysis`` (``analyze_convergence``, ``rdm_energy_residual``).
+keep every rank on rank 0's orbitals, ``spin`` the ⟨S²⟩ of the whole CAS wavefunction,
+``guess`` the CI starting guess and ``root_token`` the ``ci`` token PySCF holds. What is not the
+fcisolver contract lives beside this package: ``gpu_dmrg.launch`` and ``gpu_dmrg.reorder`` (no
+pyscf at all), ``gpu_dmrg.state`` (the MPS and the CI conversion) and ``gpu_dmrg.analysis``
+(``analyze_convergence``, ``rdm_energy_residual``).
 """
 
 from __future__ import annotations
 
 from .fcisolver import DMRGCI
+from .root_token import RootToken
 from .shortcuts import DMRGCASCI, DMRGSCF
 from .spin import spin_square
 from .sync import sync_orbitals
 
-__all__ = ["DMRGCASCI", "DMRGCI", "DMRGSCF", "spin_square", "sync_orbitals"]
+__all__ = ["DMRGCASCI", "DMRGCI", "DMRGSCF", "RootToken", "spin_square", "sync_orbitals"]

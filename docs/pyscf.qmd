@@ -93,9 +93,9 @@ PySCF duck-types its CI solvers, so what makes this work is as much about the me
 `make_rdm12s`, `spin_square`, `dump_flags`.
 
 `kernel` returns `(e_tot, civec)` where `e_tot` **includes** `ecore` and `civec` is an opaque
-token — a run counter. The state itself lives in the engine session, and PySCF hands the token
-back as the first argument of every `make_rdm*` call, which the session ignores in favour of the
-retained MPS.
+token — a `RootToken`, the run counter as an int that also names a root (`token.root`, 0). The
+state itself lives in the engine session, and PySCF hands the token back as the first argument of
+every `make_rdm*` call, which the session ignores in favour of the retained MPS.
 
 `approx_kernel` is the cheaper CI update for CASSCF micro-iterations (fewer sweeps, looser
 `e_conv`). **Its mere presence is load-bearing**: it short-circuits `solve_approx_ci`
@@ -332,8 +332,8 @@ occupation array has no width limit, and is what an external SCI code emits anyw
 
 PySCF's own `ci0` argument accepts the same forms and overrides the attribute for one call. It is
 **ignored** when it is anything else, because CASSCF hands `mc.ci` straight back as `ci0` and for
-this solver that is an opaque token — raising would make `ci_guess` unusable under CASSCF, which
-is where it matters most.
+this solver that is an opaque token or a list of them — raising would make `ci_guess` unusable
+under CASSCF, which is where it matters most.
 
 The internal CISD never builds a dense FCI vector. `ci.cisd.to_fcivec` inflates the $O(N^2V^2)$
 amplitudes to the full FCI dimension just so the nonzeros can be pulled back out: on N₂/6-31g

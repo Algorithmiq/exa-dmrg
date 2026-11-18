@@ -20,6 +20,7 @@ from .._engine import _import_compop
 from ..launch import ERI, H1e, _c, _resolve_comm
 from ..state.mps import Mps
 from .guess import Guess, build_trial, looks_like_ci_guess
+from .root_token import RootToken
 
 if TYPE_CHECKING:
     from mpi4py.MPI import Comm
@@ -433,13 +434,14 @@ class DMRGCI(lib.StreamObject):
         ci0: Guess = None,
         ecore: float = 0,
         **kwargs: Any,
-    ) -> tuple[float, int]:
+    ) -> tuple[float, RootToken]:
         """Run DMRG on the active space. Returns ``(e_tot, civec)``.
 
         ``e_tot`` **includes** ``ecore`` — CASCI derives ``e_cas = e_tot - ecore``.
         ``civec`` is the opaque token PySCF stores in ``mc.ci`` and hands back as
         the first argument of every ``make_rdm*`` call; the state itself lives in
-        the engine session, so the token is just a run counter.
+        the engine session, so the token is a `RootToken`: the run counter as an int,
+        naming root 0.
 
         ``ci0`` is honoured when it is a starting guess this solver understands — a
         dense CI/CASCI vector, an ``SCIvector``, a determinant list, an isometry
@@ -461,7 +463,7 @@ class DMRGCI(lib.StreamObject):
         tol: float | None = None,
         max_memory: float | None = None,  # noqa: ARG002 -- PySCF's signature; see the docstring
         **kwargs: Any,
-    ) -> tuple[float, int]:
+    ) -> tuple[float, RootToken]:
         """Cheaper CI update for CASSCF micro-iterations: fewer sweeps, looser ``e_conv``.
 
         Its mere *presence* is load-bearing — it short-circuits ``solve_approx_ci``
@@ -491,7 +493,7 @@ class DMRGCI(lib.StreamObject):
         kwargs: dict[str, Any],
         tag: str,
         ci0: Guess = None,
-    ) -> tuple[float, int]:
+    ) -> tuple[float, RootToken]:
         log = logger.new_logger(self, kwargs.get("verbose"))
         if self.nroots != 1:
             raise NotImplementedError(
@@ -831,7 +833,7 @@ class DMRGCI(lib.StreamObject):
         ecore: float,
         tag: str,
         log: Logger,
-    ) -> tuple[float, int]:
+    ) -> tuple[float, RootToken]:
         drv = self._drv
         self._last = {
             "energy": e,
@@ -863,7 +865,7 @@ class DMRGCI(lib.StreamObject):
         )
         if e_conv > 0 and not self._last["converged"]:
             log.warn("DMRG did not reach e_conv = %g in %d sweeps", e_conv, self._last["sweeps_done"])
-        return e, self._ncall
+        return e, RootToken(self._ncall)
 
     # --------------------------------------------------------------- the MPS out
 

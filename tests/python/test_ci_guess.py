@@ -384,6 +384,15 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         call = self.solve(ci_guess="cisd", _ci0=7)
         self.assertEqual(call["kind"], "trial_mps")
 
+    def test_root_tokens_are_ignored_not_rejected(self):
+        """What `kernel` returns as `mc.ci` is a `RootToken`, and a several-root solve hands back a
+        list of them: neither is a starting guess."""
+        tok = fcisolver.RootToken(7)
+        self.assertFalse(ci_guess.looks_like_ci_guess(tok))
+        self.assertFalse(ci_guess.looks_like_ci_guess([tok, fcisolver.RootToken(7, root=1)]))
+        call = self.solve(ci_guess="cisd", _ci0=[tok, fcisolver.RootToken(7, root=1)])
+        self.assertEqual(call["kind"], "trial_mps")
+
     def test_ci0_overrides_the_attribute_for_one_call(self):
         call = self.solve(ci_guess=None, _ci0=self.dets)
         self.assertEqual(call["kind"], "trial_mps")
@@ -654,6 +663,25 @@ class CiGuessBeatsAColdStart(unittest.TestCase):
             sweeps_cold,
             msg=(f"the trial cost sweeps rather than saving them: {sweeps_trial} vs {sweeps_cold}"),
         )
+
+
+class RootTokens(unittest.TestCase):
+    """The ``ci`` token: the run counter as an int, naming a root."""
+
+    def test_a_token_is_the_counter_and_names_its_root(self):
+        import pickle
+
+        from gpu_dmrg.pyscf import RootToken
+
+        tok = RootToken(3)
+        self.assertEqual(tok, 3)
+        self.assertIsInstance(tok, int)
+        self.assertEqual(tok.root, 0)
+        two = RootToken(3, root=2)
+        self.assertEqual((int(two), two.root), (3, 2))
+        back = pickle.loads(pickle.dumps(two))  # noqa: S301 -- the bytes are this test's own
+        self.assertEqual((int(back), back.root, type(back)), (3, 2, RootToken))
+        self.assertEqual(repr(two), "RootToken(3, root=2)")
 
 
 if __name__ == "__main__":
