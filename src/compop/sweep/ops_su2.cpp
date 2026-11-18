@@ -19,6 +19,7 @@
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
+#include "compop/state/uncouple_su2.hpp"
 #include "compop/sweep/solver_internal.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/profiler.hpp"
@@ -545,14 +546,19 @@ void Su2Ops::shape_of(int b, const DotBlockVec& psi, BondShape& s) {
     build(b, 0, s);
 }
 
-void Su2Ops::measure(int b, const DotBlockVec& psi, const BlockC* /*cs*/, const BondVisitor& visit) {
+void Su2Ops::measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondVisitor& visit) {
     const bool prof = ctx_.prof.on();
     const double m0 = prof ? cprof_now() : 0.0;
     {
         CProfScope _tu("su2/uncouple+measure");
         ctx_.mem.phase(MemPhase::Measure);
         const AbelianBond ab = abelian_view(psi, cur_->cbL, cur_->cbR, left_of(b), right_of(b), target_);
-        visit_abelian(ctx_, visit, ab, b);
+        // The isometry the bond's L block grows through, over the uncoupled bases: the identity at
+        // the chain end.
+        BlockC ucs;
+        if (visit.needs().isometry && b <= K_ - 3)
+            ucs = uncouple(cs ? *cs : edge_isometry(/*sys=*/true));
+        visit_abelian(ctx_, visit, ab, b, ucs.empty() ? nullptr : &ucs);
     }
     if (b <= K_ - 3)
         free_r(b + 2); // deferred from the post-solve point

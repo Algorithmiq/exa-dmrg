@@ -6,7 +6,7 @@
 //      overlap, restart(), with every result moved back to the caller's orbital order;
 //  (c) 'fiedler' takes the Fiedler order of the exchange matrix, 'fiedler-mi' that of a probe
 //      solve's mutual information; the order is recorded in the export and in the saves;
-//  (d) the SU(2) mode accepts an order the same way and refuses 'fiedler-mi'.
+//  (d) the SU(2) mode accepts an order the same way, and its 'fiedler-mi' is the U(1) one.
 // CPU, one thread, so the runs it compares are deterministic.
 // Usage: test_compop_reorder <h4 fcidump> <li cas(5,3) fcidump>
 #include <omp.h>
@@ -297,8 +297,18 @@ int main(int argc, char** argv) {
     saves(h4, h4.nelec, h4.ms2);
     restart_key(h4, h4.nelec, h4.ms2);
 
-    std::printf("[reorder] SU(2) refuses 'fiedler-mi'\n");
-    CHECK(throws([&] { Session s(h4, h4.nelec, 0, opts(ReorderMode::FiedlerMi, {}, SymMode::SU2)); }, "SU(2)"));
+    // A lossless probe: the singlet's mutual information is the same in both modes.
+    std::printf("[reorder] SU(2) 'fiedler-mi'\n");
+    {
+        RunOptions o = opts(ReorderMode::FiedlerMi, {}, SymMode::SU2);
+        o.reorder.probe_bond = 16;
+        RunOptions u = o;
+        u.sym = SymMode::U1;
+        Session su2(h4, h4.nelec, 0, o), u1(h4, h4.nelec, 0, u);
+        su2.resolve_order(kM);
+        u1.resolve_order(kM);
+        CHECK(su2.order() == u1.order());
+    }
     Session su2(h4, h4.nelec, 0, opts(ReorderMode::Fiedler, {}, SymMode::SU2));
     CHECK(su2.order() == fiedler_order(exchange_interaction_matrix(h4), h4.norb));
     return dmrg_test::summary();

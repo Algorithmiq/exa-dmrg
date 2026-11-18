@@ -7,7 +7,9 @@ reaches the exact energy and the U(1) engine's lossless run is the reference:
   state ended on, which the gauge of the exported state shows;
 - the environment chain of save_isometries() and the system chain of a checkpoint after a forward
   half each start a new session (trial_isometries) that ends within 1e-10 of the run that
-  continues the saved one, in core and out of core.
+  continues the saved one, in core and out of core;
+- the RDMs (1e-8) and the mutual information (1e-10) of the singlet and the triplet are the U(1)
+  solve's.
 """
 
 import os
@@ -113,6 +115,26 @@ class Su2Workflow(unittest.TestCase):
         u1.cleanup()
         with self.assertRaisesRegex(RuntimeError, "a U\\(1\\) chain, this session is SU\\(2\\)"):
             self.session("load_su2", 0).trial_isometries(env, M_SU2, 1)
+
+    def test_measurements_are_the_abelian_ones(self):
+        """The RDMs and the two-orbital mutual information of the M = S member, singlet and
+        triplet, against the U(1) solve of the same 2Sz; the spatial mutual information grows its
+        pair transitions through the uncoupled isometries. Davidson converged tightly, so the
+        states agree to roundoff."""
+        tight = {"dav_rtol": 1e-12}
+        for two_s in (0, 2):
+            su2 = self.session(f"mi_su2_{two_s}", two_s, tuning=tight)
+            su2.compute(M_SU2, 4, warmup_bond=16)
+            u1 = self.session(f"mi_u1_{two_s}", two_s, sym="u1", tuning=tight)
+            u1.compute(M_U1, 4, warmup_bond=16)
+            for x, y in zip((*su2.make_rdm1(), *su2.make_rdm2()), (*u1.make_rdm1(), *u1.make_rdm2())):
+                self.assertLess(float(np.abs(np.asarray(x) - np.asarray(y)).max()), 1e-8, f"2S = {two_s}, RDMs")
+            for spin_orbital in (False, True):
+                a = np.asarray(su2.mutual_information(spin_orbital))
+                b = np.asarray(u1.mutual_information(spin_orbital))
+                self.assertLess(float(np.abs(a - b).max()), 1e-10, f"2S = {two_s}, spin_orbital = {spin_orbital}")
+            su2.cleanup()
+            u1.cleanup()
 
 
 if __name__ == "__main__":

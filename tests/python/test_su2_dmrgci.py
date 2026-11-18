@@ -12,9 +12,9 @@ N2/STO-3G CAS(6,6), whose exact energies are independent numbers from PySCF's ow
 
 Most gates run on the CPU, so they need the extension but no device; the device and out-of-core
 gates compare against the CPU run. Orbital reordering is a relabelling of the spatial orbitals
-and works as in U(1), except 'fiedler-mi', whose probe needs the two-orbital mutual information.
-The features the mode does not have (that one, perturbative noise, CI trial chains) must refuse
-rather than silently run the Abelian solve. The exported state is the uncoupled 2Sz = 2S member.
+and works as in U(1). The features the mode does not have (perturbative noise, CI trial chains)
+must refuse rather than silently run the Abelian solve. The exported state is the uncoupled
+2Sz = 2S member.
 """
 
 import unittest
@@ -197,10 +197,6 @@ class TestSpinAdaptedGuards(unittest.TestCase):
         s.noise = [1e-4, 0.0]
         with self.assertRaises(NotImplementedError):
             s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
-        s = solver(0)
-        s.reorder = "fiedler-mi"  # the probe needs the two-orbital mutual information
-        with self.assertRaises(ValueError):
-            s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
 
     def test_device_bond_solve_matches_host(self):
         # gpu=True is accepted in this mode: the bond solve runs on the device (the spin-adapted
@@ -225,12 +221,20 @@ class TestSpinAdaptedGuards(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
 
-    def test_mutual_information_refuses(self):
+    def test_mutual_information_is_the_abelian_one(self):
         h1, eri, ecore = cas_integrals()
         s = solver(0)
         s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
-        with self.assertRaises(RuntimeError):
-            s.mutual_information()
+        u1 = DMRGCI(mol, max_bond=200, n_sweeps=8, e_conv=1e-10)
+        u1.gpu = False
+        u1.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
+        for spin_orbital in (False, True):
+            np.testing.assert_allclose(
+                s.mutual_information(spin_orbital=spin_orbital),
+                u1.mutual_information(spin_orbital=spin_orbital),
+                rtol=0,
+                atol=1e-6,
+            )
 
 
 @requires_engine_cpu

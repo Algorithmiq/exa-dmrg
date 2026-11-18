@@ -140,9 +140,6 @@ void Session::init_order() {
     // The options are rank 0's on every rank, so these throw on every rank alike.
     const ReorderOptions& r = opts_.reorder;
     const bool root = comm_.root();
-    if (r.mode == ReorderMode::FiedlerMi && opts_.sym == SymMode::SU2)
-        throw std::invalid_argument("Session: reorder='fiedler-mi' needs the two-orbital mutual information, "
-                                    "which the SU(2) mode does not have; use 'fiedler' or an explicit order");
     if (r.mode == ReorderMode::FiedlerMi && (r.probe_sweeps < 1 || r.probe_bond < 0))
         throw std::invalid_argument("Session: the reorder probe needs probe_sweeps >= 1 and probe_bond >= 0");
     switch (r.mode) {
@@ -532,13 +529,6 @@ double binary_entropy(double p) {
 void Session::measurement_sweep(bool want_rdm, bool want_mi) {
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
-    // The spin-adapted run hands the observables the bond objects UNCOUPLED to the Abelian
-    // labels, which is what lets SpinEntropy and Rdm12 run on them unchanged. The two-orbital
-    // observable also needs the bond's ISOMETRY in that representation (it grows its auxiliary
-    // transitions through it) — that uncoupling does not exist yet.
-    if (session_is_su2(st_) && want_mi)
-        throw std::runtime_error("Session: the two-orbital mutual information is not available in "
-                                 "SU(2) mode yet");
     // One warm resume sweep that ends FORWARD: a forward-retained state resumes backward first
     // (the driver's alternation), so it needs two halves; a backward-retained one needs one.
     const int nswp = st_.psi_fwd ? 2 : 1;

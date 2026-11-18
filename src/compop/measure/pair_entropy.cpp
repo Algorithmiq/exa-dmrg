@@ -63,16 +63,16 @@ void PairEntropy::enumerate(const BondContext& bond) {
     const DotBlockVec& psi = bond.psi;
     const RenormBlock& Lb = bond.L;
     const int b = bond.b;
-    // The isometry orbital b is absorbed through: the identity on the dot at b = 0, none at the
-    // last bond (no later bond reads the aux set).
+    // The isometry orbital b is absorbed through: the bond's, at b = 0 the identity on the dot
+    // unless the bond brings its own; none at the last bond (no later bond reads the aux set).
     BlockC edge;
     const BlockC* cs_next = nullptr;
-    if (b == 0) {
-        edge = edge_isometry();
-        cs_next = K_ > 2 ? &edge : nullptr;
-    }
-    else if (b < K_ - 2) {
+    if (b < K_ - 2) {
         cs_next = bond.cs;
+        if (b == 0 && !cs_next) {
+            edge = edge_isometry();
+            cs_next = &edge;
+        }
     }
     const SiteMats& sm = site_mats();
     const int q = b + 1;

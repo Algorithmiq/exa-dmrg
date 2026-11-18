@@ -168,7 +168,7 @@ class DMRGCI(lib.StreamObject):
         order: every RDM and entropy comes back in the caller's orbital order, so
         a reordered run is a drop-in replacement. ``kernel()`` chooses the order,
         ``approx_kernel()`` reuses the last one. Restricted, unrestricted and
-        ``sym='su2'`` (``'fiedler-mi'`` needs the U(1) mutual information).
+        ``sym='su2'``.
 
     Engine gates
         ``gpu`` (always True), ``ooc``, ``profiling`` (0-3), ``n_threads``,

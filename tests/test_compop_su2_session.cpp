@@ -1,10 +1,11 @@
-// The session in SU(2) mode: compute() retains the spin-adapted chain, the on-demand observables
-// and RDMs come from it (through the uncoupled measurement passes), project() re-optimizes at a
-// different multiplet count, restart() reuses the chain on rotated integrals. export_state() and the
-// overlap read the state through its uncoupled 2Sz = 2S member: it is the U(1) ground state
-// (|<su2|u1>| >= 1 - 1e-10, <a|a> = 1), in both gauges and out of core. The paths not available
-// in the mode (the isometry chain export, trial_mps, the two-orbital mutual information) refuse it
-// instead of returning something meaningless. The serializer's mode byte is gated too.
+// The session in SU(2) mode: compute() retains the spin-adapted chain, the on-demand observables,
+// RDMs and the two-orbital mutual information come from it (through the uncoupled measurement
+// sweep), project() re-optimizes at a different multiplet count, restart() reuses the chain on
+// rotated integrals. export_state() and the overlap read the state through its uncoupled
+// 2Sz = 2S member: it is the U(1) ground state (|<su2|u1>| >= 1 - 1e-10, <a|a> = 1), in both
+// gauges and out of core. The paths not available in the mode (the isometry chain export,
+// trial_mps) refuse it instead of returning something meaningless. The serializer's mode byte is
+// gated too.
 
 #include <cmath>
 #include <cstdio>
@@ -149,6 +150,15 @@ int main(int argc, char** argv) {
     CHECK_CLOSE(tr, fd.nelec, 1e-8);
     CHECK_CLOSE(erec, e, 1e-7);
     CHECK(static_cast<int>(sess.orbital_entropy().size()) == K);
+    // the two-orbital mutual information of the uncoupled member is the U(1) state's
+    {
+        const std::vector<double> a = sess.mutual_information(), b = u1.mutual_information();
+        double d = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            d = std::fmax(d, std::fabs(a[i] - b[i]));
+        std::printf("  mutual information against the U(1) state: max |d| %.2e\n", d);
+        CHECK(a.size() == b.size() && d < 1e-7);
+    }
     // the measurement pass ends forward: the other gauge
     CHECK(against_u1(sess, "after the measurements") != g_compute);
 
@@ -167,7 +177,6 @@ int main(int argc, char** argv) {
 
     // the Abelian-only contracts refuse the mode
     CHECK(refuses([&] { (void)sess.export_isometries(); }, "not available in SU(2) mode yet"));
-    CHECK(refuses([&] { (void)sess.mutual_information(); }, "not available in SU(2) mode yet"));
     CHECK(refuses([&] { (void)sess.trial_mps({}, 16, 1); }, "not available in SU(2) mode yet"));
     // Out of core: the same session contract with the chain paged to scratch — compute, the
     // on-demand observables and RDMs, and a projection down and back up, all equal to the in-core run.
