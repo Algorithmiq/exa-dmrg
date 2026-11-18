@@ -188,6 +188,12 @@ BlockC ChainStore::load_cs(int b) {
     return c;
 }
 
+BlockC ChainStore::isometry(bool sys, int k) {
+    if (use_ooc_)
+        return sys ? load_cs(k) : load_ce(k);
+    return (sys ? CsysBc : CenvBc)[static_cast<std::size_t>(k)];
+}
+
 void ChainStore::save_guess(const char* tag, int b, const DotBlockVec& v) {
     if (compop_mpi().rank == 0)
         pager->save_dotvec(tag, b, v);

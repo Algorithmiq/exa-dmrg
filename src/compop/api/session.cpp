@@ -26,6 +26,7 @@
 #include "compop/comm/mpi.hpp"
 #include "compop/state/uncouple_su2.hpp" // the uncoupled view of a spin-adapted state
 #include "compop/store/serialize.hpp"    // the isometry saves
+#include "compop/sweep/checkpoint.hpp"   // save_isometries
 
 namespace compop {
 
@@ -462,12 +463,7 @@ void Session::save_isometries(const std::string& dir) const {
         throw std::runtime_error("Session: save_isometries is not available in SU(2) mode yet");
     if (!st_.valid())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
-    if (compop_mpi().rank != 0)
-        return;
-    const ChainManifest m{SymMode::U1, st_.K, SZ{st_.n_elec, st_.two_sz}, /*sys=*/false, order_};
-    write_isometry_dir(dir, m, [this](int k) {
-        return st_.use_ooc ? st_.pager->load_blockc("Ce", k) : st_.CenvBc[static_cast<std::size_t>(k)];
-    });
+    Checkpointer::save_retained(dir, st_, order_);
 }
 
 double Session::trial_isometries(const std::string& dir,

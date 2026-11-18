@@ -14,12 +14,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem> // per-sweep OOC scratch-directory size in the profiling summary
 #include <functional>
 #include <limits>
 #include <map>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -48,9 +46,9 @@
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
-#include "compop/store/serialize.hpp" // write/read_dotblockvec — the warm starts rank 0 hands to the others
 #include "compop/sweep/caps.hpp"
 #include "compop/sweep/chain_store.hpp"
+#include "compop/sweep/checkpoint.hpp"
 #include "compop/sweep/convergence.hpp"
 #include "compop/sweep/noise.hpp"
 #include "compop/sweep/retained.hpp"
@@ -1937,6 +1935,14 @@ RunResult run_dmrg(const FCIDUMP &fd,
         }
     }
     store.set_sweep_phase(); // from here, OOC disk I/O is the recurring (async-hidable) sweep traffic
+    // The isometries of every half of a solving sweep, saved as it ends (checkpoint.hpp).
+    const Checkpointer ckpt(frozen ? std::string() : opts.checkpoint_dir,
+                            sym_mode(),
+                            K,
+                            SZ{n_elec, two_sz},
+                            opts.site_order,
+                            root,
+                            prof);
     for (int sweep = 0; sweep < n_sweeps; ++sweep) {
         // Per-sweep Davidson threshold: the leading dav_warm_sweeps sweeps run at
         // the looser dav_rtol_warm (opt-in; 0 = off), the rest at dav_rtol (default
@@ -2267,19 +2273,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
             store.free_l(K - 2);
             if (use_ooc && sweep + 1 < n_sweeps && K - 3 >= 0)
                 store.ooc->prefetch('L', K - 3);
-            // Checkpoint: after a forward half every system isometry belongs to this sweep.
-            if (!opts.checkpoint_dir.empty() && !frozen && root) {
-                const double t = prof ? now() : 0;
-                write_isometry_dir(
-                    opts.checkpoint_dir,
-                    ChainManifest{sym_mode(), K, SZ{n_elec, two_sz}, /*sys=*/true, opts.site_order},
-                    [&](int k) { return use_ooc ? store.load_cs(k) : CsysBc[static_cast<std::size_t>(k)]; });
-                if (prof)
-                    std::fprintf(stderr,
-                                 "  [checkpoint] system isometries saved to %s (%.1f s)\n",
-                                 opts.checkpoint_dir.c_str(),
-                                 now() - t);
-            }
+            ckpt.half_done(/*fwd=*/true, store);
         }
         else {
             // backward (b = K-2 .. 0): solve each bond, grow the right block R[b+1]
@@ -2475,19 +2469,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
             store.free_r(1);
             if (use_ooc && sweep + 1 < n_sweeps && K - 1 >= 2)
                 store.ooc->prefetch('R', 2);
-            // Checkpoint: after a backward half every environment isometry belongs to this sweep.
-            if (!opts.checkpoint_dir.empty() && !frozen && root) {
-                const double t = prof ? now() : 0;
-                write_isometry_dir(
-                    opts.checkpoint_dir,
-                    ChainManifest{sym_mode(), K, SZ{n_elec, two_sz}, /*sys=*/false, opts.site_order},
-                    [&](int k) { return use_ooc ? store.load_ce(k) : CenvBc[static_cast<std::size_t>(k)]; });
-                if (prof)
-                    std::fprintf(stderr,
-                                 "  [checkpoint] environment isometries saved to %s (%.1f s)\n",
-                                 opts.checkpoint_dir.c_str(),
-                                 now() - t);
-            }
+            ckpt.half_done(/*fwd=*/false, store);
         }
         // The sweep's energy against its same-direction predecessor and the stop decision
         // (collective).

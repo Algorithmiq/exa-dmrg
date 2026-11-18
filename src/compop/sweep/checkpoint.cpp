@@ -1,0 +1,51 @@
+#include "compop/sweep/checkpoint.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <utility>
+
+#include "compop/comm/mpi.hpp"
+#include "compop/store/serialize.hpp" // write_isometry_dir
+
+namespace compop {
+
+namespace {
+double steady_now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
+Checkpointer::Checkpointer(std::string dir, SymMode sym, int K, SZ target, std::vector<int> order, bool root, bool prof)
+    : dir_(std::move(dir)),
+      sym_(sym),
+      K_(K),
+      target_(target),
+      order_(std::move(order)),
+      on_(!dir_.empty() && root),
+      prof_(prof) {}
+
+void Checkpointer::half_done(bool fwd, ChainStore& store) const {
+    if (!on_)
+        return;
+    const double t = prof_ ? steady_now() : 0;
+    write_isometry_dir(dir_, ChainManifest{sym_, K_, target_, /*sys=*/fwd, order_}, [&](int k) {
+        return store.isometry(fwd, k);
+    });
+    if (prof_)
+        std::fprintf(stderr,
+                     "  [checkpoint] %s isometries saved to %s (%.1f s)\n",
+                     fwd ? "system" : "environment",
+                     dir_.c_str(),
+                     steady_now() - t);
+}
+
+void Checkpointer::save_retained(const std::string& dir, const RetainedState& st, const std::vector<int>& order) {
+    if (compop_mpi().rank != 0)
+        return;
+    const ChainManifest m{SymMode::U1, st.K, SZ{st.n_elec, st.two_sz}, /*sys=*/false, order};
+    write_isometry_dir(dir, m, [&st](int k) {
+        return st.use_ooc ? st.pager->load_blockc("Ce", k) : st.CenvBc[static_cast<std::size_t>(k)];
+    });
+}
+
+} // namespace compop

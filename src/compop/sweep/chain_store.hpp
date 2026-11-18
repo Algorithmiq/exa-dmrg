@@ -65,6 +65,9 @@ public:
     void save_free_ce(int b);
     BlockC load_cs(int b);
     BlockC load_ce(int b);
+    // The isometry of site k on one side (sys: the system chain): a fresh copy from the pager out
+    // of core, else from memory.
+    BlockC isometry(bool sys, int k);
 
     // The warm starts are the same on every rank (each bond's Ψ is), so only rank 0 keeps them on
     // disk. load_guess is collective: rank 0 reads the entry and hands its bytes to the others.
