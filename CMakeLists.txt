@@ -63,6 +63,7 @@ add_library(compop STATIC
   src/compop/core/full_hamiltonian.cpp
   src/compop/core/linalg.cpp
   src/compop/core/matrix.cpp
+  src/compop/core/reorder.cpp
   src/compop/core/site.cpp
   src/compop/core/site_su2.cpp
   src/compop/core/symmetry.cpp

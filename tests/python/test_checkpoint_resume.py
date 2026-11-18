@@ -49,10 +49,10 @@ class CheckpointResume(unittest.TestCase):
         cls.tmp.cleanup()
 
     @classmethod
-    def session(cls, tag):
+    def session(cls, tag, **kw):
         import _compop
 
-        return _compop.Dmrg(*cls.args, gpu=True, ooc=True, scratch_dir=os.path.join(cls.tmp.name, "scr_" + tag))
+        return _compop.Dmrg(*cls.args, gpu=True, ooc=True, scratch_dir=os.path.join(cls.tmp.name, "scr_" + tag), **kw)
 
     def split(self, first, side):
         """`first` sweeps with checkpoints, then the remaining TOTAL - first from the saved chain."""
@@ -76,6 +76,27 @@ class CheckpointResume(unittest.TestCase):
     def test_environment_chain(self):
         # After the backward sweep 6: the environment chain, continued by sweeps 7 and 8.
         self.assertAlmostEqual(self.split(6, "env"), self.e_ref, delta=1e-9)
+
+    def test_the_save_records_its_orbital_order(self):
+        """A reordered run's save is in its chain order: it continues only in that order."""
+        chain = os.path.join(self.tmp.name, "chain_reordered")
+        a = self.session("a_reordered", reorder="fiedler")
+        order = a.order()
+        self.assertIsNotNone(order)
+        a.set_checkpoint(chain)
+        a.compute(M, 6)
+        a.cleanup()
+        with open(os.path.join(chain, "chain.txt")) as f:
+            self.assertEqual(f.read().split("\n")[1].split(), ["order", *map(str, order)])
+        with self.assertRaisesRegex(RuntimeError, "orbital order"):
+            self.session("b_unordered").trial_isometries(chain, M, 2)
+        b = self.session("b_reordered", reorder=order)
+        e, _ = b.trial_isometries(chain, M, TOTAL - 6)
+        b.cleanup()
+        ref = self.session("ref_reordered", reorder=order)
+        e_ref, _ = ref.compute(M, TOTAL)
+        ref.cleanup()
+        self.assertAlmostEqual(e, e_ref, delta=1e-9)
 
 
 if __name__ == "__main__":

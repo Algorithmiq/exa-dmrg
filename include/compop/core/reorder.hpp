@@ -1,0 +1,58 @@
+// Orbital reordering: the chain order a run uses, and moving orbital-indexed data between the
+// caller's orbital order and the chain's site order. Chain site k holds orbital order[k].
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "compop/core/fcidump.hpp"
+
+namespace compop {
+
+// How the chain order is chosen:
+//   Off        the integrals' own order
+//   Fiedler    the Fiedler order of the exchange interaction matrix of the integrals
+//   FiedlerMi  the Fiedler order of the mutual information of a probe solve
+//   Explicit   a given permutation
+enum class ReorderMode { Off, Fiedler, FiedlerMi, Explicit };
+
+// "off", "fiedler" or "fiedler-mi"; anything else throws std::invalid_argument.
+ReorderMode reorder_mode_from_name(const std::string& name);
+// "off", "fiedler", "fiedler-mi" or "explicit".
+const char* reorder_mode_name(ReorderMode m);
+
+struct ReorderOptions {
+    ReorderMode mode = ReorderMode::Off;
+    std::vector<int> order; // Explicit: site k holds orbital order[k]
+    // The FiedlerMi probe: its bond dimension (0 = max(16, max_bond / 8); never above the run's
+    // max_bond), sweep budget and e_conv. Warm-up and noise are the run's.
+    int probe_bond = 0;
+    int probe_sweeps = 8;
+    double probe_e_conv = 1e-5;
+};
+
+// The probe bond dimension for a run at max_bond.
+int reorder_probe_bond(const ReorderOptions& r, int max_bond);
+
+// K_pq = |h_pq|·1e-7 + |(pq|qp)|, norb×norb row-major. Unrestricted integrals are reduced to
+// h_a + h_b and g_aa + 2·g_ab + g_bb first. The 1e-7 term separates pairs whose exchange vanishes.
+std::vector<double> exchange_interaction_matrix(const FCIDUMP& fd);
+
+// The indices 0..n-1 sorted by the Fiedler vector, the eigenvector of the second-smallest
+// eigenvalue of the Laplacian L = diag(Σ_q I_pq) − I of the n×n interaction matrix I (row-major).
+// Computed as numpy.argsort(numpy.linalg.eigh(L)[1][:, 1]) is: the same row sums, LAPACK dsyevd
+// on the lower triangle, ascending; equal components keep the lower index first.
+std::vector<int> fiedler_order(const std::vector<double>& interaction, int n);
+
+// Throws std::invalid_argument unless `order` is a permutation of 0..n-1.
+void check_order(const std::vector<int>& order, int n);
+
+// The integrals with orbital order[k] moved to index k, on every block and axis.
+void permute_orbitals(FCIDUMP& fd, const std::vector<int>& order);
+
+// An array indexed by chain site, with `ndim` orbital axes of `width` entries per orbital (2 for
+// spin orbitals, index p·2+s), moved in place to the orbital order. An empty order is the
+// identity.
+void to_orbital_order(std::vector<double>& x, const std::vector<int>& order, int ndim, int width = 1);
+
+} // namespace compop

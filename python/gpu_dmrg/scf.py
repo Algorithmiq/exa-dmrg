@@ -32,14 +32,7 @@ from .pyscf.sync import (
     _sync_micro_,
     sync_orbitals,
 )
-from .reorder import (
-    exchange_interaction_matrix,
-    fiedler_order,
-    invert_order,
-    ordering_cost,
-    reorder_integrals,
-    spin_orbital_index,
-)
+from .reorder import invert_order, ordering_cost, reorder_integrals
 from .state.mps import Mps
 
 __all__ = [

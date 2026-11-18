@@ -307,6 +307,7 @@ void write_isometry_dir(const std::string& dir,
                         int n_elec,
                         int two_sz,
                         bool sys,
+                        const std::vector<int>& order,
                         const std::function<BlockC(int)>& at) {
     namespace fs = std::filesystem;
     const fs::path out(dir), tmp(dir + ".new"), old(dir + ".old");
@@ -327,7 +328,11 @@ void write_isometry_dir(const std::string& dir,
         // Written last: a directory without it is an interrupted save.
         std::ofstream h(tmp / "chain.txt");
         h << K << ' ' << n_elec << ' ' << two_sz << ' ' << (sys ? "sys" : "env") << ' '
-          << (sym_mode() == SymMode::SU2 ? "su2" : "u1") << '\n';
+          << (sym_mode() == SymMode::SU2 ? "su2" : "u1") << '\n'
+          << "order";
+        for (int k = 0; k < K; ++k)
+            h << ' ' << (order.empty() ? k : order[static_cast<std::size_t>(k)]);
+        h << '\n';
         if (!h)
             throw std::runtime_error("write_isometry_dir: cannot write " + (tmp / "chain.txt").string());
     }

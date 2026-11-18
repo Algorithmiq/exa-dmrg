@@ -1,6 +1,7 @@
 """Validating the orbital-reordering pieces against Block2, one layer at a time.
 
-This is the harness behind `DMRGCI.reorder` (`python/gpu_dmrg/reorder.py`, documented in `docs/pyscf.qmd`).
+This is the harness behind `DMRGCI.reorder` (the engine's `_compop.fiedler_order` and
+`_compop.exchange_interaction_matrix`, documented in `docs/pyscf.qmd`).
 Three things have to be right before an ordering is worth trusting, and they are checked in this
 order because each one is only meaningful if the previous one held:
 
@@ -15,10 +16,11 @@ order because each one is only meaningful if the previous one held:
      Laplacian; Block2's `OrbitalOrdering.fiedler` is an independent C++ implementation of the
      same idea. Feed both the same matrix and compare the permutations.
 
-  3. The permutation applied to the integrals.  `numpy.ix_` on `h1e`/`eri` versus Block2's
-     `FCIDUMP.reorder`. A wrong convention here (inverse permutation, or transposing only some
-     ERI axes) still gives a valid Hamiltonian on a valid orbital set — it just is not the one
-     the ordering asked for, and the energy at finite M is then wrong for no visible reason.
+  3. The permutation applied to the integrals.  `numpy.ix_` on `h1e`/`eri` (the convention the
+     engine applies: index k reads orbital order[k]) versus Block2's `FCIDUMP.reorder`. A wrong
+     convention here (inverse permutation, or transposing only some ERI axes) still gives a
+     valid Hamiltonian on a valid orbital set — it just is not the one the ordering asked for,
+     and the energy at finite M is then wrong for no visible reason.
 
 Then the question that decides which mode to use: does the cheap surrogate — the
 exchange-integral interaction matrix, Block2's `orbital_reordering` cost, computable with no
@@ -47,19 +49,24 @@ import numpy
 from pyscf import ao2mo, gto, lib, mcscf, scf
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "python"))
-# The functions under test, imported from where the solver uses them rather than copied here —
+# The functions under test are the engine's, the ones the solver runs, rather than a copy here —
 # a harness that validates a copy proves nothing about what ships. `python/` is added to the
 # path above so no PYTHONPATH juggling is needed beyond the one for `_compop`.
-from gpu_dmrg.reorder import (
-    exchange_interaction_matrix,
-    fiedler_order,
-)
 from gpu_dmrg.reorder import (
     ordering_cost as cost,
 )
 from gpu_dmrg.reorder import (
     reorder_integrals as reorder,
 )
+
+
+def fiedler_order(interaction_matrix):
+    return numpy.asarray(q.fiedler_order(numpy.ascontiguousarray(interaction_matrix, dtype=float)))
+
+
+def exchange_interaction_matrix(h1e, eri):
+    return numpy.asarray(q.exchange_interaction_matrix(h1e, eri))
+
 
 # name -> (atom, basis, ncas, nelecas). Both engines run at the exact ceiling 4**(ncas//2), so
 # keep ncas small: the point is that the two states are identical, not that they are big.

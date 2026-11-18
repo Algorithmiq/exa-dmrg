@@ -273,19 +273,19 @@ void MeasureSweep::finish() {
     for (const double v : g_meas.spin_orbital_entropy)
         stot += v;
     std::fprintf(stderr,
-                 "[compop] single-orbital entropy: total %.4f · max %.4f @ orbital %d · "
+                 "[compop] single-orbital entropy: total %.4f · max %.4f @ site %d · "
                  "spin-orbital total %.4f\n",
                  tot,
                  mx,
                  mxi,
                  stot);
-    if (prof_level() >= 1) { // the full per-orbital list (wrapped, 16 per line)
-        std::fprintf(stderr, "[compop] S1 =");
+    if (prof_level() >= 1) { // the full per-site list (wrapped, 16 per line)
+        std::fprintf(stderr, "[compop] S1 by site =");
         for (int i = 0; i < K_; ++i)
             std::fprintf(stderr,
                          " %.3f%s",
                          g_meas.orbital_entropy[static_cast<std::size_t>(i)],
-                         ((i + 1) % 16 == 0 && i + 1 < K_) ? "\n            " : "");
+                         ((i + 1) % 16 == 0 && i + 1 < K_) ? "\n                    " : "");
         std::fprintf(stderr, "\n");
     }
 }

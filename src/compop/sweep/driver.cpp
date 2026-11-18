@@ -2996,7 +2996,7 @@ double run_dmrg(const FCIDUMP &fd,
             // Checkpoint: after a forward half every system isometry belongs to this sweep.
             if (!opts.checkpoint_dir.empty() && !frozen && root) {
                 const double t = prof ? now() : 0;
-                write_isometry_dir(opts.checkpoint_dir, K, n_elec, two_sz, /*sys=*/true, [&](int k) {
+                write_isometry_dir(opts.checkpoint_dir, K, n_elec, two_sz, /*sys=*/true, opts.site_order, [&](int k) {
                     return use_ooc ? loadCs(k) : CsysBc[static_cast<std::size_t>(k)];
                 });
                 if (prof)
@@ -3204,7 +3204,7 @@ double run_dmrg(const FCIDUMP &fd,
             // Checkpoint: after a backward half every environment isometry belongs to this sweep.
             if (!opts.checkpoint_dir.empty() && !frozen && root) {
                 const double t = prof ? now() : 0;
-                write_isometry_dir(opts.checkpoint_dir, K, n_elec, two_sz, /*sys=*/false, [&](int k) {
+                write_isometry_dir(opts.checkpoint_dir, K, n_elec, two_sz, /*sys=*/false, opts.site_order, [&](int k) {
                     return use_ooc ? loadCe(k) : CenvBc[static_cast<std::size_t>(k)];
                 });
                 if (prof)

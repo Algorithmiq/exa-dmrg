@@ -154,7 +154,7 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 | `scratch_dir` | `pyscf.lib.param.TMPDIR/dmrg` | OOC scratch root. Deliberately **not** the engine's own chain, which ends at the working directory |
 | `want_s2` | `True` | measure $\langle \hat S^2\rangle$ alongside the energy (an extra pass per call) |
 | `comm` | `None` | mpi4py communicator; `None` = `MPI_COMM_WORLD` |
-| `reorder` | `'off'` | orbital reordering: `'off'`, `'fiedler'`, `'fiedler-mi'` — see below |
+| `reorder` | `'off'` | orbital reordering: `'off'`, `'fiedler'`, `'fiedler-mi'` or a permutation — see below |
 | `reorder_bond` | `None` | `'fiedler-mi'` probe $M$; `None` = `max(16, max_bond // 8)` |
 
 ### Orbital reordering {#sec-reorder}
@@ -162,19 +162,22 @@ For "6 orbitals, 8 electrons" you want `DMRGCASCI(mf, 6, 8)`. The parameter orde
 DMRG represents a 1D chain, so the bond dimension needed at a cut is set by the entanglement
 *across* that cut, and strongly entangled orbitals placed far apart are expensive. Orbital order
 is not physics — the exact CI energy is invariant under a permutation — so any gain at fixed
-`max_bond` is free. This engine has no ordering concept of its own: the site order **is** the
-integral index order, so `DMRGCI` permutes `h1e`/`eri` before building the session and pulls
-every result back afterwards.
+`max_bond` is free. The engine chooses the order (`Dmrg(reorder=...)`), permutes the integrals
+into it and returns every result in your orbital order; `DMRGCI` only forwards the setting.
 
 | `reorder` | interaction matrix | cost |
 |---|---|---|
 | `'off'` | — | bit-identical to the solver without this feature |
 | `'fiedler'` | exchange integrals $K_{pq} = \lvert (pq\vert qp)\rvert$ | free |
-| `'fiedler-mi'` | mutual information of a probe solve at `reorder_bond` | one extra small DMRG |
+| `'fiedler-mi'` | mutual information of a probe solve at `reorder_bond` | one extra small DMRG (`approx_n_sweeps` sweeps to `approx_e_conv`) |
+| a permutation | — | site $k$ holds orbital `order[k]`; how a kept order is reused |
 
 Both take the [Fiedler order](https://doi.org/10.1063/1.4939000) — the second eigenvector of the
 interaction graph's Laplacian — and both work on the unrestricted path, where the surrogate uses
 Block2's reduction ($h_\alpha + h_\beta$, $g_{\alpha\alpha} + 2g_{\alpha\beta} + g_{\beta\beta}$).
+`sym='su2'` takes `'fiedler'` and a permutation; `'fiedler-mi'` needs the two-orbital mutual
+information, which the spin-adapted mode does not have yet. `_compop.fiedler_order` and
+`_compop.exchange_interaction_matrix` are the engine's ordering, for analysis outside a run.
 
 Measured on N₂/6-31G CAS(10e,8o) stretched to 1.6 Å, judged by the converged MI's own cost
 function $\sum_{pq} I_{pq}\lvert p-q\rvert$: canonical 6.159, `'fiedler'` 5.465 (−11.3 %),
@@ -186,17 +189,18 @@ clearly not a free substitute for the MI, having bought a fifth of what the MI b
 ::: {.callout-note title="The permutation is internal"}
 `make_rdm1s`, `make_rdm12s`, `orbital_entropy`, `spin_orbital_entropy` and
 `mutual_information` are all returned in **your** orbital order, so a reordered run is a drop-in
-replacement. `ab_ovlp` goes the other way — you supply it in your order and the solver permutes
-it in. The one thing you must not do is read `mc.mo_coeff` against un-pulled-back results from
+replacement. `ab_ovlp` is supplied in your order too. The one thing you must not do is read `mc.mo_coeff` against un-pulled-back results from
 somewhere else: a CASSCF orbital gradient built in the site order is not an approximation, it
 is a different molecule, and nothing about the shapes or traces would show it. That pull-back is
 what `tests/python/test_orbital_reordering.py` gates, element for element against a canonical
 run at the exact-CI bond dimension.
 :::
 
-`kernel()` recomputes the permutation; `approx_kernel()` reuses whatever the last `kernel()`
-chose, because re-deriving it every CASSCF micro-iteration would move the active space underneath
-the orbital optimizer (and, for `'fiedler-mi'`, cost a DMRG each time).
+`kernel()` has the engine choose the permutation; `approx_kernel()` passes back whatever the
+last `kernel()` chose, because re-deriving it every CASSCF micro-iteration would move the active
+space underneath the orbital optimizer (and, for `'fiedler-mi'`, cost a DMRG each time). The MPS
+stays in site order: `export_state()` records the order (`mps.order`), and so do the engine's
+isometry saves and checkpoints, which continue only in a session with the same order.
 
 `resolved_scratch_dir()` and `resolved_gpu_device()` report what the resolution chains actually
 produced. `dump_flags()` prints the scratch root and the device setting; above one rank it shows
@@ -794,8 +798,9 @@ the number of determinants above the cutoff, not the FCI dimension. `coeff_cutof
 `1e-3`, and the cut is exact rather than sampled. Drawing determinants at random with
 probability |c|^2 is the piece still missing.
 
-With `reorder` on, pass the solver's map — `mc.fcisolver._order` — as `dets(order=...)`, or the
-occupations come back labelled by site rather than by orbital. The conversion carries a
+With `reorder` on, an MPS from `export_state()` records the solver's map and `dets()` applies it;
+for one that does not, pass `mc.fcisolver._order` as `dets(order=...)`, or the occupations come
+back labelled by site rather than by orbital. The conversion carries a
 per-determinant sign, so permuting the columns by hand is not equivalent; see
 [MPS: determinants, isometries and states](examples/mps.qmd).
 
@@ -890,7 +895,7 @@ Deliberately out, all by design:
 | dmrgscf's `fullrestart` | not implemented | that restarts from block2's MPS **files**; `export_isometries()` hands them to Python, but there is no portable on-disk format in C++ |
 | `noise` | supported | per-sweep schedule, @sec-noise — deterministic (no RNG), so bit-reproducibility survives |
 | `twodot_to_onedot` | n/a | two-site only |
-| S²-adapted (SU(2)) solve | supported, `sym='su2'` | `spin` is $2S$; orbital reordering, noise, CI guesses and MPS export are U(1) only |
+| S²-adapted (SU(2)) solve | supported, `sym='su2'` | `spin` is $2S$; `'fiedler-mi'` reordering, noise, CI guesses and MPS export are U(1) only |
 | running without a GPU | unsupported | GPU-only by design |
 
 ## Validation

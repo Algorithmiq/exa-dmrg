@@ -58,6 +58,18 @@ def _lih():
     return mol, mf, myci, mf.mo_coeff.shape[1]
 
 
+def stub_order(args, reorder):
+    """What the engine's `order()` reports: None when off, else the Fiedler order of the exchange integrals."""
+    if reorder is None:
+        return None
+    if not isinstance(reorder, str):
+        return [int(i) for i in reorder]
+    h, g = np.asarray(args[0]), np.asarray(args[1])
+    k = np.abs(h) * 1e-7 + np.abs(np.einsum("ijji->ij", g))
+    vecs = np.linalg.eigh(np.diag(k.sum(axis=1)) - k)[1]
+    return [int(i) for i in np.argsort(vecs[:, 1])]
+
+
 class StubDmrg:
     """Enough of `_compop.Dmrg` for `_solve` to complete, recording every call.
 
@@ -70,6 +82,10 @@ class StubDmrg:
 
     def __init__(self, *args, **kwargs):
         StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
+        self._order = stub_order(args, kwargs.get("reorder"))
+
+    def order(self):
+        return self._order
 
     def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):
         StubDmrg.calls.append(

@@ -9,7 +9,8 @@ The "must not happen" half is the load-bearing one. The retained MPS is a chain,
 i holds orbital `_order[i]`; reusing it for a Hamiltonian on a different orbital order makes
 every isometry describe a different orbital, and the engine cannot detect that -- the dimensions
 still line up, the sweep still converges, and the energy is silently for a different chain. So
-the eligibility key is checked here with a recording stub rather than inferred from timings.
+the eligibility key is checked here with a recording stub rather than inferred from timings. The
+stub reports the order the engine would choose (`stub_order`).
 """
 
 import os
@@ -33,6 +34,18 @@ NORB, NELEC = 4, (2, 2)
 # ------------------------------------------------------------------ the recording stub
 
 
+def stub_order(args, reorder):
+    """What the engine's `order()` reports: None when off, else the Fiedler order of the exchange integrals."""
+    if reorder is None:
+        return None
+    if not isinstance(reorder, str):
+        return [int(i) for i in reorder]
+    h, g = numpy.asarray(args[0]), numpy.asarray(args[1])
+    k = numpy.abs(h) * 1e-7 + numpy.abs(numpy.einsum("ijji->ij", g))
+    vecs = numpy.linalg.eigh(numpy.diag(k.sum(axis=1)) - k)[1]
+    return [int(i) for i in numpy.argsort(vecs[:, 1])]
+
+
 class StubDmrg:
     """`_compop.Dmrg` reduced to what `_solve` touches, recording init/compute/restart.
 
@@ -45,6 +58,10 @@ class StubDmrg:
     def __init__(self, *args, **kwargs):
         StubDmrg.calls.append({"kind": "init", "args": args, "kwargs": kwargs})
         self._alive = False
+        self._order = stub_order(args, kwargs.get("reorder"))
+
+    def order(self):
+        return self._order
 
     def compute(self, max_bond, n_sweeps, warmup_bond=0, e_conv=0.0, noise=()):  # noqa: ARG002
         StubDmrg.calls.append({"kind": "compute", "max_bond": max_bond, "n_sweeps": n_sweeps, "noise": list(noise)})
@@ -209,7 +226,23 @@ class RestartEligibility(unittest.TestCase):
             self.skipTest(
                 "the two exchange matrices gave the same Fiedler order; the case this test is about did not arise"
             )
+        # The second session is built to learn its order, which differs, so it solves cold.
         self.assertEqual(self.kinds(), ["init", "compute", "init", "compute"])
+
+    def test_a_rederived_unchanged_order_still_restarts(self):
+        """kernel() re-derives a 'fiedler' order; when it comes out the same, the retained MPS is
+        still a legal trial, and the session built to find that out is dropped."""
+        sol = DMRGCI()
+        sol.mps_restart = True
+        sol.reorder = "fiedler"
+        eri = numpy.zeros((NORB,) * 4)
+        for i in range(NORB):
+            for j in range(NORB):
+                eri[i, j, j, i] = 1.0 / (1 + abs(i - j))
+        h = numpy.zeros((NORB, NORB))
+        sol.kernel(h, eri, NORB, NELEC, ecore=0.0)
+        sol.kernel(h, eri, NORB, NELEC, ecore=0.0)
+        self.assertEqual(self.kinds(), ["init", "compute", "init", "restart"])
 
     def test_a_stable_orbital_order_still_restarts(self):
         """The complement: reordering is not by itself a reason to refuse. approx_kernel reuses

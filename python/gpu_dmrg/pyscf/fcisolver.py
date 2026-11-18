@@ -12,7 +12,6 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import numpy.typing as npt
 from pyscf import ao2mo, lib
 from pyscf.lib import logger
 
@@ -20,7 +19,6 @@ from pyscf.lib import logger
 # "_import_compop", ...)` replaces the extension the solver loads.
 from .._engine import _import_compop
 from ..launch import ERI, H1e, _c, _resolve_comm
-from ..reorder import exchange_interaction_matrix, fiedler_order, invert_order, reorder_integrals, spin_orbital_index
 from ..state.mps import Mps
 from .guess import Guess, build_trial, looks_like_ci_guess
 
@@ -123,6 +121,21 @@ def _normalize_integrals(h1e: H1e, eri: ERI, norb: int) -> tuple[H1e, ERI]:
     return _c(h1e), _c(ao2mo.restore(1, np.asarray(eri), norb))
 
 
+def _is_off(reorder: object) -> bool:
+    """Whether a ``reorder`` setting asks for no reordering."""
+    return isinstance(reorder, str) and reorder == "off"
+
+
+def _is_mode(reorder: object, mode: str) -> bool:
+    """Whether a ``reorder`` setting is the named mode (and not a permutation)."""
+    return isinstance(reorder, str) and reorder == mode
+
+
+def _key(order: Sequence[int] | None) -> tuple[int, ...] | None:
+    """An orbital order as a hashable part of the restart key."""
+    return None if order is None else tuple(int(i) for i in order)
+
+
 # ------------------------------------------------------------------------ solver
 
 
@@ -154,12 +167,14 @@ class DMRGCI(lib.StreamObject):
 
     Orbital reordering
         ``reorder`` = ``'off'`` (default), ``'fiedler'`` (order from the exchange
-        integrals — free) or ``'fiedler-mi'`` (order from the mutual information of
-        a probe solve at ``reorder_bond``, which costs one extra small DMRG).
-        Restricted and unrestricted both. The permutation is internal: every RDM
-        and entropy is pulled back to the caller's orbital order, so a reordered
-        run is a drop-in replacement. ``'off'`` is bit-identical to the solver
-        without this feature.
+        integrals — free), ``'fiedler-mi'`` (order from the mutual information of
+        a probe solve at ``reorder_bond``, which costs one extra small DMRG of
+        ``approx_n_sweeps`` sweeps to ``approx_e_conv``), or an explicit permutation
+        (site k holds orbital ``order[k]``). The engine chooses and applies the
+        order: every RDM and entropy comes back in the caller's orbital order, so
+        a reordered run is a drop-in replacement. ``kernel()`` chooses the order,
+        ``approx_kernel()`` reuses the last one. Restricted, unrestricted and
+        ``sym='su2'`` (``'fiedler-mi'`` needs the U(1) mutual information).
 
     Engine gates
         ``gpu`` (always True), ``ooc``, ``profiling`` (0-3), ``n_threads``,
@@ -222,10 +237,8 @@ class DMRGCI(lib.StreamObject):
         self.approx_n_sweeps = 8  # approx_kernel: fewer sweeps ...
         self.approx_e_conv = 1e-5  # ... and a looser criterion (this is the real lever)
 
-        # --- orbital reordering (see the module-level block above) ---
-        # 'off' is the default and must stay bit-identical to no reordering code at all: the
-        # permutation is never built, the integrals are never copied, nothing is pulled back.
-        self.reorder = "off"  # 'off' | 'fiedler' | 'fiedler-mi'
+        # --- orbital reordering, done by the engine ---
+        self.reorder = "off"  # 'off' | 'fiedler' | 'fiedler-mi' | a permutation
         self.reorder_bond = None  # 'fiedler-mi' probe M; None = max(16, max_bond//8)
 
         # --- the two starting guesses, both off by default ---
@@ -287,8 +300,8 @@ class DMRGCI(lib.StreamObject):
         # singlet or a low-spin open-shell state is where the meaning differs (SU(2) can target
         # S = 0 with the bond dimension counting multiplets, U(1) only 2Sz = 0).
         # The spin-adapted mode runs on the device, out of core and on several ranks like the
-        # Abelian one, but has no orbital reordering probe, perturbative noise, CI trial chain or
-        # two-orbital mutual information.
+        # Abelian one, but has no perturbative noise, CI trial chain or two-orbital mutual
+        # information, and so no 'fiedler-mi' reordering.
         self.sym = sym
         self.spin = 0 if mol is None else mol.spin  # 2*Sz (2*S when sym='su2')
         self.orbsym = []  # PySCF WRITES this (casci.py:385)
@@ -300,8 +313,7 @@ class DMRGCI(lib.StreamObject):
         self.lindep = 1e-14  # ... onto whichever solver is installed
 
         self._drv = None  # the live session; holds the MPS
-        self._order = None  # site i holds original orbital _order[i]
-        self._order_inv = None  # argsort(_order); pulls engine results back
+        self._order = None  # the session's chain order: site i holds orbital _order[i]
         self._mps_key = None  # (norb, na, nb, order, uhf) the retained MPS describes
         self._last = {}
         self._ncall = 0
@@ -333,14 +345,10 @@ class DMRGCI(lib.StreamObject):
         noise = [] if self.noise is None else list(np.ravel(self.noise))
         if noise:
             log.info("noise = %s  (per-sweep; later sweeps clean)", noise)
-        if self.reorder != "off":
-            probe = (
-                ""
-                if self.reorder != "fiedler-mi"
-                else "  probe_bond = %d" % min(self.reorder_bond or max(16, self.max_bond // 8), self.max_bond)
-            )
+        if not _is_off(self.reorder):
+            probe = "" if not _is_mode(self.reorder, "fiedler-mi") else "  reorder_bond = %s" % self.reorder_bond
             log.info(
-                "reorder = %s%s  (results are pulled back to the input orbital order)%s",
+                "reorder = %s%s  (results come back in the input orbital order)%s",
                 self.reorder,
                 probe,
                 "" if self._order is None else "\n           order = %s" % self._order.tolist(),
@@ -546,10 +554,6 @@ class DMRGCI(lib.StreamObject):
             if (n_tot - two_s) % 2:
                 raise ValueError('sym="su2": 2S = %d and %d electrons have different parity' % (two_s, n_tot))
             na, nb = (n_tot + two_s) // 2, (n_tot - two_s) // 2
-            if self.reorder != "off":
-                raise NotImplementedError(
-                    'sym="su2" has no orbital-reordering probe yet (reorder=%r)' % (self.reorder,)
-                )
             if self.noise is not None and len(np.ravel(self.noise)):
                 raise NotImplementedError('sym="su2" has no perturbative-noise schedule yet')
             guess = ci0 if looks_like_ci_guess(ci0) else self.ci_guess
@@ -565,14 +569,13 @@ class DMRGCI(lib.StreamObject):
         h, g = _normalize_integrals(h1e, eri, norb)
 
         q = _import_compop(self.module_path)
-        # before the reorder probe uses it. approx_kernel runs the shorter approx_n_sweeps, so a
-        # schedule sized for n_sweeps is cut to fit rather than failing the CASSCF mid-run.
+        # approx_kernel runs the shorter approx_n_sweeps, so a schedule sized for n_sweeps is cut to
+        # fit rather than failing the CASSCF mid-run.
         noise = self._noise_schedule(q, n_sweeps, e_conv, log, truncate=(tag == "approx_kernel"))
-        # Keep the pre-permutation integrals: an internal CISD reference is an aufbau
-        # occupation, which only means anything in the order the orbitals arrived in.
-        h0, g0 = h, g
-        h, g = self._reorder_integrals(q, h, g, norb, na, nb, ecore, tag, log, noise)
+        reorder = self._reorder_setting(norb, tag, log)
         args = (h + g) if isinstance(h, tuple) else (h, g)
+        uhf = isinstance(h, tuple)
+        kw = self._engine_kwargs(reorder)
         self._ncall += 1
 
         # A retained MPS is only a legal trial on the same chain — same active space, same spin
@@ -581,41 +584,86 @@ class DMRGCI(lib.StreamObject):
         # engine cannot detect; hence the key rather than a bare has_mps() check. The flavour is
         # in the key because restart() cannot switch it: the two overloads take different
         # arguments, so a restricted-then-unrestricted reuse of one solver would hand the UHF
-        # overload a session built restricted.
-        key = (norb, na, nb, None if self._order is None else tuple(self._order.tolist()), isinstance(h, tuple))
-        if self.mps_restart and self._drv is not None and self._mps_key == key and self._drv.has_mps():
+        # overload a session built restricted. A 'fiedler' order is known once a session is built
+        # on these integrals; a 'fiedler-mi' one only after a probe solve, so it never restarts.
+        drv = None
+        reuse = self.mps_restart and self._drv is not None and self._drv.has_mps() and reorder != "fiedler-mi"
+        if reuse and reorder == "fiedler":
+            drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **kw)
+            order = drv.order()
+        else:
+            order = None if isinstance(reorder, str) else reorder
+        if reuse and self._mps_key == (norb, na, nb, _key(order), uhf):
+            if drv is not None:
+                drv.cleanup()
+                drv = None
             log.debug("mps_restart: reusing the retained isometries as the warm-up seed")
             e, dw = self._drv.restart(
                 *args, float(ecore), na + nb, na - nb, self.max_bond, n_sweeps, e_conv=e_conv, noise=noise
             )
         else:
-            # A retained MPS beats any CI guess, so the trial is only ever built on the branch
-            # that would otherwise start cold — the two never compete.
-            trial = None if self.spin_adapted else self._build_trial(ci0, h0, g0, norb, (na, nb), log)
             self.cleanup()  # the session holds at most one MPS
-            self._drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
+            if drv is None:
+                drv = q.Dmrg(*args, float(ecore), na + nb, na - nb, **kw)
+            self._drv = drv
+            # A retained MPS beats any CI guess, so the trial is only ever built on the branch that
+            # would otherwise start cold — the two never compete.
+            guess = None if self.spin_adapted else self._guess(ci0, log)
+            trial = None
+            if guess is not None:
+                # The trial is built in site order, so a 'fiedler-mi' order is chosen first.
+                if reorder == "fiedler-mi":
+                    drv.resolve_order(self.max_bond, warmup_bond=self.warmup_bond, noise=noise)
+                trial = self._build_trial(guess, h, g, norb, (na, nb), self._session_order(drv, reorder), log)
             if trial is None:
-                e, dw = self._drv.compute(
-                    self.max_bond, n_sweeps, warmup_bond=self.warmup_bond, e_conv=e_conv, noise=noise
-                )
+                e, dw = drv.compute(self.max_bond, n_sweeps, warmup_bond=self.warmup_bond, e_conv=e_conv, noise=noise)
             else:
                 # the one place the isometries are needed: what the engine's binding takes
-                e, dw = self._drv.trial_mps(trial.isometries(), self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
-        self._mps_key = key
+                e, dw = drv.trial_mps(trial.isometries(), self.max_bond, n_sweeps, e_conv=e_conv, noise=noise)
+        order = self._session_order(self._drv, reorder)
+        self._order = None if order is None else np.asarray(order, dtype=int)
+        if tag == "kernel" and order is not None:
+            log.info("reorder[%s] = %s", self.reorder, list(order))
+        self._mps_key = (norb, na, nb, _key(order), uhf)
         return self._finish(e, dw, e_conv, norb, (na, nb), float(ecore), tag, log)
 
-    def _build_trial(self, ci0: Guess, h: H1e, g: ERI, norb: int, nelec: tuple[int, int], log: Logger) -> Mps | None:
-        """Resolve ``ci0``/``ci_guess`` and hand it to `guess.build_trial`. An `Mps`, or None.
+    def _reorder_setting(self, norb: int, tag: str, log: Logger) -> str | list[int]:
+        """What this call asks the engine for: ``'off'``, ``'fiedler'``, ``'fiedler-mi'`` or a permutation.
+
+        ``kernel()`` lets the engine choose the order; ``approx_kernel()`` passes the last one back.
+        Re-deriving it per micro-iteration would make the active space jump around underneath the
+        orbital optimizer — and for ``'fiedler-mi'`` buy an extra DMRG each time, the cost
+        ``approx_kernel`` exists to avoid.
+        """
+        if _is_off(self.reorder):
+            return "off"
+        if tag != "kernel" and self._order is not None and len(self._order) == norb:
+            log.debug("reorder: reusing the permutation from the last kernel() (%s)", self.reorder)
+            return [int(i) for i in self._order]
+        if isinstance(self.reorder, str):
+            if self.reorder not in ("fiedler", "fiedler-mi"):
+                raise ValueError(
+                    "reorder must be 'off', 'fiedler', 'fiedler-mi' or a permutation; got %r" % (self.reorder,)
+                )
+            return self.reorder
+        return [int(i) for i in np.ravel(self.reorder)]
+
+    @staticmethod
+    def _session_order(drv: Session, reorder: str | list[int]) -> list[int] | None:
+        """The session's chain order, or None without reordering (the stubs in the tests have none)."""
+        if isinstance(reorder, str) and reorder == "off":
+            return None
+        order = drv.order()
+        return None if order is None else [int(i) for i in order]
+
+    def _guess(self, ci0: Guess, log: Logger) -> Guess:
+        """``ci0`` or ``ci_guess``, None when there is no guess.
 
         ``ci0`` wins over the attribute when it is a guess this solver understands, and is
         otherwise ignored — PySCF passes ``mc.ci`` back as ``ci0`` on every CASSCF
         macroiteration, and for this solver that is the opaque token `_finish` returns.
         Rejecting it, or letting it override the attribute with "no guess", would make
         ``ci_guess`` unusable underneath CASSCF.
-
-        The trial replaces the warm-up, so ``ci_guess_bond`` is the dimension the run starts at
-        and ``warmup_bond`` does not apply. Clamped to ``max_bond``: a guess wider than that is
-        not one the sweeps could hold.
         """
         guess = self.ci_guess
         if looks_like_ci_guess(ci0):
@@ -626,7 +674,26 @@ class DMRGCI(lib.StreamObject):
                 "(PySCF hands back our own opaque token)",
                 type(ci0).__name__,
             )
+        if guess is None or (isinstance(guess, str) and guess.lower() == "off"):
+            return None
+        return guess
 
+    def _build_trial(
+        self,
+        guess: Guess,
+        h: H1e,
+        g: ERI,
+        norb: int,
+        nelec: tuple[int, int],
+        order: list[int] | None,
+        log: Logger,
+    ) -> Mps | None:
+        """``guess`` through `guess.build_trial`, in the session's chain ``order``. An `Mps`, or None.
+
+        The trial replaces the warm-up, so ``ci_guess_bond`` is the dimension the run starts at
+        and ``warmup_bond`` does not apply. Clamped to ``max_bond``: a guess wider than that is
+        not one the sweeps could hold.
+        """
         Dmax = min(self.ci_guess_bond or self.max_bond, self.max_bond)
         trial, ndet, disc = build_trial(
             guess,
@@ -637,7 +704,7 @@ class DMRGCI(lib.StreamObject):
             Dmax,
             tol=self.ci_guess_tol,
             max_dets=self.ci_guess_max_dets,
-            order=None if self._order is None else self._order,
+            order=order,
             comm=_resolve_comm(self.comm),
             log=log,
         )
@@ -645,7 +712,7 @@ class DMRGCI(lib.StreamObject):
             return None
         if ndet is None:
             log.debug("ci_guess: starting from a pre-built %r", trial)
-            if self._order is not None and trial.order != [int(i) for i in self._order]:
+            if order is not None and trial.order != order:
                 # A guess is taken in site order and never permuted, so one built under a
                 # different `reorder` describes a different orbital at every site. The engine
                 # sees only dimensions, which still line up.
@@ -680,7 +747,7 @@ class DMRGCI(lib.StreamObject):
         ``kernel()`` refuses one instead (``ValueError``); ``truncate`` is for the calls that run
         on ``approx_n_sweeps``, where a schedule sized for the full budget is longer than the
         micro-iteration one and raising would fail mid-CASSCF after the first `kernel()`
-        succeeded. The `'fiedler-mi'` probe cuts the same way.
+        succeeded. The engine cuts the schedule of the `'fiedler-mi'` probe the same way.
 
         Returns the caller's entries; the engine cuts them as logged here.
         """
@@ -702,102 +769,6 @@ class DMRGCI(lib.StreamObject):
                 len(used) + 2,
             )
         return noise
-
-    def _reorder_integrals(
-        self,
-        q: Session,
-        h: H1e,
-        g: ERI,
-        norb: int,
-        na: int,
-        nb: int,
-        ecore: float,
-        tag: str,
-        log: Logger,
-        noise: Sequence[float] = (),
-    ) -> tuple[H1e, ERI]:
-        """Pick the site order and permute the integrals into it. Returns ``(h, g)``.
-
-        ``reorder = 'off'`` returns the arguments untouched and clears the stored permutation,
-        which is what keeps the default bit-identical.
-
-        ``kernel()`` recomputes the permutation; ``approx_kernel()`` reuses the last one.
-        Reordering invalidates MPS reuse and interacts with the CASSCF DIIS history, so
-        re-deriving it per micro-iteration would make the active space jump around underneath
-        the orbital optimizer — and for ``'fiedler-mi'`` buy an extra DMRG each time, the cost
-        ``approx_kernel`` exists to avoid.
-
-        Collective: the probe solve is an ordinary engine call, run in lockstep, but the
-        resulting order is still pinned to rank 0 and broadcast — two ranks tying a pair of
-        degenerate orbitals differently would build different Hamiltonians.
-        """
-        if self.reorder == "off":
-            self._order = self._order_inv = None
-            return h, g
-        if self.reorder not in ("fiedler", "fiedler-mi"):
-            raise ValueError("reorder must be 'off', 'fiedler' or 'fiedler-mi'; got %r" % (self.reorder,))
-
-        reuse = tag != "kernel" and self._order is not None and len(self._order) == norb
-        if reuse:
-            log.debug("reorder: reusing the permutation from the last kernel() (%s)", self.reorder)
-            order = self._order
-        elif self.reorder == "fiedler":
-            order = fiedler_order(exchange_interaction_matrix(h, g))
-        else:
-            probe = self.reorder_bond or max(16, self.max_bond // 8)
-            probe = min(int(probe), self.max_bond)
-            log.info("reorder: probe solve at max_bond = %d for the mutual information", probe)
-            # Drop any retained MPS before building the probe session: two live sessions would
-            # hold two scratch trees and two sets of device buffers at once, and the retained one
-            # is about to be invalidated anyway — a freshly derived permutation reorders the
-            # chain, which is exactly the case mps_restart must not reuse.
-            self.cleanup()
-            args = (h + g) if isinstance(h, tuple) else (h, g)
-            sol = q.Dmrg(*args, float(ecore), na + nb, na - nb, **self._engine_kwargs())
-            try:
-                # The probe's MI is the MI of whatever state it found, so a trapped probe orders
-                # the orbitals of the wrong state. The engine cuts the schedule to leave the
-                # probe's last sweep clean — it was sized for n_sweeps, the probe runs
-                # approx_n_sweeps.
-                sol.compute(
-                    probe,
-                    self.approx_n_sweeps,
-                    warmup_bond=self.warmup_bond,
-                    e_conv=self.approx_e_conv,
-                    noise=list(noise),
-                )
-                mi = np.asarray(sol.mutual_information(), dtype=float)
-            finally:
-                sol.cleanup()
-            order = fiedler_order(mi)
-
-        comm = _resolve_comm(self.comm)
-        if comm is not None:
-            order = comm.bcast(np.asarray(order, dtype=int), root=0)
-        order = np.asarray(order, dtype=int)
-        if sorted(order.tolist()) != list(range(norb)):
-            raise RuntimeError(
-                "reorder produced %r, which is not a permutation of %d orbitals" % (order.tolist(), norb)
-            )
-
-        self._order, self._order_inv = order, invert_order(order)
-        if not reuse:
-            log.info("reorder[%s] = %s", self.reorder, order.tolist())
-        return reorder_integrals(h, g, order)
-
-    def _pull_back(self, x: npt.ArrayLike, spin_orbital: bool = False) -> np.ndarray:
-        """Undo the site permutation on an engine result, into the caller's orbital order.
-
-        Everything the session returns is indexed by site, and a CASSCF orbital gradient
-        built from RDMs in the wrong orbital order is not an approximation but a different
-        molecule — with nothing in the shapes or the trace to show it. Applies to every axis,
-        so it covers 1-RDMs, 2-RDMs and MI matrices alike.
-        """
-        if self._order_inv is None:
-            return x
-        inv = spin_orbital_index(self._order_inv) if spin_orbital else self._order_inv
-        x = np.asarray(x)
-        return x[np.ix_(*([inv] * x.ndim))]
 
     def resolved_gpu_device(self) -> int:
         """The device the engine runs on.
@@ -832,8 +803,9 @@ class DMRGCI(lib.StreamObject):
             return self.scratch_dir
         return os.environ.get("COMPOP_SCRATCH") or default_scratch_root()
 
-    def _engine_kwargs(self) -> dict[str, Any]:
+    def _engine_kwargs(self, reorder: str | list[int] = "off") -> dict[str, Any]:
         device = "auto" if self.gpu_device is None else self.gpu_device
+        probe = isinstance(reorder, str) and reorder == "fiedler-mi"
         kw = {
             "sym": "su2" if self.spin_adapted else "u1",
             "gpu": self.gpu,
@@ -844,6 +816,10 @@ class DMRGCI(lib.StreamObject):
             "scratch_dir": self.resolved_scratch_dir(),
             "tuning": dict(self.tuning) or None,
             "comm": self.comm,
+            "reorder": None if _is_off(reorder) else reorder,
+            "reorder_probe_bond": int(self.reorder_bond) if probe and self.reorder_bond else None,
+            "reorder_probe_sweeps": int(self.approx_n_sweeps) if probe else None,
+            "reorder_probe_e_conv": float(self.approx_e_conv) if probe else None,
         }
         return {k: v for k, v in kw.items() if v is not None}
 
@@ -924,10 +900,10 @@ class DMRGCI(lib.StreamObject):
         return self._stamp(Mps.from_isometries(session.export_isometries(), norb))
 
     def _stamp(self, mps: Mps) -> Mps:
-        """Record the run's orbital map, so it reads back in the caller's labels."""
+        """Record the run's orbital map and how it was chosen, so it reads back in the caller's labels."""
         if self._order is not None:
             mps.meta["order"] = [int(i) for i in self._order]
-            mps.meta["reorder"] = self.reorder
+            mps.meta["reorder"] = self.reorder if isinstance(self.reorder, str) else "explicit"
         return mps
 
     # ------------------------------------------------------------- the RDM family
@@ -951,8 +927,7 @@ class DMRGCI(lib.StreamObject):
         **kwargs: Any,
     ) -> tuple[np.ndarray, np.ndarray]:
         """``(dm1a, dm1b)``, ``dm1[p,q] = <a^+_q a_p>``, in the caller's orbital order."""
-        dm1a, dm1b = self._session().make_rdm1()
-        return self._pull_back(dm1a), self._pull_back(dm1b)
+        return self._session().make_rdm1()
 
     def make_rdm1(
         self,
@@ -962,7 +937,7 @@ class DMRGCI(lib.StreamObject):
         **kwargs: Any,
     ) -> np.ndarray:
         """Spin-traced 1-RDM ``dm1a + dm1b``, in the caller's orbital order."""
-        return self._pull_back(self._session().make_rdm1(spin_traced=True))
+        return self._session().make_rdm1(spin_traced=True)
 
     def make_rdm12s(
         self,
@@ -979,10 +954,7 @@ class DMRGCI(lib.StreamObject):
         2-tuple / 3-tuple shapes: umc1step.py:319 indexes ``casdm1[0]``.
         """
         drv = self._session()
-        dm1s, dm2s = drv.make_rdm1(), drv.make_rdm2()
-        if self._order_inv is None:
-            return dm1s, dm2s
-        return (tuple(self._pull_back(x) for x in dm1s), tuple(self._pull_back(x) for x in dm2s))
+        return drv.make_rdm1(), drv.make_rdm2()
 
     def make_rdm12(
         self,
@@ -997,7 +969,7 @@ class DMRGCI(lib.StreamObject):
         last term being ``dm2ba[p,q,r,s] = <a^+_pb a^+_ra a_sa a_qb> = dm2ab[r,s,p,q]``.
         """
         drv = self._session()
-        return self._pull_back(drv.make_rdm1(spin_traced=True)), self._pull_back(drv.make_rdm2(spin_traced=True))
+        return drv.make_rdm1(spin_traced=True), drv.make_rdm2(spin_traced=True)
 
     def spin_square(self, civec: int, norb: int, nelec: int | tuple[int, int]) -> tuple[float, float]:  # noqa: ARG002
         """``(<S^2>, 2S+1)`` measured on the retained MPS.
@@ -1012,16 +984,8 @@ class DMRGCI(lib.StreamObject):
         if not self.want_s2:
             raise NotImplementedError("<S^2> measurement disabled (want_s2 = False)")
         drv = self._session()
-        if self.ab_ovlp is None:
-            ss = drv.measure_s2()
-        else:
-            # ab_ovlp is given in the caller's orbital order, and the engine contracts it
-            # against RDMs indexed by chain site — so it has to go IN through the forward
-            # permutation, not the inverse. Silent otherwise: <S^2> stays finite and plausible.
-            w = np.asarray(self.ab_ovlp)
-            if self._order is not None:
-                w = w[np.ix_(self._order, self._order)]
-            ss = drv.measure_s2(ab_ovlp=_c(w))
+        # ab_ovlp is in the caller's orbital order, as the engine takes it
+        ss = drv.measure_s2() if self.ab_ovlp is None else drv.measure_s2(ab_ovlp=_c(self.ab_ovlp))
         s = 0.5 * (np.sqrt(1.0 + 4.0 * ss) - 1.0)
         return ss, 2.0 * s + 1.0
 
@@ -1044,8 +1008,7 @@ class DMRGCI(lib.StreamObject):
         Bounded by ln 4 (four states per spatial orbital). Zero for a single
         determinant, so these are a measure of how multireference each orbital is.
         """
-        s1 = np.asarray(self._session().orbital_entropy(), dtype=float)
-        return s1 if self._order_inv is None else s1[self._order_inv]
+        return np.asarray(self._session().orbital_entropy(), dtype=float)
 
     def spin_orbital_entropy(self) -> np.ndarray:
         """Single-orbital entropies per SPIN orbital (nats).
@@ -1058,8 +1021,7 @@ class DMRGCI(lib.StreamObject):
         RDM pass can be checked against each other, and so the check that the entropy code
         itself is faithful.
         """
-        s1s = np.asarray(self._session().spin_orbital_entropy(), dtype=float)
-        return s1s if self._order_inv is None else s1s[spin_orbital_index(self._order_inv)]
+        return np.asarray(self._session().spin_orbital_entropy(), dtype=float)
 
     def mutual_information(self, spin_orbital: bool = False) -> np.ndarray:
         """Orbital-pair mutual information `I_pq = 1/2 (S1_p + S1_q - S2_pq)`, nats.
@@ -1070,8 +1032,7 @@ class DMRGCI(lib.StreamObject):
         costs an extra exact pass over renormalized transition operators, the
         spin-orbital one is assembled from the RDMs.
         """
-        mi = self._session().mutual_information(spin_orbital=spin_orbital)
-        return self._pull_back(mi, spin_orbital=spin_orbital)
+        return self._session().mutual_information(spin_orbital=spin_orbital)
 
     # Deliberately NOT defined, because PySCF probes them with getattr and a stub
     # that raises would pass the truthiness guard and then crash uncaught:

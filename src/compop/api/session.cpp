@@ -91,6 +91,28 @@ void share_integrals(FCIDUMP& fd, int n_elec, int two_sz) {
             compop_bcast_bytes(v->data(), v->size() * sizeof(double));
     compop_bcast_double(fd.ecore);
 }
+
+// Make rank 0's reordering options every rank's: they decide whether a probe solve runs.
+void share_reorder(ReorderOptions& r, SymMode& sym) {
+    if (compop_mpi().size <= 1)
+        return;
+    struct Pod {
+        ReorderMode mode;
+        SymMode sym;
+        int probe_bond, probe_sweeps;
+        double probe_e_conv;
+        long long n;
+    } p{r.mode, sym, r.probe_bond, r.probe_sweeps, r.probe_e_conv, static_cast<long long>(r.order.size())};
+    compop_bcast_bytes(&p, sizeof p);
+    r.mode = p.mode;
+    sym = p.sym;
+    r.probe_bond = p.probe_bond;
+    r.probe_sweeps = p.probe_sweeps;
+    r.probe_e_conv = p.probe_e_conv;
+    r.order.resize(static_cast<std::size_t>(p.n));
+    if (p.n)
+        compop_bcast_bytes(r.order.data(), r.order.size() * sizeof(int));
+}
 } // namespace
 
 Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts)
@@ -101,6 +123,105 @@ Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts)
       dw_(std::numeric_limits<double>::quiet_NaN()) {
     compop_mpi_set(opts_.comm_f);
     share_integrals(fd_, n_elec_, two_sz_);
+    share_reorder(opts_.reorder, opts_.sym);
+    init_order_();
+}
+
+Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared)
+    : fd_(std::move(fd)),
+      opts_(std::move(opts)),
+      n_elec_(n_elec),
+      two_sz_(two_sz),
+      dw_(std::numeric_limits<double>::quiet_NaN()) {
+    compop_mpi_set(opts_.comm_f);
+    init_order_();
+}
+
+void Session::init_order_() {
+    opts_.site_order.clear();
+    order_.clear();
+    order_fixed_ = true;
+    // The options are rank 0's on every rank, so these throw on every rank alike.
+    const ReorderOptions& r = opts_.reorder;
+    const bool root = compop_mpi().rank == 0;
+    if (r.mode == ReorderMode::FiedlerMi && opts_.sym == SymMode::SU2)
+        throw std::invalid_argument("Session: reorder='fiedler-mi' needs the two-orbital mutual information, "
+                                    "which the SU(2) mode does not have; use 'fiedler' or an explicit order");
+    if (r.mode == ReorderMode::FiedlerMi && (r.probe_sweeps < 1 || r.probe_bond < 0))
+        throw std::invalid_argument("Session: the reorder probe needs probe_sweeps >= 1 and probe_bond >= 0");
+    switch (r.mode) {
+        case ReorderMode::Off:
+            break;
+        case ReorderMode::Explicit:
+            set_order_(r.order);
+            break;
+        case ReorderMode::Fiedler:
+            set_order_(root ? fiedler_order(exchange_interaction_matrix(fd_), fd_.norb) : std::vector<int>());
+            break;
+        case ReorderMode::FiedlerMi:
+            order_fixed_ = false;
+            break;
+    }
+}
+
+void Session::set_order_(std::vector<int> order) {
+    long long n = static_cast<long long>(order.size());
+    compop_bcast_bytes(&n, sizeof n);
+    order.resize(static_cast<std::size_t>(n));
+    if (n)
+        compop_bcast_bytes(order.data(), order.size() * sizeof(int));
+    check_order(order, fd_.norb); // rank 0's order, so every rank throws alike
+    permute_orbitals(fd_, order);
+    order_ = std::move(order);
+    opts_.site_order = order_;
+    order_fixed_ = true;
+}
+
+std::vector<int> Session::site_map_() const {
+    if (!order_.empty())
+        return order_;
+    std::vector<int> id(static_cast<std::size_t>(fd_.norb));
+    for (int k = 0; k < fd_.norb; ++k)
+        id[static_cast<std::size_t>(k)] = k;
+    return id;
+}
+
+const std::vector<int>& Session::order() const {
+    if (!order_fixed_)
+        throw std::runtime_error("Session: the 'fiedler-mi' order is chosen by the first solve or resolve_order()");
+    return order_;
+}
+
+void Session::resolve_order(int max_bond, int warmup_bond, std::vector<double> noise) {
+    if (order_fixed_)
+        return;
+    agree_on([&] {
+        if (max_bond < 1)
+            throw std::invalid_argument("Session: resolve_order needs max_bond >= 1");
+    });
+    cleanup();
+    const ReorderOptions r = opts_.reorder;
+    const int bond = reorder_probe_bond(r, max_bond);
+    RunOptions po = opts_;
+    po.reorder = ReorderOptions();
+    po.site_order.clear();
+    po.checkpoint_dir.clear();
+    if (compop_mpi().rank == 0 && opts_.profiling >= 1)
+        std::fprintf(stderr, "[compop] reorder: probe solve at max_bond = %d for the mutual information\n", bond);
+    std::vector<double> mi;
+    {
+        // The probe borrows the integrals, which are still in the caller's order, and hands them back.
+        Session probe(std::move(fd_), n_elec_, two_sz_, std::move(po), Shared{});
+        struct GiveBack {
+            FCIDUMP& to;
+            FCIDUMP& from;
+            ~GiveBack() { to = std::move(from); }
+        } give_back{fd_, probe.fd_};
+        probe.compute(bond, r.probe_sweeps, warmup_bond, r.probe_e_conv, std::move(noise));
+        mi = probe.mutual_information(false);
+        probe.cleanup();
+    }
+    set_order_(compop_mpi().rank == 0 ? fiedler_order(mi, fd_.norb) : std::vector<int>());
 }
 
 double Session::compute(int max_bond,
@@ -110,6 +231,7 @@ double Session::compute(int max_bond,
                         std::vector<double> noise,
                         int e_conv_min_sweeps) {
     cleanup(); // at most ONE retained MPS — drop the previous state (and its scratch) first
+    resolve_order(max_bond, warmup_bond, noise);
     RunOptions o = opts_;
     o.warmup_bond = warmup_bond;
     o.e_conv = e_conv;
@@ -170,6 +292,8 @@ double Session::restart(FCIDUMP fd,
             throw std::runtime_error("Session: restart cannot switch between restricted and unrestricted integrals");
     });
     share_integrals(fd, n_elec_, two_sz_);
+    if (!order_.empty())
+        permute_orbitals(fd, order_);
     // The retained observables describe the OLD Hamiltonian's state — drop them before the state
     // they belong to disappears, exactly as project() does.
     measured_ = false;
@@ -259,6 +383,7 @@ MpsState Session::export_state() {
     out.center_bond = b;
     out.sys_fresh = st_.psi_fwd;
     out.target = SZ(st_.n_elec, st_.two_sz);
+    out.order = order_;
 
     const bool want_sys = st_.psi_fwd;
     const char* tag = want_sys ? "Cs" : "Ce";
@@ -443,6 +568,9 @@ double Session::trial_mps(const std::vector<MpsSite>& iso,
     agree_on([&] {
         if (n_sweeps < 1)
             throw std::runtime_error("Session: trial_mps needs n_sweeps >= 1");
+        if (!order_fixed_)
+            throw std::runtime_error("Session: trial_mps: the 'fiedler-mi' order is not chosen yet — call "
+                                     "resolve_order() and build the trial in order()");
         // Sites 1..K-2, each exactly once, ascending — the order the warm-up consumes them in, so
         // an out-of-order set is a caller mistake worth naming rather than sorting away.
         const int want = std::max(0, K - 2);
@@ -547,7 +675,7 @@ void Session::save_isometries(const std::string& dir) const {
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     if (compop_mpi().rank != 0)
         return;
-    write_isometry_dir(dir, st_.K, st_.n_elec, st_.two_sz, /*sys=*/false, [this](int k) {
+    write_isometry_dir(dir, st_.K, st_.n_elec, st_.two_sz, /*sys=*/false, order_, [this](int k) {
         return st_.use_ooc ? st_.pager->load_blockc("Ce", k) : st_.CenvBc[static_cast<std::size_t>(k)];
     });
 }
@@ -566,11 +694,14 @@ double Session::trial_isometries(const std::string& dir,
     agree_on([&] {
         if (n_sweeps < 1)
             throw std::runtime_error("Session: trial_isometries needs n_sweeps >= 1");
+        if (!order_fixed_)
+            throw std::runtime_error("Session: trial_isometries: the 'fiedler-mi' order is not chosen yet — call "
+                                     "resolve_order() first");
         std::ifstream h(fs::path(dir) / "chain.txt");
         int k_saved = -1, n_saved = -1, s_saved = 0;
         if (!(h >> k_saved >> n_saved >> s_saved))
             throw std::runtime_error("Session: trial_isometries finds no complete save in " + dir);
-        std::string side, sym; // absent in earlier saves: the environment side, U(1)
+        std::string side, sym, tag; // absent in earlier saves: the environment side, U(1), orbital order
         if (h >> side && side != "env" && side != "sys")
             throw std::runtime_error("Session: trial_isometries: unknown chain side '" + side + "' in " + dir);
         sys = side == "sys";
@@ -581,6 +712,22 @@ double Session::trial_isometries(const std::string& dir,
             throw std::runtime_error("Session: trial_isometries: the save in " + dir + " is for "
                                      + std::to_string(k_saved) + " orbitals, N = " + std::to_string(n_saved)
                                      + ", 2Sz = " + std::to_string(s_saved));
+        // The sites describe the orbitals of the saved order, so the session has to run in it.
+        std::vector<int> saved = site_map_();
+        if (h >> tag) {
+            if (tag != "order")
+                throw std::runtime_error("Session: trial_isometries: unreadable chain.txt in " + dir);
+            for (int& o : saved)
+                if (!(h >> o))
+                    throw std::runtime_error("Session: trial_isometries: unreadable orbital order in " + dir);
+        }
+        if (saved != site_map_()) {
+            std::string s;
+            for (std::size_t i = 0; i < saved.size(); ++i)
+                s += (i ? ", " : "") + std::to_string(saved[i]);
+            throw std::runtime_error("Session: trial_isometries: the save in " + dir + " is in the orbital order [" + s
+                                     + "], this session in a different one; construct it with reorder=[" + s + "]");
+        }
         chain.assign(static_cast<std::size_t>(K), BlockC());
         for (int k = 1; k <= K - 2; ++k) {
             std::ifstream f(fs::path(dir) / ((sys ? "Cs_" : "Ce_") + std::to_string(k) + ".bin"), std::ios::binary);
@@ -702,16 +849,23 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
         RssPhase _m("measure/finish");
         meas.finish(); // completes the cross-rank partials, publishes + logs (rank 0)
         meas_ = compop_measurements();
+        to_orbital_order(meas_.orbital_entropy, order_, 1);
+        to_orbital_order(meas_.spin_orbital_entropy, order_, 1, 2);
         measured_ = true;
     }
     if (rdm) {
         RssPhase _r("measure/rdm-finish");
         rdm_ = rdm->finish();
+        for (std::vector<double>* d : {&rdm_.dm1a, &rdm_.dm1b})
+            to_orbital_order(*d, order_, 2);
+        for (std::vector<double>* d : {&rdm_.dm2aa, &rdm_.dm2ab, &rdm_.dm2bb})
+            to_orbital_order(*d, order_, 4);
         rdm_done_ = true;
     }
     if (mi) {
         RssPhase _i("measure/mi-finish");
         mi_s2_ = mi->finish();
+        to_orbital_order(mi_s2_, order_, 2);
         mi_done_ = true;
     }
 }
@@ -726,19 +880,22 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
         // Two-SPIN-orbital RDMs assemble EXACTLY from the 1-/2-RDMs: in a fixed (N, 2Sz) sector
         // the 4×4 pair matrix is diagonal except the single-occupation off-diagonal γ^σ_pq (only
         // for equal spins). Eigenvalues: ⟨nn⟩, 1−n_u−n_v+⟨nn⟩, and the 2×2 block
-        // [[n_u−⟨nn⟩, γ],[γ, n_v−⟨nn⟩]].
+        // [[n_u−⟨nn⟩, γ],[γ, n_v−⟨nn⟩]]. The pairs run in site order (o maps a site to its
+        // orbital), so a reordered run evaluates every pair as an unreordered one of its chain.
+        const std::vector<int> o = site_map_();
         const int n = 2 * K;
         std::vector<double> I(static_cast<std::size_t>(n) * n, 0.0);
         auto occ = [&](int p, int sp) {
             const std::vector<double>& d = sp == 0 ? rdm_.dm1a : rdm_.dm1b;
-            return d[static_cast<std::size_t>(p) * K + p];
+            return d[static_cast<std::size_t>(o[p]) * K + o[p]];
         };
         auto nn = [&](int p, int sp, int q, int sq) { // ⟨n_{pσ} n_{qτ}⟩
+            const int P = o[p], Q = o[q];
             if (sp == 0 && sq == 0)
-                return d2(rdm_.dm2aa, p, p, q, q);
+                return d2(rdm_.dm2aa, P, P, Q, Q);
             if (sp == 1 && sq == 1)
-                return d2(rdm_.dm2bb, p, p, q, q);
-            return sp == 0 ? d2(rdm_.dm2ab, p, p, q, q) : d2(rdm_.dm2ab, q, q, p, p);
+                return d2(rdm_.dm2bb, P, P, Q, Q);
+            return sp == 0 ? d2(rdm_.dm2ab, P, P, Q, Q) : d2(rdm_.dm2ab, Q, Q, P, P);
         };
         for (int u = 0; u < n; ++u)
             for (int v = u + 1; v < n; ++v) {
@@ -747,14 +904,16 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
                 double g = 0.0;
                 if (sp == sq && p != q) {
                     const std::vector<double>& d = sp == 0 ? rdm_.dm1a : rdm_.dm1b;
-                    g = d[static_cast<std::size_t>(p) * K + q];
+                    g = d[static_cast<std::size_t>(o[p]) * K + o[q]];
                 }
                 const double a = nu - w, bqv = nv - w;
                 const double h = 0.5 * (a + bqv), det = std::sqrt(0.25 * (a - bqv) * (a - bqv) + g * g);
                 const double S2 = vn_entropy({w, 1.0 - nu - nv + w, h + det, h - det});
                 const double mi = 0.5 * (binary_entropy(nu) + binary_entropy(nv) - S2);
-                I[static_cast<std::size_t>(u) * n + v] = mi;
-                I[static_cast<std::size_t>(v) * n + u] = mi;
+                const std::size_t U = static_cast<std::size_t>(o[p]) * 2 + sp,
+                                  V = static_cast<std::size_t>(o[q]) * 2 + sq;
+                I[U * n + V] = mi;
+                I[V * n + U] = mi;
             }
         return I;
     }
@@ -830,15 +989,17 @@ double Session::measure_s2_ovlp(const std::vector<double>& ab_ovlp) {
         throw std::runtime_error("Session: ab_ovlp must be norb x norb");
     // Port of pyscf's fci.spin_op.spin_square_general with orthonormal α / β sets:
     // ovlpaa = ovlpbb = 1, ovlpab = W, ovlpba = Wᵀ.
+    // The sums run in site order (o maps a site to its orbital), the order the chain measured in.
+    const std::vector<int> o = site_map_();
     const std::vector<double>&daa = rdm_.dm2aa, &dab = rdm_.dm2ab, &dbb = rdm_.dm2bb;
     auto at = [&](const std::vector<double>& g, int p, int q, int r, int s) {
-        return g[((static_cast<std::size_t>(p) * K + q) * K + r) * K + s];
+        return g[((static_cast<std::size_t>(o[p]) * K + o[q]) * K + o[r]) * K + o[s]];
     };
-    auto W = [&](int i, int j) { return ab_ovlp[static_cast<std::size_t>(i) * K + j]; };
+    auto W = [&](int i, int j) { return ab_ovlp[static_cast<std::size_t>(o[i]) * K + o[j]]; };
     double na = 0.0, nb = 0.0;
     for (int p = 0; p < K; ++p) {
-        na += rdm_.dm1a[static_cast<std::size_t>(p) * K + p];
-        nb += rdm_.dm1b[static_cast<std::size_t>(p) * K + p];
+        na += rdm_.dm1a[static_cast<std::size_t>(o[p]) * K + o[p]];
+        nb += rdm_.dm1b[static_cast<std::size_t>(o[p]) * K + o[p]];
     }
     double ssz = 0.0;
     for (int p = 0; p < K; ++p)

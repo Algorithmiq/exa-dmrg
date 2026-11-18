@@ -92,7 +92,7 @@ own module, so the interface package is the interface and nothing else.
 | `gpu_dmrg.analysis` | `analyze_convergence`, `rdm_energy_residual` | yes |
 | `gpu_dmrg.fcidump` | writing an active space out for an external SCI solver | yes |
 | `gpu_dmrg.launch` | the launcher and the communicator a run uses | no |
-| `gpu_dmrg.reorder` | the orbital-reordering algebra | no |
+| `gpu_dmrg.reorder` | orbital-order algebra for analysis (`ordering_cost`, `reorder_integrals`, `invert_order`); the engine chooses and applies the order | no |
 | `gpu_dmrg._engine` | finding and importing the built extension | no |
 | `gpu_dmrg.state.ci` | CI wavefunction → right-canonical isometries | no |
 | `gpu_dmrg.state.io` | the block-sparse MPS file — save/load | no |
@@ -516,21 +516,27 @@ sol.mutual_information(spin_orbital=True)   # 2*norb x 2*norb
 
 DMRG represents a 1D chain, so entangled orbitals placed far apart cost bond dimension. The
 exact CI energy is invariant under an orbital permutation, so any gain at fixed `max_bond` is
-free. The engine has no ordering concept — the site order **is** the integral index order — so
-`DMRGCI` permutes the integrals going in and pulls every result back coming out:
+free. The engine chooses the order, permutes the integrals into it and returns every result in
+your orbital order; `DMRGCI` forwards the setting:
 
 ```python
 sol.reorder = 'fiedler'       # order from the exchange integrals |(pq|qp)|. Free.
 sol.reorder = 'fiedler-mi'    # order from the MI of a probe solve. One extra small DMRG.
 sol.reorder_bond = 32         # that probe's M; default max(16, max_bond // 8)
+sol.reorder = [2, 0, 3, 1]    # an explicit order: site k holds orbital order[k]
+sol._order                    # the order the last run used
 ```
 
-`'off'` is the default and is bit-identical to the solver without the feature. Restricted and
-unrestricted both. On stretched N₂/6-31G CAS(10e,8o) at `max_bond = 24`, the two modes reach
-−108.6748 and −108.8175 against −108.6406 canonical and −108.8205 exact.
+`'off'` is the default and is bit-identical to the solver without the feature. Restricted,
+unrestricted and `sym='su2'` (except `'fiedler-mi'`, whose probe needs the two-orbital mutual
+information). `kernel()` chooses the order, `approx_kernel()` reuses it. The engine-level
+interface is `Dmrg(reorder=...)` and `Dmrg.order()` ([docs/api.md](../docs/api.md)).
+
+On stretched N₂/6-31G CAS(10e,8o) at `max_bond = 24`, the two modes reach −108.6748 and
+−108.8175 against −108.6406 canonical and −108.8205 exact.
 
 Every RDM and entropy comes back in **your** orbital order, so this is a drop-in change;
-`ab_ovlp` is the one input that goes the other way and the solver permutes it in for you. See
+`ab_ovlp` is given in your order too. See
 [docs/pyscf.qmd](../docs/pyscf.qmd) for the trade between the two sources, and
 `examples/compop/reorder_vs_block2.py` for the Block2 cross-check.
 
@@ -1019,9 +1025,9 @@ and phase convention are separate choices.
 `order[k]`, so a determinant printed off it is in a labelling only that run knows.
 
 ```python
-mps.dets()                       # as held -- site order
-mps.dets(order=solver._order)    # original orbital order, sign included
-mps.order    mps.reorder         # the map, and how it was produced, when the MPS kept them
+mps.order    mps.reorder         # the map, and how it was produced (solver.export_state() records them)
+mps.dets()                       # original orbital order through mps.order, sign included
+mps.dets(order=order)            # the same for an MPS that kept no map
 ```
 
 `Mps.order` is used automatically when recorded, so a stored MPS reads back in orbital order with

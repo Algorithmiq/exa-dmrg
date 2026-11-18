@@ -13,9 +13,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from pyscf.lib import logger
 
-from ..pyscf.fcisolver import DMRGCI, CASObject, _normalize_integrals
+from ..pyscf.fcisolver import DMRGCI, CASObject
 from ..pyscf.spin import spin_square
-from ..reorder import reorder_integrals
 from .residual import rdm_energy_residual
 
 if TYPE_CHECKING:
@@ -219,9 +218,9 @@ def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
     replace the retained state the caller is analysing, and every RDM cached from it.
 
     The seed must be the ONLY thing that differs. The chain order is therefore frozen to the
-    permutation the run itself used (``sol._order``) and fed to a probe with ``reorder = 'off'``
-    — a probe that re-derived its own order, or ran in the caller's, would be answering a
-    different question. On stretched N2/STO-3G CAS(6,6) at M = 12 with ``reorder =
+    permutation the run itself used (``sol._order``), passed to the probe as an explicit
+    ``reorder`` — a probe that re-derived its own order, or ran in the caller's, would be
+    answering a different question. On stretched N2/STO-3G CAS(6,6) at M = 12 with ``reorder =
     'fiedler'``, the run traps 13.6 mHa above what its own order reaches at seed 4, while the
     caller-order probes are ~24 mHa worse than the run across every seed and so can never
     undercut it — the check reports "no lower state" and the trap goes unseen. Both directions
@@ -243,11 +242,11 @@ def _reseed_energy(mc: CASObject, seed: int, log: Logger) -> float | None:
         # and module_path is what lets the probe find the extension at all.
         for k in ("sym", "spin", "noise", "gpu", "ooc", "n_threads", "gpu_device", "scratch_dir", "module_path"):
             setattr(probe, k, getattr(sol, k))
-        h1e, ecore = mc.get_h1eff()
-        eri = mc.get_h2eff()
         order = getattr(sol, "_order", None)
         if order is not None:
-            h1e, eri = reorder_integrals(*_normalize_integrals(h1e, eri, mc.ncas), order)
+            probe.reorder = [int(i) for i in order]
+        h1e, ecore = mc.get_h1eff()
+        eri = mc.get_h2eff()
         e = probe.kernel(h1e, eri, mc.ncas, mc.nelecas, ecore=ecore)[0]
         probe.cleanup()
         log.info("reseed probe: warmup_bond = %-5d E = %.12f", seed, e)

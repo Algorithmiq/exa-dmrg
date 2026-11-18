@@ -208,14 +208,14 @@ convention are separate choices, and conflating them is the mistake the next sec
 
 `reorder` permutes the orbitals before the solve, so the MPS is in **site** order: site $k$
 holds original orbital `order[k]`. A determinant printed straight off it is therefore in a
-labelling only that run knows.
+labelling only that run knows, unless the map travels with it. The engine's export records it.
 
 ```python
 mps = Mps.from_engine(drv.export_state())
 
-mps.dets()                    # as the MPS holds it -- site order
-mps.dets(order=solver._order)  # original orbital order, sign included
-mps.order, mps.reorder         # the map and how it was produced, when the MPS kept them
+mps.order, mps.reorder         # the map and how it was produced: drv.order() and its setting
+mps.dets()                    # original orbital order, sign included, through mps.order
+mps.dets(order=order)          # the same for an MPS that kept no map
 ```
 
 `Mps.order` is used automatically when the MPS recorded one, so a stored one reads back in

@@ -4,6 +4,7 @@
 #include <functional>
 #include <iosfwd>
 #include <string>
+#include <vector>
 
 #include "compop/core/blocksparse.hpp"
 #include "compop/core/blockvec.hpp"
@@ -42,14 +43,16 @@ BlockC read_blockc(std::istream& is);
 void write_isometry_file(std::ostream& os, const BlockC& c);
 BlockC read_isometry_file(std::istream& is);
 // The isometries of sites 1..K-2 of one side as one isometry file per site under `dir`
-// (Ce_k.bin for the environment, Cs_k.bin for the system side), with a chain.txt
-// (K, N, 2Sz or 2S, side, symmetry) written last; the directory is replaced as a whole. at(k)
+// (Ce_k.bin for the environment, Cs_k.bin for the system side), with a chain.txt written last:
+// K, N, 2Sz or 2S, side and symmetry on the first line, "order" and the orbital of each site on
+// the second (the identity for an empty `order`). The directory is replaced as a whole. at(k)
 // gives site k.
 void write_isometry_dir(const std::string& dir,
                         int K,
                         int n_elec,
                         int two_sz,
                         bool sys,
+                        const std::vector<int>& order,
                         const std::function<BlockC(int)>& at);
 void write_dotblockvec(std::ostream& os, const DotBlockVec& v);
 DotBlockVec read_dotblockvec(std::istream& is);

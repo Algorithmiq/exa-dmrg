@@ -5,8 +5,8 @@
     srun --mpi=pmix_v3 -n 8 python -u tests/python/mpi2_driver.py   # 2 nodes x 4 GPUs
 
 Covers `gpu_dmrg_scf` above one rank: the integral broadcast, the device mapping, the energy and
-both RDM families, out-of-core, orbital synchronization, and a CASSCF through the
-micro-iteration path. Every check is written over the rank count with an allreduce or an
+both RDM families, out-of-core, orbital reordering, orbital synchronization, and a CASSCF through
+the micro-iteration path. Every check is written over the rank count with an allreduce or an
 allgather, so any np works. The cell comes from GPU_DMRG_TEST_CELL, set by the gate, and the run
 skips above ncas ranks, where small cells stop being reliable.
 
@@ -31,6 +31,8 @@ Catches:
      it above one rank.
   5. A rank taking a different branch and deadlocking. The CASSCF micro-iterations call
      `approx_kernel` many times with a changing Hamiltonian, which is where that is most likely.
+  6. Ranks running different orbital orders. The engine chooses the order on rank 0, from rank
+     0's integrals or its probe solve, and broadcasts it.
 
 Not a pytest file, and named so pytest does not collect it: the `pyscf_dmrgci` gate globs this
 directory and would import it into a serial run.
@@ -276,6 +278,35 @@ def main():
         "the RDMs and <S^2> do not depend on where the measurement reads A/B",
         "max |dRDM| = %.3e, |d<S^2>| = %.3e" % (d_ab, abs(s2_host - s2_ooc)),
     )
+
+    # ------------------------------------------------- 9. orbital reordering at np ranks
+    #
+    # The engine chooses the order on rank 0 and broadcasts it, and the 'fiedler-mi' probe is a
+    # solve of its own inside the constructor's session: the corrupted ranks must run rank 0's
+    # chain, and every rank must return the same results in the caller's order.
+    say("\n[9] orbital reordering at %d ranks (non-root ranks handed corrupted integrals)" % SIZE)
+    for mode in ("fiedler", "fiedler-mi"):
+        sol_r = DMRGCI(mol)
+        sol_r.max_bond, sol_r.n_sweeps = max_bond, 8
+        sol_r.warmup_bond = max_bond // 2
+        sol_r.reorder = mode
+        e_r = sol_r.kernel(h1e_in, eri_in, ncas, nelecas, ecore=ecore_in)[0]
+        agree(
+            None if sol_r._order is None else sol_r._order.tolist(), "reorder=%s: the same order on every rank" % mode
+        )
+        agree(e_r, "reorder=%s: energy identical on every rank" % mode)
+        check(
+            abs(e_r - e_pyscf) < 1e-8,
+            "reorder=%s: the energy is pyscf's CASCI" % mode,
+            "dE = %+.3e, order %s" % (e_r - e_pyscf, None if sol_r._order is None else sol_r._order.tolist()),
+        )
+        _r1, r2 = sol_r.make_rdm12(None, ncas, nelecas)
+        agree(r2, "reorder=%s: 2-RDM identical on every rank" % mode)
+        # Another chain converges to the same state only to first order in the energy residual,
+        # ~1e-5 on the large cell; a pull-back error moves O(1) weight.
+        d_r = float(numpy.max(numpy.abs(r2 - dm2)))
+        check(d_r < 1e-4, "reorder=%s: the 2-RDM is the unreordered one" % mode, "max |dRDM| = %.3e" % d_r)
+        sol_r.cleanup()
 
     # ------------------------------------------------- 7. orbital synchronization
     #

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -23,6 +24,7 @@
 #include "compop/comm/gpu_layout.hpp" // kGpuDeviceAuto / compop_local_gpu_device
 #include "compop/comm/mpi.hpp"        // compop_mpi_gpu_aware / compop_nccl_skip_reason
 #include "compop/core/fcidump.hpp"
+#include "compop/core/reorder.hpp"
 #include "compop/matvec/gpu_comp.hpp" // gpu_bs_{vram,pool}_peak_bytes()
 #include "compop/measure/measure.hpp" // compop_measurements — run-end observables
 #include "compop/sweep/driver.hpp"
@@ -41,6 +43,31 @@ int device_index(const DeviceArg& d) {
         return kGpuDeviceAuto;
     throw std::invalid_argument("gpu_device must be a device index or \"auto\", got \"" + std::get<std::string>(d)
                                 + "\"");
+}
+
+// The reorder kwarg: "off", "fiedler", "fiedler-mi", or an explicit permutation.
+using ReorderArg = std::variant<std::string, std::vector<int>>;
+ReorderOptions reorder_options(const std::optional<ReorderArg>& reorder,
+                               const std::optional<int>& probe_bond,
+                               const std::optional<int>& probe_sweeps,
+                               const std::optional<double>& probe_e_conv) {
+    ReorderOptions r;
+    if (reorder) {
+        if (const std::string* name = std::get_if<std::string>(&*reorder)) {
+            r.mode = reorder_mode_from_name(*name);
+        }
+        else {
+            r.mode = ReorderMode::Explicit;
+            r.order = std::get<std::vector<int>>(*reorder);
+        }
+    }
+    if (probe_bond)
+        r.probe_bond = *probe_bond;
+    if (probe_sweeps)
+        r.probe_sweeps = *probe_sweeps;
+    if (probe_e_conv)
+        r.probe_e_conv = *probe_e_conv;
+    return r;
 }
 
 // Engine options for the Dmrg session constructor: environment baseline (RunOptions::from_env,
@@ -126,6 +153,26 @@ nb::ndarray<nb::numpy, double> dense_to_numpy(DenseMatrix&& m) {
         {static_cast<std::size_t>(keep->rows()), static_cast<std::size_t>(keep->cols())},
         owner);
 }
+// Throws unless every array is dense over the same n orbitals.
+void check_dense(std::initializer_list<const Arr2*> one, std::initializer_list<const Arr4*> two) {
+    const std::size_t n = (*one.begin())->shape(0);
+    bool ok = true;
+    for (const Arr2* a : one)
+        ok = ok && a->shape(0) == n && a->shape(1) == n;
+    for (const Arr4* a : two)
+        for (std::size_t d = 0; d < 4; ++d)
+            ok = ok && a->shape(d) == n;
+    if (!ok)
+        throw std::invalid_argument("the integrals must be dense norb x norb and norb^4 over the same norb");
+}
+// An n×n row-major vector → an owning numpy array, the vector's buffer taken over.
+nb::ndarray<nb::numpy, double> square_to_numpy(std::vector<double> v, int n) {
+    auto* keep = new std::vector<double>(std::move(v));
+    nb::capsule owner(keep, [](void* p) noexcept { delete static_cast<std::vector<double>*>(p); });
+    return nb::ndarray<nb::numpy, double>(keep->data(),
+                                          {static_cast<std::size_t>(n), static_cast<std::size_t>(n)},
+                                          owner);
+}
 // Unpack the Python triples. Runs with the GIL held, before the sweep releases it.
 std::vector<MpsSite> isometries_from_list(const nb::list& iso) {
     std::vector<MpsSite> out;
@@ -178,6 +225,8 @@ MpsState state_from_dict(const nb::dict& d, const char* which) {
     s.psi = dense(need("psi"));
     s.l_qn = qn_from_pairs(nb::cast<QnList>(need("l_qn")));
     s.r_qn = qn_from_pairs(nb::cast<QnList>(need("r_qn")));
+    if (d.contains("order") && !d["order"].is_none())
+        s.order = nb::cast<std::vector<int>>(d["order"]);
     const nb::list iso = nb::cast<nb::list>(need("isometries"));
     for (std::size_t i = 0; i < iso.size(); ++i) {
         const nb::tuple e = nb::cast<nb::tuple>(iso[i]);
@@ -204,6 +253,8 @@ OverlapSide overlap_side(nb::handle x, const char* which) {
     OverlapSide out;
     if (nb::isinstance<Session>(x)) {
         out.session = nb::cast<Session*>(x);
+        if (out.session->order_fixed() && !out.session->order().empty())
+            out.order = out.session->order();
         return out;
     }
     nb::object d = nb::borrow<nb::object>(x);
@@ -215,8 +266,8 @@ OverlapSide overlap_side(nb::handle x, const char* which) {
                                  .c_str());
     const nb::dict dd = nb::cast<nb::dict>(d);
     out.state = state_from_dict(dd, which);
-    if (dd.contains("order") && !dd["order"].is_none())
-        out.order = nb::cast<std::vector<int>>(dd["order"]);
+    if (!out.state.order.empty())
+        out.order = out.state.order;
     return out;
 }
 
@@ -374,10 +425,15 @@ NB_MODULE(_compop, m) {
                            std::optional<int> n_threads,
                            std::optional<DeviceArg> gpu_device,
                            std::optional<std::string> scratch_dir,
-                           std::optional<nb::object> comm) {
+                           std::optional<nb::object> comm,
+                           std::optional<ReorderArg> reorder,
+                           std::optional<int> reorder_probe_bond,
+                           std::optional<int> reorder_probe_sweeps,
+                           std::optional<double> reorder_probe_e_conv) {
         RunOptions o =
             make_options(sym, gpu, ooc, profiling, gpu_chunk_doubles, plan_batch, n_threads, gpu_device, scratch_dir);
         o.comm_f = comm_handle(comm);
+        o.reorder = reorder_options(reorder, reorder_probe_bond, reorder_probe_sweeps, reorder_probe_e_conv);
         return o;
     };
     nb::class_<Session>(m,
@@ -387,7 +443,13 @@ NB_MODULE(_compop, m) {
                         "cleanup() drops the MPS (also on destruction). Above one rank the "
                         "constructor is collective and takes rank 0's integrals on every rank. "
                         "gpu_device: a device index, -1 for the runtime default, or \"auto\" for one "
-                        "card per rank on each node (local_gpu_device), checked at the start of a run.")
+                        "card per rank on each node (local_gpu_device), checked at the start of a run. "
+                        "reorder: the chain order — \"off\" (the integrals' own), \"fiedler\" (Fiedler "
+                        "order of the exchange integrals), \"fiedler-mi\" (Fiedler order of the mutual "
+                        "information of a probe solve at reorder_probe_bond, default max(16, max_bond // 8) "
+                        "and at most max_bond, for reorder_probe_sweeps (8) sweeps to reorder_probe_e_conv "
+                        "(1e-5)), or an explicit permutation (site k holds orbital order[k]). The integrals "
+                        "are permuted inside; every orbital-indexed result comes back in the caller's order.")
         .def(
             "__init__",
             [session_opts](Session* self,
@@ -406,7 +468,11 @@ NB_MODULE(_compop, m) {
                            std::optional<DeviceArg> gpu_device,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
-                           std::optional<nb::object> comm) {
+                           std::optional<nb::object> comm,
+                           std::optional<ReorderArg> reorder,
+                           std::optional<int> reorder_probe_bond,
+                           std::optional<int> reorder_probe_sweeps,
+                           std::optional<double> reorder_probe_e_conv) {
                 RunOptions o = session_opts(sym,
                                             gpu,
                                             ooc,
@@ -416,7 +482,11 @@ NB_MODULE(_compop, m) {
                                             n_threads,
                                             gpu_device,
                                             scratch_dir,
-                                            comm);
+                                            comm,
+                                            reorder,
+                                            reorder_probe_bond,
+                                            reorder_probe_sweeps,
+                                            reorder_probe_e_conv);
                 if (tuning)
                     apply_tuning(o.cfg, *tuning);
                 new (self) Session(fd_from_arrays(h1e, g2e, ecore, n_elec, two_sz), n_elec, two_sz, std::move(o));
@@ -436,7 +506,11 @@ NB_MODULE(_compop, m) {
             nb::arg("gpu_device") = std::optional<DeviceArg>(),
             nb::arg("scratch_dir") = std::optional<std::string>(),
             nb::arg("tuning") = std::optional<nb::dict>(),
-            nb::arg("comm") = std::optional<nb::object>())
+            nb::arg("comm") = std::optional<nb::object>(),
+            nb::arg("reorder") = std::optional<ReorderArg>(),
+            nb::arg("reorder_probe_bond") = std::optional<int>(),
+            nb::arg("reorder_probe_sweeps") = std::optional<int>(),
+            nb::arg("reorder_probe_e_conv") = std::optional<double>())
         .def(
             "__init__", // UHF overload: separate α/β one- and two-electron blocks
             [session_opts](Session* self,
@@ -458,7 +532,11 @@ NB_MODULE(_compop, m) {
                            std::optional<DeviceArg> gpu_device,
                            std::optional<std::string> scratch_dir,
                            std::optional<nb::dict> tuning,
-                           std::optional<nb::object> comm) {
+                           std::optional<nb::object> comm,
+                           std::optional<ReorderArg> reorder,
+                           std::optional<int> reorder_probe_bond,
+                           std::optional<int> reorder_probe_sweeps,
+                           std::optional<double> reorder_probe_e_conv) {
                 RunOptions o = session_opts(sym,
                                             gpu,
                                             ooc,
@@ -468,7 +546,11 @@ NB_MODULE(_compop, m) {
                                             n_threads,
                                             gpu_device,
                                             scratch_dir,
-                                            comm);
+                                            comm,
+                                            reorder,
+                                            reorder_probe_bond,
+                                            reorder_probe_sweeps,
+                                            reorder_probe_e_conv);
                 if (tuning)
                     apply_tuning(o.cfg, *tuning);
                 new (self) Session(fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, ecore, n_elec, two_sz),
@@ -494,7 +576,35 @@ NB_MODULE(_compop, m) {
             nb::arg("gpu_device") = std::optional<DeviceArg>(),
             nb::arg("scratch_dir") = std::optional<std::string>(),
             nb::arg("tuning") = std::optional<nb::dict>(),
-            nb::arg("comm") = std::optional<nb::object>())
+            nb::arg("comm") = std::optional<nb::object>(),
+            nb::arg("reorder") = std::optional<ReorderArg>(),
+            nb::arg("reorder_probe_bond") = std::optional<int>(),
+            nb::arg("reorder_probe_sweeps") = std::optional<int>(),
+            nb::arg("reorder_probe_e_conv") = std::optional<double>())
+        .def(
+            "order",
+            [](const Session& s) -> std::optional<std::vector<int>> {
+                const std::vector<int>& o = s.order();
+                if (o.empty())
+                    return std::nullopt;
+                return o;
+            },
+            "The chain order: site k holds orbital order()[k]. None when reorder is off. Raises while a "
+            "'fiedler-mi' order is still to be chosen (the first solve or resolve_order() chooses it).")
+        .def(
+            "resolve_order",
+            [](Session& s, int max_bond, int warmup_bond, std::vector<double> noise) {
+                nb::gil_scoped_release rel;
+                s.resolve_order(max_bond, warmup_bond, std::move(noise));
+            },
+            nb::arg("max_bond"),
+            nb::arg("warmup_bond") = 0,
+            nb::arg("noise") = std::vector<double>(),
+            "Choose a 'fiedler-mi' order now: the probe solve (at reorder_probe_bond, or max(16, "
+            "max_bond // 8) and at most max_bond; this warm-up and noise schedule), then the Fiedler "
+            "order of its mutual information. A no-op once the order is fixed. compute() does it "
+            "itself; call it before building a trial for trial_mps(), which takes isometries in site "
+            "order. Running the probe drops a retained MPS. COLLECTIVE under MPI.")
         .def(
             "compute",
             [](Session& s,
@@ -683,6 +793,8 @@ NB_MODULE(_compop, m) {
                 d["l_qn"] = qn_to_pairs(st.l_qn);
                 d["r_qn"] = qn_to_pairs(st.r_qn);
                 d["isometries"] = iso;
+                d["order"] = st.order.empty() ? nb::none() : nb::cast(st.order);
+                d["reorder"] = reorder_mode_name(s.reorder_mode());
                 return d;
             },
             "Export the retained MPS as a complete state: unlike export_isometries() it carries "
@@ -690,6 +802,8 @@ NB_MODULE(_compop, m) {
             "engine. Returns a dict: 'psi' the centre as (4*|l_qn|, 4*|r_qn|) with row = l*4 + c1 "
             "and col = c2*|r_qn| + r; 'l_qn'/'r_qn' the bases it couples (orbitals 0..bond-1 and "
             "bond+2..norb-1); 'center_bond'; 'sys_fresh'; 'target' the state's (N, 2Sz); 'norb'; "
+            "'order', the orbital each site holds (None without reordering), and 'reorder', the "
+            "setting that chose it; "
             "and 'isometries', (site, C, block_qn, kept_qn) tuples for the fresh side only. "
             "Which side that is depends on the parity of the sweep count: sys_fresh=True gives "
             "sites 1..bond-1 with rows l*4+c1 and QNs labelled by the left charge (orbitals "
@@ -977,6 +1091,46 @@ NB_MODULE(_compop, m) {
         "The device gpu_device=\"auto\" takes on this rank: -1 (the runtime default) when the "
         "communicator has one rank, else the rank's index on its node, or 0 when it sees exactly one "
         "device. COLLECTIVE the first time for a communicator (the engine splits it by node).");
+    m.def(
+        "fiedler_order",
+        [](Arr2 interaction) {
+            const int n = static_cast<int>(interaction.shape(0));
+            if (interaction.shape(1) != interaction.shape(0))
+                throw std::invalid_argument("fiedler_order: the interaction matrix must be square");
+            return fiedler_order(std::vector<double>(interaction.data(), interaction.data() + interaction.size()), n);
+        },
+        nb::arg("interaction"),
+        "The orbital order reorder='fiedler' and 'fiedler-mi' use: the indices sorted by the Fiedler "
+        "vector (second-smallest eigenvector) of the Laplacian diag(sum_q I_pq) - I. Agrees with "
+        "numpy.argsort(numpy.linalg.eigh(L)[1][:, 1]) — same row sums, LAPACK dsyevd on the lower "
+        "triangle; equal components keep the lower index first.");
+    m.def(
+        "exchange_interaction_matrix",
+        [](Arr2 h1e, Arr4 g2e) {
+            check_dense({&h1e}, {&g2e});
+            const int n = static_cast<int>(h1e.shape(0));
+            return square_to_numpy(exchange_interaction_matrix(fd_from_arrays(h1e, g2e, 0.0, 0, 0)), n);
+        },
+        nb::arg("h1e"),
+        nb::arg("g2e"),
+        "The interaction matrix reorder='fiedler' orders by: K_pq = |h1e_pq| * 1e-7 + |(pq|qp)|, "
+        "from the dense norb x norb and norb^4 (chemist notation) integrals.");
+    m.def(
+        "exchange_interaction_matrix",
+        [](Arr2 h1e_a, Arr2 h1e_b, Arr4 g2e_aa, Arr4 g2e_ab, Arr4 g2e_bb) {
+            check_dense({&h1e_a, &h1e_b}, {&g2e_aa, &g2e_ab, &g2e_bb});
+            const int n = static_cast<int>(h1e_a.shape(0));
+            return square_to_numpy(
+                exchange_interaction_matrix(fd_from_arrays_uhf(h1e_a, h1e_b, g2e_aa, g2e_ab, g2e_bb, 0.0, 0, 0)),
+                n);
+        },
+        nb::arg("h1e_a"),
+        nb::arg("h1e_b"),
+        nb::arg("g2e_aa"),
+        nb::arg("g2e_ab"),
+        nb::arg("g2e_bb"),
+        "The unrestricted interaction matrix: the restricted one of h1e_a + h1e_b and "
+        "g2e_aa + 2 g2e_ab + g2e_bb.");
     m.def(
         "fit_noise_schedule",
         [](std::vector<double> noise, int n_sweeps, bool cut) { return fit_noise_schedule(noise, n_sweeps, cut); },

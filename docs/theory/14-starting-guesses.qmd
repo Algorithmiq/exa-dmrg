@@ -38,11 +38,11 @@ entanglement *across* that cut. Strongly entangled orbitals placed far apart are
 Orbital order is not physics — the exact CI energy is invariant under a permutation — so any
 gain at fixed `max_bond` is free.
 
-This engine has no ordering concept of its own: **the chain order is the integral index
-order**. So reordering is a property of the Hamiltonian handed in, which is why it happens in
-the interface layer, which permutes `h1e`/`eri` before building the session and pulls every
-result back afterwards. See [Orbital reordering](../pyscf.qmd#sec-reorder) for the mechanics
-and the `'fiedler'` / `'fiedler-mi'` variants.
+The sweeps run on **the integral index order of the chain**. Reordering is therefore a
+relabelling of the Hamiltonian handed in: the session permutes `h1e`/`eri` into the chosen order
+before the solve and returns every result in the caller's order afterwards. See
+[Orbital reordering](../pyscf.qmd#sec-reorder) for the mechanics and the `'fiedler'` /
+`'fiedler-mi'` variants.
 
 Both variants take the Fiedler order — the second eigenvector of the interaction graph's
 Laplacian — differing only in the interaction matrix they build it from: exchange integrals

@@ -6,6 +6,7 @@
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
+#include "compop/core/reorder.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/util/config.hpp"
 
@@ -81,6 +82,13 @@ struct RunOptions {
     // system isometries after a forward half, the environment isometries after a backward one;
     // write_isometry_dir, the format trial_isometries() reads); empty = no checkpoints. PER-RANK.
     std::string checkpoint_dir;
+    // Orbital reordering, applied by the Session: it chooses the chain order, solves on the
+    // integrals permuted into it and returns every orbital-indexed result in the caller's order.
+    // run_dmrg solves the integrals in the order it is given.
+    ReorderOptions reorder;
+    // The orbital each chain site of run_dmrg's integrals holds, recorded with the checkpoints;
+    // empty = the integrals' own order. Set by the Session.
+    std::vector<int> site_order;
     // All remaining tuning knobs (forming/chunk budgets, Davidson cap, debug switches …), one
     // trivially-copyable struct. Defaults to the environment-variable values (see config.hpp) so
     // every construction path honours the environment; run_dmrg publishes it

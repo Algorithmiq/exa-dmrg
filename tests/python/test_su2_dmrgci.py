@@ -11,14 +11,17 @@ N2/STO-3G CAS(6,6), whose exact energies are independent numbers from PySCF's ow
   ``make_rdm12``, so it also gates that the spin-adapted RDMs are the ones CASSCF consumes.
 
 Most gates run on the CPU, so they need the extension but no device; the device and out-of-core
-gates compare against the CPU run. The features the mode does not have (orbital reordering,
-perturbative noise, CI trial chains) must refuse rather than silently run the Abelian solve.
+gates compare against the CPU run. Orbital reordering is a relabelling of the spatial orbitals
+and works as in U(1), except 'fiedler-mi', whose probe needs the two-orbital mutual information.
+The features the mode does not have (that one, perturbative noise, CI trial chains) must refuse
+rather than silently run the Abelian solve.
 """
 
 import unittest
 
 import numpy as np
 from _common import requires_engine_cpu
+from gpu_dmrg.reorder import invert_order, reorder_integrals
 from gpu_dmrg_scf import DMRGCI, analyze_convergence
 from pyscf import fci, gto, mcscf, scf
 
@@ -113,6 +116,49 @@ class TestSpinAdaptedCASCI(unittest.TestCase):
 
 
 @requires_engine_cpu
+class TestSpinAdaptedReordering(unittest.TestCase):
+    """``reorder`` in the spin-adapted mode: a relabelling of the spatial orbitals, as in U(1)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.h1, eri, cls.ecore = cas_integrals()
+        cls.eri = eri_full(eri)
+        cls.e_ref, _ = exact((3, 3))
+        cls.sol = solver(0)
+        cls.sol.reorder = "fiedler"
+        cls.e = cls.sol.kernel(cls.h1, cls.eri, NCAS, NELECAS, ecore=cls.ecore)[0]
+        cls.order = cls.sol._order
+
+    def test_the_order_is_a_real_permutation(self):
+        self.assertIsNotNone(self.order)
+        self.assertEqual(sorted(self.order.tolist()), list(range(NCAS)))
+        self.assertFalse(np.array_equal(self.order, np.arange(NCAS)), "fiedler chose the identity here")
+
+    def test_fiedler_matches_the_abelian_fiedler(self):
+        """Same order as the U(1) solver takes from the same integrals, and the same energy."""
+        u1 = DMRGCI(mol, max_bond=200, n_sweeps=8, e_conv=1e-10)
+        u1.gpu = False
+        u1.reorder = "fiedler"
+        e_u1 = u1.kernel(self.h1, self.eri, NCAS, NELECAS, ecore=self.ecore)[0]
+        np.testing.assert_array_equal(u1._order, self.order)
+        self.assertAlmostEqual(self.e, e_u1, places=8)
+        self.assertAlmostEqual(self.e, self.e_ref, places=8)
+
+    def test_fiedler_is_the_permutation_applied_by_hand(self):
+        """The same chain built from integrals permuted by hand: the same run, to the bit, and the
+        reordered run's RDMs are the by-hand run's moved back to the caller's orbital order."""
+        h_p, g_p = reorder_integrals(self.h1, self.eri, self.order)
+        by_hand = solver(0)
+        e_p = by_hand.kernel(h_p, g_p, NCAS, NELECAS, ecore=self.ecore)[0]
+        self.assertEqual(self.e, e_p)
+        dm1, dm2 = self.sol.make_rdm12(None, NCAS, NELECAS)
+        dm1_p, dm2_p = by_hand.make_rdm12(None, NCAS, NELECAS)
+        inv = invert_order(self.order)
+        np.testing.assert_array_equal(dm1, dm1_p[np.ix_(inv, inv)])
+        np.testing.assert_array_equal(dm2, dm2_p[np.ix_(inv, inv, inv, inv)])
+
+
+@requires_engine_cpu
 class TestSpinAdaptedGuards(unittest.TestCase):
     def test_unknown_sym(self):
         s = DMRGCI(mol, sym="bogus")
@@ -121,14 +167,13 @@ class TestSpinAdaptedGuards(unittest.TestCase):
 
     def test_unavailable_features_refuse(self):
         h1, eri, ecore = cas_integrals()
-        for attr, value in (("reorder", "fiedler"),):
-            s = solver(0)
-            setattr(s, attr, value)
-            with self.assertRaises(NotImplementedError):
-                s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
         s = solver(0)
         s.noise = [1e-4, 0.0]
         with self.assertRaises(NotImplementedError):
+            s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
+        s = solver(0)
+        s.reorder = "fiedler-mi"  # the probe needs the two-orbital mutual information
+        with self.assertRaises(ValueError):
             s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
 
     def test_device_bond_solve_matches_host(self):

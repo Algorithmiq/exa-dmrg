@@ -234,6 +234,7 @@ class Mps:
             Mps.from_engine(drv.export_state())   # when you want the dict too
 
         ``origin`` comes out `ENGINE`, so everything on the object works, `to_fcivec` included.
+        A reordered run's ``order`` and ``reorder`` are recorded in ``meta``.
         Two shapes arrive, decided by the parity of the sweep count:
 
           * a backward-ending half leaves the centre at bond 0 and the env side fresh, which is
@@ -358,6 +359,9 @@ class Mps:
         meta.setdefault("origin", ENGINE)
         meta.setdefault("n_elec", qtot[0])
         meta.setdefault("two_sz", qtot[1])
+        if state.get("order") is not None:  # a reordered run: the sites are in its chain order
+            meta.setdefault("order", [int(i) for i in state["order"]])
+            meta.setdefault("reorder", state.get("reorder"))
         return cls(tensors, bond_qs, regauged=bool(sys_fresh), gauge_dropped=float(dropped), **meta)
 
     @classmethod

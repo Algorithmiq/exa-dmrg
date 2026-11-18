@@ -23,7 +23,7 @@
 #                         numpy), `dets` (a converged chain read back out as its leading
 #                         determinants) and `quimb` (to and from a quimb network)
 #   launch                the launcher/device layout and the MPI array broadcasts
-#   reorder               the orbital-reordering algebra
+#   reorder               orbital-order algebra for analysis; the engine reorders
 #   _engine               locating and importing the built extension
 #   fcidump               the OUTBOUND half of the starting-guess path: an active space
 #                         written for an external SCI solver, in SBD's interleaved

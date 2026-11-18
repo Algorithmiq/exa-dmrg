@@ -275,6 +275,15 @@ add_test(NAME compop_restart COMMAND test_compop_restart
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 96 12)
 set_tests_properties(compop_restart PROPERTIES
                      ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+# Orbital reordering: the Fiedler order and the integral permutation, and a reordered session as
+# the unreordered one on integrals permuted by hand — energy, RDMs, entropies, mutual information
+# and <S^2> moved back to the caller's order to the bit, U(1), unrestricted and SU(2).
+add_executable(test_compop_reorder test_compop_reorder.cpp)
+target_link_libraries(test_compop_reorder PRIVATE compop)
+add_test(NAME compop_reorder COMMAND test_compop_reorder
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_reorder PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 # Trial MPS (session export_isometries/trial_mps): a right-canonical MPS built outside the engine
 # becomes the warm-up's isometries — the landing site for the CI/CISD starting guess that
 # gpu_dmrg.state.ci produces. Oracle: restart(). Both routes trial start the driver with the

@@ -53,8 +53,8 @@ MPS restart across macroiterations               ``mps_restart = True`` (off by
                                                  default — it can move a converged
                                                  energy on a trapping cell)
 S²-adapted (SU(2)) solve                         ``sym='su2'``, ``spin`` = 2S; no
-                                                 reordering, noise, CI guess or
-                                                 MPS export
+                                                 ``'fiedler-mi'`` reordering, noise,
+                                                 CI guess or MPS export
 running without a GPU                            unsupported
 ===============================================  ==================================
 

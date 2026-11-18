@@ -12,6 +12,7 @@
 
 #include "compop/core/blockvec.hpp"
 #include "compop/core/fcidump.hpp"
+#include "compop/core/reorder.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/measure/measure.hpp"
@@ -104,17 +105,39 @@ struct MpsState {
                                      // are l*4+c1 when sys_fresh, dot*|block_qn|+block otherwise —
                                      // MpsSite's comment above describes the env case.
     SZ target;                       // (n_elec, 2Sz) of the whole state
+    std::vector<int> order;          // site k holds orbital order[k]; empty = the orbital order
 };
 
+// Orbital reordering (RunOptions::reorder): the session solves on a chain whose site k holds orbital
+// order()[k]. It permutes the integrals it is given (here and in restart()) into that order, and
+// every orbital-indexed result it returns (RDMs, entropies, mutual information) comes back in the
+// caller's orbital order; measure_s2_ovlp() takes its overlap in that order too. The retained MPS,
+// its exports and its saves stay in site order and record the order. The order is fixed for the
+// session's lifetime: 'fiedler' and an explicit order at construction, 'fiedler-mi' by its probe
+// at the first solve or resolve_order(). Rank 0's order is every rank's.
 class Session {
 public:
     // System and computational parameters; the per-run ones belong to compute(). Activates the run's
-    // communicator; above one rank, rank 0's integrals (and ecore) become every rank's, after the
-    // ranks are checked to agree on the active space and the target (throws on every rank if not).
+    // communicator; above one rank, rank 0's integrals (and ecore) and reordering options become
+    // every rank's, after the ranks are checked to agree on the active space and the target (throws
+    // on every rank if not).
     Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts);
     ~Session() = default; // SessionState teardown removes the scratch (pager last)
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
+
+    // The chain order: site k holds orbital order()[k]. Empty when reorder is off. Throws while a
+    // 'fiedler-mi' order is still to be chosen.
+    const std::vector<int>& order() const;
+    // Whether the chain order is chosen: always, except for 'fiedler-mi' before its probe.
+    bool order_fixed() const { return order_fixed_; }
+    ReorderMode reorder_mode() const { return opts_.reorder.mode; }
+    // Choose a 'fiedler-mi' order now: a probe solve at reorder_probe_bond(max_bond) with the
+    // probe's sweeps and e_conv and this warm-up and noise, then the Fiedler order of its mutual
+    // information. A no-op once the order is fixed. compute() calls it itself; a trial start needs
+    // it first, because the trial has to be built in the chain order. Running the probe drops a
+    // retained MPS.
+    void resolve_order(int max_bond, int warmup_bond = 0, std::vector<double> noise = {});
 
     // Run the DMRG and retain the converged MPS, dropping a previously retained one. Returns the
     // lowest sweep energy (incl. ecore). e_conv > 0 stops once |dE| between sweeps drops below it,
@@ -143,7 +166,8 @@ public:
     //
     // `fd` must describe the same active space (norb / n_elec / 2Sz) and the same
     // restricted/unrestricted flavour; either differing is an error, not a reinterpretation. Rank
-    // 0's `fd` becomes every rank's, as in the constructor.
+    // 0's `fd` becomes every rank's, as in the constructor. It is in the caller's orbital order and
+    // is permuted into the session's chain order.
     // Otherwise behaves like compute(), `noise` included. Throws without a retained state.
     double restart(FCIDUMP fd,
                    int max_bond,
@@ -175,7 +199,8 @@ public:
     //  • orthonormality, CᵀC = 1 — a non-isometric C is not a change of basis. Also rules out a
     //    zero column, where the dominant-row rule would pick row 0 arbitrarily.
     // `tol` is the absolute threshold for the last two. Under MPI the per-rank sets are
-    // checksummed and required to agree.
+    // checksummed and required to agree. The isometries are in site order (see order()), so the
+    // order has to be fixed first.
     //
     // OOC is supported: they are written into a fresh pager scratch. Like compute(), a
     // previously retained MPS is dropped first.
@@ -195,8 +220,8 @@ public:
     // save_isometries() writes it, the system chain after a forward one). Empty turns them off.
     void set_checkpoint(const std::string& dir) { opts_.checkpoint_dir = dir; }
     // trial_mps() from save_isometries()'s or a checkpoint's files: every rank reads them, and they
-    // must come from a session of the same orbital count and target. A system chain (a checkpoint
-    // after a forward half) rebuilds the left blocks and starts with a backward half.
+    // must come from a session of the same orbital count, target and orbital order. A system chain
+    // (a checkpoint after a forward half) rebuilds the left blocks and starts with a backward half.
     double trial_isometries(const std::string& dir,
                             int max_bond,
                             int n_sweeps,
@@ -224,8 +249,8 @@ public:
     const RdmResults& rdms();
 
     // Physical ⟨S²⟩ from the RDMs: ab_ovlp = the α/β active-MO overlap W = CαᵀS_AO Cβ (K×K,
-    // row-major). With UHF orbitals the α/β spatial bases differ, so the same-basis convention of
-    // measure_s2() is not the physical value; this folds the overlap in (a port of pyscf's
+    // row-major, the caller's orbital order). With UHF orbitals the α/β spatial bases differ, so the same-basis
+    // convention of measure_s2() is not the physical value; this folds the overlap in (a port of pyscf's
     // spin_square_general). Pass W = 1 to reproduce the same-basis value.
     double measure_s2_ovlp(const std::vector<double>& ab_ovlp);
 
@@ -251,6 +276,13 @@ public:
     bool has_mps() const { return st_.valid(); }
 
 private:
+    struct Shared {}; // the integrals and options are already every rank's
+    Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared);
+    void init_order_();
+    // Rank 0's `order` becomes the chain order: the integrals are permuted into it.
+    void set_order_(std::vector<int> order);
+    // site → orbital: order_, or the identity when it is empty.
+    std::vector<int> site_map_() const;
     // The common tail of the trial starts: the isometries of one side (sys = the system chain)
     // become the retained state.
     double trial_start_(std::vector<BlockC> chain,
@@ -267,9 +299,11 @@ private:
     void measurement_sweep(bool want_rdm, bool want_mi);
     void ensure_rdm();
 
-    FCIDUMP fd_;
+    FCIDUMP fd_; // in chain order
     RunOptions opts_;
     int n_elec_, two_sz_;
+    std::vector<int> order_; // site k holds orbital order_[k]; empty = the orbital order
+    bool order_fixed_ = true;
     SessionState st_;
     double dw_; // last compute()'s final-sweep max discarded weight
     int sweeps_done_ = 0;
@@ -279,7 +313,7 @@ private:
     bool rdm_done_ = false;
     RdmResults rdm_;
     bool mi_done_ = false;      // spatial two-orbital entropies cached (sweep mode)
-    std::vector<double> mi_s2_; // pairwise S2[p·K+q] from the last measurement sweep
+    std::vector<double> mi_s2_; // pairwise S2[p·K+q] from the last measurement sweep, orbital order
 };
 
 } // namespace compop
