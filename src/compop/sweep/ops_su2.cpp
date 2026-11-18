@@ -553,21 +553,31 @@ void Su2Ops::warm_env(int k, const BlockC* given) {
     Y = grow_to(X, k, orbs, false, &C);
 }
 
-void Su2Ops::shape_of(int b, const DotBlockVec& /*psi*/, BondBases& s) {
+void Su2Ops::shape_of(int b, const DotBlockVec& /*psi*/, BondShape& s) {
     build(b, 0, s);
 }
 
-void Su2Ops::build(int b, int /*grow_dir*/, BondBases& s) {
+void Su2Ops::build(int b, int grow_dir, BondShape& s) {
     mem_ledger_phase(MemPhase::Matvec);
     // The next bond's Hamiltonian, built for the prediction of its guess, reads the same two blocks:
     // it is taken over instead of built again.
     cur_ = std::move(next_);
     if (!cur_)
         cur_.reset(new SU2Heff(build_heff(left_of(b), b, right_of(b), b + 1)));
-    s.cbL = &cur_->cbL;
-    s.cbR = &cur_->cbR;
-    s.Lsecs = &cur_->Lsecs;
-    s.Rsecs = &cur_->Rsecs;
+    // The blocks' sectors as the Hamiltonian holds them (a carried one built them from its blocks);
+    // their operator fill is not looked at, so the estimates count every allowed pair.
+    BlockShape Ls, Rs;
+    Ls.side = 'L';
+    Rs.side = 'R';
+    for (int q = 0; q < b; ++q)
+        Ls.orbs.push_back(q);
+    for (int q = b + 2; q < K_; ++q)
+        Rs.orbs.push_back(q);
+    Ls.secs = cur_->Lsecs;
+    Rs.secs = cur_->Rsecs;
+    s = bond_shape(b, K_, std::move(Ls), std::move(Rs), target_, dist_.size(), grow_dir);
+    s.sys_coupled = &cur_->cbL;
+    s.env_coupled = &cur_->cbR;
 }
 
 double Su2Ops::solve(int /*b*/, DotBlockVec& psi) {
@@ -601,8 +611,8 @@ double Su2Ops::solve(int /*b*/, DotBlockVec& psi) {
 }
 
 BlockC
-Su2Ops::decimate(int /*b*/, bool sys, const DotBlockVec& psi, const BondBases& s, int M, double* dw, double /*lam*/) {
-    return decimate_su2(psi, sys ? *s.cbL : *s.cbR, sys ? *s.Lsecs : *s.Rsecs, sys, M, dw);
+Su2Ops::decimate(int /*b*/, bool sys, const DotBlockVec& psi, const BondShape& s, int M, double* dw, double /*lam*/) {
+    return decimate_su2(psi, sys ? *s.sys_coupled : *s.env_coupled, sys ? s.L.secs : s.R.secs, sys, M, dw);
 }
 
 // Out of core the source block is on the pager: it leaves host memory as soon as the device holds

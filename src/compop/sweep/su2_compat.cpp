@@ -445,8 +445,8 @@ void Su2Compat::measurement_pass() {
             meter_->bond(Lb, Rb);
         mem_ledger_end_bond();
         mem_ledger_phase(MemPhase::Matvec);
-        BondBases bases;
-        ops.build(b, 0, bases);
+        BondShape shape;
+        ops.build(b, 0, shape);
         const SU2Heff& h = ops.heff();
         DotBlockVec psi;
         if (g.empty())
@@ -465,7 +465,7 @@ void Su2Compat::measurement_pass() {
             {
                 CProfScope _t("su2/decimate+grow");
                 mem_ledger_phase(MemPhase::Decimate);
-                C = ops.decimate(b, true, psi, bases, max_bond_, &dw, 0.0);
+                C = ops.decimate(b, true, psi, shape, max_bond_, &dw, 0.0);
                 mem_ledger_phase(MemPhase::Grow);
                 ops.grow(b, true, C);
                 ops.save_l(b);

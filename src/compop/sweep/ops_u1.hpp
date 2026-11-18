@@ -48,11 +48,11 @@ public:
     ~U1Ops() override;
 
     SweepCaps caps() const override;
-    void shape_of(int b, const DotBlockVec& psi, BondBases& s) override;
-    void build(int b, int grow_dir, BondBases& s) override;
+    void shape_of(int b, const DotBlockVec& psi, BondShape& s) override;
+    void build(int b, int grow_dir, BondShape& s) override;
     double solve(int b, DotBlockVec& psi) override;
     void release() override;
-    BlockC decimate(int b, bool sys, const DotBlockVec& psi, const BondBases& s, int M, double* dw, double lam)
+    BlockC decimate(int b, bool sys, const DotBlockVec& psi, const BondShape& s, int M, double* dw, double lam)
         override;
     DotBlockVec predict(int b, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) override;
     void grow(int b, bool sys, const BlockC& C) override;
@@ -80,6 +80,8 @@ private:
     struct Impl;
     RenormBlock& ensure_l(int i);
     RenormBlock& ensure_r(int i);
+    // The shape of bond b with its blocks Lb and Rb, without the dot-extended bases.
+    void block_shapes(int b, int grow_dir, const RenormBlock& Lb, const RenormBlock& Rb, BondShape& s) const;
     void ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash);
     void stash_reset();
     void stash_advance(GpuBondCtx* out, int bond);

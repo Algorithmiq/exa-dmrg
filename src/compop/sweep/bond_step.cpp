@@ -207,13 +207,13 @@ void BondStep::bond(const Mirror& m, int b) {
                                 b + 2,
                                 !fwd && cov);
     }
-    BondBases bases;
+    BondShape shape;
     if (frozen_) {
-        ops_.shape_of(b, psi, bases); // no solve — Ψ is the transported retained state
+        ops_.shape_of(b, psi, shape); // no solve — Ψ is the transported retained state
     }
     else {
         arrival_mark(kArrPre);
-        ops_.build(b, m.grow_dir(b), bases);
+        ops_.build(b, m.grow_dir(b), shape);
         const double eb = ops_.solve(b, psi);
         bond_e_ = eb;
         if (cfg_.debug && cfg_.root)
@@ -234,7 +234,7 @@ void BondStep::bond(const Mirror& m, int b) {
         rss_phase_push("decimate");
         mem_ledger_phase(MemPhase::Decimate);
         BlockC& C = ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))];
-        C = ops_.decimate(b, fwd, psi, bases, cfg_.max_bond, &bond_dw_, lam_);
+        C = ops_.decimate(b, fwd, psi, shape, cfg_.max_bond, &bond_dw_, lam_);
         sweep_dw_ = std::max(sweep_dw_, bond_dw_);
         if (res_)
             res_->states_kept = std::max(res_->states_kept, C.keptDim);

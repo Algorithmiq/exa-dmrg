@@ -241,21 +241,34 @@ void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const G
     }
 }
 
-void U1Ops::shape_of(int b, const DotBlockVec& psi, BondBases& s) {
+void U1Ops::block_shapes(int b, int grow_dir, const RenormBlock& Lb, const RenormBlock& Rb, BondShape& s) const {
+    // A block's shape as the store recorded it at its last save, else from the block itself (one
+    // adopted out of core and not grown since); the vacuum at the chain ends.
+    const auto of = [&](char side, int i, const RenormBlock& X) {
+        if (&X == &vac_)
+            return vacuum_shape(side);
+        const BlockShape& saved = store_.shape(side, i);
+        return saved.empty() ? block_shape(X, side) : saved;
+    };
+    s = bond_shape(b, K_, of('L', b - 1, Lb), of('R', b + 2, Rb), SZ(n_elec_, two_sz_), dist_.size(), grow_dir);
+}
+
+void U1Ops::shape_of(int b, const DotBlockVec& psi, BondShape& s) {
     if (psi.empty())
         throw std::runtime_error("run_dmrg: frozen measurement transport lost the state");
     // The same conventions the block builders use: sys = X⊗dot, env = dot⊗X.
     const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);
     const RenormBlock& Rb = (b == K_ - 2) ? vac_ : ensure_r(b + 2);
-    s.qL = coupled_labels(couple(Lb.qn, /*sysSide=*/true));
-    s.qR = coupled_labels(couple(Rb.qn, /*sysSide=*/false));
+    block_shapes(b, 0, Lb, Rb, s);
+    s.sys_labels = coupled_labels(couple(Lb.qn, /*sysSide=*/true));
+    s.env_labels = coupled_labels(couple(Rb.qn, /*sysSide=*/false));
 }
 
 // Builds the two-site problem at bond b: the four-operator matvec (arXiv:2311.02854, Eq. 5/7/9-13),
 // build-once/apply-many, batched per-symmetry-block O^R / O^L GEMMs, no 4M materialization. Edge
 // bonds use the vacuum boundary block, so every bond runs through this one path. Dynamic NC/CN:
 // normal 2-index ops on the shorter block.
-void U1Ops::build(int b, int grow_dir, BondBases& s) {
+void U1Ops::build(int b, int grow_dir, BondShape& s) {
     grow_dir_ = grow_dir;
     const bool sys_normal = (b + 1) <= (K_ - 1 - b);
     rss_phase_push("plan"); // bond preparation through plan.build: hydration, P/Q forming, fh, plan
@@ -389,8 +402,9 @@ void U1Ops::build(int b, int grow_dir, BondBases& s) {
             tim_.csf_rg[i] += _cs1[i] - _cs0[i];
         tim_.csf_flops += gpu_res_gemm_flops() - _csf0;
     }
-    s.qL = fh.sys.qn;
-    s.qR = fh.env.qn;
+    block_shapes(b, grow_dir, Lb, Rb, s);
+    s.sys_labels = fh.sys.qn;
+    s.env_labels = fh.env.qn;
     if (prof_)
         rss_mark();
     if (prof_) { // per-sweep peak of the resident block-store split (the capacity figures)
@@ -631,13 +645,14 @@ void U1Ops::release() {
 // as in the paper (§3). Perturbative noise mixes the per-channel densities of the CONSUMED block's
 // owned operators into ρ — the integral-weighted S and pair A/B point the injected directions along
 // H (see NoiseSource). Owner-partitioned like every store consumer; the mix allreduces across ranks.
-BlockC U1Ops::decimate(int b, bool sys, const DotBlockVec& psi, const BondBases& s, int M, double* dw, double lam) {
-    const int ML = (int)s.qL.size() / rules().n_dot_states, MR = (int)s.qR.size() / rules().n_dot_states;
+BlockC U1Ops::decimate(int b, bool sys, const DotBlockVec& psi, const BondShape& s, int M, double* dw, double lam) {
+    const int ML = (int)s.sys_labels.size() / rules().n_dot_states;
+    const int MR = (int)s.env_labels.size() / rules().n_dot_states;
     NoiseSource ns;
     if (lam > 0.0)
         noise_channels(sys ? ensure_l(b - 1) : ensure_r(b + 2), ns, lam);
-    return sys ? decimate_sys_bs(psi, ML, MR, s.qL, M, dw, ns.lambda > 0.0 ? &ns : nullptr)
-               : decimate_env_bs(psi, ML, MR, s.qR, M, dw, ns.lambda > 0.0 ? &ns : nullptr);
+    return sys ? decimate_sys_bs(psi, ML, MR, s.sys_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr)
+               : decimate_env_bs(psi, ML, MR, s.env_labels, M, dw, ns.lambda > 0.0 ? &ns : nullptr);
 }
 
 // Renormalization (Eqs. 15-18): grow the block by the centre site next to it and project Cᵀ·O·C per

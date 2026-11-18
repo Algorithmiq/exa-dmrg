@@ -7,11 +7,14 @@
 #include "compop/core/quantum_number.hpp"
 
 // The structure of a renormalized block and of a bond, without operator values: what the memory
-// estimates need to size every set a bond allocates. Every rank holds the same shapes, and the
-// owner maps are pure, so any rank can size any rank's share. BondShape is the one description of
-// a bond's structure; other components that need one take it too.
+// estimates need to size every set a bond allocates, and what a bond's decimation and prediction
+// read of its bases. Every rank holds the same shapes, and the owner maps are pure, so any rank can
+// size any rank's share. BondShape is the one description of a bond's structure; the bond step
+// fills it and other components that need one take it too.
 
 namespace compop {
+
+struct CoupledBasis;
 
 struct BlockShape {
     char side = 'L';            // 'L': the system chain {0..k}; 'R': the environment chain {k..K-1}
@@ -46,6 +49,11 @@ struct BondShape {
     int grow_dir = 0;       // the grow after the solve: +1 grows L by site b, -1 grows R by site b+1, 0 none
     SZ target;              // the target sector of the two-site state
     int np = 1;             // ranks
+    // The bases of the dot-extended halves sys = L ⊗ dot and env = dot ⊗ R. U(1): one label per
+    // basis state. SU(2): the coupled bases, held by the bond's Hamiltonian while it is built.
+    std::vector<SZ> sys_labels, env_labels;
+    const CoupledBasis* sys_coupled = nullptr;
+    const CoupledBasis* env_coupled = nullptr;
 };
 
 // A bond's shape from its blocks; sys_normal follows the engine's rule (b+1 ≤ K-1-b).

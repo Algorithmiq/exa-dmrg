@@ -58,11 +58,11 @@ public:
            std::unique_ptr<BlockPager> pager);
 
     SweepCaps caps() const override;
-    void shape_of(int b, const DotBlockVec& psi, BondBases& s) override;
-    void build(int b, int grow_dir, BondBases& s) override;
+    void shape_of(int b, const DotBlockVec& psi, BondShape& s) override;
+    void build(int b, int grow_dir, BondShape& s) override;
     double solve(int b, DotBlockVec& psi) override;
     void release() override {}
-    BlockC decimate(int b, bool sys, const DotBlockVec& psi, const BondBases& s, int M, double* dw, double lam)
+    BlockC decimate(int b, bool sys, const DotBlockVec& psi, const BondShape& s, int M, double* dw, double lam)
         override;
     void grow(int b, bool sys, const BlockC& C) override;
     // Builds the next bond's Hamiltonian, carried to its build, and predicts onto it.
