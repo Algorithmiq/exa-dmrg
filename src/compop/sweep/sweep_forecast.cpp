@@ -333,17 +333,16 @@ int plan_forecast(const SweepForecastIn& in, bool fwd, bool both, bool root, boo
         misfit += r.fits ? 0 : 1;
     if (root)
         std::fprintf(stderr, "%s", forecast_table(rows, in, all).c_str());
-    const int strict = in.cfg->plan_strict;
-    const bool stop = misfit > 0 && (strict == 1 || (strict < 0 && !in.extrapolated));
+    const bool stop = misfit > 0 && in.cfg->plan_strict == 1;
     if (stop)
         throw std::runtime_error("compop: " + std::to_string(misfit)
                                  + " bonds of the next sweep fit in no memory mode (see [mem-plan]); the run stops at "
                                    "the sweep boundary — COMPOP_PLAN_STRICT=0 runs on regardless");
     if (misfit > 0 && root)
         std::fprintf(stderr,
-                     "[mem-plan] warning: %d bonds fit in no memory mode%s\n",
+                     "[mem-plan] warning: %d bonds fit in no memory mode%s (COMPOP_PLAN_STRICT=1 stops here)\n",
                      misfit,
-                     in.extrapolated ? " on the extrapolated shapes (COMPOP_PLAN_STRICT=1 stops here)" : "");
+                     in.extrapolated ? " on the extrapolated shapes" : "");
     return misfit;
 }
 

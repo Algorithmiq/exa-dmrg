@@ -64,8 +64,8 @@ void extrapolated_chain(int K, SZ target, int max_bond, int mode, SweepForecastI
 std::string forecast_table(const std::vector<BondFit>& rows, const SweepForecastIn& in, bool all);
 
 // Forecasts the next sweep (both directions before the first sweep), prints the [mem-plan] lines on
-// rank 0 and stops the run when a bond fits in no mode and the strictness asks for it
-// (Config::plan_strict). `extrapolated` marks shapes that are not the sweeps' own. Rank-uniform:
+// rank 0 and stops the run when a bond fits in no mode under Config::plan_strict = 1 (a warning
+// otherwise). `extrapolated` marks shapes that are not the sweeps' own. Rank-uniform:
 // every rank computes every rank's figures. Returns the bonds that fit in no mode.
 int plan_forecast(const SweepForecastIn& in, bool fwd, bool both, bool root, bool all);
 
