@@ -42,7 +42,6 @@
 #include "compop/decimate/renorm_bs.hpp" // BlockC, blockc_from_dense, predict_*_bs (block-sparse renorm)
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/executor.hpp"    // gpu_bs_vram_peak_bytes()
-#include "compop/measure/measure.hpp"    // compop_measurements_reset — observables publish via the session pass
 #include "compop/measure/observable.hpp" // BondVisitor — the measurement sweep's observables
 #include "compop/memory/forecast.hpp"
 #include "compop/solver/davidson.hpp"
@@ -1041,8 +1040,6 @@ double run_dmrg(const FCIDUMP &fd,
                 SessionState *keep,
                 BondVisitor *measure) {
     const int K = fd.norb;
-    compop_measurements_reset(); // the run's measurement pass publishes fresh
-                                 // results (or none)
     g_last_dw = std::numeric_limits<double>::quiet_NaN();
     g_last_sweeps = 0;
     g_last_converged = false;

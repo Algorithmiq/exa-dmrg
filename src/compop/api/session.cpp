@@ -804,8 +804,8 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
     converged_ = conv_keep;
     { // Named phases, so a fault in these completions is reported against them.
         RssPhase _m("measure/finish");
-        meas.finish(); // completes the cross-rank partials, publishes + logs (rank 0)
-        meas_ = compop_measurements();
+        meas.finish(); // completes the cross-rank partials, logs on rank 0
+        meas_ = meas.result();
         to_orbital_order(meas_.orbital_entropy, order_, 1);
         to_orbital_order(meas_.spin_orbital_entropy, order_, 1, 2);
         measured_ = true;

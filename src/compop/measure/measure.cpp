@@ -34,8 +34,6 @@ namespace compop {
 Measurements::Measurements() : s2(std::numeric_limits<double>::quiet_NaN()) {}
 
 namespace {
-Measurements g_meas; // the most recent run's results (see compop_measurements)
-
 // 4×4 site spin matrices, built from the engine's own second-quantized site operators (so the
 // basis order and sign conventions can never drift): S₊ = a†_↑a_↓, S_z = ½(n_↑ − n_↓),
 // S² = S_z² + S_z + S₋S₊.
@@ -65,13 +63,6 @@ const SiteSpin& site_spin() {
     return d;
 }
 } // namespace
-
-const Measurements& compop_measurements() {
-    return g_meas;
-}
-void compop_measurements_reset() {
-    g_meas = Measurements();
-}
 
 SpinEntropy::SpinEntropy(int K, bool uhf) : K_(K), uhf_(uhf) {
     p_.assign(static_cast<std::size_t>(K), {0.0, 0.0, 0.0, 0.0});
@@ -221,9 +212,9 @@ void SpinEntropy::finish() {
     // Complete the ⟨S²⟩ partials (owned-share B stores; centre-site terms on rank 0). The
     // entropies need no reduction (replicated Ψ).
     compop_allreduce_sum(&s2_, 1);
-    g_meas.s2 = s2_;
-    g_meas.orbital_entropy.assign(static_cast<std::size_t>(K_), 0.0);
-    g_meas.spin_orbital_entropy.assign(static_cast<std::size_t>(K_) * 2, 0.0);
+    res_.s2 = s2_;
+    res_.orbital_entropy.assign(static_cast<std::size_t>(K_), 0.0);
+    res_.spin_orbital_entropy.assign(static_cast<std::size_t>(K_) * 2, 0.0);
     auto binary_entropy = [](double p) {
         double S = 0.0;
         if (p > 1e-15)
@@ -240,13 +231,13 @@ void SpinEntropy::finish() {
             if (p > 1e-15)
                 S1 -= p * std::log(p);
         }
-        g_meas.orbital_entropy[static_cast<std::size_t>(i)] = S1;
+        res_.orbital_entropy[static_cast<std::size_t>(i)] = S1;
         // Spin orbitals: the 2×2 RDM of iσ is diagonal (particle-number symmetry) with
         // occupation p(n_iα = 1) = p_α + p_αβ and p(n_iβ = 1) = p_β + p_αβ.
         const double pa = p_[static_cast<std::size_t>(i)][1] + p_[static_cast<std::size_t>(i)][3];
         const double pb = p_[static_cast<std::size_t>(i)][2] + p_[static_cast<std::size_t>(i)][3];
-        g_meas.spin_orbital_entropy[static_cast<std::size_t>(i) * 2 + 0] = binary_entropy(pa);
-        g_meas.spin_orbital_entropy[static_cast<std::size_t>(i) * 2 + 1] = binary_entropy(pb);
+        res_.spin_orbital_entropy[static_cast<std::size_t>(i) * 2 + 0] = binary_entropy(pa);
+        res_.spin_orbital_entropy[static_cast<std::size_t>(i) * 2 + 1] = binary_entropy(pb);
     }
     if (compop_mpi().rank != 0)
         return;
@@ -261,14 +252,14 @@ void SpinEntropy::finish() {
     double tot = 0.0, mx = 0.0;
     int mxi = 0;
     for (int i = 0; i < K_; ++i) {
-        tot += g_meas.orbital_entropy[static_cast<std::size_t>(i)];
-        if (g_meas.orbital_entropy[static_cast<std::size_t>(i)] > mx) {
-            mx = g_meas.orbital_entropy[static_cast<std::size_t>(i)];
+        tot += res_.orbital_entropy[static_cast<std::size_t>(i)];
+        if (res_.orbital_entropy[static_cast<std::size_t>(i)] > mx) {
+            mx = res_.orbital_entropy[static_cast<std::size_t>(i)];
             mxi = i;
         }
     }
     double stot = 0.0;
-    for (const double v : g_meas.spin_orbital_entropy)
+    for (const double v : res_.spin_orbital_entropy)
         stot += v;
     std::fprintf(stderr,
                  "[compop] single-orbital entropy: total %.4f · max %.4f @ site %d · "
@@ -282,7 +273,7 @@ void SpinEntropy::finish() {
         for (int i = 0; i < K_; ++i)
             std::fprintf(stderr,
                          " %.3f%s",
-                         g_meas.orbital_entropy[static_cast<std::size_t>(i)],
+                         res_.orbital_entropy[static_cast<std::size_t>(i)],
                          ((i + 1) % 16 == 0 && i + 1 < K_) ? "\n                    " : "");
         std::fprintf(stderr, "\n");
     }

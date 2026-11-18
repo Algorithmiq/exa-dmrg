@@ -32,9 +32,8 @@
 
 namespace compop {
 
-// Results of the most recent run's measurement pass. Identical on every rank after finish()
-// (⟨S²⟩ is Allreduced from the owned-share partials; the entropies come from the replicated Ψ).
-// Reset to the empty/NaN state at every run entry (compop_measurements_reset).
+// The results of SpinEntropy. Identical on every rank after finish() (⟨S²⟩ is Allreduced from
+// the owned-share partials; the entropies come from the replicated Ψ).
 struct Measurements {
     double s2;                           // ⟨Ŝ²⟩ (NaN = not measured)
     std::vector<double> orbital_entropy; // S₁(i) in nats, one per SPATIAL orbital
@@ -44,25 +43,25 @@ struct Measurements {
     std::vector<double> spin_orbital_entropy;
     Measurements();
 };
-const Measurements& compop_measurements();
-void compop_measurements_reset();
 
 // ⟨Ŝ²⟩ and the single-orbital entropies. enumerate() must run while the bond's L block is still
 // resident (its stored B_ii are the ⟨S²⟩ operands; a stubbed one is read off BondContext::sys_stash)
-// and before anything mutates Ψ. finish() completes the cross-rank partials, publishes
-// compop_measurements() and logs the results on rank 0.
+// and before anything mutates Ψ. finish() completes the cross-rank partials into result() and
+// logs the results on rank 0.
 class SpinEntropy final : public Observable {
 public:
     explicit SpinEntropy(int K, bool uhf = false);
     Needs needs() const override { return {}; }
     void enumerate(const BondContext& bond) override;
     void finish() override;
+    const Measurements& result() const { return res_; }
 
 private:
     int K_;
     bool uhf_ = false;                     // UHF integrals → log the same-spatial-basis caveat next to ⟨S²⟩
     double s2_ = 0.0;                      // this rank's ⟨S²⟩ partial
     std::vector<std::array<double, 4>> p_; // per-orbital dot-state probabilities (replicated)
+    Measurements res_;
 };
 
 } // namespace compop

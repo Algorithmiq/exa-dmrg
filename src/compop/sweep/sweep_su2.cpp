@@ -1019,7 +1019,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
         }
         if (meas) {
             meas->finish();
-            const Measurements& m = compop_measurements();
+            const Measurements& m = meas->result();
             res.s2 = m.s2;
             res.orbital_entropy = m.orbital_entropy;
             res.spin_orbital_entropy = m.spin_orbital_entropy;
