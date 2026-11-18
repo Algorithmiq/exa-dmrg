@@ -36,7 +36,7 @@ ChainStore::ChainStore(const RunContext& ctx, int K, const RunOptions& opts, Ret
       K_(K),
       use_ooc_(opts.ooc),
       ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0),
-      ab_device_(ab_off_ && compop_cd_device_mode()),
+      ab_device_(ab_off_ && cd_device_mode(ctx.cfg, ctx.comm.size)),
       prof_(ctx.prof.on()),
       tim_(ctx.prof.tim),
       shape_l_(K),

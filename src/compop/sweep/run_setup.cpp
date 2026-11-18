@@ -115,7 +115,7 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     if (opts.sym == SymMode::UHF_U1)
         throw std::runtime_error("run_dmrg: sym cannot be set to the unrestricted mode — the integrals "
                                  "decide that (an FCIDUMP with IUHF=1 selects it)");
-    env->sym_mode.emplace(opts.sym == SymMode::SU2 ? SymMode::SU2 : (fd.uhf ? SymMode::UHF_U1 : SymMode::U1));
+    env->sym_scope.emplace(opts.sym == SymMode::SU2 ? SymMode::SU2 : (fd.uhf ? SymMode::UHF_U1 : SymMode::U1));
     const SymmetryRules& sym = symmetry_rules();
     require_caps(sym.kind, env->noise->given());
     // Explicit CUDA device selection. Must precede the first CUDA call of the

@@ -279,7 +279,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         gpu_region_scratch_trim(std::size_t(4) << 30);
     }
     if (use_gpu_ && !(ctx_.cfg.poison_foreign & 16)) {
-        if (compop_cd_device_mode()) {
+        if (cd_device_mode(ctx_.cfg, ctx_.comm.size)) {
             const RenormBlock* Lp = (b == 0) ? nullptr : &ensure_l(b - 1);
             const RenormBlock* Rp = (b == K_ - 2) ? nullptr : &ensure_r(b + 2);
             CProfScope _h("bond/hydrate_cd"); // the solve window's cre/des region, disk->device
@@ -754,7 +754,7 @@ BlockC U1Ops::edge_isometry(bool sys) const {
 void U1Ops::measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondVisitor& visit) {
     const double m0 = prof_ ? steady_now() : 0;
     const bool ab_off = store_.ab_off();
-    const bool on_dev = ab_off && use_gpu_ && compop_meas_ab_device_mode();
+    const bool on_dev = ab_off && use_gpu_ && ctx_.cfg.meas_ab_device != 0;
     const bool l_dev = on_dev && b >= 1 && g1prev_ && !g1prev_->empty() && g1prev_bond_ == b - 1;
     if (ab_off && b >= 1 && store_.Lblk[b - 1].ab_stub && !l_dev) {
         stash_reset();

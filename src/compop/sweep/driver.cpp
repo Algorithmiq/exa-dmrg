@@ -414,7 +414,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // there, the pass fetches single operators from it); the host fallback hydrates the full union
     // in place.
     auto cd_window_open = [&](RenormBlock *L, RenormBlock *R) {
-        if (use_gpu && compop_cd_device_mode()) {
+        if (use_gpu && cd_device_mode(ctx.cfg, ctx.comm.size)) {
             compop_hydrate_cd_device(L, R, cd_ctx);
             compop_hydrate_cd_wait();
         }
@@ -429,7 +429,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // sweep's: the full region when it is small, else (compop_cd_prepare) only the operators the grow
     // reads, streamed slice by slice, since a full region of a large block does not fit the device.
     auto cd_grow_window_open = [&](RenormBlock &X, bool sysSide, int p) {
-        if (use_gpu && compop_cd_device_mode()) {
+        if (use_gpu && cd_device_mode(ctx.cfg, ctx.comm.size)) {
             if (compop_cd_prepare(sysSide ? &X : nullptr, sysSide ? nullptr : &X, &X, p, cd_ctx))
                 compop_cd_stream_run(static_cast<std::size_t>(std::max(1L, ctx.cfg.cd_stream_slice)),
                                      [](const double *, std::size_t, std::size_t) {});

@@ -35,7 +35,7 @@ struct RunEnv {
     DeviceColl coll;
     RunMemory mem;
     Profiler prof;
-    std::optional<SymModeScope> sym_mode;
+    std::optional<SymModeScope> sym_scope;
     std::unique_ptr<RunContext> ctx;
     std::optional<RunScope> scope;
 };

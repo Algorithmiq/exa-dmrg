@@ -374,6 +374,7 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X,
                                 bool form_pq = true);
 
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
+struct Config;
 
 // GPU renormalization: same result as grow_renorm_bs / grow_renorm_left_bs, but ALL operator
 // families (cre/A/B + S + H) are formed directly from X's stored compop and projected in one
@@ -414,7 +415,9 @@ void compop_localize_stores(RenormBlock& X);
 // operator's device values.
 void compop_purge_block_keys(const RenormBlock& X);
 // Device-side variant (cd_device mode): both solve blocks into ONE per-bond device region; the
-// host stores stay stubs permanently — the cre/des share leaves the host peak entirely.
+// host stores stay stubs permanently — the cre/des share leaves the host peak entirely. The mode of
+// a run with configuration cfg on `ranks` ranks, and that of the active configuration.
+bool cd_device_mode(const Config& cfg, int ranks);
 bool compop_cd_device_mode();
 // Doubles of the whole cre/des device region of the solve window (L, R): the cre blocks, each des
 // riding on its cre slot.

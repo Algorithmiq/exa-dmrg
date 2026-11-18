@@ -595,11 +595,15 @@ void compop_hydrate_cd(RenormBlock& X, bool force_host) {
 // Resolved cd-device mode: hydrate the distributed cre/des into a DEVICE region instead of the
 // host stores. Auto = on at more than one rank, where the cre/des are distributed (the whole point
 // of the distribution is removing the foreign values from host RAM); 0 = host windows.
-bool compop_cd_device_mode() {
-    const int d = compop_cfg().cd_device;
-    if (compop_mpi().size <= 1)
+bool cd_device_mode(const Config& cfg, int ranks) {
+    const int d = cfg.cd_device;
+    if (ranks <= 1)
         return false;
     return d < 0 ? true : d != 0; // auto = ON (validated end to end; 0 = host windows)
+}
+
+bool compop_cd_device_mode() {
+    return cd_device_mode(compop_cfg(), compop_mpi().size);
 }
 
 // Device-side hydration of BOTH solve blocks into one per-bond region (residency.hpp
