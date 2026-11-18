@@ -166,9 +166,9 @@ struct SweepTestOptions {
 // {b+2..K-1}, vacuum at the edges), cs = the isometry this bond's decimation just produced
 // (nullptr at b = 0). The measured state is therefore basis-consistent at every bond — the
 // canonical-MPS measurement. Under the A/B host-offload the environment block's spill is read back
-// per bond only when an observable needs its pairs (Needs::env_pairs). An SU(2) run sweeps on
-// instead and measures in a forward pass after its sweeps, handing each bond's Abelian view to the
-// observables (measure/abelian_view.hpp); their finish() is the caller's, in the U(1) mode.
+// per bond only when an observable needs its pairs (Needs::env_pairs). An SU(2) run hands each
+// bond's Abelian view to the observables (measure/abelian_view.hpp); their finish() is the
+// caller's, in the U(1) mode.
 // `test` (optional): the test-only modes.
 class BondVisitor;
 RunResult run_dmrg(const FCIDUMP& fd,

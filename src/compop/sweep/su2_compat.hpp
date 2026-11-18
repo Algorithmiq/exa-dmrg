@@ -17,11 +17,8 @@
 
 namespace compop {
 
-// The spin-adapted run's own rules where they differ from the U(1) run's, around the shared sweeps
-// and bond step:
-//  - the energy: the lowest bond energy of the last sweep;
-//  - the measurement: after the sweeps, a forward pass that transports the last state when it sits
-//    at bond 0 (else solves the first bond) and hands every bond's Abelian view to the observables.
+// The spin-adapted run around the shared sweeps and bond step: its warm-up, its reports and its
+// energy, the lowest bond energy of the last sweep.
 class Su2Compat final : public SweepRun {
 public:
     // The run's verbosity: summaries from 1, the per-bond lines from 2 on rank 0; test: the
@@ -51,7 +48,6 @@ private:
     struct Meter;
     BondRules rules() const;
     void start();
-    void measurement_pass();
     void retain(bool psi_fwd, int psi_bond);
 
     const RunContext& ctx_;
@@ -80,9 +76,6 @@ private:
     ConvergenceMonitor conv_;
     double energy_ = 0.0;
     int states_kept_ = 0;
-    DotBlockVec last_state_; // the last solved two-site state and where it sat
-    int last_bond_solved_ = 0;
-    bool last_forward_ = false;
 };
 
 } // namespace compop

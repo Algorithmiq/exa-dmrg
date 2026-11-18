@@ -56,6 +56,8 @@ public:
            ChainStore& store);
 
     SweepCaps caps() const override;
+    // A frozen bond builds its Hamiltonian too: the decimation and the prediction read its coupled
+    // bases.
     void shape_of(int b, const DotBlockVec& psi, BondShape& s) override;
     void build(int b, int grow_dir, BondShape& s) override;
     double solve(int b, DotBlockVec& psi) override;
@@ -82,6 +84,9 @@ public:
     // The energy of the guess g at the bond after b (fwd: b+1) with the host Hamiltonian; out of
     // core it reloads the blocks it reads.
     double guess_energy(int b, bool fwd, const DotBlockVec& g) override;
+    // A measurement visit of bond b holding psi: the observables read the bond's Abelian view
+    // (abelian_view.hpp), the M = S component; frees R[b+2] after it.
+    void measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondVisitor& visit) override;
 
     // The bond's Hamiltonian, from its build until the end of the bond.
     const SU2Heff& heff() const { return *cur_; }

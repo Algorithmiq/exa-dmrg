@@ -124,15 +124,16 @@ void observables_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
     sess.compute(M, 4);
     const double s2_u1 = sess.measure_s2();
     const std::vector<double> ent_u1 = sess.orbital_entropy(), sent_u1 = sess.spin_orbital_entropy();
-    // the SU(2) run's measurement pass hands every bond's Abelian view to the observables
+    // the spin-adapted session's measurement sweep hands every bond's Abelian view to the
+    // observables
     RunOptions so = o;
     so.sym = SymMode::SU2;
-    SpinEntropy meas(fd.norb);
-    BondVisitor visit;
-    visit.add(meas);
-    run_dmrg(fd, fd.nelec, two_s, M, 2, so, nullptr, &visit);
-    meas.finish();
-    const Measurements& r = meas.result();
+    Session su2(fd, fd.nelec, two_s, so);
+    su2.compute(M, 2);
+    Measurements r;
+    r.s2 = su2.measure_s2();
+    r.orbital_entropy = su2.orbital_entropy();
+    r.spin_orbital_entropy = su2.spin_orbital_entropy();
     const double S = 0.5 * two_s;
     double de = 0.0, dse = 0.0;
     for (int i = 0; i < fd.norb; ++i)
@@ -158,7 +159,7 @@ void rdms_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
     Session sess(fd, fd.nelec, two_s, o);
     const double e1 = sess.compute(M, 4);
     const RdmResults& r1 = sess.rdms();
-    // The SU(2) run with its measurement pass: the RDMs of the M = S component.
+    // The spin-adapted session and its measurement sweep: the RDMs of the M = S component.
     struct Su2Rdms {
         double energy;
         RdmResults rdm;
@@ -167,12 +168,9 @@ void rdms_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
         RunOptions so = o;
         so.sym = SymMode::SU2;
         so.gpu = gpu;
-        Rdm12 rdm(fd.norb, gpu);
-        BondVisitor visit;
-        visit.add(rdm);
-        const double e = run_dmrg(fd, fd.nelec, two_s, M, 2, so, nullptr, &visit).energy;
-        rdm.finish();
-        return Su2Rdms{e, std::move(rdm.result())};
+        Session su2(fd, fd.nelec, two_s, so);
+        const double e = su2.compute(M, 2);
+        return Su2Rdms{e, su2.rdms()};
     };
     const Su2Rdms r2 = su2_rdms(false);
     CHECK(r2.rdm.valid());
@@ -217,7 +215,7 @@ void rdms_vs_u1(const FCIDUMP& fd, int two_s, int M, const char* label) {
     CHECK(d1a < 1e-7 && d1b < 1e-7 && d2aa < 1e-7 && d2ab < 1e-7 && d2bb < 1e-7);
 
     // The same RDMs with the bond solve, the grow and the grouped sandwich on the device (a device
-    // run's measurement pass) — skipped without one.
+    // session's measurement sweep) — skipped without one.
     if (gpu_available()) {
         const Su2Rdms rg = su2_rdms(true);
         CHECK(rg.rdm.valid());

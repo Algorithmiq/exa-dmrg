@@ -13,8 +13,6 @@
 #include "compop/backend/memory.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp" // gpu_bs_*_peak_bytes — the device peaks of the summary
-#include "compop/measure/abelian_view.hpp"
-#include "compop/measure/spin_entropy.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/block_pager.hpp"
@@ -54,7 +52,7 @@ struct BondStores {
     std::size_t total() const { return L.total() + R.total(); }
 };
 
-// A section's resource accounting (the warm-up, a sweep, the measurement pass): opened with the
+// A section's resource accounting (the warm-up, a sweep): opened with the
 // section, fed every bond's blocks, closed by the summary.
 struct SectionMeter {
     double t0 = 0.0;
@@ -179,7 +177,7 @@ Su2Compat::Su2Compat(const RunContext& ctx,
       test_(test),
       start_(start_of(keep, fd.norb, n_elec, two_s, opts.ooc, n_sweeps)),
       meter_(std::make_unique<Meter>()),
-      conv_(opts.e_conv, opts.e_conv_min_sweeps, start_.mixed_first, n_sweeps, /*frozen=*/false) {}
+      conv_(opts.e_conv, opts.e_conv_min_sweeps, start_.mixed_first, n_sweeps, measure != nullptr) {}
 
 Su2Compat::~Su2Compat() = default;
 
@@ -274,6 +272,13 @@ RunResult Su2Compat::run() {
                      two_s_,
                      max_bond_,
                      ctx_.dev.gpu && gpu_available() ? "device" : "host");
+    // A measuring run is a frozen canonicalization sweep (bond_step.hpp): it transports the retained
+    // state through its own decimations and measures it, solving nothing; its last half is forward.
+    const bool frozen = measure_ != nullptr;
+    if (frozen && ((n_sweeps_ - 1 + start_.dir0) % 2 != 0))
+        throw std::runtime_error("run_dmrg: the measurement visitor requires the last sweep to be forward");
+    if (frozen && opts_.e_conv > 0)
+        throw std::runtime_error("run_dmrg: the measurement visitor requires e_conv off");
     store_->set_sweep_phase();
     BondStepConfig cfg;
     cfg.K = K_;
@@ -287,26 +292,22 @@ RunResult Su2Compat::run() {
     }
     // The isometries of every half of a solving run, saved as it ends (checkpoint.hpp).
     const Checkpointer ckpt(ctx_,
-                            measure_ ? std::string() : opts_.checkpoint_dir,
+                            frozen ? std::string() : opts_.checkpoint_dir,
                             K_,
                             SZ{n_elec_, two_s_},
                             opts_.site_order);
-    BondStep step(ctx_, cfg, rules(), *ops_, *this, store_.get(), &ckpt, nullptr, nullptr, bt);
-    run_sweeps(ctx_, step, *ops_, *this, noise_, K_, n_sweeps_, start_.dir0, /*frozen=*/false, /*measure=*/false);
+    BondStep step(ctx_, cfg, rules(), *ops_, *this, store_.get(), &ckpt, nullptr, measure_, bt);
+    run_sweeps(ctx_, step, *ops_, *this, noise_, K_, n_sweeps_, start_.dir0, frozen, frozen);
     RunResult res;
     conv_.fill(res);
     conv_.warn_unconverged(n_sweeps_, ctx_.comm.root());
-    res.energy = energy_;
+    if (!frozen)
+        res.energy = energy_;
     res.states_kept = states_kept_;
     // The final state sits at the end of the last half: bond K-2 after a forward one, bond 0 after a
-    // backward one; the measurement pass leaves it at bond K-2.
+    // backward one.
     res.retained_fwd = res.sweeps > 0 && ((res.sweeps - 1 + start_.dir0) % 2 == 0);
     res.retained_bond = res.retained_fwd ? K_ - 2 : 0;
-    if (measure_) {
-        measurement_pass();
-        res.retained_fwd = true;
-        res.retained_bond = K_ - 2;
-    }
     if (verbose_) {
         std::fprintf(stderr, "[compop] SU(2) run: host peak VmHWM %.0f MB\n", rss_vmhwm_mb());
         if (ctx_.prof.on())
@@ -341,11 +342,8 @@ void Su2Compat::begin_bond(const Mirror& /*m*/, int b) {
     r_states_ = su2_state_count(Rb);
 }
 
-void Su2Compat::bond_energy(const Mirror& m, int b, double e, const DotBlockVec& psi) {
+void Su2Compat::bond_energy(const Mirror& /*m*/, int /*b*/, double e, const DotBlockVec& /*psi*/) {
     conv_.bond(e);
-    last_state_ = psi;
-    last_bond_solved_ = b;
-    last_forward_ = m.fwd();
     if (first_ || e < emin_)
         emin_ = e;
     first_ = false;
@@ -395,90 +393,6 @@ bool Su2Compat::end_sweep(int sweep, bool fwd, double lam, double dw) {
         return false;
     conv_.note_converged(n_sweeps_, ctx_.comm.root());
     return true;
-}
-
-// One more forward pass, a frozen canonicalization of the state: the first bond holds it (the last
-// sweep's own state when that sweep ended there, solved otherwise) and every later bond receives it
-// TRANSPORTED through the pass's freshly decimated isometries, without a solve, so every bond
-// measures the same state. The decimation of a transported state is exact: its environment part
-// lies in the span of the environment chain, which has at most max_bond multiplets across every
-// cut. A bond without an isometry to transport through (a chain that never swept backward) is
-// solved instead. Each bond hands its Abelian view (abelian_view.hpp) to the U(1) observables (their
-// bond index is this loop's b): they read a two-site state and the blocks' stored operators, and
-// both exist in the Abelian representation of the M = S component. The run measures ⟨S²⟩ and the
-// entropies of its own next to the caller's observables.
-void Su2Compat::measurement_pass() {
-    Su2Ops& ops = *ops_;
-    ops.set_rtol(opts_.cfg.dav_rtol);
-    const SZ target{n_elec_, two_s_};
-    const int nb = K_ - 1;
-    SpinEntropy meas(K_, /*uhf=*/false);
-    BondVisitor visit;
-    visit.add(meas);
-    visit.add(*measure_);
-    ChainStore& store = *store_;
-    DotBlockVec g;
-    if (last_bond_solved_ == 0 && !last_forward_)
-        g = last_state_;
-    DotBlockVec last_psi;
-    int last_bond = 0;
-    if (summary_)
-        meter_->open();
-    for (int b = 0; b < nb; ++b) {
-        trace_bond_mark(-1, /*fwd=*/true, b);
-        const RenormBlock& Lb = ops.left_of(b);
-        const RenormBlock& Rb = ops.right_of(b);
-        if (summary_)
-            meter_->bond(Lb, Rb);
-        ctx_.mem.end_bond();
-        ctx_.mem.phase(MemPhase::Matvec);
-        BondShape shape;
-        ops.build(b, 0, shape);
-        const SU2Heff& h = ops.heff();
-        DotBlockVec psi;
-        if (g.empty())
-            ops.solve(b, psi);
-        else
-            psi = std::move(g);
-        CProfScope _tu("su2/uncouple+measure");
-        const AbelianBond ab = abelian_view(psi, h.cbL, h.cbR, Lb, Rb, target);
-        visit_abelian(ctx_, visit, ab, b);
-        last_psi = psi;
-        last_bond = b;
-        g = DotBlockVec();
-        if (b + 1 < nb) {
-            // The single-site blocks at the chain ends stay: the identity carries the state there.
-            BlockC C;
-            if (b == 0) {
-                C = ops.edge_isometry(/*sys=*/true);
-            }
-            else {
-                double dw = 0.0;
-                CProfScope _t("su2/decimate+grow");
-                ctx_.mem.phase(MemPhase::Decimate);
-                C = ops.decimate(b, true, psi, shape, max_bond_, &dw, 0.0);
-                ctx_.mem.phase(MemPhase::Grow);
-                ops.grow(b, true, C);
-                ops.save_l(b);
-            }
-            const BlockC Ce = b + 2 == K_ - 1 ? ops.edge_isometry(/*sys=*/false) : store.isometry(/*sys=*/false, b + 2);
-            if (!dense_)
-                g = ops.predict(b, true, psi, C, Ce);
-            if (b > 0)
-                store.save_free_cs(b);
-            ops.free_l(b - 1);
-            ops.free_r(b + 2);
-        }
-        ops.end_bond();
-    }
-    if (summary_)
-        meter_->summary(ctx_.comm, "Measurement pass");
-    // The pass's last state is the retained one.
-    if (store.ooc_on())
-        store.save_guess("Gf", last_bond, last_psi);
-    else
-        store.warm(true)[static_cast<std::size_t>(last_bond)] = std::move(last_psi);
-    finish_abelian({&meas}); // the caller's observables finish with the caller
 }
 
 // Retain the chain the measurements read, its final state at bond psi_bond after a forward
