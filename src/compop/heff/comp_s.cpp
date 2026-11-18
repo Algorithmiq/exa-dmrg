@@ -14,6 +14,7 @@
 #include <memory>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -865,17 +866,21 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         // Buckets: (did, spin, logical transpose, parities) → distinct operators by address.
         std::map<std::array<int, 5>, std::map<const double*, SgOp>> buckets;
         long n_unres = 0;
+        // The device copy of block x of an operator: the context chain, then the regions.
+        auto resolve = [&](const BlockSparseOp& op, int x, bool* tr) -> const double* {
+            const OperandHandle h = operand_handle(op, x);
+            const double* p = ctx ? ctx->device(h, tr) : nullptr;
+            if (!p)
+                p = compop_cd_lookup(h, tr);
+            if (!p)
+                p = compop_ab_lookup(h, tr);
+            return p;
+        };
         for (const SContrib& c : entries) {
             const double* p0 = nullptr;
             bool str = false;
-            if (c.src->nblocks()) {
-                const OperandHandle h0 = operand_handle(*c.src, 0);
-                p0 = ctx ? ctx->device(h0, &str) : nullptr;
-                if (!p0)
-                    p0 = compop_cd_lookup(h0, &str);
-                if (!p0)
-                    p0 = compop_ab_lookup(h0, &str);
-            }
+            if (c.src->nblocks())
+                p0 = resolve(*c.src, 0, &str);
             if (!p0) { // unresolved source: stays residual
                 ++n_unres;
                 // Only a source that carries VALUES costs the executor a host upload; a foreign key's
@@ -894,6 +899,17 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                 op.p0 = p0;
                 op.src = c.src;
                 op.str = str;
+                // The stack reads block x at p0 plus the blocks before it: every block of the
+                // operator must resolve there, in the same orientation.
+                long off = 0;
+                for (int x = 0; x < c.src->nblocks(); ++x) {
+                    const long n = static_cast<long>(c.src->brows(x)) * c.src->bcols(x);
+                    bool tx = false;
+                    if (n > 0 && (resolve(*c.src, x, &tx) != p0 + off || tx != str))
+                        throw std::logic_error("comp-S: the device blocks of operator "
+                                               + to_string(operand_id(*c.src, x)) + " are not contiguous");
+                    off += n;
+                }
             }
             op.es.push_back(&c);
         }

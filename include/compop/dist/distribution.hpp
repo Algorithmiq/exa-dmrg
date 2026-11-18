@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "compop/core/operand_id.hpp"
+
 namespace compop {
 
 struct BlockSparseOp;
@@ -36,6 +38,23 @@ public:
     // Owner of the S key (orbital i, spin s): the S(i, s) values, the cre/des of (i, s) and the
     // S-coupling terms that read them.
     virtual int s_key_owner(int i, int s) const = 0;
+    // Owner of a stored operator by its identity: an A or B pair (key (i, j, s, t)) its pair owner,
+    // a creator, its adjoint or an S key (key (i, s)) its S-key owner, -1 for an operator every rank
+    // holds (and for an anonymous one).
+    int owner(const OpId& id) const {
+        if (!id.named())
+            return -1;
+        switch (id.fam) {
+            case Fam::A:
+            case Fam::B:
+                return pair_owner(id.key[0] * 2 + id.key[2], id.key[1] * 2 + id.key[3]);
+            case Fam::Cre:
+            case Fam::S:
+                return s_key_owner(id.key[0], id.key[1]);
+            default:
+                return -1;
+        }
+    }
     // Owner of the term at position `pos` of a list every rank enumerates in the same order (the
     // U(1) terms over replicated operators, every SU(2) term).
     virtual int position_owner(long long pos) const = 0;

@@ -27,6 +27,7 @@
 #include "compop/comm/mpi.hpp"     // compop_pair_owner / allgather — distributed-grow A/B replication
 #include "compop/comm/mpi_ops.hpp" // compop_allreduce_bsops — S/H partial completion
 #include "compop/core/site.hpp"
+#include "compop/dist/distribution.hpp"
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/store/residency.hpp"
@@ -444,6 +445,13 @@ void allreduce_grow_sh(RenormBlock& Y) {
     flush();
 }
 
+// The owner of a stored operator: its identity names it (a store operator always has one).
+int owner_of(const Distribution& dist, const BlockSparseOp& op) {
+    if (!op.id.named())
+        throw std::logic_error("a stored operator without its identity has no owner");
+    return dist.owner(op.id.get());
+}
+
 // Distribution audit (COMPOP_POISON_FOREIGN, np>1): overwrite the VALUES of every cre/des/S
 // entry whose (orbital, spin) this rank does not own (compop_s_term_owner — the key a distributed
 // store would use) with NaN, right after the block is completed. A consumer that reads a foreign
@@ -458,18 +466,19 @@ void allreduce_grow_sh(RenormBlock& Y) {
 // truncating GPU grow at more than one rank — lossless and warm-up blocks are small and stay
 // replicated.
 void distribute_stores(RenormBlock& Y) {
-    if (compop_mpi().size <= 1)
+    const Distribution& dist = dist_1d();
+    if (!dist.distributed())
         return;
+    auto foreign = [&](const BlockSparseOp& op) { return owner_of(dist, op) != dist.rank(); };
     for (std::size_t a = 0; a < Y.e.orbs.size(); ++a)
-        for (int s = 0; s < 2; ++s)
-            if (compop_s_term_owner(Y.e.orbs[a], s) != compop_mpi().rank) {
-                if (a < Y.cre.size())
-                    bs_to_stub(Y.cre[a][s], StubWhy::Foreign);
-                if (a < Y.des.size())
-                    bs_to_stub(Y.des[a][s], StubWhy::Foreign);
-            }
+        for (int s = 0; s < 2; ++s) {
+            if (a < Y.cre.size() && foreign(Y.cre[a][s]))
+                bs_to_stub(Y.cre[a][s], StubWhy::Foreign);
+            if (a < Y.des.size() && foreign(Y.des[a][s]))
+                bs_to_stub(Y.des[a][s], StubWhy::Foreign);
+        }
     for (auto& kv : Y.S.m)
-        if (compop_s_term_owner(kv.first[0], kv.first[1]) != compop_mpi().rank)
+        if (foreign(kv.second))
             bs_to_stub(kv.second, StubWhy::Foreign);
 }
 
@@ -718,7 +727,7 @@ CdLayout cd_layout(const RenormBlock* A, const RenormBlock* B) {
             for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
                 for (int sp = 0; sp < 2; ++sp) {
                     const BlockSparseOp& cre = X.cre[a][sp];
-                    const bool owned = compop_s_term_owner(X.e.orbs[a], sp) == compop_mpi().rank;
+                    const bool owned = owner_of(dist_1d(), cre) == compop_mpi().rank;
                     const BlockSparseOp* des = a < X.des.size() ? &X.des[a][sp] : nullptr;
                     for (int x = 0; x < cre.nblocks(); ++x) {
                         const std::size_t n = static_cast<std::size_t>(cre.brows(x)) * cre.bcols(x);
@@ -1392,27 +1401,18 @@ RenormBlock grow_renorm_left_bs(const RenormBlock& X,
 
 namespace {
 
-// Map each host A,B block of Y to its device offset in the resident stash (filled by the GPU
+// Register every A,B block of Y at its device offset in the resident stash (filled by the GPU
 // projection's keep-loop, keyed {family,k0..3,bra,ket} in `layout`), so (a) this bond's P,Q
 // forming and (b) the NEXT grow's projection REFERENCE the device-resident A,B instead of
 // re-uploading them. Only A,B are stashed — they are the P,Q forming inputs and the bulk of
-// the re-upload traffic. Bit-identical to uploading from the host (same bytes).
+// the re-upload traffic. The layout names each block completely; the host stores are not read.
 void register_ops_resident(const RenormBlock& Y,
                            const std::map<std::array<int, 7>, std::size_t>& layout,
                            GpuBondCtx& ctx) {
-    auto reg = [&](int fam, const OpStore<std::array<int, 4>>& S) {
-        for (const auto& kv : S.m) {
-            const std::array<int, 4>& k = kv.first;
-            const BlockSparseOp& op = kv.second;
-            for (int x = 0; x < op.nblocks(); ++x) {
-                auto it = layout.find({fam, k[0], k[1], k[2], k[3], op.bra[x], op.ket[x]});
-                if (it != layout.end())
-                    ctx.register_resident(operand_id(op, x), it->second);
-            }
-        }
-    };
-    reg(recipe_code(Fam::A), Y.A);
-    reg(recipe_code(Fam::B), Y.B);
+    for (const auto& [k, off] : layout)
+        ctx.register_resident(
+            make_operand_id(make_op_id(Y.id, recipe_fam(k[0]), kViewPlain, k[1], k[2], k[3], k[4]), k[5], k[6]),
+            off);
 }
 
 // Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in renorm_block.hpp):

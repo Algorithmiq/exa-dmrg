@@ -322,6 +322,23 @@ void BlockPager::save_ab(char side,
     }
     if (!os || !fb.finish())
         throw std::runtime_error("BlockPager: short write " + p);
+    // the instance the spill belongs to: the identity its operators carry
+    for (const auto& kv : ops)
+        if (kv.second.id.named()) {
+            std::lock_guard<std::mutex> lk(ids_mu_);
+            ab_ids_[{side, idx}] = kv.second.id.get().blk;
+            break;
+        }
+}
+
+// A spill read into block b must be b's own: one written for an earlier instance of the slot would
+// put another block's operators under b's identities.
+void BlockPager::check_ab_owner(char side, int idx, const RenormBlock& b) const {
+    std::lock_guard<std::mutex> lk(ids_mu_);
+    const auto it = ab_ids_.find({side, idx});
+    if (it != ab_ids_.end() && it->second != b.id)
+        throw std::runtime_error("BlockPager: the A/B spill of slot " + std::string(1, side) + std::to_string(idx)
+                                 + " belongs to another instance of the block");
 }
 
 void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
@@ -330,6 +347,7 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
     if (!fb.is_open())
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
     std::istream is(&fb);
+    check_ab_owner(side, idx, b);
     const auto n = rd_raw<std::int64_t>(is);
     for (std::int64_t i = 0; i < n; ++i) {
         const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
@@ -374,6 +392,7 @@ std::size_t BlockPager::load_ab_device(char side,
         sfill = 0;
         sdev = cursor;
     };
+    check_ab_owner(side, idx, b);
     const auto n = rd_raw<std::int64_t>(is);
     for (std::int64_t i = 0; i < n; ++i) {
         const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
@@ -385,6 +404,7 @@ std::size_t BlockPager::load_ab_device(char side,
         if (it == store.m.end())
             throw std::runtime_error("BlockPager: A/B spill key not in the block");
         const BlockSparseOp& stub = it->second;
+        const OpId op_id = make_op_id(b.id, recipe_fam(fam), kViewPlain, k[0], k[1], k[2], k[3]);
         const std::int64_t nb = stream_bsop_values(is, [&](std::int64_t x, int rows, int cols, std::istream& in) {
             if (x >= stub.nblocks() || rows != stub.brows(static_cast<int>(x))
                 || cols != stub.bcols(static_cast<int>(x)))
@@ -406,7 +426,9 @@ std::size_t BlockPager::load_ab_device(char side,
                 in.read(reinterpret_cast<char*>(stage + sfill), static_cast<std::streamsize>(nel * sizeof(double)));
                 sfill += nel;
             }
-            reg.register_resident(operand_id(stub, static_cast<int>(x)), cursor);
+            reg.register_resident(
+                make_operand_id(op_id, stub.bra[static_cast<std::size_t>(x)], stub.ket[static_cast<std::size_t>(x)]),
+                cursor);
             cursor += nel;
         });
         if (nb != stub.nblocks())
@@ -430,6 +452,7 @@ void BlockPager::remove(char side, int idx) const {
     fs::remove(path(ab_tag(side), idx), ec);
     std::lock_guard<std::mutex> lk(ids_mu_);
     ids_.erase({side, idx});
+    ab_ids_.erase({side, idx});
 }
 
 // ---- AbWriter ---------------------------------------------------------------------------------

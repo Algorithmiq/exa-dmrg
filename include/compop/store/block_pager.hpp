@@ -47,7 +47,8 @@ public:
     // ---- A/B host-offload (RenormBlock::ab_stub): the per-block A/B DATA file. save_ab writes
     // the spilled full operators (key + shell-capable bsop stream); load_ab replaces the block's
     // A/B stubs with the real operators (hydration). One file per (side, bond); owned-share ops
-    // only under MPI (each rank spills what it grew).
+    // only under MPI (each rank spills what it grew). The pager keeps the identity of the block a
+    // spill belongs to; reading it into another instance throws.
     void save_ab(char side, int idx, const std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>& ops) const;
     void load_ab(char side, int idx, RenormBlock& b) const;
     // Device hydration (A/B host-offload + GPU): stream the spill file straight into the
@@ -74,8 +75,10 @@ private:
     std::string dir_;
     std::string root_dir_; // rank 0's directory once the truncation matrices are shared, else empty
     bool root_writer_ = true;
-    mutable std::mutex ids_mu_;                           // the asynchronous front-end saves on its own thread
-    mutable std::map<std::pair<char, int>, BlockId> ids_; // the identity of each saved block
+    mutable std::mutex ids_mu_;                              // the asynchronous front-end saves on its own thread
+    mutable std::map<std::pair<char, int>, BlockId> ids_;    // the identity of each saved block
+    mutable std::map<std::pair<char, int>, BlockId> ab_ids_; // the block each A/B spill belongs to
+    void check_ab_owner(char side, int idx, const RenormBlock& b) const;
     std::string path(char side, int idx) const;
     std::string path(const std::string& tag, int idx) const;
     static bool shared_tag(const std::string& tag) { return tag == "Cs" || tag == "Ce"; }

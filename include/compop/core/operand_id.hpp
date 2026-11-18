@@ -40,6 +40,26 @@ constexpr int recipe_code(Fam f) {
     }
 }
 
+// The family of a grow recipe code (Fam::Cre for a code outside the recipe's).
+constexpr Fam recipe_fam(int code) {
+    switch (code) {
+        case 1:
+            return Fam::A;
+        case 2:
+            return Fam::B;
+        case 3:
+            return Fam::S;
+        case 4:
+            return Fam::H;
+        case 5:
+            return Fam::P;
+        case 6:
+            return Fam::Q;
+        default:
+            return Fam::Cre;
+    }
+}
+
 // Short family name ("cre", "A", ...).
 const char* fam_name(Fam f);
 

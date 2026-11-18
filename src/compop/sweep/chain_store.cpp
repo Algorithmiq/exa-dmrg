@@ -347,8 +347,7 @@ std::size_t ChainStore::ab_owned_doubles(const RenormBlock& X) const {
     std::size_t d = 0;
     for (const auto* st : {&X.A, &X.B})
         for (const auto& kv : st->m) {
-            const std::array<int, 4>& k = kv.first;
-            if (dist.distributed() && dist.pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]) != dist.rank())
+            if (dist.distributed() && dist.owner(kv.second.id.get()) != dist.rank())
                 continue;
             d += kv.second.velems();
         }

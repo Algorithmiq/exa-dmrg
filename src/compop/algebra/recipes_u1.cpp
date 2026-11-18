@@ -659,35 +659,19 @@ void comp_normal_recipe_sys(const RenormBlock& X,
 // S/H come out PARTIAL and are completed by a rank merge / device reduce (grow: allreduce_grow_sh —
 // the paper's "communication of Ŝp and Ĥ"; matvec-S: build_comp's S merge). The A/B outputs (family
 // 1/2) are output-filtered in form_and_project_facs_gpu; cre stays replicated-compute. No-op at
-// 1 rank. Sources are matched by ADDRESS against X's stored A/B (fetch_A/fetch_B return those).
+// 1 rank. A source's owner follows from its identity: X's stored A/B, cre/des and S by their keys
+// (every rank then reads only stores it owns — the precondition for dropping the foreign replicas),
+// anything else (H, IX, PX, the site dots) is replicated and falls to rank 0; it is cheap.
 void filter_sh_recipe(std::vector<SContrib>& recipe, const RenormBlock& X, bool zero_weight, const Distribution& dist) {
     if (dist.size() <= 1)
         return;
-    std::unordered_map<const BlockSparseOp*, int> owner;
-    for (const auto& kv : X.A.m)
-        owner.emplace(&kv.second, dist.pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]));
-    for (const auto& kv : X.B.m)
-        owner.emplace(&kv.second, dist.pair_owner(kv.first[0] * 2 + kv.first[2], kv.first[1] * 2 + kv.first[3]));
-    // Single-orbital and S sources carry the store-distribution key (orbital, spin): assigning
-    // their contributions to that owner means every rank reads only stores it owns — the
-    // precondition for dropping the foreign replicas. (Truly replicated sources — H, IX, PX, the
-    // site dots — miss this map and fall to rank 0 below; they are cheap and stay replicated.)
-    for (std::size_t a = 0; a < X.e.orbs.size(); ++a)
-        for (int s = 0; s < 2; ++s) {
-            const int ow = dist.s_key_owner(X.e.orbs[a], s);
-            if (a < X.cre.size())
-                owner.emplace(&X.cre[a][s], ow);
-            if (a < X.des.size())
-                owner.emplace(&X.des[a][s], ow);
-        }
-    for (const auto& kv : X.S.m)
-        owner.emplace(&kv.second, dist.s_key_owner(kv.first[0], kv.first[1]));
     std::vector<SContrib> kept;
     kept.reserve(recipe.size());
     for (SContrib c : recipe) {
         if (c.family == recipe_code(Fam::S) || c.family == recipe_code(Fam::H)) {
-            const auto it = owner.find(c.src);
-            const int ow = it != owner.end() ? it->second : dist.replicated_owner();
+            const OpId& id = c.src->id.get();
+            const int own = id.blk == X.id ? dist.owner(id) : -1;
+            const int ow = own >= 0 ? own : dist.replicated_owner();
             if (ow != dist.rank()) {
                 if (!zero_weight)
                     continue; // DROP (grow: the projection uniformizes the structure)
