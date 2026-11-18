@@ -16,6 +16,7 @@
 #include "compop/comm/mpi.hpp"         // MPI: distribute the per-sector density build + eigh
 #include "compop/core/coupled.hpp"     // DotLayout — the flat index of a (block state, dot state) pair
 #include "compop/core/linalg.hpp"      // eigh (per-sector density-matrix diagonalization)
+#include "compop/memory/query.hpp"
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // compop_cfg().debug — [DEC] sector-coverage diagnostic
 #include "compop/util/cprof.hpp"       // dec/rho|eigh|share|assemble — the decimate sub-splits
@@ -600,7 +601,7 @@ std::vector<DenseMatrix> noise_density(const DotBlockVec& psi,
                 fixed += b.m.data().size();
         for (const DenseMatrix& m : nB)
             fixed += m.data().size();
-        const std::size_t free_d = gpu_free_vram_bytes() / sizeof(double);
+        const std::size_t free_d = mem_device_free() / sizeof(double);
         const std::size_t margin = free_d / 8 + (std::size_t{512} << 20) / sizeof(double);
         const std::size_t usable = free_d > margin + fixed ? free_d - margin - fixed : 0;
         budget = usable >= max_ch ? usable : 0;

@@ -131,12 +131,10 @@ void compop_park_stash_set(GpuBondCtx* ctx);
 GpuBondCtx* compop_park_stash_get();
 
 // The plan's decision to park the installed stash for this bond's solve (the executor parks it only
-// when planned, so the U/V budget and the device agree), and whether the host can take `bytes`: a
-// parked copy lives in ordinary host memory for the solve, so it must fit well inside this rank's
-// share of the node's available memory.
+// when planned, so the U/V budget and the device agree). A parked copy lives in ordinary host memory
+// for the solve (backend/device.hpp compop_park_fits).
 void compop_park_plan(bool park);
 bool compop_park_planned();
-bool compop_park_fits(std::size_t bytes);
 
 // Scrub dying host keys from EVERY live ctx registry (resolution maps and pending uploads). All
 // registries key device residency by host block pointers, so any producer of dying block data —

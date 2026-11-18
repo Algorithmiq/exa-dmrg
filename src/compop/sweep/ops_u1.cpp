@@ -20,6 +20,7 @@
 #include "compop/matvec/estimate.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/memory/planner.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/renorm/estimate.hpp"
 #include "compop/solver/bond_solve.hpp"
@@ -174,7 +175,7 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
     const PlannerKnobs knobs = PlannerKnobs::of(cfg);
     // the baseline free device memory the budgets are capped by: measured at its first use, until
     // then the run's capacity (a forecast must not take the measurement)
-    const std::size_t known = gpu_bs_clean_free_known();
+    const std::size_t known = mem_device_baseline_known();
     const std::size_t baseline = known ? known : ctx_.mem.capacity().device_free;
     BondAgreement agree;
     agree.v[BondAgreement::NegBaseline] = -static_cast<double>(baseline);
@@ -183,7 +184,7 @@ void U1Ops::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
         BondBlocksIn in;
         in.rank = rank;
         in.np = np;
-        in.total = gpu_total_vram_bytes();
+        in.total = mem_device_total();
         in.staging_pinned = mem_ledger_get(MemTag::Staging, MemKind::Pinned).now;
         in.dense = mem_ledger_get(MemTag::Dense, MemKind::Device).now;
         in.carry_exec = mem_ledger_get(MemTag::ExecPool, MemKind::Device).now;
@@ -613,7 +614,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         // copying its operands, and reserving it anyway would leave that VRAM idle for the bond.
         const std::size_t cd_b = cd_ctx_.resident_bytes();
         const bool cd_freed = ctx_.comm.size > 1 && ctx_.cfg.cd_release != 0 && cd_b
-                              && (ctx_.cfg.cd_release == 1 || cd_b * 8 >= gpu_total_vram_bytes());
+                              && (ctx_.cfg.cd_release == 1 || cd_b * 8 >= mem_device_total());
         gpu_bs_set_external_resident_bytes(formpq_qout_.resident_bytes() + formpq_pout_.resident_bytes()
                                            + formpq_ctx_.resident_bytes() + (cd_freed ? 0 : cd_b)
                                            + store_.ab_ctx().resident_bytes() + (g1ok ? g1ok->resident_bytes() : 0)
@@ -633,7 +634,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
                               MB(g1ok ? g1ok->resident_bytes() : 0),
                               MB(gpu_region_scratch_bytes()),
                               MB(gpu_hr_staging_bytes()),
-                              MB(gpu_free_vram_bytes())};
+                              MB(mem_device_free())};
         sweep_vram2_note(ctx_, v2); // the sweep report prints the per-component peak
         std::fprintf(stderr,
                      "  [vram2] formpq qout=%.0f pout=%.0f ctx=%.0f · cd-region=%.0f · ab-region=%.0f · "
@@ -657,7 +658,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
                      "%.2f\n",
                      dev.now / gib,
                      dev.peak / gib,
-                     (gpu_total_vram_bytes() - gpu_free_vram_bytes()) / gib,
+                     (mem_device_total() - mem_device_free()) / gib,
                      mem_ledger_summary(MemKind::Device).c_str(),
                      mem_ledger_total(MemKind::Pinned).now / gib,
                      mem_ledger_total(MemKind::Managed).now / gib);
@@ -835,11 +836,11 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
             gi.cd_region = !(ctx_.cfg.poison_foreign & 16) && cd_device_mode(ctx_.cfg, ctx_.comm.size);
             BondInputs bi;
             bi.ab_offload = store_.ab_off();
-            bi.total = gpu_total_vram_bytes();
+            bi.total = mem_device_total();
             bi.dop_slot = gpu_bs_dop_slot_doubles();
             gi.stash_cap = plan_stash_budget(bi, PlannerKnobs::of(ctx_.cfg));
             gi.grow_res = ctx_.cfg.grow_res_chunk_doubles > 0 ? ctx_.cfg.grow_res_chunk_doubles : (256L << 20);
-            const std::size_t known = gpu_bs_clean_free_known();
+            const std::size_t known = mem_device_baseline_known();
             gi.comps_slab =
                 plan_comps_slab_budget(PlannerKnobs::of(ctx_.cfg), known ? known : ctx_.mem.capacity().device_free);
             gi.scratch_hwm = gpu_region_scratch_hwm_bytes();

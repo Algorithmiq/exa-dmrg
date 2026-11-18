@@ -4,6 +4,7 @@
 // output mode). Consumers: the sweep driver (on-demand P/Q at the consuming bond) and the
 // GPU grow (renorm_block.cpp, form_pq=true).
 #include "compop/memory/run_memory.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/util/run_context.hpp"
 #include "compop/algebra/dotblocks.hpp"
 
@@ -26,7 +27,6 @@
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"        // compop_pair_owner — the per-rank source split
 #include "compop/comm/mpi_ops.hpp"    // compop_allreduce_bsops — rank merge of the host partials
-#include "compop/matvec/executor.hpp" // gpu_bs_clean_free_bytes -- the piped slab-budget cap
 #include "compop/store/residency.hpp"
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // compop_cfg — formpq_resident / wastack_chunk_doubles
@@ -154,7 +154,7 @@ bool resident_fits(long total_doubles) {
     if (compop_cfg().formpq_resident >= 0)
         return compop_cfg().formpq_resident != 0;
     const std::size_t need = static_cast<std::size_t>(total_doubles) * sizeof(double);
-    return gpu_free_vram_bytes() >= need + need / 4 + (512u << 20);
+    return mem_device_free() >= need + need / 4 + (512u << 20);
 }
 
 // Diag shells for output k over the union layout `off` ((ob·nsec+ok) → region offset, −1 absent),
@@ -417,7 +417,7 @@ void form_group_slabbed(const std::vector<Slab>& slabs,
 // capped so both slots together stay within half the clean-free baseline.
 long piped_slab_budget() {
     long b = static_cast<long>(compop_forming_budget_doubles());
-    if (const std::size_t cf = gpu_bs_clean_free_bytes())
+    if (const std::size_t cf = mem_device_baseline())
         b = std::min(b, static_cast<long>(cf / sizeof(double) / 4));
     if (const RunContext* run = current_run())
         if (const BondBudget* plan = run->mem.bond_plan())
@@ -445,7 +445,7 @@ void shadow_pq(const char* what, bool resident, bool decided, bool p) {
                   need * 8 / 1e9,
                   ctotal * 8 / 1e9,
                   max_slab * 8 / 1e9,
-                  gpu_free_vram_bytes() / 1e9);
+                  mem_device_free() / 1e9);
     throw std::runtime_error(msg);
 }
 } // namespace

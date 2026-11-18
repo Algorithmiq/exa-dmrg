@@ -1,6 +1,7 @@
 #include "compop/sweep/driver.hpp"
 #include "compop/backend/memory.hpp"
 
+#include "compop/memory/query.hpp"
 #include "compop/sweep/solver_internal.hpp"
 #include "compop/util/malloc_compat.hpp"
 
@@ -392,8 +393,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
                          "scratch %.0f · staging %.0f · cd %.0f · ab %.0f · stash %.0f MB"
                          "\n",
                          sweep + 1,
-                         gpu_free_vram_bytes() / 1048576.0,
-                         gpu_total_vram_bytes() / 1048576.0,
+                         mem_device_free() / 1048576.0,
+                         mem_device_total() / 1048576.0,
                          gpu_bs_pool_bytes() / 1048576.0,
                          gpu_region_scratch_bytes() / 1048576.0,
                          gpu_hr_staging_bytes() / 1048576.0,

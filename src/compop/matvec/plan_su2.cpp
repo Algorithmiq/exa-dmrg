@@ -9,6 +9,7 @@
 #include "compop/matvec/budget.hpp"
 #include "compop/matvec/compiler.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
@@ -28,13 +29,13 @@ long su2_uv_budget(const MatvecPlan& p, long requested, bool tight) {
                                 + dav_working_bytes(maxdim, p.total_psi, 1) / sizeof(double);
     if (b <= 0) {
         b = 16L << 20;
-        const std::size_t adaptive = adaptive_uv_budget_doubles(reserve, gpu_bs_clean_free_bytes());
+        const std::size_t adaptive = adaptive_uv_budget_doubles(reserve, mem_device_baseline());
         if (adaptive > static_cast<std::size_t>(b))
             b = static_cast<long>(adaptive);
     }
     if (tight) {
         const std::size_t need = reserve * sizeof(double) + (std::size_t{2} << 30);
-        const std::size_t free_b = gpu_free_vram_bytes();
+        const std::size_t free_b = mem_device_free();
         const long fit = free_b > need ? static_cast<long>((free_b - need) / 2 / sizeof(double)) : 0;
         b = std::max(16L << 20, std::min(b, fit));
     }

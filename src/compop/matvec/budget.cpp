@@ -6,6 +6,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/residency.hpp"
@@ -17,12 +18,12 @@ namespace compop {
 
 MatvecMemory matvec_memory(bool tight) {
     MatvecMemory m;
-    m.clean_free = gpu_bs_clean_free_bytes();
-    m.free_now = tight ? gpu_free_vram_bytes() : 0;
+    m.clean_free = mem_device_baseline();
+    m.free_now = tight ? mem_device_free() : 0;
     m.external = gpu_bs_external_resident_bytes();
     m.ab_region = compop_ab_region_bytes();
     if (GpuBondCtx* st = compop_park_stash_get();
-        st && compop_cfg().stash_park != 0 && st->resident_bytes() > 0 && compop_park_fits(st->resident_bytes()))
+        st && compop_cfg().stash_park != 0 && st->resident_bytes() > 0 && mem_park_fits(st->resident_bytes()))
         m.stash = st->resident_bytes();
     m.cd = cd_region_fate();
     m.cd_streamed = compop_cd_stream_active();
@@ -198,7 +199,7 @@ PlanBudget plan_budget(const OperandCensus& c,
     const std::size_t clean = m.clean_free;
     b.persist = [up_doubles, dav_reserve, ext, clean, tight](const MatvecPlan& p) -> long {
         long persist = 0;
-        const std::size_t cf = (tight ? gpu_free_vram_bytes() : clean) / sizeof(double);
+        const std::size_t cf = (tight ? mem_device_free() : clean) / sizeof(double);
         if (cf) {
             const std::size_t usable = cf - cf / 8;
             const std::size_t need = up_doubles + dav_reserve + static_cast<std::size_t>(p.total_psi) + p.total_sig

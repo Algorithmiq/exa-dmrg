@@ -15,6 +15,7 @@
 #include "compop/backend/memory.hpp"
 #include "compop/comm/gpu_layout.hpp" // the device a rank takes when the caller chose none
 #include "compop/memory/capacity.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/memory/report.hpp"
 #include "compop/store/block_pager.hpp" // ooc_scratch_root — the capacity probe's scratch
 #include "compop/sweep/caps.hpp"
@@ -277,8 +278,8 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
         probe.unified = use_gpu && gpu_integrated();
         probe.numa_sharing = [](unsigned long long mask) { return compop_node_ranks_sharing(mask); };
         const Capacity cap = capacity_reduce(capacity_local(probe,
-                                                            use_gpu ? gpu_total_vram_bytes() : 0,
-                                                            use_gpu ? gpu_free_vram_bytes() : 0,
+                                                            use_gpu ? mem_device_total() : 0,
+                                                            use_gpu ? mem_device_free() : 0,
                                                             mem_ledger_total(MemKind::Device).now));
         env->mem.set_capacity(cap);
         env->mem.set_host_base(static_cast<std::size_t>(rss_vmrss_mb() * 1048576.0));

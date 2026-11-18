@@ -39,6 +39,13 @@ std::size_t gpu_free_vram_bytes();
 std::size_t gpu_total_vram_bytes(); // total device memory (bytes), 0 without CUDA (stash-gate bound)
 // The device shares its memory with the host (an integrated or unified-memory device).
 bool gpu_integrated();
+// The baseline free device memory, measured at the first call of the process (0 without a
+// device), and the same once a first call has measured it, else 0 (measures nothing).
+std::size_t gpu_bs_clean_free_bytes();
+std::size_t gpu_bs_clean_free_known();
+// Whether `bytes` of a parked device buffer fit the host memory free now (half of MemAvailable over
+// the ranks of the host).
+bool compop_park_fits(std::size_t bytes);
 
 // Dense symmetric eigensolve on the device (cusolverDnDsyevd): ascending eigenvalues in w[n],
 // eigenvectors as COLUMNS of the column-major v[n*n] (the CPU eigh's LAPACK convention). `a` is

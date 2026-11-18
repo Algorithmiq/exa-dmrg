@@ -27,6 +27,7 @@
 #include "compop/comm/mpi.hpp"     // compop_pair_owner / allgather — distributed-grow A/B replication
 #include "compop/comm/mpi_ops.hpp" // compop_allreduce_bsops — S/H partial completion
 #include "compop/core/site.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/store/serialize.hpp" // write_bsop/read_bsop — the A/B allgather wire format
 #include "compop/util/config.hpp"
@@ -890,7 +891,7 @@ bool compop_cd_prepare(const RenormBlock* L,
     const bool may_stream = mode != 0 && compop_mpi().size > 1;
     if (may_stream) {
         CdLayout lay = cd_layout(L, R);
-        const bool big = lay.cre_tot * sizeof(double) * 8 >= gpu_total_vram_bytes();
+        const bool big = lay.cre_tot * sizeof(double) * 8 >= mem_device_total();
         if (mode == 1 || big) {
             g_cds.lay = std::move(lay);
             g_cds.active = true;

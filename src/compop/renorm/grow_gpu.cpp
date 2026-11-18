@@ -1,6 +1,7 @@
 // Device-resident GPU grow: the fused form+project executor (form_and_project_facs_gpu) behind the entry
 // points form_project_all_sys/env_gpu (renorm_block.cpp) and form_project_facs_gpu (the SU(2) grow).
 #include "compop/memory/run_memory.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/util/run_context.hpp"
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
@@ -176,7 +177,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         // Slab budget: the configured comp-S slab, capped so the ping-pong pair stays within half
         // the clean-free baseline (the same rule the forming slabs use).
         long budget = static_cast<long>(compop_comps_slab_doubles());
-        if (const std::size_t cf = gpu_bs_clean_free_bytes())
+        if (const std::size_t cf = mem_device_baseline())
             budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
         if (const RunContext* run = current_run())
             if (const BondBudget* plan = run->mem.bond_plan())
@@ -814,7 +815,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         // stash at the remainder. At large bond dimension the d_op dominates VRAM ⇒ the cap collapses ⇒ the
         // stash is skipped (uploads instead) ⇒ the stash NEVER crowds the matvec into an OOM. So the
         // resident stash (the only extra VRAM this adds) backs off exactly when memory is tight.
-        if (const std::size_t total_d = gpu_total_vram_bytes() / sizeof(double)) {
+        if (const std::size_t total_d = mem_device_total() / sizeof(double)) {
             const std::size_t reserve_d = gpu_bs_dop_slot_doubles() + (128u << 20); // max d_op + ~1GB U/V floor
             const std::size_t safe = total_d > reserve_d ? total_d - reserve_d : 0;
             STASH_BUDGET = std::min(STASH_BUDGET, safe);

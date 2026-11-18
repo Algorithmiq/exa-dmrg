@@ -3,6 +3,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/blocksparse.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 
@@ -71,7 +72,7 @@ CdRegionFate cd_region_fate() {
     CdRegionFate f;
     f.bytes = compop_mpi().size > 1 && compop_cfg().cd_release != 0 ? compop_cd_region_bytes() : 0;
     f.forced = compop_cfg().cd_release == 1;
-    f.by_size = f.bytes * 8 >= gpu_total_vram_bytes();
+    f.by_size = f.bytes * 8 >= mem_device_total();
     return f;
 }
 

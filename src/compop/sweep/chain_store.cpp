@@ -1,4 +1,5 @@
 #include "compop/memory/run_memory.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/util/run_context.hpp"
 #include "compop/sweep/chain_store.hpp"
 
@@ -15,7 +16,7 @@
 #include "compop/backend/memory.hpp" // MemTag
 #include "compop/comm/mpi.hpp"
 #include "compop/dist/distribution.hpp"
-#include "compop/matvec/executor.hpp" // gpu_bs_clean_free_bytes, gpu_bs_dop_slot_doubles
+#include "compop/matvec/executor.hpp" // gpu_bs_dop_slot_doubles
 #include "compop/store/serialize.hpp" // write/read_dotblockvec — the warm starts rank 0 hands to the others
 #include "compop/util/cprof.hpp"
 
@@ -345,7 +346,7 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
                 total += ab_owned_doubles(*w[s]);
         // The grow stash's reserve: the matvec's retained d_op slot + a U/V floor. When the
         // window would eat into that, this bond runs the host path -- correct either way.
-        const std::size_t freeB = gpu_bs_clean_free_bytes();
+        const std::size_t freeB = mem_device_baseline();
         const std::size_t need = (total + gpu_bs_dop_slot_doubles() + (std::size_t{128} << 20)) * sizeof(double);
         if (total == 0 || freeB == 0 || need > freeB)
             dev = false;

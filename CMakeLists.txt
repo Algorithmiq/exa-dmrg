@@ -99,6 +99,7 @@ add_library(compop STATIC
   src/compop/memory/extrapolate.cpp
   src/compop/memory/forecast.cpp
   src/compop/memory/planner.cpp
+  src/compop/memory/query.cpp
   src/compop/memory/report.cpp
   src/compop/memory/run_memory.cpp
   src/compop/renorm/estimate.cpp

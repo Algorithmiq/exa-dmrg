@@ -17,6 +17,7 @@
 #include "compop/core/blockvec.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/core/site.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/cprof.hpp"
 #include "element_internal.hpp"
@@ -557,7 +558,7 @@ bool rdm_groups_device(bool device,
                        std::vector<double>& dval) {
     if (!device || groups.empty())
         return false;
-    if (gpu_total_vram_bytes() == 0)
+    if (mem_device_total() == 0)
         return false; // no CUDA device in this build or on this host
     CProfScope _rd("measure/rdm-device");
 
@@ -606,7 +607,7 @@ bool rdm_groups_device(bool device,
     std::size_t need = 0;
     for (const int n : upsz)
         need += static_cast<std::size_t>(n);
-    const std::size_t free_b = gpu_free_vram_bytes();
+    const std::size_t free_b = mem_device_free();
     const std::size_t budget = batch_mb > 0
                                    ? static_cast<std::size_t>(batch_mb) << 20
                                    : std::max<std::size_t>(64u << 20, std::min<std::size_t>(1u << 30, free_b / 4));

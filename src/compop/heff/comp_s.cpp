@@ -1,6 +1,7 @@
 // Device forming of the matvec's complementary S: the reduce-only factor builders and the Δq device-region
 // reduce with its slab pipeline, plus the forming counters of the profile.
 #include "compop/memory/run_memory.hpp"
+#include "compop/memory/query.hpp"
 #include "compop/util/run_context.hpp"
 #include "compop/algebra/dotblocks.hpp"
 
@@ -28,7 +29,6 @@
 #include "compop/core/site.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/heff/forming_internal.hpp"
-#include "compop/matvec/executor.hpp" // gpu_bs_clean_free_bytes
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
@@ -489,7 +489,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // The pipeline holds TWO slab buffers (ping-pong): cap the slab so both together stay within
     // half the clean-free baseline -- on a large card the configured budget wins, on a small one
     // the slabs shrink instead of the two slots overrunning VRAM.
-    if (const std::size_t cf = gpu_bs_clean_free_bytes())
+    if (const std::size_t cf = mem_device_baseline())
         budget = std::min(budget, static_cast<long>(cf / sizeof(double) / 4));
     if (const RunContext* run = current_run())
         if (const BondBudget* plan = run->mem.bond_plan())
@@ -787,7 +787,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         const std::size_t budget =
             compop_cfg().comps_residual_budget_doubles > 0
                 ? static_cast<std::size_t>(compop_cfg().comps_residual_budget_doubles)
-                : std::max<std::size_t>(gpu_free_vram_bytes() / 4, std::size_t{256} << 20) / sizeof(double);
+                : std::max<std::size_t>(mem_device_free() / 4, std::size_t{256} << 20) / sizeof(double);
         std::vector<SContrib> piece;
         std::unordered_set<const BlockSparseOp*> seen;
         std::size_t used = 0, total = 0;

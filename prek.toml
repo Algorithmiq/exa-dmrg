@@ -67,4 +67,5 @@ hooks = [
 repo = "local"
 hooks = [
     { id = "gpu-code-in-backend", name = "vendor GPU code only in src/compop/backend/gpu", language = "pygrep", entry = "\\b(cuda|cublas|cusolver|nccl|hip|hipblas|hipsolver)[A-Z]\\w*\\(|#include\\s*[<\"](cuda|cublas|cusolver|nccl|hip|rccl)", files = "^(src|include)/compop/", exclude = "^src/compop/backend/gpu/" },
+    { id = "memory-queries-in-memory", name = "free and total memory queried only in src/compop/memory and backend", language = "pygrep", entry = "\\b(gpu_free_vram_bytes|gpu_total_vram_bytes|gpu_bs_clean_free_bytes|gpu_bs_clean_free_known|compop_park_fits|rss_mem_available_mb|rss_mem_total_mb)\\s*\\(|\\bsysconf\\s*\\(\\s*_SC_(PHYS|AVPHYS)_PAGES", files = "^src/compop/.*\\.(cpp|cu)$", exclude = "^src/compop/(memory|backend)/|^src/compop/util/rssmark\\.cpp$" },
 ]
