@@ -751,6 +751,28 @@ std::size_t compop_cd_region_doubles(const RenormBlock* L, const RenormBlock* R)
     return cd_layout(L, R).cre_tot;
 }
 
+BlockShape block_shape(const RenormBlock& X, char side) {
+    BlockShape s;
+    s.side = side;
+    s.orbs = X.e.orbs;
+    s.secs = X.secs;
+    std::size_t allowed = 0, held = 0;
+    for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
+        for (int sp = 0; sp < n_one_channels(); ++sp) {
+            const OpSymSet sym = sym_cre(sp);
+            for (const SecRange& bra : X.secs)
+                for (const SecRange& ket : X.secs)
+                    if (bra.len && ket.len && sym_allows(sym, bra.q, ket.q))
+                        ++allowed;
+            const BlockSparseOp& op = X.cre[a][static_cast<std::size_t>(sp)];
+            for (int x = 0; x < op.nblocks(); ++x)
+                if (op.brows(x) && op.bcols(x))
+                    ++held;
+        }
+    s.fill = allowed ? static_cast<double>(held) / static_cast<double>(allowed) : 1.0;
+    return s;
+}
+
 void compop_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBondCtx& cd) {
     compop_cd_stream_end();
     // Phase marks. A collective's wall time mixes wire time with the wait for the latest rank, and

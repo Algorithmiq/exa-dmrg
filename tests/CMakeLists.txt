@@ -493,6 +493,12 @@ add_executable(test_mem_capacity test_mem_capacity.cpp)
 target_link_libraries(test_mem_capacity PRIVATE compop)
 add_test(NAME mem_capacity COMMAND test_mem_capacity)
 
+# Block shapes of a short run's blocks.
+add_executable(test_mem_estimate test_mem_estimate.cpp)
+target_link_libraries(test_mem_estimate PRIVATE compop)
+add_test(NAME mem_estimate COMMAND test_mem_estimate ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(mem_estimate PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
 # A test's PYTHONPATH extends the one CMake was configured under instead of replacing it:
 # module-based installations (Lmod/EasyBuild) provide numpy, scipy and mpi4py only through
 # PYTHONPATH.

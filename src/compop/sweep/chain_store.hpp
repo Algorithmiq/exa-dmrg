@@ -59,6 +59,8 @@ public:
     void free_l(int i);
     void free_r(int i);
     void drop(char side, int i);
+    // The shape of L[i] / R[i] when it was last saved (empty before): it outlives a paged-out copy.
+    const BlockShape& shape(char side, int i) const;
 
     // The isometries: save_free_* persists the one that produced L[b] / R[b] and frees it in memory;
     // load_* reads a fresh copy (an empty one when it was never built, e.g. the untruncated edge).
@@ -120,6 +122,7 @@ private:
     bool use_ooc_, ab_off_, ab_device_, prof_;
     SweepTimers& tim_;
     bool sweep_phase_ = false;
+    std::vector<BlockShape> shape_l_, shape_r_;
     GpuBondCtx ab_ctx_;
     int ab_win_r_ = -100;
 };

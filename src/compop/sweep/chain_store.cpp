@@ -36,7 +36,9 @@ ChainStore::ChainStore(int K, const RunOptions& opts, bool root, bool prof, Swee
       ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0),
       ab_device_(ab_off_ && compop_cd_device_mode()),
       prof_(prof),
-      tim_(tim) {
+      tim_(tim),
+      shape_l_(K),
+      shape_r_(K) {
     if (use_ooc_) {
         if (adopt) {
             pager = std::move(adopt->pager);
@@ -91,6 +93,12 @@ void ChainStore::adopt_chains(RetainedState& keep, bool trial, bool sys) {
     }
     if (!sys)
         CenvBc = std::move(keep.CenvBc);
+    for (int i = 0; i < K_; ++i) {
+        if (Lblk[i].dim() > 0)
+            shape_l_[i] = block_shape(Lblk[i], 'L');
+        if (Rblk[i].dim() > 0)
+            shape_r_[i] = block_shape(Rblk[i], 'R');
+    }
 }
 
 void ChainStore::adopt_warm(RetainedState& keep) {
@@ -113,13 +121,19 @@ RenormBlock& ChainStore::ensure_r(int i) {
 }
 
 void ChainStore::save_l(int i) {
+    shape_l_[i] = block_shape(Lblk[i], 'L');
     if (use_ooc_)
         ooc->save('L', i, Lblk[i]);
 }
 
 void ChainStore::save_r(int i) {
+    shape_r_[i] = block_shape(Rblk[i], 'R');
     if (use_ooc_)
         ooc->save('R', i, Rblk[i]);
+}
+
+const BlockShape& ChainStore::shape(char side, int i) const {
+    return (side == 'L' ? shape_l_ : shape_r_)[static_cast<std::size_t>(i)];
 }
 
 void ChainStore::free_l(int i) {

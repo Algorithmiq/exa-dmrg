@@ -12,6 +12,7 @@
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/decimate/renorm_bs.hpp" // BlockC (block-sparse truncation matrix) for grow_renorm_bs
+#include "compop/memory/shape.hpp"
 
 // Core operator layer of the complementary-operator ("compop") engine: the explicit small-block
 // operator algebra (dense 4^m Fock space — the exact reference the whole engine is unit-tested
@@ -264,6 +265,10 @@ struct RenormBlock {
         S.setbasis(secs, e.dim, OpKind::S);
     }
 };
+
+// The shape of block X on `side` (memory/shape.hpp): its orbitals, its sectors and the share of
+// the allowed sector pairs its creation operators hold.
+BlockShape block_shape(const RenormBlock& X, char side);
 
 // Base-only (triangle) access to a stored two-index family (KY09 §III.A): the store keeps
 // only the canonical half (μ = 2·orb+spin; antisymmetric A/P: μ_i < μ_j; hermitian-paired B/Q:
