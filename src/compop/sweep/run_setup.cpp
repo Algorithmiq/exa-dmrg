@@ -32,8 +32,10 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     // 1-rank world is the serial case) and make rank 0's engine configuration
     // authoritative: the broadcast fields determine plan construction and FP
     // summation order, which must be IDENTICAL on every rank. gpu_device /
-    // scratch_dir / comm_f stay per-rank.
-    const Comm& comm = compop_mpi_set(opts_in.comm_f);
+    // scratch_dir / comm_f stay per-rank. Only the run's ranks take part; the
+    // communicator of the process outside its runs stays as it is.
+    const Comm& comm = compop_mpi_open(opts_in.comm_f);
+    env->comm_scope.emplace(comm);
     const bool root = comm.root();
     // An unknown COMPOP_* variable is an error on every rank together; DMRG_* variables, which no
     // longer configure the engine, are named once.
@@ -292,7 +294,8 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
             if (const std::string w = mem_capacity_warning(cap); !w.empty())
                 std::fprintf(stderr, "[mem-capacity] warning: %s\n", w.c_str());
     }
-    env->ctx.reset(new RunContext{env->opts.cfg, sym, env->dev, comm, env->coll, dist_1d(), env->mem, env->prof});
+    env->ctx.reset(
+        new RunContext{env->opts.cfg, sym, env->dev, comm, env->coll, dist_1d(), env->mem, env->prof, env->res});
     env->scope.emplace(*env->ctx, env->opts.cfg);
     return env;
 }

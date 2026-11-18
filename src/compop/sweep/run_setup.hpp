@@ -12,6 +12,7 @@
 #include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/memory/run_memory.hpp"
+#include "compop/store/residency.hpp"
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/noise.hpp"
 #include "compop/util/config.hpp"
@@ -22,19 +23,22 @@ namespace compop {
 
 // What make_run_context sets up for one run_dmrg call: the options with rank 0's broadcast fields,
 // the noise schedule, the device, the device collectives, the memory and the profiler, the
-// context over them and the scope that makes it the run in progress. The symmetry mode is the
+// context over them and the scope that makes it the run in progress; the run's communicator is
+// active from the start of the setup. The symmetry mode is the
 // run's until the object goes. Not movable: the context refers to the members.
 struct RunEnv {
     RunEnv() = default;
     RunEnv(const RunEnv&) = delete;
     RunEnv& operator=(const RunEnv&) = delete;
 
+    std::optional<CommScope> comm_scope; // the run's communicator while the run is set up
     RunOptions opts;
     std::optional<NoiseSchedule> noise;
     Device dev;
     DeviceColl coll;
     RunMemory mem;
     Profiler prof;
+    Residency res;
     std::optional<SymModeScope> sym_scope;
     std::unique_ptr<RunContext> ctx;
     std::optional<RunScope> scope;

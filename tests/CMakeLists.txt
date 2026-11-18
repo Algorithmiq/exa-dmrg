@@ -840,6 +840,15 @@ foreach(np 2 3)
   set_tests_properties(mps_dets_mpi${np} PROPERTIES ENVIRONMENT "${COMPOP_MPI_ENV}"
                        SKIP_REGULAR_EXPRESSION "SKIP:")
 endforeach()
+# comm_self_mpi2 — rank 0 alone runs a session on COMM_SELF between two uses of a session on all
+# ranks; the world session must not notice (the communicator, its topology, owner table and device
+# communicators belong to the run, not to the process).
+add_test(NAME comm_self_mpi2
+         COMMAND ${COMPOP_MPI_GATE} --np 2 --timeout 300 --
+                 ${Python_EXECUTABLE} -u ${CMAKE_CURRENT_SOURCE_DIR}/python/comm_self_mpi.py)
+set_tests_properties(comm_self_mpi2 PROPERTIES
+    ENVIRONMENT "${COMPOP_MPI_ENV};PYTHONPATH=$<TARGET_FILE_DIR:_compop>${TEST_PYTHONPATH_TAIL}"
+    SKIP_REGULAR_EXPRESSION "SKIP:")
 # A rank that owns no P/Q outputs, on one card. At np=6 rank 0 owns none of H4's right-edge P/Q
 # outputs and must still take part in the forming the other ranks run; skipping it ends in
 # MPI_ERR_TRUNCATE or a hang.

@@ -626,15 +626,12 @@ bool compop_cd_device_mode() {
 // are registered — every GpuBondCtx chain resolves them as its last resort, so the matvec plan and
 // the grow executor read the region while the host stores stay stubs for good. alloc_resident
 // re-zeroes the region and clears the registry, so one call per bond covers both blocks.
-namespace {
-bool g_cd_pending = false;
-} // namespace
 void compop_hydrate_cd_wait() {
-    if (!g_cd_pending)
+    if (!compop_residency().cd_pending)
         return;
     CProfScope _w("bond/hydrate_cd-wait");
     gpu_cd_allreduce_end();
-    g_cd_pending = false;
+    compop_residency().cd_pending = false;
 }
 // Each block is downloaded into its true dimensions; a key registered transposed (des on its cre
 // slot) arrives transposed and is transposed back on the host.
@@ -690,7 +687,6 @@ BlockSparseOp compop_ctx_fetch_host(const BlockSparseOp& stub, const GpuBondCtx&
         [&ctx](const OperandHandle& h, bool* tr) { return ctx.device(h, tr); },
         "compop_ctx_fetch_host: operator block is not in the device context");
 }
-namespace {
 // One bond's cre/des region layout (rank-uniform: stub dims are the true dims). CRE SLOTS FIRST,
 // then the des slots in the same order: only the cre half carries values into the collective (the
 // des half is derived from it), so the region sum runs over the prefix and half the wire disappears.
@@ -710,6 +706,7 @@ struct CdLayout {
     std::vector<CdFill> fills; // this rank's owned cre slots
     std::size_t cre_tot = 0;   // the region holds cre only
 };
+namespace {
 // The region holds cre only, and each des key is registered on its cre slot as the transpose: des =
 // creᵀ is the grow's own invariant, and both executors XOR their per-operand transpose flag for a
 // slot registered this way, so no consumer changes.
@@ -885,7 +882,7 @@ void compop_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBon
     // is called ahead of it, so the P/Q forming in between is what the transfer hides behind.
     {
         CProfScope _r("cd/reduce");
-        g_cd_pending = gpu_cd_allreduce_begin(base, tot);
+        compop_residency().cd_pending = gpu_cd_allreduce_begin(base, tot);
     }
     if (cd_prof && compop_mpi().rank == 0)
         std::fprintf(stderr, "    [cd] fill %zu slots / %.2f MB\n", fills.size(), fill_n * 8 / 1048576.0);
@@ -930,22 +927,35 @@ void compop_hydrate_cd_device(const RenormBlock* A, const RenormBlock* B, GpuBon
 // while the executor copies its term operands and runs its forming from each slice. The grow reads
 // only the cre its own new pairs need (and the owned ones): those land in a small per-rank need
 // region, which the grow resolves like the full region.
-namespace {
-struct CdStream {
+struct CdStreamState {
     bool active = false; // the layout is kept and the bond's matvec streams it
     bool served = false; // the stream ran for this bond: the grow reads the need region
     CdLayout lay;
     std::unordered_map<OperandId, std::size_t, OperandIdHash> slot_of; // key → index into lay.reg
     std::vector<std::size_t> need;                                     // indices into lay.reg (cre and des keys)
 };
-CdStream g_cds;
+
+Residency::Residency() : cds(std::make_unique<CdStreamState>()) {}
+Residency::~Residency() = default;
+
+Residency& compop_residency() {
+    if (const RunContext* run = current_run())
+        return run->res;
+    static Residency process;
+    return process;
+}
+
+namespace {
+CdStreamState& cds() {
+    return *compop_residency().cds;
+}
 
 // The layout slot of h (-1: none; a row slice and an anonymous handle have none).
 long cds_slot(const OperandHandle& h) {
     if (!h.id.named() || h.off != 0)
         return -1;
-    const auto it = g_cds.slot_of.find(h.id);
-    return it == g_cds.slot_of.end() ? -1 : static_cast<long>(it->second);
+    const auto it = cds().slot_of.find(h.id);
+    return it == cds().slot_of.end() ? -1 : static_cast<long>(it->second);
 }
 } // namespace
 
@@ -961,11 +971,11 @@ bool compop_cd_prepare(const RenormBlock* L,
         CdLayout lay = cd_layout(L, R);
         const bool big = lay.cre_tot * sizeof(double) * 8 >= mem_device_total();
         if (mode == 1 || big) {
-            g_cds.lay = std::move(lay);
-            g_cds.active = true;
-            for (std::size_t k = 0; k < g_cds.lay.reg.size(); ++k)
-                if (g_cds.lay.reg[k].id.named())
-                    g_cds.slot_of.emplace(g_cds.lay.reg[k].id, k);
+            cds().lay = std::move(lay);
+            cds().active = true;
+            for (std::size_t k = 0; k < cds().lay.reg.size(); ++k)
+                if (cds().lay.reg[k].id.named())
+                    cds().slot_of.emplace(cds().lay.reg[k].id, k);
             // The grow's need set: X's owned cre/des and those of every pair (i,p) this rank owns.
             if (grow_src && grow_site >= 0) {
                 const RenormBlock& X = *grow_src;
@@ -982,7 +992,7 @@ bool compop_cd_prepare(const RenormBlock* L,
                             for (int x = 0; x < op.nblocks(); ++x) {
                                 const long k = cds_slot(operand_handle(op, x));
                                 if (k >= 0)
-                                    g_cds.need.push_back(static_cast<std::size_t>(k));
+                                    cds().need.push_back(static_cast<std::size_t>(k));
                             }
                         };
                         take(X.cre[a][sp]);
@@ -999,31 +1009,31 @@ bool compop_cd_prepare(const RenormBlock* L,
 }
 
 bool compop_cd_stream_active() {
-    return g_cds.active;
+    return cds().active;
 }
 std::size_t compop_cd_stream_reserve_bytes() {
-    if (!g_cds.active)
+    if (!cds().active)
         return 0;
     std::size_t need = 0;
     std::unordered_set<std::size_t> seen;
-    for (std::size_t k : g_cds.need)
-        if (seen.insert(g_cds.lay.reg[k].off).second)
-            need += g_cds.lay.reg[k].n;
+    for (std::size_t k : cds().need)
+        if (seen.insert(cds().lay.reg[k].off).second)
+            need += cds().lay.reg[k].n;
     const std::size_t slice =
-        std::min(g_cds.lay.cre_tot, static_cast<std::size_t>(std::max(1L, compop_cfg().cd_stream_slice)));
+        std::min(cds().lay.cre_tot, static_cast<std::size_t>(std::max(1L, compop_cfg().cd_stream_slice)));
     return (slice + need) * sizeof(double);
 }
 bool compop_cd_stream_served() {
-    return g_cds.served;
+    return cds().served;
 }
 
 bool compop_cd_stream_slot(const OperandHandle& h, std::size_t* off, std::size_t* n, bool* transposed) {
-    if (!g_cds.active)
+    if (!cds().active)
         return false;
     const long k = cds_slot(h);
     if (k < 0)
         return false;
-    const CdSlot& sl = g_cds.lay.reg[static_cast<std::size_t>(k)];
+    const CdSlot& sl = cds().lay.reg[static_cast<std::size_t>(k)];
     if (off)
         *off = sl.off;
     if (n)
@@ -1035,22 +1045,22 @@ bool compop_cd_stream_slot(const OperandHandle& h, std::size_t* off, std::size_t
 
 void compop_cd_stream_run(std::size_t budget,
                           const std::function<void(const double*, std::size_t, std::size_t)>& visit) {
-    if (!g_cds.active)
+    if (!cds().active)
         return;
     CProfScope _s("cd/stream");
-    const CdLayout& lay = g_cds.lay;
+    const CdLayout& lay = cds().lay;
     // The need region: one slot per distinct cre slot, the des keys on it transposed.
     GpuBondCtx* cd = compop_cd_ctx_get();
     std::map<std::size_t, std::array<std::size_t, 2>> need_off; // cre-prefix offset → {need offset, length}
     std::size_t need_tot = 0;
-    for (std::size_t k : g_cds.need) {
+    for (std::size_t k : cds().need) {
         const CdSlot& sl = lay.reg[k];
         if (need_off.emplace(sl.off, std::array<std::size_t, 2>{need_tot, sl.n}).second)
             need_tot += sl.n;
     }
     if (cd) {
         cd->alloc_resident(need_tot);
-        for (std::size_t k : g_cds.need) {
+        for (std::size_t k : cds().need) {
             const CdSlot& sl = lay.reg[k];
             if (!sl.is_des)
                 cd->register_resident(sl.id, need_off.at(sl.off)[0], sl.adj);
@@ -1086,15 +1096,15 @@ void compop_cd_stream_run(std::size_t budget,
         visit(dev, lo, hi);
     }
     gpu_region_scratch_trim(0);
-    g_cds.active = false;
-    g_cds.served = true;
+    cds().active = false;
+    cds().served = true;
 }
 
 void compop_cd_stream_full(GpuBondCtx& cd) {
-    if (!g_cds.active)
+    if (!cds().active)
         return;
     // Same layout, the whole union at once (a rolling forming reads its sources every apply).
-    const CdLayout& lay = g_cds.lay;
+    const CdLayout& lay = cds().lay;
     cd.alloc_resident(lay.cre_tot);
     double* base = cd.resident_base();
     for (const CdFill& f : lay.fills)
@@ -1110,7 +1120,7 @@ void compop_cd_stream_full(GpuBondCtx& cd) {
 }
 
 void compop_cd_stream_end() {
-    g_cds = CdStream{};
+    cds() = CdStreamState{};
 }
 
 // Close a hydration window: foreign values fall back to NaN (audit) and stubs (distribution), so

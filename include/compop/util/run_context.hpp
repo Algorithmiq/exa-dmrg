@@ -14,6 +14,7 @@ struct DeviceColl;
 class Distribution;
 class RunMemory;
 class Profiler;
+struct Residency;
 
 // Built for each run_dmrg call (make_run_context, src/compop/sweep/run_setup.hpp). Every member is
 // the same on every rank except where it names this rank's own share: the device index, the
@@ -27,6 +28,7 @@ struct RunContext {
     const Distribution& dist; // the owner maps and the completions
     RunMemory& mem;           // capacities, ledger phases and the bond's forecast
     Profiler& prof;           // verbosity, timers and the figures of the summaries
+    Residency& res;           // the run's device residency (regions, streamed layout, parked source)
 };
 
 // The run in progress, nullptr outside a run. compop_cfg(), compop_mpi() and dist_1d() forward to

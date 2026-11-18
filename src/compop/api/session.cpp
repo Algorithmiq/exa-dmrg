@@ -134,6 +134,7 @@ Session::Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared)
 }
 
 void Session::init_order() {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     opts_.site_order.clear();
     order_.clear();
     order_fixed_ = true;
@@ -158,6 +159,7 @@ void Session::init_order() {
 }
 
 void Session::set_order(std::vector<int> order) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     long long n = static_cast<long long>(order.size());
     compop_bcast_bytes(&n, sizeof n);
     order.resize(static_cast<std::size_t>(n));
@@ -186,6 +188,7 @@ const std::vector<int>& Session::order() const {
 }
 
 void Session::resolve_order(int max_bond, int warmup_bond, std::vector<double> noise) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (order_fixed_)
         return;
     agree_on([&] {
@@ -223,7 +226,8 @@ double Session::compute(int max_bond,
                         double e_conv,
                         std::vector<double> noise,
                         int e_conv_min_sweeps) {
-    cleanup(); // at most ONE retained MPS — drop the previous state (and its scratch) first
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
+    cleanup();                         // at most ONE retained MPS — drop the previous state (and its scratch) first
     resolve_order(max_bond, warmup_bond, noise);
     RunOptions o = opts_;
     o.warmup_bond = warmup_bond;
@@ -234,6 +238,7 @@ double Session::compute(int max_bond,
 }
 
 double Session::project(int max_bond, int n_sweeps, double e_conv, std::vector<double> noise, int e_conv_min_sweeps) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     agree_on([&] {
         if (!st_.valid() || st_.psi.empty())
             throw std::runtime_error("Session: no retained MPS — call compute() first");
@@ -262,6 +267,7 @@ double Session::restart(FCIDUMP fd,
                         double e_conv,
                         std::vector<double> noise,
                         int e_conv_min_sweeps) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     agree_on([&] {
         if (!st_.valid())
             throw std::runtime_error("Session: no retained MPS — call compute() first");
@@ -302,12 +308,14 @@ double Session::restart(FCIDUMP fd,
 }
 
 state::Mps Session::export_isometries() const {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (!st_.valid())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     return state::from_retained(st_, order_, state::Part::Chain);
 }
 
 state::Mps Session::export_state() const {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (!st_.valid() || st_.psi.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     state::Mps m = state::from_retained(st_, order_, state::Part::State);
@@ -316,6 +324,7 @@ state::Mps Session::export_state() const {
 }
 
 MpsChain Session::chain(int root) const {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (!st_.valid() || st_.psi.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     if (root < 0 || root >= st_.psi.nroots())
@@ -346,6 +355,7 @@ MpsChain Session::chain(int root) const {
 }
 
 double Session::overlap(const MpsChain& a, const MpsChain& b, int gpu) const {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const bool use_gpu = gpu < 0 ? opts_.gpu : gpu != 0;
     // The device the run would pick, for a session that has not run yet (see run_dmrg).
     const int device = opts_.gpu_device == kGpuDeviceAuto ? compop_local_gpu_device() : opts_.gpu_device;
@@ -360,6 +370,7 @@ double Session::trial_mps(const state::Mps& chain,
                           double e_conv,
                           double tol,
                           std::vector<double> noise) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const int K = fd_.norb;
     const SymMode labels = opts_.sym == SymMode::SU2 ? SymMode::SU2 : SymMode::U1;
     const auto bad = [](const std::string& m) { throw std::runtime_error("Session: " + m); };
@@ -422,6 +433,7 @@ double Session::trial_start(std::vector<BlockC> chain,
                             int n_sweeps,
                             double e_conv,
                             std::vector<double> noise) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const int K = fd_.norb;
     cleanup(); // at most ONE retained MPS, exactly as compute() does
     st_.K = K;
@@ -457,6 +469,7 @@ double Session::trial_start(std::vector<BlockC> chain,
 }
 
 void Session::save_isometries(const std::string& dir) const {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (!st_.valid())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     Checkpointer::save_retained(dir, st_, order_, comm_);
@@ -467,6 +480,7 @@ double Session::trial_isometries(const std::string& dir,
                                  int n_sweeps,
                                  double e_conv,
                                  std::vector<double> noise) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const int K = fd_.norb;
     const SymMode labels = opts_.sym == SymMode::SU2 ? SymMode::SU2 : SymMode::U1;
     state::Mps chain;
@@ -529,6 +543,7 @@ double binary_entropy(double p) {
 } // namespace
 
 void Session::measurement_sweep(bool want_rdm, bool want_mi) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (!st_.valid() || st_.psi.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     // One warm resume sweep that ends FORWARD: a forward-retained state resumes backward first
@@ -584,6 +599,7 @@ void Session::measurement_sweep(bool want_rdm, bool want_mi) {
 }
 
 std::vector<double> Session::mutual_information(bool spin_orbital) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const int K = st_.K;
     auto d2 = [&](const std::vector<double>& g, int p, int q, int r, int s) {
         return g[((static_cast<std::size_t>(p) * K + q) * K + r) * K + s];
@@ -648,6 +664,7 @@ std::vector<double> Session::mutual_information(bool spin_orbital) {
 }
 
 double Session::run(int max_bond, int n_sweeps, const RunOptions& o) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     const RunResult r = run_dmrg(fd_, n_elec_, two_sz_, max_bond, n_sweeps, o, &st_);
     dw_ = r.discarded; // the final sweep's max — pairs with the energy for extrapolation
     energies_ = r.energies;
@@ -662,7 +679,8 @@ bool Session::can_restart(const RetainedKey& want) const {
 }
 
 void Session::cleanup() {
-    st_ = RetainedState(); // ooc drains, then the pager removes the scratch directory
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
+    st_ = RetainedState();             // ooc drains, then the pager removes the scratch directory
     measured_ = false;
     meas_ = Measurements();
     rdm_done_ = false;
@@ -684,16 +702,19 @@ double Session::measure_s2(int root) {
 }
 
 std::vector<double> Session::orbital_entropy() {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     ensure_measured();
     return meas_.orbital_entropy;
 }
 
 std::vector<double> Session::spin_orbital_entropy() {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     ensure_measured();
     return meas_.spin_orbital_entropy;
 }
 
 void Session::ensure_measured() {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (measured_)
         return;
     // Refresh every already-cached pass in the same sweep so all results describe one state.
@@ -701,6 +722,7 @@ void Session::ensure_measured() {
 }
 
 void Session::ensure_rdm() {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     if (rdm_done_)
         return;
     // Multi-rank: NO store is ever completed or transferred. The element→bond assignment
@@ -713,6 +735,7 @@ void Session::ensure_rdm() {
 }
 
 const RdmResults& Session::rdms(int root) {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     ensure_rdm();
     if (root < 0 || root >= static_cast<int>(rdms_.size()))
         throw std::out_of_range("Session: no root " + std::to_string(root) + " (the state holds "
@@ -721,6 +744,7 @@ const RdmResults& Session::rdms(int root) {
 }
 
 const RdmResults& Session::sa_rdms() {
+    const CommScope comm_scope(comm_); // this session's communicator outside its runs
     ensure_rdm();
     if (rdms_.size() == 1)
         return rdms_[0];

@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -52,12 +53,24 @@ struct MpiCommTime {
 
 namespace {
 
-MPI_Comm g_comm = MPI_COMM_WORLD;
-Comm g_ctx;
-bool g_active = false;         // g_comm/g_ctx valid (set or lazily defaulted)
+// What the engine knows about one communicator: the handle, this rank and the size, the node
+// topology, the device-layout check, the NCCL verdict and the run's pair owner table.
+struct CommState {
+    MPI_Comm comm = MPI_COMM_NULL;
+    Comm ctx;
+    bool topo = false;
+    std::vector<int> leader_of; // rank → the lowest rank on its host
+    int local_rank = 0, local_size = 1;
+    bool layout_ok = false;     // compop_check_one_gpu_per_rank passed on this communicator
+    std::string nccl_skip;      // why the device collectives are not on NCCL ("" = they are)
+    bool node_directed = false; // compop_node_directed_ok
+    std::vector<int> pair_owner;
+};
+std::map<long, CommState> g_states; // by the communicator's Fortran handle
+long g_default = 0;                 // the communicator outside a run and a scope
+bool g_have_default = false;
+std::vector<long> g_scopes;    // CommScope stack
 bool g_we_initialized = false; // this library called MPI_Init → it must finalize
-std::string g_nccl_skip;       // why the device collectives are not on NCCL ("" = they are)
-bool g_node_directed = false;  // compop_node_directed_ok
 
 void finalize_if_ours() {
     int fin = 0;
@@ -79,43 +92,75 @@ void ensure_init() {
     }
 }
 
-void topo_reset();
-
-void activate(MPI_Comm c) {
+// The state of the communicator comm_f (< 0: MPI_COMM_WORLD), made on first use.
+CommState& state_of(long comm_f) {
+    if (comm_f >= 0) {
+        const auto it = g_states.find(comm_f);
+        if (it != g_states.end())
+            return it->second;
+    }
     ensure_init();
-    if (g_active && c != g_comm)
-        topo_reset(); // the node topology belongs to the communicator
-    g_comm = c;
-    MPI_Comm_rank(g_comm, &g_ctx.rank);
-    MPI_Comm_size(g_comm, &g_ctx.size);
-    g_active = true;
+    const long h = comm_f < 0 ? static_cast<long>(MPI_Comm_c2f(MPI_COMM_WORLD)) : comm_f;
+    CommState& st = g_states[h];
+    if (st.comm == MPI_COMM_NULL) {
+        st.comm = MPI_Comm_f2c(static_cast<MPI_Fint>(h));
+        MPI_Comm_rank(st.comm, &st.ctx.rank);
+        MPI_Comm_size(st.comm, &st.ctx.size);
+        st.ctx.handle = h;
+    }
+    return st;
 }
+
+// The communicator the calls of this thread run on: the run's, else the innermost scope's, else
+// the one selected for the process (MPI_COMM_WORLD unless compop_mpi_set chose another).
+CommState& cur() {
+    if (const RunContext* run = current_run())
+        return state_of(run->comm.handle);
+    if (!g_scopes.empty())
+        return state_of(g_scopes.back());
+    if (!g_have_default) {
+        g_default = state_of(-1).ctx.handle;
+        g_have_default = true;
+    }
+    return state_of(g_default);
+}
+MPI_Comm cc() {
+    return cur().comm;
+}
+
+void topo_init(CommState& st);
 
 } // namespace
 
 const Comm& compop_mpi() {
     if (const RunContext* run = current_run())
         return run->comm;
-    if (!g_active)
-        activate(MPI_COMM_WORLD);
-    return g_ctx;
+    return cur().ctx;
 }
 
-namespace {
-void topo_init();
-} // namespace
+const Comm& compop_mpi_open(long comm_f) {
+    CommState& st = state_of(comm_f);
+    // The topology query is collective: every rank of the communicator opens it here, so it runs
+    // here and never later under a rank-dependent condition.
+    topo_init(st);
+    return st.ctx;
+}
 
 const Comm& compop_mpi_set(long comm_f) {
-    ensure_init();
-    activate(comm_f < 0 ? MPI_COMM_WORLD : MPI_Comm_f2c(static_cast<MPI_Fint>(comm_f)));
-    // The topology query is collective: every rank sets the communicator here, so it runs here
-    // and never later under a rank-dependent condition.
-    topo_init();
-    return g_ctx;
+    const Comm& c = compop_mpi_open(comm_f);
+    g_default = c.handle;
+    g_have_default = true;
+    return c;
+}
+
+CommScope::CommScope(const Comm& c) {
+    g_scopes.push_back(c.handle);
+}
+CommScope::~CommScope() {
+    g_scopes.pop_back();
 }
 
 namespace {
-std::vector<int> g_pair_owner;
 
 // Greedy balanced pair map over M = 2·n_orb spin-orbitals and n ranks. A pair (mi ≤ mj) lies in
 // the left blocks [0, a) with a > mj and in the right blocks [b, M) with b ≤ mi. Each block keeps
@@ -206,11 +251,11 @@ std::vector<int> balanced_pair_owners(int n_orb, int n, double s_weight) {
 } // namespace
 
 const std::vector<int>& compop_pair_owner_table() {
-    return g_pair_owner;
+    return cur().pair_owner;
 }
 
 void compop_owner_map_setup(int n_orb, double s_weight) {
-    g_pair_owner.clear();
+    cur().pair_owner.clear();
     const int n = compop_mpi().size;
     if (n <= 1)
         return;
@@ -228,69 +273,59 @@ void compop_owner_map_setup(int n_orb, double s_weight) {
     compop_bcast_bytes(&len, sizeof len);
     t.resize(static_cast<std::size_t>(len));
     compop_bcast_bytes(t.data(), t.size() * sizeof(int));
-    g_pair_owner = std::move(t);
+    cur().pair_owner = std::move(t);
 }
 
 void compop_allreduce_sum(double* data, std::size_t n) {
     if (compop_mpi().size <= 1)
         return;
-    MpiCommTime _ct(__func__, n * sizeof(double), g_comm);
+    MpiCommTime _ct(__func__, n * sizeof(double), cc());
     const std::size_t CH = 1u << 30; // MPI counts are int — chunk far below INT_MAX
     for (std::size_t off = 0; off < n; off += CH) {
         const int cnt = static_cast<int>(std::min(CH, n - off));
-        MPI_Allreduce(MPI_IN_PLACE, data + off, cnt, MPI_DOUBLE, MPI_SUM, g_comm);
+        MPI_Allreduce(MPI_IN_PLACE, data + off, cnt, MPI_DOUBLE, MPI_SUM, cc());
     }
 }
 
 namespace {
-std::vector<int> g_leader_of; // rank → the lowest rank on its host
-int g_local_rank = 0, g_local_size = 1;
-bool g_topo = false;
-bool g_layout_ok = false; // compop_check_one_gpu_per_rank passed on this communicator
-void topo_reset() {
-    g_topo = false;
-    g_leader_of.clear();
-    g_local_rank = 0;
-    g_local_size = 1;
-    g_layout_ok = false;
-}
-void topo_init() {
-    if (g_topo)
+void topo_init(CommState& st) {
+    if (st.topo)
         return;
-    g_topo = true;
-    const int np = compop_mpi().size;
-    g_leader_of.assign(static_cast<std::size_t>(np), 0);
+    st.topo = true;
+    const int np = st.ctx.size;
+    st.leader_of.assign(static_cast<std::size_t>(np), 0);
     if (np <= 1)
         return;
     MPI_Comm local = MPI_COMM_NULL;
-    MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, compop_mpi().rank, MPI_INFO_NULL, &local);
-    MPI_Comm_rank(local, &g_local_rank);
-    MPI_Comm_size(local, &g_local_size);
-    int leader = compop_mpi().rank;
+    MPI_Comm_split_type(st.comm, MPI_COMM_TYPE_SHARED, st.ctx.rank, MPI_INFO_NULL, &local);
+    MPI_Comm_rank(local, &st.local_rank);
+    MPI_Comm_size(local, &st.local_size);
+    int leader = st.ctx.rank;
     MPI_Allreduce(MPI_IN_PLACE, &leader, 1, MPI_INT, MPI_MIN, local); // lowest global rank here
     MPI_Comm_free(&local);
-    MPI_Allgather(&leader, 1, MPI_INT, g_leader_of.data(), 1, MPI_INT, g_comm);
+    MPI_Allgather(&leader, 1, MPI_INT, st.leader_of.data(), 1, MPI_INT, st.comm);
 }
 } // namespace
 
 int compop_node_leader(int rank) {
-    topo_init();
-    return g_leader_of.empty() ? rank : g_leader_of[static_cast<std::size_t>(rank)];
+    topo_init(cur());
+    const CommState& st = cur();
+    return st.leader_of.empty() ? rank : st.leader_of[static_cast<std::size_t>(rank)];
 }
 int compop_node_local_rank() {
-    topo_init();
-    return g_local_rank;
+    topo_init(cur());
+    return cur().local_rank;
 }
 int compop_node_local_size() {
-    topo_init();
-    return g_local_size;
+    topo_init(cur());
+    return cur().local_size;
 }
 
 int compop_node_ranks_sharing(unsigned long long mask) {
     if (compop_mpi().size <= 1)
         return 1;
     MPI_Comm local = MPI_COMM_NULL;
-    MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, compop_mpi().rank, MPI_INFO_NULL, &local);
+    MPI_Comm_split_type(cc(), MPI_COMM_TYPE_SHARED, compop_mpi().rank, MPI_INFO_NULL, &local);
     int n = 1;
     MPI_Comm_size(local, &n);
     std::vector<unsigned long long> all(static_cast<std::size_t>(n));
@@ -309,20 +344,20 @@ int compop_local_gpu_device() {
 }
 
 void compop_check_one_gpu_per_rank(int device, bool chosen_by_engine) {
-    if (compop_mpi().size <= 1 || g_layout_ok)
+    if (compop_mpi().size <= 1 || cur().layout_ok)
         return;
     int all = chosen_by_engine ? 1 : 0;
-    MPI_Allreduce(MPI_IN_PLACE, &all, 1, MPI_INT, MPI_MIN, g_comm);
+    MPI_Allreduce(MPI_IN_PLACE, &all, 1, MPI_INT, MPI_MIN, cc());
     if (!all)
         return;
     struct Claim {
         int rank, device, ndev;
         char bus[kGpuPciBusIdBytes];
-    } mine{g_ctx.rank, device, std::max(0, gpu_device_count()), {}};
+    } mine{cur().ctx.rank, device, std::max(0, gpu_device_count()), {}};
     if (!(mine.ndev > 0 && device >= mine.ndev))
         gpu_device_pci_bus_id(device, mine.bus, kGpuPciBusIdBytes);
     MPI_Comm local = MPI_COMM_NULL;
-    MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, g_ctx.rank, MPI_INFO_NULL, &local);
+    MPI_Comm_split_type(cc(), MPI_COMM_TYPE_SHARED, cur().ctx.rank, MPI_INFO_NULL, &local);
     int nlocal = 1;
     MPI_Comm_size(local, &nlocal);
     std::vector<Claim> got(static_cast<std::size_t>(nlocal));
@@ -333,9 +368,9 @@ void compop_check_one_gpu_per_rank(int device, bool chosen_by_engine) {
         node.push_back({c.rank, c.device, c.ndev, std::string(c.bus, strnlen(c.bus, kGpuPciBusIdBytes))});
     const std::string fault = gpu_layout_fault(node);
     int bad = fault.empty() ? 0 : 1;
-    MPI_Allreduce(MPI_IN_PLACE, &bad, 1, MPI_INT, MPI_MAX, g_comm);
+    MPI_Allreduce(MPI_IN_PLACE, &bad, 1, MPI_INT, MPI_MAX, cc());
     if (!bad) {
-        g_layout_ok = true;
+        cur().layout_ok = true;
         return;
     }
     throw std::runtime_error(gpu_layout_message(fault, nlocal));
@@ -344,14 +379,14 @@ void compop_check_one_gpu_per_rank(int device, bool chosen_by_engine) {
 void compop_reduce_doubles(double* data, std::size_t n, int root) {
     if (compop_mpi().size <= 1)
         return;
-    MpiCommTime _ct(__func__, n * sizeof(double), g_comm);
+    MpiCommTime _ct(__func__, n * sizeof(double), cc());
     const std::size_t CH = 1u << 30; // MPI counts are int — chunk far below INT_MAX
     for (std::size_t off = 0; off < n; off += CH) {
         const int cnt = static_cast<int>(std::min(CH, n - off));
         if (compop_mpi().rank == root)
-            MPI_Reduce(MPI_IN_PLACE, data + off, cnt, MPI_DOUBLE, MPI_SUM, root, g_comm);
+            MPI_Reduce(MPI_IN_PLACE, data + off, cnt, MPI_DOUBLE, MPI_SUM, root, cc());
         else
-            MPI_Reduce(data + off, nullptr, cnt, MPI_DOUBLE, MPI_SUM, root, g_comm);
+            MPI_Reduce(data + off, nullptr, cnt, MPI_DOUBLE, MPI_SUM, root, cc());
     }
 }
 
@@ -363,8 +398,8 @@ void compop_reduce_scatter_doubles(const double* send, double* recv, std::size_t
     }
     if (n_loc > static_cast<std::size_t>(INT_MAX))
         throw std::runtime_error("compop_reduce_scatter_doubles: block exceeds the MPI int count");
-    MpiCommTime _ct(__func__, n_loc * sizeof(double), g_comm);
-    MPI_Reduce_scatter_block(send, recv, static_cast<int>(n_loc), MPI_DOUBLE, MPI_SUM, g_comm);
+    MpiCommTime _ct(__func__, n_loc * sizeof(double), cc());
+    MPI_Reduce_scatter_block(send, recv, static_cast<int>(n_loc), MPI_DOUBLE, MPI_SUM, cc());
 }
 
 void compop_allgather_doubles(const double* send, double* recv, std::size_t n_loc) {
@@ -375,8 +410,8 @@ void compop_allgather_doubles(const double* send, double* recv, std::size_t n_lo
     }
     if (n_loc > static_cast<std::size_t>(INT_MAX))
         throw std::runtime_error("compop_allgather_doubles: block exceeds the MPI int count");
-    MpiCommTime _ct(__func__, n_loc * sizeof(double), g_comm);
-    MPI_Allgather(send, static_cast<int>(n_loc), MPI_DOUBLE, recv, static_cast<int>(n_loc), MPI_DOUBLE, g_comm);
+    MpiCommTime _ct(__func__, n_loc * sizeof(double), cc());
+    MPI_Allgather(send, static_cast<int>(n_loc), MPI_DOUBLE, recv, static_cast<int>(n_loc), MPI_DOUBLE, cc());
 }
 
 void compop_gather_double(const double* send, int n, double* recv, int root) {
@@ -386,69 +421,69 @@ void compop_gather_double(const double* send, int n, double* recv, int root) {
         return;
     }
     comm_trace(__func__, static_cast<std::size_t>(n) * sizeof(double));
-    MPI_Gather(send, n, MPI_DOUBLE, recv, n, MPI_DOUBLE, root, g_comm);
+    MPI_Gather(send, n, MPI_DOUBLE, recv, n, MPI_DOUBLE, root, cc());
 }
 
 void compop_allreduce_min(int& v) {
     if (compop_mpi().size <= 1)
         return;
-    MpiCommTime _ct(__func__, sizeof v, g_comm); // a decision vote: its cost is the wait, not the bytes
-    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MIN, g_comm);
+    MpiCommTime _ct(__func__, sizeof v, cc()); // a decision vote: its cost is the wait, not the bytes
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MIN, cc());
 }
 
 void compop_allreduce_min(double& v) {
     if (compop_mpi().size <= 1)
         return;
-    MpiCommTime _ct(__func__, sizeof v, g_comm);
-    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_DOUBLE, MPI_MIN, g_comm);
+    MpiCommTime _ct(__func__, sizeof v, cc());
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_DOUBLE, MPI_MIN, cc());
 }
 
 void compop_barrier() {
     if (compop_mpi().size <= 1)
         return;
     comm_trace(__func__, 0);
-    MPI_Barrier(g_comm);
+    MPI_Barrier(cc());
 }
 
 void compop_allreduce_max_doubles(double* data, std::size_t n) {
     if (compop_mpi().size <= 1 || n == 0)
         return;
     comm_trace(__func__, n * sizeof(double));
-    MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MAX, g_comm);
+    MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MAX, cc());
 }
 void compop_allreduce_min_doubles(double* data, std::size_t n) {
     if (compop_mpi().size <= 1 || n == 0)
         return;
     comm_trace(__func__, n * sizeof(double));
-    MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MIN, g_comm);
+    MPI_Allreduce(MPI_IN_PLACE, data, static_cast<int>(n), MPI_DOUBLE, MPI_MIN, cc());
 }
 
 void compop_allreduce_max(int& v) {
     if (compop_mpi().size <= 1)
         return;
-    MpiCommTime _ct(__func__, sizeof v, g_comm);
-    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MAX, g_comm);
+    MpiCommTime _ct(__func__, sizeof v, cc());
+    MPI_Allreduce(MPI_IN_PLACE, &v, 1, MPI_INT, MPI_MAX, cc());
 }
 
 bool compop_all_agree_u64(unsigned long long v) {
     if (compop_mpi().size <= 1)
         return true;
-    MpiCommTime _ct(__func__, sizeof v, g_comm); // structure agreement ahead of a flat reduction
+    MpiCommTime _ct(__func__, sizeof v, cc()); // structure agreement ahead of a flat reduction
     unsigned long long mn = v, mx = v;
-    MPI_Allreduce(MPI_IN_PLACE, &mn, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN, g_comm);
-    MPI_Allreduce(MPI_IN_PLACE, &mx, 1, MPI_UNSIGNED_LONG_LONG, MPI_MAX, g_comm);
+    MPI_Allreduce(MPI_IN_PLACE, &mn, 1, MPI_UNSIGNED_LONG_LONG, MPI_MIN, cc());
+    MPI_Allreduce(MPI_IN_PLACE, &mx, 1, MPI_UNSIGNED_LONG_LONG, MPI_MAX, cc());
     return mn == mx;
 }
 
 void compop_bcast_bytes(void* data, std::size_t bytes, int root) {
     if (compop_mpi().size <= 1)
         return;
-    MpiCommTime _ct(__func__, bytes, g_comm);
+    MpiCommTime _ct(__func__, bytes, cc());
     char* p = static_cast<char*>(data);
     const std::size_t CH = 1u << 30;
     for (std::size_t off = 0; off < bytes; off += CH) {
         const int cnt = static_cast<int>(std::min(CH, bytes - off));
-        MPI_Bcast(p + off, cnt, MPI_BYTE, root, g_comm);
+        MPI_Bcast(p + off, cnt, MPI_BYTE, root, cc());
     }
 }
 
@@ -456,7 +491,7 @@ void compop_bcast_double(double& v, int root) {
     if (compop_mpi().size <= 1)
         return;
     comm_trace(__func__, sizeof v);
-    MPI_Bcast(&v, 1, MPI_DOUBLE, root, g_comm);
+    MPI_Bcast(&v, 1, MPI_DOUBLE, root, cc());
 }
 
 void compop_nccl_bootstrap() {
@@ -466,7 +501,7 @@ void compop_nccl_bootstrap() {
     // on a second solve in the same process: a stale "share GPU" left over from an attempt that
     // failed would read as a live verdict while NCCL is up, and that is exactly what
     // nccl_masked_2rank.py asserts against.
-    g_nccl_skip.clear();
+    cur().nccl_skip.clear();
     if (compop_nccl_available())
         return; // already up
     // NCCL needs a UNIQUE GPU per rank — ncclCommInitRank returns "invalid usage" when two ranks
@@ -484,7 +519,7 @@ void compop_nccl_bootstrap() {
         char bus[kGpuPciBusIdBytes] = {};
         const bool have_dev = gpu_device_pci_bus_id(bus, sizeof bus);
         MPI_Comm local = MPI_COMM_NULL;
-        MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, g_ctx.rank, MPI_INFO_NULL, &local);
+        MPI_Comm_split_type(cc(), MPI_COMM_TYPE_SHARED, cur().ctx.rank, MPI_INFO_NULL, &local);
         int lsize = 1;
         MPI_Comm_size(local, &lsize);
         std::vector<char> all(static_cast<std::size_t>(lsize) * kGpuPciBusIdBytes, '\0');
@@ -509,14 +544,14 @@ void compop_nccl_bootstrap() {
     // MINLOC, not MIN: the reason is node-local knowledge, so the diagnostic has to come from a rank
     // that actually saw the collision — rank 0 may sit on a perfectly bound node. Lowest such rank
     // reports, so the message is deterministic and printed once.
-    int vote[2] = {unique, g_ctx.rank};
-    MPI_Allreduce(MPI_IN_PLACE, vote, 1, MPI_2INT, MPI_MINLOC, g_comm);
+    int vote[2] = {unique, cur().ctx.rank};
+    MPI_Allreduce(MPI_IN_PLACE, vote, 1, MPI_2INT, MPI_MINLOC, cc());
     if (!vote[0]) { // shared GPU somewhere → stay on the CUDA-aware-MPI / host-staged path
-        g_nccl_skip = why.empty() ? "a shared GPU on another node" : why;
-        if (g_ctx.rank == vote[1])
+        cur().nccl_skip = why.empty() ? "a shared GPU on another node" : why;
+        if (cur().ctx.rank == vote[1])
             std::fprintf(stderr,
                          "[compop] NCCL skipped: %s — device collectives fall back to %s\n",
-                         g_nccl_skip.c_str(),
+                         cur().nccl_skip.c_str(),
                          compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI");
         return;
     }
@@ -530,11 +565,11 @@ void compop_nccl_bootstrap() {
     // the device collectives deadlock. The run then uses CUDA-aware MPI / host staging (correct, just
     // no NVLink). COMPOP_DEVICE_MPI=0 skips NCCL up front.
     int ok = compop_nccl_available() ? 1 : 0;
-    MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, g_comm);
+    MPI_Allreduce(MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, cc());
     if (!ok) {
         compop_nccl_finalize(); // tear down where it DID init (the rest are already null)
-        g_nccl_skip = "ncclCommInitRank failed";
-        if (g_ctx.rank == 0)
+        cur().nccl_skip = "ncclCommInitRank failed";
+        if (cur().ctx.rank == 0)
             std::fprintf(stderr,
                          "[compop] NCCL CommInitRank failed — falling back to %s (NCCL_DEBUG=INFO "
                          "to diagnose; COMPOP_DEVICE_MPI=0 skips NCCL up front)\n",
@@ -546,14 +581,14 @@ void compop_nccl_bootstrap() {
     // two share channels and buffers; only an NCCL too old for the split gives it its own id.
     {
         MPI_Comm local = MPI_COMM_NULL;
-        MPI_Comm_split_type(g_comm, MPI_COMM_TYPE_SHARED, g_ctx.rank, MPI_INFO_NULL, &local);
+        MPI_Comm_split_type(cc(), MPI_COMM_TYPE_SHARED, cur().ctx.rank, MPI_INFO_NULL, &local);
         int lr = 0, ls = 1;
         MPI_Comm_rank(local, &lr);
         MPI_Comm_size(local, &ls);
         // Splitting the global communicator is collective over it, so EVERY rank calls it — the
         // ones alone on a host ask for nothing (NCCL_SPLIT_NOCOLOR). The host's lowest global rank
         // is the colour. Only an NCCL too old for the split needs the per-host id broadcast.
-        int colour = g_ctx.rank;
+        int colour = cur().ctx.rank;
         MPI_Allreduce(MPI_IN_PLACE, &colour, 1, MPI_INT, MPI_MIN, local);
         const bool split_ok = compop_nccl_node_comm_split(ls > 1 ? colour : -1, lr);
         if (!split_ok && ls > 1) {
@@ -563,25 +598,27 @@ void compop_nccl_bootstrap() {
             MPI_Bcast(nid, kCompopNcclIdBytes, MPI_BYTE, 0, local);
             compop_nccl_node_comm_init(lr, ls, nid);
         }
-        if (g_ctx.rank == 0 && ls > 1)
+        if (cur().ctx.rank == 0 && ls > 1)
             std::fprintf(
                 stderr,
                 "[nccl] node comm via %s\n",
                 split_ok ? "ncclCommSplit (shares the global comm's resources)" : "a fresh unique id (own channels)");
         int ok_node = (ls == 1 || compop_nccl_node_available()) ? 1 : 0;
-        MPI_Allreduce(MPI_IN_PLACE, &ok_node, 1, MPI_INT, MPI_MIN, g_comm);
-        g_node_directed = ok_node != 0;
+        MPI_Allreduce(MPI_IN_PLACE, &ok_node, 1, MPI_INT, MPI_MIN, cc());
+        cur().node_directed = ok_node != 0;
         MPI_Comm_free(&local);
     }
-    std::atexit(compop_nccl_finalize); // LIFO before finalize_if_ours' MPI_Finalize
+    // Every communicator's, registered after this init so it runs before the teardown NCCL and its
+    // network plugin registered during it (and, LIFO, before finalize_if_ours' MPI_Finalize).
+    std::atexit(compop_nccl_finalize_all);
 }
 
 bool compop_node_directed_ok() {
-    return g_node_directed;
+    return cur().node_directed;
 }
 
 const char* compop_nccl_skip_reason() {
-    return g_nccl_skip.c_str();
+    return cur().nccl_skip.c_str();
 }
 
 bool compop_mpi_gpu_aware() {

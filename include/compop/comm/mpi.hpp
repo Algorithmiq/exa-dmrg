@@ -1,4 +1,4 @@
-// Process-wide MPI context of the compop engine. MPI is a hard dependency: every run executes the
+// MPI context of the compop engine. MPI is a hard dependency: every run executes the
 // sweep driver on all ranks of the active communicator with replicated operators, distributing
 // the matvec µ-terms within each bond (partial σ per rank + Allreduce). With a single-rank
 // communicator every collective below is a no-op and the engine behaves exactly like a serial
@@ -19,23 +19,38 @@
 
 namespace compop {
 
-// The communicator a run executes on: this rank and the number of ranks.
+// The communicator a run executes on: this rank, the number of ranks and the communicator's
+// Fortran handle.
 struct Comm {
     int rank = 0;
     int size = 1;
+    long handle = -1;
     bool root() const { return rank == 0; }
 };
 
-// The active communicator: during a run its context's (util/run_context.hpp), else the one
-// selected via compop_mpi_set. Lazily initializes MPI on MPI_COMM_WORLD when nothing was set — a
-// plain C++ test binary run without mpirun becomes a 1-rank world (serial behaviour).
+// The active communicator: during a run its context's (util/run_context.hpp), else the innermost
+// CommScope's, else the one selected via compop_mpi_set. Lazily initializes MPI on MPI_COMM_WORLD
+// when nothing was set — a plain C++ test binary run without mpirun becomes a 1-rank world (serial
+// behaviour). Every collective, the node topology, the pair owner table and the device
+// collectives belong to the active communicator.
 const Comm& compop_mpi();
 
-// Select the communicator for this process's runs and return it. comm_f is the Fortran handle
-// (mpi4py comm.py2f()); < 0 selects MPI_COMM_WORLD. Initializes MPI (MPI_THREAD_FUNNELED) if
-// the process has not done so (mpi4py usually has); MPI_Finalize is registered atexit only when
-// the init was ours. COLLECTIVE: also computes the communicator's node topology.
+// The communicator comm_f, ready for runs: comm_f is the Fortran handle (mpi4py comm.py2f()); < 0
+// is MPI_COMM_WORLD. Initializes MPI (MPI_THREAD_FUNNELED) if the process has not done so (mpi4py
+// usually has); MPI_Finalize is registered atexit only when the init was ours. COLLECTIVE over the
+// communicator the first time: it computes its node topology.
+const Comm& compop_mpi_open(long comm_f);
+// The same, and the communicator of this process outside runs and scopes from now on.
 const Comm& compop_mpi_set(long comm_f);
+
+// Makes `comm` the active communicator outside a run for the scope's lifetime.
+class CommScope {
+public:
+    explicit CommScope(const Comm& comm);
+    ~CommScope();
+    CommScope(const CommScope&) = delete;
+    CommScope& operator=(const CommScope&) = delete;
+};
 
 // Deterministic owner of a canonical spin-orbital pair (m = 2·orbital + spin, unordered): the
 // run's owner table (compop_owner_map_setup) or, without one, the upper-triangle pair index
@@ -94,7 +109,7 @@ void compop_reduce_doubles(double* data, std::size_t n, int root);
 // Node topology of the active communicator: which ranks share a host. A collective whose result
 // only one rank consumes costs half an all-reduce on the wire, but only if it can still aggregate
 // inside the node first — so a directed completion targets the OWNER'S NODE LEADER and the node
-// hands the result on over its local links. Computed by compop_mpi_set; outside a run the first
+// hands the result on over its local links. Computed by compop_mpi_open; outside a run the first
 // query computes it, collectively.
 int compop_node_leader(int rank); // the lowest rank sharing `rank`'s host (itself when alone)
 // True on every rank when each host with more than one rank has its node-local device communicator:

@@ -5,10 +5,11 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <vector>
 
-// Device residency of stored operators: the per-bond context, the process-wide cre/des and A/B
-// regions, and the park policy of the grow source.
+// Device residency of stored operators: the per-bond context, the run's cre/des and A/B regions,
+// and the park policy of the grow source.
 
 namespace compop {
 
@@ -55,8 +56,8 @@ public:
     // grow's projection REFERENCES the predecessor's device-resident A,B instead of re-staging+re-uploading
     // them. empty() reports whether this ctx registered any resident block (⇒ a valid source for the next bond).
     void set_parent(const GpuBondCtx* p);
-    // Install/clear this ctx as the process-wide last-resort resolution context (the distributed
-    // cre/des region — see compop_cd_ctx_set). Static: affects every chain's fallback.
+    // Install/clear this ctx as the run's last-resort resolution context (the distributed cre/des
+    // region — see compop_cd_ctx_set). Static: affects every chain's fallback.
     static void set_cd(GpuBondCtx* ctx);
     static const double* cd_lookup(const OperandHandle& h, bool* transposed = nullptr); // see compop_cd_lookup
     // The frozen-side A/B region â see compop_ab_ctx_set. Same static-fallback mechanics as set_cd.
@@ -80,6 +81,27 @@ private:
     Impl* impl_;
 };
 
+struct CdStreamState; // the streamed cre/des layout (store/renorm_block.cpp)
+
+// The device residency of one run: the regions every context chain falls through to (the cre/des
+// region and the frozen side's A/B window), the streamed cre/des layout, the pending region
+// hydration and the grow source the solve may park. Each run holds its own (RunContext::res), so
+// nothing of a run's residency outlives it; outside a run a process-wide one serves.
+struct Residency {
+    GpuBondCtx* cd = nullptr;
+    GpuBondCtx* ab = nullptr;
+    GpuBondCtx* park_stash = nullptr;
+    bool park_planned = false;
+    bool cd_pending = false;
+    std::unique_ptr<CdStreamState> cds;
+    Residency();
+    ~Residency();
+    Residency(const Residency&) = delete;
+    Residency& operator=(const Residency&) = delete;
+};
+// The residency of the run in progress (the process-wide one outside a run).
+Residency& compop_residency();
+
 // Distributed cre/des device region: the per-bond LAST-RESORT resolution context — every
 // GpuBondCtx chain falls through to it, so the region needs no per-call-site wiring. Set once by
 // the sweep driver (nullptr clears). The region itself is an ordinary GpuBondCtx filled via
@@ -87,7 +109,7 @@ private:
 // (register_resident); a des key resolves as the transpose of its cre slot.
 void compop_cd_ctx_set(GpuBondCtx* ctx); // implemented as GpuBondCtx::set_cd (friend access)
 
-// Direct lookup in the process-wide cd region (nullptr on miss / when unset) — the fallback for
+// Direct lookup in the run's cd region (nullptr on miss / when unset) — the fallback for
 // resolution sites that run WITHOUT a per-bond ctx object.
 const double* compop_cd_lookup(const OperandHandle& h, bool* transposed = nullptr);
 
@@ -106,7 +128,7 @@ std::size_t compop_cd_stream_reserve_bytes();
 void compop_cd_stream_run(std::size_t budget,
                           const std::function<void(const double*, std::size_t, std::size_t)>& visit);
 
-// Second process-wide fallback region, same contract as the cre/des pair above: the frozen
+// Second fallback region of the run, same contract as the cre/des pair above: the frozen
 // solve block's owned A/B, streamed disk->device per bond (the host store keeps its stubs).
 // Every GpuBondCtx chain falls through to it, so consumers need no per-call-site wiring.
 void compop_ab_ctx_set(GpuBondCtx* ctx);

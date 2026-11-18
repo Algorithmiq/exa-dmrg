@@ -55,10 +55,10 @@ struct GpuBondCtx::Impl {
     // grow(b+1)'s projection REFERENCES grow(b)'s device-resident A,B instead of re-staging and
     // re-uploading them (renormalized operators stay on the GPU across bonds).
     Impl* parent = nullptr;
-    // Process-wide LAST-RESORT context (the per-bond distributed cre/des device region): every
-    // chain ends here, so the region needs no per-call-site wiring. Guarded against self-lookup.
-    static Impl* cd;
-    static Impl* ab; // frozen-side A/B region (see set_ab) -- second chain-tail fallback
+    // The run's LAST-RESORT contexts (the per-bond distributed cre/des region and the frozen side's
+    // A/B window, compop_residency()): every chain ends there, so the regions need no per-call-site
+    // wiring. Guarded against self-lookup.
+    static const Impl* region(const GpuBondCtx* c) { return c ? c->impl_ : nullptr; }
     ~Impl() { gpu_free(d); }
     void reset() {
         slots.clear();
@@ -69,7 +69,7 @@ struct GpuBondCtx::Impl {
         std::vector<double>().swap(hpark);
         up_total = 0;
     }
-    // ---- resolution: this context, its parent chain, then the process-wide regions ----------
+    // ---- resolution: this context, its parent chain, then the run's regions ---------------
     struct Hit {
         const Impl* at = nullptr;
         std::size_t off = 0;
@@ -91,7 +91,8 @@ struct GpuBondCtx::Impl {
                 break;
             c = c->parent;
         }
-        for (const Impl* rg : {cd, ab}) {
+        const Residency& res = compop_residency();
+        for (const Impl* rg : {region(res.cd), region(res.ab)}) {
             if (!rg || rg == c)
                 continue;
             Hit h;
@@ -140,7 +141,7 @@ struct GpuBondCtx::Impl {
         });
     }
     bool has(const OperandHandle& h) const { return static_cast<bool>(resolve(h, false)); }
-    // Resident in the parent chain or, with no parent, in a process-wide region.
+    // Resident in the parent chain or, with no parent, in one of the run's regions.
     bool resident_elsewhere(const OperandHandle& h) const {
         return static_cast<bool>(walk([&](const Impl* c, bool, Hit& x) { return c != this && own(c, h, x); }));
     }
@@ -270,8 +271,6 @@ struct GpuBondCtx::Impl {
         return hit ? d + a.off : nullptr;
     }
 };
-GpuBondCtx::Impl* GpuBondCtx::Impl::cd = nullptr;
-GpuBondCtx::Impl* GpuBondCtx::Impl::ab = nullptr;
 GpuBondCtx::GpuBondCtx() : impl_(new Impl) {}
 GpuBondCtx::~GpuBondCtx() {
     delete impl_;
@@ -297,25 +296,23 @@ void GpuBondCtx::register_resident(const OperandId& id, std::size_t o, bool adjo
 void GpuBondCtx::set_parent(const GpuBondCtx* p) {
     impl_->parent = p ? p->impl_ : nullptr;
 }
-namespace {
-GpuBondCtx* g_cd_owner = nullptr;
-} // namespace
 void GpuBondCtx::set_cd(GpuBondCtx* ctx) {
-    Impl::cd = ctx ? ctx->impl_ : nullptr;
-    g_cd_owner = ctx;
+    compop_residency().cd = ctx;
 }
 GpuBondCtx* compop_cd_ctx_get() {
-    return g_cd_owner;
+    return compop_residency().cd;
 }
 bool compop_cd_region_empty() {
-    return !g_cd_owner || g_cd_owner->resident_bytes() == 0;
+    const GpuBondCtx* cd = compop_residency().cd;
+    return !cd || cd->resident_bytes() == 0;
 }
 std::size_t compop_cd_region_bytes() {
-    return g_cd_owner ? g_cd_owner->resident_bytes() : 0;
+    const GpuBondCtx* cd = compop_residency().cd;
+    return cd ? cd->resident_bytes() : 0;
 }
 void compop_cd_region_release() {
-    if (g_cd_owner)
-        g_cd_owner->release_buffer();
+    if (GpuBondCtx* cd = compop_residency().cd)
+        cd->release_buffer();
 }
 void compop_cd_ctx_set(GpuBondCtx* ctx) {
     GpuBondCtx::set_cd(ctx);
@@ -323,23 +320,22 @@ void compop_cd_ctx_set(GpuBondCtx* ctx) {
 const double* GpuBondCtx::cd_lookup(const OperandHandle& h, bool* transposed) {
     if (transposed)
         *transposed = false;
-    Impl* cd = Impl::cd;
-    return cd ? cd->region_lookup(h, transposed) : nullptr;
+    const GpuBondCtx* cd = compop_residency().cd;
+    return cd ? cd->impl_->region_lookup(h, transposed) : nullptr;
 }
 const double* compop_cd_lookup(const OperandHandle& h, bool* transposed) {
     return GpuBondCtx::cd_lookup(h, transposed);
 }
-GpuBondCtx* g_ab_owner = nullptr;
 void GpuBondCtx::set_ab(GpuBondCtx* ctx) {
-    Impl::ab = ctx ? ctx->impl_ : nullptr;
-    g_ab_owner = ctx;
+    compop_residency().ab = ctx;
 }
 std::size_t compop_ab_region_bytes() {
-    return g_ab_owner ? g_ab_owner->resident_bytes() : 0;
+    const GpuBondCtx* ab = compop_residency().ab;
+    return ab ? ab->resident_bytes() : 0;
 }
 void compop_ab_region_release() {
-    if (g_ab_owner)
-        g_ab_owner->release_buffer();
+    if (GpuBondCtx* ab = compop_residency().ab)
+        ab->release_buffer();
 }
 void compop_ab_ctx_set(GpuBondCtx* ctx) {
     GpuBondCtx::set_ab(ctx);
@@ -347,8 +343,8 @@ void compop_ab_ctx_set(GpuBondCtx* ctx) {
 const double* GpuBondCtx::ab_lookup(const OperandHandle& h, bool* transposed) {
     if (transposed)
         *transposed = false;
-    Impl* ab = Impl::ab;
-    return ab ? ab->region_lookup(h, transposed) : nullptr;
+    const GpuBondCtx* ab = compop_residency().ab;
+    return ab ? ab->impl_->region_lookup(h, transposed) : nullptr;
 }
 const double* compop_ab_lookup(const OperandHandle& h, bool* transposed) {
     return GpuBondCtx::ab_lookup(h, transposed);
@@ -371,10 +367,6 @@ double* GpuBondCtx::resident_base() const {
 std::size_t GpuBondCtx::resident_bytes() const {
     return impl_->parked ? 0 : impl_->cap * sizeof(double);
 }
-namespace {
-GpuBondCtx* g_park_stash = nullptr;
-bool g_park_planned = false;
-} // namespace
 // The host copy lives only while parked (freed by unpark): it adds to the solve's host footprint,
 // never to the grow's, which runs after unpark.
 void GpuBondCtx::park() {
@@ -397,10 +389,10 @@ void GpuBondCtx::unpark() {
     m.parked = false;
 }
 void compop_park_plan(bool park) {
-    g_park_planned = park;
+    compop_residency().park_planned = park;
 }
 bool compop_park_planned() {
-    return g_park_planned;
+    return compop_residency().park_planned;
 }
 bool compop_park_fits(std::size_t bytes) {
     const double avail_mb = rss_mem_available_mb();
@@ -417,10 +409,10 @@ bool GpuBondCtx::has_own(const OperandHandle& h) const {
     return impl_->has_own(h);
 }
 void compop_park_stash_set(GpuBondCtx* ctx) {
-    g_park_stash = ctx;
+    compop_residency().park_stash = ctx;
 }
 GpuBondCtx* compop_park_stash_get() {
-    return g_park_stash;
+    return compop_residency().park_stash;
 }
 
 } // namespace compop

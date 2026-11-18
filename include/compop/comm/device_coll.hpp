@@ -86,7 +86,8 @@ inline constexpr int kCompopNcclIdBytes = 128;
 void compop_nccl_gen_unique_id(char* out /* kCompopNcclIdBytes */); // rank 0
 void compop_nccl_comm_init(int rank, int size, const char* id128);  // all ranks (device must be set)
 bool compop_nccl_available();
-void compop_nccl_finalize();
+void compop_nccl_finalize();     // the active communicator's
+void compop_nccl_finalize_all(); // every communicator's (at exit)
 
 // Region-broadcast volume/count: bytes moved and collectives posted. Together with the elapsed
 // time they separate a latency-bound transfer (many small collectives, poor effective rate) from a

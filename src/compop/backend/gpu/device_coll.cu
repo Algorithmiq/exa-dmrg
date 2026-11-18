@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -33,8 +34,26 @@ long g_bcast_calls = 0;
 #ifdef COMPOP_USE_NCCL
 static_assert(NCCL_UNIQUE_ID_BYTES == kCompopNcclIdBytes, "ncclUniqueId size drift");
 namespace {
-ncclComm_t g_nccl = nullptr;      // per-process comm over the compop MPI communicator (one rank ↔ one GPU)
-ncclComm_t g_nccl_node = nullptr; // the same, restricted to the ranks sharing this host
+// The device communicators of one MPI communicator (one rank ↔ one GPU): over all its ranks, and
+// restricted to the ranks sharing this host.
+struct NcclComms {
+    ncclComm_t all = nullptr;
+    ncclComm_t node = nullptr;
+};
+std::map<long, NcclComms> g_ncc; // by the MPI communicator's handle
+NcclComms& nc() {
+    return g_ncc[compop_mpi().handle];
+}
+void abort_comms(NcclComms& c) {
+    if (c.node) {
+        ncclCommAbort(c.node);
+        c.node = nullptr;
+    }
+    if (c.all) {
+        ncclCommAbort(c.all);
+        c.all = nullptr;
+    }
+}
 void check_nccl(ncclResult_t r, const char* what) {
     if (r != ncclSuccess)
         throw std::runtime_error(std::string("NCCL: ") + what + ": " + ncclGetErrorString(r));
@@ -45,23 +64,23 @@ void compop_nccl_gen_unique_id(char* out) {
     ncclGetUniqueId(reinterpret_cast<ncclUniqueId*>(out)); // best-effort; a bad id fails init → fallback
 }
 // GRACEFUL: NCCL init can fail on a cluster (container blocks CUDA IPC/P2P, topology, /dev/shm, …).
-// A failure is NOT fatal — it leaves g_nccl null so gpu_allreduce_region falls back to CUDA-aware
+// A failure is NOT fatal — it leaves nc().all null so gpu_allreduce_region falls back to CUDA-aware
 // MPI / host staging. The caller (compop_nccl_bootstrap) makes the disable COLLECTIVE. No throw here.
 void compop_nccl_comm_init(int rank, int size, const char* id128) {
     if (size <= 1 || !gpu_available())
         return; // single rank / no device → stay on the host path
     ncclUniqueId id;
     std::memcpy(&id, id128, sizeof id);
-    if (ncclCommInitRank(&g_nccl, size, id, rank) != ncclSuccess)
-        g_nccl = nullptr;
+    if (ncclCommInitRank(&nc().all, size, id, rank) != ncclSuccess)
+        nc().all = nullptr;
 }
 void compop_nccl_node_comm_init(int local_rank, int local_size, const char* id128) {
     if (local_size <= 1 || !gpu_available())
         return; // alone on this host → nothing to scope
     ncclUniqueId id;
     std::memcpy(&id, id128, sizeof id);
-    if (ncclCommInitRank(&g_nccl_node, local_size, id, local_rank) != ncclSuccess)
-        g_nccl_node = nullptr;
+    if (ncclCommInitRank(&nc().node, local_size, id, local_rank) != ncclSuccess)
+        nc().node = nullptr;
 }
 // Preferred over the id-based init: a communicator created from its own unique id allocates its own
 // channels, buffers and proxy threads, and then competes with the global communicator for them —
@@ -71,11 +90,11 @@ void compop_nccl_node_comm_init(int local_rank, int local_size, const char* id12
 // wants no sub-communicator.
 bool compop_nccl_node_comm_split(int color, int key) {
 #if defined(NCCL_VERSION_CODE) && NCCL_VERSION_CODE >= 21800
-    if (!g_nccl || !gpu_available())
+    if (!nc().all || !gpu_available())
         return false;
-    if (ncclCommSplit(g_nccl, color, key, &g_nccl_node, nullptr) != ncclSuccess)
-        g_nccl_node = nullptr;
-    return g_nccl_node != nullptr;
+    if (ncclCommSplit(nc().all, color, key, &nc().node, nullptr) != ncclSuccess)
+        nc().node = nullptr;
+    return nc().node != nullptr;
 #else
     (void)color;
     (void)key;
@@ -83,21 +102,21 @@ bool compop_nccl_node_comm_split(int color, int key) {
 #endif
 }
 bool compop_nccl_available() {
-    return g_nccl != nullptr;
+    return nc().all != nullptr;
 }
 bool compop_nccl_node_available() {
-    return g_nccl_node != nullptr;
+    return nc().node != nullptr;
 }
 // Contract in device_coll.hpp: the node leader is local rank 0.
 void gpu_bcast_region_node(double* d_region, std::size_t n) {
-    if (!g_nccl_node || n == 0)
+    if (!nc().node || n == 0)
         return;
     comm_trace(__func__, n * sizeof(double));
     // The second half of a directed completion: the owner's node leader hands the result to its
     // local peers. Charged separately so the directed path's node-local cost is visible next to the
     // inter-node reduce it replaces.
     const double t0 = gemm_now();
-    check_nccl(ncclBroadcast(d_region, d_region, n, ncclDouble, 0, g_nccl_node, 0), "Broadcast (node)");
+    check_nccl(ncclBroadcast(d_region, d_region, n, ncclDouble, 0, nc().node, 0), "Broadcast (node)");
     check_gpu(cudaStreamSynchronize(0), "sync node bcast");
     const double d = gemm_now() - t0;
     comm_record_at("compSg/bcast-node", n * sizeof(double), d, d, 0.0);
@@ -105,15 +124,12 @@ void gpu_bcast_region_node(double* d_region, std::size_t n) {
 void compop_nccl_finalize() {
     // ncclCommAbort (not Destroy): a NON-collective teardown — safe both at clean process exit and
     // in the collective-fallback path where init failed on some ranks (Destroy would block waiting
-    // for peers that never entered it). Nulls the handle so compop_nccl_available() flips off.
-    if (g_nccl_node) {
-        ncclCommAbort(g_nccl_node);
-        g_nccl_node = nullptr;
-    }
-    if (g_nccl) {
-        ncclCommAbort(g_nccl);
-        g_nccl = nullptr;
-    }
+    // for peers that never entered it). Nulls the handles so compop_nccl_available() flips off.
+    abort_comms(nc());
+}
+void compop_nccl_finalize_all() {
+    for (auto& kv : g_ncc)
+        abort_comms(kv.second);
 }
 #else
 void compop_nccl_gen_unique_id(char* out) {
@@ -132,6 +148,7 @@ bool compop_nccl_node_available() {
 }
 void gpu_bcast_region_node(double*, std::size_t) {}
 void compop_nccl_finalize() {}
+void compop_nccl_finalize_all() {}
 #endif
 
 namespace {
@@ -232,11 +249,11 @@ void mpi_in_place(InPlace op, int root, double* p, std::size_t n) {
 ncclResult_t nccl_in_place(InPlace op, int root, double* d, std::size_t n, cudaStream_t s) {
     switch (op) {
         case InPlace::AllReduce:
-            return ncclAllReduce(d, d, n, ncclDouble, ncclSum, g_nccl, s);
+            return ncclAllReduce(d, d, n, ncclDouble, ncclSum, nc().all, s);
         case InPlace::Reduce:
-            return ncclReduce(d, d, n, ncclDouble, ncclSum, root, g_nccl, s);
+            return ncclReduce(d, d, n, ncclDouble, ncclSum, root, nc().all, s);
         case InPlace::Bcast:
-            return ncclBroadcast(d, d, n, ncclDouble, root, g_nccl, s);
+            return ncclBroadcast(d, d, n, ncclDouble, root, nc().all, s);
     }
     return ncclInvalidArgument;
 }
@@ -291,7 +308,7 @@ void gpu_reduce_scatter_region(const double* d_send, double* d_recv, std::size_t
     switch (transport()) {
         case Transport::Nccl:
 #ifdef COMPOP_USE_NCCL
-            check_nccl(ncclReduceScatter(d_send, d_recv, n_loc, ncclDouble, ncclSum, g_nccl, 0), __func__);
+            check_nccl(ncclReduceScatter(d_send, d_recv, n_loc, ncclDouble, ncclSum, nc().all, 0), __func__);
             check_gpu(cudaStreamSynchronize(0), __func__);
 #endif
             return;
@@ -330,7 +347,7 @@ void gpu_allgather_region(const double* d_send, double* d_recv, std::size_t n_lo
     switch (transport()) {
         case Transport::Nccl:
 #ifdef COMPOP_USE_NCCL
-            check_nccl(ncclAllGather(d_send, d_recv, n_loc, ncclDouble, g_nccl, 0), __func__);
+            check_nccl(ncclAllGather(d_send, d_recv, n_loc, ncclDouble, nc().all, 0), __func__);
             check_gpu(cudaStreamSynchronize(0), __func__);
 #endif
             return;

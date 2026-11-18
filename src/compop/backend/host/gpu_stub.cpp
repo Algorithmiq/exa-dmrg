@@ -205,6 +205,7 @@ void gpu_upload_stage_issue(int, double*, std::size_t n) {
 }
 void gpu_upload_stage_drain() {}
 void compop_nccl_finalize() {}
+void compop_nccl_finalize_all() {}
 
 void gpu_resident_batched_gemm(const std::vector<OperandHandle>&,
                                const std::vector<int>&,
