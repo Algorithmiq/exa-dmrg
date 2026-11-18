@@ -1507,7 +1507,7 @@ RenormBlock grow_renorm_gpu(const RenormBlock& X,
     // Offload: stub the stash-covered A/B first (spill_ab is layout-gated), THEN register — the
     // registry keys must be the STUB pointers (they are what every later consumer looks up). The
     // stub allocations outlive the registry: the driver releases the slot's registrations at the
-    // same points it frees the block (on_sources_done / the half-boundary g1_reset), so a
+    // same points it frees the block (on_sources_done / the half-boundary stash_reset), so a
     // recycled address can never false-hit a live registry.
     if (ab_spill) {
         CProfScope _t("grow/ab_spill");
