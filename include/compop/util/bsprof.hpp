@@ -7,12 +7,12 @@ namespace compop {
 // consumed via bsprof_snapshot by run_dmrg's per-sweep timing summary. Splits one matvec
 // (σ = H·Ψ) into the device-resident GpuCompBs phases and the host phases, so the CPU vs GEMM
 // cost is visible. Phases:
-//   Pack   — host: DotBlockVec → packed Ψ (pack_psi)
+//   Pack   — host: DotBlockVec → packed Ψ (PsiLayout::pack)
 //   H2D    — upload packed Ψ to the device
 //   Gemm   — the cuBLAS batched O^R / O^L block GEMMs (stage 1 + stage 2)
 //   Kern   — the gather/identity/ζ-reduction CUDA kernels + memsets
 //   D2H    — download packed σ from the device
-//   Unpack — host: packed σ → DotBlockVec (unpack_sig)
+//   Unpack — host: packed σ → DotBlockVec (PsiLayout::unpack)
 //   Krylov — Davidson subspace work outside the matvec (Rayleigh–Ritz, residual, preconditioner,
 //            Gram–Schmidt) — all host, single-threaded
 // The once-per-bond lazy GpuCompBs plan + executor build, split four ways:

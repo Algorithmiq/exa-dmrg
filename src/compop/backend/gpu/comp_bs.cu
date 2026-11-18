@@ -496,7 +496,7 @@ std::size_t gpu_bs_formed_peak_bytes() {
     return g_formed_peak;
 }
 
-// Matvec kernel split (see gpu_comp.hpp): what the apply's "kern" bucket is made of, plus how
+// Matvec kernel split (see matvec/executor.hpp): what the apply's "kern" bucket is made of, plus how
 // often each kernel class launches -- the chunk count per apply is the lever the VRAM budget
 // pulls, and this split says which class actually pays for it.
 namespace {
