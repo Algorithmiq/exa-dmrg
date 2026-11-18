@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 #include "compop/core/symmetry.hpp"
 #include "compop/core/wigner.hpp"
@@ -41,14 +42,25 @@ UncoupledLayout uncoupled_layout(const std::vector<SecRange>& su2secs) {
 
 namespace {
 
-// The dense U(1) matrix of the spherical component q (doubled) of a reduced rank-k operator:
+// U(1) blocks keyed by (bra sector, ket sector) of the uncoupled basis.
+using BlockMap = std::map<std::pair<int, int>, DenseMatrix>;
+
+// The uncoupled sector holding `state`.
+int sector_of(const UncoupledLayout& L, int state) {
+    const auto it =
+        std::upper_bound(L.secs.begin(), L.secs.end(), state, [](int x, const SecRange& r) { return x < r.start; });
+    return static_cast<int>(it - L.secs.begin()) - 1;
+}
+
+// The spherical component q (doubled) of a reduced rank-k operator, as the U(1) blocks that
+// receive a contribution (zero where they receive none):
 //   <N' S' M' i'| T^k_q |N S M i> = <S M; k q | S' M'> · <N' S' i' || T^k || N S i>
-DenseMatrix component(const BlockSparseOp& red,
-                      int two_k,
-                      int two_q,
-                      const std::vector<SecRange>& su2secs,
-                      const UncoupledLayout& L) {
-    DenseMatrix out(L.dim, L.dim, 0.0);
+BlockMap component(const BlockSparseOp& red,
+                   int two_k,
+                   int two_q,
+                   const std::vector<SecRange>& su2secs,
+                   const UncoupledLayout& L) {
+    BlockMap out;
     for (int b = 0; b < red.nblocks(); ++b) {
         const int sb = red.bra[static_cast<std::size_t>(b)], sk = red.ket[static_cast<std::size_t>(b)];
         const SecRange& br = su2secs[static_cast<std::size_t>(sb)];
@@ -62,9 +74,14 @@ DenseMatrix component(const BlockSparseOp& red,
             if (cg == 0.0)
                 continue;
             const int rb = L.run.at({sb, two_mb}), rk = L.run.at({sk, two_mk});
+            const int ub = sector_of(L, rb), uk = sector_of(L, rk);
+            const SecRange& ubr = L.secs[static_cast<std::size_t>(ub)];
+            const SecRange& ukt = L.secs[static_cast<std::size_t>(uk)];
+            DenseMatrix& o = out.try_emplace({ub, uk}, ubr.len, ukt.len, 0.0).first->second;
+            const int r0 = rb - ubr.start, c0 = rk - ukt.start;
             for (int i = 0; i < m.rows(); ++i)
                 for (int j = 0; j < m.cols(); ++j)
-                    out(rb + i, rk + j) += cg * m(i, j);
+                    o(r0 + i, c0 + j) += cg * m(i, j);
         }
     }
     return out;
@@ -75,30 +92,50 @@ void axpy(DenseMatrix& y, const DenseMatrix& x, double a) {
         y.data()[e] += a * x.data()[e];
 }
 
+// Every block the symmetry allows over `secs`, in to_blocksparse's order; a block without an
+// entry in `m` is zero.
+BlockSparseOp assemble(BlockMap m, const std::vector<SecRange>& secs, const OpSymSet& allowed) {
+    BlockSparseOp bs;
+    const int ns = static_cast<int>(secs.size());
+    for (int bi = 0; bi < ns; ++bi)
+        for (int kj = 0; kj < ns; ++kj) {
+            const SecRange& br = secs[static_cast<std::size_t>(bi)];
+            const SecRange& kt = secs[static_cast<std::size_t>(kj)];
+            if (!sym_allows(allowed, br.q, kt.q))
+                continue;
+            const auto it = m.find({bi, kj});
+            bs.bra.push_back(bi);
+            bs.ket.push_back(kj);
+            bs.blk.push_back(it != m.end() ? std::move(it->second) : DenseMatrix(br.len, kt.len, 0.0));
+        }
+    return bs;
+}
+
 } // namespace
 
 RenormBlock uncouple_block(const RenormBlock& X) {
     const std::vector<SecRange>& S = X.secs;
     const UncoupledLayout L = uncoupled_layout(S);
     const int norb = static_cast<int>(X.e.orbs.size());
-    // The spherical components of every stored tensor, dense over the uncoupled basis.
-    std::vector<std::array<DenseMatrix, 2>> cre(static_cast<std::size_t>(norb)); // [i][2q = +1, -1]
+    // The spherical components of every stored tensor over the uncoupled basis.
+    std::vector<std::array<BlockMap, 2>> cre(static_cast<std::size_t>(norb)); // [i][2q = +1, -1]
     for (int i = 0; i < norb; ++i) {
         cre[static_cast<std::size_t>(i)][0] = component(X.cre[static_cast<std::size_t>(i)][0], 1, +1, S, L);
         cre[static_cast<std::size_t>(i)][1] = component(X.cre[static_cast<std::size_t>(i)][0], 1, -1, S, L);
     }
     auto pair_components = [&](const OpStore<std::array<int, 4>>& store, int i, int j, int two_k, bool anti) {
         // the 2k+1 components of A^k_ij / B^k_ij, through the store's partner rule
-        std::map<int, DenseMatrix> comps;
+        std::map<int, BlockMap> comps;
         const Fetched2 f = fetch2(store, {i, j, two_k, 0}, anti);
         if (!f.op)
             return comps;
         BlockSparseOp op = f.tr ? bs_adjoint(*f.op, two_k, S) : *f.op;
         for (int two_q = -two_k; two_q <= two_k; two_q += 2) {
-            DenseMatrix c = component(op, two_k, two_q, S, L);
+            BlockMap c = component(op, two_k, two_q, S, L);
             if (f.sign != 1.0)
-                for (double& x : c.data())
-                    x *= f.sign;
+                for (auto& [key, blk] : c)
+                    for (double& x : blk.data())
+                        x *= f.sign;
             comps.emplace(two_q, std::move(c));
         }
         return comps;
@@ -107,7 +144,7 @@ RenormBlock uncouple_block(const RenormBlock& X) {
     // Every reduced tensor's components first, while the mode is still SU(2) (fetch2's partner
     // rule and bs_adjoint read the mode); then the U(1) block in U(1) mode (its stores read
     // spins off the keys).
-    std::map<std::array<int, 3>, std::map<int, DenseMatrix>> Acomp, Bcomp; // (i, j, 2k) → components
+    std::map<std::array<int, 3>, std::map<int, BlockMap>> Acomp, Bcomp; // (i, j, 2k) → components
     for (int gi : X.e.orbs)
         for (int gj : X.e.orbs)
             for (const int two_k : {0, 2}) {
@@ -127,47 +164,54 @@ RenormBlock uncouple_block(const RenormBlock& X) {
         for (int s = 0; s < 2; ++s) {
             // a†_{iα} = T_{+1/2}, a†_{iβ} = T_{-1/2}; des = creᵀ (the U(1) invariant)
             Y.cre[static_cast<std::size_t>(i)][s] =
-                to_blocksparse(cre[static_cast<std::size_t>(i)][s], Y.secs, Y.secs, sym_cre(s));
+                assemble(std::move(cre[static_cast<std::size_t>(i)][s]), Y.secs, sym_cre(s));
             Y.des[static_cast<std::size_t>(i)][s] = bs_transpose(Y.cre[static_cast<std::size_t>(i)][s]);
         }
+    // Σ_k w_k · component_k, block by block in the order of k
+    auto add = [](BlockMap& acc, const BlockMap& comp, double w) {
+        for (const auto& [key, blk] : comp) {
+            DenseMatrix& a = acc.try_emplace(key, blk.rows(), blk.cols(), 0.0).first->second;
+            axpy(a, blk, w);
+        }
+    };
     const int sz[2] = {+1, -1}; // 2σ of α, β
     for (int gi : X.e.orbs)
         for (int gj : X.e.orbs) {
-            std::map<int, std::map<int, DenseMatrix>> A, B; // 2k → components
+            std::map<int, const std::map<int, BlockMap>*> A, B; // 2k → components
             for (const int two_k : {0, 2}) {
                 if (!(two_k == 2 && gi == gj))
-                    A[two_k] = Acomp.at({gi, gj, two_k});
-                B[two_k] = Bcomp.at({gi, gj, two_k});
+                    A[two_k] = &Acomp.at({gi, gj, two_k});
+                B[two_k] = &Bcomp.at({gi, gj, two_k});
             }
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
                     const bool canonA = gi * 2 + s < gj * 2 + t, canonB = gi * 2 + s <= gj * 2 + t;
                     if (canonA) {
                         // a†_{iσ} a†_{jτ} = Σ_k <½σ; ½τ | k σ+τ> A^k_{ij, σ+τ}
-                        DenseMatrix m(L.dim, L.dim, 0.0);
+                        BlockMap m;
                         for (const auto& [two_k, comps] : A) {
-                            const auto it = comps.find(sz[s] + sz[t]);
-                            if (it == comps.end())
+                            const auto it = comps->find(sz[s] + sz[t]);
+                            if (it == comps->end())
                                 continue;
                             const double cg = clebsch_gordan(1, sz[s], 1, sz[t], two_k, sz[s] + sz[t]);
                             if (cg != 0.0)
-                                axpy(m, it->second, cg);
+                                add(m, it->second, cg);
                         }
-                        Y.A.set({gi, gj, s, t}, m);
+                        Y.A.set({gi, gj, s, t}, assemble(std::move(m), Y.secs, op_sym(OpKind::A, s, t)));
                     }
                     if (canonB) {
                         // a†_{iσ} a_{jτ} = (−1)^{½+τ} Σ_K <½σ; ½ −τ | K σ−τ> [a†_i ⊗ ~a_j]^K_{σ−τ}
-                        DenseMatrix m(L.dim, L.dim, 0.0);
+                        BlockMap m;
                         const double ph = (t == 0) ? -1.0 : 1.0; // (−1)^{½+τ}: τ = +½ → −1, τ = −½ → +1
                         for (const auto& [two_k, comps] : B) {
-                            const auto it = comps.find(sz[s] - sz[t]);
-                            if (it == comps.end())
+                            const auto it = comps->find(sz[s] - sz[t]);
+                            if (it == comps->end())
                                 continue;
                             const double cg = clebsch_gordan(1, sz[s], 1, -sz[t], two_k, sz[s] - sz[t]);
                             if (cg != 0.0)
-                                axpy(m, it->second, ph * cg);
+                                add(m, it->second, ph * cg);
                         }
-                        Y.B.set({gi, gj, s, t}, m);
+                        Y.B.set({gi, gj, s, t}, assemble(std::move(m), Y.secs, op_sym(OpKind::B, s, t)));
                     }
                 }
         }

@@ -30,7 +30,8 @@ struct UncoupledLayout {
 
 UncoupledLayout uncoupled_layout(const std::vector<SecRange>& su2secs);
 
-// The U(1) block of an SU(2) block: e.orbs, qn/secs, cre/des per spin, A/B with (i, j, s, t) keys.
+// The U(1) block of an SU(2) block: e.orbs, qn/secs, cre/des per spin, A/B with (i, j, s, t) keys,
+// built block by block from the reduced blocks (no dense intermediate over the uncoupled basis).
 // The complementary S/P/Q and H are not carried (the measurements do not read them).
 RenormBlock uncouple_block(const RenormBlock& X);
 

@@ -43,6 +43,14 @@ add_test(NAME compop_su2_rdm COMMAND test_compop_su2_rdm
          ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
 set_tests_properties(compop_su2_rdm PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
+# The block-sparse uncoupling of SU(2) blocks vs the dense one, bit for bit.
+add_executable(test_compop_uncouple test_compop_uncouple.cpp)
+target_link_libraries(test_compop_uncouple PRIVATE compop)
+add_test(NAME compop_uncouple COMMAND test_compop_uncouple
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
+set_tests_properties(compop_uncouple PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
 # The SU(2) sweep (lossless and truncated) vs the U(1) engine on the same integrals.
 add_executable(test_compop_su2_sweep test_compop_su2_sweep.cpp)
 target_link_libraries(test_compop_su2_sweep PRIVATE compop)
