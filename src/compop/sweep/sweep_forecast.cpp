@@ -69,6 +69,9 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         bi.ab_device = ab > 0;
     }
     const bool sys_normal = (b + 1) <= (K - 1 - b);
+    // above one rank the matvec reads only the normal block's A/B: a window of the complementary
+    // block is released before the solve
+    bi.ab_released = np > 1 && (fwd ? sys_normal : !sys_normal);
     BlockShape comp;
     if (sys_normal && b != K - 2) {
         comp = R;

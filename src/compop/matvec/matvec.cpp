@@ -7,6 +7,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/matvec/estimate.hpp"
 #include "compop/memory/run_memory.hpp"
+#include "compop/store/residency.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/rssmark.hpp"
@@ -65,12 +66,18 @@ void Matvec::build_device(bool tight) {
     // the RSS peak candidate: the host operands and the plan descriptors are both live here
     if (prof)
         rss_mark();
+    const bool ab_held = compop_ab_region_bytes() > 0;
     {
         std::optional<CProfScope> sc;
         if (const char* name = build_scope())
             sc.emplace(name);
         exec_ = std::make_unique<GpuExecutor>(*plan_, op_ctx(), cols_);
     }
+    // an A/B region the executor released (it reads nothing from it) leaves before the solve
+    if (ab_held && compop_ab_region_bytes() == 0)
+        if (const RunContext* run = current_run())
+            if (MemForecast* f = run->mem.bond_forecast())
+                f->extend(MemTag::AbRegion, MemPhase::Hydrate, MemPhase::Matvec);
     if (prof)
         rss_mark();
     // the device holds the plan now: pack/unpack read only the layout

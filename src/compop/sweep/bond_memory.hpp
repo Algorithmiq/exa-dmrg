@@ -31,6 +31,7 @@ struct BondBlocksIn {
     std::size_t cd_cap = 0;                       // bytes the cre/des region holds from an earlier bond
     const BlockShape* ab[2] = {nullptr, nullptr}; // the blocks the A/B window holds (null: none)
     bool ab_device = false;                       // the A/B window is a device region
+    bool ab_released = false;                     // the matvec reads nothing from it: released before the solve
     std::size_t stash_in = 0;                     // bytes of the incoming stash
     const BlockShape* comp = nullptr;             // the complementary block (null: none or the vacuum)
     std::vector<int> comp_ext;                    // the orbitals outside it

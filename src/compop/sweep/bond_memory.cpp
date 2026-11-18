@@ -74,7 +74,10 @@ void forecast_bond_blocks(const Config& cfg,
         for (const BlockShape* X : in.ab)
             if (X)
                 ab += estimate_ab_owned_doubles(*X, in.rank, in.np);
-        f.add_phases(MemTag::AbRegion, ab * kD, bond, MemFigure::Bound);
+        f.add_phases(MemTag::AbRegion,
+                     ab * kD,
+                     in.ab_released ? span(MemPhase::Hydrate, MemPhase::Matvec) : bond,
+                     MemFigure::Bound);
     }
     // The incoming stash, until the grow consumes it (a parked one leaves the device for the solve).
     f.add(MemTag::Stash, in.stash_in, MemPhase::Hydrate, MemPhase::Grow, MemFigure::Bound);
