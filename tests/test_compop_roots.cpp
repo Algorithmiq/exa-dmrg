@@ -1,14 +1,17 @@
 // The interfaces for several roots of one target sector: the block apply of a linear operator
-// equals its apply column by column. Host only, no data.
+// equals its apply column by column, and a state block holds its roots and checks their weights.
+// Host only, no data.
 // Usage: test_compop_roots
 
 #include <cstddef>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
+#include "compop/core/state_block.hpp"
 #include "compop/solver/linear_operator.hpp"
 #include "test_util.hpp"
 
@@ -70,9 +73,60 @@ void block_apply() {
     CHECK(threw);
 }
 
+bool refused(const StateBlock& s) {
+    try {
+        s.validate();
+    }
+    catch (const std::invalid_argument&) {
+        return true;
+    }
+    return false;
+}
+
+void state_block() {
+    std::printf("[roots] state block\n");
+    DotBlockVec psi;
+    psi.blk[1].blocks.push_back({2, 3, DenseMatrix(2, 2, 0.5)});
+    StateBlock s = StateBlock::single(psi);
+    CHECK(s.nroots() == 1);
+    CHECK(s.weight(0) == 1.0);
+    CHECK(s.root(0).blk[1].blocks.size() == 1 && s.root(0).blk[1].blocks[0].r0 == 2);
+    CHECK(!refused(s));
+
+    s.roots.push_back(psi);
+    s.weights.push_back(0.0);
+    scal(s.root(1), 2.0);
+    CHECK(s.nroots() == 2);
+    CHECK(s.root(1).blk[1].blocks[0].m(0, 0) == 1.0 && s.root(0).blk[1].blocks[0].m(0, 0) == 0.5);
+    CHECK(!refused(s)); // a zero weight and the sum of the weights are the caller's rule
+    StateBlock t = s;
+    t.weights[1] = 0.5;
+    CHECK(!refused(t));
+
+    t.weights.pop_back();
+    CHECK(refused(t));
+    t = s;
+    t.weights[1] = -0.25;
+    CHECK(refused(t));
+    t.weights[1] = std::numeric_limits<double>::quiet_NaN();
+    CHECK(refused(t));
+    t.weights[1] = std::numeric_limits<double>::infinity();
+    CHECK(refused(t));
+    CHECK(refused(StateBlock{}));
+    bool threw = false;
+    try {
+        (void)s.root(2);
+    }
+    catch (const std::out_of_range&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
 } // namespace
 
 int main() {
     block_apply();
+    state_block();
     return dmrg_test::summary();
 }
