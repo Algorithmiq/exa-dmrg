@@ -101,7 +101,7 @@ double g_last_dw = std::numeric_limits<double>::quiet_NaN(); // compop_last_dw()
 int g_last_sweeps = 0;         // compop_last_sweeps(): sweeps the most recent run executed
 bool g_last_converged = false; // compop_last_converged(): e_conv criterion met (false if off)
 
-// COMPOP_COST_DUMP: append this bond's matvec GEMM work per term key (Quad::key) to
+// COMPOP_COST_DUMP: append this bond's matvec GEMM work per term key (HTerm::cost_key) to
 // cost_r<rank>.tsv: sweep, direction, bond, key, flops. Keys -1 and -2 carry the rank's measured
 // matvec GEMM and kernel seconds of the bond (bsprof, profiling >= 1).
 void cost_dump_bond(int sweep, char dir, int b) {

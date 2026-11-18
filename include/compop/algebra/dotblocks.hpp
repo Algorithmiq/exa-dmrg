@@ -48,7 +48,7 @@ struct Fac {
     bool hc_pair = false; // the literal-transpose partner of a rank-0 cross term (SContrib::hc_pair)
     // Borrowed operand carries an OPEN (-1)^{N_L} ket scale (the sys JW parity a fold would otherwise
     // bake into the block via ·PX): the fac means (src·PX) ⊗ dot with `dot` kept PURE. The µ emission
-    // realizes it as the Quad's odd flag plus a dot·oP copy (odd's (-1)^{N_L+N_c1} times oP's
+    // realizes it as the term's sys_jw flag plus a dot·oP copy (sys_jw's (-1)^{N_L+N_c1} times oP's
     // (-1)^{N_c1} = (-1)^{N_L} — the c1-coupling identity); the factor projection realizes it as a
     // per-source-block ket-parity sign in its stage-A weights. Keeps dot-pair facs pure borrows, so a
     // distributed store's values never materialize on a foreign rank.

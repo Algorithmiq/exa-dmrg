@@ -8,6 +8,7 @@
 #include "compop/core/quantum_number.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
+#include "compop/heff/term_list.hpp"
 #include "compop/matvec/compiler.hpp"
 #include "compop/matvec/psi_layout.hpp"
 
@@ -17,9 +18,7 @@
 
 namespace compop {
 
-struct Quad;
 struct SU2Heff;
-struct SU2Term;
 
 class ChainExpander {
 public:
@@ -72,9 +71,9 @@ public:
     // The units of a term list: every term's dot-state transitions, stable-sorted by output dot
     // pair, then grouped by owner (dist); this rank's units are its owner range. At one rank the
     // list is not regrouped and every unit is this rank's.
-    void units(const std::vector<Quad>& terms, const Distribution& dist);
+    void units(const TermList& terms, const Distribution& dist);
     long size() const override { return hi_ - lo_; }
-    // All units of every rank and this rank's range [lo, hi) of them.
+    // The units of every rank, and this rank's unit u.
     long total() const { return static_cast<long>(units_.size()); }
     const Unit& unit(long u) const { return units_[static_cast<std::size_t>(lo_ + u)]; }
     const std::vector<SecRange>& Ls() const { return Ls_; }
@@ -120,7 +119,7 @@ public:
     void prepare() override;
     // The units: the terms of the list this rank owns (dist), in list order. The list must outlive
     // the expander.
-    void units(const std::vector<SU2Term>& terms, const Distribution& dist);
+    void units(const TermList& terms, const Distribution& dist);
     long size() const override { return static_cast<long>(owned_.size()); }
     void expand(long u, UnitChains& out) const override;
     // Over every term of the bond: the diagonal is replicated, not owner-sliced.
@@ -129,7 +128,7 @@ public:
 private:
     const SymmetryRules& rules_;
     const SU2Heff& h_;
-    const std::vector<SU2Term>* terms_ = nullptr;
+    const TermList* terms_ = nullptr;
     std::vector<long> owned_;
     bool prepared_ = false;
     BlockSparseOp identity_L_;                  // read by the plan's executors: lives as long as the plan

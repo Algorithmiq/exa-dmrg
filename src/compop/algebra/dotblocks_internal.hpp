@@ -124,7 +124,7 @@ void addf_impl(DotOp& O,
             return;
         }
         // Factor mode (build_comp → the matvec): the σ-vector consumes ONLY .facs (the
-        // (block,dot) factor list, via h.mu / Terms). The materialized dot-transfer blocks
+        // (block,dot) factor list, via the term list and its units). The materialized dot-transfer blocks
         // blk[16] are never read on this path, so skip the bs_axpy that fills them — it is
         // the bulk of build_comp and also the bulk of its host RAM. blk[16] is built only in
         // block mode (rec=false: grow_renorm/project + the warm-up materialize path).

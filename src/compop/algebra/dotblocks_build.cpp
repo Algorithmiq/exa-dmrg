@@ -298,7 +298,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
     {
         const ExplicitBlock dp = build_explicit_block({p});
         // The two H head facs ARE the matvec's whole H operator (the coupling is unfolded into
-        // Quads there) and its terms have no completion merge — keep them FULL in the matvec
+        // terms there) and its terms have no completion merge — keep them FULL in the matvec
         // build; only the dense grow and the warm-up H (both completed across ranks) take the
         // partial weight.
         const double hw = with_factors ? 1.0 : shw0;
@@ -306,7 +306,7 @@ EnvDotOps build_env_dotblocks(const RenormBlock& X,
         addr(Y.H, borrow ? X.H : bx.H(), oI, hw);        // H^Rb (single renormalized matrix)
         // c2<->Rb internal coupling (cre.S, S_p, A.comp_P, B.comp_Q) — env mirror of the sys relocation.
         // In the MATVEC build (with_factors) it is NOT folded into Y.H; build_comp emits it as
-        // explicit Quads reusing Rb's STORED cre/S/A/B as O^R (disk-streamable). The dense
+        // explicit terms reusing Rb's STORED cre/S/A/B as O^R (disk-streamable). The dense
         // materialize keeps folding it here.
         if (!with_factors || keep_h_fold) { // keep_h_fold: full folded H as facs (GPU grow)
             for (int gi : Sorb)
@@ -506,7 +506,7 @@ SysDotOps build_sys_dotblocks(const RenormBlock& X,
         addr(Y.H, rIX, block_hamiltonian(dp, ints), hw); // h_c1 (centre-site Hamiltonian)
         // Lb<->c1 internal coupling (cre.S, S_p, A.comp_P, B.comp_Q). Relocation: in the
         // MATVEC build (with_factors) it is NOT folded into Y.H — build_comp emits it as explicit
-        // Quads that REUSE Lb's STORED cre/S/A/B as O^L (disk-streamable; no copy/transpose/parity-scale)
+        // terms that REUSE Lb's STORED cre/S/A/B as O^L (disk-streamable; no copy/transpose/parity-scale)
         // with the c1 comp dots + parity carried by the odd flag / dot. So the matvec Y.H is just the two
         // facs above (single-matrix H + site H). The dense materialize (with_factors==false) keeps
         // folding it here — it renormalizes Y.H into the next block / compares to the dense Hd().

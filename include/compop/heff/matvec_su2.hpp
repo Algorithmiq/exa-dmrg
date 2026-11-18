@@ -9,6 +9,7 @@
 #include "compop/core/blockvec.hpp"
 #include "compop/core/coupled.hpp"
 #include "compop/dist/distribution.hpp"
+#include "compop/heff/term_list.hpp"
 #include "compop/store/renorm_block.hpp"
 
 namespace compop {
@@ -37,35 +38,20 @@ struct BSBlock; // the identity / parity operators of a block the recipes refere
 // the chain is not split into a summed intermediate here (see the note on the two-stage plan
 // in coupled.hpp).
 
-struct SU2Term {
-    const BlockSparseOp* OL = nullptr; // nullptr = identity on the L block
-    const DenseMatrix* D1 = nullptr;   // 3×3 reduced dot matrix on c1 (nullptr = identity)
-    const DenseMatrix* D2 = nullptr;   // on c2
-    const BlockSparseOp* OR = nullptr; // nullptr = identity on the R block
-    double coeff = 1.0;
-    // ranks: the L operator, the c1 dot, their coupled sys rank; the c2 dot, the R operator, the env rank
-    int kL = 0, kC1 = 0, kSys = 0, kC2 = 0, kR = 0, kEnv = 0;
-    bool trL = false, trR = false; // the factor is the adjoint tensor of the stored operator
-    // hc: the literal-transpose partner of a rank-0 CROSS term — operator blocks and dots are
-    // transposed, every recoupling scalar and the JW sign are those of the untransposed chain.
-    bool hc = false;
-    // A factor that is itself a literal-transpose partner inside its side (an H fac with
-    // hc_pair): its data is already transposed, only its f1 takes the swapped labels.
-    bool swapL = false, swapR = false;
-    // Jordan-Wigner: an odd env-side operator (env dot + R operator) passes the sys block ⊗ c1;
-    // the sign is (-1)^{N_sys} of the chain's ket (the Ψ block for a base term, the output for
-    // its transpose). The parities inside a side are already in the factor blocks.
-    bool env_odd = false;
-    // The rank that applies this term (round-robin over the term list; 0 at one rank): the
-    // plan and apply_su2 cover only this rank's terms, so their σ is a partial the caller sums.
-    int owner = 0;
-};
+// The terms are HTerms (heff/term_list.hpp) with the 3 × 3 reduced dot matrices and the SU(2)
+// payload: the ranks of the two factors, the adjoint and swap flags. hc is the literal-transpose
+// partner of a rank-0 CROSS term — operator blocks and dots are transposed, every recoupling scalar
+// and the JW sign are those of the untransposed chain. sys_jw: an odd env-side operator (env dot +
+// R operator) passes the sys block ⊗ c1; the sign is (-1)^{N_sys} of the chain's ket (the Ψ block
+// for a base term, the output for its transpose); the parities inside a side are already in the
+// factor blocks. owner: the rank that applies the term (round robin over the list; 0 at one rank),
+// so the plan's and apply_su2's σ is a partial the caller sums.
 
 struct SU2Heff {
     SZ target;
     CoupledBasis cbL, cbR;              // the dot-extended coupled bases of sys and env
     std::vector<SecRange> Lsecs, Rsecs; // L and R block sectors
-    std::vector<SU2Term> terms;
+    TermList terms;
     std::vector<DenseMatrix> dots; // owned dot matrices the terms point into
     // the operator storage the terms point into (the two dot-extended blocks' factor lists)
     std::vector<DotOp> ops;
@@ -97,7 +83,7 @@ struct EffBlock {
 };
 // rules: the adjoint scale (c_adj).
 std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,
-                                           const SU2Term& t,
+                                           const HTerm& t,
                                            bool sysSide,
                                            const std::vector<SecRange>& secs);
 
@@ -108,7 +94,7 @@ std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,
 // Zero when the chain does not contribute.
 double chain_weight_su2(const SymmetryRules& rules,
                         const SU2Heff& h,
-                        const SU2Term& t,
+                        const HTerm& t,
                         const CoupledEntry& e1,
                         const CoupledEntry& e2,
                         const CoupledEntry& o1,

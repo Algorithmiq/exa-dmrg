@@ -52,7 +52,7 @@ struct Config {
                              // family whose gates are poison-green is PROVEN free of
                              // foreign-value reads — the precondition for actually dropping it.
     int cost_dump = 0;       // COMPOP_COST_DUMP: after every bond, append the matvec GEMM work of
-                             // each of this rank's term keys (Quad::key, Σ over the bond's applies)
+                             // each of this rank's term keys (HTerm::cost_key, Σ over the bond's applies)
                              // to cost_r<rank>.tsv in the working directory — the input of an
                              // offline study of the term-to-rank map.
     bool net_probe = false;  // COMPOP_NET_PROBE: measure the machine's collective throughput

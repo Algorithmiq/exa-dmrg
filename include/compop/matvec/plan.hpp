@@ -33,7 +33,7 @@ struct GpuCompBsPlan {
     // Profiling ≥ 3, parallel to ops: (origin, family, owned) of each operand (OpTag in
     // store/operand.hpp; origin −1 = untagged) — the executor's [vram-ledger] attribution.
     std::vector<std::array<signed char, 3>> op_tag;
-    // COMPOP_COST_DUMP: (Quad::key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
+    // COMPOP_COST_DUMP: (HTerm::cost_key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
     std::vector<std::pair<int, double>> key_flops;
 
     PsiLayout psi; // the packed Ψ and σ layout (canonical order; ld = cols); pack/unpack read it

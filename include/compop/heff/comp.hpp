@@ -10,6 +10,7 @@
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/dist/distribution.hpp"
+#include "compop/heff/term_list.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/matvec/expander.hpp"
 #include "compop/store/renorm_block.hpp"
@@ -31,53 +32,26 @@ namespace compop {
 struct PlanBudget;
 struct BSBlock; // the identity / parity operators of a block the recipes reference (dotblocks_internal.hpp)
 
-// One µ-term, as a (sys = O^L⊗O^C1 | env = O^C2⊗O^R) factored product. The L/C1 and
-// C2/R internal Jordan-Wigner strings are already baked into the factor operators
-// (the PX/oP factors), so the only remaining sign is the sys|env coupling parity on
-// the N(sys) = N_L(l) + N(c1) state — applied to the input (hc=false) or output
-// (hc=true) side of the contraction.
-struct Quad {
-    const BlockSparseOp* OL = nullptr;  // M_L × M_L block-sparse, nullptr = identity (acts on l)
-    const DenseMatrix* OC1 = nullptr;   // 4 × 4,     nullptr = identity (acts on c1)
-    const DenseMatrix* OC2 = nullptr;   // 4 × 4,     nullptr = identity (acts on c2)
-    const BlockSparseOp* ORr = nullptr; // M_R × M_R block-sparse, nullptr = identity (acts on r)
-    double coeff = 1.0;
-    bool hc = false;  // hermitian-conjugate partner (sys transposed, env as-is, parity on output)
-    bool odd = false; // apply the N(sys) coupling parity
-    // MPI owner rank of this µ-term (0 for a 1-rank communicator). 2-index terms follow their
-    // spin-orbital pair's owner (compop_pair_owner — the same map that splits the P/Q forming and
-    // the grow, so a term's A/B/P/Q operands are local to its owner); terms over replicated
-    // operators (a†/S/H/couplings) round-robin. Assigned in build_comp.
-    int owner = 0;
-    // Spin rank (doubled) of the sys and env operators this µ-term couples to a scalar; the SU(2)
-    // recoupling scalar of each (l, r) → (l', r') GEMM chain is computed from it (term_factor,
-    // coupled.hpp). 0 in U1 mode.
-    int two_k = 0;
-    // Cost key for the per-key work dump (COMPOP_COST_DUMP): 8 · the canonical pair index of the
-    // key the owner is computed from (compop_pair_index; for an S term the diagonal pair of (i, s)) +
-    // the class: 0 two-index term, 1 S coupling, 2 internal two-index coupling, 3 internal S
-    // coupling, 4 round-robin term (the running index in place of the pair index).
-    int key = -1;
-};
-
 // Per-bond term-list container built by build_comp: owns the sys/env dot-extended
 // factors, the µ-term list, the centre-site 4×4 dots, and the device-forming recipes.
 struct CompH {
     int ML = 0, MR = 0;
     SZ target;                              // target total quantum number (N, 2Sz) of Ψ/σ
     std::vector<SecRange> sysSecs, envSecs; // sector ranges of the L / R block bases
-    SysDotOps sys;                          // owns the sys factors (.facs) the Quads point into
+    SysDotOps sys;                          // owns the sys factors (.facs) the terms point into
     EnvDotOps env;                          // owns the env factors
-    std::vector<Quad> mu;                   // the µ-term list (Eq. 5)
-    // Internal coupling (Lb↔c1 / c2↔Rb): the O^L/O^R blocks of these Quads point at the
+    // The µ-term list (Eq. 5), each term a (sys = O^L ⊗ D1 | env = D2 ⊗ O^R) factored product
+    // with 4 × 4 dots; its owner comes from the Distribution (build_comp).
+    TermList terms;
+    // Internal coupling (Lb↔c1 / c2↔Rb): the O^L/O^R blocks of these terms point at the
     // STORED RenormBlock operators (Lb/Rb.{A,B,…}) — disk-streamable, exactly the
     // serialized set — so only the small 4×4 centre-site dots are built per bond and must be
     // OWNED here. std::deque: push_back never invalidates element addresses, and a deque move
-    // (CompBatched::build does h = std::move(src)) preserves them — the Quads hold pointers in.
+    // (CompBatched::build does h = std::move(src)) preserves them — the terms hold pointers in.
     std::deque<DenseMatrix> mu_dots;
     // Block-data-ptr → operator family (0=a 1=A 2=B 3=S 4=P 5=Q 6=H) for the [BSMEM] d_op breakdown.
     // Populated by build_comp (which has Lb/Rb in scope) over BOTH the dot-extended sys/env facs AND
-    // the STORED Lb/Rb operators that the relocated coupling Quads reference — so make_gpu_comp_plan_bs
+    // the STORED Lb/Rb operators that the relocated coupling terms reference — so the plan compile
     // attributes a relocated block correctly even when it is uploaded before its content-dedup partner.
     std::unordered_map<const double*, signed char> op_family;
     // Profiling ≥ 3: per block data ptr its origin (OpTag::Origin), family and whether this rank
@@ -102,7 +76,7 @@ struct CompH {
 // Default false = full materialization.
 // ab_ctx (optional, np>1 GPU): the predecessor grow's A/B device stash — the comp-S device
 // forming resolves its stored sources against it instead of re-uploading them every bond.
-// dist: the term owners (Quad::owner) and the comp-S completion.
+// dist: the term owners (HTerm::owner) and the comp-S completion.
 CompH build_comp(const RenormBlock& Lb,
                  int c1,
                  const RenormBlock& Rb,
@@ -123,11 +97,11 @@ CompH build_comp(const RenormBlock& Lb,
 // operators at BUILD time (dot-transfer form, see dotblocks.hpp), then factored back into the four
 // separate factors (O^L block, O^C1/O^C2 4×4 dots, O^R block). apply_bs keeps Ψ/σ and the two-stage
 // U/V intermediates block-sparse; with set_use_gpu the same plan runs on the device (GpuCompBs). The
-// referenced CompH is moved in and owned by the plan (the Quad operator pointers stay valid).
+// referenced CompH is moved in and owned by the plan (the term operator pointers stay valid).
 struct CompBatched {
     int ML = 0, MR = 0, nterm = 0; // left/right block dims, number of dot-resolved terms (all ranks)
     // h is `mutable` so the const apply_bs can RELEASE the operator block data (h.sys/h.env DotOps,
-    // the µ list — the tens-of-GB per-bond fh transient) right after the GPU plan is uploaded to
+    // the term list — the tens-of-GB per-bond fh transient) right after the GPU plan is uploaded to
     // the device: the GPU path never reads them again (it runs off d_op + the lightweight
     // h.sysSecs/envSecs/target that pack/unpack need). Frees fh before the long Davidson loop +
     // decimate + grow, so it doesn't sit resident through the RSS-peak phases.

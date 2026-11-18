@@ -646,7 +646,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
     // Queue one completed slab's OWNED keys to the download lane. Only s_key_owner(i,s)'s
     // rank ever reads S(i,s) VALUES (the µ S-coupling terms are keyed by the same function in
     // build_comp; the plan's term slice, the host-matvec fallback slice and the term-sliced diagonal
-    // all follow it). Foreign (i,s) stay pre-created EMPTY DotOps — their emit produces no Quads on
+    // all follow it). Foreign (i,s) stay pre-created EMPTY DotOps — their emit produces no terms on
     // this rank. Each key's sub-region is contiguous, so it is one D2H per owned key.
     auto queue_download = [&](const RSlab& sb, const double* base, int slot) {
         if (!dist.s_slab_landed(sb.host))

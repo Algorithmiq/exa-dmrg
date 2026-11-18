@@ -79,7 +79,7 @@ double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuCompBs::apply (T
 // The same work split by the operand family of each GEMM (stage 1: the env operator, stage 2: the
 // sys operator; a A B S P Q H, index 7 = untagged). Profiling >= 3 only (the plan's op_tag).
 void gpu_comp_gemm_flops_by_family(double out[8]);
-// The work executed since the last call, per term key (Quad::key; COMPOP_COST_DUMP only), and reset.
+// The work executed since the last call, per term key (HTerm::cost_key; COMPOP_COST_DUMP only), and reset.
 std::vector<std::pair<int, double>> gpu_comp_take_key_flops();
 std::size_t gpu_bs_op_peak_bytes();    // running max d_op (resident operator pool) — the meaningful
                                        // operator VRAM (total VRAM is dominated by the dynamic U/V budget)

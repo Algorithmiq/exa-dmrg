@@ -111,23 +111,23 @@ SU2Heff build_heff_su2(const RenormBlock& L,
             return;
         for (const Fac& s : sf->facs)
             for (const Fac& e : ef->facs) {
-                SU2Term t;
-                t.OL = s.ptr();
+                if (s.two_k_out != k || e.two_k_out != k)
+                    throw std::runtime_error("build_heff_su2: factor rank does not match the term's coupled rank");
+                HTerm t;
+                t.L = s.ptr();
                 t.D1 = &s.dot;
                 t.D2 = &e.dot;
-                t.OR = e.ptr();
+                t.R = e.ptr();
                 t.coeff = sign * s.coeff * e.coeff;
-                t.kL = s.two_k_src;
-                t.kC1 = s.two_k_dot;
-                t.kSys = s.two_k_out;
-                t.kC2 = e.two_k_dot;
-                t.kR = e.two_k_src;
-                t.kEnv = e.two_k_out;
-                t.swapL = s.hc_pair;
-                t.swapR = e.hc_pair;
-                if (t.kSys != k || t.kEnv != k)
-                    throw std::runtime_error("build_heff_su2: factor rank does not match the term's coupled rank");
-                t.env_odd = env_odd;
+                t.sym.kL = static_cast<signed char>(s.two_k_src);
+                t.sym.kC1 = static_cast<signed char>(s.two_k_dot);
+                t.sym.kSys = static_cast<signed char>(s.two_k_out);
+                t.sym.kC2 = static_cast<signed char>(e.two_k_dot);
+                t.sym.kR = static_cast<signed char>(e.two_k_src);
+                t.sym.kEnv = static_cast<signed char>(e.two_k_out);
+                t.sym.swapL = s.hc_pair;
+                t.sym.swapR = e.hc_pair;
+                t.sys_jw = env_odd;
                 h.terms.push_back(t);
                 if (with_hc) {
                     t.hc = true;
@@ -138,24 +138,24 @@ SU2Heff build_heff_su2(const RenormBlock& L,
     // H_sys ⊗ 1 and 1 ⊗ H_env
     if (const DotOp* HS = find(h, S, 4, {0, 0, 0, 0}))
         for (const Fac& s : HS->facs) {
-            SU2Term t;
-            t.OL = s.ptr();
+            HTerm t;
+            t.L = s.ptr();
             t.D1 = &s.dot;
             t.coeff = s.coeff;
-            t.kL = s.two_k_src;
-            t.kC1 = s.two_k_dot;
-            t.swapL = s.hc_pair;
+            t.sym.kL = static_cast<signed char>(s.two_k_src);
+            t.sym.kC1 = static_cast<signed char>(s.two_k_dot);
+            t.sym.swapL = s.hc_pair;
             h.terms.push_back(t);
         }
     if (const DotOp* HE = find(h, E, 4, {0, 0, 0, 0}))
         for (const Fac& e : HE->facs) {
-            SU2Term t;
+            HTerm t;
             t.D2 = &e.dot;
-            t.OR = e.ptr();
+            t.R = e.ptr();
             t.coeff = e.coeff;
-            t.kC2 = e.two_k_dot;
-            t.kR = e.two_k_src;
-            t.swapR = e.hc_pair;
+            t.sym.kC2 = static_cast<signed char>(e.two_k_dot);
+            t.sym.kR = static_cast<signed char>(e.two_k_src);
+            t.sym.swapR = e.hc_pair;
             h.terms.push_back(t);
         }
     // Σ_{i ∈ sys} [a†_i ⊗ S'_i(env)]⁰ + transpose ; Σ_{i ∈ env} [S'_i(sys) ⊗ a†_i]⁰ + transpose
@@ -216,12 +216,12 @@ bool in_target(const CoupledEntry& a, const CoupledEntry& b, const SZ& target) {
 } // namespace
 
 std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,
-                                           const SU2Term& t,
+                                           const HTerm& t,
                                            bool sysSide,
                                            const std::vector<SecRange>& secs) {
-    const BlockSparseOp* O = sysSide ? t.OL : t.OR;
-    const bool adjoint = sysSide ? t.trL : t.trR;
-    const int two_k = sysSide ? t.kL : t.kR;
+    const BlockSparseOp* O = sysSide ? t.L : t.R;
+    const bool adjoint = sysSide ? t.sym.trL : t.sym.trR;
+    const int two_k = sysSide ? t.sym.kL : t.sym.kR;
     std::vector<EffBlock> out;
     if (!O) {
         for (int s = 0; s < static_cast<int>(secs.size()); ++s) {
@@ -248,7 +248,7 @@ std::vector<EffBlock> effective_blocks_su2(const SymmetryRules& rules,
 
 double chain_weight_su2(const SymmetryRules& rules,
                         const SU2Heff& h,
-                        const SU2Term& t,
+                        const HTerm& t,
                         const CoupledEntry& e1,
                         const CoupledEntry& e2,
                         const CoupledEntry& o1,
@@ -270,14 +270,15 @@ double chain_weight_su2(const SymmetryRules& rules,
     // hc_pair factor) takes the swapped labels; f2 and the JW ket follow the cross hc.
     const SZ &lbq = h.Lsecs[static_cast<std::size_t>(lb)].q, &lkq = h.Lsecs[static_cast<std::size_t>(lk)].q,
              &rbq = h.Rsecs[static_cast<std::size_t>(rb)].q, &rkq = h.Rsecs[static_cast<std::size_t>(rk)].q;
-    const bool sL = t.hc != t.swapL, sR = t.hc != t.swapR;
-    const double f1s = sL ? rules.block_dot(t.kL, t.kC1, t.kSys, lkq, lbq, e1.dot, o1.dot, e1.q, o1.q, true)
-                          : rules.block_dot(t.kL, t.kC1, t.kSys, lbq, lkq, o1.dot, e1.dot, o1.q, e1.q, true);
-    const double f1e = sR ? rules.block_dot(t.kR, t.kC2, t.kEnv, rkq, rbq, e2.dot, o2.dot, e2.q, o2.q, false)
-                          : rules.block_dot(t.kR, t.kC2, t.kEnv, rbq, rkq, o2.dot, e2.dot, o2.q, e2.q, false);
-    const double f2 = t.hc ? rules.term(t.kSys, e1.q, o1.q, e2.q, o2.q, h.target)
-                           : rules.term(t.kSys, o1.q, e1.q, o2.q, e2.q, h.target);
-    const double jw = t.env_odd && (t.hc ? o1 : e1).q.is_odd() ? -1.0 : 1.0;
+    const SymPayload& y = t.sym;
+    const bool sL = t.hc != y.swapL, sR = t.hc != y.swapR;
+    const double f1s = sL ? rules.block_dot(y.kL, y.kC1, y.kSys, lkq, lbq, e1.dot, o1.dot, e1.q, o1.q, true)
+                          : rules.block_dot(y.kL, y.kC1, y.kSys, lbq, lkq, o1.dot, e1.dot, o1.q, e1.q, true);
+    const double f1e = sR ? rules.block_dot(y.kR, y.kC2, y.kEnv, rkq, rbq, e2.dot, o2.dot, e2.q, o2.q, false)
+                          : rules.block_dot(y.kR, y.kC2, y.kEnv, rbq, rkq, o2.dot, e2.dot, o2.q, e2.q, false);
+    const double f2 = t.hc ? rules.term(y.kSys, e1.q, o1.q, e2.q, o2.q, h.target)
+                           : rules.term(y.kSys, o1.q, e1.q, o2.q, e2.q, h.target);
+    const double jw = t.sys_jw && (t.hc ? o1 : e1).q.is_odd() ? -1.0 : 1.0;
     return t.coeff * d1 * d2 * f1s * f1e * f2 * jw;
 }
 
@@ -304,7 +305,7 @@ DotBlockVec apply_su2(const SU2Heff& h, const DotBlockVec& psi, const Distributi
 
     const SymmetryRules& rules = symmetry_rules();
     const int rank = dist.rank();
-    for (const SU2Term& t : h.terms) {
+    for (const HTerm& t : h.terms) {
         if (t.owner != rank)
             continue;
         // The operator on each side as effective blocks (adjoint / literal transpose applied),

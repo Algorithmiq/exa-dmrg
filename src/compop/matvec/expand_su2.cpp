@@ -67,7 +67,7 @@ void SU2ChainExpander::prepare() {
     prepared_ = true;
 }
 
-void SU2ChainExpander::units(const std::vector<SU2Term>& terms, const Distribution& dist) {
+void SU2ChainExpander::units(const TermList& terms, const Distribution& dist) {
     terms_ = &terms;
     owned_.clear();
     const int rank = dist.rank();
@@ -81,9 +81,9 @@ void SU2ChainExpander::expand(long u, UnitChains& tp) const {
     const SU2Heff& h = h_;
     const std::vector<PsiLayout::Blk>& pbs = layout_.blk; // li / rj: the L / R coupled entries
     const int nER = static_cast<int>(h.cbR.e.size());
-    SU2Term t = (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(u)])];
-    if (!t.OL && !t.OR)
-        t.OL = &identity_L_; // an explicit operand: the plan has no Ψ → σ copy
+    HTerm t = (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(u)])];
+    if (!t.L && !t.R)
+        t.L = &identity_L_; // an explicit operand: the plan has no Ψ → σ copy
     std::unordered_map<const DenseMatrix*, int> lop;
     auto opid = [&](const EffBlock& b) {
         auto it = lop.find(b.m);
@@ -207,21 +207,22 @@ DotBlockVec SU2ChainExpander::diagonal() const {
             const CoupledEntry& e1 = iL.at(h.cbL, blk.r0);
             const CoupledEntry& e2 = iR.at(h.cbR, blk.c0);
             const double jw_odd = e1.q.is_odd() ? -1.0 : 1.0;
-            for (const SU2Term& t : h.terms) {
+            for (const HTerm& t : h.terms) {
                 const double d1 = t.D1 ? (*t.D1)(e1.dot, e1.dot) : 1.0;
                 const double d2 = t.D2 ? (*t.D2)(e2.dot, e2.dot) : 1.0;
                 if (d1 == 0.0 || d2 == 0.0)
                     continue;
                 const SZ& lq = h.Lsecs[static_cast<std::size_t>(e1.bsec)].q;
                 const SZ& rq = h.Rsecs[static_cast<std::size_t>(e2.bsec)].q;
-                const double f = rules_.block_dot(t.kL, t.kC1, t.kSys, lq, lq, e1.dot, e1.dot, e1.q, e1.q, true)
-                                 * rules_.block_dot(t.kR, t.kC2, t.kEnv, rq, rq, e2.dot, e2.dot, e2.q, e2.q, false)
-                                 * rules_.term(t.kSys, e1.q, e1.q, e2.q, e2.q, h.target);
-                const double w = t.coeff * d1 * d2 * f * (t.env_odd ? jw_odd : 1.0);
+                const SymPayload& y = t.sym;
+                const double f = rules_.block_dot(y.kL, y.kC1, y.kSys, lq, lq, e1.dot, e1.dot, e1.q, e1.q, true)
+                                 * rules_.block_dot(y.kR, y.kC2, y.kEnv, rq, rq, e2.dot, e2.dot, e2.q, e2.q, false)
+                                 * rules_.term(y.kSys, e1.q, e1.q, e2.q, e2.q, h.target);
+                const double w = t.coeff * d1 * d2 * f * (t.sys_jw ? jw_odd : 1.0);
                 if (w == 0.0)
                     continue;
-                const std::vector<double> dl = diag_of(t.OL, t.trL, t.kL, h.Lsecs, e1.bsec);
-                const std::vector<double> dr = diag_of(t.OR, t.trR, t.kR, h.Rsecs, e2.bsec);
+                const std::vector<double> dl = diag_of(t.L, y.trL, y.kL, h.Lsecs, e1.bsec);
+                const std::vector<double> dr = diag_of(t.R, y.trR, y.kR, h.Rsecs, e2.bsec);
                 for (int i = 0; i < blk.m.rows(); ++i)
                     for (int j = 0; j < blk.m.cols(); ++j)
                         blk.m(i, j) += w * dl[static_cast<std::size_t>(i)] * dr[static_cast<std::size_t>(j)];

@@ -1,0 +1,47 @@
+#pragma once
+
+#include <vector>
+
+// The term list of a bond Hamiltonian, one type for both symmetries.
+
+namespace compop {
+
+class DenseMatrix;
+struct BlockSparseOp;
+
+// What the spin-adapted recoupling of a term reads; all zero in U(1). Ranks are doubled.
+struct SymPayload {
+    signed char kL = 0, kC1 = 0, kSys = 0; // the L operator, the c1 dot, their coupled sys rank
+    signed char kC2 = 0, kR = 0, kEnv = 0; // the c2 dot, the R operator, their coupled env rank
+    bool trL = false, trR = false;         // the factor is the adjoint tensor of the stored operator
+    // The factor is a literal-transpose partner inside its side (an H factor with hc_pair): its
+    // data is already transposed, only its recoupling takes the swapped labels.
+    bool swapL = false, swapR = false;
+};
+
+// One term µ of the bond Hamiltonian H = Σ_µ coeff · Ô^L ⊗ D1 ⊗ D2 ⊗ Ô^R (arXiv:2311.02854,
+// Eq. 5) over L | c1 | c2 | R. The block operands are operators whose block x is the operand
+// operand_handle(*L, x) (store/operand.hpp); the dots are the centre-site operators (4 × 4 in U(1),
+// the 3 × 3 reduced matrices in SU(2)). The internal Jordan-Wigner strings of each side are in its
+// operators; sys_jw is the sys|env coupling parity (-1)^{N_sys}, taken on the input side of the
+// chain, on the output side for the hc partner.
+struct HTerm {
+    const BlockSparseOp* L = nullptr; // on the L block (nullptr: identity)
+    const DenseMatrix* D1 = nullptr;  // on c1 (nullptr: identity)
+    const DenseMatrix* D2 = nullptr;  // on c2 (nullptr: identity)
+    const BlockSparseOp* R = nullptr; // on the R block (nullptr: identity)
+    double coeff = 1.0;
+    bool hc = false;     // the hermitian-conjugate (literal-transpose) partner of a base term
+    bool sys_jw = false; // apply the sys|env coupling parity
+    SymPayload sym;
+    int owner = 0; // the rank that applies the term (Distribution)
+    // The COMPOP_COST_DUMP key (U(1); -1: none): 8 · the canonical pair index of the key the owner
+    // is computed from (compop_pair_index; for an S term the diagonal pair of (i, s)) + the class:
+    // 0 two-index term, 1 S coupling, 2 internal two-index coupling, 3 internal S coupling,
+    // 4 round-robin term (the running index in place of the pair index).
+    int cost_key = -1;
+};
+
+using TermList = std::vector<HTerm>;
+
+} // namespace compop

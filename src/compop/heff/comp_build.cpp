@@ -22,6 +22,137 @@
 
 namespace compop {
 
+namespace {
+
+// A U(1) term of the bond: the four operators, the coefficient, the transpose partner, the
+// sys|env coupling parity and the owner.
+HTerm u1_term(const BlockSparseOp* L,
+              const DenseMatrix* D1,
+              const DenseMatrix* D2,
+              const BlockSparseOp* R,
+              double coeff,
+              bool hc,
+              bool sys_jw,
+              int owner) {
+    HTerm t;
+    t.L = L;
+    t.D1 = D1;
+    t.D2 = D2;
+    t.R = R;
+    t.coeff = coeff;
+    t.hc = hc;
+    t.sys_jw = sys_jw;
+    t.owner = owner;
+    return t;
+}
+
+// The operand attribution of the bond's matvec, keyed by block data pointer: the family of every
+// operand block (op_family: the [BSMEM] d_op breakdown and the plan's op_fam) and, at profiling
+// >= 3, its origin and key ownership (op_tag: the [vram-ledger] attribution). It covers the
+// dot-extended sys/env factors and the stored Lb/Rb operators the internal-coupling terms read, so a
+// relocated block is attributed to its true family even when it is uploaded before its
+// content-dedup partner. Under COMPOP_POISON_FOREIGN it also names a stored block that holds a NaN.
+void tag_operands(CompH& h, const RenormBlock& Lb, const RenormBlock& Rb, const Distribution& dist) {
+    auto tagbs = [&](const BlockSparseOp& o, signed char fam) {
+        for (const DenseMatrix& m : o.blk) {
+            h.op_family[m.data().data()] = fam;
+            if (compop_cfg().poison_foreign) // audit: locate the store still carrying NaN
+                for (double v : m.data())
+                    if (std::isnan(v)) {
+                        std::fprintf(stderr, "[poison] rank %d NaN in tagged store fam=%d\n", dist.rank(), fam);
+                        break;
+                    }
+        }
+    };
+    auto tagdot = [&](const DotOp& d, signed char fam) {
+        for (const Fac& f : d.facs)
+            tagbs(f.ref(), fam); // borrow-transparent: ref() = stored block
+    };
+    auto tag_sysenv = [&](const auto& X) {
+        for (const auto& kv : X.cre)
+            tagdot(kv.second, 0);
+        for (const auto& kv : X.A)
+            tagdot(kv.second, 1);
+        for (const auto& kv : X.B)
+            tagdot(kv.second, 2);
+        for (const auto& kv : X.S)
+            tagdot(kv.second, 3);
+        for (const auto& kv : X.P)
+            tagdot(kv.second, 4);
+        for (const auto& kv : X.Q)
+            tagdot(kv.second, 5);
+        tagdot(X.H, 6);
+    };
+    tag_sysenv(h.sys);
+    tag_sysenv(h.env);
+    if (prof_level() >= 3) {
+        // the [vram-ledger] tags: origin, family and key ownership of every operand block
+        const int rank = dist.rank();
+        auto put = [&](const BlockSparseOp& o, signed char origin, signed char fam, int owner) {
+            const signed char own = owner < 0 ? -1 : (owner == rank ? 1 : 0);
+            for (const DenseMatrix& m : o.blk)
+                h.op_tag[m.data().data()] = OpTag{origin, fam, own};
+        };
+        auto pair_own = [&](const std::array<int, 4>& k) { return dist.pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]); };
+        auto facs = [&](const auto& m, signed char origin, signed char fam, auto own_of) {
+            for (const auto& kv : m)
+                for (const Fac& f : kv.second.facs)
+                    put(f.ref(), origin, fam, own_of(kv.first));
+        };
+        auto side_facs = [&](const auto& X, signed char og) {
+            auto one = [&](const auto& k) { return dist.s_key_owner(k[0], k[1]); };
+            facs(X.cre, og, 0, one);
+            facs(X.A, og, 1, pair_own);
+            facs(X.B, og, 2, pair_own);
+            facs(X.S, og, 3, one);
+            facs(X.P, og, 4, pair_own);
+            facs(X.Q, og, 5, pair_own);
+            for (const Fac& f : X.H.facs)
+                put(f.ref(), og, 6, -1);
+        };
+        side_facs(h.sys, OpTag::SysFac);
+        side_facs(h.env, OpTag::EnvFac);
+        for (int side = 0; side < 2; ++side) {
+            const RenormBlock& B = side == 0 ? Lb : Rb;
+            const signed char og = side == 0 ? OpTag::StoredL : OpTag::StoredR;
+            for (std::size_t a = 0; a < B.cre.size(); ++a)
+                for (int sp = 0; sp < static_cast<int>(B.cre[a].size()); ++sp)
+                    put(B.cre[a][static_cast<std::size_t>(sp)], og, 0, dist.s_key_owner(B.e.orbs[a], sp));
+            for (const auto& kv : B.A.m)
+                put(kv.second, og, 1, pair_own(kv.first));
+            for (const auto& kv : B.B.m)
+                put(kv.second, og, 2, pair_own(kv.first));
+            for (const auto& kv : B.S.m)
+                put(kv.second, og, 3, dist.s_key_owner(kv.first[0], kv.first[1]));
+            for (const auto& kv : B.P.m)
+                put(kv.second, og, 4, pair_own(kv.first));
+            for (const auto& kv : B.Q.m)
+                put(kv.second, og, 5, pair_own(kv.first));
+            put(B.H, og, 6, -1);
+        }
+    }
+    auto tag_block = [&](const RenormBlock& B) {
+        for (const auto& cc : B.cre)
+            for (const BlockSparseOp& o : cc)
+                tagbs(o, 0);
+        for (const auto& kv : B.A.m)
+            tagbs(kv.second, 1);
+        for (const auto& kv : B.B.m)
+            tagbs(kv.second, 2);
+        for (const auto& kv : B.S.m)
+            tagbs(kv.second, 3);
+        for (const auto& kv : B.P.m)
+            tagbs(kv.second, 4);
+        for (const auto& kv : B.Q.m)
+            tagbs(kv.second, 5);
+        tagbs(B.H, 6);
+    };
+    tag_block(Lb);
+    tag_block(Rb);
+}
+
+} // namespace
+
 CompH build_comp(const RenormBlock& Lb,
                  int c1,
                  const RenormBlock& Rb,
@@ -131,13 +262,13 @@ CompH build_comp(const RenormBlock& Lb,
     h.sysSecs = sector_ranges(lq);
     h.envSecs = sector_ranges(rq);
 
-    // MPI µ-term ownership (Quad::owner): 2-index terms follow their spin-orbital pair's owner
+    // MPI µ-term ownership (HTerm::owner): 2-index terms follow their spin-orbital pair's owner
     // (Distribution::pair_owner — the same map that splits the P/Q forming and the grow); terms over
     // replicated operators (a†/S/H/site couplings) round-robin. Every rank builds the identical
     // µ list in the same order, so the assignment is identical everywhere (all 0 at 1 rank).
     int rrobin = 0;
     auto rr_owner = [&] { return dist.position_owner(rrobin++); };
-    // Quad::key of a pair-keyed (i·2+s, j·2+t) and of an S-keyed (i, s) term.
+    // The cost key (HTerm::cost_key) of a pair-keyed (i·2+s, j·2+t) and of an S-keyed (i, s) term.
     auto pkey = [](int mi, int mj, int cls) { return static_cast<int>(compop_pair_index(mi, mj)) * 8 + cls; };
     auto skey = [](int i, int s, int cls) {
         return static_cast<int>(compop_pair_index(i * 2 + s, i * 2 + s)) * 8 + cls;
@@ -145,7 +276,7 @@ CompH build_comp(const RenormBlock& Lb,
 
     const DenseMatrix oPmu = make_site_operators().parity.to_dense(); // the oddL dot·oP fold
 
-    // sys⊗env factor product → Quad. contract + optional h.c. Fac::ptr() is borrow-transparent:
+    // sys⊗env factor product → term. contract + optional h.c. Fac::ptr() is borrow-transparent:
     // a borrow-fac contributes the STORED operator pointer — the plan's add_op dedups by
     // host pointer, so every fac sharing a stored block uploads it once.
     auto emit = [&](const std::vector<Fac>& sf,
@@ -167,30 +298,30 @@ CompH build_comp(const RenormBlock& Lb,
                     h.mu_dots.push_back(matmul(s.dot, oPmu));
                     sd = &h.mu_dots.back();
                 }
-                h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, false, q_odd, owner});
-                h.mu.back().key = key;
+                h.terms.push_back(u1_term(s.ptr(), sd, &e.dot, e.ptr(), c, false, q_odd, owner));
+                h.terms.back().cost_key = key;
                 if (with_hc) {
-                    h.mu.push_back({s.ptr(), sd, &e.dot, e.ptr(), c, true, q_odd, owner});
-                    h.mu.back().key = key;
+                    h.terms.push_back(u1_term(s.ptr(), sd, &e.dot, e.ptr(), c, true, q_odd, owner));
+                    h.terms.back().cost_key = key;
                 }
             }
     };
 
     // H^S ⊗ 1  and  1 ⊗ H^E (one side identity → null operators)
     for (const Fac& s : h.sys.H.facs) {
-        h.mu.push_back({s.ptr(), &s.dot, nullptr, nullptr, s.coeff, false, false, rr_owner()});
-        h.mu.back().key = (rrobin - 1) * 8 + 4;
+        h.terms.push_back(u1_term(s.ptr(), &s.dot, nullptr, nullptr, s.coeff, false, false, rr_owner()));
+        h.terms.back().cost_key = (rrobin - 1) * 8 + 4;
     }
     for (const Fac& e : h.env.H.facs) {
-        h.mu.push_back({nullptr, nullptr, &e.dot, e.ptr(), e.coeff, false, false, rr_owner()});
-        h.mu.back().key = (rrobin - 1) * 8 + 4;
+        h.terms.push_back(u1_term(nullptr, nullptr, &e.dot, e.ptr(), e.coeff, false, false, rr_owner()));
+        h.terms.back().cost_key = (rrobin - 1) * 8 + 4;
     }
 
     // Lb↔c1 internal coupling (1-index a†·S and S·a†, 2-index A·comp_P and B·comp_Q),
     // relocated out of the folded H (gated off the matvec build in build_sys_dotblocks). Every O^L
     // REUSES one of Lb's STORED operators (cre/S/A/B) — disk-streamable, never a copy/transpose/
     // parity-scaled block. The per-bond work is only the 4×4 c1 dots (owned by h.mu_dots) + flags:
-    // the fold's bs_transpose partner is the hc=true Quad (apply transposes O^L and O^C1); the sys
+    // the fold's bs_transpose partner is the hc=true term (apply transposes O^L and O^C1); the sys
     // JW parity that the fold baked into the block (·PX) is carried by odd=true + the dot's oP
     // column-scale (odd negates (l,c1) by (-1)^{N_L+N_c1}; dot·oP adds (-1)^{N_c1} ⇒ net (-1)^{N_L}
     // = the PX block-scale). A·P/B·Q are even (odd=false). Same total operator as the fold.
@@ -219,9 +350,9 @@ CompH build_comp(const RenormBlock& Lb,
                 const int mi = d * 2 + s, mj = d * 2 + t;
                 const int ow = dist.pair_owner(mi, mj);
                 auto quad = [&](const BlockSparseOp* O, const DenseMatrix* D, double c, bool hc) {
-                    h.mu.push_back(sys ? Quad{O, D, nullptr, nullptr, c, hc, false, ow}
-                                       : Quad{nullptr, nullptr, D, O, c, hc, false, ow});
-                    h.mu.back().key = pkey(mi, mj, 2);
+                    h.terms.push_back(sys ? u1_term(O, D, nullptr, nullptr, c, hc, false, ow)
+                                          : u1_term(nullptr, nullptr, D, O, c, hc, false, ow));
+                    h.terms.back().cost_key = pkey(mi, mj, 2);
                 };
                 if (mi < mj) { // A·P: ×2 + h.c.
                     h.mu_dots.push_back(matmul(dp.cre[0][s], dp.cre[0][t]));
@@ -248,10 +379,10 @@ CompH build_comp(const RenormBlock& Lb,
                 h.mu_dots.push_back(matmul(comp_S(dpc1, ints, Lb.e.orbs[a], s), oP));
                 const DenseMatrix* d = &h.mu_dots.back();
                 const int ow = dist.s_key_owner(Lb.e.orbs[a], s); // keyed: reads stored cre(a,s)
-                h.mu.push_back({cre, d, nullptr, nullptr, 1.0, false, true, ow});
-                h.mu.back().key = skey(Lb.e.orbs[a], s, 3);
-                h.mu.push_back({cre, d, nullptr, nullptr, 1.0, true, true, ow});
-                h.mu.back().key = skey(Lb.e.orbs[a], s, 3);
+                h.terms.push_back(u1_term(cre, d, nullptr, nullptr, 1.0, false, true, ow));
+                h.terms.back().cost_key = skey(Lb.e.orbs[a], s, 3);
+                h.terms.push_back(u1_term(cre, d, nullptr, nullptr, 1.0, true, true, ow));
+                h.terms.back().cost_key = skey(Lb.e.orbs[a], s, 3);
             }
         // S^Lb · a†^c1  (the S_p term, coeff −1): OL = raw Lb.S[c1], OC1 = a†_c1·oP, odd=true.
         // KEYED owner (not round-robin): the term reads the stored S(c1,s) VALUES, so it must sit
@@ -261,17 +392,17 @@ CompH build_comp(const RenormBlock& Lb,
             h.mu_dots.push_back(matmul(dpc1.cre[0][s], oP));
             const DenseMatrix* d = &h.mu_dots.back();
             const int ow = dist.s_key_owner(c1, s);
-            h.mu.push_back({S, d, nullptr, nullptr, -1.0, false, true, ow});
-            h.mu.back().key = skey(c1, s, 3);
-            h.mu.push_back({S, d, nullptr, nullptr, -1.0, true, true, ow});
-            h.mu.back().key = skey(c1, s, 3);
+            h.terms.push_back(u1_term(S, d, nullptr, nullptr, -1.0, false, true, ow));
+            h.terms.back().cost_key = skey(c1, s, 3);
+            h.terms.push_back(u1_term(S, d, nullptr, nullptr, -1.0, true, true, ow));
+            h.terms.back().cost_key = skey(c1, s, 3);
         }
         if (sys_dot_comp)
             emit_dot_comp(Lb, c1, dpc1, /*sys=*/true);
         // A^Lb · comp_P^c1  and  B^Lb · comp_Q^c1  (even, odd=false; A·P h.c. via hc=true).
         // Base-only storage (KY09 §III.A), mirroring the 2-index family emission below: the (q,p)
         // term of the full ordered sum equals the (p,q) one for A·P (A_qp=−A_pq AND P^c1_qp=−P^c1_pq
-        // ⇒ ×2) and its h.c. for B·Q (B_qp=B_pq^T, Q^c1_qp=Q^c1_pq^T ⇒ the hc=true Quad). Diagonal μ:
+        // ⇒ ×2) and its h.c. for B·Q (B_qp=B_pq^T, Q^c1_qp=Q^c1_pq^T ⇒ the hc=true term). Diagonal μ:
         // A_ii^{ss}=0 (skip); B_ii^{ss}·Q_ii^{ss} appears once (self-hermitian, no hc entry).
         for (int gi : sys_dot_comp ? std::vector<int>{} : Lb.e.orbs)
             for (int gj : Lb.e.orbs)
@@ -286,19 +417,19 @@ CompH build_comp(const RenormBlock& Lb,
                             const BlockSparseOp* A = &Lb.A.m.at(k);
                             h.mu_dots.push_back(comp_P(dpc1, ints, gi, gj, s, t));
                             const DenseMatrix* Pd = &h.mu_dots.back();
-                            h.mu.push_back({A, Pd, nullptr, nullptr, 2.0, false, false, ow});
-                            h.mu.back().key = pkey(mi, mj, 2);
-                            h.mu.push_back({A, Pd, nullptr, nullptr, 2.0, true, false, ow});
-                            h.mu.back().key = pkey(mi, mj, 2);
+                            h.terms.push_back(u1_term(A, Pd, nullptr, nullptr, 2.0, false, false, ow));
+                            h.terms.back().cost_key = pkey(mi, mj, 2);
+                            h.terms.push_back(u1_term(A, Pd, nullptr, nullptr, 2.0, true, false, ow));
+                            h.terms.back().cost_key = pkey(mi, mj, 2);
                         }
                         const BlockSparseOp* B = &Lb.B.m.at(k);
                         h.mu_dots.push_back(comp_Q(dpc1, ints, gi, gj, s, t));
                         const DenseMatrix* Qd = &h.mu_dots.back();
-                        h.mu.push_back({B, Qd, nullptr, nullptr, 1.0, false, false, ow});
-                        h.mu.back().key = pkey(mi, mj, 2);
+                        h.terms.push_back(u1_term(B, Qd, nullptr, nullptr, 1.0, false, false, ow));
+                        h.terms.back().cost_key = pkey(mi, mj, 2);
                         if (mi < mj) {
-                            h.mu.push_back({B, Qd, nullptr, nullptr, 1.0, true, false, ow});
-                            h.mu.back().key = pkey(mi, mj, 2);
+                            h.terms.push_back(u1_term(B, Qd, nullptr, nullptr, 1.0, true, false, ow));
+                            h.terms.back().cost_key = pkey(mi, mj, 2);
                         }
                     }
     }
@@ -314,20 +445,20 @@ CompH build_comp(const RenormBlock& Lb,
                 h.mu_dots.push_back(matmul(oP, comp_S(dpc2, ints, Rb.e.orbs[a], s)));
                 const DenseMatrix* d = &h.mu_dots.back();
                 const int ow = dist.s_key_owner(Rb.e.orbs[a], s); // keyed: reads stored cre(a,s)
-                h.mu.push_back({nullptr, nullptr, d, cre, 1.0, false, false, ow});
-                h.mu.back().key = skey(Rb.e.orbs[a], s, 3);
-                h.mu.push_back({nullptr, nullptr, d, cre, 1.0, true, false, ow});
-                h.mu.back().key = skey(Rb.e.orbs[a], s, 3);
+                h.terms.push_back(u1_term(nullptr, nullptr, d, cre, 1.0, false, false, ow));
+                h.terms.back().cost_key = skey(Rb.e.orbs[a], s, 3);
+                h.terms.push_back(u1_term(nullptr, nullptr, d, cre, 1.0, true, false, ow));
+                h.terms.back().cost_key = skey(Rb.e.orbs[a], s, 3);
             }
         for (int s = 0; s < 2; ++s) { // keyed owner — see the sys S(c1) coupling above
             const BlockSparseOp* S = &Rb.S.m.at({c2, s});
             h.mu_dots.push_back(matmul(dpc2.cre[0][s], oP));
             const DenseMatrix* d = &h.mu_dots.back();
             const int ow = dist.s_key_owner(c2, s);
-            h.mu.push_back({nullptr, nullptr, d, S, 1.0, false, false, ow});
-            h.mu.back().key = skey(c2, s, 3);
-            h.mu.push_back({nullptr, nullptr, d, S, 1.0, true, false, ow});
-            h.mu.back().key = skey(c2, s, 3);
+            h.terms.push_back(u1_term(nullptr, nullptr, d, S, 1.0, false, false, ow));
+            h.terms.back().cost_key = skey(c2, s, 3);
+            h.terms.push_back(u1_term(nullptr, nullptr, d, S, 1.0, true, false, ow));
+            h.terms.back().cost_key = skey(c2, s, 3);
         }
         if (env_dot_comp)
             emit_dot_comp(Rb, c2, dpc2, /*sys=*/false);
@@ -345,26 +476,26 @@ CompH build_comp(const RenormBlock& Lb,
                             const BlockSparseOp* A = &Rb.A.m.at(k);
                             h.mu_dots.push_back(comp_P(dpc2, ints, gi, gj, s, t));
                             const DenseMatrix* Pd = &h.mu_dots.back();
-                            h.mu.push_back({nullptr, nullptr, Pd, A, 2.0, false, false, ow});
-                            h.mu.back().key = pkey(mi, mj, 2);
-                            h.mu.push_back({nullptr, nullptr, Pd, A, 2.0, true, false, ow});
-                            h.mu.back().key = pkey(mi, mj, 2);
+                            h.terms.push_back(u1_term(nullptr, nullptr, Pd, A, 2.0, false, false, ow));
+                            h.terms.back().cost_key = pkey(mi, mj, 2);
+                            h.terms.push_back(u1_term(nullptr, nullptr, Pd, A, 2.0, true, false, ow));
+                            h.terms.back().cost_key = pkey(mi, mj, 2);
                         }
                         const BlockSparseOp* B = &Rb.B.m.at(k);
                         h.mu_dots.push_back(comp_Q(dpc2, ints, gi, gj, s, t));
                         const DenseMatrix* Qd = &h.mu_dots.back();
-                        h.mu.push_back({nullptr, nullptr, Qd, B, 1.0, false, false, ow});
-                        h.mu.back().key = pkey(mi, mj, 2);
+                        h.terms.push_back(u1_term(nullptr, nullptr, Qd, B, 1.0, false, false, ow));
+                        h.terms.back().cost_key = pkey(mi, mj, 2);
                         if (mi < mj) {
-                            h.mu.push_back({nullptr, nullptr, Qd, B, 1.0, true, false, ow});
-                            h.mu.back().key = pkey(mi, mj, 2);
+                            h.terms.push_back(u1_term(nullptr, nullptr, Qd, B, 1.0, true, false, ow));
+                            h.terms.back().cost_key = pkey(mi, mj, 2);
                         }
                     }
     }
     // a†_i^S · S_i^E + h.c.   (i ∈ sys). KEYED owner (Distribution::s_key_owner, not round-robin): the
     // owner is the only rank whose term slice reads S(i,s) VALUES, and the same function drives
     // comp_S_region_reduce's owned-only download/unpack — a foreign rank's S(i,s) stays an empty
-    // (value-less) DotOp there, so its emit produces no Quads: each rank's µ list carries the
+    // (value-less) DotOp there, so its emit produces no terms: each rank's µ list carries the
     // shared terms plus exactly ITS S-coupling terms. That is precisely the owner slice the plan
     // would have cut — collectives never key on the µ list (σ/diag are element-wise allreduces).
     for (int i : h.sys.orbs)
@@ -394,7 +525,7 @@ CompH build_comp(const RenormBlock& Lb,
     //   A⊗P : A_qp=−A_pq AND P_qp=−P_pq ⇒ the (q,p) term ≡ the (p,q) term. Emit the canonical μ_i<μ_j
     //         once with coeff ×2 (the original summed both orderings); A_pp=P_pp=0 → no diagonal.
     //   B⊗Q : B_qp=B_pq† AND Q_qp=Q_pq† ⇒ the (q,p) term ≡ (p,q)†. Emit the canonical μ_i<μ_j with
-    //         with_hc=true (the h.c. Quad IS the (q,p) term), and the diagonal μ_i=μ_j once without h.c.
+    //         with_hc=true (the h.c. term IS the (q,p) term), and the diagonal μ_i=μ_j once without h.c.
     // Summing the canonical half this way is exactly the all-ordered-pairs sum; only the stored
     // operator set halves. NC/CN swap which side holds the normal (A,B) vs complementary (P,Q) factor.
     auto two_index =
@@ -419,111 +550,7 @@ CompH build_comp(const RenormBlock& Lb,
     else // complementary P,Q on sys; normal A,B on env
         two_index(h.sys.P, h.env.A, h.sys.Q, h.env.B, h.env.orbs);
 
-    // op_family for the [BSMEM] d_op breakdown (consumed by make_gpu_comp_plan_bs::add_op). Tag the
-    // dot-extended sys/env facs (the cross-coupling families) AND the STORED Lb/Rb operators that the
-    // relocated internal-coupling Quads reference (Lb/Rb.{cre,A,B,S,P,Q,H}) — both keyed by their block
-    // data ptr — so a relocated block is attributed to its true family even when uploaded before its
-    // content-dedup partner. (Lb/Rb here, with scope; the map keys stay valid through plan build.)
-    {
-        auto tagbs = [&](const BlockSparseOp& o, signed char fam) {
-            for (const DenseMatrix& m : o.blk) {
-                h.op_family[m.data().data()] = fam;
-                if (compop_cfg().poison_foreign) // audit: locate the store still carrying NaN
-                    for (double v : m.data())
-                        if (std::isnan(v)) {
-                            std::fprintf(stderr, "[poison] rank %d NaN in tagged store fam=%d\n", dist.rank(), fam);
-                            break;
-                        }
-            }
-        };
-        auto tagdot = [&](const DotOp& d, signed char fam) {
-            for (const Fac& f : d.facs)
-                tagbs(f.ref(), fam); // borrow-transparent: ref() = stored block
-        };
-        auto tag_sysenv = [&](const auto& X) {
-            for (const auto& kv : X.cre)
-                tagdot(kv.second, 0);
-            for (const auto& kv : X.A)
-                tagdot(kv.second, 1);
-            for (const auto& kv : X.B)
-                tagdot(kv.second, 2);
-            for (const auto& kv : X.S)
-                tagdot(kv.second, 3);
-            for (const auto& kv : X.P)
-                tagdot(kv.second, 4);
-            for (const auto& kv : X.Q)
-                tagdot(kv.second, 5);
-            tagdot(X.H, 6);
-        };
-        tag_sysenv(h.sys);
-        tag_sysenv(h.env);
-        if (prof_level() >= 3) {
-            // the [vram-ledger] tags: origin, family and key ownership of every operand block
-            const int rank = dist.rank();
-            auto put = [&](const BlockSparseOp& o, signed char origin, signed char fam, int owner) {
-                const signed char own = owner < 0 ? -1 : (owner == rank ? 1 : 0);
-                for (const DenseMatrix& m : o.blk)
-                    h.op_tag[m.data().data()] = OpTag{origin, fam, own};
-            };
-            auto pair_own = [&](const std::array<int, 4>& k) {
-                return dist.pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]);
-            };
-            auto facs = [&](const auto& m, signed char origin, signed char fam, auto own_of) {
-                for (const auto& kv : m)
-                    for (const Fac& f : kv.second.facs)
-                        put(f.ref(), origin, fam, own_of(kv.first));
-            };
-            auto side_facs = [&](const auto& X, signed char og) {
-                auto one = [&](const auto& k) { return dist.s_key_owner(k[0], k[1]); };
-                facs(X.cre, og, 0, one);
-                facs(X.A, og, 1, pair_own);
-                facs(X.B, og, 2, pair_own);
-                facs(X.S, og, 3, one);
-                facs(X.P, og, 4, pair_own);
-                facs(X.Q, og, 5, pair_own);
-                for (const Fac& f : X.H.facs)
-                    put(f.ref(), og, 6, -1);
-            };
-            side_facs(h.sys, OpTag::SysFac);
-            side_facs(h.env, OpTag::EnvFac);
-            for (int side = 0; side < 2; ++side) {
-                const RenormBlock& B = side == 0 ? Lb : Rb;
-                const signed char og = side == 0 ? OpTag::StoredL : OpTag::StoredR;
-                for (std::size_t a = 0; a < B.cre.size(); ++a)
-                    for (int sp = 0; sp < static_cast<int>(B.cre[a].size()); ++sp)
-                        put(B.cre[a][static_cast<std::size_t>(sp)], og, 0, dist.s_key_owner(B.e.orbs[a], sp));
-                for (const auto& kv : B.A.m)
-                    put(kv.second, og, 1, pair_own(kv.first));
-                for (const auto& kv : B.B.m)
-                    put(kv.second, og, 2, pair_own(kv.first));
-                for (const auto& kv : B.S.m)
-                    put(kv.second, og, 3, dist.s_key_owner(kv.first[0], kv.first[1]));
-                for (const auto& kv : B.P.m)
-                    put(kv.second, og, 4, pair_own(kv.first));
-                for (const auto& kv : B.Q.m)
-                    put(kv.second, og, 5, pair_own(kv.first));
-                put(B.H, og, 6, -1);
-            }
-        }
-        auto tag_block = [&](const RenormBlock& B) {
-            for (const auto& cc : B.cre)
-                for (const BlockSparseOp& o : cc)
-                    tagbs(o, 0);
-            for (const auto& kv : B.A.m)
-                tagbs(kv.second, 1);
-            for (const auto& kv : B.B.m)
-                tagbs(kv.second, 2);
-            for (const auto& kv : B.S.m)
-                tagbs(kv.second, 3);
-            for (const auto& kv : B.P.m)
-                tagbs(kv.second, 4);
-            for (const auto& kv : B.Q.m)
-                tagbs(kv.second, 5);
-            tagbs(B.H, 6);
-        };
-        tag_block(Lb);
-        tag_block(Rb);
-    }
+    tag_operands(h, Lb, Rb, dist);
     return h;
 }
 

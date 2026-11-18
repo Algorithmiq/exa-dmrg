@@ -86,7 +86,7 @@ void CompBatched::ensure_gpu_bs(bool tight) const {
     // taken when use_gpu_ is set.)
     h.sys = SysDotOps{};
     h.env = EnvDotOps{};
-    h.mu = {};
+    h.terms = {};
     ex_->release_units();
     h.comp_forms = {}; // comp-op forming recipe + its operands: consumed by the ctor (formed
     h.keep = {};       // into d_op) → dead weight now, free with fh

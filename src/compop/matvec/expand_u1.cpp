@@ -11,7 +11,6 @@
 #include <utility>
 
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_pairs — the centre-site index space
-#include "compop/heff/comp.hpp"    // Quad
 #include "compop/matvec/comp_internal.hpp"
 #include "compop/matvec/expander.hpp"
 
@@ -65,13 +64,13 @@ U1ChainExpander::U1ChainExpander(const SymmetryRules& rules,
                                  + std::string("is not available in SU(2) mode yet"));
 }
 
-void U1ChainExpander::units(const std::vector<Quad>& terms, const Distribution& dist) {
+void U1ChainExpander::units(const TermList& terms, const Distribution& dist) {
     units_.clear();
     std::vector<std::array<int, 2>> io1, io2;
     std::vector<double> v1, v2;
-    for (const Quad& q : terms) {
-        dot_transitions(rules_.n_dot_states, q.OC1, q.hc, io1, v1);
-        dot_transitions(rules_.n_dot_states, q.OC2, q.hc, io2, v2);
+    for (const HTerm& q : terms) {
+        dot_transitions(rules_.n_dot_states, q.D1, q.hc, io1, v1);
+        dot_transitions(rules_.n_dot_states, q.D2, q.hc, io2, v2);
         for (std::size_t a = 0; a < io1.size(); ++a)
             for (std::size_t b = 0; b < io2.size(); ++b) {
                 const double w = q.coeff * v1[a] * v2[b];
@@ -83,12 +82,12 @@ void U1ChainExpander::units(const std::vector<Quad>& terms, const Distribution& 
                 t.c2 = io2[b][0];
                 t.c2p = io2[b][1];
                 t.w = w;
-                t.OL = q.OL;  // M_L×M_L block-sparse (nullptr = identity on l)
-                t.OR = q.ORr; // M_R×M_R block-sparse (nullptr = identity on r)
+                t.OL = q.L; // M_L×M_L block-sparse (nullptr = identity on l)
+                t.OR = q.R; // M_R×M_R block-sparse (nullptr = identity on r)
                 t.hc = q.hc;
-                t.odd = q.odd;
+                t.odd = q.sys_jw;
                 t.owner = q.owner;
-                t.key = q.key;
+                t.key = q.cost_key;
                 units_.push_back(t);
             }
     }

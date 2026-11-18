@@ -50,10 +50,10 @@ void CompBatched::build(CompH&& src, const Distribution& dist) {
     h = std::move(src);
     ML = h.ML;
     MR = h.MR;
-    ex_->units(h.mu, dist);
+    ex_->units(h.terms, dist);
     nterm = static_cast<int>(ex_->total());
     if (prof_level() >= 2) // per-bond term-count diagnostic (with the other per-bond blocks)
-        std::fprintf(stderr, "[COMPB] ML=%d MR=%d mu=%zu nterm=%d\n", ML, MR, h.mu.size(), nterm);
+        std::fprintf(stderr, "[COMPB] ML=%d MR=%d mu=%zu nterm=%d\n", ML, MR, h.terms.size(), nterm);
 }
 
 DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {

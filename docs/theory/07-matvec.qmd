@@ -51,11 +51,13 @@ a product of two block-sparse matrices with the wavefunction between them. The 4
 matrices never reach the GPU — they exist only inside $w$.
 
 ::: {.callout-note title="In the code"}
-The $\mu$-term list (`CompH::mu`, entries of type `Quad` with the four operator pointers)
-comes from `build_comp` (chapter 5). `CompBatched::build`
-([`src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/heff/comp.cpp))
-expands it over the dot transitions (`dot_transitions`) into the flat `CompBatched::Term`
-list — `{c1, c2, c1p, c2p, w, OL, OR, hc, odd, owner}` — stable-sorted by output channel.
+The $\mu$-term list (`CompH::terms`, a `TermList` of `HTerm` with the four operator pointers,
+[`include/compop/heff/term_list.hpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/include/compop/heff/term_list.hpp))
+comes from `build_comp` (chapter 5). `CompBatched::build` hands it to the chain expander of the
+run's symmetry, `U1ChainExpander::units`
+([`src/compop/matvec/expand_u1.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/expand_u1.cpp)),
+which expands it over the dot transitions (`dot_transitions`) into the flat list of units —
+`{c1, c2, c1p, c2p, w, OL, OR, hc, odd, owner}` — stable-sorted by output channel.
 `OL`/`OR` equal to `nullptr` encode identity factors. Under MPI each rank executes only its
 slice of the list (chapter 11).
 :::
@@ -90,9 +92,11 @@ The GPU plan `GpuCompBsPlan`
 holds the three stages as flat descriptor arrays: `G1` (stage-1 GEMMs into the packed $U$
 buffer), `G2` (stage-2 GEMMs into $V$), `Red` (the weighted reduction
 $\sigma[\text{dst}] \mathrel{+}= \zeta \cdot V[\text{src}]$, with `from_u` marking
-identity-$O^L$ terms). It is built once per bond by `CompBatched::make_gpu_comp_plan_bs`
-([`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp))
-and executed by `GpuCompBs`
+identity-$O^L$ terms). It is built once per bond by the `PlanCompiler`
+([`src/compop/matvec/compiler.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/compiler.cpp))
+from the chains `U1ChainExpander::expand` gives per unit (`CompBatched::make_gpu_comp_plan_bs`
+in [`src/compop/matvec/comp_plan.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/matvec/comp_plan.cpp)
+calls it), and executed by `GpuCompBs`
 ([`src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/backend/gpu/comp_bs.cu)).
 The CPU reference `CompBatched::apply_bs` performs the identical contraction on the host and
 is the bit-exact oracle. `apply_bs_via_plan` replays the *plan* on the CPU, chunk by chunk,
@@ -240,14 +244,14 @@ solver's peak.
 
 | object | equation | function / type | file |
 |---|---|---|---|
-| $\mu$-term assembly | chapter 5 | `build_comp`, `Quad`, `CompH` | `src/compop/heff/comp_build.cpp`, `include/compop/heff/comp.hpp` |
-| term expansion | @eq-term | `CompBatched::build`, `Term`, `dot_transitions` | `src/compop/heff/comp.cpp` |
+| $\mu$-term assembly | chapter 5 | `build_comp`, `HTerm`, `TermList`, `CompH` | `src/compop/heff/comp_build.cpp`, `include/compop/heff/term_list.hpp`, `include/compop/heff/comp.hpp` |
+| term expansion | @eq-term | `U1ChainExpander::units`, `::Unit`, `dot_transitions`, `SymmetryRules` | `src/compop/matvec/expand_u1.cpp`, `include/compop/core/symmetry.hpp` |
 | CPU reference matvec | @eq-twostage | `CompBatched::apply_bs` | `src/compop/heff/comp.cpp` |
-| GPU plan | @eq-twostage | `make_gpu_comp_plan_bs`, `GpuCompBsPlan`, `OperandResolver`, `plan_budget` | `src/compop/matvec/comp_plan.cpp`, `src/compop/store/operand.cpp`, `src/compop/matvec/budget.cpp` |
+| GPU plan | @eq-twostage | `PlanCompiler`, `CompilePolicy`, `U1ChainExpander::expand`, `GpuCompBsPlan`, `OperandResolver`, `plan_budget` | `src/compop/matvec/compiler.cpp`, `src/compop/matvec/expand_u1.cpp`, `src/compop/store/operand.cpp`, `src/compop/matvec/budget.cpp` |
 | GPU executor | @eq-twostage | `GpuCompBs` (`pipeline_`, `red_gather_kernel`, `form_grouped_kernel`) | `src/compop/backend/gpu/comp_bs.cu` |
 | plan replay oracle | — | `apply_bs_via_plan`, `PsiLayout::pack` / `unpack`, `replay_plan_host` | `src/compop/heff/comp.cpp`, `src/compop/matvec/psi_layout.cpp`, `src/compop/matvec/host_exec.cpp` |
 | canonical block order | — | `for_each_canonical_block` | `src/compop/matvec/comp_internal.hpp` |
-| shells / device forming | — | `reduce_recipe`, `wire_device_forming`, `FormEntry`, `StackForm`, `ensure_block_pq` | `src/compop/algebra/recipe_reduce.cpp`, `src/compop/matvec/comp_plan.cpp`, `src/compop/sweep/driver.cpp` |
+| shells / device forming | — | `reduce_recipe`, `FormEntry`, `StackForm`, `stack_runs_as_gemm`, `FormingSet`, `ensure_block_pq` | `src/compop/algebra/recipe_reduce.cpp`, `src/compop/matvec/compiler.cpp`, `src/compop/sweep/driver.cpp` |
 | Davidson (host / device) | — | `davidson_ground_bs`, `gpu_davidson_ground` | `src/compop/solver/davidson_host.cpp`, `src/compop/backend/gpu/davidson.cu` |
-| preconditioner | — | `CompBatched::diagonal_bs` | `src/compop/heff/comp.cpp` |
+| preconditioner | — | `CompBatched::diagonal_bs` → `U1ChainExpander::diagonal` | `src/compop/matvec/expand_u1.cpp` |
 | wavefunction algebra | — | `DotBlockVec` `dot`/`axpy`/`norm`, `match_structure` | `include/compop/core/blockvec.hpp` |
