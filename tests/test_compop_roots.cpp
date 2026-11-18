@@ -1,8 +1,13 @@
 // The interfaces for several roots of one target sector: the block apply of a linear operator
-// equals its apply column by column, and a state block holds its roots and checks their weights.
-// Host only, no data.
+// equals its apply column by column, a state block holds its roots and checks their weights, and
+// the wide layout of a columns packs and unpacks them losslessly, places every element where
+// wide_pos says, and runs a stage-1 or stage-2 GEMM over a block as one GEMM that equals the
+// GEMMs column by column to 1e-14 relative. Host only, no data.
 // Usage: test_compop_roots
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <limits>
@@ -11,7 +16,9 @@
 #include <utility>
 #include <vector>
 
+#include "compop/core/matrix.hpp"
 #include "compop/core/state_block.hpp"
+#include "compop/matvec/psi_layout.hpp"
 #include "compop/solver/linear_operator.hpp"
 #include "test_util.hpp"
 
@@ -123,10 +130,210 @@ void state_block() {
     CHECK(threw);
 }
 
+// A U(1) layout over a few small sectors of both blocks.
+PsiLayout sector_layout() {
+    const std::vector<SecRange> Ls = {{SZ(0, 0), 0, 2}, {SZ(1, 1), 2, 3}, {SZ(1, -1), 5, 1}, {SZ(2, 0), 6, 2}};
+    const std::vector<SecRange> Rs = {{SZ(0, 0), 0, 1}, {SZ(1, 1), 1, 2}, {SZ(1, -1), 3, 3}, {SZ(2, 0), 6, 2}};
+    return psi_layout_u1(SZ(2, 0), Ls, Rs);
+}
+
+// A layout of larger blocks, thin ones among them.
+PsiLayout shape_layout() {
+    const int shapes[][2] = {{37, 23}, {1, 17}, {29, 1}, {13, 40}, {1, 1}, {24, 31}};
+    PsiLayout L;
+    int off = 0, r0 = 0;
+    for (const auto& s : shapes) {
+        L.blk.push_back({0, static_cast<int>(L.blk.size()), 0, r0, 0, s[0], s[1], off});
+        off += s[0] * s[1];
+        r0 += s[0];
+    }
+    L.total = off;
+    return L;
+}
+
+// pack_cols places element (r, c) of block b in column i at wide_pos, unpack_cols inverts it, the
+// positions cover the wide vector once, and one column is the packed layout itself.
+void wide_round_trip(const PsiLayout& L, const char* name) {
+    std::mt19937 rng(11);
+    const std::size_t n = static_cast<std::size_t>(L.total);
+    for (int a : {1, 2, 3, 5}) {
+        const std::vector<double> cols = random_vec(static_cast<std::size_t>(a) * n, rng);
+        std::vector<double> wide(cols.size(), 0.0), back(cols.size(), 0.0);
+        L.pack_cols(cols.data(), a, wide.data());
+        L.unpack_cols(wide.data(), a, back.data());
+        CHECK(back == cols);
+        if (a == 1)
+            CHECK(wide == cols);
+        std::vector<char> seen(wide.size(), 0);
+        bool placed = true;
+        for (int b = 0; b < static_cast<int>(L.blk.size()); ++b) {
+            const PsiLayout::Blk& k = L.blk[static_cast<std::size_t>(b)];
+            for (int i = 0; i < a; ++i)
+                for (int r = 0; r < k.rows; ++r)
+                    for (int c = 0; c < k.cols; ++c) {
+                        const std::size_t w = L.wide_pos(b, a, i, r, c);
+                        const std::size_t p =
+                            static_cast<std::size_t>(i) * n + k.off + static_cast<std::size_t>(r) * k.cols + c;
+                        placed = placed && w < wide.size() && wide[w] == cols[p];
+                        if (w < seen.size())
+                            ++seen[w];
+                    }
+        }
+        CHECK(placed);
+        CHECK(std::all_of(seen.begin(), seen.end(), [](char x) { return x == 1; }));
+        // the blocks of each column read as its block vector does
+        bool same = true;
+        for (int i = 0; i < a; ++i) {
+            const std::vector<double> col(cols.begin() + static_cast<std::ptrdiff_t>(i * n),
+                                          cols.begin() + static_cast<std::ptrdiff_t>((i + 1) * n));
+            const DotBlockVec v = L.unpack(col);
+            std::array<std::size_t, 16> next{};
+            for (int b = 0; b < static_cast<int>(L.blk.size()); ++b) {
+                const PsiLayout::Blk& k = L.blk[static_cast<std::size_t>(b)];
+                const BlockVec::Blk& m =
+                    v.blk[static_cast<std::size_t>(k.cc)].blocks[next[static_cast<std::size_t>(k.cc)]++];
+                same = same && m.r0 == k.r0 && m.c0 == k.c0;
+                for (int r = 0; r < k.rows; ++r)
+                    for (int c = 0; c < k.cols; ++c)
+                        same = same && m.m(r, c) == wide[L.wide_pos(b, a, i, r, c)];
+            }
+        }
+        CHECK(same);
+        std::printf("  %s: %zu blocks, a = %d round trip\n", name, L.blk.size(), a);
+    }
+}
+
+double max_abs(const std::vector<double>& v) {
+    double m = 0.0;
+    for (double x : v)
+        m = std::max(m, std::fabs(x));
+    return m;
+}
+
+// The largest |wide − column| over a block's outputs of a columns, relative to the largest |column|:
+// wide is (rows, a, cols), the columns are rows × cols each.
+double wide_vs_cols(const std::vector<double>& wide, const std::vector<std::vector<double>>& per, int rows, int cols) {
+    const int a = static_cast<int>(per.size());
+    double err = 0.0, scale = 0.0;
+    for (int i = 0; i < a; ++i) {
+        scale = std::max(scale, max_abs(per[static_cast<std::size_t>(i)]));
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < cols; ++c) {
+                const double w = wide[(static_cast<std::size_t>(r) * a + i) * cols + c];
+                err = std::max(err,
+                               std::fabs(w - per[static_cast<std::size_t>(i)][static_cast<std::size_t>(r) * cols + c]));
+            }
+    }
+    return scale > 0.0 ? err / scale : err;
+}
+
+// Over every block of the layout and both transpose flags: stage 1, U = sgn · Ψ · op(O^R), is one
+// GEMM with M = rows · a and the leading dimensions of one column; stage 2, V = sgn · op(O^L) · B
+// with B = U or B = Ψ, is one GEMM with N = cols · a and ldb = ldc = cols · a.
+double wide_gemms(const PsiLayout& L, int a, std::mt19937& rng) {
+    std::uniform_int_distribution<int> dim(1, 40);
+    const std::size_t n = static_cast<std::size_t>(L.total);
+    const std::vector<double> cols = random_vec(static_cast<std::size_t>(a) * n, rng);
+    std::vector<double> wide(cols.size());
+    L.pack_cols(cols.data(), a, wide.data());
+    double worst = 0.0;
+    for (const PsiLayout::Blk& k : L.blk) {
+        const int R = k.rows, C = k.cols;
+        const double* psi_w = wide.data() + static_cast<std::size_t>(a) * k.off;
+        auto psi_col = [&](int i) { return cols.data() + static_cast<std::size_t>(i) * n + k.off; };
+        for (bool trans : {false, true}) {
+            const double sgn = trans ? -1.0 : 1.0;
+            // stage 1: O^R is C × Cp, or Cp × C under transB
+            const int Cp = dim(rng);
+            const std::vector<double> OR = random_vec(static_cast<std::size_t>(C) * Cp, rng);
+            const int ldor = trans ? C : Cp;
+            std::vector<std::vector<double>> u(static_cast<std::size_t>(a),
+                                               std::vector<double>(static_cast<std::size_t>(R) * Cp));
+            for (int i = 0; i < a; ++i)
+                gemm_raw(false,
+                         trans,
+                         R,
+                         Cp,
+                         C,
+                         sgn,
+                         psi_col(i),
+                         C,
+                         OR.data(),
+                         ldor,
+                         0.0,
+                         u[static_cast<std::size_t>(i)].data(),
+                         Cp);
+            std::vector<double> uw(static_cast<std::size_t>(R) * a * Cp, 0.0);
+            gemm_raw(false, trans, R * a, Cp, C, sgn, psi_w, C, OR.data(), ldor, 0.0, uw.data(), Cp);
+            worst = std::max(worst, wide_vs_cols(uw, u, R, Cp));
+
+            // stage 2: O^L is Rp × R, or R × Rp under transA; B = U (R × Cp) or B = Ψ (R × C)
+            const int Rp = dim(rng);
+            const std::vector<double> OL = random_vec(static_cast<std::size_t>(R) * Rp, rng);
+            const int ldol = trans ? Rp : R;
+            std::vector<std::vector<double>> v(static_cast<std::size_t>(a),
+                                               std::vector<double>(static_cast<std::size_t>(Rp) * Cp));
+            for (int i = 0; i < a; ++i)
+                gemm_raw(trans,
+                         false,
+                         Rp,
+                         Cp,
+                         R,
+                         sgn,
+                         OL.data(),
+                         ldol,
+                         u[static_cast<std::size_t>(i)].data(),
+                         Cp,
+                         0.0,
+                         v[static_cast<std::size_t>(i)].data(),
+                         Cp);
+            std::vector<double> vw(static_cast<std::size_t>(Rp) * a * Cp, 0.0);
+            gemm_raw(trans, false, Rp, Cp * a, R, sgn, OL.data(), ldol, uw.data(), Cp * a, 0.0, vw.data(), Cp * a);
+            worst = std::max(worst, wide_vs_cols(vw, v, Rp, Cp));
+
+            std::vector<std::vector<double>> p(static_cast<std::size_t>(a),
+                                               std::vector<double>(static_cast<std::size_t>(Rp) * C));
+            for (int i = 0; i < a; ++i)
+                gemm_raw(trans,
+                         false,
+                         Rp,
+                         C,
+                         R,
+                         sgn,
+                         OL.data(),
+                         ldol,
+                         psi_col(i),
+                         C,
+                         0.0,
+                         p[static_cast<std::size_t>(i)].data(),
+                         C);
+            std::vector<double> pw(static_cast<std::size_t>(Rp) * a * C, 0.0);
+            gemm_raw(trans, false, Rp, C * a, R, sgn, OL.data(), ldol, psi_w, C * a, 0.0, pw.data(), C * a);
+            worst = std::max(worst, wide_vs_cols(pw, p, Rp, C));
+        }
+    }
+    return worst;
+}
+
+void wide_layout() {
+    std::printf("[roots] wide layout\n");
+    const PsiLayout sec = sector_layout(), shp = shape_layout();
+    CHECK(!sec.blk.empty() && sec.total > 0);
+    wide_round_trip(sec, "sector layout");
+    wide_round_trip(shp, "shape layout");
+    std::mt19937 rng(13);
+    for (int a : {1, 2, 4, 10}) {
+        const double e = std::max(wide_gemms(sec, a, rng), wide_gemms(shp, a, rng));
+        std::printf("  a = %d: wide GEMMs vs column GEMMs, max relative deviation %.3g\n", a, e);
+        CHECK(e <= 1e-14);
+    }
+}
+
 } // namespace
 
 int main() {
     block_apply();
     state_block();
+    wide_layout();
     return dmrg_test::summary();
 }

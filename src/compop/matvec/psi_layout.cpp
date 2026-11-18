@@ -1,5 +1,6 @@
 #include "compop/matvec/psi_layout.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -44,6 +45,37 @@ DotBlockVec PsiLayout::unpack(const std::vector<double>& packed) const {
         v.blk[static_cast<std::size_t>(b.cc)].blocks.push_back({b.r0, b.c0, std::move(m)});
     }
     return v;
+}
+
+std::size_t PsiLayout::wide_pos(int b, int a, int i, int r, int c) const {
+    const Blk& k = blk[static_cast<std::size_t>(b)];
+    const std::size_t na = static_cast<std::size_t>(a);
+    const std::size_t row = static_cast<std::size_t>(r) * na + static_cast<std::size_t>(i);
+    return na * static_cast<std::size_t>(k.off) + row * static_cast<std::size_t>(k.cols) + static_cast<std::size_t>(c);
+}
+
+void PsiLayout::pack_cols(const double* cols, int a, double* wide) const {
+    const std::size_t n = static_cast<std::size_t>(total), na = static_cast<std::size_t>(a);
+    for (const Blk& b : blk) {
+        const std::size_t w = static_cast<std::size_t>(b.cols);
+        double* out = wide + na * static_cast<std::size_t>(b.off);
+        for (int r = 0; r < b.rows; ++r)
+            for (std::size_t i = 0; i < na; ++i, out += w) {
+                const double* in = cols + i * n + static_cast<std::size_t>(b.off) + static_cast<std::size_t>(r) * w;
+                std::copy(in, in + w, out);
+            }
+    }
+}
+
+void PsiLayout::unpack_cols(const double* wide, int a, double* cols) const {
+    const std::size_t n = static_cast<std::size_t>(total), na = static_cast<std::size_t>(a);
+    for (const Blk& b : blk) {
+        const std::size_t w = static_cast<std::size_t>(b.cols);
+        const double* in = wide + na * static_cast<std::size_t>(b.off);
+        for (int r = 0; r < b.rows; ++r)
+            for (std::size_t i = 0; i < na; ++i, in += w)
+                std::copy(in, in + w, cols + i * n + static_cast<std::size_t>(b.off) + static_cast<std::size_t>(r) * w);
+    }
 }
 
 PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs) {

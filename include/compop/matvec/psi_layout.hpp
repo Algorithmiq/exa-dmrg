@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <vector>
 
 // The canonical packed layout of the wavefunction for the matvec plan and its executors.
@@ -29,6 +30,17 @@ struct PsiLayout {
     std::vector<double> pack(const DotBlockVec& v) const;
     // The block vector of a packed vector, its blocks in layout order.
     DotBlockVec unpack(const std::vector<double>& packed) const;
+
+    // The wide layout of a columns, in which an executor applies several roots at once: block b
+    // holds rows × (a · cols) doubles at a · off, the a columns of each block row side by side,
+    // i.e. (rows, a, cols). A stage-1 GEMM over a block then runs with M = rows · a and the
+    // leading dimensions of one column, a stage-2 GEMM with N = cols · a and the leading
+    // dimension cols · a. wide_pos is the position of element (r, c) of block b in column i.
+    std::size_t wide_pos(int b, int a, int i, int r, int c) const;
+    // cols: a packed vectors back to back, column i at cols + i · total; wide: a · total doubles.
+    void pack_cols(const double* cols, int a, double* wide) const;
+    // The inverse of pack_cols.
+    void unpack_cols(const double* wide, int a, double* cols) const;
 };
 
 // The U(1) layout: per dot pair (c1-major) the (l-sector, r-sector) pairs that couple to the
