@@ -137,9 +137,10 @@ struct Config {
                                             // budget re-form every apply.
     int prof_level_env = 0;                 // COMPOP_PROFILING: raise the profiling verbosity of a run that was
                                             // launched without the driver argument (0 = leave it to the caller).
-    long stack_budget_doubles = 128L << 20; // COMPOP_STACK_BUDGET_DOUBLES: gather piece of the comp-S
-                                            // stack-GEMM former (doubles); small values are
-                                            // the multi-piece test lever.
+    long stack_budget_doubles = 128L << 20; // COMPOP_STACK_BUDGET_DOUBLES: scratch of the comp-S
+                                            // stack-GEMM former (weights, a gather piece and its
+                                            // output; doubles) and of the stacked matvec forming;
+                                            // small values are the multi-piece test lever.
     long su2_grow_batch = 50000;            // COMPOP_SU2_GROW_BATCH: recipe contributions per batch of the
                                             // spin-adapted device grow's complementary S (it scales as
                                             // externals × pairs of the block — the grow's dominant host

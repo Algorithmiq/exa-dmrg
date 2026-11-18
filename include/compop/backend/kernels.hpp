@@ -26,7 +26,8 @@ void gpu_stack_gemm(int elems,
                     const double* v,
                     double* out,
                     long ld_out,
-                    double beta = 1.0);
+                    double beta = 1.0,
+                    int ld_v = 0); // V's leading dimension (0: nc)
 
 // Stacked forming (the spin-adapted complementary factors): for every form, each output block g
 // (rows × cols, row-major, on the device) gets += Σ_s W[g, s] · op(src_s), op(src_s) the device

@@ -404,7 +404,7 @@ compare, and diagnostics.
 | `formpq_resident` | `COMPOP_FORMPQ_RESIDENT` | tristate (−1) | on-demand-formed P/Q outputs stay device-resident (referenced by the matvec) when they fit; 0 forces the host path |
 | `comps_slab_doubles` | `COMPOP_COMPS_SLAB_DOUBLES` | long (0) | slab size of the matvec comp-S region, the unit of its completion collective; 0 = the forming budget (`wastack_chunk_doubles`) |
 | `comps_residual_budget_doubles` | `COMPOP_COMPS_RESIDUAL_BUDGET_DOUBLES` | long (0) | sources without a device copy that the comp-S forming makes resident per call; 0 = 2 GB resident and a quarter of the free device memory per piece |
-| `stack_budget_doubles` | `COMPOP_STACK_BUDGET_DOUBLES` | long (128 Mi) | gather piece of the comp-S stack-GEMM former |
+| `stack_budget_doubles` | `COMPOP_STACK_BUDGET_DOUBLES` | long (128 Mi) | scratch of the comp-S stack-GEMM former (weights, gather piece, GEMM output) |
 | `form_cache_bytes` | `COMPOP_FORM_CACHE_BYTES` | long (−1 = auto) | pinned-host cache of the comp-op set formed inside every apply (rolling residency): the first apply keeps a copy, the later ones copy it back; 0 = off, N = byte budget |
 | `su2_grow_batch` | `COMPOP_SU2_GROW_BATCH` | long (50000) | recipe contributions per batch of the spin-adapted device grow's complementary S; 0 = one pass |
 | `dav_reserve_dim` | `COMPOP_DAV_RESERVE_DIM` | int (−1 = auto) | Krylov vectors the plan reserves device memory for; auto = the runtime's minimum (8) |

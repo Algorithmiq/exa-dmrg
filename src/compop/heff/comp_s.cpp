@@ -776,6 +776,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         std::vector<double> V;  // nc × nkeys(spin), column-major
         std::vector<int> piece; // gather piece of each union block (bounded stack)
         std::vector<long> psum; // rows (Σ elems) of each piece
+        std::vector<int> pops;  // operators per pass of each piece (the stack's columns)
+        std::vector<int> pkeys; // keys per pass of each piece (the GEMM output's columns)
     };
     // The per-entry executor uploads every source it cannot resolve on the device into one pool, so
     // a slab whose sources fell out of the device-resident sets would upload them all at once. The
@@ -825,7 +827,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                          total * 8 / 1e9);
     };
     // Forms one slab's GEMM-able share into `base`; returns the residual entries (recipe order).
-    const long kStackBudget = std::max(1L, compop_cfg().stack_budget_doubles); // doubles per gather piece
+    const long kStackBudget = std::max(1L, compop_cfg().stack_budget_doubles); // the scratch's doubles
     auto form_slab_stack =
         [&](const std::vector<SContrib>& entries, const RSlab& sb, double* base) -> std::vector<SContrib> {
         std::vector<SContrib> residual;
@@ -915,7 +917,14 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         }
         constexpr int kMinOps = 4; // below this the GEMM buys nothing over the executor
         std::vector<SgBucket> bks;
-        long n_thin = 0, vneed = 0, stack_max = 0, t_max = 0;
+        long n_thin = 0, vneed = 0, stack_max = 0, piece_max = 0;
+        // The scratch holds a piece's stack, its GEMM output and every bucket's weights within the
+        // budget: the weights first, the pieces in what is left (half the budget at least).
+        long wneed = 0;
+        for (const auto& kv : buckets)
+            if (static_cast<int>(kv.second.size()) >= kMinOps)
+                wneed += static_cast<long>(kv.second.size()) * nkeys_s[kv.first[1]];
+        const long room = std::max(kStackBudget - wneed, kStackBudget / 2);
         for (auto& kv : buckets) {
             const int sp = kv.first[1];
             if (static_cast<int>(kv.second.size()) < kMinOps || nkeys_s[sp] == 0) {
@@ -940,12 +949,13 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                         b.ublk.push_back({k[0], k[1], o.src->brows(x), o.src->bcols(x)});
                     }
                 }
-            const int nc = static_cast<int>(b.ops.size());
-            // The stack is gathered in PIECES of union blocks bounded by kStackBudget (one union
-            // block at least). A piece is ONE column-major matrix [sum × nc] (block x at rows
-            // rowoff_x, every operator a column), so the piece forms with a single GEMM into
-            // T[sum × nkeys] and a scatter-add puts each block's rows into its slab slot: three
-            // launches per piece instead of one GEMM per union block.
+            const int nc = static_cast<int>(b.ops.size()), nk = nkeys_s[sp];
+            // The stack is gathered in PIECES of union blocks whose stack [sum × nc] and GEMM
+            // output T[sum × nkeys] fit the room (one union block at least). A piece is ONE
+            // column-major matrix (block x at rows rowoff_x, every operator a column), so it forms
+            // with a single GEMM into T and a scatter-add puts each block's rows into its slab
+            // slot: three launches per piece instead of one GEMM per union block. A piece of one
+            // block too large for that takes its operators and its keys in passes that fit.
             b.xoff.resize(b.ublk.size()); // row offset of block x inside its piece
             b.piece.assign(b.ublk.size(), 0);
             b.psum.clear();
@@ -953,7 +963,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
             int npiece = 0;
             for (std::size_t x = 0; x < b.ublk.size(); ++x) {
                 const long rows = static_cast<long>(b.ublk[x][2]) * b.ublk[x][3];
-                if (piece_rows > 0 && (piece_rows + rows) * nc > kStackBudget) {
+                if (piece_rows > 0 && (piece_rows + rows) * (nc + nk) > room) {
                     b.psum.push_back(piece_rows);
                     piece_rows = 0;
                     ++npiece;
@@ -964,8 +974,15 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
             }
             b.psum.push_back(piece_rows);
             for (long ps : b.psum) {
-                stack_max = std::max(stack_max, ps * nc);
-                t_max = std::max(t_max, ps * nkeys_s[sp]);
+                int ops = nc, keys = nk;
+                if (ps > 0 && ps * (nc + nk) > room) {
+                    keys = static_cast<int>(std::clamp<long>(room / (2 * ps), 1, nk));
+                    ops = static_cast<int>(std::clamp<long>((room - ps * keys) / ps, 1, nc));
+                }
+                b.pops.push_back(ops);
+                b.pkeys.push_back(keys);
+                stack_max = std::max(stack_max, ps * ops);
+                piece_max = std::max(piece_max, ps * (ops + keys));
             }
             b.stack_total = piece_rows;
             b.V.assign(static_cast<std::size_t>(nc) * nkeys_s[sp], 0.0);
@@ -1006,14 +1023,15 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         call_unres += n_unres;
         if (bks.empty())
             return residual;
-        // One scratch: the largest bucket's stack (reused bucket by bucket) + every V, uploaded once.
-        const std::size_t scr_doubles = static_cast<std::size_t>(stack_max + t_max + vneed);
+        // One scratch: every bucket's weights, uploaded once, then the largest piece's stack and GEMM
+        // output (reused piece by piece).
+        const std::size_t scr_doubles = static_cast<std::size_t>(vneed + piece_max);
         if (const RunContext* run = current_run())
             if (MemForecast* f = run->mem.bond_forecast())
                 f->raise(MemTag::StackScratch, MemPhase::CompS, scr_doubles * sizeof(double));
         double* scr = gpu_stack_scratch(scr_doubles);
-        double* tbuf = scr + stack_max;
-        double* vbase = tbuf + t_max;
+        double* vbase = scr;
+        double* stack = scr + vneed;
         {
             const double t = sg_t0();
             std::vector<double> vpack;
@@ -1041,14 +1059,13 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                 }
             }
             const int npiece = static_cast<int>(b.psum.size());
+            const int nk = nkeys_s[b.spin];
             for (int pc = 0; pc < npiece; ++pc) {
                 const long sum = b.psum[static_cast<std::size_t>(pc)];
                 if (sum == 0)
                     continue;
-                // Gather this piece: block x's op(block) of operator c at rows [xoff_x, +elems)
-                // of column c; absent blocks zero.
-                std::vector<const double*> src;
-                std::vector<std::array<long, 4>> segs;
+                // The piece's union blocks and where their rows go.
+                std::vector<std::size_t> pux;
                 std::vector<long> rowoff, dstoff;
                 std::vector<int> pel;
                 std::vector<double> palpha;
@@ -1058,23 +1075,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                     const long elems = static_cast<long>(b.ublk[ux][2]) * b.ublk[ux][3];
                     if (elems == 0)
                         continue;
-                    for (int c = 0; c < nc; ++c) {
-                        const SgOp& o = b.ops[c];
-                        const int x = blk_of[c][ux];
-                        if (x < 0) {
-                            src.push_back(nullptr);
-                            segs.push_back({b.xoff[ux] + static_cast<long>(c) * sum, b.ublk[ux][2], b.ublk[ux][3], 0});
-                            continue;
-                        }
-                        const bool tr = b.ctr != o.str;
-                        // Stored dims: (brows, bcols) plain, (bcols, brows) when the slot holds
-                        // the transpose; the kernel reads those and writes op(block) in the
-                        // output's row-major (ob × ok) layout.
-                        const long R = o.str ? o.src->bcols(x) : o.src->brows(x);
-                        const long C = o.str ? o.src->brows(x) : o.src->bcols(x);
-                        src.push_back(o.p0 + boff[c][x]);
-                        segs.push_back({b.xoff[ux] + static_cast<long>(c) * sum, R, C, tr ? 1 : 0});
-                    }
+                    pux.push_back(ux);
                     const int bra = b.ublk[ux][0], ket = b.ublk[ux][1];
                     const int ob = b.ctr ? ket : bra, ok = b.ctr ? bra : ket;
                     const auto it = intra[b.spin].find({b.did, ob, ok});
@@ -1090,26 +1091,68 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
                     dstoff.push_back(it->second);
                     palpha.push_back(alpha);
                 }
-                double t = sg_t0();
-                gpu_stack_gather(src, scr, segs);
-                sg_mark("compSg/form/gather", t);
-                t = sg_t0();
-                gpu_stack_gemm(static_cast<int>(sum), nkeys_s[b.spin], nc, 1.0, scr, sum, vbase + voff, tbuf, sum, 0.0);
-                sg_mark("compSg/form/gemm", t);
-                t = sg_t0();
-                gpu_stack_scatter(rowoff,
-                                  pel,
-                                  dstoff,
-                                  palpha,
-                                  tbuf,
-                                  sum,
-                                  nkeys_s[b.spin],
-                                  base + first_off[b.spin],
-                                  col_stride[b.spin] > 0 ? col_stride[b.spin] : sum);
-                sg_mark("compSg/form/scatter", t);
+                const int ops = b.pops[static_cast<std::size_t>(pc)], keys = b.pkeys[static_cast<std::size_t>(pc)];
+                const long stride = col_stride[b.spin] > 0 ? col_stride[b.spin] : sum;
+                double* tbuf = stack + sum * ops; // the GEMM output after this piece's stack
+                for (int k0 = 0; k0 < nk; k0 += keys) {
+                    const int kn = std::min(keys, nk - k0);
+                    for (int c0 = 0; c0 < nc; c0 += ops) {
+                        const int cn = std::min(ops, nc - c0);
+                        // Gather operators c0.. of this piece: block x's op(block) of operator c at
+                        // rows [xoff_x, +elems) of column c - c0; absent blocks zero.
+                        std::vector<const double*> src;
+                        std::vector<std::array<long, 4>> segs;
+                        for (std::size_t ux : pux)
+                            for (int c = c0; c < c0 + cn; ++c) {
+                                const SgOp& o = b.ops[c];
+                                const int x = blk_of[c][ux];
+                                const long at = b.xoff[ux] + static_cast<long>(c - c0) * sum;
+                                if (x < 0) {
+                                    src.push_back(nullptr);
+                                    segs.push_back({at, b.ublk[ux][2], b.ublk[ux][3], 0});
+                                    continue;
+                                }
+                                const bool tr = b.ctr != o.str;
+                                // Stored dims: (brows, bcols) plain, (bcols, brows) when the slot
+                                // holds the transpose; the kernel reads those and writes op(block)
+                                // in the output's row-major (ob × ok) layout.
+                                const long R = o.str ? o.src->bcols(x) : o.src->brows(x);
+                                const long C = o.str ? o.src->brows(x) : o.src->bcols(x);
+                                src.push_back(o.p0 + boff[c][x]);
+                                segs.push_back({at, R, C, tr ? 1 : 0});
+                            }
+                        double t = sg_t0();
+                        gpu_stack_gather(src, stack, segs);
+                        sg_mark("compSg/form/gather", t);
+                        t = sg_t0();
+                        gpu_stack_gemm(static_cast<int>(sum),
+                                       kn,
+                                       cn,
+                                       1.0,
+                                       stack,
+                                       sum,
+                                       vbase + voff + c0 + static_cast<long>(k0) * nc,
+                                       tbuf,
+                                       sum,
+                                       c0 == 0 ? 0.0 : 1.0,
+                                       nc);
+                        sg_mark("compSg/form/gemm", t);
+                        g_csf_cnt[1] += static_cast<double>(segs.size());
+                        g_csf_cnt[2] += static_cast<double>(sum) * cn;
+                    }
+                    const double t = sg_t0();
+                    gpu_stack_scatter(rowoff,
+                                      pel,
+                                      dstoff,
+                                      palpha,
+                                      tbuf,
+                                      sum,
+                                      kn,
+                                      base + first_off[b.spin] + static_cast<long>(k0) * stride,
+                                      stride);
+                    sg_mark("compSg/form/scatter", t);
+                }
                 g_csf_cnt[0] += 1.0;
-                g_csf_cnt[1] += static_cast<double>(segs.size());
-                g_csf_cnt[2] += static_cast<double>(sum) * nc;
             }
             voff += static_cast<long>(b.V.size());
         }
