@@ -41,8 +41,8 @@
 #include "compop/measure/observable.hpp" // BondVisitor — the measurement sweep's observables
 #include "compop/memory/capacity.hpp"
 #include "compop/memory/forecast.hpp"
-#include "compop/solver/bond_solve.hpp"
 #include "compop/memory/report.hpp"
+#include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
 #include "compop/store/block_pager.hpp" // out-of-core renorm-block paging
