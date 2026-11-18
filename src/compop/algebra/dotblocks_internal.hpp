@@ -15,6 +15,7 @@
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/core/site.hpp"    // SiteOperators (recipe signatures)
 #include "compop/dist/distribution.hpp"
+#include "compop/store/operand.hpp"
 
 namespace compop {
 
@@ -193,21 +194,19 @@ struct ArrayHash {
 // Dedup operator blocks by data ptr into a resident op pool (single copy each).
 struct OpPool {
     std::unordered_map<const double*, int> idx;
-    std::vector<const double*> data;
-    std::vector<int> size;
+    std::vector<OperandHandle> ops;
     int add(const DenseMatrix& m) { return add_ptr(m.data().data(), static_cast<int>(m.data().size())); }
     // Register a raw (sub-)pointer + length — for gathering a contiguous ROW SLICE of a source block
     // (the wastack row-chunking) without materializing the slice. Deduped by pointer like add(); a
     // full-block slice (offset 0, full length) yields the block's own pointer, so it still matches a
-    // ctx-resident copy.
-    int add_ptr(const double* p, int sz) {
+    // ctx-resident copy. stub: the host buffer holds only the block's diagonal (sz is the full block).
+    int add_ptr(const double* p, int sz, bool stub = false) {
         auto it = idx.find(p);
         if (it != idx.end())
             return it->second;
-        const int i = static_cast<int>(data.size());
+        const int i = static_cast<int>(ops.size());
         idx.emplace(p, i);
-        data.push_back(p);
-        size.push_back(sz);
+        ops.push_back({p, sz, stub});
         return i;
     }
 };

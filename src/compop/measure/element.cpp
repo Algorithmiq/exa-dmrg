@@ -252,8 +252,8 @@ constexpr int kStageW = 1 << 20;
 // One device call's worth of groups: the operand pool, the residual and output blocks, the
 // products, the reductions that fold W's parity halves, and the traces waiting on the outputs.
 struct DeviceBatch {
-    std::vector<const double*> op;
-    std::vector<int> op_size, res_size, out_size;
+    std::vector<OperandHandle> op;
+    std::vector<int> res_size, out_size;
     std::size_t res_doubles = 0, wtot = 0;
     std::vector<ResidentGemm> gemms;
     std::vector<ResidentRed> reds;
@@ -277,16 +277,14 @@ bool build_device_batch(const BondView& V,
                         std::size_t budget,
                         const DevResolve& dev_of,
                         DeviceBatch& bt) {
-    std::vector<const double*> op; // op pool: host pointers, resolved through the ctx chain
-    std::vector<int> op_size;
+    std::vector<OperandHandle> op; // op pool, resolved through the ctx chain
     std::unordered_map<const double*, int> opidx;
-    auto op_id = [&](const double* h, int n) {
+    auto op_id = [&](const double* h, int n, bool stub = false) {
         const auto it = opidx.find(h);
         if (it != opidx.end())
             return it->second;
         const int id = static_cast<int>(op.size());
-        op.push_back(h);
-        op_size.push_back(n);
+        op.push_back({h, n, stub});
         opidx.emplace(h, id);
         return id;
     };
@@ -359,7 +357,7 @@ bool build_device_batch(const BondView& V,
                 if (!dev_of(sb.data().data(), &str))
                     return false;             // operand not on the device
                 const bool stt = str != S.tr; // storage orientation XOR the element's view
-                const int sid = op_id(sb.data().data(), nsp * ns);
+                const int sid = op_id(sb.data().data(), nsp * ns, S.src->shell());
                 const int pid = op_id(k.m, ns * nc);
                 ResidentGemm gm;
                 gm.beta = first ? 0.0 : 1.0;
@@ -507,7 +505,6 @@ bool build_device_batch(const BondView& V,
     }
     dotbeg.push_back(static_cast<int>(dots.size())); // the last demand's end
     bt.op = std::move(op);
-    bt.op_size = std::move(op_size);
     bt.res_size = std::move(res_size);
     bt.out_size = std::move(out_size);
     bt.res_doubles = res_doubles;
@@ -533,7 +530,6 @@ void run_device_batch(const DeviceBatch& bt, const GpuBondCtx& ctx, std::vector<
     wreg.alloc_resident(bt.wtot);
     std::vector<std::vector<double>> out;
     gpu_resident_batched_gemm(bt.op,
-                              bt.op_size,
                               bt.res_size,
                               bt.gemms,
                               out,

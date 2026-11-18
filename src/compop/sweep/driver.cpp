@@ -945,7 +945,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         g_bond_dav_iters = gpu_davidson_last_iters();
     else {
         // A/B host-offload: with A/B stubs in play the HOST executor would read
-        // stub bytes as operator values (the plan's op_data points at them) —
+        // stub bytes as operator values (the plan's operands point at them) —
         // corrupt silently. The offload requires the device path end-to-end; fail
         // loudly instead.
         if (Lb.ab_stub || Rb.ab_stub)

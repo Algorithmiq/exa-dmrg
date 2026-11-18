@@ -93,6 +93,7 @@ struct EffBlock {
     bool tr = false;
     double scale = 1.0;
     int rows = 0, cols = 0; // the STORED block's dimensions (a shell stores only its diagonal)
+    bool stub = false;      // the host block holds only the diagonal
 };
 std::vector<EffBlock> effective_blocks_su2(const SU2Term& t, bool sysSide, const std::vector<SecRange>& secs);
 

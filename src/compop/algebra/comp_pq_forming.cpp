@@ -667,7 +667,8 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                 ResidentRed g;
                 if (!transpose_src) { // gather the contiguous source-row slice [r0,r1) (r0=0 ⇒ block's own ptr)
                     if (stub) {
-                        g.res_src = op.add_ptr(sblk.data().data(), static_cast<int>(static_cast<long>(rows) * cols));
+                        g.res_src =
+                            op.add_ptr(sblk.data().data(), static_cast<int>(static_cast<long>(rows) * cols), true);
                         g.src_off = static_cast<long>(pc.r0) * cols;
                     }
                     else {
@@ -678,8 +679,9 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                     g.cols = cols;
                 }
                 else { // full block, transposed (r0=0, r1=rows)
-                    g.res_src = stub ? op.add_ptr(sblk.data().data(), static_cast<int>(static_cast<long>(rows) * cols))
-                                     : op.add(sblk);
+                    g.res_src =
+                        stub ? op.add_ptr(sblk.data().data(), static_cast<int>(static_cast<long>(rows) * cols), true)
+                             : op.add(sblk);
                     g.transpose = true;
                     g.rows = rows;
                     g.cols = cols;
@@ -738,8 +740,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
                             rc};
             }
             CProfScope _g("grow/wastack_gemm");
-            gpu_resident_batched_gemm(op.data,
-                                      op.size,
+            gpu_resident_batched_gemm(op.ops,
                                       res_size,
                                       gemms,
                                       gout,
@@ -755,8 +756,7 @@ static std::vector<BlockSparseOp> wastack_gpu(const std::vector<const BlockSpars
         }
         {
             CProfScope _g("grow/wastack_gemm");
-            gpu_resident_batched_gemm(op.data,
-                                      op.size,
+            gpu_resident_batched_gemm(op.ops,
                                       res_size,
                                       gemms,
                                       gout,

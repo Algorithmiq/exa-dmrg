@@ -10,6 +10,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <exception>
+#include <string>
 #include <vector>
 
 #include "compop/algebra/resident_exec.hpp"
@@ -51,6 +53,9 @@ int main() {
     const DenseMatrix A = rnd(3, 4, seed), B = rnd(4, 5, seed), C = rnd(5, 3, seed), D = rnd(3, 2, seed);
     const std::vector<const double*> op_data = {A.data().data(), B.data().data(), C.data().data(), D.data().data()};
     const std::vector<int> op_size = {12, 20, 15, 6};
+    std::vector<OperandHandle> ops;
+    for (std::size_t i = 0; i < op_data.size(); ++i)
+        ops.push_back({op_data[i], op_size[i], false});
 
     // Result pool: res0(3x5), res1(5x5), res2(3x5), res3(4x2).
     const std::vector<int> res_size = {15, 25, 15, 8};
@@ -67,7 +72,7 @@ int main() {
     gemms.push_back({true, false, 4, 2, 3, 0, 0, 0, 3, 3, 0.0, 0});
 
     std::vector<std::vector<double>> res;
-    gpu_resident_batched_gemm(op_data, op_size, res_size, gemms, res);
+    gpu_resident_batched_gemm(ops, res_size, gemms, res);
 
     const DenseMatrix AB = matmul(A, B);
     const double d0 = maxdiff(res[0], AB);
@@ -86,7 +91,7 @@ int main() {
     const std::vector<int> out_size = {15, 25};
     std::vector<ResidentRed> reds = {{0, 0, 0.5}, {2, 0, -2.0}, {1, 1, 3.0}};
     std::vector<std::vector<double>> out;
-    gpu_resident_batched_gemm(op_data, op_size, res_size, gemms, out, out_size, reds);
+    gpu_resident_batched_gemm(ops, res_size, gemms, out, out_size, reds);
     DenseMatrix exp0 = AB;
     for (double& x : exp0.data())
         x *= -3.5;
@@ -101,8 +106,8 @@ int main() {
     GpuBondCtx ctx;
     ctx.add(op_data, op_size);
     std::vector<std::vector<double>> resC, outC;
-    gpu_resident_batched_gemm(op_data, op_size, res_size, gemms, resC, {}, {}, &ctx);
-    gpu_resident_batched_gemm(op_data, op_size, res_size, gemms, outC, out_size, reds, &ctx);
+    gpu_resident_batched_gemm(ops, res_size, gemms, resC, {}, {}, &ctx);
+    gpu_resident_batched_gemm(ops, res_size, gemms, outC, out_size, reds, &ctx);
     double cg = 0.0;
     for (std::size_t i = 0; i < res.size(); ++i)
         for (std::size_t e = 0; e < res[i].size(); ++e)
@@ -116,15 +121,29 @@ int main() {
     const std::vector<ResidentGemm> fgemms = {{false, false, 3, 5, 4, 1, 0, 0, 1, 1, 0.0, 0}}; // res[0]·B
     const std::vector<ResidentRed> preds = {{0, 0, 2.0, 0, false, 0, 0}};                      // res[0] += 2·op[A]
     std::vector<std::vector<double>> fout;
-    gpu_resident_batched_gemm(op_data, op_size, fres_size, fgemms, fout, {}, {}, nullptr, preds);
+    gpu_resident_batched_gemm(ops, fres_size, fgemms, fout, {}, {}, nullptr, preds);
     DenseMatrix AB2f = AB;
     for (double& x : AB2f.data())
         x *= 2.0;
     const double dpre = maxdiff(fout[1], AB2f);
     std::printf("pre_red(res[1]=2A·B)=%.1e\n", dpre);
 
+    // A stub operand (the host holds only the diagonal) that no resident set holds is refused
+    // instead of being uploaded past its host buffer.
+    std::vector<OperandHandle> sops = ops;
+    sops[0].stub = true;
+    bool refused = false;
+    try {
+        std::vector<std::vector<double>> sres;
+        gpu_resident_batched_gemm(sops, res_size, gemms, sres);
+    }
+    catch (const std::exception& ex) {
+        refused = std::string(ex.what()).find("stub") != std::string::npos;
+    }
+    std::printf("stub miss refused=%d\n", refused ? 1 : 0);
+
     const bool ok = d0 < 1e-10 && d1 < 1e-10 && d2 < 1e-10 && d3 < 1e-10 && r0 < 1e-10 && r1 < 1e-10 && cg < 1e-12
-                    && cr < 1e-10 && dpre < 1e-10;
+                    && cr < 1e-10 && dpre < 1e-10 && refused;
     std::printf("test_cuda_resident: %s\n", ok ? "OK" : "FAIL");
     return ok ? 0 : 1;
 }

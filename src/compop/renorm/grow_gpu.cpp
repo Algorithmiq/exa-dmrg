@@ -360,8 +360,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // values and the per-block accumulation order matter, both preserved here) → bit-identical.
     struct SubPlan {
         int keyidx = 0; // output operator = keyList[keyidx]
-        std::vector<const double*> lop_ptr;
-        std::vector<int> lop_size;
+        std::vector<OperandHandle> lop;
         std::vector<int> res_size, res_cols; // local res pool: formed facs, then P1, then M
         std::vector<ResidentRed> pre_reds;
         std::vector<ResidentGemm> g1, g2; // g2.color = bare occurrence (chunk C1MAX added at merge)
@@ -386,8 +385,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     for (int op = 0; op < nop; ++op) {
         // (1) gather the key's formed-fac descriptors — dedup contributions by (did, ob, ok).
         struct Contrib {
-            const double* src;
-            int src_size;
+            OperandHandle src;
             double w;
             bool tr;
         };
@@ -440,7 +438,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 else {
                     fi = it->second;
                 }
-                facs[fi].contribs.push_back({src.blk[x].data().data(), src.brows(x) * src.bcols(x), w, tr});
+                facs[fi].contribs.push_back({operand_handle(src, x), w, tr});
             }
         }
         // (2) estimate each fac's projection res (fac + P1 + M) from the C block dims (size arithmetic, no
@@ -491,18 +489,17 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             SubPlan pl;
             pl.keyidx = op;
             std::unordered_map<const double*, int> lopmap;
-            auto add_op_ptr = [&](const double* p, int sz) {
-                auto it = lopmap.find(p);
+            auto add_op_ptr = [&](const OperandHandle& oh) {
+                auto it = lopmap.find(oh.host);
                 if (it != lopmap.end())
                     return it->second;
-                const int idx = static_cast<int>(pl.lop_ptr.size());
-                lopmap.emplace(p, idx);
-                pl.lop_ptr.push_back(p);
-                pl.lop_size.push_back(sz);
+                const int idx = static_cast<int>(pl.lop.size());
+                lopmap.emplace(oh.host, idx);
+                pl.lop.push_back(oh);
                 return idx;
             };
             auto add_op = [&](const DenseMatrix& m) {
-                return add_op_ptr(m.data().data(), static_cast<int>(m.data().size()));
+                return add_op_ptr({m.data().data(), static_cast<long>(m.data().size()), false});
             };
             auto add_res = [&](int rows, int cols) {
                 const int idx = static_cast<int>(pl.res_size.size());
@@ -520,7 +517,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 opfacs[f.did].push_back({f.ob, f.ok, fres, f.rows, static_cast<int>(fi)});
                 for (const Contrib& cc : f.contribs) {
                     ResidentRed pr;
-                    pr.res_src = add_op_ptr(cc.src, cc.src_size);
+                    pr.res_src = add_op_ptr(cc.src);
                     pr.out_idx = fres;
                     pr.weight = cc.w;
                     pr.src_pool = 0;
@@ -862,16 +859,14 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             C1MAX = std::max(C1MAX, plans[p].c1max);
 
         std::unordered_map<const double*, int> opmap; // global op pool: distinct source + C.slice blocks
-        std::vector<const double*> op_data;
-        std::vector<int> op_size;
-        auto add_op = [&](const double* p, int sz) {
-            auto it = opmap.find(p);
+        std::vector<OperandHandle> ops;
+        auto add_op = [&](const OperandHandle& oh) {
+            auto it = opmap.find(oh.host);
             if (it != opmap.end())
                 return it->second;
-            const int idx = static_cast<int>(op_data.size());
-            opmap.emplace(p, idx);
-            op_data.push_back(p);
-            op_size.push_back(sz);
+            const int idx = static_cast<int>(ops.size());
+            opmap.emplace(oh.host, idx);
+            ops.push_back(oh);
             return idx;
         };
         std::vector<int> res_size, res_cols;
@@ -896,9 +891,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 }
                 const int res_base = static_cast<int>(res_size.size());
                 const int out_base = static_cast<int>(out_size.size());
-                std::vector<int> gop(pl.lop_ptr.size()); // local op idx → global op idx
-                for (std::size_t i = 0; i < pl.lop_ptr.size(); ++i)
-                    gop[i] = add_op(pl.lop_ptr[i], pl.lop_size[i]);
+                std::vector<int> gop(pl.lop.size()); // local op idx → global op idx
+                for (std::size_t i = 0; i < pl.lop.size(); ++i)
+                    gop[i] = add_op(pl.lop[i]);
                 res_size.insert(res_size.end(), pl.res_size.begin(), pl.res_size.end());
                 res_cols.insert(res_cols.end(), pl.res_cols.begin(), pl.res_cols.end());
                 for (ResidentRed r : pl.pre_reds) {
@@ -967,8 +962,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         std::vector<std::vector<double>> out;
         {
             CProfScope _e("grow/fap_exec");
-            gpu_resident_batched_gemm(op_data,
-                                      op_size,
+            gpu_resident_batched_gemm(ops,
                                       res_size,
                                       gemms,
                                       out,

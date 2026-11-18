@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "compop/store/operand.hpp"
+
 namespace compop {
 
 // Block-sparse matvec plan for the device executor: Ψ/σ and the stage intermediates U/V are
@@ -20,14 +22,13 @@ namespace compop {
 struct GpuCompBsPlan {
     int total_psi = 0, total_U = 0, total_V = 0, total_sig = 0; // packed buffer sizes (doubles)
 
-    std::vector<const double*> op_data; // deduped operator blocks (host row-major)
-    std::vector<int> op_size;
+    std::vector<OperandHandle> ops; // deduped operator blocks (host row-major)
     // d_op bytes (doubles) per operator family, for the [BSMEM] diagnostic / VRAM tuning (which
     // family dominates d_op). 0=a(cre) 1=A 2=B 3=S 4=P 5=Q 6=H. Accumulated as each distinct
-    // block is added to d_op (post content-dedup), so it sums to op_size.
+    // block is added to d_op (post content-dedup), so it sums to the operand sizes.
     long op_fam[7] = {0, 0, 0, 0, 0, 0, 0};
     std::unordered_map<const double*, signed char> op_fam_dbg; // audit only: ptr → family
-    // Profiling ≥ 3, parallel to op_data: (origin, family, owned) of each operand (OpTag in
+    // Profiling ≥ 3, parallel to ops: (origin, family, owned) of each operand (OpTag in
     // comp.hpp; origin −1 = untagged) — the executor's [vram-ledger] attribution.
     std::vector<std::array<signed char, 3>> op_tag;
     // COMPOP_COST_DUMP: (Quad::key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
@@ -40,7 +41,7 @@ struct GpuCompBsPlan {
     std::vector<Blk> sig_blk; // packed output layout (canonical order)
 
     // Stage-1: U[u_off] (rows×cols, ld=cols) = sgn · A · op(B). A = packed Ψ block at a_off
-    // (rows×k, ld=a_ld); B = op_data[b_op] (b_ld-wide), transB. Identity O^R terms emit NO stage-1
+    // (rows×k, ld=a_ld); B = ops[b_op] (b_ld-wide), transB. Identity O^R terms emit NO stage-1
     // entry — their stage-2 GEMMs read the packed Ψ directly (G2::b_psi), so b_op is always ≥ 0.
     struct G1 {
         int color, rows, cols, k;
@@ -52,7 +53,7 @@ struct GpuCompBsPlan {
     };
     std::vector<G1> g1;
 
-    // Stage-2: V[v_off] (rows×cols, ld=cols) = sgn · op(A) · B. A = op_data[a_op] (a_ld-wide),
+    // Stage-2: V[v_off] (rows×cols, ld=cols) = sgn · op(A) · B. A = ops[a_op] (a_ld-wide),
     // transA; B = U[b_off] (k×cols, ld=cols) — or the packed Ψ at b_off when b_psi (identity-O^R
     // term: the stage-1 copy is skipped; the input coupling parity rides in sgn). Identity O^L
     // terms emit NO stage-2 entry (the reduction reads U, Red::from_u), so a_op is always ≥ 0.
@@ -96,22 +97,22 @@ struct GpuCompBsPlan {
     };
     std::vector<Chunk> chunks;
 
-    // Device FORMING: op_data blocks flagged op_formed are NOT uploaded — they are formed IN d_op
-    // from OTHER op_data blocks (the forming inputs, which ARE uploaded) via weighted reductions,
-    // BEFORE the σ-GEMMs. out_op is a formed block = Σ over its Form entries of w · op(op_data[src_op])
+    // Device FORMING: ops blocks flagged op_formed are NOT uploaded — they are formed IN d_op
+    // from OTHER ops blocks (the forming inputs, which ARE uploaded) via weighted reductions,
+    // BEFORE the σ-GEMMs. out_op is a formed block = Σ over its Form entries of w · op(ops[src_op])
     // (transpose ⇒ out[r,c] += w·src[c,r]). This is the complementary-operator forming
     // (P/Q/S = Σ integral·stored-op) done on the GPU from the resident operators — no host
     // materialization, no separate forming-input round-trip. Empty ⇒ every op block is uploaded.
     struct Form {
-        int out_op; // op_data index of the FORMED block (op_formed[out_op] == 1)
-        int src_op; // op_data index of an uploaded source block
+        int out_op; // ops index of the FORMED block (op_formed[out_op] == 1)
+        int src_op; // ops index of an uploaded source block
         double w;
         int transpose;  // 1 ⇒ out[r,c] += w·src[c,r] (src is cols×rows)
         int rows, cols; // out block dims
     };
     std::vector<Form> form;
     // STACKED device forming (the spin-adapted plan): every out_op block (rows × cols, formed) of
-    // one SForm is out_g += Σ_s W[g, s] · op(op_data[src_op[s]]), op = transpose when src_tr[s] —
+    // one SForm is out_g += Σ_s W[g, s] · op(ops[src_op[s]]), op = transpose when src_tr[s] —
     // one gather + GEMM + scatter instead of n_out × n_src Form entries. W is row-major
     // out_op.size() × src_op.size(). Ctor-formed like `form` (resident forming only).
     struct SForm {
@@ -121,7 +122,7 @@ struct GpuCompBsPlan {
         std::vector<double> W;
     };
     std::vector<SForm> sform;
-    // Per op_data block: 0 = uploaded; 1 = formed in the rolling window (re-formed per chunk
+    // Per ops block: 0 = uploaded; 1 = formed in the rolling window (re-formed per chunk
     // inside every apply); 2 = formed ONCE into its d_op slot by the executor ctor (the partial
     // residency of rolling mode — see form_resident below).
     std::vector<char> op_formed;
@@ -140,7 +141,7 @@ struct GpuCompBsPlan {
     std::vector<long> cwin_off; // parallel: the op's offset in the chunk window
     struct CForm {              // per-chunk forming entries (sliced by Chunk.f_lo/f_hi)
         long out_off;           // window offset of the formed block (chunk-local)
-        int src_op;             // op_data index of an uploaded source block
+        int src_op;             // ops index of an uploaded source block
         double w;
         int transpose;
         int rows, cols;
@@ -155,8 +156,7 @@ struct GpuCompBsPlan {
         g2 = {};
         red = {};
         sform = {};
-        op_data = {};
-        op_size = {};
+        ops = {};
         chunks = {};
     }
 };

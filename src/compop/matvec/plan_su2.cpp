@@ -55,10 +55,15 @@ struct TermPlan {
     std::vector<GpuCompBsPlan::G1> g1;
     std::vector<GpuCompBsPlan::G2> g2;
     std::vector<GpuCompBsPlan::Red> red;
-    std::vector<const DenseMatrix*> ops;
-    std::vector<int> opsz; // the block's TRUE size (a shell stores only its diagonal)
+    std::vector<OperandHandle> ops; // the block's TRUE size (a shell stores only its diagonal)
     int uloc = 0, vloc = 0;
 };
+
+// Source c of a stacked forming as an operand.
+OperandHandle stack_src(const StackForm& f, int c) {
+    const std::size_t i = static_cast<std::size_t>(c);
+    return {f.src[i], static_cast<long>(f.rows) * f.cols, i < f.src_stub.size() && f.src_stub[i] != 0};
+}
 
 // The U/V budget (doubles per stage buffer): the caller's value, the run's chunk setting, or the
 // adaptive default carved from the free device memory after the operators, Ψ/σ and the Davidson
@@ -68,8 +73,8 @@ long uv_budget_of(const GpuCompBsPlan& p, long requested) {
     if (b <= 0) {
         b = 16L << 20;
         std::size_t ops = 0;
-        for (int s : p.op_size)
-            ops += static_cast<std::size_t>(s);
+        for (const OperandHandle& o : p.ops)
+            ops += static_cast<std::size_t>(o.size);
         const int maxdim = std::max(compop_cfg().dav_maxdim, kDavMinSubspace);
         const std::size_t reserve = ops + static_cast<std::size_t>(p.total_psi) + p.total_sig
                                     + dav_working_bytes(maxdim, p.total_psi, 1) / sizeof(double);
@@ -168,8 +173,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution
             if (it != lop.end())
                 return it->second;
             const int id = static_cast<int>(tp.ops.size());
-            tp.ops.push_back(b.m);
-            tp.opsz.push_back(b.rows * b.cols);
+            tp.ops.push_back({b.m->data().data(), static_cast<long>(b.rows) * b.cols, b.stub});
             lop.emplace(b.m, id);
             return id;
         };
@@ -256,21 +260,20 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution
     // PHASE 2: the global operator table (deduplicated by block), the U/V budget, and the
     // sequential merge into chunks whose reused U/V extents stay within it.
     std::unordered_map<const double*, int> gop;
-    auto global_op = [&](const double* ptr, int size) {
-        auto it = gop.find(ptr);
+    auto global_op = [&](const OperandHandle& oh) {
+        auto it = gop.find(oh.host);
         if (it != gop.end())
             return it->second;
-        const int id = static_cast<int>(p.op_data.size());
-        p.op_data.push_back(ptr);
-        p.op_size.push_back(size);
-        gop.emplace(ptr, id);
+        const int id = static_cast<int>(p.ops.size());
+        p.ops.push_back(oh);
+        gop.emplace(oh.host, id);
         return id;
     };
     std::vector<std::vector<int>> gmap(tps.size());
     for (std::size_t ti = 0; ti < tps.size(); ++ti)
         for (std::size_t i = 0; i < tps[ti].ops.size(); ++i)
-            gmap[ti].push_back(global_op(tps[ti].ops[i]->data().data(), tps[ti].opsz[i]));
-    p.op_formed.assign(p.op_data.size(), 0);
+            gmap[ti].push_back(global_op(tps[ti].ops[i]));
+    p.op_formed.assign(p.ops.size(), 0);
     // Stacked forming: the rows whose shell block a term reads (the others are never formed) and
     // the sources those rows weigh, uploaded as ordinary operands. A stack runs as a GEMM where its
     // outputs share the sources and it carries enough weights (or work) to outweigh a launch —
@@ -282,10 +285,10 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution
         constexpr double kStackGemmMinFlop = 1e6;
         constexpr std::size_t kStackGemmMinWeights = 4096;
         const bool all_gemm = compop_cfg().su2_form_stack >= 2;
-        const int n0 = static_cast<int>(p.op_data.size());
+        const int n0 = static_cast<int>(p.ops.size());
         std::unordered_map<const double*, int> opi; // the operand blocks the terms read
         for (int i = 0; i < n0; ++i)
-            opi.emplace(p.op_data[static_cast<std::size_t>(i)], i);
+            opi.emplace(p.ops[static_cast<std::size_t>(i)].host, i);
         for (const StackForm& f : h.stacks) {
             const std::size_t ns = f.src.size();
             std::vector<int> rows, rop; // kept rows and their operand index
@@ -317,7 +320,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution
                         const double w = f.W[static_cast<std::size_t>(g) * ns + static_cast<std::size_t>(c)];
                         if (w != 0.0)
                             p.form.push_back({op,
-                                              global_op(f.src[static_cast<std::size_t>(c)], f.rows * f.cols),
+                                              global_op(stack_src(f, c)),
                                               w,
                                               f.tr[static_cast<std::size_t>(c)] ? 1 : 0,
                                               f.rows,
@@ -334,7 +337,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution
                 sf.out_op.push_back(op);
             }
             for (int c : cols) {
-                sf.src_op.push_back(global_op(f.src[static_cast<std::size_t>(c)], f.rows * f.cols));
+                sf.src_op.push_back(global_op(stack_src(f, c)));
                 sf.src_tr.push_back(f.tr[static_cast<std::size_t>(c)]);
             }
             sf.W.reserve(rows.size() * cols.size());
@@ -343,7 +346,7 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution
                     sf.W.push_back(f.W[static_cast<std::size_t>(g) * ns + static_cast<std::size_t>(c)]);
             p.sform.push_back(std::move(sf));
         }
-        p.op_formed.resize(p.op_data.size(), 0);
+        p.op_formed.resize(p.ops.size(), 0);
         p.form_resident = true;
     }
     const long budget = uv_budget_of(p, uv_budget);
@@ -438,9 +441,9 @@ double davidson_su2_gpu(const SU2Heff& h,
             for (const GpuCompBsPlan::SForm& f : d->plan.sform)
                 nweight += f.W.size();
             double up_mb = 0.0; // the operand blocks the ctor uploads (the formed ones are built on the device)
-            for (std::size_t i = 0; i < d->plan.op_size.size(); ++i)
+            for (std::size_t i = 0; i < d->plan.ops.size(); ++i)
                 if (i >= d->plan.op_formed.size() || d->plan.op_formed[i] == 0)
-                    up_mb += d->plan.op_size[i] * 8.0 / 1048576.0;
+                    up_mb += d->plan.ops[i].size * 8.0 / 1048576.0;
             std::fprintf(stderr,
                          "[su2-plan] psi %d doubles · terms %zu · g1 %zu g2 %zu red %zu · chunks %zu · GEMM work %.3g "
                          "flop · U/V %d/%d · shells %zu formed from %zu entries · %zu stacks of %.3g weights · "

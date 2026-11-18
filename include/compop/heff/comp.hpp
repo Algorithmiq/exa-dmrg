@@ -91,7 +91,7 @@ struct CompH {
     std::unordered_map<const double*, OpTag> op_tag;
     // Device-resident comp-ops: per host comp-op OUTPUT block (keyed by its data ptr) the
     // forming reductions Σ w·op(src) that reproduce it from the stored ops. make_gpu_comp_plan_bs marks
-    // those op_data blocks FORMED and emits plan.form so GpuCompBs builds them IN d_op (no upload). Empty
+    // those plan operands FORMED and emits plan.form so GpuCompBs builds them IN d_op (no upload). Empty
     // ⇒ every operator uploaded. `keep` holds the identity/parity operands of the two blocks the
     // reductions read besides the stored ops. Both are freed with the fh transient after the upload.
     std::map<const double*, std::vector<FormEntry>> comp_forms;

@@ -39,9 +39,9 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
     f.i(p.total_U);
     f.i(p.total_V);
     f.i(p.total_sig);
-    f.i(static_cast<long long>(p.op_size.size()));
-    for (int s : p.op_size)
-        f.i(s);
+    f.i(static_cast<long long>(p.ops.size()));
+    for (const OperandHandle& o : p.ops)
+        f.i(static_cast<int>(o.size));
     for (long x : p.op_fam)
         f.i(x);
     f.i(static_cast<long long>(p.op_formed.size()));
@@ -168,7 +168,7 @@ void plan_fingerprint_report(const GpuCompBsPlan& p, const char* sym) {
                  p.g2.size(),
                  p.red.size(),
                  p.chunks.size(),
-                 p.op_size.size(),
+                 p.ops.size(),
                  p.form.size(),
                  p.sform.size(),
                  p.cform.size(),

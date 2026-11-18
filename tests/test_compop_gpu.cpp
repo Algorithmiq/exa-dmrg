@@ -91,12 +91,16 @@ double gpu_diff(int K,
     gfb.apply(ppsi.data(), psig.data());
     const double d_up = maxdiff(fb.unpack_sig(plan, psig).to_dense(4 * fb.ML, 4 * fb.MR), ref);
 
-    // A ctx holding ALL op_data blocks → GpuCompBs REFERENCES them (uploads nothing to d_op) — must
+    // A ctx holding ALL operand blocks → GpuCompBs REFERENCES them (uploads nothing to d_op) — must
     // reproduce the upload path (same device bytes). Validates the device-resident-operator path.
     GpuBondCtx ctx;
     {
-        std::vector<const double*> cb(plan.op_data.begin(), plan.op_data.end());
-        std::vector<int> cs(plan.op_size.begin(), plan.op_size.end());
+        std::vector<const double*> cb;
+        std::vector<int> cs;
+        for (const OperandHandle& o : plan.ops) {
+            cb.push_back(o.host);
+            cs.push_back(static_cast<int>(o.size));
+        }
         ctx.add(cb, cs);
         ctx.ensure_uploaded();
     }

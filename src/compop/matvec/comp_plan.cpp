@@ -85,7 +85,7 @@ void CompBatched::ensure_gpu_bs() const {
     // total_psi/sig + psi_blk/sig_blk), so the held host footprint is O(blocks).
     bsplan_->release_build_arrays();
     // fh-streaming: the OPERATOR BLOCK DATA — h.sys/h.env DotOps, the Quad/Term lists — is the
-    // tens-of-GB per-bond fh transient, and the plan's op_data only pointed INTO it. d_op now
+    // tens-of-GB per-bond fh transient, and the plan's ops only pointed INTO it. d_op now
     // holds a device copy, and the rest of this bond (Davidson loop + decimate + grow, the
     // RSS-peak phases) never touches the host operators again: pack/unpack use only
     // h.sysSecs/envSecs/target (kept). Release it now so fh doesn't sit resident through those
@@ -269,6 +269,11 @@ std::uint64_t content_hash(const double* d, int n) {
     return h;
 }
 
+// The forming source of r as an operand.
+OperandHandle src_handle(const FormEntry& r) {
+    return {r.src, static_cast<long>(r.rows) * r.cols, r.src_stub};
+}
+
 // U/V + forming budget policy for one bond's plan. All device-memory decisions live here:
 //  - form_resident: keep the FORMED comp-op set resident in d_op (one forming pass per bond,
 //    in the ctor) whenever it fits the card next to everything else; ROLL through a bounded
@@ -318,30 +323,27 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
         auto formed_op = [&](const BlockSparseOp* O) {
             return O->nblocks() && h.comp_forms.count(O->blk[0].data().data()) != 0;
         };
+        const OperandResolver resolver(op_ctx);
         auto count = [&](const BlockSparseOp* O) {
             if (formed_op(O)) {
                 formed_doubles += O->velems();
                 return;
             }
             for (int x = 0; x < O->nblocks(); ++x) {
-                const double* ptr = O->blk[static_cast<std::size_t>(x)].data().data();
-                const std::size_t n = static_cast<std::size_t>(O->brows(x)) * O->bcols(x);
-                if (const double* slot = compop_cd_lookup(ptr)) {
+                const OperandHandle oh = operand_handle(*O, x);
+                const std::size_t n = static_cast<std::size_t>(oh.size);
+                const OperandLoc loc = resolver.probe(oh);
+                if (loc.site == OperandSite::CdRegion || loc.site == OperandSite::CdStream) {
+                    // a streamed slot's offset in the layout stands in for its device address
+                    const double* slot = loc.site == OperandSite::CdRegion
+                                             ? loc.dev
+                                             : reinterpret_cast<const double*>(loc.stream_off + 1);
                     if (cd_seen.insert(slot).second)
                         cd_doubles += n;
                     continue;
                 }
-                std::size_t so = 0;
-                if (compop_cd_stream_slot(ptr, &so, nullptr, nullptr)) {
-                    // the slot's offset in the streamed layout stands in for its device address
-                    if (cd_seen.insert(reinterpret_cast<const double*>(so + 1)).second)
-                        cd_doubles += n;
-                    continue;
-                }
-                const bool in_ab = compop_ab_lookup(ptr) != nullptr;
-                ab_used = ab_used || in_ab;
-                const bool referenced = (op_ctx && op_ctx->has(ptr)) || in_ab;
-                (referenced ? ref_doubles : up_doubles) += n;
+                ab_used = ab_used || operand_in_ab_region(oh);
+                (loc.site == OperandSite::Upload ? up_doubles : ref_doubles) += n;
             }
         };
         for (int t = t_lo; t < t_hi; ++t) {
@@ -378,7 +380,7 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
     if (!ab_used)
         for (const auto& kv : h.comp_forms) {
             for (const FormEntry& r : kv.second)
-                if (compop_ab_lookup(r.src)) {
+                if (operand_in_ab_region(src_handle(r))) {
                     ab_used = true;
                     break;
                 }
@@ -419,10 +421,10 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
     // The cre/des region's fate, as the executor will decide it (same rule): released by policy
     // (forced, or a large slice of the card) — then its hits are d_op copies and the driver's
     // ledger already excludes the region — or kept, its hits referenced in place.
-    const std::size_t cd_rb = compop_mpi().size > 1 && compop_cfg().cd_release != 0 ? compop_cd_region_bytes() : 0;
+    const CdRegionFate cd_fate = cd_region_fate();
+    const std::size_t cd_rb = cd_fate.bytes;
     // A streamed region gives its term operands d_op copies, like a released one.
-    const bool cd_policy_release =
-        (cd_rb && (compop_cfg().cd_release == 1 || cd_rb * 8 >= gpu_total_vram_bytes())) || compop_cd_stream_active();
+    const bool cd_policy_release = cd_fate.by_policy() || compop_cd_stream_active();
     if (cd_policy_release)
         up_doubles += cd_doubles;
     else
@@ -539,7 +541,7 @@ PlanBudget choose_plan_budget(const GpuCompBsPlan& p,
     return {budget, form_res, fb, up_doubles, dav_reserve};
 }
 
-// Device-forming wiring: op_data blocks that are comp-op OUTPUTS (in h.comp_forms) are marked
+// Device-forming wiring: ops blocks that are comp-op OUTPUTS (in h.comp_forms) are marked
 // FORMED (GpuCompBs builds them IN d_op from the stored ops) instead of uploaded. Each forming
 // input goes through the dedup state, so inputs that are ALREADY matvec operators (X.A/B) dedup
 // (no re-upload) — only the comp-op-specific inputs are appended, and the comp-op OUTPUT upload
@@ -551,13 +553,13 @@ void wire_device_forming(GpuCompBsPlan& p,
                          std::unordered_map<std::uint64_t, std::vector<int>>& ophash,
                          long persist_budget_doubles,
                          const GpuBondCtx* src_ctx) {
-    const int n0 = static_cast<int>(p.op_data.size());
+    const int n0 = static_cast<int>(p.ops.size());
     p.op_formed.assign(n0, 0);
     // Pass A: mark EVERY comp-op output block formed FIRST — so a forming source can never dedup
     // onto a formed block (that would make the forming read a block being formed in the same
     // kernel launch).
     for (int i = 0; i < n0; ++i)
-        if (h.comp_forms.count(p.op_data[i]))
+        if (h.comp_forms.count(p.ops[i].host))
             p.op_formed[i] = 1;
     // add_src: like the plan's add_op but NEVER resolves a forming input to a FORMED block — the
     // forming must read uploaded data, not a block being written in the same forming pass. A
@@ -566,7 +568,10 @@ void wire_device_forming(GpuCompBsPlan& p,
     // build, so opidx[src] → the formed id). Both are skipped; src_up caches the chosen uploaded
     // id per source ptr (avoids re-appending duplicates).
     std::unordered_map<const double*, int> src_up;
-    auto add_src = [&](const double* ptr, int size) -> int {
+    const OperandResolver src_resolver(src_ctx);
+    auto add_src = [&](const OperandHandle& oh) -> int {
+        const double* ptr = oh.host;
+        const int size = static_cast<int>(oh.size);
         auto sit = src_up.find(ptr);
         if (sit != src_up.end())
             return sit->second;
@@ -579,11 +584,9 @@ void wire_device_forming(GpuCompBsPlan& p,
         // source (never a µ-term operand → not in opidx) has meaningless host bytes — reference
         // its resident device copy instead. Checked BEFORE hashing (the hash would read the stub
         // out of bounds). Mirrors add_op's ctx fast path: never a dedup candidate.
-        if ((src_ctx && src_ctx->has(ptr)) || compop_cd_lookup(ptr) || compop_ab_lookup(ptr)
-            || compop_cd_stream_slot(ptr, nullptr, nullptr, nullptr)) {
-            const int id = static_cast<int>(p.op_data.size());
-            p.op_data.push_back(ptr);
-            p.op_size.push_back(size);
+        if (src_resolver.site(oh) != OperandSite::Upload) {
+            const int id = static_cast<int>(p.ops.size());
+            p.ops.push_back(oh);
             p.op_formed.push_back(0);
             src_up.emplace(ptr, id);
             opidx.emplace(ptr, id);
@@ -594,14 +597,13 @@ void wire_device_forming(GpuCompBsPlan& p,
         }
         std::vector<int>& bucket = ophash[content_hash(ptr, size)];
         for (int cand : bucket)
-            if (!p.op_formed[cand] && p.op_size[cand] == size
-                && std::memcmp(p.op_data[cand], ptr, static_cast<std::size_t>(size) * sizeof(double)) == 0) {
+            if (!p.op_formed[cand] && p.ops[cand].size == size
+                && std::memcmp(p.ops[cand].host, ptr, static_cast<std::size_t>(size) * sizeof(double)) == 0) {
                 src_up.emplace(ptr, cand);
                 return cand;
             }
-        const int id = static_cast<int>(p.op_data.size());
-        p.op_data.push_back(ptr);
-        p.op_size.push_back(size);
+        const int id = static_cast<int>(p.ops.size());
+        p.ops.push_back(oh);
         p.op_formed.push_back(0); // an uploaded forming input
         bucket.push_back(id);
         src_up.emplace(ptr, id);
@@ -617,8 +619,8 @@ void wire_device_forming(GpuCompBsPlan& p,
         if (!p.op_formed[i])
             continue;
         const int lo = static_cast<int>(p.form.size());
-        for (const FormEntry& r : h.comp_forms.at(p.op_data[i]))
-            p.form.push_back({i, add_src(r.src, r.rows * r.cols), r.w * r.scale, r.transpose ? 1 : 0, r.rows, r.cols});
+        for (const FormEntry& r : h.comp_forms.at(p.ops[i].host))
+            p.form.push_back({i, add_src(src_handle(r)), r.w * r.scale, r.transpose ? 1 : 0, r.rows, r.cols});
         frange.emplace(i, std::make_pair(lo, static_cast<int>(p.form.size())));
     }
     // PARTIAL RESIDENCY (rolling mode): promote the formed blocks with the largest WINDOW
@@ -632,7 +634,7 @@ void wire_device_forming(GpuCompBsPlan& p,
     if (!p.form_resident && persist_budget_doubles > 0 && !p.cwin_op.empty()) {
         std::unordered_map<int, long> foot; // formed op id → Σ window doubles over all chunks
         for (int op : p.cwin_op)
-            foot[op] += p.op_size[op];
+            foot[op] += p.ops[op].size;
         std::vector<std::pair<long, int>> cand;
         cand.reserve(foot.size());
         for (const auto& kv : foot)
@@ -642,9 +644,9 @@ void wire_device_forming(GpuCompBsPlan& p,
         });
         long left = persist_budget_doubles;
         for (const auto& c : cand)
-            if (p.op_size[c.second] <= left) {
+            if (p.ops[c.second].size <= left) {
                 p.op_formed[c.second] = 2;
-                left -= p.op_size[c.second];
+                left -= p.ops[c.second].size;
             }
         // Rewrite the chunk windows without the promoted blocks (compact offsets).
         std::vector<int> nw_op;
@@ -661,7 +663,7 @@ void wire_device_forming(GpuCompBsPlan& p,
                     continue;
                 nw_op.push_back(op);
                 nw_off.push_back(w);
-                w += p.op_size[op];
+                w += p.ops[op].size;
             }
             ck.w_lo = lo;
             ck.w_hi = static_cast<int>(nw_op.size());
@@ -734,11 +736,12 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     // Lb/Rb stored ops (which this method cannot see) — so add_op attributes a relocated block to
     // its true family even when uploaded before its content-dedup partner. See CompH::op_family.
     const std::unordered_map<const double*, signed char>& op_family = h.op_family;
-    // hostsz (when the caller knows it, else -1): a SHORT host buffer reaching the hash below is
-    // always a missing resident-region resolution — locally the out-of-bounds read lands in
-    // mapped heap (silent UB, saved from wrong results only by the memcmp verify), at production
-    // block sizes it segfaults. Fail loud instead, naming the defect class.
-    auto add_op = [&](const double* ptr, int size, int hostsz) -> int {
+    // A stub reaching the hash below would read past its diagonal-only host buffer: the resolver
+    // throws for a stub that misses every resident set.
+    const OperandResolver resolver(op_ctx_);
+    auto add_op = [&](const OperandHandle& oh) -> int {
+        const double* ptr = oh.host;
+        const int size = static_cast<int>(oh.size);
         auto it = opidx.find(ptr);
         if (it != opidx.end())
             return it->second;
@@ -752,13 +755,11 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         // not hash/memcmp its host data at all — the shells are large zero fills; their host
         // bytes are never meaningful. Same for CTX-RESIDENT blocks: their device copy is
         // referenced by ptr in the ctor, so (a) content-dedup onto another block would DROP the
-        // ptr from op_data and forfeit the resident reference, and (b) a diag-shell's host bytes
-        // are shorter than op_size — the memcmp would read out of bounds.
-        if (h.comp_forms.count(ptr) != 0 || (op_ctx_ && op_ctx_->has(ptr)) || compop_cd_lookup(ptr)
-            || compop_ab_lookup(ptr) || compop_cd_stream_slot(ptr, nullptr, nullptr, nullptr)) {
-            const int id = static_cast<int>(p.op_data.size());
-            p.op_data.push_back(ptr);
-            p.op_size.push_back(size);
+        // ptr from ops and forfeit the resident reference, and (b) a diag-shell's host bytes
+        // are shorter than the block — the memcmp would read out of bounds.
+        if (resolver.site(oh, h.comp_forms.count(ptr) != 0) != OperandSite::Upload) {
+            const int id = static_cast<int>(p.ops.size());
+            p.ops.push_back(oh);
             auto ff = op_family.find(ptr);
             if (ff != op_family.end())
                 p.op_fam[ff->second] += size;
@@ -768,19 +769,15 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             opidx.emplace(ptr, id);
             return id; // intentionally NOT in any hash bucket (never a dedup candidate)
         }
-        if (hostsz >= 0 && hostsz < size)
-            throw std::runtime_error("plan dedup: a stub's host bytes reached the content hash — a resident-region "
-                                     "resolution is missing for this operand class");
         std::vector<int>& bucket = ophash[content_hash(ptr, size)];
         for (int cand : bucket)
-            if (h.comp_forms.count(p.op_data[cand]) == 0 && p.op_size[cand] == size
-                && std::memcmp(p.op_data[cand], ptr, static_cast<std::size_t>(size) * sizeof(double)) == 0) {
+            if (h.comp_forms.count(p.ops[cand].host) == 0 && p.ops[cand].size == size
+                && std::memcmp(p.ops[cand].host, ptr, static_cast<std::size_t>(size) * sizeof(double)) == 0) {
                 opidx.emplace(ptr, cand); // byte-identical to an already-uploaded op → reuse it
                 return cand;
             }
-        const int id = static_cast<int>(p.op_data.size());
-        p.op_data.push_back(ptr);
-        p.op_size.push_back(size);
+        const int id = static_cast<int>(p.ops.size());
+        p.ops.push_back(oh);
         auto ff = op_family.find(ptr); // attribute this distinct block to its family
         if (ff != op_family.end())
             p.op_fam[ff->second] += size;
@@ -833,9 +830,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
         std::vector<GpuCompBsPlan::G1> g1;
         std::vector<GpuCompBsPlan::G2> g2;
         std::vector<GpuCompBsPlan::Red> red;
-        std::vector<const double*> ops; // per-term op blocks; g1.b_op/g2.a_op index into this
-        std::vector<int> opsz;
-        std::vector<int> ophost; // physical host doubles behind each op ptr (audit: OOB uploads)
+        std::vector<OperandHandle> ops; // per-term op blocks; g1.b_op/g2.a_op index into this
         int uloc = 0, vloc = 0;
     };
     // Chunking caps the REUSED U/V device buffers at a doubles budget, so VRAM stays bounded
@@ -930,18 +925,16 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             const int cc = dot_pair(tm.c1, tm.c2), ccp = dot_pair(tm.c1p, tm.c2p);
             const bool negIn = tm.odd && !tm.hc;
             std::unordered_map<const double*, int> lop; // per-term op dedup → local index
-            // Registers (ptr, VIRTUAL size): for a compact shell the d_op slot must be the
-            // full brows×bcols block (the GPU forms the values there); the host holds only the diag.
+            // Registers the VIRTUAL size: for a compact shell the d_op slot must be the full
+            // brows×bcols block (the GPU forms the values there); the host holds only the diag.
             auto ladd = [&](const BlockSparseOp& O, int o) -> int {
-                const double* ptr = O.blk[o].data().data();
-                auto it = lop.find(ptr);
+                const OperandHandle oh = operand_handle(O, o);
+                auto it = lop.find(oh.host);
                 if (it != lop.end())
                     return it->second;
                 const int id = static_cast<int>(tp.ops.size());
-                tp.ops.push_back(ptr);
-                tp.opsz.push_back(O.brows(o) * O.bcols(o));
-                tp.ophost.push_back(static_cast<int>(O.blk[o].data().size()));
-                lop.emplace(ptr, id);
+                tp.ops.push_back(oh);
+                lop.emplace(oh.host, id);
                 return id;
             };
             // Slot maps. NEGATIVE values are the identity-skip encodings (~offset): a uslot entry
@@ -1065,8 +1058,8 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             long newf = 0;
             if (track_window)
                 for (std::size_t i = 0; i < tp.ops.size(); ++i)
-                    if (!cseen.count(tp.ops[i]) && h.comp_forms.count(tp.ops[i]))
-                        newf += tp.opsz[i];
+                    if (!cseen.count(tp.ops[i].host) && h.comp_forms.count(tp.ops[i].host))
+                        newf += tp.ops[i].size;
             // A chunk is open once it holds any entry — not only once it has a U extent: a term
             // with the identity on the R block writes no U (stage 2 reads Ψ), and a run of them
             // must still close the chunk on its V extent and window, or V grows without bound.
@@ -1086,16 +1079,17 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             voff += tp.vloc;
             gmoff[k] = static_cast<long>(gflat.size());
             for (std::size_t i = 0; i < tp.ops.size(); ++i) {
-                if (compop_cfg().poison_foreign) { // distribution audit: name the term, not the symptom
+                // distribution audit: name the term, not the symptom (a stub has no values to read)
+                if (compop_cfg().poison_foreign && !tp.ops[i].stub) {
                     const CompBatched::Term& tm = terms[t];
                     bool bad = false;
-                    for (int e = 0; e < tp.opsz[i] && !bad; ++e)
-                        bad = std::isnan(tp.ops[i][e]);
+                    for (long e = 0; e < tp.ops[i].size && !bad; ++e)
+                        bad = std::isnan(tp.ops[i].host[e]);
                     if (bad) {
-                        const auto fit = h.op_family.find(tp.ops[i]);
+                        const auto fit = h.op_family.find(tp.ops[i].host);
                         std::fprintf(stderr,
                                      "[poison] rank %d plan term t=%d owner=%d OL=%d OR=%d hc=%d "
-                                     "odd=%d w=%.3g refs NaN op (size %d fam=%d ptr=%p OLp=%p "
+                                     "odd=%d w=%.3g refs NaN op (size %ld fam=%d ptr=%p OLp=%p "
                                      "ORp=%p)\n",
                                      compop_mpi().rank,
                                      t,
@@ -1105,20 +1099,20 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                                      tm.hc,
                                      tm.odd,
                                      tm.w,
-                                     tp.opsz[i],
+                                     tp.ops[i].size,
                                      fit != h.op_family.end() ? fit->second : -1,
-                                     static_cast<const void*>(tp.ops[i]),
+                                     static_cast<const void*>(tp.ops[i].host),
                                      static_cast<const void*>(tm.OL),
                                      static_cast<const void*>(tm.OR));
                     }
                 }
-                const int gid = add_op(tp.ops[i], tp.opsz[i], i < tp.ophost.size() ? tp.ophost[i] : -1);
+                const int gid = add_op(tp.ops[i]);
                 gflat.push_back(gid);
                 // Register formed blocks in the chunk window (first use in this chunk assigns the offset).
-                if (track_window && h.comp_forms.count(tp.ops[i]) && cseen.insert(tp.ops[i]).second) {
+                if (track_window && h.comp_forms.count(tp.ops[i].host) && cseen.insert(tp.ops[i].host).second) {
                     cw_op.push_back(gid);
                     cw_off.push_back(cw);
-                    cw += tp.opsz[i];
+                    cw += tp.ops[i].size;
                 }
             }
             if (compop_cfg().cost_dump) {
@@ -1180,8 +1174,7 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
             std::size_t b = 0;
             for (const TP& tp : tps)
                 b += tp.g1.size() * sizeof(GpuCompBsPlan::G1) + tp.g2.size() * sizeof(GpuCompBsPlan::G2)
-                     + tp.red.size() * sizeof(GpuCompBsPlan::Red)
-                     + tp.ops.size() * (sizeof(const double*) + sizeof(int));
+                     + tp.red.size() * sizeof(GpuCompBsPlan::Red) + tp.ops.size() * sizeof(OperandHandle);
             tps_peak_b = std::max(tps_peak_b, b);
         }
     }
@@ -1229,8 +1222,8 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
     if (dbg_plan) { // host-memory breakdown of the per-bond GPU plan
         auto mb = [](std::size_t n, std::size_t sz) { return n * sz / 1048576.0; };
         std::size_t op_b = 0;
-        for (int s : p.op_size)
-            op_b += static_cast<std::size_t>(s) * sizeof(double);
+        for (const OperandHandle& o : p.ops)
+            op_b += static_cast<std::size_t>(o.size) * sizeof(double);
         std::fprintf(stderr,
                      "[PLAN] ML=%d MR=%d nterm=%d terms=%.0fMB | g1=%zu(%.0fMB) g2=%zu(%.0fMB) red=%zu(%.0fMB) "
                      "tps_peak=%.0fMB opdata=%.0fMB | total_U=%d total_V=%d(%.0fMB) chunks=%zu\n",
@@ -1282,14 +1275,14 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs() const {
                      p.g1.size(),
                      p.g2.size(),
                      p.red.size(),
-                     p.op_data.size(),
+                     p.ops.size(),
                      static_cast<unsigned long long>(setH),
                      static_cast<unsigned long long>(dimH));
     }
     if (!h.op_tag.empty()) {
-        p.op_tag.assign(p.op_data.size(), {-1, -1, -1});
-        for (std::size_t i = 0; i < p.op_data.size(); ++i) {
-            const auto it = h.op_tag.find(p.op_data[i]);
+        p.op_tag.assign(p.ops.size(), {-1, -1, -1});
+        for (std::size_t i = 0; i < p.ops.size(); ++i) {
+            const auto it = h.op_tag.find(p.ops[i].host);
             if (it != h.op_tag.end())
                 p.op_tag[i] = {it->second.origin, it->second.fam, it->second.owned};
         }

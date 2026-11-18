@@ -260,8 +260,7 @@ __global__ void resident_red_gather_kernel(const double* const* s_ptr,
 }
 } // namespace
 
-void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
-                               const std::vector<int>& op_size,
+void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
                                const std::vector<int>& res_size,
                                const std::vector<ResidentGemm>& gemms,
                                std::vector<std::vector<double>>& out,
@@ -308,30 +307,24 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
     // see GpuBondCtx::register_resident). The reduction reads such a source with its transpose flag
     // XORed; cre/des never reach this executor as GEMM operands (only C.slice and formed blocks do),
     // so no leading dimension needs adjusting here.
-    std::vector<char> op_tr(op_data.size(), 0);
-    // op_dptr[i] = device ptr of operator block i. Blocks already in the per-bond ctx are
-    // REFERENCED (not re-uploaded); the rest are uploaded ONCE to the op pool (bulk H2D).
+    std::vector<char> op_tr(ops.size(), 0);
+    // op_dptr[i] = device ptr of operator block i. Blocks already in a resident set (the cre/des
+    // region, the ctx chain, the A/B region) are REFERENCED (not re-uploaded); the rest are uploaded
+    // ONCE to the op pool (bulk H2D). A key of a streamed cre/des layout is not resident here.
     const double _hp_od = g_res_prof ? gemm_now() : 0.0;
-    std::vector<const double*> op_dptr(op_data.size(), nullptr);
-    std::vector<std::size_t> upoff(op_data.size(), 0); // d_op offset of the uploaded (non-ctx) blocks
+    std::vector<const double*> op_dptr(ops.size(), nullptr);
+    std::vector<std::size_t> upoff(ops.size(), 0); // d_op offset of the uploaded (non-ctx) blocks
     std::size_t uptot = 0;
-    for (std::size_t i = 0; i < op_data.size(); ++i) {
-        // The chain's own tail IS the cre/des region, so ask for the storage orientation here too —
-        // resolving through the chain must not lose it (the explicit cd lookup below is only the
-        // no-ctx case).
-        bool tr = false;
-        const double* c = ctx ? ctx->device(op_data[i], &tr) : nullptr;
-        if (!c)
-            c = compop_cd_lookup(op_data[i], &tr); // distributed cre/des device region
-        if (!c)
-            c = compop_ab_lookup(op_data[i], &tr); // frozen-side A/B device region
-        if (tr)
+    const OperandResolver resolver(ctx, /*streamed=*/false);
+    for (std::size_t i = 0; i < ops.size(); ++i) {
+        const OperandLoc loc = resolver.locate(ops[i]);
+        if (loc.transposed)
             op_tr[i] = 1; // slot holds the block's transpose (des on its cre slot)
-        if (c)
-            op_dptr[i] = c;
+        if (loc.site != OperandSite::Upload)
+            op_dptr[i] = loc.dev;
         else {
             upoff[i] = uptot;
-            uptot += op_size[i];
+            uptot += static_cast<std::size_t>(ops[i].size);
         }
     }
     std::vector<std::size_t> resoff(res_size.size());
@@ -355,11 +348,11 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         // parallel. This is the grow's dominant host-prep at scale (serial RAM→RAM before the bulk H2D);
         // threading turns it from single-memcpy-bound into aggregate-bandwidth-bound. Skip the fork for
         // small block counts (small systems, tests) where the OpenMP overhead would dominate the tiny copy.
-        const long nop = static_cast<long>(op_data.size());
+        const long nop = static_cast<long>(ops.size());
 #pragma omp parallel for schedule(dynamic, 64) if (nop > 128)
         for (long i = 0; i < nop; ++i)
             if (!op_dptr[i])
-                std::copy(op_data[i], op_data[i] + op_size[i], hop.begin() + upoff[i]);
+                std::copy(ops[i].host, ops[i].host + ops[i].size, hop.begin() + upoff[i]);
         if (g_res_prof)
             g_hp[1] += gemm_now() - _hp_st;
         const double th = g_res_prof ? gemm_now() : 0.0;
@@ -367,7 +360,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
         if (g_res_prof)
             g_res_t[0] += gemm_now() - th; // h2d
     }
-    for (std::size_t i = 0; i < op_data.size(); ++i)
+    for (std::size_t i = 0; i < ops.size(); ++i)
         if (!op_dptr[i])
             op_dptr[i] = d_op + upoff[i];
     if (restot) {
@@ -416,7 +409,7 @@ void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
             gdst.push_back(static_cast<long>(off[k]));
             glen.push_back(r0.rows > 0 && r0.cols > 0
                                ? r0.rows * r0.cols
-                               : (r0.src_pool == 0 ? op_size[r0.res_src] : res_size[r0.res_src]));
+                               : (r0.src_pool == 0 ? static_cast<int>(ops[r0.res_src].size) : res_size[r0.res_src]));
             gelo.push_back(cnt[k]);
             gehi.push_back(cnt[k + 1]);
         }

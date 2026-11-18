@@ -110,15 +110,14 @@ int main(int argc, char** argv) {
         // poison one uploaded operand block: the executor's per-bond scan stops at construction
         GpuCompBsPlan bad = plan;
         int victim = -1;
-        for (std::size_t i = 0; i < bad.op_data.size() && victim < 0; ++i)
+        for (std::size_t i = 0; i < bad.ops.size() && victim < 0; ++i)
             if (i >= bad.op_formed.size() || !bad.op_formed[i])
                 victim = static_cast<int>(i);
         CHECK(victim >= 0);
-        std::vector<double> poisoned(
-            bad.op_data[static_cast<std::size_t>(victim)],
-            bad.op_data[static_cast<std::size_t>(victim)] + bad.op_size[static_cast<std::size_t>(victim)]);
+        OperandHandle& vo = bad.ops[static_cast<std::size_t>(victim)];
+        std::vector<double> poisoned(vo.host, vo.host + vo.size);
         poisoned[poisoned.size() / 2] = std::numeric_limits<double>::infinity();
-        bad.op_data[static_cast<std::size_t>(victim)] = poisoned.data();
+        vo.host = poisoned.data();
         const std::string m = thrown([&] { GpuCompBs exec(bad); });
         std::printf("  executor over a non-finite operand: \"%s\"\n", m.c_str());
         CHECK(m.find("non-finite matvec operands") != std::string::npos);

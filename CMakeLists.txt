@@ -96,6 +96,7 @@ add_library(compop STATIC
   src/compop/state/uncouple_su2.cpp
   src/compop/store/async_ooc.cpp
   src/compop/store/block_pager.cpp
+  src/compop/store/operand.cpp
   src/compop/store/renorm_block.cpp
   src/compop/store/serialize.cpp
   src/compop/sweep/driver.cpp

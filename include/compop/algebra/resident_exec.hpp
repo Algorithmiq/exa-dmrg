@@ -4,6 +4,8 @@
 #include <utility>
 #include <vector>
 
+#include "compop/store/operand.hpp"
+
 // The device-resident executor: batched GEMMs on uploaded or resident operators with weighted
 // reductions, keep and route sinks (the grow's forming and projection, the RDM sandwiches).
 
@@ -48,14 +50,14 @@ struct ResidentRed {
     long src_off = 0;
 };
 
-// Upload op_data (distinct blocks, op_size[i] doubles each) ONCE to the resident op pool; allocate the
+// Upload ops (distinct blocks, ops[i].size doubles each) ONCE to the resident op pool; allocate the
 // res pool (res_size[j] doubles, zeroed); run `gemms` (pointer arrays into op/res, shape+color grouped
 // → cublasDgemmBatched). Then EITHER (reds empty) download res into `out`; OR run the weighted
 // reductions into an out pool (out_size[j] doubles, zeroed; out[r.out_idx] += r.weight·res[r.res_src])
 // and download THAT into `out`. res_src/out_idx blocks must share length. Throws without CUDA.
-// ctx (optional): for an op_data[i] whose host ptr is in the ctx, reference the ctx's resident device
-// block instead of uploading it (the shared per-bond compop). Blocks not in the ctx upload to
-// the op pool as usual. Bit-identical to ctx=nullptr.
+// ctx (optional): an operand resident in the ctx chain or a process-wide region is referenced at its
+// device block instead of being uploaded (OperandResolver); the rest upload to the op pool. A stub
+// operand found nowhere throws. Bit-identical to ctx=nullptr for non-stub operands.
 // pre_reds (optional, the FORM-on-GPU fusion): weighted reductions run BEFORE the GEMMs that write into
 // the RES pool (res[pre.out_idx] += pre.weight·op_or_res[pre.res_src]) — i.e. they FORM intermediate res
 // blocks (e.g. the complementary operators Σ_k coeff_k·src_k) that the GEMMs then consume as inputs
@@ -66,8 +68,7 @@ struct ResidentRed {
 // blocks into a caller-owned persistent device buffer — keep[i] = {out_idx, offset_doubles}. Lets the grow
 // stash the just-formed A,B outputs device-resident (for the complementary P,Q forming) without a host
 // round-trip; the accumulate is correct even if an output block spans chunks. No-op if keep_dev is null.
-void gpu_resident_batched_gemm(const std::vector<const double*>& op_data,
-                               const std::vector<int>& op_size,
+void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
                                const std::vector<int>& res_size,
                                const std::vector<ResidentGemm>& gemms,
                                std::vector<std::vector<double>>& out,

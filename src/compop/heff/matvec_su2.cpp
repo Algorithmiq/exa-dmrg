@@ -237,7 +237,8 @@ std::vector<EffBlock> effective_blocks_su2(const SU2Term& t, bool sysSide, const
                 ? c_adj(secs[static_cast<std::size_t>(sk)].q.two_sz, secs[static_cast<std::size_t>(sb)].q.two_sz, two_k)
                 : 1.0;
         const bool tr = adjoint != t.hc;
-        out.push_back({tr ? sk : sb, tr ? sb : sk, &O->blk[static_cast<std::size_t>(b)], tr, c, rows, cols});
+        out.push_back(
+            {tr ? sk : sb, tr ? sb : sk, &O->blk[static_cast<std::size_t>(b)], tr, c, rows, cols, O->shell()});
     }
     return out;
 }

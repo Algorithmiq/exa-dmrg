@@ -98,7 +98,7 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
             ResidentRed r;
             // Virtual size (== data().size() for full blocks): a stub's pool entry must cover
             // the full block the ctx-resident device copy holds.
-            r.res_src = op.add_ptr(src.blk[x].data().data(), rows * cols);
+            r.res_src = op.add_ptr(src.blk[x].data().data(), rows * cols, src.shell());
             r.out_idx = oidx;
             r.weight = w;
             r.src_pool = 0;
@@ -154,8 +154,7 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
             keep.push_back({kv.second, it->second, 1, 0, 0});
         }
         if (!reds.empty())
-            gpu_resident_batched_gemm(op.data,
-                                      op.size,
+            gpu_resident_batched_gemm(op.ops,
                                       /*res_size=*/{},
                                       /*gemms=*/{},
                                       out,
@@ -170,7 +169,7 @@ std::map<std::array<int, 4>, DotOp> reduce_facs_gpu(const std::vector<SContrib>&
             return {}; // the caller reads the reduced region, not the host outops
     }
     else if (!reds.empty()) {
-        gpu_resident_batched_gemm(op.data, op.size, /*res_size=*/{}, /*gemms=*/{}, out, out_size, reds, ctx);
+        gpu_resident_batched_gemm(op.ops, /*res_size=*/{}, /*gemms=*/{}, out, out_size, reds, ctx);
     }
 
     std::map<std::array<int, 5>, BlockSparseOp> blocks; // (key0..3, did) → BlockSparseOp

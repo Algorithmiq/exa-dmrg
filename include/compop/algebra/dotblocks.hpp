@@ -146,6 +146,7 @@ std::size_t comp_pq_resident_doubles(const RenormBlock& X, const std::vector<int
 // the stored block, scale the adjoint's per-block scale (1 for a plain block and in U(1) mode). The
 // recipe reducer emits them per formed block; the device forms the block with the weight w · scale
 // in place of an upload, the host materializes it as w · (scale · op(src)) (form_block_host).
+// src_stub: the source's host buffer holds only its diagonal (its values live on the device).
 struct FormEntry {
     const double* src;
     double w;
@@ -153,6 +154,7 @@ struct FormEntry {
     bool transpose;
     int rows, cols;
     int src_rows, src_cols;
+    bool src_stub = false;
 };
 
 // The stacked form of the device forming. Every formed block of one factor class (the factors of
@@ -166,6 +168,7 @@ struct StackForm {
     std::vector<const double*> out; // formed blocks, by their data pointer
     std::vector<const double*> src; // stored source blocks
     std::vector<char> tr;           // per source: op(src) = srcᵀ
+    std::vector<char> src_stub;     // per source: the host buffer holds only the diagonal
     std::vector<double> W;          // out.size() × src.size(), row-major
 };
 

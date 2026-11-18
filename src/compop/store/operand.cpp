@@ -1,0 +1,78 @@
+#include "compop/store/operand.hpp"
+
+#include "compop/backend/device.hpp"
+#include "compop/comm/mpi.hpp"
+#include "compop/core/blocksparse.hpp"
+#include "compop/store/residency.hpp"
+#include "compop/util/config.hpp"
+
+#include <stdexcept>
+#include <string>
+
+namespace compop {
+
+OperandHandle operand_handle(const BlockSparseOp& op, int x) {
+    return {op.blk[static_cast<std::size_t>(x)].data().data(),
+            static_cast<long>(op.brows(x)) * op.bcols(x),
+            op.shell()};
+}
+
+namespace {
+[[noreturn]] void stub_miss(const OperandHandle& h) {
+    throw std::runtime_error("operand resolution: a stub block (" + std::to_string(h.size)
+                             + " elements, the host holds only its diagonal) is in no resident set and not "
+                               "formed, so it cannot be uploaded");
+}
+} // namespace
+
+OperandResolver::OperandResolver(const GpuBondCtx* ctx, bool streamed) : ctx_(ctx), streamed_(streamed) {}
+
+OperandLoc OperandResolver::probe(const OperandHandle& h, bool formed) const {
+    return resolve(h, formed, false);
+}
+
+OperandLoc OperandResolver::locate(const OperandHandle& h, bool formed) const {
+    return resolve(h, formed, true);
+}
+
+OperandLoc OperandResolver::resolve(const OperandHandle& h, bool formed, bool bind) const {
+    OperandLoc l;
+    if (formed) {
+        l.site = OperandSite::Formed;
+        return l;
+    }
+    if ((l.dev = compop_cd_lookup(h.host, &l.transposed))) {
+        l.site = OperandSite::CdRegion;
+        return l;
+    }
+    if (streamed_ && compop_cd_stream_slot(h.host, &l.stream_off, &l.stream_n, &l.transposed)) {
+        l.site = OperandSite::CdStream;
+        return l;
+    }
+    if (ctx_ && (bind ? (l.dev = ctx_->device(h.host, &l.transposed)) != nullptr : ctx_->has(h.host))) {
+        l.site = OperandSite::BondCtx;
+        return l;
+    }
+    if ((l.dev = compop_ab_lookup(h.host, &l.transposed))) {
+        l.site = OperandSite::AbRegion;
+        return l;
+    }
+    if (h.stub && h.size > 0)
+        stub_miss(h);
+    l.transposed = false;
+    return l;
+}
+
+bool operand_in_ab_region(const OperandHandle& h) {
+    return compop_ab_lookup(h.host) != nullptr;
+}
+
+CdRegionFate cd_region_fate() {
+    CdRegionFate f;
+    f.bytes = compop_mpi().size > 1 && compop_cfg().cd_release != 0 ? compop_cd_region_bytes() : 0;
+    f.forced = compop_cfg().cd_release == 1;
+    f.by_size = f.bytes * 8 >= gpu_total_vram_bytes();
+    return f;
+}
+
+} // namespace compop

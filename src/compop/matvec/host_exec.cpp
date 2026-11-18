@@ -62,7 +62,7 @@ std::vector<double> HostPlanExec::apply(const std::vector<double>& P) const {
                          e.sgn,
                          P.data() + e.a_off,
                          e.a_ld,
-                         plan.op_data[e.b_op],
+                         plan.ops[e.b_op].host,
                          e.b_ld,
                          q == s1.group[g] ? 0.0 : 1.0,
                          U.data() + e.u_off,
@@ -81,7 +81,7 @@ std::vector<double> HostPlanExec::apply(const std::vector<double>& P) const {
                          e.cols,
                          e.k,
                          e.sgn,
-                         plan.op_data[e.a_op],
+                         plan.ops[e.a_op].host,
                          e.a_ld,
                          (e.b_psi ? P.data() : U.data()) + e.b_off,
                          e.cols,
@@ -118,7 +118,7 @@ std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vecto
             const GpuCompBsPlan::G1& e = plan.g1[gi];
             const double* A = P.data() + e.a_off;
             double* C = U.data() + e.u_off;
-            const double* B = plan.op_data[e.b_op];
+            const double* B = plan.ops[e.b_op].host;
             for (int i = 0; i < e.rows; ++i)
                 for (int j = 0; j < e.cols; ++j) {
                     double s = 0.0;
@@ -133,7 +133,7 @@ std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vecto
             const GpuCompBsPlan::G2& e = plan.g2[gi];
             const double* B = (e.b_psi ? P.data() : U.data()) + e.b_off;
             double* C = V.data() + e.v_off;
-            const double* A = plan.op_data[e.a_op];
+            const double* A = plan.ops[e.a_op].host;
             for (int i = 0; i < e.rows; ++i)
                 for (int j = 0; j < e.cols; ++j) {
                     double s = 0.0;

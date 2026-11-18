@@ -686,12 +686,12 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // full op_tot host duplicate. A single big memcpy needs a host copy as large as d_op (op_tot
     // doubles ≈ GBs at large M — a dominant per-bond HOST RSS spike); one memcpy per block avoids
     // the copy but is ~1e5 tiny H2D calls. Chunked staging keeps both wins: O(STAGE) host
-    // transient and only ~op_tot/STAGE memcpys. Blocks are concatenated in op_data order, so a run
+    // transient and only ~op_tot/STAGE memcpys. Blocks are concatenated in ops order, so a run
     // of consecutive blocks maps to the contiguous device span [opoff[span_blk], opoff[span_blk]+filled).
     // 64-bit offsets into d_op: op_tot is the total operator doubles, which exceeds INT_MAX
     // (2^31 doubles ≈ 17 GB) at large bond dimension. opoff[i]/op_tot must
     // be size_t so the d_op pointer arithmetic below (im.d_op + opoff[...]) stays correct. Individual
-    // op_size[i] (one sector block) is small and stays int.
+    // operand sizes (one sector block) are small.
     // A block whose host ptr is in op_ctx is REFERENCED at its resident device address (no d_op
     // space, no upload); the rest are concatenated into d_op. op_ctxptr[i] = the ctx device ptr
     // or null; opoff[i] is the d_op offset of the non-ctx blocks only.
@@ -699,119 +699,109 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // not uploaded), or REFERENCED from op_ctx (no d_op space), or UPLOADED (default). Forming inputs are
     // ordinary uploaded blocks. Formed blocks are never ctx-referenced (they live in this bond's d_op).
     auto is_formed = [&](std::size_t i) { return i < plan.op_formed.size() && plan.op_formed[i]; };
-    std::vector<std::size_t> opoff(plan.op_data.size(), 0);
-    std::vector<const double*> op_ctxptr(plan.op_data.size(), nullptr);
+    std::vector<std::size_t> opoff(plan.ops.size(), 0);
+    std::vector<const double*> op_ctxptr(plan.ops.size(), nullptr);
     // op_tr_[i]: the resolved slot stores block i TRANSPOSED — a des key riding on its cre slot in
     // the hydrated cre/des region (GpuBondCtx::register_resident). Every consumer of a stored
     // operand below carries its own transpose flag, so the storage orientation is XORed into it and
     // the operand's leading dimension becomes the other of its two dims (the invariant
     // ld == (trans ? k : cols) for stage 1, ld == (trans ? rows : k) for stage 2 makes that
     // derivable from the entry itself).
-    std::vector<char> op_tr_(plan.op_data.size(), 0);
+    std::vector<char> op_tr_(plan.ops.size(), 0);
     // cre/des-region hits are COPIED into d_op (D2D after the host uploads) instead of referenced:
     // the region may be handed to this bond's Davidson (COMPOP_CD_RELEASE) once the plan holds
     // no live pointer into it. The rank's stored cre/des slice is small (its 1-index term share);
     // at np=1 the region is never released, so the reference stays the cheaper choice there.
-    std::vector<char> cd_copy_(plan.op_data.size(), 0);
+    std::vector<char> cd_copy_(plan.ops.size(), 0);
     std::vector<std::pair<std::size_t, const double*>> cd_copies;
     // The region is handed to the Davidson (see config.hpp cd_release) when forced, when the plan
     // armed it, or when it is a large slice of the card — decided HERE, before resolution: only a
     // region that goes away needs its operands copied; a kept region is referenced like any
     // resident set. Rank-uniform: the policy is config, the region's size the rank-uniform union
     // layout and the arming a rank-uniform plan decision.
-    const std::size_t cd_rb = compop_mpi().size > 1 && compop_cfg().cd_release != 0 ? compop_cd_region_bytes() : 0;
-    const bool cd_forced = compop_cfg().cd_release == 1;
+    const CdRegionFate cd_fate = cd_region_fate();
+    const std::size_t cd_rb = cd_fate.bytes;
     const bool cd_armed = gpu_bs_cd_release_armed();
-    const bool cd_by_size = cd_rb * 8 >= gpu_total_vram_bytes();
-    const bool cd_release = cd_rb && (cd_forced || cd_armed || cd_by_size);
+    const bool cd_release = cd_fate.release(cd_armed);
     // A des key resolves to its cre slot (transposed): both share ONE d_op copy.
     std::unordered_map<const double*, std::size_t> cd_slot;
     // The operands a σ-GEMM reads in every apply. The others are forming sources: with the formed
     // set resident they are read once, by this constructor's forming, before any region goes —
     // so a region that is released only needs copies of its TERM operands.
-    std::vector<char> term_op(plan.op_data.size(), 0);
+    std::vector<char> term_op(plan.ops.size(), 0);
     for (const GpuCompBsPlan::G1& e : plan.g1)
         term_op[static_cast<std::size_t>(e.b_op)] = 1;
     for (const GpuCompBsPlan::G2& e : plan.g2)
         term_op[static_cast<std::size_t>(e.a_op)] = 1;
     auto read_after_forming = [&](std::size_t i) { return term_op[i] != 0 || !plan.form_resident; };
-    const bool streaming = compop_cd_stream_active();
-    std::vector<std::size_t> s_src(plan.op_data.size(), static_cast<std::size_t>(-1)); // streamed: prefix offset
+    std::vector<std::size_t> s_src(plan.ops.size(), static_cast<std::size_t>(-1)); // streamed: prefix offset
     std::unordered_map<std::size_t, std::size_t> s_slot; // streamed term operand: prefix offset → d_op slot
     auto streamed = [&](int op) { return s_src[static_cast<std::size_t>(op)] != static_cast<std::size_t>(-1); };
     std::size_t op_tot = 0;
     // [vram-ledger] route of each operand: 0 uploaded, 1 formed, 2 cre/des region, 3 the bond's
     // context chain, 4 the A/B region
-    std::vector<signed char> route(plan.op_data.size(), 0);
-    for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
-        if (is_formed(i)) {
-            route[i] = 1;
-            if (!plan.form_resident && plan.op_formed[i] != 2)
-                continue;      // rolling-window block: lives in the reused window, NOT d_op
-            opoff[i] = op_tot; // ctor-formed: a d_op slot, filled by the ctor forming pass below
-            op_tot += static_cast<std::size_t>(plan.op_size[i]);
-            continue;
-        }
-        bool tr = false;
-        // A key of the streamed region: a term operand gets a d_op slot that its slice fills, a
-        // forming source is read slice by slice. A rolling forming would read it every apply.
-        if (streaming) {
-            std::size_t so = 0, sn = 0;
-            bool str = false;
-            if (compop_cd_stream_slot(plan.op_data[i], &so, &sn, &str)) {
+    std::vector<signed char> route(plan.ops.size(), 0);
+    // The cre/des region resolves before the context chain: a chained ctx falls through to the
+    // same region, and a hit must take the copy route above all reference routes.
+    const OperandResolver resolver(op_ctx);
+    for (std::size_t i = 0; i < plan.ops.size(); ++i) {
+        const std::size_t sz = static_cast<std::size_t>(plan.ops[i].size);
+        const OperandLoc loc = resolver.locate(plan.ops[i], is_formed(i));
+        switch (loc.site) {
+            case OperandSite::Formed:
+                route[i] = 1;
+                if (!plan.form_resident && plan.op_formed[i] != 2)
+                    break;         // rolling-window block: lives in the reused window, NOT d_op
+                opoff[i] = op_tot; // ctor-formed: a d_op slot, filled by the ctor forming pass below
+                op_tot += sz;
+                break;
+            case OperandSite::CdStream:
+                // A key of the streamed region: a term operand gets a d_op slot that its slice fills, a
+                // forming source is read slice by slice. A rolling forming would read it every apply.
                 route[i] = 2;
                 if (!plan.form_resident)
                     throw std::runtime_error("GpuCompBs: the streamed cre/des region needs a resident forming");
-                if (str)
+                if (loc.transposed)
                     op_tr_[i] = 1;
-                s_src[i] = so;
+                s_src[i] = loc.stream_off;
                 if (term_op[i]) {
                     cd_copy_[i] = 1;
-                    const auto [slot, fresh] = s_slot.try_emplace(so, op_tot);
+                    const auto [slot, fresh] = s_slot.try_emplace(loc.stream_off, op_tot);
                     opoff[i] = slot->second;
                     if (fresh) {
-                        im.s_copy.push_back({so, sn, op_tot});
-                        op_tot += static_cast<std::size_t>(plan.op_size[i]);
+                        im.s_copy.push_back({loc.stream_off, loc.stream_n, op_tot});
+                        op_tot += sz;
                     }
                 }
-                continue;
-            }
+                break;
+            case OperandSite::CdRegion:
+                route[i] = 2;
+                if (loc.transposed)
+                    op_tr_[i] = 1; // the slot (and a D2D copy of it) stores this block TRANSPOSED
+                if (cd_release && read_after_forming(i)) {
+                    cd_copy_[i] = 1;
+                    const auto [slot, fresh] = cd_slot.try_emplace(loc.dev, op_tot);
+                    opoff[i] = slot->second;
+                    if (fresh) {
+                        cd_copies.emplace_back(i, loc.dev);
+                        op_tot += sz;
+                    }
+                    break;
+                }
+                op_ctxptr[i] = loc.dev;
+                break;
+            case OperandSite::BondCtx:
+            case OperandSite::AbRegion:
+                route[i] = loc.site == OperandSite::BondCtx ? 3 : 4;
+                if (loc.transposed)
+                    op_tr_[i] = 1; // the slot stores this block TRANSPOSED (a des key on its cre slot)
+                op_ctxptr[i] = loc.dev;
+                break;
+            case OperandSite::Upload:
+                opoff[i] = op_tot;
+                op_tot += sz;
+                break;
         }
-        // The region lookup runs FIRST: a chained ctx falls through to the same region, and a hit
-        // must take the copy route above all reference routes.
-        const double* c = compop_cd_lookup(plan.op_data[i], &tr);
-        if (c)
-            route[i] = 2;
-        if (c && cd_release && read_after_forming(i)) {
-            if (tr)
-                op_tr_[i] = 1; // the D2D copy preserves the slot's (transposed) layout
-            cd_copy_[i] = 1;
-            const auto [slot, fresh] = cd_slot.try_emplace(c, op_tot);
-            opoff[i] = slot->second;
-            if (fresh) {
-                cd_copies.emplace_back(i, c);
-                op_tot += static_cast<std::size_t>(plan.op_size[i]);
-            }
-            continue;
-        }
-        if (!c && op_ctx) {
-            c = op_ctx->device(plan.op_data[i], &tr);
-            if (c)
-                route[i] = 3;
-        }
-        if (!c) {
-            c = compop_ab_lookup(plan.op_data[i], &tr); // frozen-side A/B device region
-            if (c)
-                route[i] = 4;
-        }
-        if (tr)
-            op_tr_[i] = 1; // the slot stores this block TRANSPOSED (a des key on its cre slot)
-        if (c) {
-            op_ctxptr[i] = c;
-            continue;
-        }
-        opoff[i] = op_tot;
-        op_tot += static_cast<std::size_t>(plan.op_size[i]);
     }
     if (!plan.op_tag.empty() && compop_mpi().rank == 0) {
         // [vram-ledger]: every operand's bytes by route × origin × family × key ownership (a cre and
@@ -822,9 +812,9 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         static const char* wname[3] = {"-", "f", "o"};
         std::map<std::array<int, 4>, double> acc; // (route, origin, fam, owned) → bytes
         double tot[5] = {0, 0, 0, 0, 0};
-        for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
+        for (std::size_t i = 0; i < plan.ops.size(); ++i) {
             const auto& t = plan.op_tag[i];
-            const double b = static_cast<double>(plan.op_size[i]) * sizeof(double);
+            const double b = static_cast<double>(plan.ops[i].size) * sizeof(double);
             const int r = route[i];
             acc[{r, t[0] < 0 ? 4 : t[0], t[1] < 0 ? 7 : t[1], t[2] + 1}] += b;
             tot[r] += b;
@@ -848,9 +838,9 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     }
     { // the formed operator set of this bond, wherever it lives (d_op resident or the window)
         std::size_t formed_b = 0;
-        for (std::size_t i = 0; i < plan.op_data.size(); ++i)
+        for (std::size_t i = 0; i < plan.ops.size(); ++i)
             if (is_formed(i))
-                formed_b += static_cast<std::size_t>(plan.op_size[i]) * sizeof(double);
+                formed_b += static_cast<std::size_t>(plan.ops[i].size) * sizeof(double);
         if (formed_b > g_formed_peak)
             g_formed_peak = formed_b;
     }
@@ -886,7 +876,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         if (!plan.form_resident)
             for (std::size_t i = 0; i < plan.op_formed.size(); ++i)
                 if (plan.op_formed[i] == 2)
-                    form_res_b += static_cast<std::size_t>(plan.op_size[i]) * sizeof(double);
+                    form_res_b += static_cast<std::size_t>(plan.ops[i].size) * sizeof(double);
         std::size_t cf = 0, ct = 0;
         cudaMemGetInfo(&cf, &ct); // current free (reveals pool occupancy vs the clean baseline)
         cudaGetLastError();
@@ -897,7 +887,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         std::size_t ctx_ref = 0;
         for (std::size_t i = 0; i < op_ctxptr.size(); ++i)
             if (op_ctxptr[i])
-                ctx_ref += static_cast<std::size_t>(plan.op_size[i]);
+                ctx_ref += static_cast<std::size_t>(plan.ops[i].size);
         std::fprintf(stderr,
                      "  [vram] op %.0fMB[a%.0f A%.0f B%.0f S%.0f P%.0f Q%.0f H%.0f] · ctx-ref %.0fMB · win %.0fMB · "
                      "formRes %.0fMB · U/V %.0fMB · psi/sig %.0fMB · pool-peak %.0fMB · free %.0f→%.0f/%.0fMB [%s]\n",
@@ -930,8 +920,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     }
     if (op_tot) {
         std::size_t cap = 4u << 20; // 4M doubles = 32 MB host staging cap
-        for (int sz : plan.op_size)
-            cap = std::max(cap, static_cast<std::size_t>(sz)); // a block must fit
+        for (const OperandHandle& o : plan.ops)
+            cap = std::max(cap, static_cast<std::size_t>(o.size)); // a block must fit
         // Pinned double-buffer (overlap host gather with the async H2D); pageable fallback.
         const bool pinned = g_pin.ensure(cap);
         std::vector<double> pageable;
@@ -959,16 +949,16 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             }
             filled = 0;
         };
-        for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
+        for (std::size_t i = 0; i < plan.ops.size(); ++i) {
             if (op_ctxptr[i] || is_formed(i) || cd_copy_[i] || s_src[i] != static_cast<std::size_t>(-1)) {
                 flush();
                 continue;
             } // ctx-ref, formed, D2D-copied below or read from the streamed region
-            const std::size_t sz = plan.op_size[i];
+            const std::size_t sz = static_cast<std::size_t>(plan.ops[i].size);
             if (compop_cfg().poison_foreign) { // audit: NaN uploads
                 bool bad = false;
                 for (std::size_t e = 0; e < sz && !bad; ++e)
-                    bad = std::isnan(plan.op_data[i][e]);
+                    bad = std::isnan(plan.ops[i].host[e]);
                 if (bad)
                     std::fprintf(stderr,
                                  "[poison] rank %d matvec op upload %zu (size %zu) is NaN\n",
@@ -980,7 +970,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                 flush(); // span full → flush, start a new one
             if (filled == 0)
                 span_blk = static_cast<int>(i);
-            std::copy(plan.op_data[i], plan.op_data[i] + sz, stage + filled);
+            std::copy(plan.ops[i].host, plan.ops[i].host + sz, stage + filled);
             filled += sz;
         }
         flush();
@@ -1002,7 +992,7 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     for (const auto& cc : cd_copies)
         check_gpu(cudaMemcpy(im.d_op + opoff[cc.first],
                              cc.second,
-                             static_cast<std::size_t>(plan.op_size[cc.first]) * sizeof(double),
+                             static_cast<std::size_t>(plan.ops[cc.first].size) * sizeof(double),
                              cudaMemcpyDeviceToDevice),
                   "cd operand D2D");
     // The copies run on the legacy stream; the plan's GEMM and reduction streams are non-blocking
@@ -1012,22 +1002,24 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
         check_gpu(cudaDeviceSynchronize(), "cd operand D2D landed");
     // Device pointer of each operator block: the resident ctx address or its d_op slot.
     // The GEMM pointer arrays below index this instead of (im.d_op + opoff[...]) so ctx and d_op blocks mix.
-    std::vector<const double*> op_dev(plan.op_data.size());
-    for (std::size_t i = 0; i < plan.op_data.size(); ++i)
+    std::vector<const double*> op_dev(plan.ops.size());
+    for (std::size_t i = 0; i < plan.ops.size(); ++i)
         op_dev[i] = op_ctxptr[i] ? op_ctxptr[i] : (im.d_op + opoff[i]);
     if (compop_cfg().nan_check) {
         im.aud_dev = op_dev;
-        im.aud_len.assign(plan.op_size.begin(), plan.op_size.end());
-        im.aud_cls.assign(plan.op_data.size(), 'u');
-        im.aud_fam.assign(plan.op_data.size(), -1);
-        for (std::size_t i = 0; i < plan.op_data.size(); ++i) {
+        im.aud_len.resize(plan.ops.size());
+        for (std::size_t i = 0; i < plan.ops.size(); ++i)
+            im.aud_len[i] = plan.ops[i].size;
+        im.aud_cls.assign(plan.ops.size(), 'u');
+        im.aud_fam.assign(plan.ops.size(), -1);
+        for (std::size_t i = 0; i < plan.ops.size(); ++i) {
             if (is_formed(i))
                 im.aud_cls[i] = 'f';
             else if (cd_copy_[i])
                 im.aud_cls[i] = 'd'; // copied out of the cre/des region into d_op
             else if (op_ctxptr[i])
-                im.aud_cls[i] = compop_ab_lookup(plan.op_data[i]) ? 'a' : 'c';
-            const auto it = plan.op_fam_dbg.find(plan.op_data[i]);
+                im.aud_cls[i] = operand_in_ab_region(plan.ops[i]) ? 'a' : 'c';
+            const auto it = plan.op_fam_dbg.find(plan.ops[i].host);
             if (it != plan.op_fam_dbg.end())
                 im.aud_fam[i] = it->second;
         }
@@ -1141,10 +1133,10 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             // Zero all CTOR-FORMED slots once (covers zero-contribution outputs), then form them.
             std::vector<double*> zo;
             std::vector<int> zn;
-            for (std::size_t i = 0; i < plan.op_data.size(); ++i)
+            for (std::size_t i = 0; i < plan.ops.size(); ++i)
                 if (is_formed(i) && (plan.form_resident || plan.op_formed[i] == 2)) {
                     zo.push_back(im.d_op + opoff[i]);
-                    zn.push_back(plan.op_size[i]);
+                    zn.push_back(static_cast<int>(plan.ops[i].size));
                 }
             if (!zo.empty()) {
                 double** dzo =
@@ -1263,9 +1255,9 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
             std::fprintf(stderr,
                          "    [cd] region released before the solve: %.2f GB (%s)\n",
                          cd_rb / 1e9,
-                         cd_forced  ? "forced"
-                         : cd_armed ? "plan-armed"
-                                    : "size >= VRAM/8");
+                         cd_fate.forced ? "forced"
+                         : cd_armed     ? "plan-armed"
+                                        : "size >= VRAM/8");
     }
     else if (cd_rb && prof_level() >= 3 && compop_mpi().rank == 0) {
         std::fprintf(stderr, "    [cd] region kept through the solve: %.2f GB\n", cd_rb / 1e9);
@@ -1274,15 +1266,15 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     // A kept region is read in place by this executor (its term operands, and in rolling mode the
     // forming sources of every apply), so nothing may free it while the executor lives.
     g_cd_referenced = false;
-    for (std::size_t i = 0; i < plan.op_data.size() && !g_cd_referenced; ++i)
+    for (std::size_t i = 0; i < plan.ops.size() && !g_cd_referenced; ++i)
         g_cd_referenced = route[i] == 2 && !cd_copy_[i] && s_src[i] == static_cast<std::size_t>(-1);
     // The A/B region (the frozen block's owned A/B, re-filled every bond) feeds the bond's forming
     // and the normal side's operands. When nothing read after this point lives there, its VRAM goes
     // to the Davidson.
     if (compop_cfg().ab_release != 0 && compop_ab_region_bytes() > 0) {
         bool used = false;
-        for (std::size_t i = 0; i < plan.op_data.size() && !used; ++i)
-            used = !is_formed(i) && read_after_forming(i) && compop_ab_lookup(plan.op_data[i]) != nullptr;
+        for (std::size_t i = 0; i < plan.ops.size() && !used; ++i)
+            used = !is_formed(i) && read_after_forming(i) && operand_in_ab_region(plan.ops[i]);
         if (!used) {
             const std::size_t rb = compop_ab_region_bytes();
             compop_ab_region_release();
@@ -1297,8 +1289,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
     if (compop_park_planned())
         if (GpuBondCtx* st = compop_park_stash_get(); st && !st->parked() && st->resident_bytes() > 0) {
             bool used = false;
-            for (std::size_t i = 0; i < plan.op_data.size() && !used; ++i)
-                used = !is_formed(i) && read_after_forming(i) && st->has_own(plan.op_data[i]);
+            for (std::size_t i = 0; i < plan.ops.size() && !used; ++i)
+                used = !is_formed(i) && read_after_forming(i) && st->has_own(plan.ops[i].host);
             if (!used) {
                 const std::size_t sb = st->resident_bytes();
                 st->park();
@@ -1546,8 +1538,8 @@ GpuCompBs::GpuCompBs(const GpuCompBsPlan& plan, const GpuBondCtx* op_ctx) : impl
                     // block ld == cols == n, like a U slot), so it batches with U-backed GEMMs.
                     if (compop_cfg().poison_foreign)
                         if ((!e.transA && e.a_ld < e.k) || (e.transA && e.a_ld < e.rows)) {
-                            const auto fit = plan.op_fam_dbg.find(static_cast<std::size_t>(e.a_op) < plan.op_data.size()
-                                                                      ? plan.op_data[static_cast<std::size_t>(e.a_op)]
+                            const auto fit = plan.op_fam_dbg.find(static_cast<std::size_t>(e.a_op) < plan.ops.size()
+                                                                      ? plan.ops[static_cast<std::size_t>(e.a_op)].host
                                                                       : nullptr);
                             std::fprintf(stderr,
                                          "[cd-dev] rank %d BAD G2 ENTRY: rows=%d cols=%d k=%d "
