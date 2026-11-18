@@ -580,25 +580,17 @@ void compop_hydrate_cd(RenormBlock& X, bool force_host) {
             continue;
         BlockSparseOp& op = X.cre[a][s2];
         std::size_t o = off[i];
-        std::vector<const double*> dying; // replaced stub vectors — scrub their registry keys
         for (int x = 0; x < op.nblocks(); ++x) {
             const int r = op.brows(x), c = op.bcols(x);
             DenseMatrix m(r, c, 0.0);
             std::memcpy(m.data().data(), region.data() + o, static_cast<std::size_t>(r) * c * sizeof(double));
-            if (!op.blk[static_cast<std::size_t>(x)].data().empty())
-                dying.push_back(op.blk[static_cast<std::size_t>(x)].data().data());
             op.blk[static_cast<std::size_t>(x)] = std::move(m);
             o += static_cast<std::size_t>(r) * c;
         }
         op.vrows.clear(); // full again — no longer a stub
         op.vcols.clear();
-        if (a < X.des.size()) {
-            for (const DenseMatrix& b : X.des[a][s2].blk)
-                if (!b.data().empty())
-                    dying.push_back(b.data().data());
+        if (a < X.des.size())
             X.des[a][s2] = bs_transpose(op);
-        }
-        compop_gpu_purge_host_keys(dying, PurgeSite::HostHydrate);
     }
     seal_ids(X); // des was rebuilt
     X.cd_hydrated = true;
@@ -1487,15 +1479,7 @@ void spill_ab(RenormBlock& Y,
                 continue; // foreign/empty pairs have nothing to spill
             // The payload MOVES to the spill (the writer streams it to disk) and the block keeps a
             // stub, so the owned A/B share is never resident twice — a copy here doubled it at the
-            // grow's host peak. The registry keys are scrubbed because the addresses LEAVE the
-            // block: they stay alive inside the spill, and a later block that reuses one must not
-            // resolve it through this bond's stale device mapping.
-            std::vector<const double*> leaving;
-            leaving.reserve(static_cast<std::size_t>(kv.second.nblocks()));
-            for (const DenseMatrix& b : kv.second.blk)
-                if (!b.data().empty())
-                    leaving.push_back(b.data().data());
-            compop_gpu_purge_host_keys(leaving, PurgeSite::SpillAb);
+            // grow's host peak.
             BlockSparseOp full = std::move(kv.second);
             kv.second = bs_stub_of(full, StubWhy::Offloaded);
             spill.emplace_back(std::array<int, 5>{fam, kv.first[0], kv.first[1], kv.first[2], kv.first[3]},

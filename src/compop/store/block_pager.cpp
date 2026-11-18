@@ -331,7 +331,6 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
     std::istream is(&fb);
     const auto n = rd_raw<std::int64_t>(is);
-    std::vector<const double*> dying; // replaced stub payloads (see the purge below)
     for (std::int64_t i = 0; i < n; ++i) {
         const int fam = static_cast<int>(rd_raw<std::int32_t>(is));
         std::array<int, 4> k;
@@ -342,15 +341,9 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b) const {
         const auto it = store.m.find(k);
         if (it == store.m.end())
             throw std::runtime_error("BlockPager: A/B spill key not in the block");
-        for (const auto& m : it->second.blk)
-            if (!m.data().empty())
-                dying.push_back(m.data().data());
         op.id.set(it->second.id.get()); // the stub's operator
         it->second = std::move(op);     // replace the stub with the real operator
     }
-    // The stubs' payload vectors died on replacement -- scrub their pointers from every live GPU
-    // registry (a device-hydrated bond registered them; a later allocation could false-hit).
-    compop_gpu_purge_host_keys(dying, PurgeSite::LoadAb);
     b.ab_stub = false;
 }
 

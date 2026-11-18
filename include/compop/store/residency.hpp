@@ -28,9 +28,10 @@ const char* purge_site_name(PurgeSite s);
 
 // Per-bond device-resident operator context (paper Fig. 1c): the bond's stored qop blocks
 // uploaded ONCE to a resident device buffer, then SHARED by the matvec and the grow (one upload/bond
-// instead of each re-uploading). add() bulk-copies the distinct blocks (deduped by host data ptr) and
-// records host-ptr → device-ptr; gpu_resident_batched_gemm(..., ctx) references a ctx block instead of
-// re-uploading it (blocks not in the ctx — e.g. derived/transformed ones — still upload to the op pool).
+// instead of each re-uploading). add() bulk-copies the distinct blocks (a named block deduplicated
+// by its operand id, an anonymous one by its host buffer) and records where each lands;
+// gpu_resident_batched_gemm(..., ctx) references a ctx block instead of re-uploading it (blocks not in
+// the ctx — e.g. derived/transformed ones — still upload to the op pool).
 // reset() starts a new bond (the device buffer is pooled/reused). Non-copyable. No-op without CUDA.
 class GpuBondCtx {
 public:
@@ -157,12 +158,10 @@ GpuBondCtx* compop_park_stash_get();
 void compop_park_plan(bool park);
 bool compop_park_planned();
 
-// Scrub dying host keys from EVERY live ctx registry (resolution maps and pending uploads). All
-// registries key device residency by host block pointers, so any producer of dying block data —
-// block frees, stubbing, hydration value swaps — must purge, or a recycled heap address can
-// false-hit a stale entry and silently resolve to another operator's values. Each registry also
-// holds the ids of its blocks: a purged key's id moves to the registry's ghost set, tagged with
-// the site.
+// Scrub host keys from every live ctx registry (resolution maps and pending uploads); a scrubbed
+// key's id moves to the registry's ghost set, tagged with the site. A named block resolves by its
+// id, so a buffer that dies or leaves its operator (a freed block, a stub, a hydration, the A/B
+// spill) needs no scrub: a later buffer at its address is another operator or anonymous.
 void compop_gpu_purge_host_keys(const std::vector<const double*>& keys, PurgeSite site);
 
 // COMPOP_RESID_CHECK: lookups resolve by pointer and by id and compare the two (1: a mismatch aborts,

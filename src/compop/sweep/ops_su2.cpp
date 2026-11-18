@@ -752,7 +752,7 @@ void Su2Ops::grow(int b, bool sys, const BlockC& C) {
             orbs.push_back(q);
         RenormBlock Y = grow_to(left_of(b), b, orbs, true, &C, [&] {
             if (b >= 1)
-                store_.free_l(b - 1, /*purge=*/false);
+                store_.free_l(b - 1);
         });
         store_.Lblk[static_cast<std::size_t>(b)] = std::move(Y);
         if (&C != &store_.CsysBc[static_cast<std::size_t>(b)])
@@ -763,7 +763,7 @@ void Su2Ops::grow(int b, bool sys, const BlockC& C) {
             orbs.push_back(q);
         RenormBlock Y = grow_to(right_of(b), b + 1, orbs, false, &C, [&] {
             if (b + 2 < K_)
-                store_.free_r(b + 2, /*purge=*/false);
+                store_.free_r(b + 2);
         });
         store_.Rblk[static_cast<std::size_t>(b + 1)] = std::move(Y);
         if (&C != &store_.CenvBc[static_cast<std::size_t>(b + 1)])

@@ -180,21 +180,17 @@ const BlockShape& ChainStore::shape(char side, int i) const {
     return (side == 'L' ? shape_l_ : shape_r_)[static_cast<std::size_t>(i)];
 }
 
-void ChainStore::free_l(int i, bool purge) {
+void ChainStore::free_l(int i) {
     if (!use_ooc_)
         return;
     ooc->wait_saved('L', i);
-    if (purge)
-        compop_purge_block_keys(Lblk[i], PurgeSite::FreeL); // heap addresses recycle — no stale registry keys
     Lblk[i] = RenormBlock();
 }
 
-void ChainStore::free_r(int i, bool purge) {
+void ChainStore::free_r(int i) {
     if (!use_ooc_)
         return;
     ooc->wait_saved('R', i);
-    if (purge)
-        compop_purge_block_keys(Rblk[i], PurgeSite::FreeR);
     Rblk[i] = RenormBlock();
 }
 

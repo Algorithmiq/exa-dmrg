@@ -420,10 +420,8 @@ struct Config;
 
 void compop_hydrate_cd(RenormBlock& X, bool force_host = false);
 void compop_localize_stores(RenormBlock& X);
-// Scrub a dying block's stored data pointers from every live GPU registry — MANDATORY before a
-// RenormBlock is freed mid-run (OOC freeL/freeR, overwritten prior-sweep blocks): heap addresses
-// recycle, and a stale host-pointer key would silently resolve a later block's data to another
-// operator's device values.
+// Scrub a block's stored buffers from every live GPU registry (compop_gpu_purge_host_keys). Freeing a
+// block needs none: its operators resolve by id.
 void compop_purge_block_keys(const RenormBlock& X, PurgeSite site);
 // Device-side variant (cd_device mode): both solve blocks into ONE per-bond device region; the
 // host stores stay stubs permanently — the cre/des share leaves the host peak entirely. The mode of

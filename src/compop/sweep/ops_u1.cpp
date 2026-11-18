@@ -849,7 +849,6 @@ void U1Ops::grow(int b, bool sys, const BlockC& C) {
     std::vector<RenormBlock>& blk = sys ? store_.Lblk : store_.Rblk;
     const std::vector<int> ext = sys ? complement_orbs(K_, 0, b) : complement_orbs(K_, b + 1, K_ - 1);
     auto ensure_src = [&]() -> RenormBlock& { return sys ? ensure_l(src) : ensure_r(src); };
-    compop_purge_block_keys(blk[site], PurgeSite::SweepOverwrite); // the prior sweep's block dies on assignment below
     if (use_gpu_) {
         // Reference the source's resident A,B (if the previous grow stashed them) as the projection
         // source; KEEP the grown block's A,B resident in the other ping-pong slot.

@@ -2,8 +2,6 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "compop/store/residency.hpp"
-
 #include <algorithm>
 
 #include <map>
@@ -240,14 +238,6 @@ void bs_to_stub(BlockSparseOp& op, StubWhy why) {
     if (op.shell() || op.nblocks() == 0)
         return;
     op.why = why;
-    // The full data vectors die here — scrub their keys from every live GPU registry before the
-    // allocator can hand the addresses to a later block (see compop_gpu_purge_host_keys).
-    std::vector<const double*> dying;
-    dying.reserve(static_cast<std::size_t>(op.nblocks()));
-    for (const DenseMatrix& b : op.blk)
-        if (!b.data().empty())
-            dying.push_back(b.data().data());
-    compop_gpu_purge_host_keys(dying, PurgeSite::StubForeign);
     op.vrows.resize(static_cast<std::size_t>(op.nblocks()));
     op.vcols.resize(static_cast<std::size_t>(op.nblocks()));
     for (int i = 0; i < op.nblocks(); ++i) {
