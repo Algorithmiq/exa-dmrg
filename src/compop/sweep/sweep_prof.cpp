@@ -25,8 +25,7 @@
 
 namespace compop {
 
-// Per-sweep block-store peaks (defined/reset in driver.cpp, tracked in
-// solve_bond).
+// Per-sweep block-store peaks (defined/reset in driver.cpp, tracked by the U(1) bond build).
 extern double g_store_dist_peak, g_store_repl_peak, g_store_repl_cd, g_store_repl_s;
 extern double g_store_stub_cd, g_store_stub_s;
 

@@ -1,0 +1,766 @@
+#include "compop/sweep/ops_u1.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
+#include <utility>
+
+#include "compop/algebra/dotblocks.hpp" // form_comp_P/Q (+ _gpu): the comp side's P/Q on demand
+#include "compop/backend/device.hpp"
+#include "compop/backend/gpu_runtime.hpp"
+#include "compop/backend/memory.hpp"
+#include "compop/backend/transfer.hpp"
+#include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp"
+#include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
+#include "compop/heff/comp.hpp"
+#include "compop/matvec/executor.hpp"
+#include "compop/solver/bond_solve.hpp"
+#include "compop/solver/davidson.hpp"
+#include "compop/store/residency.hpp"
+#include "compop/sweep/noise.hpp"
+#include "compop/sweep/solver_internal.hpp"
+#include "compop/util/config.hpp"
+#include "compop/util/cprof.hpp"
+#include "compop/util/malloc_compat.hpp"
+#include "compop/util/rssmark.hpp"
+
+namespace compop {
+
+// The capacity figures of the sweep summary (driver.cpp).
+extern double g_store_dist_peak, g_store_repl_peak, g_store_repl_cd, g_store_repl_s;
+extern double g_store_stub_cd, g_store_stub_s;
+
+namespace {
+double steady_now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
+// A built bond: its matvec and what the solve reads besides.
+struct U1Ops::Impl {
+    U1Matvec plan; // built once per bond, reused across Davidson iterations
+    const RenormBlock* Lb = nullptr;
+    const RenormBlock* Rb = nullptr;
+};
+
+U1Ops::U1Ops(int K,
+             int n_elec,
+             int two_sz,
+             const Integrals& ints,
+             double ecore,
+             const RenormBlock& vac,
+             const RunOptions& opts,
+             const Distribution& dist,
+             bool use_gpu,
+             bool comp_shell,
+             bool prof,
+             bool per_bond,
+             bool frozen,
+             ChainStore& store,
+             GpuBondCtx& cd_ctx,
+             SweepTimers& tim,
+             CdWindow cd_window)
+    : SymmetryOps(symmetry_rules()),
+      K_(K),
+      n_elec_(n_elec),
+      two_sz_(two_sz),
+      ints_(ints),
+      ecore_(ecore),
+      vac_(vac),
+      opts_(opts),
+      dist_(dist),
+      use_gpu_(use_gpu),
+      comp_shell_(comp_shell),
+      use_ooc_(store.ooc_on()),
+      prof_(prof),
+      per_bond_(per_bond),
+      frozen_(frozen),
+      store_(store),
+      cd_ctx_(cd_ctx),
+      tim_(tim),
+      cd_window_(std::move(cd_window)) {
+    for (GpuBondCtx& g : g1slot_)
+        g.set_mem_tag(MemTag::Stash);
+    formpq_ctx_.set_mem_tag(MemTag::BondCtx); // the forming's sources; the outputs are FormedPQ
+    formpq_pout_.set_mem_tag(MemTag::FormedPQ);
+    formpq_qout_.set_mem_tag(MemTag::FormedPQ);
+}
+
+U1Ops::~U1Ops() = default;
+
+SweepCaps U1Ops::caps() const {
+    return sweep_caps(rules().kind);
+}
+
+RenormBlock& U1Ops::ensure_l(int i) {
+    return store_.ensure_l(i);
+}
+
+RenormBlock& U1Ops::ensure_r(int i) {
+    return store_.ensure_r(i);
+}
+
+void U1Ops::begin_sweep(double dav_rtol, double noise_lam, int noise_seed) {
+    dav_rtol_ = dav_rtol;
+    noise_lam_ = noise_lam;
+    noise_seed_ = noise_seed;
+}
+
+void U1Ops::begin_half() {
+    stash_reset();
+}
+
+void U1Ops::begin_bond() {
+    forecast_.clear();
+}
+
+bool U1Ops::stash_covers(int block) const {
+    return g1prev_ && !g1prev_->empty() && g1prev_bond_ == block;
+}
+
+double U1Ops::stash_mb() const {
+    return g1prev_ ? g1prev_->resident_bytes() / 1048576.0 : 0.0;
+}
+
+// A chain break also releases both slots' buffers and registries: under the A/B offload the
+// registries key stub host pointers of blocks freed at the same boundary, and a surviving registry
+// could false-hit a recycled address.
+void U1Ops::stash_reset() {
+    g1prev_ = nullptr;
+    g1prev_bond_ = -100;
+    g1slot_[0].release_buffer();
+    g1slot_[1].release_buffer();
+}
+
+// After a GPU grow: keep the fresh stash for the next grow and free the consumed slot, or restart
+// the chain when the stash did not fit the VRAM budget.
+void U1Ops::stash_advance(GpuBondCtx* out, int bond) {
+    if (!out->empty()) {
+        g1prev_ = out;
+        g1prev_bond_ = bond;
+        g1fill_ ^= 1;
+        g1slot_[g1fill_].release_buffer(); // only the new stash stays resident through the next Davidson
+    }
+    else {
+        stash_reset(); // the next grow uploads its sources
+    }
+}
+
+// Form the missing block-level P,Q of block X on demand from its A,B (Eqs. 22-24), for the
+// comp-side block of the current bond (`ext` = the complement orbitals). The grow does not form or
+// store P,Q; they are formed here, right before the matvec build, on the device when use_gpu. No-op
+// if X already has P/Q (or is the vacuum/edge block).
+void U1Ops::ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash) {
+    // Reuse only a COMPLETE P/Q pair (recursion-grown or a kept host forming). A half store (one
+    // family present) is re-formed as a unit — see release()'s paired clear.
+    if ((!X.P.m.empty() && !X.Q.m.empty()) || X.e.orbs.empty() || ext.empty())
+        return;
+    if (use_gpu_) {
+        // The scratch trim and the executor-pool release run at the top of the bond, not here,
+        // ahead of the cre/des hydration (see build): both synchronise the device, and issued after
+        // the hydration's asynchronous collective they would block the host on it.
+        // Upload the A/B sources ONCE, shared by the P and the Q forming. The ctx is the PERSISTENT
+        // per-bond one: after forming, the P/Q blocks are added too, and the matvec ctor references
+        // everything in it.
+        // A/B host-offload: STUB blocks have no host bytes to upload — they stay resident in the
+        // predecessor grow's device stash (`stash`, chained as the ctx parent below), which is kept
+        // alive exactly while the block is stubbed.
+        formpq_ctx_.reset();
+        std::vector<const double*> cb;
+        std::vector<int> cs;
+        auto addops = [&](const OpStore<std::array<int, 4>>& S) {
+            for (const auto& kv : S.m) {
+                if (kv.second.shell())
+                    continue; // stub → resident in `stash`, nothing to upload
+                for (int x = 0; x < kv.second.nblocks(); ++x) {
+                    cb.push_back(kv.second.blk[x].data().data());
+                    cs.push_back(static_cast<int>(kv.second.blk[x].data().size()));
+                }
+            }
+        };
+        addops(X.A);
+        addops(X.B);
+        formpq_ctx_.add(cb, cs);
+        formpq_ctx_.set_parent(stash); // stub A/B sources resolve through the chain
+        X.P = form_comp_P_gpu(X, ints_, ext, &formpq_ctx_, &formpq_pout_, dist_);
+        X.Q = form_comp_Q_gpu(X, ints_, ext, &formpq_ctx_, &formpq_qout_, dist_);
+        formpq_blk_ = &X; // for the stale-shell clear at release
+        // Classic fallback (VRAM backoff): real host P/Q → referenced from the ctx instead.
+        cb.clear();
+        cs.clear();
+        if (formpq_pout_.empty())
+            addops(X.P);
+        if (formpq_qout_.empty())
+            addops(X.Q);
+        if (!cb.empty())
+            formpq_ctx_.add(cb, cs); // incremental finalize uploads the tail
+    }
+    else {
+        X.P = form_comp_P(X, ints_, ext);
+        X.Q = form_comp_Q(X, ints_, ext);
+    }
+    if (use_gpu_)
+        // The forming's per-group transient scratch can reach tens of GB at a CN bond (the comp side
+        // is the BIG block there). Keep the cache only at comp-S-region size — retaining a monster
+        // region through the sweep starves the matvec/Davidson of VRAM.
+        gpu_region_scratch_trim(std::size_t(4) << 30);
+    if (prof_) { // mode-B accounting: the P/Q bytes a stored-P/Q run would carry instead
+        // Count OWNED pairs only, so the cross-rank sum in the [pqform] line counts each pair ONCE:
+        // the resident owned-only path holds only owned pairs, but the CPU path and the
+        // non-resident GPU fallback replicate the completed P/Q on every rank.
+        const int rank = compop_mpi().rank;
+        auto owned = [&](const std::array<int, 4>& k) {
+            return compop_pair_owner(k[0] * 2 + k[2], k[1] * 2 + k[3]) == rank;
+        };
+        std::size_t d = 0; // VIRTUAL doubles — resident-mode diag shells count their full block
+        for (const auto& kv : X.P.m)
+            if (owned(kv.first))
+                d += kv.second.velems();
+        for (const auto& kv : X.Q.m)
+            if (owned(kv.first))
+                d += kv.second.velems();
+        tim_.fpq_stored_doubles += static_cast<double>(d);
+    }
+}
+
+void U1Ops::shape_of(int b, const DotBlockVec& psi, BondBases& s) {
+    if (psi.empty())
+        throw std::runtime_error("run_dmrg: frozen measurement transport lost the state");
+    // The same conventions the block builders use: sys = X⊗dot, env = dot⊗X.
+    const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);
+    const RenormBlock& Rb = (b == K_ - 2) ? vac_ : ensure_r(b + 2);
+    s.qL = coupled_labels(couple(Lb.qn, /*sysSide=*/true));
+    s.qR = coupled_labels(couple(Rb.qn, /*sysSide=*/false));
+}
+
+// Builds the two-site problem at bond b: the four-operator matvec (arXiv:2311.02854, Eq. 5/7/9-13),
+// build-once/apply-many, batched per-symmetry-block O^R / O^L GEMMs, no 4M materialization. Edge
+// bonds use the vacuum boundary block, so every bond runs through this one path. Dynamic NC/CN:
+// normal 2-index ops on the shorter block.
+void U1Ops::build(int b, int grow_dir, BondBases& s) {
+    grow_dir_ = grow_dir;
+    const bool sys_normal = (b + 1) <= (K_ - 1 - b);
+    rss_phase_push("plan"); // bond preparation through plan.build: hydration, P/Q forming, fh, plan
+    // Distributed cre/des: the dot-extension facs borrow stored cre/des host pointers across
+    // ownership, so the SOLVE runs inside a hydration window. Device mode (default): both blocks
+    // hydrate into ONE device region, the host stores stay stubs. Host mode (cd_device=0 kill
+    // switch): in-place windows. Audit bit 16 skips the solve window to map host-side readers.
+    // The bond's device housekeeping first: the previous grow's executor pool and a region the
+    // preceding grow/compS left cached must not sit captive while this bond's forming allocates its
+    // context. Both frees synchronise the whole device, so they run BEFORE the cre/des hydration
+    // issues its asynchronous collective, whose wait the P/Q forming then covers.
+    if (use_gpu_) {
+        gpu_res_release_buffers();
+        gpu_region_scratch_trim(std::size_t(4) << 30);
+    }
+    if (use_gpu_ && !(compop_cfg().poison_foreign & 16)) {
+        if (compop_cd_device_mode()) {
+            const RenormBlock* Lp = (b == 0) ? nullptr : &ensure_l(b - 1);
+            const RenormBlock* Rp = (b == K_ - 2) ? nullptr : &ensure_r(b + 2);
+            CProfScope _h("bond/hydrate_cd"); // the solve window's cre/des region, disk->device
+            const RenormBlock* gs = grow_dir_ > 0 ? Lp : (grow_dir_ < 0 ? Rp : nullptr);
+            compop_cd_prepare(Lp, Rp, gs, grow_dir_ > 0 ? b : (grow_dir_ < 0 ? b + 1 : -1), cd_ctx_);
+        }
+        else {
+            if (b != 0)
+                compop_hydrate_cd(ensure_l(b - 1));
+            if (b != K_ - 2)
+                compop_hydrate_cd(ensure_r(b + 2));
+        }
+    }
+    const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);      // OOC: load from disk if paged
+    const RenormBlock& Rb = (b == K_ - 2) ? vac_ : ensure_r(b + 2); // (load timed into T_ooc_load)
+    arrival_mark(kArrStart);
+    const double tb0 = prof_ ? steady_now() : 0; // start build timing AFTER the OOC loads
+    // Free the PREVIOUS bond's matvec device pool (d_op + U/V, idle since its Davidson ended)
+    // BEFORE this bond's build: the P/Q forming and the comp-S region reduce are the per-bond VRAM
+    // peaks and must not compete with a stale pool. The d_op budget reserve survives the release.
+    if (use_gpu_)
+        gpu_bs_release_matvec_buffers();
+    // A/B stash validity — the predecessor grow's device-resident A/B output IS this bond's stored
+    // Lb/Rb A/B. Computed BEFORE the P/Q forming: under the A/B host-offload the comp side's stubs
+    // resolve against this stash during the forming, and build_comp's comp-S device forming
+    // resolves its stored sources against it too.
+    const GpuBondCtx* g1ok =
+        (use_gpu_ && g1prev_ && (g1prev_bond_ == b - 1 || g1prev_bond_ == b + 2)) ? g1prev_ : nullptr;
+    // The same stash is the source of this bond's grow: the matvec may park it for the solve
+    // (compop_park_stash_set); the grow brings it back.
+    compop_park_stash_set(g1ok ? g1prev_ : nullptr);
+    // Form the COMP side's block-level P,Q on demand from its A,B (the normal side never needs
+    // them). Timed INSIDE the build bracket + its own summary row (build/formPQ).
+    {
+        CProfScope _fpq("build/formPQ");
+        mem_ledger_phase(MemPhase::FormPQ);
+        double _fpq0[5] = {0, 0, 0, 0, 0}, _fpqf0 = 0;
+        if (prof_) {
+            gpu_res_prof_seconds(_fpq0);
+            _fpqf0 = gpu_res_gemm_flops();
+        }
+        struct FpqCapture { // scope guard: covers every early path out of the block
+            bool on;
+            double (&acc)[5];
+            double& fl;
+            double (&t0)[5];
+            double f0;
+            ~FpqCapture() {
+                if (!on)
+                    return;
+                double t1[5];
+                gpu_res_prof_seconds(t1);
+                for (int i = 0; i < 5; ++i)
+                    acc[i] += t1[i] - t0[i];
+                fl += gpu_res_gemm_flops() - f0;
+            }
+        } _fpqcap{prof_, tim_.fpq_rg, tim_.fpq_flops, _fpq0, _fpqf0};
+        if (use_gpu_) {
+            forecast_.add(MemTag::CdRegion, cd_ctx_.resident_bytes(), MemPhase::Hydrate, MemPhase::Predict);
+            forecast_.add(MemTag::AbRegion, store_.ab_ctx().resident_bytes(), MemPhase::Hydrate, MemPhase::Predict);
+            forecast_.add(MemTag::Stash, g1ok ? g1ok->resident_bytes() : 0, MemPhase::Hydrate, MemPhase::Grow);
+        }
+        // The formed P and Q of the complementary block, resident from the forming through the solve.
+        auto forecast_pq = [&](const RenormBlock& X, const std::vector<int>& ext) {
+            if (use_gpu_)
+                forecast_.add(
+                    MemTag::FormedPQ,
+                    (comp_pq_resident_doubles(X, ext, true) + comp_pq_resident_doubles(X, ext, false)) * sizeof(double),
+                    MemPhase::FormPQ,
+                    MemPhase::Davidson);
+        };
+        // The async OOC save reads the block BY REFERENCE — wait out a pending save of this block
+        // before mutating it (wait_saved is a no-op when nothing is pending).
+        if (sys_normal) {
+            if (b != K_ - 2) {
+                if (use_ooc_) {
+                    CProfScope _w("formPQ/ooc-wait");
+                    store_.ooc->wait_saved('R', b + 2);
+                }
+                forecast_pq(ensure_r(b + 2), complement_orbs(K_, b + 2, K_ - 1));
+                ensure_block_pq(ensure_r(b + 2), complement_orbs(K_, b + 2, K_ - 1), g1ok);
+            }
+        }
+        else if (b != 0) {
+            if (use_ooc_) {
+                CProfScope _w("formPQ/ooc-wait");
+                store_.ooc->wait_saved('L', b - 1);
+            }
+            forecast_pq(ensure_l(b - 1), complement_orbs(K_, 0, b - 1));
+            ensure_block_pq(ensure_l(b - 1), complement_orbs(K_, 0, b - 1), g1ok);
+        }
+    }
+    // comp_shell: build the complementary-op facs as shells (structure + diagonal only) — the
+    // matvec executor forms their values (the GPU in d_op, the host executor once per bond), so
+    // build_comp skips the O(K³·M²) host consolidation. The executors read the formed blocks and the
+    // Davidson preconditioner reads only operator diagonals, which the shell keeps.
+    // cfg.no_compshell materializes fully. The resident executor's device brackets are captured
+    // around build_comp (its only executor user is the comp-S device forming).
+    double _cs0[5] = {0, 0, 0, 0, 0}, _csf0 = 0;
+    if (prof_) {
+        gpu_res_prof_seconds(_cs0);
+        _csf0 = gpu_res_gemm_flops();
+    }
+    // The cre/des region's values are first read here (the comp-S forming resolves its cre/des
+    // sources against it): a hydration issued asynchronously at the top of the bond is completed
+    // now, after the P/Q forming it ran beside.
+    compop_hydrate_cd_wait();
+    mem_ledger_phase(MemPhase::CompS);
+    CompH fh = build_comp(Lb, b, Rb, b + 1, ints_, n_elec_, two_sz_, sys_normal, comp_shell_, g1ok, dist_, use_gpu_);
+    if (prof_) {
+        double _cs1[5];
+        gpu_res_prof_seconds(_cs1);
+        for (int i = 0; i < 5; ++i)
+            tim_.csf_rg[i] += _cs1[i] - _cs0[i];
+        tim_.csf_flops += gpu_res_gemm_flops() - _csf0;
+    }
+    s.qL = fh.sys.qn;
+    s.qR = fh.env.qn;
+    if (prof_)
+        rss_mark();
+    if (prof_) { // per-sweep peak of the resident block-store split (the capacity figures)
+        const RbB L = renorm_doubles(Lb), R = renorm_doubles(Rb);
+        const double dist = static_cast<double>(L.A + L.B + L.P + L.Q + R.A + R.B + R.P + R.Q);
+        const double repl = static_cast<double>(L.cd + L.S + L.H + R.cd + R.S + R.H);
+        if (dist > g_store_dist_peak)
+            g_store_dist_peak = dist;
+        if (repl > g_store_repl_peak) {
+            g_store_repl_peak = repl;
+            g_store_repl_cd = static_cast<double>(L.cd + R.cd);
+            g_store_repl_s = static_cast<double>(L.S + R.S);
+            g_store_stub_cd = static_cast<double>(L.cd_stub + R.cd_stub);
+            g_store_stub_s = static_cast<double>(L.s_stub + R.s_stub);
+        }
+    }
+    if (per_bond_) { // per-bond block: renorm-block sizes (with units) + the fh matvec-operator footprint
+        auto MB = [](std::size_t d) { return d * 8.0 / 1048576.0; };
+        const RbB L = renorm_doubles(Lb), R = renorm_doubles(Rb);
+        const std::size_t fs = dotops_doubles(fh.sys), fe = dotops_doubles(fh.env);
+        std::fprintf(stderr,
+                     "\n##### Bond %d #####   ML %d · MR %d · %s\n",
+                     b,
+                     fh.ML,
+                     fh.MR,
+                     sys_normal ? "sys-normal(NC)" : "env-normal(CN)");
+        std::fprintf(stderr,
+                     "  L block  %6.0f MB   [cd %.0f · A %.0f · B %.0f · P %.0f · "
+                     "Q %.0f · S %.0f · H %.0f MB]\n",
+                     MB(L.total()),
+                     MB(L.cd),
+                     MB(L.A),
+                     MB(L.B),
+                     MB(L.P),
+                     MB(L.Q),
+                     MB(L.S),
+                     MB(L.H));
+        std::fprintf(stderr, "  R block  %6.0f MB\n", MB(R.total()));
+        std::fprintf(stderr, "  fh ops   %6.0f MB   [sys %.0f · env %.0f MB]\n", MB(fs + fe), MB(fs), MB(fe));
+    }
+    built_ = std::make_unique<Impl>();
+    built_->Lb = &Lb;
+    built_->Rb = &Rb;
+    U1Matvec& plan = built_->plan;
+    mem_ledger_phase(MemPhase::Matvec);
+    plan.build(std::move(fh), dist_);
+    if (prof_)
+        rss_mark();
+    rss_phase_pop();
+    plan.set_device(use_gpu_);
+    plan.set_chunk_budget(opts_.gpu_chunk_doubles); // <=0 → cfg/adaptive (handled in comp_plan)
+    plan.set_plan_batch(opts_.plan_batch);
+    // Reference the A,B stash in the MATVEC too. The stash holds the predecessor grow's output A,B
+    // — which IS this bond's stored Lb/Rb A,B (forward bond b reads Lblk[b-1], stashed by grow(b-1);
+    // backward bond b reads Rblk[b+2], stashed by the previous backward grow). The borrow-facs make
+    // the plan's operand pointers the stored blocks' host pointers = the stash's registry keys, so
+    // GpuExecutor references the resident device copies instead of uploading the A,B per bond. A
+    // non-matching stash yields no registry hits; formed (shell) blocks never consult the ctx. The
+    // stash's device buffer stays alive through the Davidson (released only inside the next grow).
+    if (use_gpu_ && (!formpq_ctx_.empty() || !formpq_pout_.empty() || !formpq_qout_.empty())) {
+        // Resident-ctx chain: block-Q → block-P → uploaded A/B sources → the A,B stash. Empty heads
+        // fall through to their parent in device()/has().
+        formpq_ctx_.set_parent(g1ok);
+        formpq_pout_.set_parent(&formpq_ctx_);
+        formpq_qout_.set_parent(&formpq_pout_);
+        plan.set_op_ctx(&formpq_qout_);
+    }
+    else {
+        plan.set_op_ctx(g1ok);
+    }
+    if (use_gpu_) {
+        // The forming scratch (comp-S and P/Q slabs) has done its work for this bond; the grow
+        // re-allocates it after the solve. Freed here, it goes to U/V and the Davidson instead.
+        gpu_region_scratch_trim(0);
+        // Ledger for the plan (see gpu_bs_set_external_resident_bytes): every resident device buffer
+        // outside the pool that stays through the solve window. The cre/des region counts only when
+        // it SURVIVES the solve — under the release policy the matvec ctor frees it right after
+        // copying its operands, and reserving it anyway would leave that VRAM idle for the bond.
+        const std::size_t cd_b = cd_ctx_.resident_bytes();
+        const bool cd_freed = compop_mpi().size > 1 && compop_cfg().cd_release != 0 && cd_b
+                              && (compop_cfg().cd_release == 1 || cd_b * 8 >= gpu_total_vram_bytes());
+        gpu_bs_set_external_resident_bytes(formpq_qout_.resident_bytes() + formpq_pout_.resident_bytes()
+                                           + formpq_ctx_.resident_bytes() + (cd_freed ? 0 : cd_b)
+                                           + store_.ab_ctx().resident_bytes() + (g1ok ? g1ok->resident_bytes() : 0)
+                                           + gpu_region_scratch_bytes() + compop_cd_stream_reserve_bytes());
+    }
+    if (use_gpu_ && per_bond_) {
+        // [vram2]: the RESIDENT device buffers that live OUTSIDE the executor pool — the [vram]
+        // "pool-peak" only counts d_op/U/V. Their sum is the "consumed − pool-peak" gap: the formed
+        // P/Q, the hydrated cre/des region, the A/B stash, the forming scratch and the host-collective
+        // staging. The cd region does not shrink with the rank count.
+        auto MB = [](std::size_t b) { return b / 1048576.0; };
+        const double v2[9] = {MB(formpq_qout_.resident_bytes()),
+                              MB(formpq_pout_.resident_bytes()),
+                              MB(formpq_ctx_.resident_bytes()),
+                              MB(cd_ctx_.resident_bytes()),
+                              MB(store_.ab_ctx().resident_bytes()),
+                              MB(g1ok ? g1ok->resident_bytes() : 0),
+                              MB(gpu_region_scratch_bytes()),
+                              MB(gpu_hr_staging_bytes()),
+                              MB(gpu_free_vram_bytes())};
+        sweep_vram2_note(v2); // the sweep report prints the per-component peak
+        std::fprintf(stderr,
+                     "  [vram2] formpq qout=%.0f pout=%.0f ctx=%.0f · cd-region=%.0f · ab-region=%.0f · "
+                     "A/B-stash=%.0f · region-scratch=%.0f · host-stage=%.0f MB · free=%.0f MB\n",
+                     v2[0],
+                     v2[1],
+                     v2[2],
+                     v2[3],
+                     v2[4],
+                     v2[5],
+                     v2[6],
+                     v2[7],
+                     v2[8]);
+        // [ledger]: the booked allocations by tag (now/peak GiB since the previous line) against the
+        // device memory in use; the difference is what the ledger does not book (the CUDA context,
+        // library handles and their workspaces).
+        const double gib = 1073741824.0;
+        const MemLedgerCell dev = mem_ledger_total(MemKind::Device);
+        std::fprintf(stderr,
+                     "  [ledger] device %.2f GiB booked (peak %.2f) of %.2f in use · %s · pinned %.2f · managed "
+                     "%.2f\n",
+                     dev.now / gib,
+                     dev.peak / gib,
+                     (gpu_total_vram_bytes() - gpu_free_vram_bytes()) / gib,
+                     mem_ledger_summary(MemKind::Device).c_str(),
+                     mem_ledger_total(MemKind::Pinned).now / gib,
+                     mem_ledger_total(MemKind::Managed).now / gib);
+        mem_ledger_reset_peaks();
+    }
+    if (prof_)
+        tim_.build += steady_now() - tb0;
+}
+
+// The fully block-sparse Davidson (the paper's eigensolver, §2.1): the wavefunction AND the
+// diagonal preconditioner are block-sparse. psi carries the prediction/cross-sweep guess in and the
+// converged vector out; the sector restriction is structural (only target-sector blocks exist).
+// COMPOP_RSS_TRACE: per-bond host-residency attribution — VmRSS plus the ψ-sized object footprints
+// at each stage of the solve (rank 0).
+double U1Ops::solve(int b, DotBlockVec& psi) {
+    double e = 0.0;
+    {
+        U1Matvec& plan = built_->plan;
+        const double tm0 = prof_ ? steady_now() : 0;
+        const bool rss_trace = std::getenv("COMPOP_RSS_TRACE") && compop_mpi().rank == 0;
+        auto rmb = [](const DotBlockVec& v) { return dbv_doubles(v) * 8.0 / 1048576.0; };
+        // in-use = live malloc bytes, retained = freed but kept in the arenas; mmap'd big blocks
+        // show in neither.
+        auto heap_line = [](char* buf, std::size_t n) { malloc_summary(buf, n); };
+        char hb[96];
+        if (rss_trace) {
+            heap_line(hb, sizeof hb);
+            std::fprintf(stderr, "[rss] b=%d entry rss=%.0fMB psi=%.0fMB %s\n", b, rss_vmrss_mb(), rmb(psi), hb);
+        }
+        rss_phase_push("davidson"); // diagonal + Krylov solve (the device plan build lands inside)
+        DotBlockVec dvDiag = plan.diagonal();
+        if (use_gpu_)
+            forecast_.add(MemTag::Davidson,
+                          dav_device_bytes(std::max(compop_cfg().dav_maxdim, 8),
+                                           static_cast<int>(dvDiag.stored()),
+                                           compop_mpi().size),
+                          MemPhase::Davidson,
+                          MemPhase::Davidson);
+        // Multi-rank: the diagonal is term-sliced like the matvec; the bond solve completes it. Its
+        // block structure is rank-uniform already, so canonicalizing the guess needs no completion.
+        if (rss_trace)
+            std::fprintf(stderr, "[rss] b=%d diag  rss=%.0fMB diag=%.0fMB\n", b, rss_vmrss_mb(), rmb(dvDiag));
+        // Canonicalize the guess to THIS bond's block structure (dim-checked): a stale cross-sweep
+        // guess lives in a different basis and must be dropped, not mis-shaped.
+        const double seed_n0 = opts_.cfg.debug ? norm(psi) : 0.0;
+        psi = match_structure(psi, dvDiag);
+        // A guess that match_structure ANNIHILATED (only roundoff debris survived) must not seed the
+        // Davidson: zero it, and both Davidson paths re-seed deterministically. A genuine
+        // transported guess has norm ≈ 1 and never trips this.
+        const double seed_n1 = norm(psi);
+        if (seed_n1 > 0.0 && seed_n1 < 1e-8)
+            scal(psi, 0.0);
+        if (opts_.cfg.debug && compop_mpi().rank == 0 && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
+            std::fprintf(stderr, "  [SEED-DROP] b=%d guess norm %.3e -> %.3e (stale layout)\n", b, seed_n0, seed_n1);
+        // Perturbative guess jitter (noise.hpp); cfg.noise_jitter = 0 leaves the guess alone.
+        noise_jitter(psi, opts_.cfg.noise_jitter != 0 ? noise_lam_ : 0.0, seed_n1, b, noise_seed_);
+        // The device Davidson on the device path, else the host loop. Under MPI the device-vs-host
+        // decision is COLLECTIVE, so every rank takes part in the vote — including host runs. With
+        // A/B stubs in play the host matvec would read stub bytes as operator values; the offload
+        // requires the device path end to end.
+        BondSolveOptions so;
+        so.rtol = dav_rtol_;
+        so.attempt_device = use_gpu_ || dist_.distributed();
+        if (built_->Lb->ab_stub || built_->Rb->ab_stub)
+            so.host_refusal = "compop: host Davidson fallback at a bond with A/B stubs (ab_offload) — rerun with "
+                              "COMPOP_AB_OFFLOAD=0 or free more VRAM";
+        so.trace = opts_.cfg.debug && b == 0;
+        const BondSolveResult solved = bond_solve(plan, dvDiag, psi, dist_, so);
+        e = solved.energy;
+        dav_iters_ = solved.iterations;
+        if (prof_) {
+            tim_.mv += steady_now() - tm0;
+            rss_mark();
+        }
+        rss_phase_pop();
+        if (rss_trace) {
+            heap_line(hb, sizeof hb);
+            std::fprintf(stderr,
+                         "[rss] b=%d dav   rss=%.0fMB psi=%.0fMB diag=%.0fMB %s\n",
+                         b,
+                         rss_vmrss_mb(),
+                         rmb(psi),
+                         rmb(dvDiag),
+                         hb);
+        }
+        // The solve's hydration windows stay open: the grow consumes one of the two blocks next and
+        // reuses its window; both are closed right after the grow.
+        compop_park_stash_set(nullptr);
+    }
+    built_.reset();
+    return e + ecore_;
+}
+
+// The resident comp A/B+P/Q die with the solve; shells whose device data is gone are cleared so a
+// later consumer re-forms.
+void U1Ops::release() {
+    if (formpq_blk_) {
+        // Clear BOTH stores when EITHER went device-resident: the release kills the device data, and
+        // ensure_block_pq's reuse check treats P/Q as a unit — a half store would be mistaken for
+        // complete. The allocation, not the registry: a rank owning no output registers nothing.
+        if (formpq_pout_.resident_base() || formpq_qout_.resident_base()) {
+            formpq_blk_->P.m.clear();
+            formpq_blk_->Q.m.clear();
+        }
+        formpq_blk_ = nullptr;
+    }
+    formpq_ctx_.release_buffer();
+    formpq_pout_.release_buffer();
+    formpq_qout_.release_buffer();
+}
+
+// Decimation: per-sector ρ = Ψ Ψᵀ (sys) / Ψᵀ Ψ (env) → BlockC, no dense ρ, no dense C; on the CPU,
+// as in the paper (§3). Perturbative noise mixes the per-channel densities of the CONSUMED block's
+// owned operators into ρ — the integral-weighted S and pair A/B point the injected directions along
+// H (see NoiseSource). Owner-partitioned like every store consumer; the mix allreduces across ranks.
+BlockC U1Ops::decimate(int b, bool sys, const DotBlockVec& psi, const BondBases& s, int M, double* dw, double lam) {
+    const int ML = (int)s.qL.size() / rules().n_dot_states, MR = (int)s.qR.size() / rules().n_dot_states;
+    NoiseSource ns;
+    if (lam > 0.0)
+        noise_channels(sys ? ensure_l(b - 1) : ensure_r(b + 2), ns, lam);
+    return sys ? decimate_sys_bs(psi, ML, MR, s.qL, M, dw, ns.lambda > 0.0 ? &ns : nullptr)
+               : decimate_env_bs(psi, ML, MR, s.qR, M, dw, ns.lambda > 0.0 ? &ns : nullptr);
+}
+
+// Renormalization (Eqs. 15-18): grow the block by the centre site next to it and project Cᵀ·O·C per
+// operator, no dense 4M materialization; on the GPU when use_gpu, else on the CPU, bit-faithful.
+void U1Ops::grow(int b, bool sys, const BlockC& C) {
+    const int src = sys ? b - 1 : b + 2;   // the consumed block
+    const int site = sys ? b : b + 1;      // the grown block, its index = the site it adds
+    const int other = sys ? b + 2 : b - 1; // the opposite block of the bond
+    const bool has_other = sys ? b != K_ - 2 : b != 0;
+    std::vector<RenormBlock>& blk = sys ? store_.Lblk : store_.Rblk;
+    const std::vector<int> ext = sys ? complement_orbs(K_, 0, b) : complement_orbs(K_, b + 1, K_ - 1);
+    auto ensure_src = [&]() -> RenormBlock& { return sys ? ensure_l(src) : ensure_r(src); };
+    compop_purge_block_keys(blk[site]); // the prior sweep's block dies on assignment below
+    if (use_gpu_) {
+        // Reference the source's resident A,B (if the previous grow stashed them) as the projection
+        // source; KEEP the grown block's A,B resident in the other ping-pong slot.
+        const GpuBondCtx* in = (g1prev_bond_ == src) ? g1prev_ : nullptr;
+        // Offload safety net: a stubbed source without a live stash cannot feed the projection (its
+        // host bytes are diag-only) — hydrate first. Unreachable in the steady sweep.
+        if (store_.ab_off() && blk[src].ab_stub && !in)
+            store_.hydrate_ab(ensure_src(), sys ? 'L' : 'R', src, false);
+        if (in && g1prev_->parked()) {       // parked for the solve: back for the projection
+            gpu_bs_release_matvec_buffers(); // the matvec is done — its pool goes first
+            g1prev_->unpark();
+        }
+        GpuBondCtx* out = &g1slot_[g1fill_];
+        // The projection pass is the source's LAST host reader (it is on disk since its own save and
+        // its sources are on the device) — free the host copy mid-grow instead of holding the old
+        // block next to the fully built new one. Release the consumed in-slot at the same point so
+        // no stale host-ptr keys can false-hit blocks the grow allocates at reused addresses.
+        std::vector<std::pair<std::array<int, 5>, BlockSparseOp>> spill;
+        // Distributed cre/des: the grow's new-site cross terms read foreign values. A solving bond's
+        // device region covers the grow; a frozen (measurement) bond never solves, so the window is
+        // opened here (or was, by this bond's measurement visit): without it the re-grown blocks'
+        // cross terms form from stub bytes, which every R-side pair element of the 2-RDM reads.
+        if (!frozen_)
+            compop_hydrate_cd(ensure_src());
+        else if (cd_window_bond_ != b)
+            cd_window_(sys ? &ensure_src() : nullptr, sys ? nullptr : &ensure_src());
+        const std::function<void()> sources_done = [&] {
+            if (in)
+                g1prev_->release_buffer();
+            if (sys)
+                store_.free_l(src);
+            else
+                store_.free_r(src);
+        };
+        blk[site] = sys ? grow_renorm_bs_gpu(ensure_src(),
+                                             site,
+                                             ints_,
+                                             ext,
+                                             C,
+                                             in,
+                                             out,
+                                             sources_done,
+                                             /*form_pq=*/false, // P,Q formed on demand at the consumer
+                                             store_.ab_off() ? &spill : nullptr)
+                        : grow_renorm_left_bs_gpu(ensure_src(),
+                                                  site,
+                                                  ints_,
+                                                  ext,
+                                                  C,
+                                                  in,
+                                                  out,
+                                                  sources_done,
+                                                  /*form_pq=*/false,
+                                                  store_.ab_off() ? &spill : nullptr);
+        compop_localize_stores(blk[src]); // close the windows (no-op if freed)
+        if (has_other)
+            compop_localize_stores((sys ? store_.Rblk : store_.Lblk)[other]);
+        stash_advance(out, site);
+        // Stream the spilled A/B to the pager in the background (the block keeps stubs; one job in
+        // flight — the transient never stacks across bonds).
+        if (store_.ab_off() && !spill.empty())
+            store_.abw->submit(sys ? 'L' : 'R', site, std::move(spill));
+    }
+    else {
+        blk[site] = sys ? grow_renorm_bs(ensure_src(), site, ints_, ext, C, /*form_pq=*/false)
+                        : grow_renorm_left_bs(ensure_src(), site, ints_, ext, C, /*form_pq=*/false);
+    }
+}
+
+DotBlockVec U1Ops::predict(int /*b*/, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) {
+    return fwd ? predict_forward_bs(psi, cs, ce) : predict_backward_bs(psi, cs, ce);
+}
+
+// The single-site init blocks were never truncated: their isometry is the identity.
+BlockC U1Ops::edge_isometry(bool sys) const {
+    const int nd = rules().n_dot_states;
+    DenseMatrix I(nd, nd, 0.0);
+    std::vector<SZ> qn;
+    for (int a = 0; a < nd; ++a) {
+        I(a, a) = 1.0;
+        qn.push_back(dot_qn(a));
+    }
+    return blockc_from_dense(I, qn, /*blockDim=*/1, sys);
+}
+
+// Measure this bond's state against the live blocks, basis-consistent by construction. Under the
+// A/B offload a stubbed block is read where the solve sweep reads it (meas_ab_device): L's B_ii off
+// the grow stash, R's pairs in the A/B window. Otherwise it is hydrated on the host. Hydrating L
+// replaces the stub allocations, so the stash chain is reset first and the next grow uploads from
+// the host values. R is a transient (freed after the visit), hydrated only when an observable reads
+// its pairs (Needs::env_pairs); load_ab purges its replaced stub pointers from the device table.
+void U1Ops::measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondVisitor& visit) {
+    const double m0 = prof_ ? steady_now() : 0;
+    const bool ab_off = store_.ab_off();
+    const bool on_dev = ab_off && use_gpu_ && compop_meas_ab_device_mode();
+    const bool l_dev = on_dev && b >= 1 && g1prev_ && !g1prev_->empty() && g1prev_bond_ == b - 1;
+    if (ab_off && b >= 1 && store_.Lblk[b - 1].ab_stub && !l_dev) {
+        stash_reset();
+        store_.hydrate_ab(ensure_l(b - 1), 'L', b - 1, false);
+    }
+    if (ab_off && b <= K_ - 3 && visit.needs().env_pairs) {
+        RenormBlock& R = ensure_r(b + 2);
+        if (R.ab_stub && !(on_dev && store_.ab_window_r() == b + 2))
+            store_.hydrate_ab(R, 'R', b + 2, false);
+    }
+    // Distributed cre/des: the frozen sweep never solves, so no window is open — open it for both
+    // blocks (the 2-RDM's single elementary ops sit on either side); the re-grow behind the visit
+    // reuses it.
+    cd_window_(b != 0 ? &ensure_l(b - 1) : nullptr, b != K_ - 2 ? &ensure_r(b + 2) : nullptr);
+    cd_window_bond_ = b;
+    const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);
+    const RenormBlock& Rb = (b == K_ - 2) ? vac_ : ensure_r(b + 2);
+    if (prof_)
+        tim_.meas_hyd += steady_now() - m0;
+    forecast_.add_host("measure", visit.needs().output_bytes);
+    {
+        RssPhase _mb("measure/bond");
+        mem_ledger_phase(MemPhase::Measure);
+        visit.bond(BondContext{psi, Lb, Rb, b, cs, l_dev ? g1prev_ : nullptr});
+    } // named for the crash report
+    if (b <= K_ - 3)
+        store_.free_r(b + 2); // deferred from the post-solve point
+    if (prof_)
+        tim_.measure += steady_now() - m0;
+}
+
+} // namespace compop
