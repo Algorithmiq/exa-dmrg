@@ -82,7 +82,11 @@ MatvecPlan SU2Matvec::compile_device(bool tight) {
     SU2DevicePlan d;
     {
         CProfScope _t("su2/solve/plan");
-        d = make_plan_su2(h_, [tight](const MatvecPlan& p) { return su2_uv_budget(p, 0, tight); }, dist_);
+        const long kc = columns(); // U and V are held once per column
+        d = make_plan_su2(
+            h_,
+            [tight, kc](const MatvecPlan& p) { return std::max(1L, su2_uv_budget(p, 0, tight) / kc); },
+            dist_);
     }
     if (prof_level() >= 2) { // the plan's shape: what the executor batches
         long long work = 0;

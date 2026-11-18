@@ -22,7 +22,9 @@ struct MatvecDevice {
     std::size_t desc = 0;   // the GEMM, reduction and forming descriptors (bytes)
     std::size_t window = 0; // the rolling forming window
 };
-MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ctx);
+// kcap: the columns per apply (Ψ, σ, U and V held that many times, and the stage pointers of more
+// than one column).
+MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ctx, int kcap = 1);
 
 // This rank's figures of the bond's second agreement from its compiled plan: whether it forms
 // rolling, whether its executor releases the cre/des region, and the device memory left for the

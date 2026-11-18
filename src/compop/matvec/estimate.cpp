@@ -13,11 +13,12 @@
 
 namespace compop {
 
-MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ctx) {
+MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ctx, int kcap) {
     MatvecDevice d;
     d.op = GpuExecutor::op_doubles(p, op_ctx);
-    d.work = static_cast<std::size_t>(p.total_psi) + static_cast<std::size_t>(p.total_sig)
-             + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V);
+    d.work = (static_cast<std::size_t>(p.total_psi) + static_cast<std::size_t>(p.total_sig)
+              + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V))
+             * static_cast<std::size_t>(kcap < 1 ? 1 : kcap);
     // the GEMM pointer triples; the reduction entries and their groups (one per chunk and σ block)
     std::vector<long> keys;
     const auto distinct = [&keys](auto lo, auto hi, auto key) {
@@ -44,6 +45,8 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
         zero += p.op_formed[i] != 0 && (p.form_resident || p.op_formed[i] == 2) ? 1 : 0;
     d.desc = 24 * (p.g1.size() + p.g2.size()) + 12 * p.red.size() + 4 * (5 * red_groups + 1)
              + 20 * (p.form.size() + p.cform.size()) + 28 * form_groups + 12 * zero;
+    if (kcap > 1) // the Ψ/U/V pointers of the wide stages and the packed block table
+        d.desc += 16 * (p.g1.size() + p.g2.size()) + 8 * (p.psi.blk.size() + 1);
     d.window = p.form_resident ? 0 : static_cast<std::size_t>(p.window_doubles);
     return d;
 }

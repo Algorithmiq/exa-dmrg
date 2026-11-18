@@ -17,6 +17,13 @@ namespace compop {
 Matvec::Matvec() = default;
 Matvec::~Matvec() = default;
 
+void Matvec::set_columns(int kcap) {
+    kcap = kcap < 1 ? 1 : kcap;
+    if (kcap != cols_)
+        drop_device();
+    cols_ = kcap;
+}
+
 void Matvec::set_device(bool on) {
     device_ = on;
     if (!on)
@@ -52,7 +59,7 @@ void Matvec::build_device(bool tight) {
         std::optional<CProfScope> sc;
         if (const char* name = build_scope())
             sc.emplace(name);
-        exec_ = std::make_unique<GpuExecutor>(*plan_, op_ctx());
+        exec_ = std::make_unique<GpuExecutor>(*plan_, op_ctx(), cols_);
     }
     if (prof)
         rss_mark();
@@ -69,7 +76,7 @@ SolveAgreement Matvec::agreement_figures() {
 
 const MatvecDevice& Matvec::device_estimate() {
     if (!estimate_)
-        estimate_ = std::make_unique<MatvecDevice>(estimate_matvec_device(device_plan(), op_ctx()));
+        estimate_ = std::make_unique<MatvecDevice>(estimate_matvec_device(device_plan(), op_ctx(), cols_));
     return *estimate_;
 }
 

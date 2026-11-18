@@ -27,6 +27,11 @@ private:
     std::vector<const double*> ptr_;
 };
 
+// The executors apply several columns at once in a wide layout, (rows, a, cols) per Ψ, U, V and σ
+// block (PsiLayout::wide_pos): a stage-1 GEMM runs with M = rows · a, a stage-2 GEMM with
+// N = cols · a and the leading dimensions of B and C times a, and the ζ-reduction over a times the
+// elements. Every element sees the same products in the same order as at one column.
+
 // Host replay of a plan on packed buffers — the stage-1/stage-2 GEMMs and the ζ-reduction in
 // exactly the device kernels' arithmetic, chunk by chunk over the reused U/V buffers. The
 // executor's reference, and the validation of every plan builder against its matvec.
@@ -44,9 +49,13 @@ public:
     int size() const override { return plan_.total_psi; }
     // psi: plan.total_psi doubles; sig: plan.total_sig doubles, overwritten.
     void apply_host(const double* psi, double* sig) override;
+    // Any count of columns in one pass over the plan.
+    int max_cols() const override { return 1 << 20; }
+    void apply_block_host(const double* X, double* Y, const BlockLayout& l) override;
 
 private:
-    void run(const double* psi, double* sig) const;
+    // psi and sig in the wide layout of a columns
+    void run(const double* psi, double* sig, int a = 1) const;
 
     const MatvecPlan& plan_;
     ExecSchedule sched_;
@@ -65,7 +74,8 @@ public:
     // resident device address instead of being uploaded to d_op — comp-ops formed on the GPU are
     // never host-materialized. nullptr ⇒ upload everything. Bit-identical either way (same
     // device bytes).
-    explicit GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx = nullptr);
+    // kcap: the most columns one apply takes (Ψ, σ, U and V are held kcap times).
+    explicit GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx = nullptr, int kcap = 1);
     ~GpuExecutor();
     GpuExecutor(const GpuExecutor&) = delete;
     GpuExecutor& operator=(const GpuExecutor&) = delete;
@@ -82,13 +92,18 @@ public:
     // transfer. The ctor's pointer arrays bake in the internal buffers, so this D2D-copies
     // in/out of them — negligible next to the GEMMs.
     void apply_device(const double* d_psi, double* d_sig) override;
+    int max_cols() const override;
+    // Up to max_cols() columns per pass, gathered into the wide layout and scattered back.
+    void apply_block_host(const double* X, double* Y, const BlockLayout& l) override;
+    void apply_block_device(const double* X, double* Y, const BlockLayout& l) override;
     // One slice of the streamed cre/des region (compop_cd_stream_run): dev holds the cre prefix
     // [lo, hi). Copies this executor's term operands from it and runs the forming that reads it.
     void stream_slice(const double* dev, std::size_t lo, std::size_t hi);
 
 private:
-    void pipeline();    // the chunked stage-1/stage-2/ζ pipeline over the internal buffers
-    void audit_apply(); // config nan_check
+    void pipeline(int a = 1); // the chunked stage-1/stage-2/ζ pipeline over the internal buffers, a columns
+    void bind_cols(int a);    // the stage pointer arrays of a columns
+    void audit_apply();       // config nan_check
     void report_nonfinite_ops(const std::vector<int>& bad, const char* when) const; // config nan_check
     struct Impl;
     Impl* impl_;

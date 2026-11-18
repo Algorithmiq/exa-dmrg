@@ -449,6 +449,23 @@ target_include_directories(test_compop_roots PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_test(NAME compop_roots COMMAND test_compop_roots)
 set_tests_properties(compop_roots PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 
+# The executors apply a = 1..10 columns in one pass as the column loop does (1e-13 relative, a = 1
+# bit for bit), in the column layouts of one and of two ranks, host and device, on U(1) and SU(2)
+# bond plans of one U/V chunk and of many; once with resident and once with rolling forming.
+add_executable(test_compop_wide_apply test_compop_wide_apply.cpp)
+target_link_libraries(test_compop_wide_apply PRIVATE compop)
+add_test(NAME compop_wide_apply COMMAND test_compop_wide_apply
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+add_test(NAME compop_wide_apply_rolling COMMAND test_compop_wide_apply
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/li_def2svp_cas53.fcidump)
+set_tests_properties(compop_wide_apply PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+set_tests_properties(compop_wide_apply_rolling PROPERTIES ENVIRONMENT
+                     "OMP_NUM_THREADS=2;COMPOP_FORM_RESIDENT=0;COMPOP_FORM_CHUNK_DOUBLES=20000")
+
 # The device-resident GpuComp executor == CPU U1Matvec to FP64 roundoff (<1e-10) on real bonds.
 # Skips itself when no CUDA device is present.
 add_executable(test_compop_gpu test_compop_gpu.cpp)

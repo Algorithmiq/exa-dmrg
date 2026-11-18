@@ -12,6 +12,7 @@
 #include "compop/core/coupled.hpp"
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/comp_internal.hpp"
+#include "compop/solver/linear_operator.hpp"
 
 namespace compop {
 
@@ -52,6 +53,41 @@ std::size_t PsiLayout::wide_pos(int b, int a, int i, int r, int c) const {
     const std::size_t na = static_cast<std::size_t>(a);
     const std::size_t row = static_cast<std::size_t>(r) * na + static_cast<std::size_t>(i);
     return na * static_cast<std::size_t>(k.off) + row * static_cast<std::size_t>(k.cols) + static_cast<std::size_t>(c);
+}
+
+namespace {
+
+// Calls f(first wide position, first source position, count) for every run of entries that is
+// contiguous on both sides: a row of a block in one column, cut at the slice boundaries of l.
+template <class F>
+void wide_runs(const PsiLayout& L, const BlockLayout& l, F&& f) {
+    const std::size_t na = static_cast<std::size_t>(l.a);
+    for (const PsiLayout::Blk& b : L.blk) {
+        const std::size_t w = static_cast<std::size_t>(b.cols);
+        for (int r = 0; r < b.rows; ++r)
+            for (int i = 0; i < l.a; ++i) {
+                std::size_t wpos = na * static_cast<std::size_t>(b.off) + (static_cast<std::size_t>(r) * na + i) * w;
+                std::size_t j = static_cast<std::size_t>(b.off) + static_cast<std::size_t>(r) * w;
+                std::size_t left = w;
+                while (left > 0) {
+                    const std::size_t run = std::min(left, l.slice - j % l.slice);
+                    f(wpos, l.pos(i, j), run);
+                    wpos += run;
+                    j += run;
+                    left -= run;
+                }
+            }
+    }
+}
+
+} // namespace
+
+void PsiLayout::gather_wide(const double* X, const BlockLayout& l, double* wide) const {
+    wide_runs(*this, l, [&](std::size_t w, std::size_t x, std::size_t n) { std::copy(X + x, X + x + n, wide + w); });
+}
+
+void PsiLayout::scatter_wide(const double* wide, const BlockLayout& l, double* Y) const {
+    wide_runs(*this, l, [&](std::size_t w, std::size_t y, std::size_t n) { std::copy(wide + w, wide + w + n, Y + y); });
 }
 
 void PsiLayout::pack_cols(const double* cols, int a, double* wide) const {

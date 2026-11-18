@@ -7,6 +7,7 @@
 
 namespace compop {
 
+struct BlockLayout;
 struct DotBlockVec;
 struct SecRange;
 struct SZ;
@@ -41,6 +42,10 @@ struct PsiLayout {
     void pack_cols(const double* cols, int a, double* wide) const;
     // The inverse of pack_cols.
     void unpack_cols(const double* wide, int a, double* cols) const;
+    // The same from and into columns stored in a BlockLayout (l.a columns): the entries of Y outside
+    // the packed length stay as they are.
+    void gather_wide(const double* X, const BlockLayout& l, double* wide) const;
+    void scatter_wide(const double* wide, const BlockLayout& l, double* Y) const;
 };
 
 // The U(1) layout: per dot pair (c1-major) the (l-sector, r-sector) pairs that couple to the

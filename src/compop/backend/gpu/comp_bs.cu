@@ -53,6 +53,8 @@ namespace {
 // leave the device idle on it. All threads of a block stay in one group (coalesced), and each
 // element keeps exactly one owner, so the accumulation order is unchanged (deterministic).
 constexpr int kRedChunk = 1024;
+// With a columns every offset and length scales by a (the wide layout), in 64-bit arithmetic, and a
+// work chunk covers a times the elements.
 __global__ void red_gather_kernel(const double* V,
                                   const double* U,
                                   double* sig,
@@ -64,7 +66,8 @@ __global__ void red_gather_kernel(const double* V,
                                   const int* voff,
                                   const double* zeta,
                                   int ng,
-                                  long nchunk) {
+                                  long nchunk,
+                                  long a) {
     const int cbase = g_cpre[0]; // the descriptors are a slice of the run's global arrays
     for (long ch = blockIdx.x; ch < nchunk; ch += gridDim.x) {
         int blo = 0, bhi = ng - 1;
@@ -76,18 +79,74 @@ __global__ void red_gather_kernel(const double* V,
                 bhi = mid - 1;
         }
         const int g = blo;
-        const int len = g_len[g], lo = g_elo[g], hi = g_ehi[g];
-        const long e0 = (ch - (g_cpre[g] - cbase)) * kRedChunk;
-        const int e1 = static_cast<int>(e0 + kRedChunk < len ? e0 + kRedChunk : len);
-        double* s = sig + g_soff[g];
-        for (int e = static_cast<int>(e0) + threadIdx.x; e < e1; e += blockDim.x) {
+        const long len = a * g_len[g];
+        const int lo = g_elo[g], hi = g_ehi[g];
+        const long e0 = (ch - (g_cpre[g] - cbase)) * kRedChunk * a;
+        const long e1 = e0 + kRedChunk * a < len ? e0 + kRedChunk * a : len;
+        double* s = sig + a * g_soff[g];
+        for (long e = e0 + threadIdx.x; e < e1; e += blockDim.x) {
             double acc = s[e];
             for (int j = lo; j < hi; ++j) {
                 const int o = voff[j];
-                acc += zeta[j] * (o >= 0 ? V[o + e] : U[~o + e]);
+                acc += zeta[j] * (o >= 0 ? V[a * o + e] : U[a * static_cast<long>(~o) + e]);
             }
             s[e] = acc;
         }
+    }
+}
+
+// The stage pointers of a columns from those of one: a pointer into [base, base + len) moves to
+// base + a · (its offset); one outside it lies in the second buffer base2 and moves the same way
+// there.
+__global__ void widen_ptr_kernel(const double* const* one,
+                                 double** wide,
+                                 int n,
+                                 const double* base,
+                                 long len,
+                                 const double* base2,
+                                 long a) {
+    for (int q = blockIdx.x * blockDim.x + threadIdx.x; q < n; q += gridDim.x * blockDim.x) {
+        const double* p = one[q];
+        const long off = p - base;
+        if (base2 && (off < 0 || off >= len))
+            wide[q] = const_cast<double*>(base2) + a * (p - base2);
+        else
+            wide[q] = const_cast<double*>(base) + a * off;
+    }
+}
+
+// Between columns in a BlockLayout (a columns, slices of `slice`) and the wide layout of the packed
+// blocks (blk_off: the n_blk block offsets and the packed length after them; blk_cols: their
+// widths). to_wide: X → wide, else wide → X.
+__global__ void wide_copy_kernel(double* X,
+                                 double* wide,
+                                 const int* blk_off,
+                                 const int* blk_cols,
+                                 int n_blk,
+                                 long a,
+                                 long slice,
+                                 int to_wide) {
+    const long total = a * blk_off[n_blk];
+    for (long w = blockIdx.x * static_cast<long>(blockDim.x) + threadIdx.x; w < total;
+         w += static_cast<long>(gridDim.x) * blockDim.x) {
+        int lo = 0, hi = n_blk - 1;
+        while (lo < hi) {
+            const int mid = (lo + hi + 1) / 2;
+            if (a * blk_off[mid] <= w)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+        const long cols = blk_cols[lo];
+        const long local = w - a * blk_off[lo];
+        const long r = local / (a * cols), rem = local - r * a * cols;
+        const long i = rem / cols, c = rem - i * cols;
+        const long j = blk_off[lo] + r * cols + c;
+        const long x = (j / slice) * a * slice + i * slice + j % slice;
+        if (to_wide)
+            wide[w] = X[x];
+        else
+            X[x] = wide[w];
     }
 }
 
@@ -197,10 +256,12 @@ struct GemmArgs {
     cublasOperation_t opA, opB;
     int lda, ldb, ldc;
 };
-GemmArgs gemm_args(const GemmRun& r, bool stage2) {
+// a columns (the wide layout): stage 1 has a times the rows, stage 2 a times the columns and the
+// leading dimensions of B and C.
+GemmArgs gemm_args(const GemmRun& r, bool stage2, int a = 1) {
     if (!stage2)
         return {CUBLAS_OP_N, r.trans ? CUBLAS_OP_T : CUBLAS_OP_N, r.k, r.op_ld, r.n};
-    return {r.trans ? CUBLAS_OP_T : CUBLAS_OP_N, CUBLAS_OP_N, r.op_ld, r.n, r.n};
+    return {r.trans ? CUBLAS_OP_T : CUBLAS_OP_N, CUBLAS_OP_N, r.op_ld, r.n * a, r.n * a};
 }
 
 // Concurrent-GEMM streams (paper §2.3: "combine the use of batched GEMM with CUDA streams" — at
@@ -586,6 +647,16 @@ struct GpuExecutor::Impl {
     std::vector<long> cache_off; // per chunk: offset into h_cache, or -1 (not cached)
     bool cache_filled = false;
 
+    // Columns per apply: Ψ, σ, U and V are held kcap times, and the stage pointer arrays of a > 1
+    // columns are derived from those of one (bound_a: the count they hold).
+    int kcap = 1, bound_a = 1;
+    const double **d_A1w = nullptr, **d_B2w = nullptr;
+    double **d_C1w = nullptr, **d_C2w = nullptr;
+    int* d_blk = nullptr; // the packed blocks: offsets (and the length after them), then widths
+    int n_blk = 0;
+    std::vector<int> h_blk_off, h_blk_cols; // the same on the host (block applies from the host)
+    int n_g1 = 0, n_g2 = 0;
+
     double* d_op = nullptr;
     double* d_psi = nullptr;
     double* d_U = nullptr;
@@ -687,12 +758,13 @@ struct GpuExecutor::Impl {
 // The constructor runs the phases in order: operand resolution, upload, the schedule, device
 // forming, the region and park policy, the buffers, and the binding of the schedule to the
 // device addresses. Every sync point of a phase stays inside it.
-GpuExecutor::GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx) : impl_(new Impl) {
+GpuExecutor::GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx, int kcap) : impl_(new Impl) {
     if (!gpu_available())
         throw std::runtime_error("GpuExecutor: no CUDA device");
     const bool prof = bsprof_on();
     const double t_ctor0 = prof ? bsprof_now() : 0.0;
     Impl& im = *impl_;
+    im.kcap = std::max(1, kcap);
     im.init(plan);
     OperandRoutes r = im.resolve(plan, op_ctx);
     im.upload(plan, r);
@@ -1376,13 +1448,28 @@ void GpuExecutor::Impl::release_regions(const MatvecPlan& plan, const OperandRou
 
 void GpuExecutor::Impl::alloc_buffers(const MatvecPlan& plan, const ExecSchedule& sched) {
     Impl& im = *this;
-    im.d_psi = pool_doubles(1, im.total_psi);
+    const std::size_t kc = static_cast<std::size_t>(im.kcap);
+    im.d_psi = pool_doubles(1, static_cast<std::size_t>(im.total_psi) * kc);
     // U/V use the EXACT-FIT allocator (shrink as well as grow): the reserve-aware budget reserves the
     // grow-only d_op slot, so as d_op grows over the sweeps the U/V budget shrinks and these buffers
     // must shrink too, else a retained U/V peak + the grown d_op overruns VRAM.
-    im.d_U = static_cast<double*>(pool_get_shrink(2, static_cast<std::size_t>(im.total_U) * sizeof(double)));
-    im.d_V = static_cast<double*>(pool_get_shrink(3, static_cast<std::size_t>(im.total_V) * sizeof(double)));
-    im.d_sig = pool_doubles(4, im.total_sig);
+    im.d_U = static_cast<double*>(pool_get_shrink(2, static_cast<std::size_t>(im.total_U) * kc * sizeof(double)));
+    im.d_V = static_cast<double*>(pool_get_shrink(3, static_cast<std::size_t>(im.total_V) * kc * sizeof(double)));
+    im.d_sig = pool_doubles(4, static_cast<std::size_t>(im.total_sig) * kc);
+    if (im.kcap > 1) { // the packed blocks, for the gather into and the scatter out of the wide layout
+        im.n_blk = static_cast<int>(plan.psi.blk.size());
+        im.h_blk_off.resize(static_cast<std::size_t>(im.n_blk) + 1);
+        im.h_blk_cols.resize(static_cast<std::size_t>(im.n_blk));
+        for (int b = 0; b < im.n_blk; ++b) {
+            im.h_blk_off[static_cast<std::size_t>(b)] = plan.psi.blk[static_cast<std::size_t>(b)].off;
+            im.h_blk_cols[static_cast<std::size_t>(b)] = plan.psi.blk[static_cast<std::size_t>(b)].cols;
+        }
+        im.h_blk_off[static_cast<std::size_t>(im.n_blk)] = plan.psi.total;
+        std::vector<int> both(im.h_blk_off);
+        both.insert(both.end(), im.h_blk_cols.begin(), im.h_blk_cols.end());
+        im.d_blk = pool_ints(12, both.size());
+        upload_ints(im.d_blk, both);
+    }
 
     // Pinned-host cache of the rolling window, chunk by chunk while the budget lasts: the formed
     // set is a function of the bond, so the applies after the first read it back instead of
@@ -1550,6 +1637,19 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
     };
     bind_stage(false, sched.g1, sched.g1_order, &im.d_A1, &im.d_B1, &im.d_C1, 16);
     bind_stage(true, sched.g2, sched.g2_order, &im.d_A2, &im.d_B2, &im.d_C2, 19);
+    im.n_g1 = static_cast<int>(sched.g1_order.size());
+    im.n_g2 = static_cast<int>(sched.g2_order.size());
+    im.bound_a = 1;
+    if (im.kcap > 1) { // the Ψ/U/V pointers of a > 1 columns (the operator pointers are shared)
+        if (im.n_g1) {
+            im.d_A1w = static_cast<const double**>(pool_get(8, im.n_g1 * sizeof(double*)));
+            im.d_C1w = static_cast<double**>(pool_get(9, im.n_g1 * sizeof(double*)));
+        }
+        if (im.n_g2) {
+            im.d_B2w = static_cast<const double**>(pool_get(10, im.n_g2 * sizeof(double*)));
+            im.d_C2w = static_cast<double**>(pool_get(11, im.n_g2 * sizeof(double*)));
+        }
+    }
     // pipeline runs the schedule; the entry orders are bound and no longer needed
     sched.release_orders();
     im.run_schedule = std::move(sched);
@@ -1695,14 +1795,38 @@ std::vector<std::pair<int, double>> gpu_comp_take_key_flops() {
 
 // The chunked stage-1/stage-2/ζ pipeline over the internal buffers (im.d_psi → im.d_sig).
 // Shared by apply_host (host pointers, PCIe in/out) and apply_device (device pointers, D2D in/out).
-void GpuExecutor::pipeline() {
+void GpuExecutor::bind_cols(int a) {
     Impl& im = *impl_;
-    g_comp_flops += im.plan_flops;
+    if (a == im.bound_a || a == 1)
+        return;
+    const auto widen =
+        [](const double* const* one, double** wide, int n, const double* base, long len, const double* base2, long a) {
+            if (n > 0)
+                widen_ptr_kernel<<<std::min((n + 255) / 256, 4096), 256>>>(one, wide, n, base, len, base2, a);
+        };
+    widen(im.d_A1, const_cast<double**>(im.d_A1w), im.n_g1, im.d_psi, im.total_psi, nullptr, a);
+    widen(im.d_C1, im.d_C1w, im.n_g1, im.d_U, im.total_U, nullptr, a);
+    widen(im.d_B2, const_cast<double**>(im.d_B2w), im.n_g2, im.d_psi, im.total_psi, im.d_U, a);
+    widen(im.d_C2, im.d_C2w, im.n_g2, im.d_V, im.total_V, nullptr, a);
+    check_gpu(cudaGetLastError(), "widen pointers");
+    im.bound_a = a;
+}
+
+void GpuExecutor::pipeline(int a) {
+    Impl& im = *impl_;
+    g_comp_flops += im.plan_flops * a;
     for (int i = 0; i < 8; ++i)
-        g_comp_fam_flops[i] += im.fam_flops[i];
+        g_comp_fam_flops[i] += im.fam_flops[i] * a;
     for (const auto& kf : im.key_flops)
-        g_comp_key_flops[kf.first] += kf.second;
+        g_comp_key_flops[kf.first] += kf.second * a;
     const double one = 1.0;
+    const long wa = a;
+    if (a > 1)
+        bind_cols(a);
+    const double** A1 = a > 1 ? im.d_A1w : im.d_A1;
+    double** C1 = a > 1 ? im.d_C1w : im.d_C1;
+    const double** B2 = a > 1 ? im.d_B2w : im.d_B2;
+    double** C2 = a > 1 ? im.d_C2w : im.d_C2;
 
     // One GEMM stage's runs of a chunk, one batched GEMM each, issued on the schedule's lanes (the
     // concurrent streams; fork from / join back into the default stream, so the memsets/kernels
@@ -1720,27 +1844,29 @@ void GpuExecutor::pipeline() {
                          double** dC) {
         if (lo >= hi)
             return;
-        auto issue = [&](cublasHandle_t h, const GemmRun& g, const GemmArgs& a) {
+        // stage 1 has a times the rows, stage 2 a times the columns
+        const int gm = stage2 ? 1 : a, gn = stage2 ? a : 1;
+        auto issue = [&](cublasHandle_t h, const GemmRun& g, const GemmArgs& ga) {
             return cublasDgemmBatched(h,
-                                      a.opB,
-                                      a.opA,
-                                      g.n,
-                                      g.m,
+                                      ga.opB,
+                                      ga.opA,
+                                      g.n * gn,
+                                      g.m * gm,
                                       g.k,
                                       &g.alpha,
                                       dB + g.lo,
-                                      a.ldb,
+                                      ga.ldb,
                                       dA + g.lo,
-                                      a.lda,
+                                      ga.lda,
                                       &one,
                                       dC + g.lo,
-                                      a.ldc,
+                                      ga.ldc,
                                       g.hi - g.lo);
         };
         if (!multi || hi - lo == 1) {
             for (int gi = lo; gi < hi; ++gi) {
                 const GemmRun& g = runs[static_cast<std::size_t>(gi)];
-                check_blas(issue(blas_handle(), g, gemm_args(g, stage2)), "bs stage");
+                check_blas(issue(blas_handle(), g, gemm_args(g, stage2, a)), "bs stage");
             }
             return;
         }
@@ -1762,23 +1888,24 @@ void GpuExecutor::pipeline() {
                 join();
                 fork();
             }
-            const GemmArgs a = gemm_args(g, stage2);
-            const cublasStatus_t st = issue(g_gs.hb[g.lane], g, a);
+            const GemmArgs ga = gemm_args(g, stage2, a);
+            const cublasStatus_t st = issue(g_gs.hb[g.lane], g, ga);
             if (st != CUBLAS_STATUS_SUCCESS) {
                 std::fprintf(stderr,
                              "[cd-dev] rank %d BAD GROUP: m=%d n=%d k=%d lda=%d ldb=%d ldc=%d "
-                             "cnt=%d opA=%d opB=%d alpha=%.3g\n",
+                             "cnt=%d opA=%d opB=%d alpha=%.3g cols=%d\n",
                              compop_mpi().rank,
                              g.m,
                              g.n,
                              g.k,
-                             a.lda,
-                             a.ldb,
-                             a.ldc,
+                             ga.lda,
+                             ga.ldb,
+                             ga.ldc,
                              g.hi - g.lo,
-                             int(a.opA),
-                             int(a.opB),
-                             g.alpha);
+                             int(ga.opA),
+                             int(ga.opB),
+                             g.alpha,
+                             a);
                 check_blas(st, "bs stage (stream)");
             }
         }
@@ -1799,7 +1926,7 @@ void GpuExecutor::pipeline() {
     double tp = prof ? bsprof_now() : 0.0;
 
     // σ accumulates across chunks → zero it once, up front.
-    check_gpu(cudaMemset(im.d_sig, 0, im.total_sig * sizeof(double)), "memset sig");
+    check_gpu(cudaMemset(im.d_sig, 0, im.total_sig * wa * sizeof(double)), "memset sig");
 
     // Process terms chunk-by-chunk, REUSING the bounded U/V buffers: per chunk, zero
     // U/V, run the chunk's identity copies + colored GEMMs (stage 1 → U, stage 2 → V), then
@@ -1865,7 +1992,7 @@ void GpuExecutor::pipeline() {
         // Stage 1: U = sgn · Ψ_block · op(O^R). (Identity-O^R terms have no stage-1 entries —
         // their stage-2 GEMMs read the packed Ψ directly.) Zero only THIS chunk's U extent.
         if (c.u_used)
-            check_gpu(cudaMemsetAsync(ub, 0, c.u_used * sizeof(double), 0), "memset U");
+            check_gpu(cudaMemsetAsync(ub, 0, c.u_used * wa * sizeof(double), 0), "memset U");
         {
             double t = prof ? mark("prof sync (memset U)") : 0.0;
             if (prof) {
@@ -1874,7 +2001,7 @@ void GpuExecutor::pipeline() {
                 tp = t;
             }
         }
-        run_stage(im.run_schedule.g1, c.g1_lo, c.g1_hi, false, im.d_A1, im.d_B1, im.d_C1);
+        run_stage(im.run_schedule.g1, c.g1_lo, c.g1_hi, false, A1, im.d_B1, C1);
         {
             double t = prof ? mark("prof sync (stage-1 gemm)") : 0.0;
             if (prof) {
@@ -1886,7 +2013,7 @@ void GpuExecutor::pipeline() {
         // Stage 2: V = op(O^L) · (U | packed Ψ). (Identity-O^L terms have no stage-2 entries —
         // the reduction reads their U slots directly.) Zero only THIS chunk's V extent.
         if (c.v_used)
-            check_gpu(cudaMemsetAsync(vb, 0, c.v_used * sizeof(double), 0), "memset V");
+            check_gpu(cudaMemsetAsync(vb, 0, c.v_used * wa * sizeof(double), 0), "memset V");
         {
             double t = prof ? mark("prof sync (memset V)") : 0.0;
             if (prof) {
@@ -1895,7 +2022,7 @@ void GpuExecutor::pipeline() {
                 tp = t;
             }
         }
-        run_stage(im.run_schedule.g2, c.g2_lo, c.g2_hi, true, im.d_A2, im.d_B2, im.d_C2);
+        run_stage(im.run_schedule.g2, c.g2_lo, c.g2_hi, true, im.d_A2, B2, C2);
         {
             double t = prof ? mark("prof sync (stage-2 gemm)") : 0.0;
             if (prof) {
@@ -1925,7 +2052,8 @@ void GpuExecutor::pipeline() {
                                                                    im.d_red_voff,
                                                                    im.d_red_zeta,
                                                                    nrg,
-                                                                   nchunk);
+                                                                   nchunk,
+                                                                   wa);
         }
         {
             double t = prof ? mark("prof sync (zeta reduction)") : 0.0;
@@ -1987,6 +2115,80 @@ void GpuExecutor::apply_device(const double* d_psi, double* d_sig) {
     if (compop_cfg().nan_check)
         audit_apply();
     check_gpu(cudaMemcpy(d_sig, im.d_sig, im.total_sig * sizeof(double), cudaMemcpyDeviceToDevice), "D2D sig");
+}
+
+int GpuExecutor::max_cols() const {
+    return impl_->kcap;
+}
+
+void GpuExecutor::apply_block_device(const double* X, double* Y, const BlockLayout& l) {
+    Impl& im = *impl_;
+    if (l.a == 1) {
+        apply_device(X, Y);
+        return;
+    }
+    if (l.a <= 0 || im.total_sig == 0)
+        return;
+    if (l.a > im.kcap)
+        throw std::logic_error("GpuExecutor: " + std::to_string(l.a) + " columns in one apply, at most "
+                               + std::to_string(im.kcap));
+    const int threads = 256;
+    const long total = static_cast<long>(l.a) * im.total_psi;
+    const int blocks = static_cast<int>(std::min<long>((total + threads - 1) / threads, 65535L));
+    wide_copy_kernel<<<blocks, threads>>>(const_cast<double*>(X),
+                                          im.d_psi,
+                                          im.d_blk,
+                                          im.d_blk + im.n_blk + 1,
+                                          im.n_blk,
+                                          l.a,
+                                          static_cast<long>(l.slice),
+                                          1);
+    check_gpu(cudaGetLastError(), "gather wide");
+    pipeline(l.a);
+    if (compop_cfg().nan_check)
+        audit_apply();
+    wide_copy_kernel<<<blocks, threads>>>(Y,
+                                          im.d_sig,
+                                          im.d_blk,
+                                          im.d_blk + im.n_blk + 1,
+                                          im.n_blk,
+                                          l.a,
+                                          static_cast<long>(l.slice),
+                                          0);
+    check_gpu(cudaGetLastError(), "scatter wide");
+}
+
+void GpuExecutor::apply_block_host(const double* X, double* Y, const BlockLayout& l) {
+    Impl& im = *impl_;
+    if (l.a == 1) {
+        apply_host(X, Y);
+        return;
+    }
+    if (l.a <= 0 || im.total_sig == 0)
+        return;
+    if (l.a > im.kcap)
+        throw std::logic_error("GpuExecutor: " + std::to_string(l.a) + " columns in one apply, at most "
+                               + std::to_string(im.kcap));
+    PsiLayout L; // the packed blocks as far as the gather and the scatter read them
+    L.total = im.h_blk_off.back();
+    L.blk.resize(im.h_blk_cols.size());
+    for (std::size_t b = 0; b < L.blk.size(); ++b) {
+        const int len = im.h_blk_off[b + 1] - im.h_blk_off[b];
+        L.blk[b].off = im.h_blk_off[b];
+        L.blk[b].cols = im.h_blk_cols[b];
+        L.blk[b].rows = im.h_blk_cols[b] > 0 ? len / im.h_blk_cols[b] : 0;
+    }
+    const std::size_t na = static_cast<std::size_t>(l.a);
+    std::vector<double> wide(na * static_cast<std::size_t>(std::max(im.total_psi, im.total_sig)));
+    L.gather_wide(X, l, wide.data());
+    check_gpu(cudaMemcpy(im.d_psi, wide.data(), na * im.total_psi * sizeof(double), cudaMemcpyHostToDevice),
+              "H2D psi wide");
+    pipeline(l.a);
+    if (compop_cfg().nan_check)
+        audit_apply();
+    check_gpu(cudaMemcpy(wide.data(), im.d_sig, na * im.total_sig * sizeof(double), cudaMemcpyDeviceToHost),
+              "D2H sig wide");
+    L.scatter_wide(wide.data(), l, Y);
 }
 
 // Name the operands holding non-finite values (nan_check) and stop: a non-finite operand makes every

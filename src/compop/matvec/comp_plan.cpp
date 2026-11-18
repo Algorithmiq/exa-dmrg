@@ -156,7 +156,9 @@ MatvecPlan U1Matvec::make_device_plan(bool tight) const {
     if (!ex_)
         throw std::logic_error("U1Matvec: the plan of a bond that was not built");
     ex_->prepare();
-    const PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
+    PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
+    if (columns() > 1) // U and V are held once per column
+        pb.uv_budget = std::max(1L, pb.uv_budget / columns());
     prepare_matvec_residency(pb);
     MatvecPlan p = compile_plan(pb);
     p.released_bytes = pb.released;

@@ -265,7 +265,7 @@ std::size_t GpuBondCtx::resident_bytes() const {
     return 0;
 }
 
-GpuExecutor::GpuExecutor(const MatvecPlan&, const GpuBondCtx*) : impl_(nullptr) {
+GpuExecutor::GpuExecutor(const MatvecPlan&, const GpuBondCtx*, int) : impl_(nullptr) {
     throw std::runtime_error("GpuExecutor: built without the GPU backend");
 }
 GpuExecutor::~GpuExecutor() = default;
@@ -279,6 +279,15 @@ void GpuExecutor::apply_host(const double*, double*) {
     throw std::runtime_error("GpuExecutor: built without the GPU backend");
 }
 void GpuExecutor::apply_device(const double*, double*) {
+    throw std::runtime_error("GpuExecutor: built without the GPU backend");
+}
+int GpuExecutor::max_cols() const {
+    return 1;
+}
+void GpuExecutor::apply_block_host(const double*, double*, const BlockLayout&) {
+    throw std::runtime_error("GpuExecutor: built without the GPU backend");
+}
+void GpuExecutor::apply_block_device(const double*, double*, const BlockLayout&) {
     throw std::runtime_error("GpuExecutor: built without the GPU backend");
 }
 void GpuExecutor::stream_slice(const double*, std::size_t, std::size_t) {}

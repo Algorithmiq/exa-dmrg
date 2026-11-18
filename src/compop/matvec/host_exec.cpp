@@ -108,10 +108,26 @@ void HostExecutor::apply_host(const double* psi, double* sig) {
     run(psi, sig);
 }
 
-void HostExecutor::run(const double* P, double* S) const {
+void HostExecutor::apply_block_host(const double* X, double* Y, const BlockLayout& l) {
+    if (l.a == 1) {
+        run(X, Y);
+        return;
+    }
+    if (l.a <= 0)
+        return;
+    const std::size_t na = static_cast<std::size_t>(l.a);
+    std::vector<double> P(na * static_cast<std::size_t>(plan_.total_psi)),
+        S(na * static_cast<std::size_t>(plan_.total_sig));
+    plan_.psi.gather_wide(X, l, P.data());
+    run(P.data(), S.data(), l.a);
+    plan_.psi.scatter_wide(S.data(), l, Y);
+}
+
+void HostExecutor::run(const double* P, double* S, int a) const {
     const MatvecPlan& plan = plan_;
-    std::vector<double> U(static_cast<std::size_t>(plan.total_U)), V(static_cast<std::size_t>(plan.total_V));
-    std::fill(S, S + plan.total_sig, 0.0);
+    const long wa = a;
+    std::vector<double> U(static_cast<std::size_t>(plan.total_U * wa)), V(static_cast<std::size_t>(plan.total_V * wa));
+    std::fill(S, S + plan.total_sig * wa, 0.0);
     for (const ExecChunk& ck : sched_.chunks) {
         // Stage 1: U[u] = Σ (in colour order) sgn · A(Ψ) · op(B).
         for (int g = ck.g1_lo; g < ck.g1_hi; ++g) {
@@ -123,16 +139,16 @@ void HostExecutor::run(const double* P, double* S) const {
                     plan.g1[static_cast<std::size_t>(sched_.g1_order[static_cast<std::size_t>(q)])];
                 gemm_raw(false,
                          e.transB,
-                         e.rows,
+                         e.rows * a,
                          e.cols,
                          e.k,
                          e.sgn,
-                         P + e.a_off,
+                         P + e.a_off * wa,
                          e.a_ld,
                          ops_[e.b_op],
                          e.b_ld,
                          beta,
-                         U.data() + e.u_off,
+                         U.data() + e.u_off * wa,
                          e.cols);
             }
         }
@@ -147,16 +163,16 @@ void HostExecutor::run(const double* P, double* S) const {
                 gemm_raw(e.transA,
                          false,
                          e.rows,
-                         e.cols,
+                         e.cols * a,
                          e.k,
                          e.sgn,
                          ops_[e.a_op],
                          e.a_ld,
-                         (e.b_psi ? P : U.data()) + e.b_off,
-                         e.cols,
+                         (e.b_psi ? P : U.data()) + e.b_off * wa,
+                         e.cols * a,
                          beta,
-                         V.data() + e.v_off,
-                         e.cols);
+                         V.data() + e.v_off * wa,
+                         e.cols * a);
             }
         }
         // ζ-reduction into σ, one σ block per group.
@@ -166,10 +182,10 @@ void HostExecutor::run(const double* P, double* S) const {
             for (int q = run.lo; q < run.hi; ++q) {
                 const MatvecPlan::Red& r =
                     plan.red[static_cast<std::size_t>(sched_.red_order[static_cast<std::size_t>(q)])];
-                const double* src = (r.from_u ? U.data() : V.data()) + r.v_off;
-                double* dst = S + r.s_off;
-                const int n = r.rows * r.cols;
-                for (int i = 0; i < n; ++i)
+                const double* src = (r.from_u ? U.data() : V.data()) + r.v_off * wa;
+                double* dst = S + r.s_off * wa;
+                const long n = static_cast<long>(r.rows) * r.cols * wa;
+                for (long i = 0; i < n; ++i)
                     dst[i] += r.zeta * src[i];
             }
         }
