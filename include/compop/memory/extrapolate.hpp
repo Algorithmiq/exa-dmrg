@@ -32,7 +32,8 @@ BlockShape conservative_block_shape(char side, int k, int K, SZ target, int max_
 
 // `warm` (a block the warm-up built) scaled to max_bond: every sector's dimension times
 // max_bond / warm.dim() rounded up, at most its conservative dimension; the conservative block's
-// sectors the warm-up block lacks are left out.
+// sectors the warm-up block lacks enter at their conservative dimension, and a warm-up sector the
+// target cannot be completed from is left out.
 BlockShape scaled_block_shape(const BlockShape& warm, int K, SZ target, int max_bond);
 
 } // namespace compop

@@ -89,20 +89,23 @@ BlockShape conservative_block_shape(char side, int k, int K, SZ target, int max_
 BlockShape scaled_block_shape(const BlockShape& warm, int K, SZ target, int max_bond) {
     const int k = static_cast<int>(warm.orbs.size());
     const BlockShape cons = conservative_block_shape(warm.side, k, K, target, max_bond);
-    std::map<SZ, int> cap;
-    for (const SecRange& r : cons.secs)
-        cap[r.q] = r.len;
+    std::map<SZ, int> warm_len;
+    for (const SecRange& r : warm.secs)
+        if (r.len > 0)
+            warm_len[r.q] += r.len;
     BlockShape s;
     s.side = warm.side;
     s.orbs = warm.orbs;
     const long dim = std::max(1, warm.dim());
     int start = 0;
-    for (const SecRange& r : warm.secs) {
-        const auto it = cap.find(r.q);
-        if (it == cap.end() || r.len <= 0)
-            continue;
-        const long scaled = (static_cast<long>(r.len) * max_bond + dim - 1) / dim;
-        const int len = static_cast<int>(std::min<long>(std::max<long>(scaled, r.len), it->second));
+    // the conservative block's sectors: the warm-up's scaled, the others at their conservative
+    // dimension
+    for (const SecRange& r : cons.secs) {
+        int len = r.len;
+        if (const auto it = warm_len.find(r.q); it != warm_len.end()) {
+            const long scaled = (static_cast<long>(it->second) * max_bond + dim - 1) / dim;
+            len = static_cast<int>(std::min<long>(std::max<long>(scaled, it->second), r.len));
+        }
         s.secs.push_back(SecRange{r.q, start, len});
         start += len;
     }

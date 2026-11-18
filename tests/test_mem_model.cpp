@@ -104,15 +104,25 @@ void extrapolated_shapes() {
     // the P-cluster middle: 289 sectors (Nα, Nβ in 20..36), the large ones capped
     BlockShape P = conservative_block_shape('L', 36, 73, SZ(114, 0), 8000);
     CHECK(P.secs.size() == 289);
-    // scaled: the warm-up's sectors times max_bond / its dimension, capped
+    // scaled: the warm-up's sectors times max_bond / its dimension, capped; the conservative
+    // block's other sectors at their conservative dimension
     BlockShape w;
     w.side = 'L';
     w.orbs = L.orbs;
     w.secs = {SecRange{SZ(2, 0), 0, 2}, SecRange{SZ(1, 1), 2, 1}, SecRange{SZ(3, 3), 3, 1}};
     const BlockShape sc = scaled_block_shape(w, 10, SZ(14, 0), 8);
-    CHECK(sc.secs.size() == 2); // (3, 3) does not exist on two orbitals
-    CHECK(sc.secs[0].len == 4); // 2·8/3 rounded up = 6, capped at C(2,1)^2 = 4
-    CHECK(sc.secs[1].len == 2); // 1·8/3 rounded up = 3, capped at 2
+    const auto len_of = [&](SZ q) {
+        for (const SecRange& r : sc.secs)
+            if (r.q == q)
+                return r.len;
+        return -1;
+    };
+    CHECK(sc.secs.size() == 9);    // every (Nα, Nβ) of two orbitals; (3, 3) does not exist there
+    CHECK(len_of(SZ(2, 0)) == 4);  // 2·8/3 rounded up = 6, capped at C(2,1)^2 = 4
+    CHECK(len_of(SZ(1, 1)) == 2);  // 1·8/3 rounded up = 3, capped at 2
+    CHECK(len_of(SZ(1, -1)) == 2); // not in the warm-up: its conservative dimension
+    CHECK(len_of(SZ(4, 0)) == 1);
+    CHECK(sc.secs.back().start + sc.secs.back().len == sc.dim());
     ForecastMode m = ForecastMode::Off;
     CHECK(parse_forecast_mode("scaled", &m) && m == ForecastMode::Scaled);
     CHECK(!parse_forecast_mode("tight", &m));
