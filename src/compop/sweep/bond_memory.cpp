@@ -124,11 +124,11 @@ void forecast_bond_blocks(const Config& cfg,
               MemPhase::CompS,
               MemFigure::Cap);
     }
-    f.add(MemTag::StackScratch,
-          static_cast<std::size_t>(std::max(in.stack_budget, 0L)) * kD,
-          MemPhase::CompS,
-          MemPhase::Matvec,
-          MemFigure::Cap);
+    // the stacked-forming scratch of the comp-S completion (which raises it to its real size
+    // before allocating it) and of the matvec's forming
+    const std::size_t stack = static_cast<std::size_t>(std::max(in.stack_budget, 0L)) * kD;
+    f.add(MemTag::StackScratch, stack, MemPhase::CompS, MemPhase::CompS, MemFigure::Cap);
+    f.add(MemTag::StackScratch, stack, MemPhase::Matvec, MemPhase::Matvec, MemFigure::Cap);
 }
 
 void forecast_davidson(int maxdim, int n, int np, MemForecast& f, int k, int kcap) {

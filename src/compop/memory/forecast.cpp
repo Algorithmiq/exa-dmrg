@@ -114,6 +114,12 @@ void MemForecast::drop(MemTag tag, MemPhase first) {
                 sets_.end());
 }
 
+void MemForecast::raise(MemTag tag, MemPhase first, std::size_t bytes) {
+    for (MemSet& s : sets_)
+        if (s.tag == tag && s.first == first)
+            s.bytes = std::max(s.bytes, bytes);
+}
+
 void MemForecast::extend(MemTag tag, MemPhase first, MemPhase last) {
     for (MemSet& s : sets_)
         if (s.tag == tag && s.first == first)

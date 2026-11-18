@@ -1007,7 +1007,11 @@ std::map<std::array<int, 2>, DotOp> comp_S_region_reduce(const RenormBlock& X,
         if (bks.empty())
             return residual;
         // One scratch: the largest bucket's stack (reused bucket by bucket) + every V, uploaded once.
-        double* scr = gpu_stack_scratch(static_cast<std::size_t>(stack_max + t_max + vneed));
+        const std::size_t scr_doubles = static_cast<std::size_t>(stack_max + t_max + vneed);
+        if (const RunContext* run = current_run())
+            if (MemForecast* f = run->mem.bond_forecast())
+                f->raise(MemTag::StackScratch, MemPhase::CompS, scr_doubles * sizeof(double));
+        double* scr = gpu_stack_scratch(scr_doubles);
         double* tbuf = scr + stack_max;
         double* vbase = tbuf + t_max;
         {

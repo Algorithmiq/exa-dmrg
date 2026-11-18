@@ -71,6 +71,9 @@ public:
     void drop(MemTag tag, MemPhase first);
     // The sets of `tag` that start in phase `first` live through `last` instead.
     void extend(MemTag tag, MemPhase first, MemPhase last);
+    // The sets of `tag` that start in phase `first` hold at least `bytes` (a component that learns
+    // its real size before it allocates).
+    void raise(MemTag tag, MemPhase first, std::size_t bytes);
     // Whether a set of `tag` and `kind` is predicted at all.
     bool has(MemTag tag, MemKind kind = MemKind::Device) const;
     // A set of `space` named `name` (a string literal).
