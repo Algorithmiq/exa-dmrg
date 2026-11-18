@@ -47,9 +47,9 @@ std::uint64_t plan_fingerprint(const GpuCompBsPlan& p) {
     f.i(static_cast<long long>(p.op_formed.size()));
     for (char c : p.op_formed)
         f.i(c);
-    for (const auto* blks : {&p.psi_blk, &p.sig_blk}) {
-        f.i(static_cast<long long>(blks->size()));
-        for (const GpuCompBsPlan::Blk& b : *blks) {
+    for (int side = 0; side < 2; ++side) { // Ψ, then σ: they share the layout
+        f.i(static_cast<long long>(p.psi.blk.size()));
+        for (const PsiLayout::Blk& b : p.psi.blk) {
             f.i(b.off);
             f.i(b.rows);
             f.i(b.cols);

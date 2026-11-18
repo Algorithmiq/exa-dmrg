@@ -82,7 +82,7 @@ int main(int argc, char** argv) {
     fb.build(build_comp(L, b, R, b + 1, ints, fd.nelec, fd.ms2, true, false));
     const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
     const DotBlockVec diag = fb.diagonal_bs();
-    const std::vector<double> pdiag = fb.pack_psi(plan, diag);
+    const std::vector<double> pdiag = plan.psi.pack(diag);
     std::vector<double> nanpsi(static_cast<std::size_t>(plan.total_psi), 0.0);
     nanpsi[0] = std::numeric_limits<double>::quiet_NaN();
 

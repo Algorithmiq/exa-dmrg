@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "compop/matvec/psi_layout.hpp"
 #include "compop/store/operand.hpp"
 
 namespace compop {
@@ -34,11 +35,7 @@ struct GpuCompBsPlan {
     // COMPOP_COST_DUMP: (Quad::key, Σ 2·m·n·k of the key's g1/g2 entries) per apply.
     std::vector<std::pair<int, double>> key_flops;
 
-    struct Blk {
-        int off, rows, cols;
-    };
-    std::vector<Blk> psi_blk; // packed input layout (DotBlockVec canonical order; ld = cols)
-    std::vector<Blk> sig_blk; // packed output layout (canonical order)
+    PsiLayout psi; // the packed Ψ and σ layout (canonical order; ld = cols); pack/unpack read it
 
     // Stage-1: U[u_off] (rows×cols, ld=cols) = sgn · A · op(B). A = packed Ψ block at a_off
     // (rows×k, ld=a_ld); B = ops[b_op] (b_ld-wide), transB. Identity O^R terms emit NO stage-1
@@ -150,7 +147,7 @@ struct GpuCompBsPlan {
     long window_doubles = 0; // window buffer size = max over chunks of win_doubles
 
     // Free the heavy build-time descriptor arrays once the GpuCompBs ctor has uploaded them to
-    // the device; pack_psi/unpack_sig only need total_psi/sig + psi_blk/sig_blk afterwards.
+    // the device; pack/unpack only need the layout afterwards.
     void release_build_arrays() {
         g1 = {};
         g2 = {};

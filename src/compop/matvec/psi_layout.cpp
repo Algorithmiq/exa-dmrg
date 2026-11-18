@@ -1,0 +1,94 @@
+#include "compop/matvec/psi_layout.hpp"
+
+#include <array>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+
+#include "compop/core/blockvec.hpp"
+#include "compop/core/coupled.hpp"
+#include "compop/heff/matvec_su2.hpp"
+#include "compop/matvec/comp_internal.hpp"
+
+namespace compop {
+
+namespace {
+std::uint64_t block_key(int r0, int c0) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(r0)) << 32) | static_cast<std::uint32_t>(c0);
+}
+} // namespace
+
+std::vector<double> PsiLayout::pack(const DotBlockVec& v) const {
+    // (r0, c0) → block of v per dot pair: one pass over v, not a search per layout block
+    std::array<std::unordered_map<std::uint64_t, const DenseMatrix*>, 16> in;
+    for (std::size_t cc = 0; cc < v.blk.size(); ++cc)
+        for (const BlockVec::Blk& b : v.blk[cc].blocks)
+            in[cc].emplace(block_key(b.r0, b.c0), &b.m);
+    std::vector<double> P(static_cast<std::size_t>(total), 0.0);
+    for (const Blk& b : blk) {
+        const auto& m = in[static_cast<std::size_t>(b.cc)];
+        const auto it = m.find(block_key(b.r0, b.c0));
+        if (it != m.end())
+            std::copy(it->second->data().begin(), it->second->data().end(), P.begin() + b.off);
+    }
+    return P;
+}
+
+DotBlockVec PsiLayout::unpack(const std::vector<double>& packed) const {
+    DotBlockVec v;
+    for (const Blk& b : blk) {
+        DenseMatrix m(b.rows, b.cols, 0.0);
+        std::copy(packed.begin() + b.off, packed.begin() + b.off + b.rows * b.cols, m.data().begin());
+        v.blk[static_cast<std::size_t>(b.cc)].blocks.push_back({b.r0, b.c0, std::move(m)});
+    }
+    return v;
+}
+
+PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs) {
+    PsiLayout L;
+    long long off = 0;
+    for_each_canonical_block(target, Ls, Rs, [&](int cc, int li, int rj) {
+        const SecRange& l = Ls[static_cast<std::size_t>(li)];
+        const SecRange& r = Rs[static_cast<std::size_t>(rj)];
+        L.blk.push_back({cc, li, rj, l.start, r.start, l.len, r.len, static_cast<int>(off)});
+        off += static_cast<long long>(l.len) * r.len;
+    });
+    // A wrap would corrupt every block offset silently, so it aborts instead: the bond's
+    // variational space needs 64-bit offsets throughout the plan and the packing kernels.
+    if (off > static_cast<long long>(std::numeric_limits<int>::max()))
+        throw std::runtime_error(
+            "comp plan: the packed psi/sigma vector needs " + std::to_string(off)
+            + " doubles, past the 32-bit offset limit of " + std::to_string(std::numeric_limits<int>::max())
+            + " — the plan descriptors and pack/unpack kernels require 64-bit offsets for this bond");
+    L.total = static_cast<int>(off);
+    return L;
+}
+
+PsiLayout psi_layout_su2(const SU2Heff& h) {
+    // canonical_psi_su2's order: per dot pair, the (L entry, R entry) pairs in the target
+    std::array<std::vector<std::array<int, 2>>, 16> per_cc;
+    for (int a = 0; a < static_cast<int>(h.cbL.e.size()); ++a)
+        for (int b = 0; b < static_cast<int>(h.cbR.e.size()); ++b) {
+            const CoupledEntry& ea = h.cbL.e[static_cast<std::size_t>(a)];
+            const CoupledEntry& eb = h.cbR.e[static_cast<std::size_t>(b)];
+            if (in_target_su2(ea, eb, h.target))
+                per_cc[static_cast<std::size_t>(dot_pair(ea.dot, eb.dot))].push_back({a, b});
+        }
+    PsiLayout L;
+    long long off = 0;
+    for (int cc = 0; cc < 16; ++cc)
+        for (const auto& [a, b] : per_cc[static_cast<std::size_t>(cc)]) {
+            const CoupledEntry& ea = h.cbL.e[static_cast<std::size_t>(a)];
+            const CoupledEntry& eb = h.cbR.e[static_cast<std::size_t>(b)];
+            L.blk.push_back({cc, a, b, ea.start, eb.start, ea.len, eb.len, static_cast<int>(off)});
+            off += static_cast<long long>(ea.len) * eb.len;
+        }
+    if (off > static_cast<long long>(std::numeric_limits<int>::max()))
+        throw std::runtime_error("su2 plan: the packed wavefunction exceeds the 32-bit offsets of the plan");
+    L.total = static_cast<int>(off);
+    return L;
+}
+
+} // namespace compop

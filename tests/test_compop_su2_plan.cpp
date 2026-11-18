@@ -85,18 +85,18 @@ void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBloc
             randomize(psi, seed);
             const DotBlockVec ref = apply_su2(h, psi);
             const SU2DevicePlan d = make_plan_su2(h, /*uv_budget=*/4096); // small: several chunks
-            const DotBlockVec got = d.unpack(replay_plan_host(d.plan, d.pack(psi)));
+            const DotBlockVec got = d.plan.psi.unpack(replay_plan_host(d.plan, d.plan.psi.pack(psi)));
             const double diff = maxdiff(ref, got);
             worst = std::fmax(worst, diff);
             // the production host executor (BLAS, slot-parallel) on the same plan
             const HostPlanExec hx(d.plan);
-            worst = std::fmax(worst, maxdiff(ref, d.unpack(hx.apply(d.pack(psi)))));
+            worst = std::fmax(worst, maxdiff(ref, d.plan.psi.unpack(hx.apply(d.plan.psi.pack(psi)))));
             chains += d.plan.red.size();
             if (gpu_available()) {
                 GpuCompBs exec(d.plan, nullptr);
-                std::vector<double> P = d.pack(psi), S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
+                std::vector<double> P = d.plan.psi.pack(psi), S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
                 exec.apply(P.data(), S.data());
-                worst_dev = std::fmax(worst_dev, maxdiff(ref, d.unpack(S)));
+                worst_dev = std::fmax(worst_dev, maxdiff(ref, d.plan.psi.unpack(S)));
             }
             ++nsec;
         }
@@ -207,9 +207,10 @@ int main(int argc, char** argv) {
                         for (char f : d.plan.op_formed)
                             nformed += f != 0;
                         GpuCompBs exec(d.plan, nullptr);
-                        std::vector<double> P = d.pack(psi), S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
+                        std::vector<double> P = d.plan.psi.pack(psi),
+                                            S(static_cast<std::size_t>(d.plan.total_sig), 0.0);
                         exec.apply(P.data(), S.data());
-                        worst_sig = std::fmax(worst_sig, maxdiff(ref, d.unpack(S)));
+                        worst_sig = std::fmax(worst_sig, maxdiff(ref, d.plan.psi.unpack(S)));
                         ++nsec;
                     }
                 std::printf("  Li device forming (%s): %d sectors, %zu formed blocks, worst σ deviation %.3e, "

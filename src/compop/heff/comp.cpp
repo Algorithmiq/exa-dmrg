@@ -142,13 +142,13 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
         const bool prof = bsprof_on();
         ensure_gpu_bs();
         const double t0 = prof ? bsprof_now() : 0.0;
-        std::vector<double> ppsi = pack_psi(*bsplan_, psi);
+        std::vector<double> ppsi = bsplan_->psi.pack(psi);
         std::vector<double> psig(bsplan_->total_sig, 0.0);
         if (prof)
             bsprof_add(BsPhase::Pack, bsprof_now() - t0);
         gpu_bs_->apply(ppsi.data(), psig.data()); // H2D / Gemm / Kern / D2H timed inside
         const double t2 = prof ? bsprof_now() : 0.0;
-        DotBlockVec out = unpack_sig(*bsplan_, psig);
+        DotBlockVec out = bsplan_->psi.unpack(psig);
         if (prof)
             bsprof_add(BsPhase::Unpack, bsprof_now() - t2);
         return out;
@@ -243,43 +243,11 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
     return sig;
 }
 
-// Pack a DotBlockVec into the plan's canonical packed Ψ layout. Blocks not in this bond's
-// basis (stale guess) are left zero.
-std::vector<double> CompBatched::pack_psi(const GpuCompBsPlan& plan, const DotBlockVec& psi) const {
-    const std::vector<SecRange>& Ls = h.sysSecs;
-    const std::vector<SecRange>& Rs = h.envSecs;
-    const auto in = psi_block_lookup(psi, Ls, Rs);
-    std::vector<double> P(plan.total_psi, 0.0);
-    int bi = 0;
-    for_each_canonical_block(h.target, Ls, Rs, [&](int cc, int li, int rj) {
-        const GpuCompBsPlan::Blk& b = plan.psi_blk[bi++];
-        auto it = in[cc].find({li, rj});
-        if (it != in[cc].end())
-            std::copy(it->second->data().begin(), it->second->data().end(), P.begin() + b.off);
-    });
-    return P;
-}
-
-// Unpack a packed σ into a DotBlockVec with the canonical structure (same order as plan.sig_blk).
-DotBlockVec CompBatched::unpack_sig(const GpuCompBsPlan& plan, const std::vector<double>& S) const {
-    const std::vector<SecRange>& Ls = h.sysSecs;
-    const std::vector<SecRange>& Rs = h.envSecs;
-    DotBlockVec sig;
-    int bi = 0;
-    for_each_canonical_block(h.target, Ls, Rs, [&](int cc, int li, int rj) {
-        const GpuCompBsPlan::Blk& b = plan.sig_blk[bi++];
-        DenseMatrix m(b.rows, b.cols, 0.0);
-        std::copy(S.begin() + b.off, S.begin() + b.off + b.rows * b.cols, m.data().begin());
-        sig.blk[cc].blocks.push_back({Ls[li].start, Rs[rj].start, std::move(m)});
-    });
-    return sig;
-}
-
 // CPU replay of a GpuCompBsPlan (validates the plan == apply_bs; also the GPU executor's
 // reference). Packs psi, runs the stage-1/stage-2 GEMMs + ζ-reduction on raw packed buffers
 // (exactly the device kernels' arithmetic), unpacks σ.
 DotBlockVec CompBatched::apply_bs_via_plan(const GpuCompBsPlan& plan, const DotBlockVec& psi) const {
-    return unpack_sig(plan, replay_plan_host(plan, pack_psi(plan, psi)));
+    return plan.psi.unpack(replay_plan_host(plan, plan.psi.pack(psi)));
 }
 
 DotBlockVec CompBatched::diagonal_bs() const {

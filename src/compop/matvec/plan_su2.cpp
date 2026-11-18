@@ -24,33 +24,6 @@ namespace compop {
 
 namespace {
 
-// The plan's Ψ/σ blocks in packed order, with the entries they sit on.
-struct PsiBlock {
-    int e1, e2; // entry indices into cbL.e / cbR.e
-    int off;    // packed offset (Ψ and σ share the layout)
-};
-
-std::vector<PsiBlock> psi_blocks(const SU2Heff& h, const DotBlockVec& structure, GpuCompBsPlan& p) {
-    std::map<int, int> byStartL, byStartR;
-    for (int i = 0; i < static_cast<int>(h.cbL.e.size()); ++i)
-        byStartL[h.cbL.e[static_cast<std::size_t>(i)].start] = i;
-    for (int i = 0; i < static_cast<int>(h.cbR.e.size()); ++i)
-        byStartR[h.cbR.e[static_cast<std::size_t>(i)].start] = i;
-    std::vector<PsiBlock> pbs;
-    long long off = 0;
-    for (const BlockVec& bv : structure.blk)
-        for (const BlockVec::Blk& b : bv.blocks) {
-            pbs.push_back({byStartL.at(b.r0), byStartR.at(b.c0), static_cast<int>(off)});
-            p.psi_blk.push_back({static_cast<int>(off), b.m.rows(), b.m.cols()});
-            p.sig_blk.push_back({static_cast<int>(off), b.m.rows(), b.m.cols()});
-            off += static_cast<long long>(b.m.rows()) * b.m.cols();
-        }
-    if (off > static_cast<long long>(std::numeric_limits<int>::max()))
-        throw std::runtime_error("su2 plan: the packed wavefunction exceeds the 32-bit offsets of the plan");
-    p.total_psi = p.total_sig = static_cast<int>(off);
-    return pbs;
-}
-
 // One term's descriptors with U/V offsets local to the term and operator blocks as local ids.
 struct TermPlan {
     std::vector<GpuCompBsPlan::G1> g1;
@@ -88,35 +61,6 @@ long su2_uv_budget(const GpuCompBsPlan& p, long requested) {
     return std::min(b, 1L << 30);
 }
 
-std::vector<double> SU2DevicePlan::pack(const DotBlockVec& v) const {
-    std::vector<double> P(static_cast<std::size_t>(plan.total_psi), 0.0);
-    std::size_t bi = 0;
-    for (int cc = 0; cc < 16; ++cc) {
-        const std::vector<BlockVec::Blk>& ref = structure.blk[static_cast<std::size_t>(cc)].blocks;
-        const std::vector<BlockVec::Blk>& in = v.blk[static_cast<std::size_t>(cc)].blocks;
-        for (const BlockVec::Blk& b : ref) {
-            const GpuCompBsPlan::Blk& pb = plan.psi_blk[bi++];
-            for (const BlockVec::Blk& x : in)
-                if (x.r0 == b.r0 && x.c0 == b.c0) {
-                    std::copy(x.m.data().begin(), x.m.data().end(), P.begin() + pb.off);
-                    break;
-                }
-        }
-    }
-    return P;
-}
-
-DotBlockVec SU2DevicePlan::unpack(const std::vector<double>& packed) const {
-    DotBlockVec out = structure;
-    std::size_t bi = 0;
-    for (BlockVec& bv : out.blk)
-        for (BlockVec::Blk& b : bv.blocks) {
-            const GpuCompBsPlan::Blk& pb = plan.sig_blk[bi++];
-            std::copy(packed.begin() + pb.off, packed.begin() + pb.off + pb.rows * pb.cols, b.m.data().begin());
-        }
-    return out;
-}
-
 SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution& dist) {
     return make_plan_su2(h, [uv_budget](const GpuCompBsPlan& p) { return su2_uv_budget(p, uv_budget); }, dist);
 }
@@ -124,12 +68,13 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, long uv_budget, const Distribution
 SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const Distribution& dist) {
     SU2DevicePlan d;
     GpuCompBsPlan& p = d.plan;
-    d.structure = canonical_psi_su2(h);
-    const std::vector<PsiBlock> pbs = psi_blocks(h, d.structure, p);
-    // (o1, o2) → packed σ offset (−1 outside the structure), as a table
+    p.psi = psi_layout_su2(h);
+    p.total_psi = p.total_sig = p.psi.total;
+    const std::vector<PsiLayout::Blk>& pbs = p.psi.blk; // li / rj: the L / R coupled entries
+    // (o1, o2) → packed σ offset (−1 outside the layout), as a table
     std::vector<int> sig_off(h.cbL.e.size() * h.cbR.e.size(), -1);
-    for (const PsiBlock& b : pbs)
-        sig_off[static_cast<std::size_t>(b.e1) * h.cbR.e.size() + static_cast<std::size_t>(b.e2)] = b.off;
+    for (const PsiLayout::Blk& b : pbs)
+        sig_off[static_cast<std::size_t>(b.li) * h.cbR.e.size() + static_cast<std::size_t>(b.rj)] = b.off;
     // the identity on the L block, for the terms whose both blocks are the identity
     for (int s = 0; s < static_cast<int>(h.Lsecs.size()); ++s) {
         const int n = h.Lsecs[static_cast<std::size_t>(s)].len;
@@ -141,9 +86,6 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const D
         d.identity_L.blk.push_back(std::move(I));
     }
     // Ψ blocks by input entry pair, for the chain enumeration
-    std::map<std::pair<int, int>, int> psi_of; // (e1, e2) → index into pbs
-    for (int i = 0; i < static_cast<int>(pbs.size()); ++i)
-        psi_of[{pbs[static_cast<std::size_t>(i)].e1, pbs[static_cast<std::size_t>(i)].e2}] = i;
     // entries by block sector, both sides
     std::vector<std::vector<int>> entL(h.Lsecs.size()), entR(h.Rsecs.size());
     for (int i = 0; i < static_cast<int>(h.cbL.e.size()); ++i)
@@ -192,9 +134,9 @@ SU2DevicePlan make_plan_su2(const SU2Heff& h, const UvBudget& uv_budget, const D
         std::map<std::pair<int, int>, int> vslot; // (L block index, U slot) → local V offset
         std::map<int, int> colorU, colorV;
         for (int pi = 0; pi < static_cast<int>(pbs.size()); ++pi) {
-            const PsiBlock& pb = pbs[static_cast<std::size_t>(pi)];
-            const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pb.e1)];
-            const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(pb.e2)];
+            const PsiLayout::Blk& pb = pbs[static_cast<std::size_t>(pi)];
+            const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pb.li)];
+            const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(pb.rj)];
             lidx = -1;
             for (const EffBlock& L : BL) {
                 ++lidx;
@@ -474,14 +416,14 @@ double davidson_su2_gpu(const SU2Heff& h,
             exec = std::make_unique<GpuCompBs>(d->plan, nullptr);
         }
         d->plan.release_build_arrays();
-        std::vector<double> pdiag = d->pack(diag);
-        std::vector<double> ppsi = d->pack(psi);
+        std::vector<double> pdiag = d->plan.psi.pack(diag);
+        std::vector<double> ppsi = d->plan.psi.pack(psi);
         const int maxdim = std::max(compop_cfg().dav_maxdim, kDavMinSubspace);
         CProfScope _t("su2/solve/davidson");
         mem_ledger_phase(MemPhase::Davidson);
         const double e =
             gpu_davidson_ground(*exec, dist, d->plan.total_psi, pdiag.data(), ppsi.data(), max_it, maxdim, rtol);
-        psi = d->unpack(ppsi);
+        psi = d->plan.psi.unpack(ppsi);
         return e;
     }
     catch (const GpuDavidsonFallback& ex) {

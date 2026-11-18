@@ -195,10 +195,6 @@ struct CompBatched {
     // free now).
     GpuCompBsPlan make_gpu_comp_plan_bs(bool tight = false) const;
     DotBlockVec apply_bs_via_plan(const GpuCompBsPlan& plan, const DotBlockVec& psi) const;
-    // Pack a DotBlockVec into the plan's canonical packed layout / unpack a packed σ back. These are
-    // the host side of GpuCompBs::apply (which takes packed arrays).
-    std::vector<double> pack_psi(const GpuCompBsPlan& plan, const DotBlockVec& psi) const;
-    DotBlockVec unpack_sig(const GpuCompBsPlan& plan, const std::vector<double>& packed) const;
     // Route apply_bs through the device-resident GpuCompBs (built lazily on first use). The executor
     // holds operator pointers into this object's h, so it must not outlive *this.
     void set_use_gpu(bool on);
@@ -222,9 +218,10 @@ private:
     // davidson_bs_gpu, whichever runs first.
     void ensure_gpu_plan(bool tight = false) const; // the device plan alone (the executor reads it in ensure_gpu_bs)
     void ensure_gpu_bs(bool tight = false) const;
-    // The bond's plan budget (operand census, device memory, request) and the compile under it.
-    PlanBudget plan_budget_for(bool tight) const;
-    GpuCompBsPlan compile_gpu_comp_plan_bs(const PlanBudget& pb) const;
+    // The bond's plan budget (operand census, device memory, request; n = the packed Ψ length) and
+    // the compile under it.
+    PlanBudget plan_budget_for(bool tight, long n) const;
+    GpuCompBsPlan compile_gpu_comp_plan_bs(const PlanBudget& pb, const PsiLayout& layout) const;
 
     bool use_gpu_ = false;
     const Distribution* dist_ = &dist_1d(); // set by build

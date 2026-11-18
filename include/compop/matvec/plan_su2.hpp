@@ -30,15 +30,11 @@ namespace compop {
 // Ψ-backed slot); one with the identity on the L block reduces its stage-1 slot directly
 // (U-backed). A term with the identity on BOTH blocks — the centre-site-only pieces of the two
 // block Hamiltonians — uses an explicit identity operator on the L block, which the plan owns.
+// The packed vectors of the plan (GpuCompBs::apply operands) come from and go to the canonical
+// structure through plan.psi (psi_layout_su2).
 struct SU2DevicePlan {
     GpuCompBsPlan plan;
-    DotBlockVec structure; // the canonical Ψ structure; its block order is the packed order
     BlockSparseOp identity_L;
-
-    // The packed vectors of the plan (GpuCompBs::apply operands) from / to the canonical
-    // structure. Blocks of `v` outside the structure are ignored, missing ones read as zero.
-    std::vector<double> pack(const DotBlockVec& v) const;
-    DotBlockVec unpack(const std::vector<double>& packed) const;
 };
 
 // The U/V budget of a plan (doubles per stage buffer), from its operand table and Ψ/σ sizes.

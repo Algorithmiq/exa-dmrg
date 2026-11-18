@@ -73,8 +73,8 @@ void CompBatched::ensure_gpu_bs(bool tight) const {
         rss_mark(); // + the device upload staging, still fh+plan live
     // The GpuCompBs ctor has uploaded the whole plan to the device; the heavy host descriptor
     // vectors (~O(nterm)) are now dead weight, but bsplan_ is held for the bond's Davidson
-    // iterations — free everything pack_psi/unpack_sig don't need (they only read
-    // total_psi/sig + psi_blk/sig_blk), so the held host footprint is O(blocks).
+    // iterations — free everything pack/unpack don't need (they only read the layout), so the
+    // held host footprint is O(blocks).
     bsplan_->release_build_arrays();
     // fh-streaming: the OPERATOR BLOCK DATA — h.sys/h.env DotOps, the Quad/Term lists — is the
     // tens-of-GB per-bond fh transient, and the plan's ops only pointed INTO it. d_op now
@@ -204,8 +204,8 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
     }
     try {
         const int n = bsplan_->total_psi;
-        std::vector<double> pdiag = pack_psi(*bsplan_, diag);
-        std::vector<double> ppsi = pack_psi(*bsplan_, psi);
+        std::vector<double> pdiag = bsplan_->psi.pack(diag);
+        std::vector<double> ppsi = bsplan_->psi.pack(psi);
         mem_ledger_phase(MemPhase::Davidson);
         const double e = gpu_davidson_ground(*gpu_bs_,
                                              *dist_,
@@ -216,7 +216,7 @@ double CompBatched::davidson_bs_gpu(const DotBlockVec& diag,
                                              dav_maxdim_cfg(),
                                              rtol,
                                              diag_partial);
-        psi = unpack_sig(*bsplan_, ppsi);
+        psi = bsplan_->psi.unpack(ppsi);
         return e;
     }
     catch (const GpuDavidsonFallback& ex) {
@@ -344,22 +344,6 @@ OperandCensus operand_census(const std::vector<CompBatched::Term>& terms,
         c.stash_used = used;
     }
     return c;
-}
-
-// The packed Ψ length of the bond's canonical layout. The plan descriptors and the device
-// pack/unpack kernels use 32-bit offsets, so a longer vector aborts instead of wrapping.
-long packed_psi_doubles(const CompH& h) {
-    long long n = 0;
-    for_each_canonical_block(h.target, h.sysSecs, h.envSecs, [&](int, int li, int rj) {
-        n += static_cast<long long>(h.sysSecs[static_cast<std::size_t>(li)].len)
-             * h.envSecs[static_cast<std::size_t>(rj)].len;
-    });
-    if (n > static_cast<long long>(std::numeric_limits<int>::max()))
-        throw std::runtime_error(
-            "comp plan: the packed psi/sigma vector needs " + std::to_string(n)
-            + " doubles, past the 32-bit offset limit of " + std::to_string(std::numeric_limits<int>::max())
-            + " — the plan descriptors and pack/unpack kernels require 64-bit offsets for this bond");
-    return static_cast<long>(n);
 }
 
 // Device-forming wiring: ops blocks that are comp-op OUTPUTS (in h.comp_forms) are marked
@@ -537,8 +521,7 @@ void wire_device_forming(GpuCompBsPlan& p,
 
 } // namespace
 
-PlanBudget CompBatched::plan_budget_for(bool tight) const {
-    const long n = packed_psi_doubles(h);
+PlanBudget CompBatched::plan_budget_for(bool tight, long n) const {
     const MatvecMemory mem = matvec_memory(tight);
     const OperandCensus census =
         operand_census(terms, t_lo, t_hi, h, op_ctx_, mem.stash > 0 ? compop_park_stash_get() : nullptr);
@@ -554,12 +537,13 @@ PlanBudget CompBatched::plan_budget_for(bool tight) const {
 GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs(bool tight) const {
     if (sym_mode() == SymMode::SU2) // same two-stage structure as build(), same reason
         throw std::runtime_error("compop: the device matvec plan " + std::string("is not available in SU(2) mode yet"));
-    const PlanBudget pb = plan_budget_for(tight);
+    const PsiLayout layout = psi_layout_u1(h.target, h.sysSecs, h.envSecs);
+    const PlanBudget pb = plan_budget_for(tight, layout.total);
     prepare_matvec_residency(pb);
-    return compile_gpu_comp_plan_bs(pb);
+    return compile_gpu_comp_plan_bs(pb, layout);
 }
 
-GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb) const {
+GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb, const PsiLayout& layout) const {
     const std::vector<SecRange>& Ls = h.sysSecs;
     const std::vector<SecRange>& Rs = h.envSecs;
     GpuCompBsPlan p;
@@ -630,7 +614,7 @@ GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb) const 
         return id;
     };
 
-    // Canonical Ψ/σ layout (DotBlockVec emit order): cc=c1*4+c2, then (li,rj) with allowed QN.
+    // The canonical Ψ/σ layout (psi_layout_u1).
     // coffArr[(cc·nL+li)·nR+rj] = packed offset (−1 if not allowed) for the reduction lookup;
     // cohort[cc] = the canonical input blocks of dot pair cc, so stage 1 iterates ~S blocks per
     // term instead of nL·nR (the dominant plan-enumeration cost at large nterm).
@@ -640,27 +624,12 @@ GpuCompBsPlan CompBatched::compile_gpu_comp_plan_bs(const PlanBudget& pb) const 
         int li, rj, off;
     };
     std::array<std::vector<Cb>, 16> cohort;
-    int off = 0;
-    long long off_wide = 0; // the same sum without wrapping, to catch the packed vector outgrowing
-                            // the 32-bit offsets that the plan descriptors and the device
-                            // pack/unpack kernels are built on
-    for_each_canonical_block(h.target, Ls, Rs, [&](int cc, int li, int rj) {
-        coffArr[(cc * nL + li) * nR + rj] = off;
-        cohort[cc].push_back({li, rj, off});
-        p.psi_blk.push_back({off, Ls[li].len, Rs[rj].len});
-        p.sig_blk.push_back({off, Ls[li].len, Rs[rj].len});
-        off += Ls[li].len * Rs[rj].len;
-        off_wide += static_cast<long long>(Ls[li].len) * Rs[rj].len;
-    });
-    // A wrap here would corrupt every block offset silently, so it aborts instead. Reaching this
-    // means the bond's variational space needs 64-bit offsets throughout the plan and the packing
-    // kernels — not a bigger buffer.
-    if (off_wide > static_cast<long long>(std::numeric_limits<int>::max()))
-        throw std::runtime_error(
-            "comp plan: the packed psi/sigma vector needs " + std::to_string(off_wide)
-            + " doubles, past the 32-bit offset limit of " + std::to_string(std::numeric_limits<int>::max())
-            + " — the plan descriptors and pack/unpack kernels require 64-bit offsets for this bond");
-    p.total_psi = p.total_sig = off;
+    p.psi = layout;
+    for (const PsiLayout::Blk& b : p.psi.blk) {
+        coffArr[(b.cc * nL + b.li) * nR + b.rj] = b.off;
+        cohort[b.cc].push_back({b.li, b.rj, b.off});
+    }
+    p.total_psi = p.total_sig = p.psi.total;
 
     // Per-term enumeration is independent (each term owns a contiguous U/V range), so it parallelizes:
     // PHASE 1 (OpenMP) builds each term's g1/g2/red with U/V offsets LOCAL to the term, per-term color

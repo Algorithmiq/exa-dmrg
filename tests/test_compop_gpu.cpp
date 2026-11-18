@@ -86,10 +86,10 @@ double gpu_diff(int K,
     // Path 1 (materialized + device-formed, the 3b-2 default): GpuCompBs forms the comp-ops in d_op; the
     // host-materialized comp-op data is present but unused (formed blocks are not uploaded).
     const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
-    std::vector<double> ppsi = fb.pack_psi(plan, psi), psig(plan.total_sig, 0.0);
+    std::vector<double> ppsi = plan.psi.pack(psi), psig(plan.total_sig, 0.0);
     GpuCompBs gfb(plan);
     gfb.apply(ppsi.data(), psig.data());
-    const double d_up = maxdiff(fb.unpack_sig(plan, psig).to_dense(4 * fb.ML, 4 * fb.MR), ref);
+    const double d_up = maxdiff(plan.psi.unpack(psig).to_dense(4 * fb.ML, 4 * fb.MR), ref);
 
     // A ctx holding ALL operand blocks → GpuCompBs REFERENCES them (uploads nothing to d_op) — must
     // reproduce the upload path (same device bytes). Validates the device-resident-operator path.
@@ -107,7 +107,7 @@ double gpu_diff(int K,
     std::vector<double> psig2(plan.total_sig, 0.0);
     GpuCompBs gfb_ctx(plan, &ctx);
     gfb_ctx.apply(ppsi.data(), psig2.data());
-    const double d_ctx = maxdiff(fb.unpack_sig(plan, psig2).to_dense(4 * fb.ML, 4 * fb.MR), ref);
+    const double d_ctx = maxdiff(plan.psi.unpack(psig2).to_dense(4 * fb.ML, 4 * fb.MR), ref);
 
     // Path 2 (STEP-3: comp_shell=true): build_comp builds the comp-op facs as ZERO SHELLS (no host bs_axpy);
     // GpuCompBs forms their values in d_op from the recipe. Structure is identical to the materialized build,
@@ -116,10 +116,10 @@ double gpu_diff(int K,
     CompBatched fbS;
     fbS.build(build_comp(Lb, c1, Rb, c2, ints, nel, sz, sys_normal, /*comp_shell=*/true));
     const GpuCompBsPlan planS = fbS.make_gpu_comp_plan_bs();
-    std::vector<double> ppsiS = fbS.pack_psi(planS, psi), psigS(planS.total_sig, 0.0);
+    std::vector<double> ppsiS = planS.psi.pack(psi), psigS(planS.total_sig, 0.0);
     GpuCompBs gfbS(planS);
     gfbS.apply(ppsiS.data(), psigS.data());
-    const double d_shell = maxdiff(fbS.unpack_sig(planS, psigS).to_dense(4 * fbS.ML, 4 * fbS.MR), ref);
+    const double d_shell = maxdiff(planS.psi.unpack(psigS).to_dense(4 * fbS.ML, 4 * fbS.MR), ref);
 
     // The shell keeps the operator M-diagonal, so the block-sparse Davidson preconditioner (diagonal_bs,
     // used in the GPU solve path) must be identical to the materialized build. Guards diagonal_bs, which the

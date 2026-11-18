@@ -751,7 +751,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
             CProfScope _t("su2/solve/davidson-host");
             e = davidson_ground_bs(
                 [&](const DotBlockVec& v) {
-                    DotBlockVec w = d->unpack(exec.apply(d->pack(v)));
+                    DotBlockVec w = d->plan.psi.unpack(exec.apply(d->plan.psi.pack(v)));
                     allreduce_dbv(w, dist);
                     return w;
                 },
