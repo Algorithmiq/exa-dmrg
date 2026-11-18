@@ -257,6 +257,41 @@ def test_a_future_version_is_rejected(tmp_path):
         load_mps(p)
 
 
+def _rewrite_head(p, edit):
+    with np.load(p, allow_pickle=False) as z:
+        d = {k: z[k] for k in z.files}
+    head = json.loads(str(d["meta"]))
+    edit(head)
+    d["meta"] = np.array(json.dumps(head))
+    np.savez(p, **d)
+
+
+def test_a_first_format_file_is_refused(tmp_path):
+    """No legacy reader: a file of the first format, without a symmetry tag, is refused rather than
+    taken for a U(1) state."""
+    tensors, bond_qs, _ = mps_of(4, 2, 2)
+    p = tmp_path / "c.npz"
+    save_mps(p, tensors, bond_qs)
+
+    def first(head):
+        head["version"] = 1
+        head.pop("sym")
+
+    _rewrite_head(p, first)
+    with pytest.raises(ValueError, match="version 1"):
+        load_mps(p)
+
+
+def test_another_symmetry_is_refused(tmp_path):
+    tensors, bond_qs, _ = mps_of(4, 2, 2)
+    p = tmp_path / "c.npz"
+    head = save_mps(p, tensors, bond_qs)
+    assert head["sym"] == "u1"
+    _rewrite_head(p, lambda h: h.update(sym="su2"))
+    with pytest.raises(ValueError, match="su2"):
+        load_mps(p)
+
+
 def test_a_mislabelled_bond_table_is_rejected(tmp_path):
     """Shapes that disagree with the tables are the shape of a hand-built file gone wrong."""
     tensors, bond_qs, _ = mps_of(6, 3, 3)

@@ -38,22 +38,36 @@ std::int64_t stream_bsop_values(std::istream& is,
 // in RAM (alongside the renormalized blocks).
 void write_blockc(std::ostream& os, const BlockC& c);
 BlockC read_blockc(std::istream& is);
-// One saved isometry: a header (magic, format version, symmetry mode) and the BlockC. The reader also
-// takes the earlier headerless files, which are U(1) saves.
-void write_isometry_file(std::ostream& os, const BlockC& c);
-BlockC read_isometry_file(std::istream& is);
-// The isometries of sites 1..K-2 of one side as one isometry file per site under `dir`
-// (Ce_k.bin for the environment, Cs_k.bin for the system side), with a chain.txt written last:
-// K, N, 2Sz or 2S, side and symmetry on the first line, "order" and the orbital of each site on
-// the second (the identity for an empty `order`). The directory is replaced as a whole. at(k)
-// gives site k.
-void write_isometry_dir(const std::string& dir,
-                        int K,
-                        int n_elec,
-                        int two_sz,
-                        bool sys,
-                        const std::vector<int>& order,
-                        const std::function<BlockC(int)>& at);
+
+// A saved isometry chain: a directory with one file per site 1..K-2 (Ce_k.bin for the environment
+// chain, Cs_k.bin for the system chain) and a text manifest written last, so a directory without
+// one is an interrupted save:
+//     compop-isometries 2
+//     sym u1|su2
+//     norb K
+//     target N 2Sz|2S
+//     side env|sys
+//     order o_0 ... o_{K-1}         (site k holds orbital o_k; the identity when not reordered)
+// Each site file carries a header (magic, version, symmetry, side, site) before the BlockC.
+struct ChainManifest {
+    SymMode sym = SymMode::U1; // U1 or SU2
+    int norb = 0;
+    SZ target;
+    bool sys = false;       // the system chain instead of the environment one
+    std::vector<int> order; // empty = the orbital order
+};
+// Writes the directory as a whole (through dir.new, replacing dir). at(k) gives site k.
+void write_isometry_dir(const std::string& dir, const ChainManifest& m, const std::function<BlockC(int)>& at);
+// The manifest of a save. Throws on a missing one, a foreign file and another format version.
+ChainManifest read_chain_manifest(const std::string& dir);
+// Sites 1..K-2 of a save (norb entries, the others empty). Throws on a missing, foreign or
+// mismatching site file.
+std::vector<BlockC> read_isometry_dir(const std::string& dir, const ChainManifest& m);
+void write_isometry_file(std::ostream& os, const BlockC& c, SymMode sym, int site);
+BlockC read_isometry_file(std::istream& is, SymMode sym, bool sys, int site);
+
+// A two-site wavefunction: a header (magic, version, symmetry mode, dot-pair count) and the
+// mode's dot-pair slots. The reader refuses another mode or slot count.
 void write_dotblockvec(std::ostream& os, const DotBlockVec& v);
 DotBlockVec read_dotblockvec(std::istream& is);
 

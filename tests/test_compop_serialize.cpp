@@ -11,10 +11,12 @@
 #include <cstdio>
 #include <filesystem>
 #include <sstream>
+#include <stdexcept>
 #include <vector>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
+#include "compop/core/symmetry.hpp"
 #include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/serialize.hpp"
@@ -134,7 +136,8 @@ int main(int argc, char** argv) {
             ++failures;
     }
 
-    // Saved isometry files: the header round-trips, and a headerless file of an earlier save reads.
+    // Saved isometry files: the header round-trips, and a file without it, of the other side, of
+    // another site or of the other symmetry is refused.
     {
         RenormBlock L = init_renorm_block(0, ints, complement(K, 0, 0));
         for (int p = 1; p <= std::min(2, K - 2); ++p)
@@ -144,19 +147,80 @@ int main(int argc, char** argv) {
         for (int j = 0; j < m; ++j)
             C(j, j) = 1.0;
         const BlockC bc = blockc_from_dense(C, L.qn, L.dim(), /*sysSide=*/true);
-        for (const bool header : {true, false}) {
+        const auto bytes = [&](bool header) {
             std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
             if (header)
-                write_isometry_file(ss, bc);
+                write_isometry_file(ss, bc, SymMode::U1, 3);
             else
                 write_blockc(ss, bc);
-            const BlockC bc2 = read_isometry_file(ss);
+            return ss.str();
+        };
+        {
+            std::stringstream in(bytes(true), std::ios::in | std::ios::binary);
+            const BlockC bc2 = read_isometry_file(in, SymMode::U1, /*sys=*/true, 3);
             const bool same = bc2.blockDim == bc.blockDim && bc2.keptDim == bc.keptDim && bc2.sysSide == bc.sysSide
                               && maxdiff(bc.to_dense(), bc2.to_dense()) == 0.0;
-            std::printf("[isometry file] %s  %s\n", header ? "with header" : "headerless ", same ? "OK" : "FAIL");
+            std::printf("[isometry file] round trip  %s\n", same ? "OK" : "FAIL");
             if (!same)
                 ++failures;
         }
+        struct Case {
+            const char* what;
+            bool header;
+            SymMode sym;
+            bool sys;
+            int site;
+        };
+        for (const Case& c : {Case{"headerless", false, SymMode::U1, true, 3},
+                              Case{"other side", true, SymMode::U1, false, 3},
+                              Case{"other site", true, SymMode::U1, true, 4},
+                              Case{"other symmetry", true, SymMode::SU2, true, 3}}) {
+            std::stringstream in(bytes(c.header), std::ios::in | std::ios::binary);
+            bool refused = false;
+            try {
+                (void)read_isometry_file(in, c.sym, c.sys, c.site);
+            }
+            catch (const std::runtime_error&) {
+                refused = true;
+            }
+            std::printf("[isometry file] %-14s %s\n", c.what, refused ? "refused" : "ACCEPTED");
+            if (!refused)
+                ++failures;
+        }
+    }
+
+    // A stored wavefunction: the header round-trips, and the other mode is refused.
+    {
+        DotBlockVec v;
+        v.blk[1].blocks.push_back({0, 2, DenseMatrix(2, 3, 0.25)});
+        v.blk[15].blocks.push_back({1, 0, DenseMatrix(1, 1, -1.0)});
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        write_dotblockvec(ss, v);
+        const DotBlockVec w = read_dotblockvec(ss);
+        bool same = true;
+        for (int cc = 0; cc < 16; ++cc) {
+            same = same && w.blk[cc].blocks.size() == v.blk[cc].blocks.size();
+            for (std::size_t i = 0; same && i < v.blk[cc].blocks.size(); ++i)
+                same = w.blk[cc].blocks[i].r0 == v.blk[cc].blocks[i].r0
+                       && w.blk[cc].blocks[i].c0 == v.blk[cc].blocks[i].c0
+                       && maxdiff(w.blk[cc].blocks[i].m, v.blk[cc].blocks[i].m) == 0.0;
+        }
+        bool refused = false;
+        {
+            const SymModeScope su2(SymMode::SU2);
+            std::stringstream in(ss.str(), std::ios::in | std::ios::binary);
+            try {
+                (void)read_dotblockvec(in);
+            }
+            catch (const std::runtime_error&) {
+                refused = true;
+            }
+        }
+        std::printf("[wavefunction file] round trip %s, other mode %s\n",
+                    same ? "OK" : "FAIL",
+                    refused ? "refused" : "ACCEPTED");
+        if (!same || !refused)
+            ++failures;
     }
 
     std::printf(failures ? "FAIL (%d)\n" : "PASS\n", failures);

@@ -602,7 +602,7 @@ Five forms, all funnelling through one interchange format — the determinant li
 | dense CI vector | a CASCI/FCI vector, or a PySCF `SCIvector` |
 | `Mps` | `Mps.load(path)`, `solver.export_state()`, or `Mps.from_isometries(drv.export_isometries(), norb)` |
 
-Raw `(C, block_qn, kept_qn)` triples raise, pointing at `Mps.from_isometries`. They do not
+A raw isometry chain (a state dict) raises, pointing at `Mps.from_isometries`. It need not
 record the orbital order it was built under, so one from a `reorder`ed run describes a different
 orbital at every site with the dimensions still lining up; `mps.order` carries it, and the solver
 warns only when it disagrees with the run's.
@@ -728,9 +728,10 @@ tensors, bond_qs, disc = dets_to_mps(d, dv, ncas, Dmax=64)
 `[qtot]` down to `[(0,0)]`; `disc` is the total discarded weight.
 
 Right-canonical is the form that matters here, because that is what the engine's environment
-stores and what `restart()` adopts. `mps_env_isometries(tensors, bond_qs)` returns them in the
-engine's own layout — the `(4·blockDim × keptDim)` matrices for `CenvBc[1..K-2]`, row index
-`c*blockDim + r` — which is eq. 11 transposed and needs no re-canonicalization step.
+stores and what `restart()` adopts. `mps_env_isometries(tensors, bond_qs)` returns sites 1..K−2 as
+the isometry chain `Dmrg.trial_mps` takes — the engine's state dict in its dense layout, the site
+tensors as they are and the label of every bond state — and the engine cuts the blocks out and
+checks them. It needs no re-canonicalization step.
 
 Four checkers come with it, and they are worth using: `mps_amplitude(tensors, occ)` contracts the
 MPS down to one determinant's coefficient, `mps_canonical_error(tensors, side)` reports
@@ -925,8 +926,8 @@ pairs in 0.13 s, 63,504 pairs in 13 s. The cap is 100,000 pairs, `max_dim=` over
 isometries instead of enumerating the sector, so its cost follows the number of determinants above
 the cutoff rather than the size of the FCI space. The file's `center` slot stays reserved and
 unused: a canonicalized state carries its weight in site 0, so an engine state is an ordinary
-complete MPS
-on disk and the format needs no version bump.
+complete MPS on disk. The file is format version 2 and records its symmetry (`"u1"`); files of
+another version are refused, not converted.
 
 **What truncation actually costs.** H2O/STO-3G, all 7 orbitals active so pyscf's own CISD is the
 reference (E(CISD) = −75.011941214207), the same wavefunction converted, stored and read back at

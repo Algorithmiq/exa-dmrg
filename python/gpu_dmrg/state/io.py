@@ -41,6 +41,7 @@ BondQs = list[list[QN] | None]  # norb + 1 tables, None at an absent bond
 __all__ = [
     "FORMAT",
     "STRUCTURE_KEYS",
+    "SYM",
     "VERSION",
     "blocks_of",
     "check_shapes",
@@ -55,7 +56,8 @@ __all__ = [
 ]
 
 FORMAT = "gpu-dmrg.mps"
-VERSION = 1
+VERSION = 2
+SYM = "u1"
 
 
 def _sectors(qn: list[QN] | np.ndarray) -> list[tuple[QN, int, int]]:
@@ -241,7 +243,7 @@ def tensors_to_isometries(tensors: Tensors, bond_qs: BondQs) -> Isometries:
 
 # Header keys that describe the file itself. `save_mps` computes them, so a caller's (or a loaded
 # file's) values never reach the header.
-STRUCTURE_KEYS = ("format", "version", "norb", "phys_qn", "sites", "blocks")
+STRUCTURE_KEYS = ("format", "version", "sym", "norb", "phys_qn", "sites", "blocks")
 
 
 def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1e-10, **meta: Any) -> dict[str, Any]:
@@ -278,6 +280,7 @@ def save_mps(path: str | Path, tensors: Tensors, bond_qs: BondQs, tol: float = 1
         {
             "format": FORMAT,
             "version": VERSION,
+            "sym": SYM,
             "norb": norb,
             "canonical": meta.get("canonical", "right"),
             "phys_qn": [list(q) for q in QLOC],
@@ -310,6 +313,8 @@ def load_mps(path: str | Path) -> tuple[Tensors, BondQs, dict[str, Any]]:
             raise ValueError(f"load_mps: not a {FORMAT} file (format={head.get('format')!r})")
         if head.get("version") != VERSION:
             raise ValueError(f"load_mps: version {head.get('version')}, this reads {VERSION}")
+        if head.get("sym") != SYM:
+            raise ValueError(f"load_mps: a {head.get('sym')!r} state, this reads {SYM!r}")
         if [tuple(q) for q in head["phys_qn"]] != QLOC:
             raise ValueError(
                 f"load_mps: physical basis {head['phys_qn']} is not this build's "

@@ -505,6 +505,21 @@ int sector_starting(const std::vector<SecRange>& secs, int start, const char* wh
         + ", which starts no sector");
 }
 
+// Site k of `m` from the engine's isometry, its blocks moved; the bonds it names are set, or
+// checked where the neighbour set them.
+void put_site(Mps& m, int k, BlockC&& c) {
+    const bool sys = m.gauge == Gauge::Left;
+    if (c.empty() || c.sysSide != sys)
+        bad(std::string("no ") + (sys ? "system" : "environment") + " isometry at site " + std::to_string(k));
+    std::vector<SecRange>& in = m.bonds[static_cast<std::size_t>(inner_bond(m, k))];
+    std::vector<SecRange>& out = m.bonds[static_cast<std::size_t>(outer_bond(m, k))];
+    if ((!in.empty() && !same_secs(in, c.keptSecs)) || (!out.empty() && !same_secs(out, c.blockSecs)))
+        bad("the chain does not join at site " + std::to_string(k));
+    in = c.keptSecs;
+    out = c.blockSecs;
+    m.sites[static_cast<std::size_t>(k)] = blocks_of(std::move(c));
+}
+
 } // namespace
 
 Mps from_retained(const SessionState& st, const std::vector<int>& order, Part part) {
@@ -542,22 +557,8 @@ Mps from_retained(const SessionState& st, const std::vector<int>& order, Part pa
     const bool sys = gauge == Gauge::Left;
     if (part == Part::State)
         m.centre.push_back({}); // first_site/last_site read whether there is one
-    for (int k = m.first_site(); k <= m.last_site(); ++k) {
-        BlockC c = load(sys, k);
-        if (c.empty() || c.sysSide != sys)
-            bad(std::string("the retained state has no ") + (sys ? "system" : "environment") + " isometry at site "
-                + std::to_string(k));
-        const int ob = outer_bond(m, k), ib = inner_bond(m, k);
-        std::vector<SecRange>& in = m.bonds[static_cast<std::size_t>(ib)];
-        std::vector<SecRange>& out = m.bonds[static_cast<std::size_t>(ob)];
-        if (!in.empty() && !same_secs(in, c.keptSecs))
-            bad("the retained chain does not join at site " + std::to_string(k));
-        if (!out.empty() && !same_secs(out, c.blockSecs))
-            bad("the retained chain does not join at site " + std::to_string(k));
-        in = c.keptSecs;
-        out = c.blockSecs;
-        m.sites[static_cast<std::size_t>(k)] = blocks_of(std::move(c));
-    }
+    for (int k = m.first_site(); k <= m.last_site(); ++k)
+        put_site(m, k, load(sys, k));
     // The chain end: the site basis, possibly behind an SU(2) run's relabelling of it.
     {
         const int edge = sys ? 0 : K - 1; // the edge site
@@ -613,6 +614,17 @@ Mps from_retained(const SessionState& st, const std::vector<int>& order, Part pa
                 || b.m.cols() != rs[static_cast<std::size_t>(b.r)].len)
                 bad("the retained centre has a block that does not fit its sectors");
     }
+    return m;
+}
+
+Mps from_chain(std::vector<BlockC> chain, SymMode sym, Gauge gauge, SZ target, std::vector<int> order) {
+    const int K = static_cast<int>(chain.size());
+    Mps m = make_mps(sym, gauge, K, target, std::move(order));
+    if (K < 4)
+        bad("needs at least 4 orbitals, got " + std::to_string(K));
+    for (int k = m.first_site(); k <= m.last_site(); ++k)
+        put_site(m, k, std::move(chain[static_cast<std::size_t>(k)]));
+    m.bonds[gauge == Gauge::Left ? 0 : static_cast<std::size_t>(K)] = vacuum();
     return m;
 }
 

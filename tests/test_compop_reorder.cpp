@@ -26,6 +26,7 @@
 #include "compop/api/session.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/reorder.hpp"
+#include "compop/store/serialize.hpp"
 #include "test_util.hpp"
 
 using namespace compop;
@@ -226,11 +227,13 @@ void saves(const FCIDUMP& fd, int n_elec, int two_sz) {
     Session a(fd, n_elec, two_sz, opts(ReorderMode::Explicit, order));
     a.compute(kM, kSweeps);
     a.save_isometries(dir.string());
-    std::ifstream h(dir / "chain.txt");
-    std::string line;
-    std::getline(h, line);
-    std::getline(h, line);
-    CHECK(line == "order 3 1 0 2");
+    const ChainManifest m = read_chain_manifest(dir.string());
+    CHECK(m.order == order);
+    std::ifstream h(dir / "manifest");
+    std::string line, last;
+    while (std::getline(h, line))
+        last = line;
+    CHECK(last == "order 3 1 0 2");
     Session wrong(fd, n_elec, two_sz, opts());
     CHECK(throws([&] { wrong.trial_isometries(dir.string(), kM, 2); }, "orbital order"));
     Session right(fd, n_elec, two_sz, opts(ReorderMode::Explicit, order));

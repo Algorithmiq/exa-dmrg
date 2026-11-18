@@ -61,8 +61,8 @@ class CheckpointResume(unittest.TestCase):
         a.set_checkpoint(chain)
         a.compute(M, first)
         a.cleanup()
-        with open(os.path.join(chain, "chain.txt")) as f:
-            self.assertEqual(f.read().split()[3], side)
+        with open(os.path.join(chain, "manifest")) as f:
+            self.assertIn("side " + side, f.read().splitlines())
         b = self.session("b_" + side)
         e, _ = b.trial_isometries(chain, M, TOTAL - first)
         self.assertEqual(b.sweeps_done(), TOTAL - first)
@@ -86,8 +86,8 @@ class CheckpointResume(unittest.TestCase):
         a.set_checkpoint(chain)
         a.compute(M, 6)
         a.cleanup()
-        with open(os.path.join(chain, "chain.txt")) as f:
-            self.assertEqual(f.read().split("\n")[1].split(), ["order", *map(str, order)])
+        with open(os.path.join(chain, "manifest")) as f:
+            self.assertEqual(f.read().splitlines()[-1].split(), ["order", *map(str, order)])
         with self.assertRaisesRegex(RuntimeError, "orbital order"):
             self.session("b_unordered").trial_isometries(chain, M, 2)
         b = self.session("b_reordered", reorder=order)

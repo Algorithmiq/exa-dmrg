@@ -16,8 +16,6 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
-#include <filesystem>
-#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -481,7 +479,8 @@ void Session::save_isometries(const std::string& dir) const {
         throw std::runtime_error("Session: no retained MPS — call compute() first");
     if (compop_mpi().rank != 0)
         return;
-    write_isometry_dir(dir, st_.K, st_.n_elec, st_.two_sz, /*sys=*/false, order_, [this](int k) {
+    const ChainManifest m{SymMode::U1, st_.K, SZ{st_.n_elec, st_.two_sz}, /*sys=*/false, order_};
+    write_isometry_dir(dir, m, [this](int k) {
         return st_.use_ooc ? st_.pager->load_blockc("Ce", k) : st_.CenvBc[static_cast<std::size_t>(k)];
     });
 }
@@ -493,64 +492,45 @@ double Session::trial_isometries(const std::string& dir,
                                  std::vector<double> noise) {
     if (opts_.sym == SymMode::SU2)
         throw std::runtime_error("Session: trial_isometries is not available in SU(2) mode yet");
-    namespace fs = std::filesystem;
     const int K = fd_.norb;
-    std::vector<BlockC> chain;
-    bool sys = false;
+    state::Mps chain;
     agree_on([&] {
         if (n_sweeps < 1)
             throw std::runtime_error("Session: trial_isometries needs n_sweeps >= 1");
         if (!order_fixed_)
             throw std::runtime_error("Session: trial_isometries: the 'fiedler-mi' order is not chosen yet — call "
                                      "resolve_order() first");
-        std::ifstream h(fs::path(dir) / "chain.txt");
-        int k_saved = -1, n_saved = -1, s_saved = 0;
-        if (!(h >> k_saved >> n_saved >> s_saved))
-            throw std::runtime_error("Session: trial_isometries finds no complete save in " + dir);
-        std::string side, sym, tag; // absent in earlier saves: the environment side, U(1), orbital order
-        if (h >> side && side != "env" && side != "sys")
-            throw std::runtime_error("Session: trial_isometries: unknown chain side '" + side + "' in " + dir);
-        sys = side == "sys";
-        if (h >> sym && sym != "u1")
-            throw std::runtime_error("Session: trial_isometries: the save in " + dir + " is a " + sym
-                                     + " chain, this session is U(1)");
-        if (k_saved != K || n_saved != n_elec_ || s_saved != two_sz_)
+        const ChainManifest m = read_chain_manifest(dir);
+        if (m.sym != SymMode::U1)
+            throw std::runtime_error("Session: trial_isometries: the save in " + dir
+                                     + " is an SU(2) chain, this session is U(1)");
+        if (m.norb != K || m.target != SZ{n_elec_, two_sz_})
             throw std::runtime_error("Session: trial_isometries: the save in " + dir + " is for "
-                                     + std::to_string(k_saved) + " orbitals, N = " + std::to_string(n_saved)
-                                     + ", 2Sz = " + std::to_string(s_saved));
+                                     + std::to_string(m.norb) + " orbitals, N = " + std::to_string(m.target.n)
+                                     + ", 2Sz = " + std::to_string(m.target.two_sz));
         // The sites describe the orbitals of the saved order, so the session has to run in it.
-        std::vector<int> saved = site_map_();
-        if (h >> tag) {
-            if (tag != "order")
-                throw std::runtime_error("Session: trial_isometries: unreadable chain.txt in " + dir);
-            for (int& o : saved)
-                if (!(h >> o))
-                    throw std::runtime_error("Session: trial_isometries: unreadable orbital order in " + dir);
-        }
-        if (saved != site_map_()) {
+        if (m.order != site_map_()) {
             std::string s;
-            for (std::size_t i = 0; i < saved.size(); ++i)
-                s += (i ? ", " : "") + std::to_string(saved[i]);
+            for (std::size_t i = 0; i < m.order.size(); ++i)
+                s += (i ? ", " : "") + std::to_string(m.order[i]);
             throw std::runtime_error("Session: trial_isometries: the save in " + dir + " is in the orbital order [" + s
                                      + "], this session in a different one; construct it with reorder=[" + s + "]");
         }
-        chain.assign(static_cast<std::size_t>(K), BlockC());
-        for (int k = 1; k <= K - 2; ++k) {
-            std::ifstream f(fs::path(dir) / ((sys ? "Cs_" : "Ce_") + std::to_string(k) + ".bin"), std::ios::binary);
-            BlockC& c = chain[static_cast<std::size_t>(k)];
-            c = read_isometry_file(f);
-            if (!f || c.empty() || c.sysSide != sys)
-                throw std::runtime_error("Session: trial_isometries cannot read site " + std::to_string(k) + " from "
-                                         + dir);
-        }
+        chain = state::from_chain(read_isometry_dir(dir, m),
+                                  m.sym,
+                                  m.sys ? state::Gauge::Left : state::Gauge::Right,
+                                  m.target,
+                                  order_);
+        state::validate(chain);
     });
     // The side decides the direction of the first half, so every rank must have read the same one.
+    const bool sys = chain.gauge == state::Gauge::Left;
     int sys_all = sys ? 1 : 0, sys_any = sys_all;
     compop_allreduce_min(sys_all);
     compop_allreduce_max(sys_any);
     if (sys_all != sys_any)
         throw std::runtime_error("Session: trial_isometries: the ranks read different chain sides from " + dir);
-    return trial_start_(std::move(chain), sys, max_bond, n_sweeps, e_conv, std::move(noise));
+    return trial_start_(state::to_blockc(chain), sys, max_bond, n_sweeps, e_conv, std::move(noise));
 }
 
 namespace {

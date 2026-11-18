@@ -7,8 +7,11 @@
 #include <istream>
 #include <ostream>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <vector>
+
+#include "compop/core/coupled.hpp" // n_dot_pairs — the slots a mode stores
 
 namespace compop {
 
@@ -20,10 +23,22 @@ namespace {
 // the Abelian mode.
 constexpr std::uint32_t kMagic = 0x51425333;
 
-// "CIS1": the header of a saved isometry file (save_isometries, checkpoints): magic, format version,
-// symmetry mode. Files without it are the earlier headerless U(1) saves and are still read.
+// "CIS1": the header of a saved isometry file: magic, format version, symmetry, side, site.
 constexpr std::uint32_t kIsometryMagic = 0x31534943;
-constexpr std::uint8_t kIsometryVersion = 1;
+constexpr std::uint8_t kIsometryVersion = 2;
+
+// "DBV1": the header of a stored two-site wavefunction: magic, format version, symmetry, slots.
+constexpr std::uint32_t kDotVecMagic = 0x31564244;
+constexpr std::uint8_t kDotVecVersion = 1;
+
+// The first line of a save's manifest.
+constexpr const char* kManifestMagic = "compop-isometries";
+constexpr int kManifestVersion = 2;
+
+// The label family a mode writes: an unrestricted run has the U(1) labels.
+SymMode label_mode(SymMode s) {
+    return s == SymMode::SU2 ? SymMode::SU2 : SymMode::U1;
+}
 
 template <class T>
 void wr(std::ostream& os, const T& v) {
@@ -256,30 +271,42 @@ BlockC read_blockc(std::istream& is) {
     return c;
 }
 
-void write_isometry_file(std::ostream& os, const BlockC& c) {
+void write_isometry_file(std::ostream& os, const BlockC& c, SymMode sym, int site) {
     wr<std::uint32_t>(os, kIsometryMagic);
     wr<std::uint8_t>(os, kIsometryVersion);
-    wr<std::uint8_t>(os, static_cast<std::uint8_t>(sym_mode()));
+    wr<std::uint8_t>(os, static_cast<std::uint8_t>(label_mode(sym)));
+    wr<std::uint8_t>(os, c.sysSide ? 1 : 0);
+    wr<std::int32_t>(os, static_cast<std::int32_t>(site));
     write_blockc(os, c);
 }
-BlockC read_isometry_file(std::istream& is) {
-    const std::streampos start = is.tellg();
-    if (rd<std::uint32_t>(is) != kIsometryMagic) {
-        is.clear();
-        is.seekg(start);
-        if (sym_mode() != SymMode::U1)
-            throw std::runtime_error("read_isometry_file: a headerless isometry file is a U(1) save");
-        return read_blockc(is);
-    }
-    if (rd<std::uint8_t>(is) != kIsometryVersion)
-        throw std::runtime_error("read_isometry_file: unknown format version");
-    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != sym_mode())
+BlockC read_isometry_file(std::istream& is, SymMode sym, bool sys, int site) {
+    if (rd<std::uint32_t>(is) != kIsometryMagic)
+        throw std::runtime_error("read_isometry_file: not an isometry file");
+    const int version = rd<std::uint8_t>(is);
+    if (version != kIsometryVersion)
+        throw std::runtime_error("read_isometry_file: format version " + std::to_string(version) + ", this reads "
+                                 + std::to_string(kIsometryVersion));
+    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != label_mode(sym))
         throw std::runtime_error("read_isometry_file: the file was written in a different symmetry mode");
-    return read_blockc(is);
+    if ((rd<std::uint8_t>(is) != 0) != sys)
+        throw std::runtime_error("read_isometry_file: the file holds the other side's isometry");
+    const int k = rd<std::int32_t>(is);
+    if (k != site)
+        throw std::runtime_error("read_isometry_file: the file holds site " + std::to_string(k) + ", not "
+                                 + std::to_string(site));
+    BlockC c = read_blockc(is);
+    if (!is || c.sysSide != sys)
+        throw std::runtime_error("read_isometry_file: the file is truncated or inconsistent");
+    return c;
 }
 
 void write_dotblockvec(std::ostream& os, const DotBlockVec& v) {
-    for (int cc = 0; cc < 16; ++cc) {
+    const int slots = n_dot_pairs();
+    wr<std::uint32_t>(os, kDotVecMagic);
+    wr<std::uint8_t>(os, kDotVecVersion);
+    wr<std::uint8_t>(os, static_cast<std::uint8_t>(label_mode(sym_mode())));
+    wr<std::uint8_t>(os, static_cast<std::uint8_t>(slots));
+    for (int cc = 0; cc < slots; ++cc) {
         wr<std::int64_t>(os, static_cast<std::int64_t>(v.blk[cc].blocks.size()));
         for (const BlockVec::Blk& b : v.blk[cc].blocks) {
             wr<std::int32_t>(os, static_cast<std::int32_t>(b.r0));
@@ -289,8 +316,18 @@ void write_dotblockvec(std::ostream& os, const DotBlockVec& v) {
     }
 }
 DotBlockVec read_dotblockvec(std::istream& is) {
+    if (rd<std::uint32_t>(is) != kDotVecMagic)
+        throw std::runtime_error("read_dotblockvec: not a wavefunction file");
+    if (rd<std::uint8_t>(is) != kDotVecVersion)
+        throw std::runtime_error("read_dotblockvec: unknown format version");
+    if (static_cast<SymMode>(rd<std::uint8_t>(is)) != label_mode(sym_mode()))
+        throw std::runtime_error("read_dotblockvec: the wavefunction was written in a different symmetry mode");
+    const int slots = rd<std::uint8_t>(is);
+    if (slots != n_dot_pairs())
+        throw std::runtime_error("read_dotblockvec: " + std::to_string(slots) + " dot pairs, this mode has "
+                                 + std::to_string(n_dot_pairs()));
     DotBlockVec v;
-    for (int cc = 0; cc < 16; ++cc) {
+    for (int cc = 0; cc < slots; ++cc) {
         const auto nb = static_cast<std::size_t>(rd<std::int64_t>(is));
         v.blk[cc].blocks.resize(nb);
         for (BlockVec::Blk& b : v.blk[cc].blocks) {
@@ -302,45 +339,101 @@ DotBlockVec read_dotblockvec(std::istream& is) {
     return v;
 }
 
-void write_isometry_dir(const std::string& dir,
-                        int K,
-                        int n_elec,
-                        int two_sz,
-                        bool sys,
-                        const std::vector<int>& order,
-                        const std::function<BlockC(int)>& at) {
+namespace {
+std::string site_file(const ChainManifest& m, int k) {
+    return (m.sys ? "Cs_" : "Ce_") + std::to_string(k) + ".bin";
+}
+} // namespace
+
+void write_isometry_dir(const std::string& dir, const ChainManifest& m, const std::function<BlockC(int)>& at) {
     namespace fs = std::filesystem;
     const fs::path out(dir), tmp(dir + ".new"), old(dir + ".old");
     std::error_code ec;
     fs::remove_all(tmp, ec);
     fs::create_directories(tmp);
-    for (int k = 1; k <= K - 2; ++k) {
+    for (int k = 1; k <= m.norb - 2; ++k) {
         const BlockC bc = at(k);
-        if (bc.empty() || bc.sysSide != sys)
-            throw std::runtime_error(std::string("write_isometry_dir: no ") + (sys ? "system" : "environment")
+        if (bc.empty() || bc.sysSide != m.sys)
+            throw std::runtime_error(std::string("write_isometry_dir: no ") + (m.sys ? "system" : "environment")
                                      + " isometry at site " + std::to_string(k));
-        std::ofstream f(tmp / ((sys ? "Cs_" : "Ce_") + std::to_string(k) + ".bin"), std::ios::binary);
-        write_isometry_file(f, bc);
+        std::ofstream f(tmp / site_file(m, k), std::ios::binary);
+        write_isometry_file(f, bc, m.sym, k);
         if (!f)
             throw std::runtime_error("write_isometry_dir: cannot write site " + std::to_string(k) + " under " + dir);
     }
     {
         // Written last: a directory without it is an interrupted save.
-        std::ofstream h(tmp / "chain.txt");
-        h << K << ' ' << n_elec << ' ' << two_sz << ' ' << (sys ? "sys" : "env") << ' '
-          << (sym_mode() == SymMode::SU2 ? "su2" : "u1") << '\n'
+        std::ofstream h(tmp / "manifest");
+        h << kManifestMagic << ' ' << kManifestVersion << '\n'
+          << "sym " << (label_mode(m.sym) == SymMode::SU2 ? "su2" : "u1") << '\n'
+          << "norb " << m.norb << '\n'
+          << "target " << m.target.n << ' ' << m.target.two_sz << '\n'
+          << "side " << (m.sys ? "sys" : "env") << '\n'
           << "order";
-        for (int k = 0; k < K; ++k)
-            h << ' ' << (order.empty() ? k : order[static_cast<std::size_t>(k)]);
+        for (int k = 0; k < m.norb; ++k)
+            h << ' ' << (m.order.empty() ? k : m.order[static_cast<std::size_t>(k)]);
         h << '\n';
         if (!h)
-            throw std::runtime_error("write_isometry_dir: cannot write " + (tmp / "chain.txt").string());
+            throw std::runtime_error("write_isometry_dir: cannot write " + (tmp / "manifest").string());
     }
     fs::remove_all(old, ec);
     if (fs::exists(out))
         fs::rename(out, old);
     fs::rename(tmp, out);
     fs::remove_all(old, ec);
+}
+
+ChainManifest read_chain_manifest(const std::string& dir) {
+    namespace fs = std::filesystem;
+    std::ifstream h(fs::path(dir) / "manifest");
+    if (!h)
+        throw std::runtime_error("read_chain_manifest: no complete save in " + dir);
+    const auto fail = [&](const std::string& what) {
+        throw std::runtime_error("read_chain_manifest: " + what + " in " + dir);
+    };
+    std::string magic, key, word;
+    int version = 0;
+    if (!(h >> magic >> version) || magic != kManifestMagic)
+        fail("not a compop isometry save");
+    if (version != kManifestVersion)
+        fail("format version " + std::to_string(version) + ", this reads " + std::to_string(kManifestVersion));
+    const auto expect = [&](const char* k) {
+        if (!(h >> key) || key != k)
+            fail(std::string("no '") + k + "' line");
+    };
+    ChainManifest m;
+    expect("sym");
+    if (!(h >> word) || (word != "u1" && word != "su2"))
+        fail("unknown symmetry");
+    m.sym = word == "su2" ? SymMode::SU2 : SymMode::U1;
+    expect("norb");
+    if (!(h >> m.norb) || m.norb < 4)
+        fail("unreadable orbital count");
+    expect("target");
+    if (!(h >> m.target.n >> m.target.two_sz))
+        fail("unreadable target");
+    expect("side");
+    if (!(h >> word) || (word != "env" && word != "sys"))
+        fail("unknown chain side");
+    m.sys = word == "sys";
+    expect("order");
+    m.order.resize(static_cast<std::size_t>(m.norb));
+    for (int& o : m.order)
+        if (!(h >> o))
+            fail("unreadable orbital order");
+    return m;
+}
+
+std::vector<BlockC> read_isometry_dir(const std::string& dir, const ChainManifest& m) {
+    namespace fs = std::filesystem;
+    std::vector<BlockC> chain(static_cast<std::size_t>(m.norb));
+    for (int k = 1; k <= m.norb - 2; ++k) {
+        std::ifstream f(fs::path(dir) / site_file(m, k), std::ios::binary);
+        if (!f)
+            throw std::runtime_error("read_isometry_dir: no site " + std::to_string(k) + " in " + dir);
+        chain[static_cast<std::size_t>(k)] = read_isometry_file(f, m.sym, m.sys, k);
+    }
+    return chain;
 }
 
 } // namespace compop

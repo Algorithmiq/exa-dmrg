@@ -131,6 +131,10 @@ enum class Part { State, Chain };
 // that is not at a chain end, and where an isometry the part needs is missing.
 Mps from_retained(const SessionState& st, const std::vector<int>& order, Part part);
 
+// An isometry chain from the engine's per-site isometries (norb entries, sites 1..K-2 set), their
+// blocks moved. Not validated.
+Mps from_chain(std::vector<BlockC> chain, SymMode sym, Gauge gauge, SZ target, std::vector<int> order);
+
 // The isometry of site k as the engine stores it.
 BlockC site_isometry(const Mps& m, int k);
 // An isometry chain's sites as the engine's per-site isometries (norb entries).
