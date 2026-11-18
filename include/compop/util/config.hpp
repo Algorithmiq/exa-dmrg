@@ -205,6 +205,13 @@ struct Config {
                                             // test/CI knob). Normally auto: on when NCCL or CUDA-aware MPI
                                             // is up. Broadcast with the config — the flag selects between
                                             // two DIFFERENT collective sequences, so ranks must agree.
+    int plan_forecast = 1;    // COMPOP_PLAN_FORECAST: the forecast before the first sweep: 1 = every block
+                              // sector at its full-space dimension, at most max_bond (conservative), 2 = the
+                              // warm-up's sectors scaled to max_bond, 0 = none
+    int plan_strict = -1;     // COMPOP_PLAN_STRICT: a bond no mode fits stops the run: -1 = only where the
+                              // shapes are the sweeps' own (after the first sweep), 1 = also before the
+                              // first sweep, 0 = never (a warning)
+    double plan_safety = 1.0; // COMPOP_PLAN_SAFETY: the forecasts' figures are multiplied by this
 
     // Every field from its environment variable COMPOP_<FIELD> (unset → the default above). The
     // engine itself only reads compop_cfg().

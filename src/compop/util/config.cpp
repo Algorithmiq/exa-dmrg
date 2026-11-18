@@ -69,6 +69,9 @@ const ConfigField kFields[] = {
     {"meas_ab_device", ConfigType::Tristate, offsetof(Config, meas_ab_device)},
     {"device_mpi", ConfigType::Tristate, offsetof(Config, device_mpi)},
     {"s_device_reduce", ConfigType::Bool, offsetof(Config, s_device_reduce)},
+    {"plan_forecast", ConfigType::Int, offsetof(Config, plan_forecast)},
+    {"plan_strict", ConfigType::Tristate, offsetof(Config, plan_strict)},
+    {"plan_safety", ConfigType::Double, offsetof(Config, plan_safety)},
 };
 
 const char* const kOtherEnv[] = {
