@@ -89,7 +89,7 @@ void check_bond(const char* name, const RenormBlock& L, int c1, const RenormBloc
             const double diff = maxdiff(ref, got);
             worst = std::fmax(worst, diff);
             // the production host executor (BLAS, slot-parallel) on the same plan
-            const HostPlanExec hx(d.plan);
+            const HostExecutor hx(d.plan);
             worst = std::fmax(worst, maxdiff(ref, d.plan.psi.unpack(hx.apply(d.plan.psi.pack(psi)))));
             chains += d.plan.red.size();
             if (gpu_available()) {

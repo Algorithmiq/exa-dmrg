@@ -7,7 +7,9 @@
 // The device schedule of each plan (matvec/schedule.hpp) is checked against its definition: per
 // chunk and stage a permutation of the chunk's entries, the runs in ascending key order with the
 // entries of a run sharing the key and in plan order, lanes dealt round-robin and joins at the
-// colour changes; the reductions grouped by σ block in first-occurrence order.
+// colour changes; the reductions grouped by σ block in first-occurrence order. The colours keep
+// their contract (the GEMMs into one U or V slot carry the colours 0, 1, ... in plan order), and the
+// host executor on the HostColour schedule reproduces the matvec.
 //
 // Usage: test_compop_plan_chunks <fcidump>
 
@@ -15,11 +17,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <tuple>
 #include <vector>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/heff/comp.hpp"
+#include "compop/matvec/executor.hpp"
 #include "compop/matvec/schedule.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_util.hpp"
@@ -146,6 +150,51 @@ bool schedule_ok(const GpuCompBsPlan& plan) {
     return ok;
 }
 
+// The colour contract: per chunk, the GEMMs into one slot carry the colours 0, 1, ... in plan
+// order; the HostColour runs hold one colour each, ascending, entries in plan order.
+template <class E, class Slot>
+bool colours_ok(const std::vector<E>& ent,
+                const std::vector<GemmRun>& runs,
+                const std::vector<int>& order,
+                int rlo,
+                int rhi,
+                int elo,
+                int ehi,
+                Slot slot) {
+    bool ok = true;
+    std::map<long, int> next; // slot → its next colour
+    for (int i = elo; i < ehi; ++i)
+        ok = ok && ent[static_cast<std::size_t>(i)].color == next[slot(ent[static_cast<std::size_t>(i)])]++;
+    int seen = 0;
+    for (int r = rlo; r < rhi; ++r) {
+        const GemmRun& run = runs[static_cast<std::size_t>(r)];
+        ok = ok && (r == rlo || runs[static_cast<std::size_t>(r) - 1].color < run.color);
+        for (int q = run.lo; q < run.hi; ++q) {
+            const int i = order[static_cast<std::size_t>(q)];
+            ok = ok && ent[static_cast<std::size_t>(i)].color == run.color;
+            ok = ok && (q == run.lo || order[static_cast<std::size_t>(q) - 1] < i);
+            ++seen;
+        }
+    }
+    return ok && seen == ehi - elo;
+}
+
+bool host_schedule_ok(const GpuCompBsPlan& plan) {
+    const ExecSchedule s = GemmScheduler(ScheduleStrategy::HostColour).schedule(plan);
+    bool ok = s.chunks.size() == plan.chunks.size();
+    for (std::size_t c = 0; ok && c < plan.chunks.size(); ++c) {
+        const GpuCompBsPlan::Chunk& pc = plan.chunks[c];
+        const ExecChunk& ec = s.chunks[c];
+        ok = ok && colours_ok(plan.g1, s.g1, s.g1_order, ec.g1_lo, ec.g1_hi, pc.g1_lo, pc.g1_hi, [](const auto& e) {
+                 return e.u_off;
+             });
+        ok = ok && colours_ok(plan.g2, s.g2, s.g2_order, ec.g2_lo, ec.g2_hi, pc.g2_lo, pc.g2_hi, [](const auto& e) {
+                 return e.v_off;
+             });
+    }
+    return ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -186,7 +235,10 @@ int main(int argc, char** argv) {
                 const GpuCompBsPlan plan = fb.make_gpu_comp_plan_bs();
                 const double d = maxdiff(fb.apply_bs_via_plan(plan, psi).to_dense(4 * fb.ML, 4 * fb.MR), ref);
                 worst = std::max(worst, d);
-                bad_schedules += schedule_ok(plan) ? 0 : 1;
+                bad_schedules += schedule_ok(plan) && host_schedule_ok(plan) ? 0 : 1;
+                const HostExecutor hx(plan);
+                const DotBlockVec hs = plan.psi.unpack(hx.apply(plan.psi.pack(psi)));
+                worst = std::max(worst, maxdiff(hs.to_dense(4 * fb.ML, 4 * fb.MR), ref));
                 // extents: a chunk above the budget must be a single term — recognisable as a chunk
                 // whose entries all come from one term; the plan does not record terms, so the check
                 // is the weaker one that no chunk exceeds the budget by more than the bond's largest

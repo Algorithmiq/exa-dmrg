@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "compop/matvec/plan.hpp"
+#include "compop/matvec/schedule.hpp"
 
 namespace compop {
 
@@ -15,23 +16,19 @@ class GpuBondCtx; // per-bond device-resident operator context (store/residency.
 // executor's reference, and the validation of every plan builder against its matvec.
 std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vector<double>& packed_psi);
 
-// The plan run on the HOST for production: BLAS GEMMs, the entries of a stage grouped by output
-// slot so slots run in parallel and the GEMMs into one slot accumulate in plan order. Built once
-// per bond over a plan whose operands are host-materialized; apply() is the bond's matvec.
-class HostPlanExec {
+// The plan run on the HOST for production: BLAS GEMMs over the HostColour schedule. Per chunk and
+// stage the colours run in order and the entries of one colour in parallel (they write distinct
+// slots); a colour-0 GEMM is the first write of its slot and overwrites it. The reductions run
+// per σ block in parallel, in plan order inside a block. Built once per bond over a plan whose
+// operands are host-materialized; apply() is the bond's matvec.
+class HostExecutor {
 public:
-    explicit HostPlanExec(const GpuCompBsPlan& plan);
+    explicit HostExecutor(const GpuCompBsPlan& plan);
     std::vector<double> apply(const std::vector<double>& packed_psi) const;
 
 private:
     const GpuCompBsPlan& plan_;
-    // per chunk: the stage-1 / stage-2 / reduction entry indices sorted by output slot, and the
-    // [lo, hi) ranges of equal slots
-    struct Stage {
-        std::vector<int> order;
-        std::vector<int> group;
-    };
-    std::vector<Stage> g1_, g2_, red_;
+    ExecSchedule sched_;
 };
 
 // Block-sparse GPU executor: runs a GpuCompBsPlan on the device. The ctor uploads the operator

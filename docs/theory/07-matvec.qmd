@@ -253,6 +253,7 @@ solver's peak.
 | CPU reference matvec | @eq-twostage | `CompBatched::apply_bs` | `src/compop/heff/comp.cpp` |
 | GPU plan | @eq-twostage | `PlanCompiler`, `CompilePolicy`, `U1ChainExpander::expand`, `GpuCompBsPlan`, `OperandResolver`, `plan_budget` | `src/compop/matvec/compiler.cpp`, `src/compop/matvec/expand_u1.cpp`, `src/compop/store/operand.cpp`, `src/compop/matvec/budget.cpp` |
 | GEMM schedule | — | `GemmScheduler`, `ExecSchedule`, `ScheduleStrategy` | `src/compop/matvec/schedule.cpp`, `include/compop/matvec/schedule.hpp` |
+| host plan executor | @eq-twostage | `HostExecutor` (the `HostColour` schedule with BLAS) | `src/compop/matvec/host_exec.cpp` |
 | GPU executor | @eq-twostage | `GpuCompBs` (`pipeline_`, `red_gather_kernel`, `form_grouped_kernel`) | `src/compop/backend/gpu/comp_bs.cu` |
 | plan replay oracle | — | `apply_bs_via_plan`, `PsiLayout::pack` / `unpack`, `replay_plan_host` | `src/compop/heff/comp.cpp`, `src/compop/matvec/psi_layout.cpp`, `src/compop/matvec/host_exec.cpp` |
 | canonical block order | — | `for_each_canonical_block` | `src/compop/matvec/comp_internal.hpp` |

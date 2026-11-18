@@ -747,7 +747,7 @@ SU2SweepResult run_dmrg_su2(const FCIDUMP& fd,
                 CProfScope _t("su2/solve/plan");
                 d = std::make_unique<SU2DevicePlan>(make_plan_su2(h, 0, dist));
             }
-            const HostPlanExec exec(d->plan);
+            const HostExecutor exec(d->plan);
             CProfScope _t("su2/solve/davidson-host");
             e = davidson_ground_bs(
                 [&](const DotBlockVec& v) {

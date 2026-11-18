@@ -1,4 +1,4 @@
-// The host executors of a compiled matvec plan: HostPlanExec (BLAS, production) and
+// The host executors of a compiled matvec plan: HostExecutor (BLAS, production) and
 // replay_plan_host (the plain-loop reference of the device kernels).
 #include <algorithm>
 #include <vector>
@@ -8,52 +8,23 @@
 
 namespace compop {
 
-namespace {
-// Sort a chunk's entries by their output slot and record the equal-slot ranges: the groups are
-// independent (disjoint outputs) and run in parallel, the entries within a group in plan order.
-template <class Slot>
-void group_by_slot(int lo, int hi, Slot slot, std::vector<int>& order, std::vector<int>& group) {
-    order.clear();
-    group.clear();
-    for (int i = lo; i < hi; ++i)
-        order.push_back(i);
-    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return slot(a) < slot(b); });
-    for (std::size_t i = 0; i < order.size();) {
-        std::size_t j = i;
-        while (j < order.size() && slot(order[j]) == slot(order[i]))
-            ++j;
-        group.push_back(static_cast<int>(i));
-        i = j;
-    }
-    group.push_back(static_cast<int>(order.size()));
-}
-} // namespace
+HostExecutor::HostExecutor(const GpuCompBsPlan& plan)
+    : plan_(plan),
+      sched_(GemmScheduler(ScheduleStrategy::HostColour).schedule(plan)) {}
 
-HostPlanExec::HostPlanExec(const GpuCompBsPlan& plan) : plan_(plan) {
-    g1_.resize(plan.chunks.size());
-    g2_.resize(plan.chunks.size());
-    red_.resize(plan.chunks.size());
-    for (std::size_t c = 0; c < plan.chunks.size(); ++c) {
-        const GpuCompBsPlan::Chunk& ck = plan.chunks[c];
-        group_by_slot(ck.g1_lo, ck.g1_hi, [&](int i) { return plan.g1[i].u_off; }, g1_[c].order, g1_[c].group);
-        group_by_slot(ck.g2_lo, ck.g2_hi, [&](int i) { return plan.g2[i].v_off; }, g2_[c].order, g2_[c].group);
-        group_by_slot(ck.red_lo, ck.red_hi, [&](int i) { return plan.red[i].s_off; }, red_[c].order, red_[c].group);
-    }
-}
-
-std::vector<double> HostPlanExec::apply(const std::vector<double>& P) const {
+std::vector<double> HostExecutor::apply(const std::vector<double>& P) const {
     const GpuCompBsPlan& plan = plan_;
     std::vector<double> U(static_cast<std::size_t>(plan.total_U)), V(static_cast<std::size_t>(plan.total_V)),
         S(static_cast<std::size_t>(plan.total_sig), 0.0);
-    for (std::size_t c = 0; c < plan.chunks.size(); ++c) {
-        const GpuCompBsPlan::Chunk& ck = plan.chunks[c];
-        // Stage 1: U[u] = Σ (in slot order) sgn · A(Ψ) · op(B); the first GEMM into a slot overwrites.
-        const Stage& s1 = g1_[c];
-        const int ng1 = static_cast<int>(s1.group.size()) - 1;
+    for (const ExecChunk& ck : sched_.chunks) {
+        // Stage 1: U[u] = Σ (in colour order) sgn · A(Ψ) · op(B).
+        for (int g = ck.g1_lo; g < ck.g1_hi; ++g) {
+            const GemmRun& run = sched_.g1[static_cast<std::size_t>(g)];
+            const double beta = run.color == 0 ? 0.0 : 1.0;
 #pragma omp parallel for schedule(dynamic, 8)
-        for (int g = 0; g < ng1; ++g)
-            for (int q = s1.group[g]; q < s1.group[g + 1]; ++q) {
-                const GpuCompBsPlan::G1& e = plan.g1[s1.order[q]];
+            for (int q = run.lo; q < run.hi; ++q) {
+                const GpuCompBsPlan::G1& e =
+                    plan.g1[static_cast<std::size_t>(sched_.g1_order[static_cast<std::size_t>(q)])];
                 gemm_raw(false,
                          e.transB,
                          e.rows,
@@ -62,46 +33,50 @@ std::vector<double> HostPlanExec::apply(const std::vector<double>& P) const {
                          e.sgn,
                          P.data() + e.a_off,
                          e.a_ld,
-                         plan.ops[e.b_op].host,
+                         plan.ops[static_cast<std::size_t>(e.b_op)].host,
                          e.b_ld,
-                         q == s1.group[g] ? 0.0 : 1.0,
+                         beta,
                          U.data() + e.u_off,
                          e.cols);
             }
+        }
         // Stage 2: V[v] = Σ sgn · op(A) · B, B = U or the packed Ψ.
-        const Stage& s2 = g2_[c];
-        const int ng2 = static_cast<int>(s2.group.size()) - 1;
+        for (int g = ck.g2_lo; g < ck.g2_hi; ++g) {
+            const GemmRun& run = sched_.g2[static_cast<std::size_t>(g)];
+            const double beta = run.color == 0 ? 0.0 : 1.0;
 #pragma omp parallel for schedule(dynamic, 8)
-        for (int g = 0; g < ng2; ++g)
-            for (int q = s2.group[g]; q < s2.group[g + 1]; ++q) {
-                const GpuCompBsPlan::G2& e = plan.g2[s2.order[q]];
+            for (int q = run.lo; q < run.hi; ++q) {
+                const GpuCompBsPlan::G2& e =
+                    plan.g2[static_cast<std::size_t>(sched_.g2_order[static_cast<std::size_t>(q)])];
                 gemm_raw(e.transA,
                          false,
                          e.rows,
                          e.cols,
                          e.k,
                          e.sgn,
-                         plan.ops[e.a_op].host,
+                         plan.ops[static_cast<std::size_t>(e.a_op)].host,
                          e.a_ld,
                          (e.b_psi ? P.data() : U.data()) + e.b_off,
                          e.cols,
-                         q == s2.group[g] ? 0.0 : 1.0,
+                         beta,
                          V.data() + e.v_off,
                          e.cols);
             }
-        // ζ-reduction into σ, grouped by output block.
-        const Stage& sr = red_[c];
-        const int ngr = static_cast<int>(sr.group.size()) - 1;
+        }
+        // ζ-reduction into σ, one σ block per group.
 #pragma omp parallel for schedule(dynamic, 8)
-        for (int g = 0; g < ngr; ++g)
-            for (int q = sr.group[g]; q < sr.group[g + 1]; ++q) {
-                const GpuCompBsPlan::Red& r = plan.red[sr.order[q]];
+        for (int g = ck.red_lo; g < ck.red_hi; ++g) {
+            const ReduceRun& run = sched_.red[static_cast<std::size_t>(g)];
+            for (int q = run.lo; q < run.hi; ++q) {
+                const GpuCompBsPlan::Red& r =
+                    plan.red[static_cast<std::size_t>(sched_.red_order[static_cast<std::size_t>(q)])];
                 const double* src = (r.from_u ? U.data() : V.data()) + r.v_off;
                 double* dst = S.data() + r.s_off;
                 const int n = r.rows * r.cols;
                 for (int i = 0; i < n; ++i)
                     dst[i] += r.zeta * src[i];
             }
+        }
     }
     return S;
 }
