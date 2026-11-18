@@ -70,6 +70,12 @@ def stub_order(args, reorder):
     return [int(i) for i in np.argsort(vecs[:, 1])]
 
 
+def per_site(iso):
+    """An isometry chain as ``[(T, block_qn, kept_qn), ...]`` for sites 1..K-2, ``T[kept, n, block]``."""
+    k_last = int(iso["norb"]) - 2
+    return [(iso["sites"][k], list(iso["bonds"][k + 1]), list(iso["bonds"][k])) for k in range(1, k_last + 1)]
+
+
 class StubDmrg:
     """Enough of `_compop.Dmrg` for `_solve` to complete, recording every call.
 
@@ -104,7 +110,7 @@ class StubDmrg:
         StubDmrg.calls.append(
             {
                 "kind": "trial_mps",
-                "isometries": iso,
+                "isometries": per_site(iso),
                 "max_bond": max_bond,
                 "n_sweeps": n_sweeps,
                 "e_conv": e_conv,
@@ -230,12 +236,12 @@ class CiGuessReachesTheEngine(unittest.TestCase):
                 )
 
     def test_the_trial_is_shaped_the_way_trial_mps_requires(self):
-        """`C` is (4*|block_qn|, |kept_qn|) and adjacent sites name the same basis. The engine
+        """`T` is (|kept_qn|, 4, |block_qn|) and adjacent sites name the same basis. The engine
         re-validates all of this, but a failure there is a raise from C++ with none of the
         Python context that says which guess produced it."""
         iso = self.solve(ci_guess="cisd")["isometries"]
         for k, (C, block_qn, kept_qn) in enumerate(iso):
-            self.assertEqual(C.shape, (4 * len(block_qn), len(kept_qn)), msg=f"site {k}")
+            self.assertEqual(C.shape, (len(kept_qn), 4, len(block_qn)), msg=f"site {k}")
             if k:
                 # Entry k covers site k+1, whose kept basis (orbitals k+1..K-1) is the
                 # previous entry's block basis. The two name the same thing, so a mismatch
@@ -292,6 +298,8 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         full = self.solve(ci_guess=self.dets)["isometries"]
 
         want, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND, max_dets=12)
+
+        want = per_site(want)
         got = self.solve(ci_guess=self.dets, ci_guess_max_dets=12)["isometries"]
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):
             np.testing.assert_allclose(
@@ -306,6 +314,7 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         want_tol, _ = ci_to_mps.dets_to_isometries(
             ci_to_mps.ci_to_dets(self.civec, self.norb, self.nelec, tol=cut), self.norb, Dmax=TRIAL_BOND, min_coeff=cut
         )
+        want_tol = per_site(want_tol)
         lean = self.solve(ci_guess=self.civec, ci_guess_tol=cut)["isometries"]
         self.assertEqual(shapes(lean), shapes(want_tol), "ci_guess_tol did not reach the conversion")
         self.assertNotEqual(
@@ -447,7 +456,10 @@ class CiGuessReachesTheEngine(unittest.TestCase):
         self.assertIsNotNone(order, 'reorder="fiedler" did not produce a permutation')
 
         want, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND, order=order)
+
+        want = per_site(want)
         plain, _ = ci_to_mps.dets_to_isometries(self.dets, self.norb, Dmax=TRIAL_BOND)
+        plain = per_site(plain)
         got = call["isometries"]
 
         for k, ((Ca, _, _), (Cb, _, _)) in enumerate(zip(want, got)):

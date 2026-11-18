@@ -9,7 +9,7 @@ One pipeline: every step moves a wavefunction to the format the next one takes.
       -> `reorder_dets`                      permute into site order, with the fermionic sign
       -> `ci_encoding`                       occupation-number form + the paper's Eq. (13) phase
       -> `dets_to_mps`                       per-sector SVD sweep (Li 2021 §2.2)
-      -> `mps_env_isometries`                the layout `CenvBc` stores
+      -> `mps_env_isometries`                the isometry chain `Dmrg.trial_mps` takes
       -> `Dmrg.trial_mps`
 
 `dets_to_isometries` is that whole tail in one call. The determinant list is the interchange format
@@ -46,7 +46,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Sequence
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -78,7 +78,7 @@ QN = tuple[int, int]  # (N, 2Sz)
 DetList = list[tuple[tuple[int, int], float]]  # [((alpha_str, beta_str), coeff), ...]
 OccForm = tuple[np.ndarray, np.ndarray]  # (occ (ndet, ncas) uint8, coeff (ndet,) float)
 Dets = DetList | OccForm
-Isometries = list[tuple[np.ndarray, list[QN], list[QN]]]  # [(CenvBc[k], block_qs, kept_qs), ...]
+Isometries = dict[str, Any]  # an isometry chain: a state dict (`Dmrg.trial_mps`) without a centre
 
 QLOC = [(0, 0), (1, 1), (1, -1), (2, 0)]  # 0, a, b, 2  ->  (dN, d2Sz)
 _QN = np.array(QLOC, dtype=np.int64)
@@ -670,44 +670,58 @@ def mps_to_fcivec(tensors: list[np.ndarray], norb: int, nelec: tuple[int, int]) 
     return vec
 
 
-def mps_env_isometries(tensors: list[np.ndarray], bond_qs: list[list[QN]]) -> Isometries:
-    """A right-canonical MPS -> the dense truncation matrices the engine's env side stores.
+def mps_env_isometries(tensors: list[np.ndarray | None], bond_qs: list[list[QN] | None]) -> Isometries:
+    """A right-canonical MPS -> the isometry chain `Dmrg.trial_mps` takes, sites 1..K-2.
 
-    ``CenvBc[k]`` (``blockc_from_dense(..., sysSide=false)``) wants a (4*blockDim x keptDim)
-    matrix whose row index is ``c*blockDim + r`` -- dot index major, block index minor -- over the
-    basis of orbitals k+1..K-1, with columns the kept basis of orbitals k..K-1. That is exactly
-    Eq. (11) transposed, ``C[n*Dr + r, l] = T[l, n, r]``, which is why no re-canonicalization
-    step is needed once it is built right-canonical.
+    The engine's state dict in its dense layout: the site tensors ``T[l, n, r]`` of sites
+    1..K-2 and the label of every state of bonds 1..K, each bond labelled by the charge of the
+    orbitals to its right -- this module's convention, and the right gauge's. The engine cuts the
+    blocks out of the tensors and checks them (``state::from_dense``).
 
-    Only k = 1..K-2 is returned: the warm-up loop runs ``for k = K-2 down to 1``, site K-1 being
-    the untruncated ``init_renorm_block`` edge and site 0 never a block.
+    Only k = 1..K-2 is taken: the warm-up runs ``for k = K-2 down to 1``, site K-1 being the
+    untruncated ``init_renorm_block`` edge and site 0 never a block. That edge is all 4 states of
+    one orbital in kSiteQN order, so bond K-1 has to be exactly that basis. A CI vector that never
+    populates some occupation of the final orbital gives a shorter bond; `_pad_to_init_block`
+    puts the missing states back as zero entries.
 
-    The last block is that edge, so it has to be all 4 states of one orbital in kSiteQN order. A
-    CI vector that never populates some occupation of the final orbital gives a shorter bond;
-    `_pad_to_init_block` puts the missing states back as zero rows.
-
-    Returns a list of ``(C, block_qs, kept_qs)`` for k = 1..K-2, in that order.
+    ``target`` is ``(n_elec, 2Sz)`` when bond 0 records it, else None.
     """
     K = len(tensors)
     if len(bond_qs) != K + 1:
         raise ValueError(f"mps_env_isometries: expected {K + 1} bonds, got {len(bond_qs)}")
-    out = []
+    sites: list[np.ndarray | None] = [None] * K
+    bonds: list[list[QN] | None] = [None] * (K + 1)
     for k in range(1, K - 1):
-        Dl, _, Dr = tensors[k].shape
-        C = np.ascontiguousarray(np.transpose(tensors[k], (1, 2, 0)).reshape(4 * Dr, Dl))
-        block_qs = [tuple(q) for q in bond_qs[k + 1]]
-        if k == K - 2 and block_qs != QLOC:
-            C, block_qs = _pad_to_init_block(C, block_qs), list(QLOC)
-        out.append((C, list(block_qs), list(bond_qs[k])))
-    return out
+        t = tensors[k]
+        if t is None:
+            raise ValueError(f"mps_env_isometries: site {k} is absent; a trial start is sites 1..{K - 2}")
+        sites[k] = np.ascontiguousarray(t, dtype=np.float64)
+        bonds[k] = [(int(n), int(s)) for n, s in bond_qs[k]]
+    last = [(int(n), int(s)) for n, s in bond_qs[K - 1]]
+    if last != QLOC:
+        sites[K - 2] = _pad_to_init_block(sites[K - 2], last)
+        last = list(QLOC)
+    bonds[K - 1] = last
+    bonds[K] = [(0, 0)]
+    head = bond_qs[0]
+    return {
+        "layout": "dense",
+        "sym": "u1",
+        "norb": K,
+        "target": tuple(head[0]) if head is not None and len(head) == 1 else None,
+        "gauge": "right",
+        "order": None,
+        "bonds": bonds,
+        "sites": sites,
+        "centre": None,
+    }
 
 
-def _pad_to_init_block(C: np.ndarray, block_qs: list[QN]) -> np.ndarray:
-    """(4*len(block_qs) x keptDim) -> (4*4 x keptDim) on `init_renorm_block`'s 4-state basis.
+def _pad_to_init_block(t: np.ndarray, block_qs: list[QN]) -> np.ndarray:
+    """``T[l, n, r]`` over ``block_qs`` -> over `init_renorm_block`'s 4-state basis.
 
-    The row index is ``n*blockDim + r``, so each dot index n owns a contiguous run and a block
-    state only moves within it. The states the CI vector never populated carry no weight and go
-    in as zero rows, which leave ``C.T @ C`` untouched -- so the isometry survives the padding.
+    Each right state only moves to its slot in the 4-state basis. The states the CI vector never
+    populated carry no weight and go in as zeros, which leave the isometry untouched.
     """
     unknown = [q for q in block_qs if q not in QLOC]
     if unknown:
@@ -715,12 +729,9 @@ def _pad_to_init_block(C: np.ndarray, block_qs: list[QN]) -> np.ndarray:
             f"mps_env_isometries: last bond carries {unknown}, which are not states "
             f"of a single orbital; expected a subset of {QLOC} in kSiteQN order."
         )
-    Dr, nq = len(block_qs), len(QLOC)
-    out = np.zeros((4 * nq, C.shape[1]), dtype=C.dtype)
+    out = np.zeros((t.shape[0], t.shape[1], len(QLOC)), dtype=t.dtype)
     for r, q in enumerate(block_qs):
-        rp = QLOC.index(q)
-        for n in range(4):
-            out[n * nq + rp] = C[n * Dr + r]
+        out[:, :, QLOC.index(q)] = t[:, :, r]
     return np.ascontiguousarray(out)
 
 
@@ -947,8 +958,8 @@ def dets_to_isometries(
     """A determinant list -> the isometries `Dmrg.trial_mps` takes. Either encoding (`as_dets`).
 
     The whole conversion in one call: the coefficient cuts (`as_dets`), the paper's Eq. (13)
-    phase (`ci_encoding`), the per-sector SVD sweep (`dets_to_mps`), and the isometry layout the
-    engine's environment side stores (`mps_env_isometries`). Returns
+    phase (`ci_encoding`), the per-sector SVD sweep (`dets_to_mps`), and the isometry chain the
+    engine takes (`mps_env_isometries`). Returns
     ``(iso, discarded_weight)``.
 
     ``order`` permutes the determinants into site order first, with the fermionic sign -- pass
@@ -964,7 +975,10 @@ def dets_to_isometries(
         dets = reorder_dets(dets, order)
     occ, vals = ci_encoding(dets, ncas)
     tensors, bond_qs, disc = dets_to_mps(occ, vals, ncas, Dmax=Dmax, tol=tol)
-    return mps_env_isometries(tensors, bond_qs), disc
+    iso = mps_env_isometries(tensors, bond_qs)
+    if order is not None:
+        iso["order"] = [int(i) for i in order]
+    return iso, disc
 
 
 if __name__ == "__main__":
@@ -1002,7 +1016,7 @@ if __name__ == "__main__":
     print("right-canonical error per site:", mps_canonical_error(tensors, "right"))  # noqa: T201
 
     iso, disc = dets_to_isometries(dets, norb, Dmax=16)
-    print("isometry (CenvBc[1..K-2]) shapes:", [C.shape for C, _, _ in iso])  # noqa: T201
+    print("isometry chain (sites 1..K-2) shapes:", [t.shape for t in iso["sites"] if t is not None])  # noqa: T201
 
     # And the reordering sign, which is the other convention that fails silently: permuting the
     # determinants and permuting them back has to return the input exactly.

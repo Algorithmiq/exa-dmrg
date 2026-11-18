@@ -1,6 +1,6 @@
 // ⟨a|b⟩ of two MPS, in the engine's own block-sparse form: the isometries (BlockC) and the
 // two-site centre Ψ, never densified. Each side is a session's retained state, read in place
-// (through the pager under OOC), or a state from outside in export_state()'s form.
+// (through the pager under OOC), or a state::Mps.
 //
 // Both are read left to right as one block-sparse tensor per site, every bond labelled by the
 // charge to its LEFT. The engine's env bases carry the charge to the right, so they are relabelled
@@ -21,7 +21,9 @@
 
 namespace compop {
 
-struct MpsState;
+namespace state {
+struct Mps;
+}
 
 // One block of a site tensor T[l, n, r]: the left sector (charge ql) to the right sector
 // (charge qr = ql + q(n)) for local state n. `data` is row-major rows × cols, or cols × rows when
@@ -40,18 +42,16 @@ struct OverlapSite {
     std::shared_ptr<const BlockC> hold;
 };
 
-// An MPS as the overlap reads it. Built by Session::chain() over a retained state, or by
-// from_state() over one from outside. Only valid while what it reads is.
+// An MPS as the overlap reads it. Built by Session::chain() over a retained state, or over a
+// state::Mps with a centre (state::to_chain). Only valid while what it reads is.
 class MpsChain {
 public:
     int norb() const { return K_; }
     SZ target() const { return target_; }
     void site(int k, OverlapSite& out) const;
 
-    // A state in export_state()'s form, copied into block-sparse storage. Checked first: shapes,
-    // the bases agreeing where two sites name the same one, sector order, and every entry
-    // outside its sector within `tol`, since the block-sparse copy would drop it silently.
-    static MpsChain from_state(const MpsState& s, double tol = 1e-10);
+    // Over a U(1) state::Mps with a centre, read in place; the chain shares its ownership.
+    explicit MpsChain(std::shared_ptr<const state::Mps> m);
 
     // Over a retained state's pieces (Session::chain). `iso(k)` returns site k's isometry of
     // the fresh side.
@@ -62,8 +62,8 @@ public:
              std::function<std::shared_ptr<const BlockC>(int)> iso);
 
 private:
-    MpsChain() = default;
     void centre_secs();
+    void mps_site(int k, OverlapSite& out) const;
 
     int K_ = 0;
     SZ target_;
@@ -71,8 +71,7 @@ private:
     const DotBlockVec* psi_ = nullptr;
     std::vector<SecRange> far_; // Ψ's other basis: the env one at bond 2, or the sys one at bond K-2
     std::function<std::shared_ptr<const BlockC>(int)> iso_;
-    std::shared_ptr<const DotBlockVec> own_psi_;
-    std::shared_ptr<const std::vector<BlockC>> own_iso_;
+    std::shared_ptr<const state::Mps> mps_;
 };
 
 // ⟨a|b⟩. On the device when `gpu` is set and one is present, else with host BLAS. Throws on

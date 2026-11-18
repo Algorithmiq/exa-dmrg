@@ -6,9 +6,10 @@ the charge-allowed blocks plus the bond quantum-number tables, a small fraction 
 elements.
 
 Site tensors are ``T[l, n, r]`` -- left bond, physical, right bond -- which is what
-`state.ci.dets_to_mps` returns. The engine's environment isometries (`Dmrg.export_isometries`) are the
-same data transposed, ``C[n*Dr + r, l] = T[l, n, r]``; `isometries_to_tensors` and `tensors_to_isometries`
-convert both ways.
+`state.ci.dets_to_mps` returns. The engine exchanges an MPS as a state dict: its own block layout
+(`Dmrg.export_isometries`, `Dmrg.export_state`) or the dense layout of these tensors
+(`state.ci.mps_env_isometries`); `isometries_to_tensors`, `state_tensors` and
+`tensors_to_isometries` convert.
 
 `Dmrg.export_isometries` covers sites 1..K-2 only (site 0 is never a block, site K-1 is the
 untruncated `init_renorm_block` edge), so its file is partial: a trial start, not a state you can
@@ -49,6 +50,7 @@ __all__ = [
     "save_isometries",
     "save_mps",
     "sparsity",
+    "state_tensors",
     "tensors_to_isometries",
 ]
 
@@ -99,29 +101,104 @@ def sparsity(tensors: Tensors, bond_qs: BondQs) -> tuple[int, int]:
     return blk, dense
 
 
-# -------------------------------------------------------------- engine isometries <-> site tensors
+# ------------------------------------------------------------------- state dicts <-> site tensors
+
+
+def _expand(table: list[Any]) -> list[QN]:
+    """The label of every state of a bond: a sector table ``[(N, 2Sz, len), ...]`` expanded."""
+    out: list[QN] = []
+    for n, s, length in table:
+        out.extend([(int(n), int(s))] * int(length))
+    return out
+
+
+def _starts(table: list[Any]) -> list[int]:
+    """Where each sector of a sector table starts."""
+    out, at = [], 0
+    for _, _, length in table:
+        out.append(at)
+        at += int(length)
+    return out
+
+
+def state_tensors(state: dict[str, Any], owned: bool = False) -> tuple[Tensors, BondQs, Tensors]:
+    """A state dict -> site tensors, bond tables and the centre, bonds labelled by the charge to the right.
+
+    Reads both layouts. The block layout's bonds are labelled by the part of the chain they span,
+    so in the left gauge the bonds left of the centre are relabelled ``target - q``. Returns
+    ``(tensors, bond_qs, centre)``: ``tensors`` holds the isometry sites (None elsewhere),
+    ``centre`` is ``[Psi]`` with ``Psi[l, c1, c2, r]``, or ``[]`` for an isometry chain. With
+    ``owned`` the dict's blocks are dropped as they are read, so no block is held twice.
+    """
+    norb = int(state["norb"])
+    sites, bonds = state["sites"], state["bonds"]
+    if len(sites) != norb or len(bonds) != norb + 1:
+        raise ValueError(f"state_tensors: expected {norb} sites and {norb + 1} bonds")
+    if state.get("layout", "blocks") == "dense":
+        tensors = [None if t is None else np.ascontiguousarray(t, dtype=np.float64) for t in sites]
+        bond_qs = [None if b is None else [(int(n), int(s)) for n, s in b] for b in bonds]
+        centre = state.get("centre")
+        return tensors, bond_qs, [] if centre is None else [np.asarray(centre, dtype=np.float64)]
+    left = state.get("gauge", "right") == "left"
+    target = state.get("target")
+    qtot = None if target is None else (int(target[0]), int(target[1]))
+    labels = [None if b is None else _expand(b) for b in bonds]
+    starts = [None if b is None else _starts(b) for b in bonds]
+    tensors: Tensors = [None] * norb
+    for k in range(norb):
+        blocks = sites[k]
+        if blocks is None:
+            continue
+        lb, rb = k, k + 1
+        t = np.zeros((len(labels[lb]), 4, len(labels[rb])))
+        for n, block, kept, m in blocks:
+            # left gauge: block rows on the left; right gauge: the block is (right x left)
+            ob, ib = (lb, rb) if left else (rb, lb)
+            o0, i0 = starts[ob][block], starts[ib][kept]
+            m = np.asarray(m)
+            if left:
+                t[o0 : o0 + m.shape[0], n, i0 : i0 + m.shape[1]] = m
+            else:
+                t[i0 : i0 + m.shape[1], n, o0 : o0 + m.shape[0]] = m.T
+        tensors[k] = t
+        if owned:
+            sites[k] = None
+    centre: Tensors = []
+    if state.get("centre"):
+        cb = norb - 2 if left else 0
+        psi = np.zeros((len(labels[cb]), 4, 4, len(labels[cb + 2])))
+        for blk in state["centre"]:
+            ls, c1, c2, rs, m = blk[0], blk[1], blk[2], blk[3], np.asarray(blk[-1])
+            l0, r0 = starts[cb][ls], starts[cb + 2][rs]
+            psi[l0 : l0 + m.shape[0], c1, c2, r0 : r0 + m.shape[1]] = m
+        centre = [psi]
+        if owned:
+            state["centre"] = []
+    bond_qs: BondQs = list(labels)
+    if (left or centre) and qtot is None:
+        raise ValueError("state_tensors: the state has no target to relabel its bonds by")
+    for b, q in enumerate(bond_qs):
+        if q is None:
+            continue
+        if left and not (centre and b == norb):  # labelled by the orbitals to the left
+            bond_qs[b] = [(qtot[0] - n, qtot[1] - s) for n, s in q]
+        elif not left and centre and b == 0:  # the vacuum left of the centre
+            bond_qs[b] = [qtot]
+    return tensors, bond_qs, centre
 
 
 def isometries_to_tensors(iso: Isometries, norb: int) -> tuple[Tensors, BondQs]:
-    """`Dmrg.export_isometries()`'s triples -> site tensors + bond tables.
+    """An isometry chain (`Dmrg.export_isometries()`, `state.ci.mps_env_isometries`) -> site tensors + bond tables.
 
-    The inverse transpose of `state.ci.mps_env_isometries`. Returns ``(tensors, bond_qs)`` with
-    ``None`` where they carry nothing -- sites 0 and K-1, bonds 0 and K.
+    Returns ``(tensors, bond_qs)`` with ``None`` where they carry nothing -- sites 0 and K-1, bond 0.
     """
-    tensors = [None] * norb
-    bond_qs = [None] * (norb + 1)
-    for i, (c, block_qn, kept_qn) in enumerate(iso):
-        k = i + 1  # they start at site 1
-        dr, dl = len(block_qn), len(kept_qn)
-        c = np.ascontiguousarray(c, dtype=np.float64)
-        if c.shape != (4 * dr, dl):
-            raise ValueError(
-                f"isometries_to_tensors: site {k} has C {c.shape}, expected "
-                f"{(4 * dr, dl)} from |block_qn|={dr}, |kept_qn|={dl}"
-            )
-        tensors[k] = np.ascontiguousarray(c.reshape(4, dr, dl).transpose(2, 0, 1))
-        bond_qs[k] = [(int(n), int(s)) for n, s in kept_qn]
-        bond_qs[k + 1] = [(int(n), int(s)) for n, s in block_qn]
+    if not isinstance(iso, dict):
+        raise TypeError("isometries_to_tensors: expected an isometry chain (a state dict), got " + type(iso).__name__)
+    if int(iso["norb"]) != norb:
+        raise ValueError(f"isometries_to_tensors: the chain spans {iso['norb']} orbitals, not {norb}")
+    if iso.get("centre"):
+        raise ValueError("isometries_to_tensors: this is a state with a centre, not an isometry chain")
+    tensors, bond_qs, _ = state_tensors(iso)
     return tensors, bond_qs
 
 
@@ -143,7 +220,7 @@ def check_shapes(tensors: Tensors, bond_qs: BondQs) -> list[int]:
 
 
 def tensors_to_isometries(tensors: Tensors, bond_qs: BondQs) -> Isometries:
-    """Site tensors -> the triples `Dmrg.trial_mps` takes.
+    """Site tensors -> the isometry chain `Dmrg.trial_mps` takes.
 
     Needs sites 1..K-2 and bonds 1..K-1, which is exactly what an export holds, so a
     partial one converts too -- and gets `mps_env_isometries`'s check that the last bond is
@@ -267,7 +344,7 @@ def load_mps(path: str | Path) -> tuple[Tensors, BondQs, dict[str, Any]]:
 
 
 def save_isometries(path: str | Path, iso: Isometries, norb: int, **meta: Any) -> dict[str, Any]:
-    """`Dmrg.export_isometries()`'s output to a file.
+    """An isometry chain (`Dmrg.export_isometries()`'s output) to a file.
 
     Partial by construction -- an export has no site 0, no site K-1 and no centre.
     """
@@ -276,7 +353,7 @@ def save_isometries(path: str | Path, iso: Isometries, norb: int, **meta: Any) -
 
 
 def load_isometries(path: str | Path) -> tuple[Isometries, dict[str, Any]]:
-    """Read a file back as `Dmrg.trial_mps`'s triples. Returns ``(iso, meta)``.
+    """Read a file back as `Dmrg.trial_mps`'s isometry chain. Returns ``(iso, meta)``.
 
     Works on a complete file and on a partial one, since a trial start only needs sites 1..K-2.
     """

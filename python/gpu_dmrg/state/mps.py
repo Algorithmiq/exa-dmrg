@@ -7,12 +7,12 @@ owns the file, `state.ci` owns the CI conversion, and this is the interface over
 
     Mps.from_ci(dets, norb)              a determinant list (`state.ci.cisd_dets`, an SCI code)
     Mps.from_engine(drv)                 the engine's retained state, centre included
-    Mps.from_isometries(iso, norb)       `Dmrg.export_isometries()`'s triples: a basis, not a state
+    Mps.from_isometries(iso, norb)       `Dmrg.export_isometries()`'s chain: a basis, not a state
     Mps.load(path)                       a file
 
-    mps.isometries()                     the triples `Dmrg.trial_mps` takes
+    mps.isometries()                     the isometry chain `Dmrg.trial_mps` takes
     mps.overlap(other)                   <mps|other> in the engine; other an Mps or a Dmrg
-    mps.export_state()                   the engine's state form, for `Dmrg.overlap`
+    mps.export_state()                   the state dict `Dmrg.overlap` takes
     mps.save(path)                       the block-sparse file
     mps.to_fcivec()                      a PySCF FCI-shaped array, size permitting
     mps.amplitude(occ)                   one coefficient
@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -64,13 +64,10 @@ ENGINE = "engine"
 """`Dmrg.export_state()` through `Mps.from_engine`: the centre travels with it, so it measures."""
 
 # Where the centre comes from, since that is the difference between the two engine origins.
-# `Session::export_isometries` returns `st_.CenvBc[k]` for k = 1..K-2, which is a basis;
-# `Session::export_state` (src/compop/api/session.cpp) adds `st_.psi0` — the retained two-site
-# centre — plus the basis its indices live in, and says which side the last sweep half left
-# fresh. `from_engine` takes that side, re-gauging it when it is the system one.
-#
-# The `center` slot `mps_io` reserves stays unused: a canonicalized state carries its weight in
-# site 0, so the file is an ordinary complete MPS and the format needs no version bump.
+# `Dmrg.export_isometries` returns the environment isometries of sites 1..K-2, which is a basis;
+# `Dmrg.export_state` adds the retained two-site centre and says, by its gauge, which side the
+# last sweep half left fresh. `from_engine` takes that side, re-gauging it when it is the system
+# one. A canonicalized state carries its weight in site 0, so its file is an ordinary complete MPS.
 
 _FCI_DIM_CAP = 100_000
 """The most (alpha, beta) string pairs `to_fcivec` builds by default; it walks the chain once per
@@ -206,7 +203,7 @@ class Mps:
 
     @classmethod
     def from_isometries(cls, iso: Isometries, norb: int, **meta: Any) -> Mps:
-        """From `Dmrg.export_isometries()`'s ``(C, block_qn, kept_qn)`` triples: a basis.
+        """From an isometry chain, `Dmrg.export_isometries()`'s or `isometries()`'s: a basis.
 
         Sites 1..K-2, right-canonical isometries, no centre and no edges. ``origin`` is
         ``ENGINE_ENV``, so `to_fcivec`/`amplitude` refuse it; `from_engine` off
@@ -218,12 +215,18 @@ class Mps:
         `export_state()` exports its own isometries -- sites bond+2..K-2, the ones the centre does
         not cover -- rather than reusing these.
 
-        Pass ``n_elec=``/``two_sz=`` if you want the file to record them (a partial MPS cannot
-        read them off bond 0). ``origin=ENGINE`` is accepted for one you have completed yourself,
-        which is a promise this cannot check.
+        The chain's target and order are recorded when it carries them; pass ``n_elec=``/
+        ``two_sz=`` otherwise if the file should record them. ``origin=ENGINE`` is accepted for one
+        you have completed yourself, which is a promise this cannot check.
         """
         tensors, bond_qs = mps_io.isometries_to_tensors(iso, norb)
         meta.setdefault("origin", ENGINE_ENV)
+        target = iso.get("target")
+        if target is not None:
+            meta.setdefault("n_elec", int(target[0]))
+            meta.setdefault("two_sz", int(target[1]))
+        if iso.get("order") is not None:
+            meta.setdefault("order", [int(i) for i in iso["order"]])
         return cls(tensors, bond_qs, **meta)
 
     @classmethod
@@ -237,15 +240,16 @@ class Mps:
         A reordered run's ``order`` and ``reorder`` are recorded in ``meta``.
         Two shapes arrive, decided by the parity of the sweep count:
 
-          * a backward-ending half leaves the centre at bond 0 and the env side fresh, which is
-            already right-canonical -- only sites 0 and 1 come out of the centre.
-          * a forward-ending half leaves the centre at bond K-2 and the sys side fresh, which is
-            left-canonical: the same state in the wrong gauge, so `ci_to_mps.right_canonicalize`
-            sweeps it back.
+          * a backward-ending half leaves the centre at bond 0 and the env side fresh (gauge
+            ``'right'``), which is already right-canonical -- only sites 0 and 1 come out of the
+            centre.
+          * a forward-ending half leaves the centre at bond K-2 and the sys side fresh (gauge
+            ``'left'``), which is left-canonical: the same state in the wrong gauge, so
+            `ci_to_mps.right_canonicalize` sweeps it back.
 
         ``meta['regauged']`` records which case it was, ``meta['gauge_dropped']`` the weight the
-        re-gauge threw away (roundoff for a consistent state) -- that number is what says the isometries had the ranks
-        their bond tables claimed.
+        re-gauge threw away (roundoff for a consistent state) -- that number is what says the
+        isometries had the ranks their bond tables claimed.
 
         The bond widths depend on the parity; the state does not. A decimation keeps
         ``min(4M, max_bond)`` states whether or not the last of them carry weight, so a
@@ -259,94 +263,28 @@ class Mps:
         owned = not isinstance(state, dict)
         if owned:
             state = state.export_state()  # a session; anything else raises here, naming the call
+        if state.get("sym", "u1") != "u1":
+            raise ValueError(f"from_engine: a {state['sym']} state; the engine exports SU(2) through its U(1) view")
+        if not state.get("centre"):
+            raise ValueError("from_engine: the state has no centre; Mps.from_isometries reads an isometry chain")
         norb = int(state["norb"])
-        bond = int(state["center_bond"])
-        sys_fresh = bool(state["sys_fresh"])
         qtot = (int(state["target"][0]), int(state["target"][1]))
-        psi = np.asarray(state["psi"], dtype=np.float64)
-        l_qn = [(int(n), int(s)) for n, s in state["l_qn"]]
-        r_qn = [(int(n), int(s)) for n, s in state["r_qn"]]
-        ml, mr = len(l_qn), len(r_qn)
-        if psi.shape != (4 * ml, 4 * mr):
-            raise ValueError(
-                f"from_engine: psi is {psi.shape}, expected {(4 * ml, 4 * mr)} from |l_qn|={ml}, |r_qn|={mr}"
-            )
-
-        tensors = [None] * norb
-        bond_qs = [None] * (norb + 1)
+        left = state.get("gauge", "right") == "left"
+        # Each block is dropped from an export this call made as soon as it is read, so no block
+        # stays alive next to the site tensor built from it.
+        tensors, bond_qs, (psi,) = mps_io.state_tensors(state, owned=owned)
         edge = np.eye(4)
-
-        def agree(what: str, have: Sequence[Sequence[int]], want: Sequence[QN]) -> None:
-            """The engine names some bases twice, and where it does they have to match.
-
-            A bond table that disagrees is a convention error, and those do not crash, they
-            misprice a basis.
-            """
-            have = [(int(n), int(s)) for n, s in have]
-            if have != list(want):
-                raise ValueError(f"from_engine: {what} is {have}, but the rest of the state says {list(want)}")
-
-        def isometries() -> Iterator[tuple[Any, ...]]:
-            """The export's isometries, one at a time.
-
-            An export this call made is emptied as it is read, so no dense C stays alive next to
-            the site tensor built from it.
-            """
-            isos = state["isometries"]
-            for i, item in enumerate(isos):
-                if owned:
-                    isos[i] = None
-                yield item
-
-        # Bond tables here are the charge of the part to the right of the bond, which is what
-        # `ci_to_mps` and the env isometries use. The engine's system bases are labelled by the charge
-        # to the left, so those get subtracted from the total on the way in.
-        right = [(qtot[0] - n, qtot[1] - s) for n, s in ci_to_mps.QLOC]
-        bond_qs[0] = [qtot]
-        bond_qs[norb] = [(0, 0)]
-
-        if sys_fresh:
-            # A[0..bond-1] then the centre over sites bond, bond+1 = norb-1.
-            tensors[0] = edge.reshape(1, 4, 4)  # vacuum (x) orbital 0, never decimated
-            bond_qs[1] = right
-            for site, c, block_qn, kept_qn in isometries():
-                site = int(site)
-                db, dk = len(block_qn), len(kept_qn)
-                c = np.ascontiguousarray(c, dtype=np.float64)
-                if c.shape != (4 * db, dk):
-                    raise ValueError(f"from_engine: sys site {site} has C {c.shape}, expected {(4 * db, dk)}")
-                tensors[site] = c.reshape(db, 4, dk)  # sys rows are l*4 + n, so this is T[l,n,r]
-                if site == 1:
-                    agree("the sys isometries' first block basis", block_qn, ci_to_mps.QLOC)
-                bond_qs[site + 1] = [(qtot[0] - n, qtot[1] - s) for n, s in kept_qn]
-            agree("the centre's left basis", l_qn, [(qtot[0] - n, qtot[1] - s) for n, s in bond_qs[bond]])
-            tensors[bond] = psi.reshape(ml, 4, 4)  # mr == 1: col = c2
-            tensors[bond + 1] = edge.reshape(4, 4, 1)  # orbital norb-1 (x) vacuum
-            bond_qs[bond + 1] = list(ci_to_mps.QLOC)
-            agree("the centre's right basis", r_qn, [(0, 0)])
+        tensors[0] = edge.reshape(1, 4, 4)  # vacuum (x) orbital 0, never decimated
+        bond_qs[1] = [(qtot[0] - n, qtot[1] - s) for n, s in ci_to_mps.QLOC]
+        if left:
+            # A[1..K-3] then the centre over sites K-2, K-1.
+            tensors[norb - 2] = np.ascontiguousarray(psi[:, :, :, 0])
         else:
-            # The centre over sites 0, 1 then B[2..norb-2]. Site 0 carries no truncation, so the
+            # The centre over sites 0, 1 then B[2..K-2]. Site 0 carries no truncation, so the
             # centre's whole left index is orbital 0's site basis.
-            tensors[0] = edge.reshape(1, 4, 4)
-            bond_qs[1] = right
-            agree("the centre's left basis", l_qn, [(0, 0)])
-            tensors[1] = psi.reshape(4, 4, mr)  # ml == 1: row = c1
-            bond_qs[2] = r_qn
-            for site, c, block_qn, kept_qn in isometries():
-                site = int(site)
-                db, dk = len(block_qn), len(kept_qn)
-                c = np.ascontiguousarray(c, dtype=np.float64)
-                if c.shape != (4 * db, dk):
-                    raise ValueError(f"from_engine: env site {site} has C {c.shape}, expected {(4 * db, dk)}")
-                tensors[site] = np.ascontiguousarray(c.reshape(4, db, dk).transpose(2, 0, 1))
-                if site == 2:
-                    agree("the env isometries' first kept basis", kept_qn, r_qn)
-                if site == norb - 2:
-                    agree("the env isometries' last block basis", block_qn, ci_to_mps.QLOC)
-                bond_qs[site] = [(int(n), int(s)) for n, s in kept_qn]
-                bond_qs[site + 1] = [(int(n), int(s)) for n, s in block_qn]
-            tensors[norb - 1] = edge.reshape(4, 4, 1)
-            bond_qs[norb - 1] = list(ci_to_mps.QLOC)
+            tensors[1] = np.ascontiguousarray(psi[0])
+        tensors[norb - 1] = edge.reshape(4, 4, 1)  # orbital K-1 (x) vacuum
+        bond_qs[norb - 1] = list(ci_to_mps.QLOC)
 
         mps_io.check_shapes(tensors, bond_qs)  # shapes against the tables, before algebra
         # Only the sites left of the centre can be out of gauge, so a backward-ending state needs
@@ -354,7 +292,7 @@ class Mps:
         # exactly as they were rather than replacing them with equivalent ones. In place, so a
         # forward-ending chain is not held twice while it is swept.
         tensors, bond_qs, dropped = ci_to_mps.right_canonicalize(
-            tensors, bond_qs, from_site=(norb - 1 if sys_fresh else 1), tol=tol, in_place=True
+            tensors, bond_qs, from_site=(norb - 1 if left else 1), tol=tol, in_place=True
         )
         meta.setdefault("origin", ENGINE)
         meta.setdefault("n_elec", qtot[0])
@@ -362,7 +300,7 @@ class Mps:
         if state.get("order") is not None:  # a reordered run: the sites are in its chain order
             meta.setdefault("order", [int(i) for i in state["order"]])
             meta.setdefault("reorder", state.get("reorder"))
-        return cls(tensors, bond_qs, regauged=bool(sys_fresh), gauge_dropped=float(dropped), **meta)
+        return cls(tensors, bond_qs, regauged=bool(left), gauge_dropped=float(dropped), **meta)
 
     @classmethod
     def from_ci(
@@ -407,23 +345,27 @@ class Mps:
     # --------------------------------------------------------------------------------- export
 
     def isometries(self) -> Isometries:
-        """The ``(C, block_qn, kept_qn)`` triples `Dmrg.trial_mps` takes -- sites 1..K-2.
+        """The isometry chain `Dmrg.trial_mps` takes -- sites 1..K-2, in the engine's dense layout.
 
         Checks the last bond against `init_renorm_block`'s 4-state basis on the way out, so a
-        set that could not be a trial start raises here rather than inside the engine.
+        set that could not be a trial start raises here rather than inside the engine. The
+        target and the order are recorded when known.
         """
-        return mps_io.tensors_to_isometries(self.tensors, self.bond_qs)
+        iso = mps_io.tensors_to_isometries(self.tensors, self.bond_qs)
+        iso["target"] = self.qtot
+        iso["order"] = self.order
+        return iso
 
     def export_state(self) -> dict[str, Any]:
-        """The state in `Dmrg.export_state()`'s form, which `Dmrg.overlap` takes.
+        """The state as the engine's state dict (dense layout), which `Dmrg.overlap` takes.
 
-            drv.overlap(Mps.load('d500.mps.npz'), Mps.load('d1200.mps.npz'))
+            drv.overlap(Mps.load('d500.mps.npz').export_state(), drv)
 
-        The centre goes at bond 0: ``psi`` is sites 0 and 1 contracted, and sites 2..K-2 are the
-        env isometries. Two changes of basis are made on the way, neither of which changes the
-        state: a bond whose charges are not contiguous is sorted, and site K-1 is folded into
-        K-2 unless it already is the engine's 4-state edge. ``order`` is passed on when recorded,
-        so the overlap can refuse two different ones.
+        The centre goes at bond 0: sites 0 and 1 contracted into ``Psi[l, c1, c2, r]``, and sites
+        2..K-2 are the env isometries. Two changes of basis are made on the way, neither of which
+        changes the state: a bond whose charges are not contiguous is sorted, and site K-1 is
+        folded into K-2 unless it already is the engine's 4-state edge. ``order`` is passed on
+        when recorded, so the overlap can refuse two different ones.
         """
         self._require_measurable("export_state")
         k_last = self.norb - 1
@@ -442,24 +384,25 @@ class Mps:
             t[k_last - 1] = np.einsum("lnr,rs->lns", t[k_last - 1], t[k_last][:, :, 0])
             t[k_last] = edge
             q[k_last] = list(ci_to_mps.QLOC)
-        psi = np.einsum("anm,mcr->ancr", t[0], t[1]).reshape(4, 4 * len(q[2]))  # row c1, col c2*|r| + r
-        iso = [
-            (k, np.ascontiguousarray(t[k].transpose(1, 2, 0).reshape(4 * len(q[k + 1]), len(q[k]))), q[k + 1], q[k])
-            for k in range(2, k_last)
-        ]
-        state = {
+        psi = np.einsum("anm,mcr->ancr", t[0], t[1])  # Psi[l, c1, c2, r], l the vacuum
+        sites: list[np.ndarray | None] = [None] * self.norb
+        for k in range(2, k_last):
+            sites[k] = np.ascontiguousarray(t[k])
+        bonds: list[list[QN] | None] = [None] * (self.norb + 1)
+        bonds[0] = [(0, 0)]
+        for k in range(2, self.norb + 1):
+            bonds[k] = q[k]
+        return {
+            "layout": "dense",
+            "sym": "u1",
             "norb": self.norb,
-            "center_bond": 0,
-            "sys_fresh": False,
             "target": self.qtot,
-            "psi": np.ascontiguousarray(psi),
-            "l_qn": [(0, 0)],
-            "r_qn": q[2],
-            "isometries": iso,
+            "gauge": "right",
+            "order": self.order,
+            "bonds": bonds,
+            "sites": sites,
+            "centre": np.ascontiguousarray(psi),
         }
-        if self.order is not None:
-            state["order"] = self.order
-        return state
 
     def overlap(self, other: Mps | Session, gpu: bool | None = None) -> float:
         """``<self|other>``, computed in the engine on its block-sparse form, like `Dmrg.overlap`.
@@ -467,12 +410,13 @@ class Mps:
             Mps.load('d500.mps.npz').overlap(Mps.load('d1200.mps.npz'))
             mps.overlap(drv)            # a run's retained state, read in place
 
-        ``other`` is an `Mps`, a `Dmrg`, or an ``export_state()`` dict. On the current device
-        when there is one, ``gpu=False`` for the host. Signed and not normalized.
+        ``other`` is an `Mps`, a `Dmrg`, or a state dict (``export_state()``). On the current
+        device when there is one, ``gpu=False`` for the host. Signed and not normalized.
         """
         from .._engine import _import_compop
 
-        return float(_import_compop().overlap(self, other, gpu=gpu))
+        b = other.export_state() if isinstance(other, Mps) else other
+        return float(_import_compop().overlap(self.export_state(), b, gpu=gpu))
 
     def to_quimb(self) -> MatrixProductState:
         """A `quimb.tensor.MatrixProductState` of symmray fermionic arrays (`mps_quimb`)."""

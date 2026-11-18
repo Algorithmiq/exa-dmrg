@@ -3,6 +3,7 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
@@ -14,6 +15,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -109,27 +111,15 @@ RunOptions make_options(const std::optional<std::string>& sym,
 using Arr2 = nb::ndarray<const double, nb::ndim<2>, nb::c_contig>;
 using Arr4 = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
 
-// ---- MPS exchange form (Session::MpsSite) <-> Python -----------------------------------
-// The isometries are a list of (C, block_qn, kept_qn) triples, ascending in site, the site index
-// carried by the position — verbatim what gpu_dmrg/state/ci.py dets_to_isometries()
-// returns for a CI wavefunction, so a converted one goes straight into trial_mps() with no adapter. QNs are
-// [(N, 2Sz), ...] lists on the Python side, matching that module's bond_qs.
-using QnList = std::vector<std::pair<int, int>>;
-
-std::vector<SZ> qn_from_pairs(const QnList& p) {
-    std::vector<SZ> q;
-    q.reserve(p.size());
-    for (const auto& [n, tsz] : p)
-        q.push_back(SZ{n, tsz});
-    return q;
-}
-QnList qn_to_pairs(const std::vector<SZ>& q) {
-    QnList p;
-    p.reserve(q.size());
-    for (const SZ& s : q)
-        p.push_back({s.n, s.two_sz});
-    return p;
-}
+// ---- state::Mps <-> Python ---------------------------------------------------------------------
+// The exchange is a dict with "sym" ("u1"/"su2"), "norb", "target" (N, 2Sz), "gauge"
+// ("right"/"left"), "order" (None or the orbital of each site) and "layout". The engine hands out
+// layout "blocks", the state::Mps itself: "bonds" per bond None or the sector table
+// [(N, 2Sz, len), ...], "sites" per site None or [(n, block, kept, array), ...], and "centre"
+// [(l, c1, c2, r, array), ...] (SU(2): (l, c1, c2, r, 2S1, 2S2, array)), empty for an isometry
+// chain. It takes that back, or layout "dense", gpu_dmrg.state.Mps's own: "bonds" per bond None or
+// the label of every state [(N, 2Sz), ...], "sites" per site None or T[l, n, r], and "centre" None
+// or Psi[l, c1, c2, r] (state::from_dense).
 // Row-major DenseMatrix → an owning numpy array (the buffer is copied; the capsule frees it).
 nb::ndarray<nb::numpy, double> dense_to_numpy(const DenseMatrix& m) {
     const std::size_t n = m.data().size();
@@ -172,83 +162,192 @@ nb::ndarray<nb::numpy, double> square_to_numpy(std::vector<double> v, int n) {
                                           {static_cast<std::size_t>(n), static_cast<std::size_t>(n)},
                                           owner);
 }
-// Unpack the Python triples. Runs with the GIL held, before the sweep releases it.
-std::vector<MpsSite> isometries_from_list(const nb::list& iso) {
-    std::vector<MpsSite> out;
-    out.reserve(iso.size());
-    for (std::size_t i = 0; i < iso.size(); ++i) {
-        nb::tuple t;
-        try {
-            t = nb::cast<nb::tuple>(iso[i]);
+using Arr3 = nb::ndarray<const double, nb::ndim<3>, nb::c_contig>;
+using Arr4c = nb::ndarray<const double, nb::ndim<4>, nb::c_contig>;
+
+// A state::Mps as the block-layout dict, its blocks handed over without a copy.
+nb::dict mps_to_dict(state::Mps&& m) {
+    nb::dict d;
+    d["layout"] = "blocks";
+    d["sym"] = m.sym == SymMode::SU2 ? "su2" : "u1";
+    d["norb"] = m.norb;
+    d["target"] = nb::make_tuple(m.target.n, m.target.two_sz);
+    d["gauge"] = state::gauge_name(m.gauge);
+    d["order"] = m.order.empty() ? nb::none() : nb::cast(m.order);
+    nb::list bonds, sites, centre;
+    for (const std::vector<SecRange>& t : m.bonds) {
+        if (t.empty()) {
+            bonds.append(nb::none());
+            continue;
         }
-        catch (const nb::cast_error&) {
-            throw std::runtime_error("trial_mps: entry " + std::to_string(i)
-                                     + " is not a (C, block_qn, kept_qn) tuple");
-        }
-        if (t.size() != 3)
-            throw std::runtime_error("trial_mps: entry " + std::to_string(i) + " has " + std::to_string(t.size())
-                                     + " fields, expected 3 (C, block_qn, kept_qn)");
-        const Arr2 c = nb::cast<Arr2>(t[0]);
-        MpsSite s;
-        s.site = static_cast<int>(i) + 1; // positional: they cover sites 1..K-2
-        s.c = DenseMatrix(static_cast<int>(c.shape(0)),
-                          static_cast<int>(c.shape(1)),
-                          std::vector<double>(c.data(), c.data() + c.shape(0) * c.shape(1)));
-        s.block_qn = qn_from_pairs(nb::cast<QnList>(t[1]));
-        s.kept_qn = qn_from_pairs(nb::cast<QnList>(t[2]));
-        out.push_back(std::move(s));
+        nb::list secs;
+        for (const SecRange& q : t)
+            secs.append(nb::make_tuple(q.q.n, q.q.two_sz, q.len));
+        bonds.append(secs);
     }
-    return out;
+    for (std::vector<state::SiteBlock>& site : m.sites) {
+        if (site.empty()) {
+            sites.append(nb::none());
+            continue;
+        }
+        nb::list blocks;
+        for (state::SiteBlock& b : site)
+            blocks.append(nb::make_tuple(b.n, b.block, b.kept, dense_to_numpy(std::move(b.m))));
+        sites.append(blocks);
+        std::vector<state::SiteBlock>().swap(site); // each site's blocks live once, in Python
+    }
+    for (state::CentreBlock& b : m.centre) {
+        if (m.sym == SymMode::SU2)
+            centre.append(nb::make_tuple(b.l, b.c1, b.c2, b.r, b.two_s1, b.two_s2, dense_to_numpy(std::move(b.m))));
+        else
+            centre.append(nb::make_tuple(b.l, b.c1, b.c2, b.r, dense_to_numpy(std::move(b.m))));
+    }
+    d["bonds"] = bonds;
+    d["sites"] = sites;
+    d["centre"] = centre;
+    return d;
 }
 
-// export_state()'s dict back into MpsState, for an overlap operand. Runs with the GIL held.
-MpsState state_from_dict(const nb::dict& d, const char* which) {
+// The dense part of a dict entry, copied.
+state::DenseTensor tensor_of(nb::handle h, int ndim, const std::string& what) {
+    state::DenseTensor t;
+    const auto take = [&](auto a) {
+        std::size_t n = 1;
+        for (std::size_t i = 0; i < a.ndim(); ++i) {
+            t.shape.push_back(static_cast<int>(a.shape(i)));
+            n *= a.shape(i);
+        }
+        t.data.assign(a.data(), a.data() + n);
+    };
+    try {
+        if (ndim == 3)
+            take(nb::cast<Arr3>(h));
+        else
+            take(nb::cast<Arr4c>(h));
+    }
+    catch (const nb::cast_error&) {
+        throw std::invalid_argument(what + " is not a " + std::to_string(ndim) + "-index float64 array");
+    }
+    return t;
+}
+
+// A state dict (either layout) as a state::Mps. Runs with the GIL held.
+state::Mps mps_from_dict(const nb::dict& d, double tol, const char* what) {
     const auto need = [&](const char* key) {
         if (!d.contains(key))
-            throw std::invalid_argument(std::string("overlap: ") + which + " has no '" + key
-                                        + "' (expected export_state()'s dict)");
+            throw std::invalid_argument(std::string(what) + " has no '" + key + "' (expected a state dict, see "
+                                        + "export_state())");
         return d[key];
     };
-    const auto dense = [](nb::handle h) {
-        const Arr2 a = nb::cast<Arr2>(h);
+    const std::string layout = d.contains("layout") ? nb::cast<std::string>(d["layout"]) : "blocks";
+    const int K = nb::cast<int>(need("norb"));
+    SZ target{0, 0};
+    if (d.contains("target") && !d["target"].is_none()) {
+        const auto t = nb::cast<std::pair<int, int>>(d["target"]);
+        target = SZ{t.first, t.second};
+    }
+    const state::Gauge gauge =
+        state::gauge_from_name(d.contains("gauge") ? nb::cast<std::string>(d["gauge"]) : std::string("right"));
+    std::vector<int> order;
+    if (d.contains("order") && !d["order"].is_none())
+        order = nb::cast<std::vector<int>>(d["order"]);
+    const SymMode sym = sym_mode_from_name(d.contains("sym") ? nb::cast<std::string>(d["sym"]).c_str() : "u1");
+    const nb::list bonds = nb::cast<nb::list>(need("bonds"));
+    const nb::list sites = nb::cast<nb::list>(need("sites"));
+    if (static_cast<int>(bonds.size()) != K + 1 || static_cast<int>(sites.size()) != K)
+        throw std::invalid_argument(std::string(what) + ": expected " + std::to_string(K + 1) + " bonds and "
+                                    + std::to_string(K) + " sites, got " + std::to_string(bonds.size()) + " and "
+                                    + std::to_string(sites.size()));
+    if (layout == "dense") {
+        if (sym == SymMode::SU2)
+            throw std::invalid_argument(std::string(what) + ": the dense layout is U(1) only");
+        state::DenseMps m;
+        m.gauge = gauge;
+        m.norb = K;
+        m.target = target;
+        m.order = std::move(order);
+        for (std::size_t b = 0; b < bonds.size(); ++b) {
+            std::vector<SZ> qn;
+            if (!bonds[b].is_none())
+                for (const auto& [n, tsz] : nb::cast<std::vector<std::pair<int, int>>>(bonds[b]))
+                    qn.push_back(SZ{n, tsz});
+            m.bonds.push_back(std::move(qn));
+        }
+        for (std::size_t k = 0; k < sites.size(); ++k)
+            m.sites.push_back(sites[k].is_none()
+                                  ? state::DenseTensor()
+                                  : tensor_of(sites[k], 3, std::string(what) + " site " + std::to_string(k)));
+        if (d.contains("centre") && !d["centre"].is_none())
+            m.centre = tensor_of(d["centre"], 4, std::string(what) + " centre");
+        nb::gil_scoped_release rel;
+        return state::from_dense(m, tol);
+    }
+    if (layout != "blocks")
+        throw std::invalid_argument(std::string(what) + ": unknown layout '" + layout + "'");
+    state::Mps m = state::make_mps(sym, gauge, K, target, std::move(order));
+    const auto matrix = [&](nb::handle h, const std::string& where) {
+        Arr2 a;
+        try {
+            a = nb::cast<Arr2>(h);
+        }
+        catch (const nb::cast_error&) {
+            throw std::invalid_argument(where + " is not a 2-index float64 array");
+        }
         return DenseMatrix(static_cast<int>(a.shape(0)),
                            static_cast<int>(a.shape(1)),
                            std::vector<double>(a.data(), a.data() + a.shape(0) * a.shape(1)));
     };
-    MpsState s;
-    s.norb = nb::cast<int>(need("norb"));
-    s.center_bond = nb::cast<int>(need("center_bond"));
-    s.sys_fresh = nb::cast<bool>(need("sys_fresh"));
-    const auto t = nb::cast<std::pair<int, int>>(need("target"));
-    s.target = SZ{t.first, t.second};
-    s.psi = dense(need("psi"));
-    s.l_qn = qn_from_pairs(nb::cast<QnList>(need("l_qn")));
-    s.r_qn = qn_from_pairs(nb::cast<QnList>(need("r_qn")));
-    if (d.contains("order") && !d["order"].is_none())
-        s.order = nb::cast<std::vector<int>>(d["order"]);
-    const nb::list iso = nb::cast<nb::list>(need("isometries"));
-    for (std::size_t i = 0; i < iso.size(); ++i) {
-        const nb::tuple e = nb::cast<nb::tuple>(iso[i]);
-        if (e.size() != 4)
-            throw std::invalid_argument(std::string("overlap: ") + which + "'s isometry " + std::to_string(i)
-                                        + " is not a (site, C, block_qn, kept_qn) tuple");
-        MpsSite m;
-        m.site = nb::cast<int>(e[0]);
-        m.c = dense(e[1]);
-        m.block_qn = qn_from_pairs(nb::cast<QnList>(e[2]));
-        m.kept_qn = qn_from_pairs(nb::cast<QnList>(e[3]));
-        s.isometries.push_back(std::move(m));
+    for (std::size_t b = 0; b < bonds.size(); ++b) {
+        if (bonds[b].is_none())
+            continue;
+        int start = 0;
+        for (const nb::handle e : nb::cast<nb::list>(bonds[b])) {
+            const auto t = nb::cast<std::tuple<int, int, int>>(e);
+            m.bonds[b].push_back(SecRange{SZ{std::get<0>(t), std::get<1>(t)}, start, std::get<2>(t)});
+            start += std::get<2>(t);
+        }
     }
-    return s;
+    for (std::size_t k = 0; k < sites.size(); ++k) {
+        if (sites[k].is_none())
+            continue;
+        for (const nb::handle e : nb::cast<nb::list>(sites[k])) {
+            const nb::tuple t = nb::cast<nb::tuple>(e);
+            if (t.size() != 4)
+                throw std::invalid_argument(std::string(what) + " site " + std::to_string(k)
+                                            + ": a block is not (n, block, kept, array)");
+            m.sites[k].push_back(state::SiteBlock{nb::cast<int>(t[0]),
+                                                  nb::cast<int>(t[1]),
+                                                  nb::cast<int>(t[2]),
+                                                  matrix(t[3], std::string(what) + " site " + std::to_string(k))});
+        }
+    }
+    if (d.contains("centre") && !d["centre"].is_none())
+        for (const nb::handle e : nb::cast<nb::list>(d["centre"])) {
+            const nb::tuple t = nb::cast<nb::tuple>(e);
+            const bool spins = t.size() == 7;
+            if (t.size() != 5 && !spins)
+                throw std::invalid_argument(std::string(what)
+                                            + ": a centre block is not (l, c1, c2, r[, 2S1, 2S2], array)");
+            m.centre.push_back(state::CentreBlock{nb::cast<int>(t[0]),
+                                                  nb::cast<int>(t[1]),
+                                                  nb::cast<int>(t[2]),
+                                                  nb::cast<int>(t[3]),
+                                                  spins ? nb::cast<int>(t[4]) : 0,
+                                                  spins ? nb::cast<int>(t[5]) : 0,
+                                                  matrix(t[spins ? 6 : 4], std::string(what) + " centre")});
+        }
+    nb::gil_scoped_release rel;
+    state::validate(m, tol);
+    return m;
 }
 
-// One overlap operand: a session read in place, or a state from outside.
+// One overlap operand: a session read in place, or a state dict.
 struct OverlapSide {
     Session* session = nullptr;
-    MpsState state;
+    std::shared_ptr<const state::Mps> state;
     std::optional<std::vector<int>> order;
 };
-OverlapSide overlap_side(nb::handle x, const char* which) {
+OverlapSide overlap_side(nb::handle x, const char* which, double tol) {
     OverlapSide out;
     if (nb::isinstance<Session>(x)) {
         out.session = nb::cast<Session*>(x);
@@ -256,30 +355,27 @@ OverlapSide overlap_side(nb::handle x, const char* which) {
             out.order = out.session->order();
         return out;
     }
-    nb::object d = nb::borrow<nb::object>(x);
-    if (!nb::isinstance<nb::dict>(d) && nb::hasattr(d, "export_state"))
-        d = d.attr("export_state")(); // an Mps
-    if (!nb::isinstance<nb::dict>(d))
-        throw nb::type_error((std::string("overlap: ") + which
-                              + " is not a Dmrg, an export_state() dict, or an object with export_state()")
+    if (!nb::isinstance<nb::dict>(x))
+        throw nb::type_error((std::string("overlap: ") + which + " is not a Dmrg or a state dict (export_state(), "
+                              + "gpu_dmrg.state.Mps.export_state())")
                                  .c_str());
-    const nb::dict dd = nb::cast<nb::dict>(d);
-    out.state = state_from_dict(dd, which);
-    if (!out.state.order.empty())
-        out.order = out.state.order;
+    auto m = std::make_shared<state::Mps>(mps_from_dict(nb::borrow<nb::dict>(x), tol, which));
+    if (!m->order.empty())
+        out.order = m->order;
+    out.state = std::move(m);
     return out;
 }
 
 // Both operands into chains and the contraction, for Dmrg.overlap and the free overlap().
 // gpu: 1/0, or -1 for the session's setting (the free function passes it resolved).
 double overlap_of(nb::handle a, nb::handle b, const Session* s, int gpu, double tol) {
-    OverlapSide A = overlap_side(a, "a"); // needs the GIL
-    OverlapSide B = overlap_side(b, "b");
+    OverlapSide A = overlap_side(a, "a", tol); // needs the GIL
+    OverlapSide B = overlap_side(b, "b", tol);
     if (A.order && B.order && *A.order != *B.order)
         throw std::invalid_argument("overlap: a and b are in different orbital orders");
     nb::gil_scoped_release rel;
-    const MpsChain ca = A.session ? A.session->chain() : MpsChain::from_state(A.state, tol);
-    const MpsChain cb = B.session ? B.session->chain() : MpsChain::from_state(B.state, tol);
+    const MpsChain ca = A.session ? A.session->chain() : state::to_chain(A.state);
+    const MpsChain cb = B.session ? B.session->chain() : state::to_chain(B.state);
     return s ? s->overlap(ca, cb, gpu) : mps_overlap(ca, cb, gpu != 0);
 }
 
@@ -772,100 +868,72 @@ NB_MODULE(_compop, m) {
         .def(
             "export_isometries",
             [](const Session& s) {
-                std::vector<MpsSite> iso;
+                state::Mps m;
                 {
                     nb::gil_scoped_release rel;
-                    iso = s.export_isometries();
+                    m = s.export_isometries();
                 }
-                nb::list out;
-                for (MpsSite& m : iso)
-                    out.append(nb::make_tuple(dense_to_numpy(std::move(m.c)),
-                                              qn_to_pairs(m.block_qn),
-                                              qn_to_pairs(m.kept_qn)));
-                return out;
+                return mps_to_dict(std::move(m));
             },
-            "Export the retained MPS's right-canonical environment isometries as a list of "
-            "(C, block_qn, kept_qn) triples for sites 1..K-2 in ascending order — the same "
-            "exchange form the CI->MPS converter's dets_to_isometries() produces from a CI "
-            "wavefunction. C is (4*|block_qn|, |kept_qn|), row = dot*|block_qn| + block; QNs are "
-            "[(N, 2Sz), ...]. Read-only. Feeding it back to trial_mps() on a fresh session is the "
-            "round trip that gates the trial path itself. Throws without a retained MPS.")
+            "The retained MPS's environment isometries, sites 1..K-2: a state dict (layout 'blocks', "
+            "gauge 'right') with no centre, a basis and not a state. Feeding it back to trial_mps() on a "
+            "fresh session is the round trip that gates the trial path. Throws without a retained MPS.")
         .def(
             "export_state",
-            [](Session& s) {
-                MpsState st;
+            [](const Session& s) {
+                state::Mps m;
                 {
                     nb::gil_scoped_release rel;
-                    st = s.export_state();
+                    m = s.export_state();
                 }
-                nb::list iso;
-                for (MpsSite& m : st.isometries)
-                    iso.append(nb::make_tuple(m.site,
-                                              dense_to_numpy(std::move(m.c)),
-                                              qn_to_pairs(m.block_qn),
-                                              qn_to_pairs(m.kept_qn)));
-                nb::dict d;
-                d["norb"] = st.norb;
-                d["center_bond"] = st.center_bond;
-                d["sys_fresh"] = st.sys_fresh;
-                d["target"] = nb::make_tuple(st.target.n, st.target.two_sz);
-                d["psi"] = dense_to_numpy(std::move(st.psi));
-                d["l_qn"] = qn_to_pairs(st.l_qn);
-                d["r_qn"] = qn_to_pairs(st.r_qn);
-                d["isometries"] = iso;
-                d["order"] = st.order.empty() ? nb::none() : nb::cast(st.order);
+                nb::dict d = mps_to_dict(std::move(m));
                 d["reorder"] = reorder_mode_name(s.reorder_mode());
                 return d;
             },
-            "Export the retained MPS as a complete state: unlike export_isometries() it carries "
-            "the two-site centre, so what comes back can be contracted and measured outside the "
-            "engine. Returns a dict: 'psi' the centre as (4*|l_qn|, 4*|r_qn|) with row = l*4 + c1 "
-            "and col = c2*|r_qn| + r; 'l_qn'/'r_qn' the bases it couples (orbitals 0..bond-1 and "
-            "bond+2..norb-1); 'center_bond'; 'sys_fresh'; 'target' the state's (N, 2Sz); 'norb'; "
-            "'order', the orbital each site holds (None without reordering), and 'reorder', the "
-            "setting that chose it; "
-            "and 'isometries', (site, C, block_qn, kept_qn) tuples for the fresh side only. "
-            "Which side that is depends on the parity of the sweep count: sys_fresh=True gives "
-            "sites 1..bond-1 with rows l*4+c1 and QNs labelled by the left charge (orbitals "
-            "0..site-1 / 0..site), sys_fresh=False gives sites bond+2..norb-2 in export_isometries()'s "
-            "env form. The two edge isometries are 4x4 identities and are not sent. "
-            "gpu_dmrg.state.mps.Mps.from_engine() assembles all of this into the "
-            "right-canonical form and is what you should normally call. Throws without a retained "
-            "MPS, and on a centre that is not at a chain end.")
+            "The retained MPS as a state dict (layout 'blocks'): 'sym', 'norb', 'target' (N, 2Sz), "
+            "'gauge', 'order' (the orbital each site holds, None without reordering) and 'reorder' (the "
+            "setting that chose it); 'bonds', per bond None or its sector table [(N, 2Sz, len), ...]; "
+            "'sites', per site None or its isometry blocks [(n, block, kept, array), ...], array "
+            "|block| x |kept|; 'centre', the blocks [(l, c1, c2, r, array), ...] of Psi(l, c1, c2, r). "
+            "A sweep half leaves one side fresh, so the gauge follows the parity of the sweep count: "
+            "'right' (ended backward) gives the centre over sites 0, 1 and the environment isometries "
+            "2..norb-2, 'left' (ended forward) the system isometries 1..norb-3 and the centre over sites "
+            "norb-2, norb-1. A bond is labelled by the orbitals it spans: those left of it on the "
+            "centre's left, those right of it on its right. gpu_dmrg.state.Mps.from_engine() assembles "
+            "the right-canonical dense MPS. Throws without a retained MPS and on a centre that is not "
+            "at a chain end.")
         .def(
             "trial_mps",
             [](Session& s,
-               nb::list iso,
+               nb::dict chain,
                int max_bond,
                int n_sweeps,
                double e_conv,
                double tol,
                std::vector<double> noise) {
-                std::vector<MpsSite> sites = isometries_from_list(iso); // needs the GIL
+                const state::Mps m = mps_from_dict(chain, tol, "trial_mps"); // needs the GIL
                 double e = 0.0;
                 {
                     nb::gil_scoped_release rel;
-                    e = s.trial_mps(sites, max_bond, n_sweeps, e_conv, tol, std::move(noise));
+                    e = s.trial_mps(m, max_bond, n_sweeps, e_conv, tol, std::move(noise));
                 }
                 return nb::make_tuple(e, s.discarded_weight());
             },
-            nb::arg("isometries"),
+            nb::arg("chain"),
             nb::arg("max_bond"),
             nb::arg("n_sweeps"),
             nb::arg("e_conv") = 0.0,
             nb::arg("tol") = 1e-10,
             nb::arg("noise") = std::vector<double>(),
-            "Take externally built right-canonical isometries as the trial MPS and sweep "
-            "from it (export_isometries()'s format) — the CI/CISD starting guess. The renormalized "
-            "blocks are still built by the warm-up against this session's integrals; only "
-            "the isometries are taken, so what carries over is the correlation STRUCTURE. "
-            "They are validated first "
-            "(shape, adjacent-site agreement, sector-ordering, sector purity of every kept "
-            "state, and C^T C = 1 to `tol`) and a bad one raises instead of renormalizing "
-            "against a mislabelled basis. Drops a previously retained MPS like compute(). "
-            "Returns (energy, discarded_weight). Under MPI every rank must pass the same triples. "
-            "`noise` is compute()'s per-sweep schedule: a trial MPS CHOOSES the starting basin, it "
-            "does not give the sweeps a way to leave one.")
+            "Take an isometry chain built outside the engine and sweep from it: a state dict without a "
+            "centre, export_isometries()'s or gpu_dmrg.state.Mps.isometries()'s (the CI/CISD starting "
+            "guess). The renormalized blocks are built by the warm-up against this session's "
+            "integrals; only the isometries are taken. The chain is checked first (state::validate: "
+            "bond tables, labels, every entry finite, orthonormality to `tol`; for the dense layout "
+            "also no weight outside the allowed blocks), and a bad one raises before the session is "
+            "touched. Drops a previously retained MPS like compute(). Returns (energy, "
+            "discarded_weight). Under MPI every rank must pass the same chain. `noise` is compute()'s "
+            "per-sweep schedule.")
         .def(
             "save_isometries",
             [](const Session& s, const std::string& dir) {
@@ -875,8 +943,7 @@ NB_MODULE(_compop, m) {
             nb::arg("dir"),
             "Write the retained MPS's environment isometries in their stored block-sparse form, one "
             "file per site under `dir` (replaced as a whole) — the restart point of a run longer "
-            "than one job, where export_isometries()'s dense form does not fit. Only rank 0 writes; "
-            "not collective. Throws without a retained MPS.")
+            "than one job. Only rank 0 writes; not collective. Throws without a retained MPS.")
         .def(
             "set_checkpoint",
             [](Session& s, const std::string& dir) { s.set_checkpoint(dir); },
@@ -918,12 +985,12 @@ NB_MODULE(_compop, m) {
             nb::arg("gpu") = std::optional<bool>(),
             nb::arg("tol") = 1e-10,
             "<a|b> of two MPS, computed in the engine on its block-sparse form. Each of a and b is "
-            "a Dmrg (its retained state, read in place; OOC included), a dict in export_state()'s "
-            "form, or an object with export_state(), such as a stored Mps. Runs on this session's "
-            "device when it has gpu=True and one is present, else on the host; gpu= overrides. "
-            "Signed and not normalized. States in different (N, 2Sz) sectors give 0; different "
-            "orbital counts, or two recorded orbital orders that differ, raise. A stored state is "
-            "checked first, and an entry outside its sector above tol raises. Not collective.")
+            "a Dmrg (its retained state, read in place; OOC included) or a state dict with a centre "
+            "(export_state(), gpu_dmrg.state.Mps.export_state()). Runs on this session's device when it "
+            "has gpu=True and one is present, else on the host; gpu= overrides. Signed and not "
+            "normalized. States in different (N, 2Sz) sectors give 0; different orbital counts, or two "
+            "recorded orbital orders that differ, raise. A state dict is checked first (state::validate; "
+            "for the dense layout also no entry outside its sector above tol). Not collective.")
         .def(
             "make_rdm1",
             [](Session& s, bool spin_traced) -> nb::object {

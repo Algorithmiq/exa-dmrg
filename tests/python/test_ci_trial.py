@@ -245,7 +245,7 @@ class CiTrial(unittest.TestCase):
         )
 
         iso = ci_to_mps.mps_env_isometries(tensors, bond_qs)
-        self.assertEqual(iso[-1][1], ci_to_mps.QLOC)
+        self.assertEqual(iso["bonds"][self.norb - 1], ci_to_mps.QLOC)
         M = max([t.shape[0] for t in tensors] + [tensors[-1].shape[2]])
         e_mps = self.rayleigh(ci_to_mps.mps_to_fcivec(tensors, self.norb, self.nelec))
 
@@ -259,11 +259,12 @@ class CiTrial(unittest.TestCase):
 
     def test_a_malformed_guess_is_rejected_by_the_engine(self):
         """The validation is reachable from Python, not just from C++ (compop_trial gates what it
-        checks). Scaling a column breaks C^T C = 1, which is the cheapest way to be sure the
-        guess is inspected at all rather than trusted."""
+        checks). Scaling a kept state breaks the orthonormality, which is the cheapest way to be
+        sure the guess is inspected at all rather than trusted."""
         iso, M, _ = self.mps_of(self.cisdvec)
-        c, block_qn, kept_qn = iso[0]
-        broken = [(np.array(c) * np.where(np.arange(c.shape[1]) == 0, 1.5, 1.0), block_qn, kept_qn), *iso[1:]]
+        broken = dict(iso, sites=list(iso["sites"]))
+        broken["sites"][1] = np.array(iso["sites"][1])
+        broken["sites"][1][0] *= 1.5
         with self.assertRaises(RuntimeError):
             self.trial(broken, M)
 

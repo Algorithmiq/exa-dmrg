@@ -176,7 +176,7 @@ void explicit_order(const FCIDUMP& fd, int n_elec, int two_sz, SymMode sym, cons
     if (!su2)
         CHECK(reordered.mutual_information(false) == by_hand(hand.mutual_information(false), order, 2));
     if (!su2 && K >= 4) {
-        const MpsState st = reordered.export_state();
+        const state::Mps st = reordered.export_state();
         CHECK(st.order == order);
         CHECK(hand.export_state().order.empty());
     }

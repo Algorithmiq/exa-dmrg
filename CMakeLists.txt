@@ -97,6 +97,7 @@ add_library(compop STATIC
   src/compop/renorm/grow_host.cpp
   src/compop/renorm/grow_su2.cpp
   src/compop/solver/davidson_host.cpp
+  src/compop/state/mps.cpp
   src/compop/state/overlap.cpp
   src/compop/state/uncouple_su2.cpp
   src/compop/store/async_ooc.cpp

@@ -6,9 +6,10 @@ Three things here fail silently, so they are what the assertions are on.
     the file quietly loses amplitude and still loads into a plausible state. Gated by requiring
     everything outside the claimed blocks to be exactly zero, and the round trip to be exact --
     not close.
-  * The transpose. `isometries_to_tensors` inverts `C[n*Dr + r, l] = T[l, n, r]`. Swapping the
-    two indices permutes a square-ish matrix: right shape, still an isometry, silently wrong.
-    Gated elementwise on the index map, not on shapes.
+  * The transpose. The engine's block layout stores a right-gauge isometry block as
+    (right x left), and `isometries_to_tensors` puts it back as `T[l, n, r]`. Swapping the two
+    indices permutes a square-ish matrix: right shape, still an isometry, silently wrong. Gated
+    elementwise on the index map, not on shapes.
   * The bond index order. Bonds are sector-contiguous in `ci_to_mps._qkey` order and the engine
     builds onto that order. A loader that re-sorted would give a trial that starts against a
     mislabelled basis. Gated by requiring the tables back verbatim.
@@ -110,31 +111,73 @@ def test_bond_tables_come_back_verbatim(ncas, na, nb, tmp_path):
         assert [tuple(q) for q in a] == [tuple(q) for q in b], f"bond {k} reordered"
 
 
+def _runs(qn):
+    """[(charge, start, stop), ...] of a bond table."""
+    out, i = [], 0
+    while i < len(qn):
+        j = i
+        while j < len(qn) and tuple(qn[j]) == tuple(qn[i]):
+            j += 1
+        out.append((tuple(qn[i]), i, j))
+        i = j
+    return out
+
+
+def _engine_blocks(tensors, bond_qs, norb):
+    """The engine's block layout of a right-gauge chain, written out by hand: per site and state
+    the (block = right, kept = left) sector pairs whose charges add up, each block (right x left)."""
+    bonds = [None] * (norb + 1)
+    sites = [None] * norb
+    for k in range(1, norb + 1):
+        bonds[k] = [(q[0], q[1], b - a) for q, a, b in _runs(bond_qs[k])]
+    for k in range(1, norb - 1):
+        blocks = []
+        rr, ll = _runs(bond_qs[k + 1]), _runs(bond_qs[k])
+        for n, (dn, ds) in enumerate(QLOC):
+            for bi, (qb, b0, b1) in enumerate(rr):
+                for ki, (qk, k0, k1) in enumerate(ll):
+                    if qk == (qb[0] + dn, qb[1] + ds):
+                        blocks.append((n, bi, ki, np.ascontiguousarray(tensors[k][k0:k1, n, b0:b1].T)))
+        sites[k] = blocks
+    return {
+        "layout": "blocks",
+        "sym": "u1",
+        "norb": norb,
+        "target": None,
+        "gauge": "right",
+        "order": None,
+        "bonds": bonds,
+        "sites": sites,
+        "centre": [],
+    }
+
+
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_isometries_to_tensors_is_the_inverse_transpose(ncas, na, nb):
-    """The index map elementwise: C[n*Dr + r, l] == T[l, n, r]."""
+    """The index map elementwise: a (right x left) block lands at T[l, n, r]."""
     tensors, bond_qs, _ = mps_of(ncas, na, nb)
-    iso = mps_env_isometries(tensors, bond_qs)
-    got, got_qs = isometries_to_tensors(iso, ncas)
+    got, got_qs = isometries_to_tensors(_engine_blocks(tensors, bond_qs, ncas), ncas)
     for k in range(1, ncas - 1):
         assert np.array_equal(tensors[k], got[k]), f"site {k} came back permuted"
         assert [tuple(q) for q in got_qs[k]] == [tuple(q) for q in bond_qs[k]]
     assert got[0] is None and got[ncas - 1] is None, "an export has no site 0 or K-1"
-    # and the map itself, spelled out once rather than trusted to the pair of transposes
-    c, block_qn, kept_qn = iso[0]
-    t = tensors[1]
-    dr = len(block_qn)
-    for n, r, ll in itertools.product(range(4), range(dr), range(len(kept_qn))):
-        assert c[n * dr + r, ll] == t[ll, n, r]
+    # and the dense layout is the tensors themselves
+    dense, dense_qs = isometries_to_tensors(mps_env_isometries(tensors, bond_qs), ncas)
+    for k in range(1, ncas - 1):
+        assert np.array_equal(dense[k], got[k]) and dense_qs[k] == got_qs[k]
+
+
+def _same_chain(a, b):
+    assert a["bonds"] == b["bonds"], "the bond tables differ"
+    for k, (x, y) in enumerate(zip(a["sites"], b["sites"])):
+        assert (x is None) == (y is None), f"site {k} present on one side only"
+        assert x is None or np.array_equal(x, y), f"site {k} differs"
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_tensors_to_isometries_round_trips(ncas, na, nb):
     tensors, bond_qs, _ = mps_of(ncas, na, nb)
-    a = mps_env_isometries(tensors, bond_qs)
-    b = tensors_to_isometries(tensors, bond_qs)
-    for k, (x, y) in enumerate(zip(a, b)):
-        assert np.array_equal(x[0], y[0]), f"entry {k} differs"
+    _same_chain(mps_env_isometries(tensors, bond_qs), tensors_to_isometries(tensors, bond_qs))
 
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
@@ -145,24 +188,18 @@ def test_a_trial_start_survives_the_file(ncas, na, nb, tmp_path):
     save_isometries(tmp_path / "s.npz", iso, ncas, n_elec=na + nb, two_sz=na - nb)
     got, meta = load_isometries(tmp_path / "s.npz")
     assert meta["sites"] == list(range(1, ncas - 1))
-    assert len(got) == len(iso)
-    for k, (x, y) in enumerate(zip(iso, got)):
-        assert np.array_equal(x[0], y[0]), f"site {k + 1} C differs"
-        assert [tuple(q) for q in x[1]] == [tuple(q) for q in y[1]], f"site {k + 1} block_qn"
-        assert [tuple(q) for q in x[2]] == [tuple(q) for q in y[2]], f"site {k + 1} kept_qn"
+    _same_chain(iso, got)
 
 
 def test_a_partial_file_still_makes_a_trial_start(tmp_path):
     """A trial start is sites 1..K-2, which is exactly what a partial file holds -- so it converts,
-    and the identical triples come back. Sites 0 and K-1 are never read."""
+    and the identical chain comes back. Sites 0 and K-1 are never read."""
     tensors, bond_qs, _ = mps_of(6, 3, 3)
     iso = mps_env_isometries(tensors, bond_qs)
     save_isometries(tmp_path / "s.npz", iso, 6)
     got, got_qs, _ = load_mps(tmp_path / "s.npz")
     assert got[0] is None and got[5] is None
-    again = tensors_to_isometries(got, got_qs)
-    for k, (x, y) in enumerate(zip(iso, again)):
-        assert np.array_equal(x[0], y[0]), f"site {k + 1} differs"
+    _same_chain(iso, tensors_to_isometries(got, got_qs))
 
 
 def test_a_gap_inside_the_trial_range_is_refused():

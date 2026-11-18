@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from pyscf.scf.hf import SCF
 
 # Everything `build_trial` accepts as `ci_guess` / PySCF's `ci0` -- see `looks_like_ci_guess`.
-# Raw (C, block_qn, kept_qn) triples are not one of them: wrap them with `Mps.from_isometries`.
+# A raw isometry chain (a state dict) is not one of them: wrap it with `Mps.from_isometries`.
 Guess = str | Dets | Mps | np.ndarray | None
 
 __all__ = ["build_trial", "looks_like_ci_guess"]
@@ -37,11 +37,8 @@ __all__ = ["build_trial", "looks_like_ci_guess"]
 
 
 def _looks_like_isometries(x: object) -> bool:
-    """``[(C, block_qn, kept_qn), ...]`` — what `Dmrg.export_isometries` returns and `trial_mps` takes."""
-    if not isinstance(x, (list, tuple)) or not len(x):
-        return False
-    e = x[0]
-    return isinstance(e, (list, tuple)) and len(e) == 3 and np.ndim(e[0]) == 2 and isinstance(e[1], (list, tuple))
+    """A state dict -- what `Dmrg.export_isometries` returns and `trial_mps` takes."""
+    return isinstance(x, dict) and "sites" in x and "bonds" in x
 
 
 def _looks_like_dets(x: object) -> bool:
@@ -232,8 +229,8 @@ def build_trial(
         return guess, None, 0.0
     if _looks_like_isometries(guess):
         raise TypeError(
-            "ci_guess: raw (C, block_qn, kept_qn) triples are not accepted. Wrap them with "
-            "Mps.from_isometries(iso, norb), which records that they are an environment basis "
+            "ci_guess: a raw isometry chain (a state dict) is not accepted. Wrap it with "
+            "Mps.from_isometries(iso, norb), which records that it is an environment basis "
             "rather than a state, or load one with Mps.load(path)."
         )
     if isinstance(guess, str) and guess.lower() not in ("cisd", "ucisd"):

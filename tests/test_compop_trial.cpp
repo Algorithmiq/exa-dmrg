@@ -1,31 +1,32 @@
-// Trial-MPS gate (Session::export_isometries / trial_mps): externally built right-canonical
-// isometries become the warm-up's. This is the landing site for a CI/CISD starting guess
-// (Li 2021 §2.2) — gpu_dmrg.state.ci converts a CI wavefunction into the exchange form
-// export_isometries() emits, so the engine side is gated on its own, without pyscf in the loop.
+// Trial-MPS gate (Session::export_isometries / trial_mps): an isometry chain from outside the
+// engine becomes the warm-up's. This is the landing site for a CI/CISD starting guess
+// (Li 2021 §2.2) — gpu_dmrg.state.ci converts a CI wavefunction into a chain with dense sites, which
+// state::from_dense turns into the engine's block-sparse state::Mps — so the engine side is gated
+// on its own, without pyscf in the loop.
 //
 // The oracle is restart(). Both routes hand the driver the same trial start: restart() passes the
-// retained BlockC straight through, trial_mps() takes it out as dense matrices + quantum
-// numbers and rebuilds it. tests/test_compop_blockc.cpp already proves that block -> dense -> block
-// is BIT-IDENTICAL for engine-produced isometries, so the two runs must agree to the LAST BIT —
+// retained BlockC straight through, trial_mps() takes the exported state::Mps and rebuilds the
+// BlockC from its blocks, which copies them in order. So the two runs must agree to the LAST BIT —
 // not to a tolerance. A tolerance here would hide exactly the failures that matter (a permuted
 // sector list, a mislabelled kept state), because they move the energy by far less than a
 // convergence threshold while corrupting the basis.
 //
-//  (a) a never-computed session trial with another session's exported isometries reproduces that
+//  (a) a never-computed session trial with another session's exported chain reproduces that
 //      session's restart() energy bit-for-bit. Covers export, the validation, the rebuild, and
 //      the fact that a trial start needs no prior state — which is the whole point, and the one
 //      thing restart() cannot do.
 //  (b) the same through the OOC retention path (they have to reach the pager, not just RAM).
-//  (c) the validation REJECTS: wrong length, a kept basis that is not sector-ordered, a block
-//      basis disagreeing with the site below it, a non-orthonormal C, n_sweeps < 1 — and a
-//      rejection leaves a previously accepted trial MPS intact.
+//  (c) the validation REJECTS: a missing site, a bond that is not sector-ordered, a relabelled
+//      bond the blocks no longer fit, a non-orthonormal isometry, a value outside the blocks,
+//      non-finite values, n_sweeps < 1 — and a rejection leaves a previously accepted trial MPS
+//      intact.
 //  (d) the negative control for sector purity. Two kept states of DIFFERENT sectors are mixed by
-//      an orthogonal rotation: the isometries stay exactly normalized, exactly orthonormal, exactly
-//      sector-ordered, every label unchanged, and for a small angle even every column's DOMINANT
-//      ROW unchanged — which is what blockc_from_dense infers the labels from. So the only check
-//      that can see it is sector purity. The test asserts BOTH halves: it throws at the default
-//      tol, and with the check disarmed (tol large) the engine happily runs and returns a
-//      DIFFERENT energy. That second half is what makes the first one load-bearing.
+//      an orthogonal rotation of the dense sites: every label unchanged, the dense isometry still
+//      exactly orthonormal. The dense-sites constructor refuses it at the default tol, and with
+//      the check disarmed (tol large) the engine runs and returns a DIFFERENT energy. That second
+//      half is what makes the first one load-bearing.
+//  (e) >1 rank: non-finite values are named as such, and the cross-rank checksum still catches a
+//      chain that differs between ranks.
 //  (f) >1 rank: a fault on rank 1 only (trial_mps, project, restart) raises on every rank.
 //
 // Usage: test_compop_trial <n2 fcidump> [M] [sweeps]
@@ -41,6 +42,7 @@
 #include "compop/api/session.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/fcidump.hpp"
+#include "compop/state/mps.hpp"
 #include "compop/sweep/driver.hpp"
 
 using namespace compop;
@@ -59,26 +61,47 @@ bool threw(const std::function<void()>& f, std::string& what) {
     return false;
 }
 
-// Rotate two columns of one site's C into each other by `theta`. Orthogonal, so C^T C = 1 is
-// preserved EXACTLY; only sector purity is destroyed.
-void mix_columns(MpsSite& s, int m1, int m2, double theta) {
-    const double c = std::cos(theta), sn = std::sin(theta);
-    for (int r = 0; r < s.c.rows(); ++r) {
-        const double a = s.c(r, m1), b = s.c(r, m2);
-        s.c(r, m1) = c * a - sn * b;
-        s.c(r, m2) = sn * a + c * b;
+// The chain with dense sites (state::from_dense's input), for the cases that need an entry outside
+// the blocks.
+state::DenseMps dense_of(const state::Mps& m) {
+    state::DenseMps d;
+    d.gauge = m.gauge;
+    d.norb = m.norb;
+    d.target = m.target;
+    d.order = m.order;
+    for (const std::vector<SecRange>& t : m.bonds) {
+        std::vector<SZ> qn;
+        for (const SecRange& q : t)
+            qn.insert(qn.end(), static_cast<std::size_t>(q.len), q.q);
+        d.bonds.push_back(std::move(qn));
     }
+    for (int k = 0; k < m.norb; ++k)
+        d.sites.push_back(m.sites[static_cast<std::size_t>(k)].empty() ? state::DenseTensor() : state::to_dense(m, k));
+    return d;
 }
 
-// Swap two columns AND their labels — a relabelling-free permutation of the kept basis, so
-// purity and orthonormality both survive and only the sector ORDERING changes.
-void swap_columns(MpsSite& s, int m1, int m2) {
-    for (int r = 0; r < s.c.rows(); ++r) {
-        const double t = s.c(r, m1);
-        s.c(r, m1) = s.c(r, m2);
-        s.c(r, m2) = t;
-    }
-    std::swap(s.kept_qn[static_cast<std::size_t>(m1)], s.kept_qn[static_cast<std::size_t>(m2)]);
+double& at(state::DenseTensor& t, int l, int n, int r) {
+    return t.data[(static_cast<std::size_t>(l) * t.shape[1] + n) * t.shape[2] + r];
+}
+
+// Rotate two kept states (the left index of a right-gauge site) into each other by `theta`.
+// Orthogonal, so the dense isometry stays exactly orthonormal; only sector purity is destroyed.
+void mix_kept(state::DenseTensor& t, int m1, int m2, double theta) {
+    const double c = std::cos(theta), sn = std::sin(theta);
+    for (int n = 0; n < t.shape[1]; ++n)
+        for (int r = 0; r < t.shape[2]; ++r) {
+            const double a = at(t, m1, n, r), b = at(t, m2, n, r);
+            at(t, m1, n, r) = c * a - sn * b;
+            at(t, m2, n, r) = sn * a + c * b;
+        }
+}
+
+// Kept state 0 of site k: every block's first column into that sector's first state, scaled.
+void scale_kept0(state::Mps& m, int k, double f) {
+    for (state::SiteBlock& b : m.sites[static_cast<std::size_t>(k)])
+        if (b.kept == 0)
+            for (int r = 0; r < b.m.rows(); ++r)
+                b.m(r, 0) *= f;
 }
 
 } // namespace
@@ -99,11 +122,12 @@ int main(int argc, char** argv) {
     // ------------------------------------------------- (a) fresh-session trial == restart, exactly
     Session ref(n2, n2.nelec, 0, RunOptions{});
     const double e_cold = ref.compute(M, NSWEEP, /*warmup_bond=*/4);
-    const std::vector<MpsSite> iso = ref.export_isometries();
-    std::printf("N2 M=%d: cold(%d sweeps) %.12f, exported %d sites\n", M, NSWEEP, e_cold, static_cast<int>(iso.size()));
-    if (static_cast<int>(iso.size()) != n2.norb - 2) {
-        std::printf("  exported isometries cover %d sites, expected %d (1..K-2)\n",
-                    static_cast<int>(iso.size()),
+    const state::Mps iso = ref.export_isometries();
+    const int nsites = iso.last_site() - iso.first_site() + 1;
+    std::printf("N2 M=%d: cold(%d sweeps) %.12f, exported %d sites\n", M, NSWEEP, e_cold, nsites);
+    if (nsites != n2.norb - 2 || iso.has_centre() || iso.gauge != state::Gauge::Right) {
+        std::printf("  the exported chain covers %d sites, expected %d (1..K-2) in the right gauge\n",
+                    nsites,
                     n2.norb - 2);
         ++failures;
     }
@@ -120,11 +144,20 @@ int main(int argc, char** argv) {
                     e_restart,
                     e_trial - e_restart);
         if (e_trial != e_restart) { // bit-identical: same isometries, same driver path, same arithmetic
-            std::printf("  trial_mps and restart disagree — the exchange round trip is not "
-                        "exact\n");
+            std::printf("  trial_mps and restart disagree — the exchange round trip is not exact\n");
             ++failures;
         }
         fresh.cleanup();
+    }
+    // The dense sites carry the same chain: through the dense-sites constructor, the same energy.
+    {
+        Session fresh(n2, n2.nelec, 0, RunOptions{});
+        const double e_dense = fresh.trial_mps(state::from_dense(dense_of(iso)), M, 1);
+        std::printf("  through the dense sites: %.12f (dE %+.2e)\n", e_dense, e_dense - e_restart);
+        if (e_dense != e_restart) {
+            std::printf("  the dense-sites round trip is not exact\n");
+            ++failures;
+        }
     }
 
     // ------------------------------------------------------------------ (c) the validation gates
@@ -142,74 +175,93 @@ int main(int argc, char** argv) {
             }
         };
 
-        std::vector<MpsSite> shortc(iso.begin(), iso.end() - 1);
-        rejects("a missing site", [&] { sess.trial_mps(shortc, M, 1); });
+        {
+            state::Mps shortc = iso;
+            shortc.sites[static_cast<std::size_t>(shortc.last_site())].clear();
+            rejects("a missing site", [&] { sess.trial_mps(shortc, M, 1); });
+        }
         rejects("n_sweeps = 0", [&] { sess.trial_mps(iso, M, 0); });
 
-        // Not sector-ordered: swap a column with its neighbour across a sector boundary so the
-        // earlier sector REAPPEARS. sector_ranges() groups maximal equal-QN runs, so this would
-        // otherwise become two sectors with the same quantum number.
+        // Not sector-ordered: two states of a bond swap places across a sector boundary so the
+        // earlier sector REAPPEARS (a a b -> a b a), on both sites that share the bond. The same
+        // basis, permuted; sector_ranges() would make it two sectors with one label.
         {
-            std::vector<MpsSite> bad = iso;
+            state::DenseMps bad = dense_of(iso);
             bool built = false;
-            for (MpsSite& s : bad) {
-                const int kd = static_cast<int>(s.kept_qn.size());
-                for (int m = 1; m + 1 < kd && !built; ++m)
-                    if (s.kept_qn[static_cast<std::size_t>(m)] == s.kept_qn[static_cast<std::size_t>(m - 1)]
-                        && !(s.kept_qn[static_cast<std::size_t>(m)] == s.kept_qn[static_cast<std::size_t>(m + 1)])) {
-                        swap_columns(s, m, m + 1); // a a b -> a b a
+            for (int k = 2; k <= n2.norb - 2 && !built; ++k) {
+                std::vector<SZ>& q = bad.bonds[static_cast<std::size_t>(k)];
+                for (int m = 1; m + 1 < static_cast<int>(q.size()) && !built; ++m)
+                    if (q[static_cast<std::size_t>(m)] == q[static_cast<std::size_t>(m - 1)]
+                        && q[static_cast<std::size_t>(m)] != q[static_cast<std::size_t>(m + 1)]) {
+                        std::swap(q[static_cast<std::size_t>(m)], q[static_cast<std::size_t>(m + 1)]);
+                        state::DenseTensor& kept = bad.sites[static_cast<std::size_t>(k)];      // l = bond k
+                        state::DenseTensor& outer = bad.sites[static_cast<std::size_t>(k - 1)]; // r = bond k
+                        for (int n = 0; n < kept.shape[1]; ++n) {
+                            for (int r = 0; r < kept.shape[2]; ++r)
+                                std::swap(at(kept, m, n, r), at(kept, m + 1, n, r));
+                            for (int l = 0; l < outer.shape[0]; ++l)
+                                std::swap(at(outer, l, n, m), at(outer, l, n, m + 1));
+                        }
                         built = true;
                     }
-                if (built)
-                    break;
             }
-            if (!built) {
-                std::printf("  (no site had the a-a-b run needed for the ordering case)\n");
-            }
-            else {
-                rejects("an interleaved kept basis", [&] { sess.trial_mps(bad, M, 1); });
-            }
+            if (!built)
+                std::printf("  (no bond had the a-a-b run needed for the ordering case)\n");
+            else
+                rejects("an interleaved bond", [&] { sess.trial_mps(state::from_dense(bad), M, 1); });
         }
-        // A block basis that is not the kept basis of the site below it. Same DIMENSION, so the
-        // driver's own check cannot see it.
+        // A relabelled bond: the dimensions still line up, the labels no longer do.
         {
-            std::vector<MpsSite> bad = iso;
-            bad[1].kept_qn[0] = SZ{bad[1].kept_qn[0].n + 1, bad[1].kept_qn[0].two_sz};
-            rejects("sites that do not join", [&] { sess.trial_mps(bad, M, 1); });
+            state::Mps bad = iso;
+            bad.bonds[2][0].q = SZ{bad.bonds[2][0].q.n + 1, bad.bonds[2][0].q.two_sz};
+            rejects("a relabelled bond", [&] { sess.trial_mps(bad, M, 1); });
         }
         // Not an isometry.
         {
-            std::vector<MpsSite> bad = iso;
-            for (int r = 0; r < bad[0].c.rows(); ++r)
-                bad[0].c(r, 0) *= 1.5;
-            rejects("a non-orthonormal C", [&] { sess.trial_mps(bad, M, 1); });
+            state::Mps bad = iso;
+            scale_kept0(bad, 1, 1.5);
+            rejects("a non-orthonormal isometry", [&] { sess.trial_mps(bad, M, 1); });
         }
-        // fabs(NaN) > tol is false, so purity and the Gram wave a non-finite entry through.
-        // Poison a slot they DO police (near-zero, off-sector): a finite value there is rejected
-        // on its merits, a non-finite one must be rejected AS non-finite.
+        // fabs(NaN) > tol is false, so purity and the Gram wave a non-finite entry through. Poison a
+        // slot they DO police (outside the blocks): a finite value there is rejected on its merits,
+        // a non-finite one must be rejected AS non-finite.
         {
-            int prow = -1, pcol = -1;
-            for (int r = 0; r < iso[1].c.rows() && prow < 0; ++r)
-                for (int m = 0; m < iso[1].c.cols(); ++m)
-                    if (std::fabs(iso[1].c(r, m)) < 1e-12) {
-                        prow = r;
-                        pcol = m;
-                        break;
+            const state::DenseMps base = dense_of(iso);
+            const state::DenseTensor& t = base.sites[1];
+            int pl = -1, pn = -1, pr = -1;
+            for (int l = 0; l < t.shape[0] && pl < 0; ++l)
+                for (int n = 0; n < t.shape[1] && pl < 0; ++n)
+                    for (int r = 0; r < t.shape[2]; ++r) {
+                        const SZ ql = base.bonds[1][static_cast<std::size_t>(l)];
+                        const SZ qr = base.bonds[2][static_cast<std::size_t>(r)];
+                        if (ql != qr + kSiteQN[n]) {
+                            pl = l;
+                            pn = n;
+                            pr = r;
+                            break;
+                        }
                     }
-            if (prow < 0) {
-                std::printf("  (site 1 is dense — the non-finite case needs a zero slot)\n");
+            if (pl < 0) {
+                std::printf("  (site 1 has no entry outside its blocks)\n");
                 ++failures;
             }
             else {
-                std::vector<MpsSite> big = iso;
-                big[1].c(prow, pcol) = 1.0;
-                rejects("a finite value in a zero slot", [&] { sess.trial_mps(big, M, 1); });
+                state::DenseMps big = base;
+                at(big.sites[1], pl, pn, pr) = 1.0;
+                rejects("a value outside the blocks", [&] { sess.trial_mps(state::from_dense(big), M, 1); });
                 for (const double v : {std::nan(""),
                                        std::numeric_limits<double>::infinity(),
                                        -std::numeric_limits<double>::infinity()}) {
-                    std::vector<MpsSite> bad = iso;
-                    bad[1].c(prow, pcol) = v;
-                    rejects("a non-finite value there", [&] { sess.trial_mps(bad, M, 1); });
+                    state::DenseMps bad = base;
+                    at(bad.sites[1], pl, pn, pr) = v;
+                    rejects("a non-finite value there", [&] { sess.trial_mps(state::from_dense(bad), M, 1); });
+                    if (msg.find("not finite") == std::string::npos) {
+                        std::printf("  ...but not AS non-finite — something else caught it\n");
+                        ++failures;
+                    }
+                    state::Mps blk = iso;
+                    blk.sites[1][0].m(0, 0) = v;
+                    rejects("a non-finite block value", [&] { sess.trial_mps(blk, M, 1); });
                     if (msg.find("not finite") == std::string::npos) {
                         std::printf("  ...but not AS non-finite — something else caught it\n");
                         ++failures;
@@ -233,16 +285,16 @@ int main(int argc, char** argv) {
 
     // ------------------------------------------------- (d) sector purity, and why it is required
     {
-        std::vector<MpsSite> mixed = iso;
+        state::DenseMps mixed = dense_of(iso);
         // Middle of the chain, not the first site. Site 1 is a dead end for a forward
         // half-sweep: bond b reads the environment isometry at b+2, so indices 2..K-1 only, and
         // the warm-up's Rblk[1] is never an R block either (bond 0's R side is Rblk[2]). A
         // perturbation there is invisible for a reason that has nothing to do with the trial start,
         // and would make this control silently vacuous.
-        const int site = static_cast<int>(mixed.size()) / 2;
+        const int site = n2.norb / 2;
         int m1 = -1, m2 = -1;
         {
-            const std::vector<SZ>& q = mixed[static_cast<std::size_t>(site)].kept_qn;
+            const std::vector<SZ>& q = mixed.bonds[static_cast<std::size_t>(site)]; // its kept basis
             for (std::size_t a = 0; a < q.size() && m1 < 0; ++a)
                 for (std::size_t b = a + 1; b < q.size(); ++b)
                     if (!(q[a] == q[b])) {
@@ -255,36 +307,12 @@ int main(int argc, char** argv) {
             std::printf("  (mid-chain site %d has one sector — purity case skipped)\n", site);
         }
         else {
-            MpsSite& ms = mixed[static_cast<std::size_t>(site)];
-            const auto dominant = [&ms](int m) {
-                int best = 0;
-                double bw = -1.0;
-                for (int r = 0; r < ms.c.rows(); ++r)
-                    if (std::fabs(ms.c(r, m)) > bw) {
-                        bw = std::fabs(ms.c(r, m));
-                        best = r;
-                    }
-                return best;
-            };
-            const int d1 = dominant(m1), d2 = dominant(m2);
-            mix_columns(ms, m1, m2, 0.3);
-            // The claim this control rests on, MEASURED rather than asserted in prose: the labels
-            // blockc_from_dense would infer are unchanged, so the QN inference cannot see the
-            // damage and only the explicit purity check can.
-            if (dominant(m1) != d1 || dominant(m2) != d2) {
-                std::printf("  the mixing moved a dominant row (%d->%d, %d->%d) — the inference "
-                            "would have caught it; lower the angle\n",
-                            d1,
-                            dominant(m1),
-                            d2,
-                            dominant(m2));
-                ++failures;
-            }
+            mix_kept(mixed.sites[static_cast<std::size_t>(site)], m1, m2, 0.3);
             std::string msg;
             if (threw(
                     [&] {
                         Session s(n2, n2.nelec, 0, RunOptions{});
-                        s.trial_mps(mixed, M, 1);
+                        s.trial_mps(state::from_dense(mixed), M, 1);
                     },
                     msg)) {
                 std::printf("  rejected sector-mixed isometries (site %d, states %d/%d): %s\n",
@@ -297,11 +325,11 @@ int main(int argc, char** argv) {
                 std::printf("  accepted sector-mixed isometries — the purity check is not working\n");
                 ++failures;
             }
-            // The other half of the control: with the check disarmed the very same isometries are
-            // accepted and the engine returns a different energy. If this ran to the SAME energy
-            // the purity check would be decoration; it does not, so it is a correctness gate.
+            // The other half of the control: with the check disarmed the very same sites are
+            // accepted (the weight outside the blocks dropped) and the engine returns a different
+            // energy. If this ran to the SAME energy the purity check would be decoration.
             Session s(n2, n2.nelec, 0, RunOptions{});
-            const double e_mixed = s.trial_mps(mixed, M, 1, /*e_conv=*/0.0, /*tol=*/1e3);
+            const double e_mixed = s.trial_mps(state::from_dense(mixed, 1e3), M, 1, /*e_conv=*/0.0, /*tol=*/1e3);
             std::printf("  with the purity check disarmed: %.12f  (dE %+.2e vs %.12f)\n",
                         e_mixed,
                         e_mixed - e_restart,
@@ -323,8 +351,8 @@ int main(int argc, char** argv) {
         // equal to nothing, itself included), so the checksum reports the one thing this is not:
         // a disagreement between ranks. The finiteness check has to name it first.
         {
-            std::vector<MpsSite> bad = iso;
-            bad[1].c(0, 0) = std::nan("");
+            state::Mps bad = iso;
+            bad.sites[1][0].m(0, 0) = std::nan("");
             Session s(n2, n2.nelec, 0, RunOptions{});
             if (!threw([&] { s.trial_mps(bad, M, 1); }, msg)) {
                 std::printf("r%d: accepted NaN isometries at %d ranks\n", rk, compop_mpi().size);
@@ -342,10 +370,9 @@ int main(int argc, char** argv) {
         // everywhere (orthonormal, pure, correctly labelled), so only the cross-rank compare
         // can see it.
         {
-            std::vector<MpsSite> bad = iso;
+            state::Mps bad = iso;
             if (rk == 0)
-                for (int r = 0; r < bad[1].c.rows(); ++r)
-                    bad[1].c(r, 0) = -bad[1].c(r, 0);
+                scale_kept0(bad, 1, -1.0);
             Session s(n2, n2.nelec, 0, RunOptions{});
             if (!threw([&] { s.trial_mps(bad, M, 1); }, msg)) {
                 std::printf("r%d: accepted isometries that differ between ranks\n", rk);
@@ -365,9 +392,9 @@ int main(int argc, char** argv) {
     if (compop_mpi().size > 1) {
         const int rk = compop_mpi().rank;
         const bool faulty = rk == 1;
-        std::vector<MpsSite> nan_iso = iso;
+        state::Mps nan_iso = iso;
         if (faulty)
-            nan_iso[1].c(0, 0) = std::nan("");
+            nan_iso.sites[1][0].m(0, 0) = std::nan("");
         Session s(n2, n2.nelec, 0, RunOptions{});
         struct Call {
             const char* name;

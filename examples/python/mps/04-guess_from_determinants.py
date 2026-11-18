@@ -47,8 +47,7 @@ mps = Mps.from_ci((dets, coeff), NORB, source="hand-built")  # unnormalized gues
 iso = mps.isometries()
 print("\nfull guess    %r" % mps)
 print("              last bond %s" % mps.bond_qs[-2])
-print(
-    "              isometries OK, %d sites, C shapes %s" % (len(iso), ", ".join("%dx%d" % c.shape for c, _, _ in iso))
-)
+sites = [t for t in iso["sites"] if t is not None]
+print("              isometries OK, %d sites, shapes %s" % (len(sites), ", ".join("%dx%dx%d" % t.shape for t in sites)))
 print("              canonical %.1e   discarded %.1e" % (max(mps.canonical_error()), mps.meta["discarded"]))
 print("\nHand it to a fresh session with Dmrg.trial_mps(iso, max_bond, n_sweeps) -- see 05.")

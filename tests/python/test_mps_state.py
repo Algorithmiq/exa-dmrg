@@ -175,24 +175,25 @@ def test_engine_origin_is_the_escape_hatch():
     assert abs(completed.amplitude(dets[0]) - vals[0]) < 1e-12
 
 
+def _same_chain(a, b):
+    assert a["bonds"] == b["bonds"], "the bond tables differ"
+    for k, (x, y) in enumerate(zip(a["sites"], b["sites"])):
+        assert (x is None) == (y is None), f"site {k} present on one side only"
+        assert x is None or np.array_equal(x, y), f"site {k} differs"
+
+
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_a_partial_state_is_still_a_trial_start(ncas, na, nb):
-    """`isometries` needs sites 1..K-2 only, so it gives back the identical triples."""
+    """`isometries` needs sites 1..K-2 only, so it gives back the identical chain."""
     m, _, _ = mps_of(ncas, na, nb)
     iso = m.isometries()
-    again = Mps.from_isometries(iso, ncas).isometries()
-    for k, (x, y) in enumerate(zip(iso, again)):
-        assert np.array_equal(x[0], y[0]), f"site {k + 1} differs"
-        assert [tuple(q) for q in x[1]] == [tuple(q) for q in y[1]]
-        assert [tuple(q) for q in x[2]] == [tuple(q) for q in y[2]]
+    _same_chain(iso, Mps.from_isometries(iso, ncas).isometries())
 
 
 def test_isometries_is_the_same_object_the_functions_produce():
     """The façade must not fork the code path."""
     m, _, _ = mps_of(6, 3, 3)
-    direct = ci_to_mps.mps_env_isometries(m.tensors, m.bond_qs)
-    for k, (x, y) in enumerate(zip(direct, m.isometries())):
-        assert np.array_equal(x[0], y[0]), f"entry {k} differs"
+    _same_chain(ci_to_mps.mps_env_isometries(m.tensors, m.bond_qs), m.isometries())
 
 
 # ------------------------------------------------------------------------------------ the file

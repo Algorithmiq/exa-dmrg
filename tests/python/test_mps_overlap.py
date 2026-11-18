@@ -106,7 +106,7 @@ def test_a_stored_state_against_a_run(runs, a, b, tmp_path):
     Mps.from_engine(runs[a][0]).save(tmp_path / "a.mps.npz")
     stored = Mps.load(tmp_path / "a.mps.npz")
     s = runs[b][0]
-    assert abs(s.overlap(stored, s) - dot(runs, a, b)) < TOL
+    assert abs(s.overlap(stored.export_state(), s) - dot(runs, a, b)) < TOL
     assert abs(stored.overlap(s) - dot(runs, a, b)) < TOL
 
 
@@ -120,7 +120,7 @@ def test_a_stored_state_is_the_run_it_came_from(runs, name):
 def test_two_stored_states(runs, a, b):
     ma, mb = Mps.from_engine(runs[a][0]), Mps.from_engine(runs[b][0])
     assert abs(ma.overlap(mb) - dot(runs, a, b)) < TOL
-    assert abs(runs[a][0].overlap(ma, mb) - dot(runs, a, b)) < TOL
+    assert abs(runs[a][0].overlap(ma.export_state(), mb.export_state()) - dot(runs, a, b)) < TOL
 
 
 @pytest.mark.parametrize("a,b", PAIRS)
@@ -240,25 +240,30 @@ def test_an_env_basis_is_refused(cell, runs):
 
 
 def test_an_entry_outside_its_sector_is_refused(runs):
-    """The block-sparse copy would drop it, and the overlap would come out plausible."""
+    """A centre block whose labels miss the target, and a dense centre with weight there: the
+    overlap would read either as part of the state, so both raise."""
     s = runs["d16-bwd"][0]
     state = s.export_state()
-    assert not state["sys_fresh"]  # the centre is (c1) x (c2, r), the left basis the vacuum
+    assert state["gauge"] == "right"  # the centre is (c1) x (c2, r), the left basis the vacuum
     target = tuple(state["target"])
-    r_qn = [tuple(q) for q in state["r_qn"]]
-    mr = len(r_qn)
+    r_tab = state["bonds"][2]
     c1, c2, r = next(
         (c1, c2, r)
         for c1 in range(4)
         for c2 in range(4)
-        for r in range(mr)
-        if tuple(np.add(np.add(ci_to_mps.QLOC[c1], ci_to_mps.QLOC[c2]), r_qn[r])) != target
+        for r in range(len(r_tab))
+        if tuple(np.add(np.add(ci_to_mps.QLOC[c1], ci_to_mps.QLOC[c2]), r_tab[r][:2])) != target
     )
-    psi = state["psi"].copy()
-    psi[c1, c2 * mr + r] = 1e-3
-    state["psi"] = psi
+    state["centre"].append((0, c1, c2, r, np.full((1, r_tab[r][2]), 1e-3)))
     with pytest.raises(RuntimeError, match="outside the target"):
         s.overlap(state, s)
+
+    dense = Mps.from_engine(s).export_state()
+    psi = dense["centre"].copy()
+    psi[0, c1, c2, sum(n for *_, n in r_tab[:r])] = 1e-3  # the same sector, first state
+    dense["centre"] = psi
+    with pytest.raises(RuntimeError, match="outside the target"):
+        s.overlap(dense, s)
 
 
 def test_a_session_without_a_state_is_refused(cell, runs):

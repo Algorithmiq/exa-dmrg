@@ -118,8 +118,9 @@ def test_the_exported_state_is_right_canonical_at_both_parities(cell, n_sweeps, 
     one canonical form this engine defines. A forward-ending half hands over a left-canonical
     side, so on that parity the assertion below holds only because it was re-gauged."""
     _, _, mps, state = run(cell, LOSSLESS, n_sweeps)
-    assert state["sys_fresh"] is fwd, "the sweep parity did not decide the fresh side"
-    assert state["center_bond"] == (cell["norb"] - 2 if fwd else 0)
+    assert (state["gauge"] == "left") is fwd, "the sweep parity did not decide the fresh side"
+    held = [k for k, b in enumerate(state["sites"]) if b is not None]
+    assert held == (list(range(1, cell["norb"] - 2)) if fwd else list(range(2, cell["norb"] - 1)))
     assert mps.meta["regauged"] is fwd
     assert mps.is_complete and mps.sites == list(range(cell["norb"]))
     err = max(mps.canonical_error("right"))
@@ -380,7 +381,7 @@ def test_the_two_engine_routes_overlap_from_site_two_and_not_at_site_one(cell):
 @pytest.mark.parametrize("n_sweeps,fwd", PARITY)
 def test_the_session_itself_is_accepted_in_place_of_its_dict(cell, n_sweeps, fwd):
     """`Mps.from_engine(drv)` asks the session for the state. The dict form stays for a caller
-    who wants to read `sys_fresh` or the centre as well, and the two must not diverge. Only the
+    who wants to read the gauge or the centre as well, and the two must not diverge. Only the
     export it made itself is emptied as it is read; a caller's dict comes back whole."""
     import _compop
 
@@ -392,8 +393,9 @@ def test_the_session_itself_is_accepted_in_place_of_its_dict(cell, n_sweeps, fwd
         long = Mps.from_engine(state)
     finally:
         s.cleanup()
-    assert state["sys_fresh"] == fwd
-    assert all(item is not None for item in state["isometries"]), "the caller's dict was emptied"
+    assert (state["gauge"] == "left") == fwd
+    assert sum(b is not None for b in state["sites"]) == cell["norb"] - 3, "the caller's dict was emptied"
+    assert state["centre"], "the caller's dict was emptied"
     assert short.origin == long.origin == ENGINE
     assert short.bond_qs == long.bond_qs
     for k, (a, b) in enumerate(zip(short.tensors, long.tensors)):

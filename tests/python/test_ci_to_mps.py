@@ -128,62 +128,56 @@ def test_single_site_bond_matches_engine_site_order():
 
 @pytest.mark.parametrize("ncas,na,nb", CASES)
 def test_env_isometry_layout(ncas, na, nb):
-    """C[n*Dr + r, l] == T[l, n, r], columns orthonormal, and the chain of dimensions closes."""
+    """The chain holds sites 1..K-2 as they are, right-canonical, and the chain of dimensions closes."""
     dets, vals = sector_dets(ncas, na, nb, seed=4)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, ncas)
-    isos = mps_env_isometries(tensors, bond_qs)
+    iso = mps_env_isometries(tensors, bond_qs)
 
-    assert len(isos) == ncas - 2  # k = 1 .. K-2, the warm-up's loop range
-    for j, (C, block_qs, kept_qs) in enumerate(isos):
-        k = j + 1
-        Dl, _, Dr = tensors[k].shape
-        assert C.shape == (4 * Dr, Dl)
-        assert len(block_qs) == Dr and len(kept_qs) == Dl
-        for n in range(4):
-            for r in range(Dr):
-                np.testing.assert_allclose(C[n * Dr + r, :], tensors[k][:, n, r], atol=0, rtol=0)
-        np.testing.assert_allclose(C.T @ C, np.eye(Dl), atol=1e-11)
-
-    # blockDim of CenvBc[k] is keptDim of CenvBc[k+1] -- the self-consistency the trial-start path
-    # validates with a hard error.
-    for j in range(len(isos) - 1):
-        assert isos[j][0].shape[0] // 4 == isos[j + 1][0].shape[1]
+    assert iso["layout"] == "dense" and iso["gauge"] == "right"
+    held = [k for k, t in enumerate(iso["sites"]) if t is not None]
+    assert held == list(range(1, ncas - 1))  # k = 1 .. K-2, the warm-up's loop range
+    for k in held:
+        t = iso["sites"][k]
+        Dl, _, Dr = t.shape
+        assert len(iso["bonds"][k]) == Dl and len(iso["bonds"][k + 1]) == Dr
+        if k < ncas - 2 or [tuple(q) for q in bond_qs[ncas - 1]] == QLOC:
+            np.testing.assert_array_equal(t, tensors[k])
+        m = t.reshape(Dl, -1)
+        np.testing.assert_allclose(m @ m.T, np.eye(Dl), atol=1e-11)
+    assert iso["bonds"][ncas - 1] == QLOC and iso["bonds"][ncas] == [(0, 0)]
 
 
 def test_a_short_final_bond_is_padded_onto_the_init_block():
     """An (na, 0) sector can never doubly-occupy the last orbital, so the chain does not reach
     init_renorm_block's 4-state basis on its own. The missing states carry no weight, so they go
-    back as zero rows rather than the whole chain being refused.
+    back as zero entries rather than the whole chain being refused.
 
-    Checked against the unpadded matrix rather than by shape: the padding has to put each
-    surviving block state at ITS OWN index in QLOC, within its dot-index run. Getting that
-    wrong leaves a matrix of the right size whose rows name the wrong occupations, and the
-    engine renormalizes against them without a word.
+    Checked against the unpadded tensor rather than by shape: the padding has to put each
+    surviving right state at ITS OWN index in QLOC. Getting that wrong leaves a tensor of the
+    right size whose entries name the wrong occupations, and the engine renormalizes against them
+    without a word.
     """
     dets, vals = sector_dets(4, 2, 0, seed=5)
     tensors, bond_qs, _ = dets_to_mps(dets, vals, 4)
     short = [tuple(q) for q in bond_qs[3]]
     assert short != QLOC and set(short) < set(QLOC), "this cell no longer has a short last bond"
 
-    isos = mps_env_isometries(tensors, bond_qs)
-    C, block_qs, _ = isos[-1]
-    assert block_qs == QLOC
-    assert C.shape == (4 * len(QLOC), tensors[2].shape[0])
+    iso = mps_env_isometries(tensors, bond_qs)
+    t = iso["sites"][2]
+    assert iso["bonds"][3] == QLOC
+    assert t.shape == (tensors[2].shape[0], 4, len(QLOC))
 
-    # every surviving row, where the padding says it now lives; everything else exactly zero
-    Dl, _, Dr = tensors[2].shape
-    ref = np.transpose(tensors[2], (1, 2, 0)).reshape(4 * Dr, Dl)
+    # every surviving state, where the padding says it now lives; everything else exactly zero
     seen = set()
     for r, q in enumerate(short):
-        for n in range(4):
-            row = n * len(QLOC) + QLOC.index(q)
-            assert np.array_equal(C[row], ref[n * Dr + r]), f"row for (n={n}, {q}) moved wrongly"
-            seen.add(row)
-    for row in set(range(4 * len(QLOC))) - seen:
-        assert not C[row].any(), f"row {row} is a state the CI vector never populated"
+        assert np.array_equal(t[:, :, QLOC.index(q)], tensors[2][:, :, r]), f"state {q} moved wrongly"
+        seen.add(QLOC.index(q))
+    for r in set(range(len(QLOC))) - seen:
+        assert not t[:, :, r].any(), f"state {r} is one the CI vector never populated"
 
-    # the isometry is what the engine relies on, and zero rows must not have disturbed it
-    assert np.allclose(C.T @ C, np.eye(Dl), atol=1e-12)
+    # the isometry is what the engine relies on, and zero entries must not have disturbed it
+    m = t.reshape(t.shape[0], -1)
+    assert np.allclose(m @ m.T, np.eye(t.shape[0]), atol=1e-12)
 
 
 def test_env_isometries_still_refuse_a_last_bond_that_is_not_single_orbital():
@@ -616,9 +610,9 @@ def test_dets_to_mps_is_the_three_call_pipeline():
 
     got, disc = ci_to_mps.dets_to_isometries(dets, norb, Dmax=8)
     assert disc == disc_ref
-    assert len(got) == len(ref)
-    for (Ca, qa, ka), (Cb, qb, kb) in zip(ref, got):
-        assert np.array_equal(Ca, Cb) and qa == qb and ka == kb
+    assert got["bonds"] == ref["bonds"] and got["target"] == ref["target"]
+    for ta, tb in zip(ref["sites"], got["sites"]):
+        assert (ta is None and tb is None) or np.array_equal(ta, tb)
 
 
 # ------------------------------------------------------- the occupation encoding, and the cuts
@@ -654,8 +648,9 @@ def test_the_two_encodings_are_the_same_determinant_list():
 
     ca, _ = ci_to_mps.dets_to_isometries(dets, norb, Dmax=8, order=order)
     cb, _ = ci_to_mps.dets_to_isometries(occ, norb, Dmax=8, order=order)
-    for (Ca, qa, ka), (Cb, qb, kb) in zip(ca, cb):
-        assert np.array_equal(Ca, Cb) and qa == qb and ka == kb
+    assert ca["bonds"] == cb["bonds"] and ca["order"] == cb["order"] == [int(i) for i in order]
+    for ta, tb in zip(ca["sites"], cb["sites"]):
+        assert (ta is None and tb is None) or np.array_equal(ta, tb)
 
 
 def test_the_string_encoding_warns_past_its_width_and_occupations_do_not():

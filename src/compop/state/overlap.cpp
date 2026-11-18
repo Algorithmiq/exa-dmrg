@@ -10,34 +10,15 @@
 #include <string>
 #include <utility>
 
-#include "compop/api/session.hpp" // MpsState
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/state/gpu_overlap.hpp"
+#include "compop/state/mps.hpp"
 
 namespace compop {
 
 namespace {
 [[noreturn]] void bad(const std::string& m) {
     throw std::runtime_error("overlap: " + m);
-}
-
-std::string sci(double v) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.3e", v);
-    return buf;
-}
-
-const std::vector<SZ> kEdge = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
-const std::vector<SZ> kVacuum = {SZ{0, 0}};
-
-// Each charge one contiguous run, which is what makes a charge name one sector.
-bool sector_ordered(const std::vector<SZ>& qn) {
-    for (std::size_t m = 1; m < qn.size(); ++m)
-        if (qn[m] != qn[m - 1])
-            for (std::size_t p = 0; p + 1 < m; ++p)
-                if (qn[p] == qn[m])
-                    return false;
-    return true;
 }
 
 // The sector starting at `start`, or throw: a centre block that does not start one is a centre
@@ -64,6 +45,56 @@ MpsChain::MpsChain(int K,
     centre_secs();
 }
 
+MpsChain::MpsChain(std::shared_ptr<const state::Mps> m) : mps_(std::move(m)) {
+    if (!mps_ || mps_->sym != SymMode::U1)
+        bad("reads a U(1) state; uncouple an SU(2) one first");
+    if (!mps_->has_centre())
+        bad("an isometry chain is a basis, not a state: it has no centre");
+    K_ = mps_->norb;
+    target_ = mps_->target;
+    sys_fresh_ = mps_->gauge == state::Gauge::Left;
+}
+
+// A state::Mps site, read in place. Its bonds are labelled by the part of the chain they span;
+// the overlap reads every bond by the charge to its left, so right-side labels become target − q.
+void MpsChain::mps_site(int k, OverlapSite& out) const {
+    static const double one = 1.0;
+    const state::Mps& m = *mps_;
+    const bool left = m.gauge == state::Gauge::Left;
+    const int nd = m.basis.size();
+    if (k == 0) // the edge identity, or the centre's first site: vacuum ⊗ orbital 0
+        for (int n = 0; n < nd; ++n)
+            out.blocks.push_back({SZ{0, 0}, m.basis.qn[static_cast<std::size_t>(n)], n, 1, 1, &one, false});
+    else if (k == K_ - 1) // the edge identity, or the centre's last site: orbital K-1 ⊗ vacuum
+        for (int n = 0; n < nd; ++n)
+            out.blocks.push_back({target_ - m.basis.qn[static_cast<std::size_t>(n)], target_, n, 1, 1, &one, false});
+    else if (k == (left ? K_ - 2 : 1)) { // the centre
+        const std::vector<SecRange>& lb = m.bonds[static_cast<std::size_t>(m.centre_bond())];
+        const std::vector<SecRange>& rb = m.bonds[static_cast<std::size_t>(m.centre_bond() + 2)];
+        for (const state::CentreBlock& b : m.centre) {
+            const SecRange& x = lb[static_cast<std::size_t>(b.l)];
+            const SecRange& y = rb[static_cast<std::size_t>(b.r)];
+            const SZ q1 = m.basis.qn[static_cast<std::size_t>(b.c1)], q2 = m.basis.qn[static_cast<std::size_t>(b.c2)];
+            if (left) // T[l, c1, c2]: the sys basis of 0..K-3 onto orbital K-1's state c2
+                out.blocks.push_back({x.q, target_ - q2, b.c1, x.len, 1, b.m.data().data(), false});
+            else // T[c1, c2, r]: orbital 0's state c1 onto the env basis of 2..K-1
+                out.blocks.push_back({q1, target_ - y.q, b.c2, 1, y.len, b.m.data().data(), false});
+        }
+    }
+    else {
+        const std::vector<SecRange>& ob = m.bonds[static_cast<std::size_t>(left ? k : k + 1)];
+        const std::vector<SecRange>& ib = m.bonds[static_cast<std::size_t>(left ? k + 1 : k)];
+        for (const state::SiteBlock& b : m.sites[static_cast<std::size_t>(k)]) {
+            const SecRange& bs = ob[static_cast<std::size_t>(b.block)];
+            const SecRange& ks = ib[static_cast<std::size_t>(b.kept)];
+            if (left)
+                out.blocks.push_back({bs.q, ks.q, b.n, bs.len, ks.len, b.m.data().data(), false});
+            else // the block is (right × left)
+                out.blocks.push_back({target_ - ks.q, target_ - bs.q, b.n, ks.len, bs.len, b.m.data().data(), true});
+        }
+    }
+}
+
 // Ψ's inner basis is the kept basis of the isometry next to it: site 2's after a backward half,
 // site K-3's after a forward one.
 void MpsChain::centre_secs() {
@@ -80,6 +111,10 @@ void MpsChain::site(int k, OverlapSite& out) const {
     static const double one = 1.0;
     out.blocks.clear();
     out.hold.reset();
+    if (mps_) {
+        mps_site(k, out);
+        return;
+    }
     // The two edges are never truncated: vacuum ⊗ orbital 0, and orbital K-1 ⊗ vacuum.
     if (k == 0) {
         for (int n = 0; n < 4; ++n)
@@ -137,104 +172,6 @@ void MpsChain::site(int k, OverlapSite& out) const {
         }
     }
     out.hold = c;
-}
-
-MpsChain MpsChain::from_state(const MpsState& s, double tol) {
-    const int K = s.norb;
-    if (K < 4)
-        bad("needs at least 4 orbitals, got " + std::to_string(K));
-    const bool sys = s.sys_fresh;
-    if (s.center_bond != (sys ? K - 2 : 0))
-        bad("the centre must sit at bond " + std::to_string(sys ? K - 2 : 0) + " when the " + (sys ? "sys" : "env")
-            + " side is the fresh one, not at " + std::to_string(s.center_bond));
-    const int ml = static_cast<int>(s.l_qn.size()), mr = static_cast<int>(s.r_qn.size());
-    if (s.psi.rows() != 4 * ml || s.psi.cols() != 4 * mr)
-        bad("psi is " + std::to_string(s.psi.rows()) + "x" + std::to_string(s.psi.cols()) + ", expected "
-            + std::to_string(4 * ml) + "x" + std::to_string(4 * mr) + " from |l_qn|, |r_qn|");
-    if ((sys ? s.r_qn : s.l_qn) != kVacuum)
-        bad("the centre's basis at the chain end must be the vacuum [(0, 0)]");
-    if (!sector_ordered(s.l_qn) || !sector_ordered(s.r_qn))
-        bad("the centre's bases are not sector-ordered");
-
-    // sys: sites 1..K-3, each from the one before. env: sites 2..K-2, each from the one after.
-    const int first = sys ? 1 : 2, last = sys ? K - 3 : K - 2;
-    if (static_cast<int>(s.isometries.size()) != last - first + 1)
-        bad("expected " + std::to_string(last - first + 1) + " isometries (sites " + std::to_string(first) + ".."
-            + std::to_string(last) + "), got " + std::to_string(s.isometries.size()));
-    auto own = std::make_shared<std::vector<BlockC>>(static_cast<std::size_t>(K));
-    for (int k = first; k <= last; ++k) {
-        const MpsSite& m = s.isometries[static_cast<std::size_t>(k - first)];
-        const std::string at = "site " + std::to_string(k) + ": ";
-        if (m.site != k)
-            bad(at + "labelled " + std::to_string(m.site) + " (they must be ascending)");
-        const int bd = static_cast<int>(m.block_qn.size()), kd = static_cast<int>(m.kept_qn.size());
-        if (bd == 0 || kd == 0)
-            bad(at + "empty basis");
-        if (m.c.rows() != 4 * bd || m.c.cols() != kd)
-            bad(at + "C is " + std::to_string(m.c.rows()) + "x" + std::to_string(m.c.cols()) + ", expected "
-                + std::to_string(4 * bd) + "x" + std::to_string(kd));
-        // The neighbour's name for the same basis.
-        const std::vector<SZ>* want = nullptr;
-        if (sys)
-            want = k == 1 ? &kEdge : &s.isometries[static_cast<std::size_t>(k - first - 1)].kept_qn;
-        else
-            want = k == K - 2 ? &kEdge : &s.isometries[static_cast<std::size_t>(k - first + 1)].kept_qn;
-        if (m.block_qn != *want)
-            bad(at + "block basis disagrees with the site next to it");
-        if (!sector_ordered(m.block_qn) || !sector_ordered(m.kept_qn))
-            bad(at + "basis is not sector-ordered");
-        for (int a = 0; a < 4; ++a)
-            for (int x = 0; x < bd; ++x) {
-                const int row = sys ? x * 4 + a : a * bd + x;
-                const SZ q = kSiteQN[a] + m.block_qn[static_cast<std::size_t>(x)];
-                for (int j = 0; j < kd; ++j)
-                    if (q != m.kept_qn[static_cast<std::size_t>(j)] && std::fabs(m.c(row, j)) > tol)
-                        bad(at + "kept state " + std::to_string(j) + " is labelled "
-                            + m.kept_qn[static_cast<std::size_t>(j)].str() + " but carries " + sci(m.c(row, j))
-                            + " in sector " + q.str());
-            }
-        BlockC& bc = (*own)[static_cast<std::size_t>(k)];
-        bc.blockDim = bd;
-        bc.keptDim = kd;
-        bc.sysSide = sys;
-        bc.blockSecs = sector_ranges(m.block_qn);
-        bc.keptSecs = sector_ranges(m.kept_qn);
-        for (int a = 0; a < 4; ++a) {
-            DenseMatrix sl(bd, kd);
-            for (int x = 0; x < bd; ++x)
-                for (int j = 0; j < kd; ++j)
-                    sl(x, j) = m.c(sys ? x * 4 + a : a * bd + x, j);
-            bc.slice[static_cast<std::size_t>(a)] =
-                to_blocksparse(sl, bc.blockSecs, bc.keptSecs, {u1_sym(SZ{0, 0} - kSiteQN[a])});
-        }
-    }
-    const MpsSite& inner = s.isometries[static_cast<std::size_t>(sys ? last - first : 0)];
-    if (inner.kept_qn != (sys ? s.l_qn : s.r_qn))
-        bad(std::string("the centre's ") + (sys ? "left" : "right") + " basis disagrees with site "
-            + std::to_string(inner.site) + "'s kept basis");
-    for (int l = 0; l < ml; ++l)
-        for (int c1 = 0; c1 < 4; ++c1)
-            for (int c2 = 0; c2 < 4; ++c2)
-                for (int r = 0; r < mr; ++r) {
-                    const double v = s.psi(l * 4 + c1, c2 * mr + r);
-                    const SZ q = s.l_qn[static_cast<std::size_t>(l)] + kSiteQN[c1] + kSiteQN[c2]
-                                 + s.r_qn[static_cast<std::size_t>(r)];
-                    if (q != s.target && std::fabs(v) > tol)
-                        bad("psi carries " + sci(v) + " in sector " + q.str() + ", outside the target "
-                            + s.target.str());
-                }
-
-    MpsChain out;
-    out.K_ = K;
-    out.target_ = s.target;
-    out.sys_fresh_ = sys;
-    out.own_psi_ = std::make_shared<const DotBlockVec>(
-        DotBlockVec::from_dense(s.psi, sector_ranges(s.l_qn), sector_ranges(s.r_qn), s.target));
-    out.psi_ = out.own_psi_.get();
-    out.own_iso_ = own;
-    out.iso_ = [own](int k) { return std::shared_ptr<const BlockC>(own, &(*own)[static_cast<std::size_t>(k)]); };
-    out.centre_secs();
-    return out;
 }
 
 double mps_overlap(const MpsChain& a, const MpsChain& b, bool gpu) {

@@ -76,7 +76,7 @@ for Dmax in (16, 8, 4):
 
 # ---- 2. the engine: trial_mps against a cold start
 q = _import_compop()
-iso = Mps.from_ci(dets, norb, Dmax=M).isometries()  # the binding takes the triples, not the object
+iso = Mps.from_ci(dets, norb, Dmax=M).isometries()  # the binding takes the chain dict, not the object
 
 
 def engine(trial, n_sweeps, e_conv=0.0):

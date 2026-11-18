@@ -7,7 +7,6 @@
 // init blocks) use trivial identity isometries.
 #include "compop/api/session.hpp"
 
-#include "compop/core/coupled.hpp"    // dot_pair / n_dot_states — the centre-site index space
 #include "compop/sweep/sweep_su2.hpp" // session_is_su2 — the retained state's symmetry
 
 #include <algorithm>
@@ -27,8 +26,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/comm/gpu_layout.hpp" // kGpuDeviceAuto — the device the engine chooses
 #include "compop/comm/mpi.hpp"
-#include "compop/core/blocksparse.hpp" // kSiteQN — the trivial edge-isometry quantum numbers
-#include "compop/store/serialize.hpp"  // write_blockc/read_blockc — the block-sparse isometry save
+#include "compop/store/serialize.hpp" // write_blockc/read_blockc — the block-sparse isometry save
 
 namespace compop {
 
@@ -318,105 +316,21 @@ double Session::restart(FCIDUMP fd,
     return e;
 }
 
-namespace {
-// Expand a sector list back to the per-index QN vector — the inverse of sector_ranges(). The
-// ranges tile [0, dim) exactly (maximal equal-QN runs of a sector-ordered basis), so every entry
-// is written.
-std::vector<SZ> expand_secs(const std::vector<SecRange>& secs, int dim) {
-    std::vector<SZ> qn(static_cast<std::size_t>(dim));
-    for (const SecRange& s : secs)
-        for (int i = 0; i < s.len; ++i)
-            qn[static_cast<std::size_t>(s.start + i)] = s.q;
-    return qn;
-}
-// std::to_string prints 6 decimals, so every violation near a 1e-10 tolerance would read
-// "0.000000". Error messages exist to be acted on.
-std::string sci(double v) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.3e", v);
-    return buf;
-}
-} // namespace
-
-std::vector<MpsSite> Session::export_isometries() const {
-    // MpsSite is the Abelian exchange form: 4·blockDim rows in the four-dot-state order, labels
-    // (N, 2Sz). A spin-adapted chain has three dot multiplets and (N, 2S) sectors — a different
-    // contract, not a relabelling of this one.
+state::Mps Session::export_isometries() const {
+    // The SU(2) chain has no Abelian form without uncoupling, and its chain ends differ.
     if (session_is_su2(st_))
         throw std::runtime_error("Session: export_isometries is not available in SU(2) mode yet");
     if (!st_.valid())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
-    std::vector<MpsSite> iso;
-    for (int k = 1; k <= st_.K - 2; ++k) {
-        const BlockC bc = st_.use_ooc ? st_.pager->load_blockc("Ce", k) : st_.CenvBc[static_cast<std::size_t>(k)];
-        if (bc.empty() || bc.sysSide)
-            throw std::runtime_error("Session: export_isometries has no env isometry at site " + std::to_string(k));
-        MpsSite s;
-        s.site = k;
-        s.c = bc.to_dense();
-        s.block_qn = expand_secs(bc.blockSecs, bc.blockDim);
-        s.kept_qn = expand_secs(bc.keptSecs, bc.keptDim);
-        iso.push_back(std::move(s));
-    }
-    return iso;
+    return state::from_retained(st_, order_, state::Part::Chain);
 }
 
-MpsState Session::export_state() {
-    // MpsState is the Abelian form (see export_isometries).
+state::Mps Session::export_state() const {
     if (session_is_su2(st_))
         throw std::runtime_error("Session: export_state is not available in SU(2) mode yet");
     if (!st_.valid() || st_.psi0.empty())
         throw std::runtime_error("Session: no retained MPS — call compute() first");
-    const int K = st_.K;
-    const int b = st_.psi_bond;
-    if (K < 4)
-        throw std::runtime_error("Session: export_state needs at least 4 orbitals, got " + std::to_string(K));
-    // The centre has to sit at a chain end, or the side this does not export holds stale
-    // isometries rather than none, and what comes back is a projection of the state, not the state.
-    if (b != (st_.psi_fwd ? K - 2 : 0))
-        throw std::runtime_error("Session: export_state expects the retained centre at bond "
-                                 + std::to_string(st_.psi_fwd ? K - 2 : 0) + " after a "
-                                 + (st_.psi_fwd ? "forward" : "backward") + " half, found bond " + std::to_string(b));
-
-    MpsState out;
-    out.norb = K;
-    out.center_bond = b;
-    out.sys_fresh = st_.psi_fwd;
-    out.target = SZ(st_.n_elec, st_.two_sz);
-    out.order = order_;
-
-    const bool want_sys = st_.psi_fwd;
-    const char* tag = want_sys ? "Cs" : "Ce";
-    auto load = [&](int j) -> BlockC {
-        if (st_.use_ooc)
-            return st_.pager->load_blockc(tag, j);
-        const std::vector<BlockC>& v = want_sys ? st_.CsysBc : st_.CenvBc;
-        return v[static_cast<std::size_t>(j)];
-    };
-    // sys: C[j] maps (basis of 0..j-1) ⊗ orbital j onto the basis of 0..j, so the state needs
-    // j = 1..b-1 (j = 0 is the edge identity). env: k = b+2..K-2, mirrored.
-    const int first = want_sys ? 1 : b + 2;
-    const int last = want_sys ? b - 1 : K - 2;
-    for (int j = first; j <= last; ++j) {
-        const BlockC bc = load(j);
-        if (bc.empty() || bc.sysSide != want_sys)
-            throw std::runtime_error(std::string("Session: export_state has no ") + (want_sys ? "sys" : "env")
-                                     + " isometry at site " + std::to_string(j));
-        MpsSite s;
-        s.site = j;
-        s.c = bc.to_dense();
-        s.block_qn = expand_secs(bc.blockSecs, bc.blockDim);
-        s.kept_qn = expand_secs(bc.keptSecs, bc.keptDim);
-        out.isometries.push_back(std::move(s));
-    }
-    // The bases Ψ couples: the vacuum on the side with no orbitals, and on the other the kept
-    // basis of the isometry next to the centre, which is that block's basis. So no operator block
-    // is loaded for it.
-    const std::vector<SZ>& inner = want_sys ? out.isometries.back().kept_qn : out.isometries.front().kept_qn;
-    out.l_qn = want_sys ? inner : st_.vac.qn;
-    out.r_qn = want_sys ? st_.vac.qn : inner;
-    out.psi = st_.psi0.to_dense(4 * static_cast<int>(out.l_qn.size()), 4 * static_cast<int>(out.r_qn.size()));
-    return out;
+    return state::from_retained(st_, order_, state::Part::State);
 }
 
 MpsChain Session::chain() const {
@@ -455,112 +369,12 @@ double Session::overlap(const MpsChain& a, const MpsChain& b, int gpu) const {
     return mps_overlap(a, b, use_gpu);
 }
 
-namespace {
-// Each site's BlockC from trial isometries, checked. Throws on the first violation.
-std::vector<BlockC> trial_env(const std::vector<MpsSite>& iso, int K, double tol) {
-    const auto bad = [](const std::string& m) { throw std::runtime_error("Session: " + m); };
-    std::vector<SZ> edge_qn;
-    for (int a = 0; a < n_dot_states(); ++a)
-        edge_qn.push_back(dot_qn(a));
-    std::vector<BlockC> env(static_cast<std::size_t>(K));
-    for (int k = 1; k <= K - 2; ++k) {
-        const MpsSite& s = iso[static_cast<std::size_t>(k - 1)];
-        const std::string at = "trial_mps site " + std::to_string(k) + ": ";
-        const int bd = static_cast<int>(s.block_qn.size()), kd = static_cast<int>(s.kept_qn.size());
-        if (kd == 0 || bd == 0)
-            bad(at + "empty basis (blockDim/keptDim must be > 0)");
-        if (s.c.rows() != 4 * bd || s.c.cols() != kd)
-            bad(at + "C is " + std::to_string(s.c.rows()) + "x" + std::to_string(s.c.cols()) + ", expected "
-                + std::to_string(4 * bd) + "x" + std::to_string(kd) + " (4*|block_qn| x |kept_qn|)");
-        if (kd > 4 * bd)
-            bad(at + "keeps more states than the grown basis has");
-        // The two names of one basis must agree: site k's block basis IS site k+1's kept basis,
-        // and they terminate on init_renorm_block, whose basis is exactly kSiteQN. A
-        // dimension-only check (what the driver does) passes on two different bases of equal size.
-        const std::vector<SZ>& below = (k == K - 2) ? edge_qn : iso[static_cast<std::size_t>(k)].kept_qn;
-        if (s.block_qn != below)
-            bad(at
-                + (k == K - 2 ? "block basis is not the 4-state site basis they terminate on"
-                              : "block basis disagrees with site " + std::to_string(k + 1) + "'s kept basis"));
-        // Sector-ORDERED: each distinct QN one contiguous run. sector_ranges() groups maximal
-        // runs, so an interleaved basis becomes duplicate sectors — structurally valid, wrong.
-        for (int m = 1; m < kd; ++m)
-            if (!(s.kept_qn[static_cast<std::size_t>(m)] == s.kept_qn[static_cast<std::size_t>(m - 1)]))
-                for (int p = 0; p < m - 1; ++p)
-                    if (s.kept_qn[static_cast<std::size_t>(p)] == s.kept_qn[static_cast<std::size_t>(m)])
-                        bad(at + "kept basis is not sector-ordered (sector of state " + std::to_string(m)
-                            + " reappears after an interruption)");
-        // Sector purity, and with it the validity of blockc_from_dense's dominant-row inference:
-        // all of column m's weight must sit on rows whose QN is kept_qn[m].
-        const DotLayout lay{n_dot_states(), bd, /*sysSide=*/false};
-        for (int a = 0; a < n_dot_states(); ++a)
-            for (int r = 0; r < bd; ++r) {
-                const SZ q = dot_qn(a) + s.block_qn[static_cast<std::size_t>(r)];
-                for (int m = 0; m < kd; ++m) {
-                    if (q == s.kept_qn[static_cast<std::size_t>(m)])
-                        continue;
-                    const double v = s.c(lay.flat(r, a), m);
-                    if (std::fabs(v) > tol)
-                        bad(at + "kept state " + std::to_string(m) + " is labelled "
-                            + s.kept_qn[static_cast<std::size_t>(m)].str() + " but carries weight " + sci(v)
-                            + " in sector " + q.str());
-                }
-            }
-        // CᵀC = 1, evaluated PER SECTOR. Two reasons, and the second is the real one:
-        //  • cost. The flat triple loop is O(keptDim² · 4·blockDim), which is nothing on a test
-        //    cell and minutes of pure validation on a CI start with thousands of kept states.
-        //    Per sector it is Σ_s (rows in s)·(states in s)², smaller by the sector count squared.
-        //  • correctness of the question. to_blocksparse selects blocks by quantum number, so the
-        //    off-sector weight tolerated above never reaches the stored operator. The per-sector
-        //    Gram is the orthonormality of what the engine will ACTUALLY build; the flat one would
-        //    fold in a cross-sector overlap that gets discarded.
-        // The diagonal is still checked for every column, which is what rejects a zero column —
-        // the case where the dominant-row rule would pick row 0 and label it arbitrarily.
-        {
-            const std::vector<SecRange> ksec = sector_ranges(s.kept_qn);
-            std::vector<double> g;
-            for (const SecRange& sec : ksec) {
-                g.assign(static_cast<std::size_t>(sec.len) * sec.len, 0.0);
-                for (int a = 0; a < n_dot_states(); ++a)
-                    for (int r = 0; r < bd; ++r) {
-                        if (!(dot_qn(a) + s.block_qn[static_cast<std::size_t>(r)] == sec.q))
-                            continue;
-                        const int row = lay.flat(r, a);
-                        for (int m = 0; m < sec.len; ++m) {
-                            const double v = s.c(row, sec.start + m);
-                            if (v == 0.0)
-                                continue;
-                            for (int n = m; n < sec.len; ++n)
-                                g[static_cast<std::size_t>(m) * sec.len + n] += v * s.c(row, sec.start + n);
-                        }
-                    }
-                for (int m = 0; m < sec.len; ++m)
-                    for (int n = m; n < sec.len; ++n) {
-                        const double ov = g[static_cast<std::size_t>(m) * sec.len + n];
-                        if (std::fabs(ov - (m == n ? 1.0 : 0.0)) > tol)
-                            bad(at + "C is not orthonormal: <" + std::to_string(sec.start + m) + "|"
-                                + std::to_string(sec.start + n) + "> = " + sci(ov));
-                    }
-            }
-        }
-        // Row QN of the dot-extended basis, in the env flat order.
-        std::vector<SZ> qn(static_cast<std::size_t>(lay.dim()));
-        for (int a = 0; a < n_dot_states(); ++a)
-            for (int r = 0; r < bd; ++r)
-                qn[static_cast<std::size_t>(lay.flat(r, a))] = dot_qn(a) + s.block_qn[static_cast<std::size_t>(r)];
-        env[static_cast<std::size_t>(k)] = blockc_from_dense(s.c, qn, bd, /*sysSide=*/false);
-    }
-    return env;
-}
-} // namespace
-
-double Session::trial_mps(const std::vector<MpsSite>& iso,
+double Session::trial_mps(const state::Mps& chain,
                           int max_bond,
                           int n_sweeps,
                           double e_conv,
                           double tol,
                           std::vector<double> noise) {
-    // The isometries use the Abelian convention (see export_isometries).
     if (opts_.sym == SymMode::SU2)
         throw std::runtime_error("Session: trial_mps is not available in SU(2) mode yet");
     const int K = fd_.norb;
@@ -571,45 +385,36 @@ double Session::trial_mps(const std::vector<MpsSite>& iso,
         if (!order_fixed_)
             throw std::runtime_error("Session: trial_mps: the 'fiedler-mi' order is not chosen yet — call "
                                      "resolve_order() and build the trial in order()");
-        // Sites 1..K-2, each exactly once, ascending — the order the warm-up consumes them in, so
-        // an out-of-order set is a caller mistake worth naming rather than sorting away.
-        const int want = std::max(0, K - 2);
-        if (static_cast<int>(iso.size()) != want)
-            bad("trial_mps expects " + std::to_string(want) + " sites (1.." + std::to_string(K - 2) + ") for "
-                + std::to_string(K) + " orbitals, got " + std::to_string(iso.size()));
-        for (int i = 0; i < want; ++i)
-            if (iso[static_cast<std::size_t>(i)].site != i + 1)
-                bad("trial_mps site " + std::to_string(i) + " is labelled "
-                    + std::to_string(iso[static_cast<std::size_t>(i)].site) + ", expected " + std::to_string(i + 1)
-                    + " (they must be ascending, sites 1..K-2)");
-        // fabs(NaN) > tol is false, so every check below waves a non-finite entry through. It
-        // also breaks the checksum compare (NaN != NaN), which would report a rank disagreement
-        // that is not one.
-        for (const MpsSite& s : iso) {
-            const std::vector<double>& d = s.c.data();
-            for (std::size_t i = 0; i < d.size(); ++i)
-                if (!std::isfinite(d[i]))
-                    bad("trial_mps site " + std::to_string(s.site) + ": C element " + std::to_string(i)
-                        + " is not finite");
-        }
+        // The finite check comes first inside validate(): a NaN passes every comparison, and it
+        // would break the checksum compare below (NaN != NaN) as a rank disagreement it is not.
+        state::validate(chain, tol);
+        if (chain.has_centre())
+            bad("trial_mps takes an isometry chain, not a state with a centre");
+        if (chain.norb != K)
+            bad("trial_mps: the chain spans " + std::to_string(chain.norb) + " orbitals, this session "
+                + std::to_string(K));
+        if (chain.sym != SymMode::U1)
+            bad("trial_mps: the chain is an SU(2) one, this session is U(1)");
+        if (!chain.order.empty() && chain.order != site_map_())
+            bad("trial_mps: the chain is in a different orbital order than this session (see order())");
     });
-    // Under MPI every rank must pass identical isometries: they fix the renormalized bases, ranks
-    // that disagree build different block structures and the per-Davidson-iteration Allreduce then
-    // sums partial σ of different operators. Checksum + compare against rank 0 rather than
-    // broadcast them — this is a caller bug (each rank converted its own CI vector), and reporting
-    // it beats papering over it.
+    // Under MPI every rank must pass the same chain: it fixes the renormalized bases, ranks that
+    // disagree build different block structures and the per-Davidson-iteration Allreduce then
+    // sums partial σ of different operators. Checksum and compare against rank 0 rather than
+    // broadcast — this is a caller bug (each rank converted its own CI vector).
     if (compop_mpi().size > 1) {
-        double sum = 0.0;
-        for (const MpsSite& s : iso) { // fixed traversal → deterministic summation order
-            sum += s.site + 7.0 * s.c.rows() + 13.0 * s.c.cols();
-            const std::vector<double>& d = s.c.data();
-            for (std::size_t i = 0; i < d.size(); ++i)
-                sum += d[i] * static_cast<double>(i % 97 + 1);
-            for (const SZ& q : s.block_qn)
-                sum += 3.0 * q.n + 5.0 * q.two_sz;
-            for (const SZ& q : s.kept_qn)
-                sum += 11.0 * q.n + 17.0 * q.two_sz;
+        double sum = static_cast<double>(chain.gauge);
+        for (int k = 0; k < K; ++k) { // fixed traversal: a deterministic summation order
+            for (const state::SiteBlock& b : chain.sites[static_cast<std::size_t>(k)]) {
+                sum += k + 7.0 * b.n + 13.0 * b.block + 17.0 * b.kept;
+                const std::vector<double>& d = b.m.data();
+                for (std::size_t i = 0; i < d.size(); ++i)
+                    sum += d[i] * static_cast<double>(i % 97 + 1);
+            }
         }
+        for (const std::vector<SecRange>& t : chain.bonds)
+            for (const SecRange& q : t)
+                sum += 3.0 * q.q.n + 5.0 * q.q.two_sz + 11.0 * q.len;
         double root = sum;
         compop_bcast_double(root);
         int differs = (sum == root) ? 0 : 1;
@@ -617,12 +422,13 @@ double Session::trial_mps(const std::vector<MpsSite>& iso,
         if (differs)
             bad("trial_mps was given different isometries on different ranks");
     }
-    // Build (and check) every BlockC BEFORE touching the session: a rejected set must leave a
-    // retained MPS intact, so nothing below this can throw.
-    std::vector<BlockC> env;
-    agree_on([&] { env = trial_env(iso, K, tol); });
-
-    return trial_start_(std::move(env), /*sys=*/false, max_bond, n_sweeps, e_conv, std::move(noise));
+    // Nothing above touched the session: a rejected chain leaves a retained MPS intact.
+    return trial_start_(state::to_blockc(chain),
+                        chain.gauge == state::Gauge::Left,
+                        max_bond,
+                        n_sweeps,
+                        e_conv,
+                        std::move(noise));
 }
 
 double Session::trial_start_(std::vector<BlockC> chain,

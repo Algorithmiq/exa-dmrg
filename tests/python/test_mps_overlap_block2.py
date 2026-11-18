@@ -151,7 +151,7 @@ def test_we_agree_on_block2s_runs(case):
     lo, hi = (from_block2(drv, theirs[d], c["norb"]) for d in THEIRS)
     want = drv.expectation(theirs[THEIRS[0]], drv.get_identity_mpo(), theirs[THEIRS[1]])
     assert abs(lo.overlap(hi) - want) < TOL, f"ours {lo.overlap(hi):.12f}, block2 {want:.12f}"
-    assert abs(runs["d4-fwd"].overlap(lo, hi) - want) < TOL
+    assert abs(runs["d4-fwd"].overlap(lo.export_state(), hi.export_state()) - want) < TOL
 
 
 def test_a_block2_run_against_one_of_ours(case):
