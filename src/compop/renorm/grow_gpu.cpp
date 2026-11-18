@@ -1,12 +1,12 @@
 // Device-resident GPU grow: the fused form+project executor (form_and_project_facs_gpu) behind the entry
 // points form_project_all_sys/env_gpu (renorm_block.cpp) and form_project_facs_gpu (the SU(2) grow).
-#include "compop/memory/run_memory.hpp"
-#include "compop/memory/planner.hpp"
-#include "compop/memory/query.hpp"
-#include "compop/util/run_context.hpp"
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/core/symmetry.hpp"
+#include "compop/memory/planner.hpp"
+#include "compop/memory/query.hpp"
+#include "compop/memory/run_memory.hpp"
+#include "compop/util/run_context.hpp"
 
 #include <algorithm>
 #include <array>

@@ -1,5 +1,5 @@
-#include "compop/store/residency.hpp"
 #include "compop/backend/device.hpp"
+#include "compop/store/residency.hpp"
 
 #include "compop/backend/gpu/internal.cuh"
 #include "compop/backend/gpu/util.hpp"

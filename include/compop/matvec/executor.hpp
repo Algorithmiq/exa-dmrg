@@ -105,9 +105,9 @@ double gpu_comp_gemm_flops(); // cumulative 2mnk executed by GpuExecutor applies
 void gpu_comp_gemm_flops_by_family(double out[8]);
 // The work executed since the last call, per term key (HTerm::cost_key; COMPOP_COST_DUMP only), and reset.
 std::vector<std::pair<int, double>> gpu_comp_take_key_flops();
-std::size_t gpu_bs_op_peak_bytes();    // running max d_op (resident operator pool) — the meaningful
-                                       // operator VRAM (total VRAM is dominated by the dynamic U/V budget)
-std::size_t gpu_bs_pool_bytes();       // the matvec pool's current holds (VRAM accounting)
+std::size_t gpu_bs_op_peak_bytes(); // running max d_op (resident operator pool) — the meaningful
+                                    // operator VRAM (total VRAM is dominated by the dynamic U/V budget)
+std::size_t gpu_bs_pool_bytes();    // the matvec pool's current holds (VRAM accounting)
 // Plan-driven cre/des-region release: the plan arms it when formed-set residency fails by no
 // more than the region's size; the matvec ctor takes the arming and frees the region before
 // its U/V allocation (its region operands were copied into d_op). Cleared every bond.

@@ -3,19 +3,19 @@
 #include <omp.h>
 
 #include <algorithm>
-#include <set>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <set>
 #include <utility>
 
 #include "compop/backend/device.hpp"
 #include "compop/backend/kernels.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp"         // MPI: distribute the per-sector density build + eigh
-#include "compop/core/coupled.hpp"     // DotLayout — the flat index of a (block state, dot state) pair
-#include "compop/core/linalg.hpp"      // eigh (per-sector density-matrix diagonalization)
+#include "compop/comm/mpi.hpp"     // MPI: distribute the per-sector density build + eigh
+#include "compop/core/coupled.hpp" // DotLayout — the flat index of a (block state, dot state) pair
+#include "compop/core/linalg.hpp"  // eigh (per-sector density-matrix diagonalization)
 #include "compop/memory/query.hpp"
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // compop_cfg().debug — [DEC] sector-coverage diagnostic

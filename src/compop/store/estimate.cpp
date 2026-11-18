@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <unordered_map>
 #include <map>
+#include <unordered_map>
 
 #include "compop/comm/mpi.hpp"
 #include "compop/core/coupled.hpp" // n_dot_pairs

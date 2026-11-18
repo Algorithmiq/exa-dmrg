@@ -3,10 +3,10 @@
 // (wastack_gpu) and its GPU entry points (form_comp_P/Q_gpu, incl. the device-resident
 // output mode). Consumers: the sweep driver (on-demand P/Q at the consuming bond) and the
 // GPU grow (renorm_block.cpp, form_pq=true).
-#include "compop/memory/run_memory.hpp"
-#include "compop/memory/query.hpp"
-#include "compop/util/run_context.hpp"
 #include "compop/algebra/dotblocks.hpp"
+#include "compop/memory/query.hpp"
+#include "compop/memory/run_memory.hpp"
+#include "compop/util/run_context.hpp"
 
 #include <cstdint> // INT32_MAX — the executor descriptor guard
 
@@ -25,8 +25,8 @@
 #include "compop/backend/device.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/mpi.hpp"        // compop_pair_owner — the per-rank source split
-#include "compop/comm/mpi_ops.hpp"    // compop_allreduce_bsops — rank merge of the host partials
+#include "compop/comm/mpi.hpp"     // compop_pair_owner — the per-rank source split
+#include "compop/comm/mpi_ops.hpp" // compop_allreduce_bsops — rank merge of the host partials
 #include "compop/store/residency.hpp"
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // compop_cfg — formpq_resident / wastack_chunk_doubles
@@ -423,7 +423,6 @@ long piped_slab_budget() {
         b = std::min(b, static_cast<long>(cf / sizeof(double) / 4));
     return b;
 }
-
 
 [[noreturn]] void throw_no_resident(const char* fn, long need, long ctotal, long max_slab) {
     char msg[320];
