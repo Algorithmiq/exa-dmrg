@@ -23,7 +23,7 @@
 #include "compop/api/session.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/fcidump.hpp"
-#include "compop/measure/rdm.hpp"
+#include "compop/measure/rdm12.hpp"
 #include "compop/sweep/driver.hpp"
 
 using namespace compop;

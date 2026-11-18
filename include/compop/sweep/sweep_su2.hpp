@@ -6,8 +6,8 @@
 #include "compop/core/blockvec.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/dist/distribution.hpp"
-#include "compop/measure/measure.hpp"
-#include "compop/measure/rdm.hpp"
+#include "compop/measure/rdm12.hpp"
+#include "compop/measure/spin_entropy.hpp"
 #include "compop/store/renorm_block.hpp"
 
 namespace compop {

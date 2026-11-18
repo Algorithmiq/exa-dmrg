@@ -79,10 +79,13 @@ add_library(compop STATIC
   src/compop/matvec/host_exec.cpp
   src/compop/matvec/plan_hash.cpp
   src/compop/matvec/plan_su2.cpp
-  src/compop/measure/measure.cpp
+  src/compop/measure/element.cpp
   src/compop/measure/observable.cpp
+  src/compop/measure/operator_source.cpp
+  src/compop/measure/pair_entropy.cpp
+  src/compop/measure/rdm12.cpp
+  src/compop/measure/spin_entropy.cpp
   src/compop/memory/forecast.cpp
-  src/compop/measure/rdm.cpp
   src/compop/renorm/grow_gpu.cpp
   src/compop/renorm/grow_host.cpp
   src/compop/renorm/grow_su2.cpp

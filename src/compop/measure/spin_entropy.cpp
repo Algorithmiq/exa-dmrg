@@ -1,4 +1,4 @@
-// Measurement pass over the (converged) MPS — see measure.hpp for the design. Ŝ² splits as
+// ⟨Ŝ²⟩ and the single-orbital entropies — see spin_entropy.hpp for the design. Ŝ² splits as
 // Σ_ij S⃗_i·S⃗_j into single-orbital terms and pair correlators; a pair (i < j) is evaluated
 // exactly at a bond separating i and j, where it is one operator per side. The left-side
 // per-orbital spin operators are linear in the STORED (exactly renormalized) B blocks —
@@ -12,7 +12,7 @@
 // MPI: at np > 1 the B stores are owned-share — each rank's ⟨S²⟩ value is a partial (foreign
 // B_ii entries are empty; the centre-site-only terms are counted on rank 0 alone) and finish()
 // Allreduces it. The entropies are computed from the replicated Ψ (identical on every rank).
-#include "compop/measure/measure.hpp"
+#include "compop/measure/spin_entropy.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 
 #include <algorithm>
