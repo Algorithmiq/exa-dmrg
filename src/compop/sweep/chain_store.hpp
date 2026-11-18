@@ -32,7 +32,7 @@ public:
     // A chain of K sites. Out of core, the pager is the retained state's when `adopt` holds one
     // (a resume: its scratch holds the retained blocks), else a fresh one; the A/B offload needs
     // the pager and the GPU grow.
-    ChainStore(int K, const RunOptions& opts, bool root, bool prof, SweepTimers& tim, RetainedState* adopt);
+    ChainStore(const RunContext& ctx, int K, const RunOptions& opts, RetainedState* adopt);
     ~ChainStore();
     ChainStore(const ChainStore&) = delete;
     ChainStore& operator=(const ChainStore&) = delete;

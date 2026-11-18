@@ -22,12 +22,9 @@
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/rssmark.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
-
-// Per-sweep block-store peaks (defined/reset in driver.cpp, tracked by the U(1) bond build).
-extern double g_store_dist_peak, g_store_repl_peak, g_store_repl_cd, g_store_repl_s;
-extern double g_store_stub_cd, g_store_stub_s;
 
 RbB renorm_doubles(const RenormBlock &X) {
     RbB r;
@@ -188,19 +185,21 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.d_noi = cprof_get("dec/noise");
 }
 
-void prof_emit_summary(const char *label,
+void prof_emit_summary(const RunContext &ctx,
+                       const char *label,
                        double energy,
                        const ProfSnap &a,
                        const ProfSnap &b,
                        double ooc_scratch_mb,
                        bool use_ooc,
-                       bool deep,
                        double dw,
                        double de,
                        const char *note) {
     auto dl = [](double x, double y) { return y - x > 0.0 ? y - x : 0.0; }; // clamped delta
     auto nz = [](double x) { return x > 0.0 ? x : 0.0; };
-    const int rank = compop_mpi().rank, np = compop_mpi().size;
+    const int rank = ctx.comm.rank, np = ctx.comm.size;
+    const bool deep = ctx.prof.deep();
+    const StorePeaks &st = ctx.prof.store;
 
     // --- Collectives (EVERY rank must reach these — the print below is rank-0
     // only) ----------- Per-rank memory footprints gathered to rank 0 → one
@@ -211,12 +210,12 @@ void prof_emit_summary(const char *label,
                          rss_vmhwm_mb(),
                          gpu_bs_op_peak_bytes() / 1048576.0,
                          gpu_bs_vram_peak_bytes() / 1048576.0,
-                         g_store_dist_peak * d2mb,
-                         g_store_repl_peak * d2mb,
-                         g_store_repl_cd * d2mb,
-                         g_store_repl_s * d2mb,
-                         g_store_stub_cd * d2mb,
-                         g_store_stub_s * d2mb};
+                         st.dist * d2mb,
+                         st.repl * d2mb,
+                         st.repl_cd * d2mb,
+                         st.repl_s * d2mb,
+                         st.stub_cd * d2mb,
+                         st.stub_s * d2mb};
     std::vector<double> memall(static_cast<std::size_t>(10) * np);
     compop_gather_double(memloc, 10, memall.data());
     // Host-RAM peak by phase (the rssmark sampler): rank 0's phase paths are the
@@ -898,56 +897,49 @@ void prof_emit_summary(const char *label,
                          mi.in_use_mb,
                          mi.retained_mb);
     }
-    sweep_vram2_report_and_reset();
-    arrival_report_and_reset();
+    sweep_vram2_report_and_reset(ctx);
+    arrival_report_and_reset(ctx);
     // Per-collective ledger last: the rows above say how long a phase took, this says how much of
     // that was wire time, how much was waiting for the slowest rank, and what the link delivered.
     comm_ledger_report();
     std::fflush(stderr);
 }
 
-namespace {
-double g_v2max[8] = {};
-double g_v2free = -1.0;
-bool g_v2any = false;
-} // namespace
-void sweep_vram2_note(const double mb[9]) {
+void sweep_vram2_note(const RunContext &ctx, const double mb[9]) {
+    Vram2Peaks &v = ctx.prof.vram2;
     for (int i = 0; i < 8; ++i)
-        g_v2max[i] = std::max(g_v2max[i], mb[i]);
-    g_v2free = g_v2free < 0 ? mb[8] : std::min(g_v2free, mb[8]);
-    g_v2any = true;
+        v.max[i] = std::max(v.max[i], mb[i]);
+    v.min_free = v.min_free < 0 ? mb[8] : std::min(v.min_free, mb[8]);
+    v.any = true;
 }
-namespace {
-double g_arr_last = -1.0;                // time of the last mark (< 0: no open interval)
-double g_arr_step[kArrSteps] = {};       // this bond's step times on this rank
-double g_arr_excess[kArrSteps + 1] = {}; // Σ over the bonds of (max − mean), last entry the total
-int g_arr_bonds = 0;
-} // namespace
 
-void arrival_reset() {
-    if (!cprof_on() || compop_mpi().size <= 1)
+void arrival_reset(const RunContext &ctx) {
+    if (!cprof_on() || ctx.comm.size <= 1)
         return;
-    g_arr_last = cprof_now();
-    for (double &v : g_arr_step)
+    ArrivalProbe &a = ctx.prof.arrival;
+    a.last = cprof_now();
+    for (double &v : a.step)
         v = 0.0;
 }
-void arrival_mark(int step) {
-    if (g_arr_last < 0.0)
+void arrival_mark(const RunContext &ctx, int step) {
+    ArrivalProbe &a = ctx.prof.arrival;
+    if (a.last < 0.0)
         return;
     const double t = cprof_now();
-    g_arr_step[step] += t - g_arr_last;
-    g_arr_last = t;
+    a.step[step] += t - a.last;
+    a.last = t;
 }
-void arrival_settle() {
-    if (!cprof_on() || compop_mpi().size <= 1)
+void arrival_settle(const RunContext &ctx) {
+    if (!cprof_on() || ctx.comm.size <= 1)
         return;
-    const bool open = g_arr_last >= 0.0;
+    ArrivalProbe &a = ctx.prof.arrival;
+    const bool open = a.last >= 0.0;
     if (open)
-        arrival_mark(kArrBuild);
+        arrival_mark(ctx, kArrBuild);
     double v[kArrSteps + 1], mx[kArrSteps + 1], sm[kArrSteps + 1];
     v[kArrSteps] = 0.0;
     for (int i = 0; i < kArrSteps; ++i) {
-        v[i] = open ? g_arr_step[i] : 0.0;
+        v[i] = open ? a.step[i] : 0.0;
         v[kArrSteps] += v[i];
     }
     for (int i = 0; i <= kArrSteps; ++i)
@@ -955,56 +947,64 @@ void arrival_settle() {
     compop_allreduce_max_doubles(mx, kArrSteps + 1);
     compop_allreduce_sum(sm, kArrSteps + 1);
     for (int i = 0; i <= kArrSteps; ++i)
-        g_arr_excess[i] += mx[i] - sm[i] / compop_mpi().size;
-    g_arr_bonds += mx[kArrSteps] > 0.0 ? 1 : 0;
-    g_arr_last = -1.0;
+        a.excess[i] += mx[i] - sm[i] / ctx.comm.size;
+    a.bonds += mx[kArrSteps] > 0.0 ? 1 : 0;
+    a.last = -1.0;
 }
-void arrival_report_and_reset() {
-    if (g_arr_bonds > 0 && compop_mpi().rank == 0)
+void arrival_report_and_reset(const RunContext &ctx) {
+    ArrivalProbe &a = ctx.prof.arrival;
+    if (a.bonds > 0 && ctx.comm.root())
         std::fprintf(stderr,
                      "    [arrival] latest rank's excess over the mean, sum over %d bonds (s): saves %.1f · "
                      "malloc_trim %.1f · pre-solve (warm start, A/B load) %.1f · bond start (cre/des issue, block "
                      "loads) %.1f · build to vote %.1f · all steps %.1f\n",
-                     g_arr_bonds,
-                     g_arr_excess[kArrSave],
-                     g_arr_excess[kArrTrim],
-                     g_arr_excess[kArrPre],
-                     g_arr_excess[kArrStart],
-                     g_arr_excess[kArrBuild],
-                     g_arr_excess[kArrSteps]);
-    for (double &v : g_arr_excess)
+                     a.bonds,
+                     a.excess[kArrSave],
+                     a.excess[kArrTrim],
+                     a.excess[kArrPre],
+                     a.excess[kArrStart],
+                     a.excess[kArrBuild],
+                     a.excess[kArrSteps]);
+    for (double &v : a.excess)
         v = 0.0;
-    g_arr_bonds = 0;
+    a.bonds = 0;
 }
 
-void sweep_vram2_report_and_reset() {
-    if (g_v2any && compop_mpi().rank == 0)
+void arrival_reset() {
+    if (const RunContext *run = current_run())
+        arrival_reset(*run);
+}
+void arrival_settle() {
+    if (const RunContext *run = current_run())
+        arrival_settle(*run);
+}
+
+void sweep_vram2_report_and_reset(const RunContext &ctx) {
+    Vram2Peaks &v = ctx.prof.vram2;
+    if (v.any && ctx.comm.root())
         std::fprintf(stderr,
                      "    [vram2-peak] formpq qout=%.0f pout=%.0f ctx=%.0f · cd-region=%.0f · ab-region=%.0f"
                      " · A/B-stash=%.0f · region-scratch=%.0f · host-stage=%.0f MB · min free=%.0f MB"
                      " (per-component maxima over the sweep's bonds)\n",
-                     g_v2max[0],
-                     g_v2max[1],
-                     g_v2max[2],
-                     g_v2max[3],
-                     g_v2max[4],
-                     g_v2max[5],
-                     g_v2max[6],
-                     g_v2max[7],
-                     g_v2free);
-    if (g_v2any)
-        sweep_ledger_phase_report();
-    for (double &v : g_v2max)
-        v = 0.0;
-    g_v2free = -1.0;
-    g_v2any = false;
+                     v.max[0],
+                     v.max[1],
+                     v.max[2],
+                     v.max[3],
+                     v.max[4],
+                     v.max[5],
+                     v.max[6],
+                     v.max[7],
+                     v.min_free);
+    if (v.any)
+        sweep_ledger_phase_report(ctx);
+    v = Vram2Peaks();
 }
 
 // The ledger's device peaks per bond phase over the sweep, with the tags that made them, on rank 0;
 // then the phase peaks start over.
-void sweep_ledger_phase_report() {
+void sweep_ledger_phase_report(const RunContext &ctx) {
     mem_report_flush(); // the last bond's peaks, before they are cleared
-    if (compop_mpi().rank == 0) {
+    if (ctx.comm.root()) {
         const std::string t = mem_ledger_phase_table(MemKind::Device);
         std::size_t at = 0;
         while (at < t.size()) {

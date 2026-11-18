@@ -15,14 +15,14 @@ double steady_now() {
 }
 } // namespace
 
-Checkpointer::Checkpointer(std::string dir, SymMode sym, int K, SZ target, std::vector<int> order, bool root, bool prof)
+Checkpointer::Checkpointer(const RunContext& ctx, std::string dir, int K, SZ target, std::vector<int> order)
     : dir_(std::move(dir)),
-      sym_(sym),
+      sym_(ctx.sym.kind),
       K_(K),
       target_(target),
       order_(std::move(order)),
-      on_(!dir_.empty() && root),
-      prof_(prof) {}
+      on_(!dir_.empty() && ctx.comm.root()),
+      prof_(ctx.prof.on()) {}
 
 void Checkpointer::half_done(bool fwd, ChainStore& store) const {
     if (!on_)

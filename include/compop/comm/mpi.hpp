@@ -19,21 +19,23 @@
 
 namespace compop {
 
-struct MpiCtx {
+// The communicator a run executes on: this rank and the number of ranks.
+struct Comm {
     int rank = 0;
     int size = 1;
+    bool root() const { return rank == 0; }
 };
 
-// The active context (rank/size of the communicator selected via compop_mpi_set). Lazily
-// initializes MPI on MPI_COMM_WORLD when nothing was set — a plain C++ test binary run without
-// mpirun becomes a 1-rank world (serial behaviour).
-const MpiCtx& compop_mpi();
+// The active communicator: during a run its context's (util/run_context.hpp), else the one
+// selected via compop_mpi_set. Lazily initializes MPI on MPI_COMM_WORLD when nothing was set — a
+// plain C++ test binary run without mpirun becomes a 1-rank world (serial behaviour).
+const Comm& compop_mpi();
 
-// Select the communicator for this process's runs. comm_f is the Fortran handle
+// Select the communicator for this process's runs and return it. comm_f is the Fortran handle
 // (mpi4py comm.py2f()); < 0 selects MPI_COMM_WORLD. Initializes MPI (MPI_THREAD_FUNNELED) if
 // the process has not done so (mpi4py usually has); MPI_Finalize is registered atexit only when
 // the init was ours. COLLECTIVE: also computes the communicator's node topology.
-void compop_mpi_set(long comm_f);
+const Comm& compop_mpi_set(long comm_f);
 
 // Deterministic owner of a canonical spin-orbital pair (m = 2·orbital + spin, unordered): the
 // run's owner table (compop_owner_map_setup) or, without one, the upper-triangle pair index

@@ -7,6 +7,12 @@
 
 namespace compop {
 
+// The device of a run, chosen once at its start: the kind is the same on every rank.
+struct Device {
+    bool gpu = false; // the device-resident path, else the host executor
+    int index = -1;   // this rank's card (-1: the runtime's default)
+};
+
 // Select the CUDA device for this process (cudaSetDevice). Must run BEFORE the first CUDA call:
 // the shared cuBLAS handle is a first-use static that pins the then-current device, and all
 // device pools are per-process singletons on that device. Under MPI this is the local-rank →

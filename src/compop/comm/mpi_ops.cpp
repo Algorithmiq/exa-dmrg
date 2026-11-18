@@ -43,7 +43,7 @@ unsigned long long structure_hash(const std::vector<BlockSparseOp*>& ops, std::s
 // flight at a time (chunked Bcast — no MPI int-count ceiling). Handles structurally DIVERGENT
 // partials (different block sets per rank), at the cost of serialize/parse/bs_axpy per rank.
 void union_merge(const std::vector<BlockSparseOp*>& ops) {
-    const MpiCtx& mpi = compop_mpi();
+    const Comm& mpi = compop_mpi();
     std::ostringstream os;
     for (const BlockSparseOp* op : ops)
         write_bsop(os, *op);
@@ -82,7 +82,7 @@ void union_merge(const std::vector<BlockSparseOp*>& ops) {
 // projection does not fully re-uniformize the block set, and a serialize+bcast+bs_axpy union walk
 // over such divergent partials is far slower than padding the keys.
 void pad_to_union(const std::vector<BlockSparseOp*>& ops) {
-    const MpiCtx& mpi = compop_mpi();
+    const Comm& mpi = compop_mpi();
     // This rank's key lists: per op a count, then (bra, ket, rows, cols) quads.
     std::vector<int> mine;
     for (const BlockSparseOp* op : ops) {
@@ -148,7 +148,7 @@ void pad_to_union(const std::vector<BlockSparseOp*>& ops) {
 } // namespace
 
 void compop_allreduce_bsops(const std::vector<BlockSparseOp*>& ops) {
-    const MpiCtx& mpi = compop_mpi();
+    const Comm& mpi = compop_mpi();
     if (mpi.size <= 1 || ops.empty())
         return;
     // FLAT path when every rank passes the SAME block structure (the common case: S and the grow

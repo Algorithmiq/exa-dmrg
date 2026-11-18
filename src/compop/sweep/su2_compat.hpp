@@ -30,22 +30,19 @@ namespace compop {
 //    at bond 0 (else solves the first bond) and hands every bond's Abelian view to the observables.
 class Su2Compat final : public SweepRun {
 public:
-    // gpu: the device was voted for the run; profiling: the run's verbosity (summaries from 1, the
-    // per-bond lines from 2 on rank 0); test: the test-only modes (null: none).
-    Su2Compat(const FCIDUMP& fd,
+    // The run's verbosity: summaries from 1, the per-bond lines from 2 on rank 0; test: the
+    // test-only modes (null: none).
+    Su2Compat(const RunContext& ctx,
+              const FCIDUMP& fd,
               int n_elec,
               int two_s,
               int max_bond,
               int n_sweeps,
               const RunOptions& opts,
               const NoiseSchedule& noise,
-              bool gpu,
-              int profiling,
-              bool root,
               RetainedState* keep,
               BondVisitor* measure,
-              SweepTestOptions* test,
-              const Distribution& dist);
+              SweepTestOptions* test);
     ~Su2Compat() override;
 
     RunResult run();
@@ -63,21 +60,18 @@ private:
     void measurement_pass();
     void retain();
 
+    const RunContext& ctx_;
     const FCIDUMP& fd_;
     Integrals ints_;
     int K_, n_elec_, two_s_, max_bond_, n_sweeps_;
     const RunOptions& opts_;
     const NoiseSchedule& noise_;
-    bool gpu_;
-    int profiling_;
-    bool root_, verbose_, summary_, dense_;
+    bool verbose_, summary_, dense_;
     RetainedState* keep_;
     BondVisitor* measure_;
     SweepTestOptions* test_;
-    const Distribution& dist_;
     std::unique_ptr<Su2Ops> ops_;
     std::unique_ptr<Meter> meter_;
-    SweepTimers tim_;
     // The sweep in progress.
     int sweep_ = 0;
     double t_sweep_ = 0.0, emin_ = 0.0;

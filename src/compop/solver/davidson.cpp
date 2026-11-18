@@ -17,21 +17,18 @@
 
 namespace compop {
 
-namespace {
-int g_last_iters = 0;
-} // namespace
-
-int davidson_last_iters() {
-    return g_last_iters;
-}
-
 double davidson(LinearOperator& op,
                 VectorSpace& sp,
                 const Distribution& dist,
                 const DavidsonOptions& o,
                 const double* h_diag,
-                double* h_psi) {
+                double* h_psi,
+                int* iterations) {
     using Vec = VectorSpace::Vec;
+    int its = 0;
+    if (!iterations)
+        iterations = &its;
+    *iterations = 0;
     const int n = op.size();
     if (n <= 0)
         return 1e18; // empty in-sector (no blocks)
@@ -110,9 +107,8 @@ double davidson(LinearOperator& op,
     double lam = 0.0;
     int k = 0;
     bool have_x = false;
-    g_last_iters = 0;
     for (int it = 0; it < o.max_it; ++it) {
-        g_last_iters = it + 1;
+        *iterations = it + 1;
         sp.apply(op, k);
         ++k;
         // Hss = Vᵀ·W (k×k, column-major): one GEMM over the local rows and one k² all-reduce.

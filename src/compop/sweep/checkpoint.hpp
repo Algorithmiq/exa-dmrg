@@ -17,7 +17,7 @@ namespace compop {
 // belongs to this sweep. An empty directory writes nothing.
 class Checkpointer {
 public:
-    Checkpointer(std::string dir, SymMode sym, int K, SZ target, std::vector<int> order, bool root, bool prof);
+    Checkpointer(const RunContext& ctx, std::string dir, int K, SZ target, std::vector<int> order);
     // The chain the half that just ended produced (fwd: a forward half, the system chain).
     void half_done(bool fwd, ChainStore& store) const;
 

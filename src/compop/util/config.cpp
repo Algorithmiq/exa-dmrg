@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "compop/util/run_context.hpp"
+
 #if defined(__APPLE__)
 #include <crt_externs.h>
 #else
@@ -204,11 +206,15 @@ std::vector<std::string> config_legacy_env() {
 }
 
 const Config& compop_cfg() {
+    if (const RunContext* run = current_run())
+        return run->cfg;
     return mutable_cfg();
 }
 
 void compop_cfg_set(const Config& c) {
     mutable_cfg() = c;
+    if (Config* run = current_run_config())
+        *run = c;
 }
 
 } // namespace compop

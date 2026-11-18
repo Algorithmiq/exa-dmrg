@@ -38,7 +38,8 @@ double device_attempt(Matvec& mv,
                       DotBlockVec& psi,
                       const Distribution& dist,
                       const BondSolveOptions& o,
-                      bool diag_partial) {
+                      bool diag_partial,
+                      int* iterations) {
     // Collective path decision: the device loop contains per-iteration collectives, so EVERY rank
     // must take the same branch. A rank that cannot run the device path (host run, kill switch,
     // setup/VRAM failure) vetoes it for all ranks — they fall back to the host loop together
@@ -139,7 +140,7 @@ double device_attempt(Matvec& mv,
         d.maxdim = dav_maxdim();
         d.rtol = o.rtol;
         d.diag_partial = diag_partial;
-        const double e = davidson(*mv.executor(), *space, dist, d, pdiag.data(), ppsi.data());
+        const double e = davidson(*mv.executor(), *space, dist, d, pdiag.data(), ppsi.data(), iterations);
         psi = p.psi.unpack(ppsi);
         return e;
     }
@@ -172,7 +173,7 @@ BondSolveResult bond_solve(Matvec& mv,
     // A term-share diagonal is completed by the space it preconditions with, into its slice.
     const bool diag_partial = mv.diagonal_partial() && dist.distributed();
     BondSolveResult r;
-    r.energy = o.attempt_device ? device_attempt(mv, diag, psi, dist, o, diag_partial) : kNaN;
+    r.energy = o.attempt_device ? device_attempt(mv, diag, psi, dist, o, diag_partial, &r.iterations) : kNaN;
     r.device = !std::isnan(r.energy);
     if (!r.device) {
         if (!o.host_refusal.empty())
@@ -193,10 +194,9 @@ BondSolveResult bond_solve(Matvec& mv,
         d.rtol = o.rtol;
         d.diag_partial = diag_partial;
         d.trace = o.trace;
-        r.energy = davidson(mv.host_operator(), *space, dist, d, pdiag.data(), ppsi.data());
+        r.energy = davidson(mv.host_operator(), *space, dist, d, pdiag.data(), ppsi.data(), &r.iterations);
         psi = layout.unpack(ppsi);
     }
-    r.iterations = davidson_last_iters();
     if (dist.distributed()) {
         // Both Davidson spaces return the same bits on every rank (the answer is the all-gather
         // of the ranks' slices); the energy is the authority's.

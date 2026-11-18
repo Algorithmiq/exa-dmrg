@@ -24,7 +24,7 @@ double steady_now() {
 }
 } // namespace
 
-ChainStore::ChainStore(int K, const RunOptions& opts, bool root, bool prof, SweepTimers& tim, RetainedState* adopt)
+ChainStore::ChainStore(const RunContext& ctx, int K, const RunOptions& opts, RetainedState* adopt)
     : Lblk(K),
       Rblk(K),
       CsysBc(K),
@@ -35,8 +35,8 @@ ChainStore::ChainStore(int K, const RunOptions& opts, bool root, bool prof, Swee
       use_ooc_(opts.ooc),
       ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0),
       ab_device_(ab_off_ && compop_cd_device_mode()),
-      prof_(prof),
-      tim_(tim),
+      prof_(ctx.prof.on()),
+      tim_(ctx.prof.tim),
       shape_l_(K),
       shape_r_(K) {
     if (use_ooc_) {
@@ -52,7 +52,7 @@ ChainStore::ChainStore(int K, const RunOptions& opts, bool root, bool prof, Swee
     }
     if (ab_off_) {
         abw = std::make_unique<AbWriter>(*pager);
-        if (root)
+        if (ctx.comm.root())
             std::fprintf(stderr, "[compop] A/B host-offload: ON (stubs + pager spill)\n");
     }
     // Frozen-side A/B device window: the solve bond's non-stash side is hydrated disk->device
@@ -61,7 +61,7 @@ ChainStore::ChainStore(int K, const RunOptions& opts, bool root, bool prof, Swee
     // fallback instead of re-staging the share per call.
     ab_ctx_.set_mem_tag(MemTag::AbRegion);
     compop_ab_ctx_set(&ab_ctx_);
-    if (ab_device_ && root)
+    if (ab_device_ && ctx.comm.root())
         std::fprintf(stderr, "[compop] A/B device window: ON\n");
 }
 

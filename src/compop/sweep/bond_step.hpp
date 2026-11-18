@@ -16,16 +16,10 @@
 
 namespace compop {
 
-// What a bond step reads of the run.
+// What a bond step reads of the run besides its context.
 struct BondStepConfig {
     int K = 0, max_bond = 0, n_sweeps = 0;
-    bool root = false;     // this rank prints
-    bool prof = false;     // the phase timers
-    bool per_bond = false; // the per-bond lines (rank 0)
-    bool deep = false;     // the deep diagnostics (rank 0)
-    bool debug = false;    // cfg.debug
-    bool verbose = false;  // the test lines of the guess energies
-    bool use_gpu = false;
+    bool verbose = false; // the test lines of the guess energies
 };
 
 // The chain-end rules of a bond step.
@@ -72,13 +66,13 @@ struct BondTest {
 // isometries after every half (null: none).
 class BondStep {
 public:
-    BondStep(const BondStepConfig& cfg,
+    BondStep(const RunContext& ctx,
+             const BondStepConfig& cfg,
              const BondRules& rules,
              SymmetryOps& ops,
              SweepRun& run,
              ChainStore* store,
              const Checkpointer* ckpt,
-             SweepTimers& tim,
              RunResult* res,
              const BondVisitor* measure,
              const BondTest& test = BondTest());
@@ -103,6 +97,7 @@ private:
     // The bond's host-memory peaks by phase (COMPOP_RSS_TRACE, rank 0).
     void rss_peaks_line(int b) const;
 
+    const RunContext& ctx_;
     BondStepConfig cfg_;
     BondRules rules_;
     SymmetryOps& ops_;

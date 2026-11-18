@@ -172,5 +172,5 @@ collective on it.
 | Δq-region reduce | — | `comp_S_region_reduce`, region paths in `form_comp_P/Q_gpu` | `src/compop/heff/comp_s.cpp`, `src/compop/algebra/comp_pq_forming.cpp` |
 | distributed decimation | — | sector owners + share in `decimate_core` | `src/compop/decimate/renorm_bs.cpp` |
 | NCCL bootstrap + transports | — | `compop_nccl_bootstrap`, `gpu_allreduce_region` / `_host_region` | `src/compop/comm/mpi.cpp`, `src/compop/backend/gpu/device_coll.cu` |
-| config broadcast | — | payload broadcast in `run_dmrg` | `src/compop/sweep/driver.cpp` |
+| run context, config broadcast | — | `RunContext` (configuration, symmetry, device, communicator, device collectives, distribution, memory, profiler), payload broadcast in `make_run_context` | `include/compop/util/run_context.hpp`, `src/compop/sweep/run_setup.cpp` |
 | Python surface | — | `comm=` / `gpu_device=` kwargs | `src/compop/api/bindings.cpp` |

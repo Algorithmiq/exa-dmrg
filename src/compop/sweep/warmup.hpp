@@ -37,8 +37,9 @@ private:
 // (§3); a lossless step keeps every state but still yields a real isometry.
 class BlockHSeeder : public WarmupSeeder {
 public:
-    // debug: keep each step's untruncated labels for the debug line.
-    BlockHSeeder(const Integrals& ints, int K, int n_elec, int cap, bool debug, bool prof, SweepTimers& tim);
+    // With the configuration's debug switch, rank 0 keeps each step's untruncated labels for the
+    // debug line.
+    BlockHSeeder(const RunContext& ctx, const Integrals& ints, int K, int n_elec, int cap);
     void seed(ChainStore& store, const RenormBlock& X, int k, bool sys, double& tp) override;
     bool given() const override { return false; }
     const std::vector<SZ>& raw_qn() const override { return raw_qn_; }
@@ -76,13 +77,7 @@ class Warmup {
 public:
     // The cre/des window of a grow from X onto `site` (sys: a system block).
     using GrowWindow = std::function<void(RenormBlock& X, bool sys, int site)>;
-    Warmup(int K,
-           const Integrals& ints,
-           ChainStore& store,
-           bool use_gpu,
-           bool prof,
-           SweepTimers& tim,
-           GrowWindow window);
+    Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, GrowWindow window);
 
     // The warm-up `start` needs, with its isometries from `seeder`; whether one ran.
     bool run(const StartState& start, WarmupSeeder& seeder);

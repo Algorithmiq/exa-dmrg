@@ -34,15 +34,15 @@ struct DavidsonOptions {
 // diagonal preconditioner and classical Gram-Schmidt twice (CGS2). Above one rank the space holds
 // row slices: the sums over the rows are completed by small all-reduces and the authority's
 // values decide (norms, the projection, the coefficients), and every restart is voted. Converges
-// on the residual norm only. Returns the eigenvalue (1e18 for an empty problem).
+// on the residual norm only. Returns the eigenvalue (1e18 for an empty problem); `iterations`
+// (optional) receives the iterations run.
 double davidson(LinearOperator& op,
                 VectorSpace& space,
                 const Distribution& dist,
                 const DavidsonOptions& o,
                 const double* diag,
-                double* psi);
-// Iteration count of the most recent davidson solve (the driver's [bondT] line).
-int davidson_last_iters();
+                double* psi,
+                int* iterations = nullptr);
 
 // The device space of an n-vector problem: the subspace in device memory, its algebra by cuBLAS,
 // the matvec's σ completed by a device reduce-scatter and the next input assembled by a device

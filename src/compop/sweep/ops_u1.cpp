@@ -18,6 +18,7 @@
 #include "compop/core/coupled.hpp" // couple/coupled_labels — the dot-extended basis of a block
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/residency.hpp"
@@ -29,10 +30,6 @@
 #include "compop/util/rssmark.hpp"
 
 namespace compop {
-
-// The capacity figures of the sweep summary (driver.cpp).
-extern double g_store_dist_peak, g_store_repl_peak, g_store_repl_cd, g_store_repl_s;
-extern double g_store_stub_cd, g_store_stub_s;
 
 namespace {
 double steady_now() {
@@ -47,24 +44,21 @@ struct U1Ops::Impl {
     const RenormBlock* Rb = nullptr;
 };
 
-U1Ops::U1Ops(int K,
+U1Ops::U1Ops(const RunContext& ctx,
+             int K,
              int n_elec,
              int two_sz,
              const Integrals& ints,
              double ecore,
              const RenormBlock& vac,
              const RunOptions& opts,
-             const Distribution& dist,
-             bool use_gpu,
              bool comp_shell,
-             bool prof,
-             bool per_bond,
              bool frozen,
              ChainStore& store,
              GpuBondCtx& cd_ctx,
-             SweepTimers& tim,
              CdWindow cd_window)
-    : SymmetryOps(symmetry_rules()),
+    : SymmetryOps(ctx.sym),
+      ctx_(ctx),
       K_(K),
       n_elec_(n_elec),
       two_sz_(two_sz),
@@ -72,16 +66,16 @@ U1Ops::U1Ops(int K,
       ecore_(ecore),
       vac_(vac),
       opts_(opts),
-      dist_(dist),
-      use_gpu_(use_gpu),
+      dist_(ctx.dist),
+      use_gpu_(ctx.dev.gpu),
       comp_shell_(comp_shell),
       use_ooc_(store.ooc_on()),
-      prof_(prof),
-      per_bond_(per_bond),
+      prof_(ctx.prof.on()),
+      per_bond_(ctx.prof.per_bond()),
       frozen_(frozen),
       store_(store),
       cd_ctx_(cd_ctx),
-      tim_(tim),
+      tim_(ctx.prof.tim),
       cd_window_(std::move(cd_window)) {
     for (GpuBondCtx& g : g1slot_)
         g.set_mem_tag(MemTag::Stash);
@@ -301,7 +295,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     }
     const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);      // OOC: load from disk if paged
     const RenormBlock& Rb = (b == K_ - 2) ? vac_ : ensure_r(b + 2); // (load timed into T_ooc_load)
-    arrival_mark(kArrStart);
+    arrival_mark(ctx_, kArrStart);
     const double tb0 = prof_ ? steady_now() : 0; // start build timing AFTER the OOC loads
     // Free the PREVIOUS bond's matvec device pool (d_op + U/V, idle since its Davidson ended)
     // BEFORE this bond's build: the P/Q forming and the comp-S region reduce are the per-bond VRAM
@@ -321,7 +315,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     // them). Timed INSIDE the build bracket + its own summary row (build/formPQ).
     {
         CProfScope _fpq("build/formPQ");
-        mem_ledger_phase(MemPhase::FormPQ);
+        ctx_.mem.phase(MemPhase::FormPQ);
         double _fpq0[5] = {0, 0, 0, 0, 0}, _fpqf0 = 0;
         if (prof_) {
             gpu_res_prof_seconds(_fpq0);
@@ -393,7 +387,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     // sources against it): a hydration issued asynchronously at the top of the bond is completed
     // now, after the P/Q forming it ran beside.
     compop_hydrate_cd_wait();
-    mem_ledger_phase(MemPhase::CompS);
+    ctx_.mem.phase(MemPhase::CompS);
     CompH fh = build_comp(Lb, b, Rb, b + 1, ints_, n_elec_, two_sz_, sys_normal, comp_shell_, g1ok, dist_, use_gpu_);
     if (prof_) {
         double _cs1[5];
@@ -411,14 +405,15 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
         const RbB L = renorm_doubles(Lb), R = renorm_doubles(Rb);
         const double dist = static_cast<double>(L.A + L.B + L.P + L.Q + R.A + R.B + R.P + R.Q);
         const double repl = static_cast<double>(L.cd + L.S + L.H + R.cd + R.S + R.H);
-        if (dist > g_store_dist_peak)
-            g_store_dist_peak = dist;
-        if (repl > g_store_repl_peak) {
-            g_store_repl_peak = repl;
-            g_store_repl_cd = static_cast<double>(L.cd + R.cd);
-            g_store_repl_s = static_cast<double>(L.S + R.S);
-            g_store_stub_cd = static_cast<double>(L.cd_stub + R.cd_stub);
-            g_store_stub_s = static_cast<double>(L.s_stub + R.s_stub);
+        StorePeaks& pk = ctx_.prof.store;
+        if (dist > pk.dist)
+            pk.dist = dist;
+        if (repl > pk.repl) {
+            pk.repl = repl;
+            pk.repl_cd = static_cast<double>(L.cd + R.cd);
+            pk.repl_s = static_cast<double>(L.S + R.S);
+            pk.stub_cd = static_cast<double>(L.cd_stub + R.cd_stub);
+            pk.stub_s = static_cast<double>(L.s_stub + R.s_stub);
         }
     }
     if (per_bond_) { // per-bond block: renorm-block sizes (with units) + the fh matvec-operator footprint
@@ -449,7 +444,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
     built_->Lb = &Lb;
     built_->Rb = &Rb;
     U1Matvec& plan = built_->plan;
-    mem_ledger_phase(MemPhase::Matvec);
+    ctx_.mem.phase(MemPhase::Matvec);
     plan.build(std::move(fh), dist_);
     if (prof_)
         rss_mark();
@@ -506,7 +501,7 @@ void U1Ops::build(int b, int grow_dir, BondShape& s) {
                               MB(gpu_region_scratch_bytes()),
                               MB(gpu_hr_staging_bytes()),
                               MB(gpu_free_vram_bytes())};
-        sweep_vram2_note(v2); // the sweep report prints the per-component peak
+        sweep_vram2_note(ctx_, v2); // the sweep report prints the per-component peak
         std::fprintf(stderr,
                      "  [vram2] formpq qout=%.0f pout=%.0f ctx=%.0f · cd-region=%.0f · ab-region=%.0f · "
                      "A/B-stash=%.0f · region-scratch=%.0f · host-stage=%.0f MB · free=%.0f MB\n",
@@ -599,7 +594,7 @@ double U1Ops::solve(int b, DotBlockVec& psi) {
         so.trace = opts_.cfg.debug && b == 0;
         const BondSolveResult solved = bond_solve(plan, dvDiag, psi, dist_, so);
         e = solved.energy;
-        dav_iters_ = solved.iterations;
+        ctx_.prof.bond_iterations = solved.iterations;
         if (prof_) {
             tim_.mv += steady_now() - tm0;
             rss_mark();
@@ -783,7 +778,7 @@ void U1Ops::measure(int b, const DotBlockVec& psi, const BlockC* cs, const BondV
     forecast_.add_host("measure", visit.needs().output_bytes);
     {
         RssPhase _mb("measure/bond");
-        mem_ledger_phase(MemPhase::Measure);
+        ctx_.mem.phase(MemPhase::Measure);
         visit.bond(BondContext{psi, Lb, Rb, b, cs, l_dev ? g1prev_ : nullptr});
     } // named for the crash report
     if (b <= K_ - 3)

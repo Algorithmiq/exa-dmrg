@@ -8,16 +8,19 @@
 #include <string>
 #include <utility>
 
+#include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/core/linalg.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/matvec/plan_su2.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
 #include "compop/sweep/solver_internal.hpp"
 #include "compop/util/cprof.hpp"
+#include "compop/util/profiler.hpp"
 
 namespace compop {
 namespace {
@@ -391,34 +394,34 @@ DotBlockVec predict_backward_su2(const DotBlockVec& psi,
     return out;
 }
 
-Su2Ops::Su2Ops(const Integrals& ints,
+Su2Ops::Su2Ops(const RunContext& ctx,
+               const Integrals& ints,
                int K,
                SZ target,
                double ecore,
                int warmup_cap,
-               bool gpu,
                bool dense,
                bool verbose,
-               const Distribution& dist,
                std::unique_ptr<BlockPager> pager_in)
-    : SymmetryOps(symmetry_rules()),
+    : SymmetryOps(ctx.sym),
       L(K),
       R(K),
       CL(K),
       CR(K),
       pager(std::move(pager_in)),
+      ctx_(ctx),
       ints_(ints),
       K_(K),
       target_(target),
       ecore_(ecore),
       cap_(warmup_cap),
-      gpu_(gpu),
+      gpu_(ctx.dev.gpu),
       dense_(dense),
       verbose_(verbose),
       // A device run builds each bond's complementary factors as shells the device forms (no host
       // materialization); such a Hamiltonian has no host fallback.
-      device_forming_(gpu && gpu_available() && !dense),
-      dist_(dist) {
+      device_forming_(ctx.dev.gpu && gpu_available() && !dense),
+      dist_(ctx.dist) {
     std::vector<int> all(K);
     for (int q = 0; q < K; ++q)
         all[static_cast<std::size_t>(q)] = q;
@@ -558,7 +561,7 @@ void Su2Ops::shape_of(int b, const DotBlockVec& /*psi*/, BondShape& s) {
 }
 
 void Su2Ops::build(int b, int grow_dir, BondShape& s) {
-    mem_ledger_phase(MemPhase::Matvec);
+    ctx_.mem.phase(MemPhase::Matvec);
     // The next bond's Hamiltonian, built for the prediction of its guess, reads the same two blocks:
     // it is taken over instead of built again.
     cur_ = std::move(next_);
@@ -606,7 +609,7 @@ double Su2Ops::solve(int /*b*/, DotBlockVec& psi) {
     so.device_scope = "su2/solve/davidson";
     so.host_scope = "su2/solve/davidson-host";
     const BondSolveResult solved = bond_solve(mv, diag, psi, dist_, so);
-    iters_ = solved.iterations;
+    ctx_.prof.bond_iterations = solved.iterations;
     return solved.energy + ecore_;
 }
 
@@ -641,12 +644,12 @@ void Su2Ops::grow(int b, bool sys, const BlockC& C) {
 DotBlockVec Su2Ops::predict(int b, bool fwd, const DotBlockVec& psi, const BlockC& cs, const BlockC& ce) {
     if (fwd) {
         next_.reset(new SU2Heff(build_heff(ensure_l(b), b + 1, right_of(b + 1), b + 2)));
-        mem_ledger_phase(MemPhase::Predict);
+        ctx_.mem.phase(MemPhase::Predict);
         CProfScope _t("su2/predict");
         return predict_forward_su2(psi, *cur_, cs, ce, *next_);
     }
     next_.reset(new SU2Heff(build_heff(left_of(b - 1), b - 1, ensure_r(b + 1), b)));
-    mem_ledger_phase(MemPhase::Predict);
+    ctx_.mem.phase(MemPhase::Predict);
     CProfScope _t("su2/predict");
     return predict_backward_su2(psi, *cur_, ce, cs, *next_);
 }

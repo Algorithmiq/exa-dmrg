@@ -233,10 +233,10 @@ const char* const* config_other_env(std::size_t* count);
 std::vector<std::string> config_unknown_env();
 std::vector<std::string> config_legacy_env();
 
-// The process-wide active configuration. run_dmrg publishes opts.cfg here at entry (before
-// any consumer runs); direct library calls (unit tests) that never enter the driver get a
-// lazily-initialized from_env() default. Set once per run from a single thread; read-only while
-// the engine runs.
+// The active configuration: during a run its context's (util/run_context.hpp), else the process's.
+// run_dmrg publishes the run's configuration to the process at entry, so it stays active after the
+// run; direct library calls (unit tests) that never enter the driver get a lazily-initialized
+// from_env() default. compop_cfg_set writes the process's and the running run's.
 const Config& compop_cfg();
 void compop_cfg_set(const Config& c);
 

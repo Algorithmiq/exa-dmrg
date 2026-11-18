@@ -105,11 +105,11 @@ replicated floor marks the point beyond which adding ranks stops helping memory-
 
 | output | function | file |
 |---|---|---|
-| per-sweep summary + capacity line | `prof_emit_summary`, store peaks in `U1Ops::build` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/sweep/ops_u1.cpp` |
+| per-sweep summary + capacity line | `prof_emit_summary`, store peaks in `U1Ops::build`, kept by the run's `Profiler` | `src/compop/sweep/sweep_prof.cpp`, `src/compop/sweep/ops_u1.cpp`, `include/compop/util/profiler.hpp` |
 | `[vram]` | matvec executor constructor | `src/compop/backend/gpu/comp_bs.cu` |
 | `[vram2]`, bond headers | `U1Ops::build` | `src/compop/sweep/ops_u1.cpp` |
 | `[bondT]`, `[mem-forecast]` (U(1) and SU(2)) | `BondStep` | `src/compop/sweep/bond_step.cpp` |
 | `[pqform]` | sweep summary | `src/compop/sweep/sweep_prof.cpp` |
-| transport banner | `run_dmrg` | `src/compop/sweep/driver.cpp` |
+| transport banner | `make_run_context` | `src/compop/sweep/run_setup.cpp` |
 | device peak accessors | `gpu_vram_peak_mib`, `gpu_pool_peak_mib` | `src/compop/api/bindings.cpp` |
 | run outputs | `discarded_weight` / `sweeps_done` / `converged` | `src/compop/api/session.cpp` |

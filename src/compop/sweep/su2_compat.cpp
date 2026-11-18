@@ -8,12 +8,14 @@
 #include <string>
 #include <utility>
 
+#include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/memory.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp" // gpu_bs_*_peak_bytes — the device peaks of the summary
 #include "compop/measure/abelian_view.hpp"
 #include "compop/measure/spin_entropy.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/block_pager.hpp"
 #include "compop/sweep/sweep_prof.hpp" // renorm_doubles — the store sizes of the summary
@@ -139,21 +141,19 @@ struct SectionMeter {
 
 struct Su2Compat::Meter : SectionMeter {};
 
-Su2Compat::Su2Compat(const FCIDUMP& fd,
+Su2Compat::Su2Compat(const RunContext& ctx,
+                     const FCIDUMP& fd,
                      int n_elec,
                      int two_s,
                      int max_bond,
                      int n_sweeps,
                      const RunOptions& opts,
                      const NoiseSchedule& noise,
-                     bool gpu,
-                     int profiling,
-                     bool root,
                      RetainedState* keep,
                      BondVisitor* measure,
-                     SweepTestOptions* test,
-                     const Distribution& dist)
-    : fd_(fd),
+                     SweepTestOptions* test)
+    : ctx_(ctx),
+      fd_(fd),
       ints_{&fd},
       K_(fd.norb),
       n_elec_(n_elec),
@@ -162,16 +162,12 @@ Su2Compat::Su2Compat(const FCIDUMP& fd,
       n_sweeps_(n_sweeps),
       opts_(opts),
       noise_(noise),
-      gpu_(gpu),
-      profiling_(profiling),
-      root_(root),
-      verbose_((profiling >= 1 && root) || std::getenv("COMPOP_SU2_VERBOSE")),
-      summary_(profiling >= 1),
+      verbose_((ctx.prof.on() && ctx.comm.root()) || std::getenv("COMPOP_SU2_VERBOSE")),
+      summary_(ctx.prof.on()),
       dense_(test && test->dense_solve),
       keep_(keep),
       measure_(measure),
       test_(test),
-      dist_(dist),
       meter_(std::make_unique<Meter>()) {}
 
 Su2Compat::~Su2Compat() = default;
@@ -211,8 +207,15 @@ void Su2Compat::start() {
         else
             pager = std::make_unique<BlockPager>(opts_.scratch_dir.empty() ? ooc_scratch_root() : opts_.scratch_dir);
     }
-    ops_ = std::make_unique<
-        Su2Ops>(ints_, K, SZ{n_elec_, two_s_}, fd_.ecore, cap, gpu_, dense_, verbose_, dist_, std::move(pager));
+    ops_ = std::make_unique<Su2Ops>(ctx_,
+                                    ints_,
+                                    K,
+                                    SZ{n_elec_, two_s_},
+                                    fd_.ecore,
+                                    cap,
+                                    dense_,
+                                    verbose_,
+                                    std::move(pager));
     ops_->set_rtol(opts_.cfg.dav_rtol);
     Su2Ops& ops = *ops_;
     if (resume) {
@@ -264,24 +267,18 @@ RunResult Su2Compat::run() {
                      n_elec_,
                      two_s_,
                      max_bond_,
-                     gpu_ && gpu_available() ? "device" : "host");
+                     ctx_.dev.gpu && gpu_available() ? "device" : "host");
     BondStepConfig cfg;
     cfg.K = K_;
     cfg.max_bond = max_bond_;
     cfg.n_sweeps = n_sweeps_;
-    cfg.root = root_;
-    cfg.prof = profiling_ >= 1;
-    cfg.per_bond = root_ && profiling_ >= 2;
-    cfg.deep = root_ && profiling_ >= 3;
-    cfg.debug = opts_.cfg.debug;
     cfg.verbose = verbose_;
-    cfg.use_gpu = gpu_;
     BondTest bt;
     if (test_ && test_->check_prediction) {
         bt.check_prediction = true;
         bt.prediction_error = &test_->prediction_error;
     }
-    BondStep step(cfg, rules(), *ops_, *this, nullptr, nullptr, tim_, nullptr, nullptr, bt);
+    BondStep step(ctx_, cfg, rules(), *ops_, *this, nullptr, nullptr, nullptr, nullptr, bt);
     run_sweeps(step, *ops_, *this, noise_, K_, n_sweeps_, /*dir0=*/0, /*frozen=*/false, /*measure=*/false);
     if (measure_)
         measurement_pass();
@@ -360,7 +357,7 @@ void Su2Compat::end_bond(const Mirror& /*m*/, int b, double e, double dw) {
                      r_states_,
                      e,
                      dw,
-                     davidson_last_iters(),
+                     ctx_.prof.bond_iterations,
                      cprof_now() - t_bond_);
     states_kept_ = std::max(states_kept_, std::max(l_states_, r_states_));
     mult_sweep_ = std::max(mult_sweep_, std::max(l_mult_, r_mult_));
@@ -386,7 +383,7 @@ bool Su2Compat::end_sweep(int sweep, bool fwd, double /*lam*/, double dw) {
         char label[64];
         std::snprintf(label, sizeof label, "Sweep %d/%d (%s)", sweep + 1, n_sweeps_, fwd ? "forward" : "backward");
         meter_->summary(label);
-        sweep_ledger_phase_report();
+        sweep_ledger_phase_report(ctx_);
     }
     // Each direction against its own predecessor, and BOTH must have settled — consecutive halves
     // end at opposite chain ends, whose bond-energy floors differ, and one direction can stand still
@@ -443,8 +440,8 @@ void Su2Compat::measurement_pass() {
         const RenormBlock& Rb = ops.right_of(b);
         if (summary_)
             meter_->bond(Lb, Rb);
-        mem_ledger_end_bond();
-        mem_ledger_phase(MemPhase::Matvec);
+        ctx_.mem.end_bond();
+        ctx_.mem.phase(MemPhase::Matvec);
         BondShape shape;
         ops.build(b, 0, shape);
         const SU2Heff& h = ops.heff();
@@ -464,9 +461,9 @@ void Su2Compat::measurement_pass() {
             BlockC C;
             {
                 CProfScope _t("su2/decimate+grow");
-                mem_ledger_phase(MemPhase::Decimate);
+                ctx_.mem.phase(MemPhase::Decimate);
                 C = ops.decimate(b, true, psi, shape, max_bond_, &dw, 0.0);
-                mem_ledger_phase(MemPhase::Grow);
+                ctx_.mem.phase(MemPhase::Grow);
                 ops.grow(b, true, C);
                 ops.save_l(b);
             }

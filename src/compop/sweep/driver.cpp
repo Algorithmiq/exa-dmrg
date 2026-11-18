@@ -4,8 +4,6 @@
 #include "compop/sweep/solver_internal.hpp"
 #include "compop/util/malloc_compat.hpp"
 
-#include <unistd.h> // gethostname — the failing-node id in the device-selection error
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -22,26 +20,24 @@
 #include <utility>
 #include <vector>
 
-#include <omp.h>
-
 #include "compop/algebra/dotblocks.hpp" // build_env_dotblocks / materialize_env (warm-up)
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
-#include "compop/comm/gpu_layout.hpp" // the device a rank takes when the caller chose none
+#include "compop/comm/gpu_layout.hpp" // kGpuDeviceAuto
 #include "compop/comm/mpi.hpp"        // communicator activation, σ-Allreduce, Ψ/options broadcast
 #include "compop/core/coupled.hpp"    // couple/coupled_labels — the dot-extended basis of a block
 #include "compop/core/linalg.hpp"
 #include "compop/core/matrix.hpp"
-#include "compop/core/symmetry.hpp" // SymModeScope — the run's symmetry mode   // host RSS peak attribution (shared with comp apply_bs)
+#include "compop/core/symmetry.hpp"
 #include "compop/decimate/renorm_bs.hpp" // BlockC, blockc_from_dense, predict_*_bs (block-sparse renorm)
 #include "compop/heff/comp.hpp"
 #include "compop/matvec/executor.hpp"    // gpu_bs_vram_peak_bytes()
 #include "compop/measure/observable.hpp" // BondVisitor — the measurement sweep's observables
-#include "compop/memory/capacity.hpp"
 #include "compop/memory/forecast.hpp"
 #include "compop/memory/report.hpp"
+#include "compop/memory/run_memory.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/async_ooc.hpp"   // async write-back + prefetch (arXiv:2311.02854 §3, Fig. 1c)
@@ -56,30 +52,17 @@
 #include "compop/sweep/noise.hpp"
 #include "compop/sweep/ops_u1.hpp"
 #include "compop/sweep/retained.hpp"
+#include "compop/sweep/run_setup.hpp"
 #include "compop/sweep/start_state.hpp"
 #include "compop/sweep/su2_compat.hpp" // the spin-adapted run
 #include "compop/sweep/sweep_prof.hpp"
 #include "compop/sweep/warmup.hpp"
 #include "compop/util/bsprof.hpp"
-#include "compop/util/config.hpp" // compop_cfg_set — publish opts.cfg process-wide at run entry
+#include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/rssmark.hpp"
 
 namespace compop {
-
-// Per-sweep peak of the RESIDENT block-store split at a bond (Lb + Rb of the
-// solve, THIS rank, doubles) — the capacity-planning figures of the sweep
-// summary (profiling>=1; printed by prof_emit_summary, hence EXTERNAL linkage).
-// DISTRIBUTED = A/B (+P/Q in mode A), the owned share that scales as K^2 M^2 /
-// np. The cre/des + S + block-H bucket splits further under store distribution:
-// the full cd/S values are the OWNER's share (~K M^2 / np), only the structural
-// stubs (~K M) and H (~M^2) sit on every rank — the true per-rank floor that
-// adding ranks cannot reduce. Without distribution (np=1, kill switch, CPU) the
-// whole bucket is replicated (~K M^2). Stub shares recorded at the same peak
-// bond.
-double g_store_dist_peak = 0.0, g_store_repl_peak = 0.0;
-double g_store_repl_cd = 0.0, g_store_repl_s = 0.0;
-double g_store_stub_cd = 0.0, g_store_stub_s = 0.0;
 
 namespace {
 
@@ -345,276 +328,24 @@ RunResult run_dmrg(const FCIDUMP &fd,
                    SweepTestOptions *test) {
     const int K = fd.norb;
     const Integrals ints{&fd};
-    // Activate the run's MPI communicator (mpi4py handle, or MPI_COMM_WORLD; a
-    // 1-rank world is the serial case) and make rank 0's engine configuration
-    // authoritative: the broadcast fields determine plan construction and FP
-    // summation order, which must be IDENTICAL on every rank. gpu_device /
-    // scratch_dir / comm_f stay per-rank.
-    compop_mpi_set(opts_in.comm_f);
-    const bool root = compop_mpi().rank == 0;
-    // An unknown COMPOP_* variable is an error on every rank together; DMRG_* variables, which no
-    // longer configure the engine, are named once.
-    {
-        const std::vector<std::string> unknown = config_unknown_env();
-        int bad = unknown.empty() ? 0 : 1;
-        compop_allreduce_max(bad);
-        if (bad) {
-            std::string names;
-            for (const std::string &n : unknown)
-                names += " " + n;
-            throw std::runtime_error("unknown engine settings in the environment:"
-                                     + (names.empty() ? std::string(" (on another rank)") : names)
-                                     + " (docs/api.md lists the COMPOP_* names)");
-        }
-        static bool warned = false;
-        const std::vector<std::string> legacy = config_legacy_env();
-        if (root && !warned && !legacy.empty()) {
-            warned = true;
-            std::string names;
-            for (const std::string &n : legacy)
-                names += " " + n;
-            std::fprintf(stderr,
-                         "[compop] ignored environment variables (engine settings are COMPOP_*):%s\n",
-                         names.c_str());
-        }
-    }
-    mem_report_run_begin(compop_mpi().rank);
-    RunOptions opts = opts_in; // local copy: receives rank 0's broadcast fields below
-    if (compop_mpi().size > 1) {
-        struct Payload { // the rank-0-authoritative POD slice of RunOptions
-            Config cfg;
-            SymMode sym;
-            bool gpu, ooc;
-            int profiling;
-            long gpu_chunk_doubles;
-            int plan_batch, n_threads, warmup_bond;
-            double e_conv;
-            int e_conv_min_sweeps;
-        } b{opts.cfg,
-            opts.sym,
-            opts.gpu,
-            opts.ooc,
-            opts.profiling,
-            opts.gpu_chunk_doubles,
-            opts.plan_batch,
-            opts.n_threads,
-            opts.warmup_bond,
-            opts.e_conv,
-            opts.e_conv_min_sweeps};
-        compop_bcast_bytes(&b, sizeof b);
-        opts.cfg = b.cfg;
-        opts.sym = b.sym;
-        opts.gpu = b.gpu;
-        opts.ooc = b.ooc;
-        opts.profiling = b.profiling;
-        opts.gpu_chunk_doubles = b.gpu_chunk_doubles;
-        opts.plan_batch = b.plan_batch;
-        opts.n_threads = b.n_threads;
-        opts.warmup_bond = b.warmup_bond;
-        opts.e_conv = b.e_conv;
-        opts.e_conv_min_sweeps = b.e_conv_min_sweeps;
-        // The noise schedule is not part of the POD payload.
-        NoiseSchedule::share(opts.noise);
-    }
-    // The final sweep runs without noise: a longer schedule is cut to fit (rank-uniform, the
-    // schedule is broadcast above).
-    const NoiseSchedule noise(opts.noise, n_sweeps, root);
-    // Publish the tuning configuration process-wide BEFORE anything consults it.
-    // From here on the engine reads compop_cfg(), never the environment.
-    compop_cfg_set(opts.cfg);
-    Dist1D::install(K, opts.cfg.owner_s_weight);
-    const Distribution &dist = dist_1d();
-    // The symmetry mode for this run, from the broadcast config and the integrals: spin-adapted
-    // labels need a spin-independent Hamiltonian, so unrestricted integrals and "su2" exclude each
-    // other. Held for the run, restored on every exit path (the mode is process-global).
-    if (opts.sym == SymMode::SU2 && fd.uhf)
-        throw std::runtime_error("run_dmrg: sym=\"su2\" needs restricted integrals — the Hamiltonian of an "
-                                 "unrestricted (UHF) FCIDUMP is not a spin scalar");
-    if (opts.sym == SymMode::UHF_U1)
-        throw std::runtime_error("run_dmrg: sym cannot be set to the unrestricted mode — the integrals "
-                                 "decide that (an FCIDUMP with IUHF=1 selects it)");
-    const SymModeScope sym_scope(opts.sym == SymMode::SU2 ? SymMode::SU2 : (fd.uhf ? SymMode::UHF_U1 : SymMode::U1));
-    require_caps(sym_mode(), noise.given());
-    // Explicit CUDA device selection. Must precede the first CUDA call of the
-    // process — the cuBLAS handle and the device pools pin the then-current
-    // device (see backend/device.hpp).
-    const bool mpi_gpu = opts.gpu && compop_mpi().size > 1;
-    // A device left to the engine: one card per rank on each node, checked before it is selected.
-    const bool device_chosen_here = opts.gpu_device == kGpuDeviceAuto;
-    if (device_chosen_here)
-        opts.gpu_device = compop_local_gpu_device();
-    if (mpi_gpu)
-        compop_check_one_gpu_per_rank(opts.gpu_device, device_chosen_here);
-    int no_device = 0;
-    char msg[384] = "";
-    if (opts.gpu_device >= 0) {
-        if (const char *err = gpu_set_device_error(opts.gpu_device)) {
-            // Identify the failing HOST: on a large allocation this is typically ONE
-            // broken node (driver/cgroup), and an anonymous warning cannot say which
-            // one to exclude.
-            char host[128] = "?";
-            gethostname(host, sizeof host);
-            const char *pid = std::getenv("SLURM_PROCID");
-            std::snprintf(msg,
-                          sizeof msg,
-                          "[compop] selecting GPU %d failed on host %s (SLURM_PROCID=%s): %s "
-                          "(visible devices: %d)",
-                          opts.gpu_device,
-                          host,
-                          pid ? pid : "?",
-                          err,
-                          gpu_device_count());
-            // GPU requested + multi-rank: a rank without its device silently demotes
-            // the WHOLE job to the CPU executor (use_gpu is an allreduce-min) — fail
-            // loudly instead so the broken node is excluded rather than the job
-            // burning its allocation on CPU.
-            if (mpi_gpu)
-                no_device = 1;
-            else
-                std::fprintf(stderr, "%s — using the default device\n", msg);
-        }
-    }
-    // All ranks throw or none.
-    if (compop_mpi().size > 1) {
-        int any = no_device;
-        compop_allreduce_max(any);
-        if (any)
-            throw std::runtime_error(no_device ? msg : "[compop] another rank could not select its CUDA device");
-    }
-    if (opts.n_threads > 0)
-        omp_set_num_threads(opts.n_threads); // else inherit OMP_NUM_THREADS
-                                             // Bound host RSS against glibc arena retention. The per-bond transients
-    // (block payloads of the OOC block lifecycle, plan staging, forming scratch —
-    // GBs at high M) are built and freed EVERY bond, but freed arena chunks get
-    // pinned by interleaved younger live allocations, so neither the per-bond
-    // malloc_trim nor glibc's own heuristics return them — RSS then RATCHETS by
-    // ~the transient size per bond (live `use` stays flat while the
-    // freed-but-retained part climbs every bond, fatal at production scale).
-    // The policy: a FIXED M_MMAP_THRESHOLD (disables glibc's dynamic ratchet)
-    // low enough to catch the byte-dominant sector-block payloads — everything
-    // above it is mmap'd and munmap'd straight back to the OS on free. 128 KB
-    // covers the mid-M ramp blocks that 1 MB would leave in the arenas; it turns
-    // the monotone per-bond retention climb into a bounded plateau at a
-    // few-percent page-fault cost. An M_ARENA_MAX cap is not the default: it
-    // buys little extra RSS over the threshold alone but serializes the allocator
-    // under the OMP sections (the cost grows with threads/rank). Both knobs stay
-    // env-overridable for tuning: COMPOP_MALLOC_MMAP_KB (0 = glibc default incl.
-    // its dynamic ratchet), COMPOP_MALLOC_ARENAS (0 = glibc default). glibc-only
-    // mallopt tunables: other allocators do not expose these knobs.
-#if defined(__GLIBC__)
-    {
-        const char *mk = std::getenv("COMPOP_MALLOC_MMAP_KB");
-        const long mmap_kb = mk ? std::atol(mk) : 128;
-        if (mmap_kb > 0)
-            mallopt(M_MMAP_THRESHOLD, static_cast<int>(mmap_kb) << 10);
-        mallopt(M_TRIM_THRESHOLD, 16 << 20);
-        const char *ar = std::getenv("COMPOP_MALLOC_ARENAS");
-        const long arenas = ar ? std::atol(ar) : 0;
-        if (arenas > 0)
-            mallopt(M_ARENA_MAX, static_cast<int>(arenas));
-    }
-#endif
-    // Host-memory sampler (common/rssmark): phase-attributed RSS peaks for the
-    // sweep summary and the per-rank alarm/abort. COMPOP_RSS_ALARM_MB (default
-    // 60000, 0 = off) prints an escalation line per 20 GB step; COMPOP_RSS_LIMIT_MB
-    // (default off) ends the process with a diagnosis before the cgroup OOM
-    // killer would — a kernel OOM kill leaves no trace of which rank grew where.
-    // Sampled every COMPOP_RSS_SAMPLE_MS (default 100), so a limit needs only the
-    // headroom one sample period of growth can add.
-    {
-        char host[128] = "?";
-        gethostname(host, sizeof host);
-        char tag[192];
-        std::snprintf(tag, sizeof tag, "rank %d host %s", compop_mpi().rank, host);
-        const char *a = std::getenv("COMPOP_RSS_ALARM_MB");
-        const char *l = std::getenv("COMPOP_RSS_LIMIT_MB");
-        const char *sp = std::getenv("COMPOP_RSS_SAMPLE_MS");
-        rss_sampler_start(tag, a ? std::atol(a) : 60000L, l ? std::atol(l) : 0L, sp ? std::atoi(sp) : 100);
-        // A fatal signal then names the rank, the phase and the call stack (COMPOP_CRASH_TRACE=0
-        // leaves the launcher's default report).
-        if (opts.cfg.crash_trace != 0)
-            rss_install_crash_handler(tag);
-        rss_phase_clear();
-    }
-    // Profiling verbosity (opts.profiling, Python-kwarg only): 1 = warmup + per-sweep summary
-    // (mem/VRAM + a per-sweep timing tree), 2 = + per-bond blocks, 3 = + deep debug (hashes, arena
-    // fragmentation, plan signatures). prof gates the per-phase timers/summaries; per_bond the bond
-    // blocks; deep the diagnostic extras.
-    // Verbosity comes from the driver call; the environment can raise it, so a run that was
-    // launched without the argument can still be asked for the per-bond diagnostics.
-    const int profiling = std::max(opts.profiling, compop_cfg().prof_level_env);
-    const bool prof = profiling >= 1;             // timers run on every rank (cheap)
-    const bool per_bond = root && profiling >= 2; // all PRINTS are rank-0-gated
-    const bool deep = root && profiling >= 3;
-    // Opt-in device-resident block-sparse path (GpuExecutor matvec + GPU
-    // renormalization). Falls back to the CPU block-sparse executor automatically
-    // when no GPU is present, so the flag is safe to leave set (the CPU executor
-    // is also the bit-exact verification oracle for the GPU path).
-    bool use_gpu = opts.gpu && gpu_available();
-    // Collective: the distributed grow (allgather inside the GPU grow) and the
-    // Davidson protocol assume every rank takes the SAME CPU/GPU branch — a rank
-    // without a usable device demotes all ranks to the CPU path instead of
-    // deadlocking the collectives.
-    if (compop_mpi().size > 1) {
-        int g = use_gpu ? 1 : 0;
-        compop_allreduce_min(g);
-        use_gpu = g != 0;
-    }
-    // NCCL device-collective transport: bootstrap a comm over the compop
-    // communicator so the device-region reductions (comp-S + the σ-Davidson σ)
-    // go over NVLink/GPUDirect instead of host-staged MPI.
-    // Collective (all ranks in lockstep). GPU path + >1 rank only;
-    // COMPOP_DEVICE_MPI=0 forces host staging (skips NCCL too). No-op without
-    // NCCL.
-    if (use_gpu && compop_mpi().size > 1 && compop_cfg().device_mpi != 0)
-        compop_nccl_bootstrap();
-    if (root && compop_mpi().size > 1) {
-        const char *transport = compop_nccl_available()  ? "NCCL (NVLink/GPUDirect)"
-                                : compop_mpi_gpu_aware() ? "CUDA-aware MPI (device-direct)"
-                                                         : "host-staged MPI";
-        std::fprintf(stderr,
-                     "[compop] MPI np=%d · GPU=%s · device collectives: %s\n",
-                     compop_mpi().size,
-                     use_gpu ? "on" : "off",
-                     transport);
-    }
-    // The memory the run may use, measured once before the warm-up (one collective above one rank).
-    {
-        CapacityProbe probe;
-        probe.scratch = opts.scratch_dir.empty() ? ooc_scratch_root() : opts.scratch_dir;
-        probe.sharing = compop_node_local_size();
-        const Capacity cap = capacity_reduce(capacity_local(probe,
-                                                            use_gpu ? gpu_total_vram_bytes() : 0,
-                                                            use_gpu ? gpu_free_vram_bytes() : 0,
-                                                            mem_ledger_total(MemKind::Device).now));
-        mem_capacity_set(cap);
-        mem_report_capacity(cap);
-        if (root && prof)
-            std::fprintf(stderr, "[mem-capacity] %s\n", mem_capacity_line(cap).c_str());
-    }
-    if (sym_mode() == SymMode::SU2) {
+    // The run's context: rank 0's options and configuration on every rank, the owner maps, the
+    // symmetry mode, the device, the device collectives, the capacities and the verbosity
+    // (run_setup.hpp). Collective.
+    const std::unique_ptr<RunEnv> env = make_run_context(fd, n_sweeps, opts_in);
+    const RunContext &ctx = *env->ctx;
+    const RunOptions &opts = env->opts;
+    const NoiseSchedule &noise = *env->noise;
+    const bool root = ctx.comm.root();
+    const bool use_gpu = ctx.dev.gpu;
+    if (ctx.sym.kind == SymMode::SU2) {
         // The spin-adapted run: the shared sweeps and bond step over the coupled-basis pieces, with
         // its own start, stop, energy and measurement rules (su2_compat.hpp). The observables see
         // the bond objects UNCOUPLED, so the measurement passes are reused verbatim. The bond solve
         // and the grow run on the device when asked (the Abelian executor and fused projection on
         // the spin-adapted plan and recipe); above one rank the terms are distributed over
         // replicated blocks; out-of-core paging holds the bond's working set only.
-        cprof_set_enabled(prof); // the phase buckets the spin-adapted sweep reports
-        prof_set_level(root ? profiling : 0);
-        Su2Compat su2(fd,
-                      n_elec,
-                      two_sz,
-                      max_bond,
-                      n_sweeps,
-                      opts,
-                      noise,
-                      use_gpu,
-                      profiling,
-                      root,
-                      keep,
-                      measure,
-                      test,
-                      dist);
+        publish_profiling(ctx.prof, /*device_timers=*/false); // the phase buckets the spin-adapted sweep reports
+        Su2Compat su2(ctx, fd, n_elec, two_sz, max_bond, n_sweeps, opts, noise, keep, measure, test);
         const RunResult res = su2.run();
         mem_report_run_end();
         rss_sampler_stop();
@@ -631,21 +362,20 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // host) — same binary, so a single run toggles the forming in isolation
     // (build_comp / matvec cost + VRAM).
     const bool comp_shell = !opts.cfg.no_compshell;
-    bsprof_set_enabled(prof);             // drive the fine-grained bs+GPU profiler from the
-                                          // option, not the env
-    cprof_set_enabled(prof);              // and the host construction profiler (grow/build breakdown)
-    gpu_res_prof_set_enabled(prof);       // and the GROW's GPU device-time split (resident executor)
-    prof_set_level(root ? profiling : 0); // shared level for the scattered per-bond markers
-                                          // ([vram]/[COMPB]/[PLAN]...) — prints on rank 0 only
-    const auto now = steady_now;          // wall-clock helper
-    SweepTimers tim;                      // cumulative per-phase wall seconds (sweep_prof.hpp)
+    // The run's verbosity drives the matvec's and the grow's device timers, the host construction
+    // buckets and the level the scattered per-bond markers ([vram]/[COMPB]/[PLAN]...) print at.
+    publish_profiling(ctx.prof, /*device_timers=*/true);
+    const bool prof = ctx.prof.on();
+    const bool deep = ctx.prof.deep();
+    const auto now = steady_now;     // wall-clock helper
+    SweepTimers &tim = ctx.prof.tim; // cumulative per-phase wall seconds
     const double t_all0 = prof ? now() : 0;
 
     auto complement = [&](int lo, int hi) { return complement_orbs(K, lo, hi); };
     // The chain's blocks (Lblk[k] = {0..k}, Rblk[k] = {k..K-1}), isometries and warm starts, out
     // of core on the pager with the A/B spill of the host offload (chain_store.hpp). A resume takes
     // over the retained pager, whose scratch holds the retained blocks, and the retained chains.
-    ChainStore store(K, opts, root, prof, tim, start.retained() ? keep : nullptr);
+    ChainStore store(ctx, K, opts, start.retained() ? keep : nullptr);
     if (start.retained())
         store.adopt_chains(*keep, start.trial(), start.trial_sys());
     const bool use_ooc = store.ooc_on();
@@ -665,7 +395,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
                             double dw = std::numeric_limits<double>::quiet_NaN(),
                             double de = std::numeric_limits<double>::quiet_NaN(),
                             const char *energy_note = nullptr) {
-        prof_emit_summary(label, energy, a, b, store.scratch_mb(), use_ooc, deep, dw, de, energy_note);
+        prof_emit_summary(ctx, label, energy, a, b, store.scratch_mb(), use_ooc, dw, de, energy_note);
         // The scratch by kind of file (collective: every rank reaches the summary).
         store.scratch_by_kind(root);
     };
@@ -714,20 +444,14 @@ RunResult run_dmrg(const FCIDUMP &fd,
     if (prof)
         take_snap(snap_run0);
 
-    mem_ledger_phase(MemPhase::Warmup);
+    ctx.mem.phase(MemPhase::Warmup);
     // The warm-up the start needs (warmup.hpp): a cold one derives each isometry from the block
     // Hamiltonian, capped at the seed dimension (RunOptions::warmup_bond, else max_bond), a trial
     // start takes its chain's.
     {
-        BlockHSeeder cold(ints,
-                          K,
-                          n_elec,
-                          opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond,
-                          root && opts.cfg.debug,
-                          prof,
-                          tim);
+        BlockHSeeder cold(ctx, ints, K, n_elec, opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond);
         ChainSeeder chain;
-        Warmup warmup(K, ints, store, use_gpu, prof, tim, cd_grow_window_open);
+        Warmup warmup(ctx, K, ints, store, cd_grow_window_open);
         if (warmup.run(start, start.trial() ? static_cast<WarmupSeeder &>(chain) : cold) && prof) {
             // ALL ranks (emit_summary runs collectives; only rank 0 prints). The warm-up is the
             // phase that runs out of memory or stalls at large M, so its summary doubles as the
@@ -758,25 +482,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
     const bool frozen = measure != nullptr;
     // The bond work of the run's symmetry, with the cross-bond device stash of the grown blocks'
     // A,B and the per-bond forming contexts (ops_u1.hpp).
-    U1Ops ops(K,
-              n_elec,
-              two_sz,
-              ints,
-              fd.ecore,
-              vac,
-              opts,
-              dist,
-              use_gpu,
-              comp_shell,
-              prof,
-              per_bond,
-              frozen,
-              store,
-              cd_ctx,
-              tim,
-              cd_window_open);
+    U1Ops ops(ctx, K, n_elec, two_sz, ints, fd.ecore, vac, opts, comp_shell, frozen, store, cd_ctx, cd_window_open);
     // The memory report reads the forecast of every bond; the run's end writes the last one.
-    mem_report_set_forecast(&ops.forecast());
+    ctx.mem.set_forecast(&ops.forecast());
     struct ReportEnd {
         ~ReportEnd() { mem_report_run_end(); }
     } report_end;
@@ -821,13 +529,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     }
     store.set_sweep_phase(); // from here, OOC disk I/O is the recurring (async-hidable) sweep traffic
     // The isometries of every half of a solving sweep, saved as it ends (checkpoint.hpp).
-    const Checkpointer ckpt(frozen ? std::string() : opts.checkpoint_dir,
-                            sym_mode(),
-                            K,
-                            SZ{n_elec, two_sz},
-                            opts.site_order,
-                            root,
-                            prof);
+    const Checkpointer ckpt(ctx, frozen ? std::string() : opts.checkpoint_dir, K, SZ{n_elec, two_sz}, opts.site_order);
     // The run around its sweeps: the convergence monitor, the profiling summaries and the trims.
     ProfSnap sw_a;
     SweepRunFns hooks;
@@ -835,7 +537,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         // Sweep-entry VRAM ledger (profiling>=2): what is HELD as the sweep begins — the figure
         // that decides whether the coming mid-chain bonds keep their formed sets resident. A
         // climb across sweeps here is a retention bug's first symptom.
-        if (profiling >= 2 && use_gpu && root) {
+        if (ctx.prof.per_bond() && use_gpu) {
             std::fprintf(stderr,
                          "  [vram3] sweep %d entry: free %.0f of %.0f MB · mv-pool %.0f · "
                          "scratch %.0f · staging %.0f · cd %.0f · ab %.0f · stash %.0f MB"
@@ -855,10 +557,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
         if (prof)
             take_snap(sw_a);
         conv.begin_sweep(sweep);
-        g_store_dist_peak = g_store_repl_peak = 0.0; // the block-store capacity figures
-        g_store_repl_cd = g_store_repl_s = 0.0;
-        g_store_stub_cd = g_store_stub_s = 0.0;
-        rss_reset(); // peak-RSS-phase tracker (shared, common/rssmark)
+        ctx.prof.store = StorePeaks(); // the block-store capacity figures
+        rss_reset();                   // peak-RSS-phase tracker (shared, common/rssmark)
     };
     hooks.energy = [&](double e) { conv.bond(e); };
     hooks.end = [&](int sweep, bool fwd_half, double noise_lam, double sweep_dw) {
@@ -913,13 +613,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
     step_cfg.K = K;
     step_cfg.max_bond = max_bond;
     step_cfg.n_sweeps = n_sweeps;
-    step_cfg.root = root;
-    step_cfg.prof = prof;
-    step_cfg.per_bond = per_bond;
-    step_cfg.deep = deep;
-    step_cfg.debug = opts.cfg.debug;
-    step_cfg.use_gpu = use_gpu;
-    BondStep step(step_cfg, BondRules(), ops, hooks, &store, &ckpt, tim, &res, measure);
+    BondStep step(ctx, step_cfg, BondRules(), ops, hooks, &store, &ckpt, &res, measure);
     run_sweeps(step, ops, hooks, noise, K, n_sweeps, dir0, frozen, measure != nullptr);
     RssPhase _teardown("run/teardown"); // names a fault in the run's own wind-down for the crash report
     store.ab_ctx().release_buffer();    // the last bond's A/B window (idle through measurement otherwise)

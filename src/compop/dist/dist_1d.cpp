@@ -5,6 +5,7 @@
 #include "compop/comm/mpi_ops.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/util/config.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -135,6 +136,8 @@ void Dist1D::install(int n_orb, double s_weight) {
 }
 
 const Distribution& dist_1d() {
+    if (const RunContext* run = current_run())
+        return run->dist;
     static const Dist1D d;
     return d;
 }

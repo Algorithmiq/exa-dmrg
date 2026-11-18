@@ -6,6 +6,26 @@
 
 namespace compop {
 
+// The transport of a run's device collectives, the same on every rank: NCCL when its communicator
+// came up, else device pointers straight into a GPU-aware MPI, else staging through the host.
+struct DeviceColl {
+    enum class Transport { None, Nccl, GpuAwareMpi, HostStaged };
+    Transport transport = Transport::None; // None: one rank, no device collective runs
+    const char* name() const {
+        switch (transport) {
+            case Transport::Nccl:
+                return "NCCL (NVLink/GPUDirect)";
+            case Transport::GpuAwareMpi:
+                return "CUDA-aware MPI (device-direct)";
+            case Transport::HostStaged:
+                return "host-staged MPI";
+            case Transport::None:
+                break;
+        }
+        return "none";
+    }
+};
+
 // Sum a device-resident region across MPI ranks in place (the distributed P/Q + comp-S forming's
 // partial union region — the layout is identical on every rank). Transport preference: NCCL (NVLink/
 // GPUDirect) if a comm was bootstrapped, else CUDA-aware MPI (device pointers direct), else host

@@ -10,9 +10,11 @@
 #include <utility>
 #include <vector>
 
+#include "compop/backend/device.hpp"
 #include "compop/backend/memory.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp" // gpu_comp_take_key_flops
+#include "compop/memory/run_memory.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
@@ -30,10 +32,10 @@ double steady_now() {
 // COMPOP_COST_DUMP: append this bond's matvec GEMM work per term key (HTerm::cost_key) to
 // cost_r<rank>.tsv: sweep, direction, bond, key, flops. Keys -1 and -2 carry the rank's measured
 // matvec GEMM and kernel seconds of the bond (bsprof, profiling >= 1).
-void cost_dump_bond(int sweep, char dir, int b) {
-    if (!compop_cfg().cost_dump)
+void cost_dump_bond(const RunContext& ctx, int sweep, char dir, int b) {
+    if (!ctx.cfg.cost_dump)
         return;
-    static double prev[kBsPhases] = {};
+    double* prev = ctx.prof.cost_prev;
     double now[kBsPhases];
     bsprof_snapshot(now);
     std::vector<std::pair<int, double>> kf = gpu_comp_take_key_flops();
@@ -41,7 +43,7 @@ void cost_dump_bond(int sweep, char dir, int b) {
     kf.push_back({-1, now[2] - prev[2]});
     kf.push_back({-2, now[3] - prev[3]});
     std::copy(now, now + kBsPhases, prev);
-    const std::string name = "cost_r" + std::to_string(compop_mpi().rank) + ".tsv";
+    const std::string name = "cost_r" + std::to_string(ctx.comm.rank) + ".tsv";
     if (FILE* f = std::fopen(name.c_str(), "a")) {
         for (const auto& e : kf)
             std::fprintf(f, "%d\t%c\t%d\t%d\t%.6e\n", sweep, dir, b, e.first, e.second);
@@ -51,29 +53,30 @@ void cost_dump_bond(int sweep, char dir, int b) {
 
 } // namespace
 
-BondStep::BondStep(const BondStepConfig& cfg,
+BondStep::BondStep(const RunContext& ctx,
+                   const BondStepConfig& cfg,
                    const BondRules& rules,
                    SymmetryOps& ops,
                    SweepRun& run,
                    ChainStore* store,
                    const Checkpointer* ckpt,
-                   SweepTimers& tim,
                    RunResult* res,
                    const BondVisitor* measure,
                    const BondTest& test)
-    : cfg_(cfg),
+    : ctx_(ctx),
+      cfg_(cfg),
       rules_(rules),
       ops_(ops),
       run_(run),
       store_(store),
       ckpt_(ckpt),
-      tim_(tim),
+      tim_(ctx.prof.tim),
       res_(res),
       measure_(measure),
       test_(test),
       frozen_(measure != nullptr),
       use_ooc_(store && store->ooc_on()),
-      rss_trace_(std::getenv("COMPOP_RSS_TRACE") && cfg.root) {}
+      rss_trace_(std::getenv("COMPOP_RSS_TRACE") && ctx.comm.root()) {}
 
 BlockC BondStep::load_isometry(bool sys, int i) {
     if (use_ooc_)
@@ -96,7 +99,7 @@ BondStep::Snap BondStep::snap() const {
 // Per-bond timing line (profiling >= 2): a walltime-killed run's partial log still shows where the
 // time went, bond by bond (the per-sweep summary never prints then).
 void BondStep::bond_line(char dir, int b, const Snap& a) const {
-    if (!cfg_.per_bond)
+    if (!ctx_.prof.per_bond())
         return;
     const Snap z = snap();
     char dwbuf[24] = "";
@@ -117,7 +120,7 @@ void BondStep::bond_line(char dir, int b, const Snap& a) const {
                  z.w - a.w,
                  z.b - a.b,
                  z.m - a.m,
-                 ops_.last_iterations(),
+                 ctx_.prof.bond_iterations,
                  z.d - a.d,
                  z.g - a.g,
                  z.p - a.p,
@@ -167,14 +170,14 @@ void BondStep::half(const Mirror& m, int sweep, bool measuring, double lam) {
 void BondStep::bond(const Mirror& m, int b) {
     const bool fwd = m.fwd();
     const auto now = steady_now;
-    const bool prof = cfg_.prof;
+    const bool prof = ctx_.prof.on();
     bond_dw_ = std::numeric_limits<double>::quiet_NaN(); // set by this bond's decimation
     trace_bond_mark(sweep_, fwd, b);
     run_.begin_bond(m, b);
     rss_set_bond(b);
-    mem_ledger_end_bond();
+    ctx_.mem.end_bond();
     ops_.begin_bond();
-    mem_ledger_phase(MemPhase::Hydrate);
+    ctx_.mem.phase(MemPhase::Hydrate);
     bond_e_ = std::numeric_limits<double>::quiet_NaN(); // set by this bond's solve
     const Snap bsnap = snap();
     // OOC: reload this bond's cross-sweep warm start from disk — skipped when the White prediction
@@ -212,11 +215,11 @@ void BondStep::bond(const Mirror& m, int b) {
         ops_.shape_of(b, psi, shape); // no solve — Ψ is the transported retained state
     }
     else {
-        arrival_mark(kArrPre);
+        arrival_mark(ctx_, kArrPre);
         ops_.build(b, m.grow_dir(b), shape);
         const double eb = ops_.solve(b, psi);
         bond_e_ = eb;
-        if (cfg_.debug && cfg_.root)
+        if (ctx_.cfg.debug && ctx_.comm.root())
             std::fprintf(stderr, "  [E] %c s=%d b=%d eb=%.10f\n", m.tag(), sweep_, b, eb);
         run_.bond_energy(m, b, eb, psi);
     }
@@ -232,7 +235,7 @@ void BondStep::bond(const Mirror& m, int b) {
             dg.emplace(rules_.decimate_grow_scope);
         double t0 = prof ? now() : 0;
         rss_phase_push("decimate");
-        mem_ledger_phase(MemPhase::Decimate);
+        ctx_.mem.phase(MemPhase::Decimate);
         BlockC& C = ops_.isometries(fwd)[static_cast<std::size_t>(m.grown(b))];
         C = ops_.decimate(b, fwd, psi, shape, cfg_.max_bond, &bond_dw_, lam_);
         sweep_dw_ = std::max(sweep_dw_, bond_dw_);
@@ -248,7 +251,7 @@ void BondStep::bond(const Mirror& m, int b) {
         if (prof && measuring_)
             t0 = now(); // keep the grow timer clean of the visit
         rss_phase_push("grow");
-        mem_ledger_phase(MemPhase::Grow);
+        ctx_.mem.phase(MemPhase::Grow);
         ops_.grow(b, fwd, C);
         if (prof) {
             tim_.grow += now() - t0;
@@ -261,8 +264,8 @@ void BondStep::bond(const Mirror& m, int b) {
                          rss_vmrss_mb(),
                          dbv_doubles(psi) * 8.0 / 1048576.0,
                          dbv_doubles(pred_) * 8.0 / 1048576.0);
-        if (cfg_.deep && use_ooc_) // leak probe: growing counts over bonds = a prefetch not
-                                   // ensure'd / a save not freed
+        if (ctx_.prof.deep() && use_ooc_) // leak probe: growing counts over bonds = a prefetch not
+                                          // ensure'd / a save not freed
             std::fprintf(stderr,
                          "    [debug] ooc b=%d ready=%zu pending-saves=%zu\n",
                          b,
@@ -277,7 +280,7 @@ void BondStep::bond(const Mirror& m, int b) {
     }
     const double tp0 = prof ? now() : 0;
     rss_phase_push("predict");
-    mem_ledger_phase(MemPhase::Predict);
+    ctx_.mem.phase(MemPhase::Predict);
     // White's wavefunction transformation: project the converged Ψ into the next bond's basis as a
     // near-exact Davidson guess (harmless if wrong — the Davidson reconverges).
     if (b == m.last() || !rules_.predict) {
@@ -295,7 +298,7 @@ void BondStep::bond(const Mirror& m, int b) {
         const BlockC& cs = fwd ? fresh : far;
         const BlockC& ce = fwd ? far : fresh;
         pred_ = ops_.predict(b, fwd, psi, cs, ce);
-        if (cfg_.debug && cfg_.root && !psi.empty() && (pred_.empty() || norm(pred_) < 1e-12))
+        if (ctx_.cfg.debug && ctx_.comm.root() && !psi.empty() && (pred_.empty() || norm(pred_) < 1e-12))
             std::fprintf(stderr,
                          "  [PRED-EMPTY] %c s=%d b=%d->%d  structural=%d cs.empty=%d "
                          "ce.empty=%d in-norm=%.3e\n",
@@ -351,13 +354,13 @@ void BondStep::bond(const Mirror& m, int b) {
     }
     // Per-bond trim: the bond's freed transients (OOC deserialization, downloads, plan build) would
     // otherwise be retained by the glibc arena and stack into a host peak that dwarfs the live set.
-    arrival_mark(kArrSave);
+    arrival_mark(ctx_, kArrSave);
     malloc_trim_if_supported();
-    arrival_mark(kArrTrim);
-    cost_dump_bond(sweep_, m.tag(), b);
+    arrival_mark(ctx_, kArrTrim);
+    cost_dump_bond(ctx_, sweep_, m.tag(), b);
     if (store_)
         store_->drop(m.other_side(), m.other(b));
-    if (cfg_.use_gpu && cfg_.per_bond)
+    if (ctx_.dev.gpu && ctx_.prof.per_bond())
         std::fprintf(stderr,
                      "  [mem-forecast] b=%d predicted/measured GiB: %s\n",
                      b,

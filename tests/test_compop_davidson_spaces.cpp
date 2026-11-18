@@ -78,13 +78,14 @@ void compare(const char* name, const MatvecPlan& plan, const DotBlockVec& diag, 
     o.maxdim = 16;
     o.rtol = 1e-9;
     std::vector<double> xh = guess;
-    const double eh = davidson(host, *make_host_space(n, dist_1d()), dist_1d(), o, pdiag.data(), xh.data());
+    int its = 0;
+    const double eh = davidson(host, *make_host_space(n, dist_1d()), dist_1d(), o, pdiag.data(), xh.data(), &its);
     ++w.problems;
-    std::printf("  %s: n %d · host %.12f (%d it)", name, n, eh, davidson_last_iters());
+    std::printf("  %s: n %d · host %.12f (%d it)", name, n, eh, its);
     if (gpu_available()) {
         GpuExecutor dev(plan);
         std::vector<double> xd = guess;
-        const double ed = davidson(dev, *make_device_space(n, dist_1d()), dist_1d(), o, pdiag.data(), xd.data());
+        const double ed = davidson(dev, *make_device_space(n, dist_1d()), dist_1d(), o, pdiag.data(), xd.data(), &its);
         double ov = 0.0, nh = 0.0, nd = 0.0;
         for (int i = 0; i < n; ++i) {
             ov += xh[static_cast<std::size_t>(i)] * xd[static_cast<std::size_t>(i)];
@@ -95,11 +96,7 @@ void compare(const char* name, const MatvecPlan& plan, const DotBlockVec& diag, 
         w.de = std::max(w.de, std::fabs(eh - ed));
         w.overlap = std::max(w.overlap, gap);
         ++w.device;
-        std::printf(" · device %.12f (%d it) · |ΔE| %.2e · 1 − |<h|d>| %.2e",
-                    ed,
-                    davidson_last_iters(),
-                    std::fabs(eh - ed),
-                    gap);
+        std::printf(" · device %.12f (%d it) · |ΔE| %.2e · 1 − |<h|d>| %.2e", ed, its, std::fabs(eh - ed), gap);
     }
     if (n <= 1200) { // the dense lowest eigenvalue
         DenseMatrix H(n, n, 0.0);

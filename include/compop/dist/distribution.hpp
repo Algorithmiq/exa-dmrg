@@ -157,7 +157,8 @@ public:
     static void install(int n_orb, double s_weight);
 };
 
-// The process's Dist1D over the active communicator, for the call sites that do not receive one.
+// The running run's distribution (util/run_context.hpp), else the process's Dist1D over the active
+// communicator, for the call sites that do not receive one.
 const Distribution& dist_1d();
 
 } // namespace compop

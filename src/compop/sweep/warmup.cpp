@@ -12,11 +12,13 @@
 #include <omp.h>
 
 #include "compop/algebra/dotblocks.hpp" // build_env_dotblocks / materialize_env
+#include "compop/backend/device.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/decimate/renorm_bs.hpp" // blockc_from_dense
 #include "compop/store/residency.hpp"    // compop_cd_region_release
 #include "compop/sweep/solver_internal.hpp"
+#include "compop/util/config.hpp"
 #include "compop/util/malloc_compat.hpp"
 
 // OpenBLAS only (weak symbol: absent under a different BLAS, the call is then a no-op). matrix.cpp
@@ -36,14 +38,14 @@ double steady_now() {
 }
 } // namespace
 
-BlockHSeeder::BlockHSeeder(const Integrals& ints, int K, int n_elec, int cap, bool debug, bool prof, SweepTimers& tim)
+BlockHSeeder::BlockHSeeder(const RunContext& ctx, const Integrals& ints, int K, int n_elec, int cap)
     : ints_(ints),
       K_(K),
       n_elec_(n_elec),
       cap_(cap),
-      debug_(debug),
-      prof_(prof),
-      tim_(tim) {}
+      debug_(ctx.comm.root() && ctx.cfg.debug),
+      prof_(ctx.prof.on()),
+      tim_(ctx.prof.tim) {}
 
 void BlockHSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys, double& tp) {
     if (sys)
@@ -105,19 +107,13 @@ void ChainSeeder::seed(ChainStore& store, const RenormBlock& X, int k, bool sys,
                                  + (sys ? "sys-side" : "env-side") + " blockDim=" + std::to_string(X.dim()));
 }
 
-Warmup::Warmup(int K,
-               const Integrals& ints,
-               ChainStore& store,
-               bool use_gpu,
-               bool prof,
-               SweepTimers& tim,
-               GrowWindow window)
+Warmup::Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& store, GrowWindow window)
     : K_(K),
       ints_(ints),
       store_(store),
-      use_gpu_(use_gpu),
-      prof_(prof),
-      tim_(tim),
+      use_gpu_(ctx.dev.gpu),
+      prof_(ctx.prof.on()),
+      tim_(ctx.prof.tim),
       window_(std::move(window)) {}
 
 bool Warmup::run(const StartState& start, WarmupSeeder& seeder) {

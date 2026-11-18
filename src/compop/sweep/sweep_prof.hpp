@@ -9,6 +9,8 @@
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/core/blockvec.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/util/profiler.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -54,46 +56,26 @@ std::size_t dbv_doubles(const DotBlockVec& v);
 
 // --- Per-sweep timing ---------------------------------------------------------------------
 
-// The driver's own cumulative phase accumulators (wall seconds since run start). The global
-// profiling counters (cprof buckets, bsprof phases, GPU executor brackets, GEMM flops) are read
-// directly by prof_take_snap.
+// The figures below live in the run's profiler (util/profiler.hpp).
 // Per-sweep peak of the resident device buffers outside the executor pool (the [vram2] line's
 // components) and the minimum free VRAM seen — the figures a projection to a larger system scales.
-void sweep_vram2_note(const double mb[9]);
-void sweep_vram2_report_and_reset();
+void sweep_vram2_note(const RunContext& ctx, const double mb[9]);
+void sweep_vram2_report_and_reset(const RunContext& ctx);
 // The memory ledger's device peaks per bond phase over the sweep (rank 0 prints), then a fresh
 // start.
-void sweep_ledger_phase_report();
+void sweep_ledger_phase_report(const RunContext& ctx);
 
 // Arrival probe (profiling, several ranks): every rank times the steps between the prediction's
 // share, the last collective all ranks leave together, and the next bond's P/Q forming vote, the
 // first one they meet again. At the vote the steps are compared across the ranks: the sum over the
 // bonds of (max − mean) per step is what the latest rank brings to the vote and the others wait for.
-enum ArrivalStep { kArrSave = 0, kArrTrim, kArrPre, kArrStart, kArrBuild, kArrSteps };
+void arrival_reset(const RunContext& ctx);
+void arrival_mark(const RunContext& ctx, int step); // closes `step`: the time since the previous mark
+void arrival_settle(const RunContext& ctx);         // collective: every rank calls it at the vote
+void arrival_report_and_reset(const RunContext& ctx);
+// The same on the run in progress, for the callers without a context (no-ops outside a run).
 void arrival_reset();
-void arrival_mark(int step); // closes `step`: the time since the previous mark
-void arrival_settle();       // collective: every rank calls it at the vote
-void arrival_report_and_reset();
-
-struct SweepTimers {
-    double build = 0, mv = 0, decimate = 0, grow = 0, predict = 0;
-    // Measurement-hook wall (the frozen sweep's per-bond RDM/observable evaluation) and its
-    // hydration share — kept OUT of the grow row (see the driver) so it needs its own row, or
-    // the hook's hours vanish from the tree and only show in the sweep wall.
-    double measure = 0, meas_hyd = 0;
-    // The on-demand P/Q forming runs inside gpu_resident_batched_gemm, whose device brackets are
-    // GLOBAL — this captured share gives the formPQ row its own GPU/IO/CPU split, and the grow
-    // row subtracts it (de-pollution). [h2d, gemm, kern, d2h, host-prep] + its GEMM flops.
-    double fpq_rg[5] = {0, 0, 0, 0, 0}, fpq_flops = 0;
-    // Same capture around build_comp (its only executor user is the comp-S device forming) —
-    // the compS-form-gpu row's split + the grow row's second de-pollution term.
-    double csf_rg[5] = {0, 0, 0, 0, 0}, csf_flops = 0;
-    // Mode-B (P/Q never stored) accounting: the VIRTUAL doubles of every on-demand-formed block
-    // P/Q store (this rank's share) — the bytes a stored-P/Q run would carry through every block
-    // save/load instead. Feeds the per-sweep [pqform] price line (profiling>=2).
-    double fpq_stored_doubles = 0;
-    double ooc_save = 0, ooc_load = 0; // sync-OOC disk I/O (async runs report residual waits instead)
-};
+void arrival_settle();
 
 // Capture of every cumulative profiling accumulator at a point in time; the summary prints the
 // DELTA between two snapshots, so each block shows only that sweep's (or the warm-up's) cost.
@@ -164,20 +146,20 @@ void prof_take_snap(ProfSnap& s, const SweepTimers& t, double ooc_save_wait, dou
 // MUST be called on EVERY rank: it runs collectives (a per-rank memory gather + an aggregate-GPU
 // throughput allreduce) and then prints on rank 0 only. ooc_scratch_mb is the caller's per-rank
 // scratch size — summed across ranks inside (each rank pages its own share to its own scratch
-// directory), so the printed figure is the run's TOTAL disk footprint. deep adds the
-// profiling=3 diagnostics.
+// directory), so the printed figure is the run's TOTAL disk footprint. The profiler's deep level
+// adds the profiling=3 diagnostics.
 // dw (optional): the sweep's max discarded weight, printed next to the energy (NaN = no line —
 // the warm-up has no wavefunction truncation). de (optional): the energy difference vs the
 // previous sweep (NaN = no line — the first sweep and the warm-up have no predecessor).
 // energy_note (optional): parenthesized qualifier printed after the energy — for a figure the
 // reader must not take at face value, such as a resumed sweep's non-variational bond energies.
-void prof_emit_summary(const char* label,
+void prof_emit_summary(const RunContext& ctx,
+                       const char* label,
                        double energy,
                        const ProfSnap& a,
                        const ProfSnap& b,
                        double ooc_scratch_mb,
                        bool use_ooc,
-                       bool deep,
                        double dw,
                        double de = std::numeric_limits<double>::quiet_NaN(),
                        const char* energy_note = nullptr);

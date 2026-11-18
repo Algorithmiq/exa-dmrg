@@ -98,6 +98,7 @@ add_library(compop STATIC
   src/compop/memory/forecast.cpp
   src/compop/memory/planner.cpp
   src/compop/memory/report.cpp
+  src/compop/memory/run_memory.cpp
   src/compop/renorm/estimate.cpp
   src/compop/renorm/grow_gpu.cpp
   src/compop/renorm/grow_host.cpp
@@ -123,6 +124,7 @@ add_library(compop STATIC
   src/compop/sweep/ops_su2.cpp
   src/compop/sweep/ops_u1.cpp
   src/compop/sweep/retained.cpp
+  src/compop/sweep/run_setup.cpp
   src/compop/sweep/start_state.cpp
   src/compop/sweep/su2_compat.cpp
   src/compop/sweep/sweep_prof.cpp
@@ -131,6 +133,7 @@ add_library(compop STATIC
   src/compop/util/config.cpp
   src/compop/util/cprof.cpp
   src/compop/util/rssmark.cpp
+  src/compop/util/run_context.cpp
 )
 # include/ holds the component headers; src/ the headers private to the engine.
 target_include_directories(compop PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include

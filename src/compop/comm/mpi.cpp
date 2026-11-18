@@ -13,6 +13,7 @@
 
 #include "compop/comm/commledger.hpp" // per-collective volume/time/skew accounting
 #include "compop/util/cprof.hpp"      // cprof_now — the ledger's clock
+#include "compop/util/run_context.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -52,7 +53,7 @@ struct MpiCommTime {
 namespace {
 
 MPI_Comm g_comm = MPI_COMM_WORLD;
-MpiCtx g_ctx;
+Comm g_ctx;
 bool g_active = false;         // g_comm/g_ctx valid (set or lazily defaulted)
 bool g_we_initialized = false; // this library called MPI_Init → it must finalize
 std::string g_nccl_skip;       // why the device collectives are not on NCCL ("" = they are)
@@ -92,7 +93,9 @@ void activate(MPI_Comm c) {
 
 } // namespace
 
-const MpiCtx& compop_mpi() {
+const Comm& compop_mpi() {
+    if (const RunContext* run = current_run())
+        return run->comm;
     if (!g_active)
         activate(MPI_COMM_WORLD);
     return g_ctx;
@@ -102,12 +105,13 @@ namespace {
 void topo_init();
 } // namespace
 
-void compop_mpi_set(long comm_f) {
+const Comm& compop_mpi_set(long comm_f) {
     ensure_init();
     activate(comm_f < 0 ? MPI_COMM_WORLD : MPI_Comm_f2c(static_cast<MPI_Fint>(comm_f)));
     // The topology query is collective: every rank sets the communicator here, so it runs here
     // and never later under a rank-dependent condition.
     topo_init();
+    return g_ctx;
 }
 
 namespace {

@@ -28,22 +28,18 @@ public:
     // The cre/des window of a frozen bond on its blocks (null: none on that side).
     using CdWindow = std::function<void(RenormBlock* L, RenormBlock* R)>;
     // frozen: a measurement run, which transports the retained state instead of solving.
-    U1Ops(int K,
+    U1Ops(const RunContext& ctx,
+          int K,
           int n_elec,
           int two_sz,
           const Integrals& ints,
           double ecore,
           const RenormBlock& vac,
           const RunOptions& opts,
-          const Distribution& dist,
-          bool use_gpu,
           bool comp_shell,
-          bool prof,
-          bool per_bond,
           bool frozen,
           ChainStore& store,
           GpuBondCtx& cd_ctx,
-          SweepTimers& tim,
           CdWindow cd_window);
     ~U1Ops() override;
 
@@ -67,7 +63,6 @@ public:
     void begin_half() override;
     // The bond's memory forecast starts empty.
     void begin_bond() override;
-    int last_iterations() const override { return dav_iters_; }
     const MemForecast& forecast() const override { return forecast_; }
     // Whether the stash holds block `block` of the chain (the last grown one).
     bool stash_covers(int block) const override;
@@ -86,6 +81,7 @@ private:
     void stash_reset();
     void stash_advance(GpuBondCtx* out, int bond);
 
+    const RunContext& ctx_;
     int K_, n_elec_, two_sz_;
     const Integrals& ints_;
     double ecore_;
@@ -102,7 +98,6 @@ private:
     int noise_seed_ = 0;
     int grow_dir_ = 0;
     MemForecast forecast_;
-    int dav_iters_ = 0;
     int cd_window_bond_ = -100; // the bond whose measurement visit opened the cre/des window
     // The grow stash: two slots, the one holding the last grown block and its index.
     GpuBondCtx g1slot_[2];

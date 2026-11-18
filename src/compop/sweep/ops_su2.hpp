@@ -43,18 +43,17 @@ int su2_state_count(const RenormBlock& X);
 // carried to that bond's build.
 class Su2Ops final : public SymmetryOps {
 public:
-    // gpu: the bond solve and the grow on the device (the host when none is available); dense:
+    // The bond solve and the grow on the run's device (the host when none is available); dense:
     // each bond's Hamiltonian assembled and diagonalized densely (the reference); warmup_cap: the
     // multiplets a warm-up step keeps; pager: out of core, the chain's scratch.
-    Su2Ops(const Integrals& ints,
+    Su2Ops(const RunContext& ctx,
+           const Integrals& ints,
            int K,
            SZ target,
            double ecore,
            int warmup_cap,
-           bool gpu,
            bool dense,
            bool verbose,
-           const Distribution& dist,
            std::unique_ptr<BlockPager> pager);
 
     SweepCaps caps() const override;
@@ -79,7 +78,6 @@ public:
     void begin_half() override { next_.reset(); }
     // The bond's Hamiltonian goes once the bond is done.
     void end_bond() override { cur_.reset(); }
-    int last_iterations() const override { return iters_; }
     // No device memory is predicted.
     const MemForecast& forecast() const override { return forecast_; }
     // The energy of the guess g at the bond after b (fwd: b+1) with the host Hamiltonian; out of
@@ -120,6 +118,7 @@ private:
                         const BlockC* C,
                         const std::function<void()>& release_source = {}) const;
 
+    const RunContext& ctx_;
     const Integrals& ints_;
     int K_;
     SZ target_;
@@ -128,7 +127,6 @@ private:
     bool gpu_, dense_, verbose_, device_forming_;
     const Distribution& dist_;
     double rtol_ = 1e-7;
-    int iters_ = 0;
     MemForecast forecast_;
     RenormBlock vac_;
     std::unique_ptr<SU2Heff> cur_, next_;

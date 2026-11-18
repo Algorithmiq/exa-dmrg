@@ -13,6 +13,7 @@
 #include "compop/memory/forecast.hpp"
 #include "compop/memory/shape.hpp"
 #include "compop/sweep/caps.hpp"
+#include "compop/util/run_context.hpp"
 
 namespace compop {
 
@@ -65,8 +66,6 @@ public:
     virtual void begin_half() {}
     virtual void begin_bond() {}
     virtual void end_bond() {}
-    // The last solve's Davidson iterations.
-    virtual int last_iterations() const = 0;
     // The bond's predicted device memory.
     virtual const MemForecast& forecast() const = 0;
 
