@@ -1,4 +1,4 @@
-// How a U(1) run starts: from scratch or from a retained state. Private to src/compop.
+// How a run starts: from scratch or from a retained state. Private to src/compop.
 #pragma once
 
 #include "compop/sweep/chain_store.hpp"
@@ -30,9 +30,10 @@ struct StartState {
     bool trial() const { return kind == StartKind::TrialEnv || kind == StartKind::TrialSys; }
     bool trial_sys() const { return kind == StartKind::TrialSys; }
 
-    // The start a run of n_sweeps on a K-site chain takes from `keep` (null or invalid: fresh).
-    // Throws when the retained state does not fit the run.
-    static StartState of(const RetainedState* keep, int K, int n_elec, int two_sz, bool ooc, int n_sweeps);
+    // The start a run of n_sweeps on a K-site chain in the symmetry mode `sym` takes from `keep`
+    // (null or invalid: fresh). Throws when the retained state does not fit the run, its labels
+    // included.
+    static StartState of(const RetainedState* keep, SymMode sym, int K, int n_elec, int two_sz, bool ooc, int n_sweeps);
 
     // Hand the retained warm starts to the store and seed the first bond with the retained Ψ,
     // exact in the current bases since it was saved at that bond; the retained Ψ is dropped either

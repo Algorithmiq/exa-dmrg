@@ -280,7 +280,7 @@ $(E, \varepsilon)$ pair.
 | measurement sweep | @eq-walk-norm | `measurement_sweep`, `BondStep`, `U1Ops::shape_of` / `measure`, `BondVisitor`, `Observable` | `src/compop/api/session.cpp`, `src/compop/sweep/bond_step.cpp`, `src/compop/sweep/ops_u1.cpp`, `include/compop/measure/observable.hpp` |
 | $\langle \hat S^2\rangle$ (same basis) + entropies | @eq-s2, @eq-spin-from-b | `SpinEntropy`, `Measurements` | `src/compop/measure/spin_entropy.cpp` |
 | RDMs | @eq-rdm-def, @eq-rdm-bond | `Rdm12`, `DenseSink`, `rdm_eval`, `resolve_side`, `bond_sandwich` | `src/compop/measure/rdm12.cpp`, `src/compop/measure/sink.cpp`, `src/compop/measure/element.cpp`, `src/compop/measure/operator_source.cpp` |
-| SU(2) measurements | — | `Su2Compat::measurement_pass`, `abelian_view`, `uncouple_block`, `uncouple_psi` | `src/compop/sweep/su2_compat.cpp`, `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
+| SU(2) measurements | — | `Su2Ops::measure`, `abelian_view`, `uncouple_block`, `uncouple_psi`, `uncouple` (isometries) | `src/compop/sweep/ops_su2.cpp`, `src/compop/measure/abelian_view.cpp`, `src/compop/state/uncouple_su2.cpp` |
 | physical $\langle \hat S^2\rangle$ (UHF) | — | `measure_s2_ovlp` | `src/compop/api/session.cpp` |
 | mutual information | @eq-mi | `mutual_information`, `PairEntropy` | `src/compop/api/session.cpp`, `src/compop/measure/pair_entropy.cpp` |
 | extrapolation rung | — | `Session::project` | `src/compop/api/session.cpp` |

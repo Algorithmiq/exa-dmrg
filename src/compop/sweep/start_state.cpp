@@ -5,10 +5,17 @@
 
 namespace compop {
 
-StartState StartState::of(const RetainedState* keep, int K, int n_elec, int two_sz, bool ooc, int n_sweeps) {
+StartState
+StartState::of(const RetainedState* keep, SymMode sym, int K, int n_elec, int two_sz, bool ooc, int n_sweeps) {
     StartState s;
     if (!keep || !keep->valid())
         return s;
+    if ((keep->sym == SymMode::SU2) != (sym == SymMode::SU2))
+        throw std::runtime_error(keep->sym == SymMode::SU2
+                                     ? "run_dmrg: the retained state was built in the spin-adapted mode — an "
+                                       "Abelian run cannot resume from it"
+                                     : "run_dmrg: the retained state was built in the Abelian mode — a "
+                                       "spin-adapted run cannot resume from it");
     s.kind = !keep->isometries_only ? StartKind::Resume : (keep->trial_sys ? StartKind::TrialSys : StartKind::TrialEnv);
     if (keep->K != K || keep->n_elec != n_elec || keep->two_sz != two_sz)
         throw std::runtime_error("run_dmrg: retained MPS belongs to a different system");

@@ -50,11 +50,12 @@
 #include "compop/sweep/checkpoint.hpp"
 #include "compop/sweep/convergence.hpp"
 #include "compop/sweep/noise.hpp"
+#include "compop/sweep/ops_su2.hpp"
 #include "compop/sweep/ops_u1.hpp"
 #include "compop/sweep/retained.hpp"
 #include "compop/sweep/run_setup.hpp"
 #include "compop/sweep/start_state.hpp"
-#include "compop/sweep/su2_compat.hpp" // the spin-adapted run
+#include "compop/sweep/su2_report.hpp"
 #include "compop/sweep/sweep_prof.hpp"
 #include "compop/sweep/warmup.hpp"
 #include "compop/util/bsprof.hpp"
@@ -63,240 +64,6 @@
 #include "compop/util/rssmark.hpp"
 
 namespace compop {
-
-namespace {
-
-// Host resident-memory peak tracking lives in common/rssmark (sweep-local
-// rss_peak_mb next to the monotonic VmHWM). Shared so the matvec plan build
-// (comp_plan) can also mark the fh+plan transient.
-
-// Sector-resolved eigenvector selection. A is symmetric and block-diagonal in
-// the (N,2Sz) sectors of `qn` (a density matrix ΨΨᵀ/ΨᵀΨ, or a block
-// Hamiltonian). We diagonalize EACH sector separately and keep the M extreme
-// eigenvectors across all sectors (largest weight for a density matrix, lowest
-// energy for H). Each kept column then lives entirely in ONE sector → the
-// renormalized states carry a DEFINITE quantum number. This is essential for
-// the block-sparse matvec: diagonalizing the full A instead would let LAPACK
-// mix cross-sector-degenerate eigenvectors (e.g. the ±Sz sectors of a
-// spin-symmetric ρ), corrupting the qn labels and the routing.
-} // namespace
-  // decimate_sys_bs bit-exactness test as the dense reference)
-DenseMatrix sector_vecs(const DenseMatrix &A, const std::vector<SZ> &qn, int M, bool lowest) {
-    const int n = A.rows();
-    // group basis indices by quantum number
-    std::vector<SZ> sq;
-    std::vector<std::vector<int>> idx;
-    for (int i = 0; i < n; ++i) {
-        int s = -1;
-        for (int k = 0; k < (int)sq.size(); ++k)
-            if (sq[k] == qn[i]) {
-                s = k;
-                break;
-            }
-        if (s < 0) {
-            s = (int)sq.size();
-            sq.push_back(qn[i]);
-            idx.emplace_back();
-        }
-        idx[s].push_back(i);
-    }
-    struct Pick {
-        double val;
-        int sec, col;
-    };
-    std::vector<Pick> picks;
-    std::vector<DenseMatrix> Vs(sq.size());
-    for (int s = 0; s < (int)sq.size(); ++s) {
-        const auto &id = idx[s];
-        const int d = (int)id.size();
-        DenseMatrix sub(d, d, 0.0);
-        for (int a = 0; a < d; ++a)
-            for (int b = 0; b < d; ++b)
-                sub(a, b) = A(id[a], id[b]);
-        std::vector<double> w;
-        eigh(sub, w, &Vs[s]); // ascending
-        for (int k = 0; k < d; ++k)
-            picks.push_back({w[k], s, k});
-    }
-    std::sort(picks.begin(), picks.end(), [&](const Pick &a, const Pick &b) {
-        return lowest ? a.val < b.val : a.val > b.val;
-    });
-    const int keep = std::min(M, n);
-    // Group the kept states by sector (stable) so the renormalized basis is
-    // sector-CONTIGUOUS. The kept SET is unchanged (same M extreme eigenvectors)
-    // — this is a basis permutation (energies invariant) that lets the dot-block
-    // matvec use contiguous sector sub-blocks (no gather/scatter).
-    std::stable_sort(picks.begin(), picks.begin() + keep, [](const Pick &a, const Pick &b) { return a.sec < b.sec; });
-    DenseMatrix C(n, keep, 0.0);
-    for (int c = 0; c < keep; ++c) {
-        const Pick &p = picks[c];
-        const auto &id = idx[p.sec];
-        for (int a = 0; a < (int)id.size(); ++a)
-            C(id[a], c) = Vs[p.sec](a, p.col);
-    }
-    return C;
-}
-namespace { // reopen internal-linkage helpers
-// Warm-up truncation: no wavefunction yet, so we keep low-energy eigenstates of
-// the block Hamiltonian. A naive "M globally-lowest" keeps states near the
-// BLOCK's own energy minimum (≈ half-filling), which OVERSHOOTS the global
-// target particle number for systems below half filling (e.g. 6-31G N2: target
-// 39%) — the superblock's target (N,2Sz) sector then becomes unreachable
-// (empty) and Davidson returns nothing. Fix (standard DMRG warm-up): a
-// chemical- potential shift — keep the M lowest of (E − μ·N) with μ ≈ dE_min/dN
-// at the proportional block filling n_target. The minimum of (E − μN) sits at
-// n_target, so the kept states center on the target filling (with the natural
-// curvature spread). Applied at EVERY warm-up step, this keeps the whole
-// leftward-grown chain proportional instead of drifting up to half-filling.
-} // namespace
-
-DenseMatrix lowest_h_eigvecs(const DenseMatrix &H, int M, const std::vector<SZ> &qn, int n_target, int two_s_cap) {
-    const int n = H.rows();
-    // Lossless steps (n ≤ M) run through the SAME path with keep = n: the result
-    // is the full sector-pure block-H eigenbasis — a real isometry, NOT the empty
-    // "lossless marker" BlockC. The marker would make predict_forward/backward bail
-    // out ("caller falls back"), so a run whose warm-up is entirely lossless would
-    // have NO White transport in its first sweep: every bond would solve from a
-    // random start, and the Davidson can lock onto an EXCITED state that the
-    // following sweeps then reproduce self-consistently — the retained MPS (what
-    // the measurements see) then disagrees with the reported best-bond energy.
-
-    std::vector<SZ> sq;
-    std::vector<std::vector<int>> idx;
-    for (int i = 0; i < n; ++i) {
-        int s = -1;
-        for (int k = 0; k < (int)sq.size(); ++k)
-            if (sq[k] == qn[i]) {
-                s = k;
-                break;
-            }
-        if (s < 0) {
-            s = (int)sq.size();
-            sq.push_back(qn[i]);
-            idx.emplace_back();
-        }
-        idx[s].push_back(i);
-    }
-    struct Pick {
-        double val;
-        int sec, col;
-    };
-    std::vector<Pick> picks;
-    std::vector<DenseMatrix> Vs(sq.size());
-    std::map<int, double> emin; // lowest block-H eigenvalue per particle number N
-    for (int s = 0; s < (int)sq.size(); ++s) {
-        const auto &id = idx[s];
-        const int d = (int)id.size();
-        DenseMatrix sub(d, d, 0.0);
-        for (int a = 0; a < d; ++a)
-            for (int b = 0; b < d; ++b)
-                sub(a, b) = H(id[a], id[b]);
-        std::vector<double> w;
-        eigh(sub, w, &Vs[s]);
-        auto it = emin.find(sq[s].n);
-        if (it == emin.end() || w[0] < it->second)
-            emin[sq[s].n] = w[0];
-        for (int k = 0; k < d; ++k)
-            picks.push_back({w[k], s, k});
-    }
-    // μ = central-difference slope of E_min(N) around the N closest to n_target.
-    double mu = 0.0;
-    const std::vector<std::pair<int, double>> en(emin.begin(),
-                                                 emin.end()); // sorted by N
-    if (en.size() >= 2) {
-        int c = 0;
-        for (int i = 1; i < (int)en.size(); ++i)
-            if (std::abs(en[i].first - n_target) < std::abs(en[c].first - n_target))
-                c = i;
-        const int lo = std::max(0, c - 1), hi = std::min((int)en.size() - 1, c + 1);
-        if (hi > lo)
-            mu = (en[hi].second - en[lo].second) / double(en[hi].first - en[lo].first);
-    }
-    // Coverage-first selection. A plain global (E − μN) cut COLLAPSES the kept
-    // particle-number range to a single N sector at low M (even where the lossless
-    // block spans several) → the wavefunction cannot represent the ground state's
-    // block entanglement → local-minimum trap. Instead fill the basis ROUND-ROBIN
-    // over particle numbers N (ordered by |N − n_target|), taking each N's
-    // lowest-(E − μN) state in turn, so the kept basis spans the full N-range from
-    // the first round. Within an N, states are taken in (E − μN) order (favouring
-    // the relevant 2Sz). Sector-complete seed (NOT noise): legitimate block-H
-    // eigenvectors, only SELECTED to preserve the particle-number spread.
-    // The round-robin bucket is the particle number; within an N the states compete on energy (the
-    // 2Sz sectors of an N in the Abelian labels — the relevant projection wins). In SU(2) mode a
-    // multiplet whose spin exceeds two_s_cap is not a candidate at all: a block's lowest multiplets
-    // at a given N can be high-spin (an open-shell fragment's Hund's-rule states), and a spin the
-    // rest of the chain cannot balance to the target can never enter the wavefunction — keeping it
-    // would spend the budget on dead weight and leave the target sector empty at the first bonds.
-    auto score = [&](const Pick &p) { return p.val - mu * sq[p.sec].n; };
-    auto bucket_of = [&](int sec) { return std::make_pair(sq[sec].n, 0); };
-    std::map<std::pair<int, int>, std::vector<int>> byN; // bucket → pick indices, lowest-score first
-    for (int i = 0; i < (int)picks.size(); ++i) {
-        if (two_s_cap >= 0 && sym_mode() == SymMode::SU2 && sq[picks[i].sec].two_sz > two_s_cap)
-            continue;
-        byN[bucket_of(picks[i].sec)].push_back(i);
-    }
-    for (auto &kv : byN)
-        std::sort(kv.second.begin(), kv.second.end(), [&](int a, int b) { return score(picks[a]) < score(picks[b]); });
-    // SU(2): within an N the spins take turns — round r of the list holds the r-th lowest
-    // multiplet of every S (S ascending), so a fragment whose lowest multiplets are all high-spin
-    // still seeds the low spins the target needs, at every N and at every step of the chain (the
-    // cap above only removes the spins that could never couple). The Abelian order is untouched.
-    if (sym_mode() == SymMode::SU2)
-        for (auto &kv : byN) {
-            std::vector<int> &lst = kv.second;
-            std::map<int, int> seen;                      // 2S → how many of that spin placed so far (= the round)
-            std::vector<std::tuple<int, int, int>> keyed; // (round, 2S, original position)
-            for (int pos = 0; pos < (int)lst.size(); ++pos) {
-                const int two_s = sq[picks[lst[pos]].sec].two_sz;
-                keyed.emplace_back(seen[two_s]++, two_s, pos);
-            }
-            std::sort(keyed.begin(), keyed.end());
-            std::vector<int> re;
-            re.reserve(lst.size());
-            for (const auto &k : keyed)
-                re.push_back(lst[std::get<2>(k)]);
-            lst.swap(re);
-        }
-    std::vector<std::pair<int, int>> Norder; // buckets ordered by relevance |N − n_target|
-    for (const auto &kv : byN)
-        Norder.push_back(kv.first);
-    std::sort(Norder.begin(), Norder.end(), [&](const std::pair<int, int> &a, const std::pair<int, int> &b) {
-        const int da = std::abs(a.first - n_target), db = std::abs(b.first - n_target);
-        if (da != db)
-            return da < db;
-        return a != b ? a < b : false;
-    });
-    const int keep = std::min(M, n);
-    std::vector<int> chosen; // pick indices, round-robin over the buckets
-    chosen.reserve(keep);
-    std::map<std::pair<int, int>, int> cursor; // next unused index per bucket
-    while ((int)chosen.size() < keep) {
-        bool any = false;
-        for (const std::pair<int, int> &N : Norder) {
-            if ((int)chosen.size() >= keep)
-                break;
-            const std::vector<int> &lst = byN[N];
-            int &c = cursor[N];
-            if (c < (int)lst.size()) {
-                chosen.push_back(lst[c++]);
-                any = true;
-            }
-        }
-        if (!any)
-            break; // all N exhausted (keep ≤ n, so this only trips at full coverage)
-    }
-    std::stable_sort(chosen.begin(),
-                     chosen.end(), // sector-contiguous kept basis
-                     [&](int a, int b) { return picks[a].sec < picks[b].sec; });
-    DenseMatrix C(n, (int)chosen.size(), 0.0);
-    for (int c = 0; c < (int)chosen.size(); ++c) {
-        const Pick &p = picks[chosen[c]];
-        const auto &id = idx[p.sec];
-        for (int a = 0; a < (int)id.size(); ++a)
-            C(id[a], c) = Vs[p.sec](a, p.col);
-    }
-    return C;
-}
 
 namespace {
 
@@ -337,25 +104,21 @@ RunResult run_dmrg(const FCIDUMP &fd,
     const NoiseSchedule &noise = *env->noise;
     const bool root = ctx.comm.root();
     const bool use_gpu = ctx.dev.gpu;
-    if (ctx.sym.kind == SymMode::SU2) {
-        // The spin-adapted run: the shared sweeps and bond step over the coupled-basis pieces, with
-        // its own start, stop, energy and measurement rules (su2_compat.hpp). The observables see
-        // the bond objects UNCOUPLED, so the measurement passes are reused verbatim. The bond solve
-        // and the grow run on the device when asked (the Abelian executor and fused projection on
-        // the spin-adapted plan and recipe); above one rank the terms are distributed over
-        // replicated blocks; out-of-core paging holds the bond's working set only.
-        publish_profiling(ctx.prof, /*device_timers=*/false); // the phase buckets the spin-adapted sweep reports
-        Su2Compat su2(ctx, fd, n_elec, two_sz, max_bond, n_sweeps, opts, noise, keep, measure, test);
-        const RunResult res = su2.run();
-        mem_report_run_end();
-        rss_sampler_stop();
-        return res;
-    }
-    if (test && (test->dense_solve || test->lossless_warmup || test->check_prediction))
+    // The spin-adapted run: the same sweeps over the coupled-basis pieces (ops_su2.hpp), with its
+    // own warm-up seed and reports (su2_report.hpp); the observables see every bond uncoupled. Its
+    // bond solve and grow run on the device when asked; above one rank the terms are distributed
+    // over replicated blocks. The A/B offload, the cre/des windows, the device stash and the
+    // distributed stores are the Abelian run's.
+    const bool su2 = ctx.sym.spin_adapted();
+    if (su2 && K < 4)
+        throw std::runtime_error("run_dmrg: SU(2) needs at least four orbitals");
+    if (!su2 && test && (test->dense_solve || test->lossless_warmup || test->check_prediction))
         throw std::invalid_argument("run_dmrg: the test modes are available in SU(2) mode only");
     // How the run starts: from scratch, or from the retained state in `keep` (a resume or a trial
     // start, start_state.hpp), which the run hands back through the same hook at return.
-    const StartState start = StartState::of(keep, K, n_elec, two_sz, opts.ooc, n_sweeps);
+    const StartState start = StartState::of(keep, ctx.sym.kind, K, n_elec, two_sz, opts.ooc, n_sweeps);
+    // The run's energies and its e_conv stop (convergence.hpp).
+    ConvergenceMonitor conv(opts.e_conv, opts.e_conv_min_sweeps, start.mixed_first, n_sweeps, measure != nullptr);
     // Comp-op shells (comp_shell): on by default; the matvec executor forms the
     // comp-op values (the GPU in d_op, the host executor once per bond).
     // cfg.no_compshell forces the materialized build (comp-ops built on the
@@ -363,8 +126,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // (build_comp / matvec cost + VRAM).
     const bool comp_shell = !opts.cfg.no_compshell;
     // The run's verbosity drives the matvec's and the grow's device timers, the host construction
-    // buckets and the level the scattered per-bond markers ([vram]/[COMPB]/[PLAN]...) print at.
-    publish_profiling(ctx.prof, /*device_timers=*/true);
+    // buckets and the level the scattered per-bond markers ([vram]/[COMPB]/[PLAN]...) print at; the
+    // spin-adapted run reports its own phase buckets.
+    publish_profiling(ctx.prof, /*device_timers=*/!su2);
     const bool prof = ctx.prof.on();
     const bool deep = ctx.prof.deep();
     const auto now = steady_now;     // wall-clock helper
@@ -404,7 +168,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // below). Cleared on exit so no dangling process-wide pointer survives this run.
     GpuBondCtx cd_ctx;
     cd_ctx.set_mem_tag(MemTag::CdRegion);
-    compop_cd_ctx_set(&cd_ctx);
+    if (!su2)
+        compop_cd_ctx_set(&cd_ctx);
     struct CdCtxClear {
         ~CdCtxClear() { compop_cd_ctx_set(nullptr); }
     } cd_ctx_clear;
@@ -447,9 +212,21 @@ RunResult run_dmrg(const FCIDUMP &fd,
     ctx.mem.phase(MemPhase::Warmup);
     // The warm-up the start needs (warmup.hpp): a cold one derives each isometry from the block
     // Hamiltonian, capped at the seed dimension (RunOptions::warmup_bond, else max_bond), a trial
-    // start takes its chain's.
-    {
-        BlockHSeeder cold(ctx, ints, K, n_elec, opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond);
+    // start takes its chain's. The spin-adapted ops do their own (Su2Ops::warmup).
+    const int warmup_cap = opts.warmup_bond > 0 ? std::min(opts.warmup_bond, max_bond) : max_bond;
+    const bool verbose_su2 = su2 && ((ctx.prof.on() && root) || std::getenv("COMPOP_SU2_VERBOSE"));
+    const bool dense = test && test->dense_solve;
+    std::unique_ptr<Su2Ops> su2_ops;
+    std::unique_ptr<Su2Report> su2_report;
+    if (su2) {
+        const int cap = test && test->lossless_warmup ? (1 << 30) : warmup_cap;
+        su2_ops = std::make_unique<Su2Ops>(ctx, ints, K, SZ{n_elec, two_sz}, fd.ecore, cap, dense, verbose_su2, store);
+        su2_ops->set_rtol(opts.cfg.dav_rtol);
+        su2_report = std::make_unique<Su2Report>(ctx, *su2_ops, conv, n_sweeps, verbose_su2);
+        su2_report->warmup(start);
+    }
+    else {
+        BlockHSeeder cold(ctx, ints, K, n_elec, warmup_cap);
         ChainSeeder chain;
         Warmup warmup(ctx, K, ints, store, cd_grow_window_open);
         if (warmup.run(start, start.trial() ? static_cast<WarmupSeeder &>(chain) : cold) && prof) {
@@ -480,11 +257,28 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // truncation (and no matvec cost). Both halves of a two-half measurement run (forward-retained
     // states transport back first) are frozen.
     const bool frozen = measure != nullptr;
-    // The bond work of the run's symmetry, with the cross-bond device stash of the grown blocks'
-    // A,B and the per-bond forming contexts (ops_u1.hpp).
-    U1Ops ops(ctx, K, n_elec, two_sz, ints, fd.ecore, vac, opts, comp_shell, frozen, store, cd_ctx, cd_window_open);
-    // The memory report reads the forecast of every bond; the run's end writes the last one.
-    ctx.mem.set_forecast(&ops.forecast());
+    // The bond work of the run's symmetry: the Abelian ops keep the cross-bond device stash of the
+    // grown blocks' A,B and the per-bond forming contexts (ops_u1.hpp).
+    std::unique_ptr<U1Ops> u1_ops;
+    if (!su2)
+        u1_ops = std::make_unique<U1Ops>(ctx,
+                                         K,
+                                         n_elec,
+                                         two_sz,
+                                         ints,
+                                         fd.ecore,
+                                         vac,
+                                         opts,
+                                         comp_shell,
+                                         frozen,
+                                         store,
+                                         cd_ctx,
+                                         cd_window_open);
+    SymmetryOps &ops = su2 ? static_cast<SymmetryOps &>(*su2_ops) : *u1_ops;
+    // The memory report reads the forecast of every bond of the Abelian run; the run's end writes
+    // the last one.
+    if (!su2)
+        ctx.mem.set_forecast(&ops.forecast());
     struct ReportEnd {
         ~ReportEnd() { mem_report_run_end(); }
     } report_end;
@@ -498,8 +292,6 @@ RunResult run_dmrg(const FCIDUMP &fd,
     };
 
     RunResult res;
-    // The run's energies and its e_conv stop (convergence.hpp).
-    ConvergenceMonitor conv(opts.e_conv, opts.e_conv_min_sweeps, start.mixed_first, n_sweeps, measure != nullptr);
     // Warm-start storage (store.warm): the converged two-site wavefunction at each bond, kept per
     // sweep DIRECTION (forward and backward visit a bond in different L/R bases) and reused as the
     // Davidson initial guess on the next sweep.
@@ -550,7 +342,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
                          gpu_hr_staging_bytes() / 1048576.0,
                          cd_ctx.resident_bytes() / 1048576.0,
                          store.ab_ctx().resident_bytes() / 1048576.0,
-                         ops.stash_mb());
+                         u1_ops->stash_mb());
         }
         // Per-sweep summary: snapshot every accumulator at the sweep top; the delta at the bottom
         // (emit_summary) is THIS sweep's cost. Reads are cheap (once/sweep) — no perf impact.
@@ -608,23 +400,46 @@ RunResult run_dmrg(const FCIDUMP &fd,
                          rss_vmrss_mb());
         return false;
     };
-    // The bond step of both directions (bond_step.hpp).
+    // The bond step of both directions (bond_step.hpp). The spin-adapted run's test modes: the dense
+    // reference solve without a prediction, and the energy of every predicted guess.
     BondStepConfig step_cfg;
     step_cfg.K = K;
     step_cfg.max_bond = max_bond;
     step_cfg.n_sweeps = n_sweeps;
-    BondStep step(ctx, step_cfg, BondRules(), ops, hooks, &store, &ckpt, &res, measure);
-    run_sweeps(ctx, step, ops, hooks, noise, K, n_sweeps, dir0, frozen, measure != nullptr);
+    step_cfg.verbose = verbose_su2;
+    BondRules rules;
+    BondTest bt;
+    if (su2) {
+        rules.predict = !dense;
+        rules.decimate_grow_scope = "su2/decimate+grow";
+        if (test && test->check_prediction) {
+            bt.check_prediction = true;
+            bt.prediction_error = &test->prediction_error;
+        }
+        su2_report->run_begin(K, n_elec, two_sz, max_bond);
+    }
+    SweepRun &run = su2 ? static_cast<SweepRun &>(*su2_report) : hooks;
+    BondStep step(ctx, step_cfg, rules, ops, run, &store, &ckpt, &res, measure, bt);
+    run_sweeps(ctx, step, ops, run, noise, K, n_sweeps, dir0, frozen, measure != nullptr);
     RssPhase _teardown("run/teardown"); // names a fault in the run's own wind-down for the crash report
     store.ab_ctx().release_buffer();    // the last bond's A/B window (idle through measurement otherwise)
     conv.fill(res);
+    if (su2) {
+        // The spin-adapted run returns the lowest bond energy of its last sweep and counts its
+        // bond dimension in states.
+        if (!frozen)
+            res.energy = su2_report->last_sweep_energy();
+        res.states_kept = su2_report->states_kept();
+    }
     // The final state sits at the END of the last EXECUTED sweep (early convergence stops before
     // n_sweeps - 1): bond K-2 after a forward half, bond 0 after a backward one.
     res.retained_fwd = res.sweeps > 0 && ((res.sweeps - 1 + dir0) % 2 == 0);
     res.retained_bond = res.retained_fwd ? K - 2 : 0;
     conv.warn_unconverged(n_sweeps, root);
-    if (prof && root) { // compact run total (the per-sweep summaries above carry
-                        // the breakdown)
+    if (su2)
+        su2_report->run_end();
+    else if (prof && root) { // compact run total (the per-sweep summaries above carry
+                             // the breakdown)
         const double T_total = now() - t_all0;
         const double t_os = store.save_wait_s();
         const double t_ol = store.load_wait_s();
@@ -662,7 +477,7 @@ RunResult run_dmrg(const FCIDUMP &fd,
         keep->vac = vac;
         keep->isometries_only = false; // the run rebuilt the blocks — a complete state again
         keep->trial_sys = false;
-        keep->sym = SymMode::U1; // the labels; unrestricted integrals do not change them
+        keep->sym = su2 ? SymMode::SU2 : SymMode::U1; // the labels; unrestricted integrals do not change them
         keep->uhf = fd.uhf;
         keep->order = opts.site_order;
         keep->psi_fwd = res.retained_fwd;

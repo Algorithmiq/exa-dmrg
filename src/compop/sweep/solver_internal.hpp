@@ -1,4 +1,5 @@
-// Engine internals shared by the sweep drivers (driver.cpp, sweep_su2.cpp). Private to src/compop.
+// Engine internals of the sweep: the warm-up's seed (seed.cpp) and the block complements. Private
+// to src/compop.
 #pragma once
 
 #include <vector>

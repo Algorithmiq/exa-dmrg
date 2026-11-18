@@ -895,7 +895,7 @@ Deliberately out, all by design:
 | dmrgscf's `fullrestart` | not implemented | that restarts from block2's MPS **files**; `export_isometries()` hands them to Python, but there is no portable on-disk format in C++ |
 | `noise` | supported | per-sweep schedule, @sec-noise — deterministic (no RNG), so bit-reproducibility survives |
 | `twodot_to_onedot` | n/a | two-site only |
-| S²-adapted (SU(2)) solve | supported, `sym='su2'` | `spin` is $2S$; `'fiedler-mi'` reordering, noise, CI guesses and MPS export are U(1) only |
+| S²-adapted (SU(2)) solve | supported, `sym='su2'` | `spin` is $2S$; noise and CI guesses are U(1) only; the exported state and its determinants are the $2S_z = 2S$ member |
 | running without a GPU | unsupported | GPU-only by design |
 
 ## Validation

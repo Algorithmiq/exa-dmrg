@@ -13,6 +13,7 @@
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/sweep/chain_store.hpp"
+#include "compop/sweep/start_state.hpp"
 #include "compop/sweep/symmetry_ops.hpp"
 
 namespace compop {
@@ -102,16 +103,23 @@ public:
     void save_r(int k) { store_.save_r(k); }
     void free_l(int k);
     void free_r(int k);
+    // The warm-up `start` needs (start_state.hpp), the blocks the first sweep reads: a fresh run
+    // grows the environment blocks of sites K-2..1, each through the block Hamiltonian's
+    // low-energy multiplets around the proportional filling, a trial start the blocks of its
+    // chain's side through the chain's isometries; every isometry is stored as the chain's, and
+    // the single-site blocks at both chain ends are made. A resume needs none. `step` sees every
+    // grown block and its source. Whether a warm-up ran.
+    using WarmupStep = std::function<void(const RenormBlock& from, const RenormBlock& grown)>;
+    bool warmup(const StartState& start, const WarmupStep& step);
+
+private:
     // The single-site blocks at both chain ends.
     void init_ends();
     // Warm-up step k: R[k] grown from R[k+1], through `given` (a trial chain's isometry) or else
-    // through the block Hamiltonian's low-energy multiplets around the proportional filling; the
-    // isometry is stored as the chain's.
+    // through the block Hamiltonian's low-energy multiplets; the isometry is stored as the chain's.
     void warm_env(int k, const BlockC* given);
     // Warm-up step k of a system chain: L[k] grown from L[k-1] through the chain's isometry C.
     void warm_sys(int k, const BlockC& C);
-
-private:
     SU2Heff build_heff(const RenormBlock& Lb, int c1, const RenormBlock& Rb, int c2) const;
     // Grows the block X by site p into the block of orbitals `orbs_after` through C (lossless: the
     // identity of X's coupled basis).

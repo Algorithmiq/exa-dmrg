@@ -532,6 +532,52 @@ void Su2Ops::warm_env(int k, const BlockC* given) {
     store_.CenvBc[static_cast<std::size_t>(k)] = C;
 }
 
+bool Su2Ops::warmup(const StartState& start, const WarmupStep& step) {
+    if (start.kind == StartKind::Resume)
+        return false;
+    init_ends();
+    CProfScope _tw("su2/warmup");
+    const auto fits = [](const BlockC& C, bool sys, const RenormBlock& X, int k) {
+        if (C.empty() || C.sysSide != sys || C.blockDim != X.dim())
+            throw std::runtime_error("run_dmrg: the trial chain's isometry at site " + std::to_string(k)
+                                     + " does not fit the rebuilt block");
+    };
+    if (start.trial_sys()) {
+        // The system chain's blocks, rebuilt through its isometries; the run starts backward.
+        for (int k = 1; k <= K_ - 3; ++k) {
+            const BlockC C = store_.isometry(/*sys=*/true, k);
+            fits(C, true, ensure_l(k - 1), k);
+            warm_sys(k, C);
+            if (step)
+                step(ensure_l(k - 1), store_.Lblk[static_cast<std::size_t>(k)]);
+            save_l(k);
+            free_l(k - 1);
+            store_.save_free_cs(k); // the backward prediction reloads it
+        }
+        free_r(K_ - 1); // loaded on demand at backward bond K-3
+        free_l(K_ - 3); // the last warm-up block, on disk; the sweep loads L blocks on demand
+        return true;
+    }
+    for (int k = K_ - 2; k >= 1; --k) {
+        if (start.trial()) {
+            const BlockC C = store_.isometry(/*sys=*/false, k);
+            fits(C, false, ensure_r(k + 1), k);
+            warm_env(k, &C);
+        }
+        else {
+            warm_env(k, nullptr);
+        }
+        if (step)
+            step(ensure_r(k + 1), store_.Rblk[static_cast<std::size_t>(k)]);
+        save_r(k);
+        free_r(k + 1);          // the sweep reloads it when it gets there
+        store_.save_free_ce(k); // the forward prediction reloads it
+    }
+    free_l(0); // loaded on demand at forward bond 1
+    free_r(1); // the last warm-up block, on disk; the sweep loads R blocks on demand
+    return true;
+}
+
 void Su2Ops::warm_sys(int k, const BlockC& C) {
     std::vector<int> orbs;
     for (int q = 0; q <= k; ++q)
