@@ -192,19 +192,19 @@ public:
 private:
     struct Shared {}; // the integrals and options are already every rank's
     Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared);
-    void init_order_();
+    void init_order();
     // Rank 0's `order` becomes the chain order: the integrals are permuted into it.
-    void set_order_(std::vector<int> order);
+    void set_order(std::vector<int> order);
     // site → orbital: order_, or the identity when it is empty.
-    std::vector<int> site_map_() const;
+    std::vector<int> site_map() const;
     // The common tail of the trial starts: the isometries of one side (sys = the system chain)
     // become the retained state.
-    double trial_start_(std::vector<BlockC> chain,
-                        bool sys,
-                        int max_bond,
-                        int n_sweeps,
-                        double e_conv,
-                        std::vector<double> noise);
+    double trial_start(std::vector<BlockC> chain,
+                       bool sys,
+                       int max_bond,
+                       int n_sweeps,
+                       double e_conv,
+                       std::vector<double> noise);
     void ensure_measured(); // the post-run forward measurement pass (see session.cpp)
     // A solving run on the retained state: records the run's figures and what the state describes,
     // returns the energy.

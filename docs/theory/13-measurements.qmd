@@ -31,10 +31,11 @@ The container is `RetainedState`
 populated by the keep-hook at the end of
 [`run_dmrg`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/driver.cpp).
 Its `pager` member is declared first so it is destroyed last — the asynchronous out-of-core
-front-end must drain its queue against still-existing files. `load_L(b)` / `load_R(b)` in
-[`src/compop/api/session.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/api/session.cpp)
-return the blocks of a bond transparently, rehydrating paged and host-offloaded stores where
-needed.
+front-end must drain its queue against still-existing files. A measurement run adopts the retained
+state into its `ChainStore`
+([`src/compop/sweep/chain_store.cpp`](https://github.com/Algorithmiq/gpu-dmrg/blob/main/src/compop/sweep/chain_store.cpp)),
+whose `ensure_l` / `ensure_r` return the blocks of a bond, rehydrating paged and host-offloaded
+stores where needed.
 :::
 
 ## The measurement sweep
