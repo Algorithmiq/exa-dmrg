@@ -620,13 +620,13 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
             ensure_block_pq(c, c.ensureL(b - 1), complement_orbs(c.K, 0, b - 1), g1ok);
         }
     }
-    // comp_shell (see run_dmrg): on the device path, build the
-    // complementary-op facs as shells (structure + diagonal only) — the GPU forms
-    // their full values in d_op, so build_comp skips the O(K³·M²) host bs_axpy
-    // consolidation. Safe because the device matvec (GpuCompBs) reads the formed
-    // d_op blocks and the Davidson preconditioner (diagonal_bs) reads only
-    // operator diagonals, which the shell keeps. CPU path (or cfg.no_compshell)
-    // materializes fully. The resident executor's device brackets are captured
+    // comp_shell (see run_dmrg): build the complementary-op facs as shells
+    // (structure + diagonal only) — the matvec executor forms their values (the
+    // GPU in d_op, the host executor once per bond), so build_comp skips the
+    // O(K³·M²) host bs_axpy consolidation. Safe because the executors read the
+    // formed blocks and the Davidson preconditioner (diagonal_bs) reads only
+    // operator diagonals, which the shell keeps. cfg.no_compshell materializes
+    // fully. The resident executor's device brackets are captured
     // around build_comp (its only executor user is the comp-S device forming) →
     // the compS-form-gpu row gets its own GPU/IO/CPU split and the grow row
     // subtracts the same share (the counters are global — like formPQ's capture).
@@ -640,7 +640,8 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // now, after the P/Q forming it ran beside.
     compop_hydrate_cd_wait();
     mem_ledger_phase(MemPhase::CompS);
-    CompH fh = build_comp(Lb, b, Rb, b + 1, c.ints, c.n_elec, c.two_sz, sys_normal, c.comp_shell, g1ok, c.dist);
+    CompH fh =
+        build_comp(Lb, b, Rb, b + 1, c.ints, c.n_elec, c.two_sz, sys_normal, c.comp_shell, g1ok, c.dist, c.use_gpu);
     if (c.prof) {
         double _cs1[5];
         gpu_res_prof_seconds(_cs1);
@@ -802,7 +803,7 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
     // Fully block-sparse Davidson (the paper's eigensolver, §2.1): the
     // wavefunction (DotBlockVec) AND the diagonal preconditioner (diagonal_bs)
     // are block-sparse — no dense Ψ, no dense 4M×4M diagonal. The σ-vector matvec
-    // (apply_bs, Eqs. 9-13) is the GPU-able part; the subspace algebra
+    // (apply, Eqs. 9-13) is the GPU-able part; the subspace algebra
     // (Rayleigh-Ritz, residual, Gram-Schmidt) is on CPU, as in the paper (§3,
     // "the rest part ... serial part of the Davidson diagonalization ... executed
     // only on CPU"). psiBv carries the prediction/cross-sweep guess in and the
@@ -869,10 +870,10 @@ double solve_bond(SweepCtx &c, int b, DotBlockVec &psiBv, std::vector<SZ> &qL, s
         std::fprintf(stderr, "  [SEED-DROP] b=%d guess norm %.3e -> %.3e (stale layout)\n", b, seed_n0, seed_n1);
     // Perturbative guess jitter (noise.hpp); cfg.noise_jitter = 0 leaves the guess alone.
     noise_jitter(psiBv, c.opts.cfg.noise_jitter != 0 ? c.noise_lam : 0.0, seed_n1, b, c.noise_seed);
-    // Multi-rank: apply_bs covers only this rank's µ-term slice → partial σ,
+    // Multi-rank: apply covers only this rank's µ-term slice → partial σ,
     // summed here.
     const auto mvbs = [&](const DotBlockVec &v) {
-        DotBlockVec w = plan.apply_bs(v);
+        DotBlockVec w = plan.apply(v);
         allreduce_dbv(w, c.dist);
         return w;
     };
@@ -1236,11 +1237,12 @@ RunResult run_dmrg(const FCIDUMP &fd,
     // How the run starts: from scratch, or from the retained state in `keep` (a resume or a trial
     // start, start_state.hpp), which the run hands back through the same hook at return.
     const StartState start = StartState::of(keep, K, n_elec, two_sz, opts.ooc, n_sweeps);
-    // Comp-op device forming (comp_shell): on by default on the GPU path.
-    // cfg.no_compshell forces the materialized build (comp-ops built + uploaded
-    // on the host, GPU never forms) — same binary, so a single run toggles the
-    // forming in isolation (build_comp / matvec cost + VRAM).
-    const bool comp_shell = use_gpu && !opts.cfg.no_compshell;
+    // Comp-op shells (comp_shell): on by default; the matvec executor forms the
+    // comp-op values (the GPU in d_op, the host executor once per bond).
+    // cfg.no_compshell forces the materialized build (comp-ops built on the
+    // host) — same binary, so a single run toggles the forming in isolation
+    // (build_comp / matvec cost + VRAM).
+    const bool comp_shell = !opts.cfg.no_compshell;
     bsprof_set_enabled(prof);             // drive the fine-grained bs+GPU profiler from the
                                           // option, not the env
     cprof_set_enabled(prof);              // and the host construction profiler (grow/build breakdown)

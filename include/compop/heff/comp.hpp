@@ -70,13 +70,15 @@ struct CompH {
 // {0..b-1}), centre sites c1=b and c2=b+1, right block Rb ({b+2..K-1}). sys_normal
 // selects the 2-index decomposition: true = normal A,B on sys (k_sys² terms),
 // false = normal A,B on env (k_env² terms). Same H either way.
-// comp_shell (GPU matvec only): build the complementary-op facs as compact shells (structure and
-// block diagonals; the GPU forms their values in d_op) instead of the host sums — skips the bulk of
-// build_comp. Invalid for the CPU apply_bs path (the comp-op values are not on the host).
+// comp_shell: build the complementary-op facs as compact shells (structure and block diagonals;
+// the matvec executor forms their values from comp_forms) instead of the host sums — skips the
+// bulk of build_comp. The map-based apply_bs needs the values, so it needs comp_shell = false.
 // Default false = full materialization.
 // ab_ctx (optional, np>1 GPU): the predecessor grow's A/B device stash — the comp-S device
 // forming resolves its stored sources against it instead of re-uploading them every bond.
 // dist: the term owners (HTerm::owner) and the comp-S completion.
+// device: the bond runs on the device. Above one rank a shelled comp-S is formed there; on the
+// host it is materialized and completed by the host merge (its partials need the merge).
 CompH build_comp(const RenormBlock& Lb,
                  int c1,
                  const RenormBlock& Rb,
@@ -87,7 +89,8 @@ CompH build_comp(const RenormBlock& Lb,
                  bool sys_normal = true,
                  bool comp_shell = false,
                  const GpuBondCtx* ab_ctx = nullptr,
-                 const Distribution& dist = dist_1d());
+                 const Distribution& dist = dist_1d(),
+                 bool device = true);
 
 // Build-once / apply-many block-sparse σ kernel (arXiv:2311.02854, Eqs. 9-13). Each Hamiltonian
 // term µ (Eq. 5) is expanded into its centre-site dot-state transitions (c1,c2)→(c1',c2') with a
@@ -116,9 +119,13 @@ struct CompBatched {
     // GpuCompBsPlan::G2::sgn). dist: the unit slice and, for the device Davidson, the vector slices
     // and completions; it must outlive this object.
     void build(CompH&& src, const Distribution& dist = dist_1d());
-    // Block-sparse matvec: σ = H·Ψ (Eqs. 9-13) with the wavefunction and the two-stage U/V
-    // intermediates kept block-sparse (no dense 4M_L×4M_R matrix). Ψ/σ are DotBlockVec over
-    // h.sysSecs/h.envSecs (the L/R block sectors the operators index into).
+    // The bond's matvec σ = H·Ψ over this rank's units: the device executor on the device path,
+    // else the compiled plan on the host (HostExecutor, the formed operands formed on the host).
+    // Ψ/σ are DotBlockVec over h.sysSecs/h.envSecs (the L/R block sectors the operators index into).
+    DotBlockVec apply(const DotBlockVec& psi) const;
+    // The reference matvec (Eqs. 9-13) straight from the units, block by block through maps, the
+    // two-stage U/V intermediates kept block-sparse; the oracle of the compiled plan. It reads every
+    // operator's host values, so it needs materialized factors (comp_shell = false).
     DotBlockVec apply_bs(const DotBlockVec& psi) const;
 
     // Device-resident Davidson: the whole Krylov loop runs on the GPU via
@@ -142,8 +149,11 @@ struct CompBatched {
     // tight: the request after an executor that did not fit (rolling forming, U/V from the VRAM
     // free now).
     GpuCompBsPlan make_gpu_comp_plan_bs(bool tight = false) const;
+    // The plan the host executes: the same compile under the host budget (host_plan_budget), no
+    // device memory read and no residency change.
+    GpuCompBsPlan make_host_plan() const;
     DotBlockVec apply_bs_via_plan(const GpuCompBsPlan& plan, const DotBlockVec& psi) const;
-    // Route apply_bs through the device-resident GpuCompBs (built lazily on first use). The executor
+    // Route apply through the device-resident GpuCompBs (built lazily on first use). The executor
     // holds operator pointers into this object's h, so it must not outlive *this.
     void set_use_gpu(bool on);
     // Override the GPU U/V chunk budget (doubles per buffer) and the tps build-batch size from the
@@ -166,8 +176,10 @@ private:
     // davidson_bs_gpu, whichever runs first.
     void ensure_gpu_plan(bool tight = false) const; // the device plan alone (the executor reads it in ensure_gpu_bs)
     void ensure_gpu_bs(bool tight = false) const;
+    void ensure_host_exec() const; // the host plan and its executor (forms the formed operands)
     // The bond's plan budget (operand census, device memory, request; n = the packed Ψ length).
     PlanBudget plan_budget_for(bool tight, long n) const;
+    GpuCompBsPlan compile_plan(const PlanBudget& pb) const;
 
     bool use_gpu_ = false;
     const Distribution* dist_ = &dist_1d(); // set by build
@@ -178,7 +190,9 @@ private:
     long chunk_budget_ = 0;              // U/V chunk budget override; <=0 → env (COMPOP_GPU_CHUNK_DOUBLES) / adaptive
     int plan_batch_ = 0;                 // tps build-batch override;   <=0 → env (COMPOP_PLAN_BATCH) / 32768
     mutable std::unique_ptr<GpuCompBsPlan> bsplan_; // cached block-sparse plan (pack/unpack need it)
-    mutable std::unique_ptr<GpuCompBs> gpu_bs_;     // lazy block-sparse device executor (apply_bs)
+    mutable std::unique_ptr<GpuCompBs> gpu_bs_;     // lazy block-sparse device executor (apply)
+    mutable std::unique_ptr<GpuCompBsPlan> host_plan_;
+    mutable std::unique_ptr<HostExecutor> host_exec_; // the host matvec over host_plan_
 };
 
 } // namespace compop

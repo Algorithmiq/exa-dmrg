@@ -1,7 +1,7 @@
-// CompBatched — GPU plan build and device glue: make_gpu_comp_plan_bs (the packed
-// block-sparse GEMM plan with operator dedup, U/V chunking and device-forming wiring),
-// the lazy per-bond executor build (ensure_gpu_bs) and the device-Davidson entry.
-// The CPU executor family (the bit-exact reference) lives in comp.cpp.
+// CompBatched — plan build and executor glue: the packed block-sparse GEMM plan (operator dedup,
+// U/V chunking, forming wiring) under the device or the host budget, the lazy per-bond executors
+// (ensure_gpu_bs, ensure_host_exec) and the device-Davidson entry. The reference matvec and the
+// CPU plan replay live in comp.cpp.
 #include "compop/backend/memory.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 #include "compop/heff/comp.hpp"
@@ -343,6 +343,24 @@ GpuCompBsPlan CompBatched::make_gpu_comp_plan_bs(bool tight) const {
     ex_->prepare();
     const PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
     prepare_matvec_residency(pb);
+    return compile_plan(pb);
+}
+
+GpuCompBsPlan CompBatched::make_host_plan() const {
+    if (!ex_)
+        throw std::logic_error("CompBatched: the plan of a bond that was not built");
+    ex_->prepare();
+    return compile_plan(host_plan_budget(chunk_budget_));
+}
+
+void CompBatched::ensure_host_exec() const {
+    if (host_exec_)
+        return;
+    host_plan_ = std::make_unique<GpuCompBsPlan>(make_host_plan());
+    host_exec_ = std::make_unique<HostExecutor>(*host_plan_);
+}
+
+GpuCompBsPlan CompBatched::compile_plan(const PlanBudget& pb) const {
     // The units are this rank's (build): under MPI each rank's plan (and its d_op upload/forming
     // set) covers its own units — the σ it produces is partial and the driver completes it.
     // Content dedup: the factors feeding the matvec store their blocks as separate copies, so

@@ -417,6 +417,16 @@ add_test(NAME compop_plan_chunks COMMAND test_compop_plan_chunks
          ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump)
 set_tests_properties(compop_plan_chunks PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
 
+# The host matvec (the compiled plan, the comp shells formed on the host) == the map-based apply_bs
+# at every bond, 1e-12 relative: N2/STO-3G with the blocks capped, H4/STO-3G lossless.
+add_executable(test_compop_host_plan test_compop_host_plan.cpp)
+target_link_libraries(test_compop_host_plan PRIVATE compop)
+add_test(NAME compop_host_plan COMMAND test_compop_host_plan
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/n2_sto3g.fcidump 32)
+add_test(NAME compop_host_plan_h4 COMMAND test_compop_host_plan
+         ${CMAKE_CURRENT_SOURCE_DIR}/data/h4_sto3g.fcidump 0)
+set_tests_properties(compop_host_plan compop_host_plan_h4 PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+
 # The device-resident GpuComp executor == CPU CompBatched to FP64 roundoff (<1e-10) on real bonds.
 # Skips itself when no CUDA device is present.
 add_executable(test_compop_gpu test_compop_gpu.cpp)

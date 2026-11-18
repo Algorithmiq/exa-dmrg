@@ -1,6 +1,9 @@
 // The host executors of a compiled matvec plan: HostExecutor (BLAS, production) and
-// replay_plan_host (the plain-loop reference of the device kernels).
+// replay_plan_host (the plain-loop reference of the device kernels), and the host forming of the
+// formed operands both read.
 #include <algorithm>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "compop/core/matrix.hpp"
@@ -8,9 +11,92 @@
 
 namespace compop {
 
+namespace {
+
+// out (rows × cols) += w · op(src), op(src) = srcᵀ when tr (src is cols × rows).
+void add_scaled(double* out, int rows, int cols, double w, const double* src, bool tr) {
+    if (!tr) {
+        const long n = static_cast<long>(rows) * cols;
+        for (long i = 0; i < n; ++i)
+            out[i] += w * src[i];
+        return;
+    }
+    for (int r = 0; r < rows; ++r) {
+        double* o = out + static_cast<long>(r) * cols;
+        for (int c = 0; c < cols; ++c)
+            o[c] += w * src[static_cast<long>(c) * rows + r];
+    }
+}
+
+} // namespace
+
+HostOperands::HostOperands(const GpuCompBsPlan& plan) {
+    const std::size_t n = plan.ops.size();
+    ptr_.assign(n, nullptr);
+    std::vector<long> off(n, -1);
+    long total = 0;
+    for (std::size_t i = 0; i < n; ++i)
+        if (i < plan.op_formed.size() && plan.op_formed[i] != 0) {
+            off[i] = total;
+            total += plan.ops[i].size;
+        }
+    formed_.assign(static_cast<std::size_t>(total), 0.0);
+    // the host buffer of an operand the executors read as it is
+    auto host_of = [&](int op) {
+        const OperandHandle& h = plan.ops[static_cast<std::size_t>(op)];
+        if (h.stub && h.size > 1)
+            throw std::runtime_error("the host matvec reads operand " + std::to_string(op)
+                                     + ", whose values live on the device only");
+        return h.host;
+    };
+    for (std::size_t i = 0; i < n; ++i)
+        ptr_[i] = off[i] >= 0 ? formed_.data() + off[i] : nullptr;
+    // the entries of each formed block, in plan order; the blocks form in parallel
+    std::vector<int> outs;
+    std::vector<std::vector<int>> by_out(n);
+    for (std::size_t j = 0; j < plan.form.size(); ++j) {
+        const int o = plan.form[j].out_op;
+        if (by_out[static_cast<std::size_t>(o)].empty())
+            outs.push_back(o);
+        by_out[static_cast<std::size_t>(o)].push_back(static_cast<int>(j));
+    }
+    std::vector<const double*> src(plan.form.size());
+    for (std::size_t j = 0; j < plan.form.size(); ++j)
+        src[j] = host_of(plan.form[j].src_op);
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int q = 0; q < static_cast<int>(outs.size()); ++q) {
+        const int o = outs[static_cast<std::size_t>(q)];
+        double* out = formed_.data() + off[static_cast<std::size_t>(o)];
+        for (int j : by_out[static_cast<std::size_t>(o)]) {
+            const GpuCompBsPlan::Form& f = plan.form[static_cast<std::size_t>(j)];
+            add_scaled(out, f.rows, f.cols, f.w, src[static_cast<std::size_t>(j)], f.transpose != 0);
+        }
+    }
+    // the stacked rows: out_g = Σ_s W[g, s] · op(src_s)
+    for (const GpuCompBsPlan::SForm& f : plan.sform) {
+        std::vector<const double*> ss(f.src_op.size());
+        for (std::size_t c = 0; c < f.src_op.size(); ++c)
+            ss[c] = host_of(f.src_op[c]);
+        const int nout = static_cast<int>(f.out_op.size());
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int g = 0; g < nout; ++g) {
+            double* out = formed_.data() + off[static_cast<std::size_t>(f.out_op[static_cast<std::size_t>(g)])];
+            for (std::size_t c = 0; c < ss.size(); ++c) {
+                const double w = f.W[static_cast<std::size_t>(g) * ss.size() + c];
+                if (w != 0.0)
+                    add_scaled(out, f.rows, f.cols, w, ss[c], f.src_tr[c] != 0);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < n; ++i)
+        if (!ptr_[i])
+            ptr_[i] = host_of(static_cast<int>(i));
+}
+
 HostExecutor::HostExecutor(const GpuCompBsPlan& plan)
     : plan_(plan),
-      sched_(GemmScheduler(ScheduleStrategy::HostColour).schedule(plan)) {}
+      sched_(GemmScheduler(ScheduleStrategy::HostColour).schedule(plan)),
+      ops_(plan) {}
 
 std::vector<double> HostExecutor::apply(const std::vector<double>& P) const {
     const GpuCompBsPlan& plan = plan_;
@@ -33,7 +119,7 @@ std::vector<double> HostExecutor::apply(const std::vector<double>& P) const {
                          e.sgn,
                          P.data() + e.a_off,
                          e.a_ld,
-                         plan.ops[static_cast<std::size_t>(e.b_op)].host,
+                         ops_[e.b_op],
                          e.b_ld,
                          beta,
                          U.data() + e.u_off,
@@ -54,7 +140,7 @@ std::vector<double> HostExecutor::apply(const std::vector<double>& P) const {
                          e.cols,
                          e.k,
                          e.sgn,
-                         plan.ops[static_cast<std::size_t>(e.a_op)].host,
+                         ops_[e.a_op],
                          e.a_ld,
                          (e.b_psi ? P.data() : U.data()) + e.b_off,
                          e.cols,
@@ -82,6 +168,7 @@ std::vector<double> HostExecutor::apply(const std::vector<double>& P) const {
 }
 
 std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vector<double>& P) {
+    const HostOperands ops(plan);
     std::vector<double> U(plan.total_U, 0.0), V(plan.total_V, 0.0), S(plan.total_sig, 0.0);
     // Process terms chunk-by-chunk: zero the REUSED U/V buffers, run the chunk's g1→U / g2→V, then
     // accumulate ζ·V into the (persistent) σ. Mirrors GpuCompBs::apply so it stays the GPU oracle.
@@ -93,7 +180,7 @@ std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vecto
             const GpuCompBsPlan::G1& e = plan.g1[gi];
             const double* A = P.data() + e.a_off;
             double* C = U.data() + e.u_off;
-            const double* B = plan.ops[e.b_op].host;
+            const double* B = ops[e.b_op];
             for (int i = 0; i < e.rows; ++i)
                 for (int j = 0; j < e.cols; ++j) {
                     double s = 0.0;
@@ -108,7 +195,7 @@ std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vecto
             const GpuCompBsPlan::G2& e = plan.g2[gi];
             const double* B = (e.b_psi ? P.data() : U.data()) + e.b_off;
             double* C = V.data() + e.v_off;
-            const double* A = plan.ops[e.a_op].host;
+            const double* A = ops[e.a_op];
             for (int i = 0; i < e.rows; ++i)
                 for (int j = 0; j < e.cols; ++j) {
                     double s = 0.0;

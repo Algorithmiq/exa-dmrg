@@ -11,6 +11,21 @@ namespace compop {
 
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
 
+// The host values of a plan's operands: an uploaded operand reads its host buffer, a formed one is
+// formed here once, out = Σ w · op(src) over its forming entries (plan.form) or its stacked rows
+// (plan.sform) in plan order, whatever the plan's residency mode. Throws when a block it reads has
+// no host values (a stub of more than one element).
+class HostOperands {
+public:
+    explicit HostOperands(const GpuCompBsPlan& plan);
+    const double* operator[](int op) const { return ptr_[static_cast<std::size_t>(op)]; }
+    std::size_t formed_doubles() const { return formed_.size(); }
+
+private:
+    std::vector<double> formed_;
+    std::vector<const double*> ptr_;
+};
+
 // Host replay of a plan on packed buffers — the stage-1/stage-2 GEMMs and the ζ-reduction in
 // exactly the device kernels' arithmetic, chunk by chunk over the reused U/V buffers. The
 // executor's reference, and the validation of every plan builder against its matvec.
@@ -19,8 +34,8 @@ std::vector<double> replay_plan_host(const GpuCompBsPlan& plan, const std::vecto
 // The plan run on the HOST for production: BLAS GEMMs over the HostColour schedule. Per chunk and
 // stage the colours run in order and the entries of one colour in parallel (they write distinct
 // slots); a colour-0 GEMM is the first write of its slot and overwrites it. The reductions run
-// per σ block in parallel, in plan order inside a block. Built once per bond over a plan whose
-// operands are host-materialized; apply() is the bond's matvec.
+// per σ block in parallel, in plan order inside a block. Built once per bond, which forms the
+// formed operands on the host (HostOperands); apply() is the bond's matvec.
 class HostExecutor {
 public:
     explicit HostExecutor(const GpuCompBsPlan& plan);
@@ -29,6 +44,7 @@ public:
 private:
     const GpuCompBsPlan& plan_;
     ExecSchedule sched_;
+    HostOperands ops_;
 };
 
 // Block-sparse GPU executor: runs a GpuCompBsPlan on the device. The ctor uploads the operator

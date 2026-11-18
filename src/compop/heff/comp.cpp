@@ -1,7 +1,7 @@
-// CompBatched — the bond's units and the CPU executor family: build (µ-terms → the units of the
-// U(1) chain expander), apply_bs (block-sparse σ = H·Ψ), the CPU plan replay and the block-sparse
-// preconditioner diagonal. Everything here is the bit-exact reference the GPU executor is gated
-// against. The GPU plan/executor glue lives in comp_plan.cpp.
+// CompBatched — the bond's units and the matvec entry: build (µ-terms → the units of the U(1)
+// chain expander), apply (the compiled plan on the device or the host), the map-based reference
+// apply_bs and the CPU plan replay the executors are gated against, and the block-sparse
+// preconditioner diagonal. The plan and executor glue lives in comp_plan.cpp.
 #include "compop/heff/comp.hpp"
 #include "compop/core/coupled.hpp" // dot_pair / n_dot_states — the centre-site index space
 
@@ -56,9 +56,9 @@ void CompBatched::build(CompH&& src, const Distribution& dist) {
         std::fprintf(stderr, "[COMPB] ML=%d MR=%d mu=%zu nterm=%d\n", ML, MR, h.terms.size(), nterm);
 }
 
-DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
+DotBlockVec CompBatched::apply(const DotBlockVec& psi) const {
+    const bool prof = bsprof_on();
     if (use_gpu_ && !host_matvec_) { // block-sparse device executor (plan + GpuCompBs built once per bond)
-        const bool prof = bsprof_on();
         ensure_gpu_bs();
         const double t0 = prof ? bsprof_now() : 0.0;
         std::vector<double> ppsi = bsplan_->psi.pack(psi);
@@ -72,6 +72,11 @@ DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
             bsprof_add(BsPhase::Unpack, bsprof_now() - t2);
         return out;
     }
+    ensure_host_exec();
+    return host_plan_->psi.unpack(host_exec_->apply(host_plan_->psi.pack(psi)));
+}
+
+DotBlockVec CompBatched::apply_bs(const DotBlockVec& psi) const {
     const std::vector<SecRange>& Ls = h.sysSecs; // L-block sectors (O^L bra/ket index)
     const std::vector<SecRange>& Rs = h.envSecs; // R-block sectors (O^R bra/ket index)
     const auto in = psi_block_lookup(psi, Ls, Rs);

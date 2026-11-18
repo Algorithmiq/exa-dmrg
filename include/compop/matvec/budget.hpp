@@ -87,6 +87,11 @@ PlanBudget plan_budget(const OperandCensus& c,
                        long total_sig,
                        const PlanRequest& r);
 
+// The budget of a plan the host executes: every formed operand formed once (resident) and U/V
+// chunked by the caller's budget, else Config::gpu_chunk_doubles, else the 16M floor. It reads no
+// device memory and assumes no residency change.
+PlanBudget host_plan_budget(long chunk_budget);
+
 // Applies the residency changes the budget assumed (the ledger, the park plan, the cre/des
 // arming) and prints its report. Runs before the compile; the executor reads all three.
 void prepare_matvec_residency(const PlanBudget& b);

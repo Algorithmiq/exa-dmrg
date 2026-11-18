@@ -163,7 +163,8 @@ CompH build_comp(const RenormBlock& Lb,
                  bool sys_normal,
                  bool comp_shell,
                  const GpuBondCtx* ab_ctx,
-                 const Distribution& dist) {
+                 const Distribution& dist,
+                 bool device) {
     CompH h;
     h.target = SZ{n_elec, two_sz};
     // sys externals = env orbitals {c2}∪R; env externals = sys orbitals L∪{c1}.
@@ -181,10 +182,10 @@ CompH build_comp(const RenormBlock& Lb,
         CProfScope _e("build/env");
         h.env = build_env_dotblocks(Rb, c2, ints, /*with_factors=*/true, /*with_pairs=*/!sys_normal);
     }
-    // The complementary factor lists come from the recipes over the stored operators. comp_shell (GPU
-    // path only): the formed factors are compact SHELLS (structure + block diagonals) whose values the
-    // GPU forms in d_op from comp_forms, which skips the host sums; else they are materialized on the
-    // host. The forming reductions are emitted in both modes (the device forms the values either way).
+    // The complementary factor lists come from the recipes over the stored operators. comp_shell: the
+    // formed factors are compact SHELLS (structure + block diagonals) whose values the matvec executor
+    // forms from comp_forms, which skips the host sums; else they are materialized on the host. The
+    // forming reductions are emitted in both modes (the executors form the values either way).
     // The identity/parity operands they read live in h.keep.
     h.keep.push_back(std::make_shared<BSBlock>(bs_block(Lb)));
     h.keep.push_back(std::make_shared<BSBlock>(bs_block(Rb)));
@@ -197,11 +198,12 @@ CompH build_comp(const RenormBlock& Lb,
     //     MPI) → the returned S is already full; NO host merge.
     //   • else: build_comp_S_facs_*_gpu forms owner-partial (rank-uniform via zero-weight + pad_facs)
     //     and the host compop_allreduce_bsops merge below completes it.
-    // Without comp_shell (CPU) the host factor lists are owner-partial (zero weights for the
-    // contributions another rank owns, same structure everywhere) and the host merge completes them.
-    // The device forming of comp-S from comp_forms runs at one rank only.
-    const Distribution::SCompletion s_done = dist.s_completion(comp_shell);
-    if (dist.distributed() && comp_shell) {
+    // Otherwise (no shells, or a host bond) the host factor lists are owner-partial (zero weights for
+    // the contributions another rank owns, same structure everywhere) and the host merge completes
+    // them. The forming of comp-S from comp_forms runs at one rank only.
+    const bool s_device = comp_shell && device;
+    const Distribution::SCompletion s_done = dist.s_completion(s_device);
+    if (dist.distributed() && s_device) {
         CProfScope _sf("build/compS-form-gpu");
         if (s_done == Distribution::SCompletion::DeviceRegion) {
             h.sys.S = build_comp_S_facs_sys_gpu_reduced(Lb, c1, ints, sysExt, ab_ctx, dist);
@@ -215,8 +217,9 @@ CompH build_comp(const RenormBlock& Lb,
     else {
         CProfScope _csf("build/compS-form");
         auto* forms = dist.size() == 1 ? &h.comp_forms : nullptr;
-        h.sys.S = comp_S_facs(Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, comp_shell, forms);
-        h.env.S = comp_S_facs(Rb, c2, ints, envExt, bxR, /*sysSide=*/false, comp_shell, forms);
+        const bool s_shell = comp_shell && !dist.distributed();
+        h.sys.S = comp_S_facs(Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, s_shell, forms);
+        h.env.S = comp_S_facs(Rb, c2, ints, envExt, bxR, /*sysSide=*/false, s_shell, forms);
     }
     // Host merge — completes the comp-S ONLY when it is owner-partial on the host (owner-filtered
     // device forming at np>1 GPU without device-reduce, or the zero-weighted host materialization

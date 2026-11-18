@@ -212,6 +212,18 @@ PlanBudget plan_budget(const OperandCensus& c,
     return b;
 }
 
+PlanBudget host_plan_budget(long chunk_budget) {
+    PlanBudget b;
+    long budget = 16L << 20;
+    if (chunk_budget > 0)
+        budget = chunk_budget;
+    else if (compop_cfg().gpu_chunk_doubles > 0)
+        budget = compop_cfg().gpu_chunk_doubles;
+    b.uv_budget = std::min(budget, 1L << 30);
+    b.form_resident = true;
+    return b;
+}
+
 void prepare_matvec_residency(const PlanBudget& b) {
     gpu_bs_set_external_resident_bytes(b.external);
     compop_park_plan(b.park_stash);
